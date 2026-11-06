@@ -207,9 +207,8 @@ impl Block<'_> {
         y_offset: usize,
     ) -> Variance {
         let h = self.h;
-        let fx = bilinear_taps(x_offset);
-        let (fy0, fy1) = bilinear_taps(y_offset);
-        let round = V::splat(64);
+        let fx = q15_weight::<V>(bilinear_taps(x_offset).1);
+        let fy1_q15 = q15_weight::<V>(bilinear_taps(y_offset).1);
         let chunks = W / V::LANES;
         // First-pass output of the previous row, per column chunk.
         let mut upper = [V::splat(0); MAX_CHUNKS];
@@ -235,11 +234,7 @@ impl Block<'_> {
                 let c0 = i * V::LANES;
                 let lower = first_pass::<V, H>(next, c0, fx);
                 let pred = if V_PASS {
-                    previous
-                        .mul(V::splat(fy0))
-                        .add(lower.mul(V::splat(fy1)))
-                        .add(round)
-                        .sra(7)
+                    bilinear_blend(*previous, lower, fy1_q15)
                 } else {
                     lower
                 };
@@ -260,19 +255,29 @@ impl Block<'_> {
 /// skipped (an `#[inline(always)]` function, not a closure: closures do not
 /// inherit the kernel's target features).
 #[inline(always)]
-fn first_pass<V: I16Lanes, const H: bool>(row: &[u8], c0: usize, fx: (i16, i16)) -> V {
+fn first_pass<V: I16Lanes, const H: bool>(row: &[u8], c0: usize, fx: V) -> V {
     if H {
-        bilinear_row::<V>(row, c0, fx)
+        bilinear_blend(V::load_u8(&row[c0..]), V::load_u8(&row[c0 + 1..]), fx)
     } else {
         V::load_u8(&row[c0..])
     }
 }
 
-/// libaom's first (horizontal) bilinear pass on `V::LANES` samples of a
-/// row: at most `255 * 128 + 64 < 2^15`.
+/// The second tap `f1` of a bilinear pair `(128 - f1, f1)` as a Q15 weight
+/// for [`bilinear_blend`].
 #[inline(always)]
-fn bilinear_row<V: I16Lanes>(row: &[u8], c0: usize, (f0, f1): (i16, i16)) -> V {
-    let left = V::load_u8(&row[c0..]).mul(V::splat(f0));
-    let right = V::load_u8(&row[c0 + 1..]).mul(V::splat(f1));
-    left.add(right).add(V::splat(64)).sra(7)
+fn q15_weight<V: I16Lanes>(f1: i16) -> V {
+    // f1 <= 112, so f1 << 8 <= 28672 fits an i16.
+    V::splat(f1 << 8)
+}
+
+/// libaom's bilinear tap `(a * (128 - f1) + b * f1 + 64) >> 7`, computed as
+/// `a + (((b - a) * f1 + 64) >> 7)`: since `128a` is a multiple of 128 the
+/// two are equal, and with `w = f1 << 8` the rounding multiply-high
+/// `((b - a) * w + 2^14) >> 15` is exactly `((b - a) * f1 + 64) >> 7`.
+/// `|b - a| <= 255` and `w <= 28672`, so no lane saturates. Three
+/// instructions instead of five.
+#[inline(always)]
+fn bilinear_blend<V: I16Lanes>(a: V, b: V, w: V) -> V {
+    a.add(b.sub(a).mul_q15_round(w))
 }

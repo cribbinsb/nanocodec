@@ -121,6 +121,10 @@ pub(crate) trait I16Lanes: Copy {
     fn sub(self, other: Self) -> Self;
     /// Lane-wise wrapping multiply (low 16 bits).
     fn mul(self, other: Self) -> Self;
+    /// Lane-wise rounding Q15 multiply-high: `(a * b + 2^14) >> 15` (x86
+    /// `pmulhrsw`, NEON `sqrdmulh`, wasm `q15mulr`). Exact as long as not
+    /// both lanes are `i16::MIN`.
+    fn mul_q15_round(self, other: Self) -> Self;
     /// Lane-wise arithmetic right shift by `bits <= 15`.
     fn sra(self, bits: u32) -> Self;
     /// Clamp every lane to `0..=255`.
