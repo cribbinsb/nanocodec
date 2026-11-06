@@ -10,13 +10,14 @@
 //! Only `DCT_DCT` (transform class 2D) and square sizes are supported;
 //! 64x64 transforms code their top-left 32x32 as a 32x32 block.
 
+use crate::cdf::{Cdf, FromDefaults, ResetCounters};
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_PRED, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF, EOB_PT_16_CDF,
     EOB_PT_64_CDF, EOB_PT_256_CDF, EOB_PT_1024_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF,
-    NZ_MAP_CTX_OFFSET_4X4, NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16, NZ_MAP_CTX_OFFSET_32X32,
-    TXB_SKIP_CDF,
+    INTRA_MODES, NZ_MAP_CTX_OFFSET_4X4, NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16,
+    NZ_MAP_CTX_OFFSET_32X32, TXB_SKIP_CDF,
 };
 use crate::transform::TxSize;
 
@@ -165,24 +166,81 @@ pub fn entropy_context(tx: TxSize, levels: &[i32], eob: usize) -> u8 {
     cul | (dc_category << DC_SIGN_SHIFT)
 }
 
-/// Coefficient CDFs of one frame: the default set chosen by `base_q_idx`.
-#[derive(Debug, Clone, Copy)]
+/// Transform sizes with their own coefficient CDFs (`TX_SIZES`).
+const TX_SIZES: usize = 5;
+/// Contexts of `all_zero` (`TXB_SKIP_CONTEXTS`).
+const TXB_SKIP_CONTEXTS: usize = 13;
+/// Plane types: luma, chroma (`PLANE_TYPES`).
+const PLANE_TYPES: usize = 2;
+/// Contexts of `coeff_base` (`SIG_COEF_CONTEXTS`).
+const SIG_COEF_CONTEXTS: usize = 42;
+/// Contexts of `coeff_base_eob` (`SIG_COEF_CONTEXTS_EOB`).
+const SIG_COEF_CONTEXTS_EOB: usize = 4;
+/// Contexts of `coeff_br` (`LEVEL_CONTEXTS`).
+const LEVEL_CONTEXTS: usize = 21;
+/// Contexts of `eob_extra` (`EOB_COEF_CONTEXTS`).
+const EOB_COEF_CONTEXTS: usize = 9;
+/// Contexts of `dc_sign` (`DC_SIGN_CONTEXTS`).
+const DC_SIGN_CONTEXTS: usize = 3;
+/// `eob_pt_*` contexts (`eob_multi_ctx`; 0 for transform class 2D).
+const EOB_MULTI_CONTEXTS: usize = 2;
+/// Symbols of `coeff_base_eob`.
+const BASE_EOB_SYMBOLS: usize = 3;
+/// Symbols of `coeff_base`.
+const BASE_SYMBOLS: usize = 4;
+/// Square transform sizes with transform-type CDFs (`EXT_TX_SIZES`).
+const EXT_TX_SIZES: usize = 4;
+/// Transform-type CDF slot width (`TX_TYPES`).
+const TX_TYPES: usize = 16;
+/// Intra and inter transform-type sets (`EXT_TX_SETS_INTRA` / `_INTER`).
+const EXT_TX_SETS_INTRA: usize = 3;
+const EXT_TX_SETS_INTER: usize = 4;
+
+/// The transform-type and coefficient CDFs of a frame. The transform-type
+/// CDFs are non-coefficient CDFs in the spec (`init_non_coeff_cdfs`) but are
+/// only coded here; the rest start from the default set chosen by
+/// `base_q_idx` (`init_coeff_cdfs`).
+#[derive(Debug, Clone)]
 pub struct CoeffCdfs {
-    q_ctx: usize,
+    intra_tx_type: [[[Cdf<TX_TYPES>; INTRA_MODES]; EXT_TX_SIZES]; EXT_TX_SETS_INTRA],
+    inter_tx_type: [[Cdf<TX_TYPES>; EXT_TX_SIZES]; EXT_TX_SETS_INTER],
+    txb_skip: [[Cdf<2>; TXB_SKIP_CONTEXTS]; TX_SIZES],
+    eob_pt_16: [[Cdf<5>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_pt_64: [[Cdf<7>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_pt_256: [[Cdf<9>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_pt_1024: [[Cdf<11>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_extra: [[[Cdf<2>; EOB_COEF_CONTEXTS]; PLANE_TYPES]; TX_SIZES],
+    base_eob: [[[Cdf<BASE_EOB_SYMBOLS>; SIG_COEF_CONTEXTS_EOB]; PLANE_TYPES]; TX_SIZES],
+    base: [[[Cdf<BASE_SYMBOLS>; SIG_COEF_CONTEXTS]; PLANE_TYPES]; TX_SIZES],
+    br: [[[Cdf<{ BR_CDF_SIZE as usize }>; LEVEL_CONTEXTS]; PLANE_TYPES]; TX_SIZES],
+    dc_sign: [[Cdf<2>; DC_SIGN_CONTEXTS]; PLANE_TYPES],
 }
 
 impl CoeffCdfs {
-    /// The default CDF set for quantiser context `q_ctx` (0..4).
+    /// The default CDFs for quantiser context `q_ctx` (0..4).
     #[must_use]
     pub fn new(q_ctx: usize) -> Self {
-        Self { q_ctx }
+        Self {
+            intra_tx_type: INTRA_EXT_TX_CDF.cdfs(),
+            inter_tx_type: INTER_EXT_TX_CDF.cdfs(),
+            txb_skip: TXB_SKIP_CDF[q_ctx].cdfs(),
+            eob_pt_16: EOB_PT_16_CDF[q_ctx].cdfs(),
+            eob_pt_64: EOB_PT_64_CDF[q_ctx].cdfs(),
+            eob_pt_256: EOB_PT_256_CDF[q_ctx].cdfs(),
+            eob_pt_1024: EOB_PT_1024_CDF[q_ctx].cdfs(),
+            eob_extra: EOB_EXTRA_CDF[q_ctx].cdfs(),
+            base_eob: COEFF_BASE_EOB_CDF[q_ctx].cdfs(),
+            base: COEFF_BASE_CDF[q_ctx].cdfs(),
+            br: COEFF_BR_CDF[q_ctx].cdfs(),
+            dc_sign: DC_SIGN_CDF[q_ctx].cdfs(),
+        }
     }
 
     /// Code one transform block's coefficients (AV1 §5.11.39), including the
     /// luma transform type, whose alphabet differs for intra and inter
     /// blocks. `levels` are signed, in libaom layout.
     pub fn write(
-        self,
+        &mut self,
         w: &mut SymbolWriter,
         tx: TxSize,
         plane: PlaneType,
@@ -191,18 +249,17 @@ impl CoeffCdfs {
         levels: &[i32],
         eob: usize,
     ) {
-        let q = self.q_ctx;
         let txs = tx.index();
         let pt = plane as usize;
-        w.write_bool(eob == 0, &TXB_SKIP_CDF[q][txs][ctx.skip]);
+        w.write_bool(eob == 0, &mut self.txb_skip[txs][ctx.skip]);
         if eob == 0 {
             return;
         }
         if plane == PlaneType::Luma {
             if is_inter {
-                write_inter_tx_type_dct(w, tx);
+                self.write_inter_tx_type_dct(w, tx);
             } else {
-                write_intra_tx_type_dct(w, tx);
+                self.write_intra_tx_type_dct(w, tx);
             }
         }
         self.write_eob(w, tx, pt, eob);
@@ -225,15 +282,19 @@ impl CoeffCdfs {
                 let ctx = base_eob_context(c, n);
                 w.write_symbol(
                     (level.min(3) - 1) as usize,
-                    &COEFF_BASE_EOB_CDF[q][txs][pt][ctx],
-                    3,
+                    &mut self.base_eob[txs][pt][ctx],
+                    BASE_EOB_SYMBOLS,
                 );
             } else {
                 let ctx = base_context(tx, pos, row, col, level_at);
-                w.write_symbol(level.min(3) as usize, &COEFF_BASE_CDF[q][txs][pt][ctx], 4);
+                w.write_symbol(
+                    level.min(3) as usize,
+                    &mut self.base[txs][pt][ctx],
+                    BASE_SYMBOLS,
+                );
             }
             if level > NUM_BASE_LEVELS {
-                let cdf = &COEFF_BR_CDF[q][txs.min(3)][pt][br_context(pos, row, col, level_at)];
+                let cdf = &mut self.br[txs.min(3)][pt][br_context(pos, row, col, level_at)];
                 let base_range = level - 1 - NUM_BASE_LEVELS;
                 let mut idx = 0;
                 while idx < COEFF_BASE_RANGE {
@@ -253,7 +314,7 @@ impl CoeffCdfs {
                 continue;
             }
             if c == 0 {
-                w.write_bool(v < 0, &DC_SIGN_CDF[q][pt][ctx.dc_sign]);
+                w.write_bool(v < 0, &mut self.dc_sign[pt][ctx.dc_sign]);
             } else {
                 w.write_literal_bit(v < 0);
             }
@@ -264,8 +325,7 @@ impl CoeffCdfs {
     }
 
     /// `eob_pt_*` and `eob_extra` (AV1 §5.11.39).
-    fn write_eob(self, w: &mut SymbolWriter, tx: TxSize, pt: usize, eob: usize) {
-        let q = self.q_ctx;
+    fn write_eob(&mut self, w: &mut SymbolWriter, tx: TxSize, pt: usize, eob: usize) {
         let eob_pt = EOB_GROUP_START
             .iter()
             .rposition(|&s| s <= eob)
@@ -274,55 +334,72 @@ impl CoeffCdfs {
         let symbol = eob_pt - 1;
         // `eob_multi_ctx` is 0 for transform class 2D.
         match tx {
-            TxSize::Tx4x4 => w.write_symbol(symbol, &EOB_PT_16_CDF[q][pt][0], 5),
-            TxSize::Tx8x8 => w.write_symbol(symbol, &EOB_PT_64_CDF[q][pt][0], 7),
-            TxSize::Tx16x16 => w.write_symbol(symbol, &EOB_PT_256_CDF[q][pt][0], 9),
+            TxSize::Tx4x4 => w.write_symbol(symbol, &mut self.eob_pt_16[pt][0], 5),
+            TxSize::Tx8x8 => w.write_symbol(symbol, &mut self.eob_pt_64[pt][0], 7),
+            TxSize::Tx16x16 => w.write_symbol(symbol, &mut self.eob_pt_256[pt][0], 9),
             TxSize::Tx32x32 | TxSize::Tx64x64 => {
-                w.write_symbol(symbol, &EOB_PT_1024_CDF[q][pt][0], 11);
+                w.write_symbol(symbol, &mut self.eob_pt_1024[pt][0], 11);
             }
         }
         let bits = EOB_OFFSET_BITS[eob_pt];
         if bits > 0 {
             let top = (extra >> (bits - 1)) & 1 != 0;
-            w.write_bool(top, &EOB_EXTRA_CDF[q][tx.index()][pt][eob_pt - 3]);
+            w.write_bool(top, &mut self.eob_extra[tx.index()][pt][eob_pt - 3]);
             for i in (0..bits - 1).rev() {
                 w.write_literal_bit((extra >> i) & 1 != 0);
             }
         }
     }
+
+    /// `intra_tx_type` for `DCT_DCT` with a `DC_PRED` block (AV1 §5.11.47; libaom
+    /// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
+    /// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2); 32x32 and up
+    /// allow `DCT_DCT` only, so nothing is coded.
+    fn write_intra_tx_type_dct(&mut self, w: &mut SymbolWriter, tx: TxSize) {
+        let (set, nsyms) = match tx {
+            TxSize::Tx32x32 | TxSize::Tx64x64 => return,
+            TxSize::Tx16x16 => (2, 5),
+            TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7),
+        };
+        w.write_symbol(
+            DCT_DCT_SYMBOL,
+            &mut self.intra_tx_type[set][tx.index()][DC_PRED],
+            nsyms,
+        );
+    }
+
+    /// `inter_tx_type` for `DCT_DCT` (AV1 §5.11.47; libaom `av1_write_tx_type`).
+    /// With `reduced_tx_set = 0`, 16x16 transforms use the 12-type set
+    /// (`EXT_TX_SET_DTT9_IDTX_1DDCT`, inter set index 2), smaller ones all 16
+    /// types (`EXT_TX_SET_ALL16`, inter set index 1), 32x32 the two-type set
+    /// (`EXT_TX_SET_DCT_IDTX`, inter set index 3), and 64x64 `DCT_DCT` only (not
+    /// coded); `DCT_DCT`'s symbol in each comes from libaom `av1_ext_tx_ind`.
+    fn write_inter_tx_type_dct(&mut self, w: &mut SymbolWriter, tx: TxSize) {
+        let (set, symbol, nsyms) = match tx {
+            TxSize::Tx64x64 => return,
+            TxSize::Tx32x32 => (3, 1, 2),
+            TxSize::Tx16x16 => (2, 3, 12),
+            TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7, 16),
+        };
+        w.write_symbol(symbol, &mut self.inter_tx_type[set][tx.index()], nsyms);
+    }
 }
 
-/// `intra_tx_type` for `DCT_DCT` with a `DC_PRED` block (AV1 §5.11.47; libaom
-/// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
-/// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2); 32x32 and up
-/// allow `DCT_DCT` only, so nothing is coded.
-fn write_intra_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
-    let (set, nsyms) = match tx {
-        TxSize::Tx32x32 | TxSize::Tx64x64 => return,
-        TxSize::Tx16x16 => (2, 5),
-        TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7),
-    };
-    w.write_symbol(
-        DCT_DCT_SYMBOL,
-        &INTRA_EXT_TX_CDF[set][tx.index()][DC_PRED],
-        nsyms,
-    );
-}
-
-/// `inter_tx_type` for `DCT_DCT` (AV1 §5.11.47; libaom `av1_write_tx_type`).
-/// With `reduced_tx_set = 0`, 16x16 transforms use the 12-type set
-/// (`EXT_TX_SET_DTT9_IDTX_1DDCT`, inter set index 2), smaller ones all 16
-/// types (`EXT_TX_SET_ALL16`, inter set index 1), 32x32 the two-type set
-/// (`EXT_TX_SET_DCT_IDTX`, inter set index 3), and 64x64 `DCT_DCT` only (not
-/// coded); `DCT_DCT`'s symbol in each comes from libaom `av1_ext_tx_ind`.
-fn write_inter_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
-    let (set, symbol, nsyms) = match tx {
-        TxSize::Tx64x64 => return,
-        TxSize::Tx32x32 => (3, 1, 2),
-        TxSize::Tx16x16 => (2, 3, 12),
-        TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7, 16),
-    };
-    w.write_symbol(symbol, &INTER_EXT_TX_CDF[set][tx.index()], nsyms);
+impl ResetCounters for CoeffCdfs {
+    fn reset_counters(&mut self) {
+        self.intra_tx_type.reset_counters();
+        self.inter_tx_type.reset_counters();
+        self.txb_skip.reset_counters();
+        self.eob_pt_16.reset_counters();
+        self.eob_pt_64.reset_counters();
+        self.eob_pt_256.reset_counters();
+        self.eob_pt_1024.reset_counters();
+        self.eob_extra.reset_counters();
+        self.base_eob.reset_counters();
+        self.base.reset_counters();
+        self.br.reset_counters();
+        self.dc_sign.reset_counters();
+    }
 }
 
 /// Context of `coeff_base_eob` from the scan position (libaom

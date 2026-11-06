@@ -14,6 +14,9 @@ Used in `crates/nc-av1`:
   orders and coefficient context offsets. Extracted mechanically by
   `tools/codegen/gen_av1_tables.py`.
 - `src/range_coder.rs`: the `od_ec` range encoder.
+- `src/cdf.rs`: CDF adaptation (`update_cdf`) and the symbol cost
+  approximation (`av1_cost_symbol`).
+- `src/mvcoding.rs`: motion-vector difference coding and default CDFs.
 - `src/transform.rs`: the inverse DCT (bit-exact with the AV1 spec).
 - `src/coeff.rs`: coefficient coding and context derivation.
 - `src/backend.rs`: partition syntax including edge handling.

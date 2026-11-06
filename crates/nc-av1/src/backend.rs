@@ -22,23 +22,19 @@ use nc_encoder::{
 };
 
 use crate::cdef::{self, CdefParams};
-use crate::coeff::{
-    CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context,
-};
+use crate::cdf::{CdfContext, symbol_bits};
+use crate::coeff::{PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context};
 use crate::inter;
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
-use crate::mvcoding::{mv_diff_bits, symbol_bits, write_mv_diff};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
 use crate::predict::dc_value;
 use crate::quant::QuantSteps;
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
-    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES,
-    KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, Partition, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF,
-    UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, UV_MODE_CDF,
-    Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
+    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODES, Partition, UV_DC_PRED,
+    UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add};
 use nc_dsp::{BlockSize, Dsp};
@@ -103,7 +99,11 @@ pub struct Av1Backend {
     width: usize,
     height: usize,
     steps: QuantSteps,
-    cdfs: CoeffCdfs,
+    /// The CDFs of the frame being coded, adapted symbol by symbol.
+    cdfs: CdfContext,
+    /// The CDFs saved with reference slot 0 (`LAST_FRAME`), which every
+    /// inter frame loads (`primary_ref_frame` = `LAST_FRAME`).
+    last_frame_cdfs: Option<CdfContext>,
     /// The configured `base_q_idx` (inter frames).
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
@@ -143,7 +143,8 @@ impl CodecBackend for Av1Backend {
             width: config.width,
             height: config.height,
             steps: QuantSteps::for_qindex(config.quantizer),
-            cdfs: CoeffCdfs::new(coeff_cdf_q_ctx(config.quantizer)),
+            cdfs: CdfContext::new(coeff_cdf_q_ctx(config.quantizer)),
+            last_frame_cdfs: None,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
             frame_index: 0,
@@ -191,7 +192,9 @@ impl CodecBackend for Av1Backend {
             Partition::None
         };
         match self.partition_symbol(node, partition) {
-            PartitionSymbol::Full { cdf, nsyms: _ } => symbol_bits(cdf, partition as usize),
+            PartitionSymbol::Full { ctx, nsyms: _ } => {
+                self.cdfs.partition[ctx].bits(partition as usize)
+            }
             PartitionSymbol::Binary(cdf) => symbol_bits(&cdf, usize::from(split)),
             PartitionSymbol::Implied => 0.0,
         }
@@ -211,9 +214,10 @@ impl CodecBackend for Av1Backend {
         let intra_inter = intra_inter_context(above, left);
         match *mode {
             PredictionMode::IntraDc => {
-                symbol_bits(&INTRA_INTER_CDF[intra_inter], 0)
-                    + symbol_bits(&Y_MODE_CDF[size_group(block)], DC_PRED)
-                    + symbol_bits(&UV_MODE_CDF[uv_mode_alphabet(block).0][DC_PRED], UV_DC_PRED)
+                let cdfs = &self.cdfs;
+                cdfs.intra_inter[intra_inter].bits(0)
+                    + cdfs.y_mode[size_group(block)].bits(DC_PRED)
+                    + cdfs.uv_mode[uv_mode_alphabet(block).0][DC_PRED].bits(UV_DC_PRED)
             }
             PredictionMode::Inter(mv) => {
                 let stack = self
@@ -224,17 +228,17 @@ impl CodecBackend for Av1Backend {
                         |c| c.stack,
                     );
                 let mv = to_av1_mv(mv);
-                symbol_bits(&INTRA_INTER_CDF[intra_inter], 1)
-                    + ref_frame_bits(above, left)
-                    + inter_mode_bits(&stack, mv)
+                self.cdfs.intra_inter[intra_inter].bits(1)
+                    + ref_frame_bits(&self.cdfs, above, left)
+                    + inter_mode_bits(&self.cdfs, &stack, mv)
             }
         }
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
-        // Every frame starts from the default CDFs (key frames by definition,
-        // inter frames through `primary_ref_frame = PRIMARY_REF_NONE`), and
-        // no block information crosses frames (no temporal vectors).
+        // Key frames start from the default CDFs; inter frames from those
+        // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
+        // crosses frames (no temporal vectors).
         self.kind = match plan.frame_type {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
@@ -245,7 +249,13 @@ impl CodecBackend for Av1Backend {
         };
         self.frame_index = plan.index;
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
-        self.cdfs = CoeffCdfs::new(coeff_cdf_q_ctx(self.frame_q_idx));
+        self.cdfs = match self.kind {
+            FrameKind::Key => CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
+            FrameKind::Inter => self
+                .last_frame_cdfs
+                .clone()
+                .expect("inter frames follow a key frame"),
+        };
         self.writer = SymbolWriter::new();
         self.mode_info.clear();
         self.current = None;
@@ -300,7 +310,7 @@ impl CodecBackend for Av1Backend {
 
         let (above, left) = self.neighbours(block);
         self.writer
-            .write_bool(skip, &SKIP_CDF[skip_context(above, left)]);
+            .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size - MI_LOG2 as u8,
             skip,
@@ -309,13 +319,17 @@ impl CodecBackend for Av1Backend {
         match (self.kind, inter) {
             (FrameKind::Key, _) => self.write_key_frame_intra_modes(block),
             (FrameKind::Inter, None) => {
-                self.writer
-                    .write_bool(false, &INTRA_INTER_CDF[intra_inter_context(above, left)]);
+                self.writer.write_bool(
+                    false,
+                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
+                );
                 self.write_intra_modes(block);
             }
             (FrameKind::Inter, Some((mv, _))) => {
-                self.writer
-                    .write_bool(true, &INTRA_INTER_CDF[intra_inter_context(above, left)]);
+                self.writer.write_bool(
+                    true,
+                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
+                );
                 self.write_ref_frame(above, left);
                 let stack = self.stack_for(block);
                 let mode = self.write_inter_mode(&stack, mv);
@@ -341,7 +355,7 @@ impl CodecBackend for Av1Backend {
                 let (above_ctx, left_ctx) = self.context_slices(plane, x4, y4, units);
                 // The transform always covers the whole plane block.
                 let ctx = TxbContext::derive(plane_type, true, above_ctx, left_ctx);
-                self.cdfs.write(
+                self.cdfs.coeff.write(
                     &mut self.writer,
                     tx,
                     plane_type,
@@ -383,6 +397,9 @@ impl CodecBackend for Av1Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
+        // Key frames refresh every slot and inter frames slot 0, so either
+        // way slot 0 now holds this frame's final CDFs (AV1 §7.20).
+        self.last_frame_cdfs = Some(self.cdfs.saved());
         let tile = std::mem::take(&mut self.writer).finish();
         let mut frame = BitWriter::new();
         FrameHeader {
@@ -556,20 +573,23 @@ impl Av1Backend {
     /// `Intra_Mode_Context`).
     fn write_key_frame_intra_modes(&mut self, block: &Block) {
         self.writer
-            .write_symbol(DC_PRED, &KF_Y_MODE_CDF[0][0], INTRA_MODES);
+            .write_symbol(DC_PRED, &mut self.cdfs.kf_y_mode[0][0], INTRA_MODES);
         let (cfl, nsyms) = uv_mode_alphabet(block);
         self.writer
-            .write_symbol(UV_DC_PRED, &UV_MODE_CDF[cfl][DC_PRED], nsyms);
+            .write_symbol(UV_DC_PRED, &mut self.cdfs.uv_mode[cfl][DC_PRED], nsyms);
     }
 
     /// `y_mode` and `uv_mode` of a DC intra block in an inter frame
     /// (AV1 §5.11.22 `intra_block_mode_info`).
     fn write_intra_modes(&mut self, block: &Block) {
-        self.writer
-            .write_symbol(DC_PRED, &Y_MODE_CDF[size_group(block)], INTRA_MODES);
+        self.writer.write_symbol(
+            DC_PRED,
+            &mut self.cdfs.y_mode[size_group(block)],
+            INTRA_MODES,
+        );
         let (cfl, nsyms) = uv_mode_alphabet(block);
         self.writer
-            .write_symbol(UV_DC_PRED, &UV_MODE_CDF[cfl][DC_PRED], nsyms);
+            .write_symbol(UV_DC_PRED, &mut self.cdfs.uv_mode[cfl][DC_PRED], nsyms);
     }
 
     /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
@@ -577,7 +597,8 @@ impl Av1Backend {
     fn write_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
         let ctx = single_ref_context(above, left);
         for p in SINGLE_REF_SYMBOLS_FOR_LAST {
-            self.writer.write_bool(false, &SINGLE_REF_CDF[ctx][p]);
+            self.writer
+                .write_bool(false, &mut self.cdfs.single_ref[ctx][p]);
         }
     }
 
@@ -585,17 +606,20 @@ impl Av1Backend {
     /// (AV1 §5.11.23 `inter_block_mode_info`); returns the mode used.
     fn write_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv) -> InterMode {
         let mode = inter_mode_for(stack, mv);
-        let w = &mut self.writer;
-        w.write_bool(mode != InterMode::New, &NEWMV_CDF[stack.new_mv_context()]);
+        let (w, cdfs) = (&mut self.writer, &mut self.cdfs);
+        w.write_bool(
+            mode != InterMode::New,
+            &mut cdfs.new_mv[stack.new_mv_context()],
+        );
         if mode != InterMode::New {
             w.write_bool(
                 mode != InterMode::Global,
-                &ZEROMV_CDF[stack.zero_mv_context()],
+                &mut cdfs.zero_mv[stack.zero_mv_context()],
             );
             if mode != InterMode::Global {
                 w.write_bool(
                     mode != InterMode::Nearest,
-                    &REFMV_CDF[stack.ref_mv_context()],
+                    &mut cdfs.ref_mv[stack.ref_mv_context()],
                 );
             }
         }
@@ -603,15 +627,15 @@ impl Av1Backend {
         // NEWMV, 1 for NEARMV), so every coded drl_mode is 0.
         match mode {
             InterMode::New if stack.count > 1 => {
-                w.write_bool(false, &DRL_CDF[stack.drl_context(0)]);
+                w.write_bool(false, &mut cdfs.drl[stack.drl_context(0)]);
             }
             InterMode::Near if stack.count > 2 => {
-                w.write_bool(false, &DRL_CDF[stack.drl_context(1)]);
+                w.write_bool(false, &mut cdfs.drl[stack.drl_context(1)]);
             }
             _ => {}
         }
         if mode == InterMode::New {
-            write_mv_diff(w, mv, stack.vector(0));
+            cdfs.mv.write(w, mv, stack.vector(0));
         }
         mode
     }
@@ -640,7 +664,7 @@ impl Av1Backend {
     /// How the `partition` symbol (AV1 §5.11.4) of a square node is coded,
     /// including the reduced forms used where the frame edge cuts the node
     /// (libaom `write_partition`). `partition` must be valid for the node.
-    fn partition_symbol(&self, node: &Block, partition: Partition) -> PartitionSymbol<'static> {
+    fn partition_symbol(&self, node: &Block, partition: Partition) -> PartitionSymbol {
         let size_log2_mi = node.log2_size - MI_LOG2 as u8;
         let (mi_row, mi_col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
         let half = 1usize << (size_log2_mi - 1);
@@ -650,10 +674,11 @@ impl Av1Backend {
         let above = mi_row > 0 && self.mode_info.at(mi_row - 1, mi_col).size_log2_mi < size_log2_mi;
         let left = mi_col > 0 && self.mode_info.at(mi_row, mi_col - 1).size_log2_mi < size_log2_mi;
         let bsl = usize::from(node.log2_size - MIN_BLOCK_LOG2);
-        let cdf = &PARTITION_CDF[bsl * 4 + usize::from(left) * 2 + usize::from(above)];
+        let ctx = bsl * 4 + usize::from(left) * 2 + usize::from(above);
+        let cdf = &self.cdfs.partition[ctx].icdf;
         match (has_rows, has_cols) {
             (true, true) => PartitionSymbol::Full {
-                cdf,
+                ctx,
                 nsyms: if node.log2_size == MIN_BLOCK_LOG2 {
                     4
                 } else {
@@ -680,11 +705,13 @@ impl Av1Backend {
 
     fn write_partition_symbol(&mut self, node: &Block, partition: Partition) {
         match self.partition_symbol(node, partition) {
-            PartitionSymbol::Full { cdf, nsyms } => {
-                self.writer.write_symbol(partition as usize, cdf, nsyms);
+            PartitionSymbol::Full { ctx, nsyms } => {
+                self.writer
+                    .write_symbol(partition as usize, &mut self.cdfs.partition[ctx], nsyms);
             }
-            PartitionSymbol::Binary(cdf) => {
-                self.writer.write_bool(partition == Partition::Split, &cdf);
+            PartitionSymbol::Binary(icdf) => {
+                self.writer
+                    .write_fixed(usize::from(partition == Partition::Split), &icdf, 2);
             }
             PartitionSymbol::Implied => {}
         }
@@ -692,10 +719,11 @@ impl Av1Backend {
 }
 
 /// How one `partition` symbol is coded.
-enum PartitionSymbol<'a> {
-    /// The full partition alphabet.
-    Full { cdf: &'a [u16], nsyms: usize },
-    /// `split_or_horz` / `split_or_vert` with a gathered binary CDF.
+enum PartitionSymbol {
+    /// The full partition alphabet, with partition CDF `ctx`.
+    Full { ctx: usize, nsyms: usize },
+    /// `split_or_horz` / `split_or_vert` with a gathered binary CDF, which
+    /// is not adapted (AV1 §8.3.2).
     Binary([u16; 2]),
     /// Nothing coded: the split is implied by the frame edge.
     Implied,
@@ -714,7 +742,7 @@ fn scaled_qindex(base_q_idx: u32, scale: f64) -> u32 {
 }
 
 /// `single_ref_p1`, `single_ref_p3`, `single_ref_p4`: the three binary
-/// choices that select `LAST_FRAME`, as indices into `SINGLE_REF_CDF[ctx]`.
+/// choices that select `LAST_FRAME`, as indices into `single_ref[ctx]`.
 const SINGLE_REF_SYMBOLS_FOR_LAST: [usize; 3] = [0, 2, 3];
 
 /// Which signalling denotes `mv`, cheapest first.
@@ -731,42 +759,34 @@ fn inter_mode_for(stack: &MvStack, mv: Av1Mv) -> InterMode {
 }
 
 /// Bits of the inter mode, `drl_mode` and vector difference for `mv`.
-fn inter_mode_bits(stack: &MvStack, mv: Av1Mv) -> f32 {
+fn inter_mode_bits(cdfs: &CdfContext, stack: &MvStack, mv: Av1Mv) -> f32 {
     let mode = inter_mode_for(stack, mv);
-    let mut bits = symbol_bits(
-        &NEWMV_CDF[stack.new_mv_context()],
-        usize::from(mode != InterMode::New),
-    );
+    let mut bits = cdfs.new_mv[stack.new_mv_context()].bits(usize::from(mode != InterMode::New));
     if mode != InterMode::New {
-        bits += symbol_bits(
-            &ZEROMV_CDF[stack.zero_mv_context()],
-            usize::from(mode != InterMode::Global),
-        );
+        bits += cdfs.zero_mv[stack.zero_mv_context()].bits(usize::from(mode != InterMode::Global));
         if mode != InterMode::Global {
-            bits += symbol_bits(
-                &REFMV_CDF[stack.ref_mv_context()],
-                usize::from(mode != InterMode::Nearest),
-            );
+            bits +=
+                cdfs.ref_mv[stack.ref_mv_context()].bits(usize::from(mode != InterMode::Nearest));
         }
     }
     match mode {
         InterMode::New => {
             if stack.count > 1 {
-                bits += symbol_bits(&DRL_CDF[stack.drl_context(0)], 0);
+                bits += cdfs.drl[stack.drl_context(0)].bits(0);
             }
-            bits + mv_diff_bits(mv, stack.vector(0))
+            bits + cdfs.mv.bits(mv, stack.vector(0))
         }
-        InterMode::Near if stack.count > 2 => bits + symbol_bits(&DRL_CDF[stack.drl_context(1)], 0),
+        InterMode::Near if stack.count > 2 => bits + cdfs.drl[stack.drl_context(1)].bits(0),
         _ => bits,
     }
 }
 
 /// Bits of the `LAST_FRAME` reference choice.
-fn ref_frame_bits(above: Option<ModeInfo>, left: Option<ModeInfo>) -> f32 {
+fn ref_frame_bits(cdfs: &CdfContext, above: Option<ModeInfo>, left: Option<ModeInfo>) -> f32 {
     let ctx = single_ref_context(above, left);
     SINGLE_REF_SYMBOLS_FOR_LAST
         .iter()
-        .map(|&p| symbol_bits(&SINGLE_REF_CDF[ctx][p], 0))
+        .map(|&p| cdfs.single_ref[ctx][p].bits(0))
         .sum()
 }
 

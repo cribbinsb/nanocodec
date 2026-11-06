@@ -5,9 +5,11 @@
 //! window, output bytes buffered with their carry bit ("precarry") and the
 //! carries resolved once in [`SymbolWriter::finish`].
 //!
-//! CDFs are in libaom's inverse convention (`32768 - cdf`, last entry 0),
-//! which is how `tables::generated` stores them. Adaptation is never needed:
-//! our frames set `disable_cdf_update = 1`.
+//! CDFs are in libaom's inverse convention (`32768 - cdf`, last entry 0).
+//! Symbols coded with a [`Cdf`] adapt it afterwards (`disable_cdf_update =
+//! 0`); booleans and literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
+
+use crate::cdf::Cdf;
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
 const PROB_TOP: u32 = 1 << 15;
@@ -49,9 +51,21 @@ impl SymbolWriter {
         }
     }
 
-    /// Code symbol `s` from an alphabet of `nsyms` symbols with inverse CDF
-    /// `icdf` (the inverse of AV1 §8.2.6 `read_symbol`).
-    pub fn write_symbol(&mut self, s: usize, icdf: &[u16], nsyms: usize) {
+    /// Code symbol `s` from an alphabet of `nsyms` symbols with `cdf`, then
+    /// adapt the CDF (the inverse of AV1 §8.2.6 `read_symbol`).
+    pub fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize) {
+        self.write_fixed(s, &cdf.icdf, nsyms);
+        cdf.adapt(s, nsyms);
+    }
+
+    /// Code a binary symbol with `cdf`, then adapt it.
+    pub fn write_bool(&mut self, bit: bool, cdf: &mut Cdf<2>) {
+        self.write_symbol(usize::from(bit), cdf, 2);
+    }
+
+    /// Code symbol `s` with a CDF that does not adapt: one derived for this
+    /// symbol only (`split_or_horz` / `split_or_vert`, AV1 §8.3.2).
+    pub fn write_fixed(&mut self, s: usize, icdf: &[u16], nsyms: usize) {
         debug_assert!(s < nsyms && nsyms <= icdf.len());
         debug_assert_eq!(icdf[nsyms - 1], 0, "CDF not terminated");
         let fl = if s > 0 {
@@ -72,11 +86,6 @@ impl SymbolWriter {
             (self.low, r - (scaled(fh) + MIN_PROB * (last - s32)))
         };
         self.normalize(low, rng);
-    }
-
-    /// Code a boolean with a 2-entry inverse CDF.
-    pub fn write_bool(&mut self, bit: bool, icdf: &[u16]) {
-        self.write_symbol(usize::from(bit), icdf, 2);
     }
 
     /// Code one equiprobable bit: AV1 `L(1)` (§4.10.2, `read_literal`).
@@ -173,7 +182,7 @@ mod tests {
         let icdf = [24576u16, 16384, 8192, 0];
         let mut w = SymbolWriter::new();
         for i in 0..100_000usize {
-            w.write_symbol(i % 4, &icdf, 4);
+            w.write_fixed(i % 4, &icdf, 4);
             w.write_literal_bit(i % 3 == 0);
         }
         let out = w.finish();

@@ -15,6 +15,7 @@
 //! - `mvcoding`: motion-vector difference coding and its bit cost;
 //! - `inter`: motion-compensated prediction;
 //! - `cdef`: the CDEF loop filter and its strength choice;
+//! - `cdf`: adaptive CDFs and the per-frame CDF context;
 //! - `coeff`: coefficient coding and its contexts;
 //! - `range_coder`: the symbol (range) encoder;
 //! - `transform`, `quant`, `predict`: the signal path;
@@ -28,6 +29,7 @@
 
 mod backend;
 mod cdef;
+mod cdf;
 mod coeff;
 mod dct_large;
 mod inter;

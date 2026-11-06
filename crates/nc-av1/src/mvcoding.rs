@@ -9,15 +9,16 @@
 //!
 //! The default CDFs are libaom's `default_nmv_context`, written out here in
 //! the inverse convention used by [`crate::range_coder`] (32768 − cdf). Both
-//! components share the same defaults.
+//! components start from the same defaults and then adapt separately.
 
+use crate::cdf::{Cdf, FromDefaults, ResetCounters};
 use crate::modeinfo::Av1Mv;
 use crate::range_coder::SymbolWriter;
 
 /// `mv_joint` inverse CDF: which components are non-zero.
-const JOINT_CDF: [u16; 4] = [28672, 21504, 13440, 0];
+const JOINT_CDF: [u16; MV_JOINTS] = [28672, 21504, 13440, 0];
 /// `mv_class` inverse CDF (11 classes).
-const CLASS_CDF: [u16; 11] = [4096, 1792, 910, 448, 217, 112, 28, 11, 6, 1, 0];
+const CLASS_CDF: [u16; MV_CLASSES] = [4096, 1792, 910, 448, 217, 112, 28, 11, 6, 1, 0];
 /// `mv_class0_bit` inverse CDF.
 const CLASS0_CDF: [u16; 2] = [5120, 0];
 /// `mv_bit[i]` inverse CDFs (classes above 0).
@@ -34,9 +35,9 @@ const BITS_CDF: [[u16; 2]; 10] = [
     [2048, 0],
 ];
 /// `mv_class0_fr[class0_bit]` inverse CDFs.
-const CLASS0_FR_CDF: [[u16; 4]; 2] = [[16384, 8192, 6144, 0], [20480, 11520, 8640, 0]];
+const CLASS0_FR_CDF: [[u16; MV_FR_SYMBOLS]; 2] = [[16384, 8192, 6144, 0], [20480, 11520, 8640, 0]];
 /// `mv_fr` inverse CDF (classes above 0).
-const FR_CDF: [u16; 4] = [24576, 15360, 11520, 0];
+const FR_CDF: [u16; MV_FR_SYMBOLS] = [24576, 15360, 11520, 0];
 /// `mv_sign` inverse CDF.
 const SIGN_CDF: [u16; 2] = [16384, 0];
 
@@ -44,8 +45,70 @@ const SIGN_CDF: [u16; 2] = [16384, 0];
 const CLASS0_SIZE: i32 = 2;
 /// Magnitudes from `CLASS0_SIZE << 12` (1/8 units) up are all class 10.
 const MV_CLASS_10: u32 = 10;
-/// Probability scale of the CDFs.
-const PROB_TOP: f32 = 32768.0;
+/// Number of classes, and of `mv_class` symbols.
+const MV_CLASSES: usize = 11;
+/// Symbols of `mv_joint`, `mv_class0_fr` and `mv_fr`.
+const MV_JOINTS: usize = 4;
+const MV_FR_SYMBOLS: usize = 4;
+
+/// The CDFs of one vector component (AV1 `MvClassCdf[MvCtx][comp]` etc.).
+#[derive(Debug, Clone)]
+struct ComponentCdfs {
+    sign: Cdf<2>,
+    class: Cdf<MV_CLASSES>,
+    class0: Cdf<2>,
+    bits: [Cdf<2>; 10],
+    class0_fr: [Cdf<MV_FR_SYMBOLS>; 2],
+    fr: Cdf<MV_FR_SYMBOLS>,
+}
+
+impl Default for ComponentCdfs {
+    fn default() -> Self {
+        Self {
+            sign: SIGN_CDF.cdfs(),
+            class: CLASS_CDF.cdfs(),
+            class0: CLASS0_CDF.cdfs(),
+            bits: BITS_CDF.cdfs(),
+            class0_fr: CLASS0_FR_CDF.cdfs(),
+            fr: FR_CDF.cdfs(),
+        }
+    }
+}
+
+impl ResetCounters for ComponentCdfs {
+    fn reset_counters(&mut self) {
+        self.sign.reset_counters();
+        self.class.reset_counters();
+        self.class0.reset_counters();
+        self.bits.reset_counters();
+        self.class0_fr.reset_counters();
+        self.fr.reset_counters();
+    }
+}
+
+/// Motion-vector difference CDFs for `MvCtx` 0: the joint, and each
+/// component (row first, AV1 §5.11.32).
+#[derive(Debug, Clone)]
+pub struct MvCdfs {
+    joint: Cdf<MV_JOINTS>,
+    components: [ComponentCdfs; 2],
+}
+
+impl Default for MvCdfs {
+    fn default() -> Self {
+        Self {
+            joint: JOINT_CDF.cdfs(),
+            components: [ComponentCdfs::default(), ComponentCdfs::default()],
+        }
+    }
+}
+
+impl ResetCounters for MvCdfs {
+    fn reset_counters(&mut self) {
+        self.joint.reset_counters();
+        self.components.reset_counters();
+    }
+}
 
 /// Which components of a difference are non-zero (AV1 `MvJoint`).
 fn joint(diff: Av1Mv) -> usize {
@@ -93,72 +156,74 @@ impl ComponentSymbols {
     }
 }
 
-/// Code `mv - pred` (AV1 `read_mv` with `MvCtx` 0).
-pub fn write_mv_diff(w: &mut SymbolWriter, mv: Av1Mv, pred: Av1Mv) {
-    let diff = Av1Mv {
-        row: mv.row - pred.row,
-        col: mv.col - pred.col,
-    };
-    w.write_symbol(joint(diff), &JOINT_CDF, 4);
-    for comp in [diff.row, diff.col] {
-        if comp != 0 {
-            write_component(w, comp);
-        }
-    }
-}
-
-fn write_component(w: &mut SymbolWriter, comp: i32) {
-    let s = ComponentSymbols::of(comp);
-    w.write_bool(s.sign, &SIGN_CDF);
-    w.write_symbol(s.class as usize, &CLASS_CDF, CLASS_CDF.len());
-    if s.class == 0 {
-        w.write_bool(s.int_part != 0, &CLASS0_CDF);
-        w.write_symbol(s.fr, &CLASS0_FR_CDF[s.int_part as usize], 4);
-    } else {
-        for i in 0..s.class {
-            w.write_bool((s.int_part >> i) & 1 != 0, &BITS_CDF[i as usize]);
-        }
-        w.write_symbol(s.fr, &FR_CDF, 4);
-    }
-}
-
-/// Cost in bits of coding `mv - pred` with the default CDFs.
-#[must_use]
-pub fn mv_diff_bits(mv: Av1Mv, pred: Av1Mv) -> f32 {
-    let diff = Av1Mv {
-        row: mv.row - pred.row,
-        col: mv.col - pred.col,
-    };
-    let mut bits = symbol_bits(&JOINT_CDF, joint(diff));
-    for comp in [diff.row, diff.col] {
-        if comp != 0 {
-            let s = ComponentSymbols::of(comp);
-            bits += symbol_bits(&SIGN_CDF, usize::from(s.sign));
-            bits += symbol_bits(&CLASS_CDF, s.class as usize);
-            if s.class == 0 {
-                bits += symbol_bits(&CLASS0_CDF, s.int_part as usize);
-                bits += symbol_bits(&CLASS0_FR_CDF[s.int_part as usize], s.fr);
-            } else {
-                for i in 0..s.class {
-                    bits += symbol_bits(&BITS_CDF[i as usize], ((s.int_part >> i) & 1) as usize);
-                }
-                bits += symbol_bits(&FR_CDF, s.fr);
+impl MvCdfs {
+    /// Code `mv - pred` (AV1 `read_mv` with `MvCtx` 0).
+    pub fn write(&mut self, w: &mut SymbolWriter, mv: Av1Mv, pred: Av1Mv) {
+        let diff = difference(mv, pred);
+        w.write_symbol(joint(diff), &mut self.joint, MV_JOINTS);
+        for (cdfs, comp) in self.components.iter_mut().zip([diff.row, diff.col]) {
+            if comp != 0 {
+                cdfs.write(w, comp);
             }
         }
     }
-    bits
+
+    /// Cost in bits of coding `mv - pred` with the CDFs as they stand.
+    #[must_use]
+    pub fn bits(&self, mv: Av1Mv, pred: Av1Mv) -> f32 {
+        let diff = difference(mv, pred);
+        let mut bits = self.joint.bits(joint(diff));
+        for (cdfs, comp) in self.components.iter().zip([diff.row, diff.col]) {
+            if comp != 0 {
+                bits += cdfs.bits(comp);
+            }
+        }
+        bits
+    }
 }
 
-/// Cost in bits of symbol `s` under inverse CDF `icdf`.
-#[must_use]
-pub fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
-    let high = if s == 0 {
-        PROB_TOP
-    } else {
-        f32::from(icdf[s - 1])
-    };
-    let p = (high - f32::from(icdf[s])) / PROB_TOP;
-    -p.max(1.0 / PROB_TOP).log2()
+fn difference(mv: Av1Mv, pred: Av1Mv) -> Av1Mv {
+    Av1Mv {
+        row: mv.row - pred.row,
+        col: mv.col - pred.col,
+    }
+}
+
+impl ComponentCdfs {
+    /// `read_mv_component` (AV1 §5.11.33) for a non-zero component.
+    fn write(&mut self, w: &mut SymbolWriter, comp: i32) {
+        let s = ComponentSymbols::of(comp);
+        w.write_bool(s.sign, &mut self.sign);
+        w.write_symbol(s.class as usize, &mut self.class, MV_CLASSES);
+        if s.class == 0 {
+            w.write_bool(s.int_part != 0, &mut self.class0);
+            w.write_symbol(
+                s.fr,
+                &mut self.class0_fr[s.int_part as usize],
+                MV_FR_SYMBOLS,
+            );
+        } else {
+            for (i, cdf) in self.bits[..s.class as usize].iter_mut().enumerate() {
+                w.write_bool((s.int_part >> i) & 1 != 0, cdf);
+            }
+            w.write_symbol(s.fr, &mut self.fr, MV_FR_SYMBOLS);
+        }
+    }
+
+    fn bits(&self, comp: i32) -> f32 {
+        let s = ComponentSymbols::of(comp);
+        let mut bits = self.sign.bits(usize::from(s.sign)) + self.class.bits(s.class as usize);
+        if s.class == 0 {
+            bits += self.class0.bits(s.int_part as usize);
+            bits += self.class0_fr[s.int_part as usize].bits(s.fr);
+        } else {
+            for (i, cdf) in self.bits[..s.class as usize].iter().enumerate() {
+                bits += cdf.bits(((s.int_part >> i) & 1) as usize);
+            }
+            bits += self.fr.bits(s.fr);
+        }
+        bits
+    }
 }
 
 #[cfg(test)]
@@ -184,8 +249,9 @@ mod tests {
 
     #[test]
     fn longer_differences_cost_more() {
-        let small = mv_diff_bits(Av1Mv { row: 0, col: 8 }, Av1Mv::ZERO);
-        let large = mv_diff_bits(
+        let cdfs = MvCdfs::default();
+        let small = cdfs.bits(Av1Mv { row: 0, col: 8 }, Av1Mv::ZERO);
+        let large = cdfs.bits(
             Av1Mv {
                 row: 256,
                 col: -512,

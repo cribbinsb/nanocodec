@@ -107,8 +107,9 @@ pub enum FrameKind {
 
 /// Reference slot every inter frame reads and refreshes.
 const LAST_SLOT_REFRESH: u32 = 0b0000_0001;
-/// `PRIMARY_REF_NONE`: start from the default CDFs every frame.
-const PRIMARY_REF_NONE: u32 = 7;
+/// `primary_ref_frame` of inter frames: `LAST_FRAME − LAST_FRAME`, so
+/// they load the CDFs saved with reference slot 0 (AV1 §5.9.2 `load_cdfs`).
+const PRIMARY_REF_LAST: u32 = 0;
 /// `REFS_PER_FRAME`: `LAST_FRAME` .. `ALTREF_FRAME`.
 const REFS_PER_FRAME: usize = 7;
 /// `EIGHTTAP` (regular) interpolation filter.
@@ -139,17 +140,17 @@ impl FrameHeader {
         w.put_bit(true); // show_frame
         // showable_frame: not coded for shown frames.
         if inter {
-            // Implied (1) for shown key frames. Inter frames stay predictable:
-            // the decoder follows the reference list and default CDFs.
+            // Implied (1) for shown key frames; inter frames need 0 to load
+            // their reference's CDFs.
             w.put_bit(false); // error_resilient_mode
         }
-        w.put_bit(true); // disable_cdf_update: we never adapt CDFs
+        w.put_bit(false); // disable_cdf_update: CDFs adapt within the tile
         // allow_screen_content_tools = seq_force_screen_content_tools (0): not
         // coded, so force_integer_mv = 0 is not coded either.
         w.put_bit(false); // frame_size_override_flag
         // order_hint: OrderHintBits = 0.
         if inter {
-            w.put_bits(PRIMARY_REF_NONE, 3); // primary_ref_frame
+            w.put_bits(PRIMARY_REF_LAST, 3); // primary_ref_frame
             w.put_bits(LAST_SLOT_REFRESH, 8); // refresh_frame_flags
             // frame_refs_short_signaling: not coded without order hints.
             for _ in 0..REFS_PER_FRAME {
@@ -169,7 +170,8 @@ impl FrameHeader {
             w.put_bit(false); // render_and_frame_size_different
             // allow_intrabc: not coded without screen content tools.
         }
-        // disable_frame_end_update_cdf = 1 implied by disable_cdf_update.
+        // The tile's final CDFs are saved with the frame for the next one.
+        w.put_bit(false); // disable_frame_end_update_cdf
         self.write_tile_info(w);
         // quantization_params()
         w.put_bits(self.base_q_idx, 8); // base_q_idx
