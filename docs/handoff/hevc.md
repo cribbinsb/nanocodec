@@ -194,6 +194,14 @@ Every non-default combination tried is bit-exact with HM and ffmpeg.
 
 ## Next steps
 
+0. **(From the perceptual round)**
+   - **H.264 dead zone:** `H264Quantizer` uses 1/6-step inter rounding (wider than HEVC's new
+     128/512 ≈ 1/4). The same texture loss likely costs H.264 VMAF-NEG. Try 1/4–1/3 inter
+     rounding plus an equivalent of `shave_gap`, measured with `tools/dev/fastbd.py` (both
+     metrics, `FASTBD_FRAMES=150` to screen).
+   - **HEVC bodycam/low-light VMAF-NEG** (+29% / +22% vs SVT): try luma SAO λ×2, a
+     noise/energy-aware dead zone, and the tuner over the new `hevc.*` params.
+
 1. **Low-light** (+12–20% vs SVT) and **bodycam VMAF-NEG** (+33–50%): AMVP/merge search beyond
    the engine's vector, RDOQ-lite, chroma-specific handling; check per-frame data first.
 2. **Speed (~2.3–3.3× openh264):**
