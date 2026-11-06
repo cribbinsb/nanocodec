@@ -1,0 +1,218 @@
+//! Macroblock motion partitioning: whether an inter macroblock keeps the
+//! engine's single 16x16 vector or splits into 16x8, 8x16 or four 8x8
+//! partitions (H.264 Table 7-13, `P_8x8` with `P_L0_8x8` only).
+//!
+//! The engine decides per macroblock; the motion search's 8x8 vectors
+//! (`CodecBackend::sub_block_motion`) say where the motion inside it is not
+//! uniform. Where it is (all four within one sample of the 16x16 vector)
+//! the macroblock stays 16x16 at no cost. Otherwise each 8x8 quadrant picks
+//! the better of the 16x16 vector and its own search vector, refined to
+//! quarter samples; 16x8 and 8x16 halves pick among their quadrants'
+//! vectors. The shapes are ranked by luma SATD plus `lambda` (SATD units
+//! per bit) times estimated vector and mode bits.
+
+use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::{BlockSize, Dsp};
+use nc_encoder::Mv;
+
+use crate::mbinfo::MbPartition;
+use crate::mc::predict_luma;
+
+/// Search vectors this close (quarter samples, per component) to the 16x16
+/// vector mean the motion inside the macroblock is uniform.
+const UNIFORM_MOTION_QPEL: i16 = 4;
+/// Estimated `mb_type` (+ `sub_mb_type`) bits per shape.
+const SHAPE_BITS: [f32; 4] = [1.0, 10.0, 10.0, 20.0];
+/// Quarter-sample refinement steps around a quadrant's best vector: a cross
+/// at half then quarter sample.
+const REFINE_STEPS: [i16; 2] = [2, 1];
+/// Splitting is only considered when the 16x16 prediction's SATD per
+/// sample exceeds this.
+const SPLIT_GATE_SATD_PER_SAMPLE: f32 = 24.0;
+
+/// Estimated bits of one `mvd` component (UEG3 binarization with sign).
+pub fn mvd_bits(d: i32) -> f32 {
+    let a = d.unsigned_abs();
+    if a == 0 {
+        return 1.0;
+    }
+    let prefix = a.min(9) as f32 + if a < 9 { 1.0 } else { 0.0 };
+    let suffix = if a >= 9 {
+        2.0 * ((a - 9) / 8 + 1).ilog2() as f32 + 4.0
+    } else {
+        0.0
+    };
+    prefix + suffix + 1.0 // sign
+}
+
+/// Bits of vector `mv` predicted by `pred`.
+fn vector_bits(mv: Mv, pred: Mv) -> f32 {
+    mvd_bits(i32::from(mv.x) - i32::from(pred.x)) + mvd_bits(i32::from(mv.y) - i32::from(pred.y))
+}
+
+/// Luma SATD of a quadrant at a given vector, each computed at most once.
+struct QuadrantCosts<'a> {
+    dsp: &'a Dsp,
+    source: &'a Picture,
+    reference: &'a Picture,
+    origin: (usize, usize),
+    /// `(quadrant, vector, SATD)` of every evaluation so far (a few dozen at
+    /// most, so a linear scan beats hashing).
+    cache: Vec<(usize, Mv, u32)>,
+}
+
+impl QuadrantCosts<'_> {
+    /// SATD of quadrant `q` predicted with `mv`.
+    fn satd(&mut self, q: usize, mv: Mv) -> u32 {
+        if let Some(&(_, _, cost)) = self.cache.iter().find(|&&(cq, v, _)| cq == q && v == mv) {
+            return cost;
+        }
+        let block8 = BlockSize::new(8, 8).expect("8x8 is a kernel size");
+        let (qx, qy) = (self.origin.0 + 8 * (q % 2), self.origin.1 + 8 * (q / 2));
+        let mut pred = [0u8; 64];
+        predict_luma(
+            self.dsp,
+            self.reference.plane(PlaneIndex::Y),
+            (qx, qy),
+            8,
+            mv,
+            &mut pred,
+        );
+        let src = self
+            .source
+            .plane(PlaneIndex::Y)
+            .region(qx as isize, qy as isize, 8, 8)
+            .expect("quadrant inside the picture");
+        let pred = PlaneView::new(&pred, 8, 8, 8).expect("prediction covers the quadrant");
+        let cost = self.dsp.satd(block8, &src, &pred);
+        self.cache.push((q, mv, cost));
+        cost
+    }
+
+    /// SATD of a set of quadrants predicted with `mv`.
+    fn satd_of(&mut self, quadrants: &[usize], mv: Mv) -> f32 {
+        quadrants.iter().map(|&q| self.satd(q, mv) as f32).sum()
+    }
+}
+
+/// Choose the partitioning of the inter macroblock at `origin` whose
+/// engine-chosen vector is `mv16`, given the search vectors of its four
+/// quadrants (`sub_vectors`, raster) and the 16x16 predicted vector `pred`.
+/// Returns the shape and the vector of each quadrant.
+pub fn choose_partition(
+    dsp: &Dsp,
+    source: &Picture,
+    reference: &Picture,
+    origin: (usize, usize),
+    (mv16, luma16): (Mv, &[u8; 256]),
+    sub_vectors: &[Mv; 4],
+    pred: Mv,
+    lambda: f32,
+) -> (MbPartition, [Mv; 4]) {
+    let unsplit = (MbPartition::P16x16, [mv16; 4]);
+    let uniform = sub_vectors.iter().all(|v| {
+        (v.x - mv16.x).abs() <= UNIFORM_MOTION_QPEL && (v.y - mv16.y).abs() <= UNIFORM_MOTION_QPEL
+    });
+    if uniform {
+        return unsplit;
+    }
+    // The 16x16 prediction already exists: its quadrant SATDs seed the cache
+    // and gate the search (a well-predicted macroblock gains nothing from
+    // splitting).
+    let block8 = BlockSize::new(8, 8).expect("8x8 is a kernel size");
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(origin.0 as isize, origin.1 as isize, 16, 16)
+        .expect("macroblock inside the picture");
+    let pred16 = PlaneView::new(luma16, 16, 16, 16).expect("prediction covers the macroblock");
+    let mut cache = Vec::with_capacity(48);
+    let mut total16 = 0;
+    for q in 0..4 {
+        let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
+        let cost = dsp.satd(
+            block8,
+            &src.sub_view(qx, qy, 8, 8)
+                .expect("quadrant inside the macroblock"),
+            &pred16
+                .sub_view(qx, qy, 8, 8)
+                .expect("quadrant inside the macroblock"),
+        );
+        total16 += cost;
+        cache.push((q, mv16, cost));
+    }
+    if (total16 as f32) < SPLIT_GATE_SATD_PER_SAMPLE * 256.0 {
+        return unsplit;
+    }
+    let mut costs = QuadrantCosts {
+        dsp,
+        source,
+        reference,
+        origin,
+        cache,
+    };
+    let cost_of = |costs: &mut QuadrantCosts<'_>, quadrants: &[usize], mv: Mv| {
+        costs.satd_of(quadrants, mv) + lambda * vector_bits(mv, pred)
+    };
+
+    // Best vector of each quadrant: 16x16 or own search vector, refined.
+    let best: [(Mv, f32); 4] = core::array::from_fn(|q| {
+        let mut best = [mv16, sub_vectors[q]]
+            .into_iter()
+            .map(|mv| (mv, cost_of(&mut costs, &[q], mv)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("two candidates");
+        for step in REFINE_STEPS {
+            let centre = best.0;
+            for (dx, dy) in [(step, 0), (-step, 0), (0, step), (0, -step)] {
+                let mv = Mv {
+                    x: centre.x + dx,
+                    y: centre.y + dy,
+                };
+                let cost = cost_of(&mut costs, &[q], mv);
+                if cost < best.1 {
+                    best = (mv, cost);
+                }
+            }
+        }
+        best
+    });
+
+    let shape_cost = |shape: MbPartition| lambda * SHAPE_BITS[shape as usize];
+    let mut options: Vec<(MbPartition, [Mv; 4], f32)> = Vec::with_capacity(4);
+    options.push((
+        MbPartition::P16x16,
+        [mv16; 4],
+        cost_of(&mut costs, &[0, 1, 2, 3], mv16) + shape_cost(MbPartition::P16x16),
+    ));
+    options.push((
+        MbPartition::P8x8,
+        best.map(|(mv, _)| mv),
+        best.iter().map(|&(_, c)| c).sum::<f32>() + shape_cost(MbPartition::P8x8),
+    ));
+    for shape in [MbPartition::P16x8, MbPartition::P8x16] {
+        let halves: [[usize; 2]; 2] = if shape == MbPartition::P16x8 {
+            [[0, 1], [2, 3]]
+        } else {
+            [[0, 2], [1, 3]]
+        };
+        let mut mvs = [mv16; 4];
+        let mut total = shape_cost(shape);
+        for half in halves {
+            let (mv, cost) = [mv16, best[half[0]].0, best[half[1]].0]
+                .into_iter()
+                .map(|mv| (mv, cost_of(&mut costs, &half, mv)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("three candidates");
+            for q in half {
+                mvs[q] = mv;
+            }
+            total += cost;
+        }
+        options.push((shape, mvs, total));
+    }
+    let (shape, mvs, _) = options
+        .into_iter()
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .expect("four options");
+    (shape, mvs)
+}

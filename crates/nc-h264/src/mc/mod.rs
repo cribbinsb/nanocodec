@@ -73,6 +73,51 @@ pub fn predict_chroma_8x8(
     );
 }
 
+/// Predict the `size` x `size` luma block (`size` 8 or 16) at `(x, y)` of
+/// `reference` displaced by `mv` (quarter samples), into `out` (raster,
+/// stride `size`).
+pub fn predict_luma(
+    dsp: &Dsp,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    size: usize,
+    mv: Mv,
+    out: &mut [u8],
+) {
+    predict(
+        dsp,
+        Filter::H264Luma,
+        size,
+        LUMA_FRAC_BITS,
+        reference,
+        (x, y),
+        mv,
+        out,
+    );
+}
+
+/// Predict the `size` x `size` chroma block (`size` 4 or 8) at chroma
+/// position `(x, y)` with the luma vector `mv`, into `out` (raster).
+pub fn predict_chroma(
+    dsp: &Dsp,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    size: usize,
+    mv: Mv,
+    out: &mut [u8],
+) {
+    predict(
+        dsp,
+        Filter::H264Chroma,
+        size,
+        CHROMA_FRAC_BITS,
+        reference,
+        (x, y),
+        mv,
+        out,
+    );
+}
+
 /// One square `size` prediction with `filter`; `frac_bits` fractional bits
 /// in each vector component.
 fn predict(

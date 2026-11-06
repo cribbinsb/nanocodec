@@ -8,6 +8,8 @@
 //! The engine walks 16x16 "superblocks", which are exactly the macroblocks in
 //! raster (= decoding) order.
 
+use core::cell::Cell;
+
 use nc_common::Picture;
 use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
@@ -18,17 +20,19 @@ use nc_encoder::{
 
 use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
-use crate::intra4x4::code_intra_4x4;
+use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
-    MbQuantizers, ResidualKind, choose_inter_transform, intra_4x4_residual, predict_inter,
+    IntraModes, MbQuantizers, Prediction, ProvenZero, Residual, ResidualKind,
+    choose_inter_transform, inter_residual_proven_zero, intra_4x4_residual, predict_inter,
     predict_intra, reconstruct_macroblock, transform_macroblock, write_prediction,
 };
-use crate::mbinfo::{MbInfo, Neighbours};
+use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mvpred::{predict_mv, skip_mv};
 use crate::params::{
     MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
     sequence_parameter_set,
 };
+use crate::partition::{choose_partition, mvd_bits};
 use crate::syntax::{CodedMb, write_macroblock};
 
 /// Macroblock size.
@@ -83,11 +87,131 @@ pub struct H264Backend {
     idr_pic_id: u32,
     cabac: Option<CabacEncoder>,
     access_unit: Vec<u8>,
+    /// The motion search's 8x8 vectors of the macroblock about to be coded
+    /// (`sub_block_motion`).
+    sub_vectors: Option<[Mv; 4]>,
+    /// Predicted vectors of the macroblock being decided, by `(col, row)`;
+    /// cleared when a macroblock is coded (its neighbours' state changes).
+    predicted: Cell<Option<((usize, usize), PredictedVectors)>>,
+}
+
+/// The vectors a macroblock can signal most cheaply.
+#[derive(Debug, Clone, Copy)]
+struct PredictedVectors {
+    /// The `P_Skip` vector.
+    skip: Mv,
+    /// The 16x16 predicted vector.
+    mvp: Mv,
+}
+
+/// How a macroblock is going to be predicted.
+// One short-lived value per macroblock on the stack; boxing the large
+// Intra_4x4 variant would only add a heap allocation per intra macroblock.
+#[allow(clippy::large_enum_variant)]
+enum MbChoice {
+    Intra16x16(IntraModes),
+    Intra4x4 {
+        modes: IntraModes,
+        i4: Intra4x4Result,
+    },
+    Inter {
+        partition: MbPartition,
+        mvs: [Mv; 4],
+    },
+}
+
+/// The predicted vector of a 16x16 partition.
+fn predict_16x16(nb: &Neighbours<'_>) -> Mv {
+    predict_mv(nb, &[None; 4], MbPartition::P16x16, 0)
 }
 
 impl H264Backend {
     fn mb_index(block: &Block) -> (usize, usize) {
         (block.x / MB_SIZE, block.y / MB_SIZE)
+    }
+
+    /// The intra prediction of macroblock `(col, row)`: the best
+    /// `Intra_16x16` and chroma modes, and `Intra_4x4` if it beats them. Trying
+    /// `Intra_4x4` reconstructs its luma into `recon` as it goes; if
+    /// `Intra_16x16` wins, its reconstruction overwrites that.
+    fn choose_intra(
+        &self,
+        source: &Picture,
+        recon: &mut Picture,
+        (col, row): (usize, usize),
+        nb: &Neighbours<'_>,
+    ) -> (MbChoice, Prediction) {
+        let (x, y) = (col * MB_SIZE, row * MB_SIZE);
+        let (pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
+        // Lambda is in the squared-error domain, SATD is not.
+        let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
+        let i4 = code_intra_4x4(
+            &self.dsp,
+            source,
+            recon,
+            (x, y),
+            top_right_mb,
+            self.quantizers.luma_intra(),
+            self.lambda().sqrt(),
+            |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
+        );
+        let choice = if i4.cost < modes.luma_satd as f32 {
+            MbChoice::Intra4x4 { modes, i4 }
+        } else {
+            MbChoice::Intra16x16(modes)
+        };
+        (choice, pred)
+    }
+
+    /// The motion partitioning and prediction of the inter macroblock at
+    /// `(x, y)` whose engine-chosen vector is `mv`.
+    /// `sub_vectors` are the motion search's 8x8 vectors of the macroblock.
+    fn choose_inter(
+        &self,
+        source: &Picture,
+        reference: &Picture,
+        (x, y): (usize, usize),
+        mv: Mv,
+        sub_vectors: Option<[Mv; 4]>,
+        nb: &Neighbours<'_>,
+    ) -> (MbChoice, Prediction) {
+        let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
+        let pred16 = predict_inter(&self.dsp, reference, x, y, &[mv; 4]);
+        let (partition, mvs) = choose_partition(
+            &self.dsp,
+            source,
+            reference,
+            (x, y),
+            (mv, &pred16.luma),
+            &sub_vectors,
+            predict_16x16(nb),
+            self.lambda().sqrt(),
+        );
+        let pred = if partition == MbPartition::P16x16 {
+            pred16
+        } else {
+            predict_inter(&self.dsp, reference, x, y, &mvs)
+        };
+        (MbChoice::Inter { partition, mvs }, pred)
+    }
+
+    /// The skip and 16x16 predicted vectors of `block`. The engine asks for
+    /// them once per candidate vector, so they are computed once per
+    /// macroblock and cached.
+    fn predicted_vectors(&self, block: &Block) -> PredictedVectors {
+        let index = Self::mb_index(block);
+        if let Some((cached_index, vectors)) = self.predicted.get()
+            && cached_index == index
+        {
+            return vectors;
+        }
+        let nb = self.neighbours(block);
+        let vectors = PredictedVectors {
+            skip: skip_mv(&nb),
+            mvp: predict_16x16(&nb),
+        };
+        self.predicted.set(Some((index, vectors)));
+        vectors
     }
 
     fn neighbours(&self, block: &Block) -> Neighbours<'_> {
@@ -122,6 +246,8 @@ impl CodecBackend for H264Backend {
             idr_pic_id: 0,
             cabac: None,
             access_unit: Vec::new(),
+            sub_vectors: None,
+            predicted: Cell::new(None),
         })
     }
 
@@ -155,20 +281,24 @@ impl CodecBackend for H264Backend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        let nb = self.neighbours(block);
-        out.push(skip_mv(&nb));
-        out.push(predict_mv(&nb));
+        let predicted = self.predicted_vectors(block);
+        out.push(predicted.skip);
+        out.push(predicted.mvp);
+    }
+
+    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
+        // A macroblock has four 8x8 sub-blocks.
+        self.sub_vectors = vectors.try_into().ok();
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         match *mode {
             PredictionMode::IntraDc => INTRA_16X16_BITS,
             PredictionMode::Inter(mv) => {
-                let nb = self.neighbours(block);
-                if mv == skip_mv(&nb) {
+                let PredictedVectors { skip, mvp } = self.predicted_vectors(block);
+                if mv == skip {
                     return SKIP_BITS;
                 }
-                let mvp = predict_mv(&nb);
                 INTER_16X16_OVERHEAD_BITS
                     + mvd_bits(i32::from(mv.x) - i32::from(mvp.x))
                     + mvd_bits(i32::from(mv.y) - i32::from(mvp.y))
@@ -178,6 +308,7 @@ impl CodecBackend for H264Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
+        self.predicted.set(None);
         self.qp = match plan.frame_type {
             FrameType::Key => self.base_qp.saturating_sub(KEYFRAME_QP_OFFSET),
             FrameType::Inter => self.base_qp,
@@ -226,42 +357,31 @@ impl CodecBackend for H264Backend {
         let (x, y) = (block.x, block.y);
         let (col, row) = Self::mb_index(block);
         let index = row * self.params.mb_cols + col;
+        let sub_vectors = self.sub_vectors.take();
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        let mut intra_modes = None;
-        let mut intra_4x4 = None;
-        let (pred, mv) = match decision.mode {
-            PredictionMode::IntraDc => {
-                let (pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
-                // Try Intra_4x4 (it reconstructs the luma as it goes); keep it
-                // if its SATD + mode bits beat the best Intra_16x16 SATD.
-                // Lambda is in the squared-error domain, SATD is not.
-                let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
-                let i4 = code_intra_4x4(
-                    &self.dsp,
-                    source,
-                    recon,
-                    (x, y),
-                    top_right_mb,
-                    self.quantizers.luma_intra(),
-                    self.lambda().sqrt(),
-                    |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
-                );
-                if i4.cost < modes.luma_satd as f32 {
-                    intra_4x4 = Some(i4);
-                }
-                intra_modes = Some(modes);
-                (pred, None)
+        let (choice, pred) = match decision.mode {
+            PredictionMode::IntraDc => self.choose_intra(source, recon, (col, row), &nb),
+            // The engine found a static block whose zero-vector residual is
+            // within the noise floor: no residual, no partition search.
+            PredictionMode::Inter(mv) if decision.skip_residual => {
+                let reference = reference.expect("inter blocks need a reference picture");
+                let mvs = [mv; 4];
+                let choice = MbChoice::Inter {
+                    partition: MbPartition::P16x16,
+                    mvs,
+                };
+                (choice, predict_inter(&self.dsp, reference, x, y, &mvs))
             }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
-                (predict_inter(&self.dsp, reference, x, y, mv), Some(mv))
+                self.choose_inter(source, reference, (x, y), mv, sub_vectors, &nb)
             }
         };
-        let residual = match (&intra_4x4, mv) {
-            (Some(i4), _) => {
+        let residual = match &choice {
+            MbChoice::Intra4x4 { i4, .. } => {
                 intra_4x4_residual(&self.dsp, source, &pred, x, y, &self.quantizers, &i4.levels)
             }
-            (None, None) => transform_macroblock(
+            MbChoice::Intra16x16(_) => transform_macroblock(
                 &self.dsp,
                 source,
                 &pred,
@@ -269,42 +389,66 @@ impl CodecBackend for H264Backend {
                 y,
                 ResidualKind::Intra16x16,
                 &self.quantizers,
+                ProvenZero {
+                    luma: false,
+                    chroma: [false; 2],
+                },
             ),
-            (None, Some(_)) => {
-                let kind = choose_inter_transform(&self.dsp, source, &pred, x, y);
-                transform_macroblock(&self.dsp, source, &pred, x, y, kind, &self.quantizers)
+            MbChoice::Inter { .. } if decision.skip_residual => {
+                Residual::empty(ResidualKind::Inter)
             }
-        };
-        let coded = match mv {
-            None => {
-                let modes = intra_modes.expect("intra macroblocks have modes");
-                match &intra_4x4 {
-                    Some(i4) => CodedMb::Intra4x4 {
-                        luma_modes: i4.modes,
-                        chroma: modes.chroma,
-                        residual: &residual,
-                    },
-                    None => CodedMb::Intra16x16 {
-                        modes,
-                        residual: &residual,
-                    },
+            MbChoice::Inter { .. } => {
+                let zero =
+                    inter_residual_proven_zero(&self.dsp, source, &pred, x, y, &self.quantizers);
+                if zero.all() {
+                    Residual::empty(ResidualKind::Inter)
+                } else {
+                    let kind = if zero.luma {
+                        ResidualKind::Inter
+                    } else {
+                        choose_inter_transform(&self.dsp, source, &pred, x, y)
+                    };
+                    transform_macroblock(
+                        &self.dsp,
+                        source,
+                        &pred,
+                        x,
+                        y,
+                        kind,
+                        &self.quantizers,
+                        zero,
+                    )
                 }
             }
+        };
+        let coded = match choice {
+            MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
+                luma_modes: i4.modes,
+                chroma: modes.chroma,
+                residual: &residual,
+            },
+            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 {
+                modes,
+                residual: &residual,
+            },
             // P_Skip: the skip vector and nothing to code (§7.4.4).
-            Some(mv) if mv == skip_mv(&nb) && residual.is_empty() => CodedMb::Skip(mv),
-            Some(mv) => {
-                let mvp = predict_mv(&nb);
-                CodedMb::Inter {
-                    mv,
-                    mvd: Mv {
-                        x: mv.x - mvp.x,
-                        y: mv.y - mvp.y,
-                    },
-                    residual: &residual,
-                }
+            MbChoice::Inter { partition, mvs }
+                if partition == MbPartition::P16x16
+                    && mvs[0] == skip_mv(&nb)
+                    && residual.is_empty() =>
+            {
+                CodedMb::Skip(mvs[0])
             }
+            MbChoice::Inter { partition, mvs } => CodedMb::Inter {
+                partition,
+                mvs,
+                residual: &residual,
+            },
         };
-        if matches!(coded, CodedMb::Skip(_)) {
+        // Nothing coded: the prediction is the reconstruction. (Intra_4x4
+        // luma was reconstructed block by block and `pred` holds the
+        // Intra_16x16 prediction, so this only applies to inter.)
+        if residual.kind.is_inter() && residual.is_empty() {
             write_prediction(recon, &pred, x, y);
         } else {
             reconstruct_macroblock(&self.dsp, recon, &pred, x, y, &residual, &self.quantizers);
@@ -316,6 +460,7 @@ impl CodecBackend for H264Backend {
         // macroblock of the picture.
         cabac.encode_terminate(index + 1 == self.params.mb_count());
         self.mbs[index] = Some(info);
+        self.predicted.set(None);
     }
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
@@ -332,20 +477,4 @@ impl CodecBackend for H264Backend {
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }
-}
-
-/// Approximate bits of one `mvd` component (UEG3 with a 9-bin unary prefix,
-/// §9.3.2.3; context-coded prefix bins counted as one bit each).
-fn mvd_bits(d: i32) -> f32 {
-    let a = d.unsigned_abs();
-    if a == 0 {
-        return 1.0;
-    }
-    let prefix = a.min(9) as f32 + if a < 9 { 1.0 } else { 0.0 };
-    let suffix = if a >= 9 {
-        2.0 * ((a - 9) / 8 + 1).ilog2() as f32 + 4.0
-    } else {
-        0.0
-    };
-    prefix + suffix + 1.0 // sign
 }

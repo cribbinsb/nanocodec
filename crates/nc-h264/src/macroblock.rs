@@ -13,7 +13,7 @@ use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 use nc_encoder::Mv;
 
-use crate::mc::{predict_chroma_8x8, predict_luma_16x16};
+use crate::mc::{predict_chroma, predict_chroma_8x8, predict_luma, predict_luma_16x16};
 use crate::predict::{Availability, ChromaMode, Intra16x16Mode, chroma_8x8, luma_16x16};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
@@ -108,15 +108,126 @@ pub fn predict_intra(
     (Prediction { luma, chroma }, modes)
 }
 
-/// Motion-compensated prediction from `reference` (§8.4.2.2).
-pub fn predict_inter(dsp: &Dsp, reference: &Picture, x: usize, y: usize, mv: Mv) -> Prediction {
+/// Motion-compensated prediction from `reference` (§8.4.2.2), one vector
+/// per 8x8 quadrant (raster). Interpolation is per sample, so predicting by
+/// quadrant gives exactly the samples of any partitioning they encode.
+pub fn predict_inter(
+    dsp: &Dsp,
+    reference: &Picture,
+    x: usize,
+    y: usize,
+    mvs: &[Mv; 4],
+) -> Prediction {
     let mut luma = [0u8; 256];
-    predict_luma_16x16(dsp, reference.plane(PlaneIndex::Y), x, y, mv, &mut luma);
     let mut chroma = [[0u8; 64]; 2];
-    for (out, plane) in chroma.iter_mut().zip([PlaneIndex::U, PlaneIndex::V]) {
-        predict_chroma_8x8(dsp, reference.plane(plane), x / 2, y / 2, mv, out);
+    let planes = [PlaneIndex::U, PlaneIndex::V];
+    if mvs.iter().all(|&mv| mv == mvs[0]) {
+        predict_luma_16x16(dsp, reference.plane(PlaneIndex::Y), x, y, mvs[0], &mut luma);
+        for (out, plane) in chroma.iter_mut().zip(planes) {
+            predict_chroma_8x8(dsp, reference.plane(plane), x / 2, y / 2, mvs[0], out);
+        }
+        return Prediction { luma, chroma };
+    }
+    for (q, &mv) in mvs.iter().enumerate() {
+        let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
+        let mut block = [0u8; 64];
+        predict_luma(
+            dsp,
+            reference.plane(PlaneIndex::Y),
+            (x + qx, y + qy),
+            8,
+            mv,
+            &mut block,
+        );
+        for (r, row) in block.as_chunks::<8>().0.iter().enumerate() {
+            luma[(qy + r) * MB + qx..][..8].copy_from_slice(row);
+        }
+        for (out, plane) in chroma.iter_mut().zip(planes) {
+            let mut block = [0u8; 16];
+            let (cx, cy) = (x / 2 + qx / 2, y / 2 + qy / 2);
+            predict_chroma(dsp, reference.plane(plane), (cx, cy), 4, mv, &mut block);
+            for (r, row) in block.as_chunks::<4>().0.iter().enumerate() {
+                out[(qy / 2 + r) * MB_CHROMA + qx / 2..][..4].copy_from_slice(row);
+            }
+        }
     }
     Prediction { luma, chroma }
+}
+
+/// Which parts of an inter macroblock's residual are proven to quantise to
+/// all zeros with 4x4 transforms, decided from SADs alone (no transform):
+/// see [`inter_residual_proven_zero`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvenZero {
+    /// Every luma 4x4 block.
+    pub luma: bool,
+    /// Every 4x4 block and the DC block of each chroma component.
+    pub chroma: [bool; 2],
+}
+
+impl ProvenZero {
+    /// Nothing at all needs coding.
+    pub fn all(self) -> bool {
+        self.luma && self.chroma[0] && self.chroma[1]
+    }
+}
+
+/// Test which parts of the inter residual `source - pred` of the macroblock
+/// at `(x, y)` would quantise to all zeros with 4x4 transforms: luma when
+/// every 4x4 block's SAD is within
+/// [`H264Quantizer::zero_sad_threshold_4x4`], a chroma component when its
+/// 4x4 blocks are within that bound and its 8x8 SAD within the chroma DC
+/// bound. Well-predicted macroblocks (and components) pass and need no
+/// transform, quantisation or reconstruction. With the 8x8 transform the
+/// encoder still codes proven-zero luma as zero: the 4x4 transform would.
+pub fn inter_residual_proven_zero(
+    dsp: &Dsp,
+    source: &Picture,
+    pred: &Prediction,
+    x: usize,
+    y: usize,
+    quantizers: &MbQuantizers,
+) -> ProvenZero {
+    let (luma_q, chroma_q) = quantizers.for_kind(ResidualKind::Inter);
+    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
+    let within = |plane: PlaneIndex, pos: (usize, usize), pred: &[u8], size: usize, limit: u32| {
+        let src = source
+            .plane(plane)
+            .region(pos.0 as isize, pos.1 as isize, size, size)
+            .expect("block inside the picture");
+        let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
+        let mut total = 0;
+        for by in (0..size).step_by(4) {
+            for bx in (0..size).step_by(4) {
+                let s = src.sub_view(bx, by, 4, 4).expect("4x4 inside the block");
+                let p = pred.sub_view(bx, by, 4, 4).expect("4x4 inside the block");
+                let sad = dsp.sad(block4, &s, &p);
+                if sad > limit {
+                    return None;
+                }
+                total += sad;
+            }
+        }
+        Some(total)
+    };
+    let luma = within(
+        PlaneIndex::Y,
+        (x, y),
+        &pred.luma,
+        MB,
+        luma_q.zero_sad_threshold_4x4(),
+    )
+    .is_some();
+    let (ac_limit, dc_limit) = (
+        chroma_q.zero_sad_threshold_4x4(),
+        chroma_q.zero_sad_threshold_chroma_dc(),
+    );
+    let chroma = [0, 1].map(|c| {
+        let plane = [PlaneIndex::U, PlaneIndex::V][c];
+        within(plane, (x / 2, y / 2), &pred.chroma[c], MB_CHROMA, ac_limit)
+            .is_some_and(|total| total <= dc_limit)
+    });
+    ProvenZero { luma, chroma }
 }
 
 /// Choose the luma transform of an inter macroblock: the 8x8 transform when
@@ -137,20 +248,8 @@ pub fn choose_inter_transform(
         .expect("macroblock inside the picture");
     let pred = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the macroblock");
     let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
-    let size_4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
     let satd_8x8 = dsp.satd(size_16, &src, &pred);
-    let mut satd_4x4 = 0;
-    for by in (0..MB).step_by(4) {
-        for bx in (0..MB).step_by(4) {
-            let s = src
-                .sub_view(bx, by, 4, 4)
-                .expect("4x4 inside the macroblock");
-            let p = pred
-                .sub_view(bx, by, 4, 4)
-                .expect("4x4 inside the macroblock");
-            satd_4x4 += dsp.satd(size_4, &s, &p);
-        }
-    }
+    let satd_4x4 = dsp.satd_4x4_tiles(size_16, &src, &pred);
     if satd_8x8 <= satd_4x4 {
         ResidualKind::Inter8x8
     } else {
@@ -203,6 +302,20 @@ pub struct Residual {
 }
 
 impl Residual {
+    /// A residual of `kind` with nothing coded.
+    pub fn empty(kind: ResidualKind) -> Self {
+        Self {
+            kind,
+            luma_dc: [0; 16],
+            luma: [[0; 16]; 16],
+            luma_8x8: [[0; 64]; 4],
+            chroma_dc: [[0; 4]; 2],
+            chroma_ac: [[[0; 16]; 4]; 2],
+            cbp_luma: 0,
+            cbp_chroma: CBP_CHROMA_NONE,
+        }
+    }
+
     /// True if nothing at all is coded (a `P_Skip` candidate).
     pub fn is_empty(&self) -> bool {
         self.cbp_luma == 0
@@ -253,12 +366,27 @@ pub fn transform_macroblock(
     y: usize,
     kind: ResidualKind,
     quantizers: &MbQuantizers,
+    zero: ProvenZero,
 ) -> Residual {
     debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
-    let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
+    let (chroma_dc, chroma_ac, cbp_chroma) =
+        transform_chroma(dsp, source, pred, (x, y), kind, chroma_q, zero.chroma);
     let mut luma = [[0i32; 16]; 16];
     let mut luma_8x8 = [[0i32; 64]; 4];
+    if zero.luma {
+        return Residual {
+            kind,
+            luma_dc: [0; 16],
+            luma,
+            luma_8x8,
+            chroma_dc,
+            chroma_ac,
+            cbp_luma: 0,
+            cbp_chroma,
+        };
+    }
+    let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
     if kind == ResidualKind::Inter8x8 {
         for (b8, block) in luma_8x8.iter_mut().enumerate() {
             let offset = (b8 / 2) * 8 * MB + (b8 % 2) * 8;
@@ -294,8 +422,6 @@ pub fn transform_macroblock(
         }
         ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };
-    let (chroma_dc, chroma_ac, cbp_chroma) =
-        transform_chroma(dsp, source, pred, (x, y), kind, chroma_q);
     Residual {
         kind,
         luma_dc,
@@ -321,8 +447,15 @@ pub fn intra_4x4_residual(
     levels: &[[i32; 16]; 16],
 ) -> Residual {
     let (_, chroma_q) = quantizers.for_kind(ResidualKind::Intra4x4);
-    let (chroma_dc, chroma_ac, cbp_chroma) =
-        transform_chroma(dsp, source, pred, (x, y), ResidualKind::Intra4x4, chroma_q);
+    let (chroma_dc, chroma_ac, cbp_chroma) = transform_chroma(
+        dsp,
+        source,
+        pred,
+        (x, y),
+        ResidualKind::Intra4x4,
+        chroma_q,
+        [false; 2],
+    );
     let cbp_luma = (0..4).fold(0u8, |cbp, b8| {
         let nonzero = blocks_of_8x8(b8)
             .iter()
@@ -342,7 +475,8 @@ pub fn intra_4x4_residual(
 }
 
 /// Chroma DC and AC levels per component and `CodedBlockPatternChroma` of
-/// the macroblock at luma `(x, y)` (§8.5.11).
+/// the macroblock at luma `(x, y)` (§8.5.11). Components in `proven_zero`
+/// are known to quantise to zero and are not transformed.
 #[allow(clippy::type_complexity)]
 fn transform_chroma(
     dsp: &Dsp,
@@ -351,10 +485,14 @@ fn transform_chroma(
     (x, y): (usize, usize),
     kind: ResidualKind,
     chroma_q: &H264Quantizer,
+    proven_zero: [bool; 2],
 ) -> ([[i32; 4]; 2], [[[i32; 16]; 4]; 2], u8) {
     let mut chroma_dc = [[0; 4]; 2];
     let mut chroma_ac = [[[0; 16]; 4]; 2];
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+        if proven_zero[c] {
+            continue;
+        }
         let ac = &mut chroma_ac[c];
         let residual = residual_of(
             dsp,

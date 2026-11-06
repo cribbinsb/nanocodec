@@ -126,9 +126,12 @@ fn boundary_strength(
     if mb.luma_block_coded(q_blk.0, q_blk.1) || p_mb.luma_block_coded(p_blk.0, p_blk.1) {
         return 2;
     }
+    // Vectors of the 8x8 quadrants holding the q and p blocks.
+    let q_mv = mb.mvs[(q_blk.1 / 2) * 2 + q_blk.0 / 2];
+    let p_mv = p_mb.mvs[(p_blk.1 / 2) * 2 + p_blk.0 / 2];
     let (dx, dy) = (
-        i32::from(mb.mv.x) - i32::from(p_mb.mv.x),
-        i32::from(mb.mv.y) - i32::from(p_mb.mv.y),
+        i32::from(q_mv.x) - i32::from(p_mv.x),
+        i32::from(q_mv.y) - i32::from(p_mv.y),
     );
     u8::from(dx.abs() >= MV_DIFF_STRENGTH_THRESHOLD || dy.abs() >= MV_DIFF_STRENGTH_THRESHOLD)
 }

@@ -33,6 +33,7 @@ mod mbinfo;
 mod mc;
 mod mvpred;
 mod params;
+mod partition;
 mod predict;
 mod residual;
 mod syntax;

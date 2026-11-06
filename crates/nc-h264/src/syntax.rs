@@ -1,6 +1,8 @@
 //! Macroblock-layer syntax with CABAC (H.264 §7.3.4, §7.3.5) for the
 //! macroblock types coded so far: `I_16x16` with any prediction mode and
-//! `I_NxN` with `Intra_4x4` prediction (in I and P slices), `P_L0_16x16` (4x4 or 8x8 transform) and `P_Skip`; binarizations
+//! `I_NxN` with `Intra_4x4` prediction (in I and P slices), `P_L0_16x16`,
+//! `P_L0_L0_16x8`, `P_L0_L0_8x16` and `P_8x8` with `P_L0_8x8`
+//! sub-macroblocks (4x4 or 8x8 transform), and `P_Skip`; binarizations
 //! §9.3.2, context indices §9.3.3.1.
 //!
 //! Every function also returns, or fills in, the [`MbInfo`] later
@@ -13,7 +15,8 @@ use crate::intra4x4::block_position;
 use crate::macroblock::{
     CBP_CHROMA_AC, CBP_CHROMA_NONE, IntraModes, Residual, ResidualKind, blocks_of_8x8,
 };
-use crate::mbinfo::{MbInfo, MbKind, Neighbours};
+use crate::mbinfo::{MbInfo, MbKind, MbPartition, Neighbours};
+use crate::mvpred::predict_mv;
 use crate::predict::ChromaMode;
 use crate::residual::{BlockCat, write_luma_8x8_block, write_residual_block};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
@@ -23,6 +26,7 @@ const MB_TYPE_I_CTX: usize = 3; // mb_type, I slice
 const MB_SKIP_P_CTX: usize = 11; // mb_skip_flag, P slice
 const MB_TYPE_P_PREFIX_CTX: usize = 14; // mb_type prefix, P slice
 const MB_TYPE_P_SUFFIX_CTX: usize = 17; // mb_type suffix (intra in P)
+const SUB_MB_TYPE_P_CTX: usize = 21; // sub_mb_type, P slice
 const MVD_CTX: [usize; 2] = [40, 47]; // mvd_l0[][][0], [1]
 const MB_QP_DELTA_CTX: usize = 60;
 const INTRA_CHROMA_PRED_MODE_CTX: usize = 64;
@@ -55,12 +59,13 @@ pub enum CodedMb<'a> {
         /// The residual (`Intra4x4` kind).
         residual: &'a Residual,
     },
-    /// `P_L0_16x16`: vector, its difference from the prediction, residual.
+    /// An inter macroblock: its partitioning, the vector of each 8x8
+    /// quadrant (equal within a partition) and the residual.
     Inter {
-        /// The vector (kept for later macroblocks).
-        mv: Mv,
-        /// `mvd_l0` = vector − predicted vector.
-        mvd: Mv,
+        /// The motion partitioning.
+        partition: MbPartition,
+        /// Vector of each 8x8 quadrant, raster.
+        mvs: [Mv; 4],
         /// The residual.
         residual: &'a Residual,
     },
@@ -93,8 +98,8 @@ pub fn write_macroblock(
             luma_coded: 0,
             chroma_dc_coded: [false; 2],
             chroma_ac_coded: [0; 2],
-            mv,
-            abs_mvd: [0; 2],
+            mvs: [mv; 4],
+            abs_mvd: [[0; 2]; 4],
             transform_8x8: false,
             chroma_pred_mode: ChromaMode::Dc,
             intra_4x4_modes: [2; 16],
@@ -113,7 +118,7 @@ pub fn write_macroblock(
             );
             write_intra_4x4_modes(cabac, &luma_modes, nb);
             write_intra_chroma_pred_mode(cabac, chroma, nb);
-            let mut info = new_info(MbKind::Intra4x4, Mv::ZERO, [0; 2], res);
+            let mut info = new_info(MbKind::Intra4x4, [Mv::ZERO; 4], [[0; 2]; 4], res);
             info.chroma_pred_mode = chroma;
             info.intra_4x4_modes = luma_modes;
             write_coded_block_pattern(cabac, res, nb);
@@ -131,24 +136,24 @@ pub fn write_macroblock(
             write_intra_chroma_pred_mode(cabac, modes.chroma, nb);
             // mb_qp_delta = 0; the previous macroblock's delta is 0 as well.
             cabac.encode_decision(MB_QP_DELTA_CTX, false);
-            let mut info = new_info(MbKind::Intra16x16, Mv::ZERO, [0; 2], res);
+            let mut info = new_info(MbKind::Intra16x16, [Mv::ZERO; 4], [[0; 2]; 4], res);
             info.chroma_pred_mode = modes.chroma;
             write_residual(cabac, res, nb, &mut info);
             info
         }
-        CodedMb::Inter { mv, mvd, residual } => {
-            // mb_type P_L0_16x16: bins "000", ctxIdxInc 0, 1, 2 (Table 9-39).
-            for inc in 0..3 {
-                cabac.encode_decision(MB_TYPE_P_PREFIX_CTX + inc, false);
-            }
-            let abs_mvd = [mvd.x.unsigned_abs(), mvd.y.unsigned_abs()];
-            write_mvd(cabac, mvd, nb);
-            let mut info = new_info(MbKind::Inter, mv, abs_mvd, residual);
+        CodedMb::Inter {
+            partition,
+            mvs,
+            residual,
+        } => {
+            write_mb_type_p(cabac, partition);
+            let abs_mvd = write_motion(cabac, partition, &mvs, nb);
+            let mut info = new_info(MbKind::Inter, mvs, abs_mvd, residual);
             write_coded_block_pattern(cabac, residual, nb);
             if residual.cbp_luma != 0 {
-                // transform_size_8x8_flag (§7.3.5): present for P_L0_16x16
-                // with luma residual; ctxIdxInc counts neighbours using it
-                // (§9.3.3.1.1.10).
+                // transform_size_8x8_flag (§7.3.5): present for inter
+                // macroblocks with luma residual and no sub-8x8 partitions;
+                // ctxIdxInc counts neighbours using it (§9.3.3.1.1.10).
                 info.transform_8x8 = residual.kind == ResidualKind::Inter8x8;
                 let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.transform_8x8));
                 cabac.encode_decision(
@@ -165,7 +170,7 @@ pub fn write_macroblock(
     }
 }
 
-fn new_info(kind: MbKind, mv: Mv, abs_mvd: [u16; 2], res: &Residual) -> MbInfo {
+fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) -> MbInfo {
     MbInfo {
         kind,
         cbp_luma: res.cbp_luma,
@@ -174,7 +179,7 @@ fn new_info(kind: MbKind, mv: Mv, abs_mvd: [u16; 2], res: &Residual) -> MbInfo {
         luma_coded: 0,
         chroma_dc_coded: [false; 2],
         chroma_ac_coded: [0; 2],
-        mv,
+        mvs,
         abs_mvd,
         transform_8x8: false,
         chroma_pred_mode: ChromaMode::Dc,
@@ -283,12 +288,74 @@ fn write_intra_chroma_pred_mode(cabac: &mut CabacEncoder, mode: ChromaMode, nb: 
     }
 }
 
-/// `mvd_l0` of a 16x16 partition, both components (§9.3.2.3 UEG3, signed;
-/// contexts §9.3.3.1.1.7).
-fn write_mvd(cabac: &mut CabacEncoder, mvd: Mv, nb: &Neighbours<'_>) {
+/// `mb_type` of a P-slice inter macroblock (Table 9-37 bin strings "000",
+/// "011", "010", "001"; ctxIdxInc of bin 2 is 2 after a "0" and 3 after a
+/// "1", Table 9-39).
+fn write_mb_type_p(cabac: &mut CabacEncoder, partition: MbPartition) {
+    let (b1, b2) = match partition {
+        MbPartition::P16x16 => (false, false),
+        MbPartition::P16x8 => (true, true),
+        MbPartition::P8x16 => (true, false),
+        MbPartition::P8x8 => (false, true),
+    };
+    cabac.encode_decision(MB_TYPE_P_PREFIX_CTX, false);
+    cabac.encode_decision(MB_TYPE_P_PREFIX_CTX + 1, b1);
+    cabac.encode_decision(MB_TYPE_P_PREFIX_CTX + 2 + usize::from(b1), b2);
+    if partition == MbPartition::P8x8 {
+        // sub_mb_type P_L0_8x8 ("1") for each of the four sub-macroblocks.
+        for _ in 0..4 {
+            cabac.encode_decision(SUB_MB_TYPE_P_CTX, true);
+        }
+    }
+}
+
+/// `mvd_l0` of every partition in order (§7.3.5.1 / §7.3.5.2), each against
+/// its predicted vector; returns `|mvd|` per quadrant for later contexts.
+fn write_motion(
+    cabac: &mut CabacEncoder,
+    partition: MbPartition,
+    mvs: &[Mv; 4],
+    nb: &Neighbours<'_>,
+) -> [[u16; 2]; 4] {
+    let mut own = [None; 4];
+    let mut abs = [[0u16; 2]; 4];
+    for part in 0..partition.count() {
+        let (x8, y8, w8, h8) = partition.rect(part);
+        let mv = mvs[y8 * 2 + x8];
+        let mvp = predict_mv(nb, &own, partition, part);
+        let mvd = Mv {
+            x: mv.x - mvp.x,
+            y: mv.y - mvp.y,
+        };
+        // Neighbouring partitions A (left) and B (above) of the partition's
+        // top-left block (§9.3.3.1.1.7); zero for intra, skipped or absent.
+        let abs_a = if x8 > 0 {
+            abs[y8 * 2]
+        } else {
+            nb.left.map_or([0; 2], |m| m.abs_mvd[y8 * 2 + 1])
+        };
+        let abs_b = if y8 > 0 {
+            abs[x8]
+        } else {
+            nb.above.map_or([0; 2], |m| m.abs_mvd[2 + x8])
+        };
+        write_mvd(cabac, mvd, abs_a, abs_b);
+        let this = [mvd.x.unsigned_abs(), mvd.y.unsigned_abs()];
+        for qy in y8..y8 + h8 {
+            for qx in x8..x8 + w8 {
+                own[qy * 2 + qx] = Some(mv);
+                abs[qy * 2 + qx] = this;
+            }
+        }
+    }
+    abs
+}
+
+/// `mvd_l0` of one partition, both components (§9.3.2.3 UEG3, signed;
+/// contexts §9.3.3.1.1.7 from the `|mvd|` of neighbours A and B).
+fn write_mvd(cabac: &mut CabacEncoder, mvd: Mv, abs_a: [u16; 2], abs_b: [u16; 2]) {
     for (comp, value) in [i32::from(mvd.x), i32::from(mvd.y)].into_iter().enumerate() {
-        let abs_n = |n: Option<&MbInfo>| n.map_or(0, |m| u32::from(m.abs_mvd[comp]));
-        let sum = abs_n(nb.left) + abs_n(nb.above);
+        let sum = u32::from(abs_a[comp]) + u32::from(abs_b[comp]);
         let inc0 = if sum < 3 {
             0
         } else if sum > 32 {

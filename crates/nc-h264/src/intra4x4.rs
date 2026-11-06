@@ -6,7 +6,10 @@
 //! each). Each block is predicted from the reconstruction of the blocks
 //! before it, so every block is predicted, transformed, quantised and
 //! reconstructed before the next one is looked at. The mode of each block
-//! is the one with the lowest SATD plus `lambda` times its signalling bits.
+//! is the one with the lowest SATD plus `lambda` times its signalling bits,
+//! among a shortlist: DC, vertical, horizontal and the predicted mode, then
+//! the two diagonal modes next to whichever of the first three won (5–7
+//! modes instead of 9).
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
@@ -21,7 +24,6 @@ pub const VERTICAL_RIGHT: u8 = 5;
 pub const HORIZONTAL_DOWN: u8 = 6;
 pub const VERTICAL_LEFT: u8 = 7;
 pub const HORIZONTAL_UP: u8 = 8;
-const MODE_COUNT: u8 = 9;
 
 /// Signalling bits of a mode: `prev_intra4x4_pred_mode_flag` alone when it
 /// equals the predicted mode, plus the 3-bit `rem_intra4x4_pred_mode`
@@ -142,79 +144,84 @@ impl Neighbours {
     }
 
     /// The prediction of the block in `mode` (§8.3.1.2.1–9), raster order.
+    ///
+    /// The mode is matched once and each mode fills the block with its own
+    /// loop; the per-sample formulas are those of the standard.
     fn predict(&self, mode: u8) -> [u8; 16] {
-        let avg3 = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
-        let avg2 = |a: i32, b: i32| (a + b + 1) >> 1;
-        core::array::from_fn(|i| {
-            let (x, y) = ((i % 4) as i32, (i / 4) as i32);
-            let value = match mode {
-                VERTICAL => self.t(x),
-                HORIZONTAL => self.l(y),
-                DC => self.dc(),
-                DIAGONAL_DOWN_LEFT => {
-                    if x == 3 && y == 3 {
-                        (self.t(6) + 3 * self.t(7) + 2) >> 2
-                    } else {
-                        avg3(self.t(x + y), self.t(x + y + 1), self.t(x + y + 2))
-                    }
+        let avg3 = |a: i32, b: i32, c: i32| ((a + 2 * b + c + 2) >> 2) as u8;
+        let avg2 = |a: i32, b: i32| ((a + b + 1) >> 1) as u8;
+        let mut out = [0u8; 16];
+        let mut fill = |f: &dyn Fn(i32, i32) -> u8| {
+            for (i, v) in out.iter_mut().enumerate() {
+                *v = f((i % 4) as i32, (i / 4) as i32);
+            }
+        };
+        match mode {
+            VERTICAL => {
+                for (i, v) in out.iter_mut().enumerate() {
+                    *v = self.top[i % 4] as u8;
                 }
-                DIAGONAL_DOWN_RIGHT => match x.cmp(&y) {
-                    core::cmp::Ordering::Greater => {
-                        avg3(self.t(x - y - 2), self.t(x - y - 1), self.t(x - y))
-                    }
-                    core::cmp::Ordering::Less => {
-                        avg3(self.l(y - x - 2), self.l(y - x - 1), self.l(y - x))
-                    }
-                    core::cmp::Ordering::Equal => avg3(self.t(0), self.corner, self.l(0)),
-                },
-                VERTICAL_RIGHT => {
-                    let z = 2 * x - y;
-                    match z {
-                        0 | 2 | 4 | 6 => avg2(self.t(x - (y >> 1) - 1), self.t(x - (y >> 1))),
-                        1 | 3 | 5 => avg3(
-                            self.t(x - (y >> 1) - 2),
-                            self.t(x - (y >> 1) - 1),
-                            self.t(x - (y >> 1)),
-                        ),
-                        -1 => avg3(self.l(0), self.corner, self.t(0)),
-                        _ => avg3(self.l(y - 1), self.l(y - 2), self.l(y - 3)),
-                    }
+            }
+            HORIZONTAL => {
+                for (i, v) in out.iter_mut().enumerate() {
+                    *v = self.left[i / 4] as u8;
                 }
-                HORIZONTAL_DOWN => {
-                    let z = 2 * y - x;
-                    match z {
-                        0 | 2 | 4 | 6 => avg2(self.l(y - (x >> 1) - 1), self.l(y - (x >> 1))),
-                        1 | 3 | 5 => avg3(
-                            self.l(y - (x >> 1) - 2),
-                            self.l(y - (x >> 1) - 1),
-                            self.l(y - (x >> 1)),
-                        ),
-                        -1 => avg3(self.l(0), self.corner, self.t(0)),
-                        _ => avg3(self.t(x - 1), self.t(x - 2), self.t(x - 3)),
-                    }
+            }
+            DC => out = [self.dc() as u8; 16],
+            DIAGONAL_DOWN_LEFT => fill(&|x, y| {
+                if x == 3 && y == 3 {
+                    ((self.t(6) + 3 * self.t(7) + 2) >> 2) as u8
+                } else {
+                    avg3(self.t(x + y), self.t(x + y + 1), self.t(x + y + 2))
                 }
-                VERTICAL_LEFT => {
-                    let i = x + (y >> 1);
-                    if y % 2 == 0 {
-                        avg2(self.t(i), self.t(i + 1))
-                    } else {
-                        avg3(self.t(i), self.t(i + 1), self.t(i + 2))
-                    }
+            }),
+            DIAGONAL_DOWN_RIGHT => fill(&|x, y| match x.cmp(&y) {
+                core::cmp::Ordering::Greater => {
+                    avg3(self.t(x - y - 2), self.t(x - y - 1), self.t(x - y))
                 }
-                HORIZONTAL_UP => {
-                    let z = x + 2 * y;
-                    let j = y + (x >> 1);
-                    match z {
-                        0 | 2 | 4 => avg2(self.l(j), self.l(j + 1)),
-                        1 | 3 => avg3(self.l(j), self.l(j + 1), self.l(j + 2)),
-                        5 => (self.l(2) + 3 * self.l(3) + 2) >> 2,
-                        _ => self.l(3),
-                    }
+                core::cmp::Ordering::Less => {
+                    avg3(self.l(y - x - 2), self.l(y - x - 1), self.l(y - x))
                 }
-                _ => unreachable!("Intra4x4PredMode is 0..=8"),
-            };
-            value as u8
-        })
+                core::cmp::Ordering::Equal => avg3(self.t(0), self.corner, self.l(0)),
+            }),
+            VERTICAL_RIGHT => fill(&|x, y| {
+                let i = x - (y >> 1);
+                match 2 * x - y {
+                    0 | 2 | 4 | 6 => avg2(self.t(i - 1), self.t(i)),
+                    1 | 3 | 5 => avg3(self.t(i - 2), self.t(i - 1), self.t(i)),
+                    -1 => avg3(self.l(0), self.corner, self.t(0)),
+                    _ => avg3(self.l(y - 1), self.l(y - 2), self.l(y - 3)),
+                }
+            }),
+            HORIZONTAL_DOWN => fill(&|x, y| {
+                let j = y - (x >> 1);
+                match 2 * y - x {
+                    0 | 2 | 4 | 6 => avg2(self.l(j - 1), self.l(j)),
+                    1 | 3 | 5 => avg3(self.l(j - 2), self.l(j - 1), self.l(j)),
+                    -1 => avg3(self.l(0), self.corner, self.t(0)),
+                    _ => avg3(self.t(x - 1), self.t(x - 2), self.t(x - 3)),
+                }
+            }),
+            VERTICAL_LEFT => fill(&|x, y| {
+                let i = x + (y >> 1);
+                if y % 2 == 0 {
+                    avg2(self.t(i), self.t(i + 1))
+                } else {
+                    avg3(self.t(i), self.t(i + 1), self.t(i + 2))
+                }
+            }),
+            HORIZONTAL_UP => fill(&|x, y| {
+                let j = y + (x >> 1);
+                match x + 2 * y {
+                    0 | 2 | 4 => avg2(self.l(j), self.l(j + 1)),
+                    1 | 3 => avg3(self.l(j), self.l(j + 1), self.l(j + 2)),
+                    5 => ((self.l(2) + 3 * self.l(3) + 2) >> 2) as u8,
+                    _ => self.l(3) as u8,
+                }
+            }),
+            _ => unreachable!("Intra4x4PredMode is 0..=8"),
+        }
+        out
     }
 
     /// DC prediction (§8.3.1.2.3).
@@ -277,24 +284,41 @@ pub fn code_intra_4x4(
         );
         let predicted = predicted_mode(bx, by, &modes);
 
-        let (mode, pred, mode_cost) = (0..MODE_COUNT)
-            .filter(|&m| neighbours.allows(m))
-            .map(|m| {
-                let pred = neighbours.predict(m);
-                let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
-                let bits = if m == predicted {
-                    PREDICTED_MODE_BITS
-                } else {
-                    OTHER_MODE_BITS
-                };
-                (
-                    m,
-                    pred,
-                    dsp.satd(block4, &src, &view) as f32 + lambda * bits,
-                )
-            })
-            .min_by(|a, b| a.2.total_cmp(&b.2))
-            .expect("DC is always allowed");
+        let evaluate = |m: u8| {
+            let pred = neighbours.predict(m);
+            let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
+            let bits = if m == predicted {
+                PREDICTED_MODE_BITS
+            } else {
+                OTHER_MODE_BITS
+            };
+            (
+                m,
+                pred,
+                dsp.satd(block4, &src, &view) as f32 + lambda * bits,
+            )
+        };
+        let better = |a: (u8, [u8; 16], f32), b: (u8, [u8; 16], f32)| if b.2 < a.2 { b } else { a };
+        // Shortlist: the three basic modes and the predicted one, then only
+        // the diagonal modes next to the best basic direction.
+        let mut best = evaluate(DC);
+        for m in [VERTICAL, HORIZONTAL, predicted] {
+            if m != DC && neighbours.allows(m) {
+                best = better(best, evaluate(m));
+            }
+        }
+        let refinements: &[u8] = match best.0 {
+            VERTICAL => &[VERTICAL_LEFT, VERTICAL_RIGHT],
+            HORIZONTAL => &[HORIZONTAL_UP, HORIZONTAL_DOWN],
+            DC => &[DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT],
+            _ => &[],
+        };
+        for &m in refinements {
+            if m != predicted && neighbours.allows(m) {
+                best = better(best, evaluate(m));
+            }
+        }
+        let (mode, pred, mode_cost) = best;
         modes[by * 4 + bx] = mode;
         cost += mode_cost;
 
@@ -356,7 +380,7 @@ mod tests {
     #[test]
     fn flat_neighbours_predict_flat_blocks() {
         let n = neighbours([90; 8], [90; 4], 90);
-        for mode in 0..MODE_COUNT {
+        for mode in 0..9 {
             assert_eq!(n.predict(mode), [90; 16], "mode {mode}");
         }
     }

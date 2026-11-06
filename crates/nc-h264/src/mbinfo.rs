@@ -12,10 +12,42 @@ pub enum MbKind {
     Intra16x16,
     /// `I_NxN` with 4x4 transforms (`Intra_4x4` prediction).
     Intra4x4,
-    /// `P_L0_16x16`: one vector, reference index 0.
+    /// `P_L0_16x16`, `P_L0_L0_16x8`, `P_L0_L0_8x16` or `P_8x8` (all
+    /// `P_L0_8x8` sub-macroblocks): reference index 0.
     Inter,
     /// `P_Skip`: predicted vector, no residual.
     Skip,
+}
+
+/// How an inter macroblock is partitioned for motion (`mb_type`, Table 7-13;
+/// `P_8x8` always with four `P_L0_8x8` sub-macroblocks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MbPartition {
+    P16x16,
+    P16x8,
+    P8x16,
+    P8x8,
+}
+
+impl MbPartition {
+    /// Number of partitions.
+    pub const fn count(self) -> usize {
+        match self {
+            Self::P16x16 => 1,
+            Self::P16x8 | Self::P8x16 => 2,
+            Self::P8x8 => 4,
+        }
+    }
+
+    /// Partition `part` as `(x8, y8, w8, h8)` in 8x8 units.
+    pub const fn rect(self, part: usize) -> (usize, usize, usize, usize) {
+        match self {
+            Self::P16x16 => (0, 0, 2, 2),
+            Self::P16x8 => (0, part, 2, 1),
+            Self::P8x16 => (part, 0, 1, 2),
+            Self::P8x8 => (part % 2, part / 2, 1, 1),
+        }
+    }
 }
 
 /// Per-macroblock state kept for the rest of the picture.
@@ -38,11 +70,11 @@ pub struct MbInfo {
     pub chroma_dc_coded: [bool; 2],
     /// `coded_block_flag` of each chroma AC 4x4 block, bit `by * 2 + bx`.
     pub chroma_ac_coded: [u8; 2],
-    /// The motion vector (zero for intra).
-    pub mv: Mv,
-    /// `|mvd|` per component, for the mvd context of later blocks (zero for
-    /// skipped and intra macroblocks, §9.3.3.1.1.7).
-    pub abs_mvd: [u16; 2],
+    /// The motion vector of each 8x8 quadrant, raster (zero for intra).
+    pub mvs: [Mv; 4],
+    /// `|mvd|` per component of each 8x8 quadrant, for the mvd context of
+    /// later blocks (zero for skipped and intra macroblocks, §9.3.3.1.1.7).
+    pub abs_mvd: [[u16; 2]; 4],
     /// `transform_size_8x8_flag` (0 where it is not coded).
     pub transform_8x8: bool,
     /// `intra_chroma_pred_mode` (DC for inter and skipped macroblocks).
