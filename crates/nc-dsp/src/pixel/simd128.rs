@@ -18,10 +18,11 @@
 use core::arch::wasm32::{
     i16x8_abs, i16x8_add, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_add, u8x16_sub_sat,
     u16x8_add, u16x8_extadd_pairwise_u8x16, u16x8_extend_low_u8x16, u16x8_splat, u32x4,
-    u32x4_extadd_pairwise_u16x8, u32x4_extract_lane, u32x4_splat, u64x2, v128, v128_load, v128_or,
+    u32x4_extadd_pairwise_u16x8, u32x4_extract_lane, u32x4_lt, u32x4_min, u32x4_splat, u64x2, v128,
+    v128_bitselect, v128_load, v128_load64_zero, v128_or, v128_store,
 };
 
-use super::{PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 
 /// The SIMD128 kernel table (SIMD128 is a compile-time feature).
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -44,7 +45,10 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<32>,
             sad_x4::<64>,
         ],
-        sad_x4_quarters_16x16,
+        sad_quads_8x8_row,
+        sad_scan_16x16_even_rows,
+        sad_grid_best_64x64,
+        sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     }
@@ -202,41 +206,67 @@ fn sum_u32_lanes(v: v128) -> u32 {
         + u32x4_extract_lane::<3>(v)
 }
 
-/// Per-quarter SADs of a 16x16 block against four candidates. The widened
-/// absolute differences of a 16-byte row leave the left 8 bytes' pair sums
-/// in u16 lanes 0..4 and the right 8 bytes' in lanes 4..8; each half of the
-/// block (8 rows) accumulates separately: at most 8 * 510 = 4080 per lane.
+/// [`sad_quads_8x8`] for each block along a row.
 #[target_feature(enable = "simd128")]
-unsafe fn sad_x4_quarters_16x16(
+unsafe fn sad_quads_8x8_row(
     src: &[u8],
     src_stride: usize,
-    refs: [&[u8]; 4],
+    rf: &[u8],
     ref_stride: usize,
-) -> [[u32; 4]; 4] {
-    let mut acc = [[u16x8_splat(0); 2]; 4];
-    for y in 0..16 {
-        // SAFETY: row y (16 bytes) is inside the 16x16 block.
-        let a = unsafe { v128_load(src.as_ptr().add(y * src_stride).cast()) };
-        for (halves, rf) in acc.iter_mut().zip(refs) {
-            // SAFETY: as above, for each candidate.
-            let b = unsafe { v128_load(rf.as_ptr().add(y * ref_stride).cast()) };
-            halves[y / 8] = u16x8_add(halves[y / 8], abs_diff_widened(a, b));
-        }
+    out: &mut [[u32; 4]],
+) {
+    for (i, quads) in out.iter_mut().enumerate() {
+        // SAFETY: block i lies inside the row in both slices (kernel contract).
+        *quads = unsafe { sad_quads_8x8(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride) };
     }
-    // Closures do not inherit target features, so no `map` here.
-    [
-        quarter_sums(acc[0]),
-        quarter_sums(acc[1]),
-        quarter_sums(acc[2]),
-        quarter_sums(acc[3]),
-    ]
 }
 
-/// [top-left, top-right, bottom-left, bottom-right] from the two
-/// half-block accumulators of [`sad_x4_quarters_16x16`].
+/// Quadrant SADs of an 8x8 block. Each row's absolute differences, widened
+/// to u16, put column i in lane i (lanes 0..4: left quadrant, 4..8: right);
+/// one accumulator per half of the block: at most 4 * 255 per lane.
+#[target_feature(enable = "simd128")]
+unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+    let mut halves = [u16x8_splat(0); 2];
+    for y in 0..8 {
+        // SAFETY: row y (8 bytes) is inside the 8x8 blocks.
+        let (a, b) = unsafe {
+            (
+                v128_load64_zero(src.as_ptr().add(y * src_stride).cast()),
+                v128_load64_zero(rf.as_ptr().add(y * ref_stride).cast()),
+            )
+        };
+        let diff = v128_or(u8x16_sub_sat(a, b), u8x16_sub_sat(b, a));
+        halves[y / 4] = u16x8_add(halves[y / 4], u16x8_extend_low_u8x16(diff));
+    }
+    quad_sums(halves)
+}
+
+/// Quadrant SADs of a 16x16 block. The widened absolute differences of a
+/// 16-byte row leave the left 8 bytes' pair sums in u16 lanes 0..4 and the
+/// right 8 bytes' in lanes 4..8; each half of the block (8 rows) accumulates
+/// separately: at most 8 * 510 = 4080 per lane.
+#[target_feature(enable = "simd128")]
+unsafe fn sad_quads_16x16(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+    let mut halves = [u16x8_splat(0); 2];
+    for y in 0..16 {
+        // SAFETY: row y (16 bytes) is inside the 16x16 blocks.
+        let (a, b) = unsafe {
+            (
+                v128_load(src.as_ptr().add(y * src_stride).cast()),
+                v128_load(rf.as_ptr().add(y * ref_stride).cast()),
+            )
+        };
+        halves[y / 8] = u16x8_add(halves[y / 8], abs_diff_widened(a, b));
+    }
+    quad_sums(halves)
+}
+
+/// [top-left, top-right, bottom-left, bottom-right] from two half-block
+/// accumulators whose u16 lanes 0..4 hold the left quadrant's partial sums
+/// and lanes 4..8 the right's.
 #[target_feature(enable = "simd128")]
 #[inline]
-fn quarter_sums(halves: [v128; 2]) -> [u32; 4] {
+fn quad_sums(halves: [v128; 2]) -> [u32; 4] {
     // Lanes of the u32 view: [left, left, right, right] pair sums.
     let top = u32x4_extadd_pairwise_u16x8(halves[0]);
     let bottom = u32x4_extadd_pairwise_u16x8(halves[1]);
@@ -246,6 +276,118 @@ fn quarter_sums(halves: [v128; 2]) -> [u32; 4] {
         u32x4_extract_lane::<0>(bottom) + u32x4_extract_lane::<1>(bottom),
         u32x4_extract_lane::<2>(bottom) + u32x4_extract_lane::<3>(bottom),
     ]
+}
+
+/// SAD scan of a 16x16 block over rows 0, 2, ..., 14: the eight source rows
+/// are loaded once and reused for every position; pair sums accumulate in
+/// u16 lanes (at most 8 * 510).
+#[target_feature(enable = "simd128")]
+unsafe fn sad_scan_16x16_even_rows(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+) {
+    let mut a = [u16x8_splat(0); 8];
+    for (k, reg) in a.iter_mut().enumerate() {
+        // SAFETY: row 2k (16 bytes) is inside the block.
+        *reg = unsafe { v128_load(src.as_ptr().add(2 * k * src_stride).cast()) };
+    }
+    for (dx, sad) in out.iter_mut().enumerate() {
+        let mut acc = u16x8_splat(0);
+        for (k, &reg) in a.iter().enumerate() {
+            // SAFETY: row 2k of the candidate at offset dx is inside the
+            // reference (kernel contract: 16 + n - 1 columns).
+            let b = unsafe { v128_load(rf.as_ptr().add(2 * k * ref_stride + dx).cast()) };
+            acc = u16x8_add(acc, abs_diff_widened(reg, b));
+        }
+        let wide = u32x4_extadd_pairwise_u16x8(acc);
+        *sad = u32x4_extract_lane::<0>(wide)
+            + u32x4_extract_lane::<1>(wide)
+            + u32x4_extract_lane::<2>(wide)
+            + u32x4_extract_lane::<3>(wide);
+    }
+}
+
+/// The 8x8 SADs of a 64x64 block. Each 16-byte column of a row accumulates
+/// widened pair sums: u16 lanes 0..4 belong to the left 8x8 block, 4..8 to
+/// the right one (at most 8 * 510 per lane over a block row).
+#[target_feature(enable = "simd128")]
+unsafe fn sad_grid_8x8_in_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [u32; 64] {
+    let mut grid = [0u32; 64];
+    for (block_row, out) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let mut acc = [u16x8_splat(0); 4];
+        for y in 8 * block_row..8 * block_row + 8 {
+            for (c, sums) in acc.iter_mut().enumerate() {
+                // SAFETY: bytes 16c..16c + 16 of row y are inside both 64x64
+                // blocks (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        v128_load(src.as_ptr().add(y * src_stride + 16 * c).cast()),
+                        v128_load(rf.as_ptr().add(y * ref_stride + 16 * c).cast()),
+                    )
+                };
+                *sums = u16x8_add(*sums, abs_diff_widened(a, b));
+            }
+        }
+        for (c, &sums) in acc.iter().enumerate() {
+            // Lanes of the u32 view: [left, left, right, right] pair sums.
+            let wide = u32x4_extadd_pairwise_u16x8(sums);
+            out[2 * c] = u32x4_extract_lane::<0>(wide) + u32x4_extract_lane::<1>(wide);
+            out[2 * c + 1] = u32x4_extract_lane::<2>(wide) + u32x4_extract_lane::<3>(wide);
+        }
+    }
+    grid
+}
+
+/// [`sad_grid_8x8_in_64x64`] summed into every block size and folded into
+/// `best`.
+#[target_feature(enable = "simd128")]
+unsafe fn sad_grid_best_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tag: u32,
+) {
+    // SAFETY: the kernel contract covers both 64x64 blocks.
+    let grid = unsafe { sad_grid_8x8_in_64x64(src, src_stride, rf, ref_stride) };
+    keep_min(best, &super::grid_costs(&grid, visible), tag);
+}
+
+/// Keep-minimum over a grid update, four blocks per step: `u32x4_min`, and
+/// the tag taken from `tag` wherever the cost was lower.
+#[target_feature(enable = "simd128")]
+fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
+    let lanes = GRID_BLOCKS / 4 * 4;
+    let fresh = u32x4_splat(tag);
+    for i in (0..lanes).step_by(4) {
+        // SAFETY: elements i..i + 4 are inside all three 85-element arrays.
+        unsafe {
+            let b = v128_load(best.sad.as_ptr().add(i).cast());
+            let c = v128_load(cost.as_ptr().add(i).cast());
+            let t = v128_load(best.tag.as_ptr().add(i).cast());
+            v128_store(best.sad.as_mut_ptr().add(i).cast(), u32x4_min(b, c));
+            v128_store(
+                best.tag.as_mut_ptr().add(i).cast(),
+                v128_bitselect(fresh, t, u32x4_lt(c, b)),
+            );
+        }
+    }
+    super::scalar::keep_min(
+        &mut best.sad[lanes..],
+        &mut best.tag[lanes..],
+        &cost[lanes..],
+        tag,
+    );
 }
 
 // ----------------------------------------------------------------- SATD ----

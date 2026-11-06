@@ -120,20 +120,37 @@ Everything computed from input pictures alone, per frame, by `Analyzer`:
 
 ```
 ingest      copy into padded internal frames (border = search reach + 64)
-pyramid     1/2, 1/4, 1/8 luma (2x2 box means)
-pre         per 8x8: mean, variance, SAD vs previous source; static flag;
-            noise estimate (flattest blocks)
-seed        1/8 res, 16x16 blocks: exhaustive +-8 window (= +-64 luma)
-coarse      1/4 res, 8x8 blocks: candidates + diamond
-global      translation + zoom least-squares fit to the coarse field
-full res    16x16 EPZS search (candidates + diamond), tracking per-8x8
-            quarter bests; 8x8 inherits, searching only at motion boundaries
-aggregate   32x32 / 64x64 whole vs split SADs from the 16x16 field
+pyramid     1/2, 1/4 luma (2x2 box means)
+pre         per 8x8: mean, variance, 8x8 + 4x4 SADs vs previous source
+            (row kernels); chroma 4x4 SADs (whole frame); static flag;
+            frame mean luma
+motion      per 64x64 SB, after SVT-AV1 M12 rtc
+            (docs/reference/svt-av1-m12-rtc.md §1):
+            zz SAD (every other row) gates: static bypass / one position /
+            window at zero / full search; HME at 1/4 res (33x17 window,
+            SAD-scan kernel, centre seeded by last frame's SB vector or
+            camera motion); full-pel 8x3 window with the 8x8-grid kernel,
+            giving the best vector of all 85 square blocks 8x8..64x64;
+            per-SB me_dist and 8x8 cost variance
+global      translation + zoom least-squares fit to the 16x16 field
+noise       running sensor-noise sigma from the flattest blocks' best-match
+            SADs (sets next frame's static thresholds)
 ```
 
-- Static blocks (pre-analysis) skip every full-resolution search.
+`effort.rs` counts superblocks per search path and positions per searched
+SB for the HME and full-pel stages; `examples/analyze.rs` prints them next
+to the per-stage times.
+
+- Superblocks whose 8x8 blocks pre-analysis all found static skip the
+  search, as do those under SVT's 1-per-pixel zz test.
+- Live camera input has no scene cuts; sudden motion (whip-pans, motion
+  after a still period) fails the zz gates and gets the full search.
+  Lighting/exposure jumps show up in the frame mean luma.
+- The search works per superblock: where part of a superblock's match
+  leaves the picture, its blocks may not all get their exact vector.
 - All thresholds are named constants marked provisional; they are tuned
-  against the evaluation harness, not guessed twice.
+  against the evaluation harness, not guessed twice. Each early exit's
+  comment states what it skips and its measured effect.
 - Stage timing goes through the `StageTimer` trait: the library never reads
   a clock (wasm32 has none). `examples/analyze.rs` prints ms/frame per stage
   for a raw I420 clip.

@@ -5,12 +5,18 @@ use super::{Moments, SampleFns, box_mean};
 /// The scalar kernel table.
 pub(crate) fn sample_fns() -> SampleFns {
     SampleFns {
-        moments_8x8,
+        moments_8x8_row,
         downscale_2x,
     }
 }
 
-pub(crate) fn moments_8x8(src: &[u8], src_stride: usize) -> Moments {
+fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
+    for (i, m) in out.iter_mut().enumerate() {
+        *m = moments_8x8(&src[8 * i..], src_stride);
+    }
+}
+
+fn moments_8x8(src: &[u8], src_stride: usize) -> Moments {
     let mut m = Moments::default();
     for y in 0..8 {
         for &v in &src[y * src_stride..y * src_stride + 8] {

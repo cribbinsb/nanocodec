@@ -14,7 +14,7 @@ use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::block::BlockSize;
 use crate::cpu::Isa;
-use crate::pixel::{self, PixelFns};
+use crate::pixel::{self, GridBest, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or
@@ -161,59 +161,202 @@ impl Dsp {
         }
     }
 
-    /// [`Dsp::sad_x4_quarters_16x16`] with candidates given as positions
-    /// inside one `reference` view (see [`Dsp::sad_x4_at`]).
+    /// [`Dsp::sad`] with the reference block given as a top-left position
+    /// (`x`, `y`) inside a `reference` view, the form motion searches use (see
+    /// [`Dsp::sad_x4_at`]).
     ///
     /// # Panics
     ///
-    /// If `src` is smaller than 16x16 or a candidate block leaves `reference`.
+    /// If `src` is smaller than `size` or the reference block leaves
+    /// `reference`.
     #[must_use]
-    pub fn sad_x4_quarters_16x16_at(
+    pub fn sad_at(
         &self,
+        size: BlockSize,
         src: &PlaneView<'_>,
         reference: &PlaneView<'_>,
-        positions: [(usize, usize); 4],
-    ) -> [[u32; 4]; 4] {
-        let size = BlockSize::new(16, 16).expect("16x16 is valid");
+        position: (usize, usize),
+    ) -> u32 {
         check_covers(size, src, "source");
-        let refs = candidate_slices(size, reference, positions);
-        // SAFETY: as for `sad_x4_at`.
+        let rf = block_slice(size, reference, position);
+        let kernel = self.pixel.sad[size.width_class()];
+        // SAFETY: the source view covers the block, the reference slice covers
+        // its block at the reference stride (checked above and in
+        // `block_slice`); the table matches a supported ISA.
         unsafe {
-            (self.pixel.sad_x4_quarters_16x16)(src.data(), src.stride(), refs, reference.stride())
+            kernel(
+                src.data(),
+                src.stride(),
+                rf,
+                reference.stride(),
+                size.height(),
+            )
         }
     }
 
-    /// Per-quarter SADs of the top-left 16x16 block of `src` against four
-    /// candidates sharing a stride: `result[candidate][quarter]`, quarters
-    /// in the order top-left, top-right, bottom-left, bottom-right. Each
-    /// candidate's quarters sum to its 16x16 SAD.
+    /// [`Dsp::sad_at`] over every other row only (rows 0, 2, 4, ...): about
+    /// half the cost, and an estimate of half the full SAD. For large blocks
+    /// whose cost only needs to be compared, not exact (e.g. aggregating
+    /// motion costs to 32x32 and 64x64).
     ///
     /// # Panics
     ///
-    /// If any view is smaller than 16x16, or the candidates' strides differ.
+    /// If `size` is less than 8 rows high, `src` is smaller than `size`, or
+    /// the reference block leaves `reference`.
     #[must_use]
-    pub fn sad_x4_quarters_16x16(
+    pub fn sad_even_rows_at(
+        &self,
+        size: BlockSize,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        position: (usize, usize),
+    ) -> u32 {
+        assert!(size.height() >= 8, "row subsampling needs at least 8 rows");
+        check_covers(size, src, "source");
+        let rf = block_slice(size, reference, position);
+        let kernel = self.pixel.sad[size.width_class()];
+        // SAFETY: with doubled strides and half the rows, the kernel reads
+        // rows 0, 2, ..., h - 2 of blocks that both slices cover in full
+        // (checked above and in `block_slice`). Half of a supported height
+        // (>= 8) is still a supported height (>= 4). The table matches a
+        // supported ISA.
+        unsafe {
+            kernel(
+                src.data(),
+                2 * src.stride(),
+                rf,
+                2 * reference.stride(),
+                size.height() / 2,
+            )
+        }
+    }
+
+    /// SADs of the four 4x4 quadrants of each 8x8 block along a row of
+    /// `src` and `rf`: block i covers columns 8i..8i+8 of the top 8 rows.
+    /// Each entry is [top-left, top-right, bottom-left, bottom-right] and
+    /// sums to that block's SAD.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    pub fn sad_quads_8x8_row(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>, out: &mut [[u32; 4]]) {
+        check_covers_row(out.len(), src, "source");
+        check_covers_row(out.len(), rf, "reference");
+        // SAFETY: both views cover the row of blocks (checked above); the
+        // table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_quads_8x8_row)(src.data(), src.stride(), rf.data(), rf.stride(), out);
+        }
+    }
+
+    /// SADs of the 16x16 block of `src`, over rows 0, 2, ..., 14 only,
+    /// against `out.len()` reference blocks at consecutive x positions
+    /// starting at `position` inside `reference`: `out[dx]` is the
+    /// candidate at (`x + dx`, `y`). About half the cost of full SADs, and
+    /// an estimate of half of them, for wide searches on small images.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 16x16, `out` is empty, or the scanned
+    /// reference area leaves `reference`.
+    pub fn sad_scan_16x16_even_rows_at(
         &self,
         src: &PlaneView<'_>,
-        refs: &[PlaneView<'_>; 4],
-    ) -> [[u32; 4]; 4] {
-        let size = BlockSize::new(16, 16).expect("16x16 is valid");
-        check_covers(size, src, "source");
-        let ref_stride = refs[0].stride();
-        for rf in refs {
-            check_covers(size, rf, "reference");
-            assert_eq!(
-                rf.stride(),
-                ref_stride,
-                "sad_x4 candidates must share a stride"
+        reference: &PlaneView<'_>,
+        (x, y): (usize, usize),
+        out: &mut [u32],
+    ) {
+        assert!(!out.is_empty(), "empty SAD scan");
+        check_covers(
+            BlockSize::new(16, 16).expect("16x16 is valid"),
+            src,
+            "source",
+        );
+        let width = 16 + out.len() - 1;
+        let fits = x
+            .checked_add(width)
+            .is_some_and(|end| end <= reference.width())
+            && y.checked_add(16)
+                .is_some_and(|end| end <= reference.height());
+        assert!(
+            fits,
+            "scan of {width}x16 at ({x}, {y}) leaves the {}x{} reference",
+            reference.width(),
+            reference.height()
+        );
+        let rf = &reference.data()[y * reference.stride() + x..];
+        // SAFETY: the source covers 16x16 and the reference slice covers 16
+        // rows of `16 + out.len() - 1` samples at its stride (checked above);
+        // the table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_scan_16x16_even_rows)(
+                src.data(),
+                src.stride(),
+                rf,
+                reference.stride(),
+                out,
             );
         }
-        let ref_data = refs.map(|rf| rf.data());
-        // SAFETY: all views cover the block and share `ref_stride` (checked
-        // above); the table matches a supported ISA.
+    }
+
+    /// Fold the SADs of every square block of the 64x64 block of `src`
+    /// against the 64x64 block at `position` inside `reference` into
+    /// `best` (see [`GridBest`] for the block order): where a block's SAD
+    /// is below its best, the best becomes that SAD and its tag `tag`.
+    /// 8x8 blocks with `visible[i] == 0` count as SAD zero (pass `u32::MAX`
+    /// for blocks that count).
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 64x64 or the reference block leaves
+    /// `reference`.
+    pub fn sad_grid_best_64x64_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        position: (usize, usize),
+        visible: &[u32; 64],
+        best: &mut GridBest,
+        tag: u32,
+    ) {
+        let size = BlockSize::new(64, 64).expect("64x64 is valid");
+        check_covers(size, src, "source");
+        let rf = block_slice(size, reference, position);
+        // SAFETY: as for `sad_at`.
         unsafe {
-            (self.pixel.sad_x4_quarters_16x16)(src.data(), src.stride(), ref_data, ref_stride)
+            (self.pixel.sad_grid_best_64x64)(
+                src.data(),
+                src.stride(),
+                rf,
+                reference.stride(),
+                visible,
+                best,
+                tag,
+            );
         }
+    }
+
+    /// SADs of the four 8x8 quadrants of a 16x16 block, with the reference
+    /// block given as a position inside `reference` (see [`Dsp::sad_at`]):
+    /// [top-left, top-right, bottom-left, bottom-right]. They sum to the
+    /// 16x16 SAD.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 16x16 or the reference block leaves
+    /// `reference`.
+    #[must_use]
+    pub fn sad_quads_16x16_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        position: (usize, usize),
+    ) -> [u32; 4] {
+        let size = BlockSize::new(16, 16).expect("16x16 is valid");
+        check_covers(size, src, "source");
+        let rf = block_slice(size, reference, position);
+        // SAFETY: as for `sad_at`.
+        unsafe { (self.pixel.sad_quads_16x16)(src.data(), src.stride(), rf, reference.stride()) }
     }
 
     /// Sum of absolute Hadamard-transformed differences (see the `pixel`
@@ -239,22 +382,17 @@ impl Dsp {
 }
 
 impl Dsp {
-    /// Sum and sum of squares of the top-left 8x8 block of `src`.
+    /// Sum and sum of squares of each 8x8 block along a row of `src`: block
+    /// i covers columns 8i..8i+8 of the top 8 rows.
     ///
     /// # Panics
     ///
-    /// If `src` is smaller than 8x8.
-    #[must_use]
-    pub fn moments_8x8(&self, src: &PlaneView<'_>) -> Moments {
-        assert!(
-            src.width() >= 8 && src.height() >= 8,
-            "moments_8x8 needs an 8x8 view, got {}x{}",
-            src.width(),
-            src.height()
-        );
-        // SAFETY: the view covers the 8x8 block (checked above) and the
+    /// If `src` is smaller than 8 rows of `8 * out.len()` samples.
+    pub fn moments_8x8_row(&self, src: &PlaneView<'_>, out: &mut [Moments]) {
+        check_covers_row(out.len(), src, "source");
+        // SAFETY: the view covers the row of blocks (checked above) and the
         // table matches a supported ISA (checked in `with_isa`).
-        unsafe { (self.sample.moments_8x8)(src.data(), src.stride()) }
+        unsafe { (self.sample.moments_8x8_row)(src.data(), src.stride(), out) }
     }
 
     /// Fill all of `dst` with the 2x downscale of the top-left
@@ -292,16 +430,35 @@ fn candidate_slices<'a>(
     reference: &PlaneView<'a>,
     positions: [(usize, usize); 4],
 ) -> [&'a [u8]; 4] {
-    let data = reference.data();
-    positions.map(|(x, y)| {
-        assert!(
-            x + size.width() <= reference.width() && y + size.height() <= reference.height(),
-            "candidate block at ({x}, {y}) leaves the {}x{} reference",
-            reference.width(),
-            reference.height()
-        );
-        &data[y * reference.stride() + x..]
-    })
+    positions.map(|position| block_slice(size, reference, position))
+}
+
+/// The data of the `size` block at `position` inside `reference`, covering
+/// the block at the reference stride.
+fn block_slice<'a>(size: BlockSize, reference: &PlaneView<'a>, (x, y): (usize, usize)) -> &'a [u8] {
+    // Checked additions: a huge position must not wrap around and pass.
+    let fits = x
+        .checked_add(size.width())
+        .is_some_and(|end| end <= reference.width())
+        && y.checked_add(size.height())
+            .is_some_and(|end| end <= reference.height());
+    assert!(
+        fits,
+        "block at ({x}, {y}) leaves the {}x{} reference",
+        reference.width(),
+        reference.height()
+    );
+    &reference.data()[y * reference.stride() + x..]
+}
+
+/// A row of `blocks` 8x8 blocks must fit in `view`.
+fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
+    assert!(
+        view.width() / 8 >= blocks && view.height() >= 8,
+        "{what} view {}x{} is smaller than a row of {blocks} 8x8 blocks",
+        view.width(),
+        view.height()
+    );
 }
 
 fn check_covers(size: BlockSize, view: &PlaneView<'_>, what: &str) {

@@ -14,15 +14,17 @@
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64,
     _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_hadd_epi16, _mm_hsub_epi16,
-    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_set1_epi16, _mm_setr_epi32,
-    _mm_setzero_si128, _mm_shuffle_epi32, _mm_sub_epi16, _mm_unpacklo_epi64, _mm256_abs_epi16,
-    _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128,
-    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16,
-    _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_sad_epu8, _mm256_set1_epi16,
-    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_sub_epi16, _mm256_zextsi128_si256,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32,
+    _mm_setzero_si128, _mm_shuffle_epi32, _mm_sub_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
+    _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
+    _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256, _mm256_loadu2_m128i,
+    _mm256_madd_epi16, _mm256_min_epu32, _mm256_sad_epu8, _mm256_set1_epi16, _mm256_set1_epi32,
+    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi16,
+    _mm256_zextsi128_si256,
 };
 
-use super::{PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 
 /// The AVX2 kernel table.
 ///
@@ -39,7 +41,10 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
             sad_x4::<32>,
             sad_x4_w64,
         ],
-        sad_x4_quarters_16x16,
+        sad_quads_8x8_row,
+        sad_scan_16x16_even_rows,
+        sad_grid_best_64x64,
+        sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     }
@@ -194,42 +199,98 @@ unsafe fn sad_x4_w64(
     [0, 1, 2, 3].map(|i| left[i] + right[i])
 }
 
-/// Per-quarter SADs of a 16x16 block against four candidates. Each 256-bit
-/// load holds two 16-byte rows; `vpsadbw` then yields one 64-bit sum per
-/// 8-byte half-row: lanes [row y left, row y right, row y+1 left, row y+1
-/// right]. Rows 0..8 accumulate into the top quarters, 8..16 the bottom.
+/// [`sad_quads_8x8`] for each block along a row.
 #[target_feature(enable = "avx2")]
-unsafe fn sad_x4_quarters_16x16(
+unsafe fn sad_quads_8x8_row(
     src: &[u8],
     src_stride: usize,
-    refs: [&[u8]; 4],
+    rf: &[u8],
     ref_stride: usize,
-) -> [[u32; 4]; 4] {
-    let mut acc = [[_mm256_setzero_si256(); 2]; 4];
-    for y in (0..16).step_by(2) {
-        let half = y / 8;
-        // SAFETY: rows y, y + 1 (16 bytes each) are inside the 16x16 block.
-        let a = unsafe { load_group::<16>(src.as_ptr().add(y * src_stride), src_stride) };
-        for (sums, rf) in acc.iter_mut().zip(refs) {
-            // SAFETY: as above, for each candidate.
-            let b = unsafe { load_group::<16>(rf.as_ptr().add(y * ref_stride), ref_stride) };
-            sums[half] = _mm256_add_epi64(sums[half], _mm256_sad_epu8(a, b));
-        }
+    out: &mut [[u32; 4]],
+) {
+    for (i, quads) in out.iter_mut().enumerate() {
+        // SAFETY: block i lies inside the row in both slices (kernel contract).
+        *quads = unsafe { sad_quads_8x8(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride) };
     }
-    // Closures do not inherit target features, so no `map` here.
-    [
-        quarter_sums(acc[0]),
-        quarter_sums(acc[1]),
-        quarter_sums(acc[2]),
-        quarter_sums(acc[3]),
-    ]
+}
+
+/// Quadrant SADs of an 8x8 block. Each pair of rows is interleaved in
+/// 32-bit units as [row y left, row y+1 left, row y right, row y+1 right],
+/// so `psadbw` yields the left quadrant's sum in the low 64-bit lane and the
+/// right quadrant's in the high lane. Rows 0..4 accumulate into the top
+/// quadrants, 4..8 the bottom.
+#[target_feature(enable = "avx2")]
+unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+    let mut halves = [_mm_setzero_si128(); 2];
+    for y in (0..8).step_by(2) {
+        // SAFETY: rows y and y + 1 (8 bytes each) are inside the 8x8 blocks.
+        let (a, b) = unsafe {
+            (
+                interleave_rows_4x2(src.as_ptr().add(y * src_stride), src_stride),
+                interleave_rows_4x2(rf.as_ptr().add(y * ref_stride), ref_stride),
+            )
+        };
+        halves[y / 4] = _mm_add_epi64(halves[y / 4], _mm_sad_epu8(a, b));
+    }
+    let (top_left, top_right) = lane_pair(halves[0]);
+    let (bottom_left, bottom_right) = lane_pair(halves[1]);
+    [top_left, top_right, bottom_left, bottom_right]
+}
+
+/// Rows 0 and 1 of an 8-wide block at `p`, as [row 0 cols 0..4, row 1 cols
+/// 0..4, row 0 cols 4..8, row 1 cols 4..8].
+///
+/// # Safety
+///
+/// Two rows of 8 bytes, `stride` apart, must be readable at `p`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn interleave_rows_4x2(p: *const u8, stride: usize) -> __m128i {
+    // SAFETY: guaranteed by the caller; unaligned 8-byte loads.
+    let (r0, r1) = unsafe {
+        (
+            _mm_loadl_epi64(p.cast()),
+            _mm_loadl_epi64(p.add(stride).cast()),
+        )
+    };
+    _mm_unpacklo_epi32(r0, r1)
+}
+
+/// The two 64-bit lanes of a `psadbw` result, each holding a value < 2^32.
+#[target_feature(enable = "avx2")]
+#[inline]
+fn lane_pair(v: __m128i) -> (u32, u32) {
+    (
+        _mm_cvtsi128_si32(v) as u32,
+        _mm_cvtsi128_si32(_mm_shuffle_epi32::<0b10_10_10_10>(v)) as u32,
+    )
+}
+
+/// Quadrant SADs of a 16x16 block. Each 256-bit load holds two 16-byte
+/// rows; `vpsadbw` then yields one 64-bit sum per 8-byte half-row: lanes
+/// [row y left, row y right, row y+1 left, row y+1 right]. Rows 0..8
+/// accumulate into the top quadrants, 8..16 the bottom.
+#[target_feature(enable = "avx2")]
+unsafe fn sad_quads_16x16(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+    let mut halves = [_mm256_setzero_si256(); 2];
+    for y in (0..16).step_by(2) {
+        // SAFETY: rows y and y + 1 (16 bytes each) are inside the 16x16 blocks.
+        let (a, b) = unsafe {
+            (
+                load_group::<16>(src.as_ptr().add(y * src_stride), src_stride),
+                load_group::<16>(rf.as_ptr().add(y * ref_stride), ref_stride),
+            )
+        };
+        halves[y / 8] = _mm256_add_epi64(halves[y / 8], _mm256_sad_epu8(a, b));
+    }
+    quad_sums(halves)
 }
 
 /// [top-left, top-right, bottom-left, bottom-right] from the two
-/// accumulators of [`sad_x4_quarters_16x16`].
+/// accumulators of [`sad_quads_16x16`].
 #[target_feature(enable = "avx2")]
 #[inline]
-fn quarter_sums(halves: [__m256i; 2]) -> [u32; 4] {
+fn quad_sums(halves: [__m256i; 2]) -> [u32; 4] {
     let (top_left, top_right) = left_right_sums(halves[0]);
     let (bottom_left, bottom_right) = left_right_sums(halves[1]);
     [top_left, top_right, bottom_left, bottom_right]
@@ -240,11 +301,10 @@ fn quarter_sums(halves: [__m256i; 2]) -> [u32; 4] {
 #[target_feature(enable = "avx2")]
 #[inline]
 fn left_right_sums(h: __m256i) -> (u32, u32) {
-    let sum = _mm_add_epi64(_mm256_castsi256_si128(h), _mm256_extracti128_si256::<1>(h));
-    (
-        _mm_cvtsi128_si32(sum) as u32,
-        _mm_cvtsi128_si32(_mm_shuffle_epi32::<0b10_10_10_10>(sum)) as u32,
-    )
+    lane_pair(_mm_add_epi64(
+        _mm256_castsi256_si128(h),
+        _mm256_extracti128_si256::<1>(h),
+    ))
 }
 
 #[target_feature(enable = "avx2")]
@@ -254,6 +314,120 @@ fn sum_u64_lanes(v: __m256i) -> u32 {
     // Each 64-bit lane holds a value < 2^32; add the two lanes' low words.
     let high = _mm_shuffle_epi32::<0b10_10_10_10>(sum);
     _mm_cvtsi128_si32(_mm_add_epi32(sum, high)) as u32
+}
+
+/// SAD scan of a 16x16 block over rows 0, 2, ..., 14. Each 256-bit load
+/// holds two of those rows (four rows apart in the plane); the four source
+/// registers are loaded once and reused for every position.
+#[target_feature(enable = "avx2")]
+unsafe fn sad_scan_16x16_even_rows(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+) {
+    let mut a = [_mm256_setzero_si256(); 4];
+    for (k, reg) in a.iter_mut().enumerate() {
+        // SAFETY: rows 4k and 4k + 2 (16 bytes each) are inside the block.
+        *reg = unsafe { load_group::<16>(src.as_ptr().add(4 * k * src_stride), 2 * src_stride) };
+    }
+    for (dx, sad) in out.iter_mut().enumerate() {
+        let mut acc = _mm256_setzero_si256();
+        for (k, &reg) in a.iter().enumerate() {
+            // SAFETY: rows 4k and 4k + 2 of the candidate at offset dx are
+            // inside the reference (kernel contract: 16 + n - 1 columns).
+            let b = unsafe {
+                load_group::<16>(rf.as_ptr().add(4 * k * ref_stride + dx), 2 * ref_stride)
+            };
+            acc = _mm256_add_epi64(acc, _mm256_sad_epu8(reg, b));
+        }
+        *sad = sum_u64_lanes(acc);
+    }
+}
+
+/// The 8x8 SADs of a 64x64 block. A row is two 256-bit loads; `vpsadbw`
+/// sums each 8-byte group, i.e. one 8x8 column, into its own 64-bit lane,
+/// so eight rows accumulate four 8x8 SADs per register.
+#[target_feature(enable = "avx2")]
+unsafe fn sad_grid_8x8_in_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [u32; 64] {
+    let mut grid = [0u32; 64];
+    for (block_row, out) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let mut acc = [_mm256_setzero_si256(); 2];
+        for y in 8 * block_row..8 * block_row + 8 {
+            for (half, sums) in acc.iter_mut().enumerate() {
+                // SAFETY: bytes 32h..32h + 32 of row y are inside both
+                // 64x64 blocks (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        _mm256_loadu_si256(src.as_ptr().add(y * src_stride + 32 * half).cast()),
+                        _mm256_loadu_si256(rf.as_ptr().add(y * ref_stride + 32 * half).cast()),
+                    )
+                };
+                *sums = _mm256_add_epi64(*sums, _mm256_sad_epu8(a, b));
+            }
+        }
+        for (half, &sums) in acc.iter().enumerate() {
+            let mut lanes = [0u64; 4];
+            // SAFETY: `lanes` is 32 writable bytes.
+            unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), sums) };
+            for (i, &lane) in lanes.iter().enumerate() {
+                out[4 * half + i] = lane as u32;
+            }
+        }
+    }
+    grid
+}
+
+/// [`sad_grid_8x8_in_64x64`] summed into every block size and folded into
+/// `best`.
+#[target_feature(enable = "avx2")]
+unsafe fn sad_grid_best_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tag: u32,
+) {
+    // SAFETY: the kernel contract covers both 64x64 blocks.
+    let grid = unsafe { sad_grid_8x8_in_64x64(src, src_stride, rf, ref_stride) };
+    keep_min(best, &super::grid_costs(&grid, visible), tag);
+}
+
+/// Keep-minimum over a grid update, eight blocks per step: `vpminud`, and
+/// the tag taken from `tag` wherever the minimum changed the best.
+#[target_feature(enable = "avx2")]
+fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
+    let lanes = GRID_BLOCKS / 8 * 8;
+    let fresh = _mm256_set1_epi32(tag as i32);
+    for i in (0..lanes).step_by(8) {
+        // SAFETY: elements i..i + 8 are inside all three 85-element arrays.
+        unsafe {
+            let b = _mm256_loadu_si256(best.sad.as_ptr().add(i).cast());
+            let c = _mm256_loadu_si256(cost.as_ptr().add(i).cast());
+            let t = _mm256_loadu_si256(best.tag.as_ptr().add(i).cast());
+            let min = _mm256_min_epu32(b, c);
+            let unchanged = _mm256_cmpeq_epi32(min, b);
+            _mm256_storeu_si256(best.sad.as_mut_ptr().add(i).cast(), min);
+            _mm256_storeu_si256(
+                best.tag.as_mut_ptr().add(i).cast(),
+                _mm256_blendv_epi8(fresh, t, unchanged),
+            );
+        }
+    }
+    super::scalar::keep_min(
+        &mut best.sad[lanes..],
+        &mut best.tag[lanes..],
+        &cost[lanes..],
+        tag,
+    );
 }
 
 // ----------------------------------------------------------------- SATD ----

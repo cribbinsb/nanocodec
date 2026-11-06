@@ -15,11 +15,18 @@
 //! "Small" scales with the measured noise level, so sensor noise on a still
 //! scene does not read as motion. All thresholds are provisional: they are
 //! named here so tuning (`ENCODER_PLAN.md` §4.6) has one place to change them.
+//!
+//! The noise level comes from the caller (see `noise`).
+//!
+//! **Mean luma.** The frame's mean luma is reported so the encoder can spot
+//! global lighting or exposure jumps (IR day/night switching, auto-exposure)
+//! by comparing consecutive frames. Live camera input has no scene cuts.
 
-use nc_common::{Picture, PlaneIndex};
-use nc_dsp::{BlockSize, Dsp};
+use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::{Dsp, Moments};
 
 use crate::grid::Grid;
+use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
 
 /// Edge of an analysis block, in luma samples.
 pub const BLOCK: usize = 8;
@@ -30,22 +37,17 @@ const SUB_BLOCK_PIXELS: u32 = (SUB_BLOCK * SUB_BLOCK) as u32;
 /// Minimum static SAD per pixel, for noise-free (e.g. already compressed)
 /// sources. Provisional.
 const STATIC_MIN_SAD_PER_PIXEL: f32 = 1.0;
-/// Expected |difference| of two independent samples with noise sigma s is
-/// 2s/sqrt(pi) ~= 1.128 s; static blocks may exceed it by this factor.
-/// Provisional.
+/// Static blocks may differ from the previous frame by this multiple of the
+/// mean difference noise alone produces. Provisional.
 const STATIC_NOISE_MARGIN: f32 = 1.5;
-const MEAN_ABS_DIFF_PER_SIGMA: f32 = 1.128;
 /// Maximum static SAD per pixel, however noisy the estimate says the source
-/// is. The noise estimate is spatial and reads fine texture as noise; this
-/// cap stops a textured, slowly moving scene from being declared static.
-/// Provisional.
-const STATIC_MAX_SAD_PER_PIXEL: f32 = 4.0;
+/// is (noise of sigma ~6): beyond this, a textured block moving by a sample
+/// would also pass. The estimate comes from flat blocks only (`noise`), so
+/// texture does not inflate it. Provisional.
+const STATIC_MAX_SAD_PER_PIXEL: f32 = 10.0;
 /// A 4x4 quarter (or chroma block) may be this much busier per pixel than
 /// the 8x8 limit before the block stops being static. Provisional.
 const STATIC_SUB_BLOCK_FACTOR: f32 = 2.0;
-
-/// Fraction of flattest blocks whose variance estimates the noise level.
-const NOISE_FLAT_FRACTION: f32 = 0.1;
 
 /// Statistics of one 8x8 luma block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,13 +68,10 @@ pub struct BlockStats {
 pub struct PreAnalysis {
     /// Per-block statistics, on the 8x8 grid.
     pub blocks: Grid<BlockStats>,
-    /// Estimated noise standard deviation, in luma sample units, from the
-    /// variance of the flattest blocks. A crude estimate: real texture in
-    /// the flattest blocks reads as noise, and already-compressed sources
-    /// read close to zero.
-    pub noise_sigma: f32,
     /// Fraction of blocks that are static.
     pub static_fraction: f32,
+    /// Mean luma of the frame (for lighting/exposure-jump detection).
+    pub mean_luma: f32,
 }
 
 /// Thresholds for one frame, as SAD totals.
@@ -94,8 +93,8 @@ impl StaticLimits {
 }
 
 /// Analyse `cur` against `prev` (the previous source frame, if any).
-/// `noise_sigma` sets the static thresholds; pass the previous frame's
-/// estimate (noise changes slowly).
+/// `noise_sigma` (the running estimate from `noise`) sets the static
+/// thresholds.
 ///
 /// Both pictures must have borders of at least one block, so blocks that
 /// overhang the right or bottom edge read replicated samples.
@@ -105,108 +104,93 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
     let rows = cur.height().div_ceil(BLOCK);
     let limits = StaticLimits::for_noise(noise_sigma);
     let mut blocks = Vec::with_capacity(cols * rows);
+    // Kernels work on a whole row of blocks per call.
+    let mut moments = vec![Moments::default(); cols];
+    let mut quads = vec![[0u32; 4]; cols];
+    let chroma = prev.map(|prev| chroma_sads(dsp, cur, prev, cols, rows));
     for row in 0..rows {
+        let luma = luma_row(cur, row, cols);
+        dsp.moments_8x8_row(&luma, &mut moments);
+        if let Some(prev) = prev {
+            dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
+        }
         for col in 0..cols {
-            blocks.push(block_stats(dsp, cur, prev, col, row, limits));
+            let mut stats = BlockStats {
+                mean: moments[col].mean_8x8(),
+                sum_sq_dev: moments[col].sum_sq_dev_8x8(),
+                sad_prev: None,
+                is_static: false,
+            };
+            if let Some(chroma) = &chroma {
+                let sad = quads[col].iter().sum();
+                stats.sad_prev = Some(sad);
+                stats.is_static = sad <= limits.block
+                    && quads[col].iter().all(|&q| q <= limits.sub_block)
+                    && chroma.get(col, row).iter().all(|&c| c <= limits.sub_block);
+            }
+            blocks.push(stats);
         }
     }
     let static_count = blocks.iter().filter(|b| b.is_static).count();
-    let noise_sigma = estimate_noise(&blocks);
+    let mean_luma = blocks.iter().map(|b| f64::from(b.mean)).sum::<f64>() / blocks.len() as f64;
     PreAnalysis {
         static_fraction: static_count as f32 / blocks.len() as f32,
         blocks: Grid::from_cells(cols, rows, blocks),
-        noise_sigma,
+        mean_luma: mean_luma as f32,
     }
 }
 
-fn block_stats(
-    dsp: &Dsp,
-    cur: &Picture,
-    prev: Option<&Picture>,
-    col: usize,
-    row: usize,
-    limits: StaticLimits,
-) -> BlockStats {
-    let (x, y) = ((col * BLOCK) as isize, (row * BLOCK) as isize);
-    let luma = cur.plane(PlaneIndex::Y);
-    let block = luma
-        .region(x, y, BLOCK, BLOCK)
-        .expect("block inside padded plane");
-    let moments = dsp.moments_8x8(&block);
-    let mut stats = BlockStats {
-        mean: moments.mean_8x8(),
-        sum_sq_dev: moments.sum_sq_dev_8x8(),
-        sad_prev: None,
-        is_static: false,
-    };
-    if let Some(prev) = prev {
-        let prev_block = prev
-            .plane(PlaneIndex::Y)
-            .region(x, y, BLOCK, BLOCK)
-            .expect("block inside padded plane");
-        let sad = dsp.sad(size(BLOCK), &block, &prev_block);
-        stats.sad_prev = Some(sad);
-        // Only blocks passing the cheap 8x8 test pay for the finer checks.
-        stats.is_static = sad <= limits.block
-            && sub_blocks_static(dsp, cur, prev, x, y, limits)
-            && chroma_static(dsp, cur, prev, x / 2, y / 2, limits);
-    }
-    stats
+/// The 8-row luma strip holding block row `row`.
+fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
+    picture
+        .plane(PlaneIndex::Y)
+        .region(0, (row * BLOCK) as isize, cols * BLOCK, BLOCK)
+        .expect("block row inside padded plane")
 }
 
-fn sub_blocks_static(
+/// For every 8x8 luma block, the SADs of its two 4x4 chroma blocks (U, V)
+/// against the previous frame.
+///
+/// Computed for the whole frame with the 8x8 quadrant kernel on the chroma
+/// planes: each 8x8 chroma block's four 4x4 quadrants are the chroma of a
+/// 2x2 group of luma blocks. Cheaper than checking each block's chroma on
+/// its own, even though blocks whose luma already moved do not need it.
+fn chroma_sads(
     dsp: &Dsp,
     cur: &Picture,
     prev: &Picture,
-    x: isize,
-    y: isize,
-    limits: StaticLimits,
-) -> bool {
-    let (cur, prev) = (cur.plane(PlaneIndex::Y), prev.plane(PlaneIndex::Y));
-    let step = SUB_BLOCK as isize;
-    [(0, 0), (step, 0), (0, step), (step, step)]
-        .iter()
-        .all(|&(dx, dy)| {
-            let a = cur.region(x + dx, y + dy, SUB_BLOCK, SUB_BLOCK);
-            let b = prev.region(x + dx, y + dy, SUB_BLOCK, SUB_BLOCK);
+    cols: usize,
+    rows: usize,
+) -> Grid<[u32; 2]> {
+    const PAIR: usize = 2; // luma blocks per chroma 8x8 block, each way
+    let chroma_cols = cols.div_ceil(PAIR);
+    let mut sads = Grid::filled(cols, rows, [0u32; 2]);
+    let mut quads = vec![[0u32; 4]; chroma_cols];
+    for (index, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+        for chroma_row in 0..rows.div_ceil(PAIR) {
+            let y = (chroma_row * BLOCK) as isize;
+            let width = chroma_cols * BLOCK;
             let (a, b) = (
-                a.expect("inside padded plane"),
-                b.expect("inside padded plane"),
+                cur.plane(plane).region(0, y, width, BLOCK),
+                prev.plane(plane).region(0, y, width, BLOCK),
             );
-            dsp.sad(size(SUB_BLOCK), &a, &b) <= limits.sub_block
-        })
-}
-
-fn chroma_static(
-    dsp: &Dsp,
-    cur: &Picture,
-    prev: &Picture,
-    x: isize,
-    y: isize,
-    limits: StaticLimits,
-) -> bool {
-    [PlaneIndex::U, PlaneIndex::V].iter().all(|&plane| {
-        let a = cur.plane(plane).region(x, y, SUB_BLOCK, SUB_BLOCK);
-        let b = prev.plane(plane).region(x, y, SUB_BLOCK, SUB_BLOCK);
-        let (a, b) = (
-            a.expect("inside padded plane"),
-            b.expect("inside padded plane"),
-        );
-        dsp.sad(size(SUB_BLOCK), &a, &b) <= limits.sub_block
-    })
-}
-
-fn estimate_noise(blocks: &[BlockStats]) -> f32 {
-    let mut variances: Vec<u32> = blocks.iter().map(|b| b.sum_sq_dev).collect();
-    let flat = ((variances.len() as f32 * NOISE_FLAT_FRACTION) as usize).max(1);
-    variances.select_nth_unstable(flat - 1);
-    let mean_sum_sq_dev =
-        variances[..flat].iter().map(|&v| f64::from(v)).sum::<f64>() / flat as f64;
-    (mean_sum_sq_dev / f64::from(BLOCK_PIXELS)).sqrt() as f32
-}
-
-fn size(edge: usize) -> BlockSize {
-    BlockSize::new(edge, edge).expect("analysis block sizes are valid")
+            let (a, b) = (
+                a.expect("chroma block row inside padded plane"),
+                b.expect("chroma block row inside padded plane"),
+            );
+            dsp.sad_quads_8x8_row(&a, &b, &mut quads);
+            for (chroma_col, q) in quads.iter().enumerate() {
+                for (quadrant, (dc, dr)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate()
+                {
+                    let (col, row) = (PAIR * chroma_col + dc, PAIR * chroma_row + dr);
+                    if col < cols && row < rows {
+                        sads.get_mut(col, row)[index] = q[quadrant];
+                    }
+                }
+            }
+        }
+    }
+    sads
 }
 
 #[cfg(test)]
@@ -258,23 +242,5 @@ mod tests {
         let changed = analyze(&dsp, &b, Some(&a), 0.0);
         assert!(!changed.blocks.get(2, 1).is_static);
         assert!(changed.blocks.get(3, 1).is_static);
-    }
-
-    #[test]
-    fn noise_estimate_reads_flat_block_variance() {
-        let dsp = Dsp::new();
-        let mut p = Picture::new(64, 64, 16).unwrap();
-        // Alternating 100/104 has standard deviation 2.
-        {
-            let mut v = p.plane_mut(PlaneIndex::Y).view_mut();
-            for y in 0..64 {
-                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
-                    *s = if (x + y) % 2 == 0 { 100 } else { 104 };
-                }
-            }
-        }
-        p.extend_borders();
-        let a = analyze(&dsp, &p, None, 0.0);
-        assert!((a.noise_sigma - 2.0).abs() < 0.01, "{}", a.noise_sigma);
     }
 }

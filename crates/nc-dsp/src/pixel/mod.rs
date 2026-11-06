@@ -6,10 +6,23 @@
 //! - **SAD x4:** the SAD of one source block against four candidate
 //!   positions in the same reference plane. Motion search evaluates
 //!   candidates in groups, so loading the source once pays.
-//! - **SAD x4 quarters (16x16):** like SAD x4, but each candidate's SAD is
-//!   reported per 8x8 quarter (top-left, top-right, bottom-left,
-//!   bottom-right). A 16x16 motion search then knows, for free, how well
-//!   every vector it tried fits each 8x8 child.
+//! - **SAD quads (8x8, 16x16):** the SADs of a block's four quadrants
+//!   (top-left, top-right, bottom-left, bottom-right) in one pass; they sum to
+//!   the block's SAD. Pre-analysis uses the 8x8 form, along a whole row of
+//!   blocks per call, to spot small changes inside a block; motion search
+//!   uses the 16x16 form to see how well a vector fits each 8x8 child.
+//! - **SAD scan (16x16, even rows):** the SADs of one 16x16 source block
+//!   against `n` horizontally consecutive reference positions, over rows
+//!   0, 2, ..., 14 only. Hierarchical motion search scans its window one row
+//!   of positions per call, so the per-call cost is paid once per row.
+//! - **SAD grid best update (64x64):** the SADs of every square block of a
+//!   64x64 block (64 8x8, 16 16x16, 4 32x32 and the 64x64 itself, 85 in
+//!   all; see [`GRID_BLOCKS`]) at one reference position, folded into a
+//!   running best per block: where a block's SAD beats its best, the best
+//!   and its tag (the caller's vector) are replaced. SVT-AV1's full-pel
+//!   search kernel; doing the sums and the selection inside the kernel
+//!   keeps them in SIMD registers (on the Orin the separate update cost as
+//!   much as the SADs).
 //! - **SATD:** sum of absolute Hadamard-transformed differences, a cheap
 //!   estimate of coded residual cost. Computed on 8x8 tiles when both block
 //!   edges are at least 8, otherwise on 4x4 tiles. Tile sums are normalised
@@ -21,7 +34,10 @@
 //! Every kernel is an `unsafe fn`. Callers (only [`crate::Dsp`]) guarantee:
 //!
 //! 1. each slice holds at least `(h - 1) * stride + w` bytes, i.e. it covers
-//!    the whole block (`PlaneView` guarantees this);
+//!    the whole block (`PlaneView` guarantees this); for the row kernel, the
+//!    block is 8 rows of `8 * out.len()` samples; for the scan kernel, the
+//!    reference covers 16 rows of `16 + out.len() - 1` samples; for the grid
+//!    update, both cover a 64x64 block;
 //! 2. `w` and `h` are supported block edges (4..=64, powers of two);
 //! 3. the CPU supports the kernel's ISA ([`crate::Isa::is_supported`]).
 //!
@@ -56,10 +72,15 @@ pub(crate) type SadX4Fn = unsafe fn(
     h: usize,
 ) -> [u32; 4];
 
-/// Per-quarter SADs of one 16x16 source block against four references
-/// sharing one stride: `result[candidate][quarter]`.
-pub(crate) type SadX4QuartersFn =
-    unsafe fn(src: &[u8], src_stride: usize, refs: [&[u8]; 4], ref_stride: usize) -> [[u32; 4]; 4];
+/// Quadrant SADs of a 16x16 block: [top-left, top-right, bottom-left,
+/// bottom-right].
+pub(crate) type SadQuadsFn =
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4];
+
+/// Quadrant SADs of each 8x8 block along a row: block i covers columns
+/// 8i..8i+8.
+pub(crate) type SadQuads8x8RowFn =
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [[u32; 4]]);
 
 /// SATD over a `w` x `h` block, tiled by the kernel's transform size.
 pub(crate) type SatdFn = unsafe fn(
@@ -71,6 +92,72 @@ pub(crate) type SatdFn = unsafe fn(
     h: usize,
 ) -> u32;
 
+/// SADs of a 16x16 source block, rows 0, 2, ..., 14, against reference
+/// blocks at `out.len()` consecutive x positions starting at `rf`.
+pub(crate) type SadScan16x16Fn =
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u32]);
+
+/// Blocks of a 64x64 grid update, in this order: 64 8x8 (row-major), then
+/// 16 16x16, 4 32x32 (row-major) and the 64x64 block.
+pub const GRID_BLOCKS: usize = 85;
+
+/// Running bests of a grid update: SAD and tag per block (see
+/// [`GRID_BLOCKS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridBest {
+    /// Best SAD per block (`u32::MAX` before any update).
+    pub sad: [u32; GRID_BLOCKS],
+    /// Tag of the update that gave each best.
+    pub tag: [u32; GRID_BLOCKS],
+}
+
+impl Default for GridBest {
+    fn default() -> Self {
+        Self {
+            sad: [u32::MAX; GRID_BLOCKS],
+            tag: [0; GRID_BLOCKS],
+        }
+    }
+}
+
+/// Fold the SADs of a 64x64 block at one position into `best`: 8x8 SADs
+/// at masked-out blocks (`visible[i] == 0`) count as zero.
+pub(crate) type SadGridBestFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tag: u32,
+);
+
+/// The shared middle of every ISA's grid update: mask the 8x8 SADs and sum
+/// them into 16x16, 32x32 and 64x64 SADs, in [`GridBest`] order. Each ISA
+/// then keeps the minimum with its own SIMD (`keep_min`): left to the
+/// compiler, that step cost as much as the SADs on the Orin.
+#[inline]
+pub(crate) fn grid_costs(grid: &[u32; 64], visible: &[u32; 64]) -> [u32; GRID_BLOCKS] {
+    let mut cost = [0u32; GRID_BLOCKS];
+    for ((c, &g), &v) in cost.iter_mut().zip(grid).zip(visible) {
+        *c = g & v;
+    }
+    for r in 0..4 {
+        for c in 0..4 {
+            let top = 2 * r * 8 + 2 * c;
+            cost[64 + 4 * r + c] = cost[top] + cost[top + 1] + cost[top + 8] + cost[top + 9];
+        }
+    }
+    for r in 0..2 {
+        for c in 0..2 {
+            let top = 64 + 2 * r * 4 + 2 * c;
+            cost[80 + 2 * r + c] = cost[top] + cost[top + 1] + cost[top + 4] + cost[top + 5];
+        }
+    }
+    cost[84] = cost[80] + cost[81] + cost[82] + cost[83];
+    cost
+}
+
 /// One ISA's implementations of every pixel kernel.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelFns {
@@ -78,7 +165,10 @@ pub(crate) struct PixelFns {
     pub sad: [SadFn; 5],
     /// Indexed by width class (4, 8, 16, 32, 64).
     pub sad_x4: [SadX4Fn; 5],
-    pub sad_x4_quarters_16x16: SadX4QuartersFn,
+    pub sad_quads_8x8_row: SadQuads8x8RowFn,
+    pub sad_scan_16x16_even_rows: SadScan16x16Fn,
+    pub sad_grid_best_64x64: SadGridBestFn,
+    pub sad_quads_16x16: SadQuadsFn,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
 }

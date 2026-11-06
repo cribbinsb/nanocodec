@@ -1,7 +1,7 @@
 //! Bit-exactness checks of every kernel of an ISA against the scalar reference.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, Isa};
+use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GridBest, Isa, Moments};
 
 use crate::rng::Rng;
 
@@ -117,6 +117,13 @@ fn check_case(
         &[candidate.sad(size, &src_view, &ref_views[0])],
         &[reference.sad(size, &src_view, &ref_views[0])],
     );
+    if h >= 8 {
+        compare(
+            "sad_even_rows",
+            &[candidate.sad_even_rows_at(size, &src_view, &ref_views[0], (0, 0))],
+            &[reference.sad_even_rows_at(size, &src_view, &ref_views[0], (0, 0))],
+        );
+    }
     compare(
         "satd",
         &[candidate.satd(size, &src_view, &ref_views[0])],
@@ -128,14 +135,53 @@ fn check_case(
         &reference.sad_x4(size, &src_view, &ref_views),
     );
     if (w, h) == (16, 16) {
+        // Scan across the four adjacent candidate blocks: every alignment of
+        // the reference, up to the scan length the motion search uses.
+        let wide = PlaneView::new(&ref_data[rf.start..], rf.stride, rf.count * w, h)
+            .expect("test buffer covers every block");
+        let positions = (wide.width() - 16 + 1).min(MAX_SCAN_POSITIONS);
+        let mut got = vec![0u32; positions];
+        let mut want = got.clone();
+        candidate.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut got);
+        reference.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut want);
+        compare("sad_scan_16x16_even_rows", &got, &want);
+    }
+    if (w, h) == (64, 64) {
+        // Random starting bests (so wins, losses and ties all occur) and a
+        // random visibility mask.
+        let mut start = GridBest::default();
+        let mut bytes = [0u8; 2 * GRID_BLOCKS + 64];
+        rng.fill(&mut bytes);
+        for i in 0..GRID_BLOCKS {
+            start.sad[i] = u32::from(bytes[i]) << (4 + i / 32);
+            start.tag[i] = u32::from(bytes[GRID_BLOCKS + i]);
+        }
+        let visible: [u32; 64] = std::array::from_fn(|i| {
+            if bytes[2 * GRID_BLOCKS + i] < 32 {
+                0
+            } else {
+                u32::MAX
+            }
+        });
+        let (mut got, mut want) = (start, start);
+        candidate.sad_grid_best_64x64_at(&src_view, &ref_views[0], (0, 0), &visible, &mut got, 7);
+        reference.sad_grid_best_64x64_at(&src_view, &ref_views[0], (0, 0), &visible, &mut want, 7);
+        compare("sad_grid_best_64x64 sad", &got.sad, &want.sad);
+        compare("sad_grid_best_64x64 tag", &got.tag, &want.tag);
+    }
+    if h == 8 {
+        // A row of w / 8 blocks (1..=8).
+        let mut got = vec![[0u32; 4]; w / 8];
+        let mut want = got.clone();
+        candidate.sad_quads_8x8_row(&src_view, &ref_views[0], &mut got);
+        reference.sad_quads_8x8_row(&src_view, &ref_views[0], &mut want);
+        compare("sad_quads_8x8_row", got.as_flattened(), want.as_flattened());
+    }
+    if (w, h) == (16, 16) {
         compare(
-            "sad_x4_quarters",
-            candidate
-                .sad_x4_quarters_16x16(&src_view, &ref_views)
-                .as_flattened(),
-            reference
-                .sad_x4_quarters_16x16(&src_view, &ref_views)
-                .as_flattened(),
+            "sad_quads_16x16",
+            &candidate.sad_quads_16x16_at(&src_view, &ref_views[0], (0, 0)),
+            &reference.sad_quads_16x16_at(&src_view, &ref_views[0], (0, 0)),
         );
     }
 }
@@ -146,6 +192,12 @@ const MAX_DOWNSCALE_WIDTH: usize = 100;
 /// Largest downscale output height tried.
 const MAX_DOWNSCALE_HEIGHT: usize = 6;
 
+/// Longest scan the SAD-scan check tries (the motion search scans 32).
+const MAX_SCAN_POSITIONS: usize = 33;
+
+/// Longest row of blocks the moments check tries.
+const MAX_MOMENTS_BLOCKS: usize = 5;
+
 fn check_moments(
     candidate: &Dsp,
     reference: &Dsp,
@@ -153,18 +205,24 @@ fn check_moments(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    let block = TestBlock::new(8, 8, 1, rng);
-    let other = TestBlock::new(8, 8, 1, rng);
-    let (data, _) = fill(pattern, &block, &other, rng);
-    let view = block.view(&data, 0);
-    let (got, want) = (candidate.moments_8x8(&view), reference.moments_8x8(&view));
-    report.cases += 1;
-    if got != want {
-        report.failures.push(format!(
-            "{} moments_8x8 {pattern:?} stride={}: got {got:?}, want {want:?}",
-            candidate.isa(),
-            block.stride
-        ));
+    // Rows of 1 to MAX_MOMENTS_BLOCKS blocks.
+    for blocks in 1..=MAX_MOMENTS_BLOCKS {
+        let block = TestBlock::new(8 * blocks, 8, 1, rng);
+        let other = TestBlock::new(8 * blocks, 8, 1, rng);
+        let (data, _) = fill(pattern, &block, &other, rng);
+        let view = block.view(&data, 0);
+        let mut got = vec![Moments::default(); blocks];
+        let mut want = got.clone();
+        candidate.moments_8x8_row(&view, &mut got);
+        reference.moments_8x8_row(&view, &mut want);
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} moments_8x8_row x{blocks} {pattern:?} stride={}: got {got:?}, want {want:?}",
+                candidate.isa(),
+                block.stride
+            ));
+        }
     }
 }
 

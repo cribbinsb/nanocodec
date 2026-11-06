@@ -1,486 +1,720 @@
-//! Motion estimation on source frames (`ENCODER_PLAN.md` §2.4).
+//! Motion estimation on source frames, following SVT-AV1 real-time M12
+//! (`docs/reference/svt-av1-m12-rtc.md` §1; `ENCODER_PLAN.md` §0a, §2.4).
 //!
-//! Four steps, coarse to fine:
+//! Per 64x64 superblock (SB), against the previous source frame:
 //!
-//! 1. **Seed**, at eighth resolution on 16x16 blocks (each covers 128x128
-//!    luma): an exhaustive search over a small window. It needs no
-//!    predictors, so it catches fast or sudden motion (the first moving
-//!    frame, a drone turning) that candidate-based searches would miss by
-//!    settling in a local minimum. Cheap because the level is tiny.
-//! 2. **Coarse**, at quarter resolution on 8x8 blocks (32x32 luma).
-//!    Candidates: zero, the covering seed vector, the spatial neighbours
-//!    already searched this frame, the co-located block of the previous
-//!    coarse field, and the previous frame's global motion; the best is
-//!    refined with a diamond walk.
-//! 3. **Full resolution, 16x16**, EPZS style. Candidates: zero, the
-//!    left/top/top-right vectors of this frame, the co-located, right and
-//!    below vectors of the previous frame's 16x16 field, this frame's
-//!    global motion, and the covering coarse vector. If the best candidate is
-//!    already as good as its neighbours achieved (the openh264 "predicted
-//!    SAD" test), the diamond refinement is skipped.
-//! 4. **Full resolution, 8x8**: the 16x16 search measures every vector it
-//!    tries per 8x8 quarter (one quarter-SAD kernel call per four vectors),
-//!    so each 8x8 block starts from the best of its parent's vectors for
-//!    free. Only blocks that still match much worse than their share of the
-//!    parent (motion boundaries) search further, over their left/top
-//!    neighbours' vectors and a short diamond.
+//! 1. **Zero-vector gates.** The SB's zero-vector SAD, measured on every
+//!    other row and doubled ("zz SAD"), decides how much searching it gets:
+//!    - below [`STATIC_SAD_PER_PIXEL`] (or every 8x8 block static in
+//!      pre-analysis): static bypass, zero vector, no search at all;
+//!    - below [`SKIP_HME_SAD_PER_PIXEL`]: no hierarchical search, the
+//!      full-pel search centres on zero;
+//!    - below [`ONE_POSITION_SAD_PER_PIXEL`]: the full-pel search collapses
+//!      to the centre position alone.
 //!
-//! Blocks pre-analysis marked static take the zero vector without any
-//! search. Vectors are whole samples of the level they live on; sub-pel
-//! refinement is a codec concern and happens later, against reconstructed
-//! references.
+//!    Pre-analysis's static map is kept alongside SVT's 1-per-pixel test:
+//!    sensor noise alone often exceeds 1 per pixel on camera content, where
+//!    the noise-aware map still recognises still blocks.
+//! 2. **Hierarchical search (HME)**: at quarter resolution the SB (16x16
+//!    there) is searched exhaustively over [`HME_RANGE_X`] x [`HME_RANGE_Y`]
+//!    around the centre, on every other row, one SAD-scan call per row of
+//!    positions; the centre is the best of zero, last frame's vector for
+//!    this SB and the camera motion (see [`SEED_CANDIDATES`]). An 8x3
+//!    refinement at half resolution follows (HME level 1).
+//! 3. **Full-pel refinement** at full resolution over a tiny 8x3 window
+//!    around the HME result. One kernel call per position yields the SADs of
+//!    all 64 8x8 blocks of the SB; summing them gives every square block
+//!    from 8x8 to 64x64 (85 per SB), each of which keeps its own best vector.
+//!
+//! Per SB it also records the best SAD at each block size (`me_dist` in
+//! SVT) and the variance of its 8x8 SADs (`me_8x8_cost_variance`), which
+//! later decisions (partitioning, intra gating, rate control) use.
+//!
+//! Vectors are whole luma samples; sub-pel refinement is a codec concern
+//! and happens later, against reconstructed references. Live camera input
+//! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
-use nc_common::Plane;
-use nc_dsp::{BlockSize, Dsp};
+use nc_common::{Plane, PlaneView};
+use nc_dsp::{BlockSize, Dsp, GridBest};
 
-use crate::aggregate::{AggregatedBlock, AggregatedField};
+use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::mv::Mv;
-use crate::preanalysis::{BlockStats, PreAnalysis};
-use crate::search::{Candidates, Match, Search, SearchArea, Window};
+use crate::preanalysis::PreAnalysis;
 
-/// Block edge of the seed level.
-pub const SEED_BLOCK: usize = 16;
-/// Block edge of the coarse level and of the finest full-resolution field.
+/// Superblock edge, luma samples.
+pub const SB: usize = 64;
+/// Smallest block the search reports, luma samples.
 pub const BLOCK: usize = 8;
-/// Block edge of the first full-resolution field.
-pub const BLOCK_16: usize = 16;
-/// Pyramid scale of the coarse level relative to full resolution.
-pub const COARSE_SCALE: i16 = 4;
-/// Pyramid scale of the seed level relative to the coarse level.
-pub const SEED_TO_COARSE: i16 = 2;
-/// Half-width of the exhaustive seed window, in eighth-resolution samples
-/// (64 luma samples). Must stay below the pyramid border minus a block.
-pub const SEED_RANGE: i16 = 8;
-/// Largest coarse vector component, in quarter-resolution samples (128
-/// luma samples). Must stay below the pyramid border minus a block.
-pub const COARSE_LIMIT: i16 = 32;
-/// Largest full-resolution vector component, in luma samples: the coarse
-/// reach plus room for refinement.
-pub const FINE_LIMIT: i16 = 144;
+/// 8x8 blocks per SB edge.
+const BLOCKS_PER_SB: usize = SB / BLOCK;
+/// Pyramid scale of the HME level (quarter resolution).
+pub const HME_SCALE: i16 = 4;
+/// SB edge at the HME level.
+const HME_BLOCK: usize = SB / HME_SCALE as usize;
 
-/// Coarse blocks along each edge of one seed block.
-const COARSE_PER_SEED: usize = SEED_BLOCK / BLOCK * SEED_TO_COARSE as usize;
-/// 16x16 blocks along each edge of one coarse block (32x32 luma).
-const BLOCKS_16_PER_COARSE: usize = BLOCK * COARSE_SCALE as usize / BLOCK_16;
+/// HME window half-width, in quarter-resolution samples (±64 luma).
+pub const HME_RANGE_X: i16 = 16;
+/// HME window half-height, in quarter-resolution samples (±16 luma): the
+/// window is 33x9 positions, as SVT's distance-1 window at M12 (32x8).
+/// Larger vertical motion is reached through the window centre (last
+/// frame's vector or the camera motion) once it has been seen.
+pub const HME_RANGE_Y: i16 = 4;
+/// Positions per HME window row, and rows.
+const HME_ROW_POSITIONS: usize = 2 * HME_RANGE_X as usize + 1;
+const HME_ROWS: usize = 2 * HME_RANGE_Y as usize + 1;
+/// Half-resolution refinement window: x in -4..=3, y in -1..=1 half-res
+/// samples (8x3, as SVT's level 1).
+const L1_RANGE_X: i16 = 4;
+const L1_RANGE_Y: i16 = 1;
+const L1_ROW_POSITIONS: usize = 2 * L1_RANGE_X as usize;
+const L1_ROWS: usize = 2 * L1_RANGE_Y as usize + 1;
+/// SB edge at half resolution.
+const HALF_BLOCK: usize = SB / 2;
+/// Full-pel window around the HME result: x in -4..=3, y in -1..=1 (SVT
+/// M12's 8x3, 24 positions).
+const FULL_PEL_X: std::ops::RangeInclusive<i16> = -4..=3;
+const FULL_PEL_Y: std::ops::RangeInclusive<i16> = -1..=1;
+/// Largest full-resolution vector component: the HME reach plus the
+/// full-pel window. The frame border must be at least this plus an SB.
+pub const FINE_LIMIT: i16 = HME_LIMIT * HME_SCALE + 4;
 
-/// Diamond moves allowed per block. Provisional.
-const COARSE_MAX_STEPS: usize = 16;
-const FULL_MAX_STEPS: usize = 8;
-const REFINE_8X8_MAX_STEPS: usize = 2;
-/// Rate weight of a vector difference, in SAD units per sample. Provisional.
-const MV_COST_PER_PEL: u32 = 4;
-/// Seed-level weight of vector length: just enough to prefer the shorter of
-/// two equal matches on flat areas.
-const SEED_MV_COST_PER_PEL: u32 = 1;
-/// Skip 16x16 refinement when the best candidate's SAD is at most this
-/// fraction of the median of the neighbours' final SADs (openh264 uses
-/// ~0.9)...
-const EARLY_EXIT_FRACTION_NUM: u32 = 9;
-const EARLY_EXIT_FRACTION_DEN: u32 = 10;
-/// ... or at most one unit per sample outright. A noise-adaptive floor would
-/// skip more refinements on noisy video, but the spatial noise estimate
-/// reads fine texture as noise and then accepts wrong vectors; revisit with
-/// a temporal noise estimate.
-const EARLY_EXIT_SAD_PER_PIXEL: u32 = 1;
-/// An 8x8 block searches on its own only if its best inherited SAD exceeds
-/// this multiple of its share (a quarter) of the parent's SAD, and one unit
-/// per sample: a sign it lies on a motion boundary. Provisional.
-const REFINE_8X8_FACTOR_NUM: u32 = 3;
-const REFINE_8X8_FACTOR_DEN: u32 = 2;
+/// zz SAD per pixel below which an SB is static: no search (SVT's
+/// `me_static_b64_th`, 4096 for 64x64).
+const STATIC_SAD_PER_PIXEL: f32 = 1.0;
+/// zz SAD per pixel below which HME is skipped (SVT: 8192 for 64x64).
+const SKIP_HME_SAD_PER_PIXEL: f32 = 2.0;
+/// zz SAD per pixel below which the full-pel window is one position (SVT:
+/// 5461 for 64x64).
+const ONE_POSITION_SAD_PER_PIXEL: f32 = 4.0 / 3.0;
 
-/// Result of searching one block.
+/// Which extra HME centres are tried (one quarter-resolution SAD each); the
+/// window centres on the best of zero and these. Measured (60 frames, final
+/// 8x8 SAD): both together -7% on bodycam (either alone about -6%), no
+/// change on pan, crowd or handheld; they also let steadily accelerating
+/// motion be followed beyond the window.
+pub const SEED_CANDIDATES: SeedCandidates = SeedCandidates {
+    temporal: true,
+    global: true,
+};
+
+/// Extra HME centre candidates.
+#[derive(Debug, Clone, Copy)]
+pub struct SeedCandidates {
+    /// Last frame's HME vector for this SB.
+    pub temporal: bool,
+    /// Last frame's camera motion at this SB's centre.
+    pub global: bool,
+}
+
+/// Best vector and SAD of one block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MotionBlock {
-    /// Best vector, in samples of the level it was found on.
+    /// Vector, in luma samples.
     pub mv: Mv,
     /// SAD at `mv`.
     pub sad: u32,
-    /// SAD of the best other vector tried (`u32::MAX` if none): close to
-    /// `sad` means the match is ambiguous (flat or repetitive content).
-    pub second_best_sad: u32,
 }
 
-/// Full-resolution motion: the 8x8 field and the 16x16 field it was
-/// derived from.
+/// One block of a 16x16, 32x32 or 64x64 field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AggregatedBlock {
+    /// Best single vector for the whole block.
+    pub mv: Mv,
+    /// SAD of the whole block at `mv`.
+    pub whole_sad: u32,
+    /// Sum of the four children's best SADs: the cost if each child keeps
+    /// its own vector. `whole_sad` close to it means the area moves as one.
+    pub split_sad: u32,
+}
+
+/// A 16x16, 32x32 or 64x64 field.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FullResMotion {
-    /// 8x8 vectors, in luma samples.
-    pub field_8x8: Grid<MotionBlock>,
-    /// 16x16 vectors with whole- and split-block SADs (split = the four
-    /// 8x8 SADs).
-    pub field_16x16: AggregatedField,
+pub struct AggregatedField {
+    /// Block edge in luma samples (16, 32 or 64).
+    pub size: usize,
+    /// Per-block results.
+    pub blocks: Grid<AggregatedBlock>,
 }
 
-/// Exhaustively search the seed (eighth-resolution) level over
-/// `±SEED_RANGE`. Ties go to the shorter vector.
+/// How an SB was searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SbSearch {
+    /// Static bypass: zero vector, no search.
+    #[default]
+    Static,
+    /// Full-pel search at the zero centre only (zz SAD tiny).
+    OnePosition,
+    /// Full-pel window around zero, no HME (zz SAD small).
+    WindowAtZero,
+    /// HME, then the full-pel window around its result.
+    Hierarchical,
+}
+
+/// Per-SB motion statistics.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SbStats {
+    /// Zero-vector SAD of the SB (every other row, doubled).
+    pub zz_sad: u32,
+    /// Which search path the SB took.
+    pub search: SbSearch,
+    /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
+    /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
+    pub me_dist: [u32; 4],
+    /// Variance of the SB's 64 best 8x8 SADs (SVT's `me_8x8_cost_variance`):
+    /// high means the SB mixes well- and badly-predicted areas.
+    pub cost_variance_8x8: f32,
+}
+
+/// The motion fields of one frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotionFields {
+    /// Per-SB statistics and HME/zz results.
+    pub sb: Grid<SbStats>,
+    /// Per-SB HME vector (luma samples), the next frame's temporal seed.
+    pub hme: Grid<Mv>,
+    /// 8x8 field.
+    pub field_8x8: Grid<MotionBlock>,
+    /// 16x16, 32x32 and 64x64 fields.
+    pub aggregated: [AggregatedField; 3],
+}
+
+/// Everything the search reads.
+#[derive(Debug)]
+pub struct MotionInputs<'a> {
+    /// Full-resolution luma of the current frame (borders of at least
+    /// `FINE_LIMIT + SB`).
+    pub cur: &'a Plane,
+    /// Full-resolution luma of the previous frame (same borders).
+    pub prev: &'a Plane,
+    /// Quarter-resolution luma of the current frame.
+    pub cur_quarter: &'a Plane,
+    /// Quarter-resolution luma of the previous frame.
+    pub prev_quarter: &'a Plane,
+    /// Half-resolution luma of the current frame.
+    pub cur_half: &'a Plane,
+    /// Half-resolution luma of the previous frame.
+    pub prev_half: &'a Plane,
+    /// This frame's pre-analysis (static map).
+    pub pre: &'a PreAnalysis,
+    /// Last frame's HME vectors, if any (temporal seeds).
+    pub last_hme: Option<&'a Grid<Mv>>,
+    /// Last frame's 32x32 field, if any (temporal full-pel candidates).
+    pub last_32x32: Option<&'a AggregatedField>,
+    /// Last frame's camera motion (global seed; `GlobalMotion::NONE` if
+    /// none).
+    pub last_global: GlobalMotion,
+}
+
+/// Search every SB of the frame.
 #[must_use]
-pub fn seed_search(dsp: &Dsp, cur: &Plane, prev: &Plane) -> Grid<MotionBlock> {
-    let cols = cur.width().div_ceil(SEED_BLOCK);
-    let rows = cur.height().div_ceil(SEED_BLOCK);
-    let size = square(SEED_BLOCK);
-    let window = Window::new(prev);
-    let mut field = Grid::filled(cols, rows, MotionBlock::default());
-    for (col, row) in field.positions() {
-        let (x, y) = ((col * SEED_BLOCK) as isize, (row * SEED_BLOCK) as isize);
-        let src = cur
-            .region(x, y, SEED_BLOCK, SEED_BLOCK)
-            .expect("block inside padded plane");
-        let mut best = (u32::MAX, MotionBlock::default());
-        let mut second_best_sad = u32::MAX;
-        for dy in -SEED_RANGE..=SEED_RANGE {
-            for group_start in seed_group_starts() {
-                let mvs = [0, 1, 2, 3].map(|i| Mv::new(group_start + i, dy));
-                let positions = mvs.map(|mv| window.position(x, y, mv));
-                let sads = dsp.sad_x4_at(size, &src, &window.view, positions);
-                for (mv, sad) in mvs.into_iter().zip(sads) {
-                    let cost = sad + SEED_MV_COST_PER_PEL * mv.l1_distance(Mv::ZERO);
-                    if cost < best.0 {
-                        second_best_sad = second_best_sad.min(best.1.sad);
-                        best = (
-                            cost,
-                            MotionBlock {
-                                mv,
-                                sad,
-                                second_best_sad: u32::MAX,
-                            },
-                        );
-                    } else if mv != best.1.mv {
-                        second_best_sad = second_best_sad.min(sad);
-                    }
+pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
+    let (width, height) = (inputs.cur.width(), inputs.cur.height());
+    let sb_cols = width.div_ceil(SB);
+    let sb_rows = height.div_ceil(SB);
+    let mut fields = Fields::new(width, height);
+    let mut sb_stats = Grid::filled(sb_cols, sb_rows, SbStats::default());
+    let mut hme = Grid::filled(sb_cols, sb_rows, Mv::ZERO);
+    let full = Level::new(inputs.cur, inputs.prev);
+    let quarter = Level::new(inputs.cur_quarter, inputs.prev_quarter);
+    let half = Level::new(inputs.cur_half, inputs.prev_half);
+    for (sb_col, sb_row) in sb_stats.positions() {
+        let sb = SbSearchContext {
+            dsp,
+            inputs,
+            full: &full,
+            half: &half,
+            quarter: &quarter,
+            sb_col,
+            sb_row,
+            neighbours: fields.neighbour_vectors(sb_col, sb_row),
+            temporal: inputs.last_32x32.map_or([None; 4], |f| {
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
+                    f.blocks
+                        .try_get((2 * sb_col + dc) as isize, (2 * sb_row + dr) as isize)
+                        .map(|b| b.mv)
+                })
+            }),
+        };
+        let (stats, centre, grid_best) = sb.run(effort);
+        *sb_stats.get_mut(sb_col, sb_row) = stats;
+        *hme.get_mut(sb_col, sb_row) = centre;
+        fields.store(sb_col, sb_row, &grid_best);
+    }
+    let (field_8x8, aggregated) = fields.finish();
+    MotionFields {
+        sb: sb_stats,
+        hme,
+        field_8x8,
+        aggregated,
+    }
+}
+
+/// A source plane, the reference plane it is matched against, and the
+/// reference's padded view (blocks are addressed by position + vector).
+struct Level<'a> {
+    cur: &'a Plane,
+    reference: PlaneView<'a>,
+    border: (isize, isize),
+}
+
+impl<'a> Level<'a> {
+    fn new(cur: &'a Plane, prev: &'a Plane) -> Self {
+        Self {
+            cur,
+            reference: prev.padded_view(),
+            border: (prev.border_x() as isize, prev.border_y() as isize),
+        }
+    }
+
+    fn source(&self, x: isize, y: isize, size: usize) -> PlaneView<'a> {
+        self.cur
+            .region(x, y, size, size)
+            .expect("block inside padded plane")
+    }
+
+    /// Position in the padded reference of the block at visible (`x`, `y`)
+    /// displaced by `mv`.
+    fn position(&self, x: isize, y: isize, mv: Mv) -> (usize, usize) {
+        let px = x + isize::from(mv.x) + self.border.0;
+        let py = y + isize::from(mv.y) + self.border.1;
+        (
+            usize::try_from(px).expect("search limits keep blocks inside the padded reference"),
+            usize::try_from(py).expect("search limits keep blocks inside the padded reference"),
+        )
+    }
+}
+
+/// Best vector and SAD of every square block of one SB, in the kernel's
+/// layout (`GridBest`: 64 8x8, 16 16x16, 4 32x32 and the 64x64 block,
+/// row-major within each size), vectors packed into the tag.
+#[derive(Debug, Clone, Copy, Default)]
+struct SbBest(GridBest);
+
+/// Where each block size starts in `GridBest`.
+const AT_16: usize = 64;
+const AT_32: usize = 80;
+const AT_64: usize = 84;
+
+impl SbBest {
+    fn block(&self, i: usize) -> MotionBlock {
+        MotionBlock {
+            mv: unpack(self.0.tag[i]),
+            sad: self.0.sad[i],
+        }
+    }
+
+    /// [8x8, 16x16, 32x32, 64x64] sums of the blocks' best SADs.
+    fn me_dist(&self) -> [u32; 4] {
+        let total = |range: std::ops::Range<usize>| self.0.sad[range].iter().sum();
+        [
+            total(0..AT_16),
+            total(AT_16..AT_32),
+            total(AT_32..AT_64),
+            self.0.sad[AT_64],
+        ]
+    }
+
+    fn cost_variance_8x8(&self) -> f32 {
+        let b8 = &self.0.sad[..AT_16];
+        let n = b8.len() as f64;
+        let mean = b8.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
+        let var = b8
+            .iter()
+            .map(|&s| (f64::from(s) - mean).powi(2))
+            .sum::<f64>()
+            / n;
+        var as f32
+    }
+}
+
+/// Every 8x8 block of an SB counts (the SB is inside the picture).
+const ALL_VISIBLE: [u32; 64] = [u32::MAX; 64];
+
+fn pack(mv: Mv) -> u32 {
+    u32::from(mv.x as u16) | (u32::from(mv.y as u16) << 16)
+}
+
+fn unpack(packed: u32) -> Mv {
+    Mv::new(packed as u16 as i16, (packed >> 16) as u16 as i16)
+}
+
+struct SbSearchContext<'a, 'b> {
+    dsp: &'a Dsp,
+    inputs: &'a MotionInputs<'b>,
+    full: &'a Level<'b>,
+    half: &'a Level<'b>,
+    quarter: &'a Level<'b>,
+    sb_col: usize,
+    sb_row: usize,
+    /// 64x64 vectors of the left, top and top-right SBs (already searched).
+    neighbours: [Option<Mv>; 3],
+    /// Last frame's 32x32 vectors of this SB.
+    temporal: [Option<Mv>; 4],
+}
+
+impl SbSearchContext<'_, '_> {
+    /// Search the SB: its statistics, HME centre and per-block bests.
+    fn run(&self, effort: &mut MotionEffort) -> (SbStats, Mv, SbBest) {
+        let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
+        let src = self.full.source(x, y, SB);
+        let size = BlockSize::new(SB, SB).expect("64x64 is valid");
+        let zero = self.full.position(x, y, Mv::ZERO);
+        let zz_sad = 2 * self
+            .dsp
+            .sad_even_rows_at(size, &src, &self.full.reference, zero);
+        let per_pixel = zz_sad as f32 / (SB * SB) as f32;
+
+        let (search, centre) = if per_pixel < STATIC_SAD_PER_PIXEL || self.all_static() {
+            (SbSearch::Static, Mv::ZERO)
+        } else if per_pixel < ONE_POSITION_SAD_PER_PIXEL {
+            (SbSearch::OnePosition, Mv::ZERO)
+        } else if per_pixel < SKIP_HME_SAD_PER_PIXEL {
+            (SbSearch::WindowAtZero, Mv::ZERO)
+        } else {
+            (SbSearch::Hierarchical, self.hme(effort))
+        };
+        effort.record_sb(search);
+
+        let best = match search {
+            SbSearch::Static | SbSearch::OnePosition => {
+                // One grid at zero: the exact SADs of the still blocks.
+                let mut best = SbBest::default();
+                self.evaluate(&src, Mv::ZERO, &self.visible(), &mut best);
+                best
+            }
+            SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre, effort),
+        };
+        let stats = SbStats {
+            zz_sad,
+            search,
+            me_dist: best.me_dist(),
+            cost_variance_8x8: best.cost_variance_8x8(),
+        };
+        (stats, centre, best)
+    }
+
+    /// Mask of the SB's 64 8x8 blocks inside the picture (`u32::MAX`) or
+    /// outside it (0): blocks outside count as SAD zero, so larger blocks at
+    /// the picture edge are judged on their visible part only.
+    fn visible(&self) -> [u32; 64] {
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        if c0 + BLOCKS_PER_SB <= blocks.cols() && r0 + BLOCKS_PER_SB <= blocks.rows() {
+            return ALL_VISIBLE;
+        }
+        std::array::from_fn(|i| {
+            if c0 + i % 8 < blocks.cols() && r0 + i / 8 < blocks.rows() {
+                u32::MAX
+            } else {
+                0
+            }
+        })
+    }
+
+    /// Fold the SB's SADs at `mv` into `best`.
+    fn evaluate(&self, src: &PlaneView<'_>, mv: Mv, visible: &[u32; 64], best: &mut SbBest) {
+        let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
+        let position = self.full.position(x, y, mv);
+        self.dsp.sad_grid_best_64x64_at(
+            src,
+            &self.full.reference,
+            position,
+            visible,
+            &mut best.0,
+            pack(mv),
+        );
+    }
+
+    /// Whether pre-analysis found every 8x8 block of the SB (inside the
+    /// picture) static.
+    fn all_static(&self) -> bool {
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        (r0..(r0 + BLOCKS_PER_SB).min(blocks.rows())).all(|r| {
+            (c0..(c0 + BLOCKS_PER_SB).min(blocks.cols())).all(|c| blocks.get(c, r).is_static)
+        })
+    }
+
+    /// Quarter-resolution search: the best vector (in luma samples) over
+    /// the window around the best of zero and the seed candidates.
+    fn hme(&self, effort: &mut MotionEffort) -> Mv {
+        let q = self.quarter;
+        // A superblock overhanging the picture edge would match its padding
+        // too; the HME block slides back inside the picture instead (it
+        // then also covers part of the neighbouring SB, which moves alike).
+        let inside =
+            |sb: usize, extent: usize| (sb * HME_BLOCK).min(extent.saturating_sub(HME_BLOCK));
+        let (x, y) = (
+            inside(self.sb_col, q.cur.width()) as isize,
+            inside(self.sb_row, q.cur.height()) as isize,
+        );
+        let src = q.source(x, y, HME_BLOCK);
+        let centre = self.hme_centre(&src, x, y, effort);
+        let mut window = [[0u32; HME_ROW_POSITIONS]; HME_ROWS];
+        let mut best = (u32::MAX, 0, 0);
+        for (iy, row) in window.iter_mut().enumerate() {
+            // `hme_centre` keeps the centre far enough inside the border.
+            let left = Mv::new(centre.x - HME_RANGE_X, centre.y - HME_RANGE_Y + iy as i16);
+            self.dsp
+                .sad_scan_16x16_even_rows_at(&src, &q.reference, q.position(x, y, left), row);
+            for (ix, &sad) in row.iter().enumerate() {
+                if sad < best.0 {
+                    best = (sad, ix, iy);
                 }
             }
         }
-        *field.get_mut(col, row) = MotionBlock {
-            second_best_sad,
-            ..best.1
-        };
+        effort.hme.add_block((HME_ROW_POSITIONS * HME_ROWS) as u32);
+        let (_, ix, iy) = best;
+        let quarter = Mv::new(
+            centre.x - HME_RANGE_X + ix as i16,
+            centre.y - HME_RANGE_Y + iy as i16,
+        );
+        self.hme_level1(quarter, effort)
     }
-    field
-}
 
-/// Starts of the groups of four horizontally adjacent positions (one
-/// `sad_x4` call each) covering `-SEED_RANGE..=SEED_RANGE`. The window is
-/// `2 * SEED_RANGE + 1` wide, an odd number, so whole groups never tile it
-/// exactly: the last group is pulled back to end at the window edge and
-/// overlaps its neighbour.
-fn seed_group_starts() -> impl Iterator<Item = i16> {
-    let last = SEED_RANGE - 3;
-    (-SEED_RANGE..last).step_by(4).chain([last])
-}
-
-/// Search the coarse (quarter-resolution) level.
-#[must_use]
-pub fn coarse_search(
-    dsp: &Dsp,
-    cur: &Plane,
-    prev: &Plane,
-    seed: &Grid<MotionBlock>,
-    prev_field: Option<&Grid<MotionBlock>>,
-    global_hint: Mv,
-) -> Grid<MotionBlock> {
-    let cols = cur.width().div_ceil(BLOCK);
-    let rows = cur.height().div_ceil(BLOCK);
-    let mut field = Grid::filled(cols, rows, MotionBlock::default());
-    for (col, row) in field.positions() {
-        let (c, r) = (col as isize, row as isize);
-        let left = field.try_get(c - 1, r).map(|b| b.mv);
-        let top = field.try_get(c, r - 1).map(|b| b.mv);
-        let top_right = field.try_get(c + 1, r - 1).map(|b| b.mv);
-        let temporal = prev_field.and_then(|f| f.try_get(c, r)).map(|b| b.mv);
-        let seeded = seed
-            .try_get(
-                (col / COARSE_PER_SEED) as isize,
-                (row / COARSE_PER_SEED) as isize,
-            )
-            .map(|b| b.mv.scaled(SEED_TO_COARSE));
-        let pred = spatial_predictor(left, top, top_right);
-
-        let mut candidates = Candidates::new();
-        for mv in [
-            Some(Mv::ZERO),
-            Some(pred),
-            Some(global_hint),
-            seeded,
-            left,
-            top,
-            top_right,
-            temporal,
-        ] {
-            candidates.push(mv);
-        }
-        let area = area(cur, prev, col, row, BLOCK, COARSE_LIMIT, pred);
-        *field.get_mut(col, row) = run_search(dsp, area, candidates.as_slice(), |s| {
-            s.refine_diamond(COARSE_MAX_STEPS);
-        });
-    }
-    field
-}
-
-/// Search full resolution: 16x16 blocks, then 8x8 blocks from their
-/// parents. `pre` is this frame's pre-analysis (static blocks skip the
-/// search); `prev_16x16` is the previous frame's 16x16 field.
-#[must_use]
-pub fn full_res_search(
-    dsp: &Dsp,
-    cur: &Plane,
-    prev: &Plane,
-    pre: &PreAnalysis,
-    coarse: &Grid<MotionBlock>,
-    prev_16x16: Option<&AggregatedField>,
-    global: &GlobalMotion,
-) -> FullResMotion {
-    let (field_16x16, quarters) = search_16x16(dsp, cur, prev, pre, coarse, prev_16x16, global);
-    let field_8x8 = search_8x8(dsp, cur, prev, pre, &field_16x16, &quarters);
-    let with_split = Grid::from_cells(
-        field_16x16.cols(),
-        field_16x16.rows(),
-        field_16x16
-            .positions()
-            .map(|(col, row)| {
-                let parent = field_16x16.get(col, row);
-                AggregatedBlock {
-                    mv: parent.mv,
-                    whole_sad: parent.sad,
-                    split_sad: children(&field_8x8, col, row).map(|b| b.sad).sum(),
+    /// Half-resolution refinement of a quarter-resolution vector over an
+    /// 8x3 window (SVT's HME level 1). One quarter-resolution sample is four
+    /// luma samples, more than the full-pel window's ±1 rows can bridge;
+    /// after this step the full-pel window starts within a luma sample of
+    /// the best vector. Returns the vector in luma samples.
+    ///
+    /// SVT M12 runs level 1 only on low-variance frames; it is always on
+    /// here because without it about half of the 8x8 blocks of a synthetic
+    /// (-60, 30) translation missed their exact vector.
+    fn hme_level1(&self, quarter: Mv, effort: &mut MotionEffort) -> Mv {
+        let h = self.half;
+        let (x, y) = (
+            (self.sb_col * HALF_BLOCK) as isize,
+            (self.sb_row * HALF_BLOCK) as isize,
+        );
+        let centre = quarter.scaled(2);
+        let mut sums = [[0u32; L1_ROW_POSITIONS]; L1_ROWS];
+        let mut row = [0u32; L1_ROW_POSITIONS];
+        // The 32x32 half-resolution SB as four 16x16 scans per window row.
+        for (dqx, dqy) in [(0, 0), (16, 0), (0, 16), (16, 16)] {
+            let src = h.source(x + dqx, y + dqy, 16);
+            for (iy, total) in sums.iter_mut().enumerate() {
+                let left = Mv::new(centre.x - L1_RANGE_X, centre.y - L1_RANGE_Y + iy as i16);
+                self.dsp.sad_scan_16x16_even_rows_at(
+                    &src,
+                    &h.reference,
+                    h.position(x + dqx, y + dqy, left),
+                    &mut row,
+                );
+                for (t, &sad) in total.iter_mut().zip(&row) {
+                    *t += sad;
                 }
-            })
-            .collect(),
-    );
-    FullResMotion {
-        field_8x8,
-        field_16x16: AggregatedField {
-            size: BLOCK_16,
-            blocks: with_split,
-        },
+            }
+        }
+        effort
+            .hme_level1
+            .add_block((L1_ROW_POSITIONS * L1_ROWS) as u32);
+        let mut best = (u32::MAX, centre);
+        for (iy, total) in sums.iter().enumerate() {
+            for (ix, &sad) in total.iter().enumerate() {
+                if sad < best.0 {
+                    let mv = Mv::new(
+                        centre.x - L1_RANGE_X + ix as i16,
+                        centre.y - L1_RANGE_Y + iy as i16,
+                    );
+                    best = (sad, mv);
+                }
+            }
+        }
+        best.1.scaled(2)
+    }
+
+    /// The HME window centre: zero, or a seed candidate if it matches better
+    /// (quarter-resolution vector).
+    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize, effort: &mut MotionEffort) -> Mv {
+        let q = self.quarter;
+        let mut seeds = [None; 2];
+        if SEED_CANDIDATES.temporal {
+            seeds[0] = self
+                .inputs
+                .last_hme
+                .map(|f| *f.get(self.sb_col, self.sb_row));
+        }
+        if SEED_CANDIDATES.global {
+            let centre = (
+                (self.sb_col * SB + SB / 2) as f32,
+                (self.sb_row * SB + SB / 2) as f32,
+            );
+            seeds[1] = Some(self.inputs.last_global.mv_at(centre.0, centre.1));
+        }
+        let mut best = (u32::MAX, Mv::ZERO);
+        let mut tried = 0;
+        for mv in std::iter::once(Mv::ZERO).chain(seeds.into_iter().flatten().map(to_quarter)) {
+            let mv = mv.clamped(HME_LIMIT - HME_RANGE_X.max(HME_RANGE_Y));
+            if tried > 0 && mv == Mv::ZERO {
+                continue;
+            }
+            let mut sad = [0u32; 1];
+            self.dsp
+                .sad_scan_16x16_even_rows_at(src, &q.reference, q.position(x, y, mv), &mut sad);
+            tried += 1;
+            if sad[0] < best.0 {
+                best = (sad[0], mv);
+            }
+        }
+        effort.hme_seeds += tried - 1;
+        best.1
+    }
+
+    /// The 8x3 full-pel window around `centre`, every block keeping its own
+    /// best.
+    fn full_pel(&self, src: &PlaneView<'_>, centre: Mv, effort: &mut MotionEffort) -> SbBest {
+        let mut best = SbBest::default();
+        let visible = self.visible();
+        let mut positions = 0;
+        for dy in FULL_PEL_Y {
+            for dx in FULL_PEL_X {
+                let mv = Mv::new(centre.x + dx, centre.y + dy).clamped(FINE_LIMIT);
+                self.evaluate(src, mv, &visible, &mut best);
+                positions += 1;
+            }
+        }
+        // Extra positions where the window misses them: the 64x64 vectors of
+        // the neighbouring SBs (blocks on a motion boundary that move with
+        // the neighbour) and last frame's 32x32 vectors of this SB (objects
+        // that keep moving). Measured (60 frames, final 8x8 SAD): -12% to
+        // -24% on bodycam and crowd, -2% to -6% on pan, handheld and static
+        // CCTV, for 4-15% more grid positions.
+        let mut tried = [Mv::ZERO; 7];
+        let mut count = 0;
+        for mv in self.neighbours.into_iter().chain(self.temporal).flatten() {
+            let mv = mv.clamped(FINE_LIMIT);
+            let in_window =
+                FULL_PEL_X.contains(&(mv.x - centre.x)) && FULL_PEL_Y.contains(&(mv.y - centre.y));
+            if in_window || tried[..count].contains(&mv) {
+                continue;
+            }
+            tried[count] = mv;
+            count += 1;
+            self.evaluate(src, mv, &visible, &mut best);
+            positions += 1;
+        }
+        effort.full_pel.add_block(positions);
+        best
     }
 }
 
-/// The 16x16 field, plus each block's best match per 8x8 quarter (`None`
-/// for blocks skipped as static).
-fn search_16x16(
-    dsp: &Dsp,
-    cur: &Plane,
-    prev: &Plane,
-    pre: &PreAnalysis,
-    coarse: &Grid<MotionBlock>,
-    prev_field: Option<&AggregatedField>,
-    global: &GlobalMotion,
-) -> (Grid<MotionBlock>, Grid<Option<[Match; 4]>>) {
-    let cols = cur.width().div_ceil(BLOCK_16);
-    let rows = cur.height().div_ceil(BLOCK_16);
-    let early_exit_min = EARLY_EXIT_SAD_PER_PIXEL * (BLOCK_16 * BLOCK_16) as u32;
-    let mut field = Grid::filled(cols, rows, MotionBlock::default());
-    let mut quarters = Grid::filled(cols, rows, None);
-    for (col, row) in field.positions() {
-        if let Some(block) = static_parent(&pre.blocks, col, row) {
-            *field.get_mut(col, row) = block;
-            continue;
-        }
-        let (c, r) = (col as isize, row as isize);
-        let left = field.try_get(c - 1, r).copied();
-        let top = field.try_get(c, r - 1).copied();
-        let top_right = field.try_get(c + 1, r - 1).copied();
-        let pred = spatial_predictor(
-            left.map(|b| b.mv),
-            top.map(|b| b.mv),
-            top_right.map(|b| b.mv),
-        );
-        let coarse_mv = coarse
-            .try_get(
-                (col / BLOCKS_16_PER_COARSE) as isize,
-                (row / BLOCKS_16_PER_COARSE) as isize,
+/// Largest quarter-resolution vector component the HME may reach (128 luma
+/// samples, 10% of the picture width per frame at 720p). A seeded window
+/// centre can be at most `HME_LIMIT - HME_RANGE_X` from zero, so this also
+/// bounds how far steady motion can be followed. It sets the frame and
+/// pyramid borders, which every frame pays to fill, so it is no larger than
+/// live camera motion needs. At half resolution the vector doubles and the
+/// refinement adds its window and a 32-sample block, which must fit in the
+/// pyramid border.
+pub const HME_LIMIT: i16 = 32;
+const _: () = assert!(
+    2 * HME_LIMIT as usize + L1_RANGE_X as usize + HALF_BLOCK <= crate::pyramid::LEVEL_BORDER
+);
+
+fn to_quarter(mv: Mv) -> Mv {
+    Mv::new(mv.x / HME_SCALE, mv.y / HME_SCALE)
+}
+
+/// The frame's 8x8 field and aggregated fields, filled SB by SB.
+struct Fields {
+    b8: Grid<MotionBlock>,
+    agg: [Grid<AggregatedBlock>; 3],
+}
+
+impl Fields {
+    fn new(width: usize, height: usize) -> Self {
+        let grid = |size: usize| {
+            Grid::filled(
+                width.div_ceil(size),
+                height.div_ceil(size),
+                AggregatedBlock::default(),
             )
-            .map(|b| b.mv.scaled(COARSE_SCALE));
-        let temporal = |dc: isize, dr: isize| {
-            prev_field
-                .and_then(|f| f.blocks.try_get(c + dc, r + dr))
-                .map(|b| b.mv)
         };
-        let centre_x = (col * BLOCK_16 + BLOCK_16 / 2) as f32;
-        let centre_y = (row * BLOCK_16 + BLOCK_16 / 2) as f32;
-
-        let mut candidates = Candidates::new();
-        for mv in [
-            Some(Mv::ZERO),
-            Some(pred),
-            Some(global.mv_at(centre_x, centre_y)),
-            left.map(|b| b.mv),
-            top.map(|b| b.mv),
-            top_right.map(|b| b.mv),
-            temporal(0, 0),
-            temporal(1, 0),
-            temporal(0, 1),
-            coarse_mv,
-        ] {
-            candidates.push(mv);
+        Self {
+            b8: Grid::filled(
+                width.div_ceil(BLOCK),
+                height.div_ceil(BLOCK),
+                MotionBlock::default(),
+            ),
+            agg: [grid(16), grid(32), grid(64)],
         }
-        let neighbour_sad = median_sad(left, top, top_right);
-        let early_exit_sad = early_exit_min.max(
-            neighbour_sad.map_or(0, |m| m * EARLY_EXIT_FRACTION_NUM / EARLY_EXIT_FRACTION_DEN),
+    }
+
+    /// Copy one SB's bests into the frame fields (blocks outside the
+    /// picture are dropped).
+    fn store(&mut self, sb_col: usize, sb_row: usize, best: &SbBest) {
+        for i in 0..AT_16 {
+            set(
+                &mut self.b8,
+                sb_col * 8 + i % 8,
+                sb_row * 8 + i / 8,
+                best.block(i),
+            );
+        }
+        let split = |kids: [usize; 4]| kids.iter().map(|&k| best.0.sad[k]).sum();
+        for i in 0..16 {
+            let (c, r) = (i % 4, i / 4);
+            let kids = [0, 1, 8, 9].map(|k| (2 * r) * 8 + 2 * c + k);
+            let block = aggregated(best.block(AT_16 + i), split(kids));
+            set(&mut self.agg[0], sb_col * 4 + c, sb_row * 4 + r, block);
+        }
+        for i in 0..4 {
+            let (c, r) = (i % 2, i / 2);
+            let kids = [0, 1, 4, 5].map(|k| AT_16 + (2 * r) * 4 + 2 * c + k);
+            let block = aggregated(best.block(AT_32 + i), split(kids));
+            set(&mut self.agg[1], sb_col * 2 + c, sb_row * 2 + r, block);
+        }
+        let kids = [0, 1, 2, 3].map(|k| AT_32 + k);
+        set(
+            &mut self.agg[2],
+            sb_col,
+            sb_row,
+            aggregated(best.block(AT_64), split(kids)),
         );
-        let mut search =
-            Search::with_quarters(dsp, area(cur, prev, col, row, BLOCK_16, FINE_LIMIT, pred));
-        search.evaluate(candidates.as_slice());
-        if search.best().sad > early_exit_sad {
-            search.refine_diamond(FULL_MAX_STEPS);
-        }
-        *field.get_mut(col, row) = result(&search);
-        *quarters.get_mut(col, row) = search.quarter_matches();
     }
-    (field, quarters)
-}
 
-fn search_8x8(
-    dsp: &Dsp,
-    cur: &Plane,
-    prev: &Plane,
-    pre: &PreAnalysis,
-    parents: &Grid<MotionBlock>,
-    quarters: &Grid<Option<[Match; 4]>>,
-) -> Grid<MotionBlock> {
-    let cols = cur.width().div_ceil(BLOCK);
-    let rows = cur.height().div_ceil(BLOCK);
-    let mut field = Grid::filled(cols, rows, MotionBlock::default());
-    for (col, row) in field.positions() {
-        if let Some(block) = static_block(pre.blocks.get(col, row)) {
-            *field.get_mut(col, row) = block;
-            continue;
-        }
-        let parent = *parents.get(col / 2, row / 2);
-        let inherited = quarters
-            .get(col / 2, row / 2)
-            .map(|q| q[(row % 2) * 2 + col % 2]);
-        let refine_above = (EARLY_EXIT_SAD_PER_PIXEL * (BLOCK * BLOCK) as u32)
-            .max(parent.sad / 4 * REFINE_8X8_FACTOR_NUM / REFINE_8X8_FACTOR_DEN);
-        if let Some(m) = inherited.filter(|m| m.sad <= refine_above) {
-            *field.get_mut(col, row) = MotionBlock {
-                mv: m.mv,
-                sad: m.sad,
-                second_best_sad: u32::MAX,
-            };
-            continue;
-        }
-        // Likely a motion boundary: search this block on its own.
-        let (c, r) = (col as isize, row as isize);
-        let left = field.try_get(c - 1, r).map(|b| b.mv);
-        let top = field.try_get(c, r - 1).map(|b| b.mv);
-        let pred = spatial_predictor(left, top, field.try_get(c + 1, r - 1).map(|b| b.mv));
-        let mut candidates = Candidates::new();
-        for mv in [inherited.map(|m| m.mv), Some(parent.mv), left, top] {
-            candidates.push(mv);
-        }
-        let mut search = Search::new(dsp, area(cur, prev, col, row, BLOCK, FINE_LIMIT, pred));
-        search.evaluate(candidates.as_slice());
-        search.refine_diamond(REFINE_8X8_MAX_STEPS);
-        *field.get_mut(col, row) = result(&search);
+    /// The 64x64 vectors of the left, top and top-right SBs, where stored.
+    fn neighbour_vectors(&self, sb_col: usize, sb_row: usize) -> [Option<Mv>; 3] {
+        let (c, r) = (sb_col as isize, sb_row as isize);
+        [(c - 1, r), (c, r - 1), (c + 1, r - 1)]
+            .map(|(nc, nr)| self.agg[2].try_get(nc, nr).map(|b| b.mv))
     }
-    field
-}
 
-/// The search area of block (`col`, `row`) of edge `size`.
-fn area<'a>(
-    cur: &'a Plane,
-    prev: &'a Plane,
-    col: usize,
-    row: usize,
-    size: usize,
-    limit: i16,
-    pred: Mv,
-) -> SearchArea<'a> {
-    let (x, y) = ((col * size) as isize, (row * size) as isize);
-    SearchArea {
-        src: cur
-            .region(x, y, size, size)
-            .expect("block inside padded plane"),
-        reference: Window::new(prev),
-        x,
-        y,
-        size: square(size),
-        limit,
-        pred,
-        mv_cost_per_pel: MV_COST_PER_PEL,
+    fn finish(self) -> (Grid<MotionBlock>, [AggregatedField; 3]) {
+        let [a16, a32, a64] = self.agg;
+        (
+            self.b8,
+            [
+                AggregatedField {
+                    size: 16,
+                    blocks: a16,
+                },
+                AggregatedField {
+                    size: 32,
+                    blocks: a32,
+                },
+                AggregatedField {
+                    size: 64,
+                    blocks: a64,
+                },
+            ],
+        )
     }
 }
 
-/// Evaluate `candidates`, then run `refine` on the search.
-fn run_search(
-    dsp: &Dsp,
-    area: SearchArea<'_>,
-    candidates: &[Mv],
-    refine: impl FnOnce(&mut Search<'_>),
-) -> MotionBlock {
-    let mut search = Search::new(dsp, area);
-    search.evaluate(candidates);
-    refine(&mut search);
-    result(&search)
-}
-
-fn result(search: &Search<'_>) -> MotionBlock {
-    let best = search.best();
-    MotionBlock {
-        mv: best.mv,
-        sad: best.sad,
-        second_best_sad: search.second_best_sad(),
+fn aggregated(block: MotionBlock, split_sad: u32) -> AggregatedBlock {
+    AggregatedBlock {
+        mv: block.mv,
+        whole_sad: block.sad,
+        split_sad,
     }
 }
 
-/// The result for an 8x8 block pre-analysis found static: zero motion, at
-/// the SAD pre-analysis already measured. No second-best is known.
-fn static_block(stats: &BlockStats) -> Option<MotionBlock> {
-    stats.is_static.then(|| MotionBlock {
-        mv: Mv::ZERO,
-        sad: stats.sad_prev.expect("static blocks have a previous frame"),
-        second_best_sad: u32::MAX,
-    })
-}
-
-/// The result for a 16x16 block whose 8x8 children (those inside the
-/// picture) are all static.
-fn static_parent(stats: &Grid<BlockStats>, col: usize, row: usize) -> Option<MotionBlock> {
-    let mut sad = 0;
-    for kid in children(stats, col, row) {
-        sad += static_block(kid)?.sad;
+fn set<T>(grid: &mut Grid<T>, col: usize, row: usize, value: T) {
+    if col < grid.cols() && row < grid.rows() {
+        *grid.get_mut(col, row) = value;
     }
-    Some(MotionBlock {
-        mv: Mv::ZERO,
-        sad,
-        second_best_sad: u32::MAX,
-    })
-}
-
-/// The (up to four) cells of a finer grid covered by cell (`col`, `row`)
-/// of the grid one level up.
-fn children<T>(grid: &Grid<T>, col: usize, row: usize) -> impl Iterator<Item = &T> {
-    [(0, 0), (1, 0), (0, 1), (1, 1)]
-        .into_iter()
-        .filter_map(move |(dc, dr)| grid.try_get((2 * col + dc) as isize, (2 * row + dr) as isize))
-}
-
-fn square(edge: usize) -> BlockSize {
-    BlockSize::new(edge, edge).expect("motion block sizes are valid")
-}
-
-/// Median of the available neighbour vectors (missing ones count as zero,
-/// as in H.264 at picture edges).
-fn spatial_predictor(left: Option<Mv>, top: Option<Mv>, top_right: Option<Mv>) -> Mv {
-    match (left, top, top_right) {
-        (Some(l), None, None) => l,
-        (l, t, tr) => Mv::median3(
-            l.unwrap_or(Mv::ZERO),
-            t.unwrap_or(Mv::ZERO),
-            tr.unwrap_or(Mv::ZERO),
-        ),
-    }
-}
-
-/// Median of the neighbours' final SADs, if all three exist.
-fn median_sad(
-    left: Option<MotionBlock>,
-    top: Option<MotionBlock>,
-    top_right: Option<MotionBlock>,
-) -> Option<u32> {
-    let (a, b, c) = (left?.sad, top?.sad, top_right?.sad);
-    Some(a.max(b).min(a.min(b).max(c)))
 }

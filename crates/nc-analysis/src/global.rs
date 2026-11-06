@@ -1,5 +1,7 @@
-//! Global (camera) motion: a translation + zoom model fitted to the coarse
-//! motion field.
+//! Global (camera) motion: a translation + zoom model fitted to the 64x64
+//! motion field (240 points at 720p: plenty for three parameters; fitting
+//! the 32x32 field cost 0.03 ms/frame more on the Orin for no measurable
+//! change in search quality).
 //!
 //! Model, in luma samples, with (x, y) measured from the picture centre:
 //!
@@ -9,18 +11,19 @@
 //! ```
 //!
 //! This covers pans, tilts and dolly/zoom moves (drones, handheld). The fit
-//! is least squares over textured coarse blocks only (flat blocks match
+//! is least squares over textured blocks only (flat blocks match
 //! anywhere, so their vectors are noise), repeated a few times with outliers
-//! (independently moving objects) removed. The result seeds every block's
-//! candidate list; AV1 could later signal it as a global motion model.
+//! (independently moving objects) removed. The result seeds the next
+//! frame's hierarchical search; AV1 could later signal it as a global
+//! motion model.
 
 use crate::grid::Grid;
-use crate::motion::{COARSE_SCALE, MotionBlock};
+use crate::motion::AggregatedField;
 use crate::mv::Mv;
 use crate::preanalysis::BlockStats;
 
-/// Minimum mean variance (per sample) of a coarse block's area for its
-/// vector to be trusted. Provisional.
+/// Minimum mean variance (per sample) of a block's area for its vector to
+/// be trusted. Provisional.
 const MIN_TEXTURE_VARIANCE: f64 = 4.0;
 /// Refits with outliers removed.
 const ROBUST_ITERATIONS: usize = 3;
@@ -75,25 +78,28 @@ struct Point {
     v: f64,
 }
 
-/// Fit the model to `coarse` (quarter-resolution vectors) using the 8x8
-/// `stats` grid to judge texture. `width` x `height` is the luma size.
+/// Fit the model to `field` (a 16x16 or larger field, vectors in luma
+/// samples) using the 8x8 `stats` grid to judge texture. `width` x
+/// `height` is the luma size.
 #[must_use]
 pub fn fit(
-    coarse: &Grid<MotionBlock>,
+    field: &AggregatedField,
     stats: &Grid<BlockStats>,
     width: usize,
     height: usize,
 ) -> GlobalMotion {
     let (centre_x, centre_y) = (width as f64 / 2.0, height as f64 / 2.0);
-    let coarse_luma = f64::from(crate::motion::BLOCK as u16) * f64::from(COARSE_SCALE);
-    let mut points: Vec<Point> = coarse
+    let size = field.size as f64;
+    let per = field.size / 8;
+    let mut points: Vec<Point> = field
+        .blocks
         .positions()
-        .filter(|&(c, r)| is_textured(stats, c, r))
+        .filter(|&(c, r)| is_textured(stats, c, r, per))
         .map(|(c, r)| {
-            let mv = coarse.get(c, r).mv.scaled(COARSE_SCALE);
+            let mv = field.blocks.get(c, r).mv;
             Point {
-                x: (c as f64 + 0.5) * coarse_luma - centre_x,
-                y: (r as f64 + 0.5) * coarse_luma - centre_y,
+                x: (c as f64 + 0.5) * size - centre_x,
+                y: (r as f64 + 0.5) * size - centre_y,
                 u: f64::from(mv.x),
                 v: f64::from(mv.y),
             }
@@ -126,9 +132,9 @@ pub fn fit(
     }
 }
 
-/// Mean variance of the 8x8 blocks covered by coarse block (`c`, `r`).
-fn is_textured(stats: &Grid<BlockStats>, c: usize, r: usize) -> bool {
-    let per = COARSE_SCALE as usize;
+/// Whether the 8x8 blocks covered by block (`c`, `r`) (`per` 8x8 blocks
+/// per edge) are textured enough on average.
+fn is_textured(stats: &Grid<BlockStats>, c: usize, r: usize, per: usize) -> bool {
     let mut sum = 0.0;
     let mut count = 0.0;
     for row in r * per..(r + 1) * per {

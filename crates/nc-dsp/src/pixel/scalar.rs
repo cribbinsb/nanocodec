@@ -4,7 +4,7 @@
 //! favour obviousness over speed. They are safe functions; they coerce to the
 //! `unsafe fn` kernel pointer types.
 
-use super::{PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 
 /// The scalar kernel table.
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -17,7 +17,10 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<32>,
             sad_x4::<64>,
         ],
-        sad_x4_quarters_16x16,
+        sad_quads_8x8_row,
+        sad_scan_16x16_even_rows,
+        sad_grid_best_64x64,
+        sad_quads_16x16: sad_quads::<8>,
         satd_4x4: satd_tiled::<4>,
         satd_8x8: satd_tiled::<8>,
     }
@@ -52,22 +55,86 @@ fn sad_x4<const W: usize>(
     refs.map(|rf| sad::<W>(src, src_stride, rf, ref_stride, h))
 }
 
-fn sad_x4_quarters_16x16(
+fn sad_quads_8x8_row(
     src: &[u8],
     src_stride: usize,
-    refs: [&[u8]; 4],
+    rf: &[u8],
     ref_stride: usize,
-) -> [[u32; 4]; 4] {
-    refs.map(|rf| {
-        [(0, 0), (8, 0), (0, 8), (8, 8)].map(|(x, y)| {
-            sad::<8>(
-                &src[y * src_stride + x..],
-                src_stride,
-                &rf[y * ref_stride + x..],
-                ref_stride,
-                8,
-            )
-        })
+    out: &mut [[u32; 4]],
+) {
+    for (i, quads) in out.iter_mut().enumerate() {
+        *quads = sad_quads::<4>(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride);
+    }
+}
+
+fn sad_scan_16x16_even_rows(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+) {
+    for (dx, result) in out.iter_mut().enumerate() {
+        *result = sad::<16>(src, 2 * src_stride, &rf[dx..], 2 * ref_stride, 8);
+    }
+}
+
+fn sad_grid_best_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tag: u32,
+) {
+    let grid = sad_grid_8x8_in_64x64(src, src_stride, rf, ref_stride);
+    let cost = super::grid_costs(&grid, visible);
+    keep_min(&mut best.sad, &mut best.tag, &cost, tag);
+}
+
+/// Keep the minimum per block: where `cost[i] < best.sad[i]`, take the cost
+/// and `tag`. SIMD versions use it for the elements past their last full
+/// register.
+pub(crate) fn keep_min(best_sad: &mut [u32], best_tag: &mut [u32], cost: &[u32], tag: u32) {
+    for ((b, t), &c) in best_sad.iter_mut().zip(best_tag.iter_mut()).zip(cost) {
+        if c < *b {
+            *b = c;
+            *t = tag;
+        }
+    }
+}
+
+fn sad_grid_8x8_in_64x64(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 64] {
+    let mut grid = [0u32; 64];
+    for (i, result) in grid.iter_mut().enumerate() {
+        let (x, y) = (8 * (i % 8), 8 * (i / 8));
+        *result = sad::<8>(
+            &src[y * src_stride + x..],
+            src_stride,
+            &rf[y * ref_stride + x..],
+            ref_stride,
+            8,
+        );
+    }
+    grid
+}
+
+/// Quadrant SADs of a `2 * HALF` square block.
+fn sad_quads<const HALF: usize>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [u32; 4] {
+    [(0, 0), (HALF, 0), (0, HALF), (HALF, HALF)].map(|(x, y)| {
+        sad::<HALF>(
+            &src[y * src_stride + x..],
+            src_stride,
+            &rf[y * ref_stride + x..],
+            ref_stride,
+            HALF,
+        )
     })
 }
 

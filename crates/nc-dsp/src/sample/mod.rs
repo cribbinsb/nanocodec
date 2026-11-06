@@ -1,8 +1,10 @@
-//! Single-plane sample kernels used by pre-analysis: 8x8 block moments and
-//! 2x downscaling for the motion-search pyramid.
+//! Single-plane sample kernels: 8x8 block moments and 2x downscaling
+//! (pre-analysis and the motion-search pyramid).
 //!
-//! - **Moments:** the sum and sum of squares of an 8x8 block, from which
-//!   callers derive mean and variance. Exact integers, so every ISA agrees.
+//! - **Moments:** the sum and sum of squares of each 8x8 block along a row
+//!   of blocks, from which callers derive mean and variance. Exact
+//!   integers, so every ISA agrees. A whole row per call keeps the per-block
+//!   cost to the arithmetic.
 //! - **Downscale 2x:** each output sample is the rounded mean of a 2x2 input
 //!   box, `(a + b + c + d + 2) >> 2`.
 //!
@@ -11,7 +13,8 @@
 //! As for the pixel kernels (`pixel` module docs): every kernel is an
 //! `unsafe fn`, called only from [`crate::Dsp`], which guarantees
 //!
-//! 1. `moments_8x8`: `src` covers 8 rows of 8 samples at `src_stride`;
+//! 1. `moments_8x8_row`: `src` covers 8 rows of `8 * out.len()` samples at
+//!    `src_stride`;
 //! 2. `downscale_2x`: `src` covers `2 * h` rows of `2 * w` samples and `dst`
 //!    covers `h` rows of `w` samples, at their strides, with `w, h >= 1`;
 //! 3. the CPU supports the kernel's ISA.
@@ -59,8 +62,8 @@ impl Moments {
     }
 }
 
-/// Moments of one 8x8 block.
-pub(crate) type Moments8x8Fn = unsafe fn(src: &[u8], src_stride: usize) -> Moments;
+/// Moments of each 8x8 block along a row: block i covers columns 8i..8i+8.
+pub(crate) type Moments8x8RowFn = unsafe fn(src: &[u8], src_stride: usize, out: &mut [Moments]);
 
 /// 2x downscale of a `2w` x `2h` source into a `w` x `h` destination.
 pub(crate) type Downscale2xFn =
@@ -69,7 +72,7 @@ pub(crate) type Downscale2xFn =
 /// One ISA's implementations of every sample kernel.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SampleFns {
-    pub moments_8x8: Moments8x8Fn,
+    pub moments_8x8_row: Moments8x8RowFn,
     pub downscale_2x: Downscale2xFn,
 }
 

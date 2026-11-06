@@ -2,11 +2,13 @@
 //! §2.4): everything computed from the input pictures alone, before any
 //! codec-specific decision.
 //!
-//! - [`pyramid`]: half/quarter-resolution luma for coarse search.
-//! - [`preanalysis`]: per-8x8 statistics, static detection, noise level.
-//! - [`motion`]: coarse (quarter-res) and fine (8x8, full-res) motion search.
-//! - [`global`]: camera motion (translation + zoom) fitted to the coarse field.
-//! - [`aggregate`]: 16/32/64 motion costs built from the 8x8 field.
+//! - [`pyramid`]: half/quarter-resolution luma for hierarchical search.
+//! - [`preanalysis`]: per-8x8 statistics, static detection.
+//! - [`motion`]: SVT-AV1-style motion search per 64x64 superblock
+//!   (zero-vector gates, quarter-resolution HME, full-pel window), giving
+//!   the best vector of every square block from 8x8 to 64x64.
+//! - [`global`]: camera motion (translation + zoom) fitted to the 16x16 field.
+//! - [`noise`]: sensor-noise level from flat blocks' best matches.
 //! - [`Analyzer`]: runs all of the above frame by frame.
 //!
 //! All vectors here are whole-sample and measured against the previous
@@ -14,15 +16,15 @@
 
 #![forbid(unsafe_code)]
 
-pub mod aggregate;
 mod analyzer;
+pub mod effort;
 pub mod global;
 pub mod grid;
 pub mod motion;
 pub mod mv;
+pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
-mod search;
 
 pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
 pub use grid::Grid;

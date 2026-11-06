@@ -1,5 +1,6 @@
-//! The per-frame analysis pipeline: ingest, pyramid, pre-analysis, seed and
-//! coarse motion, global motion, fine motion, aggregation.
+//! The per-frame analysis pipeline: ingest, pyramid, pre-analysis, motion
+//! search (zero-vector gates, quarter-resolution HME, full-pel window),
+//! global motion, noise.
 //!
 //! [`Analyzer`] keeps everything carried between frames (the previous
 //! source frame and its pyramid, the previous motion fields, the noise
@@ -8,22 +9,18 @@
 use nc_common::{Picture, PlaneIndex, Result};
 use nc_dsp::Dsp;
 
-use crate::aggregate::{AggregatedField, aggregate};
+use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
-use crate::motion::{
-    COARSE_SCALE, FINE_LIMIT, MotionBlock, coarse_search, full_res_search, seed_search,
-};
+use crate::motion::{self, AggregatedField, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats};
+use crate::mv::Mv;
+use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::Pyramid;
 
 /// Luma border of the internal frame copies: the fine search reach plus the
 /// largest aggregated block.
-const LUMA_BORDER: usize = FINE_LIMIT as usize + 64;
-
-/// SAD per sample above which a block counts as unexplained by motion, for
-/// the scene-cut score. Provisional.
-const SCENE_CUT_SAD_PER_PIXEL: u32 = 12;
+const LUMA_BORDER: usize = FINE_LIMIT as usize + SB;
 
 /// A stage of the pipeline, for optional timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,29 +31,20 @@ pub enum Stage {
     Pyramid,
     /// Per-block statistics and static detection.
     PreAnalysis,
-    /// Eighth-resolution exhaustive motion search.
-    SeedMotion,
-    /// Quarter-resolution motion search.
-    CoarseMotion,
+    /// Zero-vector gates, quarter-resolution HME and full-pel search.
+    Motion,
     /// Fitting the camera motion model.
     GlobalMotion,
-    /// Full-resolution 16x16 and 8x8 motion search.
-    FullResMotion,
-    /// 32/64 cost aggregation.
-    Aggregation,
 }
 
 impl Stage {
     /// Every stage, in pipeline order.
-    pub const ALL: [Stage; 8] = [
+    pub const ALL: [Stage; 5] = [
         Stage::Ingest,
         Stage::Pyramid,
         Stage::PreAnalysis,
-        Stage::SeedMotion,
-        Stage::CoarseMotion,
+        Stage::Motion,
         Stage::GlobalMotion,
-        Stage::FullResMotion,
-        Stage::Aggregation,
     ];
 }
 
@@ -81,17 +69,19 @@ impl StageTimer for NoTimer {
 /// Motion results for a frame that has a predecessor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionAnalysis {
-    /// Quarter-resolution field (vectors in quarter-resolution samples).
-    pub coarse: Grid<MotionBlock>,
-    /// Full-resolution 8x8 field (vectors in luma samples).
+    /// Per-superblock statistics (zz SAD, search path, `me_dist`, 8x8 cost
+    /// variance).
+    pub sb: Grid<SbStats>,
+    /// Per-superblock HME vector (luma samples).
+    pub hme: Grid<Mv>,
+    /// 8x8 field (vectors in luma samples).
     pub fine: Grid<MotionBlock>,
-    /// 16x16 (from the full-resolution search), 32x32 and 64x64 levels.
+    /// 16x16, 32x32 and 64x64 fields.
     pub aggregated: [AggregatedField; 3],
     /// Camera motion model.
     pub global: GlobalMotion,
-    /// Fraction of 8x8 blocks that motion does not explain (high SAD even
-    /// at the best vector): near 1 at a scene cut.
-    pub scene_cut_score: f32,
+    /// How much searching this frame took.
+    pub effort: MotionEffort,
 }
 
 /// Everything known about one source frame.
@@ -101,6 +91,10 @@ pub struct FrameAnalysis {
     pub pre: PreAnalysis,
     /// Motion against the previous frame (`None` for the first frame).
     pub motion: Option<MotionAnalysis>,
+    /// Running estimate of the sensor-noise sigma after this frame, in luma
+    /// sample units (see `noise`). Already-compressed sources read close to
+    /// zero.
+    pub noise_sigma: f32,
 }
 
 /// Runs the analysis pipeline over a sequence of frames.
@@ -175,63 +169,55 @@ impl Analyzer {
 
         let prev = has_prev.then_some(&self.prev);
         let last = self.last.take();
-        let noise_hint = last.as_ref().map_or(0.0, |l| l.pre.noise_sigma);
+        let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let pre = timed(timer, Stage::PreAnalysis, || {
             preanalysis::analyze(dsp, cur, prev, noise_hint)
         });
 
         let motion = prev.map(|prev| {
             let last_motion = last.as_ref().and_then(|l| l.motion.as_ref());
-            let (cur_luma, prev_luma) = (cur.plane(PlaneIndex::Y), prev.plane(PlaneIndex::Y));
-            let previous_global = last_motion.map_or(GlobalMotion::NONE, |m| m.global);
-            let hint = previous_global.mv_at(cur.width() as f32 / 2.0, cur.height() as f32 / 2.0);
-            let seed = timed(timer, Stage::SeedMotion, || {
-                seed_search(dsp, self.cur_pyramid.eighth(), self.prev_pyramid.eighth())
-            });
-            let coarse = timed(timer, Stage::CoarseMotion, || {
-                coarse_search(
-                    dsp,
-                    self.cur_pyramid.quarter(),
-                    self.prev_pyramid.quarter(),
-                    &seed,
-                    last_motion.map(|m| &m.coarse),
-                    // Quarter-resolution units, rounded towards zero.
-                    crate::mv::Mv::new(hint.x / COARSE_SCALE, hint.y / COARSE_SCALE),
-                )
+            let inputs = MotionInputs {
+                cur: cur.plane(PlaneIndex::Y),
+                prev: prev.plane(PlaneIndex::Y),
+                cur_quarter: self.cur_pyramid.quarter(),
+                prev_quarter: self.prev_pyramid.quarter(),
+                cur_half: self.cur_pyramid.half(),
+                prev_half: self.prev_pyramid.half(),
+                pre: &pre,
+                last_hme: last_motion.map(|m| &m.hme),
+                last_32x32: last_motion.map(|m| &m.aggregated[1]),
+                last_global: last_motion.map_or(GlobalMotion::NONE, |m| m.global),
+            };
+            let mut effort = MotionEffort::default();
+            let fields = timed(timer, Stage::Motion, || {
+                motion::search(dsp, &inputs, &mut effort)
             });
             let global = timed(timer, Stage::GlobalMotion, || {
-                global::fit(&coarse, &pre.blocks, cur.width(), cur.height())
-            });
-            let full = timed(timer, Stage::FullResMotion, || {
-                full_res_search(
-                    dsp,
-                    cur_luma,
-                    prev_luma,
-                    &pre,
-                    &coarse,
-                    last_motion.map(|m| &m.aggregated[0]),
-                    &global,
+                global::fit(
+                    &fields.aggregated[2],
+                    &pre.blocks,
+                    cur.width(),
+                    cur.height(),
                 )
             });
-            let [level_32, level_64] = timed(timer, Stage::Aggregation, || {
-                aggregate(dsp, cur_luma, prev_luma, &full.field_16x16)
-            });
-            let fine = full.field_8x8;
-            let aggregated = [full.field_16x16, level_32, level_64];
-            let unexplained = fine
-                .cells()
-                .iter()
-                .filter(|b| b.sad > SCENE_CUT_SAD_PER_PIXEL * 64)
-                .count();
             MotionAnalysis {
-                scene_cut_score: unexplained as f32 / fine.cells().len() as f32,
-                coarse,
-                fine,
-                aggregated,
+                sb: fields.sb,
+                hme: fields.hme,
+                fine: fields.field_8x8,
+                aggregated: fields.aggregated,
                 global,
+                effort,
             }
         });
-        self.last.insert(FrameAnalysis { pre, motion })
+        let noise_sigma = match &motion {
+            Some(m) => noise::update(noise_hint, &pre.blocks, &m.fine),
+            None => noise::first_frame(&pre.blocks),
+        };
+        self.last.insert(FrameAnalysis {
+            pre,
+            motion,
+            noise_sigma,
+        })
     }
 }
 

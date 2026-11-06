@@ -15,6 +15,7 @@ use std::io::BufReader;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use nc_analysis::effort::MotionEffort;
 use nc_analysis::{Analyzer, FrameAnalysis, Stage, StageTimer};
 use nc_common::{Picture, yuv};
 use nc_dsp::Dsp;
@@ -77,7 +78,7 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
     let mut line = format!(
         "frame {index:4}: static {:5.1}%  noise {:4.2}",
         100.0 * a.pre.static_fraction,
-        a.pre.noise_sigma
+        a.noise_sigma
     );
     if let Some(m) = &a.motion {
         let cells = m.fine.cells();
@@ -85,12 +86,13 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
             cells.iter().map(|b| f64::from(b.sad)).sum::<f64>() / cells.len() as f64 / 64.0;
         let _ = write!(
             line,
-            "  sad/px {mean_sad:5.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  scene-cut {:4.2}",
+            "  sad/px {mean_sad:5.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  \
+             SB paths {:?}",
             m.global.tx,
             m.global.ty,
             m.global.zoom,
             100.0 * m.global.inlier_fraction,
-            m.scene_cut_score
+            m.effort.sb_paths
         );
     }
     line
@@ -103,6 +105,8 @@ fn run(args: &Args) -> Result<(), String> {
     let dsp = Dsp::new();
     let mut analyzer = Analyzer::new(args.width, args.height, dsp).map_err(|e| e.to_string())?;
     let mut clock = WallClock::default();
+    let mut effort = MotionEffort::default();
+    let mut sad_8x8_total = 0.0;
     let mut frames = 0;
     while frames < args.frames
         && yuv::read_frame(&mut reader, &mut picture).map_err(|e| e.to_string())?
@@ -112,6 +116,10 @@ fn run(args: &Args) -> Result<(), String> {
             clock.totals.clear();
         }
         let analysis = analyzer.analyze_timed(&picture, &mut clock);
+        if let Some(m) = &analysis.motion {
+            effort.accumulate(&m.effort);
+            sad_8x8_total += m.fine.cells().iter().map(|b| f64::from(b.sad)).sum::<f64>();
+        }
         if args.verbose {
             println!("{}", summary_line(frames, analysis));
         }
@@ -136,7 +144,45 @@ fn run(args: &Args) -> Result<(), String> {
         println!("  {:<14} {ms:7.3}", format!("{stage:?}"));
     }
     println!("  {:<14} {total:7.3}", "total");
+    println!(
+        "final 8x8 SAD per frame {:.0} ({:.3}/px): the search-quality measure",
+        sad_8x8_total / timed_frames,
+        sad_8x8_total / timed_frames / (args.width * args.height) as f64
+    );
+    print_effort(&effort, &clock, timed_frames);
     Ok(())
+}
+
+/// Search effort: superblocks per search path, positions per searched SB,
+/// and motion-stage time per SB.
+fn print_effort(effort: &MotionEffort, clock: &WallClock, timed_frames: f64) {
+    let per_frame = |n: u32| f64::from(n) / timed_frames;
+    let [still, one, window, hme] = effort.sb_paths;
+    println!(
+        "superblocks/frame: static {:.1}, one position {:.1}, window at zero {:.1}, hierarchical {:.1}",
+        per_frame(still),
+        per_frame(one),
+        per_frame(window),
+        per_frame(hme)
+    );
+    println!(
+        "  HME        {:6.1} SBs/frame, {:6.1} quarter-res positions each, {:.1} seed checks/frame",
+        per_frame(effort.hme.blocks),
+        effort.hme.mean_positions(),
+        per_frame(effort.hme_seeds)
+    );
+    println!(
+        "  full-pel   {:6.1} SBs/frame, {:6.1} 8x8-grid positions each",
+        per_frame(effort.full_pel.blocks),
+        effort.full_pel.mean_positions()
+    );
+    let total_sbs: u32 = effort.sb_paths.iter().sum();
+    if let (Some(time), true) = (clock.totals.get(&Stage::Motion), total_sbs > 0) {
+        println!(
+            "  motion us per SB: {:.2}",
+            time.as_secs_f64() * 1e6 / f64::from(total_sbs)
+        );
+    }
 }
 
 fn main() -> ExitCode {

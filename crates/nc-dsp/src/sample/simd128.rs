@@ -20,8 +20,17 @@ const DOWNSCALE_STEP: usize = 16;
 /// The SIMD128 kernel table (SIMD128 is a compile-time feature).
 pub(crate) fn sample_fns() -> SampleFns {
     SampleFns {
-        moments_8x8,
+        moments_8x8_row,
         downscale_2x,
+    }
+}
+
+/// [`moments_8x8`] for each block along a row.
+#[target_feature(enable = "simd128")]
+unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
+    for (i, m) in out.iter_mut().enumerate() {
+        // SAFETY: block i lies inside the row (kernel contract).
+        *m = unsafe { moments_8x8(&src[8 * i..], src_stride) };
     }
 }
 

@@ -55,16 +55,23 @@ fn analyze_pair(first: &Picture, second: &Picture) -> FrameAnalysis {
     analyzer.analyze(second).clone()
 }
 
-/// Fraction of interior 8x8 blocks (whose match lies inside the picture)
-/// with exactly `expected` as vector and a perfect match.
+/// Fraction of interior 8x8 blocks with exactly `expected` as vector and a
+/// perfect match. Interior: the block's whole 64x64 superblock (its part
+/// inside the picture) has its match inside the picture. The search works
+/// per superblock (SVT-AV1 style), so where part of a superblock's match
+/// leaves the picture, its other blocks are not guaranteed the exact vector.
 fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
     let fine = &analysis.motion.as_ref().unwrap().fine;
+    let matched_inside = |x: i64, y: i64, w: i64, h: i64| {
+        let (rx, ry) = (x + i64::from(expected.x), y + i64::from(expected.y));
+        rx >= 0 && ry >= 0 && rx + w <= WIDTH as i64 && ry + h <= HEIGHT as i64
+    };
     let (mut interior, mut exact) = (0, 0);
     for (col, row) in fine.positions() {
-        let (x, y) = ((col * 8) as i64, (row * 8) as i64);
-        let (rx, ry) = (x + i64::from(expected.x), y + i64::from(expected.y));
-        let inside = rx >= 0 && ry >= 0 && rx + 8 <= WIDTH as i64 && ry + 8 <= HEIGHT as i64;
-        if !inside {
+        let (sb_x, sb_y) = ((col / 8 * 64) as i64, (row / 8 * 64) as i64);
+        let sb_h = 64.min(HEIGHT as i64 - sb_y);
+        let sb_w = 64.min(WIDTH as i64 - sb_x);
+        if !matched_inside(sb_x, sb_y, sb_w, sb_h) {
             continue;
         }
         interior += 1;
@@ -78,9 +85,9 @@ fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
 
 #[test]
 fn finds_exact_integer_translations() {
-    // Small (fine level alone), medium and large (need the seed and coarse
-    // levels; the seed window reaches 64 luma samples from a standing start).
-    for (dx, dy) in [(5, -3), (37, 12), (-60, 30)] {
+    // Small, medium and large (the hierarchical window reaches ±64 x ±16
+    // luma samples from a standing start).
+    for (dx, dy) in [(5, -3), (37, 12), (-60, 15)] {
         let first = picture(detailed);
         let second = picture(|x, y| detailed(x + f64::from(dx), y + f64::from(dy)));
         let analysis = analyze_pair(&first, &second);
@@ -90,6 +97,48 @@ fn finds_exact_integer_translations() {
             "translation ({dx}, {dy}): only {fraction:.3} exact"
         );
     }
+}
+
+/// Analyse `frames` in order and return the last frame's analysis.
+fn analyze_sequence(frames: &[Picture]) -> FrameAnalysis {
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    for frame in &frames[..frames.len() - 1] {
+        analyzer.analyze(frame);
+    }
+    analyzer.analyze(&frames[frames.len() - 1]).clone()
+}
+
+#[test]
+fn large_motion_after_a_still_period_is_found() {
+    // After several identical frames every temporal candidate is zero and
+    // the zero-vector gates have bypassed the search; then the scene jumps
+    // by (-50, 14). The jump fails the gates, so the full search runs.
+    let (dx, dy) = (-50, 14);
+    let still = picture(detailed);
+    let moved = picture(|x, y| detailed(x + f64::from(dx), y + f64::from(dy)));
+    let mut frames = vec![still; 5];
+    frames.push(moved);
+    let analysis = analyze_sequence(&frames);
+    let fraction = exact_fraction(&analysis, Mv::new(dx, dy));
+    assert!(
+        fraction > 0.99,
+        "only {fraction:.3} exact after the still period"
+    );
+}
+
+#[test]
+fn accelerating_motion_is_tracked_beyond_the_window() {
+    // Steadily accelerating pan, 50 to 80 samples per frame: the last two
+    // steps are beyond the hierarchical window around zero (±64), reachable
+    // only because last frame's vector seeds the window centre.
+    let offsets = [0.0, 50.0, 110.0, 180.0, 260.0];
+    let frames: Vec<Picture> = offsets
+        .iter()
+        .map(|&o| picture(move |x, y| detailed(x + o, y)))
+        .collect();
+    let analysis = analyze_sequence(&frames);
+    let fraction = exact_fraction(&analysis, Mv::new(80, 0));
+    assert!(fraction > 0.99, "only {fraction:.3} exact");
 }
 
 #[test]
@@ -111,7 +160,6 @@ fn static_sequence_is_static_with_zero_motion() {
                 .iter()
                 .all(|b| b.mv == Mv::ZERO && b.sad == 0)
         );
-        assert!(motion.scene_cut_score < f32::EPSILON);
     }
 }
 

@@ -13,14 +13,15 @@
 //! loads need `unsafe`.
 
 use core::arch::aarch64::{
-    int16x8_t, uint8x8_t, uint16x8_t, uint32x4_t, vabd_u8, vabdq_u8, vabsq_s16, vaddq_s16,
-    vaddq_u32, vaddv_u32, vaddvq_u32, vcombine_s16, vcreate_u8, vdup_n_u32, vdupq_n_u16,
-    vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8, vpadal_u16, vpadalq_u8,
-    vpadalq_u16, vpaddl_u8, vpaddlq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vsubl_u8,
-    vsubq_s16, vuzp1q_s16, vuzp2q_s16,
+    int16x8_t, uint8x8_t, uint16x8_t, uint32x4_t, vabal_u8, vabd_u8, vabdq_u8, vabsq_s16,
+    vaddlvq_u16, vaddq_s16, vaddq_u32, vaddv_u32, vaddvq_u32, vbslq_u32, vcltq_u32, vcombine_s16,
+    vcreate_u8, vdup_n_u32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vget_low_s16, vgetq_lane_u32,
+    vld1_u8, vld1q_u8, vld1q_u32, vminq_u32, vpadal_u16, vpadalq_u8, vpadalq_u16, vpaddl_u8,
+    vpaddlq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1q_u32, vsubl_u8, vsubq_s16,
+    vuzp1q_s16, vuzp2q_s16,
 };
 
-use super::{PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -39,7 +40,10 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4_wide::<32>,
             sad_x4_wide::<64>,
         ],
-        sad_x4_quarters_16x16,
+        sad_quads_8x8_row,
+        sad_scan_16x16_even_rows,
+        sad_grid_best_64x64,
+        sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     }
@@ -240,42 +244,67 @@ unsafe fn sad_x4_wide<const W: usize>(
     ]
 }
 
-/// Per-quarter SADs of a 16x16 block against four candidates. `vpadalq_u8`
-/// of a 16-byte row's absolute differences leaves the left 8 bytes' pair
-/// sums in u16 lanes 0..4 and the right 8 bytes' in lanes 4..8. Each half
-/// of the block (8 rows) gets its own accumulator: at most 8 * 510 = 4080
-/// per lane, no overflow.
+/// [`sad_quads_8x8`] for each block along a row.
 #[target_feature(enable = "neon")]
-unsafe fn sad_x4_quarters_16x16(
+unsafe fn sad_quads_8x8_row(
     src: &[u8],
     src_stride: usize,
-    refs: [&[u8]; 4],
+    rf: &[u8],
     ref_stride: usize,
-) -> [[u32; 4]; 4] {
-    let mut acc = [[vdupq_n_u16(0); 2]; 4];
-    for y in 0..16 {
-        // SAFETY: row y (16 bytes) is inside the 16x16 block.
-        let a = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride)) };
-        for (halves, rf) in acc.iter_mut().zip(refs) {
-            // SAFETY: as above, for each candidate.
-            let b = unsafe { vld1q_u8(rf.as_ptr().add(y * ref_stride)) };
-            halves[y / 8] = vpadalq_u8(halves[y / 8], vabdq_u8(a, b));
-        }
+    out: &mut [[u32; 4]],
+) {
+    for (i, quads) in out.iter_mut().enumerate() {
+        // SAFETY: block i lies inside the row in both slices (kernel contract).
+        *quads = unsafe { sad_quads_8x8(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride) };
     }
-    // Closures do not inherit target features, so no `map` here.
-    [
-        quarter_sums(acc[0]),
-        quarter_sums(acc[1]),
-        quarter_sums(acc[2]),
-        quarter_sums(acc[3]),
-    ]
 }
 
-/// [top-left, top-right, bottom-left, bottom-right] from the two
-/// half-block accumulators of [`sad_x4_quarters_16x16`].
+/// Quadrant SADs of an 8x8 block. `vabal_u8` accumulates each column's
+/// absolute differences into its own u16 lane (lanes 0..4: left quadrant,
+/// 4..8: right), one accumulator per half of the block: at most 4 * 255 per
+/// lane, no overflow.
+#[target_feature(enable = "neon")]
+unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+    let mut halves = [vdupq_n_u16(0); 2];
+    for y in 0..8 {
+        // SAFETY: row y (8 bytes) is inside the 8x8 blocks.
+        let (a, b) = unsafe {
+            (
+                vld1_u8(src.as_ptr().add(y * src_stride)),
+                vld1_u8(rf.as_ptr().add(y * ref_stride)),
+            )
+        };
+        halves[y / 4] = vabal_u8(halves[y / 4], a, b);
+    }
+    quad_sums(halves)
+}
+
+/// Quadrant SADs of a 16x16 block. `vpadalq_u8` of a 16-byte row's
+/// absolute differences leaves the left 8 bytes' pair sums in u16 lanes 0..4
+/// and the right 8 bytes' in lanes 4..8. Each half of the block (8 rows) gets
+/// its own accumulator: at most 8 * 510 = 4080 per lane, no overflow.
+#[target_feature(enable = "neon")]
+unsafe fn sad_quads_16x16(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+    let mut halves = [vdupq_n_u16(0); 2];
+    for y in 0..16 {
+        // SAFETY: row y (16 bytes) is inside the 16x16 blocks.
+        let (a, b) = unsafe {
+            (
+                vld1q_u8(src.as_ptr().add(y * src_stride)),
+                vld1q_u8(rf.as_ptr().add(y * ref_stride)),
+            )
+        };
+        halves[y / 8] = vpadalq_u8(halves[y / 8], vabdq_u8(a, b));
+    }
+    quad_sums(halves)
+}
+
+/// [top-left, top-right, bottom-left, bottom-right] from two half-block
+/// accumulators whose u16 lanes 0..4 hold the left quadrant's partial sums
+/// and lanes 4..8 the right's.
 #[inline]
 #[target_feature(enable = "neon")]
-fn quarter_sums(halves: [uint16x8_t; 2]) -> [u32; 4] {
+fn quad_sums(halves: [uint16x8_t; 2]) -> [u32; 4] {
     // Lanes of the u32 view: [left, left, right, right] pair sums.
     let top = vpaddlq_u16(halves[0]);
     let bottom = vpaddlq_u16(halves[1]);
@@ -285,6 +314,114 @@ fn quarter_sums(halves: [uint16x8_t; 2]) -> [u32; 4] {
         vgetq_lane_u32::<0>(bottom) + vgetq_lane_u32::<1>(bottom),
         vgetq_lane_u32::<2>(bottom) + vgetq_lane_u32::<3>(bottom),
     ]
+}
+
+/// SAD scan of a 16x16 block over rows 0, 2, ..., 14. The eight source rows
+/// are loaded once; per position, `vpadalq_u8` accumulates pair sums (at
+/// most 8 * 510 per lane, no overflow) and one widening add reduces them.
+#[target_feature(enable = "neon")]
+unsafe fn sad_scan_16x16_even_rows(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u32],
+) {
+    let mut a = [vdupq_n_u8(0); 8];
+    for (k, reg) in a.iter_mut().enumerate() {
+        // SAFETY: row 2k (16 bytes) is inside the block.
+        *reg = unsafe { vld1q_u8(src.as_ptr().add(2 * k * src_stride)) };
+    }
+    for (dx, sad) in out.iter_mut().enumerate() {
+        let mut acc = vdupq_n_u16(0);
+        for (k, &reg) in a.iter().enumerate() {
+            // SAFETY: row 2k of the candidate at offset dx is inside the
+            // reference (kernel contract: 16 + n - 1 columns).
+            let b = unsafe { vld1q_u8(rf.as_ptr().add(2 * k * ref_stride + dx)) };
+            acc = vpadalq_u8(acc, vabdq_u8(reg, b));
+        }
+        *sad = vaddlvq_u16(acc);
+    }
+}
+
+/// The 8x8 SADs of a 64x64 block. Each 16-byte column of a row accumulates
+/// pair sums with `vpadalq_u8`: u16 lanes 0..4 belong to the left 8x8 block,
+/// 4..8 to the right one (at most 8 * 510 per lane over a block row).
+#[target_feature(enable = "neon")]
+unsafe fn sad_grid_8x8_in_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [u32; 64] {
+    let mut grid = [0u32; 64];
+    for (block_row, out) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let mut acc = [vdupq_n_u16(0); 4];
+        for y in 8 * block_row..8 * block_row + 8 {
+            for (c, sums) in acc.iter_mut().enumerate() {
+                // SAFETY: bytes 16c..16c + 16 of row y are inside both 64x64
+                // blocks (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        vld1q_u8(src.as_ptr().add(y * src_stride + 16 * c)),
+                        vld1q_u8(rf.as_ptr().add(y * ref_stride + 16 * c)),
+                    )
+                };
+                *sums = vpadalq_u8(*sums, vabdq_u8(a, b));
+            }
+        }
+        for (c, &sums) in acc.iter().enumerate() {
+            // Lanes of the u32 view: [left, left, right, right] pair sums.
+            let wide = vpaddlq_u16(sums);
+            out[2 * c] = vgetq_lane_u32::<0>(wide) + vgetq_lane_u32::<1>(wide);
+            out[2 * c + 1] = vgetq_lane_u32::<2>(wide) + vgetq_lane_u32::<3>(wide);
+        }
+    }
+    grid
+}
+
+/// [`sad_grid_8x8_in_64x64`] summed into every block size and folded into
+/// `best`.
+#[target_feature(enable = "neon")]
+unsafe fn sad_grid_best_64x64(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tag: u32,
+) {
+    // SAFETY: the kernel contract covers both 64x64 blocks.
+    let grid = unsafe { sad_grid_8x8_in_64x64(src, src_stride, rf, ref_stride) };
+    keep_min(best, &super::grid_costs(&grid, visible), tag);
+}
+
+/// Keep-minimum over a grid update, four blocks per step: `vminq_u32`, and
+/// the tag taken from `tag` wherever the cost was lower.
+#[target_feature(enable = "neon")]
+fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
+    let lanes = GRID_BLOCKS / 4 * 4;
+    let fresh = vdupq_n_u32(tag);
+    for i in (0..lanes).step_by(4) {
+        // SAFETY: elements i..i + 4 are inside all three 85-element arrays.
+        unsafe {
+            let b = vld1q_u32(best.sad.as_ptr().add(i));
+            let c = vld1q_u32(cost.as_ptr().add(i));
+            let t = vld1q_u32(best.tag.as_ptr().add(i));
+            vst1q_u32(best.sad.as_mut_ptr().add(i), vminq_u32(b, c));
+            vst1q_u32(
+                best.tag.as_mut_ptr().add(i),
+                vbslq_u32(vcltq_u32(c, b), fresh, t),
+            );
+        }
+    }
+    super::scalar::keep_min(
+        &mut best.sad[lanes..],
+        &mut best.tag[lanes..],
+        &cost[lanes..],
+        tag,
+    );
 }
 
 // ----------------------------------------------------------------- SATD ----
