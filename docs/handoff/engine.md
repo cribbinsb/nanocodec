@@ -1,6 +1,6 @@
 # Shared engine (`crates/nc-encoder`) — handoff
 
-Last updated 2026-11-06, at branch tip `89d325d`.
+Last updated 2026-11-06 evening (lever round, tip `4528531`).
 
 Several agents edit the engine: the AV1 agent (this note's original author), the H.264 agent, and the speed agents. Announce any edit to `decision.rs`, `encoder.rs` or `partition_plan.rs` to the others first, and rebase rather than overwrite.
 
@@ -79,16 +79,59 @@ SVT M12 57M).
     ingest or reference copies: nc-cli calls `analyze()`, which copies, not
     `next_frame_mut` + `analyze_written`).
 
-### Next levers (engine/analysis), estimated
-1. **Measure overhead (~3M):** set up the reference window once per block
-   and step offsets; avoid `region()` per call.
-2. **`memcpy` (~2M):** ingest frames straight into the analyser's padded
-   buffer (`next_frame_mut`/`analyze_written`) and avoid copying references.
-3. **The sub-pixel first pass with `pmaddubsw` (x86) / `vmull_u8` (NEON)**
-   on interleaved byte pairs (taps ≤112 fit i8, sum ≤32704 fits i16;
-   bit-exact): about −70 instructions/call, ~1.4M/frame.
-4. **The same const-width / up-front-check treatment** for the `residual`
-   and `add_residual` kernels and the pixel kernels used by analysis.
+### Lever round (2026-11-06, after 1d1bd2c)
+
+Every step is bit-identical on all three codecs, passes conformance, and
+passes checkasm on AVX2 (PC), NEON (Jetson) and SIMD128 (node).
+Instructions/frame, callgrind, 20 frames crowd 720p:
+
+| Commit | Step | AV1 | HEVC | H.264 |
+|---|---|---|---|---|
+| (2b78b74) | before this work | 123 | 127 | 96 |
+| `39d6511` | const-width variance kernels | 120.3 | 123.4 | 92.1 |
+| `75132ca` | Measurer: one padded view, `Dsp::prediction_variance` (one check per call) | 120.3 | 123.4 | 91.6 |
+| `e2f5ba9` | bilinear taps as `a + mulhrs(b - a, f1 << 8)` (new `I16Lanes::mul_q15_round`) | 119.6 | 122.7 | 90.9 |
+| `4528531` | const-width residual / add_residual | 118.6 | 121.5 | 89.8 |
+
+Findings that corrected the earlier estimates:
+
+- **Measure overhead (estimated 3M) gave 0.5M.** The ~150 instructions per
+  call left are dispatch asserts, the kernel's own `covers` asserts, the
+  indirect call and offset maths, not window construction.
+  `Measurer::measure` self is still ~3.6M/frame on H.264 (25k calls).
+- **The `memcpy` (estimated 2M) is mostly the H.264 backend, not ingest.**
+  Biggest callers are `macroblock::residual_of`, `encode_block`,
+  `Mv`/struct moves, `predict_inter` and `write_residual`: about 1.2M/frame.
+  Frame-level copies (`extend_borders`, `read_frame`, `copy_from`, the
+  analyser ingest) are only about 0.5M/frame together, so lever (2) was not
+  done.
+- **`pmaddubsw` for the first pass gains nothing at 16 wide** (also found by
+  the H.264 agent). The Q15 multiply-high rewrite of *both* passes is what
+  saved instructions (five ops to three per tap pair).
+- **SATD tiles (2.7M) are all H.264 backend:**
+  - Intra 4×4 choice (`intra4x4.rs`) ~1.8M;
+  - partition SATD (`partition.rs`, `QuadrantCosts::satd_of`) ~1.3M;
+  - Intra 16×16 mode choice ~0.7M.
+  - Nothing in the engine or analysis calls SATD.
+- **Analysis (~9.5M/frame on H.264) has no single hot spot:**
+  - kernels: `sad_quads_8x8_row` 2.7M (pre-analysis, already tight: 2
+    checks per call), `sad_grid_best_64x64` 1.5M + `keep_min` 0.3M,
+    `sad_scan_16x16_even_rows` 1.2M, `moments_8x8_row` 0.7M,
+    `downscale_2x` 0.2M;
+  - the ~2.8M of "inlined" self cost is spread thinly over motion.rs, grid
+    access and statistics, with no line above ~0.05M/frame.
+
+### Next levers, measured basis
+1. **Dispatch overhead per kernel call (~100–150 instructions).** Measured
+   by the Measurer (25k calls/frame) and SATD (~20k calls). Options:
+   - a per-block kernel bundle resolved once (function pointers fetched
+     once per block), with the assertions done once per block instead of
+     per call;
+   - or batch APIs, e.g. measure 4 cross positions in one call (the sub-pel
+     cross search always asks for 4).
+2. **The sub-pel cross as one 4-position kernel:** shares the source loads
+   and the first pass rows between positions with the same `fy`.
+3. **Backend copies (~1.2M on H.264):** H.264 owner.
 
 ## Gotchas
 
