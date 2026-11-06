@@ -21,7 +21,7 @@ use crate::codec_txfm::{
 use crate::cpu::Isa;
 use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
-use crate::mc::{self, Filter, McFns};
+use crate::mc::{self, ConvolveFn, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
 use crate::sao::{self, Rect, SAO_EO_NEIGHBOURS, SaoFns, SaoStats};
@@ -598,6 +598,26 @@ impl Dsp {
                 frac_x,
                 frac_y,
             );
+        }
+    }
+
+    /// A prediction kernel for one H.264 filter and block size, resolved
+    /// once (no per-call dispatch, size checks or view construction): for
+    /// the per-macroblock hot path.
+    ///
+    /// # Panics
+    ///
+    /// If `filter` is not one of the H.264 filters.
+    #[must_use]
+    pub fn h264_predictor(&self, filter: Filter, size: BlockSize) -> H264Predictor {
+        assert!(
+            matches!(filter, Filter::H264Luma | Filter::H264Chroma),
+            "{filter:?} is not an H.264 filter"
+        );
+        H264Predictor {
+            kernel: self.mc.table(filter)[size.width_class()],
+            height: size.height(),
+            positions: filter.positions(),
         }
     }
 
@@ -1646,5 +1666,68 @@ mod tests {
         let data = [0u8; 16];
         let v = PlaneView::new(&data, 4, 4, 4).unwrap();
         let _ = Dsp::new().sad(BlockSize::new(8, 8).unwrap(), &v, &v);
+    }
+}
+
+/// An H.264 prediction kernel for one filter and block size, from
+/// [`Dsp::h264_predictor`].
+///
+/// The H.264 kernels check their whole window and destination once on entry
+/// (`mc::generic::check_h264_window`) and then run on raw pointers, so this
+/// handle needs no checks of its own beyond the sub-sample offsets.
+#[derive(Clone, Copy)]
+pub struct H264Predictor {
+    kernel: ConvolveFn,
+    height: usize,
+    positions: usize,
+}
+
+impl core::fmt::Debug for H264Predictor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("H264Predictor")
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl H264Predictor {
+    /// Predict the block from `window` (its top-left reference sample offset
+    /// by the filter's `before()`, as for [`Dsp::predict`]) into `dst`.
+    ///
+    /// # Panics
+    ///
+    /// If the window or `dst` is too small, or an offset is out of range.
+    #[allow(
+        clippy::inline_always,
+        reason = "called a few times per macroblock; the point of the handle is no call overhead"
+    )]
+    #[inline(always)]
+    pub fn predict(
+        &self,
+        window: &[u8],
+        window_stride: usize,
+        frac_x: usize,
+        frac_y: usize,
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        assert!(
+            frac_x < self.positions && frac_y < self.positions,
+            "sub-sample offsets ({frac_x}, {frac_y}) out of range"
+        );
+        // SAFETY: the kernel comes from a table built for a supported ISA
+        // (`Dsp::with_isa`), and H.264 kernels verify that `window` and
+        // `dst` cover the block before touching them.
+        unsafe {
+            (self.kernel)(
+                window,
+                window_stride,
+                dst,
+                dst_stride,
+                self.height,
+                frac_x,
+                frac_y,
+            );
+        }
     }
 }

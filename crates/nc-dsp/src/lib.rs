@@ -34,7 +34,7 @@ pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefSource};
 pub use codec_txfm::{H264Quantizer, HevcQuantizer, HevcTransform};
 pub use cpu::Isa;
 pub use diff::{SUBPEL_VARIANCE_POSITIONS, Variance};
-pub use dispatch::Dsp;
+pub use dispatch::{Dsp, H264Predictor};
 pub use mc::Filter;
 pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use sample::Moments;

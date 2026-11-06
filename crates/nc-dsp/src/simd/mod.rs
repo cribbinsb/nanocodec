@@ -131,6 +131,60 @@ pub(crate) trait I16Lanes: Copy {
     fn clamp_u8(self) -> Self;
     /// Store `clamp(lane, 0, 255)` into the first `LANES` bytes of `dst`.
     fn store_u8_sat(self, dst: &mut [u8]);
+    /// [`Self::load_u8`] from a pointer, for kernels whose whole window was
+    /// validated once at the API boundary.
+    ///
+    /// # Safety
+    ///
+    /// `src` must be valid for reading `LANES` bytes.
+    #[allow(
+        unsafe_code,
+        clippy::inline_always,
+        reason = "unchecked load for validated windows"
+    )]
+    #[inline(always)]
+    unsafe fn load_u8_at(src: *const u8) -> Self {
+        // SAFETY: the caller guarantees `LANES` readable bytes; the slice's
+        // own bounds check then folds away.
+        Self::load_u8(unsafe { core::slice::from_raw_parts(src, Self::LANES) })
+    }
+    /// [`Self::store_u8_sat`] to a pointer (see [`Self::load_u8_at`]).
+    ///
+    /// # Safety
+    ///
+    /// `dst` must be valid for writing `LANES` bytes.
+    #[allow(
+        unsafe_code,
+        clippy::inline_always,
+        reason = "unchecked store for validated windows"
+    )]
+    #[inline(always)]
+    unsafe fn store_u8_sat_at(self, dst: *mut u8) {
+        // SAFETY: the caller guarantees `LANES` writable bytes.
+        self.store_u8_sat(unsafe { core::slice::from_raw_parts_mut(dst, Self::LANES) });
+    }
+    /// [`Self::mul_add_u8_pair`] from pointers (see [`Self::load_u8_at`]).
+    ///
+    /// # Safety
+    ///
+    /// `a` and `b` must each be valid for reading `LANES` bytes.
+    #[allow(
+        unsafe_code,
+        clippy::inline_always,
+        reason = "unchecked loads for validated windows"
+    )]
+    #[inline(always)]
+    unsafe fn mul_add_u8_pair_at(a: *const u8, b: *const u8, wa: u8, wb: u8) -> Self {
+        // SAFETY: the caller guarantees `LANES` readable bytes at each.
+        unsafe {
+            Self::mul_add_u8_pair(
+                core::slice::from_raw_parts(a, Self::LANES),
+                core::slice::from_raw_parts(b, Self::LANES),
+                wa,
+                wb,
+            )
+        }
+    }
     /// `a[i]·wa + b[i]·wb` over the first `LANES` bytes of `a` and `b`, for
     /// unsigned weights with `wa + wb <= 128` (so no lane exceeds 32640 and
     /// the result is exact in 16 bits). x86 computes it with one

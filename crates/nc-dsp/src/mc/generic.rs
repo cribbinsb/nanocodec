@@ -215,78 +215,6 @@ fn filter_row<V: I16Lanes>(row: &[u8], c0: usize, taps: &[i16]) -> V {
     sum
 }
 
-/// H.264 luma prediction of a `w`x`h` block (window 2 up, 2 left). The
-/// centre sample `j` filters a rolling window of six unrounded horizontal
-/// sums per column of outputs, kept in registers.
-///
-/// # Safety
-///
-/// `V`'s ISA must be available.
-#[inline(always)]
-pub(crate) unsafe fn h264_luma<V: I16Lanes>(
-    src: &[u8],
-    src_stride: usize,
-    dst: &mut [u8],
-    dst_stride: usize,
-    w: usize,
-    h: usize,
-    frac_x: usize,
-    frac_y: usize,
-) {
-    // One-dimensional positions have their own loops (each row read once,
-    // no per-row position dispatch): most predictions are full-sample,
-    // horizontal-only or vertical-only.
-    match (frac_x, frac_y) {
-        (0, 0) => return h264_luma_copy(src, src_stride, dst, dst_stride, w, h),
-        (_, 0) => return h264_luma_horizontal::<V>(src, src_stride, dst, dst_stride, w, h, frac_x),
-        (0, _) => return h264_luma_vertical::<V>(src, src_stride, dst, dst_stride, w, h, frac_y),
-        _ => {}
-    }
-    // Two-dimensional positions. Per output column, two rolling windows
-    // of six rows, each row computed once: the unrounded horizontal 6-tap
-    // sums (they give the centre `j` and, rounded, the horizontal halves
-    // `b` = row 2 and `s` = row 3), and the raw samples of the column the
-    // vertical half `h` (or `m`, one to the right) needs.
-    let vertical_dx = match frac_x {
-        1 => Some(0),
-        3 => Some(1),
-        _ => None, // frac_x == 2: no vertical half
-    };
-    // No closures in here: they would not inherit the kernel's target
-    // features (docs/ARCHITECTURE.md).
-    for c0 in (0..w).step_by(V::LANES) {
-        let col = c0 + 2 + vertical_dx.unwrap_or(0);
-        let mut sums: [V; 6] = [V::splat(0); 6];
-        let mut samples: [V; 6] = [V::splat(0); 6];
-        for t in 0..6 {
-            sums[t] = six_tap_row::<V>(&src[t * src_stride..], c0);
-            if vertical_dx.is_some() {
-                samples[t] = sample_row::<V>(src, src_stride, t, col);
-            }
-        }
-        for r in 0..h {
-            let (b, s) = (half(sums[2]), half(sums[3]));
-            let value = match (frac_x, frac_y) {
-                (1 | 3, 1) => avg(b, vertical_half(&samples)),
-                (1 | 3, 3) => avg(vertical_half(&samples), s),
-                (2, 1) => avg(b, centre::<V>(&sums)),
-                (2, 3) => avg(centre::<V>(&sums), s),
-                (1 | 3, 2) => avg(vertical_half(&samples), centre::<V>(&sums)),
-                _ => centre::<V>(&sums),
-            };
-            value.store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
-            if r + 1 < h {
-                sums.copy_within(1..6, 0);
-                sums[5] = six_tap_row::<V>(&src[(r + 6) * src_stride..], c0);
-                if vertical_dx.is_some() {
-                    samples.copy_within(1..6, 0);
-                    samples[5] = sample_row::<V>(src, src_stride, r + 6, col);
-                }
-            }
-        }
-    }
-}
-
 /// H.264's six-tap `[1, -5, 20, 20, -5, 1]` filter, unrounded, of six
 /// vectors, using the filter's symmetry: `(x0 + x5) - 5·(x1 + x4) +
 /// 20·(x2 + x3)` (spec eq. 8-241). Three adds and two multiplies instead of
@@ -302,18 +230,25 @@ fn six_tap<V: I16Lanes>(x: [V; 6]) -> V {
         .add(centre.mul(V::splat(20)))
 }
 
-/// The six-tap sum of `V::LANES` outputs from column `c0` of a row.
+/// The six-tap sum of the `V::LANES` outputs starting at `p` (which points
+/// two samples left of the first output's integer position).
+///
+/// # Safety
+///
+/// `p` must be valid for reading `V::LANES + 5` bytes.
 #[inline(always)]
-fn six_tap_row<V: I16Lanes>(row: &[u8], c0: usize) -> V {
-    let row = &row[c0..c0 + V::LANES + 5];
-    six_tap([
-        V::load_u8(&row[0..]),
-        V::load_u8(&row[1..]),
-        V::load_u8(&row[2..]),
-        V::load_u8(&row[3..]),
-        V::load_u8(&row[4..]),
-        V::load_u8(&row[5..]),
-    ])
+unsafe fn six_tap_at<V: I16Lanes>(p: *const u8) -> V {
+    // SAFETY: the caller guarantees `LANES + 5` readable bytes from `p`.
+    unsafe {
+        six_tap([
+            V::load_u8_at(p),
+            V::load_u8_at(p.add(1)),
+            V::load_u8_at(p.add(2)),
+            V::load_u8_at(p.add(3)),
+            V::load_u8_at(p.add(4)),
+            V::load_u8_at(p.add(5)),
+        ])
+    }
 }
 
 /// `(sum + 16) >> 5` without the clip: for values stored straight to bytes,
@@ -323,38 +258,42 @@ fn half_unclipped<V: I16Lanes>(sum: V) -> V {
     sum.add(V::splat(16)).sra(5)
 }
 
-/// `V::LANES` samples of row `r` from column `col`.
+/// Checks the module's kernel contract for an H.264 kernel once, so the
+/// row loops can run on raw pointers: the window covers `h + extra` rows of
+/// `w + extra` samples at `src_stride`, and `dst` covers `h` rows of `w`.
+/// [`crate::Dsp::predict`] guarantees this; the assertion makes a broken
+/// caller panic instead of reading out of bounds.
 #[inline(always)]
-fn sample_row<V: I16Lanes>(src: &[u8], stride: usize, r: usize, col: usize) -> V {
-    V::load_u8(&src[r * stride + col..r * stride + col + V::LANES])
-}
-
-/// The vertical half sample (rounded, clipped) of six rows of samples.
-#[inline(always)]
-fn vertical_half<V: I16Lanes>(rows: &[V; 6]) -> V {
-    half(six_tap(*rows))
-}
-
-/// H.264 luma at a full-sample position: a copy of the window's centre.
-#[inline(always)]
-fn h264_luma_copy(
+fn check_h264_window(
     src: &[u8],
     src_stride: usize,
-    dst: &mut [u8],
+    dst: &[u8],
     dst_stride: usize,
-    w: usize,
-    h: usize,
+    (w, h, extra): (usize, usize, usize),
 ) {
-    for r in 0..h {
-        let from = (r + 2) * src_stride + 2;
-        dst[r * dst_stride..r * dst_stride + w].copy_from_slice(&src[from..from + w]);
-    }
+    assert!(
+        h > 0
+            && src_stride >= w + extra
+            && src.len() >= (h + extra - 1) * src_stride + w + extra
+            && dst_stride >= w
+            && dst.len() >= (h - 1) * dst_stride + w,
+        "H.264 prediction window or destination too small"
+    );
 }
 
-/// H.264 luma at `(frac_x, 0)`, `frac_x` 1..=3: the horizontal half sample
-/// `b`, averaged with `G` (1) or its right neighbour (3).
+/// H.264 luma prediction of a `w`x`h` block (window 2 up, 2 left). The
+/// centre sample `j` filters a rolling window of six unrounded horizontal
+/// sums per column of outputs, kept in registers.
+///
+/// The window and destination are checked once ([`check_h264_window`]); the
+/// row loops then address them through raw pointers, with no per-row or
+/// per-load bounds checks (`w` is a constant in each instantiation).
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
 #[inline(always)]
-fn h264_luma_horizontal<V: I16Lanes>(
+pub(crate) unsafe fn h264_luma<V: I16Lanes>(
     src: &[u8],
     src_stride: usize,
     dst: &mut [u8],
@@ -362,55 +301,140 @@ fn h264_luma_horizontal<V: I16Lanes>(
     w: usize,
     h: usize,
     frac_x: usize,
+    frac_y: usize,
 ) {
-    for r in 0..h {
-        let row = &src[(r + 2) * src_stride..(r + 2) * src_stride + w + 5];
-        let out = &mut dst[r * dst_stride..r * dst_stride + w];
-        for c0 in (0..w).step_by(V::LANES) {
-            let sum = six_tap_row::<V>(row, c0);
-            let value = match frac_x {
-                1 => avg(V::load_u8(&row[c0 + 2..]), half(sum)),
-                3 => avg(V::load_u8(&row[c0 + 3..]), half(sum)),
-                _ => half_unclipped(sum),
-            };
-            value.store_u8_sat(&mut out[c0..]);
+    check_h264_window(src, src_stride, dst, dst_stride, (w, h, 5));
+    let (src_ptr, dst_ptr) = (src.as_ptr(), dst.as_mut_ptr());
+    // SAFETY: all pointer arithmetic below stays inside the checked area: every source access is in rows
+    // `0..h + 5` at columns `0..w + 5` of the window and every store in rows
+    // `0..h` at columns `0..w` of `dst`, which `check_h264_window` verified.
+    unsafe {
+        match (frac_x, frac_y) {
+            (0, 0) => {
+                for r in 0..h {
+                    core::ptr::copy_nonoverlapping(
+                        src_ptr.add((r + 2) * src_stride + 2),
+                        dst_ptr.add(r * dst_stride),
+                        w,
+                    );
+                }
+            }
+            (_, 0) => {
+                // `b`, averaged with `G` (1) or its right neighbour (3).
+                for r in 0..h {
+                    let row = src_ptr.add((r + 2) * src_stride);
+                    let out = dst_ptr.add(r * dst_stride);
+                    for c0 in (0..w).step_by(V::LANES) {
+                        let sum = six_tap_at::<V>(row.add(c0));
+                        let value = match frac_x {
+                            1 => avg(V::load_u8_at(row.add(c0 + 2)), half(sum)),
+                            3 => avg(V::load_u8_at(row.add(c0 + 3)), half(sum)),
+                            _ => half_unclipped(sum),
+                        };
+                        value.store_u8_sat_at(out.add(c0));
+                    }
+                }
+            }
+            (0, _) => {
+                // `h`, averaged with `G` (1) or the sample below it (3): a
+                // rolling window of six rows per column of outputs.
+                for c0 in (0..w).step_by(V::LANES) {
+                    let col = src_ptr.add(c0 + 2);
+                    let mut rows: [V; 6] = [V::splat(0); 6];
+                    for (t, row) in rows.iter_mut().enumerate() {
+                        *row = V::load_u8_at(col.add(t * src_stride));
+                    }
+                    for r in 0..h {
+                        let sum = six_tap(rows);
+                        let value = match frac_y {
+                            1 => avg(rows[2], half(sum)),
+                            3 => avg(rows[3], half(sum)),
+                            _ => half_unclipped(sum),
+                        };
+                        value.store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                        if r + 1 < h {
+                            rows.copy_within(1..6, 0);
+                            rows[5] = V::load_u8_at(col.add((r + 6) * src_stride));
+                        }
+                    }
+                }
+            }
+            _ => h264_luma_2d::<V>(
+                src_ptr, src_stride, dst_ptr, dst_stride, w, h, frac_x, frac_y,
+            ),
         }
     }
 }
 
-/// H.264 luma at `(0, frac_y)`, `frac_y` 1..=3: the vertical half sample
-/// `h`, averaged with `G` (1) or the sample below it (3). A rolling window
-/// of six rows per column of outputs: each source row is loaded once.
+/// The two-dimensional positions of [`h264_luma`]. Per output column, two
+/// rolling windows of six rows, each row computed once: the unrounded
+/// horizontal 6-tap sums (they give the centre `j` and, rounded, the
+/// horizontal halves `b` = row 2 and `s` = row 3), and the raw samples of
+/// the column the vertical half `h` (or `m`, one to the right) needs.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available, and `s`/`d` must satisfy
+/// [`check_h264_window`] for `(w, h, 5)` (as `src_ptr`/`dst_ptr`).
 #[inline(always)]
-fn h264_luma_vertical<V: I16Lanes>(
-    src: &[u8],
+unsafe fn h264_luma_2d<V: I16Lanes>(
+    src_ptr: *const u8,
     src_stride: usize,
-    dst: &mut [u8],
+    dst_ptr: *mut u8,
     dst_stride: usize,
     w: usize,
     h: usize,
+    frac_x: usize,
     frac_y: usize,
 ) {
-    for c0 in (0..w).step_by(V::LANES) {
-        let col = c0 + 2;
-        let mut rows: [V; 6] = [V::splat(0); 6];
-        for (t, row) in rows.iter_mut().enumerate() {
-            *row = sample_row::<V>(src, src_stride, t, col);
-        }
-        for r in 0..h {
-            let sum = six_tap(rows);
-            let value = match frac_y {
-                1 => avg(rows[2], half(sum)),
-                3 => avg(rows[3], half(sum)),
-                _ => half_unclipped(sum),
-            };
-            value.store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
-            if r + 1 < h {
-                rows.copy_within(1..6, 0);
-                rows[5] = sample_row::<V>(src, src_stride, r + 6, col);
+    let vertical_dx = match frac_x {
+        1 => Some(0),
+        3 => Some(1),
+        _ => None, // frac_x == 2: no vertical half
+    };
+    // No closures in here: they would not inherit the kernel's target
+    // features (docs/ARCHITECTURE.md).
+    // SAFETY: rows `0..h + 5`, columns `0..w + 5` of the window and the
+    // `h`x`w` destination, as the caller guarantees.
+    unsafe {
+        for c0 in (0..w).step_by(V::LANES) {
+            let col = src_ptr.add(c0 + 2 + vertical_dx.unwrap_or(0));
+            let mut sums: [V; 6] = [V::splat(0); 6];
+            let mut samples: [V; 6] = [V::splat(0); 6];
+            for t in 0..6 {
+                sums[t] = six_tap_at::<V>(src_ptr.add(t * src_stride + c0));
+                if vertical_dx.is_some() {
+                    samples[t] = V::load_u8_at(col.add(t * src_stride));
+                }
+            }
+            for r in 0..h {
+                let (b, s3) = (half(sums[2]), half(sums[3]));
+                let value = match (frac_x, frac_y) {
+                    (1 | 3, 1) => avg(b, vertical_half(&samples)),
+                    (1 | 3, 3) => avg(vertical_half(&samples), s3),
+                    (2, 1) => avg(b, centre::<V>(&sums)),
+                    (2, 3) => avg(centre::<V>(&sums), s3),
+                    (1 | 3, 2) => avg(vertical_half(&samples), centre::<V>(&sums)),
+                    _ => centre::<V>(&sums),
+                };
+                value.store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                if r + 1 < h {
+                    sums.copy_within(1..6, 0);
+                    sums[5] = six_tap_at::<V>(src_ptr.add((r + 6) * src_stride + c0));
+                    if vertical_dx.is_some() {
+                        samples.copy_within(1..6, 0);
+                        samples[5] = V::load_u8_at(col.add((r + 6) * src_stride));
+                    }
+                }
             }
         }
     }
+}
+
+/// The vertical half sample (rounded, clipped) of six rows of samples.
+#[inline(always)]
+fn vertical_half<V: I16Lanes>(rows: &[V; 6]) -> V {
+    half(six_tap(*rows))
 }
 
 /// H.264 rounded average of two samples.
@@ -460,23 +484,26 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
     // byte-pair multiply-add), then `((8 - dy)·top + dy·bottom + 32) >> 6`
     // between consecutive rows. The products distribute exactly, so the
     // result is identical, and each source row is filtered once instead of
-    // twice.
+    // twice. The window is checked once; the loop runs on raw pointers.
+    check_h264_window(src, src_stride, dst, dst_stride, (w, h, 1));
+    let (src_ptr, dst_ptr) = (src.as_ptr(), dst.as_mut_ptr());
     let (dx, dy) = (frac_x as u8, frac_y as u8);
     let (wy0, wy1) = (V::splat(8 - i16::from(dy)), V::splat(i16::from(dy)));
-    let span = V::LANES + 1;
-    for c0 in (0..w).step_by(V::LANES) {
-        let first = &src[c0..c0 + span];
-        let mut top = V::mul_add_u8_pair(first, &first[1..], 8 - dx, dx);
-        for r in 0..h {
-            let start = (r + 1) * src_stride + c0;
-            let row = &src[start..start + span];
-            let bottom = V::mul_add_u8_pair(row, &row[1..], 8 - dx, dx);
-            top.mul(wy0)
-                .add(bottom.mul(wy1))
-                .add(V::splat(32))
-                .sra(6)
-                .store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
-            top = bottom;
+    // SAFETY: rows `0..h + 1` at columns `0..w + 1` of the window and the
+    // `h`x`w` destination, verified by `check_h264_window`.
+    unsafe {
+        for c0 in (0..w).step_by(V::LANES) {
+            let mut top = V::mul_add_u8_pair_at(src_ptr.add(c0), src_ptr.add(c0 + 1), 8 - dx, dx);
+            for r in 0..h {
+                let row = src_ptr.add((r + 1) * src_stride + c0);
+                let bottom = V::mul_add_u8_pair_at(row, row.add(1), 8 - dx, dx);
+                top.mul(wy0)
+                    .add(bottom.mul(wy1))
+                    .add(V::splat(32))
+                    .sra(6)
+                    .store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                top = bottom;
+            }
         }
     }
 }

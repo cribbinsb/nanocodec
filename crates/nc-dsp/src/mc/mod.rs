@@ -39,7 +39,10 @@
 //! of `w` samples at `dst_stride`. `w` is fixed by the kernel and `h` is a
 //! supported block edge; sub-sample offsets are below the filter's
 //! positions. Loads and stores index their slices, so a broken contract
-//! panics rather than reads out of bounds.
+//! panics rather than reads out of bounds. The H.264 kernels instead check
+//! their whole window and destination once on entry and then run their row
+//! loops on raw pointers (`generic::check_h264_window`); they are called
+//! through [`crate::H264Predictor`] as well as [`crate::Dsp::predict`].
 //!
 //! Filter taps: libaom `av1/common/filter.h` (BSD-2-Clause, Alliance for Open
 //! Media; see `THIRD_PARTY.md`).

@@ -12,7 +12,7 @@
 #[cfg(test)]
 mod reference;
 
-use nc_common::{Plane, PlaneView, PlaneViewMut};
+use nc_common::{Plane, PlaneView};
 use nc_dsp::{BlockSize, Dsp, Filter};
 use nc_encoder::Mv;
 
@@ -136,20 +136,19 @@ fn predict(
     let left = x as isize + (mvx >> frac_bits) as isize - filter.before() as isize;
     let top = y as isize + (mvy >> frac_bits) as isize - filter.before() as isize;
     let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
-    let mut dst = PlaneViewMut::new(out, size, size, size).expect("output covers the block");
+    // Resolved per call but without per-call checks or views: the kernel
+    // validates the window and the destination itself.
+    let predictor = dsp.h264_predictor(filter, block);
     let (frac_x, frac_y) = ((mvx & frac_mask) as usize, (mvy & frac_mask) as usize);
     if let Some(window) = reference.region(left, top, side, side) {
-        dsp.predict(filter, block, &window, frac_x, frac_y, &mut dst);
+        predictor.predict(window.data(), window.stride(), frac_x, frac_y, out, size);
     } else {
         let mut buf = [0u8; LUMA_WINDOW_AREA];
         let window = clamped_window(reference, left, top, side, &mut buf);
-        dsp.predict(filter, block, &window, frac_x, frac_y, &mut dst);
+        predictor.predict(window.data(), window.stride(), frac_x, frac_y, out, size);
     }
 }
 
-/// Copy the `side` x `side` window at `(left, top)` of `reference` into
-/// `buf`, clamping coordinates to the picture (for vectors reaching past the
-/// padded border).
 fn clamped_window<'a>(
     reference: &Plane,
     left: isize,
