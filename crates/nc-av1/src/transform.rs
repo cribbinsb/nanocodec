@@ -372,7 +372,12 @@ mod tests {
     /// to within rounding, for every size.
     #[test]
     fn forward_inverse_round_trip() {
-        for tx in [TxSize::Tx4x4, TxSize::Tx8x8, TxSize::Tx16x16, TxSize::Tx32x32] {
+        for tx in [
+            TxSize::Tx4x4,
+            TxSize::Tx8x8,
+            TxSize::Tx16x16,
+            TxSize::Tx32x32,
+        ] {
             let n = tx.size();
             let residual: Vec<i16> = (0..n * n)
                 .map(|i| ((i * 37 + 11) % 61) as i16 - 30)

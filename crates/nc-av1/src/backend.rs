@@ -31,9 +31,10 @@ use crate::predict::predict_dc;
 use crate::quant::{QuantSteps, dequantize, quantize};
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
-    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES, KF_Y_MODE_CDF,
-    NEWMV_CDF, PARTITION_CDF, Partition, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, UV_DC_PRED,
-    UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
+    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES,
+    KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, Partition, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF,
+    UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, UV_MODE_CDF,
+    Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add};
 
@@ -582,8 +583,7 @@ impl Av1Backend {
                 self.writer.write_symbol(partition as usize, cdf, nsyms);
             }
             PartitionSymbol::Binary(cdf) => {
-                self.writer
-                    .write_bool(partition == Partition::Split, &cdf);
+                self.writer.write_bool(partition == Partition::Split, &cdf);
             }
             PartitionSymbol::Implied => {}
         }
