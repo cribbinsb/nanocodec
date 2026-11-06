@@ -22,81 +22,36 @@ from memory and need checking before we rely on them.
 | H.265 | < 2× openh264 encode time | ≥ 30% BD-rate saving vs openh264 is "ok"; < 20% is a failure |
 | AV1   | < 2× openh264 encode time | same as H.265 |
 
-## 2. Language: C, yes
+## 2. Language: Rust (decided 2026-11-06)
 
-C (C11) is the right choice:
+**First pass recommended C11.** That was reversed once it was clear that **all
+maintenance is done by AI agents**, with no human maintainers. The reasons:
 
-- All the code we want to borrow from (openh264 is C++ but written mostly C-style;
-  kvazaar, SVT-AV1, dav1d and libaom are C) is C. We can lift kernels almost
-  unchanged.
-- Emscripten → WASM SIMD128 is mature. The intrinsics map well, and
-  `wasm_simd128.h` is close to NEON.
-- Hot code is SIMD anyway, so the language mostly only matters for glue code.
-- Rust (as rav1e does) would be the main alternative. It adds safety for the
-  decoder, which parses untrusted input. But it makes code reuse harder and adds
-  friction to SIMD and WASM builds. Not worth it here, especially since the
-  decoder only parses our own streams.
+- **The compiler acts as a reviewer on every change.** It catches the typical
+  AI-written-C bugs (bounds, aliasing, lifetimes, integer UB) at compile time
+  or in tests, not as silent corruption.
+- **Cargo crates enforce the one-way module structure**, which conventions
+  alone would erode across many agent sessions.
+- **Safer large refactors** across three back ends.
+- **WASM is a first-class target**, and tests, benches, fuzzing and cross
+  builds come built in.
+- **Speed parity with C is achievable:** `std::arch` intrinsics with
+  per-function target features in nc-dsp, the only crate allowed `unsafe`.
 
-Proposed conventions:
-- C11, no C++ in the core. Plain CMake build, no autotools.
-- SIMD: write kernels with intrinsics, not hand assembly, so one codebase targets
-  SSE/AVX2/NEON/WASM. Use a thin `simd_*` abstraction only where it is truly
-  1:1. Otherwise write a separate kernel per ISA, with a C reference version
-  checked in a `checkasm`-style harness (dav1d's design).
-- Pick SIMD functions at runtime through function-pointer tables, as
-  openh264/dav1d/kvazaar do.
-- Threads: **none initially** (decided). The target is one core encoding 1080p.
-  Keep data structures thread-friendly (no hidden globals, per-row state) so we
-  can add HEVC WPP / AV1 tile/row threading later. Emscripten pthreads would
-  need SharedArrayBuffer + COOP/COEP headers anyway, so single-threaded is the
-  right WASM default too.
+**Costs accepted:**
+- borrowed C code (openh264, kvazaar, SVT-AV1, dav1d) is reimplemented, not
+  adapted;
+- bounds checks in hot loops need care and benchmark checks;
+- embedding is via a C ABI crate (nc-capi), which also works for cgo.
+
+Crate layout and code rules: `CLAUDE.md`. (Mark: "it's more fun".)
 
 ## 2a. Code structure and quality (hard requirement)
 
 The project **must** be cleanly structured, with well-written, understandable
 code. Speed is not an excuse for unreadable code. Speed lives in small,
-isolated kernels; everything else reads like a textbook.
-
-### Layout (proposed)
-
-```
-include/nanocodec/      public API only: nc_encoder.h, nc_decoder.h, nc_types.h
-src/common/             frame/plane buffers, bit writer/reader, math utils, logging
-src/dsp/                pixel kernels: *.c = portable C reference
-  x86/ arm/ wasm/       SIMD versions of the same functions, nothing else
-src/analysis/           pyramid, motion estimation, pre-analysis, AQ
-src/encoder/            shared engine: mode decision, rate control,
-                        reference/GOP manager, encoder top level
-src/codecs/h264/        everything H.264: codec ops table, syntax writer,
-src/codecs/hevc/          entropy coder, transform/quant, loop filters,
-src/codecs/av1/           and that codec's decoder
-tools/                  CLI encoder/decoder, test harness drivers
-tests/                  unit tests, checkasm (SIMD vs C), conformance tests
-docs/                   design notes, per-module docs
-```
-
-### Rules
-
-- **Dependency direction is one-way:** codecs → encoder/analysis → dsp →
-  common. The shared engine never includes a codec header; it only sees the
-  codec ops table. Enforce this mechanically (include-path check in CI).
-- **No global mutable state.** All state goes in explicit context structs passed
-  as arguments. This keeps it testable and thread-ready later.
-- **Small modules, small functions**, each with one job. A file's header comment
-  says what it does and where it fits.
-- **Comments explain *why*.** Codec syntax code cites the spec section (e.g.
-  "H.264 §7.3.4", "AV1 §5.11.5") so a reader can check it against the standard.
-- **Every SIMD kernel has a plain-C reference** and a bit-exactness test.
-  SIMD files contain only kernels, never logic.
-- **Named constants and enums**, no magic numbers. Consistent naming: `nc_`
-  prefix for public API; `module_verb_noun` internally.
-- **Every speed hack or heuristic** carries a comment with what it skips, why
-  that is safe, and its measured speed/BD-rate effect.
-- **Borrowed code** (openh264, kvazaar, SVT-AV1, dav1d…) is rewritten to the
-  project's style and structure, not pasted wholesale. Keep the licence
-  attribution in the file header and in `THIRD_PARTY.md`.
-- Tooling: `clang-format` (one checked-in style), `-Wall -Wextra -Werror`,
-  ASan/UBSan test builds, no `#if 0` / dead code in tree.
+isolated kernels; everything else reads like a textbook. The concrete layout
+and rules live in `CLAUDE.md` (single source of truth).
 
 ## 3. Licensing / what we can borrow
 
@@ -248,7 +203,7 @@ Ideas from the literature worth using:
 The mode decision is written once, against an abstract codec description.
 Each back end supplies a small "codec ops" table:
 
-| Shared (engine) | Per codec (ops table) |
+| Shared (engine) | Per codec (`CodecBackend` trait) |
 |---|---|
 | Partition search driver (top-down split/no-split, early termination, depth limits from co-located block) | Legal partition shapes and sizes (H.264 fixed 16×16 MB + sub-partitions; HEVC quad-tree 64→8; AV1 NONE/SPLIT/HORZ/VERT) |
 | ME on **source** frames (codec-independent MVs, shared pyramid) | MV predictor/merge candidate list (H.264 median pred; HEVC merge+AMVP+TMVP; AV1 ref-MV stack). MV *cost* depends on these, so the final refinement is per-codec |

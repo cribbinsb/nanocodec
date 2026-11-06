@@ -11,46 +11,67 @@ Speed is not an excuse for unreadable code. Speed lives in small, isolated
 kernels; everything else must read clearly. When a fast hack conflicts with
 clean structure, choose clean structure.
 
-### Layout
+### Language and layout
+
+Rust (stable, edition 2021+), as a Cargo workspace. All maintenance is done by
+AI agents. Rust was chosen (2026-11-06) so that the compiler enforces safety
+and module boundaries that conventions alone would not keep.
 
 ```
-include/nanocodec/      public API only
-src/common/             buffers, bit writer/reader, utils, logging
-src/dsp/                portable C reference kernels
-  x86/ arm/ wasm/       SIMD versions of the same functions, nothing else
-src/analysis/           pyramid, motion estimation, pre-analysis, AQ
-src/encoder/            shared engine: mode decision, rate control, ref/GOP manager
-src/codecs/{h264,hevc,av1}/   codec ops table, syntax, entropy, transforms,
-                              loop filters, decoder for that codec
-tools/  tests/  docs/
+crates/
+  nc-common/      buffers/planes, bit writer/reader, YUV I/O, errors, logging
+  nc-dsp/         pixel kernels: scalar reference + x86 (AVX2) / aarch64 (NEON)
+                  / wasm32 (SIMD128) versions, runtime dispatch. The ONLY crate
+                  that may contain `unsafe` (besides nc-capi).
+  nc-analysis/    pyramid, motion estimation, pre-analysis, AQ
+  nc-encoder/     shared engine: mode decision, rate control, ref/GOP manager,
+                  the `CodecBackend` trait
+  nc-h264/ nc-hevc/ nc-av1/   one backend each: syntax, entropy, transforms,
+                  loop filters, and that codec's subset decoder
+  nc-capi/        C ABI (staticlib/cdylib + generated header) for embedding
+  nc-cli/         command-line encoder/decoder
+  nc-checkasm/    SIMD-vs-reference tests and kernel benchmarks
+tools/  eval/  docs/
 ```
 
 ### Rules
 
-- **One-way dependencies:** codecs → encoder/analysis → dsp → common. The
-  shared engine never includes codec headers; it uses the codec ops table only.
-- **No global mutable state.** All state lives in explicit context structs.
+- **One-way dependencies, enforced by Cargo:** codec crates → nc-encoder /
+  nc-analysis → nc-dsp → nc-common. nc-encoder never depends on a codec
+  crate; it sees codecs only through the `CodecBackend` trait.
+- **`unsafe` is confined to nc-dsp kernels** (and the C ABI in nc-capi). Every
+  other crate has `#![forbid(unsafe_code)]`. Each `unsafe` block carries a
+  `// SAFETY:` comment.
+- **No global mutable state.** All state lives in explicit context structs; the
+  SIMD dispatch table belongs to each encoder/decoder instance.
 - **Small modules and functions** with one job each. Every file starts with a
-  header comment saying what it does and where it fits.
+  `//!` doc comment saying what it does and where it fits.
 - **Comments explain why, not what.** Bitstream code cites the spec section
   (e.g. `H.264 §7.3.4`, `HEVC §7.3.8.5`, `AV1 §5.11.5`).
-- **Every SIMD kernel has a C reference** and a bit-exactness (checkasm-style)
-  test. SIMD files contain kernels only, never control logic.
+- **Every SIMD kernel has a scalar reference** and a bit-exactness
+  (checkasm-style) test in nc-checkasm. SIMD modules contain kernels only,
+  never control logic.
 - **Every speed heuristic / early termination** has a comment: what it skips,
   why that is safe, and its measured speed and BD-rate effect.
-- **No magic numbers:** named constants and enums. Naming: `nc_` prefix for the
-  public API, `module_verb_noun` internally.
+- **No magic numbers:** named constants and enums.
+- **Hot loops:** avoid per-element bounds checks with slices/iterators or one
+  up-front length check; verify with benchmarks. No `unsafe` outside nc-dsp to
+  "go faster".
 - **Borrowed code** (openh264, kvazaar, SVT-AV1, libaom, dav1d — BSD-style
-  only) is rewritten to house style, not pasted wholesale. Keep the licence
-  attribution in the file header and in `THIRD_PARTY.md`. **Never copy GPL/LGPL
-  code** (x264, x265, ffmpeg, libde265); ideas from papers are fine.
-- C11, no C++ in the core. CMake. `clang-format` with the checked-in style,
-  `-Wall -Wextra -Werror`, ASan/UBSan test builds. No `#if 0` or dead code.
+  only) is reimplemented in idiomatic Rust, not transliterated wholesale. Keep
+  the licence attribution in the module doc comment and in `THIRD_PARTY.md`.
+  **Never copy GPL/LGPL code** (x264, x265, ffmpeg, libde265); ideas from
+  papers are fine.
+- Tooling: `cargo fmt` (checked-in rustfmt.toml), `cargo clippy --all-targets
+  -- -D warnings`, `cargo test`, Miri where feasible for nc-common, and fuzz
+  targets for the decoders. No dead code, no commented-out code.
+- Toolchain: rustup in ~/.cargo (PC and Jetson). Targets: x86_64,
+  aarch64 (Jetson), wasm32-unknown-unknown (+simd128).
 
 ## Key design decisions (see DESIGN_NOTES.md for detail)
 
 - All three codecs are built together on one shared analysis/mode-decision
-  engine; each codec plugs in through an ops table.
+  engine; each codec plugs in through the `CodecBackend` trait.
 - Single-threaded for now (one core should encode 1080p), but keep code
   thread-ready (no globals, per-row state).
 - No slices: one slice/tile per frame. The loss model is "frame arrives whole

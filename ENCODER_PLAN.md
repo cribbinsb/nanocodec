@@ -281,45 +281,48 @@ keep the winner.
 
 **6. Entropy-code immediately**, and update the context state.
 
-All codec-specific knowledge goes through the ops table (§2.6). The driver
+All codec-specific knowledge goes through the `CodecBackend` trait (§2.6). The driver
 never sees syntax.
 
-### 2.6 Codec ops interface (sketch)
+### 2.6 Codec backend interface (sketch)
 
-```c
-/* src/encoder/codec_ops.h — the only interface the shared engine sees. */
-typedef struct nc_codec_ops {
-    /* geometry */
-    int  max_block_log2;                  /* 4 (MB), 6 (CTU64), 6 (SB64) */
-    bool (*size_allowed)(const nc_codec_ctx *, int log2_size, nc_block_shape);
+```rust
+//! crates/nc-encoder/src/backend.rs — the only interface the shared engine
+//! sees. Each codec crate implements it.
 
-    /* prediction */
-    int  (*build_merge_cands)(nc_codec_ctx *, const nc_block *, nc_mv_cand *out, int max);
-    int  (*mv_predictors)(nc_codec_ctx *, const nc_block *, nc_mv *out, int max);
-    void (*intra_mode_shortlist)(nc_codec_ctx *, const nc_block *, const nc_analysis *,
-                                 nc_intra_mode *out, int *count);
-    void (*predict_inter)(nc_codec_ctx *, const nc_block *, const nc_inter_mode *, uint8_t *dst);
-    void (*predict_intra)(nc_codec_ctx *, const nc_block *, nc_intra_mode, uint8_t *dst);
+pub trait CodecBackend {
+    // geometry
+    fn max_block_log2(&self) -> u8;                         // 4 (MB), 6 (CTU64/SB64)
+    fn size_allowed(&self, log2_size: u8, shape: BlockShape) -> bool;
 
-    /* rate estimation (table driven, no trial entropy coding) */
-    int  (*rate_mode)(const nc_codec_ctx *, const nc_block *, const nc_mode *);
-    int  (*rate_mv)(const nc_codec_ctx *, const nc_block *, nc_mv mv, nc_mv pred);
-    int  (*rate_coeffs_estimate)(const nc_codec_ctx *, const nc_tx_block *);
+    // prediction
+    fn merge_candidates(&self, blk: &Block, out: &mut ArrayVec<MvCand, MAX_MERGE>);
+    fn mv_predictors(&self, blk: &Block, out: &mut ArrayVec<Mv, MAX_MVP>);
+    fn intra_shortlist(&self, blk: &Block, analysis: &BlockAnalysis,
+                       out: &mut ArrayVec<IntraMode, MAX_INTRA>);
+    fn predict_inter(&self, blk: &Block, mode: &InterMode, dst: &mut PlaneViewMut);
+    fn predict_intra(&self, blk: &Block, mode: IntraMode, dst: &mut PlaneViewMut);
 
-    /* residual path */
-    int  (*transform_quant_recon)(nc_codec_ctx *, nc_block *, const int16_t *residual);
+    // rate estimation (table driven, no trial entropy coding)
+    fn rate_mode(&self, blk: &Block, mode: &Mode) -> Bits;
+    fn rate_mv(&self, blk: &Block, mv: Mv, pred: Mv) -> Bits;
+    fn rate_coeffs_estimate(&self, tx: &TxBlock) -> Bits;
 
-    /* commit + bitstream */
-    void (*write_block)(nc_codec_ctx *, const nc_block *);
-    void (*begin_frame)(nc_codec_ctx *, const nc_frame_plan *);
-    void (*end_frame)(nc_codec_ctx *, nc_bitstream_out *);
-    void (*loop_filter_frame)(nc_codec_ctx *, nc_picture *recon);
-} nc_codec_ops;
+    // residual path
+    fn transform_quant_recon(&mut self, blk: &mut Block, residual: &[i16]) -> TxResult;
+
+    // commit + bitstream
+    fn begin_frame(&mut self, plan: &FramePlan);
+    fn write_block(&mut self, blk: &Block);
+    fn end_frame(&mut self, out: &mut Vec<u8>) -> FrameInfo;
+    fn loop_filter_frame(&mut self, recon: &mut Picture);
+}
 ```
 
 This is a sketch; the real interface will be shaped by the lockstep bring-up.
-The H.264 macroblock is handled by `max_block_log2 = 4` plus allowed
-sub-partitions.
+It is a trait with static dispatch per codec (generic engine instantiated per
+backend), so the hot paths inline. The H.264 macroblock is handled by
+`max_block_log2 = 4` plus allowed sub-partitions.
 
 ### 2.7 Back-end subsets and sources
 
@@ -403,13 +406,18 @@ step the tier down when the latency budget is missed (Meta, libwebrtc).
   7. deblock / SAO / CDEF;
   8. pyramid downscale;
   9. variance.
-- Dispatch: per-encoder ops struct filled at init (kvazaar-style priority
-  registration, but no globals).
-- Every kernel has a C reference version and a checkasm bit-exactness test.
+- Dispatch: a per-instance table of function pointers in nc-dsp, filled at init
+  from runtime CPU detection (`is_x86_feature_detected!`; NEON is baseline on
+  aarch64; SIMD128 chosen at build time for wasm32). No globals.
+- Every kernel has a scalar Rust reference and a checkasm-style bit-exactness
+  test (nc-checkasm). `unsafe` lives only in these kernels.
 
 ---
 
 ## 3. Public API (sketch)
+
+The Rust API (`nc-encoder`) is the primary interface. `nc-capi` exposes the
+same thing as a C ABI for embedding (C/C++/cgo); shown here in its C form:
 
 ```c
 nc_encoder *nc_encoder_create(const nc_encoder_config *cfg);
@@ -666,10 +674,70 @@ Implications:
   - measure frames until recovery, bits spent on recovery, and quality during
     recovery;
   - compare LTR-first vs GDR vs IDR policies.
-- **Kernels:** checkasm (every SIMD kernel vs C reference).
+- **Kernels:** nc-checkasm (every SIMD kernel vs its scalar Rust reference).
 - **Sanitizers and fuzzing:** ASan/UBSan builds in CI; fuzz the decoder.
 - **Feature-off identity:** disabling an optional tool reproduces the previous
   bitstream exactly (catches accidental coupling).
+
+### 4.5a Diagnostics: explaining *why* we lose
+
+Every result must be explainable. Where nanocodec does worse than an anchor
+(a clip, a class, a frame range), we can drill down to the cause without
+re-running anything heavy.
+
+**Kept per encode (results DB + work dir):**
+- The bitstream itself (small), so any point can be re-decoded and inspected.
+- **Per-frame data:** bytes, frame type, temporal layer, QP (base and average),
+  per-frame PSNR-Y/U/V, VMAF-NEG and XPSNR. Sources: our encoder's stats
+  output; `ffprobe -show_frames` / packet sizes for anchors; per-frame metric
+  output from libvmaf and our own PSNR code.
+- **From our encoder only:** an optional per-block stats dump. It records
+  block size and partition, mode (skip/merge/inter/intra + intra mode), MV and
+  reference, QP, bits spent (estimate + actual), distortion, and which
+  heuristic or early exit made the decision (each heuristic carries an ID). This
+  is how a loss gets traced to a specific shortcut.
+
+**Drill-down tool:** `python3 -m nceval explain --clip X --encoder ours --vs ANCHOR`.
+- **RD curves** for each metric, with the BD-rate per segment of the curve
+  (low/high rate).
+- **Matched-rate timeline:** per-frame bits and quality for both encoders at
+  equal bitrate. It shows *where* the loss is (keyframes? after motion? scene
+  changes? higher temporal layers? recovery?).
+- **Rankings:** worst frames, and worst spatial regions (per-block quality
+  difference heatmap).
+- **Our encoder's choices** on those frames: overlays of partition, mode, MV,
+  skip and QP, plus a heuristic-hit histogram ("early-exit E3 fired on 40% of
+  blocks in the bad region").
+- **Visual check:** a side-by-side frame viewer (HTML, or ffmpeg-rendered
+  stacks) for the worst frames, so a metric loss can be confirmed by eye.
+- **Anchor internals where available:** anchor partitions and MVs via ffmpeg
+  `codecview` / HM/JM trace output, to see what the anchor did differently in
+  the same region.
+
+**Standard stats map for every encoder, anchors included** (Mark's idea).
+It is extracted *decoder-side* from the bitstream, so it works the same for
+any encoder. One common schema:
+- per block: position/size, mode class (skip/merge/inter/intra), intra mode,
+  MV + ref, QP, transform size, bits (where available);
+- per frame aggregates: % area by mode class and block size, bits split by
+  category (headers / modes / MVs / coefficients), MV statistics.
+
+Sources by codec, easiest first:
+
+| Codec | Source | Effort |
+|---|---|---|
+| AV1 | libaom built with `CONFIG_INSPECTION` + `CONFIG_ACCOUNTING`: its `inspect` tool gives per-block modes/MVs/tx/qindex as JSON, and *bits per syntax element per block* | small |
+| H.264 | ffmpeg `export_mvs` + `-debug mb_type+qp` for modes/MVs/QP; JM trace build for per-MB bits | medium |
+| HEVC | HM decoder bit statistics (`DECODER_DEBUG_BIT_STATISTICS`: bits by syntax element / CU size / type, aggregated); per-CU modes/MVs need an HM trace patch or a small extraction tool | larger |
+
+Our own decoders will emit the same schema natively for streams within our
+subset. This lets a loss be compared like-for-like: e.g. "the anchor puts 70%
+of the static area in 64×64 skip, we only manage 40%", or "we spend 2× the
+MV bits".
+
+**Feature attribution:** "feature-off" runs (§4.5) on the losing clips
+measure what each tool or heuristic is worth there. Combined with the
+heuristic-hit histogram, that usually identifies the culprit.
 
 ### 4.6 Process and tracking
 
@@ -688,7 +756,7 @@ Implications:
 | Phase | Deliverable | Exit criterion |
 |---|---|---|
 | **0. Harness + anchors** | Inventory, curated clips, harness, metrics, speed method, all anchors run | Baseline tables per class and platform; openh264 ms/frame known; the realistic HEVC/AV1 gain at fast presets on *our* clips is known. **Go/no-go check on the targets.** |
-| **1. Skeleton** | CMake, project layout, common/dsp with C + AVX2/NEON SAD/SATD, checkasm, YUV I/O, pre-analysis, pyramid, shared ME, reference manager (abstract), rate control in fixed-QP mode | ME + pre-analysis ms/frame within budget (target: well under 50% of openh264's total frame time) |
+| **1. Skeleton** | Cargo workspace, crate layout, nc-common/nc-dsp with scalar + AVX2/NEON/SIMD128 SAD/SATD, nc-checkasm, YUV I/O, pre-analysis, pyramid, shared ME, reference manager (abstract), rate control in fixed-QP mode | ME + pre-analysis ms/frame within budget (target: well under 50% of openh264's total frame time) |
 | **2. Lockstep intra** | The three back ends: intra-only, DC + one block size → full intra subset; entropy coders, transforms, headers | All three conformant (bit-exact recon = reference decoder) on the corpus |
 | **3. Lockstep inter** | Skip/static path, merge/MVP, inter at one size → size decision from statistics, sub-pel, filters | Conformant; first BD-rate/speed vs openh264 |
 | **4. Low-delay structure** | Hierarchical-P, QP cascade, LTR, GDR, feedback API, CBR/VBV, cyclic refresh, per-frame metadata | RC suite passing; resilience simulation passing; layer-drop decode passing |
