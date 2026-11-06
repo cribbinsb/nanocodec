@@ -103,6 +103,16 @@ A full sweep at the current tip is still owed.
 **Conformance:** `tools/ci/nanocodec_conformance.sh` is bit-exact with HM and ffmpeg (HEVC
 intra and inter matrices).
 
+### Exact-filter candidate ranking (2026-11-06 night, AV1 agent)
+
+nc-hevc opts into the engine's SVT light-PD1 flow (`CodecBackend::luma_filter` =
+`HevcLuma`): candidates are ranked by the variance of the real 8-tap prediction, not the
+bilinear estimate. Fast check (`tools/dev/fastbd.py hevc svtav1-m12`, quick clips, 10 s IP,
+PSNR-YUV): **−3.0% → −4.9% vs svtav1-m12** (static −18.8%, crowd −7.8%, dashcam −5.5%,
+bodycam −7.4%, low-light +15.0%). Conformance: the full HEVC matrix plus bodycam and crowd
+(40 frames) bit-exact with HM and ffmpeg. Cost: the AV1 equivalent was +7.8 M
+instructions/frame on crowd 720p.
+
 ## History worth knowing
 
 - **SAO reuse bug (fixed in `336527d`).**

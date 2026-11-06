@@ -216,6 +216,13 @@ impl CodecBackend for HevcBackend {
         true
     }
 
+    /// Rank inter candidates with HEVC's own 8-tap luma filter (the engine's
+    /// SVT light-PD1 flow). Quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12
+    /// (fast check): −3.0% → −4.9%.
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        Some(nc_dsp::Filter::HevcLuma)
+    }
+
     fn lambda(&self) -> f32 {
         LAMBDA_AT_QP12 * 2f32.powf((self.qp - 12) as f32 / 3.0)
     }
