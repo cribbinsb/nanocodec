@@ -96,6 +96,7 @@ mod tests {
             chroma_ac_coded: [0; 2],
             mv,
             abs_mvd: [0; 2],
+            transform_8x8: false,
         }
     }
 

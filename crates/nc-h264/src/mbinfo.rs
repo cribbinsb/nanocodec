@@ -26,8 +26,9 @@ pub struct MbInfo {
     /// `coded_block_flag` of the `Intra16x16DCLevel` block.
     pub luma_dc_coded: bool,
     /// `coded_block_flag` of each luma 4x4 block (AC for `I_16x16`), bit
-    /// `by * 4 + bx`. For inter macroblocks this is also "has non-zero
-    /// coefficients", which the deblocking filter needs.
+    /// `by * 4 + bx`. With the 8x8 transform each 4x4 block takes the flag
+    /// of its 8x8 block (§9.3.3.1.1.9). For inter macroblocks this is also
+    /// "has non-zero coefficients", which the deblocking filter needs.
     pub luma_coded: u16,
     /// `coded_block_flag` of the two chroma DC blocks.
     pub chroma_dc_coded: [bool; 2],
@@ -38,6 +39,8 @@ pub struct MbInfo {
     /// `|mvd|` per component, for the mvd context of later blocks (zero for
     /// skipped and intra macroblocks, §9.3.3.1.1.7).
     pub abs_mvd: [u16; 2],
+    /// `transform_size_8x8_flag` (0 where it is not coded).
+    pub transform_8x8: bool,
 }
 
 impl MbInfo {

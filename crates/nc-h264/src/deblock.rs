@@ -50,6 +50,11 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
                 core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
             });
             for (edge, bs) in strengths.iter().enumerate() {
+                // With the 8x8 transform the internal luma edges 1 and 3 are
+                // not transform block edges and are not filtered (§8.7).
+                if mb.transform_8x8 && edge % 2 == 1 {
+                    continue;
+                }
                 filter_luma_edge(recon, col, row, dir, edge, *bs, qp);
             }
             // Chroma edges 0 and 1 (4 chroma samples apart) sit on luma

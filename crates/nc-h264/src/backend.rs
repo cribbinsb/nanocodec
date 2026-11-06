@@ -19,8 +19,8 @@ use nc_encoder::{
 use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
 use crate::macroblock::{
-    MbQuantizers, ResidualKind, predict_inter, predict_intra_dc, reconstruct_macroblock,
-    transform_macroblock, write_prediction,
+    MbQuantizers, ResidualKind, choose_inter_transform, predict_inter, predict_intra_dc,
+    reconstruct_macroblock, transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, Neighbours};
 use crate::mvpred::{predict_mv, skip_mv};
@@ -224,6 +224,11 @@ impl CodecBackend for H264Backend {
                     Some(mv),
                 )
             }
+        };
+        let kind = if kind.is_inter() {
+            choose_inter_transform(&self.dsp, source, &pred, x, y)
+        } else {
+            kind
         };
         let residual = transform_macroblock(&self.dsp, source, &pred, x, y, kind, &self.quantizers);
         let coded = match mv {

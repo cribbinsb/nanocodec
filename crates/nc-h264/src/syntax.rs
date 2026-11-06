@@ -1,7 +1,7 @@
 //! Macroblock-layer syntax with CABAC (H.264 §7.3.4, §7.3.5) for the
 //! macroblock types coded so far: `I_16x16` with DC prediction (in I and P
-//! slices), `P_L0_16x16` and `P_Skip`; binarizations §9.3.2, context
-//! indices §9.3.3.1.
+//! slices), `P_L0_16x16` (4x4 or 8x8 transform) and `P_Skip`; binarizations
+//! §9.3.2, context indices §9.3.3.1.
 //!
 //! Every function also returns, or fills in, the [`MbInfo`] later
 //! macroblocks derive their contexts from.
@@ -11,8 +11,8 @@ use nc_encoder::Mv;
 use crate::cabac::{CabacEncoder, SliceKind};
 use crate::macroblock::{CBP_CHROMA_AC, CBP_CHROMA_NONE, Residual, ResidualKind, blocks_of_8x8};
 use crate::mbinfo::{MbInfo, MbKind, Neighbours};
-use crate::residual::{BlockCat, write_residual_block};
-use crate::tables::ZIGZAG_4X4;
+use crate::residual::{BlockCat, write_luma_8x8_block, write_residual_block};
+use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
 
 /// `Intra16x16PredMode` DC (H.264 Table 8-4).
 const INTRA_16X16_DC: u32 = 2;
@@ -27,6 +27,7 @@ const MB_QP_DELTA_CTX: usize = 60;
 const INTRA_CHROMA_PRED_MODE_CTX: usize = 64;
 const CBP_LUMA_CTX: usize = 73;
 const CBP_CHROMA_CTX: usize = 77;
+const TRANSFORM_SIZE_8X8_FLAG_CTX: usize = 399;
 
 /// mvd binarization UEG3 (§9.3.2.3): `uCoff` and the Exp-Golomb order.
 const MVD_PREFIX_MAX: u32 = 9;
@@ -77,6 +78,7 @@ pub fn write_macroblock(
             chroma_ac_coded: [0; 2],
             mv,
             abs_mvd: [0; 2],
+            transform_8x8: false,
         },
         CodedMb::Intra16x16(res) => {
             write_mb_type_intra16(cabac, slice, res, nb);
@@ -98,6 +100,17 @@ pub fn write_macroblock(
             write_mvd(cabac, mvd, nb);
             let mut info = new_info(MbKind::Inter, mv, abs_mvd, residual);
             write_coded_block_pattern(cabac, residual, nb);
+            if residual.cbp_luma != 0 {
+                // transform_size_8x8_flag (§7.3.5): present for P_L0_16x16
+                // with luma residual; ctxIdxInc counts neighbours using it
+                // (§9.3.3.1.1.10).
+                info.transform_8x8 = residual.kind == ResidualKind::Inter8x8;
+                let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.transform_8x8));
+                cabac.encode_decision(
+                    TRANSFORM_SIZE_8X8_FLAG_CTX + cond(nb.left) + cond(nb.above),
+                    info.transform_8x8,
+                );
+            }
             if residual.cbp_luma != 0 || residual.cbp_chroma != CBP_CHROMA_NONE {
                 cabac.encode_decision(MB_QP_DELTA_CTX, false);
                 write_residual(cabac, residual, nb, &mut info);
@@ -118,6 +131,7 @@ fn new_info(kind: MbKind, mv: Mv, abs_mvd: [u16; 2], res: &Residual) -> MbInfo {
         chroma_ac_coded: [0; 2],
         mv,
         abs_mvd,
+        transform_8x8: false,
     }
 }
 
@@ -279,6 +293,14 @@ fn write_residual(
     }
     for b8 in 0..4 {
         if (res.cbp_luma >> b8) & 1 == 0 {
+            continue;
+        }
+        if res.kind == ResidualKind::Inter8x8 {
+            let block = &res.luma_8x8[b8];
+            write_luma_8x8_block(cabac, &ZIGZAG_8X8.map(|pos| block[pos]));
+            for blk in blocks_of_8x8(b8) {
+                info.luma_coded |= 1 << blk;
+            }
             continue;
         }
         for blk in blocks_of_8x8(b8) {

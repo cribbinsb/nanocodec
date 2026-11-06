@@ -3,8 +3,9 @@
 //! macroblocks.
 //!
 //! Intra: 16 4x4 core transforms plus the 4x4 Hadamard of their DC terms
-//! (H.264 §8.5.2). Inter: 16 plain 4x4 transforms, `CodedBlockPatternLuma`
-//! per 8x8 (§8.5.12). Chroma (both): 4 transforms per component plus the
+//! (H.264 §8.5.2). Inter: 16 plain 4x4 transforms (§8.5.12) or four 8x8
+//! transforms (§8.5.13, `transform_size_8x8_flag`), `CodedBlockPatternLuma`
+//! per 8x8 either way. Chroma (both): 4 transforms per component plus the
 //! 2x2 DC transform (§8.5.11). Reconstruction uses the normative scaling and
 //! inverse transforms, so it is exactly what a decoder sees.
 
@@ -14,7 +15,7 @@ use nc_encoder::Mv;
 
 use crate::mc::{predict_chroma_8x8, predict_luma_16x16};
 use crate::predict::{chroma_dc_8x8, luma_dc_16x16};
-use crate::tables::{ZIGZAG_4X4, chroma_qp};
+use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
 /// Luma macroblock size and its 4:2:0 chroma block size.
 const MB: usize = 16;
@@ -64,6 +65,45 @@ pub fn predict_inter(dsp: &Dsp, reference: &Picture, x: usize, y: usize, mv: Mv)
     Prediction { luma, chroma }
 }
 
+/// Choose the luma transform of an inter macroblock: the 8x8 transform when
+/// the residual's 8x8-Hadamard cost is no higher than its 4x4-Hadamard
+/// cost. Hadamard energy compaction tracks that of the matching integer
+/// transform, so the cheaper SATD predicts the cheaper residual (the x264
+/// heuristic: smooth residual favours 8x8, detailed residual 4x4).
+pub fn choose_inter_transform(
+    dsp: &Dsp,
+    source: &Picture,
+    pred: &Prediction,
+    x: usize,
+    y: usize,
+) -> ResidualKind {
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(x as isize, y as isize, MB, MB)
+        .expect("macroblock inside the picture");
+    let pred = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the macroblock");
+    let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
+    let size_4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
+    let satd_8x8 = dsp.satd(size_16, &src, &pred);
+    let mut satd_4x4 = 0;
+    for by in (0..MB).step_by(4) {
+        for bx in (0..MB).step_by(4) {
+            let s = src
+                .sub_view(bx, by, 4, 4)
+                .expect("4x4 inside the macroblock");
+            let p = pred
+                .sub_view(bx, by, 4, 4)
+                .expect("4x4 inside the macroblock");
+            satd_4x4 += dsp.satd(size_4, &s, &p);
+        }
+    }
+    if satd_8x8 <= satd_4x4 {
+        ResidualKind::Inter8x8
+    } else {
+        ResidualKind::Inter
+    }
+}
+
 /// How the residual is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResidualKind {
@@ -71,6 +111,15 @@ pub enum ResidualKind {
     Intra16x16,
     /// Inter: plain 4x4 luma blocks.
     Inter,
+    /// Inter with `transform_size_8x8_flag`: four 8x8 luma blocks.
+    Inter8x8,
+}
+
+impl ResidualKind {
+    /// True for the inter kinds (inter rounding, coefficient elimination).
+    pub fn is_inter(self) -> bool {
+        self != Self::Intra16x16
+    }
 }
 
 /// Quantised levels of a macroblock, raster order within each block.
@@ -81,8 +130,11 @@ pub struct Residual {
     /// `Intra16x16`: luma DC levels, raster over the 4x4 grid of blocks.
     pub luma_dc: [i32; 16],
     /// Luma levels per 4x4 block (index `by * 4 + bx`); position 0 unused
-    /// for `Intra16x16`.
+    /// for `Intra16x16`, all zero for `Inter8x8`.
     pub luma: [[i32; 16]; 16],
+    /// `Inter8x8`: luma levels per 8x8 block (raster quadrants), raster
+    /// within the block; all zero otherwise.
+    pub luma_8x8: [[i32; 64]; 4],
     /// Chroma DC levels per component, raster over its 2x2 blocks.
     pub chroma_dc: [[i32; 4]; 2],
     /// Chroma AC levels per component and 4x4 block (index `by * 2 + bx`).
@@ -124,7 +176,7 @@ impl MbQuantizers {
     }
 
     fn for_kind(&self, kind: ResidualKind) -> (&H264Quantizer, &H264Quantizer) {
-        let i = usize::from(kind == ResidualKind::Inter);
+        let i = usize::from(kind.is_inter());
         (&self.luma[i], &self.chroma[i])
     }
 }
@@ -141,15 +193,17 @@ pub fn transform_macroblock(
     quantizers: &MbQuantizers,
 ) -> Residual {
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
+    let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
     let mut luma = [[0i32; 16]; 16];
-    forward_blocks(
-        dsp,
-        source.plane(PlaneIndex::Y),
-        (x, y),
-        &pred.luma,
-        MB,
-        &mut luma,
-    );
+    let mut luma_8x8 = [[0i32; 64]; 4];
+    if kind == ResidualKind::Inter8x8 {
+        for (b8, block) in luma_8x8.iter_mut().enumerate() {
+            let offset = (b8 / 2) * 8 * MB + (b8 % 2) * 8;
+            dsp.h264_forward_8x8(&luma_residual[offset..], MB, block);
+        }
+    } else {
+        dsp.h264_forward_4x4(&luma_residual, MB, MB / 4, &mut luma);
+    }
 
     let (luma_dc, cbp_luma) = match kind {
         ResidualKind::Intra16x16 => {
@@ -169,18 +223,29 @@ pub fn transform_macroblock(
             dsp.h264_quantize_4x4(&mut luma, luma_q);
             ([0; 16], eliminate_sparse_luma(&mut luma))
         }
+        ResidualKind::Inter8x8 => {
+            for block in &mut luma_8x8 {
+                dsp.h264_quantize_8x8(block, luma_q);
+            }
+            ([0; 16], eliminate_sparse_luma_8x8(&mut luma_8x8))
+        }
     };
 
     let mut chroma_dc = [[0; 4]; 2];
     let mut chroma_ac = [[[0; 16]; 4]; 2];
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         let ac = &mut chroma_ac[c];
-        forward_blocks(
+        let residual = residual_of(
             dsp,
             source.plane(plane),
             (x / 2, y / 2),
             &pred.chroma[c],
             MB_CHROMA,
+        );
+        dsp.h264_forward_4x4(
+            &residual[..MB_CHROMA * MB_CHROMA],
+            MB_CHROMA,
+            MB_CHROMA / 4,
             ac,
         );
         let mut dc = hadamard_2x2(&core::array::from_fn(|blk| ac[blk][0]));
@@ -191,7 +256,7 @@ pub fn transform_macroblock(
             block[0] = 0; // coded in ChromaDCLevel
         }
     }
-    if kind == ResidualKind::Inter {
+    if kind.is_inter() {
         eliminate_sparse_chroma_ac(&mut chroma_ac);
     }
     let any_ac = chroma_ac.iter().flatten().flatten().any(|&c| c != 0);
@@ -208,6 +273,7 @@ pub fn transform_macroblock(
         kind,
         luma_dc,
         luma,
+        luma_8x8,
         chroma_dc,
         chroma_ac,
         cbp_luma,
@@ -227,22 +293,44 @@ pub fn reconstruct_macroblock(
     quantizers: &MbQuantizers,
 ) {
     let (luma_q, chroma_q) = quantizers.for_kind(res.kind);
-    let mut scaled = [[0i32; 16]; 16];
-    dsp.h264_dequantize_4x4(&res.luma, luma_q, &mut scaled);
-    if res.kind == ResidualKind::Intra16x16 {
-        let dc = dsp.h264_dequantize_luma_dc(&res.luma_dc, luma_q);
-        for (block, &d) in scaled.iter_mut().zip(&dc) {
-            block[0] = d;
+    if res.kind == ResidualKind::Inter8x8 {
+        let mut residual = [0i16; MB * MB];
+        for (b8, levels) in res.luma_8x8.iter().enumerate() {
+            let mut scaled = [0i32; 64];
+            let mut block = [0i32; 64];
+            dsp.h264_dequantize_8x8(levels, luma_q, &mut scaled);
+            dsp.h264_inverse_8x8(&scaled, &mut block);
+            let (bx, by) = (8 * (b8 % 2), 8 * (b8 / 2));
+            for (i, &v) in block.iter().enumerate() {
+                residual[(by + i / 8) * MB + bx + i % 8] = v as i16;
+            }
         }
+        add_residual(
+            dsp,
+            recon.plane_mut(PlaneIndex::Y),
+            (x, y),
+            &pred.luma,
+            MB,
+            &residual,
+        );
+    } else {
+        let mut scaled = [[0i32; 16]; 16];
+        dsp.h264_dequantize_4x4(&res.luma, luma_q, &mut scaled);
+        if res.kind == ResidualKind::Intra16x16 {
+            let dc = dsp.h264_dequantize_luma_dc(&res.luma_dc, luma_q);
+            for (block, &d) in scaled.iter_mut().zip(&dc) {
+                block[0] = d;
+            }
+        }
+        inverse_and_add(
+            dsp,
+            recon.plane_mut(PlaneIndex::Y),
+            (x, y),
+            &pred.luma,
+            MB,
+            &scaled,
+        );
     }
-    inverse_and_add(
-        dsp,
-        recon.plane_mut(PlaneIndex::Y),
-        (x, y),
-        &pred.luma,
-        MB,
-        &scaled,
-    );
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         let mut scaled = [[0i32; 16]; 4];
         dsp.h264_dequantize_4x4(&res.chroma_ac[c], chroma_q, &mut scaled);
@@ -261,16 +349,15 @@ pub fn reconstruct_macroblock(
     }
 }
 
-/// Residual `source - pred` of the `size` x `size` block at `pos`, forward
-/// transformed into its 4x4 blocks (raster order over the block).
-fn forward_blocks(
+/// Residual `source - pred` of the `size` x `size` block at `pos`, raster
+/// with stride `size` (the first `size * size` entries are used).
+fn residual_of(
     dsp: &Dsp,
     source: &Plane,
     pos: (usize, usize),
     pred: &[u8],
     size: usize,
-    out: &mut [[i32; 16]],
-) {
+) -> [i16; MB * MB] {
     let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
     let src = source
         .region(pos.0 as isize, pos.1 as isize, size, size)
@@ -278,7 +365,7 @@ fn forward_blocks(
     let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
     let mut residual = [0i16; MB * MB];
     dsp.residual(block, &src, &pred, &mut residual, size);
-    dsp.h264_forward_4x4(&residual[..size * size], size, size / 4, out);
+    residual
 }
 
 /// Inverse transform the scaled 4x4 blocks (raster order over the block) and
@@ -303,6 +390,19 @@ fn inverse_and_add(
             residual[(by + i / 4) * size + bx + i % 4] = v as i16;
         }
     }
+    add_residual(dsp, plane, pos, pred, size, &residual);
+}
+
+/// Write `pred + residual` (raster, stride `size`) into the `size` x `size`
+/// block of `plane` at `pos`.
+fn add_residual(
+    dsp: &Dsp,
+    plane: &mut Plane,
+    pos: (usize, usize),
+    pred: &[u8],
+    size: usize,
+    residual: &[i16],
+) {
     let mut dst = plane
         .region_mut(pos.0 as isize, pos.1 as isize, size, size)
         .expect("block inside the picture");
@@ -398,6 +498,49 @@ fn eliminate_sparse_luma(levels: &mut [[i32; 16]; 16]) -> u8 {
             .iter()
             .any(|&blk| levels[blk].iter().any(|&c| c != 0));
         cbp | (u8::from(nonzero) << b8)
+    })
+}
+
+/// Cost of a lone ±1 level in an 8x8 block by the number of zeros before it
+/// in scan order (JM `COEFF_COST8x8`, frame scan).
+const COEFF_COST_8X8_BY_RUN: [u32; 24] = [
+    3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+];
+
+/// The elimination cost of one 8x8 block's levels (raster).
+fn coefficient_cost_8x8(levels: &[i32; 64]) -> u32 {
+    let mut cost = 0;
+    let mut run = 0usize;
+    for &pos in &ZIGZAG_8X8 {
+        match levels[pos].unsigned_abs() {
+            0 => run += 1,
+            1 => {
+                cost += COEFF_COST_8X8_BY_RUN.get(run).copied().unwrap_or(0);
+                run = 0;
+            }
+            _ => return EXPENSIVE_COEFF_COST,
+        }
+    }
+    cost
+}
+
+/// [`eliminate_sparse_luma`] for 8x8 transform blocks, with the same
+/// per-8x8 and per-macroblock thresholds.
+fn eliminate_sparse_luma_8x8(levels: &mut [[i32; 64]; 4]) -> u8 {
+    let mut total = 0;
+    for block in levels.iter_mut() {
+        let cost = coefficient_cost_8x8(block);
+        if cost < ELIMINATE_LUMA_8X8 {
+            *block = [0; 64];
+        } else {
+            total += cost;
+        }
+    }
+    if total < ELIMINATE_LUMA_MB {
+        *levels = [[0; 64]; 4];
+    }
+    (0..4).fold(0u8, |cbp, b8| {
+        cbp | (u8::from(levels[b8].iter().any(|&c| c != 0)) << b8)
     })
 }
 

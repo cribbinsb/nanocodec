@@ -171,7 +171,7 @@ pub fn picture_parameter_set() -> Vec<u8> {
     w.put_bit(true); // deblocking_filter_control_present_flag
     w.put_bit(false); // constrained_intra_pred_flag
     w.put_bit(false); // redundant_pic_cnt_present_flag
-    w.put_bit(false); // transform_8x8_mode_flag
+    w.put_bit(true); // transform_8x8_mode_flag: inter macroblocks may use 8x8
     w.put_bit(false); // pic_scaling_matrix_present_flag
     w.put_se(0); // second_chroma_qp_index_offset
     w.trailing_bits();

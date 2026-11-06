@@ -3,6 +3,7 @@
 //! §9.3.3.1.3.
 
 use crate::cabac::CabacEncoder;
+use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8};
 
 /// `ctxBlockCat` (H.264 Table 9-42) of the block kinds used so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,10 +68,10 @@ const COEFF_ABS_LEVEL_OFFSET: usize = 227;
 const LEVEL_PREFIX_MAX: u32 = 14;
 
 /// Write `coded_block_flag` and, if set, the significance map and levels of
-/// one block. `coeffs` are the block's levels in coding (scan) order, with
-/// exactly `cat.max_num_coeff()` entries; `cbf_ctx_inc` is the `coded_block_flag`
-/// context increment from the neighbouring blocks (§9.3.3.1.1.9). Returns
-/// the `coded_block_flag` written.
+/// one 4x4-transform block (or DC block). `coeffs` are the block's levels in
+/// coding (scan) order, with exactly `cat.max_num_coeff()` entries;
+/// `cbf_ctx_inc` is the `coded_block_flag` context increment from the
+/// neighbouring blocks (§9.3.3.1.1.9). Returns the `coded_block_flag` written.
 pub fn write_residual_block(
     cabac: &mut CabacEncoder,
     cat: BlockCat,
@@ -87,49 +88,102 @@ pub fn write_residual_block(
     let Some(last) = last else {
         return false;
     };
+    let contexts = LevelContexts {
+        significant: SIGNIFICANT_COEFF_OFFSET + cat.significance_offset(),
+        last: LAST_SIGNIFICANT_COEFF_OFFSET + cat.significance_offset(),
+        level: COEFF_ABS_LEVEL_OFFSET + cat.level_offset(),
+        gt1_cap: if cat == BlockCat::ChromaDc { 3 } else { 4 },
+    };
+    let inc = |i: usize| significance_ctx_inc(cat, i);
+    write_significance_and_levels(cabac, coeffs, last, &contexts, inc, inc);
+    true
+}
 
-    // Significance map: the flags of the final position are never coded
-    // (it is significant if the scan gets that far).
-    for (i, &c) in coeffs.iter().enumerate().take(num_coeff - 1) {
-        let inc = significance_ctx_inc(cat, i);
-        cabac.encode_decision(
-            SIGNIFICANT_COEFF_OFFSET + cat.significance_offset() + inc,
-            c != 0,
-        );
+/// `ctxIdxOffset`s of a frame-coded 8x8 luma block (`ctxBlockCat` 5, Table
+/// 9-34). For 4:2:0 its `coded_block_flag` is not coded: the block is coded
+/// exactly when its `CodedBlockPatternLuma` bit is set (§7.3.5.3.3).
+const SIGNIFICANT_COEFF_8X8_OFFSET: usize = 402;
+const LAST_SIGNIFICANT_COEFF_8X8_OFFSET: usize = 417;
+const COEFF_ABS_LEVEL_8X8_OFFSET: usize = 426;
+
+/// Write the significance map and levels of one 8x8 luma block
+/// (`ctxBlockCat` 5). `coeffs` are its 64 levels in scan order, at least one
+/// of them non-zero.
+pub fn write_luma_8x8_block(cabac: &mut CabacEncoder, coeffs: &[i32; 64]) {
+    let last = coeffs
+        .iter()
+        .rposition(|&c| c != 0)
+        .expect("a coded 8x8 block has a non-zero level");
+    let contexts = LevelContexts {
+        significant: SIGNIFICANT_COEFF_8X8_OFFSET,
+        last: LAST_SIGNIFICANT_COEFF_8X8_OFFSET,
+        level: COEFF_ABS_LEVEL_8X8_OFFSET,
+        gt1_cap: 4,
+    };
+    write_significance_and_levels(
+        cabac,
+        coeffs,
+        last,
+        &contexts,
+        |i| usize::from(SIGNIFICANT_CTX_INC_8X8[i]),
+        |i| usize::from(LAST_CTX_INC_8X8[i]),
+    );
+}
+
+/// Context bases of one block's significance map and levels.
+struct LevelContexts {
+    /// `significant_coeff_flag` ctxIdxOffset + ctxIdxBlockCatOffset.
+    significant: usize,
+    /// `last_significant_coeff_flag` ctxIdxOffset + ctxIdxBlockCatOffset.
+    last: usize,
+    /// `coeff_abs_level_minus1` ctxIdxOffset + ctxIdxBlockCatOffset.
+    level: usize,
+    /// Cap on `numDecodAbsLevelGt1` in the ctxIdxInc of the later bins.
+    gt1_cap: usize,
+}
+
+/// Significance map (scan order, `last` = index of the last non-zero level)
+/// and then the levels in reverse scan order (§7.3.5.3.3, §9.3.3.1.3).
+fn write_significance_and_levels(
+    cabac: &mut CabacEncoder,
+    coeffs: &[i32],
+    last: usize,
+    contexts: &LevelContexts,
+    significant_inc: impl Fn(usize) -> usize,
+    last_inc: impl Fn(usize) -> usize,
+) {
+    // The flags of the final position are never coded (it is significant if
+    // the scan gets that far).
+    for (i, &c) in coeffs.iter().enumerate().take(coeffs.len() - 1) {
+        cabac.encode_decision(contexts.significant + significant_inc(i), c != 0);
         if c != 0 {
             let is_last = i == last;
-            cabac.encode_decision(
-                LAST_SIGNIFICANT_COEFF_OFFSET + cat.significance_offset() + inc,
-                is_last,
-            );
+            cabac.encode_decision(contexts.last + last_inc(i), is_last);
             if is_last {
                 break;
             }
         }
     }
 
-    // Levels, in reverse scan order (§9.3.3.1.3).
     let mut num_eq1 = 0usize;
     let mut num_gt1 = 0usize;
     for &c in coeffs[..=last].iter().rev().filter(|&&c| c != 0) {
         let abs_minus1 = c.unsigned_abs() - 1;
-        let base = COEFF_ABS_LEVEL_OFFSET + cat.level_offset();
         let first_inc = if num_gt1 != 0 {
             0
         } else {
             (1 + num_eq1).min(4)
         };
-        let gt1_cap = if cat == BlockCat::ChromaDc { 3 } else { 4 };
-        let rest_inc = 5 + num_gt1.min(gt1_cap);
+        let rest_inc = 5 + num_gt1.min(contexts.gt1_cap);
 
         let prefix = abs_minus1.min(LEVEL_PREFIX_MAX);
-        cabac.encode_decision(base + first_inc, prefix > 0);
+        cabac.encode_decision(contexts.level + first_inc, prefix > 0);
         if prefix > 0 {
             for _ in 1..prefix {
-                cabac.encode_decision(base + rest_inc, true);
+                cabac.encode_decision(contexts.level + rest_inc, true);
             }
             if prefix < LEVEL_PREFIX_MAX {
-                cabac.encode_decision(base + rest_inc, false);
+                cabac.encode_decision(contexts.level + rest_inc, false);
             }
         }
         if abs_minus1 >= LEVEL_PREFIX_MAX {
@@ -143,7 +197,6 @@ pub fn write_residual_block(
             num_gt1 += 1;
         }
     }
-    true
 }
 
 /// ctxIdxInc of `significant/last_significant_coeff_flag` for scan position

@@ -14,6 +14,33 @@ pub use generated::{
 /// position → raster index (`row * 4 + column`).
 pub const ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
+/// Frame zig-zag scan of an 8x8 block (H.264 §8.5.7, Table 8-14): scan
+/// position → raster index (`row * 8 + column`).
+pub const ZIGZAG_8X8: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, //
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, //
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, //
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+/// ctxIdxInc of `significant_coeff_flag` in a frame-coded 8x8 block, by
+/// scan position (H.264 Table 9-43, frame coded column).
+pub const SIGNIFICANT_CTX_INC_8X8: [u8; 63] = [
+    0, 1, 2, 3, 4, 5, 5, 4, 4, 3, 3, 4, 4, 4, 5, 5, //
+    4, 4, 4, 4, 3, 3, 6, 7, 7, 7, 8, 9, 10, 9, 8, 7, //
+    7, 6, 11, 12, 13, 11, 6, 7, 8, 9, 14, 10, 9, 8, 6, 11, //
+    12, 13, 11, 6, 9, 14, 10, 9, 11, 12, 13, 11, 14, 10, 12,
+];
+
+/// ctxIdxInc of `last_significant_coeff_flag` in an 8x8 block, by scan
+/// position (H.264 Table 9-43).
+pub const LAST_CTX_INC_8X8: [u8; 63] = [
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, //
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, //
+    3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, //
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8,
+];
+
 /// `QPc` as a function of `qPI` for `qPI >= 30` (H.264 §8.5.8, Table 8-15);
 /// below 30, `QPc = qPI`.
 const CHROMA_QP_FROM_30: [u8; 22] = [
