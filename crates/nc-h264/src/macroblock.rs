@@ -9,6 +9,7 @@
 //! inverse transforms, so it is exactly what a decoder sees.
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::Dsp;
 use nc_encoder::Mv;
 
 use crate::mc::{predict_chroma_8x8, predict_luma_16x16};
@@ -50,12 +51,12 @@ pub fn predict_intra_dc(recon: &Picture, x: usize, y: usize) -> Prediction {
 }
 
 /// Motion-compensated prediction from `reference` (§8.4.2.2).
-pub fn predict_inter(reference: &Picture, x: usize, y: usize, mv: Mv) -> Prediction {
+pub fn predict_inter(dsp: &Dsp, reference: &Picture, x: usize, y: usize, mv: Mv) -> Prediction {
     let mut luma = [0u8; 256];
-    predict_luma_16x16(&reference.plane(PlaneIndex::Y).view(), x, y, mv, &mut luma);
+    predict_luma_16x16(dsp, reference.plane(PlaneIndex::Y), x, y, mv, &mut luma);
     let mut chroma = [[0u8; 64]; 2];
     for (out, plane) in chroma.iter_mut().zip([PlaneIndex::U, PlaneIndex::V]) {
-        predict_chroma_8x8(&reference.plane(plane).view(), x / 2, y / 2, mv, out);
+        predict_chroma_8x8(dsp, reference.plane(plane), x / 2, y / 2, mv, out);
     }
     Prediction { luma, chroma }
 }

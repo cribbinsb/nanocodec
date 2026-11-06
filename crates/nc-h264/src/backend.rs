@@ -10,6 +10,7 @@
 
 use nc_common::Picture;
 use nc_common::nal::write_nal_unit;
+use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode,
@@ -57,6 +58,8 @@ const INTRA_16X16_BITS: f32 = 9.0; // skip flag, prefix, mb_type, chroma mode
 /// The H.264 backend.
 #[derive(Debug)]
 pub struct H264Backend {
+    /// Pixel kernels, chosen for this CPU.
+    dsp: Dsp,
     params: StreamParams,
     qp: u8,
     luma_q: Quantizer,
@@ -99,6 +102,7 @@ impl CodecBackend for H264Backend {
         let qp = config.quantizer as u8;
         let params = StreamParams::new(config.width, config.height, config.frame_rate);
         Ok(Self {
+            dsp: Dsp::new(),
             mbs: vec![None; params.mb_count()],
             params,
             qp,
@@ -219,7 +223,7 @@ impl CodecBackend for H264Backend {
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 (
-                    predict_inter(reference, x, y, mv),
+                    predict_inter(&self.dsp, reference, x, y, mv),
                     ResidualKind::Inter,
                     Some(mv),
                 )

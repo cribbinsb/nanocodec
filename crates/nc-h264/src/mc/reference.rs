@@ -1,4 +1,5 @@
-//! Inter prediction sample interpolation (H.264 §8.4.2.2).
+//! Plain per-sample reference of H.264 inter prediction (§8.4.2.2), used
+//! only by tests to check the nc-dsp kernels independently.
 //!
 //! Luma: the 6-tap filter (1, −5, 20, 20, −5, 1) for half samples, averages
 //! for quarter samples (§8.4.2.2.1, Table 8-12). Chroma (4:2:0): bilinear
@@ -6,8 +7,6 @@
 //! the picture are clamped to its edges (eq. 8-228..8-231), which is what
 //! the decoder does, so the reference's own border is never read.
 //!
-//! These are plain scalar reference implementations, kept behind two
-//! functions so SIMD versions from nc-dsp can replace them unchanged.
 
 use nc_common::PlaneView;
 use nc_encoder::Mv;
@@ -189,71 +188,5 @@ pub fn predict_chroma_8x8(
                 >> 6;
             out[(j as usize) * MB_CHROMA + i as usize] = v as u8;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plane(f: impl Fn(usize, usize) -> u8) -> Vec<u8> {
-        (0..48)
-            .flat_map(|y| (0..48).map(move |x| (x, y)))
-            .map(|(x, y)| f(x, y))
-            .collect()
-    }
-
-    #[test]
-    fn whole_sample_vectors_copy() {
-        let data = plane(|x, y| ((x * 3 + y * 7) % 256) as u8);
-        let view = PlaneView::new(&data, 48, 48, 48).unwrap();
-        let mut out = [0u8; 256];
-        predict_luma_16x16(&view, 16, 16, Mv::from_full_pel(2, -3), &mut out);
-        assert_eq!(out[0], data[13 * 48 + 18]);
-        assert_eq!(out[255], data[28 * 48 + 33]);
-    }
-
-    #[test]
-    fn flat_reference_predicts_flat_at_every_fraction() {
-        let data = plane(|_, _| 99);
-        let view = PlaneView::new(&data, 48, 48, 48).unwrap();
-        for fx in 0..4 {
-            for fy in 0..4 {
-                let mut out = [0u8; 256];
-                predict_luma_16x16(
-                    &view,
-                    8,
-                    8,
-                    Mv {
-                        x: 4 + fx,
-                        y: -4 + fy,
-                    },
-                    &mut out,
-                );
-                assert!(out.iter().all(|&v| v == 99), "fraction ({fx}, {fy})");
-                let mut c = [0u8; 64];
-                predict_chroma_8x8(
-                    &view,
-                    8,
-                    8,
-                    Mv {
-                        x: fx * 2 + 1,
-                        y: fy,
-                    },
-                    &mut c,
-                );
-                assert!(c.iter().all(|&v| v == 99));
-            }
-        }
-    }
-
-    #[test]
-    fn half_sample_of_a_ramp_is_the_midpoint() {
-        let data = plane(|x, _| (x * 4) as u8);
-        let view = PlaneView::new(&data, 48, 48, 48).unwrap();
-        let mut out = [0u8; 256];
-        predict_luma_16x16(&view, 16, 16, Mv { x: 2, y: 0 }, &mut out);
-        // Between x = 16 (64) and x = 17 (68).
-        assert_eq!(out[0], 66);
     }
 }
