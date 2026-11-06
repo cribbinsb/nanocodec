@@ -10,9 +10,26 @@
 
 use crate::tables::{level_scale_4x4, quant_mf_4x4};
 
-/// Rounding offset of intra quantisation as a fraction of the step: 1/3,
-/// the reference encoder's deadzone for intra blocks.
-const INTRA_ROUNDING_DIVISOR: i32 = 3;
+/// Quantisation rounding offset as a fraction of the step, by prediction
+/// type: 1/3 for intra and 1/6 for inter blocks, the reference encoder's
+/// deadzones (inter residuals are noisier, so small values are dropped more
+/// readily).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rounding {
+    /// Intra-predicted blocks: offset 1/3.
+    Intra,
+    /// Inter-predicted blocks: offset 1/6.
+    Inter,
+}
+
+impl Rounding {
+    const fn divisor(self) -> i32 {
+        match self {
+            Self::Intra => 3,
+            Self::Inter => 6,
+        }
+    }
+}
 
 /// Forward 4x4 core transform `Cf · X · Cfᵀ` (no scaling).
 pub fn forward_4x4(block: &[i32; 16]) -> [i32; 16] {
@@ -127,9 +144,9 @@ impl Quantizer {
     }
 
     /// Quantise one transform coefficient at raster position `pos`.
-    pub fn quantize(self, coeff: i32, pos: usize) -> i32 {
+    pub fn quantize(self, coeff: i32, pos: usize, rounding: Rounding) -> i32 {
         let qbits = self.qbits();
-        let offset = (1 << qbits) / INTRA_ROUNDING_DIVISOR;
+        let offset = (1 << qbits) / rounding.divisor();
         signed(
             (coeff.abs() * quant_mf_4x4(self.rem, pos) + offset) >> qbits,
             coeff,
@@ -138,9 +155,9 @@ impl Quantizer {
 
     /// Quantise one coefficient of a Hadamard-transformed DC block (luma
     /// after halving, chroma as is): one more bit of precision than AC.
-    pub fn quantize_dc(self, coeff: i32) -> i32 {
+    pub fn quantize_dc(self, coeff: i32, rounding: Rounding) -> i32 {
         let qbits = self.qbits() + 1;
-        let offset = (1 << qbits) / INTRA_ROUNDING_DIVISOR;
+        let offset = (1 << qbits) / rounding.divisor();
         signed(
             (coeff.abs() * quant_mf_4x4(self.rem, 0) + offset) >> qbits,
             coeff,
@@ -214,7 +231,8 @@ mod tests {
         let residual: [i32; 16] = core::array::from_fn(|i| ((i as i32 * 37) % 61) - 30);
         let q = Quantizer::new(4);
         let coeffs = forward_4x4(&residual);
-        let levels: [i32; 16] = core::array::from_fn(|pos| q.quantize(coeffs[pos], pos));
+        let levels: [i32; 16] =
+            core::array::from_fn(|pos| q.quantize(coeffs[pos], pos, Rounding::Intra));
         let back = inverse_4x4(&q.dequantize_4x4(&levels, None));
         for (a, b) in back.iter().zip(&residual) {
             assert!((a - b).abs() <= 2, "{a} vs {b}");

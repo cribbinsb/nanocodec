@@ -5,7 +5,10 @@
 
 mod generated;
 
-pub use generated::{CABAC_INIT_MN, CONTEXT_COUNT, RANGE_TAB_LPS, TRANS_IDX};
+pub use generated::{
+    CABAC_INIT_MN, CONTEXT_COUNT, DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0, RANGE_TAB_LPS,
+    TRANS_IDX,
+};
 
 /// Frame zig-zag scan of a 4x4 block (H.264 §8.5.6, Table 8-13): scan
 /// position → raster index (`row * 4 + column`).

@@ -1,32 +1,40 @@
 //! nanocodec's H.264 backend.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for H.264 High profile, 8-bit
-//! 4:2:0, CABAC. Current scope (intra bring-up, `ENCODER_PLAN.md` §5): every
-//! frame is an IDR picture with one slice; every macroblock is `I_16x16`
-//! with DC prediction (luma and chroma) at a fixed QP; the deblocking filter
-//! is disabled in the slice header. Pictures that are not whole macroblocks
-//! are padded and cropped (SPS frame cropping).
+//! 4:2:0, CABAC, one slice per picture, one reference picture. Key frames
+//! are IDR pictures of `I_16x16` DC macroblocks; inter frames are P pictures
+//! of `P_L0_16x16` (quarter-sample vectors), `P_Skip` and `I_16x16`
+//! macroblocks, at a fixed QP. The deblocking filter is on. Pictures that
+//! are not whole macroblocks are padded and cropped (SPS frame cropping).
 //!
 //! Module map:
-//! - `backend`: access units, slice data loop — [`H264Backend`];
-//! - `params`: SPS, PPS, slice header, level selection;
-//! - `macroblock`: the `I_16x16` signal path and macroblock syntax;
-//! - `residual`: CABAC residual block coding;
+//! - `backend`: access units, slice loop, mode signalling costs — [`H264Backend`];
+//! - `params`: SPS, PPS, slice headers, level selection;
+//! - `macroblock`: prediction, transform, quantisation, reconstruction;
+//! - `syntax`: macroblock-layer CABAC syntax; `residual`: residual blocks;
+//! - `mbinfo`: per-macroblock state and neighbourhoods; `mvpred`: MV prediction;
+//! - `mc`: motion-compensated interpolation; `predict`: intra DC prediction;
+//! - `deblock`: the in-loop deblocking filter;
 //! - `cabac`: the arithmetic encoder and context variables;
-//! - `transform`, `predict`: integer transforms, scaling, DC prediction;
-//! - `tables`: constants; the CABAC tables are generated from openh264.
+//! - `transform`: integer transforms, quantisation, scaling;
+//! - `tables`: constants; CABAC and deblocking tables are generated from openh264.
 //!
-//! The generated CABAC tables keep openh264 attribution (BSD-2-Clause,
-//! Cisco Systems); see `THIRD_PARTY.md`.
+//! The generated tables keep openh264 attribution (BSD-2-Clause, Cisco
+//! Systems); see `THIRD_PARTY.md`.
 
 #![forbid(unsafe_code)]
 
 mod backend;
 mod cabac;
+mod deblock;
 mod macroblock;
+mod mbinfo;
+mod mc;
+mod mvpred;
 mod params;
 mod predict;
 mod residual;
+mod syntax;
 mod tables;
 mod transform;
 

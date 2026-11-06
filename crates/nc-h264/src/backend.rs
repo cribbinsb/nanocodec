@@ -1,21 +1,33 @@
-//! The H.264 [`CodecBackend`]: IDR pictures of `I_16x16` DC macroblocks.
+//! The H.264 [`CodecBackend`]: IDR pictures of `I_16x16` DC macroblocks and
+//! P pictures of `P_L0_16x16`, `P_Skip` and `I_16x16` macroblocks, each with
+//! one slice, CABAC, and the deblocking filter on.
 //!
-//! Per frame: one access unit = SPS + PPS + one IDR slice (NAL unit types
-//! 7, 8 and 5, H.264 Table 7-1), every macroblock coded with CABAC. The
-//! engine walks 16x16 "superblocks", which are exactly the macroblocks in
+//! Per frame one access unit: SPS + PPS + IDR slice for key frames (NAL
+//! unit types 7, 8, 5; parameter sets have constant ids and content), a
+//! non-IDR P slice (type 1) otherwise, predicted from the previous picture.
+//! The engine walks 16x16 "superblocks", which are exactly the macroblocks in
 //! raster (= decoding) order.
 
 use nc_common::Picture;
 use nc_common::nal::write_nal_unit;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, PredictionMode,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
+    PredictionMode,
 };
 
-use crate::cabac::CabacEncoder;
-use crate::macroblock::{MbInfo, Neighbours, code_macroblock, write_macroblock};
-use crate::params::{
-    StreamParams, idr_slice_header, picture_parameter_set, sequence_parameter_set,
+use crate::cabac::{CabacEncoder, SliceKind};
+use crate::deblock::deblock_picture;
+use crate::macroblock::{
+    ResidualKind, predict_inter, predict_intra_dc, reconstruct_macroblock, transform_macroblock,
+    write_prediction,
 };
+use crate::mbinfo::{MbInfo, Neighbours};
+use crate::mvpred::{predict_mv, skip_mv};
+use crate::params::{
+    MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
+    sequence_parameter_set,
+};
+use crate::syntax::{CodedMb, write_macroblock};
 use crate::tables::chroma_qp;
 use crate::transform::Quantizer;
 
@@ -25,10 +37,22 @@ const MB_SIZE: usize = 1 << MB_LOG2;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
-/// NAL unit headers (§7.3.1): `nal_ref_idc` 3 and the unit type.
+/// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type. Every
+/// picture is a reference picture.
 const NAL_SPS: u8 = 0x67;
 const NAL_PPS: u8 = 0x68;
 const NAL_IDR_SLICE: u8 = 0x65;
+const NAL_NON_IDR_SLICE: u8 = 0x41;
+
+/// The reference encoder's mode-decision multiplier for squared error,
+/// `λ = 0.85 · 2^((QP − 12) / 3)`.
+const LAMBDA_SCALE: f32 = 0.85;
+
+/// Rough signalling cost estimates (bits) for mode ranking, from the
+/// binarizations of §9.3.2 with typical context probabilities. Provisional.
+const SKIP_BITS: f32 = 1.0;
+const INTER_16X16_OVERHEAD_BITS: f32 = 4.0; // skip flag, mb_type, a cheap cbp
+const INTRA_16X16_BITS: f32 = 9.0; // skip flag, prefix, mb_type, chroma mode
 
 /// The H.264 backend.
 #[derive(Debug)]
@@ -37,12 +61,27 @@ pub struct H264Backend {
     qp: u8,
     luma_q: Quantizer,
     chroma_q: Quantizer,
-    /// Context state of every coded macroblock of the current picture.
+    /// State of every coded macroblock of the current picture.
     mbs: Vec<Option<MbInfo>>,
+    slice: SliceKind,
+    /// `frame_num` of the next P picture (0 after an IDR picture has
+    /// `frame_num` 0, so the first P picture is 1).
+    next_frame_num: u32,
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
     idr_pic_id: u32,
     cabac: Option<CabacEncoder>,
     access_unit: Vec<u8>,
+}
+
+impl H264Backend {
+    fn mb_index(block: &Block) -> (usize, usize) {
+        (block.x / MB_SIZE, block.y / MB_SIZE)
+    }
+
+    fn neighbours(&self, block: &Block) -> Neighbours<'_> {
+        let (col, row) = Self::mb_index(block);
+        Neighbours::of(&self.mbs, self.params.mb_cols, col, row)
+    }
 }
 
 impl CodecBackend for H264Backend {
@@ -65,6 +104,8 @@ impl CodecBackend for H264Backend {
             qp,
             luma_q: Quantizer::new(qp),
             chroma_q: Quantizer::new(chroma_qp(qp)),
+            slice: SliceKind::I,
+            next_frame_num: 0,
             idr_pic_id: 0,
             cabac: None,
             access_unit: Vec::new(),
@@ -88,18 +129,64 @@ impl CodecBackend for H264Backend {
         )
     }
 
-    fn begin_frame(&mut self, _plan: &FramePlan) {
-        // Every frame is an IDR picture, preceded by its parameter sets.
+    fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn lambda(&self) -> f32 {
+        LAMBDA_SCALE * 2f32.powf((f32::from(self.qp) - 12.0) / 3.0)
+    }
+
+    fn relative_quantizer(&self) -> f32 {
+        f32::from(self.qp) / QP_MAX as f32
+    }
+
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let nb = self.neighbours(block);
+        out.push(skip_mv(&nb));
+        out.push(predict_mv(&nb));
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        match *mode {
+            PredictionMode::IntraDc => INTRA_16X16_BITS,
+            PredictionMode::Inter(mv) => {
+                let nb = self.neighbours(block);
+                if mv == skip_mv(&nb) {
+                    return SKIP_BITS;
+                }
+                let mvp = predict_mv(&nb);
+                INTER_16X16_OVERHEAD_BITS
+                    + mvd_bits(i32::from(mv.x) - i32::from(mvp.x))
+                    + mvd_bits(i32::from(mv.y) - i32::from(mvp.y))
+            }
+        }
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
-        write_nal_unit(
-            &[NAL_SPS],
-            &sequence_parameter_set(&self.params),
-            &mut self.access_unit,
-        );
-        write_nal_unit(&[NAL_PPS], &picture_parameter_set(), &mut self.access_unit);
-        let header = idr_slice_header(self.idr_pic_id, self.qp);
-        self.idr_pic_id ^= 1;
-        self.cabac = Some(CabacEncoder::new(header, self.qp));
+        let header = match plan.frame_type {
+            FrameType::Key => {
+                write_nal_unit(
+                    &[NAL_SPS],
+                    &sequence_parameter_set(&self.params),
+                    &mut self.access_unit,
+                );
+                write_nal_unit(&[NAL_PPS], &picture_parameter_set(), &mut self.access_unit);
+                let header = idr_slice_header(self.idr_pic_id, self.qp);
+                self.idr_pic_id ^= 1;
+                self.next_frame_num = 1;
+                self.slice = SliceKind::I;
+                header
+            }
+            FrameType::Inter => {
+                let header = p_slice_header(self.next_frame_num, self.qp);
+                self.next_frame_num = (self.next_frame_num + 1) % MAX_FRAME_NUM;
+                self.slice = SliceKind::P;
+                header
+            }
+        };
+        self.cabac = Some(CabacEncoder::new(header, self.slice, self.qp));
         self.mbs.fill(None);
     }
 
@@ -114,31 +201,89 @@ impl CodecBackend for H264Backend {
         block: &Block,
         decision: &BlockDecision,
         source: &Picture,
-        _reference: Option<&Picture>,
+        reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
         debug_assert_eq!(block.log2_size, MB_LOG2);
-        debug_assert_eq!(decision.mode, PredictionMode::IntraDc);
-        let (col, row) = (block.x / MB_SIZE, block.y / MB_SIZE);
-        let levels = code_macroblock(source, recon, block.x, block.y, self.luma_q, self.chroma_q);
-
-        let cols = self.params.mb_cols;
-        let index = row * cols + col;
-        let neighbours = Neighbours {
-            left: (col > 0).then(|| self.mbs[index - 1].as_ref()).flatten(),
-            above: (row > 0).then(|| self.mbs[index - cols].as_ref()).flatten(),
+        let (x, y) = (block.x, block.y);
+        let (luma_q, chroma_q) = (self.luma_q, self.chroma_q);
+        let (col, row) = Self::mb_index(block);
+        let index = row * self.params.mb_cols + col;
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let (pred, kind, mv) = match decision.mode {
+            PredictionMode::IntraDc => (
+                predict_intra_dc(recon, x, y),
+                ResidualKind::Intra16x16,
+                None,
+            ),
+            PredictionMode::Inter(mv) => {
+                let reference = reference.expect("inter blocks need a reference picture");
+                (
+                    predict_inter(reference, x, y, mv),
+                    ResidualKind::Inter,
+                    Some(mv),
+                )
+            }
         };
+        let residual = transform_macroblock(source, &pred, x, y, kind, luma_q, chroma_q);
+        let coded = match mv {
+            None => CodedMb::Intra16x16(&residual),
+            // P_Skip: the skip vector and nothing to code (§7.4.4).
+            Some(mv) if mv == skip_mv(&nb) && residual.is_empty() => CodedMb::Skip(mv),
+            Some(mv) => {
+                let mvp = predict_mv(&nb);
+                CodedMb::Inter {
+                    mv,
+                    mvd: Mv {
+                        x: mv.x - mvp.x,
+                        y: mv.y - mvp.y,
+                    },
+                    residual: &residual,
+                }
+            }
+        };
+        if matches!(coded, CodedMb::Skip(_)) {
+            write_prediction(recon, &pred, x, y);
+        } else {
+            reconstruct_macroblock(recon, &pred, x, y, &residual, luma_q, chroma_q);
+        }
+
         let cabac = self.cabac.as_mut().expect("encode_block outside a frame");
-        let info = write_macroblock(cabac, &levels, neighbours);
+        let info = write_macroblock(cabac, self.slice, &coded, &nb);
         // end_of_slice_flag (§7.3.4): the single slice ends after the last
         // macroblock of the picture.
         cabac.encode_terminate(index + 1 == self.params.mb_count());
         self.mbs[index] = Some(info);
     }
 
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        deblock_picture(recon, &self.mbs, self.params.mb_cols, self.qp);
+    }
+
     fn end_frame(&mut self) -> Vec<u8> {
         let cabac = self.cabac.take().expect("end_frame without begin_frame");
-        write_nal_unit(&[NAL_IDR_SLICE], &cabac.finish(), &mut self.access_unit);
+        let nal = if self.slice == SliceKind::I {
+            NAL_IDR_SLICE
+        } else {
+            NAL_NON_IDR_SLICE
+        };
+        write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }
+}
+
+/// Approximate bits of one `mvd` component (UEG3 with a 9-bin unary prefix,
+/// §9.3.2.3; context-coded prefix bins counted as one bit each).
+fn mvd_bits(d: i32) -> f32 {
+    let a = d.unsigned_abs();
+    if a == 0 {
+        return 1.0;
+    }
+    let prefix = a.min(9) as f32 + if a < 9 { 1.0 } else { 0.0 };
+    let suffix = if a >= 9 {
+        2.0 * ((a - 9) / 8 + 1).ilog2() as f32 + 4.0
+    } else {
+        0.0
+    };
+    prefix + suffix + 1.0 // sign
 }

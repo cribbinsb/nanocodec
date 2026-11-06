@@ -11,6 +11,8 @@ pub enum BlockCat {
     LumaDc = 0,
     /// `Intra16x16ACLevel`: 15 coefficients (scan positions 1..=15).
     LumaAc = 1,
+    /// `LumaLevel4x4` (inter 4x4 blocks): 16 coefficients.
+    Luma4x4 = 2,
     /// `ChromaDCLevel` (4:2:0): 4 coefficients.
     ChromaDc = 3,
     /// `ChromaACLevel`: 15 coefficients.
@@ -21,7 +23,7 @@ impl BlockCat {
     /// `maxNumCoeff` of the block.
     pub const fn max_num_coeff(self) -> usize {
         match self {
-            Self::LumaDc => 16,
+            Self::LumaDc | Self::Luma4x4 => 16,
             Self::LumaAc | Self::ChromaAc => 15,
             Self::ChromaDc => 4,
         }
@@ -37,6 +39,7 @@ impl BlockCat {
         match self {
             Self::LumaDc => 0,
             Self::LumaAc => 15,
+            Self::Luma4x4 => 29,
             Self::ChromaDc => 44,
             Self::ChromaAc => 47,
         }
@@ -47,6 +50,7 @@ impl BlockCat {
         match self {
             Self::LumaDc => 0,
             Self::LumaAc => 10,
+            Self::Luma4x4 => 20,
             Self::ChromaDc => 30,
             Self::ChromaAc => 39,
         }

@@ -10,7 +10,10 @@ THIRD_PARTY.md):
 - CABAC_INIT_MN[ctxIdx][column] = (m, n), where column 0 is used for I and SI
   slices and columns 1..=3 for cabac_init_idc 0..=2;
 - RANGE_TAB_LPS[pStateIdx][qCodIRangeIdx];
-- TRANS_IDX[pStateIdx] = (transIdxLPS, transIdxMPS).
+- TRANS_IDX[pStateIdx] = (transIdxLPS, transIdxMPS);
+
+and the deblocking filter's Table 8-16 (alpha', beta') and Table 8-17 (tC0)
+from openh264's encoder (`codec/encoder/core/src/deblocking.cpp`).
 
 Usage:
     gen_h264_tables.py <openh264 source dir> <output .rs file>
@@ -23,6 +26,8 @@ import sys
 from pathlib import Path
 
 SOURCE = "codec/common/src/common_tables.cpp"
+DEBLOCK_SOURCE = "codec/encoder/core/src/deblocking.cpp"
+QP_COUNT = 52
 CONTEXT_COUNT = 460
 
 
@@ -91,6 +96,24 @@ def main() -> None:
     ]
     for lps_next, mps_next in chunk(trans, 2):
         out.append(f"    ({lps_next}, {mps_next}),")
+    out += ["];", ""]
+
+    deblock = (Path(sys.argv[1]) / DEBLOCK_SOURCE).read_text()
+    alpha = numbers(table_body(deblock, "g_kuiAlphaTable"))[:QP_COUNT]
+    beta = numbers(table_body(deblock, "g_kiBetaTable"))[:QP_COUNT]
+    tc0 = chunk(numbers(table_body(deblock, "g_kiTc0Table")), 4)[:QP_COUNT]
+    out += [
+        "/// H.264 Table 8-16: `alpha'` indexed by indexA (8-bit video).",
+        f"pub const DEBLOCK_ALPHA: [u8; {QP_COUNT}] = [" + ", ".join(map(str, alpha)) + "];",
+        "",
+        "/// H.264 Table 8-16: `beta'` indexed by indexB (8-bit video).",
+        f"pub const DEBLOCK_BETA: [u8; {QP_COUNT}] = [" + ", ".join(map(str, beta)) + "];",
+        "",
+        "/// H.264 Table 8-17: `tC0'` indexed by indexA, for bS = 1, 2, 3.",
+        f"pub const DEBLOCK_TC0: [[u8; 3]; {QP_COUNT}] = [",
+    ]
+    for row in tc0:
+        out.append("    [" + ", ".join(map(str, row[1:])) + "],")
     out += ["];", ""]
     Path(sys.argv[2]).write_text("\n".join(out))
 

@@ -1,0 +1,344 @@
+//! Macroblock-layer syntax with CABAC (H.264 §7.3.4, §7.3.5) for the
+//! macroblock types coded so far: `I_16x16` with DC prediction (in I and P
+//! slices), `P_L0_16x16` and `P_Skip`; binarizations §9.3.2, context
+//! indices §9.3.3.1.
+//!
+//! Every function also returns, or fills in, the [`MbInfo`] later
+//! macroblocks derive their contexts from.
+
+use nc_encoder::Mv;
+
+use crate::cabac::{CabacEncoder, SliceKind};
+use crate::macroblock::{CBP_CHROMA_AC, CBP_CHROMA_NONE, Residual, ResidualKind, blocks_of_8x8};
+use crate::mbinfo::{MbInfo, MbKind, Neighbours};
+use crate::residual::{BlockCat, write_residual_block};
+use crate::tables::ZIGZAG_4X4;
+
+/// `Intra16x16PredMode` DC (H.264 Table 8-4).
+const INTRA_16X16_DC: u32 = 2;
+
+/// ctxIdxOffset values (Table 9-34).
+const MB_TYPE_I_CTX: usize = 3; // mb_type, I slice
+const MB_SKIP_P_CTX: usize = 11; // mb_skip_flag, P slice
+const MB_TYPE_P_PREFIX_CTX: usize = 14; // mb_type prefix, P slice
+const MB_TYPE_P_SUFFIX_CTX: usize = 17; // mb_type suffix (intra in P)
+const MVD_CTX: [usize; 2] = [40, 47]; // mvd_l0[][][0], [1]
+const MB_QP_DELTA_CTX: usize = 60;
+const INTRA_CHROMA_PRED_MODE_CTX: usize = 64;
+const CBP_LUMA_CTX: usize = 73;
+const CBP_CHROMA_CTX: usize = 77;
+
+/// mvd binarization UEG3 (§9.3.2.3): `uCoff` and the Exp-Golomb order.
+const MVD_PREFIX_MAX: u32 = 9;
+const MVD_SUFFIX_ORDER: u32 = 3;
+
+/// A macroblock ready to be written.
+#[derive(Debug)]
+pub enum CodedMb<'a> {
+    /// `I_16x16` with DC prediction.
+    Intra16x16(&'a Residual),
+    /// `P_L0_16x16`: vector, its difference from the prediction, residual.
+    Inter {
+        /// The vector (kept for later macroblocks).
+        mv: Mv,
+        /// `mvd_l0` = vector − predicted vector.
+        mvd: Mv,
+        /// The residual.
+        residual: &'a Residual,
+    },
+    /// `P_Skip` with its (implied) vector.
+    Skip(Mv),
+}
+
+/// Write one macroblock (`mb_skip_flag` in P slices, then
+/// `macroblock_layer()` unless skipped) and return its [`MbInfo`].
+pub fn write_macroblock(
+    cabac: &mut CabacEncoder,
+    slice: SliceKind,
+    mb: &CodedMb<'_>,
+    nb: &Neighbours<'_>,
+) -> MbInfo {
+    if slice == SliceKind::P {
+        // mb_skip_flag: ctxIdxInc counts available, non-skipped neighbours.
+        let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| !m.is_skip()));
+        cabac.encode_decision(
+            MB_SKIP_P_CTX + cond(nb.left) + cond(nb.above),
+            matches!(mb, CodedMb::Skip(_)),
+        );
+    }
+    match *mb {
+        CodedMb::Skip(mv) => MbInfo {
+            kind: MbKind::Skip,
+            cbp_luma: 0,
+            cbp_chroma: 0,
+            luma_dc_coded: false,
+            luma_coded: 0,
+            chroma_dc_coded: [false; 2],
+            chroma_ac_coded: [0; 2],
+            mv,
+            abs_mvd: [0; 2],
+        },
+        CodedMb::Intra16x16(res) => {
+            write_mb_type_intra16(cabac, slice, res, nb);
+            // intra_chroma_pred_mode = DC (0): ctxIdxInc counts neighbours with a
+            // non-DC chroma mode; all intra macroblocks use DC.
+            cabac.encode_decision(INTRA_CHROMA_PRED_MODE_CTX, false);
+            // mb_qp_delta = 0; the previous macroblock's delta is 0 as well.
+            cabac.encode_decision(MB_QP_DELTA_CTX, false);
+            let mut info = new_info(MbKind::Intra16x16, Mv::ZERO, [0; 2], res);
+            write_residual(cabac, res, nb, &mut info);
+            info
+        }
+        CodedMb::Inter { mv, mvd, residual } => {
+            // mb_type P_L0_16x16: bins "000", ctxIdxInc 0, 1, 2 (Table 9-39).
+            for inc in 0..3 {
+                cabac.encode_decision(MB_TYPE_P_PREFIX_CTX + inc, false);
+            }
+            let abs_mvd = [mvd.x.unsigned_abs(), mvd.y.unsigned_abs()];
+            write_mvd(cabac, mvd, nb);
+            let mut info = new_info(MbKind::Inter, mv, abs_mvd, residual);
+            write_coded_block_pattern(cabac, residual, nb);
+            if residual.cbp_luma != 0 || residual.cbp_chroma != CBP_CHROMA_NONE {
+                cabac.encode_decision(MB_QP_DELTA_CTX, false);
+                write_residual(cabac, residual, nb, &mut info);
+            }
+            info
+        }
+    }
+}
+
+fn new_info(kind: MbKind, mv: Mv, abs_mvd: [u16; 2], res: &Residual) -> MbInfo {
+    MbInfo {
+        kind,
+        cbp_luma: res.cbp_luma,
+        cbp_chroma: res.cbp_chroma,
+        luma_dc_coded: false,
+        luma_coded: 0,
+        chroma_dc_coded: [false; 2],
+        chroma_ac_coded: [0; 2],
+        mv,
+        abs_mvd,
+    }
+}
+
+/// `mb_type` of an `I_16x16` DC macroblock (Table 9-36). In I slices it uses
+/// ctxIdxOffset 3; in P slices it follows the prefix bin "1" and uses the
+/// suffix offset 17 (Table 9-39).
+fn write_mb_type_intra16(
+    cabac: &mut CabacEncoder,
+    slice: SliceKind,
+    res: &Residual,
+    nb: &Neighbours<'_>,
+) {
+    let chroma_nonzero = res.cbp_chroma != CBP_CHROMA_NONE;
+    let (bin0_ctx, luma_ctx, chroma_ctx, chroma_ac_ctx, pred_ctx) = match slice {
+        SliceKind::I => {
+            // ctxIdxInc of bin 0: neighbours that are not I_NxN (all are I_16x16).
+            let inc = usize::from(nb.left.is_some()) + usize::from(nb.above.is_some());
+            let b = MB_TYPE_I_CTX;
+            (b + inc, b + 3, b + 4, b + 5, [b + 6, b + 7])
+        }
+        SliceKind::P => {
+            cabac.encode_decision(MB_TYPE_P_PREFIX_CTX, true); // prefix: intra
+            let b = MB_TYPE_P_SUFFIX_CTX;
+            (b, b + 1, b + 2, b + 2, [b + 3, b + 3])
+        }
+    };
+    cabac.encode_decision(bin0_ctx, true); // not I_NxN
+    cabac.encode_terminate(false); // not I_PCM
+    cabac.encode_decision(luma_ctx, res.cbp_luma != 0);
+    cabac.encode_decision(chroma_ctx, chroma_nonzero);
+    if chroma_nonzero {
+        cabac.encode_decision(chroma_ac_ctx, res.cbp_chroma == CBP_CHROMA_AC);
+    }
+    // Intra16x16PredMode: two bins, most significant first.
+    cabac.encode_decision(pred_ctx[0], INTRA_16X16_DC & 2 != 0);
+    cabac.encode_decision(pred_ctx[1], INTRA_16X16_DC & 1 != 0);
+}
+
+/// `mvd_l0` of a 16x16 partition, both components (§9.3.2.3 UEG3, signed;
+/// contexts §9.3.3.1.1.7).
+fn write_mvd(cabac: &mut CabacEncoder, mvd: Mv, nb: &Neighbours<'_>) {
+    for (comp, value) in [i32::from(mvd.x), i32::from(mvd.y)].into_iter().enumerate() {
+        let abs_n = |n: Option<&MbInfo>| n.map_or(0, |m| u32::from(m.abs_mvd[comp]));
+        let sum = abs_n(nb.left) + abs_n(nb.above);
+        let inc0 = if sum < 3 {
+            0
+        } else if sum > 32 {
+            2
+        } else {
+            1
+        };
+        let base = MVD_CTX[comp];
+        let abs = value.unsigned_abs();
+        let prefix = abs.min(MVD_PREFIX_MAX);
+        // Truncated unary prefix: `prefix` ones, then a zero unless at cMax.
+        for bin_idx in 0..=prefix {
+            if bin_idx == MVD_PREFIX_MAX {
+                break;
+            }
+            let ctx = if bin_idx == 0 {
+                base + inc0
+            } else {
+                base + (bin_idx as usize + 2).min(6)
+            };
+            cabac.encode_decision(ctx, bin_idx < prefix);
+        }
+        if abs >= MVD_PREFIX_MAX {
+            write_exp_golomb_bypass(cabac, abs - MVD_PREFIX_MAX, MVD_SUFFIX_ORDER);
+        }
+        if value != 0 {
+            cabac.encode_bypass(value < 0);
+        }
+    }
+}
+
+/// k-th order Exp-Golomb suffix in bypass bins (§9.3.2.3).
+fn write_exp_golomb_bypass(cabac: &mut CabacEncoder, value: u32, order: u32) {
+    let mut remaining = value;
+    let mut k = order;
+    while remaining >= (1 << k) {
+        cabac.encode_bypass(true);
+        remaining -= 1 << k;
+        k += 1;
+    }
+    cabac.encode_bypass(false);
+    for bit in (0..k).rev() {
+        cabac.encode_bypass((remaining >> bit) & 1 != 0);
+    }
+}
+
+/// `coded_block_pattern` of a non-`I_16x16` macroblock (§9.3.2.6: four
+/// luma bins, then the chroma value truncated unary; contexts §9.3.3.1.1.4).
+fn write_coded_block_pattern(cabac: &mut CabacEncoder, res: &Residual, nb: &Neighbours<'_>) {
+    let cbp = res.cbp_luma;
+    for b8 in 0..4usize {
+        // condTermFlagN is 1 when the neighbouring 8x8 block exists and has
+        // no residual (or its macroblock is skipped); 0 when unavailable.
+        let neighbour_bit = |mb: Option<&MbInfo>, nb8: usize| {
+            mb.map_or(0, |m| {
+                usize::from(m.is_skip() || (m.cbp_luma >> nb8) & 1 == 0)
+            })
+        };
+        let current_bit = |nb8: usize| usize::from((cbp >> nb8) & 1 == 0);
+        let a = if b8 % 2 == 1 {
+            current_bit(b8 - 1)
+        } else {
+            neighbour_bit(nb.left, b8 + 1)
+        };
+        let b = if b8 >= 2 {
+            current_bit(b8 - 2)
+        } else {
+            neighbour_bit(nb.above, b8 + 2)
+        };
+        cabac.encode_decision(CBP_LUMA_CTX + a + 2 * b, (cbp >> b8) & 1 != 0);
+    }
+    let cond = |mb: Option<&MbInfo>, f: fn(u8) -> bool| {
+        usize::from(mb.is_some_and(|m| !m.is_skip() && f(m.cbp_chroma)))
+    };
+    let nonzero: fn(u8) -> bool = |c| c != CBP_CHROMA_NONE;
+    let ac: fn(u8) -> bool = |c| c == CBP_CHROMA_AC;
+    let inc = cond(nb.left, nonzero) + 2 * cond(nb.above, nonzero);
+    cabac.encode_decision(CBP_CHROMA_CTX + inc, res.cbp_chroma != CBP_CHROMA_NONE);
+    if res.cbp_chroma != CBP_CHROMA_NONE {
+        let inc = cond(nb.left, ac) + 2 * cond(nb.above, ac) + 4;
+        cabac.encode_decision(CBP_CHROMA_CTX + inc, res.cbp_chroma == CBP_CHROMA_AC);
+    }
+}
+
+/// condTermFlagN of `coded_block_flag` (§9.3.3.1.1.9) for a block in a
+/// neighbouring macroblock: unavailable → 1 for an intra current macroblock
+/// and 0 for an inter one; skipped → 0; otherwise the neighbour block's flag
+/// (`coded` returns false where that block is not coded at all).
+fn cond_term(
+    neighbour: Option<&MbInfo>,
+    current_intra: bool,
+    coded: impl Fn(&MbInfo) -> bool,
+) -> usize {
+    match neighbour {
+        None => usize::from(current_intra),
+        Some(m) if m.is_skip() => 0,
+        Some(m) => usize::from(coded(m)),
+    }
+}
+
+/// `residual()` (§7.3.5.3): luma, then chroma DC, then chroma AC.
+fn write_residual(
+    cabac: &mut CabacEncoder,
+    res: &Residual,
+    nb: &Neighbours<'_>,
+    info: &mut MbInfo,
+) {
+    let intra = res.kind == ResidualKind::Intra16x16;
+    if intra {
+        let coded_dc = |m: &MbInfo| m.is_intra() && m.luma_dc_coded;
+        let a = cond_term(nb.left, true, coded_dc);
+        let b = cond_term(nb.above, true, coded_dc);
+        let scan: [i32; 16] = ZIGZAG_4X4.map(|pos| res.luma_dc[pos]);
+        info.luma_dc_coded = write_residual_block(cabac, BlockCat::LumaDc, &scan, a + 2 * b);
+    }
+    for b8 in 0..4 {
+        if (res.cbp_luma >> b8) & 1 == 0 {
+            continue;
+        }
+        for blk in blocks_of_8x8(b8) {
+            let (bx, by) = (blk % 4, blk / 4);
+            let a = if bx > 0 {
+                usize::from(info.luma_block_coded(bx - 1, by))
+            } else {
+                cond_term(nb.left, intra, |m| m.luma_block_coded(3, by))
+            };
+            let b = if by > 0 {
+                usize::from(info.luma_block_coded(bx, by - 1))
+            } else {
+                cond_term(nb.above, intra, |m| m.luma_block_coded(bx, 3))
+            };
+            let block = &res.luma[blk];
+            let coded = if intra {
+                let scan: [i32; 15] = core::array::from_fn(|i| block[ZIGZAG_4X4[i + 1]]);
+                write_residual_block(cabac, BlockCat::LumaAc, &scan, a + 2 * b)
+            } else {
+                let scan: [i32; 16] = ZIGZAG_4X4.map(|pos| block[pos]);
+                write_residual_block(cabac, BlockCat::Luma4x4, &scan, a + 2 * b)
+            };
+            if coded {
+                info.luma_coded |= 1 << blk;
+            }
+        }
+    }
+
+    if res.cbp_chroma == CBP_CHROMA_NONE {
+        return;
+    }
+    for c in 0..2 {
+        let coded_dc = |m: &MbInfo| m.chroma_dc_coded[c];
+        let a = cond_term(nb.left, intra, coded_dc);
+        let b = cond_term(nb.above, intra, coded_dc);
+        info.chroma_dc_coded[c] =
+            write_residual_block(cabac, BlockCat::ChromaDc, &res.chroma_dc[c], a + 2 * b);
+    }
+    if res.cbp_chroma != CBP_CHROMA_AC {
+        return;
+    }
+    for c in 0..2 {
+        let flag = |bits: u8, bx: usize, by: usize| (bits >> (by * 2 + bx)) & 1 != 0;
+        for blk in 0..4 {
+            let (bx, by) = (blk % 2, blk / 2);
+            let a = if bx > 0 {
+                usize::from(flag(info.chroma_ac_coded[c], 0, by))
+            } else {
+                cond_term(nb.left, intra, |m| flag(m.chroma_ac_coded[c], 1, by))
+            };
+            let b = if by > 0 {
+                usize::from(flag(info.chroma_ac_coded[c], bx, 0))
+            } else {
+                cond_term(nb.above, intra, |m| flag(m.chroma_ac_coded[c], bx, 1))
+            };
+            let block = &res.chroma_ac[c][blk];
+            let scan: [i32; 15] = core::array::from_fn(|i| block[ZIGZAG_4X4[i + 1]]);
+            if write_residual_block(cabac, BlockCat::ChromaAc, &scan, a + 2 * b) {
+                info.chroma_ac_coded[c] |= 1 << blk;
+            }
+        }
+    }
+}

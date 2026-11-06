@@ -70,17 +70,20 @@ HEVC_INTER_MATRIX=(
   "1920 1080 30 64 3 30"
 )
 
-# H.264: width height QP frames (16x16 macroblocks only; other sizes are
-# padded and cropped).
+# H.264: width height QP frames intra_period (16x16 macroblocks only; other
+# sizes are padded and cropped). The pattern scrolls by a non-integer number
+# of samples per frame, so P pictures use quarter-sample vectors, P_Skip,
+# I_16x16 macroblocks and references reaching outside the picture; the
+# deblocking filter is on.
 H264_MATRIX=(
-  "352 288 30 3"
-  "352 288 0 2"        # lowest QP: exercises Exp-Golomb-coded levels
-  "640 360 51 2"       # highest QP
-  "200 120 20 2"       # neither dimension a multiple of 16: cropping
-  "202 98 40 2"
-  "16 16 26 2"         # a single macroblock
-  "1280 720 34 2"
-  "1920 1080 28 1"     # 1080 is not a multiple of 16
+  "352 288 30 12 5"
+  "352 288 0 6 3"      # lowest QP: exercises Exp-Golomb-coded levels
+  "640 360 51 10 4"    # highest QP
+  "200 120 20 8 8"     # neither dimension a multiple of 16: cropping
+  "202 98 40 10 30"
+  "16 16 26 6 3"       # a single macroblock
+  "1280 720 34 6 30"
+  "1920 1080 28 4 2"   # 1080 is not a multiple of 16
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -165,12 +168,13 @@ for entry in "${HEVC_INTER_MATRIX[@]}"; do
 done
 
 for entry in "${H264_MATRIX[@]}"; do
-  read -r w h q frames <<<"$entry"
+  read -r w h q frames period <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.264 recon=$WORK/recon.yuv
-  ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=20:allf=t" \
+  ffmpeg -v error -y -f lavfi \
+    -i "testsrc2=s=${w}x${h}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
   "$NANOCODEC" encode --codec h264 --input "$src" --width "$w" --height "$h" --fps 30 \
-    --qp "$q" --frames "$frames" --output "$stream" --recon "$recon"
+    --qp "$q" --frames "$frames" --intra-period "$period" --output "$stream" --recon "$recon"
   # JM writes its log files into the working directory.
   (cd "$WORK" && "$ANCHORS/ldecod" -i "$stream" -o "$WORK/jm.yuv" >/dev/null)
   ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -f rawvideo \
@@ -181,7 +185,7 @@ for entry in "${H264_MATRIX[@]}"; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
-  printf 'h264 %-10s qp%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$(stat -c%s "$stream")" "$status"
+  printf 'h264 %-10s qp%-3s ip%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$period" "$(stat -c%s "$stream")" "$status"
 done
 
 if ((failures)); then

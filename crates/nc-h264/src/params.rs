@@ -16,6 +16,8 @@ const CHROMA_FORMAT_IDC_420: u32 = 1;
 /// `log2_max_frame_num_minus4`: `frame_num` is 4 bits.
 const LOG2_MAX_FRAME_NUM_MINUS4: u32 = 0;
 const FRAME_NUM_BITS: u32 = LOG2_MAX_FRAME_NUM_MINUS4 + 4;
+/// `MaxFrameNum` (eq. 7-10): `frame_num` counts modulo this.
+pub const MAX_FRAME_NUM: u32 = 1 << FRAME_NUM_BITS;
 /// `pic_order_cnt_type` 2: output order = decoding order, nothing in the
 /// slice header (valid because frames are never reordered).
 const PIC_ORDER_CNT_TYPE: u32 = 2;
@@ -23,9 +25,11 @@ const PIC_ORDER_CNT_TYPE: u32 = 2;
 const PIC_INIT_QP: i32 = 26;
 /// `slice_type` 7: I, and all slices of the picture are I (Table 7-6).
 const SLICE_TYPE_I_ALL: u32 = 7;
-/// `disable_deblocking_filter_idc` 1: the loop filter is off for this
-/// bring-up stage (it is optional in the decoding process, §8.7).
-const DISABLE_DEBLOCKING: u32 = 1;
+/// `slice_type` 5: P, and all slices of the picture are P (Table 7-6).
+const SLICE_TYPE_P_ALL: u32 = 5;
+/// `disable_deblocking_filter_idc` 0: the loop filter runs on every edge,
+/// including across slice boundaries (§8.7), with zero alpha/beta offsets.
+const DEBLOCKING_ON: u32 = 0;
 /// Chroma cropping unit for 4:2:0 progressive video (§7.4.2.1.1, eq. 7-19/7-20).
 const CROP_UNIT: usize = 2;
 
@@ -188,11 +192,43 @@ pub fn idr_slice_header(idr_pic_id: u32, slice_qp: u8) -> BitWriter {
     w.put_bit(false); // no_output_of_prior_pics_flag
     w.put_bit(false); // long_term_reference_flag
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
-    w.put_ue(DISABLE_DEBLOCKING);
+    write_deblocking_control(&mut w);
+    align_for_cabac(&mut w);
+    w
+}
+
+/// `slice_header()` of the single P slice of a reference picture predicted
+/// from the previous picture: one active reference (the PPS default), no
+/// list modification, sliding-window marking, `cabac_init_idc` 0.
+pub fn p_slice_header(frame_num: u32, slice_qp: u8) -> BitWriter {
+    debug_assert!(frame_num < MAX_FRAME_NUM);
+    let mut w = BitWriter::new();
+    w.put_ue(0); // first_mb_in_slice
+    w.put_ue(SLICE_TYPE_P_ALL);
+    w.put_ue(0); // pic_parameter_set_id
+    w.put_bits(frame_num, FRAME_NUM_BITS);
+    w.put_bit(false); // num_ref_idx_active_override_flag
+    w.put_bit(false); // ref_pic_list_modification_flag_l0 (§7.3.3.1)
+    w.put_bit(false); // adaptive_ref_pic_marking_mode_flag (§7.3.3.3)
+    w.put_ue(0); // cabac_init_idc
+    w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
+    write_deblocking_control(&mut w);
+    align_for_cabac(&mut w);
+    w
+}
+
+/// Deblocking control of the slice header (present because the PPS sets
+/// `deblocking_filter_control_present_flag`).
+fn write_deblocking_control(w: &mut BitWriter) {
+    w.put_ue(DEBLOCKING_ON); // disable_deblocking_filter_idc
+    w.put_se(0); // slice_alpha_c0_offset_div2
+    w.put_se(0); // slice_beta_offset_div2
+}
+
+fn align_for_cabac(w: &mut BitWriter) {
     while !w.is_byte_aligned() {
         w.put_bit(true); // cabac_alignment_one_bit
     }
-    w
 }
 
 #[cfg(test)]
