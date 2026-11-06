@@ -276,7 +276,14 @@ fn check_quantize(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut 
         format!("av1_quantize len={len} {q:?}")
     });
 
-    let levels: Vec<i32> = (0..len).map(|_| rng.below(16383) as i32 - 8191).collect();
+    // Mostly realistic levels, plus any i32 (the dequantiser masks the
+    // product, so it must be exact for every level).
+    let levels: Vec<i32> = (0..len)
+        .map(|_| match rng.below(8) {
+            0 => rng.next_u64() as i32,
+            _ => rng.below(16383) as i32 - 8191,
+        })
+        .collect();
     let run_dq = |dsp: &Dsp| {
         let mut out = vec![0i32; len];
         dsp.av1_dequantize(&levels, &q, &mut out);

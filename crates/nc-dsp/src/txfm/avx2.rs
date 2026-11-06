@@ -10,9 +10,7 @@ use core::arch::x86_64::{
     _mm256_sll_epi32, _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64, _mm256_storeu_si256,
 };
 
-use super::{
-    Av1Quantizer, Reciprocal, TxfmFns, dequantize_one, generic, quant_terms, quantize_one,
-};
+use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
 use crate::simd::avx2::{I32x4, I32x8};
 
 /// The AVX2 transform table.
@@ -103,10 +101,8 @@ fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
     nonzero
 }
 
+#[target_feature(enable = "avx2")]
 unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
-    // Dequantisation is a multiply, a mask and a clamp; the compiler
-    // vectorises the reference loop well, so it is shared.
-    for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
-        *dq = dequantize_one(level, i, q);
-    }
+    // SAFETY: AVX2 is enabled for this function.
+    unsafe { generic::dequantize::<I32x8>(levels, q, out) }
 }

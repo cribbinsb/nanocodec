@@ -10,9 +10,7 @@ use core::arch::wasm32::{
     u64x2_extmul_low_u32x4, u64x2_shr, v128_load, v128_store, v128_xor,
 };
 
-use super::{
-    Av1Quantizer, Reciprocal, TxfmFns, dequantize_one, generic, quant_terms, quantize_one,
-};
+use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
 use crate::simd::simd128::I32x4;
 
 /// The SIMD128 transform table.
@@ -94,9 +92,8 @@ fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
     nonzero
 }
 
+#[target_feature(enable = "simd128")]
 unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
-    // A multiply, a mask and a clamp: the compiler vectorises the reference.
-    for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
-        *dq = dequantize_one(level, i, q);
-    }
+    // SAFETY: SIMD128 is enabled for this function.
+    unsafe { generic::dequantize::<I32x4>(levels, q, out) }
 }

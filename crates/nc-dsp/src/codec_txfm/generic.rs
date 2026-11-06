@@ -206,16 +206,21 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 
 // ------------------------------------------------------------------ HEVC
 
-/// The odd outputs of an `N`-point HEVC forward DCT from the differences
-/// `o[i] = x[i] − x[N−1−i]`: `y[k] = Σ basis(k, i) · o[i]` for odd `k`.
+/// The odd outputs of an `N = 2H`-point HEVC forward DCT from the
+/// differences `o[i] = x[i] − x[N−1−i]`: `y[k] = Σ basis(k, i) · o[i]` for
+/// odd `k`. Plain constant-bound loops over arrays, which the compiler
+/// unrolls completely (iterator adaptors here were left as loops and cost
+/// a third of the 32-point transform).
 #[inline(always)]
-fn hevc_odd_forward<V: I32Lanes>(log2: u32, o: &[V], y: &mut [V]) {
-    let n = 1usize << log2;
-    for k in (1..n).step_by(2) {
-        let basis = &DCT32[k << (5 - log2)];
+fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V]) {
+    // Row `k` of the N-point matrix is row `k · 32 / N` of DCT32.
+    let row_step = DCT32.len() / (2 * H);
+    for j in 0..H {
+        let k = 2 * j + 1;
+        let basis = &DCT32[k * row_step];
         let mut acc = o[0].mul_scalar(basis[0].into());
-        for (i, &v) in o.iter().enumerate().take(n / 2).skip(1) {
-            acc = acc.add(v.mul_scalar(basis[i].into()));
+        for i in 1..H {
+            acc = acc.add(o[i].mul_scalar(basis[i].into()));
         }
         y[k] = acc;
     }
@@ -267,7 +272,7 @@ macro_rules! hevc_dct_level {
             for (j, &e) in even_out.iter().enumerate() {
                 y[2 * j] = e;
             }
-            hevc_odd_forward($log2, &odd, y);
+            hevc_odd_forward(&odd, y);
         }
 
         #[inline(always)]

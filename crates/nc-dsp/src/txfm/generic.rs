@@ -192,3 +192,57 @@ dct_2d!(forward_4, inverse_4, 4, fdct4, idct4, FORWARD_4, 0);
 dct_2d!(forward_8, inverse_8, 8, fdct8, idct8, FORWARD_8, 1);
 dct_2d!(forward_16, inverse_16, 16, fdct16, idct16, FORWARD_16, 2);
 dct_2d!(forward_32, inverse_32, 32, fdct32, idct32, FORWARD_32, 2);
+
+/// AV1 dequantisation (`dequantize_one`, AV1 §7.12.3) of `levels` into
+/// `out`, `V::LANES` AC levels at a time; coefficient 0 (the DC step) and a
+/// ragged tail use the reference.
+///
+/// Exact for every `i32` level: only the low 24 bits of `|level| · step`
+/// survive the mask, and those depend only on the low 32 bits of the
+/// operands, so a wrapping 32-bit multiply suffices (`|i32::MIN|` wraps to
+/// the same bits as its unsigned magnitude). The mask is a left shift by 8
+/// and a logical right shift by `8 + log_scale`.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs). `out.len() >= levels.len()`.
+#[inline(always)]
+pub(crate) unsafe fn dequantize<V: I32Lanes>(
+    levels: &[i32],
+    q: &super::Av1Quantizer,
+    out: &mut [i32],
+) {
+    /// Bits above the 24-bit dequantisation mask in a 32-bit lane.
+    const ABOVE_MASK: u32 = 32 - super::DEQUANT_MASK.count_ones();
+    let Some((&dc, ac)) = levels.split_first() else {
+        return;
+    };
+    out[0] = super::dequantize_one(dc, 0, q);
+    let step = V::splat(q.ac_step);
+    let (lo, hi) = (V::splat(i32::from(i16::MIN)), V::splat(i32::from(i16::MAX)));
+    let vector_len = ac.len() / V::LANES * V::LANES;
+    let out_ac = &mut out[1..=ac.len()];
+    for (src, dst) in ac[..vector_len]
+        .chunks_exact(V::LANES)
+        .zip(out_ac.chunks_exact_mut(V::LANES))
+    {
+        let level = V::load(src);
+        level
+            .abs()
+            .mul(step)
+            .shl(ABOVE_MASK)
+            .shr_logical(ABOVE_MASK + q.log_scale)
+            .with_sign_of(level)
+            .max(lo)
+            .min(hi)
+            .store(dst);
+    }
+    for (i, (&level, dq)) in ac
+        .iter()
+        .zip(out_ac.iter_mut())
+        .enumerate()
+        .skip(vector_len)
+    {
+        *dq = super::dequantize_one(level, i + 1, q);
+    }
+}
