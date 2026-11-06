@@ -157,10 +157,15 @@ impl<B: CodecBackend> Planner<'_, B> {
         let area = (node.size() * node.size()) as f32;
         let cap = self.backend.lambda() * DISTORTION_CAP_PER_LAMBDA * area;
         let measure = |mv| residual_stats(self.dsp, self.source, self.reference, node, mv);
-        let stats = LeafStats {
-            search: measure(search_vector(self.motion, node)),
-            zero: measure(Mv::ZERO),
+        let search_mv = search_vector(self.motion, node);
+        let search = measure(search_mv);
+        // A zero search vector (static content) is already measured.
+        let zero = if search_mv == Mv::ZERO {
+            search
+        } else {
+            measure(Mv::ZERO)
         };
+        let stats = LeafStats { search, zero };
         let distortion = [stats.search, stats.zero]
             .iter()
             .map(|&s| n_variance(s, node) as f32)
