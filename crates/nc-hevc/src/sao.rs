@@ -216,26 +216,33 @@ pub fn decide(
         for rx in 0..cols {
             let index = ry * cols + rx;
             let (reuse_luma, reuse_chroma) = reuse.map_or((None, None), |r| r[index]);
-            let (luma, luma_stats) = decide_component(
+            let luma_component = Component {
                 source,
                 deblocked,
-                &[PlaneIndex::Y],
-                (rx * ctb, ry * ctb, ctb),
+                planes: &[PlaneIndex::Y],
+                rect: (rx * ctb, ry * ctb, ctb),
+            };
+            let chroma_component = Component {
+                source,
+                deblocked,
+                planes: &[PlaneIndex::U, PlaneIndex::V],
+                rect: (rx * ctb / 2, ry * ctb / 2, ctb / 2),
+            };
+            let (luma, mut luma_stats) = decide_component(
+                &luma_component,
                 lambda,
                 reuse.map_or(Classes::Search, |_| Classes::reuse(reuse_luma)),
             );
-            let (chroma, chroma_stats) = decide_component(
-                source,
-                deblocked,
-                &[PlaneIndex::U, PlaneIndex::V],
-                (rx * ctb / 2, ry * ctb / 2, ctb / 2),
+            let (chroma, mut chroma_stats) = decide_component(
+                &chroma_component,
                 lambda,
                 reuse.map_or(Classes::Search, |_| Classes::reuse(reuse_chroma)),
             );
             let own = CtbSao { luma, chroma };
             // Cost of the CTB's own parameters vs copying a neighbour's.
-            let cost_of = |p: &CtbSao| -> f64 {
-                cost_with(p.luma, &luma_stats) + cost_with(p.chroma, &chroma_stats)
+            let mut cost_of = |p: &CtbSao| -> f64 {
+                cost_with(p.luma, &mut luma_stats, &luma_component)
+                    + cost_with(p.chroma, &mut chroma_stats, &chroma_component)
             };
             let own_bits = edge_bits_of(&own);
             let own_cost = cost_of(&own)
@@ -278,12 +285,43 @@ impl Classes {
     }
 }
 
-/// Per-class statistics of a component's planes (one or two).
-type ComponentStats = [[ClassStats; 2]; CLASSES];
+/// Per-class statistics of a component's planes (one or two); `None` for
+/// a class not evaluated (a reuse frame evaluates only the reused class).
+type ComponentStats = [Option<[ClassStats; 2]>; CLASSES];
 
-fn cost_with(p: Option<EdgeOffset>, stats: &ComponentStats) -> f64 {
+/// One component of one CTB: the planes and their CTB rectangle.
+struct Component<'a> {
+    source: &'a Picture,
+    deblocked: &'a Picture,
+    planes: &'a [PlaneIndex],
+    rect: (usize, usize, usize),
+}
+
+impl Component<'_> {
+    fn stats(&self, class: usize) -> [ClassStats; 2] {
+        let (cx, cy, ctb) = self.rect;
+        let mut out = [ClassStats::default(); 2];
+        for (o, &plane) in out.iter_mut().zip(self.planes) {
+            *o = stats(
+                self.source.plane(plane),
+                self.deblocked.plane(plane),
+                cx,
+                cy,
+                ctb,
+                class,
+            );
+        }
+        out
+    }
+}
+
+/// Squared-error change of applying `p` (a neighbour's parameters when
+/// costing a merge); statistics of a class not yet evaluated are gathered
+/// here, so a merge is never costed against missing statistics.
+fn cost_with(p: Option<EdgeOffset>, stats: &mut ComponentStats, component: &Component) -> f64 {
     p.map_or(0.0, |e| {
-        let s = &stats[usize::from(e.class)];
+        let class = usize::from(e.class);
+        let s = *stats[class].get_or_insert_with(|| component.stats(class));
         (s[0].delta_of(e.offsets[0]) + s[1].delta_of(e.offsets[1])) as f64
     })
 }
@@ -297,10 +335,7 @@ fn edge_bits_of(p: &CtbSao) -> f64 {
 /// The best edge offset (or off) for one component of one CTB, and the
 /// statistics of every class computed (for merge costing).
 fn decide_component(
-    source: &Picture,
-    deblocked: &Picture,
-    planes: &[PlaneIndex],
-    (cx, cy, ctb): (usize, usize, usize),
+    component: &Component,
     lambda: f64,
     classes: Classes,
 ) -> (Option<EdgeOffset>, ComponentStats) {
@@ -315,21 +350,14 @@ fn decide_component(
     for class in classes {
         let mut offsets = [[0i8; CATEGORIES]; 2];
         let mut delta = 0;
-        for (i, &plane) in planes.iter().enumerate() {
-            let s = stats(
-                source.plane(plane),
-                deblocked.plane(plane),
-                cx,
-                cy,
-                ctb,
-                class,
-            );
+        let s = component.stats(class);
+        for (i, s) in s.iter().enumerate().take(component.planes.len()) {
             let (o, d) = s.best_offsets();
             offsets[i] = o;
             delta += d;
-            all[class][i] = s;
         }
-        let bits = edge_bits(&offsets[..planes.len()], true);
+        all[class] = Some(s);
+        let bits = edge_bits(&offsets[..component.planes.len()], true);
         let cost = delta as f64 + lambda * bits;
         if cost < best.1 {
             best = (
