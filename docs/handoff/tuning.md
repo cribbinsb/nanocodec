@@ -58,7 +58,11 @@
   - The common thread is `planner.lambda_scale` ≈ 6.7–7.4 with `planner.split_rate_factor` ≈ 3.6, i.e. far fewer splits.
 - **Adopted:** p69 as the built-in preset `hevc-better` (`presets/hevc-better.toml`). The defaults are unchanged.
 - **Reference,** same VAL run: svtav1-m12 needs +8.3% bits vs HEVC defaults on PSNR-YUV and −6.8% on VMAF-NEG; openh264-baseline needs +92%.
-- **AV1 check** of p69's shared values (fastbd, quick clips, 150 frames, vs svtav1-m12): results in `~/nanocodec-data/tuning/av1-check-{default,p69}.txt`. Not adopted for AV1 unless they help there too.
+- **AV1 check** of p69's shared values (fastbd, quick clips, 150 frames, vs svtav1-m12; indicative only, the quick clips include a VAL clip):
+  - PSNR-YUV +17.7% → **+14.7%**;
+  - VMAF-NEG +6.0% → **+5.4%**.
+
+  So the same planner and decision values also help AV1, by about 3 points. Not adopted for AV1 yet; that needs an AV1 VAL run. Files: `~/nanocodec-data/tuning/av1-check-{default,p69}.txt`.
 
 ## H.264 joint search — study `h264-v1` (new protocol)
 
@@ -68,7 +72,13 @@
   - objectives: BD on PSNR-YUV and on VMAF-NEG (every 3rd frame) vs H.264 defaults, plus instructions per P frame (callgrind, crowd_mot17_09 + bodycam_bc1);
   - constraint: no class worse than +3% on either metric;
   - 8 workers; binary `targets/tuning/release/nanocodec` built at 9d1e330 plus the H264Params commit.
-- **Started 21:09** on 2026-11-06; about 2–3 minutes per trial, 8 in parallel.
+- **State when the session ended (2026-11-06 ~21:20):** stopped on the coordinator's order before any trial completed.
+  - The anchor (defaults) was measured and cached in `~/nanocodec-data/tuning/h264-v1.anchor.json`: **64.2M instructions per P frame**.
+  - The study holds 8 trials stuck in RUNNING (killed mid-trial). Optuna won't resume them.
+- **To resume cleanly:** delete `~/nanocodec-data/tuning/h264-v1.sqlite` (keep the `.anchor.json`) and rerun the search command below. It recreates the study and reuses the cached anchor.
+  - The anchor is only valid for the exact binary it was measured with: `~/nanocodec-data/targets/tuning/release/nanocodec`, built from 9d1e330 plus the H264Params commit (dbd4d8d content).
+  - If that binary has been rebuilt from a newer tip, delete the `.anchor.json` too, and use a new study name.
+- About 2–3 minutes per trial, 8 in parallel, so 100 trials take about 35–40 minutes.
 - **Resume or inspect** (from `eval/`), using the same command to continue an unfinished study:
 
   ```sh
