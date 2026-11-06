@@ -17,6 +17,8 @@ use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan};
 pub const SIGN_HIDING_THRESHOLD: usize = 3;
 /// At most this many `coeff_abs_level_greater1_flag`s per sub-block.
 const MAX_GREATER1_FLAGS: usize = 8;
+/// 4x4 sub-blocks in the largest (32x32) transform block.
+const MAX_SUB_BLOCKS: usize = 64;
 /// Largest Rice parameter for `coeff_abs_level_remaining` (HEVC §9.3.3.11).
 const MAX_RICE_PARAM: u32 = 4;
 /// Prefix length below which `coeff_abs_level_remaining` is plain Rice
@@ -49,7 +51,7 @@ pub fn write_residual(
     let sub_side = size >> SUB_BLOCK_LOG2;
 
     // Coded flags of each 4x4 sub-block, raster order of sub-blocks.
-    let mut coded = vec![false; sub_side * sub_side];
+    let mut coded = [false; MAX_SUB_BLOCKS];
     for (i, &(xs, ys)) in scan.sub_blocks.iter().enumerate() {
         let span = &scan.positions[i * SUB_BLOCK_COEFFS..(i + 1) * SUB_BLOCK_COEFFS];
         coded[ys * sub_side + xs] = span.iter().any(|&p| levels[p] != 0);
@@ -69,14 +71,16 @@ pub fn write_residual(
     for i in (0..=last_sub_block).rev() {
         let (xs, ys) = scan.sub_blocks[i];
         let first = i * SUB_BLOCK_COEFFS;
-        let mut magnitudes: Vec<u32> = Vec::with_capacity(SUB_BLOCK_COEFFS);
+        let mut magnitudes = [0u32; SUB_BLOCK_COEFFS];
+        let mut count = 0;
         let mut signs = 0u32;
         // Scan positions of the sub-block's last and first non-zero levels.
         let (mut last_nz, mut first_nz) = (None, 0);
 
         if scan_pos == last_scan_pos as isize {
             let l = levels[last_pos];
-            magnitudes.push(l.unsigned_abs());
+            magnitudes[0] = l.unsigned_abs();
+            count = 1;
             signs = u32::from(l < 0);
             (last_nz, first_nz) = (Some(last_scan_pos), last_scan_pos);
             scan_pos -= 1;
@@ -105,14 +109,15 @@ pub fn write_residual(
                 let level = levels[p];
                 // The DC of a coded, non-first sub-block is inferred to be
                 // significant if nothing else in it was (HEVC §7.4.9.11).
-                let inferred = scan_pos as usize == first && i > 0 && magnitudes.is_empty();
+                let inferred = scan_pos as usize == first && i > 0 && count == 0;
                 if !inferred {
                     let sig_ctx = sig_ctx_inc(pattern, p % size, p / size, log2, luma);
                     let base = if luma { 0 } else { SIG_CHROMA_OFFSET };
                     w.encode_bin(&mut ctx.sig_coeff_flag[base + sig_ctx], level != 0);
                 }
                 if level != 0 {
-                    magnitudes.push(level.unsigned_abs());
+                    magnitudes[count] = level.unsigned_abs();
+                    count += 1;
                     signs = (signs << 1) | u32::from(level < 0);
                     last_nz.get_or_insert(scan_pos as usize);
                     first_nz = scan_pos as usize;
@@ -131,14 +136,14 @@ pub fn write_residual(
         // SIGN_HIDING_THRESHOLD positions (§7.3.8.11 signHidden).
         let hidden = sign_hiding && last_nz - first_nz > SIGN_HIDING_THRESHOLD;
         let (signs, sign_count) = if hidden {
-            (signs >> 1, magnitudes.len() - 1)
+            (signs >> 1, count - 1)
         } else {
-            (signs, magnitudes.len())
+            (signs, count)
         };
         write_levels(
             w,
             ctx,
-            &magnitudes,
+            &magnitudes[..count],
             (signs, sign_count as u32),
             i,
             luma,

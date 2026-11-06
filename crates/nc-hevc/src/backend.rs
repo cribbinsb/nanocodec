@@ -17,6 +17,8 @@
 //! deblocking filter and SAO run, and then the slice data is entropy coded
 //! with each CTU's SAO parameters in front of it.
 
+use std::cell::RefCell;
+
 use nc_common::{BitWriter, Picture, PlaneIndex, nal};
 use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
@@ -113,6 +115,31 @@ pub struct HevcBackend {
     dsp: Dsp,
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
+    /// Transform-block scratch (allocated once; only the `n * n` prefix a
+    /// block uses is touched, so no per-block clearing of 32x32 buffers).
+    scratch: RefCell<Scratch>,
+}
+
+/// Working buffers of [`HevcBackend::code_residual`].
+#[derive(Debug)]
+struct Scratch {
+    residual: Box<[i16; MAX_COEFFS]>,
+    levels: Box<[i32; MAX_COEFFS]>,
+    coeffs: Box<[i32; MAX_COEFFS]>,
+    scaled: Box<[i32; MAX_COEFFS]>,
+    decoded: Box<[i32; MAX_COEFFS]>,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            residual: Box::new([0; MAX_COEFFS]),
+            levels: Box::new([0; MAX_COEFFS]),
+            coeffs: Box::new([0; MAX_COEFFS]),
+            scaled: Box::new([0; MAX_COEFFS]),
+            decoded: Box::new([0; MAX_COEFFS]),
+        }
+    }
 }
 
 impl CodecBackend for HevcBackend {
@@ -156,6 +183,7 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
                 vec![0; CTU_SAMPLES / 4],
             ],
+            scratch: RefCell::default(),
         })
     }
 
@@ -477,7 +505,14 @@ impl HevcBackend {
         };
         let pred_row = |row: usize| &pred[row * pred_stride..row * pred_stride + n];
         let src = source.plane(plane).view();
-        let mut residual = [0i16; MAX_COEFFS];
+        let mut scratch = self.scratch.borrow_mut();
+        let Scratch {
+            residual,
+            levels,
+            coeffs,
+            scaled,
+            decoded,
+        } = &mut *scratch;
         for row in 0..n {
             let src_row = &src.row(y + row)[x..x + n];
             for ((r, &s), &p) in residual[row * n..(row + 1) * n]
@@ -492,7 +527,6 @@ impl HevcBackend {
         // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
         let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
         let quantizer = HevcQuantizer::new(qp as u8, log2, intra);
-        let mut levels = [0i32; MAX_COEFFS];
         let levels = &mut levels[..n * n];
         // Skip the transform when no coefficient could survive quantisation
         // (a provable bound, so the output is identical; it saves most of
@@ -500,21 +534,20 @@ impl HevcBackend {
         let abs_sum: u64 = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
         if forward_bound(log2, abs_sum) > largest_zero_coefficient(qp, log2, intra) {
             self.dsp.hevc_forward(transform, residual, n, levels);
-            let mut coeffs = [0i32; MAX_COEFFS];
             coeffs[..n * n].copy_from_slice(levels);
             self.dsp.hevc_quantize(levels, &quantizer);
             if SIGN_DATA_HIDING {
                 hide_signs(&coeffs[..n * n], levels, self.scans.get(log2), qp, intra);
             }
+        } else {
+            levels.fill(0);
         }
         let coded = levels.iter().any(|&l| l != 0);
 
         let mut out = recon.plane_mut(plane).view_mut();
         if coded {
-            let mut scaled = [0i32; MAX_COEFFS];
             self.dsp
                 .hevc_dequantize(levels, &quantizer, &mut scaled[..n * n]);
-            let mut decoded = [0i32; MAX_COEFFS];
             self.dsp
                 .hevc_inverse(transform, &scaled[..n * n], &mut decoded[..n * n]);
             for row in 0..n {
