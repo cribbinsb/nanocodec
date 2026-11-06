@@ -239,3 +239,14 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   Priority after search/VAL: validate this small exact change before CfL.
 - CfL prototype's own docs/handoff/cfl-experiment.md has implementation and
   validation checklist. No prototype has been landed or measured.
+
+### Additional exact planner bound prepared (23:33 UTC)
+
+- overnight-reuse now also stops intra/inter child planning once accumulated
+  split cost already loses to an allowed parent, using the identical biased
+  comparison/tie rule as the final decision. Remaining distortion and syntax
+  costs are nonnegative, so this cannot change the chosen partition/cost.
+  Current planner evaluates all children even after that bound is established.
+  **Uncompiled/unmeasured, not landed.** Test independently from stats reuse
+  to attribute instruction savings, then combined byte parity/conformance.
+  Both changes default-exact; no new quality heuristic or parameter intended.
