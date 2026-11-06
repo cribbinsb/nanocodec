@@ -73,6 +73,10 @@ fn basis(log2: u8, k: usize, n: usize) -> i32 {
     i32::from(DCT32[k << (MAX_LOG2 - log2)][n])
 }
 
+/// Side of the largest transform.
+pub const MAX_SIZE: usize = 1 << MAX_LOG2;
+/// Coefficients of the largest transform.
+pub const MAX_COEFFS: usize = MAX_SIZE * MAX_SIZE;
 /// Half the largest transform: the size of the butterflies' scratch arrays.
 const HALF_MAX: usize = 1 << (MAX_LOG2 - 1);
 
@@ -155,14 +159,15 @@ pub fn forward(log2: u8, residual: &[i16], coeffs: &mut [i32]) {
     let n = 1usize << log2;
     let shift1 = u32::from(log2) + BIT_DEPTH - 9;
     let shift2 = u32::from(log2) + 6;
-    let mut tmp = vec![0i64; n * n];
-    let mut line = vec![0i64; n];
-    let mut out = vec![0i64; n];
+    // Stack scratch: no allocation per transform.
+    let mut tmp = [0i64; MAX_COEFFS];
+    let (mut line, mut out) = ([0i64; MAX_SIZE], [0i64; MAX_SIZE]);
+    let (line, out) = (&mut line[..n], &mut out[..n]);
     for y in 0..n {
         for (l, &r) in line.iter_mut().zip(&residual[y * n..(y + 1) * n]) {
             *l = i64::from(r);
         }
-        forward_1d(&line, &mut out);
+        forward_1d(line, out);
         for (k, &v) in out.iter().enumerate() {
             tmp[y * n + k] = i64::from(round_shift_i64(v, shift1));
         }
@@ -171,7 +176,7 @@ pub fn forward(log2: u8, residual: &[i16], coeffs: &mut [i32]) {
         for (y, l) in line.iter_mut().enumerate() {
             *l = tmp[y * n + x];
         }
-        forward_1d(&line, &mut out);
+        forward_1d(line, out);
         for (k, &v) in out.iter().enumerate() {
             coeffs[k * n + x] = round_shift_i64(v, shift2).clamp(COEFF_MIN, COEFF_MAX);
         }
@@ -182,15 +187,15 @@ pub fn forward(log2: u8, residual: &[i16], coeffs: &mut [i32]) {
 /// (row-major, `d[y * n + x]`), producing the residual.
 pub fn inverse(log2: u8, d: &[i32], residual: &mut [i32]) {
     let n = 1usize << log2;
-    let mut line = vec![0i64; n];
-    let mut out = vec![0i64; n];
+    let (mut line, mut out) = ([0i64; MAX_SIZE], [0i64; MAX_SIZE]);
+    let (line, out) = (&mut line[..n], &mut out[..n]);
     // Stage 1: each column (fixed x) is inverse transformed, then clipped.
-    let mut g = vec![0i32; n * n];
+    let mut g = [0i32; MAX_COEFFS];
     for x in 0..n {
         for (k, l) in line.iter_mut().enumerate() {
             *l = i64::from(d[k * n + x]);
         }
-        inverse_1d(&line, &mut out);
+        inverse_1d(line, out);
         for (y, &v) in out.iter().enumerate() {
             g[y * n + x] = round_shift_i64(v, INV_SHIFT_1).clamp(COEFF_MIN, COEFF_MAX);
         }
@@ -200,8 +205,8 @@ pub fn inverse(log2: u8, d: &[i32], residual: &mut [i32]) {
         for (l, &v) in line.iter_mut().zip(&g[y * n..(y + 1) * n]) {
             *l = i64::from(v);
         }
-        inverse_1d(&line, &mut out);
-        for (r, &v) in residual[y * n..(y + 1) * n].iter_mut().zip(&out) {
+        inverse_1d(line, out);
+        for (r, &v) in residual[y * n..(y + 1) * n].iter_mut().zip(out.iter()) {
             *r = round_shift_i64(v, INV_SHIFT_2);
         }
     }

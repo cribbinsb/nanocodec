@@ -34,8 +34,10 @@ use crate::predict::predict_dc;
 use crate::quant::{chroma_qp, dequantize, largest_zero_coefficient, quantize};
 use crate::residual::write_residual;
 use crate::scan::Scans;
-use crate::transform::{forward, forward_bound, inverse};
+use crate::transform::{MAX_COEFFS, forward, forward_bound, inverse};
 
+/// Luma samples of the largest CU (the CTU).
+const CTU_SAMPLES: usize = 1 << (2 * LOG2_CTB);
 /// Largest leaf CU: the CTU.
 const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 /// QP range of 8-bit HEVC.
@@ -121,6 +123,8 @@ pub struct HevcBackend {
     current: Option<Predictors>,
     /// Pixel kernels (motion compensation), chosen for this CPU.
     dsp: Dsp,
+    /// Inter prediction of the current CU, per plane (allocated once).
+    inter_pred: [Vec<u8>; 3],
 }
 
 impl CodecBackend for HevcBackend {
@@ -157,6 +161,11 @@ impl CodecBackend for HevcBackend {
             ctus_started: 0,
             current: None,
             dsp: Dsp::new(),
+            inter_pred: [
+                vec![0; CTU_SAMPLES],
+                vec![0; CTU_SAMPLES / 4],
+                vec![0; CTU_SAMPLES / 4],
+            ],
         })
     }
 
@@ -340,7 +349,7 @@ impl HevcBackend {
             .map(|(x, y, log2)| {
                 let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
                     let (px, py, n) = plane_rect(plane, x, y, log2);
-                    let mut pred = vec![0u8; n * n];
+                    let mut pred = [0u8; MAX_COEFFS];
                     predict_dc(
                         recon.plane(plane),
                         px,
@@ -349,7 +358,7 @@ impl HevcBackend {
                         plane == PlaneIndex::Y,
                         &mut pred,
                     );
-                    self.code_residual(plane, px, py, n, &pred, source, recon, true)
+                    self.code_residual(plane, px, py, n, (&pred, n), source, recon, true)
                 });
                 TransformUnit {
                     x,
@@ -401,14 +410,17 @@ impl HevcBackend {
             .current
             .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
             .unwrap_or_else(|| self.predictors(block));
-        let prediction = predict_cu(&self.dsp, block, mv, reference);
+        predict_cu(&self.dsp, block, mv, reference, &mut self.inter_pred);
         let tus: Vec<TransformUnit> = transform_units(block)
             .into_iter()
             .map(|(x, y, log2)| {
                 let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
                     let (px, py, size) = plane_rect(plane, x, y, log2);
-                    let pred = prediction.window(block, plane, px, py, size);
-                    self.code_residual(plane, px, py, size, &pred, source, recon, false)
+                    // The transform unit's part of the CU prediction.
+                    let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+                    let start = (py - cu_y) * cu_n + px - cu_x;
+                    let pred = &self.inter_pred[plane as usize][start..];
+                    self.code_residual(plane, px, py, size, (pred, cu_n), source, recon, false)
                 });
                 TransformUnit {
                     x,
@@ -463,14 +475,16 @@ impl HevcBackend {
     }
 
     /// Transform, quantise and reconstruct one plane of a transform block
-    /// whose prediction is `pred`.
+    /// whose prediction is `pred` (samples, row stride). Scratch lives on the
+    /// stack; only a coded block's levels are kept (on the heap) for the
+    /// syntax writer.
     fn code_residual(
         &self,
         plane: PlaneIndex,
         x: usize,
         y: usize,
         n: usize,
-        pred: &[u8],
+        (pred, pred_stride): (&[u8], usize),
         source: &Picture,
         recon: &mut Picture,
         intra: bool,
@@ -481,42 +495,52 @@ impl HevcBackend {
         } else {
             chroma_qp(self.qp)
         };
+        let pred_row = |row: usize| &pred[row * pred_stride..row * pred_stride + n];
         let src = source.plane(plane).view();
-        let residual: Vec<i16> = (0..n * n)
-            .map(|i| i16::from(src.row(y + i / n)[x + i % n]) - i16::from(pred[i]))
-            .collect();
-        let mut levels = vec![0i32; n * n];
+        let mut residual = [0i16; MAX_COEFFS];
+        for row in 0..n {
+            let src_row = &src.row(y + row)[x..x + n];
+            for ((r, &s), &p) in residual[row * n..(row + 1) * n]
+                .iter_mut()
+                .zip(src_row)
+                .zip(pred_row(row))
+            {
+                *r = i16::from(s) - i16::from(p);
+            }
+        }
+        let residual = &residual[..n * n];
+        let mut levels = [0i32; MAX_COEFFS];
+        let levels = &mut levels[..n * n];
         // Skip the transform when no coefficient could survive quantisation
         // (a provable bound, so the output is identical; it saves most of
         // the transform work on well-predicted inter blocks).
         let abs_sum: u64 = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
         if forward_bound(log2, abs_sum) > largest_zero_coefficient(qp, log2, intra) {
-            forward(log2, &residual, &mut levels);
-            quantize(&mut levels, qp, log2, intra);
+            forward(log2, residual, levels);
+            quantize(levels, qp, log2, intra);
         }
         let coded = levels.iter().any(|&l| l != 0);
 
         let mut out = recon.plane_mut(plane).view_mut();
         if coded {
-            let mut scaled = vec![0i32; n * n];
-            dequantize(&levels, qp, log2, &mut scaled);
-            let mut decoded = vec![0i32; n * n];
-            inverse(log2, &scaled, &mut decoded);
+            let mut scaled = [0i32; MAX_COEFFS];
+            dequantize(levels, qp, log2, &mut scaled[..n * n]);
+            let mut decoded = [0i32; MAX_COEFFS];
+            inverse(log2, &scaled[..n * n], &mut decoded[..n * n]);
             for row in 0..n {
                 let dst = &mut out.row_mut(y + row)[x..x + n];
-                let span = row * n..(row + 1) * n;
-                for ((d, &p), &r) in dst.iter_mut().zip(&pred[span.clone()]).zip(&decoded[span]) {
+                for ((d, &p), &r) in dst.iter_mut().zip(pred_row(row)).zip(&decoded[row * n..]) {
                     *d = (i32::from(p) + r).clamp(0, 255) as u8;
                 }
             }
         } else {
             for row in 0..n {
-                out.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
+                out.row_mut(y + row)[x..x + n].copy_from_slice(pred_row(row));
             }
         }
         PlaneResidual {
             log2,
-            levels,
+            levels: if coded { levels.to_vec() } else { Vec::new() },
             coded,
         }
     }
@@ -705,34 +729,29 @@ fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
         + component(i32::from(mv.y) - i32::from(pred.y))) as f32
 }
 
-/// Motion-compensated prediction of a whole CU, per plane (row-major).
-struct CuPrediction {
-    planes: [Vec<u8>; 3],
-}
-
-impl CuPrediction {
-    /// The `size`-square part of the prediction at plane position `(x, y)`.
-    fn window(&self, block: &Block, plane: PlaneIndex, x: usize, y: usize, size: usize) -> Vec<u8> {
-        let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
-        let pred = &self.planes[plane as usize];
-        (0..size * size)
-            .map(|i| pred[(y - cu_y + i / size) * cu_n + x - cu_x + i % size])
-            .collect()
-    }
-}
-
-/// Predict all three planes of `block` from `reference` with `mv`.
-fn predict_cu(dsp: &Dsp, block: &Block, mv: Mv, reference: &Picture) -> CuPrediction {
-    let planes = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
+/// Motion-compensated prediction of all three planes of `block` from
+/// `reference` with `mv`, into `planes` (row-major, one per plane, each at
+/// least the CU's size; reused across CUs).
+fn predict_cu(dsp: &Dsp, block: &Block, mv: Mv, reference: &Picture, planes: &mut [Vec<u8>; 3]) {
+    for (plane, pred) in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
+        .into_iter()
+        .zip(planes)
+    {
         let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
-        let mut pred = vec![0u8; n * n];
         let predict = if plane == PlaneIndex::Y {
             predict_luma
         } else {
             predict_chroma
         };
-        predict(dsp, reference.plane(plane), x, y, n, n, mv, &mut pred);
-        pred
-    });
-    CuPrediction { planes }
+        predict(
+            dsp,
+            reference.plane(plane),
+            x,
+            y,
+            n,
+            n,
+            mv,
+            &mut pred[..n * n],
+        );
+    }
 }
