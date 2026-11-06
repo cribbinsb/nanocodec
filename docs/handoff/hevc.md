@@ -1,11 +1,12 @@
 # HEVC handoff (nc-hevc)
 
-Last updated 2026-11-06, branch tip `89d325d` (HEVC work up to `0d9c7a9`).
+Last updated 2026-11-06 ~18:15, HEVC work up to `d0f98c8` (angular intra).
 
 ## Where things are
 
-- **Worktree:** `/home/mark/nanocodec-data/work/hevc-wt3` (detached; rebase on
+- **Worktree:** `/home/mark/nanocodec-data/worktrees/hevc-r2` (detached; rebase on
   `phase0-harness`, land with `git update-ref refs/heads/phase0-harness <new> <old>`).
+  The old `work/hevc-wt3` is removed.
 - **Builds:**
   - `CARGO_TARGET_DIR=/home/mark/nanocodec-data/targets/hevc` is the measured binary
     (`NC_NANOCODEC_BIN=.../targets/hevc/release`).
@@ -21,7 +22,9 @@ Last updated 2026-11-06, branch tip `89d325d` (HEVC work up to `0d9c7a9`).
   - Main 8-bit 4:2:0, CTU 64, CU 8..64 (2Nx2N), TU = CU (64 split to 32).
   - IDR_W_RADL + TRAIL_R P slices, one reference (POC-1), RPS in the SPS.
   - Merge (2 candidates) / skip / AMVP, TMVP, quarter-pel MC via `Dsp::predict`.
-  - DC intra only.
+  - Intra: planar/DC/angular luma chosen per CU by SATD + √λ·bits (planar, DC,
+    every 4th angle and the MPMs, then ±2/±1 around the best angle; about 16
+    predictions); chroma DM; MPM/rem coding; mode-dependent scans for 4x4/8x8.
   - Deblocking and SAO edge offset; sign data hiding.
 - **Entropy coding:**
   - Deferred: the backend records `Item`s and `end_frame` codes the slice after
@@ -33,7 +36,27 @@ Last updated 2026-11-06, branch tip `89d325d` (HEVC work up to `0d9c7a9`).
 
 ## Numbers
 
-**BD-rate**, full quick suite, PSNR-YUV, at `baeb4ec` (SAO fix, before the
+**Current (`d0f98c8`, full quick suite, 2026-11-06 18:10):**
+
+| Intra period | vs openh264-baseline PSNR | vs svtav1-m12 PSNR | VMAF-NEG | XPSNR-Y |
+|---|---|---|---|---|
+| 10 s | −38.3% | **−1.2%** | +19.5% | −7.2% |
+| 2 s | −44.0% | **+2.6%** | +8.1% | −5.8% |
+
+Per class vs svtav1-m12, PSNR-YUV (bodycam / crowd / lowlight / pan / static):
+10 s: −0.1 / −4.5 / +20.1 / −1.5 / −20.2; 2 s: +3.8 / −4.2 / +11.8 / −0.0 / +1.5.
+Angular intra moved 2 s from +10.4% to +2.6% (VMAF-NEG +16.5% → +8.1%) and
+10 s from +0.7% to −1.2% (measured against the tip just before it).
+
+**Speed (`d0f98c8`):**
+- callgrind, crowd 720p 20 frames QP 36, IP 300: 134M instructions/frame (tip before: 127M;
+  angular search first cost 153M, then made cheaper). Key frame alone: DC-only 252M → angular 414M.
+- Wall, PC core 6, 3 runs, ~400 kbps, machine at load ~6 (rough): bodycam 9.04 ms (2.34×
+  openh264-baseline's 3.87, SVT M12 4.01); crowd 7.11 ms (3.28× openh264's 2.16, SVT 3.17).
+- Flat profile per P frame: forward transforms ~17M (fdct32 ~11M), SAO ~12M, engine measurer
+  ~13M, residual writing ~10M, analysis ~10M, deblock ~7M.
+
+**Earlier (for history)** — **BD-rate**, full quick suite, PSNR-YUV, at `baeb4ec` (SAO fix, before the
 adaptive key offset):
 
 | Intra period | vs openh264-baseline | vs svtav1-m12 | vs svtav1-m12, XPSNR-Y | vs svtav1-m12, VMAF-NEG |
@@ -106,13 +129,16 @@ intra and inter matrices).
 
 ## Next steps
 
-1. Full quick-suite sweep at the current tip (10 s and 2 s) to refresh the numbers above.
-2. Low-light (+18–20%) and bodycam VMAF-NEG: no intra modes beyond DC, no
-   AMVP/merge search beyond the engine's vector, no RDOQ. Intra angular modes are the
-   obvious compression item for key frames.
-3. Speed: per-block allocations (the TU `levels` Vec and the CU `tus` Vec), and a
-   table-driven sig-ctx in `residual.rs`. Transform kernels (`hevc_fdct32`) are with the
-   speed agent; SAO stats and deblock are with the loop-filter agent.
+1. **Low-light** (+12–20% vs SVT) and **bodycam VMAF-NEG** (+33–50%): AMVP/merge search beyond
+   the engine's vector, RDOQ-lite, chroma-specific handling; check per-frame data first.
+2. **Speed (~2.3–3.3× openh264):**
+   - about 60% of forward transforms quantise to all zero; a cheap accurate predictor (e.g.
+     from the engine's residual variance per TU) is the biggest nc-hevc lever;
+   - SAO statistics (~12M/frame; loop-filter handoff has an 8-bit-lane plan);
+   - the shared half-pel planes / measurer work is the engine owner's.
+3. Intra search cost on key frames (414M): fewer rough modes (e.g. step 8 + MPM) — measure BD.
+4. Table-driven sig-ctx was judged not worth it: the per-coefficient context match costs about
+   as much as building a per-sub-block table (≤16 visits per coded sub-block either way).
 
 ## Gotchas
 
