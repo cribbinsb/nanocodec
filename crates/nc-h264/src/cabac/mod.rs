@@ -1,14 +1,25 @@
 //! The CABAC arithmetic encoder and its context variables (H.264 §9.3).
 //!
-//! The encoder follows the flowcharts of §9.3.4.2–9.3.4.5 literally:
-//! `codILow` is a 10-bit register, `codIRange` starts at 510, carries are
-//! resolved through `bitsOutstanding`, and the very first output bit is
-//! suppressed (`firstBitFlag`). Its output is appended to a [`BitWriter`]
-//! that already holds the slice header and `cabac_alignment_one_bit`s.
+//! The engine is the byte-oriented form of §9.3.4 used by x264 and
+//! openh264: `low` keeps the spec's 10-bit `codILow` in its low bits with
+//! the not yet written code bits above it, renormalisation shifts by a
+//! table-free leading-zero count instead of looping bit by bit, and whole
+//! bytes are written once 8 code bits are final. A carry out of `low` is
+//! added to the last written byte; runs of `0xff` bytes that a carry could
+//! still change are held back (`outstanding`), which is what the spec's
+//! `bitsOutstanding` does bit by bit. The output is bit-identical to the
+//! literal flowcharts, which `reference.rs` keeps for the fuzz test below.
+//! It is appended to a [`BitWriter`] that already holds the slice header and
+//! `cabac_alignment_one_bit`s.
 
 use nc_common::BitWriter;
 
 use crate::tables::{CABAC_INIT_MN, CONTEXT_COUNT, RANGE_TAB_LPS, TRANS_IDX};
+
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod tests;
 
 /// Which `(m, n)` column of [`CABAC_INIT_MN`] initialises the contexts
 /// (H.264 §9.3.1.1): I slices have their own; P slices use `cabac_init_idc`.
@@ -30,21 +41,23 @@ impl SliceKind {
 }
 
 /// `codIRange` below this value triggers renormalisation (§9.3.4.3).
-const RENORM_THRESHOLD: u32 = 256;
+pub(crate) const RENORM_THRESHOLD: u32 = 256;
 /// The two halves of the 10-bit `codILow` register.
-const QUARTER: u32 = 256;
-const HALF: u32 = 512;
+#[cfg(test)]
+pub(crate) const QUARTER: u32 = 256;
+#[cfg(test)]
+pub(crate) const HALF: u32 = 512;
 
 /// One context variable: probability state and most probable symbol.
 #[derive(Debug, Clone, Copy, Default)]
-struct Context {
+pub(crate) struct Context {
     p_state_idx: u8,
     val_mps: bool,
 }
 
 impl Context {
     /// Initialisation from `(m, n)` at `SliceQPY` (H.264 §9.3.1.1, eq. 9-5).
-    fn init(m: i8, n: i8, slice_qp: u8) -> Self {
+    pub(crate) fn init(m: i8, n: i8, slice_qp: u8) -> Self {
         let qp = i32::from(slice_qp.min(51));
         let pre_ctx_state = (((i32::from(m) * qp) >> 4) + i32::from(n)).clamp(1, 126);
         if pre_ctx_state <= 63 {
@@ -61,14 +74,25 @@ impl Context {
     }
 }
 
+/// Bits of `low` below the code bits: the spec's 10-bit `codILow`.
+const LOW_BITS: i32 = 10;
+
 /// A CABAC encoding engine for one slice.
 #[derive(Debug)]
 pub struct CabacEncoder {
     contexts: [Context; CONTEXT_COUNT],
+    /// The spec's `codILow` in bits 9..0, preceded by `queue + 8` code
+    /// bits that are not written yet (plus a possible carry above them).
     low: u32,
     range: u32,
-    first_bit: bool,
-    bits_outstanding: u32,
+    /// Code bits waiting in `low`, minus 8: a byte is written when it
+    /// reaches 0. Starts at -9, which drops the spec's suppressed first bit.
+    queue: i32,
+    /// `0xff` bytes held back until it is known whether a carry turns them
+    /// into `0x00`s (and increments the byte before them).
+    outstanding: u32,
+    /// Slice data bytes written so far.
+    bytes: Vec<u8>,
     out: BitWriter,
 }
 
@@ -91,46 +115,56 @@ impl CabacEncoder {
             contexts,
             low: 0,
             range: 510,
-            first_bit: true,
-            bits_outstanding: 0,
+            queue: -9,
+            outstanding: 0,
+            bytes: Vec::with_capacity(4096),
             out,
         }
     }
 
     /// `EncodeDecision` (§9.3.4.2) of `bin` with context `ctx_idx`.
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
     pub fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
         let ctx = &mut self.contexts[ctx_idx];
+        let state = usize::from(ctx.p_state_idx);
         let q_range_idx = ((self.range >> 6) & 3) as usize;
-        let range_lps = u32::from(RANGE_TAB_LPS[usize::from(ctx.p_state_idx)][q_range_idx]);
+        let range_lps = u32::from(RANGE_TAB_LPS[state][q_range_idx]);
         self.range -= range_lps;
-        let (trans_lps, trans_mps) = TRANS_IDX[usize::from(ctx.p_state_idx)];
+        let (trans_lps, trans_mps) = TRANS_IDX[state];
         if bin == ctx.val_mps {
             ctx.p_state_idx = trans_mps;
         } else {
             self.low += self.range;
             self.range = range_lps;
-            if ctx.p_state_idx == 0 {
+            if state == 0 {
                 ctx.val_mps = !ctx.val_mps;
             }
             ctx.p_state_idx = trans_lps;
         }
-        self.renormalize();
+        // Most MPS bins leave the range at 256 or above: no renormalisation.
+        if self.range < RENORM_THRESHOLD {
+            self.renormalize();
+        }
     }
 
     /// `EncodeBypass` (§9.3.4.4) of `bin`.
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
     pub fn encode_bypass(&mut self, bin: bool) {
         self.low <<= 1;
         if bin {
             self.low += self.range;
         }
-        if self.low >= 2 * HALF {
-            self.put_bit(true);
-            self.low -= 2 * HALF;
-        } else if self.low < HALF {
-            self.put_bit(false);
-        } else {
-            self.low -= HALF;
-            self.bits_outstanding += 1;
+        self.queue += 1;
+        if self.queue >= 0 {
+            self.put_byte();
         }
     }
 
@@ -150,75 +184,83 @@ impl CabacEncoder {
     /// End the slice data: byte-align with zero bits (the stop bit was
     /// written by the final `encode_terminate(true)`) and return the RBSP.
     pub fn finish(mut self) -> Vec<u8> {
+        for &byte in &self.bytes {
+            self.out.put_bits(u32::from(byte), 8);
+        }
         self.out.byte_align_zero();
         self.out.into_bytes()
     }
 
-    /// `EncodeFlush` (§9.3.4.5).
+    /// `EncodeFlush` (§9.3.4.5): `codIRange = 2`, `RenormE` (a shift by 7),
+    /// then `PutBit(codILow >> 9 & 1)` and `WriteBits(((codILow >> 7) & 3) |
+    /// 1, 2)`. In this layout that writes every code bit down to bit 7 of
+    /// `low`, with bit 7 forced to 1 (the `rbsp_stop_one_bit`); the bits
+    /// below are dropped and the last byte is padded with zeros.
     fn flush(&mut self) {
         self.range = 2;
         self.renormalize();
-        self.put_bit((self.low >> 9) & 1 != 0);
-        // The last of these two bits is 1: the rbsp_stop_one_bit.
-        self.out.put_bits(((self.low >> 7) & 3) | 1, 2);
+        let low = (self.low | 0x80) >> 7;
+        // `low` now holds the remaining code bits (`queue + 11` of them)
+        // with a possible carry above.
+        let count = (self.queue + LOW_BITS + 1) as u32;
+        self.resolve(low >> count);
+        let pad = (8 - count % 8) % 8;
+        let mut bits = u64::from(low & ((1 << count) - 1)) << pad;
+        let mut remaining = count + pad;
+        while remaining > 0 {
+            remaining -= 8;
+            self.bytes.push((bits >> remaining) as u8);
+            bits &= (1 << remaining) - 1;
+        }
     }
 
-    /// `RenormE` (§9.3.4.3).
+    /// `RenormE` (§9.3.4.3) in one step: `codIRange` is doubled until it is
+    /// at least 256, i.e. shifted by the number of leading zeros it has
+    /// beyond the 9-bit range.
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
     fn renormalize(&mut self) {
-        while self.range < RENORM_THRESHOLD {
-            if self.low < QUARTER {
-                self.put_bit(false);
-            } else if self.low >= HALF {
-                self.low -= HALF;
-                self.put_bit(true);
-            } else {
-                self.low -= QUARTER;
-                self.bits_outstanding += 1;
-            }
-            self.range <<= 1;
-            self.low <<= 1;
+        let shift = self.range.leading_zeros().saturating_sub(23);
+        self.range <<= shift;
+        self.low <<= shift;
+        self.queue += shift as i32;
+        if self.queue >= 0 {
+            self.put_byte();
         }
     }
 
-    /// `PutBit` (§9.3.4.3): emit `bit` and any outstanding opposite bits.
-    fn put_bit(&mut self, bit: bool) {
-        if self.first_bit {
-            self.first_bit = false;
+    /// Write the top 8 code bits of `low` (resolving a carry into what was
+    /// written before) once there are at least 8 of them. Out of line: it
+    /// runs about once per 8 code bits.
+    #[inline(never)]
+    fn put_byte(&mut self) {
+        let shift = self.queue + LOW_BITS;
+        let out = self.low >> shift;
+        self.low &= (1 << shift) - 1;
+        self.queue -= 8;
+        if out & 0xff == 0xff {
+            self.outstanding += 1;
         } else {
-            self.out.put_bit(bit);
-        }
-        while self.bits_outstanding > 0 {
-            self.out.put_bit(!bit);
-            self.bits_outstanding -= 1;
+            self.resolve(out >> 8);
+            self.bytes.push(out as u8);
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn context_init_matches_spec_examples() {
-        // ctxIdx 276 has no (m, n); mb_qp_delta ctxIdx 60 is (0, 41): at any
-        // QP preCtxState = 41, i.e. pStateIdx 22 with MPS 0.
-        let ctx = Context::init(0, 41, 30);
-        assert_eq!((ctx.p_state_idx, ctx.val_mps), (22, false));
-        // (20, -15) at QP 26: (20*26 >> 4) - 15 = 17 → pStateIdx 46, MPS 0.
-        let ctx = Context::init(20, -15, 26);
-        assert_eq!((ctx.p_state_idx, ctx.val_mps), (46, false));
-    }
-
-    #[test]
-    fn terminated_slice_ends_with_stop_bit() {
-        let mut enc = CabacEncoder::new(BitWriter::new(), SliceKind::I, 26);
-        for i in 0..100 {
-            enc.encode_decision(60, i % 7 == 0);
-            enc.encode_bypass(i % 3 == 0);
+    /// Settle held-back bytes: add `carry` (0 or 1) to the last written byte
+    /// and write the `0xff`s (which a carry turns into `0x00`s).
+    fn resolve(&mut self, carry: u32) {
+        if carry != 0
+            && let Some(last) = self.bytes.last_mut()
+        {
+            *last = last.wrapping_add(1);
         }
-        enc.encode_terminate(true);
-        let bytes = enc.finish();
-        let last = *bytes.last().unwrap();
-        assert_ne!(last, 0, "the final byte holds the stop bit");
+        let held = if carry != 0 { 0x00 } else { 0xff };
+        for _ in 0..self.outstanding {
+            self.bytes.push(held);
+        }
+        self.outstanding = 0;
     }
 }
