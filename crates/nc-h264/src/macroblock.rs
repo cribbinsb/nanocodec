@@ -161,6 +161,11 @@ pub fn predict_inter(
 pub struct ProvenZero {
     /// Every luma 4x4 block.
     pub luma: bool,
+    /// Per luma 8x8 quadrant (bit `b8`, raster): its four 4x4 blocks. Coded
+    /// with the 8x8 transform, a proven quadrant is coded as zero without
+    /// transforming it (as proven-zero luma is, see
+    /// [`inter_residual_proven_zero`]).
+    pub luma_quadrants: u8,
     /// Every 4x4 block and the DC block of each chroma component.
     pub chroma: [bool; 2],
 }
@@ -214,14 +219,14 @@ pub fn inter_residual_proven_zero(
         }
         Some(total)
     };
-    let luma = within(
-        PlaneIndex::Y,
+    let luma_quadrants = proven_zero_quadrants(
+        dsp,
+        source.plane(PlaneIndex::Y),
         (x, y),
         &pred.luma,
-        MB,
         luma_q.zero_sad_threshold_4x4(),
-    )
-    .is_some();
+    );
+    let luma = luma_quadrants == ALL_QUADRANTS;
     let (ac_limit, dc_limit) = (
         chroma_q.zero_sad_threshold_4x4(),
         chroma_q.zero_sad_threshold_chroma_dc(),
@@ -231,7 +236,46 @@ pub fn inter_residual_proven_zero(
         within(plane, (x / 2, y / 2), &pred.chroma[c], MB_CHROMA, ac_limit)
             .is_some_and(|total| total <= dc_limit)
     });
-    ProvenZero { luma, chroma }
+    ProvenZero {
+        luma,
+        luma_quadrants,
+        chroma,
+    }
+}
+
+/// Every luma 8x8 quadrant of a [`ProvenZero`].
+pub const ALL_QUADRANTS: u8 = 0b1111;
+
+/// The luma 8x8 quadrants (bit `b8`, raster) of the macroblock at `pos`
+/// whose four 4x4 residual SADs against `pred` are all within `limit`.
+fn proven_zero_quadrants(
+    dsp: &Dsp,
+    source: &Plane,
+    pos: (usize, usize),
+    pred: &[u8],
+    limit: u32,
+) -> u8 {
+    let src = source
+        .region(pos.0 as isize, pos.1 as isize, MB, MB)
+        .expect("block inside the picture");
+    let pred = PlaneView::new(pred, MB, MB, MB).expect("prediction covers the block");
+    let mut mask = 0;
+    for half in 0..2 {
+        let s = src
+            .sub_view(0, 8 * half, MB, 8)
+            .expect("row inside the block");
+        let p = pred
+            .sub_view(0, 8 * half, MB, 8)
+            .expect("row inside the block");
+        let mut quads = [[0u32; 4]; 2];
+        dsp.sad_quads_8x8_row(&s, &p, &mut quads);
+        for (i, sads) in quads.iter().enumerate() {
+            if sads.iter().all(|&sad| sad <= limit) {
+                mask |= 1 << (2 * half + i);
+            }
+        }
+    }
+    mask
 }
 
 /// How the residual is coded.
@@ -372,6 +416,12 @@ pub fn transform_macroblock(
     let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
     if kind == ResidualKind::Inter8x8 {
         for (b8, block) in out.luma_8x8.iter_mut().enumerate() {
+            if zero.luma_quadrants & (1 << b8) != 0 {
+                // Proven to quantise to zero (with 4x4 transforms): coded
+                // as zero, like proven-zero luma, without a transform.
+                *block = [0; 64];
+                continue;
+            }
             let offset = (b8 / 2) * 8 * MB + (b8 % 2) * 8;
             dsp.h264_forward_8x8(&luma_residual[offset..], MB, block);
         }
@@ -400,8 +450,10 @@ pub fn transform_macroblock(
             eliminate_sparse_luma(&mut out.luma)
         }
         ResidualKind::Inter8x8 => {
-            for block in &mut out.luma_8x8 {
-                dsp.h264_quantize_8x8(block, luma_q);
+            for (b8, block) in out.luma_8x8.iter_mut().enumerate() {
+                if zero.luma_quadrants & (1 << b8) == 0 {
+                    dsp.h264_quantize_8x8(block, luma_q);
+                }
             }
             eliminate_sparse_luma_8x8(&mut out.luma_8x8)
         }

@@ -393,6 +393,7 @@ impl CodecBackend for H264Backend {
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let no_zero = ProvenZero {
             luma: false,
+            luma_quadrants: 0,
             chroma: [false; 2],
         };
         let (choice, pred, zero) = match decision.mode {
