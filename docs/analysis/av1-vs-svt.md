@@ -1,5 +1,14 @@
 # nanocodec-av1 vs SVT-AV1 M12: where the gap comes from
 
+**Later diagnostic correction (overnight continuation):** M12 uses DC-only
+luma intra even on keyframes, as documented in
+[the source guide](../reference/svt-av1-m12-rtc.md). Inspection of the saved
+bodycam keyframe confirms 100% DC luma; UV area is 94.75% DC and 5.25% CfL.
+The intra-mode accounting below therefore does not establish a richer luma
+mode set. Variable partitioning, chroma prediction, and keyframe quality
+remain relevant; broader luma modes are an optional additional experiment.
+The saved flat-IPP frame headers also confirm previous-frame-only references.
+
 **Date:** 2026-11-06.
 **Builds:** nanocodec tip `dbd4d8d`; SVT-AV1 v4.3.0 with `--rtc 1 --preset 12`, flat IPP, CQP, 1 thread.
 **Method:**
@@ -87,7 +96,7 @@ We code about twice as much picture area with residual, at a coarser quantiser. 
 - **Why it hurts:** most P-frame area is skipped (78–93%), so keyframe quality carries forward into every later frame.
 - **Fix:**
   - VLPD0-style partition planning for intra frames;
-  - SVT's I-frame intra set (DC, plus the variants its I-frame level allows, plus chroma-from-luma);
+  - chroma-from-luma (SVT M12 luma remains DC-only; broader luma modes are an additional experiment);
   - check the keyframe qindex mapping (SVT: 88 → 16; ours: 107 → 24).
 
 **3. No effort cadence.**
