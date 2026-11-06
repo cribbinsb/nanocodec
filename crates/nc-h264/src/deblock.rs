@@ -53,8 +53,17 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
                 above
             };
             // bS of the four 4-sample segments of each of the four luma edges.
+            // The internal edges of an inter macroblock with no coded luma
+            // and one vector are all bS 0 (§8.7.2.1: same vector, no
+            // coefficients on either side), so they are not derived one by one.
+            let uniform_inter =
+                !mb.is_intra() && mb.luma_coded == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0]);
             let strengths: [[u8; 4]; 4] = core::array::from_fn(|edge| {
-                core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
+                if edge > 0 && uniform_inter {
+                    [0; 4]
+                } else {
+                    core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
+                }
             });
             for (edge, bs) in strengths.iter().enumerate() {
                 // With the 8x8 transform the internal luma edges 1 and 3 are
