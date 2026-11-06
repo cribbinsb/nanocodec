@@ -171,3 +171,35 @@ Main checkout remains untouched. Build directories are `targets/overnight`
 - Before concluding native speed, compare the frozen pre-fusion and latest
   H.264 binaries on the idle Jetson (all streams gated). Only host
   instruction improvements are claimed so far.
+
+## Continued validation and active search (23:18 UTC)
+
+- `ffd4346`: tuner records keyframe instructions from its existing probes and
+  reports amortised IP60/IP300 costs; P cost remains the search objective.
+- `aef8c34`: remove discarded backend rate calculations during distortion-only
+  subpel refinement. Byte-identical output (72 comparisons); AV1 P cost
+  115.67286M → 109.65172M (−5.21%), HEVC 133.86778M → 132.17203M
+  (−1.27%); H.264 unchanged. Host/cross checks and conformance pass.
+- `91e3f57`: optional rich AV1 keyframe intra is now validated and committed.
+  Defaults stay DC-only. Mode 2 full comparison: PSNR −0.2%, VMAF −1.3%
+  bitrate; uncapped variable intra planning regresses crowd/bodycam and is
+  not adopted. Enabled and default conformance, parity and all target checks
+  pass. Measure I/P cost before enabling by default.
+- SVT diagnostic correction: saved SVT M12 bodycam keyframe has **100% DC
+  luma modes**, matching docs/reference/svt-av1-m12-rtc.md. Rich intra is an
+  additional experiment, not a missing SVT feature. trace_headers confirms
+  every inter frame refreshes all slots and uses ref slot 0: previous-frame
+  only. The four-frame effort cadence is not a reference-depth cadence.
+- Active heavy job: exec session **42077**, script work/overnight/tune-h264.sh,
+  log work/overnight/tune-h264.log. Study h264-overnight-20261106-v1 in
+  data/tuning; 100 trials, eight workers, TRAIN only, both metrics and 3%
+  class guard. Eight trials complete at this update. Six near-default warm
+  starts enqueued (marker h264-warm-starts.json).
+- Frozen binary targets/overnight-search/release/nanocodec combines all above;
+  SHA in work/overnight/search-binary.sha256. **Do not rebuild it or edit
+  eval/nceval/tune.py while the search runs.** One heavy job at a time.
+- Next: inspect feasible TRAIN Pareto points, validate selected presets on
+  VAL with both metrics; never touch TEST. Then native Jetson wall times.
+  Prepared native-wall.py and baseline source are described earlier; remote
+  latest source still needs syncing/rebuilding after search. No native wall
+  improvement claimed yet. Keep subpel=1.0 optional (extra CPU cost).
