@@ -103,3 +103,40 @@ Main checkout remains untouched. Build directories are `targets/overnight`
 - Only one heavy job at a time: let 5771 finish, then validate fused path,
   measure against frozen next binary, native NEON checks, official metrics,
   and start the fresh H.264 TRAIN search. Keep TEST sealed.
+
+## Validated results at 22:16
+
+- `89f6047`: batched H.264 forward/quantisation and cached zero bounds.
+  **63.78659M → 62.77753M P-frame instructions (−1.58%)**, or −2.27%
+  including the earlier offset cache. All 36 byte comparisons, both full
+  conformance matrices, host tests and all target clippy checks pass.
+  AVX2, native NEON and SIMD128 each pass 250,200 checkasm cases.
+- Official subpel sweep completed: **24 curves, all streams pass**.
+  Candidate vs each codec's default, PSNR-YUV / VMAF-NEG:
+  - AV1 **−3.5% / −1.2%**; worst class +0.4%.
+  - HEVC **−1.6% / −1.0%**; worst class +0.4%.
+  Against SVT, AV1 moves **+31.9/+4.2 → +25.7/+3.0**;
+  HEVC **−6.4/+8.1 → −7.9/+7.0**. Small class regressions are explicitly
+  retained in the reports, inside the tuning protocol's 3% guard.
+  Reports: `official-subpel-{nanocodec-av1,nanocodec-hevc,svtav1-m12}.log`.
+- H.264 rounding divisors 4 and 3 rejected as standalone defaults:
+  relative PSNR/VMAF means +0.6/+0.1 and +3.5/+1.8, respectively.
+  Retain divisor 6; the registered parameter remains useful for joint tuning.
+- Active validation session **67261**: `validate-batch.sh`, external target
+  `targets/overnight-batch`. Pending experiment: batch four quadrant-SAD
+  blocks per AVX2 vector and two per WASM vector, matching NEON's existing
+  batching approach. Checkasm now covers every remainder length.
+  Host tests/clippy/checkasm (262,200 cases) and WASM checks passed;
+  default parity and conformance are in progress. Not committed yet.
+- `overnight-defaults` now includes the fused H.264 code and prepares
+  subpel=1.0 defaults for **both AV1 and HEVC**; H.264 stays 1.1. It remains
+  uncompiled. Codec-effective listing and override-priority tests included.
+- Additional isolated worktree/branch **overnight-intra** at
+  `/home/mark/nanocodec-data/worktrees/overnight-intra` (base 89f6047).
+  Rich AV1 keyframe intra experiment is implemented but **uncompiled**:
+  `av1.keyframe_intra_modes` 0=old DC, 1=DC/smooth/Paeth, 2=add V/H;
+  SATD+mode-rate selection; correct mode/angle/transform CDFs; mode-info
+  stores luma mode; predictor edge and rounding tests; generated angle CDF
+  and mode-context tables from pinned libaom. Defaults preserve old behavior.
+  Need build/clippy, default byte parity, enabled two-decoder conformance,
+  both-metric screens and speed. All licensing attribution updated.
