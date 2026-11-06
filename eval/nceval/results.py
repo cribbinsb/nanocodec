@@ -2,13 +2,19 @@
 
 One row per encode, keyed by everything that defines it, so a rerun of the
 same test point replaces its old result instead of duplicating it. Metrics
-are stored only for encodes that passed the conformance gate.
+and per-frame data are stored only for encodes that passed the conformance
+gate. Every encode and speed row carries the fingerprint of the encoder
+configuration and measurement chain it was produced with (nceval.fingerprint),
+so stale results can be found and redone.
 
     encodes(id, encoder, structure, clip, quantizer, frames, bytes, kbps,
-            conformance, conformance_reason, platform, harness_commit, created)
-    metrics(encode_id, name, value)
-    speed(encoder, structure, clip, quantizer, frames, platform, core,
-          runs, ms_per_frame, cpu_ms_per_frame, instructions, cycles,
+            conformance, conformance_reason, platform, fingerprint,
+            harness_commit, created)
+    metrics(encode_id, name, value)                     sequence values
+    frames(encode_id, frame, bytes, frame_type, temporal_id, qp,
+           psnr_y, psnr_u, psnr_v, vmaf, vmaf_neg)      per-frame data (§4.5a)
+    speed(encoder, structure, clip, quantizer, frames, platform, core, runs,
+          ms_per_frame, cpu_ms_per_frame, instructions, cycles, fingerprint,
           harness_commit, created)
 """
 
@@ -19,6 +25,8 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from .framestats import FrameInfo
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS encodes (
@@ -33,6 +41,7 @@ CREATE TABLE IF NOT EXISTS encodes (
     conformance TEXT NOT NULL CHECK (conformance IN ('pass', 'fail')),
     conformance_reason TEXT NOT NULL DEFAULT '',
     platform TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
     harness_commit TEXT NOT NULL,
     created REAL NOT NULL,
     UNIQUE (encoder, structure, clip, quantizer, frames, platform)
@@ -42,6 +51,17 @@ CREATE TABLE IF NOT EXISTS metrics (
     name TEXT NOT NULL,
     value REAL NOT NULL,
     PRIMARY KEY (encode_id, name)
+);
+CREATE TABLE IF NOT EXISTS frames (
+    encode_id INTEGER NOT NULL REFERENCES encodes(id) ON DELETE CASCADE,
+    frame INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    frame_type TEXT NOT NULL,
+    temporal_id INTEGER,
+    qp REAL,
+    psnr_y REAL, psnr_u REAL, psnr_v REAL,
+    vmaf REAL, vmaf_neg REAL,
+    PRIMARY KEY (encode_id, frame)
 );
 CREATE TABLE IF NOT EXISTS speed (
     id INTEGER PRIMARY KEY,
@@ -57,10 +77,13 @@ CREATE TABLE IF NOT EXISTS speed (
     cpu_ms_per_frame REAL NOT NULL,  -- median user+sys CPU time
     instructions REAL,               -- median, from perf stat (NULL if unavailable)
     cycles REAL,
+    fingerprint TEXT NOT NULL,
     harness_commit TEXT NOT NULL,
     created REAL NOT NULL
 );
 """
+
+MIN_CURVE_POINTS = 4
 
 
 @dataclass(frozen=True)
@@ -77,6 +100,7 @@ class SpeedRecord:
     cpu_ms_per_frame: float
     instructions: float | None
     cycles: float | None
+    fingerprint: str
     harness_commit: str
 
 
@@ -92,21 +116,28 @@ class EncodeRecord:
     passed: bool
     reason: str
     platform: str
+    fingerprint: str
     harness_commit: str
 
 
 class ResultsDb:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        # The sweep stores results from worker threads: one shared connection,
-        # serialised by a lock.
+        # The sweep reads and stores results from worker threads: one shared
+        # connection, and EVERY statement (reads too) goes through self.lock.
+        # Unlocked concurrent reads on a shared sqlite3 connection return
+        # garbled rows.
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.Lock()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
 
-    def store(self, record: EncodeRecord, metrics: dict[str, float]) -> None:
-        if metrics and not record.passed:
+    # --- encodes -----------------------------------------------------------
+
+    def store(self, record: EncodeRecord, metrics: dict[str, float],
+              frame_info: list[FrameInfo] | None = None,
+              frame_metrics: list[dict[str, float]] | None = None) -> None:
+        if (metrics or frame_info) and not record.passed:
             raise ValueError("metrics must not be stored for a stream that failed conformance")
         with self.lock, self.conn:
             self.conn.execute(
@@ -116,14 +147,49 @@ class ResultsDb:
                  record.frames, record.platform))
             cur = self.conn.execute(
                 "INSERT INTO encodes (encoder, structure, clip, quantizer, frames, bytes, kbps, "
-                "conformance, conformance_reason, platform, harness_commit, created) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "conformance, conformance_reason, platform, fingerprint, harness_commit, "
+                "created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (record.encoder, record.structure, record.clip, record.quantizer, record.frames,
                  record.bytes, record.kbps, "pass" if record.passed else "fail", record.reason,
-                 record.platform, record.harness_commit, time.time()))
+                 record.platform, record.fingerprint, record.harness_commit, time.time()))
             self.conn.executemany(
                 "INSERT INTO metrics (encode_id, name, value) VALUES (?,?,?)",
                 [(cur.lastrowid, name, value) for name, value in metrics.items()])
+            if frame_info:
+                self._insert_frames(cur.lastrowid, frame_info, frame_metrics or [])
+
+    def _insert_frames(self, encode_id: int, frame_info: list[FrameInfo],
+                       frame_metrics: list[dict[str, float]]) -> None:
+        if frame_metrics and len(frame_metrics) != len(frame_info):
+            raise ValueError(f"{len(frame_info)} coded frames but {len(frame_metrics)} "
+                             f"per-frame metric rows")
+        rows = []
+        for i, info in enumerate(frame_info):
+            m = frame_metrics[i] if frame_metrics else {}
+            rows.append((encode_id, i, info.bytes, info.frame_type, info.temporal_id, info.qp,
+                         m.get("psnr_y"), m.get("psnr_u"), m.get("psnr_v"),
+                         m.get("vmaf"), m.get("vmaf_neg")))
+        self.conn.executemany(
+            "INSERT INTO frames (encode_id, frame, bytes, frame_type, temporal_id, qp, "
+            "psnr_y, psnr_u, psnr_v, vmaf, vmaf_neg) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+    def curve_is_current(self, encoder: str, structure: str, clip: str, frames: int,
+                         platform: str, fingerprint: str) -> bool:
+        """True if this curve was fully measured with the current fingerprint.
+
+        Curves with a conformance failure count as current: re-running an
+        unchanged encoder would fail the same way; the failure stays listed.
+        """
+        rows = self._query(
+            "SELECT e.fingerprint, e.conformance, "
+            "(SELECT COUNT(*) FROM frames f WHERE f.encode_id = e.id) "
+            "FROM encodes e WHERE encoder=? AND structure=? AND clip=? AND frames=? "
+            "AND platform=?", (encoder, structure, clip, frames, platform))
+        if not rows or any(fp != fingerprint for fp, _, _ in rows):
+            return False
+        if any(status == "fail" for _, status, _ in rows):
+            return True
+        return len(rows) >= MIN_CURVE_POINTS and all(n == frames for _, _, n in rows)
 
     def clear_curve(self, encoder: str, structure: str, clip: str, frames: int,
                     platform: str) -> None:
@@ -136,31 +202,64 @@ class ResultsDb:
     def rd_points(self, encoder: str, structure: str, clip: str, platform: str,
                   metric: str) -> list[tuple[float, float]]:
         """(kbps, metric) for every *passing* encode of one curve, by rate."""
-        rows = self.conn.execute(
+        rows = self._query(
             "SELECT e.kbps, m.value FROM encodes e JOIN metrics m ON m.encode_id = e.id "
             "WHERE e.encoder=? AND e.structure=? AND e.clip=? AND e.platform=? "
             "AND e.conformance='pass' AND m.name=? ORDER BY e.kbps",
-            (encoder, structure, clip, platform, metric)).fetchall()
+            (encoder, structure, clip, platform, metric))
         return [(float(r), float(q)) for r, q in rows]
 
     def encoders(self, structure: str, platform: str) -> list[str]:
-        rows = self.conn.execute(
+        rows = self._query(
             "SELECT DISTINCT encoder FROM encodes WHERE structure=? AND platform=? "
-            "ORDER BY encoder", (structure, platform)).fetchall()
+            "ORDER BY encoder", (structure, platform))
         return [r[0] for r in rows]
+
+    def failures(self, clips: list[str] | None = None) -> list[tuple[str, str, str, int, str]]:
+        rows = self._query(
+            "SELECT encoder, structure, clip, quantizer, conformance_reason FROM encodes "
+            "WHERE conformance='fail' ORDER BY encoder, structure, clip, quantizer")
+        return [r for r in rows if clips is None or r[2] in clips]
+
+    # --- speed -------------------------------------------------------------
 
     def store_speed(self, record: SpeedRecord) -> None:
         with self.lock, self.conn:
             self.conn.execute(
+                "DELETE FROM speed WHERE encoder=? AND structure=? AND clip=? AND platform=?",
+                (record.encoder, record.structure, record.clip, record.platform))
+            self.conn.execute(
                 "INSERT INTO speed (encoder, structure, clip, quantizer, frames, platform, core, "
-                "runs, ms_per_frame, cpu_ms_per_frame, instructions, cycles, harness_commit, "
-                "created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "runs, ms_per_frame, cpu_ms_per_frame, instructions, cycles, fingerprint, "
+                "harness_commit, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (record.encoder, record.structure, record.clip, record.quantizer, record.frames,
                  record.platform, record.core, record.runs, record.ms_per_frame,
                  record.cpu_ms_per_frame, record.instructions, record.cycles,
-                 record.harness_commit, time.time()))
+                 record.fingerprint, record.harness_commit, time.time()))
 
-    def failures(self) -> list[tuple[str, str, int, str]]:
-        return self.conn.execute(
-            "SELECT encoder, clip, quantizer, conformance_reason FROM encodes "
-            "WHERE conformance='fail' ORDER BY encoder, clip, quantizer").fetchall()
+    def speed_is_current(self, encoder: str, structure: str, clip: str, platform: str,
+                         fingerprint: str) -> bool:
+        rows = self._query(
+            "SELECT fingerprint FROM speed WHERE encoder=? AND structure=? AND clip=? "
+            "AND platform=?", (encoder, structure, clip, platform))
+        return bool(rows) and rows[0][0] == fingerprint
+
+    def speed_rows(self, structure: str, clip: str, platform: str) -> list[tuple]:
+        return self._query(
+            "SELECT encoder, quantizer, frames, ms_per_frame, cpu_ms_per_frame, instructions "
+            "FROM speed WHERE structure=? AND clip=? AND platform=? ORDER BY cpu_ms_per_frame",
+            (structure, clip, platform))
+
+    def speed_platforms(self) -> list[str]:
+        return [r[0] for r in self._query("SELECT DISTINCT platform FROM speed ORDER BY platform")]
+
+    def swept_points(self, encoder: str, structure: str, clip: str,
+                     platform: str) -> list[tuple[int, float]]:
+        """(quantizer, kbps) of every passing encode of one curve."""
+        return [(int(q), float(k)) for q, k in self._query(
+            "SELECT quantizer, kbps FROM encodes WHERE encoder=? AND structure=? AND clip=? "
+            "AND platform=? AND conformance='pass'", (encoder, structure, clip, platform))]
+
+    def _query(self, sql: str, params: tuple = ()) -> list[tuple]:
+        with self.lock:
+            return self.conn.execute(sql, params).fetchall()

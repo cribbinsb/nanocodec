@@ -1,6 +1,14 @@
-"""Command line for the evaluation harness. Run from the eval/ directory:
+"""Command line for the evaluation harness. Run from the eval/ directory.
 
-    python3 -m nceval sweep  --clipset FILE --encoders a,b --intra-period 60
+The maintained entry point is `reference`, which runs the whole anchor
+evaluation from eval/configs/reference.json, idempotently:
+
+    python3 -m nceval reference [--config FILE] [--only sweep|speed|report]
+                                [--platform-remote jetson] [--force-speed]
+
+The individual steps are also available for ad-hoc work:
+
+    python3 -m nceval sweep  --clipset FILE --encoders a,b --intra-period-seconds 10
     python3 -m nceval report --clipset FILE --anchor openh264-baseline --metric psnr_yuv
     python3 -m nceval speed  --clipset FILE --clip NAME --encoders a,b
 
@@ -10,16 +18,17 @@ See eval/README.md for the full workflow.
 from __future__ import annotations
 
 import argparse
+import json
 import platform
 import subprocess
 import sys
 from pathlib import Path
-from statistics import median
 
 from . import report, speed
 from .clips import ClipSet, load_clipset
 from .config import load_paths
-from .encoders import ANCHORS, CodingStructure, EncoderAdapter
+from .encoders import ANCHORS, EncoderAdapter
+from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
 
@@ -28,46 +37,85 @@ PRIMARY_METRICS = ("psnr_yuv", "vmaf_neg", "xpsnr_y")
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    return args.handler(args)
+
+
+def _cmd_reference(args) -> int:
     paths = load_paths()
-    db = ResultsDb(paths.results_db)
-    clipset = load_clipset(Path(args.clipset), paths.data_root)
-    if getattr(args, "split", None):
-        clipset = clipset.select(split=args.split)
-    structure = CodingStructure(intra_period_frames=args.intra_period,
-                                temporal_layers=args.temporal_layers)
-    cfg = SweepConfig(structure=structure, max_frames=args.max_frames,
-                      workers=getattr(args, "workers", 1))
-    return args.handler(args, paths, db, clipset, cfg)
+    selection = Selection(anchors=_csv(args.anchors), suites=_csv(args.suites),
+                          structures=_csv(args.structures))
+    runner = Reference(Path(args.config), paths, ResultsDb(paths.results_db), _harness_commit(),
+                       selection)
+    steps = tuple(args.only.split(",")) if args.only else STEPS
+    unknown = [s for s in steps if s not in STEPS]
+    if unknown:
+        raise SystemExit(f"unknown step(s) {unknown}; steps are {', '.join(STEPS)}")
+    runner.run(steps, args.platform_remote, args.force_speed)
+    return 0
 
 
-def _cmd_sweep(args, paths, db, clipset: ClipSet, cfg: SweepConfig) -> int:
-    Sweep(paths, db, _harness_commit()).run(_encoders(args.encoders), list(clipset.clips), cfg)
-    print(report.format_failures(db))
-    return 0 if not db.failures() else 1
+def _cmd_sweep(args) -> int:
+    paths, db, clipset, cfg = _setup(args)
+    sweeper = Sweep(paths, db, _harness_commit())
+    summary = sweeper.run(_encoders(args.encoders), list(clipset.clips), cfg)
+    print(f"curves: {summary}")
+    print(report.format_failures(db, [c.name for c in clipset.clips]))
+    return 0 if not db.failures([c.name for c in clipset.clips]) else 1
 
 
-def _cmd_report(args, paths, db, clipset: ClipSet, cfg: SweepConfig) -> int:
+def _cmd_report(args) -> int:
+    _, db, clipset, cfg = _setup(args)
     for metric in args.metric.split(","):
         rows = report.compute(db, clipset, args.anchor, metric, cfg.structure_tag,
                               platform.machine())
         print(report.format_report(rows, args.anchor, metric, args.per_clip))
         print()
-    print(report.format_failures(db))
+    print(report.format_failures(db, [c.name for c in clipset.clips]))
     return 0
 
 
-def _cmd_speed(args, paths, db, clipset: ClipSet, cfg: SweepConfig) -> int:
+def _cmd_speed(args) -> int:
+    paths, db, clipset, cfg = _setup(args)
     matches = [c for c in clipset.clips if c.name == args.clip]
     if not matches:
         print(f"clip {args.clip!r} not in clip set", file=sys.stderr)
         return 2
     clip = matches[0]
     frames = min(clip.frames, cfg.max_frames or clip.frames)
-    target = args.target_kbps or median(nominal_targets(clip))
-    results = speed.measure(_encoders(args.encoders), clip, cfg.structure, cfg.structure_tag,
-                            target, frames, args.core, args.runs, db, paths, _harness_commit())
+    encoders = _encoders(args.encoders)
+    if args.quantizers:
+        quantizers = _parse_quantizers(args.quantizers)
+    else:
+        target = args.target_kbps or sorted(nominal_targets(clip))[2]
+        quantizers = speed.choose_quantizers(db, encoders, cfg.structure_tag, clip,
+                                             platform.machine(), target)
+    results = speed.measure(encoders, clip, cfg.structure_for(clip), quantizers, frames,
+                            args.core, args.runs, paths)
+    if args.json:
+        # Machine-readable output for a remote caller (nceval reference); the
+        # caller stores the results in its own database.
+        print(json.dumps([r.to_dict() for r in results]))
+        return 0
+    sweeper = Sweep(paths, db, _harness_commit())
+    fingerprints = {e.name: sweeper.fingerprint(e, cfg, clip) for e in encoders}
+    speed.store(results, db, cfg.structure_tag, clip, frames, platform.machine(), args.core,
+                args.runs, fingerprints, _harness_commit())
     print(speed.format_speed(results, args.anchor, clip, speed.machine_conditions()))
     return 0
+
+
+def _setup(args):
+    paths = load_paths()
+    db = ResultsDb(paths.results_db)
+    clipset = load_clipset(Path(args.clipset), paths.data_root)
+    if args.split:
+        splits = set(args.split.split(","))
+        clipset = ClipSet(name=clipset.name,
+                          clips=tuple(c for c in clipset.clips if c.split in splits))
+    cfg = SweepConfig(intra_period_seconds=args.intra_period_seconds,
+                      temporal_layers=args.temporal_layers, max_frames=args.max_frames,
+                      workers=getattr(args, "workers", 1))
+    return paths, db, clipset, cfg
 
 
 def _encoders(names: str) -> list[EncoderAdapter]:
@@ -77,8 +125,23 @@ def _encoders(names: str) -> list[EncoderAdapter]:
     return [ANCHORS[n] for n in names.split(",")]
 
 
+def _csv(text: str | None) -> tuple[str, ...]:
+    return tuple(t for t in (text or "").split(",") if t)
+
+
+def _parse_quantizers(text: str) -> dict[str, tuple[int, float]]:
+    """'enc=q:kbps,enc2=q:kbps' -> {enc: (q, kbps)}."""
+    out = {}
+    for item in text.split(","):
+        name, value = item.split("=")
+        q, kbps = value.split(":")
+        out[name] = (int(q), float(kbps))
+    return out
+
+
 def _harness_commit() -> str:
     repo = Path(__file__).resolve().parents[2]
+
     def git(*a: str) -> str:
         return subprocess.run(["git", "-C", str(repo), *a], capture_output=True,
                               text=True).stdout.strip()
@@ -91,12 +154,24 @@ def _parser() -> argparse.ArgumentParser:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(required=True)
 
+    ref = sub.add_parser("reference", help="the maintained anchor evaluation (all steps)")
+    ref.add_argument("--config", default=str(DEFAULT_CONFIG))
+    ref.add_argument("--only", help=f"comma-separated subset of: {', '.join(STEPS)}")
+    ref.add_argument("--platform-remote", help="also time on this remote (config 'remotes')")
+    ref.add_argument("--force-speed", action="store_true",
+                     help="re-time even if speed results are current")
+    ref.add_argument("--anchors", help="restrict to these anchors, run in this order")
+    ref.add_argument("--suites", help="restrict to these suites (e.g. main,long)")
+    ref.add_argument("--structures", help="restrict to these structure tags (e.g. ip10s-tl1)")
+    ref.set_defaults(handler=_cmd_reference)
+
     def common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--clipset", required=True, help="clip set JSON (eval/clipset)")
-        sp.add_argument("--intra-period", type=int, default=60, help="frames between IDRs")
+        sp.add_argument("--intra-period-seconds", type=float, default=10.0,
+                        help="time between IDRs (converted to frames per clip)")
         sp.add_argument("--temporal-layers", type=int, default=1, choices=(1, 2, 3))
         sp.add_argument("--max-frames", type=int, help="encode at most this many frames")
-        sp.add_argument("--split", choices=("train", "val", "test"))
+        sp.add_argument("--split", help="comma-separated splits (train,val,test)")
 
     sweep = sub.add_parser("sweep", help="fixed-QP RD sweep + conformance + metrics")
     common(sweep)
@@ -120,8 +195,9 @@ def _parser() -> argparse.ArgumentParser:
     spd.add_argument("--core", type=int, default=2, help="CPU core to pin to")
     spd.add_argument("--runs", type=int, default=speed.MIN_TIMED_RUNS)
     spd.add_argument("--target-kbps", type=float,
-                     help="time each encoder at its sweep point nearest this rate "
-                          "(default: the clip's middle target)")
+                     help="time each encoder at its sweep point nearest this rate")
+    spd.add_argument("--quantizers", help="explicit 'enc=q:kbps,...' instead of the database")
+    spd.add_argument("--json", action="store_true", help="print results as JSON, store nothing")
     spd.set_defaults(handler=_cmd_speed)
     return p
 

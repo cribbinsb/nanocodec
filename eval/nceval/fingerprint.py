@@ -1,0 +1,106 @@
+"""Fingerprints that decide whether a stored result is still up to date.
+
+A result is reusable only if nothing that could change it has changed. The
+fingerprint of an encoder configuration hashes:
+
+  - the pinned commit of the encoder (tools/anchors/versions.env), plus the
+    source of tools/openh264-harness for the openh264 anchors;
+  - the adapter's command template: its command line for a fixed dummy job,
+    so any flag change in an adapter makes its old results stale;
+  - the measurement chain: pinned decoders and libvmaf, and
+    metrics.METRICS_REVISION;
+  - the clip itself (clip_fingerprint): geometry, frame rate, frame count and
+    a hash of its YUV data, so two different clips that share a name (e.g. a
+    720p clip and its 360p version) can never reuse each other's results.
+
+Results whose stored fingerprint differs are re-measured by
+`nceval reference`. Bitstreams are cached under a directory named by the
+fingerprint, so a stale bitstream is never reused either.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from functools import lru_cache
+from pathlib import Path
+
+from .clips import Clip
+from .config import Paths
+from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
+from .metrics import METRICS_REVISION
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+VERSIONS_FILE = REPO_ROOT / "tools" / "anchors" / "versions.env"
+OPENH264_HARNESS_SOURCE = REPO_ROOT / "tools" / "openh264-harness" / "openh264_harness.c"
+
+# versions.env tool key per adapter-name prefix.
+_TOOL_KEYS = {
+    "openh264": "OPENH264", "x264": "X264", "x265": "X265", "kvazaar": "KVAZAAR",
+    "svtav1": "SVTAV1", "aom": "LIBAOM",
+}
+_MEASUREMENT_KEYS = ("DAV1D", "JM", "HM", "LIBAOM", "VMAF")
+
+_DUMMY_CLIP = Clip(name="fingerprint", yuv=Path("/in.yuv"), width=1280, height=720, fps=30.0,
+                   frames=300, source_kbps=10000.0, content_class="static", split="train")
+
+
+@lru_cache(maxsize=1)
+def pinned_commits() -> dict[str, str]:
+    commits = {}
+    for line in VERSIONS_FILE.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "_COMMIT=" in line:
+            key, value = line.split("=", 1)
+            commits[key.removesuffix("_COMMIT")] = value
+    return commits
+
+
+def measurement_fingerprint() -> str:
+    commits = pinned_commits()
+    parts = [f"{k}={commits.get(k, '?')}" for k in _MEASUREMENT_KEYS]
+    parts.append(f"metrics={METRICS_REVISION}")
+    return _digest(parts)
+
+
+def encoder_fingerprint(adapter: EncoderAdapter, structure: CodingStructure,
+                        paths: Paths) -> str:
+    prefix = adapter.name.split("-")[0]
+    tool = _TOOL_KEYS.get(prefix)
+    if tool is None:
+        raise KeyError(f"no pinned version known for adapter {adapter.name}")
+    parts = [f"{tool}={pinned_commits().get(tool, '?')}"]
+    if prefix == "openh264":
+        parts.append(hashlib.sha256(OPENH264_HARNESS_SOURCE.read_bytes()).hexdigest())
+    lo, _ = adapter.quantizer_range
+    dummy = EncodeJob(clip=_DUMMY_CLIP, quantizer=lo, structure=structure, frames=300,
+                      bitstream=Path("/out" + adapter.codec.bitstream_suffix))
+    parts.append(" ".join(Path(a).name if a.startswith("/") else a
+                          for a in adapter.command(dummy, paths)))
+    parts.append(measurement_fingerprint())
+    return _digest(parts)
+
+
+# Bytes hashed from each end of a clip: enough to tell different clips apart
+# without reading hundreds of megabytes on every run.
+_CLIP_SAMPLE_BYTES = 1 << 20
+
+
+@lru_cache(maxsize=None)
+def clip_fingerprint(clip: Clip) -> str:
+    size = clip.yuv.stat().st_size
+    digest = hashlib.sha256()
+    with clip.yuv.open("rb") as f:
+        digest.update(f.read(_CLIP_SAMPLE_BYTES))
+        f.seek(max(0, size - _CLIP_SAMPLE_BYTES))
+        digest.update(f.read(_CLIP_SAMPLE_BYTES))
+    return _digest([f"{clip.width}x{clip.height}", f"{clip.fps:g}", str(clip.frames),
+                    str(size), digest.hexdigest()])
+
+
+def curve_fingerprint(encoder_fp: str, clip: Clip) -> str:
+    """Identity of one RD curve or speed point: encoder configuration + clip."""
+    return _digest([encoder_fp, clip_fingerprint(clip)])
+
+
+def _digest(parts: list[str]) -> str:
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]

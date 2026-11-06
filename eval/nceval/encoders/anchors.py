@@ -92,6 +92,15 @@ class Kvazaar(EncoderAdapter):
     def supports_recon(self) -> bool:
         return True
 
+    def check_job(self, job: EncodeJob) -> None:
+        super().check_job(job)
+        # kvazaar 2.3.2 crashes (SIGSEGV) when the intra period is not a
+        # multiple of the low-delay GOP length; fail with a clear message.
+        span = 2 ** (job.structure.temporal_layers - 1)
+        if job.structure.intra_period_frames % span:
+            raise ValueError(f"{self.name}: intra period {job.structure.intra_period_frames} "
+                             f"must be a multiple of the {span}-frame temporal GOP")
+
     def command(self, job: EncodeJob, paths: Paths) -> list[str]:
         clip = job.clip
         layers = job.structure.temporal_layers

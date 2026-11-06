@@ -6,7 +6,8 @@ quantiser scales differ between codecs, and the curves must overlap in
 quality for BD-rate to mean anything.
 
 Steps per (encoder, clip):
-  1. Encode on a coarse quantiser grid and measure bitrates.
+  1. Estimate bitrate on a coarse quantiser grid: encode a short excerpt per
+     grid point, calibrated by one full-length encode (_estimate_rates).
   2. Fit the target bitrates to what this encoder can reach on this clip
      (fit_targets): nominal targets come from the 720p30 range scaled by
      pixel rate; they are capped at 50% of the source bitrate (test rule) and
@@ -15,6 +16,11 @@ Steps per (encoder, clip):
   3. Interpolate log(bitrate) against quantiser and pick the integer
      quantiser nearest each target.
   4. For each picked quantiser: conformance gate, then metrics, then store.
+
+Curves already measured with the current fingerprint (nceval.fingerprint)
+are skipped, so a sweep can be re-run at any time and only does what changed.
+Bitstreams are cached under a fingerprint-named directory and kept, so
+per-frame data can be recomputed without re-encoding.
 
 Encodes run in parallel across clips; this is quality measurement, not speed
 measurement, which is done separately on a pinned core (nceval.speed).
@@ -32,9 +38,12 @@ from pathlib import Path
 import numpy as np
 
 from .clips import Clip
+from .codecs import Codec
 from .conformance import check_stream
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
+from .fingerprint import curve_fingerprint, encoder_fingerprint
+from .framestats import probe_frames
 from .metrics import all_metrics
 from .results import EncodeRecord, ResultsDb
 from .yuv import YuvFormat
@@ -53,18 +62,35 @@ MIN_RATE_SPAN = 2.0
 # integer quantiser is not always the maximum one.
 FLOOR_MARGIN = 1.1
 ENCODE_TIMEOUT_SECONDS = 3600
+# Length of the excerpt used to probe bitrate against quantiser.
+PROBE_SECONDS = 2.0
+IVF_FILE_HEADER_BYTES = 32
+IVF_FRAME_HEADER_BYTES = 12
 
 
 @dataclass(frozen=True)
 class SweepConfig:
-    structure: CodingStructure
+    """One result set: the coding structure shared by every encoder and clip.
+
+    The intra period is given in seconds, because clips have different frame
+    rates (24/25/30); each clip gets the nearest whole number of frames.
+    """
+    intra_period_seconds: float
+    temporal_layers: int = 1
     max_frames: int | None = None  # None: whole clip
     workers: int = 8
 
     @property
     def structure_tag(self) -> str:
-        s = self.structure
-        return f"ip{s.intra_period_frames}-tl{s.temporal_layers}"
+        return f"ip{self.intra_period_seconds:g}s-tl{self.temporal_layers}"
+
+    def structure_for(self, clip: Clip) -> CodingStructure:
+        # Round up to whole temporal GOPs (2^(layers-1) frames), so every intra
+        # period holds complete hierarchical-P groups (kvazaar requires it).
+        span = 2 ** (self.temporal_layers - 1)
+        frames = max(1, round(self.intra_period_seconds * clip.fps))
+        return CodingStructure(intra_period_frames=math.ceil(frames / span) * span,
+                               temporal_layers=self.temporal_layers)
 
 
 def nominal_targets(clip: Clip) -> list[float]:
@@ -94,32 +120,86 @@ class Sweep:
         self.harness_commit = harness_commit
         self.platform = platform.machine()
 
-    def run(self, encoders: list[EncoderAdapter], clips: list[Clip], cfg: SweepConfig) -> None:
+    def run(self, encoders: list[EncoderAdapter], clips: list[Clip],
+            cfg: SweepConfig) -> SweepSummary:
         jobs = [(enc, clip) for enc in encoders for clip in clips
-                if enc.supports_temporal_layers(cfg.structure.temporal_layers)]
+                if enc.supports_temporal_layers(cfg.temporal_layers)]
+        summary = SweepSummary()
         with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
-            for _ in pool.map(lambda job: self._run_curve(job[0], job[1], cfg), jobs):
-                pass
+            for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg),
+                                    jobs):
+                summary.count(outcome)
+        return summary
 
-    def _run_curve(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> None:
+    def _run_curve_safely(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
+        """One broken curve (e.g. an encoder crash) must not stop the whole sweep."""
+        try:
+            return self._run_curve(encoder, clip, cfg)
+        except Exception as err:  # noqa: BLE001 - reported, counted, and the sweep continues
+            print(f"ERROR {encoder.name}/{cfg.structure_tag}/{clip.name}: {err}", flush=True)
+            return "error"
+
+    def fingerprint(self, encoder: EncoderAdapter, cfg: SweepConfig, clip: Clip) -> str:
+        """Identity of one curve: encoder configuration + measurement chain + clip."""
+        # The template structure uses a 30 fps clip; the per-clip frame count
+        # follows from the (fingerprinted) code, not from the template.
+        template = CodingStructure(intra_period_frames=round(cfg.intra_period_seconds * 30),
+                                   temporal_layers=cfg.temporal_layers)
+        return curve_fingerprint(encoder_fingerprint(encoder, template, self.paths), clip)
+
+    def _run_curve(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
         frames = min(clip.frames, cfg.max_frames or clip.frames)
-        work = self.paths.work / encoder.name / cfg.structure_tag / clip.name
+        fingerprint = self.fingerprint(encoder, cfg, clip)
+        if self.db.curve_is_current(encoder.name, cfg.structure_tag, clip.name, frames,
+                                    self.platform, fingerprint):
+            return "current"
+        work = self.paths.work / encoder.name / cfg.structure_tag / clip.name / fingerprint
 
-        rates = {q: self._encode(encoder, clip, cfg, q, frames, work)[1]
-                 for q in _coarse_grid(encoder.quantizer_range)}
+        rates = self._estimate_rates(encoder, clip, cfg, frames, work)
         targets = fit_targets(nominal_targets(clip), min(rates.values()), clip.max_test_kbps)
         if not targets:
             print(f"skip {encoder.name}/{clip.name}: lowest reachable rate "
                   f"{min(rates.values()):.0f} kbps leaves no usable range under the "
                   f"50% cap ({clip.max_test_kbps:.0f} kbps)")
-            return
+            return "skipped"
         quantizers = pick_quantizers(rates, targets, encoder.quantizer_range)
         if len(quantizers) < MIN_TARGETS_PER_CURVE:
             print(f"warning {encoder.name}/{clip.name}: only {len(quantizers)} distinct "
                   f"quantisers for {len(targets)} targets")
         self.db.clear_curve(encoder.name, cfg.structure_tag, clip.name, frames, self.platform)
-        for q in quantizers:
-            self._measure_point(encoder, clip, cfg, q, frames, work)
+        passed = all([self._measure_point(encoder, clip, cfg, q, frames, work, fingerprint)
+                      for q in quantizers])
+        print(f"done {encoder.name}/{cfg.structure_tag}/{clip.name}: {len(quantizers)} points"
+              + ("" if passed else " (CONFORMANCE FAILURES)"), flush=True)
+        return "measured" if passed else "failed"
+
+    def _estimate_rates(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
+                        frames: int, work: Path) -> dict[int, float]:
+        """Bitrate per coarse-grid quantiser for the full clip, cheaply.
+
+        The grid is encoded on a short excerpt (the first PROBE_SECONDS), then
+        calibrated with ONE full-length encode near the middle target: the
+        excerpt over-weights the opening intra frame, so its rates are shifted
+        (in the log domain) to match the full encode. That full encode is
+        usually one of the final points anyway, so a curve costs about 7-8
+        full-length encodes instead of ~15.
+        """
+        grid = _coarse_grid(encoder.quantizer_range)
+        probe_frames = min(frames, max(1, round(PROBE_SECONDS * clip.fps)))
+        probe = {q: self._encode(encoder, clip, cfg, q, probe_frames,
+                                 work / f"probe-{probe_frames}f")[1] for q in grid}
+        if probe_frames == frames:
+            return probe
+        nominal = nominal_targets(clip)
+        middle = math.sqrt(nominal[0] * nominal[-1])
+        rough = fit_targets(nominal, min(probe.values()), clip.max_test_kbps)
+        if rough:
+            middle = math.sqrt(rough[0] * rough[-1])
+        q_mid = pick_quantizers(probe, [middle], encoder.quantizer_range)[0]
+        full_mid = self._encode(encoder, clip, cfg, q_mid, frames, work)[1]
+        probe_mid = math.exp(np.interp(q_mid, grid, [math.log(probe[q]) for q in grid]))
+        scale = full_mid / probe_mid
+        return {q: r * scale for q, r in probe.items()}
 
     def _encode(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig, quantizer: int,
                 frames: int, work: Path) -> tuple[Path, float]:
@@ -127,30 +207,68 @@ class Sweep:
         work.mkdir(parents=True, exist_ok=True)
         bitstream = work / f"q{quantizer:03d}{encoder.codec.bitstream_suffix}"
         if not bitstream.is_file():
-            job = EncodeJob(clip=clip, quantizer=quantizer, structure=cfg.structure,
-                            frames=frames, bitstream=bitstream)
+            # Encode to a temporary name and rename on success, so an
+            # interrupted run never leaves a truncated stream in the cache.
+            partial = bitstream.with_name("partial-" + bitstream.name)
+            job = EncodeJob(clip=clip, quantizer=quantizer, structure=cfg.structure_for(clip),
+                            frames=frames, bitstream=partial)
             encoder.check_job(job)
             _run(encoder.command(job, self.paths), f"{encoder.name}/{clip.name}/q{quantizer}")
-        kbps = bitstream.stat().st_size * 8 / 1000 / (frames / clip.fps)
+            partial.rename(bitstream)
+        kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
         return bitstream, kbps
 
     def _measure_point(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
-                       quantizer: int, frames: int, work: Path) -> None:
+                       quantizer: int, frames: int, work: Path, fingerprint: str) -> bool:
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
         fmt = YuvFormat(clip.width, clip.height)
         gate = check_stream(bitstream, encoder.codec, fmt, frames, work / "decoded", self.paths)
-        metrics: dict[str, float] = {}
-        if gate.passed:
-            reference = _first_frames(clip.metric_reference, fmt, frames, work)
-            metrics = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths)
-            gate.decoded_yuv.unlink()  # large; the bitstream is kept and can be re-decoded
-        else:
-            print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
-        self.db.store(EncodeRecord(
+        record = EncodeRecord(
             encoder=encoder.name, structure=cfg.structure_tag, clip=clip.name,
-            quantizer=quantizer, frames=frames, bytes=bitstream.stat().st_size, kbps=kbps,
+            quantizer=quantizer, frames=frames,
+            bytes=payload_bytes(bitstream, encoder.codec, frames), kbps=kbps,
             passed=gate.passed, reason=gate.reason, platform=self.platform,
-            harness_commit=self.harness_commit), metrics)
+            fingerprint=fingerprint, harness_commit=self.harness_commit)
+        if not gate.passed:
+            print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
+            self.db.store(record, {})
+            return False
+        reference = _first_frames(clip.metric_reference, fmt, frames, work)
+        measured = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths)
+        gate.decoded_yuv.unlink()  # large; the bitstream is kept and can be re-decoded
+        frame_info = probe_frames(bitstream, self.paths)
+        if len(frame_info) != frames:
+            raise RuntimeError(f"ffprobe saw {len(frame_info)} frames in {bitstream}, "
+                               f"expected {frames}")
+        self.db.store(record, measured.summary, frame_info, measured.per_frame)
+        return True
+
+
+class SweepSummary:
+    """Counts of curve outcomes, for the caller's progress report."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+
+    def count(self, outcome: str) -> None:
+        self.counts[outcome] = self.counts.get(outcome, 0) + 1
+
+    def __str__(self) -> str:
+        return ", ".join(f"{n} {k}" for k, n in sorted(self.counts.items())) or "nothing to do"
+
+
+def payload_bytes(bitstream: Path, codec: Codec, frames: int) -> int:
+    """Coded bytes without container overhead.
+
+    AV1 streams are IVF-wrapped (32-byte file header + 12 bytes per frame);
+    that framing is not part of the codec bitstream and would otherwise count
+    against AV1 (about 3 kbps at 30 fps). Annex-B start codes are kept: they
+    are part of the H.264/HEVC byte stream format.
+    """
+    size = bitstream.stat().st_size
+    if codec is Codec.AV1:
+        size -= IVF_FILE_HEADER_BYTES + IVF_FRAME_HEADER_BYTES * frames
+    return size
 
 
 def pick_quantizers(rates: dict[int, float], targets: list[float],

@@ -1,4 +1,5 @@
-"""Tests for quantiser picking, target fitting and the YUV MD5 helpers."""
+"""Tests for quantiser picking, target fitting, coding structures, bitrate
+accounting and the YUV MD5 helpers."""
 
 import sys
 import tempfile
@@ -8,7 +9,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nceval.sweep import _coarse_grid, fit_targets, pick_quantizers  # noqa: E402
+from nceval.clips import Clip  # noqa: E402
+from nceval.codecs import Codec  # noqa: E402
+from nceval.sweep import (SweepConfig, _coarse_grid, fit_targets, payload_bytes,  # noqa: E402
+                          pick_quantizers)
 from nceval.yuv import YuvFormat, first_mismatch, frame_md5s  # noqa: E402
 
 
@@ -53,6 +57,28 @@ def test_frame_md5s_and_first_mismatch():
     assert first_mismatch(md5_a, md5_a) is None
     assert first_mismatch(md5_a, md5_b) == 2  # lengths differ
     assert first_mismatch(md5_a, [md5_a[0], md5_a[2], md5_a[2]]) == 1
+
+
+def _clip(fps: float) -> Clip:
+    return Clip(name="c", yuv=Path("/x.yuv"), width=1280, height=720, fps=fps, frames=300,
+                source_kbps=4000.0, content_class="static", split="train")
+
+
+def test_intra_period_rounds_up_to_whole_temporal_gops():
+    tl3 = SweepConfig(intra_period_seconds=10, temporal_layers=3)
+    assert tl3.structure_for(_clip(25.0)).intra_period_frames == 252   # 250 -> 4-frame GOPs
+    assert tl3.structure_for(_clip(30.0)).intra_period_frames == 300
+    tl1 = SweepConfig(intra_period_seconds=2, temporal_layers=1)
+    assert tl1.structure_for(_clip(25.0)).intra_period_frames == 50
+    assert tl1.structure_tag == "ip2s-tl1"
+
+
+def test_payload_bytes_strips_ivf_framing_only():
+    with tempfile.TemporaryDirectory() as tmp:
+        stream = Path(tmp) / "s.bin"
+        stream.write_bytes(b"\0" * 1000)
+        assert payload_bytes(stream, Codec.AV1, 10) == 1000 - 32 - 12 * 10
+        assert payload_bytes(stream, Codec.HEVC, 10) == 1000
 
 
 if __name__ == "__main__":

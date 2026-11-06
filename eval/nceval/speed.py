@@ -21,13 +21,12 @@ Conditions are reported with the results: a CPU governor other than
 from __future__ import annotations
 
 import os
-import platform
 import shutil
 import statistics
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .clips import Clip
@@ -49,6 +48,9 @@ class SpeedResult:
     instructions: float | None
     cycles: float | None
 
+    def to_dict(self) -> dict:
+        return asdict(self)
+
 
 def machine_conditions() -> list[str]:
     """Human-readable warnings about settings that make timings noisy."""
@@ -65,26 +67,30 @@ def machine_conditions() -> list[str]:
     return warnings
 
 
-def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructure,
-            structure_tag: str, target_kbps: float, frames: int, core: int, runs: int,
-            db: ResultsDb, paths: Paths, harness_commit: str) -> list[SpeedResult]:
-    runs = max(runs, MIN_TIMED_RUNS)
-    machine = platform.machine()
-    jobs: dict[str, tuple[EncoderAdapter, int, float]] = {}
-    for enc in encoders:
-        q, kbps = _quantizer_near(db, enc.name, structure_tag, clip.name, machine, target_kbps)
-        jobs[enc.name] = (enc, q, kbps)
+def choose_quantizers(db: ResultsDb, encoders: list[EncoderAdapter], structure_tag: str,
+                      clip: Clip, machine: str, target_kbps: float) -> dict[str, tuple[int, float]]:
+    """Per encoder, the swept quantiser whose bitrate is nearest the target."""
+    return {enc.name: _quantizer_near(db, enc.name, structure_tag, clip.name, machine,
+                                      target_kbps)
+            for enc in encoders}
 
+
+def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructure,
+            quantizers: dict[str, tuple[int, float]], frames: int, core: int, runs: int,
+            paths: Paths) -> list[SpeedResult]:
+    """Time each encoder at its given (quantizer, kbps); nothing is stored here."""
+    runs = max(runs, MIN_TIMED_RUNS)
+    adapters = {enc.name: enc for enc in encoders}
     scratch = Path(tempfile.mkdtemp(prefix="nc-speed-", dir=_fast_tmp()))
     try:
         def command(name: str) -> list[str]:
-            enc, q, _ = jobs[name]
+            enc = adapters[name]
             out = scratch / f"{name}{enc.codec.bitstream_suffix}"
-            job = EncodeJob(clip=clip, quantizer=q, structure=structure, frames=frames,
-                            bitstream=out)
+            job = EncodeJob(clip=clip, quantizer=quantizers[name][0], structure=structure,
+                            frames=frames, bitstream=out)
             return ["taskset", "-c", str(core), *enc.command(job, paths)]
 
-        names = list(jobs)
+        names = list(adapters)
         for _ in range(WARMUP_RUNS):
             for name in names:
                 _timed_run(command(name))
@@ -100,23 +106,28 @@ def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructu
 
         results = []
         for name in names:
-            enc, q, kbps = jobs[name]
+            q, kbps = quantizers[name]
             counters = _perf_counters(command(name)) if _perf_usable() else (None, None)
-            result = SpeedResult(
+            results.append(SpeedResult(
                 encoder=name, quantizer=q, kbps=kbps,
                 ms_per_frame=statistics.median(wall[name]) * 1000 / frames,
                 cpu_ms_per_frame=statistics.median(cpu[name]) * 1000 / frames,
-                instructions=counters[0], cycles=counters[1])
-            results.append(result)
-            db.store_speed(SpeedRecord(
-                encoder=name, structure=structure_tag, clip=clip.name, quantizer=q,
-                frames=frames, platform=machine, core=core, runs=runs,
-                ms_per_frame=result.ms_per_frame, cpu_ms_per_frame=result.cpu_ms_per_frame,
-                instructions=result.instructions, cycles=result.cycles,
-                harness_commit=harness_commit))
+                instructions=counters[0], cycles=counters[1]))
         return results
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def store(results: list[SpeedResult], db: ResultsDb, structure_tag: str, clip: Clip,
+          frames: int, machine: str, core: int, runs: int, fingerprints: dict[str, str],
+          harness_commit: str) -> None:
+    for r in results:
+        db.store_speed(SpeedRecord(
+            encoder=r.encoder, structure=structure_tag, clip=clip.name, quantizer=r.quantizer,
+            frames=frames, platform=machine, core=core, runs=max(runs, MIN_TIMED_RUNS),
+            ms_per_frame=r.ms_per_frame, cpu_ms_per_frame=r.cpu_ms_per_frame,
+            instructions=r.instructions, cycles=r.cycles,
+            fingerprint=fingerprints[r.encoder], harness_commit=harness_commit))
 
 
 def format_speed(results: list[SpeedResult], anchor: str, clip: Clip,
@@ -139,13 +150,10 @@ def format_speed(results: list[SpeedResult], anchor: str, clip: Clip,
 
 def _quantizer_near(db: ResultsDb, encoder: str, structure: str, clip: str, machine: str,
                     target_kbps: float) -> tuple[int, float]:
-    rows = db.conn.execute(
-        "SELECT quantizer, kbps FROM encodes WHERE encoder=? AND structure=? AND clip=? "
-        "AND platform=? AND conformance='pass'", (encoder, structure, clip, machine)).fetchall()
-    if not rows:
+    points = db.swept_points(encoder, structure, clip, machine)
+    if not points:
         raise LookupError(f"no sweep results for {encoder}/{clip}/{structure}: run 'sweep' first")
-    q, kbps = min(rows, key=lambda row: abs(row[1] - target_kbps))
-    return int(q), float(kbps)
+    return min(points, key=lambda point: abs(point[1] - target_kbps))
 
 
 def _timed_run(cmd: list[str]) -> tuple[float, float]:

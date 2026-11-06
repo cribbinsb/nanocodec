@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -91,20 +92,31 @@ def check_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames:
     on failure the outputs are kept for debugging.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    md5_by_decoder: dict[str, list[str]] = {}
-    outputs: dict[str, Path] = {}
+    decoders = DECODERS[codec]
+    outputs = {d.name: out_dir / f"{bitstream.stem}.{d.name}.yuv" for d in decoders}
 
-    for decoder in DECODERS[codec]:
-        out_yuv = out_dir / f"{bitstream.stem}.{decoder.name}.yuv"
-        error = _run_decoder(decoder, bitstream, out_yuv, codec, paths)
+    def decode(decoder: _Decoder) -> tuple[str, list[str]]:
+        """Run one decoder; return (error, per-frame MD5s)."""
+        error = _run_decoder(decoder, bitstream, outputs[decoder.name], codec, paths)
         if error:
-            return GateResult(False, f"{decoder.name}: {error}")
-        md5s = frame_md5s(out_yuv, fmt)
+            return error, []
+        try:
+            return "", frame_md5s(outputs[decoder.name], fmt)
+        except ValueError as err:  # output is not a whole number of frames
+            return str(err), []
+
+    # The two decoders are independent: run them concurrently.
+    with ThreadPoolExecutor(max_workers=len(decoders)) as pool:
+        decoded = dict(zip((d.name for d in decoders), pool.map(decode, decoders)))
+
+    md5_by_decoder: dict[str, list[str]] = {}
+    for name, (error, md5s) in decoded.items():
+        if error:
+            return GateResult(False, f"{name}: {error}")
         if len(md5s) != expected_frames:
-            return GateResult(False, f"{decoder.name}: decoded {len(md5s)} frames, "
+            return GateResult(False, f"{name}: decoded {len(md5s)} frames, "
                                      f"expected {expected_frames}")
-        md5_by_decoder[decoder.name] = md5s
-        outputs[decoder.name] = out_yuv
+        md5_by_decoder[name] = md5s
 
     (first_name, first_md5s), (second_name, second_md5s) = md5_by_decoder.items()
     mismatch = first_mismatch(first_md5s, second_md5s)
