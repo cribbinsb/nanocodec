@@ -324,6 +324,10 @@ impl CodecBackend for H264Backend {
         out.push(predicted.mvp);
     }
 
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        Some(self.predicted_vectors(block).skip)
+    }
+
     fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
         // A macroblock has four 8x8 sub-blocks.
         self.sub_vectors = vectors.try_into().ok();

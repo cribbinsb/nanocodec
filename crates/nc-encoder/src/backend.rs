@@ -145,6 +145,16 @@ pub trait CodecBackend {
         0.0
     }
 
+    /// The vector this block would get in the codec's skip mode (H.264
+    /// `P_Skip`), if the codec wants the engine's skip shortcut: when that
+    /// vector wins candidate ranking with a residual negligible against λ,
+    /// sub-sample refinement is not run (see `decision.rs`,
+    /// `SKIP_NO_REFINE_LAMBDAS`). `None` (the default) disables it.
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        let _ = block;
+        None
+    }
+
     /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an
     /// inter `block` (at least 16x16), raster order within the block
     /// (`(size / 8)²` entries; zero where the search has no result). Called

@@ -31,6 +31,13 @@ use crate::partition_plan::LeafStats;
 /// the equivalent per-block gate here. Provisional: to be tuned on the
 /// training clips.
 const INTRA_GATE_VARIANCE_PER_SAMPLE: f32 = 64.0;
+/// Residual variance, in λ per luma sample, below which the codec's skip
+/// vector ([`CodecBackend::skip_vector`]) winning the candidate ranking is
+/// kept without sub-sample refinement. H.264 (crowd 720p, QP 36): 5.6M
+/// fewer instructions per frame (refinement skipped on most macroblocks that
+/// end as `P_Skip`) and BD-rate -8.4% -> -8.7% vs openh264-baseline on the
+/// quick clips; 0.5 λ/sample breaks low-light (+24%), so 0.25.
+const SKIP_NO_REFINE_LAMBDAS_PER_SAMPLE: f32 = 0.25;
 /// A sub-sample step is taken only if it costs less than the current best
 /// divided by this (SVT's `bias_fp = 110`: moving off a position must win
 /// by 10%).
@@ -73,7 +80,8 @@ pub(crate) struct Choice {
 /// quarter samples, and fall back to DC intra when even that predicts badly.
 /// `candidates` is scratch space reused across blocks. `planned` holds the
 /// residual statistics the partition planner already measured for this
-/// block (at `search_mv` and the zero vector), if any.
+/// block (at `search_mv` and the zero vector), if any. `skip_vector` is
+/// the codec's skip-mode vector ([`CodecBackend::skip_vector`]), if any.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
@@ -84,6 +92,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     search_mv: Mv,
     planned: Option<&LeafStats>,
     candidates: &mut Vec<Mv>,
+    skip_vector: Option<Mv>,
 ) -> Choice {
     candidates.clear();
     candidates.push(Mv::ZERO);
@@ -120,8 +129,16 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
     let area = (block.size() * block.size()) as f32;
+    // The codec's skip vector winning with a negligible residual is final:
+    // refining it would cost up to 8 evaluations to move a block that is
+    // about to be coded as skip anyway.
+    let negligible = SKIP_NO_REFINE_LAMBDAS_PER_SAMPLE * lambda * area;
     let (inter_cost, inter_distortion, inter_mv) =
-        refine_subpel(best, backend.subpel_skip_variance() * area, &mut cost_of);
+        if Some(best.2) == skip_vector && best.1 < negligible {
+            best
+        } else {
+            refine_subpel(best, backend.subpel_skip_variance() * area, &mut cost_of)
+        };
 
     if inter_distortion > INTRA_GATE_VARIANCE_PER_SAMPLE * area {
         let intra_distortion = source_variance(source, block) as f32;

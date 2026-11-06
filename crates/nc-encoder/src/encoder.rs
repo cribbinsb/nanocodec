@@ -297,6 +297,7 @@ impl<B: CodecBackend> Encoder<B> {
         let (mode, reference) = match inter {
             None => (PredictionMode::IntraDc, None),
             Some(frame) => {
+                let skip_vector = self.backend.skip_vector(&node);
                 let search_mv = search_vector(frame.motion, &node);
                 let choice = choose_inter_mode(
                     &self.dsp,
@@ -307,6 +308,7 @@ impl<B: CodecBackend> Encoder<B> {
                     search_mv,
                     planned,
                     &mut self.mv_candidates,
+                    skip_vector,
                 );
                 if node.log2_size > SUB_BLOCK_LOG2 {
                     let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
