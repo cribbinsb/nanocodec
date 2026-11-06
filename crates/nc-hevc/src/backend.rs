@@ -55,12 +55,17 @@ const QP_MAX: u32 = 51;
 /// Lagrange multiplier at QP 12 in squared-error units per bit; it doubles
 /// every 3 QP (the HM model, λ = 0.57 · 2^((QP − 12) / 3)).
 const LAMBDA_AT_QP12: f32 = 0.57;
-/// Key frames are coded this many QP finer than the configured QP, which
-/// applies to P frames. Key frames are referenced (directly or through the
-/// chain) by every following frame, so their quality pays off many times
-/// (SVT-AV1 CQP scales the key-frame quantiser step by 0.24, about −12 QP).
-/// Measured on the quick suite: see the commit message.
-const KEY_FRAME_QP_OFFSET: i32 = 12;
+/// How many QP finer than the configured (P-frame) QP key frames are coded,
+/// for an intra period of `period` frames. A key frame is referenced
+/// (directly or through the chain) by every frame up to the next one, so
+/// the longer the period the more its quality pays off (SVT-AV1 CQP scales
+/// the key-frame quantiser step by 0.24, about −12 QP). Fitted to the quick
+/// clips with SAO on: 12 is best at 60 frames (2 s), 15 at 300 frames
+/// (10 s); 3 QP per factor of 5 in between, extrapolated within 9..=15.
+fn key_frame_qp_offset(period: u32) -> i32 {
+    let fives = (f64::from(period.max(1)) / 60.0).ln() / 5f64.ln();
+    (12.0 + 3.0 * fives).round().clamp(9.0, 15.0) as i32
+}
 /// Approximate signalling cost of the CU-level syntax, in bits, for mode
 /// ranking only.
 mod cost {
@@ -111,6 +116,8 @@ pub struct HevcBackend {
     next_cu: u32,
     next_tu: u32,
     current: Option<Predictors>,
+    /// Key frames are coded this many QP finer than P frames.
+    key_qp_offset: i32,
     /// Pixel kernels (motion compensation), chosen for this CPU.
     dsp: Dsp,
     /// Inter prediction of the current CU, per plane (allocated once).
@@ -177,6 +184,9 @@ impl CodecBackend for HevcBackend {
             next_cu: 0,
             next_tu: 0,
             current: None,
+            key_qp_offset: config
+                .key_qp_offset
+                .unwrap_or_else(|| key_frame_qp_offset(config.intra_period)),
             dsp: Dsp::new(),
             inter_pred: [
                 vec![0; CTU_SAMPLES],
@@ -264,7 +274,7 @@ impl CodecBackend for HevcBackend {
             }
         }
         self.qp = match plan.frame_type {
-            FrameType::Key => (plan.quantizer as i32 - KEY_FRAME_QP_OFFSET).max(QP_MIN as i32),
+            FrameType::Key => (plan.quantizer as i32 - self.key_qp_offset).max(QP_MIN as i32),
             FrameType::Inter => plan.quantizer as i32,
         };
         // Contexts are initialised at the start of every slice (§9.3.2.2).

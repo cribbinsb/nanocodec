@@ -43,6 +43,10 @@ pub struct EncoderConfig {
     /// log2 of the luma size every leaf block is coded at (bring-up: one
     /// fixed size; frame edges may force smaller blocks).
     pub block_log2: u8,
+    /// How much finer than `quantizer` key frames are coded, in the codec's
+    /// quantiser scale; `None` lets the backend choose. An experiment knob
+    /// (backends that do not use it ignore it).
+    pub key_qp_offset: Option<i32>,
 }
 
 /// Why an [`EncoderConfig`] was rejected.

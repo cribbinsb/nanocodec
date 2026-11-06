@@ -4,11 +4,14 @@
 //! nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
+//!                  [--key-qp-offset D]
 //! ```
 //!
 //! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
 //! `base_q_idx`; H.264, HEVC: QP). `--fps` accepts `30`, `29.97` or `30000/1001`.
 //! AV1 is written as IVF, H.264 and HEVC as raw Annex-B elementary streams.
+//! `--key-qp-offset D` codes key frames D quantiser steps finer than `--qp`
+//! (HEVC; an experiment knob, the backend picks a default otherwise).
 //! `--intra-period N` codes a key frame every N frames and inter frames in
 //! between (codecs without inter support yet code every frame intra); the
 //! default, 1, makes every frame a key frame.
@@ -45,11 +48,13 @@ struct EncodeArgs {
     frames: u32,
     block_log2: u8,
     intra_period: u32,
+    key_qp_offset: Option<i32>,
 }
 
 const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W \
                      --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
-                     [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]";
+                     [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N] \
+                     [--key-qp-offset D]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -110,6 +115,9 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             None => DEFAULT_INTRA_PERIOD,
             Some(v) => number(v, "--intra-period")? as u32,
         },
+        key_qp_offset: get("--key-qp-offset")
+            .map(|v| v.parse().map_err(|_| format!("bad --key-qp-offset {v}")))
+            .transpose()?,
     })
 }
 
@@ -145,6 +153,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         quantizer: args.quantizer,
         intra_period: args.intra_period,
         block_log2: args.block_log2,
+        key_qp_offset: args.key_qp_offset,
     };
     let output = BufWriter::new(
         File::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?,
