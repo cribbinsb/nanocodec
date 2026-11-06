@@ -72,9 +72,12 @@ INT_TABLES = [
     ("default_scan_4x4", "av1/common/scan.c", "DEFAULT_SCAN_4X4", "u16"),
     ("default_scan_8x8", "av1/common/scan.c", "DEFAULT_SCAN_8X8", "u16"),
     ("default_scan_16x16", "av1/common/scan.c", "DEFAULT_SCAN_16X16", "u16"),
+    ("default_scan_32x32", "av1/common/scan.c", "DEFAULT_SCAN_32X32", "u16"),
     ("av1_nz_map_ctx_offset_4x4", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_4X4", "u8"),
     ("av1_nz_map_ctx_offset_8x8", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_8X8", "u8"),
     ("av1_nz_map_ctx_offset_16x16", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_16X16",
+     "u8"),
+    ("av1_nz_map_ctx_offset_32x32", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_32X32",
      "u8"),
 ]
 

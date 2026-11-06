@@ -128,7 +128,12 @@ fn refine_subpel(start: Mv, area: f32, cost: impl Fn(Mv) -> (f32, f32)) -> Mv {
 /// `n · variance` of the luma residual of `block` predicted from `reference`
 /// at `mv`, with reference samples clamped to the picture (edge replication).
 /// Sub-sample positions are interpolated bilinearly.
-fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
+pub(crate) fn residual_variance(
+    source: &Picture,
+    reference: &Picture,
+    block: &Block,
+    mv: Mv,
+) -> u64 {
     let n = block.size();
     let src = source.plane(PlaneIndex::Y).view();
     let reference = reference.plane(PlaneIndex::Y).view();

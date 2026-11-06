@@ -121,6 +121,21 @@ pub trait CodecBackend {
         let _ = (block, out);
     }
 
+    /// The frame's quantiser as a fraction of the codec's range (0 finest,
+    /// 1 coarsest: AV1 `base_q_idx / 255`, H.264/HEVC `QP / 51`), for the
+    /// engine's quantiser-dependent decision thresholds.
+    fn relative_quantizer(&self) -> f32 {
+        0.5
+    }
+
+    /// Estimated bits of the partition decision for `node` (split or not),
+    /// for partition planning on inter frames. Codecs whose partition syntax
+    /// is implicit at this level (H.264 macroblocks) return 0.
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        let _ = (node, split);
+        0.0
+    }
+
     /// Estimated bits to signal `mode` for `block` (mode and vector syntax
     /// only; the residual is not included). Only used for ranking.
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {

@@ -7,15 +7,15 @@
 //! decoder's partial view because every context only looks at coefficients
 //! later in scan order, which the decoder has already decoded.
 //!
-//! Only `DCT_DCT` (transform class 2D) and square sizes up to 16x16 are
-//! supported, which is all intra bring-up uses.
+//! Only `DCT_DCT` (transform class 2D) and square sizes are supported;
+//! 64x64 transforms code their top-left 32x32 as a 32x32 block.
 
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_PRED, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
-    DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, EOB_EXTRA_CDF, EOB_PT_16_CDF, EOB_PT_64_CDF,
-    EOB_PT_256_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF, NZ_MAP_CTX_OFFSET_4X4,
-    NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16, TXB_SKIP_CDF,
+    DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF, EOB_PT_16_CDF, EOB_PT_64_CDF,
+    EOB_PT_256_CDF, EOB_PT_1024_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF, NZ_MAP_CTX_OFFSET_4X4,
+    NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16, NZ_MAP_CTX_OFFSET_32X32, TXB_SKIP_CDF,
 };
 use crate::transform::TxSize;
 
@@ -110,12 +110,14 @@ fn luma_skip_context(top: u8, left: u8) -> usize {
     }
 }
 
-/// Scan order (coefficient index for each scan position).
+/// Scan order (coefficient index for each scan position). 64x64 transforms
+/// code their top-left 32x32 with the 32x32 scan and contexts.
 fn scan(tx: TxSize) -> &'static [u16] {
     match tx {
         TxSize::Tx4x4 => &DEFAULT_SCAN_4X4,
         TxSize::Tx8x8 => &DEFAULT_SCAN_8X8,
         TxSize::Tx16x16 => &DEFAULT_SCAN_16X16,
+        TxSize::Tx32x32 | TxSize::Tx64x64 => &DEFAULT_SCAN_32X32,
     }
 }
 
@@ -124,6 +126,7 @@ fn nz_map_ctx_offset(tx: TxSize) -> &'static [u8] {
         TxSize::Tx4x4 => &NZ_MAP_CTX_OFFSET_4X4,
         TxSize::Tx8x8 => &NZ_MAP_CTX_OFFSET_8X8,
         TxSize::Tx16x16 => &NZ_MAP_CTX_OFFSET_16X16,
+        TxSize::Tx32x32 | TxSize::Tx64x64 => &NZ_MAP_CTX_OFFSET_32X32,
     }
 }
 
@@ -199,8 +202,8 @@ impl CoeffCdfs {
         self.write_eob(w, tx, pt, eob);
 
         let scan = scan(tx);
-        let n = tx.size();
-        let bhl = u32::from(tx.log2());
+        let n = tx.coded_size();
+        let bhl = u32::from(tx.coded_log2());
         let level_at = |row: usize, col: usize| -> i32 {
             if row < n && col < n {
                 levels[col * n + row].abs()
@@ -268,6 +271,9 @@ impl CoeffCdfs {
             TxSize::Tx4x4 => w.write_symbol(symbol, &EOB_PT_16_CDF[q][pt][0], 5),
             TxSize::Tx8x8 => w.write_symbol(symbol, &EOB_PT_64_CDF[q][pt][0], 7),
             TxSize::Tx16x16 => w.write_symbol(symbol, &EOB_PT_256_CDF[q][pt][0], 9),
+            TxSize::Tx32x32 | TxSize::Tx64x64 => {
+                w.write_symbol(symbol, &EOB_PT_1024_CDF[q][pt][0], 11);
+            }
         }
         let bits = EOB_OFFSET_BITS[eob_pt];
         if bits > 0 {
@@ -282,12 +288,13 @@ impl CoeffCdfs {
 
 /// `intra_tx_type` for `DCT_DCT` with a `DC_PRED` block (AV1 §5.11.47; libaom
 /// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
-/// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2).
+/// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2); 32x32 and up
+/// allow `DCT_DCT` only, so nothing is coded.
 fn write_intra_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
-    let (set, nsyms) = if tx == TxSize::Tx16x16 {
-        (2, 5)
-    } else {
-        (1, 7)
+    let (set, nsyms) = match tx {
+        TxSize::Tx32x32 | TxSize::Tx64x64 => return,
+        TxSize::Tx16x16 => (2, 5),
+        TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7),
     };
     w.write_symbol(
         DCT_DCT_SYMBOL,
@@ -299,13 +306,15 @@ fn write_intra_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
 /// `inter_tx_type` for `DCT_DCT` (AV1 §5.11.47; libaom `av1_write_tx_type`).
 /// With `reduced_tx_set = 0`, 16x16 transforms use the 12-type set
 /// (`EXT_TX_SET_DTT9_IDTX_1DDCT`, inter set index 2), smaller ones all 16
-/// types (`EXT_TX_SET_ALL16`, inter set index 1); `DCT_DCT`'s symbol in each
-/// comes from libaom `av1_ext_tx_ind`.
+/// types (`EXT_TX_SET_ALL16`, inter set index 1), 32x32 the two-type set
+/// (`EXT_TX_SET_DCT_IDTX`, inter set index 3), and 64x64 `DCT_DCT` only (not
+/// coded); `DCT_DCT`'s symbol in each comes from libaom `av1_ext_tx_ind`.
 fn write_inter_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
-    let (set, symbol, nsyms) = if tx == TxSize::Tx16x16 {
-        (2, 3, 12)
-    } else {
-        (1, 7, 16)
+    let (set, symbol, nsyms) = match tx {
+        TxSize::Tx64x64 => return,
+        TxSize::Tx32x32 => (3, 1, 2),
+        TxSize::Tx16x16 => (2, 3, 12),
+        TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7, 16),
     };
     w.write_symbol(symbol, &INTER_EXT_TX_CDF[set][tx.index()], nsyms);
 }

@@ -40,22 +40,28 @@ impl QuantSteps {
 }
 
 /// Quantise transform coefficients in place into signed levels.
-pub fn quantize(coeffs: &mut [i32], steps: QuantSteps) {
+///
+/// `shift` is the transform's dequantisation shift (`dqDenom` = `1 << shift`):
+/// large transforms produce coefficients scaled down by it, so the effective
+/// step is `step >> shift`.
+pub fn quantize(coeffs: &mut [i32], steps: QuantSteps, shift: u32) {
     for (i, c) in coeffs.iter_mut().enumerate() {
         let step = i64::from(steps.step(i));
-        let magnitude =
-            ((i64::from(c.unsigned_abs()) * 128 + step * ROUNDING_Q7) / (step * 128)) as i32;
+        let scaled = i64::from(c.unsigned_abs()) << shift;
+        let magnitude = ((scaled * 128 + step * ROUNDING_Q7) / (step * 128)) as i32;
         let level = magnitude.min(MAX_LEVEL);
         *c = if *c < 0 { -level } else { level };
     }
 }
 
 /// Dequantise signed levels into transform-input coefficients, exactly as a
-/// decoder does (AV1 §7.12.3; transform sizes up to 16x16, `dqDenom` = 1).
-pub fn dequantize(levels: &[i32], steps: QuantSteps, out: &mut [i32]) {
+/// decoder does (AV1 §7.12.3, with `dqDenom` = `1 << shift`: the 24-bit wrap
+/// is applied before the division).
+pub fn dequantize(levels: &[i32], steps: QuantSteps, shift: u32, out: &mut [i32]) {
     for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
-        let magnitude =
-            ((i64::from(level.unsigned_abs()) * i64::from(steps.step(i))) & DEQUANT_MASK) as i32;
+        let magnitude = (((i64::from(level.unsigned_abs()) * i64::from(steps.step(i)))
+            & DEQUANT_MASK)
+            >> shift) as i32;
         let signed = if level < 0 { -magnitude } else { magnitude };
         *dq = signed.clamp(-DEQUANT_MAX - 1, DEQUANT_MAX);
     }
@@ -70,10 +76,10 @@ mod tests {
         let steps = QuantSteps { dc: 40, ac: 50 };
         let original = [400, -230, 24, -26, 0, 51];
         let mut levels = original;
-        quantize(&mut levels, steps);
+        quantize(&mut levels, steps, 0);
         assert_eq!(levels, [10, -4, 0, 0, 0, 1]);
         let mut dq = [0; 6];
-        dequantize(&levels, steps, &mut dq);
+        dequantize(&levels, steps, 0, &mut dq);
         assert_eq!(dq, [400, -200, 0, 0, 0, 50]);
     }
 

@@ -57,3 +57,7 @@ pub const INTRA_MODES: usize = 13;
 pub const UV_INTRA_MODES_CFL_ALLOWED: usize = 14;
 /// `CFL_ALLOWED` index into the chroma mode CDFs.
 pub const CFL_ALLOWED: usize = 1;
+/// `CFL_NOT_ALLOWED` index (blocks larger than 32x32).
+pub const CFL_NOT_ALLOWED: usize = 0;
+/// Chroma intra mode symbols without `UV_CFL_PRED`.
+pub const UV_INTRA_MODES_CFL_NOT_ALLOWED: usize = 13;

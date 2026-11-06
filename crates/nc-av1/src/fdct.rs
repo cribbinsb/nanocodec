@@ -4,10 +4,19 @@
 //! `fwd_txfm2d_c` (`av1/encoder/av1_fwd_txfm1d.c`, `av1_fwd_txfm2d.c`;
 //! BSD-2-Clause, Alliance for Open Media), so coefficients have exactly the
 //! scale the quantiser tables assume. Replaces a floating-point matrix DCT
-//! that cost an order of magnitude more.
+//! that cost an order of magnitude more. The 32- and 64-point butterflies are
+//! generated (`dct_large`).
 
-/// libaom `av1_cospi_arr_data` for 12 and 13 bits:
+use crate::transform::half_btf;
+
+/// libaom `av1_cospi_arr_data` for 10, 12 and 13 bits:
 /// `round(2^bits · cos(i · π / 128))`.
+const COSPI_10: [i32; 64] = [
+    1024, 1024, 1023, 1021, 1019, 1016, 1013, 1009, 1004, 999, 993, 987, 980, 972, 964, 955, 946,
+    936, 926, 915, 903, 891, 878, 865, 851, 837, 822, 807, 792, 775, 759, 742, 724, 706, 688, 669,
+    650, 630, 610, 590, 569, 548, 526, 505, 483, 460, 438, 415, 392, 369, 345, 321, 297, 273, 249,
+    224, 200, 175, 150, 125, 100, 75, 50, 25,
+];
 const COSPI_12: [i32; 64] = [
     4096, 4095, 4091, 4085, 4076, 4065, 4052, 4036, 4017, 3996, 3973, 3948, 3920, 3889, 3857, 3822,
     3784, 3745, 3703, 3659, 3612, 3564, 3513, 3461, 3406, 3349, 3290, 3229, 3166, 3102, 3035, 2967,
@@ -29,6 +38,8 @@ struct Config {
     mid_shift: u32,
     cos_bit_col: u32,
     cos_bit_row: u32,
+    /// Rounding right shift after the row transform.
+    final_shift: u32,
 }
 
 const CONFIG_4: Config = Config {
@@ -36,21 +47,38 @@ const CONFIG_4: Config = Config {
     mid_shift: 0,
     cos_bit_col: 13,
     cos_bit_row: 13,
+    final_shift: 0,
 };
 const CONFIG_8: Config = Config {
     input_shift: 2,
     mid_shift: 1,
     cos_bit_col: 13,
     cos_bit_row: 13,
+    final_shift: 0,
 };
 const CONFIG_16: Config = Config {
     input_shift: 2,
     mid_shift: 2,
     cos_bit_col: 13,
     cos_bit_row: 12,
+    final_shift: 0,
+};
+const CONFIG_32: Config = Config {
+    input_shift: 2,
+    mid_shift: 4,
+    cos_bit_col: 12,
+    cos_bit_row: 12,
+    final_shift: 0,
+};
+const CONFIG_64: Config = Config {
+    input_shift: 0,
+    mid_shift: 2,
+    cos_bit_col: 13,
+    cos_bit_row: 10,
+    final_shift: 2,
 };
 
-/// Forward DCT of an `n`×`n` residual (row-major, `n` = 4, 8 or 16) into
+/// Forward DCT of an `n`×`n` residual (row-major, `n` = 4 to 64) into
 /// `out` in libaom's coefficient layout: index `col * n + row` for vertical
 /// frequency `row` and horizontal frequency `col`.
 pub fn forward_dct_2d(n: usize, residual: &[i16], out: &mut [i32]) {
@@ -58,11 +86,13 @@ pub fn forward_dct_2d(n: usize, residual: &[i16], out: &mut [i32]) {
         4 => &CONFIG_4,
         8 => &CONFIG_8,
         16 => &CONFIG_16,
+        32 => &CONFIG_32,
+        64 => &CONFIG_64,
         _ => panic!("unsupported forward DCT size {n}"),
     };
-    let mut buf = [0i32; 256];
-    let mut col_in = [0i32; 16];
-    let mut col_out = [0i32; 16];
+    let mut buf = vec![0i32; n * n];
+    let mut col_in = [0i32; 64];
+    let mut col_out = [0i32; 64];
     // Columns.
     for c in 0..n {
         for r in 0..n {
@@ -73,27 +103,29 @@ pub fn forward_dct_2d(n: usize, residual: &[i16], out: &mut [i32]) {
             buf[r * n + c] = round_shift(col_out[r], cfg.mid_shift);
         }
     }
-    // Rows (no final shift for square sizes up to 16).
-    let mut row_out = [0i32; 16];
+    // Rows.
+    let mut row_out = [0i32; 64];
     for r in 0..n {
-        fdct(
-            n,
-            &buf[r * n..r * n + n],
-            &mut row_out[..n],
-            cfg.cos_bit_row,
-        );
+        let row = &buf[r * n..r * n + n];
+        fdct(n, row, &mut row_out[..n], cfg.cos_bit_row);
         for c in 0..n {
-            out[c * n + r] = row_out[c];
+            out[c * n + r] = round_shift(row_out[c], cfg.final_shift);
         }
     }
 }
 
 fn fdct(n: usize, input: &[i32], output: &mut [i32], cos_bit: u32) {
-    let cospi = if cos_bit == 12 { &COSPI_12 } else { &COSPI_13 };
+    let cospi = match cos_bit {
+        10 => &COSPI_10,
+        12 => &COSPI_12,
+        _ => &COSPI_13,
+    };
     match n {
         4 => fdct4(input, output, cospi, cos_bit),
         8 => fdct8(input, output, cospi, cos_bit),
-        _ => fdct16(input, output, cospi, cos_bit),
+        16 => fdct16(input, output, cospi, cos_bit),
+        32 => crate::dct_large::fdct32(input, output, cospi, cos_bit),
+        _ => crate::dct_large::fdct64(input, output, cospi, cos_bit),
     }
 }
 
@@ -104,12 +136,6 @@ fn round_shift(value: i32, bits: u32) -> i32 {
     } else {
         (value + (1 << (bits - 1))) >> bits
     }
-}
-
-/// libaom `half_btf`: `round_shift(w0·in0 + w1·in1, bit)` in 64 bits.
-fn half_btf(w0: i32, in0: i32, w1: i32, in1: i32, bit: u32) -> i32 {
-    let sum = i64::from(w0) * i64::from(in0) + i64::from(w1) * i64::from(in1);
-    ((sum + (1i64 << (bit - 1))) >> bit) as i32
 }
 
 fn fdct4(x: &[i32], out: &mut [i32], cospi: &[i32; 64], bit: u32) {

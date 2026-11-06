@@ -15,6 +15,7 @@ use crate::config::{ConfigError, EncoderConfig};
 use crate::decision::choose_inter_mode;
 use crate::mv::Mv;
 use crate::partition::{Block, should_split};
+use crate::partition_plan::{Partition, Planner};
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -202,15 +203,25 @@ impl<B: CodecBackend> Encoder<B> {
         for y in (0..self.coded_height).step_by(sb) {
             for x in (0..self.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
-                self.code_node(
-                    Block {
-                        x,
-                        y,
-                        log2_size: sb_log2,
-                    },
-                    coded_source,
-                    inter.as_ref(),
-                );
+                let sb = Block {
+                    x,
+                    y,
+                    log2_size: sb_log2,
+                };
+                // Inter frames choose their partition per superblock first
+                // (VLPD0); key frames code the configured fixed size.
+                let plan = inter.as_ref().map(|frame| {
+                    Planner {
+                        backend: &self.backend,
+                        source: coded_source,
+                        reference: &self.reference,
+                        motion: frame.motion,
+                        width: self.coded_width,
+                        height: self.coded_height,
+                    }
+                    .plan(sb)
+                });
+                self.code_node(sb, plan.as_ref(), coded_source, inter.as_ref());
             }
         }
         self.backend.loop_filter_frame(&mut self.recon);
@@ -232,24 +243,36 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Depth-first partition walk of one node. `inter` is `Some` on inter
-    /// frames.
-    fn code_node(&mut self, node: Block, source: &Picture, inter: Option<&FrameInputs<'_>>) {
+    /// Depth-first partition walk of one node, following `plan` where there
+    /// is one (inter frames) and the fixed configured size otherwise. `inter`
+    /// is `Some` on inter frames.
+    fn code_node(
+        &mut self,
+        node: Block,
+        plan: Option<&Partition>,
+        source: &Picture,
+        inter: Option<&FrameInputs<'_>>,
+    ) {
         let (width, height) = (self.coded_width, self.coded_height);
         if node.x >= width || node.y >= height {
             return; // entirely outside the frame: no syntax in any codec
         }
-        let split = should_split(
-            &node,
-            self.config.block_log2,
-            self.backend.min_block_log2(),
-            width,
-            height,
-        );
-        self.backend.write_partition(&node, split);
-        if split {
-            for child in node.quadrants() {
-                self.code_node(child, source, inter);
+        let children = match plan {
+            Some(Partition::Split(children)) => Some(Some(children)),
+            Some(Partition::Leaf) => None,
+            None => should_split(
+                &node,
+                self.config.block_log2,
+                self.backend.min_block_log2(),
+                width,
+                height,
+            )
+            .then_some(None),
+        };
+        self.backend.write_partition(&node, children.is_some());
+        if let Some(child_plans) = children {
+            for (i, child) in node.quadrants().into_iter().enumerate() {
+                self.code_node(child, child_plans.map(|c| &c[i]), source, inter);
             }
             return;
         }
@@ -284,7 +307,7 @@ struct FrameInputs<'a> {
 /// the block size (8x8 fine field, or the 16/32/64 aggregated fields). Zero
 /// where no search result exists (no analysis, or a block in the padded area
 /// outside the visible picture).
-fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
+pub(crate) fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
     let Some(motion) = motion else {
         return Mv::ZERO;
     };

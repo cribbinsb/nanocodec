@@ -26,6 +26,7 @@ mod decision;
 mod encoder;
 mod mv;
 mod partition;
+mod partition_plan;
 
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};

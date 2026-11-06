@@ -27,6 +27,7 @@
 
 mod backend;
 mod coeff;
+mod dct_large;
 mod fdct;
 mod inter;
 pub mod ivf;

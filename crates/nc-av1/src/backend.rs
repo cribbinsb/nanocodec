@@ -31,9 +31,9 @@ use crate::predict::predict_dc;
 use crate::quant::{QuantSteps, dequantize, quantize};
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
-    AC_QLOOKUP, CFL_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES, KF_Y_MODE_CDF,
+    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES, KF_Y_MODE_CDF,
     NEWMV_CDF, PARTITION_CDF, Partition, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, UV_DC_PRED,
-    UV_INTRA_MODES_CFL_ALLOWED, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
+    UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add};
 
@@ -42,9 +42,9 @@ const SUPERBLOCK_LOG2: u8 = 6;
 /// Smallest leaf block. 4:2:0 chroma of an 8x8 block is 4x4, the smallest
 /// AV1 transform; smaller luma blocks would need chroma merged across blocks.
 const MIN_BLOCK_LOG2: u8 = 3;
-/// Largest leaf block: 16x16 keeps every transform within the 16x16 DCT
-/// implemented so far.
-const MAX_BLOCK_LOG2: u8 = 4;
+/// Largest leaf block: a whole 64x64 superblock (64x64 transform, of which
+/// the top-left 32x32 coefficients are coded).
+const MAX_BLOCK_LOG2: u8 = 6;
 /// Range of `base_q_idx`; 0 would make frames lossless (a different tool set).
 const QINDEX_MIN: u32 = 1;
 const QINDEX_MAX: u32 = 255;
@@ -160,6 +160,23 @@ impl CodecBackend for Av1Backend {
         LAMBDA_PER_STEP_SQUARED * step * step
     }
 
+    fn relative_quantizer(&self) -> f32 {
+        self.base_q_idx as f32 / QINDEX_MAX as f32
+    }
+
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        let partition = if split {
+            Partition::Split
+        } else {
+            Partition::None
+        };
+        match self.partition_symbol(node, partition) {
+            PartitionSymbol::Full { cdf, nsyms: _ } => symbol_bits(cdf, partition as usize),
+            PartitionSymbol::Binary(cdf) => symbol_bits(&cdf, usize::from(split)),
+            PartitionSymbol::Implied => 0.0,
+        }
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let stack = self.stack_for(block);
         // NEARESTMV and NEARMV denote list positions 0 and 1 (the global
@@ -176,7 +193,7 @@ impl CodecBackend for Av1Backend {
             PredictionMode::IntraDc => {
                 symbol_bits(&INTRA_INTER_CDF[intra_inter], 0)
                     + symbol_bits(&Y_MODE_CDF[size_group(block)], DC_PRED)
-                    + symbol_bits(&UV_MODE_CDF[CFL_ALLOWED][DC_PRED], UV_DC_PRED)
+                    + symbol_bits(&UV_MODE_CDF[uv_mode_alphabet(block).0][DC_PRED], UV_DC_PRED)
             }
             PredictionMode::Inter(mv) => {
                 let stack = self
@@ -270,7 +287,7 @@ impl CodecBackend for Av1Backend {
             ..ModeInfo::default()
         };
         match (self.kind, inter) {
-            (FrameKind::Key, _) => self.write_key_frame_intra_modes(),
+            (FrameKind::Key, _) => self.write_key_frame_intra_modes(block),
             (FrameKind::Inter, None) => {
                 self.writer
                     .write_bool(false, &INTRA_INTER_CDF[intra_inter_context(above, left)]);
@@ -403,6 +420,7 @@ impl Av1Backend {
         let log2 = block.log2_size - shift as u8;
         let tx = TxSize::from_log2(log2).expect("block sizes map to supported transforms");
         let n = tx.size();
+        let coded = tx.coded_size();
 
         let mut pred = vec![0u8; n * n];
         match prediction {
@@ -415,13 +433,13 @@ impl Av1Backend {
         let residual: Vec<i16> = (0..n * n)
             .map(|i| i16::from(src.row(y + i / n)[x + i % n]) - i16::from(pred[i]))
             .collect();
-        let mut levels = vec![0i32; n * n];
+        let mut levels = vec![0i32; coded * coded];
         forward_dct(tx, &residual, &mut levels);
-        quantize(&mut levels, self.steps);
+        quantize(&mut levels, self.steps, tx.dequant_shift());
         let eob = end_of_block(tx, &levels);
         if eob > 0 {
-            let mut dequant = vec![0i32; n * n];
-            dequantize(&levels, self.steps, &mut dequant);
+            let mut dequant = vec![0i32; coded * coded];
+            dequantize(&levels, self.steps, tx.dequant_shift(), &mut dequant);
             inverse_dct_add(tx, &dequant, &mut pred, n);
         }
         let mut out = recon.plane_mut(plane).view_mut();
@@ -434,15 +452,12 @@ impl Av1Backend {
     /// `intra_frame_y_mode` and `uv_mode` for a key-frame DC block. Every
     /// block is `DC_PRED`, so both neighbour mode contexts are DC's, 0 (AV1
     /// `Intra_Mode_Context`).
-    fn write_key_frame_intra_modes(&mut self) {
+    fn write_key_frame_intra_modes(&mut self, block: &Block) {
         self.writer
             .write_symbol(DC_PRED, &KF_Y_MODE_CDF[0][0], INTRA_MODES);
-        // uv_mode: CfL is allowed for blocks up to 32x32 (§5.11.24 is_cfl_allowed).
-        self.writer.write_symbol(
-            UV_DC_PRED,
-            &UV_MODE_CDF[CFL_ALLOWED][DC_PRED],
-            UV_INTRA_MODES_CFL_ALLOWED,
-        );
+        let (cfl, nsyms) = uv_mode_alphabet(block);
+        self.writer
+            .write_symbol(UV_DC_PRED, &UV_MODE_CDF[cfl][DC_PRED], nsyms);
     }
 
     /// `y_mode` and `uv_mode` of a DC intra block in an inter frame
@@ -450,11 +465,9 @@ impl Av1Backend {
     fn write_intra_modes(&mut self, block: &Block) {
         self.writer
             .write_symbol(DC_PRED, &Y_MODE_CDF[size_group(block)], INTRA_MODES);
-        self.writer.write_symbol(
-            UV_DC_PRED,
-            &UV_MODE_CDF[CFL_ALLOWED][DC_PRED],
-            UV_INTRA_MODES_CFL_ALLOWED,
-        );
+        let (cfl, nsyms) = uv_mode_alphabet(block);
+        self.writer
+            .write_symbol(UV_DC_PRED, &UV_MODE_CDF[cfl][DC_PRED], nsyms);
     }
 
     /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
@@ -522,9 +535,10 @@ impl Av1Backend {
         self.contexts.left[plane][y4..y4 + units].fill(value);
     }
 
-    /// `partition` (AV1 §5.11.4) for a square node, including the reduced
-    /// forms used where the frame edge cuts the node (libaom `write_partition`).
-    fn write_partition_symbol(&mut self, node: &Block, partition: Partition) {
+    /// How the `partition` symbol (AV1 §5.11.4) of a square node is coded,
+    /// including the reduced forms used where the frame edge cuts the node
+    /// (libaom `write_partition`). `partition` must be valid for the node.
+    fn partition_symbol(&self, node: &Block, partition: Partition) -> PartitionSymbol<'static> {
         let size_log2_mi = node.log2_size - MI_LOG2 as u8;
         let (mi_row, mi_col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
         let half = 1usize << (size_log2_mi - 1);
@@ -536,32 +550,54 @@ impl Av1Backend {
         let bsl = usize::from(node.log2_size - MIN_BLOCK_LOG2);
         let cdf = &PARTITION_CDF[bsl * 4 + usize::from(left) * 2 + usize::from(above)];
         match (has_rows, has_cols) {
-            (true, true) => {
-                let nsyms = if node.log2_size == MIN_BLOCK_LOG2 {
+            (true, true) => PartitionSymbol::Full {
+                cdf,
+                nsyms: if node.log2_size == MIN_BLOCK_LOG2 {
                     4
                 } else {
                     10
-                };
-                self.writer.write_symbol(partition as usize, cdf, nsyms);
-            }
+                },
+            },
             (false, true) => {
                 // Bottom half outside: only HORZ or SPLIT are possible; libaom
                 // gathers the "vertical-alike" probabilities for this case.
-                assert!(matches!(partition, Partition::Split | Partition::Horz));
-                let gathered = gather(cdf, &VERT_ALIKE);
-                self.writer
-                    .write_bool(partition == Partition::Split, &gathered);
+                debug_assert!(matches!(partition, Partition::Split | Partition::Horz));
+                PartitionSymbol::Binary(gather(cdf, &VERT_ALIKE))
             }
             (true, false) => {
                 // Right half outside: only VERT or SPLIT are possible.
-                assert!(matches!(partition, Partition::Split | Partition::Vert));
-                let gathered = gather(cdf, &HORZ_ALIKE);
-                self.writer
-                    .write_bool(partition == Partition::Split, &gathered);
+                debug_assert!(matches!(partition, Partition::Split | Partition::Vert));
+                PartitionSymbol::Binary(gather(cdf, &HORZ_ALIKE))
             }
-            (false, false) => assert_eq!(partition, Partition::Split, "split is implied"),
+            (false, false) => {
+                debug_assert_eq!(partition, Partition::Split, "split is implied");
+                PartitionSymbol::Implied
+            }
         }
     }
+
+    fn write_partition_symbol(&mut self, node: &Block, partition: Partition) {
+        match self.partition_symbol(node, partition) {
+            PartitionSymbol::Full { cdf, nsyms } => {
+                self.writer.write_symbol(partition as usize, cdf, nsyms);
+            }
+            PartitionSymbol::Binary(cdf) => {
+                self.writer
+                    .write_bool(partition == Partition::Split, &cdf);
+            }
+            PartitionSymbol::Implied => {}
+        }
+    }
+}
+
+/// How one `partition` symbol is coded.
+enum PartitionSymbol<'a> {
+    /// The full partition alphabet.
+    Full { cdf: &'a [u16], nsyms: usize },
+    /// `split_or_horz` / `split_or_vert` with a gathered binary CDF.
+    Binary([u16; 2]),
+    /// Nothing coded: the split is implied by the frame edge.
+    Implied,
 }
 
 /// The `base_q_idx` whose AC quantiser step is closest to, without going
@@ -661,6 +697,17 @@ fn single_ref_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize 
         .filter(|n| n.is_some_and(|m| m.is_inter))
         .count();
     if last_refs == 0 { 1 } else { 2 }
+}
+
+/// The `uv_mode` alphabet of a block: `CfL` is allowed for blocks up to
+/// 32x32 (AV1 §5.11.24 `is_cfl_allowed`). Returns the CDF index and the
+/// number of symbols.
+fn uv_mode_alphabet(block: &Block) -> (usize, usize) {
+    if block.log2_size <= 5 {
+        (CFL_ALLOWED, UV_INTRA_MODES_CFL_ALLOWED)
+    } else {
+        (CFL_NOT_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED)
+    }
 }
 
 /// `size_group_lookup` of a square block (8x8 → 1, 16x16 → 2, 32x32 → 3).

@@ -205,7 +205,9 @@ class Sweep:
                 frames: int, work: Path) -> tuple[Path, float]:
         """Encode one point (cached on disk); return (bitstream, kbps)."""
         work.mkdir(parents=True, exist_ok=True)
-        bitstream = work / f"q{quantizer:03d}{encoder.codec.bitstream_suffix}"
+        # The frame count is part of the name: a shorter encode (a rate probe,
+        # an earlier --max-frames run) must never be mistaken for this one.
+        bitstream = work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
         if not bitstream.is_file():
             # Encode to a temporary name and rename on success, so an
             # interrupted run never leaves a truncated stream in the cache.
