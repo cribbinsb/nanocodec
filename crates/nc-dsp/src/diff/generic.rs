@@ -116,39 +116,97 @@ pub(crate) unsafe fn sub_pixel_variance<V: I16Lanes>(
     w: usize,
     h: usize,
 ) -> Variance {
-    let fx = bilinear_taps(x_offset);
-    let (fy0, fy1) = bilinear_taps(y_offset);
-    let round = V::splat(64);
-    let chunks = w / V::LANES;
-    // First-pass output of the previous row, per column chunk.
-    let mut upper = [V::splat(0); MAX_CHUNKS];
-    let top = &rf[..=w];
-    for (i, row) in upper.iter_mut().enumerate().take(chunks) {
-        *row = bilinear_row::<V>(top, i * V::LANES, fx);
+    // A zero offset's taps are (128, 0), so its pass returns its input
+    // exactly: skipping it gives the same result. The fixed-stage sub-sample
+    // search mostly tries positions with one zero offset.
+    let block = Block {
+        rf,
+        ref_stride,
+        src,
+        src_stride,
+        w,
+        h,
+    };
+    match (x_offset, y_offset) {
+        (_, 0) => block.variance::<V, true, false>(x_offset, y_offset),
+        (0, _) => block.variance::<V, false, true>(x_offset, y_offset),
+        _ => block.variance::<V, true, true>(x_offset, y_offset),
     }
-    let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
-    for r in 0..h {
-        // Whole rows of known length, sliced once: the compiler can then
-        // drop the bounds checks of every load inside them.
-        let next = &rf[(r + 1) * ref_stride..][..=w];
-        let source = &src[r * src_stride..][..w];
-        for (i, previous) in upper.iter_mut().enumerate().take(chunks) {
-            let c0 = i * V::LANES;
-            let lower = bilinear_row::<V>(next, c0, fx);
-            let pred = previous
-                .mul(V::splat(fy0))
-                .add(lower.mul(V::splat(fy1)))
-                .add(round)
-                .sra(7);
-            let diff = V::load_u8(&source[c0..]).sub(pred);
-            sum = V::acc_add(sum, diff);
-            sse = V::acc_add_sq(sse, diff);
-            *previous = lower;
+}
+
+/// The reference window and source block of one sub-pixel variance.
+struct Block<'a> {
+    rf: &'a [u8],
+    ref_stride: usize,
+    src: &'a [u8],
+    src_stride: usize,
+    w: usize,
+    h: usize,
+}
+
+impl Block<'_> {
+    /// [`sub_pixel_variance`] with the horizontal and vertical passes
+    /// enabled or skipped (`H`, `V_PASS`); a skipped pass must have offset 0.
+    #[inline(always)]
+    fn variance<V: I16Lanes, const H: bool, const V_PASS: bool>(
+        &self,
+        x_offset: usize,
+        y_offset: usize,
+    ) -> Variance {
+        let (w, h) = (self.w, self.h);
+        let fx = bilinear_taps(x_offset);
+        let (fy0, fy1) = bilinear_taps(y_offset);
+        let round = V::splat(64);
+        let chunks = w / V::LANES;
+        // First-pass output of the previous row, per column chunk.
+        let mut upper = [V::splat(0); MAX_CHUNKS];
+        if V_PASS {
+            let top = &self.rf[..=w];
+            for (i, row) in upper.iter_mut().enumerate().take(chunks) {
+                *row = first_pass::<V, H>(top, i * V::LANES, fx);
+            }
+        }
+        let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
+        for r in 0..h {
+            // Whole rows of known length, sliced once: the compiler can then
+            // drop the bounds checks of every load inside them.
+            let next_row = if V_PASS { r + 1 } else { r };
+            let next = &self.rf[next_row * self.ref_stride..][..=w];
+            let source = &self.src[r * self.src_stride..][..w];
+            for (i, previous) in upper.iter_mut().enumerate().take(chunks) {
+                let c0 = i * V::LANES;
+                let lower = first_pass::<V, H>(next, c0, fx);
+                let pred = if V_PASS {
+                    previous
+                        .mul(V::splat(fy0))
+                        .add(lower.mul(V::splat(fy1)))
+                        .add(round)
+                        .sra(7)
+                } else {
+                    lower
+                };
+                let diff = V::load_u8(&source[c0..]).sub(pred);
+                sum = V::acc_add(sum, diff);
+                sse = V::acc_add_sq(sse, diff);
+                *previous = lower;
+            }
+        }
+        Variance {
+            sse: V::acc_sum(sse) as u32,
+            sum: V::acc_sum(sum) as i32,
         }
     }
-    Variance {
-        sse: V::acc_sum(sse) as u32,
-        sum: V::acc_sum(sum) as i32,
+}
+
+/// The first (horizontal) pass, or the samples themselves when it is
+/// skipped (an `#[inline(always)]` function, not a closure: closures do not
+/// inherit the kernel's target features).
+#[inline(always)]
+fn first_pass<V: I16Lanes, const H: bool>(row: &[u8], c0: usize, fx: (i16, i16)) -> V {
+    if H {
+        bilinear_row::<V>(row, c0, fx)
+    } else {
+        V::load_u8(&row[c0..])
     }
 }
 
