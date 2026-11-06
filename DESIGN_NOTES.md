@@ -128,7 +128,7 @@ first and find out early where we stand.
 
 ```
           ┌─────────────────────── shared front end ───────────────────────┐
- input →  │ pre-analysis (½/¼-res pyramid) → scene/motion classification   │
+ input →  │ pre-analysis (½/¼-res pyramid) → motion/static classification  │
           │ hierarchical ME (shared MVs) → AQ / QP map → GOP & rate control│
           └───────────────┬───────────────┬───────────────┬────────────────┘
                           │               │               │
@@ -260,8 +260,8 @@ waste. The goal is a clean, smooth picture.
   motion-compensated using the pre-analysis/ME vectors we already compute, so
   it costs little. Strength is adaptive, driven by a per-frame noise-level
   estimate (e.g. from flat-block variance), so clean daylight content passes
-  through almost untouched. Spatial-only fallback for the first frame / scene
-  cuts.
+  through almost untouched. Spatial-only fallback for the first frame and after
+  global lighting changes.
 - **Encoder side helps too:** deadzone/coefficient elimination tuned so isolated
   small coefficients (noise) are dropped; skip and merge biased towards static
   blocks; AQ must not read noise as texture and lower QP for it.

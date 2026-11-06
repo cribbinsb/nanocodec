@@ -91,7 +91,7 @@ The plan therefore reports results per content class from day one.
    │
    ├─ 1. Pre-analysis  (shared, src/analysis)
    │     ¼/½-res pyramid · per-8×8 SAD vs previous source, variance, flatness
-   │     noise level · scene-cut score · static/background map · global motion fit
+   │     noise level · global change score · static/background map · global motion fit
    │
    ├─ 2. Frame planning (shared, src/encoder)
    │     reference manager: temporal layer, refs, LTR marking, GDR column
@@ -124,7 +124,11 @@ openh264's VAA pass extended with SVT/libaom-style source statistics.
 **Frame-level estimates**
 - Noise level: from the variance of the flattest blocks. It drives deadzone
   and AQ, and the optional denoiser (DESIGN_NOTES §6.4a).
-- Scene-cut score: the fraction of high-SAD blocks.
+- **No scene cuts:** input is live camera video (Mark, 2026-11-06). Instead, a
+  cheap *global change* score (frame mean-luma jump + fraction of high-SAD
+  blocks) catches the abrupt changes that do happen: IR day/night switches,
+  auto-exposure jumps, PTZ moves. It triggers the wide seed search and resets
+  temporal predictors; it never forces a keyframe.
 - Global motion: least-squares fit of the coarse pyramid MVs (translation +
   zoom). It is a predictor everywhere, and in AV1 it can later become a global
   motion model.
@@ -193,7 +197,8 @@ less (libvpx does speed 7/8 per layer).
 **AQ.**
 - Variance AQ with a noise floor, so noise isn't treated as texture.
 - **Cyclic refresh** (libaom aq-mode 3): about 10–15% of static / low-SAD blocks
-  per frame get a QP boost, chosen round-robin. Off on scene cuts and on TL>0.
+  per frame get a QP boost, chosen round-robin. Off on global changes (above)
+  and on TL>0.
 - This is the lookahead-free substitute for mbtree/cutree, and probably the
   largest single quality lever for surveillance content.
 
@@ -701,7 +706,7 @@ re-running anything heavy.
 - **RD curves** for each metric, with the BD-rate per segment of the curve
   (low/high rate).
 - **Matched-rate timeline:** per-frame bits and quality for both encoders at
-  equal bitrate. It shows *where* the loss is (keyframes? after motion? scene
+  equal bitrate. It shows *where* the loss is (keyframes? after motion? lighting
   changes? higher temporal layers? recovery?).
 - **Rankings:** worst frames, and worst spatial regions (per-block quality
   difference heatmap).
