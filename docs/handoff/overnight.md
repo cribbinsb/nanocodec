@@ -2,10 +2,41 @@
 
 User requested autonomous continuous optimization overnight. Work branch:
 `overnight`, worktree `/home/mark/nanocodec-data/worktrees/overnight`.
-Main checkout remains untouched. Build directories are `targets/overnight`
-(frozen round-six binary used by the running screens) and
-`targets/overnight-base` (branch baseline). Logs and scripts:
+Validated commits are landed on the clean main mirror using CAS update-ref
+and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
+
+## Current state at 23:45 UTC (read this first)
+
+- All accepted code through 91e3f57 is validated. Defaults unchanged. H.264
+  P instructions 64.24M → 62.17M; AV1 115.67M → 109.65M after SAD batching;
+  HEVC 133.87M → 132.17M. Native wall times remain pending.
+- **One active heavy pipeline:** H.264 TRAIN search session42077/PID3416378
+  (100 trials, 8 workers; 33 COMPLETE at update) → automatic full VAL
+  session51796/PID3594257 → exact-speed probes session75940. Last two are
+  idle waiters until the preceding stage succeeds. **Do not start any other
+  heavy job until post-exact.py finishes/fails.**
+- Frozen binary: targets/overnight-search/release/nanocodec. Never rebuild it
+  or edit eval/nceval/tune.py during the study. Study
+  h264-overnight-20261106-v1; logs tune-h264.log, post-h264.log,
+  h264-val-{sweep,report}.log, post-exact.log, exact-*.log.
+- TRAIN front has strong coefficient-threshold candidates, but none adopted.
+  Validation selects balanced (≤0.5% extra P cost) and optional quality
+  (≤5% extra P cost) using TRAIN only; VAL is then reported. TEST sealed.
+- Uncompiled isolated exact changes: overnight-zero (zero-cost refine exit),
+  overnight-residual (AV1 residual SSE reuse), overnight-stats (cached integer
+  ranking), overnight-bound (provable child-planning exit), overnight-reuse
+  (stats+bound). Hold sources fixed for queued bench-exact.py. Targets use
+  overnight-<name>-probe. Integration only after cost/parity and full checks.
+- Optional CfL prototype in overnight-cfl remains uncompiled/uncommitted,
+  default off, outside the queued probes. Its local handoff has details.
+- After probes: inspect VAL and exact-cost.json, validate/commit speed winners,
+  native Jetson free-speed comparison (byte-identical builds), then optional
+  CfL and further TRAIN tuning. Measure free-speed native builds before any
+  quality-default change, since native-wall.py asserts identical bitstreams.
+
+Earlier entries below are chronological history; later updates supersede
+older running/pending descriptions.
 
 ## Validated so far
 
