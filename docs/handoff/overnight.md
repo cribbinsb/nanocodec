@@ -289,3 +289,22 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   globally improving front points with P≤1.005; optional quality selects the
   same objective with P≤1.05. Write one preset if they coincide, otherwise
   `h264-overnight-balanced` and `h264-overnight-quality`. No adoption implied.
+
+### Exact-change probe sequence prepared
+
+- New overnight-zero worktree/branch (base1565e41): uncommitted exact zero-cost
+  refinement exit. With nonnegative variance/rate, start_cost==0 cannot be
+  strictly beaten; skip all eight neighbours even when heuristic threshold0.
+  Patch zero-refinement.patch. Unbuilt/unmeasured.
+- overnight-stats and overnight-bound split the two overnight-reuse patches
+  into individual worktrees, both base1565e41; uncommitted/unbuilt.
+- work/overnight/bench-exact.py is prepared **but not running**. After study
+  AND automatic VAL session51796 finish, run it. It sequentially measures
+  frozen search baseline, builds zero/residual/stats/bound/reuse in separate
+  targets/overnight-<name>-probe, records gated I/P costs for all codecs,
+  checks byte parity against frozen search with default and subpel1, plus
+  enabled small/large intra planning for planner changes. exact-cost.json and
+  exact-*.log hold outputs. Then run host/cross checks on accepted combined
+  source before commits, and native wall timings. Never rebuild search.
+- Third TRAIN-only H.264 seed group: six coefficient/speed neighbours,
+  marker h264-local-priors-3.json. Still 100 total trials, no VAL selection.
