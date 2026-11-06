@@ -189,19 +189,23 @@ pub fn inter_residual_proven_zero(
     quantizers: &MbQuantizers,
 ) -> ProvenZero {
     let (luma_q, chroma_q) = quantizers.for_kind(ResidualKind::Inter);
-    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
+    // The 4x4 SADs of a `size` x `size` block, a row of 8x8 blocks at a
+    // time (one kernel call yields every 4x4 SAD of the row). `None` as
+    // soon as one exceeds `limit`, else the total.
     let within = |plane: PlaneIndex, pos: (usize, usize), pred: &[u8], size: usize, limit: u32| {
         let src = source
             .plane(plane)
             .region(pos.0 as isize, pos.1 as isize, size, size)
             .expect("block inside the picture");
         let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
+        let mut quads = [[0u32; 4]; MB / 8];
+        let quads = &mut quads[..size / 8];
         let mut total = 0;
-        for by in (0..size).step_by(4) {
-            for bx in (0..size).step_by(4) {
-                let s = src.sub_view(bx, by, 4, 4).expect("4x4 inside the block");
-                let p = pred.sub_view(bx, by, 4, 4).expect("4x4 inside the block");
-                let sad = dsp.sad(block4, &s, &p);
+        for by in (0..size).step_by(8) {
+            let s = src.sub_view(0, by, size, 8).expect("row inside the block");
+            let p = pred.sub_view(0, by, size, 8).expect("row inside the block");
+            dsp.sad_quads_8x8_row(&s, &p, quads);
+            for &sad in quads.iter().flatten() {
                 if sad > limit {
                     return None;
                 }
@@ -302,6 +306,21 @@ pub struct Residual {
 }
 
 impl Residual {
+    /// Prepare to hold a macroblock of `kind`, with nothing coded yet.
+    ///
+    /// Only the fields read regardless of the coded block patterns are
+    /// cleared (the DC levels and the patterns); the block arrays are
+    /// overwritten by whatever codes them, and readers (syntax,
+    /// reconstruction) only look at blocks the patterns mark as coded. This
+    /// keeps a reused `Residual` from being zeroed (2.6 KB) per macroblock.
+    pub fn reset(&mut self, kind: ResidualKind) {
+        self.kind = kind;
+        self.luma_dc = [0; 16];
+        self.chroma_dc = [[0; 4]; 2];
+        self.cbp_luma = 0;
+        self.cbp_chroma = CBP_CHROMA_NONE;
+    }
+
     /// A residual of `kind` with nothing coded.
     pub fn empty(kind: ResidualKind) -> Self {
         Self {
@@ -357,7 +376,8 @@ impl MbQuantizers {
 }
 
 /// Forward transform and quantise `source - pred` for the macroblock at
-/// luma position `(x, y)`.
+/// luma position `(x, y)` into `out`.
+#[allow(clippy::too_many_arguments)]
 pub fn transform_macroblock(
     dsp: &Dsp,
     source: &Picture,
@@ -367,76 +387,59 @@ pub fn transform_macroblock(
     kind: ResidualKind,
     quantizers: &MbQuantizers,
     zero: ProvenZero,
-) -> Residual {
+    out: &mut Residual,
+) {
     debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
+    out.reset(kind);
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
-    let (chroma_dc, chroma_ac, cbp_chroma) =
-        transform_chroma(dsp, source, pred, (x, y), kind, chroma_q, zero.chroma);
-    let mut luma = [[0i32; 16]; 16];
-    let mut luma_8x8 = [[0i32; 64]; 4];
+    out.cbp_chroma = transform_chroma(dsp, source, pred, (x, y), kind, chroma_q, zero.chroma, out);
     if zero.luma {
-        return Residual {
-            kind,
-            luma_dc: [0; 16],
-            luma,
-            luma_8x8,
-            chroma_dc,
-            chroma_ac,
-            cbp_luma: 0,
-            cbp_chroma,
-        };
+        return;
     }
     let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
     if kind == ResidualKind::Inter8x8 {
-        for (b8, block) in luma_8x8.iter_mut().enumerate() {
+        for (b8, block) in out.luma_8x8.iter_mut().enumerate() {
             let offset = (b8 / 2) * 8 * MB + (b8 % 2) * 8;
             dsp.h264_forward_8x8(&luma_residual[offset..], MB, block);
         }
     } else {
-        dsp.h264_forward_4x4(&luma_residual, MB, MB / 4, &mut luma);
+        dsp.h264_forward_4x4(&luma_residual, MB, MB / 4, &mut out.luma);
     }
 
-    let (luma_dc, cbp_luma) = match kind {
+    out.cbp_luma = match kind {
         ResidualKind::Intra16x16 => {
             // DC: 4x4 Hadamard over the blocks' DC terms, halved (reference
             // encoder convention), quantised with one more bit of precision.
+            let luma = &mut out.luma;
             let dc_in: [i32; 16] = core::array::from_fn(|blk| luma[blk][0]);
             let mut dc = dsp.h264_hadamard_4x4(&dc_in).map(|v| v >> 1);
             dsp.h264_quantize_dc(&mut dc, luma_q);
-            dsp.h264_quantize_4x4(&mut luma, luma_q);
-            for block in &mut luma {
+            out.luma_dc = dc;
+            dsp.h264_quantize_4x4(luma, luma_q);
+            for block in luma.iter_mut() {
                 block[0] = 0; // the DC is coded in Intra16x16DCLevel
             }
-            let any_ac = luma.iter().flatten().any(|&c| c != 0);
-            (dc, if any_ac { CBP_LUMA_ALL } else { 0 })
+            let any_ac = !all_zero(luma.as_flattened());
+            if any_ac { CBP_LUMA_ALL } else { 0 }
         }
         ResidualKind::Inter => {
-            dsp.h264_quantize_4x4(&mut luma, luma_q);
-            ([0; 16], eliminate_sparse_luma(&mut luma))
+            dsp.h264_quantize_4x4(&mut out.luma, luma_q);
+            eliminate_sparse_luma(&mut out.luma)
         }
         ResidualKind::Inter8x8 => {
-            for block in &mut luma_8x8 {
+            for block in &mut out.luma_8x8 {
                 dsp.h264_quantize_8x8(block, luma_q);
             }
-            ([0; 16], eliminate_sparse_luma_8x8(&mut luma_8x8))
+            eliminate_sparse_luma_8x8(&mut out.luma_8x8)
         }
         ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };
-    Residual {
-        kind,
-        luma_dc,
-        luma,
-        luma_8x8,
-        chroma_dc,
-        chroma_ac,
-        cbp_luma,
-        cbp_chroma,
-    }
 }
 
 /// The residual of an `I_NxN` macroblock whose luma was already coded block
-/// by block (`levels`, from [`crate::intra4x4::code_intra_4x4`]); its chroma
-/// is transformed here like any other intra macroblock's.
+/// by block (`levels`, from [`crate::intra4x4::code_intra_4x4`]), into
+/// `out`; its chroma is transformed here like any other intra macroblock's.
+#[allow(clippy::too_many_arguments)]
 pub fn intra_4x4_residual(
     dsp: &Dsp,
     source: &Picture,
@@ -445,9 +448,11 @@ pub fn intra_4x4_residual(
     y: usize,
     quantizers: &MbQuantizers,
     levels: &[[i32; 16]; 16],
-) -> Residual {
+    out: &mut Residual,
+) {
+    out.reset(ResidualKind::Intra4x4);
     let (_, chroma_q) = quantizers.for_kind(ResidualKind::Intra4x4);
-    let (chroma_dc, chroma_ac, cbp_chroma) = transform_chroma(
+    out.cbp_chroma = transform_chroma(
         dsp,
         source,
         pred,
@@ -455,29 +460,20 @@ pub fn intra_4x4_residual(
         ResidualKind::Intra4x4,
         chroma_q,
         [false; 2],
+        out,
     );
-    let cbp_luma = (0..4).fold(0u8, |cbp, b8| {
-        let nonzero = blocks_of_8x8(b8)
-            .iter()
-            .any(|&blk| levels[blk].iter().any(|&c| c != 0));
+    out.cbp_luma = (0..4).fold(0u8, |cbp, b8| {
+        let nonzero = blocks_of_8x8(b8).iter().any(|&blk| !all_zero(&levels[blk]));
         cbp | (u8::from(nonzero) << b8)
     });
-    Residual {
-        kind: ResidualKind::Intra4x4,
-        luma_dc: [0; 16],
-        luma: *levels,
-        luma_8x8: [[0; 64]; 4],
-        chroma_dc,
-        chroma_ac,
-        cbp_luma,
-        cbp_chroma,
-    }
+    out.luma = *levels;
 }
 
-/// Chroma DC and AC levels per component and `CodedBlockPatternChroma` of
-/// the macroblock at luma `(x, y)` (§8.5.11). Components in `proven_zero`
-/// are known to quantise to zero and are not transformed.
-#[allow(clippy::type_complexity)]
+/// Chroma DC and AC levels per component of the macroblock at luma `(x, y)`
+/// (§8.5.11), written into `out` (whose chroma DC must be cleared); returns
+/// `CodedBlockPatternChroma`. Components in `proven_zero` are known to
+/// quantise to zero and are not transformed.
+#[allow(clippy::too_many_arguments)]
 fn transform_chroma(
     dsp: &Dsp,
     source: &Picture,
@@ -486,14 +482,15 @@ fn transform_chroma(
     kind: ResidualKind,
     chroma_q: &H264Quantizer,
     proven_zero: [bool; 2],
-) -> ([[i32; 4]; 2], [[[i32; 16]; 4]; 2], u8) {
-    let mut chroma_dc = [[0; 4]; 2];
-    let mut chroma_ac = [[[0; 16]; 4]; 2];
+    out: &mut Residual,
+) -> u8 {
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+        let ac = &mut out.chroma_ac[c];
         if proven_zero[c] {
+            // Read (as zeros) if the other component codes AC.
+            *ac = [[0; 16]; 4];
             continue;
         }
-        let ac = &mut chroma_ac[c];
         let residual = residual_of(
             dsp,
             source.plane(plane),
@@ -509,25 +506,24 @@ fn transform_chroma(
         );
         let mut dc = hadamard_2x2(&core::array::from_fn(|blk| ac[blk][0]));
         dsp.h264_quantize_dc(&mut dc, chroma_q);
-        chroma_dc[c] = dc;
+        out.chroma_dc[c] = dc;
         dsp.h264_quantize_4x4(ac, chroma_q);
         for block in ac.iter_mut() {
             block[0] = 0; // coded in ChromaDCLevel
         }
     }
     if kind.is_inter() {
-        eliminate_sparse_chroma_ac(&mut chroma_ac);
+        eliminate_sparse_chroma_ac(&mut out.chroma_ac);
     }
-    let any_ac = chroma_ac.iter().flatten().flatten().any(|&c| c != 0);
-    let any_dc = chroma_dc.iter().flatten().any(|&c| c != 0);
-    let cbp_chroma = if any_ac {
+    let any_ac = !all_zero(out.chroma_ac.as_flattened().as_flattened());
+    let any_dc = !all_zero(out.chroma_dc.as_flattened());
+    if any_ac {
         CBP_CHROMA_AC
     } else if any_dc {
         CBP_CHROMA_DC
     } else {
         CBP_CHROMA_NONE
-    };
-    (chroma_dc, chroma_ac, cbp_chroma)
+    }
 }
 
 /// Write `pred + residual` (normative scaling and inverse transforms,
@@ -544,6 +540,9 @@ pub fn reconstruct_macroblock(
     let (luma_q, chroma_q) = quantizers.for_kind(res.kind);
     if res.kind == ResidualKind::Intra4x4 {
         // Already reconstructed block by block while it was coded.
+    } else if res.kind.is_inter() && res.cbp_luma == 0 {
+        // No luma levels: the reconstruction is the prediction.
+        copy_prediction(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma, MB);
     } else if res.kind == ResidualKind::Inter8x8 {
         let mut residual = [0i16; MB * MB];
         for (b8, levels) in res.luma_8x8.iter().enumerate() {
@@ -583,6 +582,16 @@ pub fn reconstruct_macroblock(
         );
     }
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+        if res.cbp_chroma == CBP_CHROMA_NONE {
+            // No chroma levels: the reconstruction is the prediction.
+            copy_prediction(
+                recon.plane_mut(plane),
+                (x / 2, y / 2),
+                &pred.chroma[c],
+                MB_CHROMA,
+            );
+            continue;
+        }
         let mut scaled = [[0i32; 16]; 4];
         dsp.h264_dequantize_4x4(&res.chroma_ac[c], chroma_q, &mut scaled);
         let dc = dsp.h264_dequantize_chroma_dc(&res.chroma_dc[c], chroma_q);
@@ -654,6 +663,17 @@ fn add_residual(
     size: usize,
     residual: &[i16],
 ) {
+    copy_prediction(plane, pos, pred, size);
+    let mut dst = plane
+        .region_mut(pos.0 as isize, pos.1 as isize, size, size)
+        .expect("block inside the picture");
+    let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
+    dsp.add_residual(block, &mut dst, &residual[..size * size], size);
+}
+
+/// Copy the `size` x `size` prediction (raster, stride `size`) into the
+/// block of `plane` at `pos`.
+fn copy_prediction(plane: &mut Plane, pos: (usize, usize), pred: &[u8], size: usize) {
     let mut dst = plane
         .region_mut(pos.0 as isize, pos.1 as isize, size, size)
         .expect("block inside the picture");
@@ -661,8 +681,6 @@ fn add_residual(
         dst.row_mut(r)
             .copy_from_slice(&pred[r * size..(r + 1) * size]);
     }
-    let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
-    dsp.add_residual(block, &mut dst, &residual[..size * size], size);
 }
 
 /// 2x2 Hadamard transform of a chroma DC block (H.264 eq. 8-328; the same
@@ -708,6 +726,9 @@ const EXPENSIVE_COEFF_COST: u32 = 9;
 /// The elimination cost of one 4x4 block's levels (raster), skipping the
 /// first `first` scan positions.
 fn coefficient_cost(levels: &[i32; 16], first: usize) -> u32 {
+    if all_zero(levels) {
+        return 0;
+    }
     let mut cost = 0;
     let mut run = 0usize;
     for &pos in &ZIGZAG_4X4[first..] {
@@ -745,9 +766,7 @@ fn eliminate_sparse_luma(levels: &mut [[i32; 16]; 16]) -> u8 {
         *levels = [[0; 16]; 16];
     }
     (0..4).fold(0u8, |cbp, b8| {
-        let nonzero = blocks_of_8x8(b8)
-            .iter()
-            .any(|&blk| levels[blk].iter().any(|&c| c != 0));
+        let nonzero = blocks_of_8x8(b8).iter().any(|&blk| !all_zero(&levels[blk]));
         cbp | (u8::from(nonzero) << b8)
     })
 }
@@ -760,6 +779,9 @@ const COEFF_COST_8X8_BY_RUN: [u32; 24] = [
 
 /// The elimination cost of one 8x8 block's levels (raster).
 fn coefficient_cost_8x8(levels: &[i32; 64]) -> u32 {
+    if all_zero(levels) {
+        return 0;
+    }
     let mut cost = 0;
     let mut run = 0usize;
     for &pos in &ZIGZAG_8X8 {
@@ -791,7 +813,7 @@ fn eliminate_sparse_luma_8x8(levels: &mut [[i32; 64]; 4]) -> u8 {
         *levels = [[0; 64]; 4];
     }
     (0..4).fold(0u8, |cbp, b8| {
-        cbp | (u8::from(levels[b8].iter().any(|&c| c != 0)) << b8)
+        cbp | (u8::from(!all_zero(&levels[b8])) << b8)
     })
 }
 
@@ -805,6 +827,13 @@ fn eliminate_sparse_chroma_ac(ac: &mut [[[i32; 16]; 4]; 2]) {
     if cost < ELIMINATE_CHROMA_AC {
         *ac = [[[0; 16]; 4]; 2];
     }
+}
+
+/// True if every level is zero. Written as an OR-reduction rather than
+/// `iter().any(..)` so it vectorises (no early exit per element); most
+/// blocks at video bitrates are all zero, so this is the common test.
+pub fn all_zero(levels: &[i32]) -> bool {
+    levels.iter().fold(0, |acc, &c| acc | c) == 0
 }
 
 /// The four 4x4 blocks (`by * 4 + bx`) of 8x8 block `b8` (raster quadrants).

@@ -93,6 +93,9 @@ pub struct H264Backend {
     /// Predicted vectors of the macroblock being decided, by `(col, row)`;
     /// cleared when a macroblock is coded (its neighbours' state changes).
     predicted: Cell<Option<((usize, usize), PredictedVectors)>>,
+    /// The levels of the macroblock being coded, reused across macroblocks
+    /// (see [`Residual::reset`]).
+    residual: Box<Residual>,
 }
 
 /// The vectors a macroblock can signal most cheaply.
@@ -164,7 +167,8 @@ impl H264Backend {
     }
 
     /// The motion partitioning and prediction of the inter macroblock at
-    /// `(x, y)` whose engine-chosen vector is `mv`.
+    /// `(x, y)` whose engine-chosen vector is `mv`, and which parts of its
+    /// residual are proven to quantise to zero.
     /// `sub_vectors` are the motion search's 8x8 vectors of the macroblock.
     fn choose_inter(
         &self,
@@ -174,9 +178,20 @@ impl H264Backend {
         mv: Mv,
         sub_vectors: Option<[Mv; 4]>,
         nb: &Neighbours<'_>,
-    ) -> (MbChoice, Prediction) {
-        let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
+    ) -> (MbChoice, Prediction, ProvenZero) {
+        let unsplit = MbChoice::Inter {
+            partition: MbPartition::P16x16,
+            mvs: [mv; 4],
+        };
         let pred16 = predict_inter(&self.dsp, reference, x, y, &[mv; 4]);
+        let zero16 = inter_residual_proven_zero(&self.dsp, source, &pred16, x, y, &self.quantizers);
+        // P_Skip as early as possible (the reference encoder's order): the
+        // skip vector predicting a residual that quantises to nothing cannot
+        // be beaten by splitting, so no partition search.
+        if zero16.all() && mv == skip_mv(nb) {
+            return (unsplit, pred16, zero16);
+        }
+        let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
         let (partition, mvs) = choose_partition(
             &self.dsp,
             source,
@@ -187,12 +202,12 @@ impl H264Backend {
             predict_16x16(nb),
             self.lambda().sqrt(),
         );
-        let pred = if partition == MbPartition::P16x16 {
-            pred16
-        } else {
-            predict_inter(&self.dsp, reference, x, y, &mvs)
-        };
-        (MbChoice::Inter { partition, mvs }, pred)
+        if partition == MbPartition::P16x16 {
+            return (unsplit, pred16, zero16);
+        }
+        let pred = predict_inter(&self.dsp, reference, x, y, &mvs);
+        let zero = inter_residual_proven_zero(&self.dsp, source, &pred, x, y, &self.quantizers);
+        (MbChoice::Inter { partition, mvs }, pred, zero)
     }
 
     /// The skip and 16x16 predicted vectors of `block`. The engine asks for
@@ -248,6 +263,7 @@ impl CodecBackend for H264Backend {
             access_unit: Vec::new(),
             sub_vectors: None,
             predicted: Cell::new(None),
+            residual: Box::new(Residual::empty(ResidualKind::Inter)),
         })
     }
 
@@ -359,17 +375,32 @@ impl CodecBackend for H264Backend {
         let index = row * self.params.mb_cols + col;
         let sub_vectors = self.sub_vectors.take();
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        let (choice, pred) = match decision.mode {
-            PredictionMode::IntraDc => self.choose_intra(source, recon, (col, row), &nb),
+        let no_zero = ProvenZero {
+            luma: false,
+            chroma: [false; 2],
+        };
+        let (choice, pred, zero) = match decision.mode {
+            PredictionMode::IntraDc => {
+                let (choice, pred) = self.choose_intra(source, recon, (col, row), &nb);
+                (choice, pred, no_zero)
+            }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 self.choose_inter(source, reference, (x, y), mv, sub_vectors, &nb)
             }
         };
-        let residual = match &choice {
-            MbChoice::Intra4x4 { i4, .. } => {
-                intra_4x4_residual(&self.dsp, source, &pred, x, y, &self.quantizers, &i4.levels)
-            }
+        let residual = &mut *self.residual;
+        match &choice {
+            MbChoice::Intra4x4 { i4, .. } => intra_4x4_residual(
+                &self.dsp,
+                source,
+                &pred,
+                x,
+                y,
+                &self.quantizers,
+                &i4.levels,
+                residual,
+            ),
             MbChoice::Intra16x16(_) => transform_macroblock(
                 &self.dsp,
                 source,
@@ -378,16 +409,12 @@ impl CodecBackend for H264Backend {
                 y,
                 ResidualKind::Intra16x16,
                 &self.quantizers,
-                ProvenZero {
-                    luma: false,
-                    chroma: [false; 2],
-                },
+                no_zero,
+                residual,
             ),
             MbChoice::Inter { .. } => {
-                let zero =
-                    inter_residual_proven_zero(&self.dsp, source, &pred, x, y, &self.quantizers);
                 if zero.all() {
-                    Residual::empty(ResidualKind::Inter)
+                    residual.reset(ResidualKind::Inter);
                 } else {
                     let kind = if zero.luma {
                         ResidualKind::Inter
@@ -403,20 +430,19 @@ impl CodecBackend for H264Backend {
                         kind,
                         &self.quantizers,
                         zero,
-                    )
+                        residual,
+                    );
                 }
             }
-        };
+        }
+        let residual = &*self.residual;
         let coded = match choice {
             MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
                 luma_modes: i4.modes,
                 chroma: modes.chroma,
-                residual: &residual,
+                residual,
             },
-            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 {
-                modes,
-                residual: &residual,
-            },
+            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 { modes, residual },
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             MbChoice::Inter { partition, mvs }
                 if partition == MbPartition::P16x16
@@ -428,7 +454,7 @@ impl CodecBackend for H264Backend {
             MbChoice::Inter { partition, mvs } => CodedMb::Inter {
                 partition,
                 mvs,
-                residual: &residual,
+                residual,
             },
         };
         // Nothing coded: the prediction is the reconstruction. (Intra_4x4
@@ -437,7 +463,7 @@ impl CodecBackend for H264Backend {
         if residual.kind.is_inter() && residual.is_empty() {
             write_prediction(recon, &pred, x, y);
         } else {
-            reconstruct_macroblock(&self.dsp, recon, &pred, x, y, &residual, &self.quantizers);
+            reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
         }
 
         let cabac = self.cabac.as_mut().expect("encode_block outside a frame");
