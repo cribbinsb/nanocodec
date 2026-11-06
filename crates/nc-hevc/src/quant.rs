@@ -4,6 +4,8 @@
 //! forward quantiser is the HM dead-zone quantiser: the rounding offset is
 //! 171/512 of a step for intra blocks and 85/512 for inter blocks.
 
+use crate::residual::SIGN_HIDING_THRESHOLD;
+use crate::scan::{SUB_BLOCK_COEFFS, Scan};
 use crate::transform::{COEFF_MAX, COEFF_MIN};
 
 /// Bit depth of every sample (Main profile).
@@ -72,6 +74,62 @@ pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
     }
 }
 
+/// Make every sub-block that hides a sign (`SIGN_HIDING_THRESHOLD`) carry
+/// the right parity: the sum of its absolute levels must be odd exactly when
+/// its first (lowest scan position) level is negative (HEVC §7.4.9.11).
+/// Where it is not, the one-level change that adds the least squared error
+/// is applied (the HM "sign bit hiding" adjustment, distortion only):
+/// raising or lowering a level inside the sub-block's non-zero span by one,
+/// never zeroing the first or last level of the span (that would move the
+/// span). `coeffs` are the transform coefficients before quantisation.
+pub fn hide_signs(coeffs: &[i32], levels: &mut [i32], scan: &Scan, qp: i32, intra: bool) {
+    let (qbits, scale, _) = quant_params(qp, scan.log2, intra);
+    // Unquantised magnitude in quantisation steps.
+    let value =
+        |p: usize| (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 / (1i64 << qbits) as f64;
+    for span in scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0 {
+        let nonzero = |n: &usize| levels[span[*n]] != 0;
+        let (Some(first), Some(last)) = (
+            (0..SUB_BLOCK_COEFFS).find(nonzero),
+            (0..SUB_BLOCK_COEFFS).rfind(nonzero),
+        ) else {
+            continue;
+        };
+        if last - first <= SIGN_HIDING_THRESHOLD {
+            continue;
+        }
+        let sum: u32 = span.iter().map(|&p| levels[p].unsigned_abs()).sum();
+        if (sum % 2 == 1) == (levels[span[first]] < 0) {
+            continue;
+        }
+        // (cost increase, position, change of magnitude)
+        let mut best: Option<(f64, usize, i32)> = None;
+        for (n, &p) in span.iter().enumerate().take(last + 1).skip(first) {
+            let magnitude = levels[p].unsigned_abs();
+            let (level, v) = (f64::from(magnitude), value(p));
+            let mut consider = |cost: f64, delta: i32| {
+                if best.is_none_or(|(c, _, _)| cost < c) {
+                    best = Some((cost, p, delta));
+                }
+            };
+            consider(2.0 * (level - v) + 1.0, 1);
+            let can_lower = magnitude > 1 || (magnitude == 1 && n != first && n != last);
+            if can_lower {
+                consider(2.0 * (v - level) + 1.0, -1);
+            }
+        }
+        let (_, p, delta) = best.expect("the span has at least one level");
+        let magnitude = levels[p].unsigned_abs() as i32 + delta;
+        // A new level takes the coefficient's sign (positive for zero).
+        let negative = if levels[p] != 0 {
+            levels[p] < 0
+        } else {
+            coeffs[p] < 0
+        };
+        levels[p] = if negative { -magnitude } else { magnitude };
+    }
+}
+
 /// Scale levels back to transform coefficients (HEVC §8.6.3, eq. 8-309).
 pub fn dequantize(levels: &[i32], qp: i32, log2: u8, out: &mut [i32]) {
     let bd_shift = BIT_DEPTH + i32::from(log2) - 5;
@@ -107,6 +165,36 @@ mod tests {
         dequantize(&c, 4, 3, &mut d);
         for (a, b) in orig.iter().zip(&d) {
             assert!((a - b).abs() < 16, "{orig:?} -> {d:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_signs_get_the_right_parity() {
+        let scan = Scan::diagonal(3);
+        let mut seed = 0x0bad_5eed_1234_5678u64;
+        for _ in 0..200 {
+            let coeffs: Vec<i32> = (0..64)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    (seed % 4001) as i32 - 2000
+                })
+                .collect();
+            let mut levels = coeffs.clone();
+            quantize(&mut levels, 22, 3, false);
+            hide_signs(&coeffs, &mut levels, &scan, 22, false);
+            for span in scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0 {
+                let nz: Vec<usize> = (0..SUB_BLOCK_COEFFS)
+                    .filter(|&n| levels[span[n]] != 0)
+                    .collect();
+                if let (Some(&first), Some(&last)) = (nz.first(), nz.last())
+                    && last - first > SIGN_HIDING_THRESHOLD
+                {
+                    let sum: u32 = span.iter().map(|&p| levels[p].unsigned_abs()).sum();
+                    assert_eq!(sum % 2 == 1, levels[span[first]] < 0);
+                }
+            }
         }
     }
 }

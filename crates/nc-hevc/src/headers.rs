@@ -41,6 +41,9 @@ pub const LOG2_MIN_TB: u32 = 2;
 pub const LOG2_MAX_TB: u32 = 5;
 /// `log2_max_pic_order_cnt_lsb_minus4`: 8-bit POC LSBs.
 const LOG2_MAX_POC_LSB_MINUS4: u32 = 4;
+/// `sign_data_hiding_enabled_flag`: one sign per 4x4 sub-block is carried
+/// by the parity of its levels instead of a bit (about 1–2% fewer bits).
+pub const SIGN_DATA_HIDING: bool = true;
 /// Bits of `slice_pic_order_cnt_lsb`.
 pub const POC_LSB_BITS: u32 = LOG2_MAX_POC_LSB_MINUS4 + 4;
 /// `MaxNumMergeCand` (`five_minus_max_num_merge_cand` = 5 − this).
@@ -159,7 +162,7 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // dependent_slice_segments_enabled_flag
     w.put_bit(false); // output_flag_present_flag
     w.put_bits(0, 3); // num_extra_slice_header_bits
-    w.put_bit(false); // sign_data_hiding_enabled_flag
+    w.put_bit(SIGN_DATA_HIDING); // sign_data_hiding_enabled_flag
     w.put_bit(false); // cabac_init_present_flag
     w.put_ue(0); // num_ref_idx_l0_default_active_minus1
     w.put_ue(0); // num_ref_idx_l1_default_active_minus1

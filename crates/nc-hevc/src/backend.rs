@@ -25,13 +25,13 @@ use crate::contexts::{Contexts, SliceKind};
 use crate::deblock::deblock;
 use crate::grid::{Cell, Grid};
 use crate::headers::{
-    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, StreamInfo, idr_slice_header,
-    level_idc, nal_header, p_slice_header, pps, sps, vps,
+    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, StreamInfo,
+    idr_slice_header, level_idc, nal_header, p_slice_header, pps, sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
 use crate::predict::predict_dc;
-use crate::quant::{chroma_qp, dequantize, largest_zero_coefficient, quantize};
+use crate::quant::{chroma_qp, dequantize, hide_signs, largest_zero_coefficient, quantize};
 use crate::residual::write_residual;
 use crate::scan::Scans;
 use crate::transform::{MAX_COEFFS, forward, forward_bound, inverse};
@@ -526,7 +526,12 @@ impl HevcBackend {
         let abs_sum: u64 = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
         if forward_bound(log2, abs_sum) > largest_zero_coefficient(qp, log2, intra) {
             forward(log2, residual, levels);
+            let mut coeffs = [0i32; MAX_COEFFS];
+            coeffs[..n * n].copy_from_slice(levels);
             quantize(levels, qp, log2, intra);
+            if SIGN_DATA_HIDING {
+                hide_signs(&coeffs[..n * n], levels, self.scans.get(log2), qp, intra);
+            }
         }
         let coded = levels.iter().any(|&l| l != 0);
 
@@ -660,7 +665,14 @@ fn plane_rect(plane: PlaneIndex, x: usize, y: usize, log2: u8) -> (usize, usize,
 fn write_tu_residuals(w: &mut CabacWriter, ctx: &mut Contexts, scans: &Scans, tu: &TransformUnit) {
     for (residual, luma) in [(&tu.luma, true), (&tu.cb, false), (&tu.cr, false)] {
         if residual.coded {
-            write_residual(w, ctx, scans.get(residual.log2), &residual.levels, luma);
+            write_residual(
+                w,
+                ctx,
+                scans.get(residual.log2),
+                &residual.levels,
+                luma,
+                SIGN_DATA_HIDING,
+            );
         }
     }
 }

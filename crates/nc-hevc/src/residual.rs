@@ -12,6 +12,9 @@ use crate::contexts::{
 };
 use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan};
 
+/// A sub-block hides a sign when its last and first non-zero levels are
+/// more than this many scan positions apart (`sbhThreshold`, §7.3.8.11).
+pub const SIGN_HIDING_THRESHOLD: usize = 3;
 /// At most this many `coeff_abs_level_greater1_flag`s per sub-block.
 const MAX_GREATER1_FLAGS: usize = 8;
 /// Largest Rice parameter for `coeff_abs_level_remaining` (HEVC §9.3.3.11).
@@ -39,6 +42,7 @@ pub fn write_residual(
     scan: &Scan,
     levels: &[i32],
     luma: bool,
+    sign_hiding: bool,
 ) {
     let log2 = scan.log2;
     let size = 1usize << log2;
@@ -67,11 +71,14 @@ pub fn write_residual(
         let first = i * SUB_BLOCK_COEFFS;
         let mut magnitudes: Vec<u32> = Vec::with_capacity(SUB_BLOCK_COEFFS);
         let mut signs = 0u32;
+        // Scan positions of the sub-block's last and first non-zero levels.
+        let (mut last_nz, mut first_nz) = (None, 0);
 
         if scan_pos == last_scan_pos as isize {
             let l = levels[last_pos];
             magnitudes.push(l.unsigned_abs());
             signs = u32::from(l < 0);
+            (last_nz, first_nz) = (Some(last_scan_pos), last_scan_pos);
             scan_pos -= 1;
         }
 
@@ -107,6 +114,8 @@ pub fn write_residual(
                 if level != 0 {
                     magnitudes.push(level.unsigned_abs());
                     signs = (signs << 1) | u32::from(level < 0);
+                    last_nz.get_or_insert(scan_pos as usize);
+                    first_nz = scan_pos as usize;
                 }
                 scan_pos -= 1;
             }
@@ -114,10 +123,27 @@ pub fn write_residual(
             scan_pos = first as isize - 1;
         }
 
-        if magnitudes.is_empty() {
+        let Some(last_nz) = last_nz else {
             continue;
-        }
-        write_levels(w, ctx, &magnitudes, signs, i, luma, &mut greater1_state);
+        };
+        // The sign of the first (lowest scan position) level is hidden in
+        // the parity of the level sum when the levels span more than
+        // SIGN_HIDING_THRESHOLD positions (§7.3.8.11 signHidden).
+        let hidden = sign_hiding && last_nz - first_nz > SIGN_HIDING_THRESHOLD;
+        let (signs, sign_count) = if hidden {
+            (signs >> 1, magnitudes.len() - 1)
+        } else {
+            (signs, magnitudes.len())
+        };
+        write_levels(
+            w,
+            ctx,
+            &magnitudes,
+            (signs, sign_count as u32),
+            i,
+            luma,
+            &mut greater1_state,
+        );
     }
 }
 
@@ -127,7 +153,7 @@ fn write_levels(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
     magnitudes: &[u32],
-    signs: u32,
+    (signs, sign_count): (u32, u32),
     sub_block: usize,
     luma: bool,
     greater1_state: &mut usize,
@@ -161,7 +187,7 @@ fn write_levels(
         );
     }
 
-    w.encode_bypass(signs, magnitudes.len() as u32);
+    w.encode_bypass(signs, sign_count);
 
     if *greater1_state == 0 || magnitudes.len() > MAX_GREATER1_FLAGS {
         let mut rice = 0u32;
