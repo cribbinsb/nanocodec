@@ -13,6 +13,10 @@
 use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::block::BlockSize;
+use crate::codec_txfm::{
+    self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcQuantizer, HevcTransform,
+    LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+};
 use crate::cpu::Isa;
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
 use crate::mc::{self, Filter, McFns};
@@ -28,6 +32,7 @@ pub struct Dsp {
     pixel: PixelFns,
     sample: SampleFns,
     txfm: TxfmFns,
+    codec_txfm: CodecTxfmFns,
     mc: McFns,
     diff: DiffFns,
 }
@@ -89,11 +94,23 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
+        let codec_txfm = match isa {
+            Isa::Scalar => codec_txfm::scalar::codec_txfm_fns(),
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 => codec_txfm::avx2::codec_txfm_fns(),
+            #[cfg(target_arch = "aarch64")]
+            Isa::Neon => codec_txfm::neon::codec_txfm_fns(),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => codec_txfm::simd128::codec_txfm_fns(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+        };
         Some(Self {
             isa,
             pixel,
             sample,
             txfm,
+            codec_txfm,
             mc,
             diff,
         })
@@ -725,6 +742,266 @@ impl Dsp {
         // SAFETY: as for `av1_forward_dct`.
         unsafe { (self.txfm.dequantize)(levels, q, out) }
     }
+}
+
+/// HEVC and H.264 transforms and quantisers (`codec_txfm` module docs for
+/// the exact definitions and input ranges). Every method is bit-exact with
+/// the scalar code of `nc-hevc` / `nc-h264`.
+impl Dsp {
+    /// HEVC forward transform (HM scaling) of the `n`x`n` residual at
+    /// `residual` (row-major, `stride`) into row-major coefficients
+    /// (`out[v * n + u]`), clamped to 16 bits. Residuals must be
+    /// differences of 8-bit samples (`|r| <= 255`).
+    ///
+    /// # Panics
+    ///
+    /// If `residual` does not cover `n` rows at `stride >= n`, or
+    /// `out.len() < n * n`.
+    pub fn hevc_forward(
+        &self,
+        transform: HevcTransform,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i32],
+    ) {
+        let n = transform.side();
+        check_square_i16(n, residual.len(), stride);
+        check_coeffs(n, out.len());
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
+        // the kernel bounds-checks its slices.
+        unsafe { (self.codec_txfm.hevc_forward[transform as usize])(residual, stride, out) }
+    }
+
+    /// HEVC normative inverse transform (§8.6.4.2) of row-major `coeffs`
+    /// (clamped to 16 bits on load) into the row-major residual `out`.
+    ///
+    /// # Panics
+    ///
+    /// If `coeffs` or `out` is shorter than `n * n`.
+    pub fn hevc_inverse(&self, transform: HevcTransform, coeffs: &[i32], out: &mut [i32]) {
+        let n = transform.side();
+        check_coeffs(n, coeffs.len());
+        check_coeffs(n, out.len());
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.hevc_inverse[transform as usize])(coeffs, out) }
+    }
+
+    /// HEVC (HM) quantisation of `coeffs` in place; returns the number of
+    /// non-zero levels. Coefficients must lie within `±32768` (forward
+    /// transform output does).
+    pub fn hevc_quantize(&self, coeffs: &mut [i32], q: &HevcQuantizer) -> u32 {
+        let mf = [q.scale; 16];
+        // SAFETY: as for `hevc_forward`.
+        unsafe {
+            if coeffs.len().is_multiple_of(16) {
+                (self.codec_txfm.quantize)(coeffs, &mf, q.offset, q.qbits, HEVC_MAX_LEVEL)
+            } else {
+                (self.codec_txfm.quantize)(coeffs, &mf[..1], q.offset, q.qbits, HEVC_MAX_LEVEL)
+            }
+        }
+    }
+
+    /// HEVC scaling (§8.6.3, eq. 8-309, flat scaling lists) of `levels`
+    /// into `out`, clamped to 16 bits.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `levels`.
+    pub fn hevc_dequantize(&self, levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {
+        assert!(
+            out.len() >= levels.len(),
+            "dequantise output shorter than input"
+        );
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.hevc_dequantize)(levels, q, out) }
+    }
+
+    /// H.264 forward 4x4 core transform (`Cf · X · Cfᵀ`, unscaled) of every
+    /// 4x4 block of a residual region (row-major at `stride`): `out` holds
+    /// the blocks in raster order, `blocks_wide` per row of blocks, each in
+    /// raster order (`row * 4 + column`).
+    ///
+    /// # Panics
+    ///
+    /// If `blocks_wide` is 0 or does not divide `out.len()`, or `residual`
+    /// does not cover the region.
+    pub fn h264_forward_4x4(
+        &self,
+        residual: &[i16],
+        stride: usize,
+        blocks_wide: usize,
+        out: &mut [[i32; 16]],
+    ) {
+        assert!(
+            blocks_wide > 0 && out.len().is_multiple_of(blocks_wide),
+            "{} blocks are not rows of {blocks_wide}",
+            out.len()
+        );
+        let (w, h) = (4 * blocks_wide, 4 * (out.len() / blocks_wide));
+        if h > 0 {
+            assert!(
+                stride >= w && residual.len() >= (h - 1) * stride + w,
+                "residual of {} values at stride {stride} does not cover {w}x{h}",
+                residual.len()
+            );
+        }
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_forward_4x4)(residual, stride, blocks_wide, out) }
+    }
+
+    /// H.264 inverse 4x4 transform (§8.5.12.2, including `(x + 32) >> 6`)
+    /// of each scaled block of `coeffs` into residual blocks `out`.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `coeffs`.
+    pub fn h264_inverse_4x4(&self, coeffs: &[[i32; 16]], out: &mut [[i32; 16]]) {
+        assert!(out.len() >= coeffs.len(), "fewer output blocks than input");
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_inverse_4x4)(coeffs, out) }
+    }
+
+    /// The 4x4 Hadamard transform of H.264 eq. 8-320 (Intra16x16 luma DC;
+    /// its own inverse up to a factor of 16).
+    #[must_use]
+    pub fn h264_hadamard_4x4(&self, block: &[i32; 16]) -> [i32; 16] {
+        let mut out = [[0; 16]];
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_hadamard_4x4)(core::slice::from_ref(block), &mut out) };
+        out[0]
+    }
+
+    /// H.264 forward 8x8 transform, `(F · X · Fᵀ + 32) >> 6` with `F` 8
+    /// times the inverse basis (`codec_txfm` module docs), of the residual
+    /// at `residual` (row-major, `stride`); coefficients in raster order.
+    ///
+    /// # Panics
+    ///
+    /// If `residual` does not cover 8 rows at `stride >= 8`.
+    pub fn h264_forward_8x8(&self, residual: &[i16], stride: usize, out: &mut [i32; 64]) {
+        check_square_i16(8, residual.len(), stride);
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_forward_8x8)(residual, stride, out) }
+    }
+
+    /// H.264 inverse 8x8 transform (§8.5.13.2, including `(x + 32) >> 6`).
+    pub fn h264_inverse_8x8(&self, coeffs: &[i32; 64], out: &mut [i32; 64]) {
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_inverse_8x8)(coeffs, out) }
+    }
+
+    /// H.264 quantisation of 4x4 blocks in place (all 16 positions; an
+    /// Intra16x16 or chroma block's DC is quantised separately with
+    /// [`Self::h264_quantize_dc`] and overwritten by the caller); returns
+    /// the number of non-zero levels.
+    pub fn h264_quantize_4x4(&self, blocks: &mut [[i32; 16]], q: &H264Quantizer) -> u32 {
+        let (qbits, offset) = q.forward_terms(0);
+        let mf = &QUANT_MF_4X4_POS[q.rem];
+        // SAFETY: as for `hevc_forward`.
+        unsafe {
+            (self.codec_txfm.quantize)(blocks.as_flattened_mut(), mf, offset, qbits, i32::MAX)
+        }
+    }
+
+    /// H.264 quantisation of a Hadamard-transformed DC block in place (luma
+    /// after the caller's halving, or 2x2 chroma): one more bit than AC.
+    pub fn h264_quantize_dc(&self, coeffs: &mut [i32], q: &H264Quantizer) -> u32 {
+        let (qbits, offset) = q.forward_terms(1);
+        let mf = [QUANT_MF_4X4_POS[q.rem][0]; 16];
+        let period = if coeffs.len().is_multiple_of(16) {
+            16
+        } else {
+            1
+        };
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.quantize)(coeffs, &mf[..period], offset, qbits, i32::MAX) }
+    }
+
+    /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).
+    pub fn h264_quantize_8x8(&self, coeffs: &mut [i32; 64], q: &H264Quantizer) -> u32 {
+        let (qbits, offset) = q.forward_terms(1);
+        let mf = &QUANT_MF_8X8_POS[q.rem];
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.quantize)(coeffs, mf, offset, qbits, i32::MAX) }
+    }
+
+    /// H.264 scaling of 4x4 blocks (§8.5.12.1, flat weights), every
+    /// position; Intra16x16 and chroma callers replace position 0 with the
+    /// separately scaled DC.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `levels`.
+    pub fn h264_dequantize_4x4(
+        &self,
+        levels: &[[i32; 16]],
+        q: &H264Quantizer,
+        out: &mut [[i32; 16]],
+    ) {
+        assert!(out.len() >= levels.len(), "fewer output blocks than input");
+        let shift = q.per as i32 - 4;
+        // SAFETY: as for `hevc_forward`.
+        unsafe {
+            (self.codec_txfm.h264_dequantize)(
+                levels.as_flattened(),
+                &LEVEL_SCALE_4X4[q.rem],
+                shift,
+                &mut out.as_flattened_mut()[..16 * levels.len()],
+            );
+        }
+    }
+
+    /// Intra16x16 luma DC: inverse Hadamard, then scaling (§8.5.10).
+    #[must_use]
+    pub fn h264_dequantize_luma_dc(&self, levels: &[i32; 16], q: &H264Quantizer) -> [i32; 16] {
+        let f = self.h264_hadamard_4x4(levels);
+        let ls = [LEVEL_SCALE_4X4[q.rem][0]; 16];
+        let mut out = [0; 16];
+        // SAFETY: as for `hevc_forward`.
+        unsafe { (self.codec_txfm.h264_dequantize)(&f, &ls, q.per as i32 - 6, &mut out) };
+        out
+    }
+
+    /// 4:2:0 chroma DC: inverse 2x2 transform, then scaling (§8.5.11.1–2,
+    /// eq. 8-330). Four values: plain scalar code on every ISA.
+    #[must_use]
+    pub fn h264_dequantize_chroma_dc(&self, levels: &[i32; 4], q: &H264Quantizer) -> [i32; 4] {
+        let c = levels;
+        let f = [
+            c[0] + c[1] + c[2] + c[3],
+            c[0] - c[1] + c[2] - c[3],
+            c[0] + c[1] - c[2] - c[3],
+            c[0] - c[1] - c[2] + c[3],
+        ];
+        let scale = LEVEL_SCALE_4X4[q.rem][0];
+        f.map(|v| ((v * scale) << q.per) >> 5)
+    }
+
+    /// H.264 scaling of an 8x8 block (§8.5.13.1, flat weights).
+    pub fn h264_dequantize_8x8(&self, levels: &[i32; 64], q: &H264Quantizer, out: &mut [i32; 64]) {
+        // SAFETY: as for `hevc_forward`.
+        unsafe {
+            (self.codec_txfm.h264_dequantize)(
+                levels,
+                &LEVEL_SCALE_8X8[q.rem],
+                q.per as i32 - 6,
+                out,
+            );
+        }
+    }
+}
+
+/// Panics unless an `i16` slice of `len` covers `n` rows of `n` at `stride`.
+fn check_square_i16(n: usize, len: usize, stride: usize) {
+    assert!(
+        stride >= n && len >= (n - 1) * stride + n,
+        "residual of {len} values at stride {stride} does not cover {n}x{n}"
+    );
+}
+
+/// Panics unless `len` holds an `n`x`n` block of coefficients.
+fn check_coeffs(n: usize, len: usize) {
+    assert!(len >= n * n, "{len} coefficients for a {n}x{n} block");
 }
 
 /// The data of four `size` blocks at `positions` inside `reference`, each

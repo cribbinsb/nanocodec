@@ -44,6 +44,42 @@ impl I32Lanes for i32 {
         self << bits
     }
 
+    fn mul_scalar(self, c: i32) -> Self {
+        self.wrapping_mul(c)
+    }
+
+    fn mul(self, other: Self) -> Self {
+        self.wrapping_mul(other)
+    }
+
+    fn abs(self) -> Self {
+        self.wrapping_abs()
+    }
+
+    fn shr_logical(self, bits: u32) -> Self {
+        ((self as u32) >> bits) as i32
+    }
+
+    fn sra(self, bits: u32) -> Self {
+        self >> bits
+    }
+
+    fn min(self, other: Self) -> Self {
+        Ord::min(self, other)
+    }
+
+    fn max(self, other: Self) -> Self {
+        Ord::max(self, other)
+    }
+
+    fn with_sign_of(self, like: Self) -> Self {
+        if like < 0 { self.wrapping_neg() } else { self }
+    }
+
+    fn count_nonzero(self) -> u32 {
+        u32::from(self != 0)
+    }
+
     fn load(src: &[i32]) -> Self {
         src[0]
     }

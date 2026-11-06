@@ -60,10 +60,29 @@ pub(crate) trait I32Lanes: Copy {
     /// Clamp every lane to the signed 16-bit range (the 8-bit stage range).
     fn clamp16(self) -> Self;
     /// libaom `round_shift`: `(x + (1 << (bits - 1))) >> bits`; `bits == 0`
-    /// is the identity. `bits <= 8`.
+    /// is the identity. `bits <= 16`.
     fn round_shift(self, bits: u32) -> Self;
     /// Lane-wise left shift by `bits <= 8`.
     fn shl(self, bits: u32) -> Self;
+    /// Lane-wise wrapping multiply by a constant.
+    fn mul_scalar(self, c: i32) -> Self;
+    /// Lane-wise wrapping multiply.
+    fn mul(self, other: Self) -> Self;
+    /// Lane-wise absolute value (`i32::MIN` stays as is).
+    fn abs(self) -> Self;
+    /// Lane-wise logical right shift by `bits < 32`.
+    fn shr_logical(self, bits: u32) -> Self;
+    /// Lane-wise signed arithmetic right shift by `bits < 32`.
+    fn sra(self, bits: u32) -> Self;
+    /// Lane-wise signed minimum.
+    fn min(self, other: Self) -> Self;
+    /// Lane-wise signed maximum.
+    fn max(self, other: Self) -> Self;
+    /// `self` negated in the lanes where `like` is negative (`self` is a
+    /// non-negative magnitude).
+    fn with_sign_of(self, like: Self) -> Self;
+    /// Number of non-zero lanes.
+    fn count_nonzero(self) -> u32;
     /// The first `LANES` values of `src`.
     fn load(src: &[i32]) -> Self;
     /// Store into the first `LANES` values of `dst`.

@@ -9,12 +9,13 @@
 
 use core::arch::wasm32::{
     i16x8_add, i16x8_max, i16x8_min, i16x8_mul, i16x8_narrow_i32x4, i16x8_shr, i16x8_splat,
-    i16x8_sub, i32x4_add, i32x4_dot_i16x8, i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8,
-    i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min,
-    i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle,
-    u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u32x4_extend_low_u16x8,
-    v128, v128_load, v128_load32_zero, v128_load64_zero, v128_store, v128_store32_lane,
-    v128_store64_lane,
+    i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq,
+    i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
+    i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min, i32x4_mul, i32x4_shl,
+    i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
+    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u32x4_extend_low_u16x8, u32x4_shr, v128,
+    v128_load, v128_load32_zero, v128_load64_zero, v128_store, v128_store32_lane,
+    v128_store64_lane, v128_xor,
 };
 
 use core::mem::MaybeUninit;
@@ -112,6 +113,53 @@ impl I32Lanes for I32x4 {
     #[inline(always)]
     fn shl(self, bits: u32) -> Self {
         Self(i32x4_shl(self.0, bits))
+    }
+
+    #[inline(always)]
+    fn mul_scalar(self, c: i32) -> Self {
+        Self(i32x4_mul(self.0, i32x4_splat(c)))
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        Self(i32x4_mul(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        Self(i32x4_abs(self.0))
+    }
+
+    #[inline(always)]
+    fn shr_logical(self, bits: u32) -> Self {
+        Self(u32x4_shr(self.0, bits))
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        Self(i32x4_shr(self.0, bits))
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Self(i32x4_min(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Self(i32x4_max(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn with_sign_of(self, like: Self) -> Self {
+        // (x ^ m) - m with m = like >> 31.
+        let m = i32x4_shr(like.0, 31);
+        Self(i32x4_sub(v128_xor(self.0, m), m))
+    }
+
+    #[inline(always)]
+    fn count_nonzero(self) -> u32 {
+        4 - u32::from(i32x4_bitmask(i32x4_eq(self.0, i32x4_splat(0)))).count_ones()
     }
 
     #[inline(always)]

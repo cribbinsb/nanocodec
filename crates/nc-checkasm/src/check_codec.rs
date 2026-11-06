@@ -1,5 +1,6 @@
 //! Bit-exactness checks of the codec kernels (prediction, residual,
-//! variance, transforms, quantisation) against scalar.
+//! variance, AV1 transforms and quantisation) against scalar; the HEVC and
+//! H.264 transforms are in `check_codec_txfm`.
 //!
 //! Buffers end exactly at their last sample, so an over-read or over-write
 //! leaves the allocation; outputs are compared in full, including the
@@ -49,10 +50,16 @@ pub(crate) fn check_codec_kernels(
     for _ in 0..iterations {
         check_quantize(candidate, reference, rng, report);
     }
+    crate::check_codec_txfm::check_codec_txfm(candidate, reference, iterations, rng, report);
 }
 
 /// Count a case; on mismatch, describe it (lazily: most cases pass).
-fn record(report: &mut CheckReport, isa: nc_dsp::Isa, same: bool, what: impl FnOnce() -> String) {
+pub(crate) fn record(
+    report: &mut CheckReport,
+    isa: nc_dsp::Isa,
+    same: bool,
+    what: impl FnOnce() -> String,
+) {
     report.cases += 1;
     if !same {
         report.failures.push(format!("{isa} {}", what()));

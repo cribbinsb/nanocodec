@@ -1,0 +1,465 @@
+//! The scalar kernels against literal ports of the backends' scalar code
+//! (`nc-hevc` `transform.rs` / `quant.rs`, `nc-h264` `transform.rs`), and
+//! the best ISA against scalar. `nc-checkasm` repeats the ISA comparison on
+//! many more inputs.
+
+use super::{DCT32, DST4, H264Quantizer, HevcQuantizer, HevcTransform, QUANT_MF_8X8_POS};
+use crate::{Dsp, Isa};
+
+/// xorshift64 values in `-amplitude..=amplitude`.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self, amplitude: i32) -> i32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % (2 * amplitude as u64 + 1)) as i32 - amplitude
+    }
+}
+
+fn dsps() -> [Dsp; 2] {
+    [Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()]
+}
+
+// ----------------------------------------------------- HEVC reference
+
+fn basis(transform: HevcTransform, k: usize, n: usize) -> i64 {
+    match transform {
+        HevcTransform::Dst4 => i64::from(DST4[k][n]),
+        _ => i64::from(DCT32[k << (5 - transform.log2())][n]),
+    }
+}
+
+fn round_shift_i64(value: i64, shift: u32) -> i64 {
+    (value + (1 << (shift - 1))) >> shift
+}
+
+/// `nc-hevc` `transform::forward`, as a plain matrix product in 64 bits.
+fn hevc_forward_ref(t: HevcTransform, residual: &[i16]) -> Vec<i32> {
+    let n = t.side();
+    let log2 = u32::from(t.log2());
+    let mut tmp = vec![0i64; n * n];
+    for y in 0..n {
+        for k in 0..n {
+            let v: i64 = (0..n)
+                .map(|i| basis(t, k, i) * i64::from(residual[y * n + i]))
+                .sum();
+            tmp[y * n + k] = round_shift_i64(v, log2 - 1);
+        }
+    }
+    let mut out = vec![0i32; n * n];
+    for x in 0..n {
+        for k in 0..n {
+            let v: i64 = (0..n).map(|y| basis(t, k, y) * tmp[y * n + x]).sum();
+            out[k * n + x] = round_shift_i64(v, log2 + 6).clamp(-32768, 32767) as i32;
+        }
+    }
+    out
+}
+
+/// `nc-hevc` `transform::inverse`.
+#[allow(clippy::many_single_char_names)]
+fn hevc_inverse_ref(t: HevcTransform, d: &[i32]) -> Vec<i32> {
+    let n = t.side();
+    let mut g = vec![0i64; n * n];
+    for x in 0..n {
+        for y in 0..n {
+            let v: i64 = (0..n)
+                .map(|k| basis(t, k, y) * i64::from(d[k * n + x]))
+                .sum();
+            g[y * n + x] = round_shift_i64(v, 7).clamp(-32768, 32767);
+        }
+    }
+    let mut out = vec![0i32; n * n];
+    for y in 0..n {
+        for x in 0..n {
+            let v: i64 = (0..n).map(|k| basis(t, k, x) * g[y * n + k]).sum();
+            out[y * n + x] = round_shift_i64(v, 12) as i32;
+        }
+    }
+    out
+}
+
+/// `nc-hevc` `quant::quantize`.
+fn hevc_quantize_ref(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
+    const SCALE: [i64; 6] = [26214, 23302, 20560, 18396, 16384, 14564];
+    let qbits = 14 + qp / 6 + (15 - 8 - i32::from(log2));
+    let offset = (if intra { 171i64 } else { 85 }) << (qbits - 9);
+    for c in coeffs {
+        let magnitude = (i64::from(c.unsigned_abs()) * SCALE[(qp % 6) as usize] + offset) >> qbits;
+        let level = magnitude.min(32767) as i32;
+        *c = if *c < 0 { -level } else { level };
+    }
+}
+
+/// `nc-hevc` `quant::dequantize`.
+fn hevc_dequantize_ref(levels: &[i32], qp: i32, log2: u8) -> Vec<i32> {
+    const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
+    let bd_shift = 8 + i32::from(log2) - 5;
+    let scale = 16 * LEVEL_SCALE[(qp % 6) as usize];
+    levels
+        .iter()
+        .map(|&l| {
+            let v = ((i64::from(l) * scale) << (qp / 6)) + (1i64 << (bd_shift - 1));
+            (v >> bd_shift).clamp(-32768, 32767) as i32
+        })
+        .collect()
+}
+
+#[test]
+fn hevc_transforms_match_the_backend() {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    for dsp in dsps() {
+        for t in HevcTransform::ALL {
+            let n = t.side();
+            for amplitude in [0, 1, 20, 255] {
+                for _ in 0..20 {
+                    let residual: Vec<i16> =
+                        (0..n * n).map(|_| rng.next(amplitude) as i16).collect();
+                    let mut got = vec![0; n * n];
+                    dsp.hevc_forward(t, &residual, n, &mut got);
+                    assert_eq!(got, hevc_forward_ref(t, &residual), "{t:?} forward");
+                }
+            }
+            for amplitude in [1, 300, 32768] {
+                for _ in 0..20 {
+                    let d: Vec<i32> = (0..n * n).map(|_| rng.next(amplitude)).collect();
+                    let d: Vec<i32> = d.iter().map(|&v| v.clamp(-32768, 32767)).collect();
+                    let mut got = vec![0; n * n];
+                    dsp.hevc_inverse(t, &d, &mut got);
+                    assert_eq!(got, hevc_inverse_ref(t, &d), "{t:?} inverse");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hevc_quantisers_match_the_backend() {
+    let mut rng = Rng(0x0bad_cafe_dead_beef);
+    for dsp in dsps() {
+        for qp in [0u8, 4, 22, 37, 51] {
+            for log2 in 2..=5u8 {
+                let n = 1 << log2;
+                for intra in [false, true] {
+                    let q = HevcQuantizer::new(qp, log2, intra);
+                    let coeffs: Vec<i32> = (0..n * n).map(|_| rng.next(32768)).collect();
+                    let mut got = coeffs.clone();
+                    let nonzero = dsp.hevc_quantize(&mut got, &q);
+                    let mut want = coeffs.clone();
+                    hevc_quantize_ref(&mut want, i32::from(qp), log2, intra);
+                    assert_eq!(got, want, "qp {qp} log2 {log2}");
+                    assert_eq!(nonzero as usize, want.iter().filter(|&&l| l != 0).count());
+                }
+                let q = HevcQuantizer::new(qp, log2, false);
+                for amplitude in [3, 4000, 70000, i32::MAX / 2] {
+                    let levels: Vec<i32> = (0..n * n).map(|_| rng.next(amplitude)).collect();
+                    let mut got = vec![0; n * n];
+                    dsp.hevc_dequantize(&levels, &q, &mut got);
+                    assert_eq!(
+                        got,
+                        hevc_dequantize_ref(&levels, i32::from(qp), log2),
+                        "qp {qp} log2 {log2} amplitude {amplitude}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------- H.264 reference
+
+/// `nc-h264` `transform::forward_4x4`.
+fn h264_forward_4x4_ref(block: &[i32; 16]) -> [i32; 16] {
+    let mut tmp = [0i32; 16];
+    for r in 0..4 {
+        let [a, b, c, d] = [
+            block[r * 4],
+            block[r * 4 + 1],
+            block[r * 4 + 2],
+            block[r * 4 + 3],
+        ];
+        let (s03, d03, s12, d12) = (a + d, a - d, b + c, b - c);
+        tmp[r * 4] = s03 + s12;
+        tmp[r * 4 + 1] = 2 * d03 + d12;
+        tmp[r * 4 + 2] = s03 - s12;
+        tmp[r * 4 + 3] = d03 - 2 * d12;
+    }
+    let mut out = [0i32; 16];
+    for c in 0..4 {
+        let [a, b, cc, d] = [tmp[c], tmp[4 + c], tmp[8 + c], tmp[12 + c]];
+        let (s03, d03, s12, d12) = (a + d, a - d, b + cc, b - cc);
+        out[c] = s03 + s12;
+        out[4 + c] = 2 * d03 + d12;
+        out[8 + c] = s03 - s12;
+        out[12 + c] = d03 - 2 * d12;
+    }
+    out
+}
+
+/// `nc-h264` `transform::inverse_4x4`.
+fn h264_inverse_4x4_ref(d: &[i32; 16]) -> [i32; 16] {
+    let mut f = [0i32; 16];
+    for i in 0..4 {
+        let row = &d[i * 4..i * 4 + 4];
+        let e0 = row[0] + row[2];
+        let e1 = row[0] - row[2];
+        let e2 = (row[1] >> 1) - row[3];
+        let e3 = row[1] + (row[3] >> 1);
+        f[i * 4] = e0 + e3;
+        f[i * 4 + 1] = e1 + e2;
+        f[i * 4 + 2] = e1 - e2;
+        f[i * 4 + 3] = e0 - e3;
+    }
+    let mut r = [0i32; 16];
+    for j in 0..4 {
+        let g0 = f[j] + f[8 + j];
+        let g1 = f[j] - f[8 + j];
+        let g2 = (f[4 + j] >> 1) - f[12 + j];
+        let g3 = f[4 + j] + (f[12 + j] >> 1);
+        r[j] = (g0 + g3 + 32) >> 6;
+        r[4 + j] = (g1 + g2 + 32) >> 6;
+        r[8 + j] = (g1 - g2 + 32) >> 6;
+        r[12 + j] = (g0 - g3 + 32) >> 6;
+    }
+    r
+}
+
+/// `nc-h264` `transform::hadamard_4x4`.
+fn hadamard_ref(c: &[i32; 16]) -> [i32; 16] {
+    let mut tmp = [0i32; 16];
+    for r in 0..4 {
+        let [a, b, cc, d] = [c[r * 4], c[r * 4 + 1], c[r * 4 + 2], c[r * 4 + 3]];
+        tmp[r * 4] = a + b + cc + d;
+        tmp[r * 4 + 1] = a + b - cc - d;
+        tmp[r * 4 + 2] = a - b - cc + d;
+        tmp[r * 4 + 3] = a - b + cc - d;
+    }
+    let mut out = [0i32; 16];
+    for col in 0..4 {
+        let [a, b, cc, d] = [tmp[col], tmp[4 + col], tmp[8 + col], tmp[12 + col]];
+        out[col] = a + b + cc + d;
+        out[4 + col] = a + b - cc - d;
+        out[8 + col] = a - b - cc + d;
+        out[12 + col] = a - b + cc - d;
+    }
+    out
+}
+
+const NORM_ADJUST: [[i32; 3]; 6] = [
+    [10, 16, 13],
+    [11, 18, 14],
+    [13, 20, 16],
+    [14, 23, 18],
+    [16, 25, 20],
+    [18, 29, 23],
+];
+const QUANT_MF: [[i32; 3]; 6] = [
+    [13107, 5243, 8066],
+    [11916, 4660, 7490],
+    [10082, 4194, 6554],
+    [9362, 3647, 5825],
+    [8192, 3355, 5243],
+    [7282, 2893, 4559],
+];
+
+fn class(pos: usize) -> usize {
+    match ((pos / 4) % 2, (pos % 4) % 2) {
+        (0, 0) => 0,
+        (1, 1) => 1,
+        _ => 2,
+    }
+}
+
+/// `nc-h264` `Quantizer::quantize` / `quantize_dc` (`dc`: one more bit,
+/// position 0's multiplier).
+fn h264_quantize_ref(coeff: i32, pos: usize, qp: u8, intra: bool, dc: bool) -> i32 {
+    let (per, rem) = (i32::from(qp / 6), usize::from(qp % 6));
+    let qbits = 15 + per + i32::from(dc);
+    let offset = (1 << qbits) / if intra { 3 } else { 6 };
+    let mf = QUANT_MF[rem][if dc { 0 } else { class(pos) }];
+    let magnitude = (coeff.abs() * mf + offset) >> qbits;
+    if coeff < 0 { -magnitude } else { magnitude }
+}
+
+/// `nc-h264` `Quantizer::dequantize_4x4` (without the DC replacement).
+fn h264_dequantize_ref(levels: &[i32; 16], qp: u8) -> [i32; 16] {
+    let (per, rem) = (i32::from(qp / 6), usize::from(qp % 6));
+    core::array::from_fn(|pos| {
+        let scaled = levels[pos] * 16 * NORM_ADJUST[rem][class(pos)];
+        if per >= 4 {
+            scaled << (per - 4)
+        } else {
+            (scaled + (1 << (3 - per))) >> (4 - per)
+        }
+    })
+}
+
+/// `nc-h264` `Quantizer::dequantize_luma_dc`.
+fn h264_dequantize_luma_dc_ref(levels: &[i32; 16], qp: u8) -> [i32; 16] {
+    let (per, rem) = (i32::from(qp / 6), usize::from(qp % 6));
+    let scale = 16 * NORM_ADJUST[rem][0];
+    hadamard_ref(levels).map(|v| {
+        if per >= 6 {
+            (v * scale) << (per - 6)
+        } else {
+            (v * scale + (1 << (5 - per))) >> (6 - per)
+        }
+    })
+}
+
+#[test]
+fn h264_4x4_transforms_match_the_backend() {
+    let mut rng = Rng(0x5eed_5eed_1234_4321);
+    for dsp in dsps() {
+        // A 16x8 region: 4 blocks wide, 2 high, at stride 20.
+        let stride = 20;
+        let residual: Vec<i16> = (0..8 * stride).map(|_| rng.next(255) as i16).collect();
+        let mut got = [[0; 16]; 8];
+        dsp.h264_forward_4x4(&residual, stride, 4, &mut got);
+        for (b, block) in got.iter().enumerate() {
+            let (bx, by) = (b % 4, b / 4);
+            let input: [i32; 16] = core::array::from_fn(|i| {
+                i32::from(residual[(by * 4 + i / 4) * stride + bx * 4 + i % 4])
+            });
+            assert_eq!(*block, h264_forward_4x4_ref(&input), "forward block {b}");
+        }
+        for amplitude in [1, 100, 30000] {
+            let coeffs: Vec<[i32; 16]> = (0..6)
+                .map(|_| core::array::from_fn(|_| rng.next(amplitude)))
+                .collect();
+            let mut out = vec![[0; 16]; 6];
+            dsp.h264_inverse_4x4(&coeffs, &mut out);
+            for (c, o) in coeffs.iter().zip(&out) {
+                assert_eq!(*o, h264_inverse_4x4_ref(c), "inverse");
+                assert_eq!(dsp.h264_hadamard_4x4(c), hadamard_ref(c), "hadamard");
+            }
+        }
+    }
+}
+
+#[test]
+fn h264_quantisers_match_the_backend() {
+    let mut rng = Rng(0xfeed_f00d_0000_0001);
+    for dsp in dsps() {
+        for qp in [0u8, 5, 12, 26, 33, 40, 51] {
+            for intra in [false, true] {
+                let q = H264Quantizer::new(qp, intra);
+                let blocks: Vec<[i32; 16]> = (0..3)
+                    .map(|_| core::array::from_fn(|_| rng.next(9000)))
+                    .collect();
+                let mut got = blocks.clone();
+                let nonzero = dsp.h264_quantize_4x4(&mut got, &q);
+                let mut count = 0;
+                for (g, b) in got.iter().zip(&blocks) {
+                    let want: [i32; 16] =
+                        core::array::from_fn(|p| h264_quantize_ref(b[p], p, qp, intra, false));
+                    count += want.iter().filter(|&&l| l != 0).count();
+                    assert_eq!(*g, want, "qp {qp}");
+                }
+                assert_eq!(nonzero as usize, count);
+                for len in [4, 16] {
+                    let dc: Vec<i32> = (0..len).map(|_| rng.next(32000)).collect();
+                    let mut got = dc.clone();
+                    dsp.h264_quantize_dc(&mut got, &q);
+                    let want: Vec<i32> = dc
+                        .iter()
+                        .map(|&c| h264_quantize_ref(c, 0, qp, intra, true))
+                        .collect();
+                    assert_eq!(got, want, "dc qp {qp} len {len}");
+                }
+            }
+            let q = H264Quantizer::new(qp, true);
+            let levels: Vec<[i32; 16]> = (0..3)
+                .map(|_| core::array::from_fn(|_| rng.next(200)))
+                .collect();
+            let mut out = vec![[0; 16]; 3];
+            dsp.h264_dequantize_4x4(&levels, &q, &mut out);
+            for (l, o) in levels.iter().zip(&out) {
+                assert_eq!(*o, h264_dequantize_ref(l, qp), "dequantise qp {qp}");
+            }
+            let dc: [i32; 16] = core::array::from_fn(|_| rng.next(200));
+            assert_eq!(
+                dsp.h264_dequantize_luma_dc(&dc, &q),
+                h264_dequantize_luma_dc_ref(&dc, qp),
+                "luma dc qp {qp}"
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------ H.264 8x8
+
+/// Rows of `F`: 8 times the basis of the inverse 8x8 transform.
+const F8: [[i64; 8]; 8] = [
+    [8, 8, 8, 8, 8, 8, 8, 8],
+    [12, 10, 6, 3, -3, -6, -10, -12],
+    [8, 4, -4, -8, -8, -4, 4, 8],
+    [10, -3, -12, -6, 6, 12, 3, -10],
+    [8, -8, -8, 8, 8, -8, -8, 8],
+    [6, -12, 3, 10, -10, -3, 12, -6],
+    [4, -8, 8, -4, -4, 8, -8, 4],
+    [3, -6, 10, -12, 12, -10, 6, -3],
+];
+
+#[test]
+fn h264_8x8_inverse_has_the_basis_of_the_forward_matrix() {
+    // An impulse of 512 at (k, 0) reconstructs to row k of F down every
+    // column: the row pass spreads it flat, the column pass gives 64 F[k][y]
+    // exactly (512 is divisible by the transform's shifts), then >> 6.
+    let dsp = Dsp::new();
+    for k in 0..8 {
+        let mut c = [0; 64];
+        c[k * 8] = 512;
+        let mut out = [0; 64];
+        dsp.h264_inverse_8x8(&c, &mut out);
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(i64::from(out[y * 8 + x]), F8[k][y], "k {k} ({y}, {x})");
+            }
+        }
+    }
+}
+
+#[test]
+fn h264_8x8_forward_is_the_matrix_product_and_round_trips() {
+    let mut rng = Rng(0x8888_1234_5678_9999);
+    for dsp in dsps() {
+        for amplitude in [1, 30, 255] {
+            let residual: Vec<i16> = (0..64).map(|_| rng.next(amplitude) as i16).collect();
+            let mut c = [0; 64];
+            dsp.h264_forward_8x8(&residual, 8, &mut c);
+            for v in 0..8 {
+                for u in 0..8 {
+                    let sum: i64 = (0..8)
+                        .flat_map(|y| (0..8).map(move |x| (y, x)))
+                        .map(|(y, x)| F8[v][y] * F8[u][x] * i64::from(residual[y * 8 + x]))
+                        .sum();
+                    assert_eq!(i64::from(c[v * 8 + u]), (sum + 32) >> 6, "({v}, {u})");
+                }
+            }
+            // Quantise at QP 0, scale, invert: close to the residual.
+            let q = H264Quantizer::new(0, true);
+            let mut levels = c;
+            dsp.h264_quantize_8x8(&mut levels, &q);
+            let mut d = [0; 64];
+            dsp.h264_dequantize_8x8(&levels, &q, &mut d);
+            let mut back = [0; 64];
+            dsp.h264_inverse_8x8(&d, &mut back);
+            for (b, r) in back.iter().zip(&residual) {
+                assert!((b - i32::from(*r)).abs() <= 2, "{b} vs {r}");
+            }
+        }
+    }
+}
+
+#[test]
+fn h264_8x8_multipliers_match_the_reference_encoder() {
+    // JM `quant_coef8[0]` classes: (0,0), (1,1), (2,2), (0,1), (0,2), (1,2).
+    let m = &QUANT_MF_8X8_POS[0];
+    assert_eq!(
+        [m[0], m[9], m[18], m[1], m[2], m[10]],
+        [13107, 11428, 20972, 12222, 16777, 15481]
+    );
+}

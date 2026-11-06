@@ -16,6 +16,7 @@
 //! - SIMD modules contain kernels only, never control logic.
 
 mod block;
+mod codec_txfm;
 mod cpu;
 mod diff;
 mod dispatch;
@@ -26,6 +27,7 @@ mod simd;
 mod txfm;
 
 pub use block::BlockSize;
+pub use codec_txfm::{H264Quantizer, HevcQuantizer, HevcTransform};
 pub use cpu::Isa;
 pub use diff::{SUBPEL_VARIANCE_POSITIONS, Variance};
 pub use dispatch::Dsp;

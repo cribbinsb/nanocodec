@@ -114,6 +114,10 @@ simd/            I32Lanes, I16Lanes traits + one vector type per ISA/width
 txfm/            AV1 DCT_DCT 4..32 forward / inverse+add, quantise, dequantise
   dct.rs         1-D butterflies, GENERATED from libaom (tools/codegen)
   generic.rs     2-D drivers: lane-parallel passes with a tile transpose
+codec_txfm/      HEVC DCT 4..32 + DST 4x4, HM quantiser, spec scaling;
+                 H.264 4x4 / 8x8 transforms, Intra16x16 DC Hadamard,
+                 quantise / scale (bit-exact with nc-hevc / nc-h264's code)
+  generic.rs     1-D transforms, two 2-D drivers, the per-ISA kernel macro
 mc/              prediction: AV1 regular filter, HEVC luma/chroma,
                  H.264 luma (6-tap + quarter averages) / chroma (bilinear)
 diff/            residual, add-residual, variance, sub-pixel variance
@@ -129,7 +133,9 @@ diff/            residual, add-residual, variance, sub-pixel variance
 - **References:** the transform reference is the same butterfly code on one
   `i32` lane (64-bit `half_btf`, as libaom). It was checked bit-exact against
   libaom's own `av1_fwd_txfm2d_*_c` / `av1_inv_txfm2d_add_*_c` on 2400
-  random and extreme cases per run, on x86 and on the Jetson. Prediction and
+  random and extreme cases per run, on x86 and on the Jetson. The HEVC and
+  H.264 kernels' scalar instances are unit-tested against literal ports of
+  the backends' scalar code (`codec_txfm/tests.rs`). Prediction and
   residual references are separate plain per-sample code.
 - **Calling them from a backend:** see the `Dsp` method docs. In short:
   - `predict(Filter, size, window, frac_x, frac_y, dst)`: `window` starts at

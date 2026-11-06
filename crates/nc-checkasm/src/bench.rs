@@ -9,7 +9,10 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{Av1Quantizer, BlockSize, DctSize, Dsp, Filter, GridBest, GridRows, Isa, Moments};
+use nc_dsp::{
+    Av1Quantizer, BlockSize, DctSize, Dsp, Filter, GridBest, GridRows, H264Quantizer,
+    HevcQuantizer, HevcTransform, Isa, Moments,
+};
 
 use crate::rng::Rng;
 
@@ -205,6 +208,145 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             }),
         );
     }
+    bench_hevc(dsp, src, &mut push);
+    bench_h264(dsp, src, &mut push);
+}
+
+/// HEVC transforms and quantisers: DST 4x4 is reported as `hevc_*_dst`.
+fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    for transform in HevcTransform::ALL {
+        let n = transform.side();
+        let size = BlockSize::new(n, n).expect("transform sizes are block sizes");
+        let (forward_name, inverse_name) = if transform == HevcTransform::Dst4 {
+            ("hevc_forward_dst", "hevc_inverse_dst")
+        } else {
+            ("hevc_forward_dct", "hevc_inverse_dct")
+        };
+        let residual: Vec<i16> = src[..n * n].iter().map(|&v| i16::from(v) - 128).collect();
+        let mut coeffs = vec![0i32; n * n];
+        push(
+            forward_name,
+            size,
+            time(|| {
+                dsp.hevc_forward(transform, &residual, n, &mut coeffs);
+                coeffs[0] as u32
+            }),
+        );
+        let q = HevcQuantizer::new(32, transform.log2(), false);
+        let mut levels = coeffs.clone();
+        if transform != HevcTransform::Dst4 {
+            push(
+                "hevc_quantize",
+                size,
+                time(|| {
+                    levels.copy_from_slice(&coeffs);
+                    dsp.hevc_quantize(&mut levels, &q)
+                }),
+            );
+        }
+        let mut dequantized = vec![0i32; n * n];
+        if transform != HevcTransform::Dst4 {
+            push(
+                "hevc_dequantize",
+                size,
+                time(|| {
+                    dsp.hevc_dequantize(&levels, &q, &mut dequantized);
+                    dequantized[0] as u32
+                }),
+            );
+        }
+        dsp.hevc_dequantize(&levels, &q, &mut dequantized);
+        let mut out = vec![0i32; n * n];
+        push(
+            inverse_name,
+            size,
+            time(|| {
+                dsp.hevc_inverse(transform, &dequantized, &mut out);
+                out[0] as u32
+            }),
+        );
+    }
+}
+
+/// H.264 transforms and quantisers. 4x4 kernels run on a whole 16x16
+/// macroblock (16 blocks) and are reported at 16x16.
+fn bench_h264(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    let mb = BlockSize::new(16, 16).expect("valid");
+    let residual: Vec<i16> = src[..256].iter().map(|&v| i16::from(v) - 128).collect();
+    let mut coeffs = [[0i32; 16]; 16];
+    push(
+        "h264_forward_4x4",
+        mb,
+        time(|| {
+            dsp.h264_forward_4x4(&residual, 16, 4, &mut coeffs);
+            coeffs[0][0] as u32
+        }),
+    );
+    let q = H264Quantizer::new(30, false);
+    let mut levels = coeffs;
+    push(
+        "h264_quantize_4x4",
+        mb,
+        time(|| {
+            levels = coeffs;
+            dsp.h264_quantize_4x4(&mut levels, &q)
+        }),
+    );
+    let mut scaled = [[0i32; 16]; 16];
+    push(
+        "h264_dequantize_4x4",
+        mb,
+        time(|| {
+            dsp.h264_dequantize_4x4(&levels, &q, &mut scaled);
+            scaled[0][0] as u32
+        }),
+    );
+    let mut out = [[0i32; 16]; 16];
+    push(
+        "h264_inverse_4x4",
+        mb,
+        time(|| {
+            dsp.h264_inverse_4x4(&scaled, &mut out);
+            out[0][0] as u32
+        }),
+    );
+    let dc: [i32; 16] = core::array::from_fn(|i| coeffs[i][0]);
+    let b4 = BlockSize::new(4, 4).expect("valid");
+    push(
+        "h264_hadamard_4x4",
+        b4,
+        time(|| dsp.h264_hadamard_4x4(&dc)[0] as u32),
+    );
+    let b8 = BlockSize::new(8, 8).expect("valid");
+    let mut c8 = [0i32; 64];
+    push(
+        "h264_forward_8x8",
+        b8,
+        time(|| {
+            dsp.h264_forward_8x8(&residual, 16, &mut c8);
+            c8[0] as u32
+        }),
+    );
+    let mut l8 = c8;
+    push(
+        "h264_quantize_8x8",
+        b8,
+        time(|| {
+            l8 = c8;
+            dsp.h264_quantize_8x8(&mut l8, &q)
+        }),
+    );
+    let mut d8 = [0i32; 64];
+    dsp.h264_dequantize_8x8(&l8, &q, &mut d8);
+    let mut o8 = [0i32; 64];
+    push(
+        "h264_inverse_8x8",
+        b8,
+        time(|| {
+            dsp.h264_inverse_8x8(&d8, &mut o8);
+            o8[0] as u32
+        }),
+    );
 }
 
 /// Kernels that exist for one block size only.

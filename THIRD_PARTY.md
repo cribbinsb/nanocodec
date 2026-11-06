@@ -66,6 +66,9 @@ Used in `crates/nc-hevc`:
 - `src/transform.rs`: the values of the 32-point DCT matrix (they are the
   HEVC specification's `transMatrix`).
 
+Used in `crates/nc-dsp`: `src/codec_txfm/mod.rs` holds a copy of the same
+32-point matrix values.
+
 > Redistribution and use in source and binary forms, with or without
 > modification, are permitted provided that the following conditions are met:
 >

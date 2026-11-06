@@ -1,0 +1,240 @@
+//! Bit-exactness checks of the HEVC and H.264 transforms and quantisers
+//! against scalar, on random, extreme and sparse inputs.
+
+use nc_dsp::{Dsp, H264Quantizer, HevcQuantizer, HevcTransform};
+
+use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
+use crate::check_codec::record;
+use crate::rng::Rng;
+
+pub(crate) fn check_codec_txfm(
+    candidate: &Dsp,
+    reference: &Dsp,
+    iterations: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    // Cheap kernels with many parameters (QPs, sizes): more cases.
+    for _ in 0..8 * iterations {
+        for transform in HevcTransform::ALL {
+            check_hevc_transform(candidate, reference, transform, rng, report);
+        }
+        check_hevc_quant(candidate, reference, rng, report);
+        check_h264(candidate, reference, rng, report);
+    }
+}
+
+/// A residual of 8-bit sample differences in one of four patterns: random,
+/// random ±255, a ±255 checkerboard, small noise.
+fn residual(len: usize, stride: usize, mode: usize, rng: &mut Rng) -> Vec<i16> {
+    (0..len)
+        .map(|i| match mode {
+            0 => rng.below(511) as i16 - 255,
+            1 => {
+                if rng.below(2) == 0 {
+                    255
+                } else {
+                    -255
+                }
+            }
+            2 => {
+                if ((i % stride) + i / stride).is_multiple_of(2) {
+                    255
+                } else {
+                    -255
+                }
+            }
+            _ => rng.below(21) as i16 - 10,
+        })
+        .collect()
+}
+
+/// Coefficients within 16 bits: random, extreme, small or sparse.
+fn coefficients(len: usize, mode: usize, rng: &mut Rng) -> Vec<i32> {
+    (0..len)
+        .map(|_| match mode {
+            0 => rng.below(1 << 16) as i32 - (1 << 15),
+            1 => {
+                if rng.below(2) == 0 {
+                    32767
+                } else {
+                    -32768
+                }
+            }
+            2 => rng.below(401) as i32 - 200,
+            _ => {
+                if rng.below(8) == 0 {
+                    rng.below(20001) as i32 - 10000
+                } else {
+                    0
+                }
+            }
+        })
+        .collect()
+}
+
+fn check_hevc_transform(
+    candidate: &Dsp,
+    reference: &Dsp,
+    transform: HevcTransform,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let n = transform.side();
+    let isa = candidate.isa();
+    let stride = n + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mode = rng.below(4);
+    let input = residual((n - 1) * stride + n, stride, mode, rng);
+    let forward = |dsp: &Dsp| {
+        let mut out = vec![0i32; n * n];
+        dsp.hevc_forward(transform, &input, stride, &mut out);
+        out
+    };
+    let same = forward(candidate) == forward(reference);
+    record(report, isa, same, || {
+        format!("hevc_forward {transform:?} mode={mode} stride={stride}")
+    });
+    let coeffs = coefficients(n * n, mode, rng);
+    let inverse = |dsp: &Dsp| {
+        let mut out = vec![0i32; n * n];
+        dsp.hevc_inverse(transform, &coeffs, &mut out);
+        out
+    };
+    let same = inverse(candidate) == inverse(reference);
+    record(report, isa, same, || {
+        format!("hevc_inverse {transform:?} mode={mode}")
+    });
+}
+
+fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let isa = candidate.isa();
+    let qp = rng.below(52) as u8;
+    let log2 = 2 + rng.below(4) as u8;
+    let intra = rng.below(2) == 0;
+    let q = HevcQuantizer::new(qp, log2, intra);
+    let n = 1usize << log2;
+    // Quantiser inputs: anything the forward transform can produce.
+    let mode = rng.below(4);
+    let coeffs: Vec<i32> = coefficients(n * n, mode, rng)
+        .into_iter()
+        .map(|c| if mode == 1 && c < 0 { -32768 } else { c })
+        .collect();
+    let quantize = |dsp: &Dsp| {
+        let mut levels = coeffs.clone();
+        let nonzero = dsp.hevc_quantize(&mut levels, &q);
+        (levels, nonzero)
+    };
+    let same = quantize(candidate) == quantize(reference);
+    record(report, isa, same, || {
+        format!("hevc_quantize qp={qp} log2={log2} intra={intra} mode={mode}")
+    });
+    // Levels of any i32 value: the dequantiser is exact for all of them.
+    let levels: Vec<i32> = (0..n * n)
+        .map(|_| match rng.below(3) {
+            0 => rng.below(2001) as i32 - 1000,
+            1 => rng.next_u64() as i32,
+            _ => rng.below(1 << 18) as i32 - (1 << 17),
+        })
+        .collect();
+    let dequantize = |dsp: &Dsp| {
+        let mut out = vec![0i32; n * n];
+        dsp.hevc_dequantize(&levels, &q, &mut out);
+        out
+    };
+    let same = dequantize(candidate) == dequantize(reference);
+    record(report, isa, same, || {
+        format!("hevc_dequantize qp={qp} log2={log2}")
+    });
+}
+
+fn blocks<const N: usize>(count: usize, mode: usize, rng: &mut Rng) -> Vec<[i32; N]> {
+    let flat = coefficients(count * N, mode, rng);
+    flat.as_chunks::<N>().0.to_vec()
+}
+
+fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let isa = candidate.isa();
+    let mode = rng.below(4);
+    // A region of up to 4x4 blocks at a random stride.
+    let (bw, bh) = (1 + rng.below(4), 1 + rng.below(4));
+    let stride = 4 * bw + rng.below(MAX_EXTRA_STRIDE + 1);
+    let input = residual((4 * bh - 1) * stride + 4 * bw, stride, mode, rng);
+    let forward = |dsp: &Dsp| {
+        let mut out = vec![[0i32; 16]; bw * bh];
+        dsp.h264_forward_4x4(&input, stride, bw, &mut out);
+        out
+    };
+    let same = forward(candidate) == forward(reference);
+    record(report, isa, same, || {
+        format!("h264_forward_4x4 {bw}x{bh} blocks mode={mode} stride={stride}")
+    });
+
+    let coeffs = blocks::<16>(bw * bh, mode, rng);
+    let inverse = |dsp: &Dsp| {
+        let mut out = vec![[0i32; 16]; coeffs.len()];
+        dsp.h264_inverse_4x4(&coeffs, &mut out);
+        let hadamard: Vec<[i32; 16]> = coeffs.iter().map(|c| dsp.h264_hadamard_4x4(c)).collect();
+        (out, hadamard)
+    };
+    let same = inverse(candidate) == inverse(reference);
+    record(report, isa, same, || {
+        format!("h264_inverse_4x4 / hadamard mode={mode}")
+    });
+
+    let stride8 = 8 + rng.below(MAX_EXTRA_STRIDE + 1);
+    let input8 = residual(7 * stride8 + 8, stride8, mode, rng);
+    let coeffs8 = blocks::<64>(1, mode, rng)[0];
+    let eight = |dsp: &Dsp| {
+        let (mut f, mut i) = ([0i32; 64], [0i32; 64]);
+        dsp.h264_forward_8x8(&input8, stride8, &mut f);
+        dsp.h264_inverse_8x8(&coeffs8, &mut i);
+        (f, i)
+    };
+    let same = eight(candidate) == eight(reference);
+    record(report, isa, same, || {
+        format!("h264_forward_8x8 / inverse_8x8 mode={mode} stride={stride8}")
+    });
+
+    let qp = rng.below(52) as u8;
+    let intra = rng.below(2) == 0;
+    let q = H264Quantizer::new(qp, intra);
+    // Quantiser inputs within transform output range (|c| <= 2^15).
+    let to_quantize = blocks::<16>(bw * bh, mode, rng);
+    let dc: Vec<i32> = coefficients(if rng.below(2) == 0 { 4 } else { 16 }, mode, rng);
+    let to_quantize8 = blocks::<64>(1, mode, rng)[0];
+    let quantize = |dsp: &Dsp| {
+        let mut a = to_quantize.clone();
+        let mut d = dc.clone();
+        let mut e = to_quantize8;
+        let counts = (
+            dsp.h264_quantize_4x4(&mut a, &q),
+            dsp.h264_quantize_dc(&mut d, &q),
+            dsp.h264_quantize_8x8(&mut e, &q),
+        );
+        (a, d, e, counts)
+    };
+    let same = quantize(candidate) == quantize(reference);
+    record(report, isa, same, || {
+        format!("h264_quantize qp={qp} intra={intra} mode={mode}")
+    });
+
+    // Levels as a conformant stream carries them (scaled values fit 16 bits).
+    let levels = blocks::<16>(bw * bh, 2, rng);
+    let dc_levels = blocks::<16>(1, 2, rng)[0];
+    let chroma_dc = [dc_levels[0], dc_levels[1], dc_levels[2], dc_levels[3]];
+    let levels8 = blocks::<64>(1, 2, rng)[0];
+    let dequantize = |dsp: &Dsp| {
+        let mut out = vec![[0i32; 16]; levels.len()];
+        dsp.h264_dequantize_4x4(&levels, &q, &mut out);
+        let mut out8 = [0i32; 64];
+        dsp.h264_dequantize_8x8(&levels8, &q, &mut out8);
+        (
+            out,
+            out8,
+            dsp.h264_dequantize_luma_dc(&dc_levels, &q),
+            dsp.h264_dequantize_chroma_dc(&chroma_dc, &q),
+        )
+    };
+    let same = dequantize(candidate) == dequantize(reference);
+    record(report, isa, same, || format!("h264_dequantize qp={qp}"));
+}

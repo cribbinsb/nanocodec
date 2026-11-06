@@ -8,15 +8,16 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, int32x4_t, vadd_s16, vaddlvq_s32, vaddq_s16, vaddq_s32, vaddw_s16,
-    vcombine_s16, vcombine_s32, vcreate_u8, vdup_n_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s32,
-    vget_lane_u32, vget_low_s16, vget_low_s32, vget_low_u16, vld1_s16, vld1_u8, vld1q_s16,
-    vld1q_s32, vmax_s16, vmaxq_s16, vmaxq_s32, vmin_s16, vminq_s16, vminq_s32, vmlal_high_n_s16,
-    vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmlaq_n_s32, vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16,
-    vmulq_n_s32, vmulq_s16, vpadalq_s16, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32,
-    vreinterpret_u32_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32, vrshlq_s32, vshl_s16,
-    vshlq_s16, vshlq_s32, vst1_s16, vst1_u8, vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32,
-    vtrnq_s32,
+    int16x4_t, int16x8_t, int32x4_t, vabsq_s32, vadd_s16, vaddlvq_s32, vaddq_s16, vaddq_s32,
+    vaddvq_u32, vaddw_s16, vceqzq_s32, vcombine_s16, vcombine_s32, vcreate_u8, vdup_n_s16,
+    vdupq_n_s16, vdupq_n_s32, veorq_s32, vget_high_s32, vget_lane_u32, vget_low_s16, vget_low_s32,
+    vget_low_u16, vld1_s16, vld1_u8, vld1q_s16, vld1q_s32, vmax_s16, vmaxq_s16, vmaxq_s32,
+    vmin_s16, vminq_s16, vminq_s32, vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16, vmlal_s16,
+    vmlaq_n_s32, vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16, vmulq_n_s32, vmulq_s16, vmulq_s32,
+    vpadalq_s16, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32, vreinterpret_u32_u8,
+    vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vrshlq_s32, vshl_s16,
+    vshlq_s16, vshlq_s32, vshlq_u32, vshrq_n_s32, vshrq_n_u32, vst1_s16, vst1_u8, vst1q_s16,
+    vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32, vtrnq_s32,
 };
 
 use core::mem::MaybeUninit;
@@ -95,6 +96,68 @@ impl I32Lanes for I32x4 {
     fn shl(self, bits: u32) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vshlq_s32(self.0, vdupq_n_s32(bits as i32))) }
+    }
+
+    #[inline(always)]
+    fn mul_scalar(self, c: i32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vmulq_n_s32(self.0, c)) }
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vmulq_s32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vabsq_s32(self.0)) }
+    }
+
+    #[inline(always)]
+    fn shr_logical(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpretq_s32_u32(vshlq_u32(
+                vreinterpretq_u32_s32(self.0),
+                vdupq_n_s32(-(bits as i32)),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vshlq_s32(self.0, vdupq_n_s32(-(bits as i32)))) }
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vminq_s32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vmaxq_s32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn with_sign_of(self, like: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs). (x ^ m) - m with m = like >> 31.
+        unsafe {
+            let m = vshrq_n_s32::<31>(like.0);
+            Self(vsubq_s32(veorq_s32(self.0, m), m))
+        }
+    }
+
+    #[inline(always)]
+    fn count_nonzero(self) -> u32 {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { 4 - vaddvq_u32(vshrq_n_u32::<31>(vceqzq_s32(self.0))) }
     }
 
     #[inline(always)]

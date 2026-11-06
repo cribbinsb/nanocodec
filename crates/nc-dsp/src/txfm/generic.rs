@@ -74,7 +74,12 @@ const INVERSE_COLUMN_SHIFT: u32 = 4;
 /// `V::LANES` transforms at `first..first + LANES`) transposed into `buf`:
 /// `buf[(first + i) * n + k] = lane i of lanes[k]`.
 #[inline(always)]
-fn store_pass<V: I32Lanes>(lanes: &[V], first: usize, n: usize, buf: &mut [MaybeUninit<i32>]) {
+pub(crate) fn store_pass<V: I32Lanes>(
+    lanes: &[V],
+    first: usize,
+    n: usize,
+    buf: &mut [MaybeUninit<i32>],
+) {
     for k0 in (0..n).step_by(V::LANES) {
         V::store_transposed(&lanes[k0..k0 + V::LANES], &mut buf[first * n + k0..], n);
     }
