@@ -24,6 +24,7 @@ mod dispatch;
 mod mc;
 mod pixel;
 mod sample;
+mod sao;
 mod simd;
 mod txfm;
 
@@ -36,4 +37,5 @@ pub use dispatch::Dsp;
 pub use mc::Filter;
 pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use sample::Moments;
+pub use sao::{SAO_EO_NEIGHBOURS, SaoStats};
 pub use txfm::{Av1Quantizer, DctSize};

@@ -23,6 +23,7 @@ use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
 use crate::mc::{self, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
+use crate::sao::{self, Rect, SAO_EO_NEIGHBOURS, SaoFns, SaoStats};
 use crate::txfm::{self, Av1Quantizer, DctSize, TxfmFns};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or
@@ -37,6 +38,7 @@ pub struct Dsp {
     mc: McFns,
     diff: DiffFns,
     cdef: CdefFns,
+    sao: SaoFns,
 }
 
 impl Default for Dsp {
@@ -108,6 +110,18 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
+        let sao = match isa {
+            Isa::Scalar => sao::scalar::sao_fns(),
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: AVX2 support was checked above.
+            Isa::Avx2 => unsafe { sao::avx2::sao_fns() },
+            #[cfg(target_arch = "aarch64")]
+            Isa::Neon => sao::neon::sao_fns(),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => sao::simd128::sao_fns(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+        };
         let codec_txfm = match isa {
             Isa::Scalar => codec_txfm::scalar::codec_txfm_fns(),
             #[cfg(target_arch = "x86_64")]
@@ -128,6 +142,7 @@ impl Dsp {
             mc,
             diff,
             cdef,
+            sao,
         })
     }
 
@@ -668,6 +683,79 @@ impl Dsp {
         }
     }
 
+    /// HEVC SAO edge-offset statistics (`sao` module docs) of class `class`
+    /// (0..=3) over the samples `x0..x1` x `y0..y1` of the reconstruction
+    /// `rec`, against `src`. Both views are whole planes of equal size.
+    ///
+    /// # Panics
+    ///
+    /// If the views differ in size, `class > 3`, or a sample of the
+    /// rectangle has a neighbour outside the plane.
+    #[must_use]
+    pub fn sao_edge_stats(
+        &self,
+        class: u8,
+        src: &PlaneView<'_>,
+        rec: &PlaneView<'_>,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+    ) -> SaoStats {
+        assert!(
+            src.width() == rec.width() && src.height() == rec.height(),
+            "SAO planes differ in size"
+        );
+        let rect = sao_rect(class, rec.width(), rec.height(), (x0, y0, x1, y1));
+        let offs = sao_offsets(class, rec.stride());
+        // SAFETY: the table matches this CPU; `sao_rect` checked that the
+        // rectangle and every neighbour lie inside both planes.
+        unsafe {
+            (self.sao.stats)(
+                src.data(),
+                src.stride(),
+                rec.data(),
+                rec.stride(),
+                offs,
+                rect,
+            )
+        }
+    }
+
+    /// Apply HEVC SAO edge offsets of class `class` (0..=3) to the samples
+    /// `x0..x1` x `y0..y1`: classify from `input` (the deblocked plane) and
+    /// write `clamp(sample + offsets[category - 1])` to `out`. Both views are
+    /// whole planes of equal size.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::sao_edge_stats`].
+    pub fn sao_edge_apply(
+        &self,
+        class: u8,
+        offsets: [i8; 4],
+        input: &PlaneView<'_>,
+        out: &mut PlaneViewMut<'_>,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+    ) {
+        assert!(
+            input.width() == out.width() && input.height() == out.height(),
+            "SAO planes differ in size"
+        );
+        let rect = sao_rect(class, input.width(), input.height(), (x0, y0, x1, y1));
+        let offs = sao_offsets(class, input.stride());
+        let out_stride = out.stride();
+        // SAFETY: as for `sao_edge_stats`.
+        unsafe {
+            (self.sao.apply)(
+                input.data(),
+                input.stride(),
+                out.data_mut(),
+                out_stride,
+                offs,
+                offsets,
+                rect,
+            );
+        }
+    }
+
     /// Sum and sum of squares of `src - pred` over a `size` block.
     ///
     /// # Panics
@@ -1134,6 +1222,39 @@ fn check_covers(size: BlockSize, view: &PlaneView<'_>, what: &str) {
         size.width(),
         size.height()
     );
+}
+
+/// Check an SAO rectangle against class `class`'s neighbours in a
+/// `width` x `height` plane.
+fn sao_rect(
+    class: u8,
+    width: usize,
+    height: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) -> Rect {
+    assert!(class < 4, "SAO edge-offset class {class} out of range");
+    let [(ax, ay), (bx, by)] = SAO_EO_NEIGHBOURS[usize::from(class)];
+    let reach = |a: isize, b: isize| (usize::from(a < 0 || b < 0), usize::from(a > 0 || b > 0));
+    let (left, right) = reach(ax, bx);
+    let (top, bottom) = reach(ay, by);
+    let empty = x0 >= x1 || y0 >= y1;
+    assert!(
+        empty || (x0 >= left && x1 + right <= width && y0 >= top && y1 + bottom <= height),
+        "SAO rectangle or its neighbours outside the plane"
+    );
+    Rect {
+        x0,
+        y0,
+        x1: x1.max(x0),
+        y1: y1.max(y0),
+    }
+}
+
+/// Index offsets of class `class`'s two neighbours at row stride `stride`.
+fn sao_offsets(class: u8, stride: usize) -> (isize, isize) {
+    let [(ax, ay), (bx, by)] = SAO_EO_NEIGHBOURS[usize::from(class)];
+    let stride = stride as isize;
+    (ay * stride + ax, by * stride + bx)
 }
 
 #[cfg(test)]

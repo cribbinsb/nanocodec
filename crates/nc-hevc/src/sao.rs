@@ -16,18 +16,12 @@
 //! least in squared error plus λ times the signalling bits.
 
 use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
 
 use crate::cabac::CabacWriter;
 use crate::contexts::Contexts;
 use crate::headers::LOG2_CTB;
 
-/// Edge-offset classes (`sao_eo_class`): neighbour displacements `(a, b)`.
-const CLASS_NEIGHBOURS: [[(isize, isize); 2]; 4] = [
-    [(-1, 0), (1, 0)],  // 0: horizontal
-    [(0, -1), (0, 1)],  // 1: vertical
-    [(-1, -1), (1, 1)], // 2: 135°
-    [(1, -1), (-1, 1)], // 3: 45°
-];
 /// Number of edge-offset classes.
 const CLASSES: usize = 4;
 /// Categories with an offset (1..4; 0 means no change).
@@ -119,71 +113,40 @@ impl ClassStats {
     }
 }
 
-/// Category (0 = none, 1..4) of the sample `c` with neighbours `a`, `b`
-/// (§8.7.3.2: `edgeIdx = 2 + Sign(c − a) + Sign(c − b)`, remapped so that
-/// 0, 1, 2 become 1, 2, 0).
-fn category(c: u8, a: u8, b: u8) -> usize {
-    let edge = 2 + i32::from(c).cmp(&i32::from(a)) as i32 + i32::from(c).cmp(&i32::from(b)) as i32;
-    match edge {
-        0 => 1,
-        1 => 2,
-        2 => 0,
-        e => e as usize,
-    }
-}
-
-/// Visit every sample of the CTB `(cx, cy)` (in plane samples, side `ctb`)
-/// that has both neighbours of `class` inside the picture.
-fn for_each_sample(
-    plane: &nc_common::Plane,
-    cx: usize,
-    cy: usize,
-    ctb: usize,
+/// The samples of the CTB `(cx, cy)` (in plane samples, side `ctb`) of a
+/// `width` x `height` plane that have both neighbours of `class` inside the
+/// picture, as `(x0, y0, x1, y1)` (possibly empty).
+fn class_rect(
     class: usize,
-    mut f: impl FnMut(usize, usize, usize),
-) {
-    let (w, h) = (plane.width(), plane.height());
-    let view = plane.view();
-    let [(ax, ay), (bx, by)] = CLASS_NEIGHBOURS[class];
-    for y in cy..(cy + ctb).min(h) {
-        let inside_y = |d: isize| (y as isize + d) >= 0 && ((y as isize + d) as usize) < h;
-        if !inside_y(ay) || !inside_y(by) {
-            continue;
-        }
-        let (row, row_a, row_b) = (
-            view.row(y),
-            view.row((y as isize + ay) as usize),
-            view.row((y as isize + by) as usize),
-        );
-        // Columns whose two neighbours are inside the picture.
-        let x0 = cx.max(usize::from(ax < 0 || bx < 0));
-        let x1 = (cx + ctb).min(w - usize::from(ax > 0 || bx > 0));
-        for (x, &c) in row.iter().enumerate().take(x1).skip(x0) {
-            let (xa, xb) = ((x as isize + ax) as usize, (x as isize + bx) as usize);
-            let cat = category(c, row_a[xa], row_b[xb]);
-            if cat != 0 {
-                f(x, y, cat - 1);
-            }
-        }
-    }
+    (width, height): (usize, usize),
+    (cx, cy, ctb): (usize, usize, usize),
+) -> (usize, usize, usize, usize) {
+    let [(ax, ay), (bx, by)] = nc_dsp::SAO_EO_NEIGHBOURS[class];
+    let (left, right) = (usize::from(ax < 0 || bx < 0), usize::from(ax > 0 || bx > 0));
+    let (top, bottom) = (usize::from(ay < 0 || by < 0), usize::from(ay > 0 || by > 0));
+    (
+        cx.max(left),
+        cy.max(top),
+        (cx + ctb).min(width.saturating_sub(right)),
+        (cy + ctb).min(height.saturating_sub(bottom)),
+    )
 }
 
 /// Edge-offset statistics of one CTB of one plane for `class`.
 fn stats(
+    dsp: &Dsp,
     source: &nc_common::Plane,
     deblocked: &nc_common::Plane,
-    cx: usize,
-    cy: usize,
-    ctb: usize,
+    (cx, cy, ctb): (usize, usize, usize),
     class: usize,
 ) -> ClassStats {
-    let (src, rec) = (source.view(), deblocked.view());
-    let mut s = ClassStats::default();
-    for_each_sample(deblocked, cx, cy, ctb, class, |x, y, cat| {
-        s.sum[cat] += i64::from(src.row(y)[x]) - i64::from(rec.row(y)[x]);
-        s.count[cat] += 1;
-    });
-    s
+    let rec = deblocked.view();
+    let rect = class_rect(class, (rec.width(), rec.height()), (cx, cy, ctb));
+    let s = dsp.sao_edge_stats(class as u8, &source.view(), &rec, rect);
+    ClassStats {
+        sum: s.sum,
+        count: s.count,
+    }
 }
 
 /// Approximate bits of explicit edge-offset parameters for one component
@@ -207,6 +170,7 @@ pub fn decide(
     lambda: f64,
     reuse: Option<&[(Option<u8>, Option<u8>)]>,
 ) -> PictureSao {
+    let dsp = Dsp::new();
     let ctb = 1usize << LOG2_CTB;
     let (w, h) = (deblocked.width(), deblocked.height());
     let cols = w.div_ceil(ctb);
@@ -217,12 +181,14 @@ pub fn decide(
             let index = ry * cols + rx;
             let (reuse_luma, reuse_chroma) = reuse.map_or((None, None), |r| r[index]);
             let luma_component = Component {
+                dsp: &dsp,
                 source,
                 deblocked,
                 planes: &[PlaneIndex::Y],
                 rect: (rx * ctb, ry * ctb, ctb),
             };
             let chroma_component = Component {
+                dsp: &dsp,
                 source,
                 deblocked,
                 planes: &[PlaneIndex::U, PlaneIndex::V],
@@ -291,6 +257,7 @@ type ComponentStats = [Option<[ClassStats; 2]>; CLASSES];
 
 /// One component of one CTB: the planes and their CTB rectangle.
 struct Component<'a> {
+    dsp: &'a Dsp,
     source: &'a Picture,
     deblocked: &'a Picture,
     planes: &'a [PlaneIndex],
@@ -303,11 +270,10 @@ impl Component<'_> {
         let mut out = [ClassStats::default(); 2];
         for (o, &plane) in out.iter_mut().zip(self.planes) {
             *o = stats(
+                self.dsp,
                 self.source.plane(plane),
                 self.deblocked.plane(plane),
-                cx,
-                cy,
-                ctb,
+                (cx, cy, ctb),
                 class,
             );
         }
@@ -376,10 +342,12 @@ fn decide_component(
 /// Classification reads the deblocked samples (§8.7.3.1), so a copy of
 /// each plane is taken first.
 pub fn apply(recon: &mut Picture, sao: &PictureSao) {
+    let dsp = Dsp::new();
     let ctb = 1usize << LOG2_CTB;
     for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
         let shift = usize::from(plane != PlaneIndex::Y);
         let input = recon.plane(plane).clone();
+        let input = input.view();
         let mut out = recon.plane_mut(plane).view_mut();
         for (index, (params, _)) in sao.ctbs.iter().enumerate() {
             let edge = if plane == PlaneIndex::Y {
@@ -389,21 +357,14 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
             };
             let Some(e) = edge else { continue };
             let offsets = e.offsets[usize::from(plane == PlaneIndex::V)];
-            let (cx, cy) = (
+            let origin = (
                 ((index % sao.cols) * ctb) >> shift,
                 ((index / sao.cols) * ctb) >> shift,
-            );
-            for_each_sample(
-                &input,
-                cx,
-                cy,
                 ctb >> shift,
-                usize::from(e.class),
-                |x, y, cat| {
-                    let v = &mut out.row_mut(y)[x];
-                    *v = (i32::from(*v) + i32::from(offsets[cat])).clamp(0, 255) as u8;
-                },
             );
+            let class = usize::from(e.class);
+            let rect = class_rect(class, (input.width(), input.height()), origin);
+            dsp.sao_edge_apply(e.class, offsets, &input, &mut out, rect);
         }
     }
 }
@@ -470,13 +431,24 @@ fn write_component(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::PlaneView;
 
+    /// The categories of §8.7.3.2 on a horizontal triple `a c b`: one sample
+    /// classified per plane, counted by the statistics kernel.
     #[test]
     fn categories_follow_the_specification() {
-        assert_eq!(category(10, 20, 20), 1); // local minimum
-        assert_eq!(category(10, 10, 20), 2); // concave edge
-        assert_eq!(category(10, 10, 10), 0); // flat
-        assert_eq!(category(20, 20, 10), 3); // convex edge
-        assert_eq!(category(20, 10, 10), 4); // local maximum
+        let category = |c: u8, a: u8, b: u8| -> Option<usize> {
+            let rec = [a, c, b];
+            let src = [0u8; 3];
+            let view = PlaneView::new(&rec, 3, 3, 1).expect("plane");
+            let src = PlaneView::new(&src, 3, 3, 1).expect("plane");
+            let s = Dsp::new().sao_edge_stats(0, &src, &view, (1, 0, 2, 1));
+            s.count.iter().position(|&n| n == 1).map(|i| i + 1)
+        };
+        assert_eq!(category(10, 20, 20), Some(1)); // local minimum
+        assert_eq!(category(10, 10, 20), Some(2)); // concave edge
+        assert_eq!(category(10, 10, 10), None); // flat
+        assert_eq!(category(20, 20, 10), Some(3)); // convex edge
+        assert_eq!(category(20, 10, 10), Some(4)); // local maximum
     }
 }
