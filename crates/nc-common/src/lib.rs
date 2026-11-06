@@ -9,6 +9,7 @@
 //!   plane. Kernels operate on views, never on raw pointers.
 //! - [`yuv`]: raw I420 file reading and writing.
 //! - [`BitWriter`] / [`leb128`]: MSB-first header bit writing for all codecs.
+//! - [`nal`]: Annex-B NAL unit framing with emulation prevention (H.264/HEVC).
 //! - [`Error`]: the error type for everything above.
 
 #![forbid(unsafe_code)]
@@ -16,6 +17,7 @@
 mod aligned;
 mod bitwriter;
 mod error;
+pub mod nal;
 mod picture;
 mod plane;
 mod view;
