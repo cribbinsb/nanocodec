@@ -1,0 +1,114 @@
+"""Clip sets: the raw YUV test material and its metadata.
+
+A clip set is a JSON file listing clips that have already been extracted to
+raw 8-bit 4:2:0 YUV (see eval/clipset/). Each clip carries the metadata the
+harness needs to enforce the test rules, in particular the source bitrate:
+no test point may exceed 50% of it (DESIGN_NOTES.md §9).
+
+Example clip set file:
+
+    {
+      "name": "quick",
+      "clips": [
+        {"name": "office_static", "yuv": "clips/office_static_720p30.yuv",
+         "width": 1280, "height": 720, "fps": 30, "frames": 300,
+         "source_kbps": 4200, "content_class": "static", "split": "train"}
+      ]
+    }
+
+Relative "yuv" paths are resolved against the data root.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+# Never test a clip above this fraction of its source bitrate (DESIGN_NOTES §9).
+MAX_FRACTION_OF_SOURCE_BITRATE = 0.5
+
+CONTENT_CLASSES = ("static", "pan", "bodycam", "drone", "crowd", "lowlight", "synthetic_noise")
+SPLITS = ("train", "val", "test")
+
+
+@dataclass(frozen=True)
+class Clip:
+    name: str
+    yuv: Path
+    width: int
+    height: int
+    fps: float
+    frames: int
+    source_kbps: float
+    content_class: str
+    split: str
+    clean_reference: Path | None = None  # synthetic-noise clips: score against this
+
+    @property
+    def frame_bytes(self) -> int:
+        """Size of one 8-bit 4:2:0 frame."""
+        return self.width * self.height * 3 // 2
+
+    @property
+    def max_test_kbps(self) -> float:
+        return self.source_kbps * MAX_FRACTION_OF_SOURCE_BITRATE
+
+    @property
+    def metric_reference(self) -> Path:
+        """The picture quality is measured against (clean original if we have one)."""
+        return self.clean_reference or self.yuv
+
+    def allows_kbps(self, kbps: float) -> bool:
+        return kbps <= self.max_test_kbps
+
+
+@dataclass(frozen=True)
+class ClipSet:
+    name: str
+    clips: tuple[Clip, ...]
+
+    def select(self, *, split: str | None = None, content_class: str | None = None) -> ClipSet:
+        chosen = tuple(
+            c for c in self.clips
+            if (split is None or c.split == split)
+            and (content_class is None or c.content_class == content_class)
+        )
+        return ClipSet(name=self.name, clips=chosen)
+
+
+def load_clipset(path: Path, data_root: Path) -> ClipSet:
+    raw = json.loads(Path(path).read_text())
+    clips = tuple(_parse_clip(entry, data_root) for entry in raw["clips"])
+    names = [c.name for c in clips]
+    if len(names) != len(set(names)):
+        raise ValueError(f"{path}: duplicate clip names")
+    return ClipSet(name=raw["name"], clips=clips)
+
+
+def _parse_clip(entry: dict, data_root: Path) -> Clip:
+    def resolve(p: str | None) -> Path | None:
+        if p is None:
+            return None
+        path = Path(p)
+        return path if path.is_absolute() else data_root / path
+
+    clip = Clip(
+        name=entry["name"],
+        yuv=resolve(entry["yuv"]),
+        width=int(entry["width"]),
+        height=int(entry["height"]),
+        fps=float(entry["fps"]),
+        frames=int(entry["frames"]),
+        source_kbps=float(entry["source_kbps"]),
+        content_class=entry["content_class"],
+        split=entry["split"],
+        clean_reference=resolve(entry.get("clean_reference")),
+    )
+    if clip.content_class not in CONTENT_CLASSES:
+        raise ValueError(f"clip {clip.name}: unknown content class {clip.content_class!r}")
+    if clip.split not in SPLITS:
+        raise ValueError(f"clip {clip.name}: unknown split {clip.split!r}")
+    if clip.width % 2 or clip.height % 2:
+        raise ValueError(f"clip {clip.name}: 4:2:0 needs even dimensions")
+    return clip

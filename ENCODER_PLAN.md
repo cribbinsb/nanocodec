@@ -480,7 +480,8 @@ single thread pinned to one core, the same frame count.
 
 | Anchor | Config | Role |
 |---|---|---|
-| **openh264** | **"Mid" real-time config (§4.2.1)** = the target baseline; also the product preview config, and a CABAC run, as secondary references | The baseline for every target |
+| **openh264-baseline** | Constrained Baseline, CAVLC, `MEDIUM_COMPLEXITY`, minimal extras (§4.2.1) | **The bar for headline targets** |
+| **openh264-high** | CABAC (labelled High), `HIGH_COMPLEXITY`, all analysis on (§4.2.1). Note: openh264 has **no 8×8 transform / I8×8**, so this is the best openh264 can do | Stricter bar; reported alongside every headline number |
 | x264 | ultrafast / superfast / veryfast, `--tune zerolatency` | Reference point (not a target) |
 | kvazaar | ultrafast / superfast, low-delay P GOP, `bipred 0` | HEVC reference |
 | x265 | ultrafast, zerolatency | HEVC reference |
@@ -493,13 +494,23 @@ in openh264 and libaom). It is reported separately where it can't be matched
 
 #### 4.2.1 openh264 baseline configs
 
-**Primary target baseline: a "mid" real-time openh264 config** (Mark,
-2026-11-06; settings left to our judgement, adopted as below):
+**Two openh264 anchors** (Mark, 2026-11-06): a minimal Baseline config and a
+best-effort "High" config. Every result is reported against both.
+
+**openh264-high:** the openh264-baseline settings below, except
+`iEntropyCodingModeFlag = 1` (CABAC, labelled High profile),
+`HIGH_COMPLEXITY`, and AQ / scene-change / background detection on.
+openh264 cannot do the 8×8 transform or I8×8 (confirmed in its source), so for
+a "true High profile" H.264 reference we use x264 (superfast/veryfast,
+zerolatency) as an external reference point.
+
+**openh264-baseline** (the bar for the headline targets; settings left to our
+judgement):
 
 | Setting | Value |
 |---|---|
 | Usage / complexity | `CAMERA_VIDEO_REAL_TIME`, **`MEDIUM_COMPLEXITY`** |
-| Profile / entropy | openh264 default (Constrained Baseline, CAVLC); a CABAC run is reported alongside |
+| Profile / entropy | Constrained Baseline, CAVLC |
 | AQ, scene-change, background detection | openh264 defaults (on) |
 | Denoise, LTR | off |
 | Frame skip | off (so frame counts match for metrics) |
@@ -531,9 +542,12 @@ in openh264 and libaom). It is reported separately where it can't be matched
 
 **This "preview" operating point differs a lot from the 360p–1080p / 25–30
 fps assumptions elsewhere in the plan:**
-- **Intra dominates.** An IDR roughly every 0.8 s means I-frames are a large
-  share of both bits and CPU (the earlier attempt measured 16–35% CPU at GOP 6).
-  Intra coding efficiency and intra speed become first-order levers.
+- **Intra dominates on this path only.** An IDR roughly every 0.8 s means
+  I-frames are a large share of bits and CPU (the earlier attempt measured
+  16–35% CPU at GOP 6). GOP 5 is unusually short. **The normal case is one
+  I-frame every 2–15 s** (Mark, 2026-11-06), so the primary test config uses
+  long intra periods (e.g. 2 s, 10 s), and the intra fast path matters less
+  there.
 - **At 6 fps, motion between frames is large**, so temporal prediction is
   weaker. ME range and the global-motion seed matter more; static scenes still
   benefit hugely.
@@ -552,9 +566,11 @@ fps assumptions elsewhere in the plan:**
     but the encoder isn't tuned around it.
 
 Implications:
-- The headline targets ("level with openh264", HEVC/AV1 <2× time and ≥30%)
-  are measured against the **mid** config above. The preview config is
-  reported as a separate use case.
+- The headline targets are measured against **openh264-baseline**:
+  "level with openh264" for H.264, and <2× time with ≥30% BD-rate for
+  HEVC/AV1. Every number is also reported vs **openh264-high**. Our H.264
+  back end should aim to beat openh264-high too, since it has CABAC *and* 8×8.
+  The preview config is reported as a separate use case.
 - For fixed-QP BD-rate sweeps, the same config with RC off and a fixed QP. The
   `RC_BITRATE_MODE` config is used for the rate-control comparison runs.
 - Production delivery currently goes through a **CMAF writer**. Our encoder
@@ -705,9 +721,8 @@ the codec, not after.
 1. ~~openh264 baseline config~~: answered (§4.2.1).
 1a. ~~Primary target~~: a "mid" real-time openh264 config (§4.2.1, proposed
    settings to confirm); preview is one use case among several.
-1b. Is GOP 5 driven by CMAF (each segment must start with an IDR)? If so,
-   GDR/LTR recovery don't apply on the CMAF path, and intra efficiency is a
-   main lever.
+1b. ~~GOP~~: normal is an I-frame every 2–15 s; GOP 5 is preview-only. Whether
+   CMAF segments force IDRs is treated as a per-use-case option.
 2. **Speed target:** 1080p at what fps on one core, on which machine (PC,
    Jetson, or both)?
 3. **Quality guard:** which metric matters most to you when they disagree —

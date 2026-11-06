@@ -1,0 +1,190 @@
+"""Single-core encode speed measurement (ENCODER_PLAN.md §4.4).
+
+Method:
+  - every run is pinned to one core with taskset;
+  - one warm-up run per encoder (page cache, CPU frequency ramp);
+  - then `runs` timed rounds, interleaving encoders ABBA-style (alternate the
+    order each round) so slow drift in machine state cancels between them;
+  - wall time and user+sys CPU time (os.wait4 rusage) per run; medians kept;
+  - if perf is usable, one extra run per encoder under `perf stat` for
+    instruction and cycle counts (kept separate so perf never skews timing).
+
+Each encoder is timed at the quantiser whose bitrate (from the sweep results)
+is closest to a target bitrate, so all encoders are compared at about the same
+rate. Results are ms/frame and the ratio to the anchor encoder on the same
+machine and clip, the form the speed targets are stated in.
+
+Conditions are reported with the results: a CPU governor other than
+"performance" or enabled turbo/boost adds run-to-run noise.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .clips import Clip
+from .config import Paths
+from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
+from .results import ResultsDb, SpeedRecord
+
+WARMUP_RUNS = 1
+MIN_TIMED_RUNS = 5
+
+
+@dataclass(frozen=True)
+class SpeedResult:
+    encoder: str
+    quantizer: int
+    kbps: float
+    ms_per_frame: float
+    cpu_ms_per_frame: float
+    instructions: float | None
+    cycles: float | None
+
+
+def machine_conditions() -> list[str]:
+    """Human-readable warnings about settings that make timings noisy."""
+    warnings = []
+    governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    if governor.is_file() and governor.read_text().strip() != "performance":
+        warnings.append(f"CPU governor is '{governor.read_text().strip()}', not 'performance'")
+    boost = Path("/sys/devices/system/cpu/cpufreq/boost")
+    if boost.is_file() and boost.read_text().strip() == "1":
+        warnings.append("CPU boost/turbo is enabled")
+    if not _perf_usable():
+        warnings.append("perf stat unavailable (perf_event_paranoid too high): "
+                        "no instruction/cycle counts")
+    return warnings
+
+
+def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructure,
+            structure_tag: str, target_kbps: float, frames: int, core: int, runs: int,
+            db: ResultsDb, paths: Paths, harness_commit: str) -> list[SpeedResult]:
+    runs = max(runs, MIN_TIMED_RUNS)
+    machine = platform.machine()
+    jobs: dict[str, tuple[EncoderAdapter, int, float]] = {}
+    for enc in encoders:
+        q, kbps = _quantizer_near(db, enc.name, structure_tag, clip.name, machine, target_kbps)
+        jobs[enc.name] = (enc, q, kbps)
+
+    scratch = Path(tempfile.mkdtemp(prefix="nc-speed-", dir=_fast_tmp()))
+    try:
+        def command(name: str) -> list[str]:
+            enc, q, _ = jobs[name]
+            out = scratch / f"{name}{enc.codec.bitstream_suffix}"
+            job = EncodeJob(clip=clip, quantizer=q, structure=structure, frames=frames,
+                            bitstream=out)
+            return ["taskset", "-c", str(core), *enc.command(job, paths)]
+
+        names = list(jobs)
+        for _ in range(WARMUP_RUNS):
+            for name in names:
+                _timed_run(command(name))
+
+        wall: dict[str, list[float]] = {n: [] for n in names}
+        cpu: dict[str, list[float]] = {n: [] for n in names}
+        for round_index in range(runs):
+            order = names if round_index % 2 == 0 else list(reversed(names))
+            for name in order:
+                w, c = _timed_run(command(name))
+                wall[name].append(w)
+                cpu[name].append(c)
+
+        results = []
+        for name in names:
+            enc, q, kbps = jobs[name]
+            counters = _perf_counters(command(name)) if _perf_usable() else (None, None)
+            result = SpeedResult(
+                encoder=name, quantizer=q, kbps=kbps,
+                ms_per_frame=statistics.median(wall[name]) * 1000 / frames,
+                cpu_ms_per_frame=statistics.median(cpu[name]) * 1000 / frames,
+                instructions=counters[0], cycles=counters[1])
+            results.append(result)
+            db.store_speed(SpeedRecord(
+                encoder=name, structure=structure_tag, clip=clip.name, quantizer=q,
+                frames=frames, platform=machine, core=core, runs=runs,
+                ms_per_frame=result.ms_per_frame, cpu_ms_per_frame=result.cpu_ms_per_frame,
+                instructions=result.instructions, cycles=result.cycles,
+                harness_commit=harness_commit))
+        return results
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def format_speed(results: list[SpeedResult], anchor: str, clip: Clip,
+                 conditions: list[str]) -> str:
+    by_name = {r.encoder: r for r in results}
+    base = by_name.get(anchor)
+    lines = [f"Single-core speed on {clip.name} ({clip.width}x{clip.height}@{clip.fps:g}), "
+             f"ratio vs {anchor} (CPU time)", ""]
+    lines.append(f"{'encoder':<20}{'q':>4}{'kbps':>8}{'wall ms/f':>11}{'cpu ms/f':>10}"
+                 f"{'x anchor':>10}{'Minstr/f':>10}")
+    for r in sorted(results, key=lambda r: r.cpu_ms_per_frame):
+        ratio = f"{r.cpu_ms_per_frame / base.cpu_ms_per_frame:>9.2f}x" if base else f"{'-':>10}"
+        instr = f"{r.instructions / 1e6:>10.1f}" if r.instructions else f"{'-':>10}"
+        lines.append(f"{r.encoder:<20}{r.quantizer:>4}{r.kbps:>8.0f}{r.ms_per_frame:>11.2f}"
+                     f"{r.cpu_ms_per_frame:>10.2f}{ratio}{instr}")
+    if conditions:
+        lines += ["", "Measurement conditions (noise sources):"] + [f"  - {c}" for c in conditions]
+    return "\n".join(lines)
+
+
+def _quantizer_near(db: ResultsDb, encoder: str, structure: str, clip: str, machine: str,
+                    target_kbps: float) -> tuple[int, float]:
+    rows = db.conn.execute(
+        "SELECT quantizer, kbps FROM encodes WHERE encoder=? AND structure=? AND clip=? "
+        "AND platform=? AND conformance='pass'", (encoder, structure, clip, machine)).fetchall()
+    if not rows:
+        raise LookupError(f"no sweep results for {encoder}/{clip}/{structure}: run 'sweep' first")
+    q, kbps = min(rows, key=lambda row: abs(row[1] - target_kbps))
+    return int(q), float(kbps)
+
+
+def _timed_run(cmd: list[str]) -> tuple[float, float]:
+    """Run once; return (wall seconds, user+sys CPU seconds) of the process."""
+    # stderr goes to a file, not a pipe: encoders print progress, and a full
+    # pipe would block the child while we sit in wait4.
+    with tempfile.TemporaryFile() as err:
+        start = time.perf_counter()
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+        _, status, usage = os.wait4(proc.pid, 0)
+        wall = time.perf_counter() - start
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        if proc.returncode != 0:
+            err.seek(0)
+            tail = err.read().decode(errors="replace").strip().splitlines()[-3:]
+            raise RuntimeError(f"timed run failed ({proc.returncode}): {' | '.join(tail)}")
+    return wall, usage.ru_utime + usage.ru_stime
+
+
+def _perf_usable() -> bool:
+    if not shutil.which("perf"):
+        return False
+    probe = subprocess.run(["perf", "stat", "-x,", "-e", "instructions", "--", "true"],
+                           capture_output=True, text=True)
+    return probe.returncode == 0 and "not supported" not in probe.stderr
+
+
+def _perf_counters(cmd: list[str]) -> tuple[float | None, float | None]:
+    with tempfile.NamedTemporaryFile(mode="r", suffix=".csv") as out:
+        subprocess.run(["perf", "stat", "-x,", "-e", "instructions,cycles", "-o", out.name,
+                        "--", *cmd], capture_output=True, check=True)
+        counts: dict[str, float] = {}
+        for line in Path(out.name).read_text().splitlines():
+            fields = line.split(",")
+            if len(fields) > 2 and fields[0].replace(".", "").isdigit():
+                counts[fields[2].split(":")[0]] = float(fields[0])
+    return counts.get("instructions"), counts.get("cycles")
+
+
+def _fast_tmp() -> str | None:
+    """Write bitstreams to RAM where possible, so disk I/O doesn't enter timings."""
+    return "/dev/shm" if os.path.isdir("/dev/shm") else None

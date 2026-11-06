@@ -1,0 +1,67 @@
+# eval — the nanocodec evaluation harness
+
+Implements the methodology in `ENCODER_PLAN.md` §4: clip sets, anchor
+encoders, a conformance gate on every stream, quality metrics, BD-rate
+reports and pinned single-core speed runs.
+
+```
+eval/
+  inventory/      scan of the source video folders (bitrates, classes)
+  clipset/        selection files + extract.py: source video -> raw YUV clip set
+  nceval/         the harness (python3 -m nceval ...)
+    encoders/     one adapter per anchor configuration; ANCHORS registry
+    conformance   two standard decoders per codec, bit-exact or the run fails
+    metrics       PSNR-YUV 6:1:1 (own), XPSNR (ffmpeg), VMAF/VMAF-NEG/MS-SSIM (libvmaf)
+    sweep         fixed-QP RD sweeps with per-clip quantiser picking
+    bdrate        PCHIP BD-rate with overlap checks
+    report        BD-rate tables per clip / content class / overall
+    speed         taskset-pinned timing, ABBA interleaved, medians
+  tests/          unit tests (python3 -m pytest tests)
+```
+
+Data lives outside the repo, under `$NC_DATA_ROOT` (default
+`~/nanocodec-data`): `anchors/` (tools), `inventory/`, `clips/`, `work/`
+(bitstreams), `results/results.sqlite`.
+
+## Workflow
+
+All commands run from `eval/`.
+
+1. **Tools** (once per machine): `tools/anchors/build_anchors.sh` builds the
+   pinned encoders, reference decoders, libvmaf and `openh264-harness` into
+   `$NC_DATA_ROOT/anchors/<arch>/`. `tools/anchors/smoke_test.sh` checks them.
+2. **Inventory** (when source folders change):
+   `python3 inventory/build_inventory.py` (see `inventory/README.md`).
+3. **Clip set**: write a selection file (see `clipset/smoke.json`), then
+   `python3 clipset/extract.py clipset/smoke.json`
+   → `$NC_DATA_ROOT/clips/smoke.json` + YUV files.
+4. **Sweep** (quality):
+   `python3 -m nceval sweep --clipset ~/nanocodec-data/clips/smoke.json
+   --encoders openh264-baseline,x265-ultrafast --intra-period 60 --temporal-layers 1`
+   Every stream is checked by two standard decoders before any metric is
+   computed. A conformance failure makes the command exit non-zero.
+5. **Report**:
+   `python3 -m nceval report --clipset ... --anchor openh264-baseline
+   --metric psnr_yuv,vmaf_neg,xpsnr_y [--per-clip]`
+6. **Speed** (after a sweep, so each encoder is timed at a matching bitrate):
+   `python3 -m nceval speed --clipset ... --clip NAME --encoders a,b
+   [--core 2] [--runs 5]`
+
+The coding structure (`--intra-period`, `--temporal-layers`, `--max-frames`)
+identifies a result set (`ip60-tl1` etc.); use the same values for sweep,
+report and speed.
+
+## Rules the harness enforces
+
+- No test point above 50% of the clip's source bitrate (`clips.py`).
+- No metric for a stream that did not pass the conformance gate.
+- Fixed intra period and no scene-cut keyframes in every anchor config.
+
+## Known limitations
+
+- `perf stat` needs `kernel.perf_event_paranoid <= 2`; otherwise instruction
+  counts are omitted and `speed` says so.
+- Timings on a machine with the `powersave` governor or boost enabled are
+  noisy; `speed` lists such conditions under its table.
+- openh264 with RC off still varies QP per temporal layer (and per MB with
+  AQ on); its "quantizer" is the base QP.
