@@ -113,6 +113,61 @@ bodycam −7.4%, low-light +15.0%). Conformance: the full HEVC matrix plus bodyc
 (40 frames) bit-exact with HM and ffmpeg. Cost: the AV1 equivalent was +7.8 M
 instructions/frame on crowd 720p.
 
+### Perceptual tuning (2026-11-06 late, `954ad5e`)
+
+HEVC beat svtav1-m12 on PSNR but trailed on VMAF-NEG (official at `c7f19fd`:
+−7.7% / +12.6%; bodycam +40%, low-light +28%).
+
+**Diagnosis:**
+- **Bodycam, per-frame data vs SVT at about 190 kbps:**
+  - equal luma PSNR, but VMAF-NEG about 2.5 lower in every 20-frame segment after the first;
+  - no DC bias;
+  - we overspend on chroma (2–3.5 dB above SVT).
+- **Luma SAO** holds PSNR up over long P chains (luma SAO off: PSNR +48% on fastbd, bodycam
+  +149%) without changing bodycam VMAF.
+- **The lever is the inter dead zone.** HM's 85/512 drops small texture coefficients that SVT
+  keeps (its zbin is about 0.66 step).
+
+**fastbd screen** (vs svtav1-m12, quick clips, 10 s IP, full length; PSNR-YUV / VMAF-NEG; baseline −5.3 / +13.0):
+
+| Setting | PSNR | VMAF-NEG |
+|---|---|---|
+| sao off / luma SAO off | +71.6 / +48.5 | +5.0 / +5.2 |
+| luma SAO λ×4 / ×2 | −0.3 / −4.2 | +8.1 / +10.7 |
+| deblock beta,tc −2 / +2 | −5.2 / −4.5 | +13.4 / +13.0 |
+| chroma QP offset +3 / +6 | −0.3 / +6.2 | +10.8 / +9.5 |
+| inter rounding 128 / 171 | −4.0 / +0.7 | +10.3 / +10.7 |
+| intra rounding 220 | −4.4 | +13.6 |
+| key offset −3 / +3 | −4.0 / −4.1 | +11.2 / +17.2 |
+| λ×0.7 | −5.2 | +16.2 |
+| **shave_gap 8** | **−5.8** | **+11.0** |
+| **shave 8 + inter 128 (new default)** | **−4.9** | **+8.3** |
+| shave 8 + inter 150 / 171 | −3.2 / −1.0 | +7.7 / +8.0 |
+| shave 8 + inter 128 + luma SAO λ×2 | −3.7 | +6.4 |
+| shave 8 + inter 128 + key −3 | −2.3 | +7.1 |
+
+**Official at `954ad5e`** (quick suite, 10 s IP) vs svtav1-m12:
+- **PSNR-YUV −6.4%:** bodycam −13.1, crowd −12.2, low-light +12.7, pan −10.6, static −8.9.
+- **VMAF-NEG +8.1%** (was +12.6%): bodycam +29.1, crowd +1.5, low-light +22.5, pan −5.5,
+  static −7.2.
+- **XPSNR-Y −15.2%.**
+
+Against openh264-baseline: PSNR-YUV −43.1%, VMAF-NEG −44.8%.
+
+**Parameters now registered** (`nanocodec params | grep hevc`):
+- `chroma_qp_offset`, `intra_rounding`, `inter_rounding`;
+- `sao_luma`, `sao_chroma`, `sao_luma_lambda_scale`;
+- `deblock_beta_offset`, `deblock_tc_offset`;
+- `lambda_scale`, `shave_gap`, `key_qp_offset_delta`.
+
+Every non-default combination tried is bit-exact with HM and ffmpeg.
+
+**Remaining VMAF gap:** bodycam and low-light. Options:
+- luma SAO λ×2 (−1.2 PSNR, −1.9 VMAF);
+- a smaller key-frame offset;
+- something texture-aware (deadzone by block energy or noise level);
+- the per-class tuner (`eval/nceval/tune.py`).
+
 ## History worth knowing
 
 - **SAO reuse bug (fixed in `336527d`).**
