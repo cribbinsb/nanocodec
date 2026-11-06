@@ -15,6 +15,7 @@ name = "nc-av1"
 version = "0.1.0"
 dependencies = [
  "nc-common",
+ "nc-dsp",
  "nc-encoder",
 ]
 

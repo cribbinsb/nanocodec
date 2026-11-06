@@ -27,6 +27,7 @@
 
 use nc_analysis::MotionAnalysis;
 use nc_common::Picture;
+use nc_dsp::Dsp;
 
 use crate::backend::CodecBackend;
 use crate::decision::residual_variance;
@@ -70,6 +71,7 @@ pub(crate) enum Partition {
 
 /// Everything the planner needs for one frame.
 pub(crate) struct Planner<'a, B: CodecBackend> {
+    pub dsp: &'a Dsp,
     pub backend: &'a B,
     pub source: &'a Picture,
     pub reference: &'a Picture,
@@ -130,7 +132,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let cap = self.backend.lambda() * DISTORTION_CAP_PER_LAMBDA * area;
         [search_vector(self.motion, node), Mv::ZERO]
             .iter()
-            .map(|&mv| residual_variance(self.source, self.reference, node, mv) as f32)
+            .map(|&mv| residual_variance(self.dsp, self.source, self.reference, node, mv) as f32)
             .fold(f32::MAX, f32::min)
             .min(cap)
     }

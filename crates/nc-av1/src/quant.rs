@@ -1,16 +1,17 @@
-//! AV1 quantisation (encoder) and dequantisation (bit-exact, AV1 §7.12.3).
+//! AV1 quantiser settings. The arithmetic (quantise, and the normative
+//! dequantise of AV1 §7.12.3) runs on nc-dsp's kernels; this module chooses
+//! their parameters.
+
+use nc_dsp::Av1Quantizer;
 
 use crate::tables::{AC_QLOOKUP, DC_QLOOKUP};
+use crate::transform::TxSize;
 
 /// Encoder rounding offset, in 1/128 of the step: values within
 /// `(1 - 48/128)` of the step below a level round down. A deadzone below
 /// one half removes small noisy coefficients cheaply. Provisional: to be
 /// tuned with the rate–distortion loop (`ENCODER_PLAN.md` §2.5).
-const ROUNDING_Q7: i64 = 48;
-/// Dequantised coefficient magnitudes wrap at 24 bits (AV1 §7.12.3).
-const DEQUANT_MASK: i64 = 0xff_ffff;
-/// Dequantised coefficients are clamped to `bitdepth + 8` signed bits.
-const DEQUANT_MAX: i32 = (1 << 15) - 1;
+const ROUNDING_Q7: i32 = 48;
 /// Largest level we emit: keeps `level * step` far below the 24-bit wrap.
 const MAX_LEVEL: i32 = (1 << 13) - 1;
 
@@ -34,52 +35,32 @@ impl QuantSteps {
         }
     }
 
-    fn step(self, index: usize) -> i32 {
-        if index == 0 { self.dc } else { self.ac }
-    }
-}
-
-/// Quantise transform coefficients in place into signed levels.
-///
-/// `shift` is the transform's dequantisation shift (`dqDenom` = `1 << shift`):
-/// large transforms produce coefficients scaled down by it, so the effective
-/// step is `step >> shift`.
-pub fn quantize(coeffs: &mut [i32], steps: QuantSteps, shift: u32) {
-    for (i, c) in coeffs.iter_mut().enumerate() {
-        let step = i64::from(steps.step(i));
-        let scaled = i64::from(c.unsigned_abs()) << shift;
-        let magnitude = ((scaled * 128 + step * ROUNDING_Q7) / (step * 128)) as i32;
-        let level = magnitude.min(MAX_LEVEL);
-        *c = if *c < 0 { -level } else { level };
-    }
-}
-
-/// Dequantise signed levels into transform-input coefficients, exactly as a
-/// decoder does (AV1 §7.12.3, with `dqDenom` = `1 << shift`: the 24-bit wrap
-/// is applied before the division).
-pub fn dequantize(levels: &[i32], steps: QuantSteps, shift: u32, out: &mut [i32]) {
-    for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
-        let magnitude = (((i64::from(level.unsigned_abs()) * i64::from(steps.step(i)))
-            & DEQUANT_MASK)
-            >> shift) as i32;
-        let signed = if level < 0 { -magnitude } else { magnitude };
-        *dq = signed.clamp(-DEQUANT_MAX - 1, DEQUANT_MAX);
+    /// Kernel parameters for a transform of size `tx` (its `dqDenom`).
+    #[must_use]
+    pub fn quantizer(self, tx: TxSize) -> Av1Quantizer {
+        Av1Quantizer {
+            dc_step: self.dc,
+            ac_step: self.ac,
+            rounding_q7: ROUNDING_Q7,
+            max_level: MAX_LEVEL,
+            log_scale: tx.dequant_shift(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_dsp::Dsp;
 
     #[test]
     fn quantize_then_dequantize_is_close() {
-        let steps = QuantSteps { dc: 40, ac: 50 };
-        let original = [400, -230, 24, -26, 0, 51];
-        let mut levels = original;
-        quantize(&mut levels, steps, 0);
+        let q = QuantSteps { dc: 40, ac: 50 }.quantizer(TxSize::Tx4x4);
+        let mut levels = [400, -230, 24, -26, 0, 51];
+        Dsp::new().av1_quantize(&mut levels, &q);
         assert_eq!(levels, [10, -4, 0, 0, 0, 1]);
         let mut dq = [0; 6];
-        dequantize(&levels, steps, 0, &mut dq);
+        Dsp::new().av1_dequantize(&levels, &q, &mut dq);
         assert_eq!(dq, [400, -200, 0, 0, 0, 50]);
     }
 

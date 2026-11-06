@@ -30,7 +30,6 @@ mod backend;
 mod cdef;
 mod coeff;
 mod dct_large;
-mod fdct;
 mod inter;
 pub mod ivf;
 mod modeinfo;

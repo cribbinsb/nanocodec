@@ -63,6 +63,8 @@ pub struct Encoder<B: CodecBackend> {
     /// the picture is too small for the analysis pyramid (motion search then
     /// falls back to the zero vector).
     analyzer: Option<Analyzer>,
+    /// Pixel kernels for mode decision.
+    dsp: Dsp,
     next_index: u64,
 }
 
@@ -135,6 +137,7 @@ impl<B: CodecBackend> Encoder<B> {
             reference,
             padding,
             analyzer,
+            dsp: Dsp::new(),
             next_index: 0,
         })
     }
@@ -212,6 +215,7 @@ impl<B: CodecBackend> Encoder<B> {
                 // (VLPD0); key frames code the configured fixed size.
                 let plan = inter.as_ref().map(|frame| {
                     Planner {
+                        dsp: &self.dsp,
                         backend: &self.backend,
                         source: coded_source,
                         reference: &self.reference,
@@ -280,8 +284,14 @@ impl<B: CodecBackend> Encoder<B> {
             None => (PredictionMode::IntraDc, None),
             Some(frame) => {
                 let search_mv = search_vector(frame.motion, &node);
-                let choice =
-                    choose_inter_mode(&mut self.backend, &node, source, &self.reference, search_mv);
+                let choice = choose_inter_mode(
+                    &self.dsp,
+                    &mut self.backend,
+                    &node,
+                    source,
+                    &self.reference,
+                    search_mv,
+                );
                 (choice.mode, Some(&self.reference))
             }
         };

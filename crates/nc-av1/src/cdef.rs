@@ -69,7 +69,7 @@ fn secondary(coded: u8) -> i32 {
 
 impl CdefParams {
     /// Write `cdef_params()` (AV1 §5.9.19) with `cdef_bits = 0`.
-    pub fn write(&self, w: &mut nc_common::BitWriter) {
+    pub fn write(self, w: &mut nc_common::BitWriter) {
         w.put_bits(u32::from(self.damping_minus_3), 2); // cdef_damping_minus_3
         w.put_bits(0, 2); // cdef_bits: one strength set for the frame
         w.put_bits(u32::from(self.y_pri), 4); // cdef_y_pri_strength[0]
@@ -78,11 +78,11 @@ impl CdefParams {
         w.put_bits(u32::from(self.uv_sec), 2); // cdef_uv_sec_strength[0]
     }
 
-    fn luma_off(&self) -> bool {
+    fn luma_off(self) -> bool {
         self.y_pri == 0 && self.y_sec == 0
     }
 
-    fn chroma_off(&self) -> bool {
+    fn chroma_off(self) -> bool {
         self.uv_pri == 0 && self.uv_sec == 0
     }
 }
@@ -134,7 +134,14 @@ pub fn choose_luma(
         y_sec: candidate.1,
         ..params
     };
-    filter_plane(&unfiltered, &mut filtered, &unfiltered, skips, &trial, PlaneIndex::Y);
+    filter_plane(
+        &unfiltered,
+        &mut filtered,
+        &unfiltered,
+        skips,
+        trial,
+        PlaneIndex::Y,
+    );
     let sse = |samples: &[u8]| -> u64 {
         (0..unfiltered.height)
             .step_by(SEARCH_ROW_STEP)
@@ -158,7 +165,7 @@ pub fn choose_luma(
 }
 
 /// Apply CDEF to `recon` in place (AV1 §7.15).
-pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: &CdefParams) {
+pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: CdefParams) {
     if params.luma_off() && params.chroma_off() {
         return;
     }
@@ -220,7 +227,7 @@ fn filter_plane(
     output: &mut [u8],
     luma: &PlaneCopy,
     skips: &ModeInfoGrid,
-    params: &CdefParams,
+    params: CdefParams,
     plane: PlaneIndex,
 ) {
     let chroma = plane != PlaneIndex::Y;
@@ -239,7 +246,11 @@ fn filter_plane(
             }
             let (y, x) = (mi_row * 4, mi_col * 4);
             let (dir, var) = find_direction(luma, y, x);
-            let adjusted = if chroma { pri } else { adjust_strength(pri, var) };
+            let adjusted = if chroma {
+                pri
+            } else {
+                adjust_strength(pri, var)
+            };
             let dir = if pri == 0 { 0 } else { dir };
             filter_block(
                 input,
@@ -262,7 +273,9 @@ fn is_skip_8x8(skips: &ModeInfoGrid, mi_row: usize, mi_col: usize) -> bool {
 }
 
 /// libaom `cdef_find_dir_c` on the 8x8 luma block at (`y`, `x`): the
-/// dominant direction and the directional contrast.
+/// dominant direction and the directional contrast. The index arithmetic
+/// mirrors libaom line for line, so it stays checkable against it.
+#[allow(clippy::needless_range_loop)]
 fn find_direction(luma: &PlaneCopy, y: usize, x: usize) -> (usize, i32) {
     let mut partial = [[0i32; 15]; 8];
     for i in 0..8 {

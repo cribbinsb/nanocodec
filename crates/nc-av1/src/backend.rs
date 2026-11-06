@@ -28,8 +28,8 @@ use crate::modeinfo::{Av1Mv, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvcoding::{mv_diff_bits, symbol_bits, write_mv_diff};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
-use crate::predict::predict_dc;
-use crate::quant::{QuantSteps, dequantize, quantize};
+use crate::predict::dc_value;
+use crate::quant::QuantSteps;
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
     AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES,
@@ -38,6 +38,7 @@ use crate::tables::{
     Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add};
+use nc_dsp::{BlockSize, Dsp};
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
@@ -116,6 +117,8 @@ pub struct Av1Backend {
     contexts: CoeffContexts,
     current: Option<CurrentBlock>,
     writer: SymbolWriter,
+    dsp: Dsp,
+    scratch: Scratch,
 }
 
 impl CodecBackend for Av1Backend {
@@ -151,6 +154,8 @@ impl CodecBackend for Av1Backend {
             },
             current: None,
             writer: SymbolWriter::new(),
+            dsp: Dsp::new(),
+            scratch: Scratch::new(),
         })
     }
 
@@ -282,13 +287,12 @@ impl CodecBackend for Av1Backend {
                 Some((to_av1_mv(mv), reference))
             }
         };
-        let residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|p| {
-            let prediction = match inter {
-                None => Prediction::IntraDc,
-                Some((mv, reference)) => Prediction::Inter { reference, mv },
-            };
-            self.code_plane(block, p, &prediction, source, recon)
-        });
+        let prediction = match inter {
+            None => Prediction::IntraDc,
+            Some((mv, reference)) => Prediction::Inter { reference, mv },
+        };
+        let residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
+            .map(|p| self.code_plane(block, p, &prediction, source, recon));
         let skip = residuals.iter().all(|r| r.eob == 0);
 
         let (above, left) = self.neighbours(block);
@@ -336,14 +340,14 @@ impl CodecBackend for Av1Backend {
                     plane_type,
                     info.is_inter,
                     ctx,
-                    &residual.levels,
+                    &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
                     residual.eob,
                 );
             }
             let value = if skip {
                 0
             } else {
-                entropy_context(tx, &residual.levels, residual.eob)
+                entropy_context(tx, &self.scratch.levels[plane], residual.eob)
             };
             self.set_contexts(plane, x4, y4, units, value);
         }
@@ -367,7 +371,7 @@ impl CodecBackend for Av1Backend {
             self.cdef_luma = cdef::choose_luma(source, recon, &self.mode_info, params, luma_model);
             (params.y_pri, params.y_sec) = self.cdef_luma;
         }
-        cdef::apply(recon, &self.mode_info, &params);
+        cdef::apply(recon, &self.mode_info, params);
         self.cdef = params;
     }
 
@@ -406,11 +410,35 @@ enum Prediction<'a> {
     Inter { reference: &'a Picture, mv: Av1Mv },
 }
 
-/// One plane's quantised residual for a block.
+/// One plane's quantised residual for a block (levels in `Scratch`).
 struct PlaneResidual {
     tx: TxSize,
-    levels: Vec<i32>,
     eob: usize,
+}
+
+/// Buffers reused by every block (no per-block allocation).
+#[derive(Debug)]
+struct Scratch {
+    /// Residual of the plane being coded, row-major.
+    residual: Vec<i16>,
+    /// Quantised levels of the block, per plane (libaom layout).
+    levels: [Vec<i32>; 3],
+    /// Dequantised coefficients of the plane being coded.
+    dequant: Vec<i32>,
+}
+
+/// Largest block and largest coded coefficient array.
+const MAX_BLOCK_AREA: usize = 64 * 64;
+const MAX_CODED_AREA: usize = 32 * 32;
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            residual: vec![0; MAX_BLOCK_AREA],
+            levels: std::array::from_fn(|_| vec![0; MAX_CODED_AREA]),
+            dequant: vec![0; MAX_CODED_AREA],
+        }
+    }
 }
 
 impl Av1Backend {
@@ -441,7 +469,7 @@ impl Av1Backend {
 
     /// Predict, transform, quantise and reconstruct one plane of a block.
     fn code_plane(
-        &self,
+        &mut self,
         block: &Block,
         plane: PlaneIndex,
         prediction: &Prediction<'_>,
@@ -453,33 +481,53 @@ impl Av1Backend {
         let log2 = block.log2_size - shift as u8;
         let tx = TxSize::from_log2(log2).expect("block sizes map to supported transforms");
         let n = tx.size();
-        let coded = tx.coded_size();
+        let coded_area = tx.coded_size() * tx.coded_size();
+        let size = BlockSize::new(n, n).expect("square AV1 block size");
 
-        let mut pred = vec![0u8; n * n];
-        match prediction {
-            Prediction::IntraDc => predict_dc(recon.plane(plane), x, y, n, y > 0, x > 0, &mut pred),
-            Prediction::Inter { reference, mv } => {
-                inter::predict(reference.plane(plane), x, y, n, *mv, shift == 1, &mut pred);
+        // Prediction goes straight into the reconstruction; the residual is
+        // added on top of it.
+        let dc = match prediction {
+            Prediction::IntraDc => Some(dc_value(recon.plane(plane), x, y, n, y > 0, x > 0)),
+            Prediction::Inter { .. } => None,
+        };
+        let recon_plane = recon.plane_mut(plane);
+        let mut dst = recon_plane
+            .region_mut(x as isize, y as isize, n, n)
+            .expect("blocks lie inside the picture");
+        match (prediction, dc) {
+            (_, Some(value)) => dst.fill(value),
+            (Prediction::Inter { reference, mv }, None) => {
+                inter::predict(
+                    &self.dsp,
+                    reference.plane(plane),
+                    x,
+                    y,
+                    n,
+                    *mv,
+                    shift == 1,
+                    &mut dst,
+                );
             }
+            (Prediction::IntraDc, None) => unreachable!("DC value computed above"),
         }
-        let src = source.plane(plane).view();
-        let residual: Vec<i16> = (0..n * n)
-            .map(|i| i16::from(src.row(y + i / n)[x + i % n]) - i16::from(pred[i]))
-            .collect();
-        let mut levels = vec![0i32; coded * coded];
-        forward_dct(tx, &residual, &mut levels);
-        quantize(&mut levels, self.steps, tx.dequant_shift());
-        let eob = end_of_block(tx, &levels);
+        let src = source
+            .plane(plane)
+            .region(x as isize, y as isize, n, n)
+            .expect("blocks lie inside the picture");
+        let scratch = &mut self.scratch;
+        self.dsp
+            .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
+        let levels = &mut scratch.levels[plane as usize][..coded_area];
+        forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
+        let quantizer = self.steps.quantizer(tx);
+        self.dsp.av1_quantize(levels, &quantizer);
+        let eob = end_of_block(tx, levels);
         if eob > 0 {
-            let mut dequant = vec![0i32; coded * coded];
-            dequantize(&levels, self.steps, tx.dequant_shift(), &mut dequant);
-            inverse_dct_add(tx, &dequant, &mut pred, n);
+            let dequant = &mut scratch.dequant[..coded_area];
+            self.dsp.av1_dequantize(levels, &quantizer, dequant);
+            inverse_dct_add(&self.dsp, tx, dequant, &mut dst);
         }
-        let mut out = recon.plane_mut(plane).view_mut();
-        for r in 0..n {
-            out.row_mut(y + r)[x..x + n].copy_from_slice(&pred[r * n..(r + 1) * n]);
-        }
-        PlaneResidual { tx, levels, eob }
+        PlaneResidual { tx, eob }
     }
 
     /// `intra_frame_y_mode` and `uv_mode` for a key-frame DC block. Every

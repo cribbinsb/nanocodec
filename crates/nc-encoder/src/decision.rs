@@ -10,13 +10,14 @@
 //! inter prediction is poor.
 //!
 //! Prediction here is luma only and approximate — whole samples copied,
-//! sub-sample positions bilinear (as SVT's `svf` search kernels) — and
+//! sub-sample positions bilinear (libaom/SVT's `svf` kernels, nc-dsp) — and
 //! identical for all three codecs: every one of them extends the reference
 //! picture by replicating its edge samples. Codec-exact prediction (chroma,
 //! the codec's interpolation filters) happens in the backend once the mode
 //! is chosen.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
+use nc_dsp::{BlockSize, Dsp, SUBPEL_VARIANCE_POSITIONS};
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -50,6 +51,7 @@ pub(crate) struct Choice {
 /// Choose the mode of `block`: the cheapest of the candidate vectors, or DC
 /// intra if every vector predicts badly and intra is cheaper.
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
+    dsp: &Dsp,
     backend: &mut B,
     block: &Block,
     source: &Picture,
@@ -60,7 +62,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     backend.mv_candidates(block, &mut candidates);
     let lambda = backend.lambda();
     let cost_of = |backend: &B, mv: Mv| -> (f32, f32) {
-        let distortion = residual_variance(source, reference, block, mv) as f32;
+        let distortion = residual_variance(dsp, source, reference, block, mv) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
         (cost, distortion)
     };
@@ -124,63 +126,66 @@ fn refine_subpel(start: Mv, area: f32, cost: impl Fn(Mv) -> (f32, f32)) -> Mv {
     best
 }
 
-/// Sum of squared residuals minus the squared residual sum over the area:
-/// `n · variance` of the luma residual of `block` predicted from `reference`
-/// at `mv`, with reference samples clamped to the picture (edge replication).
-/// Sub-sample positions are interpolated bilinearly.
+/// `n · variance` (sum of squared residuals minus the squared residual sum
+/// over the area) of the luma residual of `block` predicted from
+/// `reference` at `mv`. Sub-sample positions use libaom's bilinear
+/// sub-pixel variance (SVT's `svf`). Reference samples outside the picture
+/// repeat its edge: reconstructions carry extended borders, and vectors
+/// that reach past them use a clamped copy of the reference window.
 pub(crate) fn residual_variance(
+    dsp: &Dsp,
     source: &Picture,
     reference: &Picture,
     block: &Block,
     mv: Mv,
 ) -> u64 {
     let n = block.size();
-    let src = source.plane(PlaneIndex::Y).view();
-    let reference = reference.plane(PlaneIndex::Y).view();
+    let size = BlockSize::new(n, n).expect("square engine block size");
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(block.x as isize, block.y as isize, n, n)
+        .expect("blocks lie inside the coded picture");
     let (dx, dy) = mv.full_pel();
-    let fx = i64::from(mv.x).rem_euclid(i64::from(MV_UNITS_PER_SAMPLE));
-    let fy = i64::from(mv.y).rem_euclid(i64::from(MV_UNITS_PER_SAMPLE));
-    let (ref_w, ref_h) = (reference.width() as i32, reference.height() as i32);
-    let x0 = block.x as i32 + dx;
-    let y0 = block.y as i32 + dy;
-
-    // The (n + 1)² reference window the bilinear filter reads, clamped.
+    let units = MV_UNITS_PER_SAMPLE;
+    // Bilinear kernel offsets are in 1/8 samples.
+    let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / units;
+    let fx = (i32::from(mv.x).rem_euclid(units) * to_eighths) as usize;
+    let fy = (i32::from(mv.y).rem_euclid(units) * to_eighths) as usize;
     let span = n + 1;
-    let mut window = vec![0i64; span * span];
-    for (r, window_row) in window.chunks_exact_mut(span).enumerate() {
-        let row = reference.row((y0 + r as i32).clamp(0, ref_h - 1) as usize);
-        for (c, v) in window_row.iter_mut().enumerate() {
-            *v = i64::from(row[(x0 + c as i32).clamp(0, ref_w - 1) as usize]);
+    let (x0, y0) = (
+        block.x as isize + dx as isize,
+        block.y as isize + dy as isize,
+    );
+    let plane = reference.plane(PlaneIndex::Y);
+    let variance = |window: &PlaneView<'_>| {
+        if fx == 0 && fy == 0 {
+            dsp.variance(size, &src, window)
+        } else {
+            dsp.sub_pixel_variance(size, window, fx, fy, &src)
         }
-    }
-    let units = i64::from(MV_UNITS_PER_SAMPLE);
-    let weights = [
-        (units - fx) * (units - fy),
-        fx * (units - fy),
-        (units - fx) * fy,
-        fx * fy,
-    ];
-    let norm = units * units;
+    };
+    let result = if let Some(window) = plane.region(x0, y0, span, span) {
+        variance(&window)
+    } else {
+        let gathered = clamped_window(plane, x0, y0, span);
+        variance(&PlaneView::new(&gathered, span, span, span).expect("window covers its samples"))
+    };
+    u64::from(result.n_variance((n * n) as u32))
+}
 
-    let (mut sum, mut sse) = (0i64, 0u64);
-    for r in 0..n {
-        let s = &src.row(block.y + r)[block.x..block.x + n];
-        let top = &window[r * span..(r + 1) * span];
-        let bottom = &window[(r + 1) * span..(r + 2) * span];
-        for (c, &a) in s.iter().enumerate() {
-            let p = (weights[0] * top[c]
-                + weights[1] * top[c + 1]
-                + weights[2] * bottom[c]
-                + weights[3] * bottom[c + 1]
-                + norm / 2)
-                / norm;
-            let d = i64::from(a) - p;
-            sum += d;
-            sse += (d * d) as u64;
+/// A `span`x`span` copy of `plane` at (`x0`, `y0`) with coordinates clamped
+/// to the picture (for vectors reaching past the extended border).
+fn clamped_window(plane: &Plane, x0: isize, y0: isize, span: usize) -> Vec<u8> {
+    let view = plane.view();
+    let (last_x, last_y) = (view.width() as isize - 1, view.height() as isize - 1);
+    let mut out = vec![0u8; span * span];
+    for (r, row) in out.chunks_exact_mut(span).enumerate() {
+        let src = view.row((y0 + r as isize).clamp(0, last_y) as usize);
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = src[(x0 + c as isize).clamp(0, last_x) as usize];
         }
     }
-    let area = (n * n) as u64;
-    sse - (sum * sum) as u64 / area
+    out
 }
 
 /// `n · variance` of the source luma of `block`: the residual variance of a
@@ -224,10 +229,16 @@ mod tests {
             log2_size: 3,
         };
         assert_eq!(
-            residual_variance(&source, &reference, &block, Mv::from_full_pel(3, 2)),
+            residual_variance(
+                &Dsp::new(),
+                &source,
+                &reference,
+                &block,
+                Mv::from_full_pel(3, 2)
+            ),
             0
         );
-        assert!(residual_variance(&source, &reference, &block, Mv::ZERO) > 0);
+        assert!(residual_variance(&Dsp::new(), &source, &reference, &block, Mv::ZERO) > 0);
     }
 
     #[test]
@@ -239,7 +250,13 @@ mod tests {
             log2_size: 3,
         };
         assert_eq!(
-            residual_variance(&flat, &flat, &block, Mv::from_full_pel(-40, -40)),
+            residual_variance(
+                &Dsp::new(),
+                &flat,
+                &flat,
+                &block,
+                Mv::from_full_pel(-40, -40)
+            ),
             0
         );
     }

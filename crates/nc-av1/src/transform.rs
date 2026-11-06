@@ -1,21 +1,23 @@
 //! AV1 `DCT_DCT` transforms for 4x4 to 64x64.
 //!
-//! The *inverse* transform must match AV1 §7.13.3 bit-exactly, because the
-//! decoder runs it too. It is ported from libaom's reference C
-//! (`av1/common/av1_inv_txfm1d.c`, `av1_inv_txfm2d.c`; BSD-2-Clause,
-//! Alliance for Open Media), including its intermediate clamping.
+//! 4x4 to 32x32 run on nc-dsp's kernels (SIMD, bit-exact with libaom). 64x64
+//! transforms, used only by whole-superblock blocks, stay here as scalar
+//! code: libaom's 64-point butterflies (`dct_large`, generated) in libaom's
+//! 2-D drivers (`av1_fwd_txfm2d.c` / `av1_inv_txfm2d.c`; BSD-2-Clause,
+//! Alliance for Open Media). The inverse is normative (AV1 §7.13.3); the
+//! forward is encoder-only but uses libaom's scale, which the quantiser
+//! tables assume.
 //!
-//! The *forward* transform is encoder-only and need not be exact; it uses
-//! libaom's integer butterflies (`fdct`, `dct_large`) so its scale is the
-//! one the quantiser tables assume.
-//!
-//! The 32- and 64-point 1-D transforms are generated from libaom
-//! (`dct_large`). A 64x64 transform only ever codes its top-left 32x32
-//! coefficients (AV1 §5.11.39: the rest are zero), so callers see 64x64
-//! transforms as 32x32 arrays of coefficients ([`TxSize::coded_size`]).
+//! A 64x64 transform only ever codes its top-left 32x32 coefficients (AV1
+//! §5.11.39: the rest are zero), so callers see 64x64 transforms as 32x32
+//! arrays of coefficients ([`TxSize::coded_size`]).
 //!
 //! Coefficient layout follows libaom throughout this crate: coefficient
 //! (row `r`, column `c`) of an `n`×`n` block is stored at `c * n + r`.
+
+use nc_dsp::{DctSize, Dsp};
+
+use crate::dct_large::{fdct64, idct64};
 
 /// Square transform sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,101 +94,132 @@ impl TxSize {
         let pels = self.size() * self.size();
         u32::from(pels > 256) + u32::from(pels > 1024)
     }
-
-    /// Row-pass rounding shift of the inverse transform
-    /// (libaom `inv_shift_*[0]`, negated).
-    fn inverse_row_shift(self) -> u32 {
-        match self {
-            Self::Tx4x4 => 0,
-            Self::Tx8x8 => 1,
-            Self::Tx16x16 | Self::Tx32x32 | Self::Tx64x64 => 2,
-        }
-    }
 }
 
-/// Column-pass rounding shift of the inverse transform, for every square size
-/// up to 16x16 (libaom `inv_shift_*[1]`).
-const INVERSE_COLUMN_SHIFT: u32 = 4;
-/// Intermediate precision of the inverse transform at 8-bit depth: inputs to
-/// both passes and every butterfly output are clamped to this many signed
-/// bits (libaom `clamp_buf(bd + 8)`, `max(bd + 6, 16)` and stage ranges).
+/// Side of the 64x64 transform.
+const N64: usize = 64;
+/// Coefficients kept by a 64x64 transform: the top-left 32x32.
+const CODED_64: usize = 32;
+/// libaom `fwd_shift_64x64` = {0, -2, -2}: rounding shifts after the column
+/// and the row pass.
+const FORWARD_64_MID_SHIFT: u32 = 2;
+const FORWARD_64_FINAL_SHIFT: u32 = 2;
+/// libaom `av1_fwd_cos_bit_col/row` for 64x64.
+const FORWARD_64_COS_BIT_COL: u32 = 13;
+const FORWARD_64_COS_BIT_ROW: u32 = 10;
+/// libaom `inv_shift_64x64` = {-2, -4}.
+const INVERSE_64_ROW_SHIFT: u32 = 2;
+const INVERSE_64_COLUMN_SHIFT: u32 = 4;
+/// Inverse intermediate precision at 8-bit depth: inputs to both passes and
+/// every butterfly output are clamped to 16 signed bits.
 const INVERSE_RANGE_BITS: u32 = 16;
 /// Fixed-point precision of the inverse transform's cosine table.
 const INVERSE_COS_BIT: u32 = 12;
-/// libaom's `cospi` table for 12 bits: `round(4096 * cos(i * π / 128))`.
+/// libaom `av1_cospi_arr_data` for 10, 12 and 13 bits:
+/// `round(2^bits · cos(i · π / 128))`.
+const COSPI_10: [i32; 64] = [
+    1024, 1024, 1023, 1021, 1019, 1016, 1013, 1009, 1004, 999, 993, 987, 980, 972, 964, 955, 946,
+    936, 926, 915, 903, 891, 878, 865, 851, 837, 822, 807, 792, 775, 759, 742, 724, 706, 688, 669,
+    650, 630, 610, 590, 569, 548, 526, 505, 483, 460, 438, 415, 392, 369, 345, 321, 297, 273, 249,
+    224, 200, 175, 150, 125, 100, 75, 50, 25,
+];
 const COSPI_12: [i32; 64] = [
     4096, 4095, 4091, 4085, 4076, 4065, 4052, 4036, 4017, 3996, 3973, 3948, 3920, 3889, 3857, 3822,
     3784, 3745, 3703, 3659, 3612, 3564, 3513, 3461, 3406, 3349, 3290, 3229, 3166, 3102, 3035, 2967,
     2896, 2824, 2751, 2675, 2598, 2520, 2440, 2359, 2276, 2191, 2106, 2019, 1931, 1842, 1751, 1660,
     1567, 1474, 1380, 1285, 1189, 1092, 995, 897, 799, 700, 601, 501, 401, 301, 201, 101,
 ];
-/// Forward 2-D DCT of an `n`×`n` residual given in row-major order;
-/// `out` receives coefficients in column-major (libaom) layout. Integer
-/// butterflies ported from libaom (see `fdct`).
-///
-/// For 64x64 only the coded top-left 32x32 coefficients are returned (`out`
-/// holds `coded_size()²` values, in the 32x32 layout).
-pub fn forward_dct(tx: TxSize, residual: &[i16], out: &mut [i32]) {
-    let n = tx.size();
-    let coded = tx.coded_size();
-    assert!(residual.len() >= n * n && out.len() >= coded * coded);
-    if tx == TxSize::Tx64x64 {
-        let mut full = vec![0i32; n * n];
-        crate::fdct::forward_dct_2d(n, residual, &mut full);
-        for c in 0..coded {
-            out[c * coded..(c + 1) * coded].copy_from_slice(&full[c * n..c * n + coded]);
-        }
-    } else {
-        crate::fdct::forward_dct_2d(n, residual, out);
+const COSPI_13: [i32; 64] = [
+    8192, 8190, 8182, 8170, 8153, 8130, 8103, 8071, 8035, 7993, 7946, 7895, 7839, 7779, 7713, 7643,
+    7568, 7489, 7405, 7317, 7225, 7128, 7027, 6921, 6811, 6698, 6580, 6458, 6333, 6203, 6070, 5933,
+    5793, 5649, 5501, 5351, 5197, 5040, 4880, 4717, 4551, 4383, 4212, 4038, 3862, 3683, 3503, 3320,
+    3135, 2948, 2760, 2570, 2378, 2185, 1990, 1795, 1598, 1401, 1202, 1003, 803, 603, 402, 201,
+];
+
+/// Forward 2-D DCT of the `n`×`n` residual (row-major at `stride`) into
+/// `out` in libaom's column-major layout. For 64x64 only the coded
+/// top-left 32x32 coefficients are returned (`out` holds `coded_size()²`).
+pub fn forward_dct(dsp: &Dsp, tx: TxSize, residual: &[i16], stride: usize, out: &mut [i32]) {
+    match DctSize::from_side(tx.size()) {
+        Some(size) => dsp.av1_forward_dct(size, residual, stride, out),
+        None => forward_dct_64(residual, stride, out),
     }
 }
 
-/// Inverse 2-D DCT of `coeffs` (column-major, dequantised), added to the
-/// prediction already in `dst` (row-major with `stride`), with 8-bit clipping.
-/// Bit-exact with AV1 §7.13.3 (libaom `inv_txfm2d_add_c`).
-pub fn inverse_dct_add(tx: TxSize, coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    let n = tx.size();
-    let coded = tx.coded_size();
+/// Inverse 2-D DCT of `coeffs` (dequantised, `coded_size()²`, libaom
+/// layout), added to the prediction already in `dst` (rows at `stride`)
+/// with 8-bit clipping. Bit-exact with AV1 §7.13.3.
+pub fn inverse_dct_add(
+    dsp: &Dsp,
+    tx: TxSize,
+    coeffs: &[i32],
+    dst: &mut nc_common::PlaneViewMut<'_>,
+) {
+    match DctSize::from_side(tx.size()) {
+        Some(size) => dsp.av1_inverse_dct_add(size, coeffs, dst),
+        None => inverse_dct_add_64(coeffs, dst),
+    }
+}
+
+/// libaom `fwd_txfm2d_c` for 64x64, keeping the top-left 32x32.
+fn forward_dct_64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    let mut buf = vec![0i32; N64 * N64];
+    let mut col_in = [0i32; N64];
+    let mut col_out = [0i32; N64];
+    for c in 0..N64 {
+        for (r, v) in col_in.iter_mut().enumerate() {
+            *v = i32::from(residual[r * stride + c]);
+        }
+        fdct64(&col_in, &mut col_out, &COSPI_13, FORWARD_64_COS_BIT_COL);
+        for (r, &value) in col_out.iter().enumerate() {
+            buf[r * N64 + c] = round_shift(value, FORWARD_64_MID_SHIFT);
+        }
+    }
+    let mut row_out = [0i32; N64];
+    for r in 0..CODED_64 {
+        fdct64(
+            &buf[r * N64..(r + 1) * N64],
+            &mut row_out,
+            &COSPI_10,
+            FORWARD_64_COS_BIT_ROW,
+        );
+        for c in 0..CODED_64 {
+            out[c * CODED_64 + r] = round_shift(row_out[c], FORWARD_64_FINAL_SHIFT);
+        }
+    }
+}
+
+/// libaom `inv_txfm2d_add_c` for 64x64 from the top-left 32x32 coefficients.
+fn inverse_dct_add_64(coeffs: &[i32], dst: &mut nc_common::PlaneViewMut<'_>) {
     let coeff = |r: usize, c: usize| -> i32 {
-        if r < coded && c < coded {
-            coeffs[c * coded + r]
+        if r < CODED_64 && c < CODED_64 {
+            coeffs[c * CODED_64 + r]
         } else {
             0
         }
     };
-    let mut rows = vec![0i32; n * n];
-    let mut input = [0i32; 64];
-    let mut output = [0i32; 64];
-    for r in 0..n {
-        for (c, v) in input[..n].iter_mut().enumerate() {
+    let mut rows = vec![0i32; N64 * N64];
+    let mut input = [0i32; N64];
+    let mut output = [0i32; N64];
+    for r in 0..N64 {
+        for (c, v) in input.iter_mut().enumerate() {
             *v = clamp_signed(coeff(r, c), INVERSE_RANGE_BITS);
         }
-        idct(n, &input[..n], &mut output[..n]);
-        for c in 0..n {
-            rows[r * n + c] = round_shift(output[c], tx.inverse_row_shift());
+        idct64(&input, &mut output, &COSPI_12, INVERSE_COS_BIT);
+        for (c, &value) in output.iter().enumerate() {
+            rows[r * N64 + c] = round_shift(value, INVERSE_64_ROW_SHIFT);
         }
     }
-    for c in 0..n {
-        for r in 0..n {
-            input[r] = clamp_signed(rows[r * n + c], INVERSE_RANGE_BITS);
+    for c in 0..N64 {
+        for (r, v) in input.iter_mut().enumerate() {
+            *v = clamp_signed(rows[r * N64 + c], INVERSE_RANGE_BITS);
         }
-        idct(n, &input[..n], &mut output[..n]);
-        for r in 0..n {
-            let residual = round_shift(output[r], INVERSE_COLUMN_SHIFT);
-            let px = &mut dst[r * stride + c];
+        idct64(&input, &mut output, &COSPI_12, INVERSE_COS_BIT);
+        for (r, &value) in output.iter().enumerate() {
+            let residual = round_shift(value, INVERSE_64_COLUMN_SHIFT);
+            let px = &mut dst.row_mut(r)[c];
             *px = (i32::from(*px) + residual).clamp(0, 255) as u8;
         }
-    }
-}
-
-fn idct(n: usize, input: &[i32], output: &mut [i32]) {
-    match n {
-        4 => idct4(input, output),
-        8 => idct8(input, output),
-        16 => idct16(input, output),
-        32 => crate::dct_large::idct32(input, output, &COSPI_12, INVERSE_COS_BIT),
-        64 => crate::dct_large::idct64(input, output, &COSPI_12, INVERSE_COS_BIT),
-        _ => unreachable!("unsupported inverse DCT size {n}"),
     }
 }
 
@@ -210,221 +243,46 @@ pub(crate) fn clamp_stage(value: i32) -> i32 {
     clamp_signed(value, INVERSE_RANGE_BITS)
 }
 
-fn cl(value: i32) -> i32 {
-    clamp_stage(value)
-}
-
 /// `round(w0 * in0 + w1 * in1) >> cos_bit` (libaom `half_btf`).
 pub(crate) fn half_btf(w0: i32, in0: i32, w1: i32, in1: i32, cos_bit: u32) -> i32 {
     let sum = i64::from(w0) * i64::from(in0) + i64::from(w1) * i64::from(in1);
     ((sum + (1 << (cos_bit - 1))) >> cos_bit) as i32
 }
 
-/// [`half_btf`] at the inverse transform's precision.
-fn btf(w0: i32, in0: i32, w1: i32, in1: i32) -> i32 {
-    half_btf(w0, in0, w1, in1, INVERSE_COS_BIT)
-}
-
-fn idct4(input: &[i32], out: &mut [i32]) {
-    let cp = &COSPI_12;
-    let a = [input[0], input[2], input[1], input[3]];
-    let s = [
-        btf(cp[32], a[0], cp[32], a[1]),
-        btf(cp[32], a[0], -cp[32], a[1]),
-        btf(cp[48], a[2], -cp[16], a[3]),
-        btf(cp[16], a[2], cp[48], a[3]),
-    ];
-    out[0] = cl(s[0] + s[3]);
-    out[1] = cl(s[1] + s[2]);
-    out[2] = cl(s[1] - s[2]);
-    out[3] = cl(s[0] - s[3]);
-}
-
-fn idct8(input: &[i32], out: &mut [i32]) {
-    let cp = &COSPI_12;
-    // stage 1: bit-reversal permutation
-    let b = [
-        input[0], input[4], input[2], input[6], input[1], input[5], input[3], input[7],
-    ];
-    // stage 2
-    let s2 = [
-        b[0],
-        b[1],
-        b[2],
-        b[3],
-        btf(cp[56], b[4], -cp[8], b[7]),
-        btf(cp[24], b[5], -cp[40], b[6]),
-        btf(cp[40], b[5], cp[24], b[6]),
-        btf(cp[8], b[4], cp[56], b[7]),
-    ];
-    // stage 3
-    let s3 = [
-        btf(cp[32], s2[0], cp[32], s2[1]),
-        btf(cp[32], s2[0], -cp[32], s2[1]),
-        btf(cp[48], s2[2], -cp[16], s2[3]),
-        btf(cp[16], s2[2], cp[48], s2[3]),
-        cl(s2[4] + s2[5]),
-        cl(s2[4] - s2[5]),
-        cl(-s2[6] + s2[7]),
-        cl(s2[6] + s2[7]),
-    ];
-    // stage 4
-    let s4 = [
-        cl(s3[0] + s3[3]),
-        cl(s3[1] + s3[2]),
-        cl(s3[1] - s3[2]),
-        cl(s3[0] - s3[3]),
-        s3[4],
-        btf(-cp[32], s3[5], cp[32], s3[6]),
-        btf(cp[32], s3[5], cp[32], s3[6]),
-        s3[7],
-    ];
-    // stage 5
-    for i in 0..4 {
-        out[i] = cl(s4[i] + s4[7 - i]);
-        out[7 - i] = cl(s4[i] - s4[7 - i]);
-    }
-}
-
-/// Input order of the 16-point inverse DCT's first stage (bit reversal).
-const IDCT16_PERM: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
-
-fn idct16(input: &[i32], out: &mut [i32]) {
-    let cp = &COSPI_12;
-    // stage 1: bit-reversal permutation
-    let b: [i32; 16] = std::array::from_fn(|i| input[IDCT16_PERM[i]]);
-    // stage 2
-    let mut s2 = b;
-    s2[8] = btf(cp[60], b[8], -cp[4], b[15]);
-    s2[9] = btf(cp[28], b[9], -cp[36], b[14]);
-    s2[10] = btf(cp[44], b[10], -cp[20], b[13]);
-    s2[11] = btf(cp[12], b[11], -cp[52], b[12]);
-    s2[12] = btf(cp[52], b[11], cp[12], b[12]);
-    s2[13] = btf(cp[20], b[10], cp[44], b[13]);
-    s2[14] = btf(cp[36], b[9], cp[28], b[14]);
-    s2[15] = btf(cp[4], b[8], cp[60], b[15]);
-    // stage 3
-    let mut s3 = s2;
-    s3[4] = btf(cp[56], s2[4], -cp[8], s2[7]);
-    s3[5] = btf(cp[24], s2[5], -cp[40], s2[6]);
-    s3[6] = btf(cp[40], s2[5], cp[24], s2[6]);
-    s3[7] = btf(cp[8], s2[4], cp[56], s2[7]);
-    s3[8] = cl(s2[8] + s2[9]);
-    s3[9] = cl(s2[8] - s2[9]);
-    s3[10] = cl(-s2[10] + s2[11]);
-    s3[11] = cl(s2[10] + s2[11]);
-    s3[12] = cl(s2[12] + s2[13]);
-    s3[13] = cl(s2[12] - s2[13]);
-    s3[14] = cl(-s2[14] + s2[15]);
-    s3[15] = cl(s2[14] + s2[15]);
-    // stage 4
-    let mut s4 = s3;
-    s4[0] = btf(cp[32], s3[0], cp[32], s3[1]);
-    s4[1] = btf(cp[32], s3[0], -cp[32], s3[1]);
-    s4[2] = btf(cp[48], s3[2], -cp[16], s3[3]);
-    s4[3] = btf(cp[16], s3[2], cp[48], s3[3]);
-    s4[4] = cl(s3[4] + s3[5]);
-    s4[5] = cl(s3[4] - s3[5]);
-    s4[6] = cl(-s3[6] + s3[7]);
-    s4[7] = cl(s3[6] + s3[7]);
-    s4[9] = btf(-cp[16], s3[9], cp[48], s3[14]);
-    s4[10] = btf(-cp[48], s3[10], -cp[16], s3[13]);
-    s4[13] = btf(-cp[16], s3[10], cp[48], s3[13]);
-    s4[14] = btf(cp[48], s3[9], cp[16], s3[14]);
-    // stage 5
-    let mut s5 = s4;
-    s5[0] = cl(s4[0] + s4[3]);
-    s5[1] = cl(s4[1] + s4[2]);
-    s5[2] = cl(s4[1] - s4[2]);
-    s5[3] = cl(s4[0] - s4[3]);
-    s5[5] = btf(-cp[32], s4[5], cp[32], s4[6]);
-    s5[6] = btf(cp[32], s4[5], cp[32], s4[6]);
-    s5[8] = cl(s4[8] + s4[11]);
-    s5[9] = cl(s4[9] + s4[10]);
-    s5[10] = cl(s4[9] - s4[10]);
-    s5[11] = cl(s4[8] - s4[11]);
-    s5[12] = cl(-s4[12] + s4[15]);
-    s5[13] = cl(-s4[13] + s4[14]);
-    s5[14] = cl(s4[13] + s4[14]);
-    s5[15] = cl(s4[12] + s4[15]);
-    // stage 6
-    let mut s6 = s5;
-    for i in 0..4 {
-        s6[i] = cl(s5[i] + s5[7 - i]);
-        s6[7 - i] = cl(s5[i] - s5[7 - i]);
-    }
-    s6[10] = btf(-cp[32], s5[10], cp[32], s5[13]);
-    s6[11] = btf(-cp[32], s5[11], cp[32], s5[12]);
-    s6[12] = btf(cp[32], s5[11], cp[32], s5[12]);
-    s6[13] = btf(cp[32], s5[10], cp[32], s5[13]);
-    // stage 7
-    for i in 0..8 {
-        out[i] = cl(s6[i] + s6[15 - i]);
-        out[15 - i] = cl(s6[i] - s6[15 - i]);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Forward then inverse with no quantisation must reproduce the residual
-    /// to within rounding, for every size.
-    #[test]
-    fn forward_inverse_round_trip() {
-        for tx in [
-            TxSize::Tx4x4,
-            TxSize::Tx8x8,
-            TxSize::Tx16x16,
-            TxSize::Tx32x32,
-        ] {
-            let n = tx.size();
-            let residual: Vec<i16> = (0..n * n)
-                .map(|i| ((i * 37 + 11) % 61) as i16 - 30)
-                .collect();
-            let mut coeffs = vec![0i32; n * n];
-            forward_dct(tx, &residual, &mut coeffs);
-            let mut dst = vec![128u8; n * n];
-            inverse_dct_add(tx, &coeffs, &mut dst, n);
-            for (i, (&d, &r)) in dst.iter().zip(&residual).enumerate() {
-                let got = i32::from(d) - 128;
-                assert!(
-                    (got - i32::from(r)).abs() <= 1,
-                    "{tx:?} sample {i}: {got} vs {r}"
-                );
-            }
-        }
-    }
+    use nc_common::Plane;
 
     /// A 64x64 transform keeps only its low frequencies: a smooth residual
     /// survives the round trip closely.
     #[test]
     fn transform_64_round_trip_of_smooth_residual() {
-        let tx = TxSize::Tx64x64;
         let residual: Vec<i16> = (0..64 * 64)
             .map(|i| ((i / 64) as i16 - 32) / 2 + ((i % 64) as i16 - 32) / 4)
             .collect();
         let mut coeffs = vec![0i32; 32 * 32];
-        forward_dct(tx, &residual, &mut coeffs);
-        let mut dst = vec![128u8; 64 * 64];
-        inverse_dct_add(tx, &coeffs, &mut dst, 64);
-        let worst = dst
-            .iter()
-            .zip(&residual)
-            .map(|(&d, &r)| (i32::from(d) - 128 - i32::from(r)).abs())
+        forward_dct(&Dsp::new(), TxSize::Tx64x64, &residual, 64, &mut coeffs);
+        let mut plane = Plane::new(64, 64, 0).unwrap();
+        plane.view_mut().fill(128);
+        inverse_dct_add(&Dsp::new(), TxSize::Tx64x64, &coeffs, &mut plane.view_mut());
+        let view = plane.view();
+        let worst = (0..64 * 64)
+            .map(|i| (i32::from(view.row(i / 64)[i % 64]) - 128 - i32::from(residual[i])).abs())
             .max()
             .unwrap();
         assert!(worst <= 2, "worst error {worst}");
     }
 
-    /// A DC-only coefficient produces a flat block (AV1 DC gain check).
+    /// The dsp kernels and the 64-point path agree with libaom's scale: a
+    /// DC-only 8x8 coefficient produces a flat block.
     #[test]
     fn dc_coefficient_is_flat() {
-        let tx = TxSize::Tx8x8;
         let mut coeffs = vec![0i32; 64];
         coeffs[0] = 8 * 8 * 10; // orthonormal DC of a flat +10 block, ×8
-        let mut dst = vec![100u8; 64];
-        inverse_dct_add(tx, &coeffs, &mut dst, 8);
-        assert!(dst.iter().all(|&v| v == 110), "{dst:?}");
+        let mut plane = Plane::new(8, 8, 0).unwrap();
+        plane.view_mut().fill(100);
+        inverse_dct_add(&Dsp::new(), TxSize::Tx8x8, &coeffs, &mut plane.view_mut());
+        assert!(plane.view().rows().all(|row| row.iter().all(|&v| v == 110)));
     }
 }
