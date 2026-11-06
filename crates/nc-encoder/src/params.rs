@@ -236,11 +236,11 @@ param_group! {
         lambda_scale: 1.0, [0.5, 2.0],
             "mode-decision λ multiple: higher favours cheap (predicted) vectors and DC intra less",
         base_period: 4.0, [1.0, 16.0],
-            "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): base_lambda_scale applies there",
+            "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
         new_rate_scale: 1.0, [0.0, 1.0],
-            "multiple of a NEW vector's mode+MV bits in the ranking (SVT approx_inter_rate prices NEW cheaply): lower picks NEW more",
+            "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
     }
 }
 

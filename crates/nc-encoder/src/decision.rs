@@ -153,7 +153,11 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
             let distortion = n_variance(measurer.measure_exact(mv, filter), block) as f32;
             let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-            let scale = if cheap.contains(&mv) { 1.0 } else { new_rate_scale };
+            let scale = if cheap.contains(&mv) {
+                1.0
+            } else {
+                new_rate_scale
+            };
             (distortion + lambda * scale * bits, distortion)
         });
         return intra_or_inter(
@@ -275,7 +279,11 @@ fn refine_subpel(
     for step in SUBPEL_STEPS {
         let centre = best.2;
         // SVT biases only moves away from the zero vector.
-        let move_bias = if centre == Mv::ZERO { zero_bias } else { nonzero_bias };
+        let move_bias = if centre == Mv::ZERO {
+            zero_bias
+        } else {
+            nonzero_bias
+        };
         for (dx, dy) in CROSS {
             let mv = Mv {
                 x: centre.x + dx * step,
