@@ -1,0 +1,268 @@
+//! H.264 deblocking written once over [`I16Lanes`]: one lane per line across
+//! the edge. Every value fits 16 bits (at most `8 · 255` before a shift).
+
+use super::{CHROMA_LINES, Edge, LUMA_LINES};
+use crate::simd::I16Lanes;
+
+/// Largest lane count of any vector type (AVX2 `I16x16`).
+const MAX_LANES: usize = 16;
+
+/// 1 in the lanes where `a < b`, else 0 (inputs far from overflow).
+#[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
+#[inline(always)]
+fn less<V: I16Lanes>(a: V, b: V) -> V {
+    b.sub(a).max(V::splat(0)).min(V::splat(1))
+}
+
+/// `new` in the lanes where `mask` is 1, `old` where it is 0.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn select<V: I16Lanes>(mask: V, new: V, old: V) -> V {
+    old.add(mask.mul(new.sub(old)))
+}
+
+/// `Clip3(−t, t, x)` per lane.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn clip<V: I16Lanes>(x: V, t: V) -> V {
+    x.max(V::splat(0).sub(t)).min(t)
+}
+
+/// Index of sample `pos` across the edge (p3 = −4 … q3 = 3) of line `line`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn index(e: &Edge, line: usize, pos: isize) -> usize {
+    (e.base + line * e.along)
+        .checked_add_signed(pos * e.across as isize)
+        .expect("deblocking sample inside the plane")
+}
+
+/// The samples at positions `-(N / 2)..N / 2` across the edge (p side
+/// first) of the lines `first..first + V::LANES`. Lines of a horizontal edge
+/// are contiguous in memory: one vector load per position. A vertical
+/// edge's lines are rows, so each line's `N` samples are one slice,
+/// transposed into the lanes.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)] // a transpose: lanes index the inner arrays
+fn load_lines<V: I16Lanes, const N: usize>(plane: &[u8], e: &Edge, first: usize) -> [V; N] {
+    let half = (N / 2) as isize;
+    let mut out = [V::splat(0); N];
+    if e.along == 1 {
+        for (k, v) in out.iter_mut().enumerate() {
+            *v = V::load_u8(&plane[index(e, first, k as isize - half)..]);
+        }
+    } else {
+        let mut lanes = [[0i16; MAX_LANES]; N];
+        for lane in 0..V::LANES {
+            let start = index(e, first + lane, -half);
+            for (k, &sample) in plane[start..start + N].iter().enumerate() {
+                lanes[k][lane] = i16::from(sample);
+            }
+        }
+        for (v, lane_values) in out.iter_mut().zip(&lanes) {
+            *v = V::load(lane_values);
+        }
+    }
+    out
+}
+
+/// Store `values` (clamped to 8 bits) at positions `from..from + N` across
+/// the edge of the lines `first..first + V::LANES`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)] // a transpose, as in `load_lines`
+fn store_lines<V: I16Lanes, const N: usize>(
+    plane: &mut [u8],
+    e: &Edge,
+    first: usize,
+    from: isize,
+    values: [V; N],
+) {
+    if e.along == 1 {
+        for (k, v) in values.iter().enumerate() {
+            v.store_u8_sat(&mut plane[index(e, first, from + k as isize)..]);
+        }
+    } else {
+        let mut lanes = [[0i16; MAX_LANES]; N];
+        for (v, lane_values) in values.iter().zip(&mut lanes) {
+            v.store(lane_values);
+        }
+        for lane in 0..V::LANES {
+            let start = index(e, first + lane, from);
+            for (k, sample) in plane[start..start + N].iter_mut().enumerate() {
+                *sample = lanes[k][lane].clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+/// Per-lane bS and tC0 of the lines `first..`, `lines_per_entry` lines per
+/// entry of `e.bs`; `None` if no line of the group is filtered.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn strengths<V: I16Lanes>(e: &Edge, first: usize, lines_per_entry: usize) -> Option<(V, V)> {
+    let (mut bs, mut tc0) = ([0i16; MAX_LANES], [0i16; MAX_LANES]);
+    for lane in 0..V::LANES {
+        let entry = (first + lane) / lines_per_entry;
+        bs[lane] = i16::from(e.bs[entry]);
+        tc0[lane] = e.tc0[entry];
+    }
+    if bs[..V::LANES].iter().all(|&b| b == 0) {
+        return None;
+    }
+    // Not `bool::then(|| …)`: closures do not inherit target features.
+    Some((V::load(&bs), V::load(&tc0)))
+}
+
+/// The common filterSamplesFlag test (§8.7.2.2): 1 where the line is
+/// filtered.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn filter_flag<V: I16Lanes>(bs: V, [p1, p0, q0, q1]: [V; 4], alpha: V, beta: V) -> V {
+    less(V::splat(0), bs)
+        .mul(less(p0.sub(q0).abs(), alpha))
+        .mul(less(p1.sub(p0).abs(), beta))
+        .mul(less(q1.sub(q0).abs(), beta))
+}
+
+/// The bS < 4 `delta` of p0/q0, clipped to `tc`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn normal_delta<V: I16Lanes>([p1, p0, q0, q1]: [V; 4], tc: V) -> V {
+    let delta = q0
+        .sub(p0)
+        .mul(V::splat(4))
+        .add(p1.sub(q1))
+        .add(V::splat(4))
+        .sra(3);
+    clip(delta, tc)
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) unsafe fn luma<V: I16Lanes>(plane: &mut [u8], e: &Edge) {
+    let mut first = 0;
+    while first < LUMA_LINES {
+        luma_lines::<V>(plane, e, first);
+        first += V::LANES;
+    }
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+#[allow(clippy::similar_names)]
+fn luma_lines<V: I16Lanes>(plane: &mut [u8], e: &Edge, first: usize) {
+    let Some((bs, tc0)) = strengths::<V>(e, first, 4) else {
+        return;
+    };
+    let (alpha, beta) = (V::splat(e.alpha), V::splat(e.beta));
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = load_lines::<V, 8>(plane, e, first);
+    let flag = filter_flag(bs, [p1, p0, q0, q1], alpha, beta);
+    let ap_small = less(p2.sub(p0).abs(), beta);
+    let aq_small = less(q2.sub(q0).abs(), beta);
+    let two = V::splat(2);
+
+    // bS < 4 (§8.7.2.3).
+    let delta = normal_delta([p1, p0, q0, q1], tc0.add(ap_small).add(aq_small));
+    let average = p0.add(q0).add(V::splat(1)).sra(1);
+    let weak_p1 = p1.add(clip(p2.add(average).sub(p1.mul(two)).sra(1), tc0));
+    let weak_q1 = q1.add(clip(q2.add(average).sub(q1.mul(two)).sra(1), tc0));
+    let weak = [
+        p2,
+        select(ap_small, weak_p1, p1),
+        p0.add(delta),
+        q0.sub(delta),
+        select(aq_small, weak_q1, q1),
+        q2,
+    ];
+
+    // bS == 4 (§8.7.2.4).
+    let strong = less(p0.sub(q0).abs(), V::splat(e.alpha >> 2).add(two));
+    let (strong_p, strong_q) = (ap_small.mul(strong), aq_small.mul(strong));
+    let [sp2, sp1, sp0] = strong_side(p3, p2, p1, p0, q0, q1, strong_p);
+    let [sq2, sq1, sq0] = strong_side(q3, q2, q1, q0, p0, p1, strong_q);
+    let strong_out = [sp2, sp1, sp0, sq0, sq1, sq2];
+
+    let is_four = less(V::splat(3), bs);
+    let original = [p2, p1, p0, q0, q1, q2];
+    let mut out = original;
+    for k in 0..6 {
+        out[k] = select(flag, select(is_four, strong_out[k], weak[k]), original[k]);
+    }
+    store_lines(plane, e, first, -3, out);
+}
+
+/// The bS == 4 outputs of one side, (x2, x1, x0) for x = p (or q, with the
+/// sides swapped): §8.7.2.4 equations 8-475..8-477 / 8-482..8-484.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn strong_side<V: I16Lanes>(x3: V, x2: V, x1: V, x0: V, y0: V, y1: V, is_strong: V) -> [V; 3] {
+    let (two, four) = (V::splat(2), V::splat(4));
+    [
+        select(
+            is_strong,
+            x3.mul(two)
+                .add(x2.mul(V::splat(3)))
+                .add(x1)
+                .add(x0)
+                .add(y0)
+                .add(four)
+                .sra(3),
+            x2,
+        ),
+        select(is_strong, x2.add(x1).add(x0).add(y0).add(two).sra(2), x1),
+        select(
+            is_strong,
+            x2.add(x1.mul(two))
+                .add(x0.mul(two))
+                .add(y0.mul(two))
+                .add(y1)
+                .add(four)
+                .sra(3),
+            x1.mul(two).add(x0).add(y1).add(two).sra(2),
+        ),
+    ]
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) unsafe fn chroma<V: I16Lanes>(plane: &mut [u8], e: &Edge) {
+    let mut first = 0;
+    while first < CHROMA_LINES {
+        chroma_lines::<V>(plane, e, first);
+        first += V::LANES;
+    }
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn chroma_lines<V: I16Lanes>(plane: &mut [u8], e: &Edge, first: usize) {
+    let Some((bs, tc0)) = strengths::<V>(e, first, 2) else {
+        return;
+    };
+    let (alpha, beta) = (V::splat(e.alpha), V::splat(e.beta));
+    let [p1, p0, q0, q1] = load_lines::<V, 4>(plane, e, first);
+    let flag = filter_flag(bs, [p1, p0, q0, q1], alpha, beta);
+    let two = V::splat(2);
+    let delta = normal_delta([p1, p0, q0, q1], tc0.add(V::splat(1)));
+    let is_four = less(V::splat(3), bs);
+    let new_p0 = select(
+        is_four,
+        p1.mul(two).add(p0).add(q1).add(two).sra(2),
+        p0.add(delta),
+    );
+    let new_q0 = select(
+        is_four,
+        q1.mul(two).add(q0).add(p1).add(two).sra(2),
+        q0.sub(delta),
+    );
+    store_lines(
+        plane,
+        e,
+        first,
+        -1,
+        [select(flag, new_p0, p0), select(flag, new_q0, q0)],
+    );
+}

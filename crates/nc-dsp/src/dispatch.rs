@@ -19,6 +19,7 @@ use crate::codec_txfm::{
     LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
 };
 use crate::cpu::Isa;
+use crate::deblock::{self, DeblockFns, Edge};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
 use crate::mc::{self, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
@@ -39,6 +40,7 @@ pub struct Dsp {
     diff: DiffFns,
     cdef: CdefFns,
     sao: SaoFns,
+    deblock: DeblockFns,
 }
 
 impl Default for Dsp {
@@ -122,6 +124,18 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
+        let deblock = match isa {
+            Isa::Scalar => deblock::scalar::deblock_fns(),
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: AVX2 support was checked above.
+            Isa::Avx2 => unsafe { deblock::avx2::deblock_fns() },
+            #[cfg(target_arch = "aarch64")]
+            Isa::Neon => deblock::neon::deblock_fns(),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => deblock::simd128::deblock_fns(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+        };
         let codec_txfm = match isa {
             Isa::Scalar => codec_txfm::scalar::codec_txfm_fns(),
             #[cfg(target_arch = "x86_64")]
@@ -143,6 +157,7 @@ impl Dsp {
             diff,
             cdef,
             sao,
+            deblock,
         })
     }
 
@@ -756,6 +771,56 @@ impl Dsp {
         }
     }
 
+    /// Filter one H.264 luma edge of a macroblock (§8.7.2.3, §8.7.2.4): the
+    /// 16 lines across the edge whose first q0 sample is (`x`, `y`) of the
+    /// plane `dst`. `vertical` edges separate horizontally adjacent samples
+    /// (lines run down the edge). `bs` is the boundary strength of each
+    /// group of 4 lines, `tc0` the matching `tC0` (ignored where bS is 0 or
+    /// 4), and `alpha` / `beta` the edge thresholds. Samples outside 0..255
+    /// are clamped as the standard requires.
+    ///
+    /// # Panics
+    ///
+    /// If a sample the edge reads (p3..q3) lies outside the plane, or a bS
+    /// exceeds 4.
+    pub fn h264_deblock_luma_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        bs: [u8; 4],
+        tc0: [u8; 4],
+        (alpha, beta): (u8, u8),
+    ) {
+        let edge = deblock_edge(dst, (x, y), vertical, 4, 16, bs, tc0, (alpha, beta));
+        // SAFETY: the table matches this CPU; `deblock_edge` checked that
+        // every sample the edge reads lies inside `dst`.
+        unsafe { (self.deblock.luma)(dst.data_mut(), &edge) }
+    }
+
+    /// Filter one H.264 4:2:0 chroma edge (§8.7.2.3, §8.7.2.4): the 8 lines
+    /// across the edge whose first q0 sample is (`x`, `y`). `bs` and `tc0`
+    /// apply to pairs of lines (chroma line `k` uses entry `k / 2`). As
+    /// [`Self::h264_deblock_luma_edge`] otherwise.
+    ///
+    /// # Panics
+    ///
+    /// If a sample the edge reads (p1..q1) lies outside the plane, or a bS
+    /// exceeds 4.
+    pub fn h264_deblock_chroma_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        bs: [u8; 4],
+        tc0: [u8; 4],
+        (alpha, beta): (u8, u8),
+    ) {
+        let edge = deblock_edge(dst, (x, y), vertical, 2, 8, bs, tc0, (alpha, beta));
+        // SAFETY: as for `h264_deblock_luma_edge`.
+        unsafe { (self.deblock.chroma)(dst.data_mut(), &edge) }
+    }
+
     /// Sum and sum of squares of `src - pred` over a `size` block.
     ///
     /// # Panics
@@ -1222,6 +1287,40 @@ fn check_covers(size: BlockSize, view: &PlaneView<'_>, what: &str) {
         size.width(),
         size.height()
     );
+}
+
+/// Check and describe an H.264 deblocking edge: `reach` samples on each
+/// side of the edge, `lines` lines along it.
+#[allow(clippy::too_many_arguments)]
+fn deblock_edge(
+    dst: &PlaneViewMut<'_>,
+    (x, y): (usize, usize),
+    vertical: bool,
+    reach: usize,
+    lines: usize,
+    bs: [u8; 4],
+    tc0: [u8; 4],
+    (alpha, beta): (u8, u8),
+) -> Edge {
+    assert!(bs.iter().all(|&b| b <= 4), "bS above 4");
+    let (w, h) = (dst.width(), dst.height());
+    let inside = if vertical {
+        x >= reach && x + reach <= w && y + lines <= h
+    } else {
+        y >= reach && y + reach <= h && x + lines <= w
+    };
+    assert!(inside, "deblocking edge reads outside the plane");
+    let stride = dst.stride();
+    let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+    Edge {
+        base: y * stride + x,
+        across,
+        along,
+        bs,
+        alpha: i16::from(alpha),
+        beta: i16::from(beta),
+        tc0: tc0.map(i16::from),
+    }
 }
 
 /// Check an SAO rectangle against class `class`'s neighbours in a

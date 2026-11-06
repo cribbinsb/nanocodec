@@ -19,6 +19,7 @@ mod block;
 mod cdef;
 mod codec_txfm;
 mod cpu;
+mod deblock;
 mod diff;
 mod dispatch;
 mod mc;

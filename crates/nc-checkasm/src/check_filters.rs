@@ -1,5 +1,5 @@
 //! Bit-exactness checks of the loop-filter kernels (AV1 CDEF, HEVC SAO edge
-//! offset) against scalar.
+//! offset, H.264 deblocking) against scalar.
 //!
 //! CDEF cases filter every block of a small plane (so frame edges, where the
 //! padding is unavailable, are exercised on every side) with random
@@ -28,6 +28,7 @@ pub(crate) fn check_filters(
     for _ in 0..iterations * 8 {
         check_cdef(candidate, reference, rng, report);
         check_sao(candidate, reference, rng, report);
+        check_h264_deblock(candidate, reference, rng, report);
     }
 }
 
@@ -119,5 +120,54 @@ fn check_sao(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Check
     }
     record(report, candidate.isa(), outputs[0] == outputs[1], || {
         format!("sao apply class {class} offsets {offsets:?} rect {rect:?}")
+    });
+}
+
+/// H.264 deblocking planes: room for an edge of 16 lines with 4 samples on
+/// each side, in either direction.
+const DB_W: usize = 24;
+const DB_H: usize = 24;
+
+fn check_h264_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let mut plane = vec![0u8; DB_W * DB_H];
+    // Smooth content with small steps, so the filter conditions often hold.
+    let level = rng.byte();
+    let spread = 1 + rng.below(40) as u8;
+    for s in &mut plane {
+        *s = level.saturating_add(rng.byte() % spread);
+    }
+    if rng.below(2) == 0 {
+        // A step across the middle: exercises the strong filter.
+        let step = rng.byte() % 24;
+        for (i, s) in plane.iter_mut().enumerate() {
+            if i % DB_W >= DB_W / 2 {
+                *s = s.saturating_add(step);
+            }
+        }
+    }
+    let luma = rng.below(2) == 0;
+    let vertical = rng.below(2) == 0;
+    let bs: [u8; 4] = core::array::from_fn(|_| rng.below(5) as u8);
+    let tc0: [u8; 4] = core::array::from_fn(|_| rng.below(26) as u8);
+    let alpha = rng.below(256) as u8;
+    let beta = rng.below(19) as u8;
+    let pos = if vertical {
+        (DB_W / 2, 4)
+    } else {
+        (4, DB_H / 2)
+    };
+    let mut outputs = [plane.clone(), plane.clone()];
+    for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+        let mut dst = PlaneViewMut::new(out, DB_W, DB_W, DB_H).expect("plane");
+        if luma {
+            dsp.h264_deblock_luma_edge(&mut dst, pos, vertical, bs, tc0, (alpha, beta));
+        } else {
+            dsp.h264_deblock_chroma_edge(&mut dst, pos, vertical, bs, tc0, (alpha, beta));
+        }
+    }
+    record(report, candidate.isa(), outputs[0] == outputs[1], || {
+        format!(
+            "h264 deblock luma {luma} vertical {vertical} bs {bs:?} tc0 {tc0:?} alpha {alpha} beta {beta}"
+        )
     });
 }
