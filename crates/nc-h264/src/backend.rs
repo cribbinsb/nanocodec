@@ -48,6 +48,10 @@ const QP_MAX: u32 = 51;
 /// whole period at equal quality.
 const KEYFRAME_QP_OFFSET: u8 = 6;
 
+/// `Intra_4x4` is tried only when the best `Intra_16x16` luma prediction's
+/// SATD per sample is at least this (see `choose_intra`).
+const INTRA_4X4_GATE_SATD_PER_SAMPLE: f32 = 8.0;
+
 /// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type. Every
 /// picture is a reference picture.
 const NAL_SPS: u8 = 0x67;
@@ -147,6 +151,13 @@ impl H264Backend {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let (pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
         // Lambda is in the squared-error domain, SATD is not.
+        // Intra_4x4 is only searched where Intra_16x16 predicts poorly: a
+        // smooth macroblock gains nothing from per-4x4 directions. Quick
+        // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
+        // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
+        if (modes.luma_satd as f32) < INTRA_4X4_GATE_SATD_PER_SAMPLE * 256.0 {
+            return (MbChoice::Intra16x16(modes), pred);
+        }
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
         let i4 = code_intra_4x4(
             &self.dsp,
