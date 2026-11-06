@@ -244,7 +244,8 @@ unsafe fn sad_x4_wide<const W: usize>(
     ]
 }
 
-/// [`sad_quads_8x8`] for each block along a row.
+/// [`sad_quads_8x8`] for each block along a row, two blocks per 16-byte
+/// load.
 #[target_feature(enable = "neon")]
 unsafe fn sad_quads_8x8_row(
     src: &[u8],
@@ -253,10 +254,68 @@ unsafe fn sad_quads_8x8_row(
     ref_stride: usize,
     out: &mut [[u32; 4]],
 ) {
-    for (i, quads) in out.iter_mut().enumerate() {
-        // SAFETY: block i lies inside the row in both slices (kernel contract).
-        *quads = unsafe { sad_quads_8x8(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride) };
+    let pairs = out.len() / 2;
+    for (p, pair) in out[..2 * pairs]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        // SAFETY: blocks 2p and 2p + 1 lie inside the row in both slices.
+        let [a, b] =
+            unsafe { sad_quads_8x8_pair(&src[16 * p..], src_stride, &rf[16 * p..], ref_stride) };
+        *pair = [a, b];
     }
+    if out.len() % 2 == 1 {
+        let last = out.len() - 1;
+        // SAFETY: the last block lies inside the row in both slices.
+        out[last] =
+            unsafe { sad_quads_8x8(&src[8 * last..], src_stride, &rf[8 * last..], ref_stride) };
+    }
+}
+
+/// Quadrant SADs of two horizontally adjacent 8x8 blocks. Pair sums of a
+/// 16-byte row's absolute differences put each 4-column quadrant in its own
+/// two u16 lanes; rows 0..4 and 4..8 accumulate apart (at most 4 * 510).
+///
+/// # Safety
+///
+/// Kernel contract for a 16-sample-wide block.
+#[target_feature(enable = "neon")]
+unsafe fn sad_quads_8x8_pair(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [[u32; 4]; 2] {
+    let mut halves = [vdupq_n_u16(0); 2];
+    for y in 0..8 {
+        // SAFETY: row y (16 bytes) is inside both blocks in both slices.
+        let (a, b) = unsafe {
+            (
+                vld1q_u8(src.as_ptr().add(y * src_stride)),
+                vld1q_u8(rf.as_ptr().add(y * ref_stride)),
+            )
+        };
+        halves[y / 4] = vpadalq_u8(halves[y / 4], vabdq_u8(a, b));
+    }
+    // Lanes of the u32 view: [block 0 left, block 0 right, block 1 left,
+    // block 1 right].
+    let (top, bottom) = (vpaddlq_u16(halves[0]), vpaddlq_u16(halves[1]));
+    [
+        [
+            vgetq_lane_u32::<0>(top),
+            vgetq_lane_u32::<1>(top),
+            vgetq_lane_u32::<0>(bottom),
+            vgetq_lane_u32::<1>(bottom),
+        ],
+        [
+            vgetq_lane_u32::<2>(top),
+            vgetq_lane_u32::<3>(top),
+            vgetq_lane_u32::<2>(bottom),
+            vgetq_lane_u32::<3>(bottom),
+        ],
+    ]
 }
 
 /// Quadrant SADs of an 8x8 block. `vabal_u8` accumulates each column's

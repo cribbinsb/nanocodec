@@ -471,17 +471,23 @@ impl SbSearchContext<'_, '_> {
         );
         let src = q.source(x, y, HME_BLOCK);
         let centre = self.hme_centre(&src, x, y, effort);
-        let mut window = [[0u32; HME_ROW_POSITIONS]; HME_ROWS];
+        let mut row = [0u32; HME_ROW_POSITIONS];
         let mut best = (u32::MAX, 0, 0);
-        for (iy, row) in window.iter_mut().enumerate() {
+        for iy in 0..HME_ROWS {
             // `hme_centre` keeps the centre far enough inside the border.
             let left = Mv::new(centre.x - HME_RANGE_X, centre.y - HME_RANGE_Y + iy as i16);
-            self.dsp
-                .sad_scan_16x16_even_rows_at(&src, &q.reference, q.position(x, y, left), row);
-            for (ix, &sad) in row.iter().enumerate() {
-                if sad < best.0 {
-                    best = (sad, ix, iy);
-                }
+            self.dsp.sad_scan_16x16_even_rows_at(
+                &src,
+                &q.reference,
+                q.position(x, y, left),
+                &mut row,
+            );
+            // The row minimum is a vectorisable reduction; the position of
+            // it is looked up only when it beats the best so far.
+            let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
+            if row_min < best.0 {
+                let ix = row.iter().position(|&sad| sad == row_min).unwrap_or(0);
+                best = (row_min, ix, iy);
             }
         }
         effort.hme.add_block((HME_ROW_POSITIONS * HME_ROWS) as u32);

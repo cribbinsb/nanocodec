@@ -147,25 +147,50 @@ pub(crate) type SadGridBestFn = unsafe fn(
 /// them into 16x16, 32x32 and 64x64 SADs, in [`GridBest`] order. Each ISA
 /// then keeps the minimum with its own SIMD (`keep_min`): left to the
 /// compiler, that step cost as much as the SADs on the Orin.
-#[inline]
+// Always inlined: it must be compiled inside each ISA's kernel, with that
+// ISA's vector instructions; out of line it is built for the baseline
+// target only (measured: 15% of motion-search instructions on x86).
+#[allow(clippy::inline_always)]
+#[inline(always)]
 pub(crate) fn grid_costs(grid: &[u32; 64], visible: &[u32; 64], scale: u32) -> [u32; GRID_BLOCKS] {
+    // Written as constant-length loops over whole rows (eight 8x8 SADs per
+    // row) so the compiler keeps them in vector registers: add two rows,
+    // then adjacent pairs. (`array::from_fn` with closures was not inlined.)
+    let mut rows = [[0u32; 8]; 8];
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (c, value) in row.iter_mut().enumerate() {
+            *value = (grid[8 * r + c] * scale) & visible[8 * r + c];
+        }
+    }
+    let mut s16 = [[0u32; 4]; 4];
+    for (r, out) in s16.iter_mut().enumerate() {
+        let mut sum = [0u32; 8];
+        for (c, value) in sum.iter_mut().enumerate() {
+            *value = rows[2 * r][c] + rows[2 * r + 1][c];
+        }
+        for (c, value) in out.iter_mut().enumerate() {
+            *value = sum[2 * c] + sum[2 * c + 1];
+        }
+    }
+    let mut s32 = [[0u32; 2]; 2];
+    for (r, out) in s32.iter_mut().enumerate() {
+        for (c, value) in out.iter_mut().enumerate() {
+            *value = s16[2 * r][2 * c]
+                + s16[2 * r][2 * c + 1]
+                + s16[2 * r + 1][2 * c]
+                + s16[2 * r + 1][2 * c + 1];
+        }
+    }
     let mut cost = [0u32; GRID_BLOCKS];
-    for ((c, &g), &v) in cost.iter_mut().zip(grid).zip(visible) {
-        *c = (g * scale) & v;
+    for (dst, src) in cost[..64].as_chunks_mut::<8>().0.iter_mut().zip(&rows) {
+        *dst = *src;
     }
-    for r in 0..4 {
-        for c in 0..4 {
-            let top = 2 * r * 8 + 2 * c;
-            cost[64 + 4 * r + c] = cost[top] + cost[top + 1] + cost[top + 8] + cost[top + 9];
-        }
+    for (dst, src) in cost[64..80].as_chunks_mut::<4>().0.iter_mut().zip(&s16) {
+        *dst = *src;
     }
-    for r in 0..2 {
-        for c in 0..2 {
-            let top = 64 + 2 * r * 4 + 2 * c;
-            cost[80 + 2 * r + c] = cost[top] + cost[top + 1] + cost[top + 4] + cost[top + 5];
-        }
-    }
-    cost[84] = cost[80] + cost[81] + cost[82] + cost[83];
+    cost[80..82].copy_from_slice(&s32[0]);
+    cost[82..84].copy_from_slice(&s32[1]);
+    cost[84] = s32[0][0] + s32[0][1] + s32[1][0] + s32[1][1];
     cost
 }
 

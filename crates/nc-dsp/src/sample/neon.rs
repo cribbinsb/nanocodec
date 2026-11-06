@@ -10,7 +10,8 @@
 
 use core::arch::aarch64::{
     vaddlvq_u16, vaddvq_u32, vcombine_u8, vdupq_n_u16, vdupq_n_u32, vget_high_u8, vget_low_u8,
-    vld1_u8, vld1q_u8, vmull_u8, vpadalq_u8, vpadalq_u16, vpaddlq_u8, vrshrn_n_u16, vst1q_u8,
+    vgetq_lane_u32, vld1_u8, vld1q_u8, vmull_u8, vpadalq_u8, vpadalq_u16, vpaddlq_u8, vpaddlq_u16,
+    vrshrn_n_u16, vst1q_u8,
 };
 
 use super::{Moments, SampleFns, scalar};
@@ -26,13 +27,58 @@ pub(crate) fn sample_fns() -> SampleFns {
     }
 }
 
-/// [`moments_8x8`] for each block along a row.
+/// [`moments_8x8`] for each block along a row, two blocks per 16-byte load.
 #[target_feature(enable = "neon")]
 unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
-    for (i, m) in out.iter_mut().enumerate() {
-        // SAFETY: block i lies inside the row (kernel contract).
-        *m = unsafe { moments_8x8(&src[8 * i..], src_stride) };
+    let pairs = out.len() / 2;
+    for (p, pair) in out[..2 * pairs]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        // SAFETY: blocks 2p and 2p + 1 lie inside the row (kernel contract).
+        let [a, b] = unsafe { moments_8x8_pair(&src[16 * p..], src_stride) };
+        *pair = [a, b];
     }
+    if out.len() % 2 == 1 {
+        let last = out.len() - 1;
+        // SAFETY: the last block lies inside the row.
+        out[last] = unsafe { moments_8x8(&src[8 * last..], src_stride) };
+    }
+}
+
+/// Moments of two horizontally adjacent 8x8 blocks. Pair sums of a
+/// 16-byte row put block 0 in u16 lanes 0..4 and block 1 in lanes 4..8 (at
+/// most 8 * 510 per lane); squares of each 8-byte half accumulate apart.
+///
+/// # Safety
+///
+/// Kernel contract for a 16-sample-wide block.
+#[target_feature(enable = "neon")]
+unsafe fn moments_8x8_pair(src: &[u8], src_stride: usize) -> [Moments; 2] {
+    let mut sum = vdupq_n_u16(0);
+    let mut sum_sq = [vdupq_n_u32(0); 2];
+    for y in 0..8 {
+        // SAFETY: row y (16 bytes) is inside the two blocks.
+        let v = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride)) };
+        sum = vpadalq_u8(sum, v);
+        let (lo, hi) = (vget_low_u8(v), vget_high_u8(v));
+        sum_sq[0] = vpadalq_u16(sum_sq[0], vmull_u8(lo, lo));
+        sum_sq[1] = vpadalq_u16(sum_sq[1], vmull_u8(hi, hi));
+    }
+    // Lanes of the u32 view: [block 0, block 0, block 1, block 1].
+    let sums = vpaddlq_u16(sum);
+    [
+        Moments {
+            sum: vgetq_lane_u32::<0>(sums) + vgetq_lane_u32::<1>(sums),
+            sum_sq: vaddvq_u32(sum_sq[0]),
+        },
+        Moments {
+            sum: vgetq_lane_u32::<2>(sums) + vgetq_lane_u32::<3>(sums),
+            sum_sq: vaddvq_u32(sum_sq[1]),
+        },
+    ]
 }
 
 /// # Safety
