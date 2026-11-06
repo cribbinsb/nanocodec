@@ -1,10 +1,9 @@
 //! AVX2 residual and variance kernels: the generic kernels on 16 lanes (8
 //! for 8-wide blocks, 4 for 4-wide ones).
 //!
-//! Kernel contract: see the `diff` module docs. Each width has its own
-//! kernels so scratch buffers are sized for that width.
+//! Kernel contract: see the `diff` module docs.
 
-use super::generic::{self, FIRST_PASS_ROWS};
+use super::generic;
 use super::{DiffFns, Variance};
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 
@@ -117,11 +116,10 @@ macro_rules! width_kernels {
             src_stride: usize,
             h: usize,
         ) -> Variance {
-            let mut first = [0i16; FIRST_PASS_ROWS * $width];
             // SAFETY: AVX2 is enabled for this function.
             unsafe {
                 generic::sub_pixel_variance::<$lanes>(
-                    rf, ref_stride, x_offset, y_offset, src, src_stride, $width, h, &mut first,
+                    rf, ref_stride, x_offset, y_offset, src, src_stride, $width, h,
                 )
             }
         }

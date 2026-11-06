@@ -1,10 +1,9 @@
 //! WebAssembly SIMD128 prediction kernels: the generic kernels on 8 lanes
 //! (4 for 4-wide blocks). SIMD128 is enabled for the whole build.
 //!
-//! Kernel contract: see the `mc` module docs. Each width has its own kernels
-//! so scratch buffers are sized for that width.
+//! Kernel contract: see the `mc` module docs.
 
-use super::generic::{self, INTERMEDIATE_ROWS};
+use super::generic;
 use super::{HEVC_CHROMA, HEVC_LUMA, McFns};
 use crate::simd::simd128::{I16x4, I16x8};
 
@@ -56,11 +55,8 @@ macro_rules! width_kernels {
             fx: usize,
             fy: usize,
         ) {
-            let mut scratch = [0i16; INTERMEDIATE_ROWS * $width];
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::av1_convolve::<$lanes>(src, ss, dst, ds, $width, h, fx, fy, &mut scratch)
-            }
+            unsafe { generic::av1_convolve::<$lanes>(src, ss, dst, ds, $width, h, fx, fy) }
         }
 
         unsafe fn $hevc_luma(
@@ -72,12 +68,10 @@ macro_rules! width_kernels {
             fx: usize,
             fy: usize,
         ) {
-            let mut scratch = [0i16; INTERMEDIATE_ROWS * $width];
             let (tx, ty) = (&HEVC_LUMA[fx], &HEVC_LUMA[fy]);
+
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::hevc::<$lanes>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy), &mut scratch)
-            }
+            unsafe { generic::hevc::<$lanes, 8>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy)) }
         }
 
         unsafe fn $hevc_chroma(
@@ -89,12 +83,9 @@ macro_rules! width_kernels {
             fx: usize,
             fy: usize,
         ) {
-            let mut scratch = [0i16; INTERMEDIATE_ROWS * $width];
             let (tx, ty) = (&HEVC_CHROMA[fx], &HEVC_CHROMA[fy]);
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::hevc::<$lanes>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy), &mut scratch)
-            }
+            unsafe { generic::hevc::<$lanes, 4>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy)) }
         }
 
         unsafe fn $h264_luma(
@@ -106,11 +97,8 @@ macro_rules! width_kernels {
             fx: usize,
             fy: usize,
         ) {
-            let mut scratch = [0i16; INTERMEDIATE_ROWS * $width];
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::h264_luma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy, &mut scratch)
-            }
+            unsafe { generic::h264_luma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy) }
         }
 
         unsafe fn $h264_chroma(

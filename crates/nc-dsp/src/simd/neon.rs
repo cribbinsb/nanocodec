@@ -19,6 +19,8 @@ use core::arch::aarch64::{
     vtrnq_s32,
 };
 
+use core::mem::MaybeUninit;
+
 use super::{I16Lanes, I32Lanes};
 
 /// Four `i32` lanes.
@@ -132,8 +134,8 @@ impl I32Lanes for I32x4 {
     }
 
     #[inline(always)]
-    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
-        let r: [I32x4; 4] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]));
+    fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
+        let r = [rows[0], rows[1], rows[2], rows[3]];
         // SAFETY: NEON kernels only (module docs).
         let out = unsafe {
             let t01 = vtrnq_s32(r[0].0, r[1].0);
@@ -146,7 +148,10 @@ impl I32Lanes for I32x4 {
             ]
         };
         for (c, &row) in out.iter().enumerate() {
-            Self(row).store(&mut dst[c * dst_stride..]);
+            let dst = &mut dst[c * dst_stride..][..Self::LANES];
+            // SAFETY: `dst` holds 4 values (indexed above); uninitialised
+            // memory may be written.
+            unsafe { vst1q_s32(dst.as_mut_ptr().cast(), row) };
         }
     }
 }

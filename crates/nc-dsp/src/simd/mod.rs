@@ -26,6 +26,8 @@
 //! Prediction and residual kernels have separate, plainly written scalar
 //! references instead.
 
+use core::mem::MaybeUninit;
+
 pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]
@@ -70,9 +72,11 @@ pub(crate) trait I32Lanes: Copy {
     fn load_i16(src: &[i16]) -> Self;
     /// `dst[i] = clamp(dst[i] + lane i, 0, 255)` for the first `LANES` bytes.
     fn add_to_u8(self, dst: &mut [u8]);
-    /// Transpose a `LANES` x `LANES` tile: element (row `r`, column `c`) at
-    /// `src[r * src_stride + c]` goes to `dst[c * dst_stride + r]`.
-    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize);
+    /// Store the `LANES` x `LANES` tile formed by `rows` (`rows.len() ==
+    /// LANES`), transposed: lane `c` of `rows[r]` goes to
+    /// `dst[c * dst_stride + r]`. `dst` may be uninitialised; every element
+    /// of the tile is written.
+    fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize);
 }
 
 /// A vector of `LANES` signed 16-bit lanes (prediction and residual
@@ -109,6 +113,13 @@ pub(crate) trait I16Lanes: Copy {
     fn acc_zero() -> Self::Acc;
     /// `acc + widen(a) * coeff`, per lane.
     fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc;
+    /// `acc + widen(a) * ca + widen(b) * cb`, per lane: two filter taps at
+    /// once. ISAs with a paired multiply-add (x86 `pmaddwd`) override it.
+    #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
+    #[inline(always)]
+    fn acc_mul_add2(acc: Self::Acc, a: Self, ca: i16, b: Self, cb: i16) -> Self::Acc {
+        Self::acc_mul_add(Self::acc_mul_add(acc, a, ca), b, cb)
+    }
     /// `acc + widen(a)`; only the total ([`Self::acc_sum`]) is meaningful.
     fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc;
     /// `acc + widen(a)^2`; only the total ([`Self::acc_sum`]) is meaningful.

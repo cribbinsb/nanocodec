@@ -9,9 +9,9 @@
 use super::{Variance, bilinear_taps};
 use crate::simd::I16Lanes;
 
-/// Rows of first-pass output the sub-pixel variance reads, for any block
-/// height (`h + 1 <= 65`); scratch buffers hold `FIRST_PASS_ROWS * w` values.
-pub(crate) const FIRST_PASS_ROWS: usize = 64 + 1;
+/// Most column chunks of any block: 64 samples in vectors of at least 8
+/// lanes (4-lane vectors only serve 4-wide blocks).
+const MAX_CHUNKS: usize = 8;
 
 /// `src - pred` into `out`.
 ///
@@ -30,10 +30,13 @@ pub(crate) unsafe fn residual<V: I16Lanes>(
     h: usize,
 ) {
     for r in 0..h {
+        let source = &src[r * src_stride..][..w];
+        let prediction = &pred[r * pred_stride..][..w];
+        let difference = &mut out[r * out_stride..][..w];
         for c0 in (0..w).step_by(V::LANES) {
-            let s = V::load_u8(&src[r * src_stride + c0..]);
-            let p = V::load_u8(&pred[r * pred_stride + c0..]);
-            s.sub(p).store(&mut out[r * out_stride + c0..]);
+            V::load_u8(&source[c0..])
+                .sub(V::load_u8(&prediction[c0..]))
+                .store(&mut difference[c0..]);
         }
     }
 }
@@ -81,11 +84,12 @@ pub(crate) unsafe fn variance<V: I16Lanes>(
 ) -> Variance {
     let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
     for r in 0..h {
+        let source = &src[r * src_stride..][..w];
+        let prediction = &pred[r * pred_stride..][..w];
         for c0 in (0..w).step_by(V::LANES) {
-            let d = V::load_u8(&src[r * src_stride + c0..])
-                .sub(V::load_u8(&pred[r * pred_stride + c0..]));
-            sum = V::acc_add(sum, d);
-            sse = V::acc_add_sq(sse, d);
+            let difference = V::load_u8(&source[c0..]).sub(V::load_u8(&prediction[c0..]));
+            sum = V::acc_add(sum, difference);
+            sse = V::acc_add_sq(sse, difference);
         }
     }
     Variance {
@@ -94,8 +98,9 @@ pub(crate) unsafe fn variance<V: I16Lanes>(
     }
 }
 
-/// Variance of `src` against libaom's two-pass bilinear prediction from `rf`,
-/// using `first` (at least `(h + 1) * w` values) as scratch.
+/// Variance of `src` against libaom's two-pass bilinear prediction from
+/// `rf`. Each column of `V::LANES` samples carries its previous first-pass
+/// row in a register, so the two passes need no scratch buffer.
 ///
 /// # Safety
 ///
@@ -110,36 +115,48 @@ pub(crate) unsafe fn sub_pixel_variance<V: I16Lanes>(
     src_stride: usize,
     w: usize,
     h: usize,
-    first: &mut [i16],
 ) -> Variance {
-    let (fx0, fx1) = bilinear_taps(x_offset);
+    let fx = bilinear_taps(x_offset);
     let (fy0, fy1) = bilinear_taps(y_offset);
     let round = V::splat(64);
-    // First pass: h + 1 rows, each output at most 255 * 128 + 64 < 2^15.
-    for r in 0..=h {
-        let row = &rf[r * ref_stride..];
-        for c0 in (0..w).step_by(V::LANES) {
-            let left = V::load_u8(&row[c0..]).mul(V::splat(fx0));
-            let right = V::load_u8(&row[c0 + 1..]).mul(V::splat(fx1));
-            left.add(right)
-                .add(round)
-                .sra(7)
-                .store(&mut first[r * w + c0..]);
-        }
+    let chunks = w / V::LANES;
+    // First-pass output of the previous row, per column chunk.
+    let mut upper = [V::splat(0); MAX_CHUNKS];
+    let top = &rf[..=w];
+    for (i, row) in upper.iter_mut().enumerate().take(chunks) {
+        *row = bilinear_row::<V>(top, i * V::LANES, fx);
     }
     let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
     for r in 0..h {
-        for c0 in (0..w).step_by(V::LANES) {
-            let upper = V::load(&first[r * w + c0..]).mul(V::splat(fy0));
-            let lower = V::load(&first[(r + 1) * w + c0..]).mul(V::splat(fy1));
-            let pred = upper.add(lower).add(round).sra(7);
-            let diff = V::load_u8(&src[r * src_stride + c0..]).sub(pred);
+        // Whole rows of known length, sliced once: the compiler can then
+        // drop the bounds checks of every load inside them.
+        let next = &rf[(r + 1) * ref_stride..][..=w];
+        let source = &src[r * src_stride..][..w];
+        for (i, previous) in upper.iter_mut().enumerate().take(chunks) {
+            let c0 = i * V::LANES;
+            let lower = bilinear_row::<V>(next, c0, fx);
+            let pred = previous
+                .mul(V::splat(fy0))
+                .add(lower.mul(V::splat(fy1)))
+                .add(round)
+                .sra(7);
+            let diff = V::load_u8(&source[c0..]).sub(pred);
             sum = V::acc_add(sum, diff);
             sse = V::acc_add_sq(sse, diff);
+            *previous = lower;
         }
     }
     Variance {
         sse: V::acc_sum(sse) as u32,
         sum: V::acc_sum(sum) as i32,
     }
+}
+
+/// libaom's first (horizontal) bilinear pass on `V::LANES` samples of a
+/// row: at most `255 * 128 + 64 < 2^15`.
+#[inline(always)]
+fn bilinear_row<V: I16Lanes>(row: &[u8], c0: usize, (f0, f1): (i16, i16)) -> V {
+    let left = V::load_u8(&row[c0..]).mul(V::splat(f0));
+    let right = V::load_u8(&row[c0 + 1..]).mul(V::splat(f1));
+    left.add(right).add(V::splat(64)).sra(7)
 }

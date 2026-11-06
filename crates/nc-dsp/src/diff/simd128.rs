@@ -1,10 +1,9 @@
 //! WebAssembly SIMD128 residual and variance kernels: the generic kernels on
 //! 8 lanes (4 for 4-wide blocks). SIMD128 is enabled for the whole build.
 //!
-//! Kernel contract: see the `diff` module docs. Each width has its own
-//! kernels so scratch buffers are sized for that width.
+//! Kernel contract: see the `diff` module docs.
 
-use super::generic::{self, FIRST_PASS_ROWS};
+use super::generic;
 use super::{DiffFns, Variance};
 use crate::simd::simd128::{I16x4, I16x8};
 
@@ -109,11 +108,10 @@ macro_rules! width_kernels {
             src_stride: usize,
             h: usize,
         ) -> Variance {
-            let mut first = [0i16; FIRST_PASS_ROWS * $width];
             // SAFETY: SIMD128 is enabled for the whole build.
             unsafe {
                 generic::sub_pixel_variance::<$lanes>(
-                    rf, ref_stride, x_offset, y_offset, src, src_stride, $width, h, &mut first,
+                    rf, ref_stride, x_offset, y_offset, src, src_stride, $width, h,
                 )
             }
         }

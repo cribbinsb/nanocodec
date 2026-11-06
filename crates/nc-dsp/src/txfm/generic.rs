@@ -1,15 +1,22 @@
 //! 2-D drivers of the AV1 DCTs, generic over [`I32Lanes`]: each 1-D pass
-//! transforms `V::LANES` columns (or rows) at once, with one tile transpose
+//! transforms `V::LANES` columns (or rows) at once, with a tile transpose
 //! between the passes.
 //!
 //! Forward (libaom `fwd_txfm2d`): columns, then rows. With lanes running
-//! along a row, the column pass is lane-parallel as loaded; its output is
-//! transposed so the row pass is too, and the row pass then stores
+//! along a row, the column pass is lane-parallel as loaded; it stores its
+//! output transposed (in registers, `V::LANES`-square tiles at a time) so
+//! the row pass is lane-parallel too, and the row pass then stores
 //! coefficients straight into libaom's column-major layout.
 //!
 //! Inverse (libaom `inv_txfm2d_add_c`): rows, then columns, the mirror image:
-//! column-major coefficients load lane-parallel for the row pass, whose
-//! output is transposed for the column pass, which writes whole output rows.
+//! column-major coefficients load lane-parallel for the row pass, which
+//! stores its output transposed for the column pass, which writes whole
+//! output rows.
+//!
+//! The one buffer between the passes is left uninitialised: zeroing it
+//! (`memset` of up to 4 KiB per call) cost more than the 32x32 butterflies'
+//! own stores. Every element is written by the first pass before the second
+//! pass reads it.
 //!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs): call them from a `#[target_feature]`
@@ -19,6 +26,8 @@
 
 use super::dct;
 use super::{COSPI_12, cospi};
+use core::mem::MaybeUninit;
+
 use crate::simd::I32Lanes;
 
 /// Per-size forward configuration (libaom `fwd_shift_NxN`,
@@ -61,15 +70,13 @@ const INVERSE_COS_BIT: u32 = 12;
 /// (libaom `inv_shift_NxN[1]`).
 const INVERSE_COLUMN_SHIFT: u32 = 4;
 
-/// `dst[c * n + r] = src[r * n + c]` for an `n`x`n` matrix, by
-/// `V::LANES`-square tiles.
+/// Store one pass's `n` output vectors (`lanes[k]`: element `k` of the
+/// `V::LANES` transforms at `first..first + LANES`) transposed into `buf`:
+/// `buf[(first + i) * n + k] = lane i of lanes[k]`.
 #[inline(always)]
-fn transpose<V: I32Lanes>(n: usize, src: &[i32], dst: &mut [i32]) {
-    let l = V::LANES;
-    for r0 in (0..n).step_by(l) {
-        for c0 in (0..n).step_by(l) {
-            V::transpose_tile(&src[r0 * n + c0..], n, &mut dst[c0 * n + r0..], n);
-        }
+fn store_pass<V: I32Lanes>(lanes: &[V], first: usize, n: usize, buf: &mut [MaybeUninit<i32>]) {
+    for k0 in (0..n).step_by(V::LANES) {
+        V::store_transposed(&lanes[k0..k0 + V::LANES], &mut buf[first * n + k0..], n);
     }
 }
 
@@ -91,8 +98,7 @@ macro_rules! dct_2d {
         ) {
             const N: usize = $n;
             let cfg = &$cfg;
-            let mut columns = [0i32; N * N];
-            let mut transposed = [0i32; N * N];
+            let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
             for c0 in (0..N).step_by(V::LANES) {
@@ -100,12 +106,21 @@ macro_rules! dct_2d {
                     *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
                 }
                 dct::$fdct(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
-                for (r, lane) in y.iter().enumerate() {
-                    lane.round_shift(cfg.mid_shift)
-                        .store(&mut columns[r * N + c0..]);
+                for lane in &mut y {
+                    *lane = lane.round_shift(cfg.mid_shift);
                 }
+                // Column c0 + i's outputs become row c0 + i of the buffer.
+                store_pass::<V>(&y, c0, N, &mut buf);
             }
-            transpose::<V>(N, &columns, &mut transposed);
+            // SAFETY: the loop above wrote every element (for each c0, rows
+            // c0..c0 + LANES of the buffer, all N columns), and
+            // `MaybeUninit<i32>` has the layout of `i32`. A view, not a
+            // `transmute` by value, which would copy the buffer.
+            let transposed: &[i32] = {
+                let elements = buf.as_ptr().cast::<i32>();
+                // SAFETY: as stated above.
+                unsafe { core::slice::from_raw_parts(elements, N * N) }
+            };
             for r0 in (0..N).step_by(V::LANES) {
                 for (c, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[c * N + r0..]);
@@ -130,8 +145,7 @@ macro_rules! dct_2d {
             dst_stride: usize,
         ) {
             const N: usize = $n;
-            let mut rows = [0i32; N * N];
-            let mut transposed = [0i32; N * N];
+            let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
             for r0 in (0..N).step_by(V::LANES) {
@@ -139,11 +153,21 @@ macro_rules! dct_2d {
                     *lane = V::load(&coeffs[c * N + r0..]).clamp16();
                 }
                 dct::$idct(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
-                for (c, lane) in y.iter().enumerate() {
-                    lane.round_shift($row_shift).store(&mut rows[c * N + r0..]);
+                for lane in &mut y {
+                    *lane = lane.round_shift($row_shift);
                 }
+                // Row r0 + i's outputs become row r0 + i of the buffer.
+                store_pass::<V>(&y, r0, N, &mut buf);
             }
-            transpose::<V>(N, &rows, &mut transposed);
+            // SAFETY: the loop above wrote every element (for each r0, rows
+            // r0..r0 + LANES of the buffer, all N columns), and
+            // `MaybeUninit<i32>` has the layout of `i32`. A view, not a
+            // `transmute` by value, which would copy the buffer.
+            let transposed: &[i32] = {
+                let elements = buf.as_ptr().cast::<i32>();
+                // SAFETY: as stated above.
+                unsafe { core::slice::from_raw_parts(elements, N * N) }
+            };
             for c0 in (0..N).step_by(V::LANES) {
                 for (r, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[r * N + c0..]).clamp16();

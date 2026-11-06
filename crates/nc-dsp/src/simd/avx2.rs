@@ -8,21 +8,24 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_add_epi16, _mm_add_epi32, _mm_castps_si128, _mm_castsi128_ps,
-    _mm_cvtepi16_epi32, _mm_cvtepu8_epi16, _mm_cvtepu8_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
-    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_max_epi16, _mm_max_epi32, _mm_min_epi16,
-    _mm_min_epi32, _mm_movehl_ps, _mm_mullo_epi16, _mm_mullo_epi32, _mm_packs_epi32,
-    _mm_packus_epi16, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_sll_epi32,
-    _mm_sra_epi16, _mm_sra_epi32, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
-    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    __m128i, __m256i, _mm_add_epi16, _mm_add_epi32, _mm_cvtepi16_epi32, _mm_cvtepu8_epi16,
+    _mm_cvtepu8_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
+    _mm_madd_epi16, _mm_max_epi16, _mm_max_epi32, _mm_min_epi16, _mm_min_epi32, _mm_mullo_epi16,
+    _mm_mullo_epi32, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_setzero_si128, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_storel_epi64,
+    _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
+    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
     _mm256_add_epi16, _mm256_add_epi32, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
     _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
     _mm256_max_epi16, _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32, _mm256_mullo_epi16,
-    _mm256_mullo_epi32, _mm256_permute2x128_si256, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_mullo_epi32, _mm256_packs_epi32, _mm256_permute2x128_si256, _mm256_set1_epi16,
     _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sll_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
-    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_unpackhi_epi32,
-    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_unpackhi_epi16,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
+    _mm256_unpacklo_epi64,
 };
+
+use core::mem::MaybeUninit;
 
 use super::{I16Lanes, I32Lanes};
 
@@ -175,11 +178,14 @@ impl I32Lanes for I32x8 {
     }
 
     #[inline(always)]
-    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
+    fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
         // SAFETY: these types run only inside AVX2 kernels (module docs);
         // slices are indexed before every load and store.
         unsafe {
-            let r: [__m256i; 8] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]).0);
+            let r = [
+                rows[0].0, rows[1].0, rows[2].0, rows[3].0, rows[4].0, rows[5].0, rows[6].0,
+                rows[7].0,
+            ];
             // Stage 1: interleave pairs of rows within 128-bit lanes.
             let a0 = _mm256_unpacklo_epi32(r[0], r[1]);
             let a1 = _mm256_unpackhi_epi32(r[0], r[1]);
@@ -210,7 +216,8 @@ impl I32Lanes for I32x8 {
                 _mm256_permute2x128_si256::<0x31>(b3, b7),
             ];
             for (c, &row) in out.iter().enumerate() {
-                Self(row).store(&mut dst[c * dst_stride..]);
+                let dst = &mut dst[c * dst_stride..][..Self::LANES];
+                _mm256_storeu_si256(dst.as_mut_ptr().cast(), row);
             }
         }
     }
@@ -334,11 +341,11 @@ impl I32Lanes for I32x4 {
     }
 
     #[inline(always)]
-    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
+    fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
         // SAFETY: these types run only inside AVX2 kernels (module docs);
         // slices are indexed before every load and store.
         unsafe {
-            let r: [__m128i; 4] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]).0);
+            let r = [rows[0].0, rows[1].0, rows[2].0, rows[3].0];
             let a0 = _mm_unpacklo_epi32(r[0], r[1]);
             let a1 = _mm_unpackhi_epi32(r[0], r[1]);
             let a2 = _mm_unpacklo_epi32(r[2], r[3]);
@@ -350,7 +357,8 @@ impl I32Lanes for I32x4 {
                 _mm_unpackhi_epi64(a1, a3),
             ];
             for (c, &row) in out.iter().enumerate() {
-                Self(row).store(&mut dst[c * dst_stride..]);
+                let dst = &mut dst[c * dst_stride..][..Self::LANES];
+                _mm_storeu_si128(dst.as_mut_ptr().cast(), row);
             }
         }
     }
@@ -485,15 +493,26 @@ impl I16Lanes for I16x16 {
 
     #[inline(always)]
     fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
-        // SAFETY: these types run only inside AVX2 kernels (module docs);
-        // slices are indexed before every load and store.
+        Self::acc_mul_add2(acc, a, coeff, Self::splat(0), 0)
+    }
+
+    /// `pmaddwd` on `a` and `b` interleaved. The accumulators hold lanes in
+    /// unpack order (`acc[0]`: 0-3 and 8-11, `acc[1]`: 4-7 and 12-15), which
+    /// `packssdw` turns back into lane order.
+    #[inline(always)]
+    fn acc_mul_add2(acc: Self::Acc, a: Self, ca: i16, b: Self, cb: i16) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
-            let c = _mm256_set1_epi32(i32::from(coeff));
-            let lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(a.0));
-            let hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(a.0));
+            let taps = _mm256_set1_epi32(i32::from(ca as u16) | (i32::from(cb) << 16));
             [
-                _mm256_add_epi32(acc[0], _mm256_mullo_epi32(lo, c)),
-                _mm256_add_epi32(acc[1], _mm256_mullo_epi32(hi, c)),
+                _mm256_add_epi32(
+                    acc[0],
+                    _mm256_madd_epi16(_mm256_unpacklo_epi16(a.0, b.0), taps),
+                ),
+                _mm256_add_epi32(
+                    acc[1],
+                    _mm256_madd_epi16(_mm256_unpackhi_epi16(a.0, b.0), taps),
+                ),
             ]
         }
     }
@@ -524,32 +543,19 @@ impl I16Lanes for I16x16 {
 
     #[inline(always)]
     fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
-        // SAFETY: these types run only inside AVX2 kernels (module docs);
-        // slices are indexed before every load and store.
-        unsafe {
-            let dst = &mut dst[..16];
-            let part = |v: __m256i| {
-                _mm_packs_epi32(
-                    round_shift_x4(_mm256_castsi256_si128(v), round, shift),
-                    round_shift_x4(_mm256_extracti128_si256::<1>(v), round, shift),
-                )
-            };
-            let packed = _mm_packus_epi16(part(acc[0]), part(acc[1]));
-            _mm_storeu_si128(dst.as_mut_ptr().cast(), packed);
-        }
+        let words = Self::acc_round_shift_narrow(acc, round, shift);
+        words.store_u8_sat(dst);
     }
 
     #[inline(always)]
     fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
-            let part = |v: __m256i| {
-                _mm_packs_epi32(
-                    round_shift_x4(_mm256_castsi256_si128(v), round, shift),
-                    round_shift_x4(_mm256_extracti128_si256::<1>(v), round, shift),
-                )
-            };
-            Self(_mm256_set_m128i(part(acc[1]), part(acc[0])))
+            let (r, n) = (_mm256_set1_epi32(round), count(shift));
+            let lo = _mm256_sra_epi32(_mm256_add_epi32(acc[0], r), n);
+            let hi = _mm256_sra_epi32(_mm256_add_epi32(acc[1], r), n);
+            // Unpack order in, lane order out (see `acc_mul_add2`).
+            Self(_mm256_packs_epi32(lo, hi))
         }
     }
 
@@ -661,18 +667,19 @@ impl I16Lanes for I16x8 {
 
     #[inline(always)]
     fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
-        // SAFETY: these types run only inside AVX2 kernels (module docs);
-        // slices are indexed before every load and store.
+        Self::acc_mul_add2(acc, a, coeff, Self::splat(0), 0)
+    }
+
+    /// `pmaddwd` on `a` and `b` interleaved (`acc[0]`: lanes 0-3, `acc[1]`:
+    /// lanes 4-7).
+    #[inline(always)]
+    fn acc_mul_add2(acc: Self::Acc, a: Self, ca: i16, b: Self, cb: i16) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
-            let c = _mm_set1_epi32(i32::from(coeff));
-            let lo = _mm_cvtepi16_epi32(a.0);
-            let hi = _mm_cvtepi16_epi32(_mm_castps_si128(_mm_movehl_ps(
-                _mm_castsi128_ps(a.0),
-                _mm_castsi128_ps(a.0),
-            )));
+            let taps = _mm_set1_epi32(i32::from(ca as u16) | (i32::from(cb) << 16));
             [
-                _mm_add_epi32(acc[0], _mm_mullo_epi32(lo, c)),
-                _mm_add_epi32(acc[1], _mm_mullo_epi32(hi, c)),
+                _mm_add_epi32(acc[0], _mm_madd_epi16(_mm_unpacklo_epi16(a.0, b.0), taps)),
+                _mm_add_epi32(acc[1], _mm_madd_epi16(_mm_unpackhi_epi16(a.0, b.0), taps)),
             ]
         }
     }
@@ -834,11 +841,16 @@ impl I16Lanes for I16x4 {
 
     #[inline(always)]
     fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
-        // SAFETY: these types run only inside AVX2 kernels (module docs);
-        // slices are indexed before every load and store.
+        Self::acc_mul_add2(acc, a, coeff, Self::splat(0), 0)
+    }
+
+    /// `pmaddwd` on the low four lanes of `a` and `b` interleaved.
+    #[inline(always)]
+    fn acc_mul_add2(acc: Self::Acc, a: Self, ca: i16, b: Self, cb: i16) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
-            let wide = _mm_cvtepi16_epi32(a.0);
-            _mm_add_epi32(acc, _mm_mullo_epi32(wide, _mm_set1_epi32(i32::from(coeff))))
+            let taps = _mm_set1_epi32(i32::from(ca as u16) | (i32::from(cb) << 16));
+            _mm_add_epi32(acc, _mm_madd_epi16(_mm_unpacklo_epi16(a.0, b.0), taps))
         }
     }
 

@@ -17,6 +17,8 @@ use core::arch::wasm32::{
     v128_store64_lane,
 };
 
+use core::mem::MaybeUninit;
+
 use super::{I16Lanes, I32Lanes};
 
 /// Four `i32` lanes.
@@ -147,8 +149,8 @@ impl I32Lanes for I32x4 {
     }
 
     #[inline(always)]
-    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
-        let r: [v128; 4] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]).0);
+    fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
+        let r = [rows[0].0, rows[1].0, rows[2].0, rows[3].0];
         let t0 = i32x4_shuffle::<0, 4, 1, 5>(r[0], r[1]);
         let t1 = i32x4_shuffle::<2, 6, 3, 7>(r[0], r[1]);
         let t2 = i32x4_shuffle::<0, 4, 1, 5>(r[2], r[3]);
@@ -160,7 +162,10 @@ impl I32Lanes for I32x4 {
             i64x2_shuffle::<1, 3>(t1, t3),
         ];
         for (c, &row) in out.iter().enumerate() {
-            Self(row).store(&mut dst[c * dst_stride..]);
+            let dst = &mut dst[c * dst_stride..][..Self::LANES];
+            // SAFETY: `dst` holds 4 values (indexed above); uninitialised
+            // memory may be written.
+            unsafe { v128_store(dst.as_mut_ptr().cast(), row) };
         }
     }
 }

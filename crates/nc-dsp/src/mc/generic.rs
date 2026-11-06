@@ -17,15 +17,7 @@
 use super::{H264_TAPS, TAP_CENTRE, TAPS, av1_filter, halved};
 use crate::simd::I16Lanes;
 
-/// Rows of horizontally filtered samples the vertical pass reads, per row
-/// of output: the block plus the taps around it. A scratch buffer of
-/// `INTERMEDIATE_ROWS * w` values covers any block height (`h <= 64`).
-pub(crate) const INTERMEDIATE_ROWS: usize = 64 + TAPS - 1;
-
-/// AV1 prediction of a `w`x`h` block from its window (module contract),
-/// using `intermediate` (at least `(h + 7) * w` values) as scratch. Callers
-/// size the scratch per width, so small blocks do not pay for clearing a
-/// 64-wide buffer.
+/// AV1 prediction of a `w`x`h` block from its window (module contract).
 ///
 /// # Safety
 ///
@@ -40,7 +32,6 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
     h: usize,
     frac_x: usize,
     frac_y: usize,
-    intermediate: &mut [i16],
 ) {
     let fx = halved(av1_filter(w, frac_x));
     let fy = halved(av1_filter(h, frac_y));
@@ -55,7 +46,7 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
             for r in 0..h {
                 let row = &src[(r + TAP_CENTRE) * src_stride..];
                 for c0 in (0..w).step_by(V::LANES) {
-                    let sum = horizontal::<V>(row, c0, &fx);
+                    let sum = filter_row::<V>(row, c0, &fx);
                     let first = sum.add(V::splat(2)).sra(2);
                     first
                         .add(V::splat(8))
@@ -78,62 +69,83 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
                 }
             }
         }
-        _ => {
-            for r in 0..h + TAPS - 1 {
-                let row = &src[r * src_stride..];
-                for c0 in (0..w).step_by(V::LANES) {
-                    horizontal::<V>(row, c0, &fx)
-                        .add(V::splat(2))
-                        .sra(2)
-                        .store(&mut intermediate[r * w + c0..]);
-                }
-            }
-            for r in 0..h {
-                for c0 in (0..w).step_by(V::LANES) {
-                    let mut acc = V::acc_zero();
-                    for (t, &tap) in fy.iter().enumerate() {
-                        let im = V::load(&intermediate[(r + t) * w + c0..]);
-                        acc = V::acc_mul_add(acc, im, tap);
-                    }
-                    V::acc_round_shift_store_u8(acc, 512, 10, &mut dst[r * dst_stride + c0..]);
-                }
-            }
-        }
+        _ => separable_2d::<V, TAPS>(
+            src,
+            src_stride,
+            dst,
+            dst_stride,
+            w,
+            h,
+            &fx,
+            &fy,
+            (2, 2),
+            (512, 10),
+        ),
     }
 }
 
-/// Halved-tap horizontal filter sum of `V::LANES` outputs starting at
-/// column `c0` of a window row (fits 16 bits: at most `92 * 255`).
-#[inline(always)]
-fn horizontal<V: I16Lanes>(row: &[u8], c0: usize, taps: &[i16; TAPS]) -> V {
-    let mut sum = V::splat(0);
-    for (t, &tap) in taps.iter().enumerate() {
-        sum = sum.add(V::load_u8(&row[c0 + t..]).mul(V::splat(tap)));
-    }
-    sum
-}
-
-/// HEVC prediction (luma `fL` or chroma `fC`, `taps.len()` = 8 or 4) of a
-/// `w`x`h` block, using `scratch` (at least `(h + taps - 1) * w` values).
+/// Two-pass filter of a `w`x`h` block: horizontal sums rounded by
+/// `first = (round, shift)` (no rounding when `shift` is 0), then the
+/// vertical filter in 32 bits, rounded by `last` and clipped to 8 bits. Each
+/// column of `V::LANES` outputs keeps a rolling window of its last
+/// `fy.len()` horizontally filtered rows in registers, so no scratch buffer
+/// is cleared or written per call.
 ///
-/// # Safety
-///
-/// `V`'s ISA must be available.
+/// `N` (the tap count) is a constant so that the window is a fixed set of
+/// registers and every tap loop unrolls.
 #[inline(always)]
-pub(crate) unsafe fn hevc<V: I16Lanes>(
+fn separable_2d<V: I16Lanes, const N: usize>(
     src: &[u8],
     src_stride: usize,
     dst: &mut [u8],
     dst_stride: usize,
     w: usize,
     h: usize,
-    fx: &[i16],
-    fy: &[i16],
-    (frac_x, frac_y): (usize, usize),
-    scratch: &mut [i16],
+    fx: &[i16; N],
+    fy: &[i16; N],
+    (first_round, first_shift): (i16, u32),
+    (last_round, last_shift): (i32, u32),
 ) {
-    let taps = fx.len();
-    let centre = taps / 2 - 1;
+    let first = (first_round, first_shift);
+    for c0 in (0..w).step_by(V::LANES) {
+        let mut window = [V::splat(0); N];
+        for (t, row) in window.iter_mut().enumerate().take(N - 1) {
+            *row = first_pass::<V>(&src[t * src_stride..], c0, fx, first);
+        }
+        for r in 0..h {
+            let last = &src[(r + N - 1) * src_stride..];
+            window[N - 1] = first_pass::<V>(last, c0, fx, first);
+            let mut acc = V::acc_zero();
+            // Every filter here has an even number of taps (8 or 4).
+            for t in (0..N).step_by(2) {
+                acc = V::acc_mul_add2(acc, window[t], fy[t], window[t + 1], fy[t + 1]);
+            }
+            let out = &mut dst[r * dst_stride + c0..];
+            V::acc_round_shift_store_u8(acc, last_round, last_shift, out);
+            window.copy_within(1.., 0);
+        }
+    }
+}
+
+/// HEVC prediction (luma `fL` or chroma `fC`, `taps.len()` = 8 or 4) of a
+/// `w`x`h` block.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn hevc<V: I16Lanes, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    fx: &[i16; N],
+    fy: &[i16; N],
+    (frac_x, frac_y): (usize, usize),
+) {
+    let centre = N / 2 - 1;
     match (frac_x, frac_y) {
         (0, 0) => {
             for r in 0..h {
@@ -166,23 +178,30 @@ pub(crate) unsafe fn hevc<V: I16Lanes>(
                 }
             }
         }
-        _ => {
-            for r in 0..h + taps - 1 {
-                let row = &src[r * src_stride..];
-                for c0 in (0..w).step_by(V::LANES) {
-                    filter_row::<V>(row, c0, fx).store(&mut scratch[r * w + c0..]);
-                }
-            }
-            for r in 0..h {
-                for c0 in (0..w).step_by(V::LANES) {
-                    let mut acc = V::acc_zero();
-                    for (t, &tap) in fy.iter().enumerate() {
-                        acc = V::acc_mul_add(acc, V::load(&scratch[(r + t) * w + c0..]), tap);
-                    }
-                    V::acc_round_shift_store_u8(acc, 2048, 12, &mut dst[r * dst_stride + c0..]);
-                }
-            }
-        }
+        _ => separable_2d::<V, N>(
+            src,
+            src_stride,
+            dst,
+            dst_stride,
+            w,
+            h,
+            fx,
+            fy,
+            (0, 0),
+            (2048, 12),
+        ),
+    }
+}
+
+/// One horizontally filtered row of `V::LANES` samples, rounded by
+/// `(round, shift)` unless `shift` is 0.
+#[inline(always)]
+fn first_pass<V: I16Lanes>(row: &[u8], c0: usize, taps: &[i16], (round, shift): (i16, u32)) -> V {
+    let sum = filter_row::<V>(row, c0, taps);
+    if shift == 0 {
+        sum
+    } else {
+        sum.add(V::splat(round)).sra(shift)
     }
 }
 
@@ -196,8 +215,9 @@ fn filter_row<V: I16Lanes>(row: &[u8], c0: usize, taps: &[i16]) -> V {
     sum
 }
 
-/// H.264 luma prediction of a `w`x`h` block (window 2 up, 2 left), using
-/// `scratch` (at least `(h + 5) * w` values) for the centre sample `j`.
+/// H.264 luma prediction of a `w`x`h` block (window 2 up, 2 left). The
+/// centre sample `j` filters a rolling window of six unrounded horizontal
+/// sums per column of outputs, kept in registers.
 ///
 /// # Safety
 ///
@@ -212,19 +232,24 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
     h: usize,
     frac_x: usize,
     frac_y: usize,
-    scratch: &mut [i16],
 ) {
     let needs_centre = frac_x == 2 && frac_y != 0 || frac_y == 2 && frac_x != 0;
-    if needs_centre {
-        for r in 0..h + 5 {
-            let row = &src[r * src_stride..];
-            for c0 in (0..w).step_by(V::LANES) {
-                filter_row::<V>(row, c0, &H264_TAPS).store(&mut scratch[r * w + c0..]);
+    for c0 in (0..w).step_by(V::LANES) {
+        let mut sums = [V::splat(0); 6];
+        if needs_centre {
+            for (t, sum) in sums.iter_mut().enumerate().take(5) {
+                *sum = filter_row::<V>(&src[t * src_stride..], c0, &H264_TAPS);
             }
         }
-    }
-    for r in 0..h {
-        for c0 in (0..w).step_by(V::LANES) {
+        for r in 0..h {
+            let j = if needs_centre {
+                sums[5] = filter_row::<V>(&src[(r + 5) * src_stride..], c0, &H264_TAPS);
+                let value = centre::<V>(&sums);
+                sums.copy_within(1..6, 0);
+                value
+            } else {
+                V::splat(0)
+            };
             let at = Window {
                 src,
                 stride: src_stride,
@@ -243,11 +268,11 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
                 (3, 1) => avg(at.b::<V>(0), at.h::<V>(1)),
                 (1, 3) => avg(at.h::<V>(0), at.b::<V>(1)),
                 (3, 3) => avg(at.h::<V>(1), at.b::<V>(1)),
-                (2, 1) => avg(at.b::<V>(0), centre::<V>(scratch, w, r, c0)),
-                (2, 3) => avg(centre::<V>(scratch, w, r, c0), at.b::<V>(1)),
-                (1, 2) => avg(at.h::<V>(0), centre::<V>(scratch, w, r, c0)),
-                (3, 2) => avg(centre::<V>(scratch, w, r, c0), at.h::<V>(1)),
-                _ => centre::<V>(scratch, w, r, c0),
+                (2, 1) => avg(at.b::<V>(0), j),
+                (2, 3) => avg(j, at.b::<V>(1)),
+                (1, 2) => avg(at.h::<V>(0), j),
+                (3, 2) => avg(j, at.h::<V>(1)),
+                _ => j,
             };
             value.store_u8_sat(&mut dst[r * dst_stride + c0..]);
         }
@@ -302,12 +327,12 @@ fn half<V: I16Lanes>(sum: V) -> V {
     sum.add(V::splat(16)).sra(5).clamp_u8()
 }
 
-/// Centre sample `j` from the unrounded horizontal sums in `scratch`.
+/// Centre sample `j` from six unrounded horizontal sums, top to bottom.
 #[inline(always)]
-fn centre<V: I16Lanes>(scratch: &[i16], w: usize, r: usize, c0: usize) -> V {
+fn centre<V: I16Lanes>(sums: &[V; 6]) -> V {
     let mut acc = V::acc_zero();
-    for (t, &tap) in H264_TAPS.iter().enumerate() {
-        acc = V::acc_mul_add(acc, V::load(&scratch[(r + t) * w + c0..]), tap);
+    for t in (0..6).step_by(2) {
+        acc = V::acc_mul_add2(acc, sums[t], H264_TAPS[t], sums[t + 1], H264_TAPS[t + 1]);
     }
     V::acc_round_shift_narrow(acc, 512, 10).clamp_u8()
 }

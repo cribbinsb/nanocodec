@@ -4,6 +4,8 @@
 //! SIMD implementations compute in 32 bits, which gives identical results
 //! within the documented input ranges.
 
+use core::mem::MaybeUninit;
+
 use super::I32Lanes;
 
 impl I32Lanes for i32 {
@@ -58,7 +60,7 @@ impl I32Lanes for i32 {
         dst[0] = (i32::from(dst[0]) + self).clamp(0, 255) as u8;
     }
 
-    fn transpose_tile(src: &[i32], _src_stride: usize, dst: &mut [i32], _dst_stride: usize) {
-        dst[0] = src[0];
+    fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], _dst_stride: usize) {
+        dst[0] = MaybeUninit::new(rows[0]);
     }
 }
