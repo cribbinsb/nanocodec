@@ -1,6 +1,7 @@
 """Quick BD-rate (PSNR-YUV) of a nanocodec build vs anchor points already in
-the main results DB, from our encoder's own reconstruction (bit-exact with
-the decoders, checked by the conformance suite), quick clips, 10 s IP.
+the main results DB, from our encoder's own reconstruction, quick clips,
+10 s IP. Every encoded point passes the harness's two-decoder conformance
+gate, including a bit-exact comparison with that reconstruction.
 
 Both PSNR-YUV and VMAF-NEG come from the same encodes (one run, two tables).
 Cost knobs (environment): FASTBD_FRAMES caps frames per clip (default: whole
@@ -17,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval.bdrate import bd_rate
+from nceval.codecs import Codec
+from nceval.conformance import check_stream
 from nceval.config import find_tool, load_paths
 from nceval.metrics import psnr
 from nceval.yuv import YuvFormat
@@ -67,6 +70,12 @@ def run(args):
                     "--recon", str(rec), *param_args], check=True, env=env, capture_output=True)
     kbps = out.stat().st_size * 8 / 1000 / (frames / c["fps"])
     fmt = YuvFormat(c["width"], c["height"])
+    gate_dir = tmp / f"{name}_{qp}.decode"
+    gate = check_stream(out, Codec(codec), fmt, frames, gate_dir, PATHS, rec)
+    if not gate.passed:
+        raise RuntimeError(f"{name} qp={qp}: conformance failed: {gate.reason}; artifacts: {tmp}")
+    gate.decoded_yuv.unlink()
+    gate_dir.rmdir()
     reference = Path(yuv)
     if frames != c["frames"]:  # metric tools need a reference of the same length
         reference = tmp / f"{name}_{qp}.ref.yuv"
