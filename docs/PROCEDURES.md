@@ -109,6 +109,13 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
 - Studies and anchors live in `~/nanocodec-data/tuning/`, and resume where
   they stopped. Details and results: `docs/handoff/tuning.md`.
 
+## Inspect a stream (standard stats map)
+
+- AV1, any encoder: `python3 -m nceval.streamstats STREAM.ivf --source SRC.yuv --width W --height H [--json frames.json]` (run from `eval/`).
+  - Gives per-frame and per-clip bits by category, area by block size and mode, skip share, transform sizes, MV statistics, qindex and PSNR.
+  - Needs `aom-inspect`, built with `tools/anchors/build_anchors.sh aominspect`.
+- Matched-size comparison against SVT M12: `python3 -I tools/dev/compare_av1_svt.py <nanocodec> <out_dir> clip=svt_qp ...`. See `docs/analysis/av1-vs-svt.md` for an example.
+
 ## Kernels
 
 - **Every SIMD kernel has a scalar reference.** `cargo run --release -p nc-checkasm` checks bit-exactness; `-- --bench` gives timings.

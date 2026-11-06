@@ -16,15 +16,20 @@
 # Usage: build_anchors.sh [--prefix DIR] [--jobs N] [--force] [--fetch-only]
 #                         [tool ...]
 #   tools: python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm
-#          hm vmaf (default: all, in that order)
+#          hm vmaf aominspect (default: all, in that order)
 #   harness = our openh264 driver, built from ../openh264-harness (next to
 #   this script's directory) against the pinned openh264.
+#   aominspect = the pinned libaom built a second time with CONFIG_INSPECTION
+#   and CONFIG_ACCOUNTING, installing only its `inspect` example as
+#   bin/aom-inspect: per-block modes/MVs/tx/qindex/skip and per-symbol bit
+#   accounting for any AV1 stream (eval/nceval/streamstats.py). Kept separate
+#   so the normal libaom library and tools stay a plain release build.
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf)
+readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -246,6 +251,19 @@ build_libaom() {
     cmake_build_install
 }
 
+build_aominspect() {
+    # Inspection and accounting slow the decoder down and change its build,
+    # so only the example binary is installed, never the library.
+    cmake_configure "$SRC" -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTS=OFF \
+        -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=ON -DENABLE_TOOLS=OFF \
+        -DCONFIG_INSPECTION=1 -DCONFIG_ACCOUNTING=1 -DCONFIG_AV1_ENCODER=0 \
+        -DCMAKE_C_FLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+    # (inspect.c passes snprintf the whole buffer size at advancing offsets,
+    # which the distribution's default _FORTIFY_SOURCE aborts on.)
+    run cmake --build "$BLD" -j "$JOBS" --target inspect
+    install -m 755 "$BLD/examples/inspect" "$PREFIX/bin/aom-inspect"
+}
+
 build_dav1d() {
     meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true
 }
@@ -292,6 +310,12 @@ build_tool() {
     local ref=local commit
     case $tool in
         python) commit=none ;;
+        aominspect)
+            # Same pinned source as libaom, built with different options.
+            ref=$LIBAOM_REF
+            commit=$LIBAOM_COMMIT
+            : >"$CURRENT_LOG"
+            fetch_source libaom "$LIBAOM_URL" "$ref" "$commit" ;;
         harness)
             [[ -f $HARNESS_DIR/CMakeLists.txt ]] \
                 || die "harness sources not found at $SCRIPT_DIR/../openh264-harness"
