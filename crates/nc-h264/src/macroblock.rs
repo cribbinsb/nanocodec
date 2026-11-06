@@ -201,47 +201,37 @@ pub fn inter_residual_proven_zero(
     quantizers: &MbQuantizers,
 ) -> ProvenZero {
     let (luma_q, chroma_q) = quantizers.for_kind(ResidualKind::Inter);
-    // The 4x4 SADs of a `size` x `size` block, a row of 8x8 blocks at a
-    // time (one kernel call yields every 4x4 SAD of the row). `None` as
-    // soon as one exceeds `limit`, else the total.
-    let within = |plane: PlaneIndex, pos: (usize, usize), pred: &[u8], size: usize, limit: u32| {
-        let src = source
-            .plane(plane)
-            .region(pos.0 as isize, pos.1 as isize, size, size)
-            .expect("block inside the picture");
-        let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
-        let mut quads = [[0u32; 4]; MB / 8];
-        let quads = &mut quads[..size / 8];
-        let mut total = 0;
-        for by in (0..size).step_by(8) {
-            let s = src.sub_view(0, by, size, 8).expect("row inside the block");
-            let p = pred.sub_view(0, by, size, 8).expect("row inside the block");
-            dsp.sad_quads_8x8_row(&s, &p, quads);
-            for &sad in quads.iter().flatten() {
-                if sad > limit {
-                    return None;
-                }
-                total += sad;
-            }
+    // Luma: every 4x4 SAD of the macroblock in one kernel call; a quadrant
+    // is proven zero when its four 4x4 SADs are within the bound.
+    let luma_limit = luma_q.zero_sad_threshold_4x4();
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(x as isize, y as isize, MB, MB)
+        .expect("block inside the picture");
+    let pred_luma = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the block");
+    let mut luma_quadrants = 0;
+    for (b8, sads) in dsp.sad_quads_16x16(&src, &pred_luma).iter().enumerate() {
+        if sads.iter().all(|&sad| sad <= luma_limit) {
+            luma_quadrants |= 1 << b8;
         }
-        Some(total)
-    };
-    let luma_quadrants = proven_zero_quadrants(
-        dsp,
-        source.plane(PlaneIndex::Y),
-        (x, y),
-        &pred.luma,
-        luma_q.zero_sad_threshold_4x4(),
-    );
+    }
     let luma = luma_quadrants == ALL_QUADRANTS;
+    // Chroma: each 4x4 SAD within the AC bound and the 8x8 SAD within the
+    // DC bound.
     let (ac_limit, dc_limit) = (
         chroma_q.zero_sad_threshold_4x4(),
         chroma_q.zero_sad_threshold_chroma_dc(),
     );
     let chroma = [0, 1].map(|c| {
         let plane = [PlaneIndex::U, PlaneIndex::V][c];
-        within(plane, (x / 2, y / 2), &pred.chroma[c], MB_CHROMA, ac_limit)
-            .is_some_and(|total| total <= dc_limit)
+        let src = source
+            .plane(plane)
+            .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
+            .expect("block inside the picture");
+        let pred = PlaneView::new(&pred.chroma[c], MB_CHROMA, MB_CHROMA, MB_CHROMA)
+            .expect("prediction covers the block");
+        let sads = dsp.sad_quads_8x8(&src, &pred);
+        sads.iter().all(|&sad| sad <= ac_limit) && sads.iter().sum::<u32>() <= dc_limit
     });
     ProvenZero {
         luma,
@@ -252,38 +242,6 @@ pub fn inter_residual_proven_zero(
 
 /// Every luma 8x8 quadrant of a [`ProvenZero`].
 pub const ALL_QUADRANTS: u8 = 0b1111;
-
-/// The luma 8x8 quadrants (bit `b8`, raster) of the macroblock at `pos`
-/// whose four 4x4 residual SADs against `pred` are all within `limit`.
-fn proven_zero_quadrants(
-    dsp: &Dsp,
-    source: &Plane,
-    pos: (usize, usize),
-    pred: &[u8],
-    limit: u32,
-) -> u8 {
-    let src = source
-        .region(pos.0 as isize, pos.1 as isize, MB, MB)
-        .expect("block inside the picture");
-    let pred = PlaneView::new(pred, MB, MB, MB).expect("prediction covers the block");
-    let mut mask = 0;
-    for half in 0..2 {
-        let s = src
-            .sub_view(0, 8 * half, MB, 8)
-            .expect("row inside the block");
-        let p = pred
-            .sub_view(0, 8 * half, MB, 8)
-            .expect("row inside the block");
-        let mut quads = [[0u32; 4]; 2];
-        dsp.sad_quads_8x8_row(&s, &p, &mut quads);
-        for (i, sads) in quads.iter().enumerate() {
-            if sads.iter().all(|&sad| sad <= limit) {
-                mask |= 1 << (2 * half + i);
-            }
-        }
-    }
-    mask
-}
 
 /// How the residual is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

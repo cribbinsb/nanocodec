@@ -350,6 +350,61 @@ impl Dsp {
         }
     }
 
+    /// The 4x4 SADs of a whole 16x16 block, as four 8x8 blocks in raster
+    /// order, each `[top-left, top-right, bottom-left, bottom-right]`: the
+    /// same values as two [`Dsp::sad_quads_8x8_row`] calls, behind one check.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 16x16.
+    #[must_use]
+    pub fn sad_quads_16x16(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [[u32; 4]; 4] {
+        let size = BlockSize::new(16, 16).expect("16x16 is a block size");
+        check_covers(size, src, "source");
+        check_covers(size, rf, "reference");
+        let (src_stride, ref_stride) = (src.stride(), rf.stride());
+        let mut out = [[0u32; 4]; 4];
+        let (top, bottom) = out.split_at_mut(2);
+        // SAFETY: both views cover the 16x16 block (checked above), i.e. two
+        // rows of two 8x8 blocks; the table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_quads_8x8_row)(src.data(), src_stride, rf.data(), ref_stride, top);
+            (self.pixel.sad_quads_8x8_row)(
+                &src.data()[8 * src_stride..],
+                src_stride,
+                &rf.data()[8 * ref_stride..],
+                ref_stride,
+                bottom,
+            );
+        }
+        out
+    }
+
+    /// The four 4x4 SADs of an 8x8 block, `[top-left, top-right,
+    /// bottom-left, bottom-right]`.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8x8.
+    #[must_use]
+    pub fn sad_quads_8x8(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [u32; 4] {
+        check_covers_row(1, src, "source");
+        check_covers_row(1, rf, "reference");
+        let mut out = [[0u32; 4]; 1];
+        // SAFETY: both views cover the 8x8 block (checked above); the table
+        // matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_quads_8x8_row)(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                &mut out,
+            );
+        }
+        out[0]
+    }
+
     /// SADs of the 16x16 block of `src`, over rows 0, 2, ..., 14 only,
     /// against `out.len()` reference blocks at consecutive x positions
     /// starting at `position` inside `reference`: `out[dx]` is the
