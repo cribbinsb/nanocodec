@@ -8,7 +8,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use nc_common::PlaneView;
+use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Isa};
 
 use crate::rng::Rng;
@@ -23,6 +23,8 @@ const SIZES: [(usize, usize); 7] = [
     (64, 64),
     (8, 32),
 ];
+/// Output size of the downscale benchmark (input is twice this).
+const DOWNSCALE_OUT: usize = 32;
 /// Target duration of one measurement.
 const TARGET: Duration = Duration::from_millis(20);
 /// Measurements per kernel; the fastest is reported (least disturbed).
@@ -33,7 +35,8 @@ const STRIDE: usize = 4 * 64 + 32;
 /// One timing.
 #[derive(Debug, Clone)]
 pub struct BenchResult {
-    /// Kernel name (`sad`, `sad_x4`, `satd`).
+    /// Kernel name (`sad`, `sad_x4`, `sad_x4_quarters`, `satd`, `moments`,
+    /// `downscale_2x`).
     pub kernel: &'static str,
     /// Block size.
     pub size: BlockSize,
@@ -73,7 +76,39 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             record("sad", time(|| dsp.sad(size, &s, &refs[0])));
             record("sad_x4", time(|| dsp.sad_x4(size, &s, &refs)[0]));
             record("satd", time(|| dsp.satd(size, &s, &refs[0])));
+            if (w, h) == (16, 16) {
+                record(
+                    "sad_x4_quarters",
+                    time(|| dsp.sad_x4_quarters_16x16(&s, &refs)[0][0]),
+                );
+            }
         }
+        let eight = BlockSize::new(8, 8).expect("8x8 is valid");
+        let block = PlaneView::new(&src, STRIDE, 8, 8).expect("plane covers block");
+        let moments = time(|| dsp.moments_8x8(&block).sum_sq);
+        results.push(BenchResult {
+            kernel: "moments",
+            size: eight,
+            isa,
+            ns_per_call: moments,
+        });
+        // Downscale: `size` is the *output* block (input is twice as large).
+        let out_size = BlockSize::new(DOWNSCALE_OUT, DOWNSCALE_OUT).expect("valid size");
+        let input = PlaneView::new(&src, STRIDE, 2 * DOWNSCALE_OUT, 2 * DOWNSCALE_OUT)
+            .expect("plane covers input");
+        let mut out = vec![0u8; DOWNSCALE_OUT * DOWNSCALE_OUT];
+        let downscale = time(|| {
+            let mut view = PlaneViewMut::new(&mut out, DOWNSCALE_OUT, DOWNSCALE_OUT, DOWNSCALE_OUT)
+                .expect("buffer fits");
+            dsp.downscale_2x(&input, &mut view);
+            u32::from(out[0])
+        });
+        results.push(BenchResult {
+            kernel: "downscale_2x",
+            size: out_size,
+            isa,
+            ns_per_call: downscale,
+        });
     }
     results
 }

@@ -130,6 +130,14 @@ impl<'a> PlaneViewMut<'a> {
         self.stride
     }
 
+    /// The underlying data, starting at the view's top-left sample. It covers
+    /// at least `(height - 1) * stride + width` bytes; bytes between rows
+    /// belong to the view's owner and must not be changed.
+    #[must_use]
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        self.data
+    }
+
     /// A read-only view of the same window.
     #[must_use]
     pub fn as_view(&self) -> PlaneView<'_> {

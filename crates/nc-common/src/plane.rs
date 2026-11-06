@@ -127,6 +127,22 @@ impl Plane {
             .expect("the visible area is always inside the plane")
     }
 
+    /// The whole padded area as one view: `width + 2 * border_x` by
+    /// `height + 2 * border_y` samples, with visible sample (0, 0) at
+    /// (`border_x`, `border_y`). Motion searches index candidate blocks in
+    /// this view directly instead of creating one view per candidate.
+    #[must_use]
+    pub fn padded_view(&self) -> PlaneView<'_> {
+        let (width, height) = (self.width + 2 * self.pad_x, self.height + 2 * self.pad_y);
+        self.region(
+            -(self.pad_x as isize),
+            -(self.pad_y as isize),
+            width,
+            height,
+        )
+        .expect("the padded area is the whole plane")
+    }
+
     /// The `width` x `height` window whose top-left sample is at (`x`, `y`)
     /// in visible coordinates. Negative and past-the-edge coordinates reach
     /// into the border. `None` if the window leaves the padded area.

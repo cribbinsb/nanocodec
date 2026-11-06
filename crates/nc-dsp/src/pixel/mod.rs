@@ -6,6 +6,10 @@
 //! - **SAD x4:** the SAD of one source block against four candidate
 //!   positions in the same reference plane. Motion search evaluates
 //!   candidates in groups, so loading the source once pays.
+//! - **SAD x4 quarters (16x16):** like SAD x4, but each candidate's SAD is
+//!   reported per 8x8 quarter (top-left, top-right, bottom-left,
+//!   bottom-right). A 16x16 motion search then knows, for free, how well
+//!   every vector it tried fits each 8x8 child.
 //! - **SATD:** sum of absolute Hadamard-transformed differences, a cheap
 //!   estimate of coded residual cost. Computed on 8x8 tiles when both block
 //!   edges are at least 8, otherwise on 4x4 tiles. Tile sums are normalised
@@ -52,6 +56,11 @@ pub(crate) type SadX4Fn = unsafe fn(
     h: usize,
 ) -> [u32; 4];
 
+/// Per-quarter SADs of one 16x16 source block against four references
+/// sharing one stride: `result[candidate][quarter]`.
+pub(crate) type SadX4QuartersFn =
+    unsafe fn(src: &[u8], src_stride: usize, refs: [&[u8]; 4], ref_stride: usize) -> [[u32; 4]; 4];
+
 /// SATD over a `w` x `h` block, tiled by the kernel's transform size.
 pub(crate) type SatdFn = unsafe fn(
     src: &[u8],
@@ -69,6 +78,7 @@ pub(crate) struct PixelFns {
     pub sad: [SadFn; 5],
     /// Indexed by width class (4, 8, 16, 32, 64).
     pub sad_x4: [SadX4Fn; 5],
+    pub sad_x4_quarters_16x16: SadX4QuartersFn,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
 }

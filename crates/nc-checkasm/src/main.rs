@@ -94,7 +94,7 @@ fn run_checks(options: &Options) -> ExitCode {
 
 fn print_bench(results: &[BenchResult]) {
     println!(
-        "{:<8} {:>6} {:<8} {:>10} {:>9}",
+        "{:<16} {:>6} {:<8} {:>10} {:>9}",
         "kernel", "size", "isa", "ns/call", "vs scalar"
     );
     for r in results {
@@ -103,7 +103,7 @@ fn print_bench(results: &[BenchResult]) {
             .find(|s| s.isa == Isa::Scalar && s.kernel == r.kernel && s.size == r.size)
             .map_or(f64::NAN, |s| s.ns_per_call);
         println!(
-            "{:<8} {:>6} {:<8} {:>10.2} {:>8.1}x",
+            "{:<16} {:>6} {:<8} {:>10.2} {:>8.1}x",
             r.kernel,
             format!("{}x{}", r.size.width(), r.size.height()),
             r.isa,

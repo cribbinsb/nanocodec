@@ -17,12 +17,13 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<32>,
             sad_x4::<64>,
         ],
+        sad_x4_quarters_16x16,
         satd_4x4: satd_tiled::<4>,
         satd_8x8: satd_tiled::<8>,
     }
 }
 
-fn sad<const W: usize>(
+pub(crate) fn sad<const W: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -49,6 +50,25 @@ fn sad_x4<const W: usize>(
     h: usize,
 ) -> [u32; 4] {
     refs.map(|rf| sad::<W>(src, src_stride, rf, ref_stride, h))
+}
+
+fn sad_x4_quarters_16x16(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+) -> [[u32; 4]; 4] {
+    refs.map(|rf| {
+        [(0, 0), (8, 0), (0, 8), (8, 8)].map(|(x, y)| {
+            sad::<8>(
+                &src[y * src_stride + x..],
+                src_stride,
+                &rf[y * ref_stride + x..],
+                ref_stride,
+                8,
+            )
+        })
+    })
 }
 
 /// SATD of a `w` x `h` block as a sum of `T` x `T` tiles (`T` is 4 or 8).

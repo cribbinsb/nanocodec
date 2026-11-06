@@ -18,7 +18,8 @@ layer 0   nc-common                               pictures, views, YUV I/O, erro
 A crate depends only on crates in lower layers. `tools/ci/check_layering.py`
 enforces this, so the shared engine can never reach into a codec, and
 codecs never depend on each other. Crates are created when they get real
-code: today the workspace has `nc-common`, `nc-dsp` and `nc-checkasm`.
+code: today the workspace has `nc-common`, `nc-dsp`, `nc-analysis` and
+`nc-checkasm`.
 
 `unsafe` is allowed only in `nc-dsp` kernel modules (and later in the C ABI
 of `nc-capi`). Every other crate has `#![forbid(unsafe_code)]`.
@@ -42,7 +43,10 @@ of `nc-capi`). Every other crate has `#![forbid(unsafe_code)]`.
   - Code holding a view can rely on that. This is the invariant SIMD kernels
     build on.
   - `Plane::region(x, y, w, h)` takes signed coordinates, so a view can
-    reach into the border.
+    reach into the border. `Plane::padded_view()` is the whole padded area
+    as one view; motion searches address candidates inside it by position
+    (see `Dsp::sad_x4_at`) instead of building a view per candidate, which
+    profiling showed cost more than the SAD itself.
 - `yuv::{read_frame, write_frame}` read and write packed I420, the format of
   all evaluation clips and decoder output.
 
@@ -51,10 +55,14 @@ of `nc-capi`). Every other crate has `#![forbid(unsafe_code)]`.
 ```
 Dsp (per encoder/decoder instance, Copy)
  ├─ isa: Isa                        Scalar | Avx2 | Neon | Simd128
- └─ pixel: PixelFns                 function pointers, one table per ISA
-      sad[width class]              4, 8, 16, 32, 64
-      sad_x4[width class]
-      satd_4x4, satd_8x8            tiled over the block
+ ├─ pixel: PixelFns                 difference kernels, one table per ISA
+ │    sad[width class]              4, 8, 16, 32, 64
+ │    sad_x4[width class]           one source vs four candidates
+ │    sad_x4_quarters_16x16         sad_x4 reported per 8x8 quarter
+ │    satd_4x4, satd_8x8            tiled over the block
+ └─ sample: SampleFns               single-plane kernels
+      moments_8x8                   sum and sum of squares
+      downscale_2x                  2x2 box mean, for the pyramid
 ```
 
 - **Selection.**
@@ -65,7 +73,9 @@ Dsp (per encoder/decoder instance, Copy)
     SIMD128 exactly when built with `-C target-feature=+simd128`.
   - There is no global state.
 - **Safe API.** `Dsp::sad/sad_x4/satd(size, &PlaneView, ...)` check the
-  views against the `BlockSize`, then call the kernel.
+  views against the `BlockSize`, then call the kernel. The `*_at`
+  variants take candidate positions inside one reference view and check
+  each with two comparisons.
 - **Soundness argument**, written down once in `dispatch.rs`:
   1. Tables are only built for supported ISAs.
   2. Every call validates views first.
@@ -74,8 +84,8 @@ Dsp (per encoder/decoder instance, Copy)
   1. the slices cover the block;
   2. the block edges are valid;
   3. the CPU supports the ISA.
-- **Per-ISA modules** (`pixel/{scalar,avx2,neon,simd128}.rs`) contain
-  kernels only.
+- **Per-ISA modules** (`pixel/` and `sample/`, each with
+  `{scalar,avx2,neon,simd128}.rs`) contain kernels only.
   - SIMD functions carry `#[target_feature(enable = ...)]`, so arithmetic
     intrinsics are safe calls.
   - `unsafe` blocks surround only the loads, each with a `// SAFETY:`
@@ -86,6 +96,10 @@ Dsp (per encoder/decoder instance, Copy)
   results to `pixel::scalar`. Results that differ only in ordering, like
   Hadamard butterfly order, are fine as long as the final value is
   identical.
+- **Measured exceptions.** A table entry may point at the scalar kernel when
+  that is faster on an ISA (wasm32 4x4 SAD: the compiler already vectorises
+  the scalar version). The choice is explicit in that ISA's table, with the
+  measurement in a comment.
 
 ### SATD definition
 
@@ -100,12 +114,36 @@ difference block.
   on x86, and `uzp1/uzp2` or even/odd shuffles on NEON/WASM, giving the same
   lane order. Together they form the full transform with no transpose.
 
+## Source analysis (`nc-analysis`)
+
+Everything computed from input pictures alone, per frame, by `Analyzer`:
+
+```
+ingest      copy into padded internal frames (border = search reach + 64)
+pyramid     1/2, 1/4, 1/8 luma (2x2 box means)
+pre         per 8x8: mean, variance, SAD vs previous source; static flag;
+            noise estimate (flattest blocks)
+seed        1/8 res, 16x16 blocks: exhaustive +-8 window (= +-64 luma)
+coarse      1/4 res, 8x8 blocks: candidates + diamond
+global      translation + zoom least-squares fit to the coarse field
+full res    16x16 EPZS search (candidates + diamond), tracking per-8x8
+            quarter bests; 8x8 inherits, searching only at motion boundaries
+aggregate   32x32 / 64x64 whole vs split SADs from the 16x16 field
+```
+
+- Static blocks (pre-analysis) skip every full-resolution search.
+- All thresholds are named constants marked provisional; they are tuned
+  against the evaluation harness, not guessed twice.
+- Stage timing goes through the `StageTimer` trait: the library never reads
+  a clock (wasm32 has none). `examples/analyze.rs` prints ms/frame per stage
+  for a raw I420 clip.
+
 ## Adding a kernel
 
-1. **Signature.** Add the kernel type to `pixel/mod.rs`, with its contract
-   in the module docs if it differs from the existing one, and a field in
-   `PixelFns`.
-2. **Scalar reference.** Implement it in `pixel/scalar.rs`. Make it obvious
+1. **Signature.** Add the kernel type to `pixel/mod.rs` (difference
+   kernels) or `sample/mod.rs` (single-plane kernels), with its contract in
+   the module docs if it differs, and a field in the function table.
+2. **Scalar reference.** Implement it in the module's `scalar.rs`. Make it obvious
    rather than fast, and add unit tests against hand-computed values.
 3. **SIMD versions.** Implement it in each SIMD module and register it in
    that module's `pixel_fns()`.

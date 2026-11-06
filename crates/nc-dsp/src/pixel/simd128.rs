@@ -26,7 +26,17 @@ use super::{PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 /// The SIMD128 kernel table (SIMD128 is a compile-time feature).
 pub(crate) fn pixel_fns() -> PixelFns {
     PixelFns {
-        sad: [sad::<4>, sad::<8>, sad::<16>, sad::<32>, sad::<64>],
+        // 4x4 SAD uses the scalar kernel: with +simd128 the compiler already
+        // vectorises it, and it measured 12.5 ns vs 16.3 ns for the explicit
+        // SIMD128 version (node 22, Ryzen 5950X). The explicit version stays
+        // in use for the 4-wide SAD x4 (on par) and every wider block.
+        sad: [
+            super::scalar::sad::<4>,
+            sad::<8>,
+            sad::<16>,
+            sad::<32>,
+            sad::<64>,
+        ],
         sad_x4: [
             sad_x4::<4>,
             sad_x4::<8>,
@@ -34,6 +44,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<32>,
             sad_x4::<64>,
         ],
+        sad_x4_quarters_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     }
@@ -189,6 +200,52 @@ fn sum_u32_lanes(v: v128) -> u32 {
         + u32x4_extract_lane::<1>(v)
         + u32x4_extract_lane::<2>(v)
         + u32x4_extract_lane::<3>(v)
+}
+
+/// Per-quarter SADs of a 16x16 block against four candidates. The widened
+/// absolute differences of a 16-byte row leave the left 8 bytes' pair sums
+/// in u16 lanes 0..4 and the right 8 bytes' in lanes 4..8; each half of the
+/// block (8 rows) accumulates separately: at most 8 * 510 = 4080 per lane.
+#[target_feature(enable = "simd128")]
+unsafe fn sad_x4_quarters_16x16(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+) -> [[u32; 4]; 4] {
+    let mut acc = [[u16x8_splat(0); 2]; 4];
+    for y in 0..16 {
+        // SAFETY: row y (16 bytes) is inside the 16x16 block.
+        let a = unsafe { v128_load(src.as_ptr().add(y * src_stride).cast()) };
+        for (halves, rf) in acc.iter_mut().zip(refs) {
+            // SAFETY: as above, for each candidate.
+            let b = unsafe { v128_load(rf.as_ptr().add(y * ref_stride).cast()) };
+            halves[y / 8] = u16x8_add(halves[y / 8], abs_diff_widened(a, b));
+        }
+    }
+    // Closures do not inherit target features, so no `map` here.
+    [
+        quarter_sums(acc[0]),
+        quarter_sums(acc[1]),
+        quarter_sums(acc[2]),
+        quarter_sums(acc[3]),
+    ]
+}
+
+/// [top-left, top-right, bottom-left, bottom-right] from the two
+/// half-block accumulators of [`sad_x4_quarters_16x16`].
+#[target_feature(enable = "simd128")]
+#[inline]
+fn quarter_sums(halves: [v128; 2]) -> [u32; 4] {
+    // Lanes of the u32 view: [left, left, right, right] pair sums.
+    let top = u32x4_extadd_pairwise_u16x8(halves[0]);
+    let bottom = u32x4_extadd_pairwise_u16x8(halves[1]);
+    [
+        u32x4_extract_lane::<0>(top) + u32x4_extract_lane::<1>(top),
+        u32x4_extract_lane::<2>(top) + u32x4_extract_lane::<3>(top),
+        u32x4_extract_lane::<0>(bottom) + u32x4_extract_lane::<1>(bottom),
+        u32x4_extract_lane::<2>(bottom) + u32x4_extract_lane::<3>(bottom),
+    ]
 }
 
 // ----------------------------------------------------------------- SATD ----

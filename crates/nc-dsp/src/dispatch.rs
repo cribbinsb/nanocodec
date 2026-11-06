@@ -10,11 +10,12 @@
 
 #![allow(unsafe_code)]
 
-use nc_common::PlaneView;
+use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::block::BlockSize;
 use crate::cpu::Isa;
 use crate::pixel::{self, PixelFns};
+use crate::sample::{self, Moments, SampleFns};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or
 /// decoder instance.
@@ -22,6 +23,7 @@ use crate::pixel::{self, PixelFns};
 pub struct Dsp {
     isa: Isa,
     pixel: PixelFns,
+    sample: SampleFns,
 }
 
 impl Default for Dsp {
@@ -43,19 +45,19 @@ impl Dsp {
         if !isa.is_supported() {
             return None;
         }
-        let pixel = match isa {
-            Isa::Scalar => pixel::scalar::pixel_fns(),
+        let (pixel, sample) = match isa {
+            Isa::Scalar => (pixel::scalar::pixel_fns(), sample::scalar::sample_fns()),
             #[cfg(target_arch = "x86_64")]
             // SAFETY: AVX2 support was checked just above.
-            Isa::Avx2 => unsafe { pixel::avx2::pixel_fns() },
+            Isa::Avx2 => unsafe { (pixel::avx2::pixel_fns(), sample::avx2::sample_fns()) },
             #[cfg(target_arch = "aarch64")]
-            Isa::Neon => pixel::neon::pixel_fns(),
+            Isa::Neon => (pixel::neon::pixel_fns(), sample::neon::sample_fns()),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => pixel::simd128::pixel_fns(),
+            Isa::Simd128 => (pixel::simd128::pixel_fns(), sample::simd128::sample_fns()),
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        Some(Self { isa, pixel })
+        Some(Self { isa, pixel, sample })
     }
 
     /// The ISA these kernels use.
@@ -126,6 +128,94 @@ impl Dsp {
         }
     }
 
+    /// [`Dsp::sad_x4`] with the four candidates given as top-left positions
+    /// (`x`, `y`) inside one `reference` view, the form motion searches use:
+    /// checking a position is two comparisons, much cheaper than building a
+    /// view per candidate.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than `size` or a candidate block leaves `reference`.
+    #[must_use]
+    pub fn sad_x4_at(
+        &self,
+        size: BlockSize,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        positions: [(usize, usize); 4],
+    ) -> [u32; 4] {
+        check_covers(size, src, "source");
+        let refs = candidate_slices(size, reference, positions);
+        let kernel = self.pixel.sad_x4[size.width_class()];
+        // SAFETY: the source view covers the block and every candidate slice
+        // covers its block at the reference stride (checked above and in
+        // `candidate_slices`); the table matches a supported ISA.
+        unsafe {
+            kernel(
+                src.data(),
+                src.stride(),
+                refs,
+                reference.stride(),
+                size.height(),
+            )
+        }
+    }
+
+    /// [`Dsp::sad_x4_quarters_16x16`] with candidates given as positions
+    /// inside one `reference` view (see [`Dsp::sad_x4_at`]).
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 16x16 or a candidate block leaves `reference`.
+    #[must_use]
+    pub fn sad_x4_quarters_16x16_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        positions: [(usize, usize); 4],
+    ) -> [[u32; 4]; 4] {
+        let size = BlockSize::new(16, 16).expect("16x16 is valid");
+        check_covers(size, src, "source");
+        let refs = candidate_slices(size, reference, positions);
+        // SAFETY: as for `sad_x4_at`.
+        unsafe {
+            (self.pixel.sad_x4_quarters_16x16)(src.data(), src.stride(), refs, reference.stride())
+        }
+    }
+
+    /// Per-quarter SADs of the top-left 16x16 block of `src` against four
+    /// candidates sharing a stride: `result[candidate][quarter]`, quarters
+    /// in the order top-left, top-right, bottom-left, bottom-right. Each
+    /// candidate's quarters sum to its 16x16 SAD.
+    ///
+    /// # Panics
+    ///
+    /// If any view is smaller than 16x16, or the candidates' strides differ.
+    #[must_use]
+    pub fn sad_x4_quarters_16x16(
+        &self,
+        src: &PlaneView<'_>,
+        refs: &[PlaneView<'_>; 4],
+    ) -> [[u32; 4]; 4] {
+        let size = BlockSize::new(16, 16).expect("16x16 is valid");
+        check_covers(size, src, "source");
+        let ref_stride = refs[0].stride();
+        for rf in refs {
+            check_covers(size, rf, "reference");
+            assert_eq!(
+                rf.stride(),
+                ref_stride,
+                "sad_x4 candidates must share a stride"
+            );
+        }
+        let ref_data = refs.map(|rf| rf.data());
+        // SAFETY: all views cover the block and share `ref_stride` (checked
+        // above); the table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_x4_quarters_16x16)(src.data(), src.stride(), ref_data, ref_stride)
+        }
+    }
+
     /// Sum of absolute Hadamard-transformed differences (see the `pixel`
     /// module docs for tiling and normalisation).
     ///
@@ -146,6 +236,72 @@ impl Dsp {
         // matches a supported ISA (checked in `with_isa`).
         unsafe { kernel(src.data(), src.stride(), rf.data(), rf.stride(), w, h) }
     }
+}
+
+impl Dsp {
+    /// Sum and sum of squares of the top-left 8x8 block of `src`.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 8x8.
+    #[must_use]
+    pub fn moments_8x8(&self, src: &PlaneView<'_>) -> Moments {
+        assert!(
+            src.width() >= 8 && src.height() >= 8,
+            "moments_8x8 needs an 8x8 view, got {}x{}",
+            src.width(),
+            src.height()
+        );
+        // SAFETY: the view covers the 8x8 block (checked above) and the
+        // table matches a supported ISA (checked in `with_isa`).
+        unsafe { (self.sample.moments_8x8)(src.data(), src.stride()) }
+    }
+
+    /// Fill all of `dst` with the 2x downscale of the top-left
+    /// `2 * dst.width()` x `2 * dst.height()` region of `src`: each output is
+    /// the rounded mean of a 2x2 box.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than twice `dst` in either dimension.
+    pub fn downscale_2x(&self, src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
+        let (w, h) = (dst.width(), dst.height());
+        assert!(
+            src.width() >= 2 * w && src.height() >= 2 * h,
+            "downscale_2x source {}x{} is smaller than twice the {w}x{h} destination",
+            src.width(),
+            src.height()
+        );
+        if w == 0 || h == 0 {
+            return;
+        }
+        let dst_stride = dst.stride();
+        // SAFETY: the views cover the source and destination regions
+        // (checked above and by the view constructors) and the table matches
+        // a supported ISA.
+        unsafe {
+            (self.sample.downscale_2x)(src.data(), src.stride(), dst.data_mut(), dst_stride, w, h);
+        }
+    }
+}
+
+/// The data of four `size` blocks at `positions` inside `reference`, each
+/// slice covering its block at the reference stride.
+fn candidate_slices<'a>(
+    size: BlockSize,
+    reference: &PlaneView<'a>,
+    positions: [(usize, usize); 4],
+) -> [&'a [u8]; 4] {
+    let data = reference.data();
+    positions.map(|(x, y)| {
+        assert!(
+            x + size.width() <= reference.width() && y + size.height() <= reference.height(),
+            "candidate block at ({x}, {y}) leaves the {}x{} reference",
+            reference.width(),
+            reference.height()
+        );
+        &data[y * reference.stride() + x..]
+    })
 }
 
 fn check_covers(size: BlockSize, view: &PlaneView<'_>, what: &str) {

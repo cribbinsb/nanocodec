@@ -1,7 +1,7 @@
-//! Pixel kernels with runtime-selected SIMD implementations.
+//! Pixel and sample kernels with runtime-selected SIMD implementations.
 //!
 //! This is the only crate (besides the C ABI) allowed to use `unsafe`, and it
-//! is confined to the per-ISA kernel modules under [`pixel`] plus the
+//! is confined to the per-ISA kernel modules under `pixel` and `sample` plus the
 //! dispatch calls in [`Dsp`]. Everything is exposed through safe methods on
 //! [`Dsp`] that take [`PlaneView`](nc_common::PlaneView)s.
 //!
@@ -19,7 +19,9 @@ mod block;
 mod cpu;
 mod dispatch;
 mod pixel;
+mod sample;
 
 pub use block::BlockSize;
 pub use cpu::Isa;
 pub use dispatch::Dsp;
+pub use sample::Moments;

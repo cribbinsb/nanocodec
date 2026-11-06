@@ -1,0 +1,141 @@
+//! End-to-end checks of the analysis pipeline on synthetic sequences whose
+//! true motion is known exactly.
+
+use nc_analysis::{Analyzer, FrameAnalysis, Mv};
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
+
+const WIDTH: usize = 640;
+const HEIGHT: usize = 360;
+
+/// A picture whose luma at (x, y) is `f(x, y)` and whose chroma is flat.
+fn picture(f: impl Fn(f64, f64) -> f64) -> Picture {
+    let mut p = Picture::new(WIDTH, HEIGHT, 0).unwrap();
+    let mut luma = p.plane_mut(PlaneIndex::Y).view_mut();
+    for y in 0..HEIGHT {
+        for (x, s) in luma.row_mut(y).iter_mut().enumerate() {
+            *s = f(x as f64, y as f64).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        p.plane_mut(plane).view_mut().fill(128);
+    }
+    p
+}
+
+/// Deterministic white noise on integer positions.
+fn noise(x: f64, y: f64) -> f64 {
+    let (x, y) = (x as i64 as u64, y as i64 as u64);
+    let mut h = x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ y.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    (h % 256) as f64
+}
+
+/// Natural-image-like texture: low-frequency structure (which the coarse,
+/// quarter-resolution search can follow) plus fine detail (which makes the
+/// full-resolution match unique).
+fn detailed(x: f64, y: f64) -> f64 {
+    0.7 * smooth(x, y) + 0.3 * noise(x, y)
+}
+
+/// Smooth, non-repeating texture that survives sub-sample resampling.
+fn smooth(x: f64, y: f64) -> f64 {
+    128.0
+        + 40.0 * (0.131 * x + 0.071 * y).sin()
+        + 30.0 * (0.053 * x - 0.113 * y + 1.0).sin()
+        + 25.0 * (0.217 * x + 0.171 * y + 2.0).sin()
+        + 15.0 * (0.019 * x + 0.029 * y + 0.5).sin()
+}
+
+fn analyze_pair(first: &Picture, second: &Picture) -> FrameAnalysis {
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    analyzer.analyze(first);
+    analyzer.analyze(second).clone()
+}
+
+/// Fraction of interior 8x8 blocks (whose match lies inside the picture)
+/// with exactly `expected` as vector and a perfect match.
+fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
+    let fine = &analysis.motion.as_ref().unwrap().fine;
+    let (mut interior, mut exact) = (0, 0);
+    for (col, row) in fine.positions() {
+        let (x, y) = ((col * 8) as i64, (row * 8) as i64);
+        let (rx, ry) = (x + i64::from(expected.x), y + i64::from(expected.y));
+        let inside = rx >= 0 && ry >= 0 && rx + 8 <= WIDTH as i64 && ry + 8 <= HEIGHT as i64;
+        if !inside {
+            continue;
+        }
+        interior += 1;
+        let b = fine.get(col, row);
+        if b.mv == expected && b.sad == 0 {
+            exact += 1;
+        }
+    }
+    f64::from(exact) / f64::from(interior)
+}
+
+#[test]
+fn finds_exact_integer_translations() {
+    // Small (fine level alone), medium and large (need the seed and coarse
+    // levels; the seed window reaches 64 luma samples from a standing start).
+    for (dx, dy) in [(5, -3), (37, 12), (-60, 30)] {
+        let first = picture(detailed);
+        let second = picture(|x, y| detailed(x + f64::from(dx), y + f64::from(dy)));
+        let analysis = analyze_pair(&first, &second);
+        let fraction = exact_fraction(&analysis, Mv::new(dx, dy));
+        assert!(
+            fraction > 0.99,
+            "translation ({dx}, {dy}): only {fraction:.3} exact"
+        );
+    }
+}
+
+#[test]
+fn static_sequence_is_static_with_zero_motion() {
+    let frame = picture(smooth);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    for i in 0..3 {
+        let a = analyzer.analyze(&frame);
+        if i == 0 {
+            assert!(a.motion.is_none());
+            continue;
+        }
+        assert!((a.pre.static_fraction - 1.0).abs() < f32::EPSILON);
+        let motion = a.motion.as_ref().unwrap();
+        assert!(
+            motion
+                .fine
+                .cells()
+                .iter()
+                .all(|b| b.mv == Mv::ZERO && b.sad == 0)
+        );
+        assert!(motion.scene_cut_score < f32::EPSILON);
+    }
+}
+
+#[test]
+fn global_motion_recovers_a_pan() {
+    let (tx, ty) = (-20.0, 8.0);
+    let first = picture(smooth);
+    let second = picture(|x, y| smooth(x + tx, y + ty));
+    let global = analyze_pair(&first, &second).motion.unwrap().global;
+    assert!((f64::from(global.tx) - tx).abs() < 1.0, "{global:?}");
+    assert!((f64::from(global.ty) - ty).abs() < 1.0, "{global:?}");
+    assert!(global.zoom.abs() < 0.005, "{global:?}");
+    assert!(global.inlier_fraction > 0.5, "{global:?}");
+}
+
+#[test]
+fn global_motion_recovers_pan_and_zoom() {
+    let (tx, ty, zoom) = (6.0, -4.0, 0.03);
+    let (cx, cy) = (WIDTH as f64 / 2.0, HEIGHT as f64 / 2.0);
+    let first = picture(smooth);
+    let second = picture(|x, y| smooth(x + tx + zoom * (x - cx), y + ty + zoom * (y - cy)));
+    let global = analyze_pair(&first, &second).motion.unwrap().global;
+    assert!((f64::from(global.tx) - tx).abs() < 1.0, "{global:?}");
+    assert!((f64::from(global.ty) - ty).abs() < 1.0, "{global:?}");
+    assert!((f64::from(global.zoom) - zoom).abs() < 0.005, "{global:?}");
+    assert!(global.inlier_fraction > 0.5, "{global:?}");
+}

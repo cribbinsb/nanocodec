@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "nc-analysis"
+version = "0.1.0"
+dependencies = [
+ "nc-common",
+ "nc-dsp",
+]
+
+[[package]]
 name = "nc-checkasm"
 version = "0.1.0"
 dependencies = [

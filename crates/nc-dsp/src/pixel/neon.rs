@@ -1,8 +1,8 @@
 //! NEON pixel kernels (`AArch64`, where Advanced SIMD is always present).
 //!
-//! SAD uses `vabd` with pairwise widening accumulation (`vpadal`). Each
-//! row's partial sums are widened to 32 bits before the next row, so no
-//! 16-bit lane can overflow at any block size. SATD mirrors the AVX2
+//! SAD uses `vabd` with pairwise widening accumulation (`vpadal`) into one
+//! 16-bit accumulator per 16-byte column, widened to 32 bits once per block
+//! (overflow bound at [`sad_wide`]). SATD mirrors the AVX2
 //! structure: vertical butterflies across row registers, then horizontal
 //! stages on pairs of rows. Here pairwise add/sub is built from `uzp1`/`uzp2`
 //! (even/odd lanes), which yields exactly the lane order of x86 `phaddw`.
@@ -13,10 +13,11 @@
 //! loads need `unsafe`.
 
 use core::arch::aarch64::{
-    int16x8_t, uint8x8_t, uint32x4_t, vabd_u8, vabdq_u8, vabsq_s16, vaddq_s16, vaddq_u32,
-    vaddv_u32, vaddvq_u32, vcombine_s16, vcreate_u8, vdup_n_u32, vdupq_n_u16, vdupq_n_u32,
-    vget_low_s16, vld1_u8, vld1q_u8, vpadal_u16, vpadalq_u8, vpadalq_u16, vpaddl_u8, vpaddlq_u16,
-    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16,
+    int16x8_t, uint8x8_t, uint16x8_t, uint32x4_t, vabd_u8, vabdq_u8, vabsq_s16, vaddq_s16,
+    vaddq_u32, vaddv_u32, vaddvq_u32, vcombine_s16, vcreate_u8, vdup_n_u32, vdupq_n_u16,
+    vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8, vpadal_u16, vpadalq_u8,
+    vpadalq_u16, vpaddl_u8, vpaddlq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vsubl_u8,
+    vsubq_s16, vuzp1q_s16, vuzp2q_s16,
 };
 
 use super::{PixelFns, normalise_satd_4x4, normalise_satd_8x8};
@@ -38,6 +39,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4_wide::<32>,
             sad_x4_wide::<64>,
         ],
+        sad_x4_quarters_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     }
@@ -122,7 +124,25 @@ unsafe fn sad_narrow<const W: usize>(
     vaddv_u32(acc)
 }
 
+/// Largest block height (kernel contract), used for the overflow bound below.
+const MAX_BLOCK_HEIGHT: usize = 64;
+
+/// Columns of 16 bytes in the widest (64-sample) block.
+const MAX_COLUMNS: usize = 4;
+
 /// SAD for widths 16, 32 and 64.
+///
+/// Each 16-byte column keeps its own 16-bit accumulator, widened to 32 bits
+/// once at the end of the block. Bound: `vpadalq_u8` adds at most
+/// 2 * 255 = 510 to a lane per row, so after `MAX_BLOCK_HEIGHT` (64) rows a
+/// lane holds at most 64 * 510 = 32640 < 65535.
+///
+/// Measured on the Orin (Cortex-A78AE): this is no faster than widening every
+/// row (64x64: 191 ns either way). Both are load-throughput bound and scale
+/// linearly with block area (32x32: 47 ns). The modest speed-up over scalar
+/// at 64x64 (1.8x) is because the compiler auto-vectorises the scalar
+/// reference well there, not because this kernel is slow. Kept because one
+/// widening per block is the simpler invariant.
 #[target_feature(enable = "neon")]
 unsafe fn sad_wide<const W: usize>(
     src: &[u8],
@@ -131,41 +151,33 @@ unsafe fn sad_wide<const W: usize>(
     ref_stride: usize,
     h: usize,
 ) -> u32 {
-    let mut acc = vdupq_n_u32(0);
+    debug_assert!(h <= MAX_BLOCK_HEIGHT);
+    let mut cols = [vdupq_n_u16(0); MAX_COLUMNS];
     for y in 0..h {
-        // SAFETY: row y is inside the block (kernel contract).
-        acc = unsafe { accumulate_row::<W>(acc, src, y * src_stride, rf, y * ref_stride) };
+        for (c, col) in cols.iter_mut().enumerate().take(W / 16) {
+            // SAFETY: bytes 16c..16c + 16 of row y are inside the block
+            // (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    vld1q_u8(src.as_ptr().add(y * src_stride + 16 * c)),
+                    vld1q_u8(rf.as_ptr().add(y * ref_stride + 16 * c)),
+                )
+            };
+            *col = vpadalq_u8(*col, vabdq_u8(a, b));
+        }
     }
-    vaddvq_u32(acc)
+    widen_and_sum(&cols[..W / 16])
 }
 
-/// Add one `W`-wide row's SAD into `acc`. Per-lane row sums are at most
-/// (W / 16) * 2 * 255 = 2040, so the 16-bit stage cannot overflow.
-///
-/// # Safety
-///
-/// `W` bytes must be readable at `src[src_off..]` and `rf[ref_off..]`.
+/// Sum every lane of the 16-bit column accumulators.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn accumulate_row<const W: usize>(
-    acc: uint32x4_t,
-    src: &[u8],
-    src_off: usize,
-    rf: &[u8],
-    ref_off: usize,
-) -> uint32x4_t {
-    let mut row = vdupq_n_u16(0);
-    for x in (0..W).step_by(16) {
-        // SAFETY: bytes x..x + 16 of the row are in bounds (caller contract).
-        let (a, b) = unsafe {
-            (
-                vld1q_u8(src.as_ptr().add(src_off + x)),
-                vld1q_u8(rf.as_ptr().add(ref_off + x)),
-            )
-        };
-        row = vpadalq_u8(row, vabdq_u8(a, b));
+fn widen_and_sum(cols: &[uint16x8_t]) -> u32 {
+    let mut acc = vdupq_n_u32(0);
+    for &col in cols {
+        acc = vpadalq_u16(acc, col);
     }
-    vpadalq_u16(acc, row)
+    vaddvq_u32(acc)
 }
 
 /// Four-candidate SAD for widths 4 and 8.
@@ -196,7 +208,8 @@ unsafe fn sad_x4_narrow<const W: usize>(
     ]
 }
 
-/// Four-candidate SAD for widths 16, 32 and 64.
+/// Four-candidate SAD for widths 16, 32 and 64; same accumulator scheme and
+/// overflow bound as [`sad_wide`].
 #[target_feature(enable = "neon")]
 unsafe fn sad_x4_wide<const W: usize>(
     src: &[u8],
@@ -205,19 +218,72 @@ unsafe fn sad_x4_wide<const W: usize>(
     ref_stride: usize,
     h: usize,
 ) -> [u32; 4] {
-    let mut acc = [vdupq_n_u32(0); 4];
+    debug_assert!(h <= MAX_BLOCK_HEIGHT);
+    let mut cols = [[vdupq_n_u16(0); MAX_COLUMNS]; 4];
     for y in 0..h {
-        for (sum, rf) in acc.iter_mut().zip(refs) {
-            // SAFETY: row y is inside the block (kernel contract).
-            *sum = unsafe { accumulate_row::<W>(*sum, src, y * src_stride, rf, y * ref_stride) };
+        for c in 0..W / 16 {
+            // SAFETY: bytes 16c..16c + 16 of row y are inside the block.
+            let a = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride + 16 * c)) };
+            for (cand, rf) in cols.iter_mut().zip(refs) {
+                // SAFETY: as above, for each candidate.
+                let b = unsafe { vld1q_u8(rf.as_ptr().add(y * ref_stride + 16 * c)) };
+                cand[c] = vpadalq_u8(cand[c], vabdq_u8(a, b));
+            }
         }
     }
     // Closures do not inherit target features, so no `map` here.
     [
-        vaddvq_u32(acc[0]),
-        vaddvq_u32(acc[1]),
-        vaddvq_u32(acc[2]),
-        vaddvq_u32(acc[3]),
+        widen_and_sum(&cols[0][..W / 16]),
+        widen_and_sum(&cols[1][..W / 16]),
+        widen_and_sum(&cols[2][..W / 16]),
+        widen_and_sum(&cols[3][..W / 16]),
+    ]
+}
+
+/// Per-quarter SADs of a 16x16 block against four candidates. `vpadalq_u8`
+/// of a 16-byte row's absolute differences leaves the left 8 bytes' pair
+/// sums in u16 lanes 0..4 and the right 8 bytes' in lanes 4..8. Each half
+/// of the block (8 rows) gets its own accumulator: at most 8 * 510 = 4080
+/// per lane, no overflow.
+#[target_feature(enable = "neon")]
+unsafe fn sad_x4_quarters_16x16(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+) -> [[u32; 4]; 4] {
+    let mut acc = [[vdupq_n_u16(0); 2]; 4];
+    for y in 0..16 {
+        // SAFETY: row y (16 bytes) is inside the 16x16 block.
+        let a = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride)) };
+        for (halves, rf) in acc.iter_mut().zip(refs) {
+            // SAFETY: as above, for each candidate.
+            let b = unsafe { vld1q_u8(rf.as_ptr().add(y * ref_stride)) };
+            halves[y / 8] = vpadalq_u8(halves[y / 8], vabdq_u8(a, b));
+        }
+    }
+    // Closures do not inherit target features, so no `map` here.
+    [
+        quarter_sums(acc[0]),
+        quarter_sums(acc[1]),
+        quarter_sums(acc[2]),
+        quarter_sums(acc[3]),
+    ]
+}
+
+/// [top-left, top-right, bottom-left, bottom-right] from the two
+/// half-block accumulators of [`sad_x4_quarters_16x16`].
+#[inline]
+#[target_feature(enable = "neon")]
+fn quarter_sums(halves: [uint16x8_t; 2]) -> [u32; 4] {
+    // Lanes of the u32 view: [left, left, right, right] pair sums.
+    let top = vpaddlq_u16(halves[0]);
+    let bottom = vpaddlq_u16(halves[1]);
+    [
+        vgetq_lane_u32::<0>(top) + vgetq_lane_u32::<1>(top),
+        vgetq_lane_u32::<2>(top) + vgetq_lane_u32::<3>(top),
+        vgetq_lane_u32::<0>(bottom) + vgetq_lane_u32::<1>(bottom),
+        vgetq_lane_u32::<2>(bottom) + vgetq_lane_u32::<3>(bottom),
     ]
 }
 

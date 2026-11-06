@@ -1,6 +1,6 @@
 //! Bit-exactness checks of every kernel of an ISA against the scalar reference.
 
-use nc_common::PlaneView;
+use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Isa};
 
 use crate::rng::Rng;
@@ -76,6 +76,12 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
             }
         }
     }
+    for pattern in PATTERNS {
+        for _ in 0..iterations {
+            check_moments(&candidate, &reference, pattern, &mut rng, &mut report);
+            check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
+        }
+    }
     Some(report)
 }
 
@@ -121,6 +127,78 @@ fn check_case(
         &candidate.sad_x4(size, &src_view, &ref_views),
         &reference.sad_x4(size, &src_view, &ref_views),
     );
+    if (w, h) == (16, 16) {
+        compare(
+            "sad_x4_quarters",
+            candidate
+                .sad_x4_quarters_16x16(&src_view, &ref_views)
+                .as_flattened(),
+            reference
+                .sad_x4_quarters_16x16(&src_view, &ref_views)
+                .as_flattened(),
+        );
+    }
+}
+
+/// Largest downscale output width tried: covers several full SIMD iterations
+/// plus every tail length.
+const MAX_DOWNSCALE_WIDTH: usize = 100;
+/// Largest downscale output height tried.
+const MAX_DOWNSCALE_HEIGHT: usize = 6;
+
+fn check_moments(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let block = TestBlock::new(8, 8, 1, rng);
+    let other = TestBlock::new(8, 8, 1, rng);
+    let (data, _) = fill(pattern, &block, &other, rng);
+    let view = block.view(&data, 0);
+    let (got, want) = (candidate.moments_8x8(&view), reference.moments_8x8(&view));
+    report.cases += 1;
+    if got != want {
+        report.failures.push(format!(
+            "{} moments_8x8 {pattern:?} stride={}: got {got:?}, want {want:?}",
+            candidate.isa(),
+            block.stride
+        ));
+    }
+}
+
+fn check_downscale(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let w = 1 + rng.below(MAX_DOWNSCALE_WIDTH);
+    let h = 1 + rng.below(MAX_DOWNSCALE_HEIGHT);
+    let src = TestBlock::new(2 * w, 2 * h, 1, rng);
+    let other = TestBlock::new(2 * w, 2 * h, 1, rng);
+    let (src_data, _) = fill(pattern, &src, &other, rng);
+    let src_view = src.view(&src_data, 0);
+    let dst_stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    // Exactly long enough: a write past the last output leaves the buffer.
+    let dst_len = (h - 1) * dst_stride + w;
+    let run = |dsp: &Dsp| {
+        let mut out = vec![0xA5u8; dst_len];
+        let mut view = PlaneViewMut::new(&mut out, dst_stride, w, h).expect("buffer fits");
+        dsp.downscale_2x(&src_view, &mut view);
+        out
+    };
+    let (got, want) = (run(candidate), run(reference));
+    report.cases += 1;
+    if got != want {
+        report.failures.push(format!(
+            "{} downscale_2x {w}x{h} {pattern:?} src_stride={} dst_stride={dst_stride}: outputs differ",
+            candidate.isa(),
+            src.stride
+        ));
+    }
 }
 
 /// Geometry of a test buffer holding `count` blocks side by side, laid out

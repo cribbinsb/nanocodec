@@ -1,0 +1,80 @@
+//! Single-plane sample kernels used by pre-analysis: 8x8 block moments and
+//! 2x downscaling for the motion-search pyramid.
+//!
+//! - **Moments:** the sum and sum of squares of an 8x8 block, from which
+//!   callers derive mean and variance. Exact integers, so every ISA agrees.
+//! - **Downscale 2x:** each output sample is the rounded mean of a 2x2 input
+//!   box, `(a + b + c + d + 2) >> 2`.
+//!
+//! # Kernel contract
+//!
+//! As for the pixel kernels (`pixel` module docs): every kernel is an
+//! `unsafe fn`, called only from [`crate::Dsp`], which guarantees
+//!
+//! 1. `moments_8x8`: `src` covers 8 rows of 8 samples at `src_stride`;
+//! 2. `downscale_2x`: `src` covers `2 * h` rows of `2 * w` samples and `dst`
+//!    covers `h` rows of `w` samples, at their strides, with `w, h >= 1`;
+//! 3. the CPU supports the kernel's ISA.
+
+pub(crate) mod scalar;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx2;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod neon;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+pub(crate) mod simd128;
+
+/// Sum and sum of squares of a block's samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Moments {
+    /// Sum of samples (at most 64 * 255 for 8x8).
+    pub sum: u32,
+    /// Sum of squared samples (at most 64 * 255^2 for 8x8).
+    pub sum_sq: u32,
+}
+
+impl Moments {
+    /// Samples in the 8x8 block these moments describe.
+    pub const SAMPLES_8X8: u32 = 64;
+
+    /// Mean sample value of an 8x8 block, rounded to nearest.
+    #[must_use]
+    pub fn mean_8x8(self) -> u8 {
+        ((self.sum + Self::SAMPLES_8X8 / 2) / Self::SAMPLES_8X8) as u8
+    }
+
+    /// Sum of squared deviations from the mean of an 8x8 block,
+    /// `(64 * sum_sq - sum^2) / 64` rounded down. Divide by 64 for the variance.
+    #[must_use]
+    pub fn sum_sq_dev_8x8(self) -> u32 {
+        let n = u64::from(Self::SAMPLES_8X8);
+        let sum = u64::from(self.sum);
+        ((n * u64::from(self.sum_sq) - sum * sum) / n) as u32
+    }
+}
+
+/// Moments of one 8x8 block.
+pub(crate) type Moments8x8Fn = unsafe fn(src: &[u8], src_stride: usize) -> Moments;
+
+/// 2x downscale of a `2w` x `2h` source into a `w` x `h` destination.
+pub(crate) type Downscale2xFn =
+    unsafe fn(src: &[u8], src_stride: usize, dst: &mut [u8], dst_stride: usize, w: usize, h: usize);
+
+/// One ISA's implementations of every sample kernel.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleFns {
+    pub moments_8x8: Moments8x8Fn,
+    pub downscale_2x: Downscale2xFn,
+}
+
+/// The rounded mean of a 2x2 box: the reference definition every ISA matches.
+#[inline]
+pub(crate) const fn box_mean(a: u8, b: u8, c: u8, d: u8) -> u8 {
+    ((a as u16 + b as u16 + c as u16 + d as u16 + 2) >> 2) as u8
+}
