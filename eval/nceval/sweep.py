@@ -79,6 +79,10 @@ class SweepConfig:
     temporal_layers: int = 1
     max_frames: int | None = None  # None: whole clip
     workers: int = 8
+    # Re-measure curves that previously failed conformance. Off by default (an
+    # unchanged encoder fails the same way), but needed after an environment
+    # failure such as a full disk truncating a decode.
+    retry_failed: bool = False
 
     @property
     def structure_tag(self) -> str:
@@ -151,7 +155,8 @@ class Sweep:
         frames = min(clip.frames, cfg.max_frames or clip.frames)
         fingerprint = self.fingerprint(encoder, cfg, clip)
         if self.db.curve_is_current(encoder.name, cfg.structure_tag, clip.name, frames,
-                                    self.platform, fingerprint):
+                                    self.platform, fingerprint,
+                                    failures_count_as_current=not cfg.retry_failed):
             return "current"
         work = self.paths.work / encoder.name / cfg.structure_tag / clip.name / fingerprint
 

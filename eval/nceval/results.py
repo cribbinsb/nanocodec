@@ -174,11 +174,14 @@ class ResultsDb:
             "psnr_y, psnr_u, psnr_v, vmaf, vmaf_neg) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     def curve_is_current(self, encoder: str, structure: str, clip: str, frames: int,
-                         platform: str, fingerprint: str) -> bool:
+                         platform: str, fingerprint: str,
+                         failures_count_as_current: bool = True) -> bool:
         """True if this curve was fully measured with the current fingerprint.
 
-        Curves with a conformance failure count as current: re-running an
-        unchanged encoder would fail the same way; the failure stays listed.
+        By default curves with a conformance failure count as current:
+        re-running an unchanged encoder would fail the same way, and the
+        failure stays listed. Pass failures_count_as_current=False to retry
+        them (e.g. after an environment problem such as a full disk).
         """
         rows = self._query(
             "SELECT e.fingerprint, e.conformance, "
@@ -188,7 +191,7 @@ class ResultsDb:
         if not rows or any(fp != fingerprint for fp, _, _ in rows):
             return False
         if any(status == "fail" for _, status, _ in rows):
-            return True
+            return failures_count_as_current
         return len(rows) >= MIN_CURVE_POINTS and all(n == frames for _, _, n in rows)
 
     def clear_curve(self, encoder: str, structure: str, clip: str, frames: int,

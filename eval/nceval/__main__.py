@@ -114,7 +114,8 @@ def _setup(args):
                           clips=tuple(c for c in clipset.clips if c.split in splits))
     cfg = SweepConfig(intra_period_seconds=args.intra_period_seconds,
                       temporal_layers=args.temporal_layers, max_frames=args.max_frames,
-                      workers=getattr(args, "workers", 1))
+                      workers=getattr(args, "workers", 1),
+                      retry_failed=getattr(args, "retry_failed", False))
     return paths, db, clipset, cfg
 
 
@@ -177,6 +178,9 @@ def _parser() -> argparse.ArgumentParser:
     common(sweep)
     sweep.add_argument("--encoders", required=True, help="comma-separated anchor names")
     sweep.add_argument("--workers", type=int, default=8)
+    sweep.add_argument("--retry-failed", action="store_true",
+                       help="re-measure curves that failed conformance (after an "
+                            "environment failure such as a full disk)")
     sweep.set_defaults(handler=_cmd_sweep)
 
     rep = sub.add_parser("report", help="BD-rate tables from the results database")
