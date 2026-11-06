@@ -1,5 +1,9 @@
 # nanocodec — working rules
 
+Start here: `docs/STATUS.md` (where things stand), `docs/PROCEDURES.md` (how to
+build, measure, profile, and the multi-agent rules), `docs/handoff/` (per-area
+notes). Keep them current: they are how work is handed over.
+
 Extreme-speed, low-latency video encoder for a constrained subset of
 H.264 / HEVC / AV1, plus a matching subset decoder. Live camera content,
 low bitrate, forward prediction only. Full design: `DESIGN_NOTES.md`.
