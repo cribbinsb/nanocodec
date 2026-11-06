@@ -99,6 +99,18 @@ pub fn strengths_from_q(q: f32, intra: bool) -> ((u8, u8), (u8, u8)) {
     ((pri(y1), sec(y2)), (pri(uv1), sec(uv2)))
 }
 
+/// What [`choose_luma`] found on a frame, for [`apply`] on the same frame to
+/// reuse instead of repeating it.
+#[derive(Debug, Clone)]
+pub struct LumaSearch {
+    /// The chosen luma strength: (primary, coded secondary).
+    pub strength: (u8, u8),
+    /// The units the search listed, if it listed them.
+    units: Option<Units>,
+    /// The luma filtered with `strength`, when that is not off.
+    filtered: Option<Vec<u8>>,
+}
+
 /// Choose the luma strength of a base frame: off or `candidate`, whichever
 /// leaves less squared error against `source` (every 4th row measured).
 /// `recon` is the unfiltered frame; it is not modified.
@@ -109,15 +121,19 @@ pub fn choose_luma(
     skips: &ModeInfoGrid,
     params: CdefParams,
     candidate: (u8, u8),
-) -> (u8, u8) {
+) -> LumaSearch {
     if candidate == (0, 0) {
-        return candidate;
+        return LumaSearch {
+            strength: candidate,
+            units: None,
+            filtered: None,
+        };
     }
     let dsp = Dsp::new();
     let src = source.plane(PlaneIndex::Y).view();
     let unfiltered = recon.plane(PlaneIndex::Y).view();
     let (width, height) = (unfiltered.width(), unfiltered.height());
-    let units = filtered_units(&dsp, &unfiltered, skips, candidate.0 != 0);
+    let units = Units::of(&dsp, &unfiltered, skips, candidate.0 != 0);
     let mut input = CdefSource::new();
     input.fill_from(&unfiltered);
     let mut filtered = Vec::with_capacity(width * height);
@@ -131,8 +147,7 @@ pub fn choose_luma(
     };
     let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
         .expect("a buffer of the plane's size");
-    filter_plane(&dsp, &input, &mut out, &units, trial, PlaneIndex::Y);
-    let filtered = PlaneView::new(&filtered, width, width, height).expect("same buffer");
+    filter_plane(&dsp, &input, &mut out, &units.list, trial, PlaneIndex::Y);
     let sse = |plane: &PlaneView<'_>| -> u64 {
         (0..height)
             .step_by(SEARCH_ROW_STEP)
@@ -149,15 +164,24 @@ pub fn choose_luma(
             })
             .sum()
     };
-    if sse(&filtered) < sse(&unfiltered) {
-        candidate
-    } else {
-        (0, 0)
+    let filtered_view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
+    let better = sse(&filtered_view) < sse(&unfiltered);
+    LumaSearch {
+        strength: if better { candidate } else { (0, 0) },
+        units: Some(units),
+        filtered: better.then_some(filtered),
     }
 }
 
-/// Apply CDEF to `recon` in place (AV1 §7.15).
-pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: CdefParams) {
+/// Apply CDEF to `recon` in place (AV1 §7.15). `search` is this frame's
+/// [`choose_luma`] result, if it ran: its units and filtered luma are
+/// reused where they match `params`.
+pub fn apply(
+    recon: &mut Picture,
+    skips: &ModeInfoGrid,
+    params: CdefParams,
+    search: Option<&LumaSearch>,
+) {
     if params.luma_off() && params.chroma_off() {
         return;
     }
@@ -166,7 +190,21 @@ pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: CdefParams) {
     // filtered, so they are found before any plane changes.
     let primary =
         (!params.luma_off() && params.y_pri != 0) || (!params.chroma_off() && params.uv_pri != 0);
-    let units = filtered_units(&dsp, &recon.plane(PlaneIndex::Y).view(), skips, primary);
+    let found = search
+        .and_then(|s| s.units.as_ref())
+        .filter(|units| units.with_directions || !primary);
+    let computed;
+    let units = if let Some(units) = found {
+        units
+    } else {
+        computed = Units::of(&dsp, &recon.plane(PlaneIndex::Y).view(), skips, primary);
+        &computed
+    };
+    // The search filtered the luma with exactly these parameters when it
+    // chose its candidate.
+    let filtered_luma = search
+        .filter(|s| s.strength == (params.y_pri, params.y_sec))
+        .and_then(|s| s.filtered.as_deref());
     let mut input = CdefSource::new();
     for plane in PlaneIndex::ALL {
         let off = if plane == PlaneIndex::Y {
@@ -177,9 +215,36 @@ pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: CdefParams) {
         if off {
             continue;
         }
-        input.fill_from(&recon.plane(plane).view());
         let mut out = recon.plane_mut(plane).view_mut();
-        filter_plane(&dsp, &input, &mut out, &units, params, plane);
+        if let (PlaneIndex::Y, Some(luma)) = (plane, filtered_luma) {
+            let (width, height) = (out.width(), out.height());
+            out.copy_from(
+                &PlaneView::new(luma, width, width, height).expect("a luma-sized buffer"),
+            );
+            continue;
+        }
+        input.fill_from(&out.as_view());
+        filter_plane(&dsp, &input, &mut out, &units.list, params, plane);
+    }
+}
+
+/// The units of a frame that CDEF filters, in raster order, and whether
+/// their directions were found.
+#[derive(Debug, Clone)]
+struct Units {
+    list: Vec<Unit>,
+    with_directions: bool,
+}
+
+impl Units {
+    /// List the units; directions are found in the unfiltered `luma` when
+    /// `with_directions`, otherwise left 0, which is what a zero primary
+    /// strength uses.
+    fn of(dsp: &Dsp, luma: &PlaneView<'_>, skips: &ModeInfoGrid, with_directions: bool) -> Self {
+        Self {
+            list: filtered_units(dsp, luma, skips, with_directions),
+            with_directions,
+        }
     }
 }
 
@@ -193,9 +258,8 @@ struct Unit {
     var: i32,
 }
 
-/// The units of a frame that CDEF filters, in raster order. Directions are
-/// found in the unfiltered `luma` when `with_directions`; otherwise they are
-/// left 0, which is what a zero primary strength uses.
+/// The units of a frame that CDEF filters, in raster order (see
+/// [`Units::of`]).
 fn filtered_units(
     dsp: &Dsp,
     luma: &PlaneView<'_>,

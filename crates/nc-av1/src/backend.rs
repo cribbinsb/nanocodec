@@ -388,11 +388,14 @@ impl CodecBackend for Av1Backend {
             uv_pri: chroma.0,
             uv_sec: chroma.1,
         };
+        let mut search = None;
         if self.kind == FrameKind::Key || self.frame_index.is_multiple_of(cdef::SEARCH_PERIOD) {
-            self.cdef_luma = cdef::choose_luma(source, recon, &self.mode_info, params, luma_model);
-            (params.y_pri, params.y_sec) = self.cdef_luma;
+            let found = cdef::choose_luma(source, recon, &self.mode_info, params, luma_model);
+            self.cdef_luma = found.strength;
+            (params.y_pri, params.y_sec) = found.strength;
+            search = Some(found);
         }
-        cdef::apply(recon, &self.mode_info, params);
+        cdef::apply(recon, &self.mode_info, params, search.as_ref());
         self.cdef = params;
     }
 
