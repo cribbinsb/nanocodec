@@ -1284,6 +1284,11 @@ fn block_slice<'a>(size: BlockSize, reference: &PlaneView<'a>, (x, y): (usize, u
 }
 
 /// A row of `blocks` 8x8 blocks must fit in `view`.
+#[allow(
+    clippy::inline_always,
+    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
+)]
+#[inline(always)]
 fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
     assert!(
         view.width() / 8 >= blocks && view.height() >= 8,
@@ -1294,6 +1299,11 @@ fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
 }
 
 /// An `i16` buffer of `len` values at `stride` must cover the block.
+#[allow(
+    clippy::inline_always,
+    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
+)]
+#[inline(always)]
 fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {
     let (w, h) = (size.width(), size.height());
     assert!(
@@ -1302,6 +1312,11 @@ fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {
     );
 }
 
+#[allow(
+    clippy::inline_always,
+    reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
+)]
+#[inline(always)]
 fn check_covers(size: BlockSize, view: &PlaneView<'_>, what: &str) {
     assert!(
         view.width() >= size.width() && view.height() >= size.height(),

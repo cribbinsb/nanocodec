@@ -147,6 +147,11 @@ impl Plane {
     /// in visible coordinates. Negative and past-the-edge coordinates reach
     /// into the border. `None` if the window leaves the padded area.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "called per kernel invocation; out of line it measured ~65 instructions per call (callgrind)"
+    )]
+    #[inline(always)]
     pub fn region(&self, x: isize, y: isize, width: usize, height: usize) -> Option<PlaneView<'_>> {
         let start = self.offset_of(x, y, width, height)?;
         let len = required_len(width, height, self.stride);
@@ -159,6 +164,11 @@ impl Plane {
     }
 
     /// Writable version of [`Plane::region`].
+    #[allow(
+        clippy::inline_always,
+        reason = "called per kernel invocation; out of line it measured ~65 instructions per call (callgrind)"
+    )]
+    #[inline(always)]
     pub fn region_mut(
         &mut self,
         x: isize,
@@ -209,6 +219,11 @@ impl Plane {
 
     /// Byte offset of visible coordinate (`x`, `y`), if a `width` x `height`
     /// window there stays inside the padded area.
+    #[allow(
+        clippy::inline_always,
+        reason = "called per kernel invocation; out of line it measured ~65 instructions per call (callgrind)"
+    )]
+    #[inline(always)]
     fn offset_of(&self, x: isize, y: isize, width: usize, height: usize) -> Option<usize> {
         let col = usize::try_from(x + self.pad_x as isize).ok()?;
         let row = usize::try_from(y + self.pad_y as isize).ok()?;

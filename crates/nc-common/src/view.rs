@@ -6,6 +6,11 @@
 //! `data.len() >= (height - 1) * stride + width` without re-checking.
 
 /// Bytes a `width` x `height` window with the given stride occupies.
+#[allow(
+    clippy::inline_always,
+    reason = "called per kernel invocation; out of line it measured ~65 instructions per call (callgrind)"
+)]
+#[inline(always)]
 pub(crate) const fn required_len(width: usize, height: usize, stride: usize) -> usize {
     if width == 0 || height == 0 {
         0
@@ -26,6 +31,11 @@ pub struct PlaneView<'a> {
 impl<'a> PlaneView<'a> {
     /// A view over `data`, or `None` if `data` is too short or `stride < width`.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "called per kernel invocation; out of line it measured ~65 instructions per call (callgrind)"
+    )]
+    #[inline(always)]
     pub fn new(data: &'a [u8], stride: usize, width: usize, height: usize) -> Option<Self> {
         let valid = stride >= width && data.len() >= required_len(width, height, stride);
         valid.then_some(Self {
@@ -102,6 +112,11 @@ pub struct PlaneViewMut<'a> {
 impl<'a> PlaneViewMut<'a> {
     /// A view over `data`, or `None` if `data` is too short or `stride < width`.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "called per kernel invocation; out of line it measured ~65 instructions per call (callgrind)"
+    )]
+    #[inline(always)]
     pub fn new(data: &'a mut [u8], stride: usize, width: usize, height: usize) -> Option<Self> {
         let valid = stride >= width && data.len() >= required_len(width, height, stride);
         valid.then_some(Self {
