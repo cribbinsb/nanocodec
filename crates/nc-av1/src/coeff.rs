@@ -14,8 +14,8 @@ use crate::range_coder::SymbolWriter;
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_PRED, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, EOB_EXTRA_CDF, EOB_PT_16_CDF, EOB_PT_64_CDF,
-    EOB_PT_256_CDF, INTRA_EXT_TX_CDF, NZ_MAP_CTX_OFFSET_4X4, NZ_MAP_CTX_OFFSET_8X8,
-    NZ_MAP_CTX_OFFSET_16X16, TXB_SKIP_CDF,
+    EOB_PT_256_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF, NZ_MAP_CTX_OFFSET_4X4,
+    NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16, TXB_SKIP_CDF,
 };
 use crate::transform::TxSize;
 
@@ -170,12 +170,14 @@ impl CoeffCdfs {
     }
 
     /// Code one transform block's coefficients (AV1 §5.11.39), including the
-    /// luma transform type. `levels` are signed, in libaom layout.
+    /// luma transform type, whose alphabet differs for intra and inter
+    /// blocks. `levels` are signed, in libaom layout.
     pub fn write(
         self,
         w: &mut SymbolWriter,
         tx: TxSize,
         plane: PlaneType,
+        is_inter: bool,
         ctx: TxbContext,
         levels: &[i32],
         eob: usize,
@@ -188,7 +190,11 @@ impl CoeffCdfs {
             return;
         }
         if plane == PlaneType::Luma {
-            write_intra_tx_type_dct(w, tx);
+            if is_inter {
+                write_inter_tx_type_dct(w, tx);
+            } else {
+                write_intra_tx_type_dct(w, tx);
+            }
         }
         self.write_eob(w, tx, pt, eob);
 
@@ -288,6 +294,20 @@ fn write_intra_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
         &INTRA_EXT_TX_CDF[set][tx.index()][DC_PRED],
         nsyms,
     );
+}
+
+/// `inter_tx_type` for `DCT_DCT` (AV1 §5.11.47; libaom `av1_write_tx_type`).
+/// With `reduced_tx_set = 0`, 16x16 transforms use the 12-type set
+/// (`EXT_TX_SET_DTT9_IDTX_1DDCT`, inter set index 2), smaller ones all 16
+/// types (`EXT_TX_SET_ALL16`, inter set index 1); `DCT_DCT`'s symbol in each
+/// comes from libaom `av1_ext_tx_ind`.
+fn write_inter_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
+    let (set, symbol, nsyms) = if tx == TxSize::Tx16x16 {
+        (2, 3, 12)
+    } else {
+        (1, 7, 16)
+    };
+    w.write_symbol(symbol, &INTER_EXT_TX_CDF[set][tx.index()], nsyms);
 }
 
 /// Context of `coeff_base_eob` from the scan position (libaom

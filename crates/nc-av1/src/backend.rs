@@ -1,24 +1,39 @@
-//! The AV1 [`CodecBackend`]: key frames of DC-predicted, DCT-coded blocks.
+//! The AV1 [`CodecBackend`]: key frames of DC-predicted blocks, and inter
+//! frames predicted from the previous frame.
 //!
-//! Per frame: one temporal unit = temporal delimiter + sequence header +
-//! `OBU_FRAME` (key frame header + one tile). Per block, the syntax of AV1
-//! §5.11.5 (`decode_block`) for an intra frame with every optional tool off:
-//! `skip`, `intra_frame_y_mode`, `uv_mode`, then the residual of Y, U, V
-//! (one transform block each: `TX_MODE_LARGEST` and square blocks ≤ 16x16).
+//! Per frame: one temporal unit = temporal delimiter + (key frames only)
+//! sequence header + `OBU_FRAME` (frame header + one tile). Per block, the
+//! syntax of AV1 §5.11.5 (`decode_block`) with every optional tool off:
+//!
+//! - key frames (`intra_frame_mode_info`): `skip`, `intra_frame_y_mode`,
+//!   `uv_mode`;
+//! - inter frames (`inter_frame_mode_info`): `skip`, `is_inter`, then for
+//!   inter blocks the reference (`LAST_FRAME`), the inter mode
+//!   (`NEARESTMV` / `NEARMV` / `GLOBALMV` / `NEWMV`), `drl_mode` and the
+//!   vector difference; for intra blocks `y_mode` and `uv_mode`;
+//!
+//! then the residual of Y, U, V (one transform block each:
+//! `TX_MODE_LARGEST`, square blocks ≤ 16x16).
 
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, PredictionMode,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
+    PredictionMode,
 };
 
 use crate::coeff::{CoeffCdfs, PlaneType, TxbContext, end_of_block, entropy_context};
-use crate::obu::{KeyFrameHeader, ObuType, sequence_header, write_obu};
+use crate::inter;
+use crate::modeinfo::{Av1Mv, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::mvcoding::{mv_diff_bits, symbol_bits, write_mv_diff};
+use crate::mvref::{MvStack, find_mv_stack};
+use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
 use crate::predict::predict_dc;
 use crate::quant::{QuantSteps, dequantize, quantize};
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
-    CFL_ALLOWED, DC_PRED, INTRA_MODES, KF_Y_MODE_CDF, PARTITION_CDF, Partition, SKIP_CDF,
-    UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_MODE_CDF, coeff_cdf_q_ctx,
+    AC_QLOOKUP, CFL_ALLOWED, DC_PRED, DRL_CDF, INTRA_INTER_CDF, INTRA_MODES, KF_Y_MODE_CDF,
+    NEWMV_CDF, PARTITION_CDF, Partition, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, UV_DC_PRED,
+    UV_INTRA_MODES_CFL_ALLOWED, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add};
 
@@ -30,19 +45,29 @@ const MIN_BLOCK_LOG2: u8 = 3;
 /// Largest leaf block: 16x16 keeps every transform within the 16x16 DCT
 /// implemented so far.
 const MAX_BLOCK_LOG2: u8 = 4;
-/// AV1 "mode info" unit: 4x4 luma samples.
-const MI_LOG2: usize = 2;
 /// Range of `base_q_idx`; 0 would make frames lossless (a different tool set).
 const QINDEX_MIN: u32 = 1;
 const QINDEX_MAX: u32 = 255;
+/// Engine vectors are in quarter samples, AV1's in eighths.
+const AV1_MV_PER_ENGINE_MV: i32 = 2;
+/// Lagrange multiplier per squared quantiser step, in squared-error units
+/// per bit: H.264's 0.85 · 2^((QP − 12) / 3) expressed in terms of the step
+/// size (0.85 · 2^(−8/3) ≈ 0.135). AV1's 8-bit `ac_q` is 8× the step in
+/// sample units. Provisional: to be tuned with the rate–distortion loop.
+const LAMBDA_PER_STEP_SQUARED: f32 = 0.135;
+const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 
-/// Per-4x4 ("mode info") state of already coded blocks, used for contexts.
-#[derive(Debug, Clone, Copy, Default)]
-struct ModeInfo {
-    /// log2 of the block width/height in 4x4 units (blocks are square).
-    size_log2_mi: u8,
-    /// The block's `skip` flag.
-    skip: bool,
+/// How an inter block's vector is signalled (AV1 `YMode` of inter blocks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterMode {
+    /// List position 0.
+    Nearest,
+    /// List position 1.
+    Near,
+    /// The global (zero) vector.
+    Global,
+    /// A coded difference from list position 0.
+    New,
 }
 
 /// Coefficient entropy contexts (AV1 `AboveLevelContext` / `AboveDcContext`,
@@ -54,18 +79,26 @@ struct CoeffContexts {
     left: [Vec<u8>; 3],
 }
 
+/// The reference list of the block currently being decided and coded.
+#[derive(Debug, Clone, Copy)]
+struct CurrentBlock {
+    x: usize,
+    y: usize,
+    stack: MvStack,
+}
+
 /// The AV1 backend.
 #[derive(Debug)]
 pub struct Av1Backend {
     width: usize,
     height: usize,
-    mi_cols: usize,
-    mi_rows: usize,
     steps: QuantSteps,
     cdfs: CoeffCdfs,
     base_q_idx: u32,
-    mode_info: Vec<ModeInfo>,
+    kind: FrameKind,
+    mode_info: ModeInfoGrid,
     contexts: CoeffContexts,
+    current: Option<CurrentBlock>,
     writer: SymbolWriter,
 }
 
@@ -87,16 +120,16 @@ impl CodecBackend for Av1Backend {
         Ok(Self {
             width: config.width,
             height: config.height,
-            mi_cols,
-            mi_rows,
             steps: QuantSteps::for_qindex(config.quantizer),
             cdfs: CoeffCdfs::new(coeff_cdf_q_ctx(config.quantizer)),
             base_q_idx: config.quantizer,
-            mode_info: vec![ModeInfo::default(); mi_cols * mi_rows],
+            kind: FrameKind::Key,
+            mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
             contexts: CoeffContexts {
                 above: [vec![0; mi_cols], vec![0; mi_cols / 2], vec![0; mi_cols / 2]],
                 left: [vec![0; sb_mi], vec![0; sb_mi / 2], vec![0; sb_mi / 2]],
             },
+            current: None,
             writer: SymbolWriter::new(),
         })
     }
@@ -109,11 +142,61 @@ impl CodecBackend for Av1Backend {
         MIN_BLOCK_LOG2
     }
 
-    fn begin_frame(&mut self, _plan: &FramePlan) {
-        // Key frame: every context starts from its default (AV1 §7.20
-        // `setup_past_independence`); the tile starts with clear above contexts.
+    fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn lambda(&self) -> f32 {
+        let q = (self.base_q_idx as usize).min(AC_QLOOKUP.len() - 1);
+        let step = f32::from(AC_QLOOKUP[q]) / AC_Q_PER_SAMPLE_STEP;
+        LAMBDA_PER_STEP_SQUARED * step * step
+    }
+
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let stack = self.stack_for(block);
+        // NEARESTMV and NEARMV denote list positions 0 and 1 (the global
+        // vector, zero, where the list is shorter; the engine adds zero itself).
+        for index in 0..stack.count.min(2) {
+            out.push(to_engine_mv(stack.mvs[index]));
+        }
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        let (above, left) = self.neighbours(block);
+        let intra_inter = intra_inter_context(above, left);
+        match *mode {
+            PredictionMode::IntraDc => {
+                symbol_bits(&INTRA_INTER_CDF[intra_inter], 0)
+                    + symbol_bits(&Y_MODE_CDF[size_group(block)], DC_PRED)
+                    + symbol_bits(&UV_MODE_CDF[CFL_ALLOWED][DC_PRED], UV_DC_PRED)
+            }
+            PredictionMode::Inter(mv) => {
+                let stack = self
+                    .current
+                    .filter(|c| (c.x, c.y) == (block.x, block.y))
+                    .map_or_else(
+                        || find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size),
+                        |c| c.stack,
+                    );
+                let mv = to_av1_mv(mv);
+                symbol_bits(&INTRA_INTER_CDF[intra_inter], 1)
+                    + ref_frame_bits(above, left)
+                    + inter_mode_bits(&stack, mv)
+            }
+        }
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
+        // Every frame starts from the default CDFs (key frames by definition,
+        // inter frames through `primary_ref_frame = PRIMARY_REF_NONE`), and
+        // no block information crosses frames (no temporal vectors).
+        self.kind = match plan.frame_type {
+            FrameType::Key => FrameKind::Key,
+            FrameType::Inter => FrameKind::Inter,
+        };
         self.writer = SymbolWriter::new();
-        self.mode_info.fill(ModeInfo::default());
+        self.mode_info.clear();
+        self.current = None;
         for above in &mut self.contexts.above {
             above.fill(0);
         }
@@ -145,34 +228,51 @@ impl CodecBackend for Av1Backend {
         block: &Block,
         decision: &BlockDecision,
         source: &Picture,
+        reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        assert_eq!(
-            decision.mode,
-            PredictionMode::IntraDc,
-            "only intra DC is implemented"
-        );
-        let residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
-            .map(|p| self.code_plane(block, p, source, recon));
+        let inter = match decision.mode {
+            PredictionMode::IntraDc => None,
+            PredictionMode::Inter(mv) => {
+                let reference = reference.expect("inter blocks need a reference");
+                Some((to_av1_mv(mv), reference))
+            }
+        };
+        let residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|p| {
+            let prediction = match inter {
+                None => Prediction::IntraDc,
+                Some((mv, reference)) => Prediction::Inter { reference, mv },
+            };
+            self.code_plane(block, p, &prediction, source, recon)
+        });
         let skip = residuals.iter().all(|r| r.eob == 0);
 
-        let (mi_row, mi_col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let above_skip = mi_row > 0 && self.mode_info[(mi_row - 1) * self.mi_cols + mi_col].skip;
-        let left_skip = mi_col > 0 && self.mode_info[mi_row * self.mi_cols + mi_col - 1].skip;
-        self.writer.write_bool(
-            skip,
-            &SKIP_CDF[usize::from(above_skip) + usize::from(left_skip)],
-        );
-        // intra_frame_y_mode: every block is DC_PRED, so both neighbour mode
-        // contexts are DC's context, 0 (AV1 Intra_Mode_Context).
+        let (above, left) = self.neighbours(block);
         self.writer
-            .write_symbol(DC_PRED, &KF_Y_MODE_CDF[0][0], INTRA_MODES);
-        // uv_mode: CfL is allowed for blocks up to 32x32 (§5.11.24 is_cfl_allowed).
-        self.writer.write_symbol(
-            UV_DC_PRED,
-            &UV_MODE_CDF[CFL_ALLOWED][DC_PRED],
-            UV_INTRA_MODES_CFL_ALLOWED,
-        );
+            .write_bool(skip, &SKIP_CDF[skip_context(above, left)]);
+        let mut info = ModeInfo {
+            size_log2_mi: block.log2_size - MI_LOG2 as u8,
+            skip,
+            ..ModeInfo::default()
+        };
+        match (self.kind, inter) {
+            (FrameKind::Key, _) => self.write_key_frame_intra_modes(),
+            (FrameKind::Inter, None) => {
+                self.writer
+                    .write_bool(false, &INTRA_INTER_CDF[intra_inter_context(above, left)]);
+                self.write_intra_modes(block);
+            }
+            (FrameKind::Inter, Some((mv, _))) => {
+                self.writer
+                    .write_bool(true, &INTRA_INTER_CDF[intra_inter_context(above, left)]);
+                self.write_ref_frame(above, left);
+                let stack = self.stack_for(block);
+                let mode = self.write_inter_mode(&stack, mv);
+                info.is_inter = true;
+                info.mv = mv;
+                info.new_mv = mode == InterMode::New;
+            }
+        }
 
         for (plane, residual) in residuals.iter().enumerate() {
             let tx = residual.tx;
@@ -183,13 +283,14 @@ impl CodecBackend for Av1Backend {
                 } else {
                     PlaneType::Chroma
                 };
-                let (above, left) = self.context_slices(plane, x4, y4, units);
+                let (above_ctx, left_ctx) = self.context_slices(plane, x4, y4, units);
                 // The transform always covers the whole plane block.
-                let ctx = TxbContext::derive(plane_type, true, above, left);
+                let ctx = TxbContext::derive(plane_type, true, above_ctx, left_ctx);
                 self.cdfs.write(
                     &mut self.writer,
                     tx,
                     plane_type,
+                    info.is_inter,
                     ctx,
                     &residual.levels,
                     residual.eob,
@@ -202,13 +303,16 @@ impl CodecBackend for Av1Backend {
             };
             self.set_contexts(plane, x4, y4, units, value);
         }
-        self.record_mode_info(block, skip);
+        self.mode_info
+            .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
+        self.current = None;
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
         let tile = std::mem::take(&mut self.writer).finish();
         let mut frame = BitWriter::new();
-        KeyFrameHeader {
+        FrameHeader {
+            kind: self.kind,
             width: self.width,
             height: self.height,
             base_q_idx: self.base_q_idx,
@@ -220,14 +324,22 @@ impl CodecBackend for Av1Backend {
 
         let mut unit = Vec::with_capacity(tile.len() + 64);
         write_obu(&mut unit, ObuType::TemporalDelimiter, &[]);
-        write_obu(
-            &mut unit,
-            ObuType::SequenceHeader,
-            &sequence_header(self.width, self.height),
-        );
+        if self.kind == FrameKind::Key {
+            write_obu(
+                &mut unit,
+                ObuType::SequenceHeader,
+                &sequence_header(self.width, self.height),
+            );
+        }
         write_obu(&mut unit, ObuType::Frame, &frame.into_bytes());
         unit
     }
+}
+
+/// How one plane of a block is predicted.
+enum Prediction<'a> {
+    IntraDc,
+    Inter { reference: &'a Picture, mv: Av1Mv },
 }
 
 /// One plane's quantised residual for a block.
@@ -238,11 +350,37 @@ struct PlaneResidual {
 }
 
 impl Av1Backend {
+    /// The reference list of `block`, built once per block and kept until
+    /// the block is coded.
+    fn stack_for(&mut self, block: &Block) -> MvStack {
+        if let Some(c) = self.current.filter(|c| (c.x, c.y) == (block.x, block.y)) {
+            return c.stack;
+        }
+        let stack = find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size);
+        self.current = Some(CurrentBlock {
+            x: block.x,
+            y: block.y,
+            stack,
+        });
+        stack
+    }
+
+    /// The mode info above and to the left of `block`, where they exist in
+    /// the tile (AV1 `AvailU` / `AvailL`).
+    fn neighbours(&self, block: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
+        let (mi_row, mi_col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        (
+            (mi_row > 0).then(|| *self.mode_info.at(mi_row - 1, mi_col)),
+            (mi_col > 0).then(|| *self.mode_info.at(mi_row, mi_col - 1)),
+        )
+    }
+
     /// Predict, transform, quantise and reconstruct one plane of a block.
     fn code_plane(
         &self,
         block: &Block,
         plane: PlaneIndex,
+        prediction: &Prediction<'_>,
         source: &Picture,
         recon: &mut Picture,
     ) -> PlaneResidual {
@@ -253,7 +391,12 @@ impl Av1Backend {
         let n = tx.size();
 
         let mut pred = vec![0u8; n * n];
-        predict_dc(recon.plane(plane), x, y, n, y > 0, x > 0, &mut pred);
+        match prediction {
+            Prediction::IntraDc => predict_dc(recon.plane(plane), x, y, n, y > 0, x > 0, &mut pred),
+            Prediction::Inter { reference, mv } => {
+                inter::predict(reference.plane(plane), x, y, n, *mv, shift == 1, &mut pred);
+            }
+        }
         let src = source.plane(plane).view();
         let residual: Vec<i16> = (0..n * n)
             .map(|i| i16::from(src.row(y + i / n)[x + i % n]) - i16::from(pred[i]))
@@ -272,6 +415,76 @@ impl Av1Backend {
             out.row_mut(y + r)[x..x + n].copy_from_slice(&pred[r * n..(r + 1) * n]);
         }
         PlaneResidual { tx, levels, eob }
+    }
+
+    /// `intra_frame_y_mode` and `uv_mode` for a key-frame DC block. Every
+    /// block is `DC_PRED`, so both neighbour mode contexts are DC's, 0 (AV1
+    /// `Intra_Mode_Context`).
+    fn write_key_frame_intra_modes(&mut self) {
+        self.writer
+            .write_symbol(DC_PRED, &KF_Y_MODE_CDF[0][0], INTRA_MODES);
+        // uv_mode: CfL is allowed for blocks up to 32x32 (§5.11.24 is_cfl_allowed).
+        self.writer.write_symbol(
+            UV_DC_PRED,
+            &UV_MODE_CDF[CFL_ALLOWED][DC_PRED],
+            UV_INTRA_MODES_CFL_ALLOWED,
+        );
+    }
+
+    /// `y_mode` and `uv_mode` of a DC intra block in an inter frame
+    /// (AV1 §5.11.22 `intra_block_mode_info`).
+    fn write_intra_modes(&mut self, block: &Block) {
+        self.writer
+            .write_symbol(DC_PRED, &Y_MODE_CDF[size_group(block)], INTRA_MODES);
+        self.writer.write_symbol(
+            UV_DC_PRED,
+            &UV_MODE_CDF[CFL_ALLOWED][DC_PRED],
+            UV_INTRA_MODES_CFL_ALLOWED,
+        );
+    }
+
+    /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
+    /// `single_ref_p1 = 0`, `single_ref_p3 = 0`, `single_ref_p4 = 0`).
+    fn write_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
+        let ctx = single_ref_context(above, left);
+        for p in SINGLE_REF_SYMBOLS_FOR_LAST {
+            self.writer.write_bool(false, &SINGLE_REF_CDF[ctx][p]);
+        }
+    }
+
+    /// The inter mode, `drl_mode` and vector difference for vector `mv`
+    /// (AV1 §5.11.23 `inter_block_mode_info`); returns the mode used.
+    fn write_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv) -> InterMode {
+        let mode = inter_mode_for(stack, mv);
+        let w = &mut self.writer;
+        w.write_bool(mode != InterMode::New, &NEWMV_CDF[stack.new_mv_context()]);
+        if mode != InterMode::New {
+            w.write_bool(
+                mode != InterMode::Global,
+                &ZEROMV_CDF[stack.zero_mv_context()],
+            );
+            if mode != InterMode::Global {
+                w.write_bool(
+                    mode != InterMode::Nearest,
+                    &REFMV_CDF[stack.ref_mv_context()],
+                );
+            }
+        }
+        // drl_mode: always the first eligible list entry (RefMvIdx 0 for
+        // NEWMV, 1 for NEARMV), so every coded drl_mode is 0.
+        match mode {
+            InterMode::New if stack.count > 1 => {
+                w.write_bool(false, &DRL_CDF[stack.drl_context(0)]);
+            }
+            InterMode::Near if stack.count > 2 => {
+                w.write_bool(false, &DRL_CDF[stack.drl_context(1)]);
+            }
+            _ => {}
+        }
+        if mode == InterMode::New {
+            write_mv_diff(w, mv, stack.vector(0));
+        }
+        mode
     }
 
     /// Position (in 4x4 units of the plane) and side length of a block's
@@ -295,30 +508,17 @@ impl Av1Backend {
         self.contexts.left[plane][y4..y4 + units].fill(value);
     }
 
-    fn record_mode_info(&mut self, block: &Block, skip: bool) {
-        let size_log2_mi = block.log2_size - MI_LOG2 as u8;
-        let (row0, col0) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let side = 1usize << size_log2_mi;
-        for row in row0..(row0 + side).min(self.mi_rows) {
-            for col in col0..(col0 + side).min(self.mi_cols) {
-                self.mode_info[row * self.mi_cols + col] = ModeInfo { size_log2_mi, skip };
-            }
-        }
-    }
-
     /// `partition` (AV1 §5.11.4) for a square node, including the reduced
     /// forms used where the frame edge cuts the node (libaom `write_partition`).
     fn write_partition_symbol(&mut self, node: &Block, partition: Partition) {
         let size_log2_mi = node.log2_size - MI_LOG2 as u8;
         let (mi_row, mi_col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
         let half = 1usize << (size_log2_mi - 1);
-        let has_rows = mi_row + half < self.mi_rows;
-        let has_cols = mi_col + half < self.mi_cols;
+        let has_rows = mi_row + half < self.mode_info.mi_rows;
+        let has_cols = mi_col + half < self.mode_info.mi_cols;
         // Context: whether the above / left neighbours are smaller than this node.
-        let above = mi_row > 0
-            && self.mode_info[(mi_row - 1) * self.mi_cols + mi_col].size_log2_mi < size_log2_mi;
-        let left = mi_col > 0
-            && self.mode_info[mi_row * self.mi_cols + mi_col - 1].size_log2_mi < size_log2_mi;
+        let above = mi_row > 0 && self.mode_info.at(mi_row - 1, mi_col).size_log2_mi < size_log2_mi;
+        let left = mi_col > 0 && self.mode_info.at(mi_row, mi_col - 1).size_log2_mi < size_log2_mi;
         let bsl = usize::from(node.log2_size - MIN_BLOCK_LOG2);
         let cdf = &PARTITION_CDF[bsl * 4 + usize::from(left) * 2 + usize::from(above)];
         match (has_rows, has_cols) {
@@ -347,6 +547,114 @@ impl Av1Backend {
             }
             (false, false) => assert_eq!(partition, Partition::Split, "split is implied"),
         }
+    }
+}
+
+/// `single_ref_p1`, `single_ref_p3`, `single_ref_p4`: the three binary
+/// choices that select `LAST_FRAME`, as indices into `SINGLE_REF_CDF[ctx]`.
+const SINGLE_REF_SYMBOLS_FOR_LAST: [usize; 3] = [0, 2, 3];
+
+/// Which signalling denotes `mv`, cheapest first.
+fn inter_mode_for(stack: &MvStack, mv: Av1Mv) -> InterMode {
+    if mv == stack.vector(0) {
+        InterMode::Nearest
+    } else if mv == stack.vector(1) {
+        InterMode::Near
+    } else if mv == Av1Mv::ZERO {
+        InterMode::Global
+    } else {
+        InterMode::New
+    }
+}
+
+/// Bits of the inter mode, `drl_mode` and vector difference for `mv`.
+fn inter_mode_bits(stack: &MvStack, mv: Av1Mv) -> f32 {
+    let mode = inter_mode_for(stack, mv);
+    let mut bits = symbol_bits(
+        &NEWMV_CDF[stack.new_mv_context()],
+        usize::from(mode != InterMode::New),
+    );
+    if mode != InterMode::New {
+        bits += symbol_bits(
+            &ZEROMV_CDF[stack.zero_mv_context()],
+            usize::from(mode != InterMode::Global),
+        );
+        if mode != InterMode::Global {
+            bits += symbol_bits(
+                &REFMV_CDF[stack.ref_mv_context()],
+                usize::from(mode != InterMode::Nearest),
+            );
+        }
+    }
+    match mode {
+        InterMode::New => {
+            if stack.count > 1 {
+                bits += symbol_bits(&DRL_CDF[stack.drl_context(0)], 0);
+            }
+            bits + mv_diff_bits(mv, stack.vector(0))
+        }
+        InterMode::Near if stack.count > 2 => bits + symbol_bits(&DRL_CDF[stack.drl_context(1)], 0),
+        _ => bits,
+    }
+}
+
+/// Bits of the `LAST_FRAME` reference choice.
+fn ref_frame_bits(above: Option<ModeInfo>, left: Option<ModeInfo>) -> f32 {
+    let ctx = single_ref_context(above, left);
+    SINGLE_REF_SYMBOLS_FOR_LAST
+        .iter()
+        .map(|&p| symbol_bits(&SINGLE_REF_CDF[ctx][p], 0))
+        .sum()
+}
+
+/// Context of `skip`: the number of skipped neighbours.
+fn skip_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
+    usize::from(above.is_some_and(|m| m.skip)) + usize::from(left.is_some_and(|m| m.skip))
+}
+
+/// Context of `is_inter` (libaom `av1_get_intra_inter_context`).
+fn intra_inter_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
+    match (above, left) {
+        (Some(a), Some(l)) => match (!a.is_inter, !l.is_inter) {
+            (true, true) => 3,
+            (false, false) => 0,
+            _ => 1,
+        },
+        (Some(n), None) | (None, Some(n)) => 2 * usize::from(!n.is_inter),
+        (None, None) => 0,
+    }
+}
+
+/// Context of the single-reference bits (libaom
+/// `av1_get_pred_context_single_ref_p1/p3/p4`). Every inter neighbour uses
+/// `LAST_FRAME`, so all three reduce to: 1 when no neighbour is inter (the
+/// "forward" and "backward" counts tie at zero), else 2.
+fn single_ref_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
+    let last_refs = [above, left]
+        .iter()
+        .filter(|n| n.is_some_and(|m| m.is_inter))
+        .count();
+    if last_refs == 0 { 1 } else { 2 }
+}
+
+/// `size_group_lookup` of a square block (8x8 → 1, 16x16 → 2, 32x32 → 3).
+fn size_group(block: &Block) -> usize {
+    usize::from(block.log2_size - 2).min(3)
+}
+
+fn to_av1_mv(mv: Mv) -> Av1Mv {
+    Av1Mv {
+        row: i32::from(mv.y) * AV1_MV_PER_ENGINE_MV,
+        col: i32::from(mv.x) * AV1_MV_PER_ENGINE_MV,
+    }
+}
+
+/// An AV1 vector in engine units. List vectors in this encoder are always
+/// whole samples, so the division is exact.
+fn to_engine_mv(mv: Av1Mv) -> Mv {
+    Mv {
+        x: (mv.col / AV1_MV_PER_ENGINE_MV) as i16,
+        y: (mv.row / AV1_MV_PER_ENGINE_MV) as i16,
     }
 }
 

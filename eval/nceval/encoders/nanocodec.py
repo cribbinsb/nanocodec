@@ -12,7 +12,9 @@ from .base import EncodeJob, EncoderAdapter, fps_fraction
 
 
 class Nanocodec(EncoderAdapter):
-    """nanocodec, currently intra-only (every frame a key frame)."""
+    """nanocodec. Key frames every intra period; inter frames in between for
+    codecs whose backend supports them (AV1 so far; H.264 and HEVC still code
+    every frame intra)."""
 
     def __init__(self, codec: Codec, quantizer_range: tuple[int, int]):
         self.codec = codec
@@ -30,6 +32,7 @@ class Nanocodec(EncoderAdapter):
         cmd = [str(find_tool("nanocodec", paths)), "encode", "--codec", self.codec.value,
                "--input", str(clip.yuv), "--width", str(clip.width), "--height", str(clip.height),
                "--fps", f"{num}/{den}", "--qp", str(job.quantizer), "--frames", str(job.frames),
+               "--intra-period", str(job.structure.intra_period_frames),
                "--output", str(job.bitstream)]
         if job.recon:
             cmd += ["--recon", str(job.recon)]

@@ -93,9 +93,30 @@ const MAX_TILE_AREA: usize = 4096 * 2304;
 const MAX_TILE_COLS: usize = 64;
 const MAX_TILE_ROWS: usize = 64;
 
-/// The frame-level choices a key frame header carries.
+/// The two kinds of frame this encoder produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyFrameHeader {
+pub enum FrameKind {
+    /// `KEY_FRAME`: intra only, refreshes every reference slot.
+    Key,
+    /// `INTER_FRAME` predicted from reference slot 0 (`LAST_FRAME`), which it
+    /// then replaces.
+    Inter,
+}
+
+/// Reference slot every inter frame reads and refreshes.
+const LAST_SLOT_REFRESH: u32 = 0b0000_0001;
+/// `PRIMARY_REF_NONE`: start from the default CDFs every frame.
+const PRIMARY_REF_NONE: u32 = 7;
+/// `REFS_PER_FRAME`: `LAST_FRAME` .. `ALTREF_FRAME`.
+const REFS_PER_FRAME: usize = 7;
+/// `EIGHTTAP` (regular) interpolation filter.
+const INTERP_FILTER_EIGHTTAP: u32 = 0;
+
+/// The frame-level choices a frame header carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameHeader {
+    /// Key or inter frame.
+    pub kind: FrameKind,
     /// Luma width.
     pub width: usize,
     /// Luma height.
@@ -104,22 +125,46 @@ pub struct KeyFrameHeader {
     pub base_q_idx: u32,
 }
 
-impl KeyFrameHeader {
-    /// Write `frame_header_obu()` for a shown key frame (AV1 §5.9.2),
-    /// followed by `byte_alignment()` as required inside `OBU_FRAME`.
+impl FrameHeader {
+    /// Write `frame_header_obu()` for a shown frame (AV1 §5.9.2), followed by
+    /// `byte_alignment()` as required inside `OBU_FRAME`.
     pub fn write(&self, w: &mut BitWriter) {
+        let inter = self.kind == FrameKind::Inter;
         w.put_bit(false); // show_existing_frame
-        w.put_bits(0, 2); // frame_type: KEY_FRAME
+        w.put_bits(u32::from(inter), 2); // frame_type: KEY_FRAME (0) / INTER_FRAME (1)
         w.put_bit(true); // show_frame
-        // showable_frame and error_resilient_mode are implied for shown key frames.
+        // showable_frame: not coded for shown frames.
+        if inter {
+            // Implied (1) for shown key frames. Inter frames stay predictable:
+            // the decoder follows the reference list and default CDFs.
+            w.put_bit(false); // error_resilient_mode
+        }
         w.put_bit(true); // disable_cdf_update: we never adapt CDFs
-        // allow_screen_content_tools = seq_force_screen_content_tools (0): not coded.
+        // allow_screen_content_tools = seq_force_screen_content_tools (0): not
+        // coded, so force_integer_mv = 0 is not coded either.
         w.put_bit(false); // frame_size_override_flag
-        // order_hint: OrderHintBits = 0. primary_ref_frame: PRIMARY_REF_NONE implied.
-        // refresh_frame_flags = 0xFF implied for shown key frames.
-        // frame_size(): sizes come from the sequence header; superres is off.
-        w.put_bit(false); // render_and_frame_size_different
-        // allow_intrabc: not coded without screen content tools.
+        // order_hint: OrderHintBits = 0.
+        if inter {
+            w.put_bits(PRIMARY_REF_NONE, 3); // primary_ref_frame
+            w.put_bits(LAST_SLOT_REFRESH, 8); // refresh_frame_flags
+            // frame_refs_short_signaling: not coded without order hints.
+            for _ in 0..REFS_PER_FRAME {
+                w.put_bits(0, 3); // ref_frame_idx[i]: every reference is slot 0
+            }
+            // frame_size(): sizes come from the sequence header; superres off.
+            w.put_bit(false); // render_and_frame_size_different
+            w.put_bit(false); // allow_high_precision_mv: quarter-sample vectors
+            w.put_bit(false); // is_filter_switchable
+            w.put_bits(INTERP_FILTER_EIGHTTAP, 2); // interpolation_filter
+            w.put_bit(false); // is_motion_mode_switchable: SIMPLE only
+        // use_ref_frame_mvs: not coded (enable_ref_frame_mvs = 0).
+        } else {
+            // primary_ref_frame: PRIMARY_REF_NONE implied for intra frames.
+            // refresh_frame_flags = 0xFF implied for shown key frames.
+            // frame_size(): sizes come from the sequence header; superres off.
+            w.put_bit(false); // render_and_frame_size_different
+            // allow_intrabc: not coded without screen content tools.
+        }
         // disable_frame_end_update_cdf = 1 implied by disable_cdf_update.
         self.write_tile_info(w);
         // quantization_params()
@@ -137,9 +182,19 @@ impl KeyFrameHeader {
         w.put_bit(false); // loop_filter_delta_enabled
         // cdef_params(), lr_params(): disabled in the sequence header, not coded.
         w.put_bit(false); // tx_mode_select: TX_MODE_LARGEST
-        // reference_select, skip_mode_present, allow_warped_motion: intra frame, not coded.
+        if inter {
+            w.put_bit(false); // reference_select: single reference only
+            // skip_mode_present: not coded without order hints.
+            // allow_warped_motion: not coded (enable_warped_motion = 0).
+        }
         w.put_bit(false); // reduced_tx_set
-        // global_motion_params(), film_grain_params(): not coded.
+        if inter {
+            // global_motion_params(): identity model for every reference.
+            for _ in 0..REFS_PER_FRAME {
+                w.put_bit(false); // is_global
+            }
+        }
+        // film_grain_params(): not coded.
         w.byte_align_zero();
     }
 

@@ -1,13 +1,24 @@
 //! The frame loop: drives a [`CodecBackend`] over every frame and block.
+//!
+//! Per frame: choose the frame type (a key frame every `intra_period`
+//! frames, inter frames in between when the backend supports them), run
+//! source analysis (motion search against the previous *source* frame),
+//! walk the partition, decide each leaf's mode, and keep the reconstruction
+//! as the next frame's reference.
 
+use nc_analysis::{Analyzer, MotionAnalysis};
 use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{ConfigError, EncoderConfig};
+use crate::decision::choose_inter_mode;
+use crate::mv::Mv;
 use crate::partition::{Block, should_split};
 
-/// Border kept around the reconstruction, for motion compensation once
-/// inter frames exist. One superblock is ample for every codec's MV clamp.
+/// Border kept around reconstructions. Prediction clamps reference
+/// coordinates itself, so this only needs to cover the codecs' own
+/// interpolation reach when they read borders directly.
 const RECON_BORDER: usize = 64;
 
 /// What the encoder knows about a frame it produced, without parsing it.
@@ -30,7 +41,7 @@ pub struct EncodedFrame {
     pub metadata: FrameMetadata,
 }
 
-/// The encoder: configuration, a codec backend and the reconstruction.
+/// The encoder: configuration, a codec backend and the reconstructions.
 #[derive(Debug)]
 pub struct Encoder<B: CodecBackend> {
     config: EncoderConfig,
@@ -39,11 +50,18 @@ pub struct Encoder<B: CodecBackend> {
     /// covers this, not just the visible picture.
     coded_width: usize,
     coded_height: usize,
-    /// Reconstruction of the whole coded picture.
+    /// The frame being coded.
     recon: Picture,
+    /// The previous frame's reconstruction: the reference of inter frames,
+    /// and what [`Encoder::reconstruction`] returns between frames.
+    reference: Picture,
     /// Present only when the coded size exceeds the visible size: the source
     /// padded to the coded size, and the visible part of the reconstruction.
     padding: Option<Padding>,
+    /// Source analysis; `None` when the backend codes intra frames only or
+    /// the picture is too small for the analysis pyramid (motion search then
+    /// falls back to the zero vector).
+    analyzer: Option<Analyzer>,
     next_index: u64,
 }
 
@@ -63,6 +81,9 @@ impl<B: CodecBackend> Encoder<B> {
     pub fn new(config: EncoderConfig) -> Result<Self, ConfigError> {
         if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
             return Err(ConfigError::FrameRate);
+        }
+        if config.intra_period == 0 {
+            return Err(ConfigError::IntraPeriod);
         }
         let backend = B::new(&config)?;
         let multiple = 1usize << backend.min_block_log2();
@@ -90,6 +111,7 @@ impl<B: CodecBackend> Encoder<B> {
             multiple,
         };
         let recon = Picture::new(coded_width, coded_height, RECON_BORDER).map_err(bad_dims)?;
+        let reference = Picture::new(coded_width, coded_height, RECON_BORDER).map_err(bad_dims)?;
         let padding = if (coded_width, coded_height) == (config.width, config.height) {
             None
         } else {
@@ -98,13 +120,20 @@ impl<B: CodecBackend> Encoder<B> {
                 visible_recon: Picture::new(config.width, config.height, 0).map_err(bad_dims)?,
             })
         };
+        let analyzer = if backend.supports_inter() {
+            Analyzer::new(config.width, config.height, Dsp::new()).ok()
+        } else {
+            None
+        };
         Ok(Self {
             config,
             backend,
             coded_width,
             coded_height,
             recon,
+            reference,
             padding,
+            analyzer,
             next_index: 0,
         })
     }
@@ -122,7 +151,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub fn reconstruction(&self) -> &Picture {
         self.padding
             .as_ref()
-            .map_or(&self.recon, |p| &p.visible_recon)
+            .map_or(&self.reference, |p| &p.visible_recon)
     }
 
     /// Encode one frame. `source` must match the configured dimensions.
@@ -132,12 +161,29 @@ impl<B: CodecBackend> Encoder<B> {
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
+        let index = self.next_index;
+        self.next_index += 1;
+        let frame_type = if self.backend.supports_inter()
+            && !index.is_multiple_of(u64::from(self.config.intra_period))
+        {
+            FrameType::Inter
+        } else {
+            FrameType::Key
+        };
         let plan = FramePlan {
-            index: self.next_index,
-            frame_type: FrameType::Key,
+            index,
+            frame_type,
             quantizer: self.config.quantizer,
         };
-        self.next_index += 1;
+
+        // Analysis runs on every frame (key frames included) so that the
+        // next frame always has its predecessor to search against. The
+        // analyzer is moved out of `self` for the frame so its results can
+        // be borrowed while the partition walk mutates the encoder.
+        let mut analyzer = self.analyzer.take();
+        let motion = analyzer
+            .as_mut()
+            .and_then(|a| a.analyze(source).motion.as_ref());
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.padding.take();
@@ -148,6 +194,7 @@ impl<B: CodecBackend> Encoder<B> {
             }
             None => source,
         };
+        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion });
 
         self.backend.begin_frame(&plan);
         let sb_log2 = self.backend.superblock_log2();
@@ -162,13 +209,16 @@ impl<B: CodecBackend> Encoder<B> {
                         log2_size: sb_log2,
                     },
                     coded_source,
+                    inter.as_ref(),
                 );
             }
         }
         let data = self.backend.end_frame();
+        self.analyzer = analyzer;
         self.recon.extend_borders();
+        std::mem::swap(&mut self.recon, &mut self.reference);
         if let Some(p) = padding.as_mut() {
-            copy_visible(&self.recon, &mut p.visible_recon);
+            copy_visible(&self.reference, &mut p.visible_recon);
         }
         self.padding = padding;
         EncodedFrame {
@@ -181,8 +231,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Depth-first partition walk of one node.
-    fn code_node(&mut self, node: Block, source: &Picture) {
+    /// Depth-first partition walk of one node. `inter` is `Some` on inter
+    /// frames.
+    fn code_node(&mut self, node: Block, source: &Picture, inter: Option<&FrameInputs<'_>>) {
         let (width, height) = (self.coded_width, self.coded_height);
         if node.x >= width || node.y >= height {
             return; // entirely outside the frame: no syntax in any codec
@@ -197,16 +248,58 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend.write_partition(&node, split);
         if split {
             for child in node.quadrants() {
-                self.code_node(child, source);
+                self.code_node(child, source, inter);
             }
-        } else {
-            let decision = BlockDecision {
-                mode: PredictionMode::IntraDc,
-            };
-            self.backend
-                .encode_block(&node, &decision, source, &mut self.recon);
+            return;
         }
+        let (mode, reference) = match inter {
+            None => (PredictionMode::IntraDc, None),
+            Some(frame) => {
+                let search_mv = search_vector(frame.motion, &node);
+                let choice =
+                    choose_inter_mode(&mut self.backend, &node, source, &self.reference, search_mv);
+                (choice.mode, Some(&self.reference))
+            }
+        };
+        self.backend.encode_block(
+            &node,
+            &BlockDecision { mode },
+            source,
+            reference,
+            &mut self.recon,
+        );
     }
+}
+
+/// Per-frame inputs to the inter-frame block decision.
+#[derive(Debug, Clone, Copy)]
+struct FrameInputs<'a> {
+    /// Motion search against the previous source frame (`None` without an
+    /// analyzer or on the first frame).
+    motion: Option<&'a MotionAnalysis>,
+}
+
+/// The motion search's whole-sample vector for `block`: the field matching
+/// the block size (8x8 fine field, or the 16/32/64 aggregated fields). Zero
+/// where no search result exists (no analysis, or a block in the padded area
+/// outside the visible picture).
+fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
+    let Some(motion) = motion else {
+        return Mv::ZERO;
+    };
+    let size = block.size();
+    let (col, row) = ((block.x / size) as isize, (block.y / size) as isize);
+    let mv = match block.log2_size {
+        3 => motion.fine.try_get(col, row).map(|b| b.mv),
+        4..=6 => motion.aggregated[usize::from(block.log2_size - 4)]
+            .blocks
+            .try_get(col, row)
+            .map(|b| b.mv),
+        _ => None,
+    };
+    mv.map_or(Mv::ZERO, |v| {
+        Mv::from_full_pel(i32::from(v.x), i32::from(v.y))
+    })
 }
 
 /// Copy `src` into the larger `dst`, filling the extra columns and rows by

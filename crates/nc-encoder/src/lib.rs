@@ -7,11 +7,12 @@
 //! sit one layer above this crate (see `docs/ARCHITECTURE.md`); this crate
 //! never depends on any of them.
 //!
-//! Current scope is intra bring-up (`ENCODER_PLAN.md` §5, phase 2): every frame
-//! is an intra (key/IDR) frame, every leaf block is coded at one fixed size
-//! with DC prediction, at a fixed quantiser. The trait is deliberately
-//! shaped to grow towards `ENCODER_PLAN.md` §2.6 (candidate generation, rate
-//! estimation, inter prediction) without changing how backends are driven.
+//! Current scope (`ENCODER_PLAN.md` §5, phase 3 bring-up): key frames every
+//! `intra_period` frames, single-reference inter frames in between; every
+//! leaf block is coded at one fixed size and fixed quantiser. Key-frame
+//! blocks are DC intra; inter-frame blocks choose between whole-sample
+//! motion vectors and DC intra (see the `decision` module). The trait grows
+//! towards `ENCODER_PLAN.md` §2.6 without changing how backends are driven.
 //!
 //! - [`EncoderConfig`]: what to encode.
 //! - [`CodecBackend`]: what a codec implements.
@@ -21,10 +22,13 @@
 
 mod backend;
 mod config;
+mod decision;
 mod encoder;
+mod mv;
 mod partition;
 
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
+pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use partition::Block;

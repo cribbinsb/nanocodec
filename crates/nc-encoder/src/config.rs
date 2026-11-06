@@ -36,8 +36,9 @@ pub struct EncoderConfig {
     /// Fixed quantiser in the codec's native scale: QP 0–51 for H.264 and
     /// HEVC, `base_q_idx` 1–255 for AV1.
     pub quantizer: u32,
-    /// Frames between intra (key/IDR) frames. During intra bring-up every
-    /// frame is intra and this only affects signalling.
+    /// Frames between intra (key/IDR) frames: frame `i` is a key frame when
+    /// `i % intra_period == 0`, otherwise an inter frame (if the backend
+    /// supports inter frames). 1 makes every frame intra.
     pub intra_period: u32,
     /// log2 of the luma size every leaf block is coded at (bring-up: one
     /// fixed size; frame edges may force smaller blocks).
@@ -70,6 +71,8 @@ pub enum ConfigError {
     BlockSize(u8),
     /// The frame rate has a zero numerator or denominator.
     FrameRate,
+    /// The intra period is zero.
+    IntraPeriod,
 }
 
 impl fmt::Display for ConfigError {
@@ -90,6 +93,7 @@ impl fmt::Display for ConfigError {
             }
             Self::BlockSize(log2) => write!(f, "unsupported block size {}", 1u32 << log2),
             Self::FrameRate => write!(f, "frame rate must be a non-zero fraction"),
+            Self::IntraPeriod => write!(f, "intra period must be at least 1"),
         }
     }
 }

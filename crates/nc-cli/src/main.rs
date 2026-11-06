@@ -3,12 +3,15 @@
 //! ```text
 //! nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
-//!                  [--recon recon.yuv] [--block 8|16|32]
+//!                  [--recon recon.yuv] [--block 8|16|32] [--intra-period N]
 //! ```
 //!
 //! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
 //! `base_q_idx`; H.264, HEVC: QP). `--fps` accepts `30`, `29.97` or `30000/1001`.
 //! AV1 is written as IVF, H.264 and HEVC as raw Annex-B elementary streams.
+//! `--intra-period N` codes a key frame every N frames and inter frames in
+//! between (codecs without inter support yet code every frame intra); the
+//! default, 1, makes every frame a key frame.
 
 #![forbid(unsafe_code)]
 
@@ -24,8 +27,10 @@ use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate};
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 
-/// Default leaf block size during intra bring-up: 16x16.
+/// Default leaf block size during bring-up: 16x16.
 const DEFAULT_BLOCK_LOG2: u8 = 4;
+/// Default intra period: every frame a key frame.
+const DEFAULT_INTRA_PERIOD: u32 = 1;
 
 #[derive(Debug)]
 struct EncodeArgs {
@@ -39,11 +44,12 @@ struct EncodeArgs {
     quantizer: u32,
     frames: u32,
     block_log2: u8,
+    intra_period: u32,
 }
 
 const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W \
                      --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
-                     [--recon recon.yuv] [--block 8|16|32]";
+                     [--recon recon.yuv] [--block 8|16|32] [--intra-period N]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -99,6 +105,10 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         quantizer: number(required(get("--qp"), "--qp")?, "--qp")? as u32,
         frames: number(required(get("--frames"), "--frames")?, "--frames")? as u32,
         block_log2,
+        intra_period: match get("--intra-period") {
+            None => DEFAULT_INTRA_PERIOD,
+            Some(v) => number(v, "--intra-period")? as u32,
+        },
     })
 }
 
@@ -132,7 +142,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         height: args.height,
         frame_rate: args.frame_rate,
         quantizer: args.quantizer,
-        intra_period: 1,
+        intra_period: args.intra_period,
         block_log2: args.block_log2,
     };
     let output = BufWriter::new(

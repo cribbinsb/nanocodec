@@ -31,6 +31,18 @@ MATRIX=(
   "1920 1080 120 16 1"
 )
 
+# AV1 with inter frames: width height base_q_idx block frames intra_period.
+# The test pattern moves, so inter blocks use non-zero vectors, NEAREST/NEAR
+# from neighbours, and references that reach outside the picture.
+AV1_INTER_MATRIX=(
+  "352 288 100 16 12 5"
+  "352 288 60 8 8 8"
+  "200 120 30 8 8 4"   # neither dimension a multiple of 16
+  "64 64 50 8 6 3"
+  "640 360 200 16 10 10"
+  "1280 720 120 16 6 6"
+)
+
 # HEVC: width height QP block frames (sizes must be multiples of 8).
 HEVC_MATRIX=(
   "352 288 32 16 3"
@@ -77,6 +89,26 @@ for entry in "${MATRIX[@]}"; do
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
   printf '%-10s q%-3s block %-2s %5d bytes  %s\n' "${w}x${h}" "$q" "$block" "$(stat -c%s "$stream")" "$status"
+done
+
+for entry in "${AV1_INTER_MATRIX[@]}"; do
+  read -r w h q block frames period <<<"$entry"
+  src=$WORK/src.yuv stream=$WORK/out.ivf recon=$WORK/recon.yuv
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=8:allf=t" \
+    -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  "$NANOCODEC" encode --codec av1 --input "$src" --width "$w" --height "$h" --fps 30 \
+    --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \
+    --output "$stream" --recon "$recon"
+  "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
+  "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
+  ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
+  want=$(md5 "$recon")
+  status=PASS
+  for dec in aomdec dav1d ffmpeg; do
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+  done
+  [[ $status == PASS ]] || failures=$((failures + 1))
+  printf 'av1-inter %-10s q%-3s block %-2s ip%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$period" "$(stat -c%s "$stream")" "$status"
 done
 
 for entry in "${HEVC_MATRIX[@]}"; do

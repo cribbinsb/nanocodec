@@ -52,7 +52,9 @@ dependencies = [
 name = "nc-encoder"
 version = "0.1.0"
 dependencies = [
+ "nc-analysis",
  "nc-common",
+ "nc-dsp",
 ]
 
 [[package]]

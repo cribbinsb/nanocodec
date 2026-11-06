@@ -140,6 +140,7 @@ impl CodecBackend for HevcBackend {
         block: &Block,
         decision: &BlockDecision,
         source: &Picture,
+        _reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
         assert_eq!(

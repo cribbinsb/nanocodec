@@ -1,13 +1,19 @@
 //! nanocodec's AV1 backend.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for AV1 Main profile, 8-bit
-//! 4:2:0. Current scope (intra bring-up, `ENCODER_PLAN.md` §5): every frame is a
-//! shown key frame; blocks are DC-predicted and `DCT_DCT`-coded at a fixed
-//! quantiser; CDEF, loop restoration and deblocking are off.
+//! 4:2:0. Current scope (`ENCODER_PLAN.md` §5, inter bring-up): shown key
+//! frames of DC-predicted blocks, and shown inter frames predicted from the
+//! previous frame (`LAST_FRAME` only) with whole-sample vectors or DC intra;
+//! `DCT_DCT` at block size, fixed quantiser; CDEF, loop restoration and
+//! deblocking are off.
 //!
 //! Module map:
 //! - `backend`: block and frame syntax, reconstruction — [`Av1Backend`];
 //! - `obu`: OBU framing, sequence and frame headers;
+//! - `modeinfo`: per-4x4 state of coded blocks (contexts, neighbours);
+//! - `mvref`: the reference motion-vector list (`find_mv_stack`);
+//! - `mvcoding`: motion-vector difference coding and its bit cost;
+//! - `inter`: motion-compensated prediction;
 //! - `coeff`: coefficient coding and its contexts;
 //! - `range_coder`: the symbol (range) encoder;
 //! - `transform`, `quant`, `predict`: the signal path;
@@ -21,7 +27,11 @@
 
 mod backend;
 mod coeff;
+mod inter;
 pub mod ivf;
+mod modeinfo;
+mod mvcoding;
+mod mvref;
 mod obu;
 mod predict;
 mod quant;

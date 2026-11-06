@@ -114,6 +114,7 @@ impl CodecBackend for H264Backend {
         block: &Block,
         decision: &BlockDecision,
         source: &Picture,
+        _reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
         debug_assert_eq!(block.log2_size, MB_LOG2);

@@ -29,6 +29,9 @@ CONSTANTS = {
     "TX_SIZES": 5, "TXB_SKIP_CONTEXTS": 13, "PLANE_TYPES": 2, "EOB_COEF_CONTEXTS": 9,
     "DC_SIGN_CONTEXTS": 3, "SIG_COEF_CONTEXTS_EOB": 4, "SIG_COEF_CONTEXTS": 42,
     "NUM_BASE_LEVELS": 2, "LEVEL_CONTEXTS": 21, "BR_CDF_SIZE": 4, "QINDEX_RANGE": 256,
+    "BLOCK_SIZE_GROUPS": 4, "EXT_TX_SETS_INTER": 4, "NEWMV_MODE_CONTEXTS": 6,
+    "GLOBALMV_MODE_CONTEXTS": 2, "REFMV_MODE_CONTEXTS": 6, "DRL_MODE_CONTEXTS": 3,
+    "INTRA_INTER_CONTEXTS": 4, "REF_CONTEXTS": 3, "SINGLE_REFS": 7,
 }
 
 # (C name, source file, Rust name). CDF tables.
@@ -38,6 +41,14 @@ CDF_TABLES = [
     ("default_partition_cdf", "av1/common/entropymode.c", "PARTITION_CDF"),
     ("default_intra_ext_tx_cdf", "av1/common/entropymode.c", "INTRA_EXT_TX_CDF"),
     ("default_skip_txfm_cdfs", "av1/common/entropymode.c", "SKIP_CDF"),
+    ("default_if_y_mode_cdf", "av1/common/entropymode.c", "Y_MODE_CDF"),
+    ("default_inter_ext_tx_cdf", "av1/common/entropymode.c", "INTER_EXT_TX_CDF"),
+    ("default_newmv_cdf", "av1/common/entropymode.c", "NEWMV_CDF"),
+    ("default_zeromv_cdf", "av1/common/entropymode.c", "ZEROMV_CDF"),
+    ("default_refmv_cdf", "av1/common/entropymode.c", "REFMV_CDF"),
+    ("default_drl_cdf", "av1/common/entropymode.c", "DRL_CDF"),
+    ("default_intra_inter_cdf", "av1/common/entropymode.c", "INTRA_INTER_CDF"),
+    ("default_single_ref_cdf", "av1/common/entropymode.c", "SINGLE_REF_CDF"),
     ("av1_default_txb_skip_cdfs", "av1/common/token_cdfs.h", "TXB_SKIP_CDF"),
     ("av1_default_eob_extra_cdfs", "av1/common/token_cdfs.h", "EOB_EXTRA_CDF"),
     ("av1_default_dc_sign_cdfs", "av1/common/token_cdfs.h", "DC_SIGN_CDF"),

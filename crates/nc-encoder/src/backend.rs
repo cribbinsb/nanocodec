@@ -4,8 +4,8 @@
 //! modes); a backend decides *how* it is written: syntax, entropy coding,
 //! transforms, quantisation and reconstruction, all of which differ between
 //! H.264, HEVC and AV1. `ENCODER_PLAN.md` §2.6 sketches where this trait is
-//! heading (candidate lists, rate estimates, inter prediction); for intra
-//! bring-up it carries only what DC-only intra frames need.
+//! heading; it currently carries DC intra plus single-reference inter
+//! prediction at whole-sample vectors.
 //!
 //! Call order for one frame:
 //!
@@ -14,13 +14,22 @@
 //!   for each superblock (raster order):
 //!     begin_superblock
 //!     partition walk (depth first, children in raster order):
-//!       write_partition for every node, then either recurse or encode_block
+//!       write_partition for every node, then either recurse or:
+//!         (inter frames) mv_candidates, mode_bits for each candidate mode
+//!         encode_block
 //! end_frame
 //! ```
+//!
+//! On inter frames the engine ranks candidate modes itself (prediction error
+//! plus `lambda() * mode_bits(...)`) and hands the winner to `encode_block`;
+//! the backend only says which vectors it can signal cheaply and what each
+//! mode costs to signal. *How* a vector is signalled (AV1 NEAREST/NEAR/NEW,
+//! HEVC merge/AMVP, H.264 predicted MV) is the backend's business.
 
 use nc_common::Picture;
 
 use crate::config::{ConfigError, EncoderConfig};
+use crate::mv::Mv;
 use crate::partition::Block;
 
 /// Kind of frame being coded.
@@ -28,6 +37,8 @@ use crate::partition::Block;
 pub enum FrameType {
     /// Intra-only random access point (AV1 `KEY_FRAME`, H.264/HEVC IDR).
     Key,
+    /// Predicted from the previous frame (one reference, forward only).
+    Inter,
 }
 
 /// Engine-level decisions for one frame, handed to the backend up front.
@@ -46,6 +57,8 @@ pub struct FramePlan {
 pub enum PredictionMode {
     /// Intra DC prediction for luma and chroma.
     IntraDc,
+    /// Motion-compensated from the previous frame with this vector.
+    Inter(Mv),
 }
 
 /// Everything the engine decided about one leaf block.
@@ -84,6 +97,36 @@ pub trait CodecBackend {
         (width, height)
     }
 
+    /// Whether this backend can code [`FrameType::Inter`] frames yet. If not,
+    /// the engine codes every frame as a key frame.
+    fn supports_inter(&self) -> bool {
+        false
+    }
+
+    /// Lagrange multiplier at the frame's quantiser: squared-error units per
+    /// bit, used to trade prediction error against signalling cost when the
+    /// engine ranks modes.
+    fn lambda(&self) -> f32 {
+        1.0
+    }
+
+    /// Vectors the codec can signal cheaply for `block` in an inter frame
+    /// (AV1: the NEAREST/NEAR stack and the global vector; HEVC: merge
+    /// candidates; H.264: the predicted vector). Appended to `out`; the engine
+    /// evaluates them alongside its own motion search result. Called for a
+    /// block before [`CodecBackend::mode_bits`] and
+    /// [`CodecBackend::encode_block`] of that same block.
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let _ = (block, out);
+    }
+
+    /// Estimated bits to signal `mode` for `block` (mode and vector syntax
+    /// only; the residual is not included). Only used for ranking.
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        let _ = (block, mode);
+        0.0
+    }
+
     /// Start a frame. Resets frame-level state (entropy coder, contexts).
     fn begin_frame(&mut self, plan: &FramePlan);
 
@@ -98,11 +141,14 @@ pub trait CodecBackend {
 
     /// Code one leaf block: predict, transform, quantise, write its syntax
     /// and write the reconstruction of all three planes into `recon`.
+    /// `reference` is the previous frame's reconstruction (borders extended);
+    /// it is `Some` exactly on inter frames.
     fn encode_block(
         &mut self,
         block: &Block,
         decision: &BlockDecision,
         source: &Picture,
+        reference: Option<&Picture>,
         recon: &mut Picture,
     );
 
