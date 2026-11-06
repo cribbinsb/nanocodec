@@ -1,5 +1,5 @@
-//! The HEVC deblocking filter (HEVC §8.7.2) for one slice, no tiles, a
-//! constant QP and zero `beta`/`tc` offsets.
+//! The HEVC deblocking filter (HEVC §8.7.2) for one slice, no tiles and a
+//! constant QP, with the PPS `beta`/`tc` offsets and chroma QP offset.
 //!
 //! All vertical edges of the picture are filtered first, then all
 //! horizontal edges on the result (§8.7.2.1). Edges lie on the 8x8 luma
@@ -53,13 +53,43 @@ enum Direction {
     Horizontal,
 }
 
+/// What the filter strength depends on besides the boundary strengths.
+#[derive(Debug, Clone, Copy)]
+pub struct Strength {
+    /// The slice QP (`QpP == QpQ`: one QP per picture).
+    pub qp: i32,
+    /// `cQpPicOffset` (`pps_cb_qp_offset`, equal for Cr).
+    pub chroma_qp_offset: i32,
+    /// `slice_beta_offset_div2`.
+    pub beta_offset_div2: i32,
+    /// `slice_tc_offset_div2`.
+    pub tc_offset_div2: i32,
+}
+
+impl Strength {
+    /// `β` (§8.7.2.5.3).
+    fn beta(&self) -> u8 {
+        BETA_TABLE[(self.qp + 2 * self.beta_offset_div2).clamp(0, 51) as usize] as u8
+    }
+
+    /// `tC` of a segment of boundary strength `bs` at QP `qp` (0 for none:
+    /// the segment is not filtered).
+    fn tc(&self, bs: u8, qp: i32) -> u8 {
+        if bs == 0 {
+            return 0;
+        }
+        let index = qp + 2 * (i32::from(bs) - 1) + 2 * self.tc_offset_div2;
+        TC_TABLE[index.clamp(0, 53) as usize] as u8
+    }
+}
+
 /// Deblock `recon` in place using the coding information in `grid`.
-pub fn deblock(recon: &mut Picture, grid: &Grid, qp: i32) {
+pub fn deblock(recon: &mut Picture, grid: &Grid, strength: &Strength) {
     let dsp = Dsp::new();
     for dir in [Direction::Vertical, Direction::Horizontal] {
         let strengths = boundary_strengths(grid, dir);
-        filter_luma(&dsp, recon, grid, dir, &strengths, qp);
-        filter_chroma(&dsp, recon, grid, dir, &strengths, qp);
+        filter_luma(&dsp, recon, grid, dir, &strengths, strength);
+        filter_chroma(&dsp, recon, grid, dir, &strengths, strength);
     }
 }
 
@@ -116,19 +146,18 @@ fn strength(p: &Cell, q: &Cell) -> u8 {
     u8::from(prediction_edge && differs)
 }
 
-/// `tC` (§8.7.2.5.3) of a luma segment of boundary strength `bs` (0 for
-/// none: the segment is not filtered).
-fn luma_tc(bs: u8, qp: i32) -> u8 {
-    if bs == 0 {
-        return 0;
-    }
-    TC_TABLE[(qp + 2 * (i32::from(bs) - 1)).clamp(0, 53) as usize] as u8
-}
-
-fn filter_luma(dsp: &Dsp, recon: &mut Picture, grid: &Grid, dir: Direction, bs: &[u8], qp: i32) {
+fn filter_luma(
+    dsp: &Dsp,
+    recon: &mut Picture,
+    grid: &Grid,
+    dir: Direction,
+    bs: &[u8],
+    strength: &Strength,
+) {
     let (w, h) = (grid.width(), grid.height());
     let cols = w / SEGMENT;
-    let beta = BETA_TABLE[qp.clamp(0, 51) as usize] as u8;
+    let beta = strength.beta();
+    let qp = strength.qp;
     let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
     // Each kernel call covers two segments of one edge: (x, y) and the next
     // segment along the edge.
@@ -140,7 +169,7 @@ fn filter_luma(dsp: &Dsp, recon: &mut Picture, grid: &Grid, dir: Direction, bs: 
     for y in ys.step_by(EDGE_SPACING) {
         for x in xs.clone().step_by(EDGE_SPACING) {
             let segment_tc =
-                |x: usize, y: usize| luma_tc(bs[(y / SEGMENT) * cols + x / SEGMENT], qp);
+                |x: usize, y: usize| strength.tc(bs[(y / SEGMENT) * cols + x / SEGMENT], qp);
             let tc = [
                 segment_tc(x, y),
                 segment_tc(x + along_edge.0, y + along_edge.1),
@@ -152,11 +181,19 @@ fn filter_luma(dsp: &Dsp, recon: &mut Picture, grid: &Grid, dir: Direction, bs: 
     }
 }
 
-fn filter_chroma(dsp: &Dsp, recon: &mut Picture, grid: &Grid, dir: Direction, bs: &[u8], qp: i32) {
+fn filter_chroma(
+    dsp: &Dsp,
+    recon: &mut Picture,
+    grid: &Grid,
+    dir: Direction,
+    bs: &[u8],
+    strength: &Strength,
+) {
     let (w, h) = (grid.width(), grid.height());
     let cols = w / SEGMENT;
-    // QpP == QpQ: QpC is the chroma QP of the slice QP (cQpPicOffset 0).
-    let tc = TC_TABLE[(chroma_qp(qp) + 2).clamp(0, 53) as usize] as u8;
+    // QpP == QpQ: QpC is the chroma QP of the slice QP plus cQpPicOffset;
+    // chroma edges are filtered only at boundary strength 2.
+    let tc = strength.tc(2, chroma_qp(strength.qp + strength.chroma_qp_offset));
     let vertical = dir == Direction::Vertical;
     // Kernel calls cover up to CHROMA_PIECE chroma lines (two per luma
     // segment) of an edge on the chroma grid.

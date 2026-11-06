@@ -7,7 +7,8 @@
 //!
 //! Scaling lists are off, so the scaling factor `m` is 16 everywhere. The
 //! forward quantiser is the HM dead-zone quantiser: the rounding offset is
-//! 171/512 of a step for intra blocks and 85/512 for inter blocks.
+//! 171/512 of a step for intra blocks and 128/512 for inter blocks (both
+//! tunable, `hevc.intra_rounding` / `hevc.inter_rounding`).
 
 use crate::residual::SIGN_HIDING_THRESHOLD;
 use crate::scan::{SUB_BLOCK_COEFFS, Scan};
@@ -29,14 +30,19 @@ const FLAT_SCALING_FACTOR: i64 = 16;
 const QUANT_SHIFT: i32 = 14;
 /// Dynamic range of transform coefficients (HM `MAX_TR_DYNAMIC_RANGE`).
 const TRANSFORM_RANGE: i32 = 15;
-/// Intra rounding offset, in 1/512 of a quantisation step.
-const INTRA_ROUNDING_512THS: i64 = 171;
-/// Inter rounding offset: a wider dead zone, as residuals after motion
-/// compensation are mostly noise.
-const INTER_ROUNDING_512THS: i64 = 85;
+/// Intra rounding offset, in 1/512 of a quantisation step (HM; the default
+/// of `hevc.intra_rounding`).
+pub const INTRA_ROUNDING_512THS: i32 = 171;
+/// Inter rounding offset (the default of `hevc.inter_rounding`). HM uses 85
+/// (a wide dead zone: residuals after motion compensation are mostly
+/// noise); 128 keeps the small texture coefficients SVT-AV1's quantiser
+/// keeps (zbin about 0.66 step), and with `hevc.shave_gap` = 8 dropping the
+/// isolated high-frequency ±1s that are noise, VMAF-NEG vs svtav1-m12 went
+/// +13.0% → +8.3% for −5.3% → −4.9% PSNR-YUV (quick clips, 10 s IP).
+pub const INTER_ROUNDING_512THS: i32 = 128;
 
-/// Chroma QP for a luma QP when `ChromaArrayType == 1` (HEVC Table 8-10),
-/// with zero chroma QP offsets.
+/// Chroma QP for `qPi` = luma QP + chroma QP offset when
+/// `ChromaArrayType == 1` (HEVC Table 8-10).
 #[must_use]
 pub fn chroma_qp(luma_qp: i32) -> i32 {
     const TABLE_30_TO_43: [i32; 14] = [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37];
@@ -50,37 +56,69 @@ pub fn chroma_qp(luma_qp: i32) -> i32 {
 
 /// The largest coefficient magnitude that [`quantize`] maps to level 0.
 #[must_use]
-pub fn largest_zero_coefficient(qp: i32, log2: u8, intra: bool) -> u64 {
-    let (qbits, scale, offset) = quant_params(qp, log2, intra);
+pub fn largest_zero_coefficient(qp: i32, log2: u8, rounding: i32) -> u64 {
+    let (qbits, scale, offset) = quant_params(qp, log2, rounding);
     // Level 0 while c * scale + offset < 2^qbits.
     (((1i64 << qbits) - offset - 1) / scale).max(0) as u64
 }
 
-/// `(qbits, scale, rounding offset)` of the forward quantiser.
-fn quant_params(qp: i32, log2: u8, intra: bool) -> (i32, i64, i64) {
+/// `(qbits, scale, rounding offset)` of the forward quantiser, for a
+/// rounding offset of `rounding` 512ths of a step.
+fn quant_params(qp: i32, log2: u8, rounding: i32) -> (i32, i64, i64) {
     let transform_shift = TRANSFORM_RANGE - BIT_DEPTH - i32::from(log2);
     let qbits = QUANT_SHIFT + qp / 6 + transform_shift;
-    let rounding = if intra {
-        INTRA_ROUNDING_512THS
-    } else {
-        INTER_ROUNDING_512THS
-    };
     (
         qbits,
         QUANT_SCALE[(qp % 6) as usize],
-        rounding << (qbits - 9),
+        i64::from(rounding) << (qbits - 9),
     )
 }
 
 #[cfg(test)]
 /// Quantise transform coefficients in place into levels.
 pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
-    let (qbits, scale, offset) = quant_params(qp, log2, intra);
+    let rounding = if intra {
+        INTRA_ROUNDING_512THS
+    } else {
+        INTER_ROUNDING_512THS
+    };
+    let (qbits, scale, offset) = quant_params(qp, log2, rounding);
     for c in coeffs {
         let magnitude = (i64::from(c.unsigned_abs()) * scale + offset) >> qbits;
         let level = magnitude.min(i64::from(COEFF_MAX)) as i32;
         *c = if *c < 0 { -level } else { level };
     }
+}
+
+/// Drop trailing ±1 levels that stand at least `min_gap` scan positions after
+/// the previous non-zero level, from the end of the block backwards
+/// (SVT-AV1's `shave_coeff`: an isolated high-frequency ±1 costs its last
+/// position and significance bits for almost no distortion gain; it is
+/// mostly noise). Returns whether any level remains.
+pub fn shave_isolated_ones(levels: &mut [i32], scan: &Scan, min_gap: usize) -> bool {
+    let positions = &scan.positions;
+    // Scan indices of the non-zero levels, from the last backwards.
+    let mut nonzero = (0..positions.len())
+        .rev()
+        .filter(|&i| levels[positions[i]] != 0);
+    let Some(mut last) = nonzero.next() else {
+        return false;
+    };
+    // `last` is dropped while it is an isolated ±1; the first level kept
+    // ends the block. The first non-zero level of the block is always kept.
+    let mut keep = last;
+    for previous in nonzero {
+        if levels[positions[last]].abs() == 1 && last - previous >= min_gap {
+            keep = previous;
+            last = previous;
+        } else {
+            break;
+        }
+    }
+    for &p in &positions[keep + 1..] {
+        levels[p] = 0;
+    }
+    true
 }
 
 /// Make every sub-block that hides a sign (`SIGN_HIDING_THRESHOLD`) carry
@@ -91,8 +129,8 @@ pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
 /// raising or lowering a level inside the sub-block's non-zero span by one,
 /// never zeroing the first or last level of the span (that would move the
 /// span). `coeffs` are the transform coefficients before quantisation.
-pub fn hide_signs(coeffs: &[i32], levels: &mut [i32], scan: &Scan, qp: i32, intra: bool) {
-    let (qbits, scale, _) = quant_params(qp, scan.log2, intra);
+pub fn hide_signs(coeffs: &[i32], levels: &mut [i32], scan: &Scan, qp: i32) {
+    let (qbits, scale, _) = quant_params(qp, scan.log2, 0);
     // Unquantised magnitude in quantisation steps.
     let value =
         |p: usize| (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 / (1i64 << qbits) as f64;
@@ -169,6 +207,24 @@ mod tests {
     use crate::scan::ScanKind;
 
     #[test]
+    fn shaving_drops_only_isolated_trailing_ones() {
+        let scan = Scan::new(3, ScanKind::Diagonal);
+        let mut levels = vec![0; 64];
+        let at = |i: usize| scan.positions[i];
+        levels[at(0)] = 5;
+        levels[at(3)] = -1;
+        levels[at(20)] = 1; // 17 positions after the -1: isolated
+        levels[at(40)] = -1; // 20 after: isolated
+        assert!(shave_isolated_ones(&mut levels, &scan, 8));
+        assert_eq!((levels[at(20)], levels[at(40)]), (0, 0));
+        assert_eq!((levels[at(0)], levels[at(3)]), (5, -1)); // gap 3 < 8: kept
+        // A 2 at the end is never dropped.
+        levels[at(50)] = 2;
+        shave_isolated_ones(&mut levels, &scan, 8);
+        assert_eq!(levels[at(50)], 2);
+    }
+
+    #[test]
     fn chroma_qp_follows_table_8_10() {
         assert_eq!(chroma_qp(29), 29);
         assert_eq!(chroma_qp(30), 29);
@@ -206,7 +262,7 @@ mod tests {
                 .collect();
             let mut levels = coeffs.clone();
             quantize(&mut levels, 22, 3, false);
-            hide_signs(&coeffs, &mut levels, &scan, 22, false);
+            hide_signs(&coeffs, &mut levels, &scan, 22);
             for span in scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0 {
                 let nz: Vec<usize> = (0..SUB_BLOCK_COEFFS)
                     .filter(|&n| levels[span[n]] != 0)

@@ -167,7 +167,8 @@ pub enum Item {
 }
 
 /// Write `slice_segment_data()` for `items` and return its bits, including
-/// the trailing bits. `sao` holds the SAO parameters when SAO is on.
+/// the trailing bits. `sao` holds the SAO parameters and the components they
+/// cover when SAO is on.
 #[must_use]
 pub fn write_slice_data(
     items: &[Item],
@@ -176,7 +177,7 @@ pub fn write_slice_data(
     qp: i32,
     grid: &Grid,
     scans: &Scans,
-    sao: Option<&PictureSao>,
+    sao: Option<(&PictureSao, sao::Components)>,
 ) -> BitWriter {
     let tables = Tables { scans, levels };
     let mut w = CabacWriter::new();
@@ -191,8 +192,14 @@ pub fn write_slice_data(
                     w.encode_terminate(false);
                 }
                 first_ctu = false;
-                if let Some(sao) = sao {
-                    sao::write(&mut w, &mut ctx, sao, x >> LOG2_CTB, y >> LOG2_CTB);
+                if let Some((sao, components)) = sao {
+                    sao::write(
+                        &mut w,
+                        &mut ctx,
+                        sao,
+                        components,
+                        (x >> LOG2_CTB, y >> LOG2_CTB),
+                    );
                 }
             }
             Item::Split { node, split } => {

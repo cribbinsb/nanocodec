@@ -64,6 +64,13 @@ pub struct StreamInfo {
     pub level_idc: u32,
     /// Initial QP signalled in the PPS (`init_qp_minus26 + 26`).
     pub init_qp: i32,
+    /// `pps_cb_qp_offset` and `pps_cr_qp_offset`.
+    pub chroma_qp_offset: i32,
+    /// `pps_beta_offset_div2` and `pps_tc_offset_div2`.
+    pub deblock_offsets_div2: (i32, i32),
+    /// SAO is applied to luma, chroma (`slice_sao_luma_flag`,
+    /// `slice_sao_chroma_flag`).
+    pub sao: (bool, bool),
 }
 
 /// `profile_tier_level(1, 0)` for Main profile, Main tier (HEVC §7.3.3).
@@ -153,7 +160,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
 }
 
 /// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). The deblocking filter is on
-/// with zero offsets.
+/// with the stream's offsets.
 #[must_use]
 pub fn pps(info: &StreamInfo) -> Vec<u8> {
     let mut w = BitWriter::new();
@@ -170,8 +177,8 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // constrained_intra_pred_flag
     w.put_bit(false); // transform_skip_enabled_flag
     w.put_bit(false); // cu_qp_delta_enabled_flag
-    w.put_se(0); // pps_cb_qp_offset
-    w.put_se(0); // pps_cr_qp_offset
+    w.put_se(info.chroma_qp_offset); // pps_cb_qp_offset
+    w.put_se(info.chroma_qp_offset); // pps_cr_qp_offset
     w.put_bit(false); // pps_slice_chroma_qp_offsets_present_flag
     w.put_bit(false); // weighted_pred_flag
     w.put_bit(false); // weighted_bipred_flag
@@ -182,8 +189,8 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(true); // deblocking_filter_control_present_flag
     w.put_bit(false); //   deblocking_filter_override_enabled_flag
     w.put_bit(false); //   pps_deblocking_filter_disabled_flag
-    w.put_se(0); //   pps_beta_offset_div2
-    w.put_se(0); //   pps_tc_offset_div2
+    w.put_se(info.deblock_offsets_div2.0); //   pps_beta_offset_div2
+    w.put_se(info.deblock_offsets_div2.1); //   pps_tc_offset_div2
     w.put_bit(false); // pps_scaling_list_data_present_flag
     w.put_bit(false); // lists_modification_present_flag
     w.put_ue(0); // log2_parallel_merge_level_minus2
@@ -196,13 +203,13 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
 /// `slice_segment_header()` (HEVC §7.3.6.1) of the single I slice of an
 /// IDR picture, ending in `byte_alignment()`. `qp_delta` is the slice QP
 /// minus the PPS initial QP.
-pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32) {
+pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32, sao: (bool, bool)) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_bit(false); // no_output_of_prior_pics_flag (IRAP picture)
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_I); // slice_type
-    w.put_bit(true); // slice_sao_luma_flag
-    w.put_bit(true); // slice_sao_chroma_flag
+    w.put_bit(sao.0); // slice_sao_luma_flag
+    w.put_bit(sao.1); // slice_sao_chroma_flag
     w.put_se(qp_delta); // slice_qp_delta
     w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
 }
@@ -210,7 +217,7 @@ pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32) {
 /// `slice_segment_header()` of the single P slice of a trailing picture
 /// with POC LSBs `poc_lsb`, predicted from the previous picture through
 /// the SPS reference picture set.
-pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32) {
+pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32, sao: (bool, bool)) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_P); // slice_type
@@ -221,8 +228,8 @@ pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32) {
     // slice_temporal_mvp_enabled_flag. The collocated picture is the one
     // reference (collocated_ref_idx is inferred 0 and not coded).
     w.put_bit(true);
-    w.put_bit(true); // slice_sao_luma_flag
-    w.put_bit(true); // slice_sao_chroma_flag
+    w.put_bit(sao.0); // slice_sao_luma_flag
+    w.put_bit(sao.1); // slice_sao_chroma_flag
     w.put_bit(false); // num_ref_idx_active_override_flag (one reference)
     w.put_ue(5 - MAX_NUM_MERGE_CAND); // five_minus_max_num_merge_cand
     w.put_se(qp_delta); // slice_qp_delta

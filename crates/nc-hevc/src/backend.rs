@@ -27,7 +27,7 @@ use nc_encoder::{
 };
 
 use crate::contexts::{Contexts, SliceKind};
-use crate::deblock::deblock;
+use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
 use crate::headers::{
     LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, StreamInfo,
@@ -36,7 +36,10 @@ use crate::headers::{
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
 use crate::predict::{self, ModeCode, Refs, most_probable};
-use crate::quant::{chroma_qp, hide_signs, largest_zero_coefficient};
+use crate::quant::{
+    INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
+    shave_isolated_ones,
+};
 use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::{ScanKind, Scans};
 use crate::syntax::{
@@ -121,6 +124,14 @@ pub struct HevcBackend {
     current: Option<Predictors>,
     /// Key frames are coded this many QP finer than P frames.
     key_qp_offset: i32,
+    /// Forward quantiser rounding offsets (1/512 step): intra, inter.
+    rounding: (i32, i32),
+    /// Multiple of HM's λ (`hevc.lambda_scale`).
+    lambda_scale: f32,
+    /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
+    shave_gap: usize,
+    /// SAO components and luma λ multiple (`hevc.sao_*`).
+    sao_components: sao::Components,
     /// Pixel kernels (motion compensation), chosen for this CPU.
     dsp: Dsp,
     /// Inter prediction of the current CU, per plane (allocated once).
@@ -155,7 +166,38 @@ impl Default for Scratch {
     }
 }
 
+nc_encoder::param_group! {
+    /// HEVC backend heuristics: quantiser dead zones, chroma QP and the
+    /// in-loop filters' strength (perceptual vs PSNR trade-offs).
+    pub struct HevcParams ("hevc") {
+        chroma_qp_offset: 0.0, [-12.0, 12.0],
+            "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
+        intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
+            "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
+        inter_rounding: INTER_ROUNDING_512THS as f32, [0.0, 256.0],
+            "inter quantiser rounding offset (1/512 step; HM 85, default 128 keeps texture SVT keeps): lower widens the dead zone",
+        sao_luma: 1.0, [0.0, 1.0],
+            "luma SAO edge offset on (1) or off (0)",
+        sao_chroma: 1.0, [0.0, 1.0],
+            "chroma SAO edge offset on (1) or off (0)",
+        sao_luma_lambda_scale: 1.0, [0.25, 16.0],
+            "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
+        deblock_beta_offset: 0.0, [-6.0, 6.0],
+            "pps_beta_offset_div2: higher treats more edges as blocking (more filtering)",
+        deblock_tc_offset: 0.0, [-6.0, 6.0],
+            "pps_tc_offset_div2: higher allows larger deblocking corrections",
+        lambda_scale: 1.0, [0.25, 4.0],
+            "multiple of HM's λ for mode decisions and SAO: lower codes more residual (fewer skips)",
+        shave_gap: 8.0, [0.0, 16.0],
+            "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
+        key_qp_offset_delta: 0.0, [-6.0, 6.0],
+            "added to the intra-period-derived key-frame QP offset: higher spends more on key frames",
+    }
+}
+
 impl CodecBackend for HevcBackend {
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
+
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QP_MIN..=QP_MAX).contains(&config.quantizer) {
             return Err(ConfigError::Quantizer {
@@ -169,11 +211,18 @@ impl CodecBackend for HevcBackend {
         }
         let fps = f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den.max(1));
         let qp = config.quantizer as i32;
+        let params = HevcParams::from_overrides(&config.params);
         let info = StreamInfo {
             width: config.width,
             height: config.height,
             level_idc: level_idc(config.width, config.height, fps),
             init_qp: qp,
+            chroma_qp_offset: params.chroma_qp_offset.round() as i32,
+            deblock_offsets_div2: (
+                params.deblock_beta_offset.round() as i32,
+                params.deblock_tc_offset.round() as i32,
+            ),
+            sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         };
         Ok(Self {
             info,
@@ -190,9 +239,20 @@ impl CodecBackend for HevcBackend {
             next_cu: 0,
             next_tu: 0,
             current: None,
-            key_qp_offset: config
-                .key_qp_offset
-                .unwrap_or_else(|| key_frame_qp_offset(config.intra_period)),
+            key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
+                key_frame_qp_offset(config.intra_period) + params.key_qp_offset_delta.round() as i32
+            }),
+            rounding: (
+                params.intra_rounding.round() as i32,
+                params.inter_rounding.round() as i32,
+            ),
+            shave_gap: params.shave_gap.round() as usize,
+            lambda_scale: params.lambda_scale,
+            sao_components: sao::Components {
+                luma: params.sao_luma >= 0.5,
+                chroma: params.sao_chroma >= 0.5,
+                luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
+            },
             dsp: Dsp::new(),
             inter_pred: [
                 vec![0; CTU_SAMPLES],
@@ -224,7 +284,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn lambda(&self) -> f32 {
-        LAMBDA_AT_QP12 * 2f32.powf((self.qp - 12) as f32 / 3.0)
+        self.lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((self.qp - 12) as f32 / 3.0)
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -332,14 +392,30 @@ impl CodecBackend for HevcBackend {
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        deblock(recon, &self.grid, self.qp);
+        let (beta_offset_div2, tc_offset_div2) = self.info.deblock_offsets_div2;
+        let strength = Strength {
+            qp: self.qp,
+            chroma_qp_offset: self.info.chroma_qp_offset,
+            beta_offset_div2,
+            tc_offset_div2,
+        };
+        deblock(recon, &self.grid, &strength);
+        if !(self.sao_components.luma || self.sao_components.chroma) {
+            return;
+        }
         // SAO classes are searched on key frames and every SEARCH_INTERVAL-th
         // frame, and reused (offsets re-derived) in between.
         let search =
             self.slice == SliceKind::Intra || u64::from(self.poc).is_multiple_of(SEARCH_INTERVAL);
         let reuse =
             (!search && !self.sao_classes.is_empty()).then_some(self.sao_classes.as_slice());
-        let decision = sao::decide(source, recon, f64::from(self.lambda()), reuse);
+        let decision = sao::decide(
+            source,
+            recon,
+            f64::from(self.lambda()),
+            self.sao_components,
+            reuse,
+        );
         if search {
             self.sao_classes = sao::classes(&decision);
         }
@@ -355,19 +431,19 @@ impl CodecBackend for HevcBackend {
             self.qp,
             &self.grid,
             &self.scans,
-            self.sao.as_ref(),
+            self.sao.as_ref().map(|sao| (sao, self.sao_components)),
         );
 
         let qp_delta = self.qp - self.info.init_qp;
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
             SliceKind::Intra => {
-                idr_slice_header(&mut header, qp_delta);
+                idr_slice_header(&mut header, qp_delta, self.info.sao);
                 NalType::IdrWRadl
             }
             SliceKind::Predicted => {
                 let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
-                p_slice_header(&mut header, lsb, qp_delta);
+                p_slice_header(&mut header, lsb, qp_delta, self.info.sao);
                 NalType::TrailR
             }
         };
@@ -628,7 +704,12 @@ impl HevcBackend {
         let qp = if plane == PlaneIndex::Y {
             self.qp
         } else {
-            chroma_qp(self.qp)
+            chroma_qp(self.qp + self.info.chroma_qp_offset)
+        };
+        let rounding = if intra {
+            self.rounding.0
+        } else {
+            self.rounding.1
         };
         let pred_row = |row: usize| &pred[row * pred_stride..row * pred_stride + n];
         let src = source.plane(plane).view();
@@ -649,7 +730,7 @@ impl HevcBackend {
         let residual = &residual[..n * n];
         // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
         let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
-        let quantizer = HevcQuantizer::new(qp as u8, log2, intra);
+        let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, rounding);
         let levels = &mut levels[..n * n];
         // Skip the transform when no coefficient could survive quantisation
         // (a provable bound, so the output is identical; it saves most of
@@ -657,24 +738,20 @@ impl HevcBackend {
         // (u32 sums vectorise; at most 1024 * 255 fits.)
         let abs_sum: u32 = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
         let coded = if forward_bound(log2, u64::from(abs_sum))
-            > largest_zero_coefficient(qp, log2, intra)
+            > largest_zero_coefficient(qp, log2, rounding)
         {
             self.dsp.hevc_forward(transform, residual, n, levels);
             coeffs[..n * n].copy_from_slice(levels);
             self.dsp.hevc_quantize(levels, &quantizer) > 0
+                && (self.shave_gap == 0
+                    || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap))
         } else {
             false
         };
         // Parity adjustment never zeroes or creates a coded block, so an
         // all-zero block (most transformed inter blocks) skips it.
         if coded && SIGN_DATA_HIDING {
-            hide_signs(
-                &coeffs[..n * n],
-                levels,
-                self.scans.get(log2, scan),
-                qp,
-                intra,
-            );
+            hide_signs(&coeffs[..n * n], levels, self.scans.get(log2, scan), qp);
         }
 
         let mut out = recon.plane_mut(plane).view_mut();

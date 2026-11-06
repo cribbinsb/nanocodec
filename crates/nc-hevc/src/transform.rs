@@ -352,7 +352,12 @@ mod tests {
                 forward(log2, &residual, &mut want);
                 dsp.hevc_forward(t, &residual, n, &mut got);
                 assert_eq!(got, want, "forward {n}");
-                let q = HevcQuantizer::new(qp as u8, log2, intra);
+                let rounding = if intra {
+                    crate::quant::INTRA_ROUNDING_512THS
+                } else {
+                    crate::quant::INTER_ROUNDING_512THS
+                };
+                let q = HevcQuantizer::with_rounding(qp as u8, log2, rounding);
                 quantize(&mut want, qp, log2, intra);
                 dsp.hevc_quantize(&mut got, &q);
                 assert_eq!(got, want, "quantise {n} qp {qp}");

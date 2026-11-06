@@ -156,11 +156,27 @@ impl HevcQuantizer {
     /// If `qp` or `log2` is out of range.
     #[must_use]
     pub fn new(qp: u8, log2: u8, intra: bool) -> Self {
+        Self::with_rounding(qp, log2, if intra { 171 } else { 85 })
+    }
+
+    /// Like [`new`](Self::new), with the forward rounding offset given in
+    /// 1/512 of a step (HM: 171 intra, 85 inter; smaller is a wider dead
+    /// zone).
+    ///
+    /// # Panics
+    ///
+    /// If `qp`, `log2` or `rounding_512ths` (0..=511) is out of range.
+    #[must_use]
+    pub fn with_rounding(qp: u8, log2: u8, rounding_512ths: i32) -> Self {
         assert!(qp <= 51, "HEVC qp {qp} out of range");
         assert!((2..=5).contains(&log2), "HEVC transform log2 {log2}");
+        assert!(
+            (0..512).contains(&rounding_512ths),
+            "rounding {rounding_512ths}"
+        );
         let (per, rem) = (u32::from(qp / 6), usize::from(qp % 6));
         let qbits = 14 + per + (15 - BIT_DEPTH - u32::from(log2));
-        let rounding = if intra { 171 } else { 85 };
+        let rounding = rounding_512ths;
         Self {
             qbits,
             scale: HEVC_QUANT_SCALE[rem],

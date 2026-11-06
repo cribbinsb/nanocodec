@@ -161,6 +161,18 @@ fn edge_bits(offsets: &[[i8; CATEGORIES]], with_class: bool) -> f64 {
     type_and_class + offset_bits
 }
 
+/// Which components SAO is applied to (`slice_sao_luma_flag`,
+/// `slice_sao_chroma_flag`) and the λ multiple for the luma decision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Components {
+    /// Luma SAO is on.
+    pub luma: bool,
+    /// Chroma SAO is on.
+    pub chroma: bool,
+    /// Luma decisions use λ times this (higher: fewer luma offsets).
+    pub luma_lambda_scale: f64,
+}
+
 /// Decide the SAO parameters of a picture from the deblocked
 /// reconstruction. `reuse` is the per-CTB classes of the last search frame
 /// (`None` on a search frame).
@@ -168,6 +180,7 @@ pub fn decide(
     source: &Picture,
     deblocked: &Picture,
     lambda: f64,
+    components: Components,
     reuse: Option<&[(Option<u8>, Option<u8>)]>,
 ) -> PictureSao {
     let dsp = Dsp::new();
@@ -194,15 +207,20 @@ pub fn decide(
                 planes: &[PlaneIndex::U, PlaneIndex::V],
                 rect: (rx * ctb / 2, ry * ctb / 2, ctb / 2),
             };
+            let classes = |on: bool, reused: Option<u8>| match (on, reuse) {
+                (false, _) => Classes::Off,
+                (true, None) => Classes::Search,
+                (true, Some(_)) => Classes::reuse(reused),
+            };
             let (luma, mut luma_stats) = decide_component(
                 &luma_component,
-                lambda,
-                reuse.map_or(Classes::Search, |_| Classes::reuse(reuse_luma)),
+                lambda * components.luma_lambda_scale,
+                classes(components.luma, reuse_luma),
             );
             let (chroma, mut chroma_stats) = decide_component(
                 &chroma_component,
                 lambda,
-                reuse.map_or(Classes::Search, |_| Classes::reuse(reuse_chroma)),
+                classes(components.chroma, reuse_chroma),
             );
             let own = CtbSao { luma, chroma };
             // Cost of the CTB's own parameters vs copying a neighbour's.
@@ -210,7 +228,7 @@ pub fn decide(
                 cost_with(p.luma, &mut luma_stats, &luma_component)
                     + cost_with(p.chroma, &mut chroma_stats, &chroma_component)
             };
-            let own_bits = edge_bits_of(&own);
+            let own_bits = edge_bits_of(&own, components);
             let own_cost = cost_of(&own)
                 + lambda * (own_bits + f64::from(u8::from(rx > 0)) + f64::from(u8::from(ry > 0)));
             let mut choice = (own, Signal::Explicit, own_cost);
@@ -292,10 +310,10 @@ fn cost_with(p: Option<EdgeOffset>, stats: &mut ComponentStats, component: &Comp
     })
 }
 
-fn edge_bits_of(p: &CtbSao) -> f64 {
+fn edge_bits_of(p: &CtbSao, components: Components) -> f64 {
     let luma = p.luma.map_or(1.0, |e| edge_bits(&e.offsets[..1], true));
     let chroma = p.chroma.map_or(1.0, |e| edge_bits(&e.offsets, true));
-    luma + chroma
+    f64::from(u8::from(components.luma)) * luma + f64::from(u8::from(components.chroma)) * chroma
 }
 
 /// The best edge offset (or off) for one component of one CTB, and the
@@ -385,9 +403,15 @@ pub fn classes(sao: &PictureSao) -> Vec<(Option<u8>, Option<u8>)> {
         .collect()
 }
 
-/// `sao()` syntax of the CTB at CTB position `(rx, ry)` (§7.3.8.3), with
-/// both slice SAO flags set.
-pub fn write(w: &mut CabacWriter, ctx: &mut Contexts, sao: &PictureSao, rx: usize, ry: usize) {
+/// `sao()` syntax of the CTB at CTB position `(rx, ry)` (§7.3.8.3) for the
+/// components switched on in the slice header.
+pub fn write(
+    w: &mut CabacWriter,
+    ctx: &mut Contexts,
+    sao: &PictureSao,
+    components: Components,
+    (rx, ry): (usize, usize),
+) {
     let (params, signal) = sao.ctbs[ry * sao.cols + rx];
     if rx > 0 {
         w.encode_bin(&mut ctx.sao_merge_flag, signal == Signal::MergeLeft);
@@ -401,8 +425,12 @@ pub fn write(w: &mut CabacWriter, ctx: &mut Contexts, sao: &PictureSao, rx: usiz
             return;
         }
     }
-    write_component(w, ctx, params.luma, 1);
-    write_component(w, ctx, params.chroma, 2);
+    if components.luma {
+        write_component(w, ctx, params.luma, 1);
+    }
+    if components.chroma {
+        write_component(w, ctx, params.chroma, 2);
+    }
 }
 
 /// Type, offsets and class of luma (`planes` 1) or chroma (Cb then Cr; Cr
