@@ -33,6 +33,7 @@ dependencies = [
  "nc-av1",
  "nc-common",
  "nc-encoder",
+ "nc-hevc",
 ]
 
 [[package]]
@@ -51,4 +52,12 @@ name = "nc-encoder"
 version = "0.1.0"
 dependencies = [
  "nc-common",
+]
+
+[[package]]
+name = "nc-hevc"
+version = "0.1.0"
+dependencies = [
+ "nc-common",
+ "nc-encoder",
 ]

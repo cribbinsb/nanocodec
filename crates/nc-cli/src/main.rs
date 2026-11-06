@@ -1,25 +1,27 @@
 //! `nanocodec`: the command-line encoder.
 //!
 //! ```text
-//! nanocodec encode --codec av1 --input in.yuv --width W --height H --fps F
-//!                  --qp Q --frames N --output out.ivf [--recon recon.yuv]
-//!                  [--block 8|16]
+//! nanocodec encode --codec av1|hevc --input in.yuv --width W --height H
+//!                  --fps F --qp Q --frames N --output out.{ivf,hevc}
+//!                  [--recon recon.yuv] [--block 8|16|32]
 //! ```
 //!
 //! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
-//! `base_q_idx`). `--fps` accepts `30`, `29.97` or `30000/1001`.
+//! `base_q_idx`; H.264, HEVC: QP). `--fps` accepts `30`, `29.97` or `30000/1001`.
+//! AV1 is written as IVF, H.264 and HEVC as raw Annex-B elementary streams.
 
 #![forbid(unsafe_code)]
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use nc_av1::Av1Backend;
 use nc_av1::ivf::IvfWriter;
 use nc_common::{Picture, yuv};
-use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate};
+use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate};
+use nc_hevc::HevcBackend;
 
 /// Default leaf block size during intra bring-up: 16x16.
 const DEFAULT_BLOCK_LOG2: u8 = 4;
@@ -38,8 +40,9 @@ struct EncodeArgs {
     block_log2: u8,
 }
 
-const USAGE: &str = "usage: nanocodec encode --codec av1 --input in.yuv --width W --height H \
-                     --fps F --qp Q --frames N --output out.ivf [--recon recon.yuv] [--block 8|16]";
+const USAGE: &str = "usage: nanocodec encode --codec av1|hevc --input in.yuv --width W \
+                     --height H --fps F --qp Q --frames N --output out.{ivf,hevc} \
+                     [--recon recon.yuv] [--block 8|16|32]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -69,12 +72,18 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
 
     let codec = match required(get("--codec"), "--codec")?.as_str() {
         "av1" => Codec::Av1,
-        other => return Err(format!("unsupported codec '{other}' (implemented: av1)")),
+        "hevc" => Codec::Hevc,
+        other => {
+            return Err(format!(
+                "unsupported codec '{other}' (implemented: av1, hevc)"
+            ));
+        }
     };
     let block_log2 = match get("--block").as_deref() {
         None => DEFAULT_BLOCK_LOG2,
         Some("8") => 3,
         Some("16") => 4,
+        Some("32") => 5,
         Some(other) => return Err(format!("unsupported --block {other}")),
     };
     Ok(EncodeArgs {
@@ -124,43 +133,85 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         intra_period: 1,
         block_log2: args.block_log2,
     };
-    let mut encoder = Encoder::<Av1Backend>::new(config).map_err(|e| e.to_string())?;
-    let mut input = BufReader::new(
-        File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
-    );
     let output = BufWriter::new(
         File::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?,
     );
-    let dims = |d: usize| u16::try_from(d).map_err(|_| "dimension too large for IVF".to_string());
-    let mut ivf = IvfWriter::new(
-        output,
-        dims(args.width)?,
-        dims(args.height)?,
-        args.frame_rate.num,
-        args.frame_rate.den,
-        args.frames,
-    )
-    .map_err(|e| e.to_string())?;
+    match args.codec {
+        Codec::Av1 => {
+            let dims =
+                |d: usize| u16::try_from(d).map_err(|_| "dimension too large for IVF".to_string());
+            let ivf = IvfWriter::new(
+                output,
+                dims(args.width)?,
+                dims(args.height)?,
+                args.frame_rate.num,
+                args.frame_rate.den,
+                args.frames,
+            )
+            .map_err(|e| e.to_string())?;
+            run::<Av1Backend, _>(args, config, ivf)
+        }
+        Codec::Hevc => run::<HevcBackend, _>(args, config, AnnexB(output)),
+        Codec::H264 => Err("h264 is not implemented yet".to_string()),
+    }
+}
+
+/// Where coded frames go: a container or a raw elementary stream.
+trait FrameSink {
+    fn write_frame(&mut self, data: &[u8], index: u32) -> Result<(), String>;
+    fn finish(self) -> Result<(), String>;
+}
+
+impl<W: Write> FrameSink for IvfWriter<W> {
+    fn write_frame(&mut self, data: &[u8], index: u32) -> Result<(), String> {
+        // Timestamps count time-base ticks (den/num seconds): one per frame.
+        IvfWriter::write_frame(self, data, u64::from(index)).map_err(|e| e.to_string())
+    }
+
+    fn finish(self) -> Result<(), String> {
+        IvfWriter::finish(self).map(drop).map_err(|e| e.to_string())
+    }
+}
+
+/// A raw Annex-B stream: access units back to back (H.264, HEVC).
+struct AnnexB<W: Write>(W);
+
+impl<W: Write> FrameSink for AnnexB<W> {
+    fn write_frame(&mut self, data: &[u8], _index: u32) -> Result<(), String> {
+        self.0.write_all(data).map_err(|e| e.to_string())
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.0.flush().map_err(|e| e.to_string())
+    }
+}
+
+/// Encode every input frame with backend `B` into `sink`.
+fn run<B: CodecBackend, S: FrameSink>(
+    args: &EncodeArgs,
+    config: EncoderConfig,
+    mut sink: S,
+) -> Result<(), String> {
+    let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
+    let mut input = BufReader::new(
+        File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
+    );
     let mut recon_out = match &args.recon {
         Some(path) => Some(BufWriter::new(
             File::create(path).map_err(|e| format!("{}: {e}", path.display()))?,
         )),
         None => None,
     };
-
     let mut source = Picture::new(args.width, args.height, 0).map_err(|e| e.to_string())?;
     for index in 0..args.frames {
         if !yuv::read_frame(&mut input, &mut source).map_err(|e| e.to_string())? {
             return Err(format!("input ended after {index} frames"));
         }
         let frame = encoder.encode(&source);
-        // Timestamps count time-base ticks (den/num seconds): one per frame.
-        ivf.write_frame(&frame.data, u64::from(index))
-            .map_err(|e| e.to_string())?;
+        sink.write_frame(&frame.data, index)?;
         if let Some(out) = recon_out.as_mut() {
             yuv::write_frame(out, encoder.reconstruction()).map_err(|e| e.to_string())?;
         }
     }
-    ivf.finish().map_err(|e| e.to_string())?;
-    Ok(())
+    sink.finish()
 }

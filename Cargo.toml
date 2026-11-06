@@ -9,6 +9,7 @@ members = [
     "crates/nc-checkasm",
     "crates/nc-encoder",
     "crates/nc-av1",
+    "crates/nc-hevc",
     "crates/nc-cli",
 ]
 
@@ -25,6 +26,7 @@ nc-dsp = { path = "crates/nc-dsp" }
 nc-analysis = { path = "crates/nc-analysis" }
 nc-encoder = { path = "crates/nc-encoder" }
 nc-av1 = { path = "crates/nc-av1" }
+nc-hevc = { path = "crates/nc-hevc" }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`, so that nc-dsp can allow it on its kernel modules

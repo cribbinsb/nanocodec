@@ -1,0 +1,249 @@
+//! NAL unit headers and parameter sets (HEVC §7.3.1–7.3.3, §7.3.6.1).
+//!
+//! The stream uses one VPS, SPS and PPS, all with id 0 and resent before
+//! every IDR picture with identical content, so a decoder (or a CMAF
+//! segmenter) can start at any IDR.
+
+use nc_common::BitWriter;
+
+/// NAL unit types used (HEVC Table 7-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NalType {
+    /// Coded slice segment of an IDR picture without leading pictures.
+    IdrWRadl = 19,
+    /// Video parameter set.
+    Vps = 32,
+    /// Sequence parameter set.
+    Sps = 33,
+    /// Picture parameter set.
+    Pps = 34,
+}
+
+/// `nal_unit_header()` (HEVC §7.3.1.2): layer 0, temporal id 0.
+#[must_use]
+pub fn nal_header(nal_type: NalType) -> [u8; 2] {
+    // forbidden_zero_bit (0) | nal_unit_type (6) | nuh_layer_id (6, = 0)
+    // | nuh_temporal_id_plus1 (3, = 1).
+    [(nal_type as u8) << 1, 1]
+}
+
+/// Coding geometry signalled in the SPS.
+pub const LOG2_MIN_CB: u32 = 3;
+/// CTU size 64.
+pub const LOG2_CTB: u32 = 6;
+/// Smallest transform block, 4x4.
+pub const LOG2_MIN_TB: u32 = 2;
+/// Largest transform block, 32x32.
+pub const LOG2_MAX_TB: u32 = 5;
+/// `log2_max_pic_order_cnt_lsb_minus4`; POC is always 0 for IDR pictures.
+const LOG2_MAX_POC_LSB_MINUS4: u32 = 4;
+/// Main profile (`general_profile_idc`, HEVC §A.3.2).
+const PROFILE_MAIN: u32 = 1;
+/// Main 10 (Main streams also conform to it, so its compatibility flag is set).
+const PROFILE_MAIN10: u32 = 2;
+
+/// Stream-level properties needed by the parameter sets.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamInfo {
+    /// Luma width (a multiple of the minimum CU size).
+    pub width: usize,
+    /// Luma height.
+    pub height: usize,
+    /// `general_level_idc` (30 × level number).
+    pub level_idc: u32,
+    /// Initial QP signalled in the PPS (`init_qp_minus26 + 26`).
+    pub init_qp: i32,
+}
+
+/// `profile_tier_level(1, 0)` for Main profile, Main tier (HEVC §7.3.3).
+fn profile_tier_level(w: &mut BitWriter, level_idc: u32) {
+    w.put_bits(0, 2); // general_profile_space
+    w.put_bit(false); // general_tier_flag: Main tier
+    w.put_bits(PROFILE_MAIN, 5);
+    for j in 0..32 {
+        w.put_bit(j == PROFILE_MAIN || j == PROFILE_MAIN10);
+    }
+    w.put_bit(true); // general_progressive_source_flag
+    w.put_bit(false); // general_interlaced_source_flag
+    w.put_bit(false); // general_non_packed_constraint_flag
+    w.put_bit(true); // general_frame_only_constraint_flag
+    w.put_bits(0, 32); // general_reserved_zero_43bits (first 32)
+    w.put_bits(0, 11); //   ... (last 11)
+    w.put_bit(false); // general_inbld_flag / reserved
+    w.put_bits(level_idc, 8);
+}
+
+/// `video_parameter_set_rbsp()` (HEVC §7.3.2.1).
+#[must_use]
+pub fn vps(info: &StreamInfo) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put_bits(0, 4); // vps_video_parameter_set_id
+    w.put_bits(0b11, 2); // vps_base_layer_internal_flag, vps_base_layer_available_flag
+    w.put_bits(0, 6); // vps_max_layers_minus1
+    w.put_bits(0, 3); // vps_max_sub_layers_minus1
+    w.put_bit(true); // vps_temporal_id_nesting_flag
+    w.put_bits(0xffff, 16); // vps_reserved_0xffff_16bits
+    profile_tier_level(&mut w, info.level_idc);
+    w.put_bit(true); // vps_sub_layer_ordering_info_present_flag
+    write_dpb_sizes(&mut w);
+    w.put_bits(0, 6); // vps_max_layer_id
+    w.put_ue(0); // vps_num_layer_sets_minus1
+    w.put_bit(false); // vps_timing_info_present_flag
+    w.put_bit(false); // vps_extension_flag
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+/// `seq_parameter_set_rbsp()` (HEVC §7.3.2.2): 8-bit 4:2:0, CTU 64, CU
+/// 8..64, TU 4..32 with no transform hierarchy beyond what sizes imply,
+/// and every optional tool off.
+#[must_use]
+pub fn sps(info: &StreamInfo) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put_bits(0, 4); // sps_video_parameter_set_id
+    w.put_bits(0, 3); // sps_max_sub_layers_minus1
+    w.put_bit(true); // sps_temporal_id_nesting_flag
+    profile_tier_level(&mut w, info.level_idc);
+    w.put_ue(0); // sps_seq_parameter_set_id
+    w.put_ue(1); // chroma_format_idc: 4:2:0
+    w.put_ue(info.width as u32); // pic_width_in_luma_samples
+    w.put_ue(info.height as u32); // pic_height_in_luma_samples
+    // The engine only accepts sizes that are multiples of the minimum CU,
+    // so no cropping is needed.
+    w.put_bit(false); // conformance_window_flag
+    w.put_ue(0); // bit_depth_luma_minus8
+    w.put_ue(0); // bit_depth_chroma_minus8
+    w.put_ue(LOG2_MAX_POC_LSB_MINUS4);
+    w.put_bit(true); // sps_sub_layer_ordering_info_present_flag
+    write_dpb_sizes(&mut w);
+    w.put_ue(LOG2_MIN_CB - 3); // log2_min_luma_coding_block_size_minus3
+    w.put_ue(LOG2_CTB - LOG2_MIN_CB); // log2_diff_max_min_luma_coding_block_size
+    w.put_ue(LOG2_MIN_TB - 2); // log2_min_luma_transform_block_size_minus2
+    w.put_ue(LOG2_MAX_TB - LOG2_MIN_TB); // log2_diff_max_min_luma_transform_block_size
+    w.put_ue(0); // max_transform_hierarchy_depth_inter
+    w.put_ue(0); // max_transform_hierarchy_depth_intra
+    w.put_bit(false); // scaling_list_enabled_flag
+    w.put_bit(false); // amp_enabled_flag
+    w.put_bit(false); // sample_adaptive_offset_enabled_flag (bring-up: SAO off)
+    w.put_bit(false); // pcm_enabled_flag
+    w.put_ue(0); // num_short_term_ref_pic_sets
+    w.put_bit(false); // long_term_ref_pics_present_flag
+    w.put_bit(false); // sps_temporal_mvp_enabled_flag
+    w.put_bit(false); // strong_intra_smoothing_enabled_flag
+    w.put_bit(false); // vui_parameters_present_flag
+    w.put_bit(false); // sps_extension_present_flag
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+/// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). Deblocking is disabled for
+/// intra bring-up (`pps_deblocking_filter_disabled_flag = 1`).
+#[must_use]
+pub fn pps(info: &StreamInfo) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put_ue(0); // pps_pic_parameter_set_id
+    w.put_ue(0); // pps_seq_parameter_set_id
+    w.put_bit(false); // dependent_slice_segments_enabled_flag
+    w.put_bit(false); // output_flag_present_flag
+    w.put_bits(0, 3); // num_extra_slice_header_bits
+    w.put_bit(false); // sign_data_hiding_enabled_flag
+    w.put_bit(false); // cabac_init_present_flag
+    w.put_ue(0); // num_ref_idx_l0_default_active_minus1
+    w.put_ue(0); // num_ref_idx_l1_default_active_minus1
+    w.put_se(info.init_qp - 26); // init_qp_minus26
+    w.put_bit(false); // constrained_intra_pred_flag
+    w.put_bit(false); // transform_skip_enabled_flag
+    w.put_bit(false); // cu_qp_delta_enabled_flag
+    w.put_se(0); // pps_cb_qp_offset
+    w.put_se(0); // pps_cr_qp_offset
+    w.put_bit(false); // pps_slice_chroma_qp_offsets_present_flag
+    w.put_bit(false); // weighted_pred_flag
+    w.put_bit(false); // weighted_bipred_flag
+    w.put_bit(false); // transquant_bypass_enabled_flag
+    w.put_bit(false); // tiles_enabled_flag
+    w.put_bit(false); // entropy_coding_sync_enabled_flag
+    w.put_bit(false); // pps_loop_filter_across_slices_enabled_flag
+    w.put_bit(true); // deblocking_filter_control_present_flag
+    w.put_bit(false); //   deblocking_filter_override_enabled_flag
+    w.put_bit(true); //   pps_deblocking_filter_disabled_flag
+    w.put_bit(false); // pps_scaling_list_data_present_flag
+    w.put_bit(false); // lists_modification_present_flag
+    w.put_ue(0); // log2_parallel_merge_level_minus2
+    w.put_bit(false); // slice_segment_header_extension_present_flag
+    w.put_bit(false); // pps_extension_present_flag
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+/// `slice_segment_header()` (HEVC §7.3.6.1) of the single I slice of an
+/// IDR picture, ending in `byte_alignment()`. The slice QP equals the PPS
+/// initial QP, so `slice_qp_delta` is 0.
+pub fn idr_slice_header(w: &mut BitWriter) {
+    w.put_bit(true); // first_slice_segment_in_pic_flag
+    w.put_bit(false); // no_output_of_prior_pics_flag (IRAP picture)
+    w.put_ue(0); // slice_pic_parameter_set_id
+    w.put_ue(SLICE_TYPE_I); // slice_type
+    w.put_se(0); // slice_qp_delta
+    w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
+}
+
+/// `slice_type` value of an I slice (HEVC Table 7-7).
+const SLICE_TYPE_I: u32 = 2;
+
+/// DPB sizing for one sub-layer: intra-only, so one picture and no reordering.
+fn write_dpb_sizes(w: &mut BitWriter) {
+    w.put_ue(0); // max_dec_pic_buffering_minus1
+    w.put_ue(0); // max_num_reorder_pics
+    w.put_ue(0); // max_latency_increase_plus1
+}
+
+/// The lowest level whose picture-size and sample-rate limits hold
+/// (HEVC Table A.8), as `general_level_idc`.
+#[must_use]
+pub fn level_idc(width: usize, height: usize, fps: f64) -> u32 {
+    // (level_idc, MaxLumaPs, MaxLumaSr)
+    const LEVELS: [(u32, u64, u64); 13] = [
+        (30, 36_864, 552_960),
+        (60, 122_880, 3_686_400),
+        (63, 245_760, 7_372_800),
+        (90, 552_960, 16_588_800),
+        (93, 983_040, 33_177_600),
+        (120, 2_228_224, 66_846_720),
+        (123, 2_228_224, 133_693_440),
+        (150, 8_912_896, 267_386_880),
+        (153, 8_912_896, 534_773_760),
+        (156, 8_912_896, 1_069_547_520),
+        (180, 35_651_584, 1_069_547_520),
+        (183, 35_651_584, 2_139_095_040),
+        (186, 35_651_584, 4_278_190_080),
+    ];
+    let ps = (width * height) as u64;
+    let sr = (ps as f64 * fps).ceil() as u64;
+    let max_dim = width.max(height) as u64;
+    LEVELS
+        .iter()
+        .find(|&&(_, max_ps, max_sr)| {
+            // §A.4.1: each dimension at most sqrt(8 * MaxLumaPs).
+            ps <= max_ps && sr <= max_sr && max_dim * max_dim <= 8 * max_ps
+        })
+        .map_or(LEVELS[LEVELS.len() - 1].0, |l| l.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_for_common_sizes() {
+        assert_eq!(level_idc(1280, 720, 30.0), 93); // 3.1
+        assert_eq!(level_idc(1920, 1080, 30.0), 120); // 4
+        assert_eq!(level_idc(1920, 1080, 60.0), 123); // 4.1
+        assert_eq!(level_idc(640, 360, 30.0), 63); // 2.1
+    }
+
+    #[test]
+    fn nal_header_bytes() {
+        assert_eq!(nal_header(NalType::Vps), [0x40, 0x01]);
+        assert_eq!(nal_header(NalType::IdrWRadl), [0x26, 0x01]);
+    }
+}
