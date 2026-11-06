@@ -144,7 +144,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(0); // delta_poc_s0_minus1[0]
     w.put_bit(true); // used_by_curr_pic_s0_flag[0]
     w.put_bit(false); // long_term_ref_pics_present_flag
-    w.put_bit(false); // sps_temporal_mvp_enabled_flag (spatial MV prediction only)
+    w.put_bit(true); // sps_temporal_mvp_enabled_flag
     w.put_bit(false); // strong_intra_smoothing_enabled_flag
     w.put_bit(false); // vui_parameters_present_flag
     w.put_bit(false); // sps_extension_present_flag
@@ -215,6 +215,9 @@ pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32) {
     w.put_bits(poc_lsb, POC_LSB_BITS); // slice_pic_order_cnt_lsb
     // short_term_ref_pic_set_sps_flag; with a single set in the SPS,
     // short_term_ref_pic_set_idx takes no bits.
+    w.put_bit(true);
+    // slice_temporal_mvp_enabled_flag. The collocated picture is the one
+    // reference (collocated_ref_idx is inferred 0 and not coded).
     w.put_bit(true);
     w.put_bit(false); // num_ref_idx_active_override_flag (one reference)
     w.put_ue(5 - MAX_NUM_MERGE_CAND); // five_minus_max_num_merge_cand

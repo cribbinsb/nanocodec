@@ -122,6 +122,8 @@ pub struct HevcBackend {
     contexts: Contexts,
     writer: CabacWriter,
     grid: Grid,
+    /// The previous picture's grid: the collocated motion for TMVP.
+    col_grid: Grid,
     next_cu: u32,
     next_tu: u32,
     /// CTUs started in the current slice, for `end_of_slice_segment_flag`.
@@ -162,6 +164,7 @@ impl CodecBackend for HevcBackend {
             contexts: Contexts::for_slice(SliceKind::Intra, qp),
             writer: CabacWriter::new(),
             grid: Grid::new(config.width, config.height),
+            col_grid: Grid::new(config.width, config.height),
             next_cu: 0,
             next_tu: 0,
             ctus_started: 0,
@@ -258,6 +261,9 @@ impl CodecBackend for HevcBackend {
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.writer = CabacWriter::new();
+        // The previous picture (the only reference) is the collocated
+        // picture of the next one.
+        std::mem::swap(&mut self.grid, &mut self.col_grid);
         self.grid.reset();
         self.next_cu = 0;
         self.next_tu = 0;
@@ -345,8 +351,8 @@ impl HevcBackend {
             x: block.x,
             y: block.y,
             log2: block.log2_size,
-            merge: merge_candidates(&self.grid, block.x, block.y, size),
-            amvp: amvp_candidates(&self.grid, block.x, block.y, size),
+            merge: merge_candidates(&self.grid, Some(&self.col_grid), block.x, block.y, size),
+            amvp: amvp_candidates(&self.grid, Some(&self.col_grid), block.x, block.y, size),
         }
     }
 

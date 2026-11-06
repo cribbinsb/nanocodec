@@ -1,15 +1,23 @@
-//! Motion vector prediction for P slices with one reference picture and
-//! temporal MV prediction disabled (`sps_temporal_mvp_enabled_flag = 0`):
-//! the merge candidate list (HEVC §8.5.3.2.2–8.5.3.2.5) and the AMVP
-//! predictor list (§8.5.3.2.6–8.5.3.2.7) of a 2Nx2N prediction unit.
+//! Motion vector prediction for P slices with one reference picture (the
+//! previous picture, which is also the collocated picture): the merge
+//! candidate list (HEVC §8.5.3.2.2–8.5.3.2.5) and the AMVP predictor list
+//! (§8.5.3.2.6–8.5.3.2.7) of a 2Nx2N prediction unit, with temporal (TMVP)
+//! candidates from the previous picture's motion (§8.5.3.2.8).
 //!
 //! With a single reference, every available inter neighbour uses the same
 //! reference picture: no AMVP scaling is ever needed, and two candidates
-//! have the same motion exactly when their vectors are equal.
+//! have the same motion exactly when their vectors are equal. Temporal
+//! vectors need no scaling either: the collocated picture's blocks point
+//! one picture back, as does the current picture.
 
 use nc_encoder::Mv;
 
 use crate::grid::Grid;
+use crate::headers::LOG2_CTB;
+
+/// Collocated motion is stored once per 16x16 block (§8.5.3.2.8: the
+/// position is rounded down to a multiple of 16).
+const COL_LOG2: usize = 4;
 
 /// `MaxNumMergeCand` signalled in every P slice header.
 pub const MAX_MERGE_CANDIDATES: usize = 2;
@@ -46,12 +54,33 @@ impl Spatial {
     }
 }
 
+/// The temporal candidate of the PU at `(x, y)` (§8.5.3.2.8): the
+/// collocated picture's vector at the bottom-right of the PU (if it lies in
+/// the picture and in the same CTB row), otherwise at its centre. `None`
+/// if that block is intra or there is no collocated picture.
+#[must_use]
+pub fn temporal_candidate(col: Option<&Grid>, x: usize, y: usize, size: usize) -> Option<Mv> {
+    let col = col?;
+    let at = |cx: usize, cy: usize| {
+        let cell = col.at((cx >> COL_LOG2) << COL_LOG2, (cy >> COL_LOG2) << COL_LOG2);
+        (!cell.intra).then_some(cell.mv)
+    };
+    let (br_x, br_y) = (x + size, y + size);
+    let same_ctb_row = (y >> LOG2_CTB) == (br_y >> LOG2_CTB);
+    let bottom_right = (same_ctb_row && br_x < col.width() && br_y < col.height())
+        .then(|| at(br_x, br_y))
+        .flatten();
+    bottom_right.or_else(|| at(x + size / 2, y + size / 2))
+}
+
 /// The merge candidate list of the 2Nx2N PU at `(x, y)`: spatial candidates
-/// A1, B1, B0, A0, B2 with the specification's pruning, then zero vectors
-/// (§8.5.3.2.5; the combined bi-predictive candidates are B-slice only).
+/// A1, B1, B0, A0, B2 with the specification's pruning, the temporal
+/// candidate from `col`, then zero vectors (§8.5.3.2.5; the combined
+/// bi-predictive candidates are B-slice only).
 #[must_use]
 pub fn merge_candidates(
     grid: &Grid,
+    col: Option<&Grid>,
     x: usize,
     y: usize,
     size: usize,
@@ -73,9 +102,18 @@ pub fn merge_candidates(
     // Entries beyond the spatial candidates are zero candidates with
     // refIdx 0 (§8.5.3.2.5).
     let mut list = [Mv::ZERO; MAX_MERGE_CANDIDATES];
+    // The temporal candidate is derived only when the spatial ones leave
+    // room (§8.5.3.2.2), and is not pruned.
+    let spatial = [a1, b1, b0, a0, b2];
+    let room = spatial.iter().flatten().count() < MAX_MERGE_CANDIDATES;
+    let temporal = if room {
+        temporal_candidate(col, x, y, size)
+    } else {
+        None
+    };
     for (slot, mv) in list
         .iter_mut()
-        .zip([a1, b1, b0, a0, b2].into_iter().flatten())
+        .zip(spatial.into_iter().chain([temporal]).flatten())
     {
         *slot = mv;
     }
@@ -84,7 +122,13 @@ pub fn merge_candidates(
 
 /// The AMVP list of the 2Nx2N PU at `(x, y)` (§8.5.3.2.6).
 #[must_use]
-pub fn amvp_candidates(grid: &Grid, x: usize, y: usize, size: usize) -> [Mv; AMVP_CANDIDATES] {
+pub fn amvp_candidates(
+    grid: &Grid,
+    col: Option<&Grid>,
+    x: usize,
+    y: usize,
+    size: usize,
+) -> [Mv; AMVP_CANDIDATES] {
     let nb = Spatial::of(grid, x, y, size);
     // §8.5.3.2.7: A is the first available of A0, A1; B the first of B0,
     // B1, B2. When neither A0 nor A1 is available (isScaledFlag 0), A takes
@@ -93,12 +137,24 @@ pub fn amvp_candidates(grid: &Grid, x: usize, y: usize, size: usize) -> [Mv; AMV
     let is_scaled = nb.a0.is_some() || nb.a1.is_some();
     let mv_b = nb.b0.or(nb.b1).or(nb.b2);
     let mv_a = if is_scaled { nb.a0.or(nb.a1) } else { mv_b };
-    // A then B, B dropped if equal to A, zero vectors after.
+    // A, then B unless equal to A; the temporal vector only when that
+    // leaves room; zero vectors after.
     let mut list = [Mv::ZERO; AMVP_CANDIDATES];
-    match (mv_a, mv_b) {
-        (Some(a), Some(b)) if a != b => list = [a, b],
-        (Some(only), _) | (None, Some(only)) => list[0] = only,
-        (None, None) => {}
+    let spatial = match (mv_a, mv_b) {
+        (Some(a), Some(b)) if a != b => [Some(a), Some(b)],
+        (Some(only), _) | (None, Some(only)) => [Some(only), None],
+        (None, None) => [None, None],
+    };
+    let temporal = if spatial[1].is_some() {
+        None
+    } else {
+        temporal_candidate(col, x, y, size)
+    };
+    for (slot, mv) in list
+        .iter_mut()
+        .zip(spatial.into_iter().chain([temporal]).flatten())
+    {
+        *slot = mv;
     }
     list
 }
@@ -122,7 +178,7 @@ mod tests {
         // Left and above neighbours with the same vector: only one entry.
         g.fill(0, 8, 8, inter(v));
         g.fill(8, 0, 8, inter(v));
-        assert_eq!(merge_candidates(&g, 8, 8, 8), [v, Mv::ZERO]);
+        assert_eq!(merge_candidates(&g, None, 8, 8, 8), [v, Mv::ZERO]);
     }
 
     #[test]
@@ -132,7 +188,7 @@ mod tests {
         g.fill(0, 0, 16, inter(v));
         // Block (0, 8): no left neighbours, B0 = B1 = v; A takes B's vector
         // and the duplicate is removed.
-        assert_eq!(amvp_candidates(&g, 0, 8, 8), [v, Mv::ZERO]);
+        assert_eq!(amvp_candidates(&g, None, 0, 8, 8), [v, Mv::ZERO]);
     }
 
     #[test]
@@ -147,6 +203,6 @@ mod tests {
                 ..Cell::default()
             },
         );
-        assert_eq!(merge_candidates(&g, 8, 8, 8), [Mv::ZERO; 2]);
+        assert_eq!(merge_candidates(&g, None, 8, 8, 8), [Mv::ZERO; 2]);
     }
 }
