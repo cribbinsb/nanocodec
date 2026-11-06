@@ -213,6 +213,12 @@ param_group! {
             "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
         depth_removal_qp_scale: 2.0, [0.0, 8.0],
             "depth removal threshold multiplier: higher removes small blocks more",
+        intra_plan: 0.0, [0.0, 1.0],
+            "key frames: 1 plans the partition by source variance (VLPD0-style), 0 codes the configured fixed block size",
+        intra_bias: 1000.0, [800.0, 1400.0],
+            "key-frame parent bias (‰): higher keeps larger intra blocks (fewer mode/partition bits, coarser DC prediction)",
+        intra_min_log2: 3.0, [3.0, 6.0],
+            "smallest planned key-frame block (log2): higher is faster and cheaper to signal, but predicts detail worse",
     }
 }
 
@@ -224,7 +230,17 @@ param_group! {
         skip_no_refine_lambdas: 0.25, [0.0, 1.0],
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
         subpel_move_bias: 1.1, [1.0, 1.5],
-            "a sub-pel move must beat the best by this factor: higher moves less",
+            "a sub-pel move away from the zero vector must beat the best by this factor: higher keeps static blocks at zero",
+        subpel_move_bias_nonzero: 1.1, [1.0, 1.5],
+            "the same factor for moves from a non-zero vector (SVT: 1.0, no bias): higher refines less precisely",
+        lambda_scale: 1.0, [0.5, 2.0],
+            "mode-decision λ multiple: higher favours cheap (predicted) vectors and DC intra less",
+        base_period: 4.0, [1.0, 16.0],
+            "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): base_lambda_scale applies there",
+        base_lambda_scale: 1.0, [0.5, 1.0],
+            "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
+        new_rate_scale: 1.0, [0.0, 1.0],
+            "multiple of a NEW vector's mode+MV bits in the ranking (SVT approx_inter_rate prices NEW cheaply): lower picks NEW more",
     }
 }
 

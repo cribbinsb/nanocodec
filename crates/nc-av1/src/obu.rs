@@ -126,6 +126,9 @@ pub struct FrameHeader {
     pub height: usize,
     /// `base_q_idx` (1..=255; 0 would select lossless coding).
     pub base_q_idx: u32,
+    /// `DeltaQUDc` = `DeltaQUAc` (−64..=63), shared by U and V
+    /// (`separate_uv_delta_q = 0`): chroma quantiser offset in qindex units.
+    pub chroma_delta_q: i32,
     /// CDEF strengths of the frame.
     pub cdef: CdefParams,
 }
@@ -176,8 +179,14 @@ impl FrameHeader {
         // quantization_params()
         w.put_bits(self.base_q_idx, 8); // base_q_idx
         w.put_bit(false); // DeltaQYDc: delta_coded
-        w.put_bit(false); // DeltaQUDc: delta_coded (diff_uv_delta not coded)
-        w.put_bit(false); // DeltaQUAc: delta_coded
+        // DeltaQUDc, DeltaQUAc (diff_uv_delta not coded): delta_coded,
+        // then delta_q su(1+6).
+        for _ in 0..2 {
+            w.put_bit(self.chroma_delta_q != 0);
+            if self.chroma_delta_q != 0 {
+                w.put_bits((self.chroma_delta_q as u32) & 0x7f, 7);
+            }
+        }
         w.put_bit(false); // using_qmatrix
         w.put_bit(false); // segmentation_enabled
         w.put_bit(false); // delta_q_present (coded because base_q_idx > 0)

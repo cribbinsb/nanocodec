@@ -74,6 +74,8 @@ pub struct Encoder<B: CodecBackend> {
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
     decision_params: DecisionParams,
+    /// `decision_params` as adjusted for the frame being coded (cadence).
+    frame_decision_params: DecisionParams,
 }
 
 /// Buffers needed when the codec codes a padded picture.
@@ -156,6 +158,7 @@ impl<B: CodecBackend> Encoder<B> {
             mv_candidates: Vec::with_capacity(8),
             planner_params,
             decision_params,
+            frame_decision_params: decision_params,
         })
     }
 
@@ -218,6 +221,15 @@ impl<B: CodecBackend> Encoder<B> {
             None => source,
         };
         let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
+        // SVT's flat-IPP pseudo-layer cadence: every `base_period`th frame
+        // is a "base" frame, which may get a lower decision/planner λ.
+        let (mut decision_params, mut planner_params) = (self.decision_params, self.planner_params);
+        let period = (self.decision_params.base_period.round() as u64).max(1);
+        if index.is_multiple_of(period) {
+            decision_params.lambda_scale *= decision_params.base_lambda_scale;
+            planner_params.lambda_scale *= decision_params.base_lambda_scale;
+        }
+        self.frame_decision_params = decision_params;
 
         self.backend.begin_frame(&plan);
         let sb_log2 = self.backend.superblock_log2();
@@ -231,24 +243,29 @@ impl<B: CodecBackend> Encoder<B> {
                     log2_size: sb_log2,
                 };
                 // Inter frames choose their partition per superblock first
-                // (VLPD0); key frames code the configured fixed size. A
+                // (VLPD0); key frames code the configured fixed size, or
+                // with `planner.intra_plan` a variance-planned one. A
                 // superblock that cannot be split (H.264 macroblocks) has
                 // nothing to plan.
                 let splittable = sb_log2 > self.backend.min_block_log2();
-                let plan = inter.as_ref().filter(|_| splittable).map(|frame| {
-                    Planner {
-                        dsp: &self.dsp,
-                        backend: &self.backend,
-                        source: coded_source,
-                        reference: &self.reference,
-                        motion: frame.motion,
-                        pre: frame.pre,
-                        width: self.coded_width,
-                        height: self.coded_height,
-                        params: &self.planner_params,
+                let planner = |motion, pre| Planner {
+                    dsp: &self.dsp,
+                    backend: &self.backend,
+                    source: coded_source,
+                    reference: &self.reference,
+                    motion,
+                    pre,
+                    width: self.coded_width,
+                    height: self.coded_height,
+                    params: &planner_params,
+                };
+                let plan = match inter.as_ref() {
+                    Some(frame) if splittable => Some(planner(frame.motion, frame.pre).plan(sb)),
+                    None if splittable && self.planner_params.intra_plan >= 0.5 => {
+                        Some(planner(None, None).plan_intra(sb))
                     }
-                    .plan(sb)
-                });
+                    _ => None,
+                };
                 self.code_node(sb, plan.as_ref(), coded_source, inter.as_ref());
             }
         }
@@ -323,7 +340,7 @@ impl<B: CodecBackend> Encoder<B> {
                     planned,
                     &mut self.mv_candidates,
                     skip_vector,
-                    &self.decision_params,
+                    &self.frame_decision_params,
                 );
                 if node.log2_size > SUB_BLOCK_LOG2 {
                     let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];

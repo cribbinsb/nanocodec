@@ -101,6 +101,8 @@ pub struct Av1Backend {
     width: usize,
     height: usize,
     steps: QuantSteps,
+    /// Chroma steps (`frame_q_idx + chroma_delta_q`).
+    chroma_steps: QuantSteps,
     /// The CDFs of the frame being coded, adapted symbol by symbol.
     cdfs: CdfContext,
     /// The CDFs saved with reference slot 0 (`LAST_FRAME`), which every
@@ -134,8 +136,12 @@ nc_encoder::param_group! {
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
             "biased skip on low-energy blocks: drop the residual if pct% of the skip distortion is below the coded RD cost (SVT lpd1_blk_skip_luma_rd); lower skips more",
+        skip_bias_pct_base: 60.0, [40.0, 100.0],
+            "skip_bias_pct on every 4th frame (SVT flat-IPP pseudo-layer base frames, gentler light-PD1): higher codes more residual there",
         skip_bias_energy: 0.0625, [0.0, 1.0],
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
+        chroma_delta_q: 0.0, [-64.0, 63.0],
+            "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
     }
@@ -162,6 +168,7 @@ impl CodecBackend for Av1Backend {
             width: config.width,
             height: config.height,
             steps: QuantSteps::for_qindex(config.quantizer),
+            chroma_steps: QuantSteps::for_qindex(config.quantizer),
             cdfs: CdfContext::new(coeff_cdf_q_ctx(config.quantizer)),
             last_frame_cdfs: None,
             base_q_idx: config.quantizer,
@@ -278,6 +285,9 @@ impl CodecBackend for Av1Backend {
         };
         self.frame_index = plan.index;
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
+        self.chroma_steps = QuantSteps::for_qindex(
+            (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
+        );
         self.cdfs = match self.kind {
             FrameKind::Key => CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
             FrameKind::Inter => self
@@ -440,6 +450,7 @@ impl CodecBackend for Av1Backend {
             width: self.width,
             height: self.height,
             base_q_idx: self.frame_q_idx,
+            chroma_delta_q: self.chroma_delta_q(),
             cdef: self.cdef,
         }
         .write(&mut frame);
@@ -503,6 +514,12 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// The chroma quantiser offset (`av1.chroma_delta_q`), in the range of
+    /// `delta_q` (su(1+6)).
+    fn chroma_delta_q(&self) -> i32 {
+        (self.params.chroma_delta_q.round() as i32).clamp(-64, 63)
+    }
+
     /// The reference list of `block`, built once per block and kept until
     /// the block is coded.
     fn stack_for(&mut self, block: &Block) -> MvStack {
@@ -613,7 +630,12 @@ impl Av1Backend {
             return uncoded;
         }
         forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
-        let quantizer = self.steps.quantizer(tx);
+        let steps = if plane == PlaneIndex::Y {
+            self.steps
+        } else {
+            self.chroma_steps
+        };
+        let quantizer = steps.quantizer(tx);
         self.dsp.av1_quantize(levels, &quantizer);
         let mut eob = end_of_block(tx, levels);
         if inter && eob > 0 {
@@ -682,7 +704,13 @@ impl Av1Backend {
         let area = (block.size() * block.size()) as f32;
         let skip_distortion = luma.sse_predicted as f32;
         let pct = if skip_distortion < self.params.skip_bias_energy * lambda * area {
-            self.params.skip_bias_pct
+            // SVT's pseudo-layer cadence: every 4th frame ("base") runs a
+            // gentler light-PD1 level, whose skip margin is wider.
+            if self.frame_index.is_multiple_of(cdef::SEARCH_PERIOD) {
+                self.params.skip_bias_pct_base
+            } else {
+                self.params.skip_bias_pct
+            }
         } else {
             100.0
         };

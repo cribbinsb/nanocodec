@@ -31,7 +31,7 @@ use nc_common::Picture;
 use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
-use crate::decision::{is_static, n_variance, residual_stats};
+use crate::decision::{is_static, n_variance, residual_stats, source_variance};
 use crate::encoder::search_vector;
 use crate::mv::Mv;
 use crate::params::PlannerParams;
@@ -112,6 +112,49 @@ impl<B: CodecBackend> Planner<'_, B> {
     pub fn plan(&self, sb: Block) -> Partition {
         let limits = self.limits(&sb);
         self.plan_node(sb, limits).1
+    }
+
+    /// Plan the superblock `sb` of a key frame (SVT's I-frame PD0, reduced
+    /// to what DC-only intra can use): a leaf costs the variance of its
+    /// source (the DC prediction's error, ignoring the neighbours' offset)
+    /// plus λ · its partition bits;
+    /// the parent stays unless `intra_bias` · parent > children.
+    pub fn plan_intra(&self, sb: Block) -> Partition {
+        self.plan_intra_node(sb).1
+    }
+
+    fn plan_intra_node(&self, node: Block) -> (f32, Partition) {
+        let inside = node.is_inside(self.width, self.height);
+        let min_log2 = self.backend.min_block_log2();
+        let floor = (self.params.intra_min_log2.round() as u8).max(min_log2);
+        let can_split = node.log2_size > min_log2 && (!inside || node.log2_size > floor);
+        let lambda = self.backend.lambda() * self.params.lambda_scale;
+        // Uncapped: with the inter cap (λ/8 per sample) every textured
+        // superblock looked as cheap as a flat one and stayed 64x64 (AV1
+        // low-light key frame: −6.5 dB for −24% bytes).
+        let leaf_cost = inside.then(|| {
+            source_variance(self.dsp, self.source, &node) as f32
+                + lambda * self.backend.partition_bits(&node, false)
+        });
+        if !can_split {
+            return (leaf_cost.unwrap_or(0.0), Partition::Leaf(None));
+        }
+        let mut split_cost =
+            lambda * self.params.split_rate_factor * self.backend.partition_bits(&node, true);
+        let children = node.quadrants().map(|child| {
+            if child.x >= self.width || child.y >= self.height {
+                return Partition::Leaf(None);
+            }
+            let (cost, plan) = self.plan_intra_node(child);
+            split_cost += cost;
+            plan
+        });
+        match leaf_cost {
+            Some(cost) if self.params.intra_bias * cost <= 1000.0 * split_cost => {
+                (cost, Partition::Leaf(None))
+            }
+            _ => (split_cost, Partition::Split(Box::new(children))),
+        }
     }
 
     /// (cost, partition) of the cheapest way to code `node`.

@@ -99,8 +99,10 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     candidates.clear();
     candidates.push(Mv::ZERO);
     backend.mv_candidates(block, candidates);
+    // Zero and the codec's cheap (predicted) vectors; the rest are NEW.
+    let cheap = candidates.len();
     candidates.push(search_mv);
-    let lambda = backend.lambda();
+    let lambda = backend.lambda() * params.lambda_scale;
     let measurer = Measurer::new(dsp, source, reference, block);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
@@ -142,17 +144,17 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         let new = refine_subpel(
             (start.0, start.1, search_mv),
             0.0,
-            params.subpel_move_bias,
+            (params.subpel_move_bias, params.subpel_move_bias_nonzero),
             &mut distortion_of,
         )
         .2;
         candidates.push(new);
+        let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
         let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
             let distortion = n_variance(measurer.measure_exact(mv, filter), block) as f32;
-            (
-                distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv)),
-                distortion,
-            )
+            let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+            let scale = if cheap.contains(&mv) { 1.0 } else { new_rate_scale };
+            (distortion + lambda * scale * bits, distortion)
         });
         return intra_or_inter(
             backend,
@@ -182,7 +184,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             refine_subpel(
                 best,
                 backend.subpel_skip_variance() * area,
-                params.subpel_move_bias,
+                (params.subpel_move_bias, params.subpel_move_bias_nonzero),
                 &mut cost_of,
             )
         };
@@ -263,7 +265,7 @@ fn intra_or_inter<B: CodecBackend>(
 fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
-    move_bias: f32,
+    (zero_bias, nonzero_bias): (f32, f32),
     mut cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
@@ -272,6 +274,8 @@ fn refine_subpel(
     }
     for step in SUBPEL_STEPS {
         let centre = best.2;
+        // SVT biases only moves away from the zero vector.
+        let move_bias = if centre == Mv::ZERO { zero_bias } else { nonzero_bias };
         for (dx, dy) in CROSS {
             let mv = Mv {
                 x: centre.x + dx * step,
@@ -469,7 +473,7 @@ static ZEROS: [u8; 64 * 64] = [0; 64 * 64];
 /// `n · variance` of the source luma of `block`: the residual variance of a
 /// flat (DC) prediction, used as intra's distortion when ranking. The
 /// variance kernel against a zero block gives the plain sums of the source.
-fn source_variance(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
+pub(crate) fn source_variance(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
     let n = block.size();
     let size = BlockSize::new(n, n).expect("partition blocks are kernel sizes");
     let src = source
