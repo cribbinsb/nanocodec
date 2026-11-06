@@ -264,3 +264,17 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   Default1000 unaffected. Correct the description, preserving semantics.
   Future TRAIN intra-planning screens should include floor log2=4 and5,
   rather than only unrestricted floor3 (which regressed crowd/bodycam).
+
+### Sequential automatic VAL continuation is armed
+
+- Exec session **51796** runs work/overnight/post-h264.py, log post-h264.log.
+  It is currently an idle waiter on our search PID **3416378**. When that
+  process exits, it requires ≥100 COMPLETE/no RUNNING trials, then executes
+  validate-h264-study.py from primary eval with PYTHONPATH=.
+- **Do not start another heavy job merely because the search has ended:**
+  this waiter automatically starts the full VAL sweep immediately afterward.
+  Poll post-h264.log / session51796; only build/benchmark after it finishes.
+- No preset adoption/promotion is automatic. Selection is TRAIN-only;
+  full VAL class regressions and both metrics still require inspection.
+  Interrupted/failed studies leave the waiter stopped by its guard; resume
+  study to 100 completed trials before running validation manually.
