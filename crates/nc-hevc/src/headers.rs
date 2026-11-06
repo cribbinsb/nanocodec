@@ -2,13 +2,17 @@
 //!
 //! The stream uses one VPS, SPS and PPS, all with id 0 and resent before
 //! every IDR picture with identical content, so a decoder (or a CMAF
-//! segmenter) can start at any IDR.
+//! segmenter) can start at any IDR. Between IDRs every picture is a P
+//! picture predicted from the previous one: the SPS carries a single
+//! short-term reference picture set, "the picture with POC − 1".
 
 use nc_common::BitWriter;
 
 /// NAL unit types used (HEVC Table 7-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NalType {
+    /// Coded slice segment of a trailing, reference picture.
+    TrailR = 1,
     /// Coded slice segment of an IDR picture without leading pictures.
     IdrWRadl = 19,
     /// Video parameter set.
@@ -35,8 +39,12 @@ pub const LOG2_CTB: u32 = 6;
 pub const LOG2_MIN_TB: u32 = 2;
 /// Largest transform block, 32x32.
 pub const LOG2_MAX_TB: u32 = 5;
-/// `log2_max_pic_order_cnt_lsb_minus4`; POC is always 0 for IDR pictures.
+/// `log2_max_pic_order_cnt_lsb_minus4`: 8-bit POC LSBs.
 const LOG2_MAX_POC_LSB_MINUS4: u32 = 4;
+/// Bits of `slice_pic_order_cnt_lsb`.
+pub const POC_LSB_BITS: u32 = LOG2_MAX_POC_LSB_MINUS4 + 4;
+/// `MaxNumMergeCand` (`five_minus_max_num_merge_cand` = 5 − this).
+const MAX_NUM_MERGE_CAND: u32 = crate::mvpred::MAX_MERGE_CANDIDATES as u32;
 /// Main profile (`general_profile_idc`, HEVC §A.3.2).
 const PROFILE_MAIN: u32 = 1;
 /// Main 10 (Main streams also conform to it, so its compatibility flag is set).
@@ -126,9 +134,14 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // amp_enabled_flag
     w.put_bit(false); // sample_adaptive_offset_enabled_flag (bring-up: SAO off)
     w.put_bit(false); // pcm_enabled_flag
-    w.put_ue(0); // num_short_term_ref_pic_sets
+    w.put_ue(1); // num_short_term_ref_pic_sets
+    // st_ref_pic_set(0) (§7.3.7): one negative picture, POC − 1, used.
+    w.put_ue(1); // num_negative_pics
+    w.put_ue(0); // num_positive_pics
+    w.put_ue(0); // delta_poc_s0_minus1[0]
+    w.put_bit(true); // used_by_curr_pic_s0_flag[0]
     w.put_bit(false); // long_term_ref_pics_present_flag
-    w.put_bit(false); // sps_temporal_mvp_enabled_flag
+    w.put_bit(false); // sps_temporal_mvp_enabled_flag (spatial MV prediction only)
     w.put_bit(false); // strong_intra_smoothing_enabled_flag
     w.put_bit(false); // vui_parameters_present_flag
     w.put_bit(false); // sps_extension_present_flag
@@ -136,8 +149,8 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). Deblocking is disabled for
-/// intra bring-up (`pps_deblocking_filter_disabled_flag = 1`).
+/// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). The deblocking filter is on
+/// with zero offsets; SAO is off (in the SPS).
 #[must_use]
 pub fn pps(info: &StreamInfo) -> Vec<u8> {
     let mut w = BitWriter::new();
@@ -165,7 +178,9 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // pps_loop_filter_across_slices_enabled_flag
     w.put_bit(true); // deblocking_filter_control_present_flag
     w.put_bit(false); //   deblocking_filter_override_enabled_flag
-    w.put_bit(true); //   pps_deblocking_filter_disabled_flag
+    w.put_bit(false); //   pps_deblocking_filter_disabled_flag
+    w.put_se(0); //   pps_beta_offset_div2
+    w.put_se(0); //   pps_tc_offset_div2
     w.put_bit(false); // pps_scaling_list_data_present_flag
     w.put_bit(false); // lists_modification_present_flag
     w.put_ue(0); // log2_parallel_merge_level_minus2
@@ -176,23 +191,43 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
 }
 
 /// `slice_segment_header()` (HEVC §7.3.6.1) of the single I slice of an
-/// IDR picture, ending in `byte_alignment()`. The slice QP equals the PPS
-/// initial QP, so `slice_qp_delta` is 0.
-pub fn idr_slice_header(w: &mut BitWriter) {
+/// IDR picture, ending in `byte_alignment()`. `qp_delta` is the slice QP
+/// minus the PPS initial QP.
+pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_bit(false); // no_output_of_prior_pics_flag (IRAP picture)
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_I); // slice_type
-    w.put_se(0); // slice_qp_delta
+    w.put_se(qp_delta); // slice_qp_delta
     w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
 }
 
+/// `slice_segment_header()` of the single P slice of a trailing picture
+/// with POC LSBs `poc_lsb`, predicted from the previous picture through
+/// the SPS reference picture set.
+pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32) {
+    w.put_bit(true); // first_slice_segment_in_pic_flag
+    w.put_ue(0); // slice_pic_parameter_set_id
+    w.put_ue(SLICE_TYPE_P); // slice_type
+    w.put_bits(poc_lsb, POC_LSB_BITS); // slice_pic_order_cnt_lsb
+    // short_term_ref_pic_set_sps_flag; with a single set in the SPS,
+    // short_term_ref_pic_set_idx takes no bits.
+    w.put_bit(true);
+    w.put_bit(false); // num_ref_idx_active_override_flag (one reference)
+    w.put_ue(5 - MAX_NUM_MERGE_CAND); // five_minus_max_num_merge_cand
+    w.put_se(qp_delta); // slice_qp_delta
+    w.trailing_bits(); // byte_alignment()
+}
+
+/// `slice_type` value of a P slice (HEVC Table 7-7).
+const SLICE_TYPE_P: u32 = 1;
 /// `slice_type` value of an I slice (HEVC Table 7-7).
 const SLICE_TYPE_I: u32 = 2;
 
-/// DPB sizing for one sub-layer: intra-only, so one picture and no reordering.
+/// DPB sizing for one sub-layer: the current picture and its one
+/// reference, no reordering.
 fn write_dpb_sizes(w: &mut BitWriter) {
-    w.put_ue(0); // max_dec_pic_buffering_minus1
+    w.put_ue(1); // max_dec_pic_buffering_minus1
     w.put_ue(0); // max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
 }

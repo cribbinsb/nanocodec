@@ -17,6 +17,7 @@
 //!       write_partition for every node, then either recurse or:
 //!         (inter frames) mv_candidates, mode_bits for each candidate mode
 //!         encode_block
+//! loop_filter_frame
 //! end_frame
 //! ```
 //!
@@ -151,6 +152,16 @@ pub trait CodecBackend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     );
+
+    /// In-loop filtering of the finished picture, called after the last
+    /// block and before [`CodecBackend::end_frame`]. `recon` holds the
+    /// unfiltered reconstruction of every block (intra prediction inside
+    /// the frame must see unfiltered samples); the backend filters it in
+    /// place, so the filtered picture becomes the next frame's reference
+    /// (e.g. the H.264 deblocking filter, §8.7). The default does nothing.
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        let _ = recon;
+    }
 
     /// Finish the frame and return its bitstream unit (one AV1 temporal
     /// unit, or the H.264/HEVC access unit's NAL units in Annex B form).

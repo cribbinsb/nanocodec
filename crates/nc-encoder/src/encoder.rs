@@ -213,6 +213,7 @@ impl<B: CodecBackend> Encoder<B> {
                 );
             }
         }
+        self.backend.loop_filter_frame(&mut self.recon);
         let data = self.backend.end_frame();
         self.analyzer = analyzer;
         self.recon.extend_borders();

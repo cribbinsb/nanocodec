@@ -2,7 +2,7 @@
 //!
 //! Scaling lists are off, so the scaling factor `m` is 16 everywhere. The
 //! forward quantiser is the HM dead-zone quantiser: the rounding offset is
-//! 171/512 of a step for intra blocks.
+//! 171/512 of a step for intra blocks and 85/512 for inter blocks.
 
 use crate::transform::{COEFF_MAX, COEFF_MIN};
 
@@ -21,6 +21,9 @@ const QUANT_SHIFT: i32 = 14;
 const TRANSFORM_RANGE: i32 = 15;
 /// Intra rounding offset, in 1/512 of a quantisation step.
 const INTRA_ROUNDING_512THS: i64 = 171;
+/// Inter rounding offset: a wider dead zone, as residuals after motion
+/// compensation are mostly noise.
+const INTER_ROUNDING_512THS: i64 = 85;
 
 /// Chroma QP for a luma QP when `ChromaArrayType == 1` (HEVC Table 8-10),
 /// with zero chroma QP offsets.
@@ -36,11 +39,16 @@ pub fn chroma_qp(luma_qp: i32) -> i32 {
 }
 
 /// Quantise transform coefficients in place into levels.
-pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8) {
+pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
     let transform_shift = TRANSFORM_RANGE - BIT_DEPTH - i32::from(log2);
     let qbits = QUANT_SHIFT + qp / 6 + transform_shift;
     let scale = QUANT_SCALE[(qp % 6) as usize];
-    let offset = INTRA_ROUNDING_512THS << (qbits - 9);
+    let rounding = if intra {
+        INTRA_ROUNDING_512THS
+    } else {
+        INTER_ROUNDING_512THS
+    };
+    let offset = rounding << (qbits - 9);
     for c in coeffs {
         let magnitude = (i64::from(c.unsigned_abs()) * scale + offset) >> qbits;
         let level = magnitude.min(i64::from(COEFF_MAX)) as i32;
@@ -78,7 +86,7 @@ mod tests {
         // and the dead zone (offset 171/512) bounds the error below one step.
         let mut c = vec![100, -37, 0, 5];
         let orig = c.clone();
-        quantize(&mut c, 4, 3);
+        quantize(&mut c, 4, 3, true);
         let mut d = vec![0; 4];
         dequantize(&c, 4, 3, &mut d);
         for (a, b) in orig.iter().zip(&d) {

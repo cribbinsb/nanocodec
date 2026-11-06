@@ -3,7 +3,7 @@
 //! ```text
 //! nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
-//!                  [--recon recon.yuv] [--block 8|16|32] [--intra-period N]
+//!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
 //! ```
 //!
 //! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
@@ -49,7 +49,7 @@ struct EncodeArgs {
 
 const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W \
                      --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
-                     [--recon recon.yuv] [--block 8|16|32] [--intra-period N]";
+                     [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -92,6 +92,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         Some("8") => 3,
         Some("16") => 4,
         Some("32") => 5,
+        Some("64") => 6,
         Some(other) => return Err(format!("unsupported --block {other}")),
     };
     Ok(EncodeArgs {

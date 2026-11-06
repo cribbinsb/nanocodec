@@ -1,67 +1,123 @@
-//! The HEVC [`CodecBackend`]: IDR pictures of DC-predicted, DCT-coded CUs.
+//! The HEVC [`CodecBackend`]: IDR pictures and P pictures of 2Nx2N CUs.
 //!
-//! Per frame: one access unit = VPS + SPS + PPS + one `IDR_W_RADL` slice
-//! segment covering the picture. Per CTU, `coding_quadtree()` (HEVC
-//! §7.3.8.4) with `split_cu_flag` where it is not inferred; per CU,
-//! `coding_unit()` (§7.3.8.5) with a single 2Nx2N intra PU in `INTRA_DC`,
-//! chroma in DM mode, and one transform unit equal to the CU
-//! (`max_transform_hierarchy_depth_intra = 0`, CUs of at most 32x32).
-//! Deblocking and SAO are off in this first stage.
+//! Per frame: one access unit holding one slice segment that covers the
+//! picture — an `IDR_W_RADL` I slice (preceded by VPS, SPS and PPS) or a
+//! `TRAIL_R` P slice predicted from the previous picture. Per CTU,
+//! `coding_quadtree()` (HEVC §7.3.8.4); per CU, `coding_unit()` (§7.3.8.5)
+//! with a single 2Nx2N prediction unit:
+//! - intra: `INTRA_DC`, chroma in DM mode;
+//! - inter: skip (merge, no residual), merge with residual, or AMVP with a
+//!   motion vector difference, one reference picture.
+//!
+//! Transform units equal the CU up to 32x32; a 64x64 CU is split into four
+//! 32x32 transform units (the split is implied, §7.3.8.8). The deblocking
+//! filter runs after the last CU; SAO is off.
 
 use nc_common::{BitWriter, Picture, PlaneIndex, nal};
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, PredictionMode,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
+    PredictionMode,
 };
 
 use crate::cabac::CabacWriter;
-use crate::contexts::Contexts;
+use crate::contexts::{Contexts, SliceKind};
+use crate::deblock::deblock;
+use crate::grid::{Cell, Grid};
 use crate::headers::{
-    LOG2_CTB, LOG2_MIN_CB, NalType, StreamInfo, idr_slice_header, level_idc, nal_header, pps, sps,
-    vps,
+    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, StreamInfo, idr_slice_header,
+    level_idc, nal_header, p_slice_header, pps, sps, vps,
 };
+use crate::inter::{predict_chroma, predict_luma};
+use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
 use crate::predict::predict_dc;
 use crate::quant::{chroma_qp, dequantize, quantize};
 use crate::residual::write_residual;
 use crate::scan::Scans;
 use crate::transform::{forward, inverse};
 
-/// Largest leaf CU: the transform tree is not split, and the largest
-/// transform is 32x32.
-const MAX_BLOCK_LOG2: u8 = 5;
+/// Largest leaf CU: the CTU.
+const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 /// QP range of 8-bit HEVC.
 const QP_MIN: u32 = 0;
 const QP_MAX: u32 = 51;
-/// `mpm_idx` of `INTRA_DC`: with every neighbour DC (or unavailable, which
-/// also counts as DC), the candidate list is {Planar, DC, Angular 26}
-/// (HEVC §8.4.2), so DC is entry 1.
-const MPM_IDX_DC: u32 = 1;
-/// `mpm_idx` truncated-rice binarisation of 1 (cMax 2): bins "10".
+/// `mpm_idx` truncated-rice binarisation of 1 (cMax 2): bins "10". With
+/// every neighbour DC, inter or unavailable (all of which count as DC), the
+/// candidate list is {Planar, DC, Angular 26} (HEVC §8.4.2), so DC is entry 1.
 const MPM_IDX_DC_BINS: (u32, u32) = (0b10, 2);
 /// `intra_chroma_pred_mode` 4 (DM: chroma follows luma) is the single bin 0.
 const CHROMA_PRED_MODE_DM_BIN: bool = false;
+/// Lagrange multiplier at QP 12 in squared-error units per bit; it doubles
+/// every 3 QP (the HM model, λ = 0.57 · 2^((QP − 12) / 3)).
+const LAMBDA_AT_QP12: f32 = 0.57;
+/// Exp-Golomb order of `abs_mvd_minus2` (§9.3.3.x, EG1).
+const MVD_EG_ORDER: u32 = 1;
 
-/// One plane's quantised residual for a block.
+/// Approximate signalling cost of the CU-level syntax, in bits, for mode
+/// ranking only.
+mod cost {
+    /// `cu_skip_flag` (P slices).
+    pub const SKIP_FLAG: f32 = 1.0;
+    /// `pred_mode_flag` + `part_mode`.
+    pub const MODE_AND_PART: f32 = 2.0;
+    /// `merge_flag` or `mvp_l0_flag`.
+    pub const FLAG: f32 = 1.0;
+    /// DC intra: MPM flag and index, chroma mode.
+    pub const INTRA_DC: f32 = 4.0;
+    /// `merge_idx` with two candidates: one bin.
+    pub const MERGE_IDX: f32 = 1.0;
+}
+
+/// One plane's quantised residual for a transform block.
 struct PlaneResidual {
     log2: u8,
     levels: Vec<i32>,
     coded: bool,
 }
 
+/// The three residual blocks of one transform unit.
+struct TransformUnit {
+    x: usize,
+    y: usize,
+    log2: u8,
+    luma: PlaneResidual,
+    cb: PlaneResidual,
+    cr: PlaneResidual,
+}
+
+impl TransformUnit {
+    fn coded(&self) -> bool {
+        self.luma.coded || self.cb.coded || self.cr.coded
+    }
+}
+
+/// Predictor lists of the block the engine is currently deciding.
+#[derive(Debug, Clone, Copy)]
+struct Predictors {
+    x: usize,
+    y: usize,
+    log2: u8,
+    merge: [Mv; MAX_MERGE_CANDIDATES],
+    amvp: [Mv; AMVP_CANDIDATES],
+}
+
 /// The HEVC backend.
 #[derive(Debug)]
 pub struct HevcBackend {
     info: StreamInfo,
-    luma_qp: i32,
-    chroma_qp: i32,
+    slice: SliceKind,
+    /// QP of the current slice.
+    qp: i32,
+    /// Picture order count of the current picture (0 at each IDR).
+    poc: u32,
     scans: Scans,
     contexts: Contexts,
     writer: CabacWriter,
-    /// `CtDepth` per minimum CU (8x8), raster order, for `split_cu_flag`
-    /// contexts.
-    ct_depth: Vec<u8>,
-    depth_cols: usize,
+    grid: Grid,
+    next_cu: u32,
+    next_tu: u32,
     /// CTUs started in the current slice, for `end_of_slice_segment_flag`.
     ctus_started: usize,
+    current: Option<Predictors>,
 }
 
 impl CodecBackend for HevcBackend {
@@ -84,18 +140,19 @@ impl CodecBackend for HevcBackend {
             level_idc: level_idc(config.width, config.height, fps),
             init_qp: qp,
         };
-        let depth_cols = config.width.div_ceil(1 << LOG2_MIN_CB);
-        let depth_rows = config.height.div_ceil(1 << LOG2_MIN_CB);
         Ok(Self {
             info,
-            luma_qp: qp,
-            chroma_qp: chroma_qp(qp),
+            slice: SliceKind::Intra,
+            qp,
+            poc: 0,
             scans: Scans::new(),
-            contexts: Contexts::for_intra_slice(qp),
+            contexts: Contexts::for_slice(SliceKind::Intra, qp),
             writer: CabacWriter::new(),
-            ct_depth: vec![0; depth_cols * depth_rows],
-            depth_cols,
+            grid: Grid::new(config.width, config.height),
+            next_cu: 0,
+            next_tu: 0,
             ctus_started: 0,
+            current: None,
         })
     }
 
@@ -107,12 +164,71 @@ impl CodecBackend for HevcBackend {
         LOG2_MIN_CB as u8
     }
 
-    fn begin_frame(&mut self, _plan: &FramePlan) {
+    fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn lambda(&self) -> f32 {
+        LAMBDA_AT_QP12 * 2f32.powf((self.qp - 12) as f32 / 3.0)
+    }
+
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let p = self.predictors(block);
+        self.current = Some(p);
+        // Merge candidates cost almost nothing to signal; AMVP predictors
+        // cost only a zero vector difference.
+        out.extend(p.merge.iter().chain(&p.amvp).copied());
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        let min_size = block.log2_size == LOG2_MIN_CB as u8;
+        match *mode {
+            PredictionMode::IntraDc => {
+                // part_mode is only coded for minimum-size intra CUs.
+                let part = if min_size { 0.0 } else { -1.0 };
+                cost::SKIP_FLAG + cost::MODE_AND_PART + cost::INTRA_DC + part
+            }
+            PredictionMode::Inter(mv) => {
+                let p = self
+                    .current
+                    .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
+                    .unwrap_or_else(|| self.predictors(block));
+                if p.merge.contains(&mv) {
+                    // Skip, or merge with residual: `merge_idx` is one bin
+                    // with two candidates.
+                    cost::SKIP_FLAG + cost::MERGE_IDX
+                } else {
+                    let mvd = p
+                        .amvp
+                        .iter()
+                        .map(|&pred| mvd_bits(mv, pred))
+                        .fold(f32::INFINITY, f32::min);
+                    cost::SKIP_FLAG + cost::MODE_AND_PART + 2.0 * cost::FLAG + mvd
+                }
+            }
+        }
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
+        match plan.frame_type {
+            FrameType::Key => {
+                self.slice = SliceKind::Intra;
+                self.poc = 0;
+            }
+            FrameType::Inter => {
+                self.slice = SliceKind::Predicted;
+                self.poc += 1;
+            }
+        }
+        self.qp = plan.quantizer as i32;
         // Contexts are initialised at the start of every slice (§9.3.2.2).
-        self.contexts = Contexts::for_intra_slice(self.luma_qp);
+        self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.writer = CabacWriter::new();
-        self.ct_depth.fill(0);
+        self.grid.reset();
+        self.next_cu = 0;
+        self.next_tu = 0;
         self.ctus_started = 0;
+        self.current = None;
     }
 
     fn begin_superblock(&mut self, _x: usize, _y: usize) {
@@ -140,46 +256,21 @@ impl CodecBackend for HevcBackend {
         block: &Block,
         decision: &BlockDecision,
         source: &Picture,
-        _reference: Option<&Picture>,
+        reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        assert_eq!(
-            decision.mode,
-            PredictionMode::IntraDc,
-            "only intra DC is implemented"
-        );
-        let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
-            .map(|p| self.code_plane(block, p, source, recon));
-        let ctx = &mut self.contexts;
-        let w = &mut self.writer;
-
-        // coding_unit(): I slice, so no skip flag and no pred_mode_flag.
-        if block.log2_size == LOG2_MIN_CB as u8 {
-            w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
-        }
-        w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, true);
-        debug_assert_eq!(MPM_IDX_DC, 1);
-        w.encode_bypass(MPM_IDX_DC_BINS.0, MPM_IDX_DC_BINS.1);
-        w.encode_bin(&mut ctx.intra_chroma_pred_mode, CHROMA_PRED_MODE_DM_BIN);
-
-        // transform_tree() at trafoDepth 0: split_transform_flag is
-        // inferred 0, chroma flags are present because log2TrafoSize > 2.
-        w.encode_bin(&mut ctx.cbf_chroma[0], cb.coded);
-        w.encode_bin(&mut ctx.cbf_chroma[0], cr.coded);
-        w.encode_bin(&mut ctx.cbf_luma[1], luma.coded);
-        // transform_unit(): residuals in Y, Cb, Cr order (§7.3.8.10).
-        for (residual, is_luma) in [(&luma, true), (&cb, false), (&cr, false)] {
-            if residual.coded {
-                write_residual(
-                    w,
-                    ctx,
-                    self.scans.get(residual.log2),
-                    &residual.levels,
-                    is_luma,
-                );
+        match decision.mode {
+            PredictionMode::IntraDc => self.encode_intra_cu(block, source, recon),
+            PredictionMode::Inter(mv) => {
+                let reference = reference.expect("inter blocks need a reference picture");
+                self.encode_inter_cu(block, mv, source, reference, recon);
             }
         }
-        self.record_depth(block);
+        self.current = None;
+    }
+
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        deblock(recon, &self.grid, self.qp);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -190,49 +281,201 @@ impl CodecBackend for HevcBackend {
         let mut data = cabac.finish();
         data.trailing_bits();
 
-        let mut slice = BitWriter::new();
-        idr_slice_header(&mut slice);
-        let mut rbsp = slice.into_bytes();
+        let qp_delta = self.qp - self.info.init_qp;
+        let mut header = BitWriter::new();
+        let nal_type = match self.slice {
+            SliceKind::Intra => {
+                idr_slice_header(&mut header, qp_delta);
+                NalType::IdrWRadl
+            }
+            SliceKind::Predicted => {
+                let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
+                p_slice_header(&mut header, lsb, qp_delta);
+                NalType::TrailR
+            }
+        };
+        let mut rbsp = header.into_bytes();
         rbsp.extend_from_slice(&data.into_bytes());
 
         let mut unit = Vec::with_capacity(rbsp.len() + 128);
-        nal::write_nal_unit(&nal_header(NalType::Vps), &vps(&self.info), &mut unit);
-        nal::write_nal_unit(&nal_header(NalType::Sps), &sps(&self.info), &mut unit);
-        nal::write_nal_unit(&nal_header(NalType::Pps), &pps(&self.info), &mut unit);
-        nal::write_nal_unit(&nal_header(NalType::IdrWRadl), &rbsp, &mut unit);
+        if self.slice == SliceKind::Intra {
+            nal::write_nal_unit(&nal_header(NalType::Vps), &vps(&self.info), &mut unit);
+            nal::write_nal_unit(&nal_header(NalType::Sps), &sps(&self.info), &mut unit);
+            nal::write_nal_unit(&nal_header(NalType::Pps), &pps(&self.info), &mut unit);
+        }
+        nal::write_nal_unit(&nal_header(nal_type), &rbsp, &mut unit);
         unit
     }
 }
 
 impl HevcBackend {
-    /// Predict, transform, quantise and reconstruct one plane of a CU.
-    fn code_plane(
-        &self,
+    fn predictors(&self, block: &Block) -> Predictors {
+        let size = block.size();
+        Predictors {
+            x: block.x,
+            y: block.y,
+            log2: block.log2_size,
+            merge: merge_candidates(&self.grid, block.x, block.y, size),
+            amvp: amvp_candidates(&self.grid, block.x, block.y, size),
+        }
+    }
+
+    /// An intra DC CU: each transform unit is predicted from the
+    /// reconstruction so far, then coded.
+    fn encode_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
+        let tus: Vec<TransformUnit> = transform_units(block)
+            .into_iter()
+            .map(|(x, y, log2)| {
+                let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
+                    let (px, py, n) = plane_rect(plane, x, y, log2);
+                    let mut pred = vec![0u8; n * n];
+                    predict_dc(
+                        recon.plane(plane),
+                        px,
+                        py,
+                        n,
+                        plane == PlaneIndex::Y,
+                        &mut pred,
+                    );
+                    self.code_residual(plane, px, py, n, &pred, source, recon, true)
+                });
+                TransformUnit {
+                    x,
+                    y,
+                    log2,
+                    luma,
+                    cb,
+                    cr,
+                }
+            })
+            .collect();
+
+        if self.slice == SliceKind::Predicted {
+            let ctx_inc = self.skip_ctx_inc(block);
+            self.writer
+                .encode_bin(&mut self.contexts.cu_skip_flag[ctx_inc], false);
+            self.writer
+                .encode_bin(&mut self.contexts.pred_mode_flag, true); // MODE_INTRA
+        }
+        let ctx = &mut self.contexts;
+        let w = &mut self.writer;
+        if block.log2_size == LOG2_MIN_CB as u8 {
+            w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
+        }
+        w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, true);
+        w.encode_bypass(MPM_IDX_DC_BINS.0, MPM_IDX_DC_BINS.1);
+        w.encode_bin(&mut ctx.intra_chroma_pred_mode, CHROMA_PRED_MODE_DM_BIN);
+        self.write_transform_tree(block, &tus, true);
+        self.record_cu(
+            block,
+            Cell {
+                intra: true,
+                ..Cell::default()
+            },
+            &tus,
+        );
+    }
+
+    /// An inter CU predicted with `mv` from `reference`.
+    fn encode_inter_cu(
+        &mut self,
         block: &Block,
+        mv: Mv,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let predictors = self
+            .current
+            .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
+            .unwrap_or_else(|| self.predictors(block));
+        let prediction = predict_cu(block, mv, reference);
+        let tus: Vec<TransformUnit> = transform_units(block)
+            .into_iter()
+            .map(|(x, y, log2)| {
+                let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
+                    let (px, py, size) = plane_rect(plane, x, y, log2);
+                    let pred = prediction.window(block, plane, px, py, size);
+                    self.code_residual(plane, px, py, size, &pred, source, recon, false)
+                });
+                TransformUnit {
+                    x,
+                    y,
+                    log2,
+                    luma,
+                    cb,
+                    cr,
+                }
+            })
+            .collect();
+        let residual = tus.iter().any(TransformUnit::coded);
+        let merge_idx = predictors.merge.iter().position(|&m| m == mv);
+
+        let skip_ctx = self.skip_ctx_inc(block);
+        let ctx = &mut self.contexts;
+        let w = &mut self.writer;
+        let skip = merge_idx.is_some() && !residual;
+        w.encode_bin(&mut ctx.cu_skip_flag[skip_ctx], skip);
+        if let (true, Some(idx)) = (skip, merge_idx) {
+            write_merge_idx(w, ctx, idx);
+        } else {
+            w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
+            w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
+            // prediction_unit() (§7.3.8.6).
+            w.encode_bin(&mut ctx.merge_flag, merge_idx.is_some());
+            if let Some(idx) = merge_idx {
+                write_merge_idx(w, ctx, idx);
+            } else {
+                let (mvp_idx, pred) = predictors
+                    .amvp
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
+                    .expect("two AMVP candidates");
+                write_mvd(w, ctx, mv, pred);
+                w.encode_bin(&mut ctx.mvp_flag, mvp_idx == 1);
+                // rqt_root_cbf: a merged 2Nx2N CU always has a residual.
+                w.encode_bin(&mut ctx.rqt_root_cbf, residual);
+            }
+            if residual {
+                self.write_transform_tree(block, &tus, false);
+            }
+        }
+        let cell = Cell {
+            skip,
+            mv,
+            ..Cell::default()
+        };
+        self.record_cu(block, cell, &tus);
+    }
+
+    /// Transform, quantise and reconstruct one plane of a transform block
+    /// whose prediction is `pred`.
+    fn code_residual(
+        &self,
         plane: PlaneIndex,
+        x: usize,
+        y: usize,
+        n: usize,
+        pred: &[u8],
         source: &Picture,
         recon: &mut Picture,
+        intra: bool,
     ) -> PlaneResidual {
-        let is_luma = plane == PlaneIndex::Y;
-        let shift = usize::from(!is_luma);
-        let (x0, y0) = (block.x >> shift, block.y >> shift);
-        let log2 = block.log2_size - shift as u8;
-        let n = 1usize << log2;
-        let qp = if is_luma {
-            self.luma_qp
+        let log2 = n.trailing_zeros() as u8;
+        let qp = if plane == PlaneIndex::Y {
+            self.qp
         } else {
-            self.chroma_qp
+            chroma_qp(self.qp)
         };
-
-        let mut pred = vec![0u8; n * n];
-        predict_dc(recon.plane(plane), x0, y0, n, is_luma, &mut pred);
         let src = source.plane(plane).view();
         let residual: Vec<i16> = (0..n * n)
-            .map(|i| i16::from(src.row(y0 + i / n)[x0 + i % n]) - i16::from(pred[i]))
+            .map(|i| i16::from(src.row(y + i / n)[x + i % n]) - i16::from(pred[i]))
             .collect();
         let mut levels = vec![0i32; n * n];
         forward(log2, &residual, &mut levels);
-        quantize(&mut levels, qp, log2);
+        quantize(&mut levels, qp, log2, intra);
         let coded = levels.iter().any(|&l| l != 0);
 
         let mut out = recon.plane_mut(plane).view_mut();
@@ -242,15 +485,15 @@ impl HevcBackend {
             let mut decoded = vec![0i32; n * n];
             inverse(log2, &scaled, &mut decoded);
             for row in 0..n {
-                let dst = &mut out.row_mut(y0 + row)[x0..x0 + n];
+                let dst = &mut out.row_mut(y + row)[x..x + n];
                 let span = row * n..(row + 1) * n;
-                for ((d, &p), &res) in dst.iter_mut().zip(&pred[span.clone()]).zip(&decoded[span]) {
-                    *d = (i32::from(p) + res).clamp(0, 255) as u8;
+                for ((d, &p), &r) in dst.iter_mut().zip(&pred[span.clone()]).zip(&decoded[span]) {
+                    *d = (i32::from(p) + r).clamp(0, 255) as u8;
                 }
             }
         } else {
             for row in 0..n {
-                out.row_mut(y0 + row)[x0..x0 + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
+                out.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
             }
         }
         PlaneResidual {
@@ -260,24 +503,212 @@ impl HevcBackend {
         }
     }
 
-    /// `ctxInc` of `split_cu_flag` (HEVC §9.3.4.2.2): one for each of the
-    /// left and above neighbours that is available and deeper than `node`.
-    fn split_ctx_inc(&self, node: &Block) -> usize {
-        let depth = LOG2_CTB as u8 - node.log2_size;
-        let (col, row) = (node.x >> LOG2_MIN_CB, node.y >> LOG2_MIN_CB);
-        let left = col > 0 && self.ct_depth[row * self.depth_cols + col - 1] > depth;
-        let above = row > 0 && self.ct_depth[(row - 1) * self.depth_cols + col] > depth;
-        usize::from(left) + usize::from(above)
-    }
-
-    /// Store `CtDepth` of a coded CU for later neighbours.
-    fn record_depth(&mut self, block: &Block) {
-        let depth = LOG2_CTB as u8 - block.log2_size;
-        let side = block.size() >> LOG2_MIN_CB;
-        let (col0, row0) = (block.x >> LOG2_MIN_CB, block.y >> LOG2_MIN_CB);
-        for row in row0..row0 + side {
-            let start = row * self.depth_cols + col0;
-            self.ct_depth[start..start + side].fill(depth);
+    /// `transform_tree()` (§7.3.8.8) of a CU whose transform units are
+    /// `tus`: one unit at depth 0, or four 32x32 units at depth 1 for a
+    /// 64x64 CU (the split is implied by the 32x32 maximum).
+    fn write_transform_tree(&mut self, block: &Block, tus: &[TransformUnit], intra: bool) {
+        let ctx = &mut self.contexts;
+        let w = &mut self.writer;
+        if let [tu] = tus {
+            // Depth 0; chroma flags are present as log2TrafoSize > 2.
+            w.encode_bin(&mut ctx.cbf_chroma[0], tu.cb.coded);
+            w.encode_bin(&mut ctx.cbf_chroma[0], tu.cr.coded);
+            // cbf_luma is inferred 1 for an inter unit without chroma
+            // (rqt_root_cbf says something is coded).
+            if intra || tu.cb.coded || tu.cr.coded {
+                w.encode_bin(&mut ctx.cbf_luma[1], tu.luma.coded);
+            } else {
+                debug_assert!(tu.luma.coded);
+            }
+            write_tu_residuals(w, ctx, &self.scans, tu);
+            return;
+        }
+        debug_assert_eq!(block.log2_size, LOG2_MAX_TB as u8 + 1);
+        let cb = tus.iter().any(|t| t.cb.coded);
+        let cr = tus.iter().any(|t| t.cr.coded);
+        w.encode_bin(&mut ctx.cbf_chroma[0], cb);
+        w.encode_bin(&mut ctx.cbf_chroma[0], cr);
+        for tu in tus {
+            if cb {
+                w.encode_bin(&mut ctx.cbf_chroma[1], tu.cb.coded);
+            }
+            if cr {
+                w.encode_bin(&mut ctx.cbf_chroma[1], tu.cr.coded);
+            }
+            // At trafoDepth 1, cbf_luma is always present (ctxInc 0).
+            w.encode_bin(&mut ctx.cbf_luma[0], tu.luma.coded);
+            write_tu_residuals(w, ctx, &self.scans, tu);
         }
     }
+
+    /// Store what later CUs and the deblocking filter need about a CU.
+    fn record_cu(&mut self, block: &Block, mut cell: Cell, tus: &[TransformUnit]) {
+        cell.depth = LOG2_CTB as u8 - block.log2_size;
+        cell.cu = self.next_cu;
+        self.next_cu += 1;
+        self.grid.fill(block.x, block.y, block.size(), cell);
+        for tu in tus {
+            self.grid
+                .set_transform(tu.x, tu.y, 1 << tu.log2, self.next_tu, tu.luma.coded);
+            self.next_tu += 1;
+        }
+    }
+
+    /// `ctxInc` of `split_cu_flag` (§9.3.4.2.2): one for each available
+    /// left / above neighbour that is deeper than `node`.
+    fn split_ctx_inc(&self, node: &Block) -> usize {
+        let depth = LOG2_CTB as u8 - node.log2_size;
+        let deeper = |xn: isize, yn: isize| {
+            self.grid
+                .available(node.x, node.y, xn, yn)
+                .is_some_and(|c| c.depth > depth)
+        };
+        let (x, y) = (node.x as isize, node.y as isize);
+        usize::from(deeper(x - 1, y)) + usize::from(deeper(x, y - 1))
+    }
+
+    /// `ctxInc` of `cu_skip_flag` (§9.3.4.2.2): skipped available neighbours.
+    fn skip_ctx_inc(&self, block: &Block) -> usize {
+        let skipped = |xn: isize, yn: isize| {
+            self.grid
+                .available(block.x, block.y, xn, yn)
+                .is_some_and(|c| c.skip)
+        };
+        let (x, y) = (block.x as isize, block.y as isize);
+        usize::from(skipped(x - 1, y)) + usize::from(skipped(x, y - 1))
+    }
+}
+
+/// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
+/// (z) order.
+fn transform_units(block: &Block) -> Vec<(usize, usize, u8)> {
+    if block.log2_size <= LOG2_MAX_TB as u8 {
+        vec![(block.x, block.y, block.log2_size)]
+    } else {
+        block
+            .quadrants()
+            .iter()
+            .map(|q| (q.x, q.y, q.log2_size))
+            .collect()
+    }
+}
+
+/// Position and side of a luma transform block's area in `plane`.
+fn plane_rect(plane: PlaneIndex, x: usize, y: usize, log2: u8) -> (usize, usize, usize) {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    (x >> shift, y >> shift, 1 << (usize::from(log2) - shift))
+}
+
+/// `transform_unit()` residuals in Y, Cb, Cr order (§7.3.8.10).
+fn write_tu_residuals(w: &mut CabacWriter, ctx: &mut Contexts, scans: &Scans, tu: &TransformUnit) {
+    for (residual, luma) in [(&tu.luma, true), (&tu.cb, false), (&tu.cr, false)] {
+        if residual.coded {
+            write_residual(w, ctx, scans.get(residual.log2), &residual.levels, luma);
+        }
+    }
+}
+
+/// `merge_idx` (§9.3.3.x): truncated rice with cMax `MaxNumMergeCand − 1`,
+/// first bin context coded, the rest bypass.
+fn write_merge_idx(w: &mut CabacWriter, ctx: &mut Contexts, idx: usize) {
+    if MAX_MERGE_CANDIDATES < 2 {
+        return;
+    }
+    w.encode_bin(&mut ctx.merge_idx, idx > 0);
+    let c_max = MAX_MERGE_CANDIDATES - 1;
+    let mut bin = 1;
+    while bin < c_max && idx >= bin {
+        w.encode_bypass(u32::from(idx > bin), 1);
+        bin += 1;
+    }
+}
+
+/// `mvd_coding()` (§7.3.8.9) of `mv − pred`.
+fn write_mvd(w: &mut CabacWriter, ctx: &mut Contexts, mv: Mv, pred: Mv) {
+    let d = [
+        i32::from(mv.x) - i32::from(pred.x),
+        i32::from(mv.y) - i32::from(pred.y),
+    ];
+    for v in d {
+        w.encode_bin(&mut ctx.abs_mvd_greater0, v != 0);
+    }
+    for v in d {
+        if v != 0 {
+            w.encode_bin(&mut ctx.abs_mvd_greater1, v.abs() > 1);
+        }
+    }
+    for v in d {
+        if v != 0 {
+            if v.abs() > 1 {
+                write_exp_golomb(w, v.unsigned_abs() - 2, MVD_EG_ORDER);
+            }
+            w.encode_bypass(u32::from(v < 0), 1);
+        }
+    }
+}
+
+/// k-th order Exp-Golomb bypass bins (§9.3.3.3).
+fn write_exp_golomb(w: &mut CabacWriter, mut value: u32, mut k: u32) {
+    while value >= (1 << k) {
+        w.encode_bypass(1, 1);
+        value -= 1 << k;
+        k += 1;
+    }
+    w.encode_bypass(0, 1);
+    w.encode_bypass(value, k);
+}
+
+/// Bits of `mvd_coding()` for `mv − pred` (exact count of its bins).
+fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
+    let component = |d: i32| -> u32 {
+        match d.unsigned_abs() {
+            0 => 1,
+            1 => 3, // greater0, greater1, sign
+            a => {
+                let mut value = a - 2;
+                let mut k = MVD_EG_ORDER;
+                let mut bins = 0;
+                while value >= (1 << k) {
+                    value -= 1 << k;
+                    k += 1;
+                    bins += 1;
+                }
+                3 + bins + 1 + k
+            }
+        }
+    };
+    (component(i32::from(mv.x) - i32::from(pred.x))
+        + component(i32::from(mv.y) - i32::from(pred.y))) as f32
+}
+
+/// Motion-compensated prediction of a whole CU, per plane (row-major).
+struct CuPrediction {
+    planes: [Vec<u8>; 3],
+}
+
+impl CuPrediction {
+    /// The `size`-square part of the prediction at plane position `(x, y)`.
+    fn window(&self, block: &Block, plane: PlaneIndex, x: usize, y: usize, size: usize) -> Vec<u8> {
+        let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+        let pred = &self.planes[plane as usize];
+        (0..size * size)
+            .map(|i| pred[(y - cu_y + i / size) * cu_n + x - cu_x + i % size])
+            .collect()
+    }
+}
+
+/// Predict all three planes of `block` from `reference` with `mv`.
+fn predict_cu(block: &Block, mv: Mv, reference: &Picture) -> CuPrediction {
+    let planes = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
+        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+        let mut pred = vec![0u8; n * n];
+        let predict = if plane == PlaneIndex::Y {
+            predict_luma
+        } else {
+            predict_chroma
+        };
+        predict(reference.plane(plane), x, y, n, n, mv, &mut pred);
+        pred
+    });
+    CuPrediction { planes }
 }

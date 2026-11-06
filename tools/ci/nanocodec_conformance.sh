@@ -56,6 +56,20 @@ HEVC_MATRIX=(
   "1920 1080 30 32 1"
 )
 
+# HEVC with P frames: width height QP block frames intra_period. The moving
+# pattern exercises skip, merge, AMVP with sub-sample vectors, references
+# outside the picture, 64x64 CUs (split transform tree) and deblocking.
+HEVC_INTER_MATRIX=(
+  "352 288 32 16 8 30"
+  "352 288 27 32 8 4"
+  "352 288 37 64 8 30"
+  "200 120 30 8 8 5"   # neither dimension a multiple of 16
+  "640 360 0 16 4 30"  # lowest QP
+  "640 360 51 16 6 30" # highest QP
+  "1280 720 34 16 6 30"
+  "1920 1080 30 64 3 30"
+)
+
 # H.264: width height QP frames (16x16 macroblocks only; other sizes are
 # padded and cropped).
 H264_MATRIX=(
@@ -128,6 +142,26 @@ for entry in "${HEVC_MATRIX[@]}"; do
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
   printf 'hevc %-10s qp%-3s block %-2s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$(stat -c%s "$stream")" "$status"
+done
+
+for entry in "${HEVC_INTER_MATRIX[@]}"; do
+  read -r w h q block frames period <<<"$entry"
+  src=$WORK/src.yuv stream=$WORK/out.hevc recon=$WORK/recon.yuv
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=12:allf=t" \
+    -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  "$NANOCODEC" encode --codec hevc --input "$src" --width "$w" --height "$h" --fps 30 \
+    --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \
+    --output "$stream" --recon "$recon"
+  "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm.yuv" -d 8 >/dev/null
+  ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -f rawvideo \
+    -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
+  want=$(md5 "$recon")
+  status=PASS
+  for dec in hm ffmpeg; do
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+  done
+  [[ $status == PASS ]] || failures=$((failures + 1))
+  printf 'hevc-inter %-10s qp%-3s block %-2s ip%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$period" "$(stat -c%s "$stream")" "$status"
 done
 
 for entry in "${H264_MATRIX[@]}"; do
