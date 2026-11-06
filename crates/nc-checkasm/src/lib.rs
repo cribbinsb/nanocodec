@@ -1,0 +1,20 @@
+//! Kernel verification and benchmarking (the nanocodec "checkasm").
+//!
+//! Every SIMD kernel must return exactly what its scalar reference returns.
+//! [`check`] runs each kernel of an ISA on random and adversarial inputs:
+//! every block size, odd and unaligned strides, all-zero / all-255 blocks,
+//! and maximum-difference blocks. It reports every mismatch. [`bench`]
+//! times each kernel per ISA.
+//!
+//! Used by the `nc-checkasm` binary (`--bench` for timings) and by this
+//! crate's integration test, so `cargo test` covers the SIMD paths of the
+//! machine it runs on.
+
+#![forbid(unsafe_code)]
+
+pub mod bench;
+pub mod check;
+pub mod rng;
+
+pub use bench::{BenchResult, bench};
+pub use check::{CheckReport, check};

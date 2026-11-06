@@ -1,0 +1,110 @@
+//! Kernel micro-benchmarks: nanoseconds per call for each kernel, block size
+//! and ISA, on cache-resident random data.
+//!
+//! These numbers compare implementations of one kernel on one machine.
+//! Encoder speed claims come from the end-to-end harness in `eval/`, never
+//! from here.
+
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+use nc_common::PlaneView;
+use nc_dsp::{BlockSize, Dsp, Isa};
+
+use crate::rng::Rng;
+
+/// Block sizes benchmarked (a representative subset of all 25).
+const SIZES: [(usize, usize); 7] = [
+    (4, 4),
+    (8, 8),
+    (16, 16),
+    (16, 8),
+    (32, 32),
+    (64, 64),
+    (8, 32),
+];
+/// Target duration of one measurement.
+const TARGET: Duration = Duration::from_millis(20);
+/// Measurements per kernel; the fastest is reported (least disturbed).
+const REPEATS: usize = 5;
+/// Stride of the benchmark planes: room for four 64-wide candidates.
+const STRIDE: usize = 4 * 64 + 32;
+
+/// One timing.
+#[derive(Debug, Clone)]
+pub struct BenchResult {
+    /// Kernel name (`sad`, `sad_x4`, `satd`).
+    pub kernel: &'static str,
+    /// Block size.
+    pub size: BlockSize,
+    /// ISA measured.
+    pub isa: Isa,
+    /// Best observed nanoseconds per call.
+    pub ns_per_call: f64,
+}
+
+/// Time every kernel for each ISA in `isas` that is supported here.
+#[must_use]
+pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
+    let mut rng = Rng::new(0x5EED);
+    let mut src = vec![0u8; STRIDE * 64];
+    let mut rf = vec![0u8; STRIDE * 64];
+    rng.fill(&mut src);
+    rng.fill(&mut rf);
+
+    let mut results = Vec::new();
+    for &isa in isas {
+        let Some(dsp) = Dsp::with_isa(isa) else {
+            continue;
+        };
+        for (w, h) in SIZES {
+            let size = BlockSize::new(w, h).expect("benchmark sizes are valid");
+            let s = PlaneView::new(&src, STRIDE, w, h).expect("plane covers block");
+            let refs = [0, 1, 2, 3]
+                .map(|i| PlaneView::new(&rf[i * 64..], STRIDE, w, h).expect("plane covers block"));
+            let mut record = |kernel, ns_per_call| {
+                results.push(BenchResult {
+                    kernel,
+                    size,
+                    isa,
+                    ns_per_call,
+                });
+            };
+            record("sad", time(|| dsp.sad(size, &s, &refs[0])));
+            record("sad_x4", time(|| dsp.sad_x4(size, &s, &refs)[0]));
+            record("satd", time(|| dsp.satd(size, &s, &refs[0])));
+        }
+    }
+    results
+}
+
+/// Best-of-`REPEATS` nanoseconds per call of `f`.
+fn time(mut f: impl FnMut() -> u32) -> f64 {
+    let calls = calibrate(&mut f);
+    (0..REPEATS)
+        .map(|_| {
+            let start = Instant::now();
+            for _ in 0..calls {
+                black_box(f());
+            }
+            start.elapsed().as_nanos() as f64 / calls as f64
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Number of calls that take roughly `TARGET`.
+fn calibrate(f: &mut impl FnMut() -> u32) -> u64 {
+    let mut calls = 16u64;
+    loop {
+        let start = Instant::now();
+        for _ in 0..calls {
+            black_box(f());
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= TARGET / 4 || calls >= 1 << 30 {
+            let scale = TARGET.as_secs_f64() / elapsed.as_secs_f64().max(1e-9);
+            return ((calls as f64 * scale) as u64).max(1);
+        }
+        calls *= 4;
+    }
+}

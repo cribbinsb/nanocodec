@@ -1,0 +1,114 @@
+//! `nc-checkasm`: verify SIMD kernels against scalar, or benchmark them.
+//!
+//! ```text
+//! nc-checkasm [--seed N] [--iterations N]   verify every supported ISA
+//! nc-checkasm --bench                        ns/call per kernel and ISA
+//! ```
+//!
+//! Exits non-zero if any kernel disagrees with its scalar reference.
+
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+use nc_checkasm::{BenchResult, bench, check};
+use nc_dsp::Isa;
+
+const DEFAULT_SEED: u64 = 1;
+const DEFAULT_ITERATIONS: usize = 200;
+/// Mismatch lines printed per ISA before summarising.
+const MAX_PRINTED_FAILURES: usize = 20;
+
+struct Options {
+    bench: bool,
+    seed: u64,
+    iterations: usize,
+}
+
+fn main() -> ExitCode {
+    let options = match parse_args(std::env::args().skip(1)) {
+        Ok(o) => o,
+        Err(message) => {
+            eprintln!("nc-checkasm: {message}");
+            eprintln!("usage: nc-checkasm [--bench] [--seed N] [--iterations N]");
+            return ExitCode::from(2);
+        }
+    };
+    if options.bench {
+        print_bench(&bench(&Isa::ALL));
+        return ExitCode::SUCCESS;
+    }
+    run_checks(&options)
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options {
+        bench: false,
+        seed: DEFAULT_SEED,
+        iterations: DEFAULT_ITERATIONS,
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--bench" => options.bench = true,
+            "--seed" => options.seed = parse_value(&arg, args.next().as_deref())?,
+            "--iterations" => options.iterations = parse_value(&arg, args.next().as_deref())?,
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(options)
+}
+
+fn parse_value<T: std::str::FromStr>(flag: &str, value: Option<&str>) -> Result<T, String> {
+    value
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| format!("{flag} needs a numeric value"))
+}
+
+fn run_checks(options: &Options) -> ExitCode {
+    let mut all_passed = true;
+    for isa in Isa::ALL.into_iter().filter(|&isa| isa != Isa::Scalar) {
+        let Some(report) = check(isa, options.seed, options.iterations) else {
+            println!("{isa:>8}: not available on this machine/build, skipped");
+            continue;
+        };
+        if report.passed() {
+            println!("{isa:>8}: ok ({} cases)", report.cases);
+            continue;
+        }
+        all_passed = false;
+        println!(
+            "{isa:>8}: FAILED {} of {} cases",
+            report.failures.len(),
+            report.cases
+        );
+        for line in report.failures.iter().take(MAX_PRINTED_FAILURES) {
+            println!("    {line}");
+        }
+    }
+    if all_passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn print_bench(results: &[BenchResult]) {
+    println!(
+        "{:<8} {:>6} {:<8} {:>10} {:>9}",
+        "kernel", "size", "isa", "ns/call", "vs scalar"
+    );
+    for r in results {
+        let scalar = results
+            .iter()
+            .find(|s| s.isa == Isa::Scalar && s.kernel == r.kernel && s.size == r.size)
+            .map_or(f64::NAN, |s| s.ns_per_call);
+        println!(
+            "{:<8} {:>6} {:<8} {:>10.2} {:>8.1}x",
+            r.kernel,
+            format!("{}x{}", r.size.width(), r.size.height()),
+            r.isa,
+            r.ns_per_call,
+            scalar / r.ns_per_call
+        );
+    }
+}

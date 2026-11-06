@@ -1,0 +1,213 @@
+//! Borrowed rectangular windows into 8-bit sample data.
+//!
+//! A view is `height` rows of `width` samples, `stride` bytes apart, starting
+//! at `data[0]`. The constructor checks once that the slice covers every row,
+//! so code taking a view (including SIMD kernels) can rely on
+//! `data.len() >= (height - 1) * stride + width` without re-checking.
+
+/// Bytes a `width` x `height` window with the given stride occupies.
+pub(crate) const fn required_len(width: usize, height: usize, stride: usize) -> usize {
+    if width == 0 || height == 0 {
+        0
+    } else {
+        (height - 1) * stride + width
+    }
+}
+
+/// An immutable window into sample data.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaneView<'a> {
+    data: &'a [u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+}
+
+impl<'a> PlaneView<'a> {
+    /// A view over `data`, or `None` if `data` is too short or `stride < width`.
+    #[must_use]
+    pub fn new(data: &'a [u8], stride: usize, width: usize, height: usize) -> Option<Self> {
+        let valid = stride >= width && data.len() >= required_len(width, height, stride);
+        valid.then_some(Self {
+            data,
+            stride,
+            width,
+            height,
+        })
+    }
+
+    /// Samples per row.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Number of rows.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Distance between the starts of consecutive rows, in bytes.
+    #[must_use]
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// The underlying data, starting at the view's top-left sample. It covers
+    /// at least `(height - 1) * stride + width` bytes.
+    #[must_use]
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// Row `y` (exactly `width` samples).
+    #[must_use]
+    pub fn row(&self, y: usize) -> &'a [u8] {
+        assert!(
+            y < self.height,
+            "row {y} outside view of height {}",
+            self.height
+        );
+        let start = y * self.stride;
+        &self.data[start..start + self.width]
+    }
+
+    /// All rows, top to bottom.
+    pub fn rows(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        (0..self.height).map(|y| self.row(y))
+    }
+
+    /// The `width` x `height` window at (`x`, `y`) inside this view, or `None`
+    /// if it does not fit.
+    #[must_use]
+    pub fn sub_view(&self, x: usize, y: usize, width: usize, height: usize) -> Option<Self> {
+        if x + width > self.width || y + height > self.height {
+            return None;
+        }
+        let start = y * self.stride + x;
+        Self::new(self.data.get(start..)?, self.stride, width, height)
+    }
+}
+
+/// A mutable window into sample data.
+#[derive(Debug)]
+pub struct PlaneViewMut<'a> {
+    data: &'a mut [u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+}
+
+impl<'a> PlaneViewMut<'a> {
+    /// A view over `data`, or `None` if `data` is too short or `stride < width`.
+    #[must_use]
+    pub fn new(data: &'a mut [u8], stride: usize, width: usize, height: usize) -> Option<Self> {
+        let valid = stride >= width && data.len() >= required_len(width, height, stride);
+        valid.then_some(Self {
+            data,
+            stride,
+            width,
+            height,
+        })
+    }
+
+    /// Samples per row.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Number of rows.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Distance between the starts of consecutive rows, in bytes.
+    #[must_use]
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// A read-only view of the same window.
+    #[must_use]
+    pub fn as_view(&self) -> PlaneView<'_> {
+        PlaneView {
+            data: self.data,
+            stride: self.stride,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    /// Row `y` (exactly `width` samples), writable.
+    pub fn row_mut(&mut self, y: usize) -> &mut [u8] {
+        assert!(
+            y < self.height,
+            "row {y} outside view of height {}",
+            self.height
+        );
+        let start = y * self.stride;
+        &mut self.data[start..start + self.width]
+    }
+
+    /// Set every sample in the window to `value`.
+    pub fn fill(&mut self, value: u8) {
+        for y in 0..self.height {
+            self.row_mut(y).fill(value);
+        }
+    }
+
+    /// Copy `src` into this window. Both must have the same size.
+    pub fn copy_from(&mut self, src: &PlaneView<'_>) {
+        assert_eq!(
+            (self.width, self.height),
+            (src.width(), src.height()),
+            "copy between views of different sizes"
+        );
+        for y in 0..self.height {
+            self.row_mut(y).copy_from_slice(src.row(y));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlaneView, PlaneViewMut};
+
+    #[test]
+    fn rejects_short_data_and_narrow_stride() {
+        let data = [0u8; 20];
+        assert!(PlaneView::new(&data, 8, 4, 3).is_some()); // needs 2*8+4 = 20
+        assert!(PlaneView::new(&data, 8, 5, 3).is_none()); // needs 21
+        assert!(PlaneView::new(&data, 3, 4, 1).is_none()); // stride < width
+        assert!(PlaneView::new(&[], 0, 0, 0).is_some());
+    }
+
+    #[test]
+    fn rows_and_sub_views_index_correctly() {
+        let data: Vec<u8> = (0..40).collect();
+        let view = PlaneView::new(&data, 10, 10, 4).unwrap();
+        assert_eq!(view.row(2), &data[20..30]);
+        let sub = view.sub_view(3, 1, 4, 2).unwrap();
+        assert_eq!(sub.row(0), &[13, 14, 15, 16]);
+        assert_eq!(sub.row(1), &[23, 24, 25, 26]);
+        assert!(view.sub_view(7, 0, 4, 1).is_none());
+        assert!(view.sub_view(0, 3, 1, 2).is_none());
+    }
+
+    #[test]
+    fn mutable_view_fill_and_copy() {
+        let mut data = vec![0u8; 30];
+        let mut dst = PlaneViewMut::new(&mut data, 10, 3, 3).unwrap();
+        dst.fill(9);
+        assert_eq!(dst.as_view().row(2), &[9, 9, 9]);
+
+        let src_data: Vec<u8> = (1..=9).collect();
+        let src = PlaneView::new(&src_data, 3, 3, 3).unwrap();
+        dst.copy_from(&src);
+        assert_eq!(dst.as_view().row(1), &[4, 5, 6]);
+        assert_eq!(data[3], 0, "bytes between rows are untouched");
+    }
+}

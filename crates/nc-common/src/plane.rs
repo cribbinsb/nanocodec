@@ -1,0 +1,259 @@
+//! An owned plane of 8-bit samples with aligned rows and a padded border.
+//!
+//! Motion compensation reads blocks that hang off the picture edge, and
+//! sub-pixel filters read a few samples beyond every block. Rather than
+//! clamping coordinates in inner loops, every plane keeps a border around the
+//! visible area. [`Plane::extend_borders`] fills it with the nearest edge
+//! sample, which is exactly the edge behaviour all three codecs specify for
+//! out-of-picture references.
+//!
+//! Memory layout (one allocation, `stride` bytes per row):
+//!
+//! ```text
+//!   <- pad_x -> <------ width ------> <- pad_x (+ alignment slack) ->
+//!   +---------+---------------------+---------------------------------+  ^
+//!   |                     border rows (top)                          |  border
+//!   +---------+---------------------+---------------------------------+  v
+//!   |  left   |   visible samples   |  right                          |
+//!   +---------+---------------------+---------------------------------+
+//!   |                     border rows (bottom)                       |
+//!   +----------------------------------------------------------------+
+//! ```
+//!
+//! `pad_x` is the requested border rounded up to [`ROW_ALIGNMENT`], so the
+//! first visible sample of every row is aligned.
+
+use crate::aligned::AlignedBuf;
+use crate::error::{Error, Result};
+use crate::view::{PlaneView, PlaneViewMut, required_len};
+
+/// Alignment of the first visible sample of every row, in bytes. One cache
+/// line, and a multiple of every SIMD register width we use.
+pub const ROW_ALIGNMENT: usize = 64;
+
+/// Largest supported plane dimension; keeps all offset arithmetic far from
+/// overflow on 32-bit targets (wasm32).
+const MAX_DIMENSION: usize = 1 << 14;
+
+/// An owned plane of 8-bit samples. See the module documentation for layout.
+#[derive(Debug, Clone)]
+pub struct Plane {
+    buf: AlignedBuf,
+    width: usize,
+    height: usize,
+    stride: usize,
+    pad_x: usize,
+    pad_y: usize,
+}
+
+impl Plane {
+    /// A zeroed `width` x `height` plane with at least `border` samples of
+    /// padding on every side.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidDimensions`] if a dimension is zero, or a dimension or
+    /// the border exceeds the supported maximum.
+    pub fn new(width: usize, height: usize, border: usize) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(Error::InvalidDimensions {
+                width,
+                height,
+                reason: "plane dimensions must be non-zero",
+            });
+        }
+        if width > MAX_DIMENSION || height > MAX_DIMENSION || border > MAX_DIMENSION {
+            return Err(Error::InvalidDimensions {
+                width,
+                height,
+                reason: "plane dimension or border too large",
+            });
+        }
+        let pad_x = border.next_multiple_of(ROW_ALIGNMENT);
+        let pad_y = border;
+        let stride = (width + 2 * pad_x).next_multiple_of(ROW_ALIGNMENT);
+        let rows = height + 2 * pad_y;
+        Ok(Self {
+            buf: AlignedBuf::zeroed(stride * rows, ROW_ALIGNMENT),
+            width,
+            height,
+            stride,
+            pad_x,
+            pad_y,
+        })
+    }
+
+    /// Visible samples per row.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Visible rows.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Bytes between the starts of consecutive rows.
+    #[must_use]
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    /// Padding available on the left and right of every row (≥ the requested border).
+    #[must_use]
+    pub fn border_x(&self) -> usize {
+        self.pad_x
+    }
+
+    /// Padding rows available above and below the visible area.
+    #[must_use]
+    pub fn border_y(&self) -> usize {
+        self.pad_y
+    }
+
+    /// The visible area.
+    #[must_use]
+    pub fn view(&self) -> PlaneView<'_> {
+        self.region(0, 0, self.width, self.height)
+            .expect("the visible area is always inside the plane")
+    }
+
+    /// The visible area, writable.
+    pub fn view_mut(&mut self) -> PlaneViewMut<'_> {
+        let (width, height) = (self.width, self.height);
+        self.region_mut(0, 0, width, height)
+            .expect("the visible area is always inside the plane")
+    }
+
+    /// The `width` x `height` window whose top-left sample is at (`x`, `y`)
+    /// in visible coordinates. Negative and past-the-edge coordinates reach
+    /// into the border. `None` if the window leaves the padded area.
+    #[must_use]
+    pub fn region(&self, x: isize, y: isize, width: usize, height: usize) -> Option<PlaneView<'_>> {
+        let start = self.offset_of(x, y, width, height)?;
+        let len = required_len(width, height, self.stride);
+        PlaneView::new(
+            &self.buf.as_slice()[start..start + len],
+            self.stride,
+            width,
+            height,
+        )
+    }
+
+    /// Writable version of [`Plane::region`].
+    pub fn region_mut(
+        &mut self,
+        x: isize,
+        y: isize,
+        width: usize,
+        height: usize,
+    ) -> Option<PlaneViewMut<'_>> {
+        let start = self.offset_of(x, y, width, height)?;
+        let len = required_len(width, height, self.stride);
+        let stride = self.stride;
+        PlaneViewMut::new(
+            &mut self.buf.as_mut_slice()[start..start + len],
+            stride,
+            width,
+            height,
+        )
+    }
+
+    /// Fill the border by replicating the nearest visible sample.
+    ///
+    /// Call after the visible area changes (e.g. after reconstructing a
+    /// reference frame) and before motion compensation reads from it.
+    pub fn extend_borders(&mut self) {
+        let (stride, pad_x, pad_y) = (self.stride, self.pad_x, self.pad_y);
+        let (width, height) = (self.width, self.height);
+        let data = self.buf.as_mut_slice();
+
+        for y in pad_y..pad_y + height {
+            let row = &mut data[y * stride..(y + 1) * stride];
+            let (left_value, right_value) = (row[pad_x], row[pad_x + width - 1]);
+            row[..pad_x].fill(left_value);
+            row[pad_x + width..].fill(right_value);
+        }
+
+        let (above, rest) = data.split_at_mut(pad_y * stride);
+        let first_row = &rest[..stride];
+        for row in above.chunks_exact_mut(stride) {
+            row.copy_from_slice(first_row);
+        }
+
+        let last_visible = (pad_y + height - 1) * stride;
+        let (upper, below) = data.split_at_mut(last_visible + stride);
+        let last_row = &upper[last_visible..];
+        for row in below.chunks_exact_mut(stride) {
+            row.copy_from_slice(last_row);
+        }
+    }
+
+    /// Byte offset of visible coordinate (`x`, `y`), if a `width` x `height`
+    /// window there stays inside the padded area.
+    fn offset_of(&self, x: isize, y: isize, width: usize, height: usize) -> Option<usize> {
+        let col = usize::try_from(x + self.pad_x as isize).ok()?;
+        let row = usize::try_from(y + self.pad_y as isize).ok()?;
+        let fits = col + width <= self.stride && row + height <= self.height + 2 * self.pad_y;
+        fits.then_some(row * self.stride + col)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Plane, ROW_ALIGNMENT};
+
+    #[test]
+    fn visible_rows_are_aligned() {
+        let plane = Plane::new(1280, 720, 40).unwrap();
+        assert_eq!(plane.stride() % ROW_ALIGNMENT, 0);
+        assert!(plane.border_x() >= 40);
+        let view = plane.view();
+        for y in 0..view.height() {
+            assert_eq!(view.row(y).as_ptr() as usize % ROW_ALIGNMENT, 0);
+        }
+    }
+
+    #[test]
+    fn rejects_bad_dimensions() {
+        assert!(Plane::new(0, 10, 8).is_err());
+        assert!(Plane::new(10, 1 << 20, 8).is_err());
+    }
+
+    #[test]
+    fn region_reaches_into_border_but_not_beyond() {
+        let plane = Plane::new(16, 8, 8).unwrap();
+        let bx = plane.border_x() as isize;
+        let by = plane.border_y() as isize;
+        assert!(plane.region(-bx, -by, 4, 4).is_some());
+        assert!(plane.region(-bx - 1, 0, 4, 4).is_none());
+        assert!(plane.region(0, -by - 1, 4, 4).is_none());
+        assert!(plane.region(0, 8 + by - 4, 4, 4).is_some());
+        assert!(plane.region(0, 8 + by - 3, 4, 4).is_none());
+    }
+
+    #[test]
+    fn extend_borders_replicates_edges() {
+        let mut plane = Plane::new(4, 3, 4).unwrap();
+        {
+            let mut v = plane.view_mut();
+            for y in 0..3 {
+                let row = v.row_mut(y);
+                for (x, s) in row.iter_mut().enumerate() {
+                    *s = (10 * y + x) as u8;
+                }
+            }
+        }
+        plane.extend_borders();
+        let border = plane.border_y() as isize;
+        let at = |x: isize, y: isize| plane.region(x, y, 1, 1).unwrap().row(0)[0];
+        assert_eq!(at(-1, 0), 0); // left of (0,0)
+        assert_eq!(at(4, 1), 13); // right of (3,1)
+        assert_eq!(at(2, -border), 2); // above (2,0)
+        assert_eq!(at(1, 2 + border), 21); // below (1,2)
+        assert_eq!(at(-1, -1), 0); // corner takes the corner sample
+        assert_eq!(at(5, 3), 23);
+    }
+}

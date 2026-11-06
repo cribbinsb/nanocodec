@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Repository checks: formatting, lints, tests, kernel bit-exactness, the WASM
+# build, and the crate layering rule. Run before every commit:
+#
+#   tools/ci/check.sh            all checks
+#   tools/ci/check.sh --quick    skip the WASM build/run
+#
+# Exits non-zero on the first failure.
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+export PATH="$HOME/.cargo/bin:$PATH"
+
+quick=false
+[[ "${1:-}" == "--quick" ]] && quick=true
+
+step() { printf '\n== %s\n' "$*"; }
+
+step "format"
+cargo fmt --all --check
+
+step "clippy (host)"
+cargo clippy --workspace --all-targets -- -D warnings
+
+step "tests"
+cargo test --workspace --quiet
+
+step "checkasm (host SIMD vs scalar)"
+cargo run --release --quiet -p nc-checkasm
+
+step "crate layering"
+python3 tools/ci/check_layering.py
+
+if ! $quick; then
+    step "clippy + build (wasm32, SIMD128)"
+    export RUSTFLAGS="-C target-feature=+simd128"
+    cargo clippy --workspace --all-targets --target wasm32-wasip1 -- -D warnings
+    cargo build --release --quiet -p nc-dsp --target wasm32-unknown-unknown
+    cargo build --release --quiet -p nc-checkasm --target wasm32-wasip1
+    unset RUSTFLAGS
+
+    step "checkasm (SIMD128 under node)"
+    node --no-warnings tools/ci/wasi-run.mjs target/wasm32-wasip1/release/nc-checkasm.wasm
+
+    step "clippy (aarch64 cross-check)"
+    cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+fi
+
+printf '\nall checks passed\n'

@@ -1,0 +1,50 @@
+# nanocodec Cargo workspace. Layout and rules: CLAUDE.md, docs/ARCHITECTURE.md.
+
+[workspace]
+resolver = "3"
+members = ["crates/nc-common", "crates/nc-dsp", "crates/nc-checkasm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace.dependencies]
+nc-common = { path = "crates/nc-common" }
+nc-dsp = { path = "crates/nc-dsp" }
+
+[workspace.lints.rust]
+# `deny`, not `forbid`, so that nc-dsp can allow it on its kernel modules
+# only. Every other crate additionally has `#![forbid(unsafe_code)]`.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+# Pixel code converts between integer widths constantly, always with known
+# ranges; these lints would bury real findings.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
+# Kernel argument lists mirror their mathematical definition.
+too_many_arguments = "allow"
+similar_names = "allow"
+module_name_repetitions = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Benchmarks and checkasm want release code generation with debug info for
+# profiling.
+[profile.profiling]
+inherits = "release"
+debug = true

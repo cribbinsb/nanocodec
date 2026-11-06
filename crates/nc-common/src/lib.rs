@@ -1,0 +1,25 @@
+//! Common building blocks shared by every nanocodec crate.
+//!
+//! This is the bottom layer of the workspace (see `docs/ARCHITECTURE.md`): it
+//! depends on nothing else in nanocodec, and everything else may depend on it.
+//!
+//! - [`Plane`] / [`Picture`]: owned 8-bit sample buffers with aligned rows and
+//!   padded borders, the representation of every source and reference frame.
+//! - [`PlaneView`] / [`PlaneViewMut`]: borrowed, bounds-checked windows into a
+//!   plane. Kernels operate on views, never on raw pointers.
+//! - [`yuv`]: raw I420 file reading and writing.
+//! - [`Error`]: the error type for everything above.
+
+#![forbid(unsafe_code)]
+
+mod aligned;
+mod error;
+mod picture;
+mod plane;
+mod view;
+pub mod yuv;
+
+pub use error::{Error, Result};
+pub use picture::{ChromaFormat, Picture, PlaneIndex};
+pub use plane::{Plane, ROW_ALIGNMENT};
+pub use view::{PlaneView, PlaneViewMut};

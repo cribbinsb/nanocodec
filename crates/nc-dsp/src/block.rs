@@ -1,0 +1,79 @@
+//! Block sizes the pixel kernels support.
+
+/// Supported block edge lengths, in samples. Every codec's block sizes are
+/// built from these (H.264 macroblocks and partitions, HEVC CUs/TUs, AV1
+/// blocks down to 4x4).
+const EDGES: [usize; 5] = [4, 8, 16, 32, 64];
+
+/// A block size with width and height each one of 4, 8, 16, 32 or 64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockSize {
+    width_class: u8,
+    height_class: u8,
+}
+
+impl BlockSize {
+    /// The block size `width` x `height`, or `None` if either edge is not one of
+    /// 4, 8, 16, 32 or 64.
+    #[must_use]
+    pub const fn new(width: usize, height: usize) -> Option<Self> {
+        match (edge_class(width), edge_class(height)) {
+            (Some(w), Some(h)) => Some(Self {
+                width_class: w,
+                height_class: h,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Width in samples.
+    #[must_use]
+    pub const fn width(self) -> usize {
+        EDGES[self.width_class as usize]
+    }
+
+    /// Height in samples.
+    #[must_use]
+    pub const fn height(self) -> usize {
+        EDGES[self.height_class as usize]
+    }
+
+    /// Index of the width in 4, 8, 16, 32, 64; kernels are dispatched per width.
+    pub(crate) const fn width_class(self) -> usize {
+        self.width_class as usize
+    }
+
+    /// Every supported block size, in width-major order.
+    pub fn all() -> impl Iterator<Item = BlockSize> {
+        EDGES.iter().flat_map(|&w| {
+            EDGES
+                .iter()
+                .map(move |&h| BlockSize::new(w, h).expect("edges are valid"))
+        })
+    }
+}
+
+const fn edge_class(edge: usize) -> Option<u8> {
+    match edge {
+        4 => Some(0),
+        8 => Some(1),
+        16 => Some(2),
+        32 => Some(3),
+        64 => Some(4),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockSize;
+
+    #[test]
+    fn construction_and_accessors() {
+        let b = BlockSize::new(16, 64).unwrap();
+        assert_eq!((b.width(), b.height(), b.width_class()), (16, 64, 2));
+        assert!(BlockSize::new(12, 16).is_none());
+        assert!(BlockSize::new(16, 128).is_none());
+        assert_eq!(BlockSize::all().count(), 25);
+    }
+}
