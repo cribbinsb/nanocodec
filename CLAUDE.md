@@ -70,6 +70,10 @@ tools/  eval/  docs/
 
 ## Key design decisions (see DESIGN_NOTES.md for detail)
 
+- **SVT-AV1 real-time (M12 `--rtc`) is the primary guide and the bar.** Our AV1
+  must match or beat it on BD-rate and CPU; its real-time pipeline is the
+  reference architecture for the shared engine (ENCODER_PLAN §0a).
+
 - All three codecs are built together on one shared analysis/mode-decision
   engine; each codec plugs in through the `CodecBackend` trait.
 - Single-threaded for now (one core should encode 1080p), but keep code

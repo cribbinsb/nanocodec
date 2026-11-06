@@ -64,6 +64,35 @@ The plan therefore reports results per content class from day one.
 
 ---
 
+## 0a. SVT-AV1 real-time is the primary guide (decided 2026-11-06)
+
+Measured on our clips (quick suite, 720p30, single pinned core on the PC):
+
+| Encoder | BD-rate vs openh264-baseline (PSNR-YUV / VMAF-NEG) | CPU vs openh264-baseline |
+|---|---|---|
+| SVT-AV1 M12 `--rtc` | −48.6% / −51.9% (crowd only −17%) | 1.24× (bodycam), 1.48× (crowd) |
+| SVT-AV1 M13 `--rtc` | −46.5% / −50.5% | 1.00×, 1.46× |
+| x265 ultrafast / kvazaar ultrafast | about −45% / −50% | 6–7.5× |
+
+Mark: "SVT-AV1 is truly excellent … use that as your primary guide. There is
+no reason to be worse."
+
+Consequences:
+- **The bar for our AV1 back end is SVT-AV1 M12 rtc:** equal or better
+  BD-rate at equal or lower CPU, on every content class, on both platforms.
+  openh264 remains the H.264 bar.
+- **SVT-AV1's real-time pipeline is the reference architecture** for the
+  shared engine. Its ME/HME, statistics-driven partitioning (PD0/light PD),
+  mode-decision stages, early exits, CDEF/loop-filter decisions and real-time
+  rate control are adopted in design unless measurement shows a better
+  choice. It is BSD-3, so we may reimplement its algorithms directly (with
+  attribution).
+- **HEVC from the same engine** should land close to SVT-M12-class efficiency
+  minus the format gap (§5 of DESIGN_NOTES: about 5–10%), at similar speed.
+  x265/kvazaar show HEVC's current gap is engineering, not format.
+- **Every comparison report includes SVT-AV1 M12 (and M13) as a reference
+  line**, next to openh264.
+
 ## 1. Lessons carried forward
 
 | From | Lesson | Consequence here |
