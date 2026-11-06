@@ -127,12 +127,23 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // −8.9 points overall (bodycam −36, low-light −4, dashcam −3, static
         // −2); with bilinear ranking the same flow was +5.8 points worse than
         // the path below. Cost: +7.8 M instructions/frame (crowd 720p).
-        let start = cost_of(search_mv);
+        // NEW is refined on distortion alone, as SVT's `svf` search is: with
+        // λ·bits in the cost, moving off a search vector that equals NEAREST
+        // was charged a whole motion-vector difference and rarely happened
+        // (bodycam: NEW on 4% of the area against SVT's 15%). Rate enters in
+        // the ranking below. Fast check vs svtav1-m12 (quick clips, 10 s IP,
+        // PSNR-YUV): AV1 +35.0% → +33.6% (bodycam −4.7, dashcam −2.3 points),
+        // HEVC −4.9% → −5.3%.
+        let mut distortion_of = |mv: Mv| {
+            let (_, distortion) = cost_of(mv);
+            (distortion, distortion)
+        };
+        let start = distortion_of(search_mv);
         let new = refine_subpel(
             (start.0, start.1, search_mv),
             0.0,
             params.subpel_move_bias,
-            &mut cost_of,
+            &mut distortion_of,
         )
         .2;
         candidates.push(new);
