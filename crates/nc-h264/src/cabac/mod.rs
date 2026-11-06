@@ -184,9 +184,7 @@ impl CabacEncoder {
     /// End the slice data: byte-align with zero bits (the stop bit was
     /// written by the final `encode_terminate(true)`) and return the RBSP.
     pub fn finish(mut self) -> Vec<u8> {
-        for &byte in &self.bytes {
-            self.out.put_bits(u32::from(byte), 8);
-        }
+        self.out.put_bytes(&self.bytes);
         self.out.byte_align_zero();
         self.out.into_bytes()
     }
