@@ -147,12 +147,13 @@ fn plane(recon: &PlaneView<'_>, x: usize, y: usize, size: usize, out: &mut [u8])
     let slope_x = (scale * grad_h + 32) >> 6; // b
     let slope_y = (scale * grad_v + 32) >> 6; // c
     let centre = half as i32 - 1;
-    for row in 0..size {
-        for col in 0..size {
-            let value =
-                (base + slope_x * (col as i32 - centre) + slope_y * (row as i32 - centre) + 16)
-                    >> 5;
-            out[row * size + col] = value.clamp(0, 255) as u8;
+    // Same values as evaluating the formula per sample, accumulated
+    // incrementally along each row (no multiply per sample).
+    for (row, line) in out.chunks_exact_mut(size).take(size).enumerate() {
+        let mut value = base + slope_y * (row as i32 - centre) - slope_x * centre + 16;
+        for sample in line {
+            *sample = (value >> 5).clamp(0, 255) as u8;
+            value += slope_x;
         }
     }
 }
