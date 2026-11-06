@@ -68,19 +68,20 @@ const COEFF_ABS_LEVEL_OFFSET: usize = 227;
 const LEVEL_PREFIX_MAX: u32 = 14;
 
 /// Write `coded_block_flag` and, if set, the significance map and levels of
-/// one 4x4-transform block (or DC block). `coeffs` are the block's levels in
-/// coding (scan) order, with exactly `cat.max_num_coeff()` entries;
+/// one 4x4-transform block (or DC block). The block's levels in coding order
+/// are `levels[scan[i]]`, with exactly `cat.max_num_coeff()` scan entries
+/// (no scan arrays are built: the levels are read in place);
 /// `cbf_ctx_inc` is the `coded_block_flag` context increment from the
 /// neighbouring blocks (§9.3.3.1.1.9). Returns the `coded_block_flag` written.
 pub fn write_residual_block(
     cabac: &mut CabacEncoder,
     cat: BlockCat,
-    coeffs: &[i32],
+    levels: &[i32],
+    scan: &[usize],
     cbf_ctx_inc: usize,
 ) -> bool {
-    let num_coeff = cat.max_num_coeff();
-    debug_assert_eq!(coeffs.len(), num_coeff);
-    let last = coeffs.iter().rposition(|&c| c != 0);
+    debug_assert_eq!(scan.len(), cat.max_num_coeff());
+    let last = scan.iter().rposition(|&pos| levels[pos] != 0);
     cabac.encode_decision(
         CODED_BLOCK_FLAG_OFFSET + cat.cbf_offset() + cbf_ctx_inc,
         last.is_some(),
@@ -95,7 +96,7 @@ pub fn write_residual_block(
         gt1_cap: if cat == BlockCat::ChromaDc { 3 } else { 4 },
     };
     let inc = |i: usize| significance_ctx_inc(cat, i);
-    write_significance_and_levels(cabac, coeffs, last, &contexts, inc, inc);
+    write_significance_and_levels(cabac, levels, scan, last, &contexts, inc, inc);
     true
 }
 
@@ -107,12 +108,12 @@ const LAST_SIGNIFICANT_COEFF_8X8_OFFSET: usize = 417;
 const COEFF_ABS_LEVEL_8X8_OFFSET: usize = 426;
 
 /// Write the significance map and levels of one 8x8 luma block
-/// (`ctxBlockCat` 5). `coeffs` are its 64 levels in scan order, at least one
-/// of them non-zero.
-pub fn write_luma_8x8_block(cabac: &mut CabacEncoder, coeffs: &[i32; 64]) {
-    let last = coeffs
+/// (`ctxBlockCat` 5). `levels` are its 64 levels in raster order, at least
+/// one of them non-zero; they are coded in `scan` order.
+pub fn write_luma_8x8_block(cabac: &mut CabacEncoder, levels: &[i32; 64], scan: &[usize; 64]) {
+    let last = scan
         .iter()
-        .rposition(|&c| c != 0)
+        .rposition(|&pos| levels[pos] != 0)
         .expect("a coded 8x8 block has a non-zero level");
     let contexts = LevelContexts {
         significant: SIGNIFICANT_COEFF_8X8_OFFSET,
@@ -122,7 +123,8 @@ pub fn write_luma_8x8_block(cabac: &mut CabacEncoder, coeffs: &[i32; 64]) {
     };
     write_significance_and_levels(
         cabac,
-        coeffs,
+        levels,
+        scan,
         last,
         &contexts,
         |i| usize::from(SIGNIFICANT_CTX_INC_8X8[i]),
@@ -146,7 +148,8 @@ struct LevelContexts {
 /// and then the levels in reverse scan order (§7.3.5.3.3, §9.3.3.1.3).
 fn write_significance_and_levels(
     cabac: &mut CabacEncoder,
-    coeffs: &[i32],
+    levels: &[i32],
+    scan: &[usize],
     last: usize,
     contexts: &LevelContexts,
     significant_inc: impl Fn(usize) -> usize,
@@ -154,7 +157,8 @@ fn write_significance_and_levels(
 ) {
     // The flags of the final position are never coded (it is significant if
     // the scan gets that far).
-    for (i, &c) in coeffs.iter().enumerate().take(coeffs.len() - 1) {
+    for (i, &pos) in scan.iter().enumerate().take(scan.len() - 1) {
+        let c = levels[pos];
         cabac.encode_decision(contexts.significant + significant_inc(i), c != 0);
         if c != 0 {
             let is_last = i == last;
@@ -167,7 +171,12 @@ fn write_significance_and_levels(
 
     let mut num_eq1 = 0usize;
     let mut num_gt1 = 0usize;
-    for &c in coeffs[..=last].iter().rev().filter(|&&c| c != 0) {
+    for c in scan[..=last]
+        .iter()
+        .rev()
+        .map(|&pos| levels[pos])
+        .filter(|&c| c != 0)
+    {
         let abs_minus1 = c.unsigned_abs() - 1;
         let first_inc = if num_gt1 != 0 {
             0

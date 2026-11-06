@@ -149,16 +149,18 @@ impl H264Backend {
         recon: &mut Picture,
         (col, row): (usize, usize),
         nb: &Neighbours<'_>,
-    ) -> (MbChoice, Prediction) {
+        pred: &mut Prediction,
+    ) -> MbChoice {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
-        let (pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
+        let (intra_pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
+        *pred = intra_pred;
         // Lambda is in the squared-error domain, SATD is not.
         // Intra_4x4 is only searched where Intra_16x16 predicts poorly: a
         // smooth macroblock gains nothing from per-4x4 directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
         if (modes.luma_satd as f32) < INTRA_4X4_GATE_SATD_PER_SAMPLE * 256.0 {
-            return (MbChoice::Intra16x16(modes), pred);
+            return MbChoice::Intra16x16(modes);
         }
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
         let i4 = code_intra_4x4(
@@ -171,15 +173,14 @@ impl H264Backend {
             self.lambda().sqrt(),
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
         );
-        let choice = if i4.cost < modes.luma_satd as f32 {
+        if i4.cost < modes.luma_satd as f32 {
             MbChoice::Intra4x4 {
                 modes,
                 i4: Box::new(i4),
             }
         } else {
             MbChoice::Intra16x16(modes)
-        };
-        (choice, pred)
+        }
     }
 
     /// The motion partitioning and prediction of the inter macroblock at
@@ -194,18 +195,19 @@ impl H264Backend {
         mv: Mv,
         sub_vectors: Option<[Mv; 4]>,
         nb: &Neighbours<'_>,
-    ) -> (MbChoice, Prediction, ProvenZero) {
+        pred: &mut Prediction,
+    ) -> (MbChoice, ProvenZero) {
         let unsplit = MbChoice::Inter {
             partition: MbPartition::P16x16,
             mvs: [mv; 4],
         };
-        let pred16 = predict_inter(&self.dsp, reference, x, y, &[mv; 4]);
-        let zero16 = inter_residual_proven_zero(&self.dsp, source, &pred16, x, y, &self.quantizers);
+        predict_inter(&self.dsp, reference, x, y, &[mv; 4], pred);
+        let zero16 = inter_residual_proven_zero(&self.dsp, source, pred, x, y, &self.quantizers);
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector predicting a residual that quantises to nothing cannot
         // be beaten by splitting, so no partition search.
         if zero16.all() && mv == skip_mv(nb) {
-            return (unsplit, pred16, zero16);
+            return (unsplit, zero16);
         }
         let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
         let (partition, mvs) = choose_partition(
@@ -213,17 +215,17 @@ impl H264Backend {
             source,
             reference,
             (x, y),
-            (mv, &pred16.luma),
+            (mv, &pred.luma),
             &sub_vectors,
             predict_16x16(nb),
             self.lambda().sqrt(),
         );
         if partition == MbPartition::P16x16 {
-            return (unsplit, pred16, zero16);
+            return (unsplit, zero16);
         }
-        let pred = predict_inter(&self.dsp, reference, x, y, &mvs);
-        let zero = inter_residual_proven_zero(&self.dsp, source, &pred, x, y, &self.quantizers);
-        (MbChoice::Inter { partition, mvs }, pred, zero)
+        predict_inter(&self.dsp, reference, x, y, &mvs, pred);
+        let zero = inter_residual_proven_zero(&self.dsp, source, pred, x, y, &self.quantizers);
+        (MbChoice::Inter { partition, mvs }, zero)
     }
 
     /// The skip and 16x16 predicted vectors of `block`. The engine asks for
@@ -406,14 +408,15 @@ impl CodecBackend for H264Backend {
             luma_quadrants: 0,
             chroma: [false; 2],
         };
-        let (choice, pred, zero) = match decision.mode {
+        let mut pred = Prediction::ZERO;
+        let (choice, zero) = match decision.mode {
             PredictionMode::IntraDc => {
-                let (choice, pred) = self.choose_intra(source, recon, (col, row), &nb);
-                (choice, pred, no_zero)
+                let choice = self.choose_intra(source, recon, (col, row), &nb, &mut pred);
+                (choice, no_zero)
             }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
-                self.choose_inter(source, reference, (x, y), mv, sub_vectors, &nb)
+                self.choose_inter(source, reference, (x, y), mv, sub_vectors, &nb, &mut pred)
             }
         };
         let residual = &mut *self.residual;

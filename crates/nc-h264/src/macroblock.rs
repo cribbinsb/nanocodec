@@ -37,6 +37,14 @@ pub struct Prediction {
     pub chroma: [[u8; 64]; 2],
 }
 
+impl Prediction {
+    /// An all-zero prediction (a buffer to predict into).
+    pub const ZERO: Self = Self {
+        luma: [0; 256],
+        chroma: [[0; 64]; 2],
+    };
+}
+
 /// The intra modes chosen for an `I_16x16` macroblock.
 #[derive(Debug, Clone, Copy)]
 pub struct IntraModes {
@@ -117,16 +125,16 @@ pub fn predict_inter(
     x: usize,
     y: usize,
     mvs: &[Mv; 4],
-) -> Prediction {
-    let mut luma = [0u8; 256];
-    let mut chroma = [[0u8; 64]; 2];
+    out: &mut Prediction,
+) {
+    let Prediction { luma, chroma } = out;
     let planes = [PlaneIndex::U, PlaneIndex::V];
     if mvs.iter().all(|&mv| mv == mvs[0]) {
-        predict_luma_16x16(dsp, reference.plane(PlaneIndex::Y), x, y, mvs[0], &mut luma);
+        predict_luma_16x16(dsp, reference.plane(PlaneIndex::Y), x, y, mvs[0], luma);
         for (out, plane) in chroma.iter_mut().zip(planes) {
             predict_chroma_8x8(dsp, reference.plane(plane), x / 2, y / 2, mvs[0], out);
         }
-        return Prediction { luma, chroma };
+        return;
     }
     for (q, &mv) in mvs.iter().enumerate() {
         let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
@@ -151,7 +159,6 @@ pub fn predict_inter(
             }
         }
     }
-    Prediction { luma, chroma }
 }
 
 /// Which parts of an inter macroblock's residual are proven to quantise to
@@ -717,8 +724,15 @@ fn copy_prediction<const N: usize>(plane: &mut Plane, pos: (usize, usize), pred:
     let mut dst = plane
         .region_mut(pos.0 as isize, pos.1 as isize, N, N)
         .expect("block inside the picture");
-    for (r, src) in pred.as_chunks::<N>().0.iter().take(N).enumerate() {
-        let row: &mut [u8; N] = dst.row_mut(r).try_into().expect("row of N samples");
+    let stride = dst.stride();
+    // One bounds check for the whole block, then fixed-size row moves (a
+    // per-row view access cost ~20 instructions per 8-sample row).
+    let data = &mut dst.data_mut()[..(N - 1) * stride + N];
+    let rows = pred.as_chunks::<N>().0;
+    for (r, src) in rows[..N].iter().enumerate() {
+        let row: &mut [u8; N] = (&mut data[r * stride..r * stride + N])
+            .try_into()
+            .expect("row of N samples");
         *row = *src;
     }
 }
