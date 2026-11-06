@@ -308,3 +308,16 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   source before commits, and native wall timings. Never rebuild search.
 - Third TRAIN-only H.264 seed group: six coefficient/speed neighbours,
   marker h264-local-priors-3.json. Still 100 total trials, no VAL selection.
+
+### Sequential exact probes also armed
+
+- Exec session **75940** runs work/overnight/post-exact.py; log post-exact.log.
+  It waits on post-h264.py PID **3594257**, requires its VAL-success sentinel,
+  then runs bench-exact.py sequentially. It never integrates source changes.
+- **One heavy pipeline now owns the queue:** search session42077 → VAL
+  session51796 → exact probes session75940. Do not build/benchmark elsewhere
+  until post-exact finishes or fails. Read logs/SQLite for progress.
+- Hold zero/residual/stats/bound/reuse sources fixed while queued probes run.
+  CfL is separate and not included. After probes, inspect exact-cost.json and
+  parity logs, integrate winners into primary, run required host/cross/full
+  conformance checks, then commit and measure native wall times.
