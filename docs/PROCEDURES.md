@@ -58,7 +58,7 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   - Every stream passes the two-decoder conformance gate before any metric is stored.
   - Results are fingerprinted (encoder binary/flags + clip), so reruns skip what is current.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
-- **Fast H.264 check (about 5 min, no harness):** `python3 -I tools/dev/fastbd_h264.py <binary>`. It computes PSNR-YUV BD-rate from our verified reconstruction against the openh264-baseline points already in the DB.
+- **Fast check (about 5 min, no harness):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL ...]` (e.g. `av1 svtav1-m12 ...`). PSNR-YUV BD-rate from our verified reconstruction against the anchor points already in the DB.
 - **Headline anchors:** openh264-baseline (the target bar), openh264-high, and svtav1-m12 (the primary guide; we aim for parity).
 
 ## Measure speed
