@@ -18,9 +18,10 @@ use nc_encoder::{
 
 use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
+use crate::intra4x4::code_intra_4x4;
 use crate::macroblock::{
-    MbQuantizers, ResidualKind, choose_inter_transform, predict_inter, predict_intra,
-    reconstruct_macroblock, transform_macroblock, write_prediction,
+    MbQuantizers, ResidualKind, choose_inter_transform, intra_4x4_residual, predict_inter,
+    predict_intra, reconstruct_macroblock, transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, Neighbours};
 use crate::mvpred::{predict_mv, skip_mv};
@@ -227,32 +228,68 @@ impl CodecBackend for H264Backend {
         let index = row * self.params.mb_cols + col;
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let mut intra_modes = None;
-        let (pred, kind, mv) = match decision.mode {
+        let mut intra_4x4 = None;
+        let (pred, mv) = match decision.mode {
             PredictionMode::IntraDc => {
                 let (pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
+                // Try Intra_4x4 (it reconstructs the luma as it goes); keep it
+                // if its SATD + mode bits beat the best Intra_16x16 SATD.
+                // Lambda is in the squared-error domain, SATD is not.
+                let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
+                let i4 = code_intra_4x4(
+                    &self.dsp,
+                    source,
+                    recon,
+                    (x, y),
+                    top_right_mb,
+                    self.quantizers.luma_intra(),
+                    self.lambda().sqrt(),
+                    |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
+                );
+                if i4.cost < modes.luma_satd as f32 {
+                    intra_4x4 = Some(i4);
+                }
                 intra_modes = Some(modes);
-                (pred, ResidualKind::Intra16x16, None)
+                (pred, None)
             }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
-                (
-                    predict_inter(&self.dsp, reference, x, y, mv),
-                    ResidualKind::Inter,
-                    Some(mv),
-                )
+                (predict_inter(&self.dsp, reference, x, y, mv), Some(mv))
             }
         };
-        let kind = if kind.is_inter() {
-            choose_inter_transform(&self.dsp, source, &pred, x, y)
-        } else {
-            kind
+        let residual = match (&intra_4x4, mv) {
+            (Some(i4), _) => {
+                intra_4x4_residual(&self.dsp, source, &pred, x, y, &self.quantizers, &i4.levels)
+            }
+            (None, None) => transform_macroblock(
+                &self.dsp,
+                source,
+                &pred,
+                x,
+                y,
+                ResidualKind::Intra16x16,
+                &self.quantizers,
+            ),
+            (None, Some(_)) => {
+                let kind = choose_inter_transform(&self.dsp, source, &pred, x, y);
+                transform_macroblock(&self.dsp, source, &pred, x, y, kind, &self.quantizers)
+            }
         };
-        let residual = transform_macroblock(&self.dsp, source, &pred, x, y, kind, &self.quantizers);
         let coded = match mv {
-            None => CodedMb::Intra16x16 {
-                modes: intra_modes.expect("intra macroblocks have modes"),
-                residual: &residual,
-            },
+            None => {
+                let modes = intra_modes.expect("intra macroblocks have modes");
+                match &intra_4x4 {
+                    Some(i4) => CodedMb::Intra4x4 {
+                        luma_modes: i4.modes,
+                        chroma: modes.chroma,
+                        residual: &residual,
+                    },
+                    None => CodedMb::Intra16x16 {
+                        modes,
+                        residual: &residual,
+                    },
+                }
+            }
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             Some(mv) if mv == skip_mv(&nb) && residual.is_empty() => CodedMb::Skip(mv),
             Some(mv) => {

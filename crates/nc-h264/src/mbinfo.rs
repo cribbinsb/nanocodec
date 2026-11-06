@@ -10,6 +10,8 @@ use crate::predict::ChromaMode;
 pub enum MbKind {
     /// `I_16x16`.
     Intra16x16,
+    /// `I_NxN` with 4x4 transforms (`Intra_4x4` prediction).
+    Intra4x4,
     /// `P_L0_16x16`: one vector, reference index 0.
     Inter,
     /// `P_Skip`: predicted vector, no residual.
@@ -45,12 +47,15 @@ pub struct MbInfo {
     pub transform_8x8: bool,
     /// `intra_chroma_pred_mode` (DC for inter and skipped macroblocks).
     pub chroma_pred_mode: ChromaMode,
+    /// `Intra4x4PredMode` per 4x4 block, raster (`by * 4 + bx`); only
+    /// meaningful for `Intra4x4`.
+    pub intra_4x4_modes: [u8; 16],
 }
 
 impl MbInfo {
     /// True for intra macroblocks.
     pub fn is_intra(&self) -> bool {
-        self.kind == MbKind::Intra16x16
+        matches!(self.kind, MbKind::Intra16x16 | MbKind::Intra4x4)
     }
 
     /// True for `P_Skip`.
@@ -76,6 +81,40 @@ pub struct Neighbours<'a> {
     pub above_right: Option<&'a MbInfo>,
     /// D: above left.
     pub above_left: Option<&'a MbInfo>,
+}
+
+impl Neighbours<'_> {
+    /// `predIntra4x4PredMode` of block `(bx, by)` of the current macroblock,
+    /// whose blocks decoded so far have the modes in `own` (raster), per
+    /// §8.3.1.1: DC if a neighbouring block is unavailable, the neighbour's
+    /// mode if it is an `Intra_4x4` block, DC (2) for any other macroblock,
+    /// and the smaller of the two.
+    pub fn predicted_intra_4x4_mode(&self, bx: usize, by: usize, own: &[u8; 16]) -> u8 {
+        const DC: u8 = 2;
+        let of = |mb: Option<&MbInfo>, nbx: usize, nby: usize| {
+            mb.map(|m| {
+                if m.kind == MbKind::Intra4x4 {
+                    m.intra_4x4_modes[nby * 4 + nbx]
+                } else {
+                    DC
+                }
+            })
+        };
+        let a = if bx > 0 {
+            Some(own[by * 4 + bx - 1])
+        } else {
+            of(self.left, 3, by)
+        };
+        let b = if by > 0 {
+            Some(own[(by - 1) * 4 + bx])
+        } else {
+            of(self.above, bx, 3)
+        };
+        match (a, b) {
+            (Some(a), Some(b)) => a.min(b),
+            _ => DC,
+        }
+    }
 }
 
 impl<'a> Neighbours<'a> {

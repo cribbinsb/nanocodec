@@ -1,0 +1,381 @@
+//! `Intra_4x4` luma prediction (H.264 §8.3.1) and the encoder's per-block
+//! loop for `I_NxN` macroblocks with 4x4 transforms.
+//!
+//! The sixteen 4x4 blocks are coded in decoding order (`luma4x4BlkIdx`,
+//! §6.4.3: 8x8 quadrants in raster order, 4x4 blocks in raster order within
+//! each). Each block is predicted from the reconstruction of the blocks
+//! before it, so every block is predicted, transformed, quantised and
+//! reconstructed before the next one is looked at. The mode of each block
+//! is the one with the lowest SATD plus `lambda` times its signalling bits.
+
+use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::{BlockSize, Dsp, H264Quantizer};
+
+/// `Intra4x4PredMode` values (H.264 Table 8-2).
+pub const VERTICAL: u8 = 0;
+pub const HORIZONTAL: u8 = 1;
+pub const DC: u8 = 2;
+pub const DIAGONAL_DOWN_LEFT: u8 = 3;
+pub const DIAGONAL_DOWN_RIGHT: u8 = 4;
+pub const VERTICAL_RIGHT: u8 = 5;
+pub const HORIZONTAL_DOWN: u8 = 6;
+pub const VERTICAL_LEFT: u8 = 7;
+pub const HORIZONTAL_UP: u8 = 8;
+const MODE_COUNT: u8 = 9;
+
+/// Signalling bits of a mode: `prev_intra4x4_pred_mode_flag` alone when it
+/// equals the predicted mode, plus the 3-bit `rem_intra4x4_pred_mode`
+/// otherwise (CABAC makes both cheaper, but their ratio is what matters).
+const PREDICTED_MODE_BITS: f32 = 1.0;
+const OTHER_MODE_BITS: f32 = 4.0;
+
+/// `(x, y)` in 4x4 units within the macroblock of block `luma4x4BlkIdx`.
+pub const fn block_position(blk_idx: usize) -> (usize, usize) {
+    let (qx, qy) = (2 * ((blk_idx / 4) % 2), 2 * (blk_idx / 8));
+    (qx + blk_idx % 2, qy + (blk_idx % 4) / 2)
+}
+
+/// `luma4x4BlkIdx` of the block at `(bx, by)` (4x4 units).
+pub const fn block_index(bx: usize, by: usize) -> usize {
+    8 * (by / 2) + 4 * (bx / 2) + 2 * (by % 2) + bx % 2
+}
+
+/// The neighbouring samples of one 4x4 block: `top[i] = p[i, -1]` for
+/// `i = 0..8` (positions 4..8 substituted when the top-right is missing),
+/// `left[j] = p[-1, j]`, `corner = p[-1, -1]`, each with its availability.
+struct Neighbours {
+    top: [i32; 8],
+    left: [i32; 4],
+    corner: i32,
+    has_top: bool,
+    has_left: bool,
+    has_corner: bool,
+}
+
+impl Neighbours {
+    /// Neighbours of the 4x4 block at luma sample `(px, py)`, which is block
+    /// `(bx, by)` of its macroblock. `top_right_mb` says whether the
+    /// macroblock above-right exists (for the blocks on the top row).
+    fn gather(
+        recon: &PlaneView<'_>,
+        px: usize,
+        py: usize,
+        bx: usize,
+        by: usize,
+        top_right_mb: bool,
+    ) -> Self {
+        let has_top = py > 0;
+        let has_left = px > 0;
+        // The top-right 4x4 block exists if it is inside the picture and
+        // decoded already (§6.4.11.4): in the row above the macroblock it is
+        // there unless it lies in an unavailable above-right macroblock;
+        // inside the macroblock it must come earlier in decoding order.
+        let has_top_right = has_top
+            && if by == 0 {
+                bx < 3 || top_right_mb
+            } else {
+                bx < 3 && block_index(bx + 1, by - 1) < block_index(bx, by)
+            };
+        let mut top = [0i32; 8];
+        if has_top {
+            let row = recon.row(py - 1);
+            for (i, t) in top.iter_mut().enumerate().take(4) {
+                *t = i32::from(row[px + i]);
+            }
+            for i in 4..8 {
+                top[i] = if has_top_right {
+                    i32::from(row[px + i])
+                } else {
+                    top[3]
+                };
+            }
+        }
+        let mut left = [0i32; 4];
+        if has_left {
+            for (j, l) in left.iter_mut().enumerate() {
+                *l = i32::from(recon.row(py + j)[px - 1]);
+            }
+        }
+        let has_corner = has_top && has_left;
+        let corner = if has_corner {
+            i32::from(recon.row(py - 1)[px - 1])
+        } else {
+            0
+        };
+        Self {
+            top,
+            left,
+            corner,
+            has_top,
+            has_left,
+            has_corner,
+        }
+    }
+
+    /// Whether `mode` can be used (§8.3.1.2: each mode needs the samples it
+    /// reads; DC works with none).
+    fn allows(&self, mode: u8) -> bool {
+        match mode {
+            VERTICAL | DIAGONAL_DOWN_LEFT | VERTICAL_LEFT => self.has_top,
+            HORIZONTAL | HORIZONTAL_UP => self.has_left,
+            DC => true,
+            _ => self.has_top && self.has_left && self.has_corner,
+        }
+    }
+
+    /// `p[i, -1]` for `i >= -1`.
+    fn t(&self, i: i32) -> i32 {
+        if i < 0 {
+            self.corner
+        } else {
+            self.top[i as usize]
+        }
+    }
+
+    /// `p[-1, j]` for `j >= -1`.
+    fn l(&self, j: i32) -> i32 {
+        if j < 0 {
+            self.corner
+        } else {
+            self.left[j as usize]
+        }
+    }
+
+    /// The prediction of the block in `mode` (§8.3.1.2.1–9), raster order.
+    fn predict(&self, mode: u8) -> [u8; 16] {
+        let avg3 = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
+        let avg2 = |a: i32, b: i32| (a + b + 1) >> 1;
+        core::array::from_fn(|i| {
+            let (x, y) = ((i % 4) as i32, (i / 4) as i32);
+            let value = match mode {
+                VERTICAL => self.t(x),
+                HORIZONTAL => self.l(y),
+                DC => self.dc(),
+                DIAGONAL_DOWN_LEFT => {
+                    if x == 3 && y == 3 {
+                        (self.t(6) + 3 * self.t(7) + 2) >> 2
+                    } else {
+                        avg3(self.t(x + y), self.t(x + y + 1), self.t(x + y + 2))
+                    }
+                }
+                DIAGONAL_DOWN_RIGHT => match x.cmp(&y) {
+                    core::cmp::Ordering::Greater => {
+                        avg3(self.t(x - y - 2), self.t(x - y - 1), self.t(x - y))
+                    }
+                    core::cmp::Ordering::Less => {
+                        avg3(self.l(y - x - 2), self.l(y - x - 1), self.l(y - x))
+                    }
+                    core::cmp::Ordering::Equal => avg3(self.t(0), self.corner, self.l(0)),
+                },
+                VERTICAL_RIGHT => {
+                    let z = 2 * x - y;
+                    match z {
+                        0 | 2 | 4 | 6 => avg2(self.t(x - (y >> 1) - 1), self.t(x - (y >> 1))),
+                        1 | 3 | 5 => avg3(
+                            self.t(x - (y >> 1) - 2),
+                            self.t(x - (y >> 1) - 1),
+                            self.t(x - (y >> 1)),
+                        ),
+                        -1 => avg3(self.l(0), self.corner, self.t(0)),
+                        _ => avg3(self.l(y - 1), self.l(y - 2), self.l(y - 3)),
+                    }
+                }
+                HORIZONTAL_DOWN => {
+                    let z = 2 * y - x;
+                    match z {
+                        0 | 2 | 4 | 6 => avg2(self.l(y - (x >> 1) - 1), self.l(y - (x >> 1))),
+                        1 | 3 | 5 => avg3(
+                            self.l(y - (x >> 1) - 2),
+                            self.l(y - (x >> 1) - 1),
+                            self.l(y - (x >> 1)),
+                        ),
+                        -1 => avg3(self.l(0), self.corner, self.t(0)),
+                        _ => avg3(self.t(x - 1), self.t(x - 2), self.t(x - 3)),
+                    }
+                }
+                VERTICAL_LEFT => {
+                    let i = x + (y >> 1);
+                    if y % 2 == 0 {
+                        avg2(self.t(i), self.t(i + 1))
+                    } else {
+                        avg3(self.t(i), self.t(i + 1), self.t(i + 2))
+                    }
+                }
+                HORIZONTAL_UP => {
+                    let z = x + 2 * y;
+                    let j = y + (x >> 1);
+                    match z {
+                        0 | 2 | 4 => avg2(self.l(j), self.l(j + 1)),
+                        1 | 3 => avg3(self.l(j), self.l(j + 1), self.l(j + 2)),
+                        5 => (self.l(2) + 3 * self.l(3) + 2) >> 2,
+                        _ => self.l(3),
+                    }
+                }
+                _ => unreachable!("Intra4x4PredMode is 0..=8"),
+            };
+            value as u8
+        })
+    }
+
+    /// DC prediction (§8.3.1.2.3).
+    fn dc(&self) -> i32 {
+        let sum_top: i32 = self.top[..4].iter().sum();
+        let sum_left: i32 = self.left.iter().sum();
+        match (self.has_top, self.has_left) {
+            (true, true) => (sum_top + sum_left + 4) >> 3,
+            (true, false) => (sum_top + 2) >> 2,
+            (false, true) => (sum_left + 2) >> 2,
+            (false, false) => 128,
+        }
+    }
+}
+
+/// The modes and quantised levels of one `I_NxN` macroblock coded with 4x4
+/// transforms.
+#[derive(Debug, Clone)]
+pub struct Intra4x4Result {
+    /// `Intra4x4PredMode` per block, raster order (`by * 4 + bx`).
+    pub modes: [u8; 16],
+    /// Levels per block, raster order of blocks, raster within each block.
+    pub levels: [[i32; 16]; 16],
+    /// Sum of the chosen modes' SATD plus `lambda` times their bits.
+    pub cost: f32,
+}
+
+/// Code the luma of the macroblock at `(x, y)` as `Intra_4x4`, writing its
+/// reconstruction into `recon`. `predicted_mode(bx, by, modes)` returns
+/// `predIntra4x4PredMode` of block `(bx, by)` given the modes chosen so far
+/// in this macroblock (raster order). `lambda` weighs mode bits against SATD.
+pub fn code_intra_4x4(
+    dsp: &Dsp,
+    source: &Picture,
+    recon: &mut Picture,
+    (x, y): (usize, usize),
+    top_right_mb: bool,
+    quantizer: &H264Quantizer,
+    lambda: f32,
+    predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
+) -> Intra4x4Result {
+    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
+    let mut modes = [DC; 16];
+    let mut levels = [[0i32; 16]; 16];
+    let mut cost = 0.0;
+    for blk_idx in 0..16 {
+        let (bx, by) = block_position(blk_idx);
+        let (px, py) = (x + 4 * bx, y + 4 * by);
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(px as isize, py as isize, 4, 4)
+            .expect("block inside the picture");
+        let neighbours = Neighbours::gather(
+            &recon.plane(PlaneIndex::Y).view(),
+            px,
+            py,
+            bx,
+            by,
+            top_right_mb,
+        );
+        let predicted = predicted_mode(bx, by, &modes);
+
+        let (mode, pred, mode_cost) = (0..MODE_COUNT)
+            .filter(|&m| neighbours.allows(m))
+            .map(|m| {
+                let pred = neighbours.predict(m);
+                let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
+                let bits = if m == predicted {
+                    PREDICTED_MODE_BITS
+                } else {
+                    OTHER_MODE_BITS
+                };
+                (
+                    m,
+                    pred,
+                    dsp.satd(block4, &src, &view) as f32 + lambda * bits,
+                )
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .expect("DC is always allowed");
+        modes[by * 4 + bx] = mode;
+        cost += mode_cost;
+
+        // Transform, quantise and reconstruct this block before the next one
+        // predicts from it.
+        let pred_view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
+        let mut residual = [0i16; 16];
+        dsp.residual(block4, &src, &pred_view, &mut residual, 4);
+        let mut coeffs = [[0i32; 16]; 1];
+        dsp.h264_forward_4x4(&residual, 4, 1, &mut coeffs);
+        dsp.h264_quantize_4x4(&mut coeffs, quantizer);
+        levels[by * 4 + bx] = coeffs[0];
+        let mut scaled = [[0i32; 16]; 1];
+        dsp.h264_dequantize_4x4(&coeffs, quantizer, &mut scaled);
+        let mut block = [[0i32; 16]; 1];
+        dsp.h264_inverse_4x4(&scaled, &mut block);
+        let residual: [i16; 16] = block[0].map(|v| v as i16);
+        let mut dst = recon
+            .plane_mut(PlaneIndex::Y)
+            .region_mut(px as isize, py as isize, 4, 4)
+            .expect("block inside the picture");
+        for r in 0..4 {
+            dst.row_mut(r).copy_from_slice(&pred[r * 4..r * 4 + 4]);
+        }
+        dsp.add_residual(block4, &mut dst, &residual, 4);
+    }
+    Intra4x4Result {
+        modes,
+        levels,
+        cost,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_order_round_trips() {
+        for idx in 0..16 {
+            let (bx, by) = block_position(idx);
+            assert_eq!(block_index(bx, by), idx);
+        }
+        assert_eq!(block_position(5), (3, 0));
+        assert_eq!(block_position(10), (0, 3));
+    }
+
+    fn neighbours(top: [i32; 8], left: [i32; 4], corner: i32) -> Neighbours {
+        Neighbours {
+            top,
+            left,
+            corner,
+            has_top: true,
+            has_left: true,
+            has_corner: true,
+        }
+    }
+
+    #[test]
+    fn flat_neighbours_predict_flat_blocks() {
+        let n = neighbours([90; 8], [90; 4], 90);
+        for mode in 0..MODE_COUNT {
+            assert_eq!(n.predict(mode), [90; 16], "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn directional_modes_follow_their_edges() {
+        let n = neighbours([10, 20, 30, 40, 50, 60, 70, 80], [11, 21, 31, 41], 5);
+        let v = n.predict(VERTICAL);
+        let h = n.predict(HORIZONTAL);
+        for i in 0..16 {
+            assert_eq!(i32::from(v[i]), n.top[i % 4]);
+            assert_eq!(i32::from(h[i]), n.left[i / 4]);
+        }
+        // Diagonal down-left at (3, 3): (p[6,-1] + 3 * p[7,-1] + 2) >> 2.
+        assert_eq!(
+            n.predict(DIAGONAL_DOWN_LEFT)[15],
+            ((70 + 3 * 80 + 2) >> 2) as u8
+        );
+        // Horizontal-up beyond zHU = 5 repeats p[-1, 3].
+        assert_eq!(n.predict(HORIZONTAL_UP)[15], 41);
+    }
+}

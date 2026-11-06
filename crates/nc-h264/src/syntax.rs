@@ -1,6 +1,6 @@
 //! Macroblock-layer syntax with CABAC (H.264 §7.3.4, §7.3.5) for the
-//! macroblock types coded so far: `I_16x16` with any prediction mode (in I
-//! and P slices), `P_L0_16x16` (4x4 or 8x8 transform) and `P_Skip`; binarizations
+//! macroblock types coded so far: `I_16x16` with any prediction mode and
+//! `I_NxN` with `Intra_4x4` prediction (in I and P slices), `P_L0_16x16` (4x4 or 8x8 transform) and `P_Skip`; binarizations
 //! §9.3.2, context indices §9.3.3.1.
 //!
 //! Every function also returns, or fills in, the [`MbInfo`] later
@@ -9,6 +9,7 @@
 use nc_encoder::Mv;
 
 use crate::cabac::{CabacEncoder, SliceKind};
+use crate::intra4x4::block_position;
 use crate::macroblock::{
     CBP_CHROMA_AC, CBP_CHROMA_NONE, IntraModes, Residual, ResidualKind, blocks_of_8x8,
 };
@@ -28,6 +29,8 @@ const INTRA_CHROMA_PRED_MODE_CTX: usize = 64;
 const CBP_LUMA_CTX: usize = 73;
 const CBP_CHROMA_CTX: usize = 77;
 const TRANSFORM_SIZE_8X8_FLAG_CTX: usize = 399;
+const PREV_INTRA_PRED_MODE_CTX: usize = 68;
+const REM_INTRA_PRED_MODE_CTX: usize = 69;
 
 /// mvd binarization UEG3 (§9.3.2.3): `uCoff` and the Exp-Golomb order.
 const MVD_PREFIX_MAX: u32 = 9;
@@ -41,6 +44,15 @@ pub enum CodedMb<'a> {
         /// Luma and chroma prediction modes.
         modes: IntraModes,
         /// The residual.
+        residual: &'a Residual,
+    },
+    /// `I_NxN` with `Intra_4x4` prediction.
+    Intra4x4 {
+        /// `Intra4x4PredMode` per block, raster.
+        luma_modes: [u8; 16],
+        /// The chroma prediction mode.
+        chroma: ChromaMode,
+        /// The residual (`Intra4x4` kind).
         residual: &'a Residual,
     },
     /// `P_L0_16x16`: vector, its difference from the prediction, residual.
@@ -85,7 +97,32 @@ pub fn write_macroblock(
             abs_mvd: [0; 2],
             transform_8x8: false,
             chroma_pred_mode: ChromaMode::Dc,
+            intra_4x4_modes: [2; 16],
         },
+        CodedMb::Intra4x4 {
+            luma_modes,
+            chroma,
+            residual: res,
+        } => {
+            write_mb_type_intra_nxn(cabac, slice, nb);
+            // transform_size_8x8_flag = 0: Intra_4x4, not Intra_8x8 (§7.3.5).
+            let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.transform_8x8));
+            cabac.encode_decision(
+                TRANSFORM_SIZE_8X8_FLAG_CTX + cond(nb.left) + cond(nb.above),
+                false,
+            );
+            write_intra_4x4_modes(cabac, &luma_modes, nb);
+            write_intra_chroma_pred_mode(cabac, chroma, nb);
+            let mut info = new_info(MbKind::Intra4x4, Mv::ZERO, [0; 2], res);
+            info.chroma_pred_mode = chroma;
+            info.intra_4x4_modes = luma_modes;
+            write_coded_block_pattern(cabac, res, nb);
+            if res.cbp_luma != 0 || res.cbp_chroma != CBP_CHROMA_NONE {
+                cabac.encode_decision(MB_QP_DELTA_CTX, false);
+                write_residual(cabac, res, nb, &mut info);
+            }
+            info
+        }
         CodedMb::Intra16x16 {
             modes,
             residual: res,
@@ -141,6 +178,48 @@ fn new_info(kind: MbKind, mv: Mv, abs_mvd: [u16; 2], res: &Residual) -> MbInfo {
         abs_mvd,
         transform_8x8: false,
         chroma_pred_mode: ChromaMode::Dc,
+        intra_4x4_modes: [2; 16],
+    }
+}
+
+/// `mb_type` `I_NxN` (Table 9-36: the single bin "0"). In I slices bin 0's
+/// ctxIdxInc counts available neighbours that are not `I_NxN`
+/// (§9.3.3.1.1.3); in P slices it follows the prefix bin "1" and uses the
+/// suffix context 17.
+fn write_mb_type_intra_nxn(cabac: &mut CabacEncoder, slice: SliceKind, nb: &Neighbours<'_>) {
+    match slice {
+        SliceKind::I => cabac.encode_decision(MB_TYPE_I_CTX + i_slice_mb_type_inc(nb), false),
+        SliceKind::P => {
+            cabac.encode_decision(MB_TYPE_P_PREFIX_CTX, true); // prefix: intra
+            cabac.encode_decision(MB_TYPE_P_SUFFIX_CTX, false);
+        }
+    }
+}
+
+/// ctxIdxInc of bin 0 of an I-slice `mb_type`: available neighbours that
+/// are not `I_NxN` (§9.3.3.1.1.3).
+fn i_slice_mb_type_inc(nb: &Neighbours<'_>) -> usize {
+    let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.kind != MbKind::Intra4x4));
+    cond(nb.left) + cond(nb.above)
+}
+
+/// `prev_intra4x4_pred_mode_flag` / `rem_intra4x4_pred_mode` of the 16
+/// blocks in decoding order (§7.3.5.1; `rem` is 3 fixed-length bins, least
+/// significant first, §9.3.2.5).
+fn write_intra_4x4_modes(cabac: &mut CabacEncoder, modes: &[u8; 16], nb: &Neighbours<'_>) {
+    let mut decoded = [2u8; 16];
+    for blk_idx in 0..16 {
+        let (bx, by) = block_position(blk_idx);
+        let mode = modes[by * 4 + bx];
+        let predicted = nb.predicted_intra_4x4_mode(bx, by, &decoded);
+        cabac.encode_decision(PREV_INTRA_PRED_MODE_CTX, mode == predicted);
+        if mode != predicted {
+            let rem = if mode < predicted { mode } else { mode - 1 };
+            for bit in 0..3 {
+                cabac.encode_decision(REM_INTRA_PRED_MODE_CTX, (rem >> bit) & 1 != 0);
+            }
+        }
+        decoded[by * 4 + bx] = mode;
     }
 }
 
@@ -157,10 +236,14 @@ fn write_mb_type_intra16(
     let chroma_nonzero = res.cbp_chroma != CBP_CHROMA_NONE;
     let (bin0_ctx, luma_ctx, chroma_ctx, chroma_ac_ctx, pred_ctx) = match slice {
         SliceKind::I => {
-            // ctxIdxInc of bin 0: neighbours that are not I_NxN (all are I_16x16).
-            let inc = usize::from(nb.left.is_some()) + usize::from(nb.above.is_some());
             let b = MB_TYPE_I_CTX;
-            (b + inc, b + 3, b + 4, b + 5, [b + 6, b + 7])
+            (
+                b + i_slice_mb_type_inc(nb),
+                b + 3,
+                b + 4,
+                b + 5,
+                [b + 6, b + 7],
+            )
         }
         SliceKind::P => {
             cabac.encode_decision(MB_TYPE_P_PREFIX_CTX, true); // prefix: intra
@@ -313,8 +396,9 @@ fn write_residual(
     nb: &Neighbours<'_>,
     info: &mut MbInfo,
 ) {
-    let intra = res.kind == ResidualKind::Intra16x16;
-    if intra {
+    let intra16 = res.kind == ResidualKind::Intra16x16;
+    let intra = intra16 || res.kind == ResidualKind::Intra4x4;
+    if intra16 {
         let coded_dc = |m: &MbInfo| m.is_intra() && m.luma_dc_coded;
         let a = cond_term(nb.left, true, coded_dc);
         let b = cond_term(nb.above, true, coded_dc);
@@ -346,7 +430,7 @@ fn write_residual(
                 cond_term(nb.above, intra, |m| m.luma_block_coded(bx, 3))
             };
             let block = &res.luma[blk];
-            let coded = if intra {
+            let coded = if intra16 {
                 let scan: [i32; 15] = core::array::from_fn(|i| block[ZIGZAG_4X4[i + 1]]);
                 write_residual_block(cabac, BlockCat::LumaAc, &scan, a + 2 * b)
             } else {

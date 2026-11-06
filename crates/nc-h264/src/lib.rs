@@ -27,6 +27,7 @@
 mod backend;
 mod cabac;
 mod deblock;
+mod intra4x4;
 mod macroblock;
 mod mbinfo;
 mod mc;

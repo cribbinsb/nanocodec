@@ -42,6 +42,8 @@ pub struct Prediction {
 pub struct IntraModes {
     pub luma: Intra16x16Mode,
     pub chroma: ChromaMode,
+    /// SATD of the chosen `Intra_16x16` luma prediction.
+    pub luma_satd: u32,
 }
 
 /// Intra prediction of the macroblock at `(x, y)` from the (unfiltered)
@@ -62,12 +64,13 @@ pub fn predict_intra(
         .region(x as isize, y as isize, MB, MB)
         .expect("macroblock inside the picture");
     let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
-    let (luma_mode, luma) = Intra16x16Mode::usable(avail)
-        .map(|mode| (mode, luma_16x16(&recon_y, x, y, mode)))
-        .min_by_key(|(_, pred)| {
-            let view = PlaneView::new(pred, MB, MB, MB).expect("prediction covers the macroblock");
-            dsp.satd(size_16, &src_y, &view)
+    let (luma_mode, luma, luma_satd) = Intra16x16Mode::usable(avail)
+        .map(|mode| {
+            let pred = luma_16x16(&recon_y, x, y, mode);
+            let view = PlaneView::new(&pred, MB, MB, MB).expect("prediction covers the macroblock");
+            (mode, pred, dsp.satd(size_16, &src_y, &view))
         })
+        .min_by_key(|&(_, _, satd)| satd)
         .expect("DC is always usable");
 
     let size_8 = BlockSize::new(MB_CHROMA, MB_CHROMA).expect("8x8 is a kernel size");
@@ -100,6 +103,7 @@ pub fn predict_intra(
     let modes = IntraModes {
         luma: luma_mode,
         chroma: chroma_mode,
+        luma_satd,
     };
     (Prediction { luma, chroma }, modes)
 }
@@ -163,12 +167,15 @@ pub enum ResidualKind {
     Inter,
     /// Inter with `transform_size_8x8_flag`: four 8x8 luma blocks.
     Inter8x8,
+    /// `I_NxN` with 4x4 transforms: 16 luma 4x4 blocks, each predicted and
+    /// reconstructed in turn (`intra4x4`).
+    Intra4x4,
 }
 
 impl ResidualKind {
     /// True for the inter kinds (inter rounding, coefficient elimination).
     pub fn is_inter(self) -> bool {
-        self != Self::Intra16x16
+        matches!(self, Self::Inter | Self::Inter8x8)
     }
 }
 
@@ -225,6 +232,11 @@ impl MbQuantizers {
         }
     }
 
+    /// The luma quantiser with intra rounding.
+    pub fn luma_intra(&self) -> &H264Quantizer {
+        &self.luma[0]
+    }
+
     fn for_kind(&self, kind: ResidualKind) -> (&H264Quantizer, &H264Quantizer) {
         let i = usize::from(kind.is_inter());
         (&self.luma[i], &self.chroma[i])
@@ -242,6 +254,7 @@ pub fn transform_macroblock(
     kind: ResidualKind,
     quantizers: &MbQuantizers,
 ) -> Residual {
+    debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
     let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
     let mut luma = [[0i32; 16]; 16];
@@ -279,8 +292,66 @@ pub fn transform_macroblock(
             }
             ([0; 16], eliminate_sparse_luma_8x8(&mut luma_8x8))
         }
+        ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };
+    let (chroma_dc, chroma_ac, cbp_chroma) =
+        transform_chroma(dsp, source, pred, (x, y), kind, chroma_q);
+    Residual {
+        kind,
+        luma_dc,
+        luma,
+        luma_8x8,
+        chroma_dc,
+        chroma_ac,
+        cbp_luma,
+        cbp_chroma,
+    }
+}
 
+/// The residual of an `I_NxN` macroblock whose luma was already coded block
+/// by block (`levels`, from [`crate::intra4x4::code_intra_4x4`]); its chroma
+/// is transformed here like any other intra macroblock's.
+pub fn intra_4x4_residual(
+    dsp: &Dsp,
+    source: &Picture,
+    pred: &Prediction,
+    x: usize,
+    y: usize,
+    quantizers: &MbQuantizers,
+    levels: &[[i32; 16]; 16],
+) -> Residual {
+    let (_, chroma_q) = quantizers.for_kind(ResidualKind::Intra4x4);
+    let (chroma_dc, chroma_ac, cbp_chroma) =
+        transform_chroma(dsp, source, pred, (x, y), ResidualKind::Intra4x4, chroma_q);
+    let cbp_luma = (0..4).fold(0u8, |cbp, b8| {
+        let nonzero = blocks_of_8x8(b8)
+            .iter()
+            .any(|&blk| levels[blk].iter().any(|&c| c != 0));
+        cbp | (u8::from(nonzero) << b8)
+    });
+    Residual {
+        kind: ResidualKind::Intra4x4,
+        luma_dc: [0; 16],
+        luma: *levels,
+        luma_8x8: [[0; 64]; 4],
+        chroma_dc,
+        chroma_ac,
+        cbp_luma,
+        cbp_chroma,
+    }
+}
+
+/// Chroma DC and AC levels per component and `CodedBlockPatternChroma` of
+/// the macroblock at luma `(x, y)` (§8.5.11).
+#[allow(clippy::type_complexity)]
+fn transform_chroma(
+    dsp: &Dsp,
+    source: &Picture,
+    pred: &Prediction,
+    (x, y): (usize, usize),
+    kind: ResidualKind,
+    chroma_q: &H264Quantizer,
+) -> ([[i32; 4]; 2], [[[i32; 16]; 4]; 2], u8) {
     let mut chroma_dc = [[0; 4]; 2];
     let mut chroma_ac = [[[0; 16]; 4]; 2];
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
@@ -318,17 +389,7 @@ pub fn transform_macroblock(
     } else {
         CBP_CHROMA_NONE
     };
-
-    Residual {
-        kind,
-        luma_dc,
-        luma,
-        luma_8x8,
-        chroma_dc,
-        chroma_ac,
-        cbp_luma,
-        cbp_chroma,
-    }
+    (chroma_dc, chroma_ac, cbp_chroma)
 }
 
 /// Write `pred + residual` (normative scaling and inverse transforms,
@@ -343,7 +404,9 @@ pub fn reconstruct_macroblock(
     quantizers: &MbQuantizers,
 ) {
     let (luma_q, chroma_q) = quantizers.for_kind(res.kind);
-    if res.kind == ResidualKind::Inter8x8 {
+    if res.kind == ResidualKind::Intra4x4 {
+        // Already reconstructed block by block while it was coded.
+    } else if res.kind == ResidualKind::Inter8x8 {
         let mut residual = [0i16; MB * MB];
         for (b8, levels) in res.luma_8x8.iter().enumerate() {
             let mut scaled = [0i32; 64];
