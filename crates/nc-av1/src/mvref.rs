@@ -461,6 +461,7 @@ mod tests {
         ModeInfo {
             size_log2_mi,
             skip: false,
+            intra_mode: 0,
             mode: if new_mv {
                 BlockMode::New
             } else {

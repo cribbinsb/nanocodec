@@ -49,6 +49,8 @@ pub struct ModeInfo {
     pub skip: bool,
     /// Prediction mode.
     pub mode: BlockMode,
+    /// Intra luma mode symbol, for key-frame neighbour CDF contexts.
+    pub intra_mode: u8,
     /// The block's vector (inter blocks only).
     pub mv: Av1Mv,
 }

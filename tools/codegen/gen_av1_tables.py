@@ -8,7 +8,7 @@ Copyright (c) 2016, Alliance for Open Media; see THIRD_PARTY.md).
 
 CDF tables keep libaom's *inverse* CDF convention: each entry is
 32768 - cdf, the last real entry is 0, and libaom's trailing adaptation
-counter is dropped (we never adapt: frames set disable_cdf_update = 1).
+counter is dropped (the runtime Cdf context owns its adaptation counter).
 Short CDFs inside a wider declared slot are zero-padded.
 
 Usage:
@@ -23,7 +23,7 @@ from pathlib import Path
 
 # Constants used in the declarations we extract (libaom enums.h/entropy.h).
 CONSTANTS = {
-    "KF_MODE_CONTEXTS": 5, "INTRA_MODES": 13, "CFL_ALLOWED_TYPES": 2, "UV_INTRA_MODES": 14,
+    "DIRECTIONAL_MODES": 8, "MAX_ANGLE_DELTA": 3, "KF_MODE_CONTEXTS": 5, "INTRA_MODES": 13, "CFL_ALLOWED_TYPES": 2, "UV_INTRA_MODES": 14,
     "PARTITION_CONTEXTS": 20, "EXT_PARTITION_TYPES": 10, "EXT_TX_SETS_INTRA": 3,
     "EXT_TX_SIZES": 4, "TX_TYPES": 16, "SKIP_CONTEXTS": 3, "TOKEN_CDF_Q_CTXS": 4,
     "TX_SIZES": 5, "TXB_SKIP_CONTEXTS": 13, "PLANE_TYPES": 2, "EOB_COEF_CONTEXTS": 9,
@@ -37,6 +37,7 @@ CONSTANTS = {
 # (C name, source file, Rust name). CDF tables.
 CDF_TABLES = [
     ("default_kf_y_mode_cdf", "av1/common/entropymode.c", "KF_Y_MODE_CDF"),
+    ("default_angle_delta_cdf", "av1/common/entropymode.c", "ANGLE_DELTA_CDF"),
     ("default_uv_mode_cdf", "av1/common/entropymode.c", "UV_MODE_CDF"),
     ("default_partition_cdf", "av1/common/entropymode.c", "PARTITION_CDF"),
     ("default_intra_ext_tx_cdf", "av1/common/entropymode.c", "INTRA_EXT_TX_CDF"),
@@ -67,6 +68,7 @@ CDF_TABLES = [
 
 # (C name, source file, Rust name, Rust element type). Plain integer tables.
 INT_TABLES = [
+    ("intra_mode_context", "av1/common/common_data.h", "INTRA_MODE_CONTEXT", "u8"),
     ("dc_qlookup_QTX", "av1/common/quant_common.c", "DC_QLOOKUP", "i16"),
     ("ac_qlookup_QTX", "av1/common/quant_common.c", "AC_QLOOKUP", "i16"),
     ("default_scan_4x4", "av1/common/scan.c", "DEFAULT_SCAN_4X4", "u16"),

@@ -19,6 +19,9 @@ Used in `crates/nc-av1`:
 - `src/mvcoding.rs`: motion-vector difference coding and default CDFs.
 - `src/coeff.rs`: coefficient coding and context derivation.
 - `src/backend.rs`: partition syntax including edge handling.
+- `src/predict.rs`: intra prediction formulas, edge extension and smooth
+  weights from `aom_dsp/intrapred.c`, `intrapred_common.h` and
+  `av1/common/reconintra.c`.
 
 Used in `crates/nc-dsp`:
 - `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..64`,

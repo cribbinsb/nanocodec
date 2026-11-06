@@ -29,12 +29,12 @@ use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
-use crate::predict::dc_value;
+use crate::predict::{IntraEdges, IntraMode, dc_value};
 use crate::quant::QuantSteps;
 use crate::range_coder::SymbolWriter;
 use crate::tables::{
-    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODES, Partition, UV_DC_PRED,
-    UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
+    AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODE_CONTEXT, INTRA_MODES, Partition,
+    UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add};
 use nc_dsp::{BlockSize, Dsp};
@@ -64,6 +64,9 @@ const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// fixed-QP mode, `cqp_qindex_calc`: `q · (1 − 0.76)` for key frames), so the
 /// picture every following inter frame predicts from starts out good.
 const KEY_FRAME_STEP_SCALE: f64 = 0.24;
+/// `angle_delta_y = 0` is symbol 3 of the seven-symbol alphabet (−3..=3).
+const ZERO_ANGLE_SYMBOL: usize = 3;
+const ANGLE_DELTA_SYMBOLS: usize = 7;
 
 /// How an inter block's vector is signalled (AV1 `YMode` of inter blocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +135,10 @@ pub struct Av1Backend {
 nc_encoder::param_group! {
     /// AV1 backend heuristics (`drop_unprofitable_luma_residual`).
     pub struct Av1Params ("av1") {
+        keyframe_intra_modes: 0.0, [0.0, 2.0],
+            "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
+        intra_rate_scale: 1.0, [0.25, 4.0],
+            "intra mode-bit cost relative to SATD: higher favours cheaper prediction modes",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
@@ -339,8 +346,13 @@ impl CodecBackend for Av1Backend {
                 Some((to_av1_mv(mv), reference))
             }
         };
+        let intra_mode = if inter.is_none() && self.kind == FrameKind::Key {
+            self.choose_key_intra_mode(block, source, recon)
+        } else {
+            IntraMode::Dc
+        };
         let prediction = match inter {
-            None => Prediction::IntraDc,
+            None => Prediction::Intra(intra_mode),
             Some((mv, reference)) => Prediction::Inter { reference, mv },
         };
         let mut residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
@@ -354,10 +366,11 @@ impl CodecBackend for Av1Backend {
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size - MI_LOG2 as u8,
             skip,
+            intra_mode: intra_mode as u8,
             ..ModeInfo::default()
         };
         match (self.kind, inter) {
-            (FrameKind::Key, _) => self.write_key_frame_intra_modes(block),
+            (FrameKind::Key, _) => self.write_key_frame_intra_modes(block, intra_mode),
             (FrameKind::Inter, None) => {
                 self.writer.write_bool(
                     false,
@@ -400,6 +413,7 @@ impl CodecBackend for Av1Backend {
                     tx,
                     plane_type,
                     info.is_inter(),
+                    intra_mode.symbol(),
                     ctx,
                     &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
                     residual.eob,
@@ -474,7 +488,7 @@ impl CodecBackend for Av1Backend {
 
 /// How one plane of a block is predicted.
 enum Prediction<'a> {
-    IntraDc,
+    Intra(IntraMode),
     Inter { reference: &'a Picture, mv: Av1Mv },
 }
 
@@ -545,6 +559,64 @@ impl Av1Backend {
         )
     }
 
+    /// Key-frame mode CDF contexts come from the reconstructed neighbours'
+    /// actual luma modes (AV1 `Intra_Mode_Context`).
+    fn key_mode_context(&self, block: &Block) -> (usize, usize) {
+        let (above, left) = self.neighbours(block);
+        let context = |info: Option<ModeInfo>| {
+            info.map_or(0, |info| {
+                usize::from(INTRA_MODE_CONTEXT[usize::from(info.intra_mode)])
+            })
+        };
+        (context(above), context(left))
+    }
+
+    /// A small SATD + mode-rate search on key frames only; transform and
+    /// reconstruction still run once for the selected mode.
+    fn choose_key_intra_mode(
+        &self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> IntraMode {
+        if self.params.keyframe_intra_modes < 0.5 {
+            return IntraMode::Dc;
+        }
+        let modes = if self.params.keyframe_intra_modes < 1.5 {
+            &IntraMode::NON_DIRECTIONAL[..]
+        } else {
+            &IntraMode::EXTENDED[..]
+        };
+        let n = block.size();
+        let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside source");
+        let (above, left) = self.key_mode_context(block);
+        let (cfl, _) = uv_mode_alphabet(block);
+        let lambda = self.lambda().sqrt() * self.params.intra_rate_scale;
+        let mut best = (f32::INFINITY, IntraMode::Dc);
+        for &mode in modes {
+            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(mode), recon);
+            let pred = recon
+                .plane(PlaneIndex::Y)
+                .region(block.x as isize, block.y as isize, n, n)
+                .expect("block inside reconstruction");
+            let distortion = self.dsp.satd(size, &src, &pred) as f32;
+            let mut bits = self.cdfs.kf_y_mode[above][left].bits(mode.symbol())
+                + self.cdfs.uv_mode[cfl][mode.symbol()].bits(UV_DC_PRED);
+            if let Some(ctx) = mode.angle_context() {
+                bits += self.cdfs.angle_delta[ctx].bits(ZERO_ANGLE_SYMBOL);
+            }
+            let cost = distortion + lambda * bits;
+            if cost < best.0 {
+                best = (cost, mode);
+            }
+        }
+        best.1
+    }
+
     /// Predict, transform, quantise and reconstruct one plane of a block.
     /// Write `block`'s `plane` prediction into the reconstruction.
     fn predict_plane(
@@ -558,13 +630,27 @@ impl Av1Backend {
         let (x, y) = (block.x >> shift, block.y >> shift);
         let n = 1usize << (block.log2_size - shift as u8);
         match prediction {
-            Prediction::IntraDc => {
-                let value = dc_value(recon.plane(plane), x, y, n, y > 0, x > 0);
-                recon
-                    .plane_mut(plane)
-                    .region_mut(x as isize, y as isize, n, n)
-                    .expect("blocks lie inside the picture")
-                    .fill(value);
+            Prediction::Intra(mode) => {
+                let mode = if plane == PlaneIndex::Y {
+                    *mode
+                } else {
+                    IntraMode::Dc
+                };
+                if mode == IntraMode::Dc {
+                    let value = dc_value(recon.plane(plane), x, y, n, y > 0, x > 0);
+                    recon
+                        .plane_mut(plane)
+                        .region_mut(x as isize, y as isize, n, n)
+                        .expect("blocks lie inside the picture")
+                        .fill(value);
+                } else {
+                    let edges = IntraEdges::new(recon.plane(plane), x, y, n);
+                    let mut dst = recon
+                        .plane_mut(plane)
+                        .region_mut(x as isize, y as isize, n, n)
+                        .expect("blocks lie inside the picture");
+                    edges.predict(mode, &mut dst);
+                }
             }
             Prediction::Inter { reference, mv } => {
                 let mut dst = recon
@@ -695,11 +781,11 @@ impl Av1Backend {
         let coefficient_bits =
             self.cdfs
                 .coeff
-                .cost(tx, PlaneType::Luma, true, ctx, levels, luma.eob)
+                .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, luma.eob)
                 - self
                     .cdfs
                     .coeff
-                    .cost(tx, PlaneType::Luma, true, ctx, levels, 0);
+                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0);
         let lambda = self.lambda();
         let area = (block.size() * block.size()) as f32;
         let skip_distortion = luma.sse_predicted as f32;
@@ -724,15 +810,28 @@ impl Av1Backend {
         }
     }
 
-    /// `intra_frame_y_mode` and `uv_mode` for a key-frame DC block. Every
-    /// block is `DC_PRED`, so both neighbour mode contexts are DC's, 0 (AV1
-    /// `Intra_Mode_Context`).
-    fn write_key_frame_intra_modes(&mut self, block: &Block) {
-        self.writer
-            .write_symbol(DC_PRED, &mut self.cdfs.kf_y_mode[0][0], INTRA_MODES);
+    /// `intra_frame_y_mode`, any directional angle delta, and DC chroma
+    /// prediction for a key-frame block (AV1 §5.11).
+    fn write_key_frame_intra_modes(&mut self, block: &Block, mode: IntraMode) {
+        let (above, left) = self.key_mode_context(block);
+        self.writer.write_symbol(
+            mode.symbol(),
+            &mut self.cdfs.kf_y_mode[above][left],
+            INTRA_MODES,
+        );
+        if let Some(ctx) = mode.angle_context() {
+            self.writer.write_symbol(
+                ZERO_ANGLE_SYMBOL,
+                &mut self.cdfs.angle_delta[ctx],
+                ANGLE_DELTA_SYMBOLS,
+            );
+        }
         let (cfl, nsyms) = uv_mode_alphabet(block);
-        self.writer
-            .write_symbol(UV_DC_PRED, &mut self.cdfs.uv_mode[cfl][DC_PRED], nsyms);
+        self.writer.write_symbol(
+            UV_DC_PRED,
+            &mut self.cdfs.uv_mode[cfl][mode.symbol()],
+            nsyms,
+        );
     }
 
     /// `y_mode` and `uv_mode` of a DC intra block in an inter frame

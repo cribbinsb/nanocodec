@@ -13,7 +13,7 @@
 use crate::cdf::{Cdf, FromDefaults, ResetCounters};
 use crate::range_coder::{BitCounter, SymbolSink};
 use crate::tables::{
-    COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_PRED, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
+    COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF, EOB_PT_16_CDF,
     EOB_PT_64_CDF, EOB_PT_256_CDF, EOB_PT_1024_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF,
     INTRA_MODES, NZ_MAP_CTX_OFFSET_4X4, NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16,
@@ -245,6 +245,7 @@ impl CoeffCdfs {
         tx: TxSize,
         plane: PlaneType,
         is_inter: bool,
+        intra_mode: usize,
         ctx: TxbContext,
         levels: &[i32],
         eob: usize,
@@ -259,7 +260,7 @@ impl CoeffCdfs {
             if is_inter {
                 self.write_inter_tx_type_dct(w, tx);
             } else {
-                self.write_intra_tx_type_dct(w, tx);
+                self.write_intra_tx_type_dct(w, tx, intra_mode);
             }
         }
         self.write_eob(w, tx, pt, eob);
@@ -332,12 +333,22 @@ impl CoeffCdfs {
         tx: TxSize,
         plane: PlaneType,
         is_inter: bool,
+        intra_mode: usize,
         ctx: TxbContext,
         levels: &[i32],
         eob: usize,
     ) -> f32 {
         let mut counter = BitCounter::default();
-        self.write(&mut counter, tx, plane, is_inter, ctx, levels, eob);
+        self.write(
+            &mut counter,
+            tx,
+            plane,
+            is_inter,
+            intra_mode,
+            ctx,
+            levels,
+            eob,
+        );
         counter.bits
     }
 
@@ -368,11 +379,11 @@ impl CoeffCdfs {
         }
     }
 
-    /// `intra_tx_type` for `DCT_DCT` with a `DC_PRED` block (AV1 §5.11.47; libaom
+    /// `intra_tx_type` for `DCT_DCT` and the luma mode (AV1 §5.11.47; libaom
     /// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
     /// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2); 32x32 and up
     /// allow `DCT_DCT` only, so nothing is coded.
-    fn write_intra_tx_type_dct<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize) {
+    fn write_intra_tx_type_dct<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize, mode: usize) {
         let (set, nsyms) = match tx {
             TxSize::Tx32x32 | TxSize::Tx64x64 => return,
             TxSize::Tx16x16 => (2, 5),
@@ -380,7 +391,7 @@ impl CoeffCdfs {
         };
         w.write_symbol(
             DCT_DCT_SYMBOL,
-            &mut self.intra_tx_type[set][tx.index()][DC_PRED],
+            &mut self.intra_tx_type[set][tx.index()][mode],
             nsyms,
         );
     }

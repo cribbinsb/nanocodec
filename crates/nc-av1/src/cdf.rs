@@ -15,8 +15,8 @@
 use crate::coeff::CoeffCdfs;
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
-    DRL_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF,
-    SKIP_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, DRL_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF,
+    SINGLE_REF_CDF, SKIP_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
@@ -179,6 +179,8 @@ pub struct CdfContext {
     pub skip: [Cdf<2>; 3],
     /// `intra_frame_y_mode`, by above and left mode context.
     pub kf_y_mode: [[Cdf<13>; 5]; 5],
+    /// `angle_delta_y`, by directional mode (zero delta for V/H).
+    pub angle_delta: [Cdf<7>; 8],
     /// `y_mode` of intra blocks in inter frames, by size group.
     pub y_mode: [Cdf<13>; 4],
     /// `uv_mode`, by `CfL` allowed and luma mode.
@@ -210,6 +212,7 @@ impl CdfContext {
             partition: PARTITION_CDF.cdfs(),
             skip: SKIP_CDF.cdfs(),
             kf_y_mode: KF_Y_MODE_CDF.cdfs(),
+            angle_delta: ANGLE_DELTA_CDF.cdfs(),
             y_mode: Y_MODE_CDF.cdfs(),
             uv_mode: UV_MODE_CDF.cdfs(),
             intra_inter: INTRA_INTER_CDF.cdfs(),
@@ -241,6 +244,7 @@ impl ResetCounters for CdfContext {
         self.partition.reset_counters();
         self.skip.reset_counters();
         self.kf_y_mode.reset_counters();
+        self.angle_delta.reset_counters();
         self.y_mode.reset_counters();
         self.uv_mode.reset_counters();
         self.intra_inter.reset_counters();
