@@ -2,7 +2,8 @@
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
-AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`. Branch:
+AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`; the full list of
+next ideas is `docs/IDEAS.md`. Branch:
 `phase0-harness`.
 
 ## Decisions so far
