@@ -536,13 +536,15 @@ impl HevcBackend {
             self.dsp.hevc_forward(transform, residual, n, levels);
             coeffs[..n * n].copy_from_slice(levels);
             self.dsp.hevc_quantize(levels, &quantizer);
-            if SIGN_DATA_HIDING {
-                hide_signs(&coeffs[..n * n], levels, self.scans.get(log2), qp, intra);
-            }
         } else {
             levels.fill(0);
         }
         let coded = levels.iter().any(|&l| l != 0);
+        // Parity adjustment never zeroes or creates a coded block, so an
+        // all-zero block (most transformed inter blocks) skips it.
+        if coded && SIGN_DATA_HIDING {
+            hide_signs(&coeffs[..n * n], levels, self.scans.get(log2), qp, intra);
+        }
 
         let mut out = recon.plane_mut(plane).view_mut();
         if coded {
