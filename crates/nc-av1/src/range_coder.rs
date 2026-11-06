@@ -21,6 +21,56 @@ const MIN_PROB: u32 = 4;
 /// Probability of a literal bit being 1, as used by `L(1)` (AV1 §8.2.3).
 const HALF: u32 = PROB_TOP / 2;
 
+/// Something symbols can be coded into: the real [`SymbolWriter`], or a
+/// [`BitCounter`] that only adds up their cost. Syntax writers are generic
+/// over it, so rate estimates follow exactly the code that writes the bits.
+pub trait SymbolSink {
+    /// Code symbol `s` of `nsyms` with `cdf` (adapting it, if the sink codes).
+    fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize);
+    /// Code one equiprobable bit, `L(1)`.
+    fn write_literal_bit(&mut self, bit: bool);
+
+    /// Code a binary symbol with `cdf`.
+    fn write_bool(&mut self, bit: bool, cdf: &mut Cdf<2>) {
+        self.write_symbol(usize::from(bit), cdf, 2);
+    }
+
+    /// Code the low `n` bits of `value`, most significant first: AV1 `L(n)`.
+    fn write_literal(&mut self, value: u32, n: u32) {
+        for i in (0..n).rev() {
+            self.write_literal_bit((value >> i) & 1 != 0);
+        }
+    }
+}
+
+/// A [`SymbolSink`] that adds up the cost in bits of what would be coded,
+/// leaving the CDFs untouched.
+#[derive(Debug, Default)]
+pub struct BitCounter {
+    /// Bits so far.
+    pub bits: f32,
+}
+
+impl SymbolSink for BitCounter {
+    fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, _nsyms: usize) {
+        self.bits += cdf.bits(s);
+    }
+
+    fn write_literal_bit(&mut self, _bit: bool) {
+        self.bits += 1.0;
+    }
+}
+
+impl SymbolSink for SymbolWriter {
+    fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize) {
+        SymbolWriter::write_symbol(self, s, cdf, nsyms);
+    }
+
+    fn write_literal_bit(&mut self, bit: bool) {
+        SymbolWriter::write_literal_bit(self, bit);
+    }
+}
+
 /// Writes symbols into an AV1 tile's entropy-coded data.
 #[derive(Debug)]
 pub struct SymbolWriter {
@@ -98,13 +148,6 @@ impl SymbolWriter {
             (self.low, r - v)
         };
         self.normalize(low, rng);
-    }
-
-    /// Code the low `n` bits of `value`, most significant first: AV1 `L(n)`.
-    pub fn write_literal(&mut self, value: u32, n: u32) {
-        for i in (0..n).rev() {
-            self.write_literal_bit((value >> i) & 1 != 0);
-        }
     }
 
     /// Renormalise `rng` back into [32768, 65536), moving finished bytes of

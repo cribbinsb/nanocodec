@@ -62,6 +62,10 @@ const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// fixed-QP mode, `cqp_qindex_calc`: `q · (1 − 0.76)` for key frames), so the
 /// picture every following inter frame predicts from starts out good.
 const KEY_FRAME_STEP_SCALE: f64 = 0.24;
+/// The luma residual rate–distortion check only runs on blocks whose vector
+/// is within one luma sample in each direction (1/8-sample units); see
+/// `drop_unprofitable_luma_residual`.
+const RESIDUAL_RD_MAX_MV: i32 = 8;
 
 /// How an inter block's vector is signalled (AV1 `YMode` of inter blocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,8 +308,9 @@ impl CodecBackend for Av1Backend {
             None => Prediction::IntraDc,
             Some((mv, reference)) => Prediction::Inter { reference, mv },
         };
-        let residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
+        let mut residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
             .map(|p| self.code_plane(block, p, &prediction, source, recon));
+        self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
         let skip = residuals.iter().all(|r| r.eob == 0);
 
         let (above, left) = self.neighbours(block);
@@ -441,6 +446,10 @@ enum Prediction<'a> {
 struct PlaneResidual {
     tx: TxSize,
     eob: usize,
+    /// Squared error of the prediction alone (what skipping the residual gives).
+    sse_predicted: u32,
+    /// Squared error of the reconstruction with the residual coded.
+    sse_coded: u32,
 }
 
 /// Buffers reused by every block (no per-block allocation).
@@ -495,6 +504,45 @@ impl Av1Backend {
     }
 
     /// Predict, transform, quantise and reconstruct one plane of a block.
+    /// Write `block`'s `plane` prediction into the reconstruction.
+    fn predict_plane(
+        &self,
+        block: &Block,
+        plane: PlaneIndex,
+        prediction: &Prediction<'_>,
+        recon: &mut Picture,
+    ) {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y) = (block.x >> shift, block.y >> shift);
+        let n = 1usize << (block.log2_size - shift as u8);
+        match prediction {
+            Prediction::IntraDc => {
+                let value = dc_value(recon.plane(plane), x, y, n, y > 0, x > 0);
+                recon
+                    .plane_mut(plane)
+                    .region_mut(x as isize, y as isize, n, n)
+                    .expect("blocks lie inside the picture")
+                    .fill(value);
+            }
+            Prediction::Inter { reference, mv } => {
+                let mut dst = recon
+                    .plane_mut(plane)
+                    .region_mut(x as isize, y as isize, n, n)
+                    .expect("blocks lie inside the picture");
+                inter::predict(
+                    &self.dsp,
+                    reference.plane(plane),
+                    x,
+                    y,
+                    n,
+                    *mv,
+                    shift == 1,
+                    &mut dst,
+                );
+            }
+        }
+    }
+
     fn code_plane(
         &mut self,
         block: &Block,
@@ -513,30 +561,11 @@ impl Av1Backend {
 
         // Prediction goes straight into the reconstruction; the residual is
         // added on top of it.
-        let dc = match prediction {
-            Prediction::IntraDc => Some(dc_value(recon.plane(plane), x, y, n, y > 0, x > 0)),
-            Prediction::Inter { .. } => None,
-        };
-        let recon_plane = recon.plane_mut(plane);
-        let mut dst = recon_plane
+        self.predict_plane(block, plane, prediction, recon);
+        let mut dst = recon
+            .plane_mut(plane)
             .region_mut(x as isize, y as isize, n, n)
             .expect("blocks lie inside the picture");
-        match (prediction, dc) {
-            (_, Some(value)) => dst.fill(value),
-            (Prediction::Inter { reference, mv }, None) => {
-                inter::predict(
-                    &self.dsp,
-                    reference.plane(plane),
-                    x,
-                    y,
-                    n,
-                    *mv,
-                    shift == 1,
-                    &mut dst,
-                );
-            }
-            (Prediction::IntraDc, None) => unreachable!("DC value computed above"),
-        }
         let src = source
             .plane(plane)
             .region(x as isize, y as isize, n, n)
@@ -544,12 +573,19 @@ impl Av1Backend {
         let scratch = &mut self.scratch;
         self.dsp
             .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
+        let sse_predicted = self.dsp.variance(size, &src, &dst.as_view()).sse;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(prediction, Prediction::Inter { .. });
+        let uncoded = PlaneResidual {
+            tx,
+            eob: 0,
+            sse_predicted,
+            sse_coded: sse_predicted,
+        };
         // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
         if inter && plane != PlaneIndex::Y && mds3::skip_chroma_residual(&scratch.residual, n) {
             levels.fill(0);
-            return PlaneResidual { tx, eob: 0 };
+            return uncoded;
         }
         forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
         let quantizer = self.steps.quantizer(tx);
@@ -558,12 +594,67 @@ impl Av1Backend {
         if inter && eob > 0 {
             eob = mds3::shave_trailing_ones(coefficient_scan(tx), levels, eob);
         }
-        if eob > 0 {
-            let dequant = &mut scratch.dequant[..coded_area];
-            self.dsp.av1_dequantize(levels, &quantizer, dequant);
-            inverse_dct_add(&self.dsp, tx, dequant, &mut dst);
+        if eob == 0 {
+            return uncoded;
         }
-        PlaneResidual { tx, eob }
+        let dequant = &mut scratch.dequant[..coded_area];
+        self.dsp.av1_dequantize(levels, &quantizer, dequant);
+        inverse_dct_add(&self.dsp, tx, dequant, &mut dst);
+        let sse_coded = self.dsp.variance(size, &src, &dst.as_view()).sse;
+        PlaneResidual {
+            eob,
+            sse_coded,
+            ..uncoded
+        }
+    }
+
+    /// Rate–distortion check of a coded inter luma residual: if its
+    /// coefficients cost more (λ · bits, priced with the current CDFs) than
+    /// the squared error they remove, they are not coded and the luma
+    /// reconstruction goes back to the prediction.
+    ///
+    /// Restricted to near-static blocks (vector within
+    /// [`RESIDUAL_RD_MAX_MV`]) and to luma. Measured on the quick clips, 10 s
+    /// intra period, PSNR-YUV BD-rate vs svtav1-m12, against the same build
+    /// without the check: static −36 points, bodycam −120, low-light 0,
+    /// dashcam +4, crowd +6. Without the vector limit dashcam lost 10 points;
+    /// with chroma included every clip got worse; λ × 2 hurt moving content
+    /// more (residuals dropped there degrade the references of later
+    /// frames, which a one-frame rate–distortion check does not see).
+    fn drop_unprofitable_luma_residual(
+        &mut self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+        luma: &mut PlaneResidual,
+        recon: &mut Picture,
+    ) {
+        let Prediction::Inter { mv, .. } = prediction else {
+            return;
+        };
+        if luma.eob == 0 || mv.row.abs() > RESIDUAL_RD_MAX_MV || mv.col.abs() > RESIDUAL_RD_MAX_MV {
+            return;
+        }
+        let tx = luma.tx;
+        let (x4, y4, units) = Self::plane_units(block, 0);
+        let (above_ctx, left_ctx) = self.context_slices(0, x4, y4, units);
+        let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
+        let levels = &self.scratch.levels[0][..tx.coded_size() * tx.coded_size()];
+        let coefficient_bits =
+            self.cdfs
+                .coeff
+                .cost(tx, PlaneType::Luma, true, ctx, levels, luma.eob)
+                - self
+                    .cdfs
+                    .coeff
+                    .cost(tx, PlaneType::Luma, true, ctx, levels, 0);
+        let gain = luma.sse_predicted as f32 - luma.sse_coded as f32;
+        if gain < self.lambda() * coefficient_bits {
+            self.scratch.levels[0].fill(0);
+            // The reconstruction holds prediction + residual: predict again.
+            self.predict_plane(block, PlaneIndex::Y, prediction, recon);
+            luma.eob = 0;
+            luma.sse_coded = luma.sse_predicted;
+        }
     }
 
     /// `intra_frame_y_mode` and `uv_mode` for a key-frame DC block. Every

@@ -11,7 +11,7 @@
 //! 64x64 transforms code their top-left 32x32 as a 32x32 block.
 
 use crate::cdf::{Cdf, FromDefaults, ResetCounters};
-use crate::range_coder::SymbolWriter;
+use crate::range_coder::{BitCounter, SymbolSink};
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_PRED, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF, EOB_PT_16_CDF,
@@ -239,9 +239,9 @@ impl CoeffCdfs {
     /// Code one transform block's coefficients (AV1 §5.11.39), including the
     /// luma transform type, whose alphabet differs for intra and inter
     /// blocks. `levels` are signed, in libaom layout.
-    pub fn write(
+    pub fn write<W: SymbolSink>(
         &mut self,
-        w: &mut SymbolWriter,
+        w: &mut W,
         tx: TxSize,
         plane: PlaneType,
         is_inter: bool,
@@ -324,8 +324,25 @@ impl CoeffCdfs {
         }
     }
 
+    /// Bits [`Self::write`] would spend on this transform block with the CDFs
+    /// as they stand (nothing is coded or adapted).
+    #[allow(clippy::too_many_arguments)]
+    pub fn cost(
+        &mut self,
+        tx: TxSize,
+        plane: PlaneType,
+        is_inter: bool,
+        ctx: TxbContext,
+        levels: &[i32],
+        eob: usize,
+    ) -> f32 {
+        let mut counter = BitCounter::default();
+        self.write(&mut counter, tx, plane, is_inter, ctx, levels, eob);
+        counter.bits
+    }
+
     /// `eob_pt_*` and `eob_extra` (AV1 §5.11.39).
-    fn write_eob(&mut self, w: &mut SymbolWriter, tx: TxSize, pt: usize, eob: usize) {
+    fn write_eob<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize, pt: usize, eob: usize) {
         let eob_pt = EOB_GROUP_START
             .iter()
             .rposition(|&s| s <= eob)
@@ -355,7 +372,7 @@ impl CoeffCdfs {
     /// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
     /// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2); 32x32 and up
     /// allow `DCT_DCT` only, so nothing is coded.
-    fn write_intra_tx_type_dct(&mut self, w: &mut SymbolWriter, tx: TxSize) {
+    fn write_intra_tx_type_dct<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize) {
         let (set, nsyms) = match tx {
             TxSize::Tx32x32 | TxSize::Tx64x64 => return,
             TxSize::Tx16x16 => (2, 5),
@@ -374,7 +391,7 @@ impl CoeffCdfs {
     /// types (`EXT_TX_SET_ALL16`, inter set index 1), 32x32 the two-type set
     /// (`EXT_TX_SET_DCT_IDTX`, inter set index 3), and 64x64 `DCT_DCT` only (not
     /// coded); `DCT_DCT`'s symbol in each comes from libaom `av1_ext_tx_ind`.
-    fn write_inter_tx_type_dct(&mut self, w: &mut SymbolWriter, tx: TxSize) {
+    fn write_inter_tx_type_dct<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize) {
         let (set, symbol, nsyms) = match tx {
             TxSize::Tx64x64 => return,
             TxSize::Tx32x32 => (3, 1, 2),
@@ -460,7 +477,7 @@ fn br_context(pos: usize, row: usize, col: usize, level_at: impl Fn(usize, usize
 
 /// Exp-Golomb code of the remainder above `MAX_BASE_BR_RANGE - 1` in raw
 /// bits (AV1 §5.11.39 `read_golomb`; libaom `write_golomb`).
-fn write_golomb(w: &mut SymbolWriter, value: u32) {
+fn write_golomb<W: SymbolSink>(w: &mut W, value: u32) {
     let x = value + 1;
     let length = 32 - x.leading_zeros();
     for _ in 0..length - 1 {
