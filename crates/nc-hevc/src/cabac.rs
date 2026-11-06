@@ -27,6 +27,22 @@ impl Context {
         }
     }
 
+    /// Estimated cost in bits of coding `bin` in this context, from the
+    /// state's LPS probability `0.5 · (0.01875 / 0.5)^(pStateIdx / 63)`
+    /// (the model behind HEVC Table 9-46). For rate estimation only.
+    #[must_use]
+    pub fn bits(self, bin: bool) -> f32 {
+        const P_LPS_0: f32 = 0.5;
+        const P_LPS_62: f32 = 0.01875;
+        let p_lps = P_LPS_0 * (P_LPS_62 / P_LPS_0).powf(self.state() as f32 / 63.0);
+        let p = if bin == self.mps() {
+            1.0 - p_lps
+        } else {
+            p_lps
+        };
+        -p.log2()
+    }
+
     fn state(self) -> usize {
         usize::from(self.0 >> 1)
     }

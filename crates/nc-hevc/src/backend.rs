@@ -172,6 +172,18 @@ impl CodecBackend for HevcBackend {
         LAMBDA_AT_QP12 * 2f32.powf((self.qp - 12) as f32 / 3.0)
     }
 
+    fn relative_quantizer(&self) -> f32 {
+        self.qp as f32 / QP_MAX as f32
+    }
+
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        if self.split_flag_present(node) {
+            self.contexts.split_cu_flag[self.split_ctx_inc(node)].bits(split)
+        } else {
+            0.0
+        }
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let p = self.predictors(block);
         self.current = Some(p);
@@ -240,11 +252,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn write_partition(&mut self, node: &Block, split: bool) {
-        // split_cu_flag is present only for nodes inside the picture and
-        // above the minimum size (§7.3.8.4); otherwise it is inferred.
-        let present =
-            node.log2_size > LOG2_MIN_CB as u8 && node.is_inside(self.info.width, self.info.height);
-        if present {
+        if self.split_flag_present(node) {
             let ctx_inc = self.split_ctx_inc(node);
             self.writer
                 .encode_bin(&mut self.contexts.split_cu_flag[ctx_inc], split);
@@ -552,6 +560,12 @@ impl HevcBackend {
                 .set_transform(tu.x, tu.y, 1 << tu.log2, self.next_tu, tu.luma.coded);
             self.next_tu += 1;
         }
+    }
+
+    /// `split_cu_flag` is present only for nodes inside the picture and
+    /// above the minimum size (§7.3.8.4); otherwise it is inferred.
+    fn split_flag_present(&self, node: &Block) -> bool {
+        node.log2_size > LOG2_MIN_CB as u8 && node.is_inside(self.info.width, self.info.height)
     }
 
     /// `ctxInc` of `split_cu_flag` (§9.3.4.2.2): one for each available
