@@ -52,6 +52,8 @@ const QINDEX_MIN: u32 = 1;
 const QINDEX_MAX: u32 = 255;
 /// Engine vectors are in quarter samples, AV1's in eighths.
 const AV1_MV_PER_ENGINE_MV: i32 = 2;
+/// Highest list position NEARMV can name (`RefMvIdx` 1 + two `drl_mode` bits).
+const MAX_NEAR_INDEX: usize = 3;
 /// Lagrange multiplier per squared quantiser step, in squared-error units
 /// per bit: H.264's 0.85 · 2^((QP − 12) / 3) expressed in terms of the step
 /// size (0.85 · 2^(−8/3) ≈ 0.135). AV1's 8-bit `ac_q` is 8× the step in
@@ -68,8 +70,8 @@ const KEY_FRAME_STEP_SCALE: f64 = 0.24;
 enum InterMode {
     /// List position 0.
     Nearest,
-    /// List position 1.
-    Near,
+    /// List position 1, 2 or 3 (`RefMvIdx`: 1 + the `drl_mode` run).
+    Near(usize),
     /// The global (zero) vector.
     Global,
     /// A coded difference from list position 0.
@@ -134,6 +136,8 @@ nc_encoder::param_group! {
             "biased skip on low-energy blocks: drop the residual if pct% of the skip distortion is below the coded RD cost (SVT lpd1_blk_skip_luma_rd); lower skips more",
         skip_bias_energy: 0.0625, [0.0, 1.0],
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
+        near_count: 3.0, [0.0, 3.0],
+            "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
     }
 }
 
@@ -222,9 +226,14 @@ impl CodecBackend for Av1Backend {
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let stack = self.stack_for(block);
-        // NEARESTMV and NEARMV denote list positions 0 and 1 (the global
-        // vector, zero, where the list is shorter; the engine adds zero itself).
-        for index in 0..stack.count.min(2) {
+        // NEARESTMV denotes list position 0 and NEARMV positions 1..=3 (SVT's
+        // light-PD1 `near_count`; AV1 allows three through `drl_mode`). Where
+        // the list is shorter they are the global vector, zero, which the
+        // engine adds itself. Offering positions 2 and 3 as well as 1:
+        // quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12 (fast check)
+        // +35.5% → +35.0% (bodycam −1.6, dashcam −1.3 points).
+        let near_count = (self.params.near_count as usize).min(MAX_NEAR_INDEX);
+        for index in 0..stack.count.min(1 + near_count) {
             out.push(to_engine_mv(stack.mvs[index]));
         }
     }
@@ -357,7 +366,7 @@ impl CodecBackend for Av1Backend {
                 info.mv = mv;
                 info.mode = match mode {
                     InterMode::Nearest => BlockMode::Nearest,
-                    InterMode::Near => BlockMode::Near,
+                    InterMode::Near(_) => BlockMode::Near,
                     InterMode::Global => BlockMode::Global,
                     InterMode::New => BlockMode::New,
                 };
@@ -742,14 +751,21 @@ impl Av1Backend {
                 );
             }
         }
-        // drl_mode: always the first eligible list entry (RefMvIdx 0 for
-        // NEWMV, 1 for NEARMV), so every coded drl_mode is 0.
+        // drl_mode (AV1 §5.11.25): NEWMV always predicts from RefMvIdx 0, so
+        // its one possible drl_mode is 0; NEARMV codes the run up to its index.
         match mode {
             InterMode::New if stack.count > 1 => {
                 w.write_bool(false, &mut cdfs.drl[stack.drl_context(0)]);
             }
-            InterMode::Near if stack.count > 2 => {
-                w.write_bool(false, &mut cdfs.drl[stack.drl_context(1)]);
+            InterMode::Near(index) => {
+                for idx in 1..=2 {
+                    if stack.count > idx + 1 {
+                        w.write_bool(index > idx, &mut cdfs.drl[stack.drl_context(idx)]);
+                        if index == idx {
+                            break;
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -868,8 +884,11 @@ const SINGLE_REF_SYMBOLS_FOR_LAST: [usize; 3] = [0, 2, 3];
 fn inter_mode_for(stack: &MvStack, mv: Av1Mv) -> InterMode {
     if mv == stack.vector(0) {
         InterMode::Nearest
-    } else if mv == stack.vector(1) {
-        InterMode::Near
+    } else if let Some(index) = (1..=MAX_NEAR_INDEX)
+        .filter(|&i| i == 1 || i < stack.count)
+        .find(|&i| mv == stack.vector(i))
+    {
+        InterMode::Near(index)
     } else if mv == Av1Mv::ZERO {
         InterMode::Global
     } else {
@@ -895,7 +914,17 @@ fn inter_mode_bits(cdfs: &CdfContext, stack: &MvStack, mv: Av1Mv) -> f32 {
             }
             bits + cdfs.mv.bits(mv, stack.vector(0))
         }
-        InterMode::Near if stack.count > 2 => bits + cdfs.drl[stack.drl_context(1)].bits(0),
+        InterMode::Near(index) => {
+            for idx in 1..=2 {
+                if stack.count > idx + 1 {
+                    bits += cdfs.drl[stack.drl_context(idx)].bits(usize::from(index > idx));
+                    if index == idx {
+                        break;
+                    }
+                }
+            }
+            bits
+        }
         _ => bits,
     }
 }

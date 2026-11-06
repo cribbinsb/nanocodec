@@ -2,7 +2,9 @@
 the main results DB, from our encoder's own reconstruction (bit-exact with
 the decoders, checked by the conformance suite), quick clips, 10 s IP.
 
-usage: python3 -I fastbd.py CODEC ANCHOR BINARY [ENV=VAL ...]
+usage: python3 -I fastbd.py CODEC ANCHOR BINARY [ENV=VAL | name=value ...]
+  ENV=VAL with an upper-case name sets an environment variable; a lower-case
+  dotted name=value is passed as `--param name=value` (see `nanocodec params`).
   e.g. fastbd.py av1 svtav1-m12 targets/av1/release/nanocodec NC_FOO=1
 """
 import json, os, sqlite3, subprocess, sys, tempfile
@@ -14,7 +16,9 @@ from nceval.metrics import psnr
 from nceval.yuv import YuvFormat
 
 codec, anchor, binary = sys.argv[1:4]
-env = dict(os.environ, **dict(a.split("=", 1) for a in sys.argv[4:]))
+settings = [a.split("=", 1) for a in sys.argv[4:]]
+env = dict(os.environ, **{k: v for k, v in settings if k.isupper()})
+param_args = [x for k, v in settings if not k.isupper() for x in ("--param", f"{k}={v}")]
 SUFFIX = {"h264": ".264", "hevc": ".hevc", "av1": ".ivf"}
 QUANTIZERS = {"h264": [22, 26, 30, 34, 38, 42, 46], "hevc": [22, 26, 30, 34, 38, 42, 46],
               "av1": [40, 65, 90, 115, 140, 165, 190, 215, 240]}
@@ -34,7 +38,7 @@ def run(args):
     subprocess.run([binary, "encode", "--codec", codec, "--input", yuv, "--width", str(c["width"]),
                     "--height", str(c["height"]), "--fps", str(c["fps"]), "--qp", str(qp),
                     "--frames", str(c["frames"]), "--intra-period", str(ip), "--output", str(out),
-                    "--recon", str(rec)], check=True, env=env, capture_output=True)
+                    "--recon", str(rec), *param_args], check=True, env=env, capture_output=True)
     kbps = out.stat().st_size * 8 / 1000 / (c["frames"] / c["fps"])
     q = psnr(Path(yuv), rec, YuvFormat(c["width"], c["height"])).summary["psnr_yuv"]
     out.unlink(); rec.unlink()
