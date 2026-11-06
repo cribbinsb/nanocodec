@@ -1,6 +1,6 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
-Last updated 2026-11-07 early, at branch tip `c7f19fd`.
+Last updated 2026-11-06 late (round 6 in progress), on top of `10b177a`.
 
 ## Where things are
 
@@ -21,6 +21,59 @@ Last updated 2026-11-07 early, at branch tip `c7f19fd`.
 - **CDEF:** strength chosen SVT level-9 style, SIMD in nc-dsp; the loop-filter agent owns `cdef.rs`. No deblocking (as SVT does at M11+); no loop restoration.
 - **Entropy:** adaptive CDFs (`cdf.rs`, commit `c60b990`) with frame-end update. `primary_ref_frame` = LAST on inter frames; key frames start from the default tables.
 - **Key frames:** quantiser step × 0.24 (SVT fixed-QP rule).
+
+## Round 6 (in progress) — state for whoever picks this up
+
+**Settings under test** (all registered params whose defaults keep the old behaviour,
+bit-exact; conformant with them on: dav1d + aomdec for AV1, HM + ffmpeg for HEVC):
+
+| Param | Default | What it does | Status |
+|---|---|---|---|
+| `decision.subpel_move_bias_nonzero` | 1.1 | sub-pel step margin when the centre is not the zero vector; SVT biases only moves off (0,0), so 1.0 | **AV1 winner in screen**; HEVC/H.264 screen pending; then full-length confirm |
+| `planner.intra_plan` (+ `intra_bias`, `intra_min_log2`) | 0 | key frames planned by source variance (VLPD0-style, uncapped) instead of the fixed size | AV1 screen mixed (static −25, pan +8, crowd +5); needs full length |
+| `decision.base_period`, `decision.base_lambda_scale`, `decision.lambda_scale` | 4, 1.0, 1.0 | every 4th frame gets a lower decision/planner λ (SVT pseudo-layer cadence) | AV1: neutral at 0.8/0.6, dropped for AV1 |
+| `decision.new_rate_scale` | 1.0 | NEW's mode+MV bits scaled in the ranking | AV1: worse (0.5 +0.4/+1.0, 0.25 worse), dropped |
+| `av1.chroma_delta_q` | 0 | DeltaQUDc/UAc chroma offset | coarser hurts; −16 gains PSNR-YUV 3.9 but loses VMAF-NEG 3.3: kept 0 |
+| `av1.skip_bias_pct_base` | 60 | `skip_bias_pct` on every 4th frame | 75/90 ±0.2: kept 60 |
+
+**AV1 screen** (`FASTBD_FRAMES=150`, vs svtav1-m12, PSNR-YUV / VMAF-NEG; approximate vs
+full-clip anchors, compare rows only): base +17.7 / +6.0; subpel_nonzero=1.0 +14.7 / +5.2;
+intra_plan=1 +16.5 / +4.2; base_lambda_scale 0.8 +17.5 / +6.1, 0.6 +17.6 / +6.3;
+new_rate_scale 0.5 +18.1 / +7.0.
+
+**Findings this round:**
+- **Bodycam PSNR BD is a narrow high-quality overlap.** SVT's 4 points span only 45.4–47.2 dB
+  where we need ~2× the rate; VMAF-NEG is only +17%. Quality decays over the GOP: SVT holds
+  ~47.1 dB on P frames, we fall from 51 to ~45.2 dB at the same bytes (the stream analyser:
+  gap 0.2 dB in frames 1–10 → 2.7 dB in 201–299). Low-light: the gap grows with rate
+  (0.2 dB at 128 kbps → 1.4 dB at 950 kbps).
+- **Not structural differences** (checked against `docs/reference/svt-av1-m12-rtc.md`):
+  high-precision MVs (SVT only ≤480p; the quick clips are 720p), interpolation filter (both
+  REGULAR fixed), deblocking (both off), KF quantiser (both ×0.24), P-frame QP (flat, both).
+- **NEW vectors, block by block** (bodycam, both streams at matched size, every 4x4 unit
+  predicted with each encoder's vector on the *same* reference; script
+  `~/nanocodec-data/work/av1diag/newcmp/newcmp.py`; note aom-inspect's `motionVectors` are
+  (col, row)): where SVT chose NEW and we did not (we chose NEAREST 61%, NEAR 24%), SVT's vector
+  predicts better: MSE 15.1 vs 18.1 (frames 150–169), 1.34 vs 1.62 (frames 5–24); 82% of
+  those units differ by 1/8–1 sample. Where we chose NEW ours is better. So the gap is NEW
+  candidate quality at sub-sample level, not NEW's price — hence the subpel-bias test, which
+  wins in the screen.
+- SVT gives every 4th frame +75% bytes (low-light) at the same q; a lower λ there
+  (`decision.base_lambda_scale`) does not reproduce the gain.
+
+**Next steps:**
+1. Screen HEVC and H.264 on the same settings (`~/nanocodec-data/work/av1diag/screen.sh
+   CODEC ANCHOR`; anchors svtav1-m12 / openh264-baseline), then full-length fastbd on the
+   winners; adopt per codec only if PSNR-YUV and VMAF-NEG both hold (per-codec default
+   otherwise); instruction cost; official sweep; land.
+2. Keyframes: SVT's are mostly 32x32/64x64 with intra modes, 13–16% larger and +0.8–1.4 dB;
+   ours are DC-only. The richer AV1 intra set (SVT I-frame set + CfL) is the AV1-only item.
+3. **The code for all of the above is NOT on `phase0-harness`.** It is committed on branch
+   `av1-round6-wip` (one commit on top of the docs commit). It builds, and the conformance spot
+   checks above pass, but `cargo test`, clippy and a bit-exact check of the defaults against the
+   tip have not been run. Do those, then rebase it onto `phase0-harness` and land it. The params
+   are documented in `crates/nc-encoder/src/params.rs` and `crates/nc-av1/src/backend.rs`.
+4. The HEVC/H.264 screen was stopped at the session end before any result (step 1 is still open).
 
 ## Numbers
 
