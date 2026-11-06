@@ -26,11 +26,12 @@
 //! units, so its per-sample distortion cap `λ >> 10` is our λ/8.
 
 use nc_analysis::MotionAnalysis;
+use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::Picture;
 use nc_dsp::Dsp;
 
 use crate::backend::CodecBackend;
-use crate::decision::residual_variance;
+use crate::decision::{is_static, residual_variance};
 use crate::encoder::search_vector;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -76,6 +77,8 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub source: &'a Picture,
     pub reference: &'a Picture,
     pub motion: Option<&'a MotionAnalysis>,
+    /// Static map (`None` on the first inter frame).
+    pub pre: Option<&'a PreAnalysis>,
     /// Coded picture size.
     pub width: usize,
     pub height: usize,
@@ -105,6 +108,14 @@ impl<B: CodecBackend> Planner<'_, B> {
         let may_be_leaf = inside && node.log2_size <= limits.max_log2;
         let lambda = self.backend.lambda();
 
+        // A static node is never split: splitting only spends partition and
+        // mode bits on blocks that will all be skipped (`decision::static_skip`).
+        if may_be_leaf && self.pre.is_some_and(|pre| is_static(pre, &node)) {
+            return (
+                self.distortion(&node) + lambda * self.backend.partition_bits(&node, false),
+                Partition::Leaf,
+            );
+        }
         let leaf_cost = may_be_leaf
             .then(|| self.distortion(&node) + lambda * self.backend.partition_bits(&node, false));
         if !can_split {

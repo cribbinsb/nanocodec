@@ -6,13 +6,14 @@
 //! walk the partition, decide each leaf's mode, and keep the reconstruction
 //! as the next frame's reference.
 
+use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{Analyzer, MotionAnalysis};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{ConfigError, EncoderConfig};
-use crate::decision::choose_inter_mode;
+use crate::decision::{choose_inter_mode, static_skip};
 use crate::mv::Mv;
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
@@ -185,9 +186,11 @@ impl<B: CodecBackend> Encoder<B> {
         // analyzer is moved out of `self` for the frame so its results can
         // be borrowed while the partition walk mutates the encoder.
         let mut analyzer = self.analyzer.take();
-        let motion = analyzer
-            .as_mut()
-            .and_then(|a| a.analyze(source).motion.as_ref());
+        let analysis = analyzer.as_mut().map(|a| a.analyze(source));
+        let motion = analysis.and_then(|a| a.motion.as_ref());
+        // Static detection compares with the previous source frame, so it
+        // means nothing on the first frame.
+        let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.padding.take();
@@ -198,7 +201,7 @@ impl<B: CodecBackend> Encoder<B> {
             }
             None => source,
         };
-        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion });
+        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
 
         self.backend.begin_frame(&plan);
         let sb_log2 = self.backend.superblock_log2();
@@ -220,6 +223,7 @@ impl<B: CodecBackend> Encoder<B> {
                         source: coded_source,
                         reference: &self.reference,
                         motion: frame.motion,
+                        pre: frame.pre,
                         width: self.coded_width,
                         height: self.coded_height,
                     }
@@ -280,8 +284,22 @@ impl<B: CodecBackend> Encoder<B> {
             }
             return;
         }
-        let (mode, reference) = match inter {
-            None => (PredictionMode::IntraDc, None),
+        let (mode, skip_residual, reference) = match inter {
+            None => (PredictionMode::IntraDc, false, None),
+            Some(frame)
+                if frame.pre.is_some_and(|pre| {
+                    static_skip(
+                        &self.dsp,
+                        &self.backend,
+                        pre,
+                        &node,
+                        source,
+                        &self.reference,
+                    )
+                }) =>
+            {
+                (PredictionMode::Inter(Mv::ZERO), true, Some(&self.reference))
+            }
             Some(frame) => {
                 let search_mv = search_vector(frame.motion, &node);
                 let choice = choose_inter_mode(
@@ -292,12 +310,15 @@ impl<B: CodecBackend> Encoder<B> {
                     &self.reference,
                     search_mv,
                 );
-                (choice.mode, Some(&self.reference))
+                (choice.mode, false, Some(&self.reference))
             }
         };
         self.backend.encode_block(
             &node,
-            &BlockDecision { mode },
+            &BlockDecision {
+                mode,
+                skip_residual,
+            },
             source,
             reference,
             &mut self.recon,
@@ -311,6 +332,9 @@ struct FrameInputs<'a> {
     /// Motion search against the previous source frame (`None` without an
     /// analyzer or on the first frame).
     motion: Option<&'a MotionAnalysis>,
+    /// Pre-analysis (static map) against the previous source frame; `None`
+    /// on the first frame or without an analyzer.
+    pre: Option<&'a PreAnalysis>,
 }
 
 /// The motion search's whole-sample vector for `block`: the field matching

@@ -67,6 +67,12 @@ pub enum PredictionMode {
 pub struct BlockDecision {
     /// Prediction mode.
     pub mode: PredictionMode,
+    /// Code no residual at all: the prediction is the reconstruction, and
+    /// the block uses the codec's skip signalling (AV1 `skip`, HEVC
+    /// `cu_skip_flag`/merge skip, H.264 `P_Skip` where the vector allows).
+    /// Set by the engine for static blocks whose prediction is already within
+    /// the noise floor (`decision::static_skip`).
+    pub skip_residual: bool,
 }
 
 /// A codec as seen by the engine.

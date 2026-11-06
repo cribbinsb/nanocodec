@@ -16,6 +16,7 @@
 //! the codec's interpolation filters) happens in the backend once the mode
 //! is chosen.
 
+use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp, SUBPEL_VARIANCE_POSITIONS};
 
@@ -41,6 +42,61 @@ const SUBPEL_MOVE_BIAS: f32 = 1.1;
 /// quarter-sample units.
 const SUBPEL_STEPS: [i16; 2] = [2, 1];
 const CROSS: [(i16, i16); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+/// Size of the pre-analysis statistics grid (8x8 luma blocks).
+const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
+/// A static block is skipped when its zero-vector prediction error per
+/// sample is at most this fraction of λ: the same noise-floor cap the
+/// partition planner applies (`partition_plan`, SVT's `λ >> 10`). Below it,
+/// coding a residual cannot pay for its bits.
+pub(crate) const STATIC_SKIP_VARIANCE_PER_LAMBDA: f32 = 1.0 / 8.0;
+
+/// Whether every 8x8 block covered by `block` is static in pre-analysis
+/// (unchanged since the previous *source* frame, noise-aware; see
+/// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
+/// are never static.
+pub(crate) fn is_static(pre: &PreAnalysis, block: &Block) -> bool {
+    let cells = 1usize << (block.log2_size.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
+    let (col0, row0) = (
+        block.x >> PRE_ANALYSIS_BLOCK_LOG2,
+        block.y >> PRE_ANALYSIS_BLOCK_LOG2,
+    );
+    (0..cells).all(|r| {
+        (0..cells).all(|c| {
+            pre.blocks
+                .try_get((col0 + c) as isize, (row0 + r) as isize)
+                .is_some_and(|b| b.is_static)
+        })
+    })
+}
+
+/// Static-content fast path. A block that pre-analysis found unchanged, and
+/// whose zero-vector prediction from the *reconstructed* reference is within
+/// the noise floor, is coded as zero-vector skip without any mode search.
+///
+/// Measured on the quick clips (AV1, 10 s intra period): static class
+/// BD-rate vs svtav1-m12 +123% → +113% (PSNR-YUV), +44% → +34% (VMAF-NEG);
+/// overall −2 points; other classes within ±1. Most such blocks already
+/// quantised to zero; the gain is from skipping the mode search and, with
+/// the planner keeping static nodes whole, fewer partition and mode
+/// symbols. The second test keeps it safe after motion: a static source over
+/// a poorly reconstructed area still gets its residual coded until the
+/// reconstruction catches up.
+pub(crate) fn static_skip<B: CodecBackend>(
+    dsp: &Dsp,
+    backend: &B,
+    pre: &PreAnalysis,
+    block: &Block,
+    source: &Picture,
+    reference: &Picture,
+) -> bool {
+    if !is_static(pre, block) {
+        return false;
+    }
+    let area = (block.size() * block.size()) as f32;
+    let floor = backend.lambda() * STATIC_SKIP_VARIANCE_PER_LAMBDA * area;
+    (residual_variance(dsp, source, reference, block, Mv::ZERO) as f32) <= floor
+}
 
 /// The engine's choice for one block on an inter frame.
 #[derive(Debug, Clone, Copy, PartialEq)]

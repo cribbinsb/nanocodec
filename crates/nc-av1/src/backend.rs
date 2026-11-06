@@ -295,7 +295,7 @@ impl CodecBackend for Av1Backend {
             Some((mv, reference)) => Prediction::Inter { reference, mv },
         };
         let residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
-            .map(|p| self.code_plane(block, p, &prediction, source, recon));
+            .map(|p| self.code_plane(block, p, &prediction, decision.skip_residual, source, recon));
         let skip = residuals.iter().all(|r| r.eob == 0);
 
         let (above, left) = self.neighbours(block);
@@ -480,6 +480,7 @@ impl Av1Backend {
         block: &Block,
         plane: PlaneIndex,
         prediction: &Prediction<'_>,
+        skip_residual: bool,
         source: &Picture,
         recon: &mut Picture,
     ) -> PlaneResidual {
@@ -516,6 +517,10 @@ impl Av1Backend {
                 );
             }
             (Prediction::IntraDc, None) => unreachable!("DC value computed above"),
+        }
+        if skip_residual {
+            self.scratch.levels[plane as usize][..coded_area].fill(0);
+            return PlaneResidual { tx, eob: 0 };
         }
         let src = source
             .plane(plane)
