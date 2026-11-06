@@ -392,20 +392,20 @@ pub fn transform_macroblock(
         return;
     }
     let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
-    if kind == ResidualKind::Inter8x8 {
-        for (b8, block) in out.luma_8x8.iter_mut().enumerate() {
-            if zero.luma_quadrants & (1 << b8) != 0 {
-                // Proven to quantise to zero (with 4x4 transforms): coded
-                // as zero, like proven-zero luma, without a transform.
-                *block = [0; 64];
-                continue;
-            }
-            let offset = (b8 / 2) * 8 * MB + (b8 % 2) * 8;
-            dsp.h264_forward_8x8(&luma_residual[offset..], MB, block);
-        }
+    let nonzero_8x8 = if kind == ResidualKind::Inter8x8 {
+        // Keep the proven-zero quadrants while dispatching the remaining
+        // transforms and quantisation together, once per macroblock.
+        dsp.h264_forward_quantize_mb(
+            &luma_residual,
+            MB,
+            zero.luma_quadrants,
+            luma_q,
+            &mut out.luma_8x8,
+        )
     } else {
         dsp.h264_forward_4x4(&luma_residual, MB, MB / 4, &mut out.luma);
-    }
+        [0; 4]
+    };
 
     out.cbp_luma = match kind {
         ResidualKind::Intra16x16 => {
@@ -428,13 +428,7 @@ pub fn transform_macroblock(
             eliminate_sparse_luma(&mut out.luma, &quantizers.elimination)
         }
         ResidualKind::Inter8x8 => {
-            let mut nonzero = [0u32; 4];
-            for (b8, block) in out.luma_8x8.iter_mut().enumerate() {
-                if zero.luma_quadrants & (1 << b8) == 0 {
-                    nonzero[b8] = dsp.h264_quantize_8x8(block, luma_q);
-                }
-            }
-            eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero, &quantizers.elimination)
+            eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero_8x8, &quantizers.elimination)
         }
         ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };

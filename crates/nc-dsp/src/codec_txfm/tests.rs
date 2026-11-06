@@ -507,3 +507,40 @@ fn h264_zero_sad_thresholds_are_safe() {
         }
     }
 }
+
+/// Fusion must preserve each level and count, including clearing reused
+/// output for every combination of skipped quadrants.
+#[test]
+fn h264_macroblock_quantisation_matches_separate_blocks() {
+    let reference = Dsp::with_isa(Isa::Scalar).unwrap();
+    let mut rng = Rng(0xfade_1234_beef_5678);
+    let stride = 23;
+    for amplitude in [0, 1, 255] {
+        let residual: Vec<i16> = (0..15 * stride + 16)
+            .map(|_| rng.next(amplitude) as i16)
+            .collect();
+        for qp in [0, 26, 51] {
+            for divisor in [3, 4, 6] {
+                let q = H264Quantizer::with_rounding_divisor(qp, divisor);
+                for zero_mask in 0..16 {
+                    let mut want = [[0; 64]; 4];
+                    let mut want_counts = [0; 4];
+                    for (i, block) in want.iter_mut().enumerate() {
+                        if zero_mask & (1 << i) == 0 {
+                            let start = (i / 2) * 8 * stride + (i % 2) * 8;
+                            reference.h264_forward_8x8(&residual[start..], stride, block);
+                            want_counts[i] = reference.h264_quantize_8x8(block, &q);
+                        }
+                    }
+                    for dsp in dsps() {
+                        let mut got = [[12345; 64]; 4];
+                        let counts = dsp
+                            .h264_forward_quantize_mb(&residual, stride, zero_mask, &q, &mut got);
+                        assert_eq!(got, want, "qp {qp} divisor {divisor} zero {zero_mask}");
+                        assert_eq!(counts, want_counts);
+                    }
+                }
+            }
+        }
+    }
+}

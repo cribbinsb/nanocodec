@@ -1443,6 +1443,27 @@ impl Dsp {
         unsafe { (self.codec_txfm.quantize)(coeffs, mf, offset, qbits, i32::MAX) }
     }
 
+    /// Transform and quantise the four raster-order 8x8 blocks of a 16x16
+    /// residual in one dispatch. A set bit in `zero_mask` skips that quadrant
+    /// and writes zero levels. Returns each block's non-zero level count.
+    ///
+    /// # Panics
+    ///
+    /// If `residual` does not cover 16x16 samples at `stride`.
+    pub fn h264_forward_quantize_mb(
+        &self,
+        residual: &[i16],
+        stride: usize,
+        zero_mask: u8,
+        q: &H264Quantizer,
+        out: &mut [[i32; 64]; 4],
+    ) -> [u32; 4] {
+        check_square_i16(16, residual.len(), stride);
+        // SAFETY: the complete macroblock is checked above, and dispatch
+        // selects kernels only for an available ISA.
+        unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
+    }
+
     /// H.264 scaling of 4x4 blocks (§8.5.12.1, flat weights), every
     /// position; Intra16x16 and chroma callers replace position 0 with the
     /// separately scaled DC.

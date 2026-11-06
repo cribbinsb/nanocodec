@@ -24,7 +24,7 @@
 
 use core::mem::MaybeUninit;
 
-use super::{DCT32, DST4, HevcQuantizer};
+use super::{DCT32, DST4, H264Quantizer, HevcQuantizer, QUANT_MF_8X8_POS};
 use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 
@@ -712,6 +712,39 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
     }
 }
 
+/// Four inter 8x8 blocks, retaining the caller's proven-zero shortcuts.
+/// Resolve the ISA and quantisation terms once per macroblock.
+///
+/// # Safety
+///
+/// Both lane types' ISAs must be available. `residual` covers a 16x16
+/// block at `stride`, and `T::LANES <= 8`.
+#[inline(always)]
+pub(crate) unsafe fn h264_forward_quantize_mb<T: I32Lanes, Q: I32Lanes>(
+    residual: &[i16],
+    stride: usize,
+    zero_mask: u8,
+    q: &H264Quantizer,
+    out: &mut [[i32; 64]; 4],
+) -> [u32; 4] {
+    let (qbits, offset) = q.forward_terms(1);
+    let mf = &QUANT_MF_8X8_POS[q.rem];
+    let mut counts = [0; 4];
+    for (i, block) in out.iter_mut().enumerate() {
+        if zero_mask & (1 << i) != 0 {
+            block.fill(0);
+            continue;
+        }
+        let start = (i / 2) * 8 * stride + (i % 2) * 8;
+        // SAFETY: the caller covers all four quadrants and both ISAs.
+        unsafe {
+            h264_forward_8x8::<T>(&residual[start..], stride, block);
+            counts[i] = quantize::<Q>(block, mf, offset, qbits, i32::MAX);
+        }
+    }
+    counts
+}
+
 // ------------------------------------------------------------ quantiser
 
 /// Dead-zone quantisation shared by HEVC and H.264 (`ScaleQuantizeFn`).
@@ -789,6 +822,7 @@ macro_rules! codec_txfm_kernels {
                 h264_inverse_4x4,
                 h264_hadamard_4x4,
                 h264_forward_8x8,
+                h264_forward_quantize_mb,
                 h264_inverse_8x8,
                 h264_dequantize,
                 quantize,
@@ -839,6 +873,18 @@ macro_rules! codec_txfm_kernels {
         unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i32; 64]) {
             // SAFETY: see the module docs.
             unsafe { g::h264_forward_8x8::<$v8>(residual, stride, out) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_forward_quantize_mb(
+            residual: &[i16],
+            stride: usize,
+            zero_mask: u8,
+            q: &$crate::codec_txfm::H264Quantizer,
+            out: &mut [[i32; 64]; 4],
+        ) -> [u32; 4] {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_forward_quantize_mb::<$v8, $v>(residual, stride, zero_mask, q, out) }
         }
 
         $(#[$attr])*

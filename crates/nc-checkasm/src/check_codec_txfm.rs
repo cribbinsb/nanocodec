@@ -152,6 +152,43 @@ fn blocks<const N: usize>(count: usize, mode: usize, rng: &mut Rng) -> Vec<[i32;
     flat.as_chunks::<N>().0.to_vec()
 }
 
+fn check_h264_mb(
+    candidate: &Dsp,
+    reference: &Dsp,
+    qp: u8,
+    mode: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let isa = candidate.isa();
+    let stride_mb = 16 + rng.below(MAX_EXTRA_STRIDE + 1);
+    let input_mb = residual(15 * stride_mb + 16, stride_mb, mode, rng);
+    let zero_mask = rng.below(16) as u8;
+    let q_mb = H264Quantizer::with_rounding_divisor(qp, 2 + rng.below(15) as u8);
+    let mut fused = [[99; 64]; 4];
+    let fused_counts =
+        candidate.h264_forward_quantize_mb(&input_mb, stride_mb, zero_mask, &q_mb, &mut fused);
+    let mut separate = [[0; 64]; 4];
+    let mut separate_counts = [0; 4];
+    for (i, block) in separate.iter_mut().enumerate() {
+        if zero_mask & (1 << i) == 0 {
+            let start = (i / 2) * 8 * stride_mb + (i % 2) * 8;
+            reference.h264_forward_8x8(&input_mb[start..], stride_mb, block);
+            separate_counts[i] = reference.h264_quantize_8x8(block, &q_mb);
+        }
+    }
+    record(
+        report,
+        isa,
+        fused == separate && fused_counts == separate_counts,
+        || {
+            format!(
+                "h264_forward_quantize_mb qp={qp} zero={zero_mask} mode={mode} stride={stride_mb}"
+            )
+        },
+    );
+}
+
 fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     let isa = candidate.isa();
     let mode = rng.below(4);
@@ -198,6 +235,7 @@ fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
     let qp = rng.below(52) as u8;
     let intra = rng.below(2) == 0;
     let q = H264Quantizer::new(qp, intra);
+    check_h264_mb(candidate, reference, qp, mode, rng, report);
     // Quantiser inputs within transform output range (|c| <= 2^15).
     let to_quantize = blocks::<16>(bw * bh, mode, rng);
     let dc: Vec<i32> = coefficients(if rng.below(2) == 0 { 4 } else { 16 }, mode, rng);

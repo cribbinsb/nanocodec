@@ -201,6 +201,8 @@ pub struct H264Quantizer {
     /// Forward rounding at 4x4-AC and DC/8x8 precision. Compute division
     /// once per QP, rather than at every quantisation and zero-SAD test.
     offsets: [i32; 2],
+    /// Conservative 4x4-AC and chroma-DC zero-SAD bounds, fixed per QP.
+    zero_sad_limits: [u32; 2],
 }
 
 impl H264Quantizer {
@@ -229,12 +231,21 @@ impl H264Quantizer {
             "H.264 rounding divisor {divisor}"
         );
         let qbits = 15 + u32::from(qp / 6);
+        let offsets = [
+            (1 << qbits) / i32::from(divisor),
+            (1 << (qbits + 1)) / i32::from(divisor),
+        ];
+        let mf = QUANT_MF_4X4[usize::from(qp % 6)];
+        let worst = mf[0].max(4 * mf[1]).max(2 * mf[2]);
+        let ac_limit = (1i64 << qbits) - i64::from(offsets[0]);
+        let dc_limit = (1i64 << (qbits + 1)) - i64::from(offsets[1]);
         Self {
             per: u32::from(qp / 6),
             rem: usize::from(qp % 6),
-            offsets: [
-                (1 << qbits) / i32::from(divisor),
-                (1 << (qbits + 1)) / i32::from(divisor),
+            offsets,
+            zero_sad_limits: [
+                ((ac_limit - 1) / i64::from(worst)) as u32,
+                ((dc_limit - 1) / i64::from(mf[0])) as u32,
             ],
         }
     }
@@ -249,14 +260,7 @@ impl H264Quantizer {
     /// class gives a bound that needs no transform at all.
     #[must_use]
     pub fn zero_sad_threshold_4x4(&self) -> u32 {
-        let (qbits, offset) = self.forward_terms(0);
-        let mf = QUANT_MF_4X4[self.rem];
-        // Classes: 0 = (even, even) weight 1, 1 = (odd, odd) weight 4,
-        // 2 = mixed weight 2.
-        let worst = (mf[0]).max(4 * mf[1]).max(2 * mf[2]);
-        let limit = (1i64 << qbits) - i64::from(offset);
-        // Strictly below: SAD * worst + offset < 2^qbits.
-        ((limit - 1) / i64::from(worst)) as u32
+        self.zero_sad_limits[0]
     }
 
     /// The largest SAD of an 8x8 chroma residual block (4:2:0) whose 2x2
@@ -265,10 +269,7 @@ impl H264Quantizer {
     /// the SAD of the whole 8x8 block (§8.5.11).
     #[must_use]
     pub fn zero_sad_threshold_chroma_dc(&self) -> u32 {
-        let (qbits, offset) = self.forward_terms(1);
-        let mf = QUANT_MF_4X4[self.rem][0];
-        let limit = (1i64 << qbits) - i64::from(offset);
-        ((limit - 1) / i64::from(mf)) as u32
+        self.zero_sad_limits[1]
     }
 
     /// `(qbits, offset)` of forward quantisation with `extra` more bits of
@@ -462,6 +463,14 @@ pub(crate) type H264Forward4Fn =
 pub(crate) type H264Blocks4Fn = unsafe fn(input: &[[i32; 16]], out: &mut [[i32; 16]]);
 /// Forward H.264 8x8 transform of a residual at `stride`.
 pub(crate) type H264Forward8Fn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32; 64]);
+/// Four 8x8 forward transforms and quantisation of one 16x16 macroblock.
+pub(crate) type H264ForwardQuantizeMbFn = unsafe fn(
+    residual: &[i16],
+    stride: usize,
+    zero_mask: u8,
+    q: &H264Quantizer,
+    out: &mut [[i32; 64]; 4],
+) -> [u32; 4];
 /// Inverse H.264 8x8 transform.
 pub(crate) type H264Inverse8Fn = unsafe fn(coeffs: &[i32; 64], out: &mut [i32; 64]);
 /// Dead-zone quantisation in place: `level = (|c| · mf[i % mf.len()] +
@@ -487,6 +496,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_inverse_4x4: H264Blocks4Fn,
     pub h264_hadamard_4x4: H264Blocks4Fn,
     pub h264_forward_8x8: H264Forward8Fn,
+    pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
     pub h264_inverse_8x8: H264Inverse8Fn,
     pub h264_dequantize: H264ScaleFn,
     /// Shared by the HEVC and H.264 quantisers.

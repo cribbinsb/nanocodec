@@ -363,6 +363,12 @@ fn bench_h264(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSi
         }),
     );
     let mut d8 = [0i32; 64];
+    let mut mb_levels = [[0; 64]; 4];
+    push(
+        "h264_forward_quantize_mb",
+        mb,
+        time(|| dsp.h264_forward_quantize_mb(&residual, 16, 0, &q, &mut mb_levels)[0]),
+    );
     dsp.h264_dequantize_8x8(&l8, &q, &mut d8);
     let mut o8 = [0i32; 64];
     push(
