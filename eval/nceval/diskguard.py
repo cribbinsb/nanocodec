@@ -41,6 +41,9 @@ def directory_bytes(root: Path) -> int:
 def check_disk(work: Path) -> None:
     """Raise DiskBudgetExceeded if writing more under `work` would break a limit."""
     work.mkdir(parents=True, exist_ok=True)
+    # An experiment with its own data root nested inside the main work
+    # directory still counts against the main budget.
+    work = _outermost_work_dir(work)
     free = shutil.disk_usage(work).free
     if free < MIN_FREE_BYTES:
         raise DiskBudgetExceeded(f"only {free / GIB:.0f} GiB free on {work} "
@@ -50,3 +53,11 @@ def check_disk(work: Path) -> None:
         raise DiskBudgetExceeded(f"{work} holds {used / GIB:.0f} GiB "
                                  f"(budget {WORK_BUDGET_BYTES / GIB:.0f} GiB); "
                                  f"prune stale results before sweeping")
+
+
+def _outermost_work_dir(work: Path) -> Path:
+    outermost = work.resolve()
+    for parent in outermost.parents:
+        if parent.name == "work":
+            outermost = parent
+    return outermost
