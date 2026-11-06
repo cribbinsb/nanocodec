@@ -250,3 +250,17 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   **Uncompiled/unmeasured, not landed.** Test independently from stats reuse
   to attribute instruction savings, then combined byte parity/conformance.
   Both changes default-exact; no new quality heuristic or parameter intended.
+
+### Residual reuse candidate and planner parameter gotcha
+
+- Isolated overnight-residual worktree/branch, base 2b66450: uncommitted,
+  uncompiled AV1 change computes prediction SSE from the already-calculated
+  i16 residual, avoiding a second load/subtract pass and unused residual sum.
+  Pure exact change; whether compiler vectorisation beats DSP variance needs
+  measurement. Patch saved as work/overnight/residual-sse.patch. All three
+  speed candidates must be independently costed before integration.
+- Planner gotcha: intra_bias description currently says higher keeps larger
+  parents, but formula multiplies parent cost, so **higher favours splitting**.
+  Default1000 unaffected. Correct the description, preserving semantics.
+  Future TRAIN intra-planning screens should include floor log2=4 and5,
+  rather than only unrestricted floor3 (which regressed crowd/bodycam).
