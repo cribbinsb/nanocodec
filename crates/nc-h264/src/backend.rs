@@ -57,6 +57,8 @@ nc_encoder::param_group! {
             "16x8/8x16/8x8 tried only above this 16x16 SATD/sample: higher is faster",
         subpel_skip_variance: 10.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
+        inter_rounding_divisor: 6.0, [2.0, 16.0],
+            "inter quantisation rounding is 1/N of a step (N rounded to integer): lower preserves more texture at greater rate",
         eliminate_luma_8x8: 4.0, [0.0, 10.0],
             "drop inter 8x8 luma blocks costing less (JM scale): higher drops more",
         eliminate_luma_mb: 6.0, [0.0, 16.0],
@@ -299,7 +301,11 @@ impl CodecBackend for H264Backend {
             params,
             base_qp: qp,
             qp,
-            quantizers: MbQuantizers::new(qp, tuning.elimination()),
+            quantizers: MbQuantizers::new(
+                qp,
+                tuning.elimination(),
+                tuning.inter_rounding_divisor.round() as u8,
+            ),
             slice: SliceKind::I,
             next_frame_num: 0,
             idr_pic_id: 0,
@@ -386,7 +392,11 @@ impl CodecBackend for H264Backend {
                 .saturating_sub(self.tuning.keyframe_qp_offset.round() as u8),
             FrameType::Inter => self.base_qp,
         };
-        self.quantizers = MbQuantizers::new(self.qp, self.tuning.elimination());
+        self.quantizers = MbQuantizers::new(
+            self.qp,
+            self.tuning.elimination(),
+            self.tuning.inter_rounding_divisor.round() as u8,
+        );
         let header = match plan.frame_type {
             FrameType::Key => {
                 write_nal_unit(

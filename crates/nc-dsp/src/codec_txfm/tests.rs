@@ -470,38 +470,40 @@ fn h264_8x8_multipliers_match_the_reference_encoder() {
 #[test]
 fn h264_zero_sad_thresholds_are_safe() {
     let mut rng = Rng(7);
-    for qp in 0..=51u8 {
-        let q = H264Quantizer::new(qp, false);
-        let limit = q.zero_sad_threshold_4x4();
-        assert!(qp < 20 || limit > 0, "threshold vacuous at qp {qp}");
-        for trial in 0..400 {
-            // Spend exactly `limit` absolute residual over a few positions.
-            let mut block = [0i32; 16];
-            let mut left = limit as i32;
-            while left > 0 {
-                let pos = (rng.next(1000).unsigned_abs() % 16) as usize;
-                let amount = (rng.next(255).abs() + 1).min(left);
-                let sign = if (trial + pos).is_multiple_of(2) {
-                    1
-                } else {
-                    -1
-                };
-                block[pos] = (block[pos] + sign * amount).clamp(-255, 255);
-                left -= amount;
+    for divisor in [2, 3, 4, 6, 16] {
+        for qp in 0..=51u8 {
+            let q = H264Quantizer::with_rounding_divisor(qp, divisor);
+            let limit = q.zero_sad_threshold_4x4();
+            assert!(qp < 20 || limit > 0, "threshold vacuous at qp {qp}");
+            for trial in 0..400 {
+                // Spend exactly `limit` absolute residual over a few positions.
+                let mut block = [0i32; 16];
+                let mut left = limit as i32;
+                while left > 0 {
+                    let pos = (rng.next(1000).unsigned_abs() % 16) as usize;
+                    let amount = (rng.next(255).abs() + 1).min(left);
+                    let sign = if (trial + pos).is_multiple_of(2) {
+                        1
+                    } else {
+                        -1
+                    };
+                    block[pos] = (block[pos] + sign * amount).clamp(-255, 255);
+                    left -= amount;
+                }
+                let coeffs = [h264_forward_4x4_ref(&block)];
+                for d in dsps() {
+                    let mut c = coeffs;
+                    d.h264_quantize_4x4(&mut c, &q);
+                    assert!(c[0].iter().all(|&v| v == 0), "qp {qp} block {block:?}");
+                }
             }
-            let coeffs = [h264_forward_4x4_ref(&block)];
+            // Chroma DC: the 2x2 Hadamard of four DCs summing to the bound.
+            let dc_limit = q.zero_sad_threshold_chroma_dc() as i32;
             for d in dsps() {
-                let mut c = coeffs;
-                d.h264_quantize_4x4(&mut c, &q);
-                assert!(c[0].iter().all(|&v| v == 0), "qp {qp} block {block:?}");
+                let mut dc = [dc_limit, 0, 0, 0];
+                d.h264_quantize_dc(&mut dc, &q);
+                assert_eq!(dc, [0; 4], "chroma dc qp {qp}");
             }
-        }
-        // Chroma DC: the 2x2 Hadamard of four DCs summing to the bound.
-        let dc_limit = q.zero_sad_threshold_chroma_dc() as i32;
-        for d in dsps() {
-            let mut dc = [dc_limit, 0, 0, 0];
-            d.h264_quantize_dc(&mut dc, &q);
-            assert_eq!(dc, [0; 4], "chroma dc qp {qp}");
         }
     }
 }

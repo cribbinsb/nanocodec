@@ -324,7 +324,7 @@ impl Residual {
 }
 
 /// The quantisers of one QP: luma and chroma (`QPc`), each with the intra
-/// (1/3) and inter (1/6) rounding offsets of the reference encoder.
+/// (1/3) and configurable inter (default 1/6) rounding offsets.
 #[derive(Debug, Clone, Copy)]
 pub struct MbQuantizers {
     luma: [H264Quantizer; 2],
@@ -334,14 +334,17 @@ pub struct MbQuantizers {
 
 impl MbQuantizers {
     /// Quantisers for luma QP `qp`, with sparse-residual elimination
-    /// thresholds `elimination`.
-    pub fn new(qp: u8, elimination: Elimination) -> Self {
+    /// thresholds `elimination` and inter rounding `1 / inter_rounding_divisor`.
+    pub fn new(qp: u8, elimination: Elimination, inter_rounding_divisor: u8) -> Self {
         let qpc = chroma_qp(qp);
         Self {
-            luma: [H264Quantizer::new(qp, true), H264Quantizer::new(qp, false)],
+            luma: [
+                H264Quantizer::new(qp, true),
+                H264Quantizer::with_rounding_divisor(qp, inter_rounding_divisor),
+            ],
             chroma: [
                 H264Quantizer::new(qpc, true),
-                H264Quantizer::new(qpc, false),
+                H264Quantizer::with_rounding_divisor(qpc, inter_rounding_divisor),
             ],
             elimination,
         }

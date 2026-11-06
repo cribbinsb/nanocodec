@@ -189,16 +189,18 @@ impl HevcQuantizer {
 }
 
 /// H.264 quantiser and scaling parameters for one QP and prediction type
-/// (rounding offset 1/3 of a step intra, 1/6 inter: the reference
-/// encoder's dead zones).
+/// (default rounding offset 1/3 of a step intra, 1/6 inter: the reference
+/// encoder's dead zones). [`Self::with_rounding_divisor`] allows tuning
+/// the dead zone while keeping the zero-SAD bounds consistent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct H264Quantizer {
     /// `qP / 6`.
     pub(crate) per: u32,
     /// `qP % 6`.
     pub(crate) rem: usize,
-    /// 3 for intra, 6 for inter.
-    pub(crate) rounding_divisor: i32,
+    /// Forward rounding at 4x4-AC and DC/8x8 precision. Compute division
+    /// once per QP, rather than at every quantisation and zero-SAD test.
+    offsets: [i32; 2],
 }
 
 impl H264Quantizer {
@@ -209,11 +211,31 @@ impl H264Quantizer {
     /// If `qp > 51`.
     #[must_use]
     pub fn new(qp: u8, intra: bool) -> Self {
+        Self::with_rounding_divisor(qp, if intra { 3 } else { 6 })
+    }
+
+    /// Parameters for `qp`, rounding forward quantisation by `1 / divisor`
+    /// of a step. A smaller divisor preserves more small coefficients.
+    /// The reference offsets use 3 for intra and 6 for inter.
+    ///
+    /// # Panics
+    ///
+    /// If `qp > 51` or `divisor` is outside 2..=16.
+    #[must_use]
+    pub fn with_rounding_divisor(qp: u8, divisor: u8) -> Self {
         assert!(qp <= 51, "H.264 qp {qp} out of range");
+        assert!(
+            (2..=16).contains(&divisor),
+            "H.264 rounding divisor {divisor}"
+        );
+        let qbits = 15 + u32::from(qp / 6);
         Self {
             per: u32::from(qp / 6),
             rem: usize::from(qp % 6),
-            rounding_divisor: if intra { 3 } else { 6 },
+            offsets: [
+                (1 << qbits) / i32::from(divisor),
+                (1 << (qbits + 1)) / i32::from(divisor),
+            ],
         }
     }
 
@@ -253,7 +275,7 @@ impl H264Quantizer {
     /// precision than 4x4 AC (1 for DC blocks, 1 for 8x8).
     pub(crate) fn forward_terms(&self, extra: u32) -> (u32, i32) {
         let qbits = 15 + self.per + extra;
-        (qbits, (1 << qbits) / self.rounding_divisor)
+        (qbits, self.offsets[extra as usize])
     }
 }
 
