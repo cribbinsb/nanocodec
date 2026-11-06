@@ -2,12 +2,13 @@
 //!
 //! Every HEVC DCT is a sub-matrix of the 32-point `transMatrix` (HEVC
 //! §8.6.4.2, equations 8-315..8-318): the N-point basis vector `k` is row
-//! `k * 32 / N` of the 32-point matrix, truncated to N entries. The inverse
-//! transform below is the normative one, computed as plain matrix products in
-//! exact integer arithmetic; it gives the same results as the butterflies
-//! decoders use. The forward transform is the encoder's choice; it uses the
-//! same matrix with the scaling of the HM reference encoder, which keeps its
-//! output in the range the quantiser expects.
+//! `k * 32 / N` of the 32-point matrix, truncated to N entries. Both
+//! directions are computed with the even/odd ("partial butterfly")
+//! decomposition in exact integer arithmetic, which equals the matrix
+//! product (unit-tested), so the inverse is the normative one. The forward
+//! transform is the encoder's choice; it uses the scaling of the HM
+//! reference encoder, which keeps its output in the range the quantiser
+//! expects.
 //!
 //! The matrix values are the specification's; they were taken from kvazaar's
 //! `kvz_g_dct_32` (BSD-3-Clause, see `THIRD_PARTY.md`).
@@ -72,6 +73,81 @@ fn basis(log2: u8, k: usize, n: usize) -> i32 {
     i32::from(DCT32[k << (MAX_LOG2 - log2)][n])
 }
 
+/// Half the largest transform: the size of the butterflies' scratch arrays.
+const HALF_MAX: usize = 1 << (MAX_LOG2 - 1);
+
+/// One-dimensional forward DCT of `x` (length `n`, a power of two from 4
+/// to 32) into `out`, by even/odd decomposition (the "partial butterfly"
+/// of the HM reference encoder). The `N`-point matrix has even rows equal
+/// to the `N/2`-point matrix applied to `x[i] + x[N−1−i]`, and odd rows
+/// that only need `x[i] − x[N−1−i]`, so each level halves the work.
+/// Products are exact, so the result equals the plain matrix product.
+fn forward_1d(x: &[i64], out: &mut [i64]) {
+    let n = x.len();
+    if n == 1 {
+        out[0] = x[0] * i64::from(DCT32[0][0]);
+        return;
+    }
+    let half = n / 2;
+    let log2 = n.trailing_zeros() as u8;
+    // Stack buffers: this runs once per row and column of every block.
+    let (mut even, mut odd, mut even_out) = ([0i64; HALF_MAX], [0i64; HALF_MAX], [0i64; HALF_MAX]);
+    for i in 0..half {
+        even[i] = x[i] + x[n - 1 - i];
+        odd[i] = x[i] - x[n - 1 - i];
+    }
+    forward_1d(&even[..half], &mut even_out[..half]);
+    for (j, &e) in even_out[..half].iter().enumerate() {
+        out[2 * j] = e;
+    }
+    for k in (1..n).step_by(2) {
+        out[k] = (0..half)
+            .map(|i| i64::from(basis(log2, k, i)) * odd[i])
+            .sum();
+    }
+}
+
+/// One-dimensional inverse DCT of coefficients `c` into `out`: the even
+/// coefficients through the half-size inverse give `E`, the odd ones `O`,
+/// and `out[i] = E[i] + O[i]`, `out[N−1−i] = E[i] − O[i]`.
+fn inverse_1d(c: &[i64], out: &mut [i64]) {
+    let n = c.len();
+    if n == 1 {
+        out[0] = c[0] * i64::from(DCT32[0][0]);
+        return;
+    }
+    let half = n / 2;
+    let log2 = n.trailing_zeros() as u8;
+    let (mut even_in, mut even) = ([0i64; HALF_MAX], [0i64; HALF_MAX]);
+    for j in 0..half {
+        even_in[j] = c[2 * j];
+    }
+    inverse_1d(&even_in[..half], &mut even[..half]);
+    for i in 0..half {
+        let odd: i64 = (1..n)
+            .step_by(2)
+            .filter(|&k| c[k] != 0)
+            .map(|k| i64::from(basis(log2, k, i)) * c[k])
+            .sum();
+        out[i] = even[i] + odd;
+        out[n - 1 - i] = even[i] - odd;
+    }
+}
+
+/// Largest basis coefficient magnitude (`transMatrix` entries are ≤ 90).
+const MAX_BASIS: u64 = 90;
+
+/// An upper bound on every coefficient magnitude [`forward`] can produce
+/// for a residual whose absolute values sum to `abs_sum`. Each pass sums
+/// at most `MAX_BASIS` times its input magnitudes and rounds (adding at
+/// most one per output); the second pass's share of the first pass's
+/// rounding, `MAX_BASIS · n / 2^(log2 + 6)`, is below 2.
+#[must_use]
+pub fn forward_bound(log2: u8, abs_sum: u64) -> u64 {
+    let shift = 2 * u32::from(log2) + BIT_DEPTH - 3;
+    ((MAX_BASIS * MAX_BASIS * abs_sum) >> shift) + 4
+}
+
 /// Forward 2-D DCT of a `2^log2`-square residual block (row-major), as in
 /// the HM encoder: rows first with shift `log2 + BitDepth − 9`, then
 /// columns with shift `log2 + 6`.
@@ -79,22 +155,25 @@ pub fn forward(log2: u8, residual: &[i16], coeffs: &mut [i32]) {
     let n = 1usize << log2;
     let shift1 = u32::from(log2) + BIT_DEPTH - 9;
     let shift2 = u32::from(log2) + 6;
-    let mut tmp = vec![0i32; n * n];
+    let mut tmp = vec![0i64; n * n];
+    let mut line = vec![0i64; n];
+    let mut out = vec![0i64; n];
     for y in 0..n {
-        let row = &residual[y * n..(y + 1) * n];
-        for k in 0..n {
-            let sum: i32 = row
-                .iter()
-                .enumerate()
-                .map(|(x, &r)| basis(log2, k, x) * i32::from(r))
-                .sum();
-            tmp[y * n + k] = round_shift(sum, shift1);
+        for (l, &r) in line.iter_mut().zip(&residual[y * n..(y + 1) * n]) {
+            *l = i64::from(r);
+        }
+        forward_1d(&line, &mut out);
+        for (k, &v) in out.iter().enumerate() {
+            tmp[y * n + k] = i64::from(round_shift_i64(v, shift1));
         }
     }
     for x in 0..n {
-        for k in 0..n {
-            let sum: i32 = (0..n).map(|y| basis(log2, k, y) * tmp[y * n + x]).sum();
-            coeffs[k * n + x] = round_shift(sum, shift2).clamp(COEFF_MIN, COEFF_MAX);
+        for (y, l) in line.iter_mut().enumerate() {
+            *l = tmp[y * n + x];
+        }
+        forward_1d(&line, &mut out);
+        for (k, &v) in out.iter().enumerate() {
+            coeffs[k * n + x] = round_shift_i64(v, shift2).clamp(COEFF_MIN, COEFF_MAX);
         }
     }
 }
@@ -103,29 +182,29 @@ pub fn forward(log2: u8, residual: &[i16], coeffs: &mut [i32]) {
 /// (row-major, `d[y * n + x]`), producing the residual.
 pub fn inverse(log2: u8, d: &[i32], residual: &mut [i32]) {
     let n = 1usize << log2;
+    let mut line = vec![0i64; n];
+    let mut out = vec![0i64; n];
     // Stage 1: each column (fixed x) is inverse transformed, then clipped.
     let mut g = vec![0i32; n * n];
     for x in 0..n {
-        for y in 0..n {
-            let sum: i64 = (0..n)
-                .map(|k| i64::from(basis(log2, k, y)) * i64::from(d[k * n + x]))
-                .sum();
-            g[y * n + x] = round_shift_i64(sum, INV_SHIFT_1).clamp(COEFF_MIN, COEFF_MAX);
+        for (k, l) in line.iter_mut().enumerate() {
+            *l = i64::from(d[k * n + x]);
+        }
+        inverse_1d(&line, &mut out);
+        for (y, &v) in out.iter().enumerate() {
+            g[y * n + x] = round_shift_i64(v, INV_SHIFT_1).clamp(COEFF_MIN, COEFF_MAX);
         }
     }
     // Stage 2: each row (fixed y).
     for y in 0..n {
-        for x in 0..n {
-            let sum: i64 = (0..n)
-                .map(|k| i64::from(basis(log2, k, x)) * i64::from(g[y * n + k]))
-                .sum();
-            residual[y * n + x] = round_shift_i64(sum, INV_SHIFT_2);
+        for (l, &v) in line.iter_mut().zip(&g[y * n..(y + 1) * n]) {
+            *l = i64::from(v);
+        }
+        inverse_1d(&line, &mut out);
+        for (r, &v) in residual[y * n..(y + 1) * n].iter_mut().zip(&out) {
+            *r = round_shift_i64(v, INV_SHIFT_2);
         }
     }
-}
-
-fn round_shift(value: i32, shift: u32) -> i32 {
-    (value + (1 << (shift - 1))) >> shift
 }
 
 fn round_shift_i64(value: i64, shift: u32) -> i32 {
@@ -141,6 +220,74 @@ mod tests {
         // HEVC §8.6.4.2: second row of the 8-point matrix.
         let row: Vec<i32> = (0..8).map(|n| basis(3, 1, n)).collect();
         assert_eq!(row, [89, 75, 50, 18, -18, -50, -75, -89]);
+    }
+
+    /// The plain matrix products the butterflies must reproduce exactly.
+    fn matrix_1d(log2: u8, x: &[i64], inverse: bool) -> Vec<i64> {
+        let n = x.len();
+        (0..n)
+            .map(|o| {
+                (0..n)
+                    .map(|i| {
+                        let b = if inverse {
+                            basis(log2, i, o)
+                        } else {
+                            basis(log2, o, i)
+                        };
+                        i64::from(b) * x[i]
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn butterflies_equal_the_matrix_product() {
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        for log2 in MIN_LOG2..=MAX_LOG2 {
+            let n = 1usize << log2;
+            for _ in 0..50 {
+                let x: Vec<i64> = (0..n)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed % 65536) as i64 - 32768
+                    })
+                    .collect();
+                let mut out = vec![0; n];
+                forward_1d(&x, &mut out);
+                assert_eq!(out, matrix_1d(log2, &x, false));
+                inverse_1d(&x, &mut out);
+                assert_eq!(out, matrix_1d(log2, &x, true));
+            }
+        }
+    }
+
+    #[test]
+    fn forward_bound_holds() {
+        let mut seed = 0xdead_beef_cafe_f00du64;
+        for log2 in MIN_LOG2..=MAX_LOG2 {
+            let n = 1usize << log2;
+            for amplitude in [1i16, 3, 20, 255] {
+                let residual: Vec<i16> = (0..n * n)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed % (2 * amplitude as u64 + 1)) as i16 - amplitude
+                    })
+                    .collect();
+                let abs_sum = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
+                let mut c = vec![0; n * n];
+                forward(log2, &residual, &mut c);
+                let max = c.iter().map(|v| u64::from(v.unsigned_abs())).max().unwrap();
+                assert!(
+                    max <= forward_bound(log2, abs_sum),
+                    "log2 {log2} amp {amplitude}"
+                );
+            }
+        }
     }
 
     #[test]

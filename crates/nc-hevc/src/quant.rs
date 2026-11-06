@@ -38,17 +38,33 @@ pub fn chroma_qp(luma_qp: i32) -> i32 {
     }
 }
 
-/// Quantise transform coefficients in place into levels.
-pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
+/// The largest coefficient magnitude that [`quantize`] maps to level 0.
+#[must_use]
+pub fn largest_zero_coefficient(qp: i32, log2: u8, intra: bool) -> u64 {
+    let (qbits, scale, offset) = quant_params(qp, log2, intra);
+    // Level 0 while c * scale + offset < 2^qbits.
+    (((1i64 << qbits) - offset - 1) / scale).max(0) as u64
+}
+
+/// `(qbits, scale, rounding offset)` of the forward quantiser.
+fn quant_params(qp: i32, log2: u8, intra: bool) -> (i32, i64, i64) {
     let transform_shift = TRANSFORM_RANGE - BIT_DEPTH - i32::from(log2);
     let qbits = QUANT_SHIFT + qp / 6 + transform_shift;
-    let scale = QUANT_SCALE[(qp % 6) as usize];
     let rounding = if intra {
         INTRA_ROUNDING_512THS
     } else {
         INTER_ROUNDING_512THS
     };
-    let offset = rounding << (qbits - 9);
+    (
+        qbits,
+        QUANT_SCALE[(qp % 6) as usize],
+        rounding << (qbits - 9),
+    )
+}
+
+/// Quantise transform coefficients in place into levels.
+pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
+    let (qbits, scale, offset) = quant_params(qp, log2, intra);
     for c in coeffs {
         let magnitude = (i64::from(c.unsigned_abs()) * scale + offset) >> qbits;
         let level = magnitude.min(i64::from(COEFF_MAX)) as i32;

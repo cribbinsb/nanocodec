@@ -31,10 +31,10 @@ use crate::headers::{
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
 use crate::predict::predict_dc;
-use crate::quant::{chroma_qp, dequantize, quantize};
+use crate::quant::{chroma_qp, dequantize, largest_zero_coefficient, quantize};
 use crate::residual::write_residual;
 use crate::scan::Scans;
-use crate::transform::{forward, inverse};
+use crate::transform::{forward, forward_bound, inverse};
 
 /// Largest leaf CU: the CTU.
 const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
@@ -486,8 +486,14 @@ impl HevcBackend {
             .map(|i| i16::from(src.row(y + i / n)[x + i % n]) - i16::from(pred[i]))
             .collect();
         let mut levels = vec![0i32; n * n];
-        forward(log2, &residual, &mut levels);
-        quantize(&mut levels, qp, log2, intra);
+        // Skip the transform when no coefficient could survive quantisation
+        // (a provable bound, so the output is identical; it saves most of
+        // the transform work on well-predicted inter blocks).
+        let abs_sum: u64 = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
+        if forward_bound(log2, abs_sum) > largest_zero_coefficient(qp, log2, intra) {
+            forward(log2, &residual, &mut levels);
+            quantize(&mut levels, qp, log2, intra);
+        }
         let coded = levels.iter().any(|&l| l != 0);
 
         let mut out = recon.plane_mut(plane).view_mut();
