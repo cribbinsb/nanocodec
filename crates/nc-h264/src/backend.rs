@@ -19,7 +19,7 @@ use nc_encoder::{
 use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
 use crate::macroblock::{
-    MbQuantizers, ResidualKind, choose_inter_transform, predict_inter, predict_intra_dc,
+    MbQuantizers, ResidualKind, choose_inter_transform, predict_inter, predict_intra,
     reconstruct_macroblock, transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, Neighbours};
@@ -210,12 +210,13 @@ impl CodecBackend for H264Backend {
         let (col, row) = Self::mb_index(block);
         let index = row * self.params.mb_cols + col;
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let mut intra_modes = None;
         let (pred, kind, mv) = match decision.mode {
-            PredictionMode::IntraDc => (
-                predict_intra_dc(recon, x, y),
-                ResidualKind::Intra16x16,
-                None,
-            ),
+            PredictionMode::IntraDc => {
+                let (pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
+                intra_modes = Some(modes);
+                (pred, ResidualKind::Intra16x16, None)
+            }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 (
@@ -232,7 +233,10 @@ impl CodecBackend for H264Backend {
         };
         let residual = transform_macroblock(&self.dsp, source, &pred, x, y, kind, &self.quantizers);
         let coded = match mv {
-            None => CodedMb::Intra16x16(&residual),
+            None => CodedMb::Intra16x16 {
+                modes: intra_modes.expect("intra macroblocks have modes"),
+                residual: &residual,
+            },
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             Some(mv) if mv == skip_mv(&nb) && residual.is_empty() => CodedMb::Skip(mv),
             Some(mv) => {

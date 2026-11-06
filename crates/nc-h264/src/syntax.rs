@@ -1,6 +1,6 @@
 //! Macroblock-layer syntax with CABAC (H.264 §7.3.4, §7.3.5) for the
-//! macroblock types coded so far: `I_16x16` with DC prediction (in I and P
-//! slices), `P_L0_16x16` (4x4 or 8x8 transform) and `P_Skip`; binarizations
+//! macroblock types coded so far: `I_16x16` with any prediction mode (in I
+//! and P slices), `P_L0_16x16` (4x4 or 8x8 transform) and `P_Skip`; binarizations
 //! §9.3.2, context indices §9.3.3.1.
 //!
 //! Every function also returns, or fills in, the [`MbInfo`] later
@@ -9,13 +9,13 @@
 use nc_encoder::Mv;
 
 use crate::cabac::{CabacEncoder, SliceKind};
-use crate::macroblock::{CBP_CHROMA_AC, CBP_CHROMA_NONE, Residual, ResidualKind, blocks_of_8x8};
+use crate::macroblock::{
+    CBP_CHROMA_AC, CBP_CHROMA_NONE, IntraModes, Residual, ResidualKind, blocks_of_8x8,
+};
 use crate::mbinfo::{MbInfo, MbKind, Neighbours};
+use crate::predict::ChromaMode;
 use crate::residual::{BlockCat, write_luma_8x8_block, write_residual_block};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
-
-/// `Intra16x16PredMode` DC (H.264 Table 8-4).
-const INTRA_16X16_DC: u32 = 2;
 
 /// ctxIdxOffset values (Table 9-34).
 const MB_TYPE_I_CTX: usize = 3; // mb_type, I slice
@@ -36,8 +36,13 @@ const MVD_SUFFIX_ORDER: u32 = 3;
 /// A macroblock ready to be written.
 #[derive(Debug)]
 pub enum CodedMb<'a> {
-    /// `I_16x16` with DC prediction.
-    Intra16x16(&'a Residual),
+    /// `I_16x16`: its prediction modes and residual.
+    Intra16x16 {
+        /// Luma and chroma prediction modes.
+        modes: IntraModes,
+        /// The residual.
+        residual: &'a Residual,
+    },
     /// `P_L0_16x16`: vector, its difference from the prediction, residual.
     Inter {
         /// The vector (kept for later macroblocks).
@@ -79,15 +84,18 @@ pub fn write_macroblock(
             mv,
             abs_mvd: [0; 2],
             transform_8x8: false,
+            chroma_pred_mode: ChromaMode::Dc,
         },
-        CodedMb::Intra16x16(res) => {
-            write_mb_type_intra16(cabac, slice, res, nb);
-            // intra_chroma_pred_mode = DC (0): ctxIdxInc counts neighbours with a
-            // non-DC chroma mode; all intra macroblocks use DC.
-            cabac.encode_decision(INTRA_CHROMA_PRED_MODE_CTX, false);
+        CodedMb::Intra16x16 {
+            modes,
+            residual: res,
+        } => {
+            write_mb_type_intra16(cabac, slice, res, modes.luma as u32, nb);
+            write_intra_chroma_pred_mode(cabac, modes.chroma, nb);
             // mb_qp_delta = 0; the previous macroblock's delta is 0 as well.
             cabac.encode_decision(MB_QP_DELTA_CTX, false);
             let mut info = new_info(MbKind::Intra16x16, Mv::ZERO, [0; 2], res);
+            info.chroma_pred_mode = modes.chroma;
             write_residual(cabac, res, nb, &mut info);
             info
         }
@@ -132,16 +140,18 @@ fn new_info(kind: MbKind, mv: Mv, abs_mvd: [u16; 2], res: &Residual) -> MbInfo {
         mv,
         abs_mvd,
         transform_8x8: false,
+        chroma_pred_mode: ChromaMode::Dc,
     }
 }
 
-/// `mb_type` of an `I_16x16` DC macroblock (Table 9-36). In I slices it uses
-/// ctxIdxOffset 3; in P slices it follows the prefix bin "1" and uses the
-/// suffix offset 17 (Table 9-39).
+/// `mb_type` of an `I_16x16` macroblock with `Intra16x16PredMode`
+/// `pred_mode` (Table 9-36). In I slices it uses ctxIdxOffset 3; in P slices
+/// it follows the prefix bin "1" and uses the suffix offset 17 (Table 9-39).
 fn write_mb_type_intra16(
     cabac: &mut CabacEncoder,
     slice: SliceKind,
     res: &Residual,
+    pred_mode: u32,
     nb: &Neighbours<'_>,
 ) {
     let chroma_nonzero = res.cbp_chroma != CBP_CHROMA_NONE;
@@ -166,8 +176,28 @@ fn write_mb_type_intra16(
         cabac.encode_decision(chroma_ac_ctx, res.cbp_chroma == CBP_CHROMA_AC);
     }
     // Intra16x16PredMode: two bins, most significant first.
-    cabac.encode_decision(pred_ctx[0], INTRA_16X16_DC & 2 != 0);
-    cabac.encode_decision(pred_ctx[1], INTRA_16X16_DC & 1 != 0);
+    cabac.encode_decision(pred_ctx[0], pred_mode & 2 != 0);
+    cabac.encode_decision(pred_ctx[1], pred_mode & 1 != 0);
+}
+
+/// `intra_chroma_pred_mode` (§9.3.2: truncated unary, cMax 3). Bin 0's
+/// ctxIdxInc counts available intra neighbours with a non-DC chroma mode
+/// (§9.3.3.1.1.8); bins 1 and 2 use ctxIdxInc 3.
+fn write_intra_chroma_pred_mode(cabac: &mut CabacEncoder, mode: ChromaMode, nb: &Neighbours<'_>) {
+    let cond = |n: Option<&MbInfo>| {
+        usize::from(n.is_some_and(|m| m.is_intra() && m.chroma_pred_mode != ChromaMode::Dc))
+    };
+    let value = mode as usize;
+    cabac.encode_decision(
+        INTRA_CHROMA_PRED_MODE_CTX + cond(nb.left) + cond(nb.above),
+        value > 0,
+    );
+    for bin in 1..3 {
+        if value < bin {
+            break;
+        }
+        cabac.encode_decision(INTRA_CHROMA_PRED_MODE_CTX + 3, value > bin);
+    }
 }
 
 /// `mvd_l0` of a 16x16 partition, both components (§9.3.2.3 UEG3, signed;

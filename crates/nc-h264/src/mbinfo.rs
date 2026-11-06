@@ -3,10 +3,12 @@
 
 use nc_encoder::Mv;
 
+use crate::predict::ChromaMode;
+
 /// How a macroblock was coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MbKind {
-    /// `I_16x16` with DC prediction.
+    /// `I_16x16`.
     Intra16x16,
     /// `P_L0_16x16`: one vector, reference index 0.
     Inter,
@@ -41,6 +43,8 @@ pub struct MbInfo {
     pub abs_mvd: [u16; 2],
     /// `transform_size_8x8_flag` (0 where it is not coded).
     pub transform_8x8: bool,
+    /// `intra_chroma_pred_mode` (DC for inter and skipped macroblocks).
+    pub chroma_pred_mode: ChromaMode,
 }
 
 impl MbInfo {

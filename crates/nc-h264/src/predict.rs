@@ -1,5 +1,5 @@
-//! Intra DC prediction (H.264 §8.3.3.3 luma `Intra_16x16` DC, §8.3.4.1–3
-//! chroma DC).
+//! Intra prediction: luma `Intra_16x16` (H.264 §8.3.3) and 4:2:0 chroma
+//! (§8.3.4), all four modes of each.
 //!
 //! Neighbours are reconstructed samples of the current picture. With a single
 //! slice and no constrained intra prediction, a neighbour is available
@@ -59,6 +59,156 @@ pub fn chroma_dc_8x8(recon: &PlaneView<'_>, x: usize, y: usize) -> [u8; 4] {
     out
 }
 
+/// `Intra16x16PredMode` (H.264 Table 8-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intra16x16Mode {
+    Vertical = 0,
+    Horizontal = 1,
+    Dc = 2,
+    Plane = 3,
+}
+
+/// `intra_chroma_pred_mode` (H.264 Table 7-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromaMode {
+    Dc = 0,
+    Horizontal = 1,
+    Vertical = 2,
+    Plane = 3,
+}
+
+/// Which neighbours of a block exist: above, left, above-left.
+#[derive(Debug, Clone, Copy)]
+pub struct Availability {
+    pub above: bool,
+    pub left: bool,
+    pub above_left: bool,
+}
+
+impl Availability {
+    /// Neighbours of the block at `(x, y)` (inside one slice: the picture).
+    pub fn at(x: usize, y: usize) -> Self {
+        Self {
+            above: y > 0,
+            left: x > 0,
+            above_left: x > 0 && y > 0,
+        }
+    }
+}
+
+impl Intra16x16Mode {
+    /// The modes usable with `avail` (§8.3.3: each mode needs the
+    /// neighbours it reads; DC works with none).
+    pub fn usable(avail: Availability) -> impl Iterator<Item = Self> {
+        [Self::Dc, Self::Vertical, Self::Horizontal, Self::Plane]
+            .into_iter()
+            .filter(move |m| match m {
+                Self::Dc => true,
+                Self::Vertical => avail.above,
+                Self::Horizontal => avail.left,
+                Self::Plane => avail.above && avail.left && avail.above_left,
+            })
+    }
+}
+
+impl ChromaMode {
+    /// The modes usable with `avail` (§8.3.4).
+    pub fn usable(avail: Availability) -> impl Iterator<Item = Self> {
+        [Self::Dc, Self::Horizontal, Self::Vertical, Self::Plane]
+            .into_iter()
+            .filter(move |m| match m {
+                Self::Dc => true,
+                Self::Vertical => avail.above,
+                Self::Horizontal => avail.left,
+                Self::Plane => avail.above && avail.left && avail.above_left,
+            })
+    }
+}
+
+/// Plane prediction of an `n` x `n` block (`n` = 16 luma, 8 chroma) from its
+/// neighbours: §8.3.3.4 (luma) and §8.3.4.4 (chroma, 4:2:0 `xCF = yCF = 0`).
+/// The gradients use the `n / 2` samples either side of the centre of the
+/// top row and left column; `scale` is 5 for luma and 34 for 8-wide chroma.
+fn plane(recon: &PlaneView<'_>, x: usize, y: usize, size: usize, out: &mut [u8]) {
+    let half = size / 2;
+    // p[i, -1] for i in -1..size and p[-1, j] for j in -1..size.
+    let top = |i: isize| i32::from(recon.row(y - 1)[(x as isize + i) as usize]);
+    let left = |j: isize| i32::from(recon.row((y as isize + j) as usize)[x - 1]);
+    // H' and V' of eqs. 8-117/8-118 (luma) and 8-140/8-141 (chroma).
+    let (mut grad_h, mut grad_v) = (0i32, 0i32);
+    for k in 0..half as isize {
+        let (far, near) = (half as isize + k, half as isize - 2 - k);
+        grad_h += (k as i32 + 1) * (top(far) - top(near));
+        grad_v += (k as i32 + 1) * (left(far) - left(near));
+    }
+    let scale = if size == 16 { 5 } else { 34 };
+    let last = size as isize - 1;
+    let base = 16 * (left(last) + top(last)); // a
+    let slope_x = (scale * grad_h + 32) >> 6; // b
+    let slope_y = (scale * grad_v + 32) >> 6; // c
+    let centre = half as i32 - 1;
+    for row in 0..size {
+        for col in 0..size {
+            let value =
+                (base + slope_x * (col as i32 - centre) + slope_y * (row as i32 - centre) + 16)
+                    >> 5;
+            out[row * size + col] = value.clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// Copy the row above (vertical) or the column left (horizontal) of an
+/// `n` x `n` block into `out`.
+fn directional(
+    recon: &PlaneView<'_>,
+    x: usize,
+    y: usize,
+    n: usize,
+    vertical: bool,
+    out: &mut [u8],
+) {
+    for j in 0..n {
+        for i in 0..n {
+            out[j * n + i] = if vertical {
+                recon.row(y - 1)[x + i]
+            } else {
+                recon.row(y + j)[x - 1]
+            };
+        }
+    }
+}
+
+/// `Intra_16x16` prediction of the macroblock at `(x, y)` in `mode`, which
+/// must be usable there.
+pub fn luma_16x16(recon: &PlaneView<'_>, x: usize, y: usize, mode: Intra16x16Mode) -> [u8; 256] {
+    let mut out = [0u8; 256];
+    match mode {
+        Intra16x16Mode::Dc => out = [luma_dc_16x16(recon, x, y); 256],
+        Intra16x16Mode::Vertical => directional(recon, x, y, 16, true, &mut out),
+        Intra16x16Mode::Horizontal => directional(recon, x, y, 16, false, &mut out),
+        Intra16x16Mode::Plane => plane(recon, x, y, 16, &mut out),
+    }
+    out
+}
+
+/// Chroma prediction of the 8x8 block at `(x, y)` (chroma samples) in
+/// `mode`, which must be usable there.
+pub fn chroma_8x8(recon: &PlaneView<'_>, x: usize, y: usize, mode: ChromaMode) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    match mode {
+        ChromaMode::Dc => {
+            let dc = chroma_dc_8x8(recon, x, y);
+            for (i, v) in out.iter_mut().enumerate() {
+                *v = dc[(i / 8 / 4) * 2 + (i % 8) / 4];
+            }
+        }
+        ChromaMode::Vertical => directional(recon, x, y, 8, true, &mut out),
+        ChromaMode::Horizontal => directional(recon, x, y, 8, false, &mut out),
+        ChromaMode::Plane => plane(recon, x, y, 8, &mut out),
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +255,35 @@ mod tests {
         assert_eq!(chroma_dc_8x8(&view, 8, 8), [60, 40, 80, 60]);
         // Top-left of the picture: only the left neighbour of the block below.
         assert_eq!(chroma_dc_8x8(&view, 0, 0), [128; 4]);
+    }
+
+    #[test]
+    fn plane_reproduces_a_linear_ramp() {
+        // A ramp of slope 2 across and 1 down is predicted exactly by the
+        // plane mode (its gradients are integral after the >> 6 scaling).
+        let ramp = |x: usize, y: usize| (20 + 2 * x + y) as u8;
+        let data = plane(48, 48, ramp);
+        let view = PlaneView::new(&data, 48, 48, 48).unwrap();
+        let pred = luma_16x16(&view, 16, 16, Intra16x16Mode::Plane);
+        for j in 0..16 {
+            for i in 0..16 {
+                let want = i32::from(ramp(16 + i, 16 + j));
+                assert!((i32::from(pred[j * 16 + i]) - want).abs() <= 1, "({i},{j})");
+            }
+        }
+    }
+
+    #[test]
+    fn directional_modes_copy_neighbours() {
+        let data = plane(32, 32, |x, y| (x * 3 + y * 7) as u8);
+        let view = PlaneView::new(&data, 32, 32, 32).unwrap();
+        let v = chroma_8x8(&view, 8, 8, ChromaMode::Vertical);
+        let h = chroma_8x8(&view, 8, 8, ChromaMode::Horizontal);
+        for j in 0..8 {
+            for i in 0..8 {
+                assert_eq!(v[j * 8 + i], data[7 * 32 + 8 + i]);
+                assert_eq!(h[j * 8 + i], data[(8 + j) * 32 + 7]);
+            }
+        }
     }
 }

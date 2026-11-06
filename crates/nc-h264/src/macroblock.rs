@@ -14,7 +14,7 @@ use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 use nc_encoder::Mv;
 
 use crate::mc::{predict_chroma_8x8, predict_luma_16x16};
-use crate::predict::{chroma_dc_8x8, luma_dc_16x16};
+use crate::predict::{Availability, ChromaMode, Intra16x16Mode, chroma_8x8, luma_16x16};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
 /// Luma macroblock size and its 4:2:0 chroma block size.
@@ -37,21 +37,71 @@ pub struct Prediction {
     pub chroma: [[u8; 64]; 2],
 }
 
-/// Intra DC prediction from the (unfiltered) reconstruction of the current
-/// picture (§8.3.3.3, §8.3.4).
-pub fn predict_intra_dc(recon: &Picture, x: usize, y: usize) -> Prediction {
-    let luma = luma_dc_16x16(&recon.plane(PlaneIndex::Y).view(), x, y);
-    let mut chroma = [[0u8; 64]; 2];
-    for (out, plane) in chroma.iter_mut().zip([PlaneIndex::U, PlaneIndex::V]) {
-        let dc = chroma_dc_8x8(&recon.plane(plane).view(), x / 2, y / 2);
-        for (i, v) in out.iter_mut().enumerate() {
-            *v = dc[(i / 8 / 4) * 2 + (i % 8) / 4];
-        }
-    }
-    Prediction {
-        luma: [luma; 256],
-        chroma,
-    }
+/// The intra modes chosen for an `I_16x16` macroblock.
+#[derive(Debug, Clone, Copy)]
+pub struct IntraModes {
+    pub luma: Intra16x16Mode,
+    pub chroma: ChromaMode,
+}
+
+/// Intra prediction of the macroblock at `(x, y)` from the (unfiltered)
+/// reconstruction of the current picture: the `Intra_16x16` mode and the
+/// chroma mode with the lowest SATD against the source, among those whose
+/// neighbours exist (§8.3.3, §8.3.4). Ties keep the earlier mode, DC first.
+pub fn predict_intra(
+    dsp: &Dsp,
+    source: &Picture,
+    recon: &Picture,
+    x: usize,
+    y: usize,
+) -> (Prediction, IntraModes) {
+    let avail = Availability::at(x, y);
+    let recon_y = recon.plane(PlaneIndex::Y).view();
+    let src_y = source
+        .plane(PlaneIndex::Y)
+        .region(x as isize, y as isize, MB, MB)
+        .expect("macroblock inside the picture");
+    let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
+    let (luma_mode, luma) = Intra16x16Mode::usable(avail)
+        .map(|mode| (mode, luma_16x16(&recon_y, x, y, mode)))
+        .min_by_key(|(_, pred)| {
+            let view = PlaneView::new(pred, MB, MB, MB).expect("prediction covers the macroblock");
+            dsp.satd(size_16, &src_y, &view)
+        })
+        .expect("DC is always usable");
+
+    let size_8 = BlockSize::new(MB_CHROMA, MB_CHROMA).expect("8x8 is a kernel size");
+    let (cx, cy) = (x / 2, y / 2);
+    let planes = [PlaneIndex::U, PlaneIndex::V];
+    let (chroma_mode, chroma) = ChromaMode::usable(avail)
+        .map(|mode| {
+            (
+                mode,
+                planes.map(|p| chroma_8x8(&recon.plane(p).view(), cx, cy, mode)),
+            )
+        })
+        .min_by_key(|(_, preds)| {
+            planes
+                .iter()
+                .zip(preds)
+                .map(|(&p, pred)| {
+                    let src = source
+                        .plane(p)
+                        .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
+                        .expect("macroblock inside the picture");
+                    let view = PlaneView::new(pred, MB_CHROMA, MB_CHROMA, MB_CHROMA)
+                        .expect("prediction covers the block");
+                    dsp.satd(size_8, &src, &view)
+                })
+                .sum::<u32>()
+        })
+        .expect("DC is always usable");
+
+    let modes = IntraModes {
+        luma: luma_mode,
+        chroma: chroma_mode,
+    };
+    (Prediction { luma, chroma }, modes)
 }
 
 /// Motion-compensated prediction from `reference` (§8.4.2.2).
