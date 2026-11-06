@@ -1,0 +1,64 @@
+"""Tuning must not hide unmeasurable clips or reuse anchors after a rebuild."""
+
+import argparse
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nceval import tune
+
+
+class TuningGuards(unittest.TestCase):
+    def test_missing_quality_overlap_rejects_whole_trial(self):
+        anchor = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], [60, 65, 70, 80])
+        disjoint = tune.Curve([100, 200, 400, 800], [41, 42, 43, 44], [81, 82, 83, 84])
+        for metric in ('psnr', 'vmaf_neg'):
+            with self.assertRaisesRegex(ValueError, 'bad_clip.*overlap'):
+                tune.bd_by_clip({'good_clip': anchor, 'bad_clip': disjoint},
+                                {'good_clip': anchor, 'bad_clip': anchor}, metric)
+
+    def test_rebuilding_same_binary_path_requires_new_study(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / 'nanocodec'
+            binary.write_bytes(b'build one')
+            args = argparse.Namespace(codec='h264', binary=str(binary), params='test.value',
+                                      study='guard-test', seed=1, trials=0, workers=1)
+            study = MagicMock()
+            study.trials = []
+            base = tune.Evaluation({}, 1.0)
+            with patch.object(tune, 'TUNING_DIR', root), \
+                 patch.object(tune, 'specs_of', return_value={'test.value': (1, 0, 2)}), \
+                 patch.object(tune, 'proxy_clips', return_value=[]), \
+                 patch.object(tune, 'evaluate', return_value=base) as evaluate, \
+                 patch.object(tune.optuna, 'create_study', return_value=study), \
+                 patch.object(tune, 'print_front'):
+                tune.search(args)
+                tune.search(args)  # same build: cached anchor is reused
+                self.assertEqual(evaluate.call_count, 1)
+                binary.write_bytes(b'build two')
+                with self.assertRaisesRegex(SystemExit, 'new --study'):
+                    tune.search(args)
+                self.assertEqual(evaluate.call_count, 1)
+
+    def test_legacy_anchor_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / 'nanocodec'
+            binary.write_bytes(b'build')
+            (root / 'legacy.anchor.json').write_text(json.dumps({'binary': str(binary)}))
+            args = argparse.Namespace(codec='h264', binary=str(binary), params='test.value',
+                                      study='legacy')
+            with patch.object(tune, 'TUNING_DIR', root), \
+                 patch.object(tune, 'specs_of', return_value={'test.value': (1, 0, 2)}), \
+                 patch.object(tune, 'proxy_clips', return_value=[]):
+                with self.assertRaisesRegex(SystemExit, 'new --study'):
+                    tune.search(args)
+
+
+if __name__ == '__main__':
+    unittest.main()

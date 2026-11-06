@@ -49,6 +49,7 @@ Usage (from eval/):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -62,6 +63,9 @@ import optuna
 from .bdrate import bd_rate
 from .codecs import Codec
 from .config import find_tool, load_paths
+from .conformance import check_stream
+from .diskguard import check_disk
+from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .metrics import psnr
 from .yuv import YuvFormat
 
@@ -175,9 +179,19 @@ class Curve:
     vmaf_neg: list[float]
 
 
+def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
+                  recon: Path | None, work: Path) -> None:
+    """Require two decoders to agree before using a quality or cost point."""
+    with tempfile.TemporaryDirectory(prefix="decode-", dir=work) as tmp:
+        gate = check_stream(stream, codec, clip.fmt, frames, Path(tmp), load_paths(), recon)
+        if not gate.passed:
+            raise RuntimeError(f"{clip.name}: conformance failed: {gate.reason}")
+
+
 def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   overrides: dict[str, float], work: Path) -> Curve:
     """Encode `clip` at every quantiser; PSNR-YUV and VMAF-NEG from our recon."""
+    check_disk(work)
     reference = clip.yuv if frames == clip.frames else trimmed_reference(clip, frames)
     curve = Curve([], [], [])
     for q in QUANTIZERS[codec]:
@@ -185,6 +199,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         recon = work / f"{clip.name}_q{q}.yuv"
         try:
             run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
+            verify_stream(stream, codec, clip, frames, recon, work)
             curve.kbps.append(stream.stat().st_size * 8 / 1000 / (frames / clip.fps))
             curve.psnr.append(psnr(reference, recon, clip.fmt).summary["psnr_yuv"])
             curve.vmaf_neg.append(vmaf_neg(reference, recon, clip.fmt))
@@ -203,6 +218,7 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
              *encode_command(binary, codec, clip, QUANTIZERS[codec][2], frames, overrides,
                              stream, None)])
+        verify_stream(stream, codec, clip, frames, None, work)
         for line in out.read_text().splitlines():
             if line.startswith(("summary:", "totals:")):
                 return int(line.split()[1])
@@ -250,7 +266,11 @@ def bd_by_clip(test: dict[str, Curve], anchor: dict[str, Curve],
     for name, a in anchor.items():
         t = test[name]
         r = bd_rate(a.kbps, getattr(a, metric), t.kbps, getattr(t, metric))
-        out[name] = r.bd_rate_percent if r.bd_rate_percent is not None else float("nan")
+        if r.bd_rate_percent is None:
+            # Silently excluding this clip would also weaken its class guard
+            # and could promote a trial with an unmeasured regression.
+            raise ValueError(f"{name}: cannot compare {metric}: insufficient quality overlap")
+        out[name] = r.bd_rate_percent
     return out
 
 
@@ -305,12 +325,27 @@ def search(args: argparse.Namespace) -> None:
     study_name = args.study or f"{codec.value}-{int(time.time())}"
 
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
+    # A path is not a build identity: rebuilding it must never reuse an old
+    # anchor or mix old trials with new ones. Include the measurement protocol
+    # and input identities too, so a resumed study remains comparable.
+    identity = {
+        "binary": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "codec": codec.value,
+        "params": names,
+        "measurement": measurement_fingerprint(),
+        "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "clips": {c.name: clip_fingerprint(c) for c in proxy_clips()},
+    }
     if anchor_file.is_file():
         data = json.loads(anchor_file.read_text())
+        if data.get("identity") != identity:
+            raise SystemExit("study anchor does not match this binary, protocol or inputs; "
+                             "use a new --study name")
     else:
         base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor")
         data = {"curves": {k: v.__dict__ for k, v in base.curves.items()},
-                "p_instructions": base.p_instructions, "binary": str(binary), "params": names}
+                "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
+                "identity": identity}
         anchor_file.write_text(json.dumps(data, indent=1))
     anchor = {k: Curve(**v) for k, v in data["curves"].items()}
     base_instructions = data["p_instructions"]
