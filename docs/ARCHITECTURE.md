@@ -119,7 +119,8 @@ difference block.
 Everything computed from input pictures alone, per frame, by `Analyzer`:
 
 ```
-ingest      copy into padded internal frames (border = search reach + 64)
+ingest      fill the padded frame's border (callers write frames straight
+            into Analyzer::next_frame_mut; analyze() copies instead)
 pyramid     1/2, 1/4 luma (2x2 box means)
 pre         per 8x8: mean, variance, 8x8 + 4x4 SADs vs previous source
             (row kernels); chroma 4x4 SADs (whole frame); static flag;

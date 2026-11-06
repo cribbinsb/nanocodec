@@ -101,6 +101,16 @@ pub(crate) type SadScan16x16Fn =
 /// 16 16x16, 4 32x32 (row-major) and the 64x64 block.
 pub const GRID_BLOCKS: usize = 85;
 
+/// Which rows of each 8x8 block a grid update reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridRows {
+    /// Every row: exact SADs.
+    All = 0,
+    /// Rows 0, 2, 4, 6 only, doubled: about half the cost, an estimate (as
+    /// SVT-AV1's subsampled searches).
+    Even = 1,
+}
+
 /// Running bests of a grid update: SAD and tag per block (see
 /// [`GRID_BLOCKS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,15 +142,16 @@ pub(crate) type SadGridBestFn = unsafe fn(
     tag: u32,
 );
 
-/// The shared middle of every ISA's grid update: mask the 8x8 SADs and sum
+/// The shared middle of every ISA's grid update: scale (row subsampling)
+/// and mask the 8x8 SADs and sum
 /// them into 16x16, 32x32 and 64x64 SADs, in [`GridBest`] order. Each ISA
 /// then keeps the minimum with its own SIMD (`keep_min`): left to the
 /// compiler, that step cost as much as the SADs on the Orin.
 #[inline]
-pub(crate) fn grid_costs(grid: &[u32; 64], visible: &[u32; 64]) -> [u32; GRID_BLOCKS] {
+pub(crate) fn grid_costs(grid: &[u32; 64], visible: &[u32; 64], scale: u32) -> [u32; GRID_BLOCKS] {
     let mut cost = [0u32; GRID_BLOCKS];
     for ((c, &g), &v) in cost.iter_mut().zip(grid).zip(visible) {
-        *c = g & v;
+        *c = (g * scale) & v;
     }
     for r in 0..4 {
         for c in 0..4 {
@@ -167,7 +178,8 @@ pub(crate) struct PixelFns {
     pub sad_x4: [SadX4Fn; 5],
     pub sad_quads_8x8_row: SadQuads8x8RowFn,
     pub sad_scan_16x16_even_rows: SadScan16x16Fn,
-    pub sad_grid_best_64x64: SadGridBestFn,
+    /// Indexed by `GridRows` (every row, every other row).
+    pub sad_grid_best_64x64: [SadGridBestFn; 2],
     pub sad_quads_16x16: SadQuadsFn,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,

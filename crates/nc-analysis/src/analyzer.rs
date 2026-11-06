@@ -25,7 +25,8 @@ const LUMA_BORDER: usize = FINE_LIMIT as usize + SB;
 /// A stage of the pipeline, for optional timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// Copying the input into padded internal buffers.
+    /// Copying the input into padded internal buffers (unless it was
+    /// written there directly) and filling their borders.
     Ingest,
     /// Building the half/quarter resolution levels.
     Pyramid,
@@ -145,23 +146,41 @@ impl Analyzer {
     ) -> &FrameAnalysis {
         assert_eq!(
             (input.width(), input.height()),
-            (self.cur.width(), self.cur.height()),
+            (self.prev.width(), self.prev.height()),
             "frame size changed"
         );
+        timed(timer, Stage::Ingest, || {
+            for plane in PlaneIndex::ALL {
+                self.prev
+                    .plane_mut(plane)
+                    .view_mut()
+                    .copy_from(&input.plane(plane).view());
+            }
+        });
+        self.analyze_written_timed(timer)
+    }
+
+    /// The buffer the next frame can be written into directly (its visible
+    /// area), saving [`Analyzer::analyze`]'s copy; then call
+    /// [`Analyzer::analyze_written`]. Its border is the analyzer's business.
+    pub fn next_frame_mut(&mut self) -> &mut Picture {
+        // `prev` is the oldest buffer: it becomes `cur` at the next swap.
+        &mut self.prev
+    }
+
+    /// Analyse the frame written into [`Analyzer::next_frame_mut`].
+    pub fn analyze_written(&mut self) -> &FrameAnalysis {
+        self.analyze_written_timed(&mut NoTimer)
+    }
+
+    /// [`Analyzer::analyze_written`], reporting stage boundaries to `timer`.
+    pub fn analyze_written_timed(&mut self, timer: &mut impl StageTimer) -> &FrameAnalysis {
         std::mem::swap(&mut self.cur, &mut self.prev);
         std::mem::swap(&mut self.cur_pyramid, &mut self.prev_pyramid);
         let has_prev = self.frames_seen > 0;
         self.frames_seen += 1;
 
-        timed(timer, Stage::Ingest, || {
-            for plane in PlaneIndex::ALL {
-                self.cur
-                    .plane_mut(plane)
-                    .view_mut()
-                    .copy_from(&input.plane(plane).view());
-            }
-            self.cur.extend_borders();
-        });
+        timed(timer, Stage::Ingest, || self.cur.extend_borders());
         let (dsp, cur) = (&self.dsp, &self.cur);
         timed(timer, Stage::Pyramid, || {
             self.cur_pyramid.build(dsp, cur.plane(PlaneIndex::Y));
@@ -186,6 +205,7 @@ impl Analyzer {
                 pre: &pre,
                 last_hme: last_motion.map(|m| &m.hme),
                 last_32x32: last_motion.map(|m| &m.aggregated[1]),
+                last_16x16: last_motion.map(|m| &m.aggregated[0]),
                 last_global: last_motion.map_or(GlobalMotion::NONE, |m| m.global),
             };
             let mut effort = MotionEffort::default();

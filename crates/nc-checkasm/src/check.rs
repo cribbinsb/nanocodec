@@ -1,7 +1,7 @@
 //! Bit-exactness checks of every kernel of an ISA against the scalar reference.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GridBest, Isa, Moments};
+use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GridBest, GridRows, Isa, Moments};
 
 use crate::rng::Rng;
 
@@ -163,11 +163,14 @@ fn check_case(
                 u32::MAX
             }
         });
-        let (mut got, mut want) = (start, start);
-        candidate.sad_grid_best_64x64_at(&src_view, &ref_views[0], (0, 0), &visible, &mut got, 7);
-        reference.sad_grid_best_64x64_at(&src_view, &ref_views[0], (0, 0), &visible, &mut want, 7);
-        compare("sad_grid_best_64x64 sad", &got.sad, &want.sad);
-        compare("sad_grid_best_64x64 tag", &got.tag, &want.tag);
+        for rows in [GridRows::All, GridRows::Even] {
+            let (mut got, mut want) = (start, start);
+            let (s, r) = (&src_view, &ref_views[0]);
+            candidate.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut got, 7);
+            reference.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut want, 7);
+            compare("sad_grid_best_64x64 sad", &got.sad, &want.sad);
+            compare("sad_grid_best_64x64 tag", &got.tag, &want.tag);
+        }
     }
     if h == 8 {
         // A row of w / 8 blocks (1..=8).

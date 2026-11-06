@@ -22,9 +22,10 @@
 //!    this SB and the camera motion (see [`SEED_CANDIDATES`]). An 8x3
 //!    refinement at half resolution follows (HME level 1).
 //! 3. **Full-pel refinement** at full resolution over a tiny 8x3 window
-//!    around the HME result. One kernel call per position yields the SADs of
-//!    all 64 8x8 blocks of the SB; summing them gives every square block
-//!    from 8x8 to 64x64 (85 per SB), each of which keeps its own best vector.
+//!    around the HME result, plus a few predictor vectors (neighbouring SBs,
+//!    last frame; more for SBs with mixed motion). One kernel call per
+//!    position measures every square block from 8x8 to 64x64 (85 per SB, on
+//!    every other row) and keeps each block's own best vector.
 //!
 //! Per SB it also records the best SAD at each block size (`me_dist` in
 //! SVT) and the variance of its 8x8 SADs (`me_8x8_cost_variance`), which
@@ -35,7 +36,7 @@
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
 use nc_common::{Plane, PlaneView};
-use nc_dsp::{BlockSize, Dsp, GridBest};
+use nc_dsp::{BlockSize, Dsp, GridBest, GridRows};
 
 use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
@@ -72,6 +73,16 @@ const L1_ROW_POSITIONS: usize = 2 * L1_RANGE_X as usize;
 const L1_ROWS: usize = 2 * L1_RANGE_Y as usize + 1;
 /// SB edge at half resolution.
 const HALF_BLOCK: usize = SB / 2;
+/// An SB has mixed motion when its best single-vector SAD exceeds this
+/// multiple of the sum of its 8x8 blocks' own bests. Measured (60 frames):
+/// at 2, about 50 of 240 SBs per frame on crowd and 35 on bodycam qualify,
+/// for -2% and -0.5% final 8x8 SAD; pan and static CCTV, under 5 SBs.
+/// Provisional.
+const MIXED_MOTION_FACTOR: u32 = 2;
+/// Rows the full-pel grid reads (see `GridRows`): every other row, as SVT
+/// does for its subsampled searches. Measured on the Orin (5 clips): motion
+/// 26-29% faster; exact final 8x8 SAD of the chosen vectors 1-4% higher.
+const GRID_ROWS: GridRows = GridRows::Even;
 /// Full-pel window around the HME result: x in -4..=3, y in -1..=1 (SVT
 /// M12's 8x3, 24 positions).
 const FULL_PEL_X: std::ops::RangeInclusive<i16> = -4..=3;
@@ -202,6 +213,8 @@ pub struct MotionInputs<'a> {
     pub last_hme: Option<&'a Grid<Mv>>,
     /// Last frame's 32x32 field, if any (temporal full-pel candidates).
     pub last_32x32: Option<&'a AggregatedField>,
+    /// Last frame's 16x16 field, if any (candidates for mixed motion).
+    pub last_16x16: Option<&'a AggregatedField>,
     /// Last frame's camera motion (global seed; `GlobalMotion::NONE` if
     /// none).
     pub last_global: GlobalMotion,
@@ -229,6 +242,7 @@ pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -
             sb_col,
             sb_row,
             neighbours: fields.neighbour_vectors(sb_col, sb_row),
+            mixed: mixed_candidates(inputs.last_16x16, &fields, sb_col, sb_row),
             temporal: inputs.last_32x32.map_or([None; 4], |f| {
                 [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
                     f.blocks
@@ -352,6 +366,10 @@ struct SbSearchContext<'a, 'b> {
     neighbours: [Option<Mv>; 3],
     /// Last frame's 32x32 vectors of this SB.
     temporal: [Option<Mv>; 4],
+    /// Candidates for SBs with mixed motion: last frame's 16x16 vectors of
+    /// this SB and this frame's 32x32 vectors next to it (left SB's right
+    /// column, top SB's bottom row).
+    mixed: [Option<Mv>; 20],
 }
 
 impl SbSearchContext<'_, '_> {
@@ -422,6 +440,7 @@ impl SbSearchContext<'_, '_> {
             &self.full.reference,
             position,
             visible,
+            GRID_ROWS,
             &mut best.0,
             pack(mv),
         );
@@ -596,9 +615,52 @@ impl SbSearchContext<'_, '_> {
             self.evaluate(src, mv, &visible, &mut best);
             positions += 1;
         }
+        // Mixed motion (the SB's blocks match much better on their own than
+        // with one vector, e.g. a crowd): one position per further vector
+        // that blocks of this area had recently. Static and uniformly moving
+        // SBs never get here.
+        if best.0.sad[AT_64] > MIXED_MOTION_FACTOR * best.me_dist()[0].max(1) {
+            effort.mixed_sbs += 1;
+            let mut more = [Mv::ZERO; 20];
+            let mut extra = 0;
+            for mv in self.mixed.into_iter().flatten() {
+                let mv = mv.clamped(FINE_LIMIT);
+                let in_window = FULL_PEL_X.contains(&(mv.x - centre.x))
+                    && FULL_PEL_Y.contains(&(mv.y - centre.y));
+                if in_window || tried[..count].contains(&mv) || more[..extra].contains(&mv) {
+                    continue;
+                }
+                more[extra] = mv;
+                extra += 1;
+                self.evaluate(src, mv, &visible, &mut best);
+                positions += 1;
+            }
+        }
         effort.full_pel.add_block(positions);
         best
     }
+}
+
+/// Candidate vectors for an SB with mixed motion (see `SbSearchContext`).
+fn mixed_candidates(
+    last_16x16: Option<&AggregatedField>,
+    fields: &Fields,
+    sb_col: usize,
+    sb_row: usize,
+) -> [Option<Mv>; 20] {
+    let mut out = [None; 20];
+    if let Some(f) = last_16x16 {
+        for (i, slot) in out[..16].iter_mut().enumerate() {
+            let (c, r) = (4 * sb_col + i % 4, 4 * sb_row + i / 4);
+            *slot = f.blocks.try_get(c as isize, r as isize).map(|b| b.mv);
+        }
+    }
+    let (c, r) = (2 * sb_col as isize, 2 * sb_row as isize);
+    let neighbours = [(c - 1, r), (c - 1, r + 1), (c, r - 1), (c + 1, r - 1)];
+    for (slot, (nc, nr)) in out[16..].iter_mut().zip(neighbours) {
+        *slot = fields.agg[1].try_get(nc, nr).map(|b| b.mv);
+    }
+    out
 }
 
 /// Largest quarter-resolution vector component the HME may reach (128 luma

@@ -24,5 +24,5 @@ mod sample;
 pub use block::BlockSize;
 pub use cpu::Isa;
 pub use dispatch::Dsp;
-pub use pixel::{GRID_BLOCKS, GridBest};
+pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use sample::Moments;

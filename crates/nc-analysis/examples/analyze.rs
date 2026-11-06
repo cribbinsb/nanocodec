@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use nc_analysis::effort::MotionEffort;
 use nc_analysis::{Analyzer, FrameAnalysis, Stage, StageTimer};
-use nc_common::{Picture, yuv};
+use nc_common::yuv;
 use nc_dsp::Dsp;
 
 /// Accumulates wall time per stage.
@@ -101,21 +101,21 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
 fn run(args: &Args) -> Result<(), String> {
     let file = File::open(&args.path).map_err(|e| format!("{}: {e}", args.path))?;
     let mut reader = BufReader::new(file);
-    let mut picture = Picture::new(args.width, args.height, 0).map_err(|e| e.to_string())?;
     let dsp = Dsp::new();
     let mut analyzer = Analyzer::new(args.width, args.height, dsp).map_err(|e| e.to_string())?;
     let mut clock = WallClock::default();
     let mut effort = MotionEffort::default();
     let mut sad_8x8_total = 0.0;
     let mut frames = 0;
+    // Frames are read straight into the analyzer's buffer (no copy).
     while frames < args.frames
-        && yuv::read_frame(&mut reader, &mut picture).map_err(|e| e.to_string())?
+        && yuv::read_frame(&mut reader, analyzer.next_frame_mut()).map_err(|e| e.to_string())?
     {
         if frames == 1 {
             // Time only frames with motion analysis.
             clock.totals.clear();
         }
-        let analysis = analyzer.analyze_timed(&picture, &mut clock);
+        let analysis = analyzer.analyze_written_timed(&mut clock);
         if let Some(m) = &analysis.motion {
             effort.accumulate(&m.effort);
             sad_8x8_total += m.fine.cells().iter().map(|b| f64::from(b.sad)).sum::<f64>();
@@ -172,9 +172,10 @@ fn print_effort(effort: &MotionEffort, clock: &WallClock, timed_frames: f64) {
         per_frame(effort.hme_seeds)
     );
     println!(
-        "  full-pel   {:6.1} SBs/frame, {:6.1} 8x8-grid positions each",
+        "  full-pel   {:6.1} SBs/frame, {:6.1} 8x8-grid positions each, {:.1} mixed-motion SBs/frame",
         per_frame(effort.full_pel.blocks),
-        effort.full_pel.mean_positions()
+        effort.full_pel.mean_positions(),
+        per_frame(effort.mixed_sbs)
     );
     let total_sbs: u32 = effort.sb_paths.iter().sum();
     if let (Some(time), true) = (clock.totals.get(&Stage::Motion), total_sbs > 0) {

@@ -14,7 +14,7 @@ use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::block::BlockSize;
 use crate::cpu::Isa;
-use crate::pixel::{self, GridBest, PixelFns};
+use crate::pixel::{self, GridBest, GridRows, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or
@@ -304,7 +304,7 @@ impl Dsp {
     /// `best` (see [`GridBest`] for the block order): where a block's SAD
     /// is below its best, the best becomes that SAD and its tag `tag`.
     /// 8x8 blocks with `visible[i] == 0` count as SAD zero (pass `u32::MAX`
-    /// for blocks that count).
+    /// for blocks that count). `rows` selects exact or row-subsampled SADs.
     ///
     /// # Panics
     ///
@@ -316,6 +316,7 @@ impl Dsp {
         reference: &PlaneView<'_>,
         position: (usize, usize),
         visible: &[u32; 64],
+        rows: GridRows,
         best: &mut GridBest,
         tag: u32,
     ) {
@@ -324,7 +325,7 @@ impl Dsp {
         let rf = block_slice(size, reference, position);
         // SAFETY: as for `sad_at`.
         unsafe {
-            (self.pixel.sad_grid_best_64x64)(
+            (self.pixel.sad_grid_best_64x64[rows as usize])(
                 src.data(),
                 src.stride(),
                 rf,

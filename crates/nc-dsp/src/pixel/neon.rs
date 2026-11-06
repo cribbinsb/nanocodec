@@ -42,7 +42,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_scan_16x16_even_rows,
-        sad_grid_best_64x64,
+        sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
@@ -348,7 +348,7 @@ unsafe fn sad_scan_16x16_even_rows(
 /// pair sums with `vpadalq_u8`: u16 lanes 0..4 belong to the left 8x8 block,
 /// 4..8 to the right one (at most 8 * 510 per lane over a block row).
 #[target_feature(enable = "neon")]
-unsafe fn sad_grid_8x8_in_64x64(
+unsafe fn sad_grid_8x8_in_64x64<const STEP: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -357,7 +357,7 @@ unsafe fn sad_grid_8x8_in_64x64(
     let mut grid = [0u32; 64];
     for (block_row, out) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut acc = [vdupq_n_u16(0); 4];
-        for y in 8 * block_row..8 * block_row + 8 {
+        for y in (8 * block_row..8 * block_row + 8).step_by(STEP) {
             for (c, sums) in acc.iter_mut().enumerate() {
                 // SAFETY: bytes 16c..16c + 16 of row y are inside both 64x64
                 // blocks (kernel contract).
@@ -383,7 +383,7 @@ unsafe fn sad_grid_8x8_in_64x64(
 /// [`sad_grid_8x8_in_64x64`] summed into every block size and folded into
 /// `best`.
 #[target_feature(enable = "neon")]
-unsafe fn sad_grid_best_64x64(
+unsafe fn sad_grid_best_64x64<const STEP: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -393,8 +393,8 @@ unsafe fn sad_grid_best_64x64(
     tag: u32,
 ) {
     // SAFETY: the kernel contract covers both 64x64 blocks.
-    let grid = unsafe { sad_grid_8x8_in_64x64(src, src_stride, rf, ref_stride) };
-    keep_min(best, &super::grid_costs(&grid, visible), tag);
+    let grid = unsafe { sad_grid_8x8_in_64x64::<STEP>(src, src_stride, rf, ref_stride) };
+    keep_min(best, &super::grid_costs(&grid, visible, STEP as u32), tag);
 }
 
 /// Keep-minimum over a grid update, four blocks per step: `vminq_u32`, and

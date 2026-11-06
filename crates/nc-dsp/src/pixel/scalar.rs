@@ -19,7 +19,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_scan_16x16_even_rows,
-        sad_grid_best_64x64,
+        sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_quads_16x16: sad_quads::<8>,
         satd_4x4: satd_tiled::<4>,
         satd_8x8: satd_tiled::<8>,
@@ -79,7 +79,7 @@ fn sad_scan_16x16_even_rows(
     }
 }
 
-fn sad_grid_best_64x64(
+fn sad_grid_best_64x64<const STEP: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -88,8 +88,8 @@ fn sad_grid_best_64x64(
     best: &mut GridBest,
     tag: u32,
 ) {
-    let grid = sad_grid_8x8_in_64x64(src, src_stride, rf, ref_stride);
-    let cost = super::grid_costs(&grid, visible);
+    let grid = sad_grid_8x8_in_64x64::<STEP>(src, src_stride, rf, ref_stride);
+    let cost = super::grid_costs(&grid, visible, STEP as u32);
     keep_min(&mut best.sad, &mut best.tag, &cost, tag);
 }
 
@@ -105,16 +105,22 @@ pub(crate) fn keep_min(best_sad: &mut [u32], best_tag: &mut [u32], cost: &[u32],
     }
 }
 
-fn sad_grid_8x8_in_64x64(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 64] {
+/// The 8x8 SADs of a 64x64 block over every `STEP`-th row of each block.
+fn sad_grid_8x8_in_64x64<const STEP: usize>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [u32; 64] {
     let mut grid = [0u32; 64];
     for (i, result) in grid.iter_mut().enumerate() {
         let (x, y) = (8 * (i % 8), 8 * (i / 8));
         *result = sad::<8>(
             &src[y * src_stride + x..],
-            src_stride,
+            STEP * src_stride,
             &rf[y * ref_stride + x..],
-            ref_stride,
-            8,
+            STEP * ref_stride,
+            8 / STEP,
         );
     }
     grid

@@ -9,7 +9,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, GridBest, Isa, Moments};
+use nc_dsp::{BlockSize, Dsp, GridBest, GridRows, Isa, Moments};
 
 use crate::rng::Rng;
 
@@ -76,43 +76,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             record("sad", time(|| dsp.sad(size, &s, &refs[0])));
             record("sad_x4", time(|| dsp.sad_x4(size, &s, &refs)[0]));
             record("satd", time(|| dsp.satd(size, &s, &refs[0])));
-            if (w, h) == (8, 8) {
-                let mut out = [[0u32; 4]; 1];
-                record(
-                    "sad_quads",
-                    time(|| {
-                        dsp.sad_quads_8x8_row(&s, &refs[0], &mut out);
-                        out[0][0]
-                    }),
-                );
-            }
-            if (w, h) == (16, 16) {
-                record(
-                    "sad_quads",
-                    time(|| dsp.sad_quads_16x16_at(&s, &refs[0], (0, 0))[0]),
-                );
-                // One HME window row: 33 positions.
-                let wide = PlaneView::new(&rf, STRIDE, 16 + 32, 16).expect("plane covers scan");
-                let mut out = [0u32; 33];
-                record(
-                    "sad_scan_x33",
-                    time(|| {
-                        dsp.sad_scan_16x16_even_rows_at(&s, &wide, (0, 0), &mut out);
-                        out[0]
-                    }),
-                );
-            }
-            if (w, h) == (64, 64) {
-                let mut best = GridBest::default();
-                let visible = [u32::MAX; 64];
-                record(
-                    "sad_grid_best",
-                    time(|| {
-                        dsp.sad_grid_best_64x64_at(&s, &refs[0], (0, 0), &visible, &mut best, 1);
-                        best.sad[84]
-                    }),
-                );
-            }
+            bench_size_specific(&dsp, (w, h), &s, &refs, &rf, &mut record);
         }
         let eight = BlockSize::new(8, 8).expect("8x8 is valid");
         let block = PlaneView::new(&src, STRIDE, 8, 8).expect("plane covers block");
@@ -146,6 +110,55 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         });
     }
     results
+}
+
+/// Kernels that exist for one block size only.
+fn bench_size_specific(
+    dsp: &Dsp,
+    (w, h): (usize, usize),
+    s: &PlaneView<'_>,
+    refs: &[PlaneView<'_>; 4],
+    rf: &[u8],
+    record: &mut impl FnMut(&'static str, f64),
+) {
+    if (w, h) == (8, 8) {
+        let mut out = [[0u32; 4]; 1];
+        record(
+            "sad_quads",
+            time(|| {
+                dsp.sad_quads_8x8_row(s, &refs[0], &mut out);
+                out[0][0]
+            }),
+        );
+    }
+    if (w, h) == (16, 16) {
+        record(
+            "sad_quads",
+            time(|| dsp.sad_quads_16x16_at(s, &refs[0], (0, 0))[0]),
+        );
+        // One HME window row: 33 positions.
+        let wide = PlaneView::new(rf, STRIDE, 16 + 32, 16).expect("plane covers scan");
+        let mut out = [0u32; 33];
+        record(
+            "sad_scan_x33",
+            time(|| {
+                dsp.sad_scan_16x16_even_rows_at(s, &wide, (0, 0), &mut out);
+                out[0]
+            }),
+        );
+    }
+    if (w, h) == (64, 64) {
+        let mut best = GridBest::default();
+        let visible = [u32::MAX; 64];
+        record(
+            "sad_grid_best",
+            time(|| {
+                let rows = GridRows::All;
+                dsp.sad_grid_best_64x64_at(s, &refs[0], (0, 0), &visible, rows, &mut best, 1);
+                best.sad[84]
+            }),
+        );
+    }
 }
 
 /// Best-of-`REPEATS` nanoseconds per call of `f`.

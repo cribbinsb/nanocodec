@@ -48,6 +48,8 @@ pub struct MotionEffort {
     pub hme_level1: StageEffort,
     /// Full-pel window search.
     pub full_pel: StageEffort,
+    /// SBs with mixed motion that got the extra candidates.
+    pub mixed_sbs: u32,
 }
 
 impl MotionEffort {
@@ -69,5 +71,6 @@ impl MotionEffort {
             a.positions += b.positions;
         }
         self.hme_seeds += other.hme_seeds;
+        self.mixed_sbs += other.mixed_sbs;
     }
 }
