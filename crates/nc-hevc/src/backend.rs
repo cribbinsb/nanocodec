@@ -19,8 +19,8 @@
 
 use std::cell::RefCell;
 
-use nc_common::{BitWriter, Picture, PlaneIndex, nal};
-use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, nal};
+use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode,
@@ -523,16 +523,11 @@ impl HevcBackend {
             scaled,
             decoded,
         } = &mut *scratch;
-        for row in 0..n {
-            let src_row = &src.row(y + row)[x..x + n];
-            for ((r, &s), &p) in residual[row * n..(row + 1) * n]
-                .iter_mut()
-                .zip(src_row)
-                .zip(pred_row(row))
-            {
-                *r = i16::from(s) - i16::from(p);
-            }
-        }
+        let size = BlockSize::new(n, n).expect("transform sizes 4..32");
+        let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
+        let pred_block = PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
+        self.dsp
+            .residual(size, &src_block, &pred_block, &mut residual[..], n);
         let residual = &residual[..n * n];
         // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
         let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
@@ -541,15 +536,17 @@ impl HevcBackend {
         // Skip the transform when no coefficient could survive quantisation
         // (a provable bound, so the output is identical; it saves most of
         // the transform work on well-predicted inter blocks).
-        let abs_sum: u64 = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
-        if forward_bound(log2, abs_sum) > largest_zero_coefficient(qp, log2, intra) {
+        // (u32 sums vectorise; at most 1024 * 255 fits.)
+        let abs_sum: u32 = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
+        let coded = if forward_bound(log2, u64::from(abs_sum))
+            > largest_zero_coefficient(qp, log2, intra)
+        {
             self.dsp.hevc_forward(transform, residual, n, levels);
             coeffs[..n * n].copy_from_slice(levels);
-            self.dsp.hevc_quantize(levels, &quantizer);
+            self.dsp.hevc_quantize(levels, &quantizer) > 0
         } else {
-            levels.fill(0);
-        }
-        let coded = levels.iter().any(|&l| l != 0);
+            false
+        };
         // Parity adjustment never zeroes or creates a coded block, so an
         // all-zero block (most transformed inter blocks) skips it.
         if coded && SIGN_DATA_HIDING {

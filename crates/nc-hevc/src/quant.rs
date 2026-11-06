@@ -96,7 +96,19 @@ pub fn hide_signs(coeffs: &[i32], levels: &mut [i32], scan: &Scan, qp: i32, intr
     // Unquantised magnitude in quantisation steps.
     let value =
         |p: usize| (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 / (1i64 << qbits) as f64;
-    for span in scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0 {
+    let size = 1usize << scan.log2;
+    let spans = scan.positions.as_chunks::<SUB_BLOCK_COEFFS>().0;
+    for (span, &(xs, ys)) in spans.iter().zip(&scan.sub_blocks) {
+        // Most sub-blocks of a coded block are empty: test the 4x4 in raster
+        // order (four contiguous rows) before walking it in scan order.
+        let origin = 4 * ys * size + 4 * xs;
+        let empty = (0..4).all(|r| {
+            let row = origin + r * size;
+            levels[row..row + 4].iter().all(|&l| l == 0)
+        });
+        if empty {
+            continue;
+        }
         let nonzero = |n: &usize| levels[span[*n]] != 0;
         let (Some(first), Some(last)) = (
             (0..SUB_BLOCK_COEFFS).find(nonzero),
