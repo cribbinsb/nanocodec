@@ -353,20 +353,32 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    // Separable form of the standard's 2-D weights (eq. 8-266): a
+    // horizontal pass `(8 - dx)·A + dx·B` per row (at most 2040), then
+    // `((8 - dy)·top + dy·bottom + 32) >> 6` between consecutive rows. The
+    // products distribute exactly, so the result is identical, and each
+    // source row is filtered once instead of twice. Rows are sliced once per
+    // vector, so the loads need no further checks.
     let (dx, dy) = (frac_x as i16, frac_y as i16);
-    let [wa, wb, wc, wd] = [(8 - dx) * (8 - dy), dx * (8 - dy), (8 - dx) * dy, dx * dy];
-    let weights = [V::splat(wa), V::splat(wb), V::splat(wc), V::splat(wd)];
-    for r in 0..h {
-        let (top, bottom) = (&src[r * src_stride..], &src[(r + 1) * src_stride..]);
-        for c0 in (0..w).step_by(V::LANES) {
-            let sum = V::load_u8(&top[c0..])
-                .mul(weights[0])
-                .add(V::load_u8(&top[c0 + 1..]).mul(weights[1]))
-                .add(V::load_u8(&bottom[c0..]).mul(weights[2]))
-                .add(V::load_u8(&bottom[c0 + 1..]).mul(weights[3]));
-            sum.add(V::splat(32))
+    let (wx0, wx1) = (V::splat(8 - dx), V::splat(dx));
+    let (wy0, wy1) = (V::splat(8 - dy), V::splat(dy));
+    let horizontal = |row: &[u8]| {
+        V::load_u8(&row[..V::LANES])
+            .mul(wx0)
+            .add(V::load_u8(&row[1..]).mul(wx1))
+    };
+    let span = V::LANES + 1;
+    for c0 in (0..w).step_by(V::LANES) {
+        let mut top = horizontal(&src[c0..c0 + span]);
+        for r in 0..h {
+            let start = (r + 1) * src_stride + c0;
+            let bottom = horizontal(&src[start..start + span]);
+            top.mul(wy0)
+                .add(bottom.mul(wy1))
+                .add(V::splat(32))
                 .sra(6)
-                .store_u8_sat(&mut dst[r * dst_stride + c0..]);
+                .store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
+            top = bottom;
         }
     }
 }
