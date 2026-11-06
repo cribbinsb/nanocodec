@@ -278,3 +278,14 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   full VAL class regressions and both metrics still require inspection.
   Interrupted/failed studies leave the waiter stopped by its guard; resume
   study to 100 completed trials before running validation manually.
+
+### TRAIN trade-off selection refined before VAL
+
+- Near-neighbour trial25: TRAIN PSNR −8.31%, VMAF-NEG −14.08%, P x1.0204,
+  all class means improve. Trial24: −7.87/−14.11%, P x1.0293. These spend
+  some CPU for extra quality versus balanced trial12 (−5.59/−12.63%, x0.995).
+- Before any VAL run, validate-h264-study.py now fixes two TRAIN selection
+  rules: balanced minimises mean of the two BD metrics among feasible,
+  globally improving front points with P≤1.005; optional quality selects the
+  same objective with P≤1.05. Write one preset if they coincide, otherwise
+  `h264-overnight-balanced` and `h264-overnight-quality`. No adoption implied.
