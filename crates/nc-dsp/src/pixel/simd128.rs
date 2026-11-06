@@ -215,10 +215,63 @@ unsafe fn sad_quads_8x8_row(
     ref_stride: usize,
     out: &mut [[u32; 4]],
 ) {
-    for (i, quads) in out.iter_mut().enumerate() {
-        // SAFETY: block i lies inside the row in both slices (kernel contract).
-        *quads = unsafe { sad_quads_8x8(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride) };
+    let pairs = out.len() / 2;
+    let (batches, tail) = out.as_chunks_mut::<2>();
+    for (i, quads) in batches.iter_mut().enumerate() {
+        // SAFETY: two adjacent blocks cover 16 bytes of each row in
+        // both slices (kernel contract).
+        *quads =
+            unsafe { sad_quads_8x8_pair(&src[16 * i..], src_stride, &rf[16 * i..], ref_stride) };
     }
+    if let Some(last) = tail.first_mut() {
+        // SAFETY: the last 8x8 block is covered by both slices.
+        *last = unsafe {
+            sad_quads_8x8(
+                &src[16 * pairs..],
+                src_stride,
+                &rf[16 * pairs..],
+                ref_stride,
+            )
+        };
+    }
+}
+
+/// Two adjacent blocks: pair sums of 16 byte differences accumulate in
+/// u16 lanes, then four-column sums give each block's left/right quadrants.
+#[target_feature(enable = "simd128")]
+unsafe fn sad_quads_8x8_pair(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [[u32; 4]; 2] {
+    let mut halves = [u16x8_splat(0); 2];
+    for y in 0..8 {
+        // SAFETY: both 8x8 blocks cover a 16-byte row (caller contract).
+        let (a, b) = unsafe {
+            (
+                v128_load(src.as_ptr().add(y * src_stride).cast()),
+                v128_load(rf.as_ptr().add(y * ref_stride).cast()),
+            )
+        };
+        halves[y / 4] = u16x8_add(halves[y / 4], abs_diff_widened(a, b));
+    }
+    let top = u32x4_extadd_pairwise_u16x8(halves[0]);
+    let bottom = u32x4_extadd_pairwise_u16x8(halves[1]);
+    [
+        [
+            u32x4_extract_lane::<0>(top),
+            u32x4_extract_lane::<1>(top),
+            u32x4_extract_lane::<0>(bottom),
+            u32x4_extract_lane::<1>(bottom),
+        ],
+        [
+            u32x4_extract_lane::<2>(top),
+            u32x4_extract_lane::<3>(top),
+            u32x4_extract_lane::<2>(bottom),
+            u32x4_extract_lane::<3>(bottom),
+        ],
+    ]
 }
 
 /// Quadrant SADs of an 8x8 block. Each row's absolute differences, widened

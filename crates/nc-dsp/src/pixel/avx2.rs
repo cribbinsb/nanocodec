@@ -19,8 +19,10 @@ use core::arch::x86_64::{
     _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
     _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
     _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256, _mm256_loadu2_m128i,
-    _mm256_madd_epi16, _mm256_min_epu32, _mm256_sad_epu8, _mm256_set1_epi16, _mm256_set1_epi32,
-    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi16,
+    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu32,
+    _mm256_permute2x128_si256, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256,
+    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
     _mm256_zextsi128_si256,
 };
 
@@ -227,9 +229,47 @@ unsafe fn sad_quads_8x8_row(
     ref_stride: usize,
     out: &mut [[u32; 4]],
 ) {
-    for (i, quads) in out.iter_mut().enumerate() {
+    let groups = out.len() / 4;
+    let (batches, tail) = out.as_chunks_mut::<4>();
+    for (i, quads) in batches.iter_mut().enumerate() {
+        let mut halves = [_mm256_setzero_si256(); 2];
+        for (half, sum) in halves.iter_mut().enumerate() {
+            for row in 0..4 {
+                let y = 4 * half + row;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of
+                // every row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        _mm256_loadu_si256(src.as_ptr().add(32 * i + y * src_stride).cast()),
+                        _mm256_loadu_si256(rf.as_ptr().add(32 * i + y * ref_stride).cast()),
+                    )
+                };
+                let diff = _mm256_sub_epi8(_mm256_max_epu8(a, b), _mm256_min_epu8(a, b));
+                // Unsigned byte differences times signed ones give pair
+                // sums <=510; the next sum covers four columns <=1020.
+                let pairs = _mm256_maddubs_epi16(diff, _mm256_set1_epi8(1));
+                let quarters = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+                *sum = _mm256_add_epi32(*sum, quarters);
+            }
+        }
+        // Each half is [b0 left/right, b1 left/right | b2, b3].
+        // Interleave top/bottom into four [TL, TR, BL, BR] records.
+        let lo = _mm256_unpacklo_epi64(halves[0], halves[1]);
+        let hi = _mm256_unpackhi_epi64(halves[0], halves[1]);
+        let first = _mm256_permute2x128_si256::<0x20>(lo, hi);
+        let second = _mm256_permute2x128_si256::<0x31>(lo, hi);
+        // SAFETY: the four records contain 64 writable bytes. The two
+        // unaligned stores cover the first and last two records.
+        unsafe {
+            let dst = quads.as_mut_ptr();
+            _mm256_storeu_si256(dst.cast(), first);
+            _mm256_storeu_si256(dst.add(2).cast(), second);
+        }
+    }
+    for (i, quads) in tail.iter_mut().enumerate() {
+        let col = 8 * (4 * groups + i);
         // SAFETY: block i lies inside the row in both slices (kernel contract).
-        *quads = unsafe { sad_quads_8x8(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride) };
+        *quads = unsafe { sad_quads_8x8(&src[col..], src_stride, &rf[col..], ref_stride) };
     }
 }
 

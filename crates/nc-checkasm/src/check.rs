@@ -186,12 +186,14 @@ fn check_case(
         }
     }
     if h == 8 {
-        // A row of w / 8 blocks (1..=8).
-        let mut got = vec![[0u32; 4]; w / 8];
-        let mut want = got.clone();
-        candidate.sad_quads_8x8_row(&src_view, &ref_views[0], &mut got);
-        reference.sad_quads_8x8_row(&src_view, &ref_views[0], &mut want);
-        compare("sad_quads_8x8_row", got.as_flattened(), want.as_flattened());
+        // Every row length, including tails after a 2/4-block SIMD batch.
+        for count in 1..=w / 8 {
+            let mut got = vec![[0u32; 4]; count];
+            let mut want = got.clone();
+            candidate.sad_quads_8x8_row(&src_view, &ref_views[0], &mut got);
+            reference.sad_quads_8x8_row(&src_view, &ref_views[0], &mut want);
+            compare("sad_quads_8x8_row", got.as_flattened(), want.as_flattened());
+        }
     }
     if (w, h) == (16, 16) {
         compare(
