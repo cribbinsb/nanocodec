@@ -1,6 +1,6 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
-Last updated 2026-11-06 late night, at branch tip `ad1b23c`.
+Last updated 2026-11-07 early, at branch tip `c7f19fd`.
 
 ## Where things are
 
@@ -23,6 +23,15 @@ Last updated 2026-11-06 late night, at branch tip `ad1b23c`.
 - **Key frames:** quantiser step × 0.24 (SVT fixed-QP rule).
 
 ## Numbers
+
+**Official harness, tip `c7f19fd`** (quick suite, 10 s IP, all conformant), vs svtav1-m12:
+
+| Codec | Metric | Bodycam | Crowd | Low-light | Dashcam | Static | Overall |
+|---|---|---|---|---|---|---|---|
+| AV1 | PSNR-YUV | +110.1% | +0.2% | +26.5% | +4.5% | +18.4% | **+31.9%** |
+| AV1 | VMAF-NEG | +15.3% | −2.4% | +21.9% | −7.4% | −6.5% | **+4.2%** |
+| HEVC | PSNR-YUV | −11.3% | −10.7% | +14.2% | −10.0% | −20.4% | **−7.7%** |
+| HEVC | VMAF-NEG | +40.0% | +7.0% | +27.6% | +1.5% | −13.0% | **+12.6%** |
 
 **Official harness, tip `ad1b23c`** (quick suite, 10 s IP, flat P, all conformant), vs svtav1-m12:
 
@@ -68,6 +77,21 @@ re-sweep the tip with `nceval sweep` for official figures.
 on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
 
 ## Findings
+
+**Round 5 (2026-11-07):**
+- **NEW refinement was rate-blocked.** The SVT flow refined the search vector with
+  λ·mode-bits in the cost, so moving off a search vector equal to NEAREST paid a whole MV
+  difference. Refining on distortion alone (SVT's `svf` has no rate term; rate enters in the
+  ranking) → official AV1 +34.1% → +31.9%, HEVC −6.3% → −7.7% (PSNR-YUV vs SVT).
+- **ME → refinement chain for 64x64:** `search_vector` takes the analysis's per-size
+  aggregated full-pel vector (the best 64x64 position in the SVT-style window, open loop on
+  the source), and NEW is that vector refined on the reconstruction. Nothing missing there.
+- **Forcing larger blocks is not the lever:** `planner.distortion_cap_per_lambda` 0.06 /
+  0.03 (more 64x64) → fast check +41.8% / +58.3% (worse everywhere). Bodycam's 32x32 preference
+  reflects real prediction differences between the parent's single vector and its children's.
+- **HEVC beats SVT on PSNR but trails on VMAF-NEG** (bodycam +40%, low-light +28%). A metric
+  divergence that large suggests a perceptual filter/quantisation issue in HEVC (SAO/deblock
+  strength, deadzone on flat areas) rather than motion; for the HEVC owner.
 
 **Round 4 (2026-11-06 late night):**
 - **NEARMV at list positions 1..3** (`av1.near_count`, drl coding): +35.5% → +35.0% fast check.

@@ -108,7 +108,7 @@ intra and inter matrices).
 nc-hevc opts into the engine's SVT light-PD1 flow (`CodecBackend::luma_filter` =
 `HevcLuma`): candidates are ranked by the variance of the real 8-tap prediction, not the
 bilinear estimate. Fast check (`tools/dev/fastbd.py hevc svtav1-m12`, quick clips, 10 s IP,
-PSNR-YUV): **−3.0% → −4.9% vs svtav1-m12**; official harness at `ad1b23c`: **−6.3% PSNR-YUV, +13.3% VMAF-NEG** vs svtav1-m12 (bodycam VMAF-NEG +41%) (static −18.8%, crowd −7.8%, dashcam −5.5%,
+PSNR-YUV): **−3.0% → −4.9% vs svtav1-m12**; official harness at `ad1b23c`: −6.3% PSNR-YUV / +13.3% VMAF-NEG; at `c7f19fd` (engine NEW refinement on distortion only): **−7.7% PSNR-YUV, +12.6% VMAF-NEG** vs svtav1-m12. VMAF-NEG trails on bodycam (+40%) and low-light (+28%) while PSNR wins: worth checking SAO/deblock strength and the deadzone on flat areas (static −18.8%, crowd −7.8%, dashcam −5.5%,
 bodycam −7.4%, low-light +15.0%). Conformance: the full HEVC matrix plus bodycam and crowd
 (40 frames) bit-exact with HM and ffmpeg. Cost: the AV1 equivalent was +7.8 M
 instructions/frame on crowd 720p.
