@@ -1,6 +1,6 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
-Last updated 2026-11-06 evening, at branch tip `906b43f`.
+Last updated 2026-11-06 night, at branch tip `7424d66`.
 
 ## Where things are
 
@@ -24,6 +24,20 @@ Last updated 2026-11-06 evening, at branch tip `906b43f`.
 
 ## Numbers
 
+**Official harness, tip `7424d66`** (quick suite, 10 s IP, flat P; all streams conformant):
+
+| vs | Metric | Bodycam | Crowd | Low-light | Dashcam | Static | Overall |
+|---|---|---|---|---|---|---|---|
+| svtav1-m12 | PSNR-YUV | +121.8% | +1.2% | +25.8% | +8.6% | +17.8% | **+35.0%** |
+| svtav1-m12 | VMAF-NEG | +16.7% | −2.2% | +22.8% | −6.0% | −6.2% | **+5.0%** |
+| openh264-baseline | PSNR-YUV | −16.2% | −13.6% | −41.0% | −41.9% | (unreliable) | −28.1% |
+| openh264-baseline | VMAF-NEG | −55.0% | −34.1% | −52.7% | −44.1% | −47.4% | **−46.7%** |
+
+Same harness at `dfa13b4` (before the biased skip): vs svtav1-m12 PSNR +38.7%, VMAF-NEG
++8.0%; at `ac3cd9d` (start of these rounds): PSNR +32.6% with bodycam excluded as
+unreliable. XPSNR reads +83.5% vs SVT and is unreliable on the clean near-static clips
+(bodycam +267%, static +80%), as noted below.
+
 **Latest (tip `906b43f`)**, fast check (`tools/dev/fastbd.py av1 <anchor> <binary>`,
 quick clips, 10 s IP, PSNR-YUV BD from our verified reconstruction, qindex
 40..240). The fast check reads different rate points from the harness, so
@@ -43,6 +57,29 @@ re-sweep the tip with `nceval sweep` for official figures.
 on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
 
 ## Findings
+
+**Round 3 (2026-11-06 night):**
+- **Ranking with the wrong filter.** The engine ranked candidates by bilinear variance and
+  coded them with AV1's 8-tap filter. The SVT light-PD1 flow (`CodecBackend::luma_filter`,
+  engine `dfa13b4`: NEW refined on its own, then NEAREST/NEAR/NEW/zero ranked with the
+  real filter) took the fast-check mean from +48.7% to +39.8% vs SVT (bodycam −36 points);
+  the same flow ranked bilinearly was worse than before. +7.8 M instr/frame. HEVC with
+  `HevcLuma` measured −3.0% → −4.9% vs SVT on the fast check (not enabled; nc-hevc's call).
+- **Coding tiny residuals makes the picture worse.** Instrumented on bodycam: 16% of coded
+  64x64 luma blocks *increased* the error. A residual of mean ~0.2–0.5 per sample gets a
+  level-1 DC/low-frequency correction that rounds to scattered +1 samples. The quantiser
+  and transforms are fine (round-trip probes never increase error); it is integer
+  rounding. Hence the biased skip (`av1.skip_bias_*`, SVT `lpd1_blk_skip_luma_rd`).
+  Unconditional 75% bias: static −36 points but low-light +29, crowd +12. Gated to
+  prediction error < λ/16 per sample at 60%: mean −4.3, nothing worse than +3.7.
+- **Measured and rejected:** dropping only error-increasing residuals at any vector (no
+  change); mode-bits weight 0.5/2 in ranking (±, noise); CDEF off (−0.5 dB worse) or
+  chroma CDEF off (no change); quantiser rounding 32/64 (worse); a provable zero test
+  before the forward transform (never fires).
+- **Remaining bodycam gap.** At equal base Q (112), SVT P frames are 46.8 dB at 2.7 kbit,
+  ours 45.2 dB at 4.5 kbit, and ours decays to 43.8 by frame 200 while SVT holds 46.
+  SVT: 91% skip, 85% 64x64, 13% NEW / 19% NEAR. Ours: 65% skip, 51% 64x64, 3% NEW.
+  29% of our area is luma-only coded blocks.
 
 **This round (2026-11-06 evening):**
 - **Bodycam/static "decay" was not drift.** P-frame PSNR falls from the key frame's to the base
@@ -91,16 +128,17 @@ on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
 
 ## Next steps
 
-1. **Bodycam (+159%) and low-light (+46%) vs SVT.** On low-light frame ~100 SVT spends
-   22% NEW / 21% NEAR with quarter-pel vectors and 94% skip area; we spend 50% more P bits,
-   mostly coefficients (`coeffs_reverse_2d` 4.4 k vs 2.4 k bits/frame) at the same base Q.
-   Candidates: SVT's tx-skip score on low-variance frames only, its light-PD1 NEAR count,
-   checking our sub-pel ranking (bilinear vs regular filter mismatch), and λ for the
-   NEW/NEAR decision.
-2. **Speed**: `encode_block` self time (~26 M/frame incl. coefficient writing and the RD check's
-   cost estimate), `mode_bits` (6.7 M), CDEF (~13 M), sub-pixel variance.
-3. **Official numbers**: re-sweep `nanocodec-av1` on the quick suite with the harness; re-time on PC
-   and Jetson against openh264 and SVT on a quiet machine.
+1. **Bodycam** (PSNR +122% vs SVT, VMAF-NEG +17%): why our predictions are worse at equal
+   Q. Compare the reference chain frame by frame (frames 1–40 diverge slowly). Candidates:
+   - NEW choice: SVT uses NEW 4× more; check the NEW vector cost (SVT's `approx_inter_rate`
+     ignores most MV bits) and our ref-MV stack's NEAR count (SVT: `near_count` by LPD1 level);
+   - 64x64 share: planner on bodycam (SVT 85%, ours 51%);
+   - SVT's tx-skip score (`lpd1_should_perform_tx`) before the transform.
+2. **Low-light** (+26% PSNR, +23% VMAF-NEG): same analysis on `lowlight_pp22_004`.
+3. **Tuning**: `av1.*` and the engine/planner params are registered; the class trade-off
+   of `av1.skip_bias_pct` is a good Optuna target (see the tuning agent).
+4. **Speed**: `encode_block` self time, `mode_bits`, CDEF, the exact-filter ranking
+   (+7.8 M/frame; could reuse the winner's prediction in the backend).
 
 ## Gotchas
 
