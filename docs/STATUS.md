@@ -1,7 +1,9 @@
-# Status (updated 2026-11-06 ~18:00)
+# Status (updated 2026-11-06 ~21:40)
 
-Read with `docs/PROCEDURES.md` (how) and `ENCODER_PLAN.md` (why). Per-area
-detail and next steps are in `docs/handoff/<area>.md`.
+Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
+(rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
+AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`. Branch:
+`phase0-harness`.
 
 ## Decisions so far
 
@@ -11,59 +13,62 @@ detail and next steps are in `docs/handoff/<area>.md`.
 - Live camera input: no scene cuts, no slices, frame-level resilience.
 - **SVT-AV1 M12 `--rtc` is the primary guide and bar.** Reach rough parity first, then improve.
 - Motion estimation follows SVT's design.
-- Noise is removed, not reproduced (no film grain).
-- 720p30 is the main operating point. Intra period 2–15 s is normal; the GOP of 5 in the preview config is a low-end case.
+- Noise is removed, not reproduced.
+- 720p30 is the main operating point; intra period 2–15 s.
 - Anchors: openh264-baseline (the bar) and openh264-high; SVT M12/M13 as reference lines.
+- **Heuristics are registered parameters,** tuned jointly by multi-objective search on TRAIN and validated on VAL. TEST is sealed.
+- Changes are adopted only if both PSNR-YUV and VMAF-NEG hold.
 
-## Measured anchor facts (quick suite, 720p30)
+## Measured anchor facts (720p30)
 
-- **SVT M12:** about −49% BD (PSNR-YUV) vs openh264-baseline, at 1.24–1.65× its CPU (PC and Jetson).
-- **At 360p:** −43% at 1.4–1.8×.
+- **SVT M12:** about −49% BD (PSNR-YUV) vs openh264-baseline, at 1.24–1.65× its CPU (PC and Jetson); −43% at 360p.
 - **Jetson single core, SVT M12:** about 10.5 ms/frame at 720p, 20–31 ms at 1080p, 48–74 ms at 5 MP.
-- **openh264-baseline:** about 2.0 ms/frame at 720p on the PC, about 7.2 ms on the Jetson; 44.3M instructions/frame (crowd, QP 36).
+- **openh264-baseline:** about 7.2 ms/frame on the Jetson at 720p; 44.3M instructions/frame on crowd, QP 36 (P frames 41.1M).
 
-## Speed snapshot (tip 2b78b74, callgrind, 20 frames crowd 720p)
+## Where each codec stands (quick suite, 10 s IP; official harness unless noted)
 
-| Encoder | Instructions/frame |
+| Codec | Compression | Speed |
+|---|---|---|
+| HEVC | **beats SVT M12 on PSNR** (−7.7% at c7f19fd). VMAF-NEG +12.6% → about +8% with the dead-zone and shaving change (954ad5e, fast check). Tuned preset `presets/hevc-better.toml` (p69): a further −4.0% PSNR / −3.5% VMAF on VAL | ~125M instr per P frame; ~2.3× SVT wall time on the PC |
+| AV1 | +31.9% PSNR / +4.2% VMAF-NEG vs SVT M12 (c7f19fd). Crowd at parity, bodycam/low-light behind | ~114–120M instr/frame (SVT 57M) |
+| H.264 | −8.7% vs openh264-baseline | P frames 59M vs openh264 41M (1.44×); Jetson wall time 1.18× bodycam, 1.53× crowd |
+
+## Why AV1 trails SVT (docs/analysis/av1-vs-svt.md)
+
+At equal size, SVT spends its bits on prediction: NEW vectors on 3× our area, more skip, a better keyframe. That lets it run a finer base qindex, and its better references compound over the clip.
+
+- **Our NEW candidates lose at sub-pel level.** The sub-pel step margin (1.1 on every step; SVT applies it only off zero) is the suspect: `decision.subpel_move_bias_nonzero`.
+- **Our keyframes are weak:** fixed block size and DC only. Engine planning for intra frames is `planner.intra_plan`.
+- **No 4-frame effort cadence:** `decision.base_period`, `decision.base_lambda_scale`.
+- **CDEF uses one strength per frame, not per superblock.**
+- **Ruled out:** chroma QP, NEW pricing, skip margin.
+
+## In flight (2026-11-06 ~21:40)
+
+| Agent area | Doing |
 |---|---|
-| openh264-baseline | 44.3M |
-| SVT-AV1 M12 rtc | 57M (at a lower rate: 61 KB vs ours 165–247 KB) |
-| nanocodec-h264 | 96M |
-| nanocodec-av1 | 123M (was 492M before the SIMD loop filters) |
-| nanocodec-hevc | 127M (was 357M) |
+| AV1/engine | Three-codec screening, both metrics (fastbd FRAMES=150, then confirm), of: subpel_move_bias_nonzero=1.0, new_rate_scale=0.5, intra_plan=1, base_lambda_scale 0.8/0.6. Work in `~/nanocodec-data/worktrees/av1`; all options default off. |
+| HEVC | Landing dead zone 128 + shave_gap 8 (954ad5e), conformance, official sweep, handoff. Next: check the same dead-zone idea in H.264. |
+| Tuning | H.264 joint search: 15 TRAIN clips, 150 frames, 4 QPs, PSNR + VMAF-NEG every 3rd frame, ≤3% per-class guard, deterministic P-frame instructions. Then validate on VAL. `docs/handoff/tuning.md`. |
 
-## Where each codec stands (quick suite, 10 s IP, PSNR-YUV BD)
+## Next after that
 
-| Codec | vs openh264-baseline | vs SVT M12 | Speed | Notes |
-|---|---|---|---|---|
-| HEVC | −39% | **+1.8% (≈ parity)** | far above openh264 (filters now SIMD; re-measure) | SAO bug fixed; key-QP offset follows IP |
-| AV1 | −16% (partial re-sweep) | +38% | 45.8 ms/frame on the Jetson before SIMD CDEF | λ ×4 too small and static splitting being fixed; CDEF now SIMD |
-| H.264 | **−8.4%** | — | 96M instr/frame vs openh264 44.3M (target ≤53M) | next lever: shared half-pel planes (engine) |
+1. Land whichever engine changes hold (both metrics, all codecs).
+2. AV1: SVT's I-frame intra set and CfL; per-superblock CDEF; header overhead.
+3. H.264 speed: apply the joint-search result; lighter analysis for H.264; a fused per-MB kernel.
+4. HEVC speed: predict all-zero TUs; SAO cost.
+5. Official sweep on the full main set. Run the TEST split at the parity milestone.
+6. Not started:
+   - hierarchical-P and temporal layers;
+   - LTR, intra refresh, the feedback API;
+   - real-time rate control (CBR/VBV, cyclic refresh);
+   - decoders and WASM codec builds;
+   - the C API.
 
-## Components
-
-| Crate | State |
-|---|---|
-| nc-common | buffers, views, bit writer, NAL |
-| nc-dsp | SAD/SATD, prediction (AV1/HEVC/H.264), transforms and quantisers (all three), variance, CDEF, SAO, deblocking. Scalar + AVX2/NEON/SIMD128, checkasm. At kernel parity with SVT except 32-point transforms, NEON prediction and sub-pixel variance (see `tools/bench-svt/ASM.md`) |
-| nc-analysis | pyramid, pre-analysis, SVT-style motion estimation; 15–32% of openh264's time on the Jetson |
-| nc-encoder | frame loop, SVT VLPD0-style 64/32/16 partition, light-PD1-style candidate ranking, sub-pel refinement of the winner |
-| nc-av1 / nc-hevc / nc-h264 | P frames, filters, conformant |
-
-## Not started
-
-- hierarchical-P and temporal layers;
-- LTR, intra refresh, the feedback API;
-- real-time rate control (CBR/VBV, cyclic refresh);
-- decoders;
-- WASM builds of the codec;
-- the C API;
-- the `explain` drill-down tool;
-- the full (main and long) suite with the current encoders.
-
-## Harness gotchas learned
+## Harness gotchas
 
 - Results are keyed by a fingerprint of the binary and the clip, so rebuilding invalidates them. Measure your own build (`NC_NANOCODEC_BIN`).
-- The disk budget guard stops sweeps. Transient YUVs from concurrent sweeps are large.
-- SVT needs `--rtc 1`. kvazaar needs `--no-bipred`. aomenc needs `--disable-warning-prompt` (it otherwise hangs).
-- BD-rate on synthetic-noise clips is meaningless (scored vs clean); use best-quality and fixed-rate quality instead.
+- Disk guard: the work directory has a 100 GiB budget and 200 GiB must stay free.
+- SVT needs `--rtc 1`. kvazaar needs `--no-bipred`. aomenc needs `--disable-warning-prompt`.
+- BD-rate on synthetic-noise clips is meaningless; use best-quality and fixed-rate quality instead.
+- Instruction counts are the reliable speed proxy on a loaded PC. Timing goes on the idle Jetson.

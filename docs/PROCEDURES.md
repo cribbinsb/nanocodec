@@ -25,6 +25,7 @@ and the handoff note for its area in `docs/handoff/`.
   - one logical change per commit, with the attribution lines.
 - **The main checkout** (`/home/mark/stuff/cribbinsb/nanocodec`) is a read-only mirror of HEAD, refreshed by the coordinator. Agents never edit, stage or reset it; they work in their own worktrees and land commits with `git update-ref`.
 - **Load:** one sweep or heavy job at a time per agent, at most 8 workers.
+- **Processes:** stop only your own processes, by PID. Never `pkill -f <pattern>`: it kills other agents' runs (and your own shell).
 - **Timing:** only on a quiet machine. Check `uptime` and others' encoder processes first; otherwise use callgrind instruction counts.
 - **Disk:**
   - the work directory has a 100 GiB budget (enforced) and 200 GiB must stay free;
@@ -58,7 +59,11 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   - Every stream passes the two-decoder conformance gate before any metric is stored.
   - Results are fingerprinted (encoder binary/flags + clip), so reruns skip what is current.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
-- **Fast check (about 5 min, no harness):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL ...]` (e.g. `av1 svtav1-m12 ...`). PSNR-YUV BD-rate from our verified reconstruction against the anchor points already in the DB.
+- **Fast check (no harness):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
+  - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).
+  - To screen many settings, use `FASTBD_FRAMES=150` (approximate against full-clip anchors), then confirm winners at full length.
+  - Also `FASTBD_WORKERS`, `FASTBD_VMAF_SUBSAMPLE`.
+- **Adopt a change only if both PSNR-YUV and VMAF-NEG hold or improve** (per class). Chroma-for-luma trades show up as PSNR-YUV gains with VMAF-NEG losses.
 - **Headline anchors:** openh264-baseline (the target bar), openh264-high, and svtav1-m12 (the primary guide; we aim for parity).
 
 ## Measure speed
