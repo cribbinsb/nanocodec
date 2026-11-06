@@ -55,6 +55,9 @@ def translate(lines: list[str], rust_name: str, size: int, inverse: bool) -> str
     alias = {"bf0": None, "bf1": None}
     out = [
         f"/// libaom `av1_{rust_name}` (GENERATED; see module docs).",
+        # Always inlined: the 64x64 drivers use only half of the outputs, and
+        # after inlining the compiler drops the butterflies feeding the rest.
+        "#[inline(always)]",
         f"pub(crate) fn {rust_name}(input: &[i32], out: &mut [i32], cospi: &[i32; 64], cos_bit: u32) {{",
         f"    let mut output = [0i32; {size}];",
         f"    let mut step = [0i32; {size}];",
@@ -100,7 +103,7 @@ def main() -> int:
         "//! table for `cos_bit`; inverse outputs are clamped to the stage range by",
         "//! `clamp_stage` exactly where libaom clamps.",
         "",
-        "#![allow(clippy::too_many_lines, clippy::many_single_char_names)]",
+        "#![allow(clippy::too_many_lines, clippy::many_single_char_names, clippy::inline_always)]",
         "",
         "use crate::transform::{clamp_stage, half_btf};",
         "",

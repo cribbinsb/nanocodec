@@ -7,11 +7,16 @@
 //! table for `cos_bit`; inverse outputs are clamped to the stage range by
 //! `clamp_stage` exactly where libaom clamps.
 
-#![allow(clippy::too_many_lines, clippy::many_single_char_names)]
+#![allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::inline_always
+)]
 
 use crate::transform::{clamp_stage, half_btf};
 
 /// libaom `av1_idct64` (GENERATED; see module docs).
+#[inline(always)]
 pub(crate) fn idct64(input: &[i32], out: &mut [i32], cospi: &[i32; 64], cos_bit: u32) {
     let mut output = [0i32; 64];
     let mut step = [0i32; 64];
@@ -723,6 +728,7 @@ pub(crate) fn idct64(input: &[i32], out: &mut [i32], cospi: &[i32; 64], cos_bit:
 }
 
 /// libaom `av1_fdct64` (GENERATED; see module docs).
+#[inline(always)]
 pub(crate) fn fdct64(input: &[i32], out: &mut [i32], cospi: &[i32; 64], cos_bit: u32) {
     let mut output = [0i32; 64];
     let mut step = [0i32; 64];

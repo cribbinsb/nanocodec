@@ -163,30 +163,41 @@ pub fn inverse_dct_add(
 
 /// libaom `fwd_txfm2d_c` for 64x64, keeping the top-left 32x32.
 fn forward_dct_64(residual: &[i16], stride: usize, out: &mut [i32]) {
-    let mut buf = vec![0i32; N64 * N64];
+    let mut buf = [0i32; N64 * N64];
     let mut col_in = [0i32; N64];
-    let mut col_out = [0i32; N64];
+    // Only the low 32 outputs of each pass are kept (rows 0..31 of the
+    // column pass feed the 32 row transforms; columns 0..31 of those are
+    // the coded coefficients), so both passes go through `fdct64_low`.
     for c in 0..N64 {
         for (r, v) in col_in.iter_mut().enumerate() {
             *v = i32::from(residual[r * stride + c]);
         }
-        fdct64(&col_in, &mut col_out, &COSPI_13, FORWARD_64_COS_BIT_COL);
+        let col_out = fdct64_low(&col_in, &COSPI_13, FORWARD_64_COS_BIT_COL);
         for (r, &value) in col_out.iter().enumerate() {
             buf[r * N64 + c] = round_shift(value, FORWARD_64_MID_SHIFT);
         }
     }
-    let mut row_out = [0i32; N64];
     for r in 0..CODED_64 {
-        fdct64(
+        let row_out = fdct64_low(
             &buf[r * N64..(r + 1) * N64],
-            &mut row_out,
             &COSPI_10,
             FORWARD_64_COS_BIT_ROW,
         );
-        for c in 0..CODED_64 {
-            out[c * CODED_64 + r] = round_shift(row_out[c], FORWARD_64_FINAL_SHIFT);
+        for (c, &value) in row_out.iter().enumerate() {
+            out[c * CODED_64 + r] = round_shift(value, FORWARD_64_FINAL_SHIFT);
         }
     }
+}
+
+/// The low 32 outputs of the 64-point forward DCT. `fdct64` is always
+/// inlined, so the butterflies that only feed outputs 32..63 are removed by
+/// the compiler; the result is identical to slicing the full transform.
+fn fdct64_low(input: &[i32], cospi: &[i32; 64], cos_bit: u32) -> [i32; CODED_64] {
+    let mut full = [0i32; N64];
+    fdct64(input, &mut full, cospi, cos_bit);
+    let mut low = [0i32; CODED_64];
+    low.copy_from_slice(&full[..CODED_64]);
+    low
 }
 
 /// libaom `inv_txfm2d_add_c` for 64x64 from the top-left 32x32 coefficients.
@@ -198,10 +209,13 @@ fn inverse_dct_add_64(coeffs: &[i32], dst: &mut nc_common::PlaneViewMut<'_>) {
             0
         }
     };
-    let mut rows = vec![0i32; N64 * N64];
+    // Rows 32..63 of the input are zero (only the top-left 32x32 is
+    // coded), and a zero row transforms to zero exactly, so only the first
+    // 32 row transforms run; the rest of `rows` stays zero.
+    let mut rows = [0i32; N64 * N64];
     let mut input = [0i32; N64];
     let mut output = [0i32; N64];
-    for r in 0..N64 {
+    for r in 0..CODED_64 {
         for (c, v) in input.iter_mut().enumerate() {
             *v = clamp_signed(coeff(r, c), INVERSE_RANGE_BITS);
         }
