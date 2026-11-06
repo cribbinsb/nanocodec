@@ -99,19 +99,16 @@ impl<B: CodecBackend> Planner<'_, B> {
     fn plan_node(&self, node: Block, limits: Limits) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_block = self.backend.min_block_log2();
-        let can_split = node.log2_size > min_block
-            && (!inside || node.log2_size > limits.min_log2);
+        let can_split = node.log2_size > min_block && (!inside || node.log2_size > limits.min_log2);
         let may_be_leaf = inside && node.log2_size <= limits.max_log2;
         let lambda = self.backend.lambda();
 
-        let leaf_cost = may_be_leaf.then(|| {
-            self.distortion(&node) + lambda * self.backend.partition_bits(&node, false)
-        });
+        let leaf_cost = may_be_leaf
+            .then(|| self.distortion(&node) + lambda * self.backend.partition_bits(&node, false));
         if !can_split {
             return (leaf_cost.unwrap_or(0.0), Partition::Leaf);
         }
-        let mut split_cost =
-            lambda * SPLIT_RATE_FACTOR * self.backend.partition_bits(&node, true);
+        let mut split_cost = lambda * SPLIT_RATE_FACTOR * self.backend.partition_bits(&node, true);
         let children = node.quadrants().map(|child| {
             if child.x >= self.width || child.y >= self.height {
                 // Outside the frame: no syntax, no cost.
@@ -143,7 +140,8 @@ impl<B: CodecBackend> Planner<'_, B> {
         let qp = q * SVT_QP_MAX;
         let stats = self.motion.and_then(|m| {
             let s = sb.size();
-            m.sb.try_get((sb.x / s) as isize, (sb.y / s) as isize).copied()
+            m.sb.try_get((sb.x / s) as isize, (sb.y / s) as isize)
+                .copied()
         });
         let spread = stats.map_or(0.0, |s| s.cost_variance_8x8);
 
