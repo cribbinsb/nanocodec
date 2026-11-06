@@ -119,7 +119,9 @@ enum MbChoice {
     Intra16x16(IntraModes),
     Intra4x4 {
         modes: IntraModes,
-        i4: Intra4x4Result,
+        /// Boxed: its levels are 1 KB, and an unboxed variant made every
+        /// `MbChoice` (inter ones included) that size, copied on each return.
+        i4: Box<Intra4x4Result>,
     },
     Inter {
         partition: MbPartition,
@@ -170,7 +172,10 @@ impl H264Backend {
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
         );
         let choice = if i4.cost < modes.luma_satd as f32 {
-            MbChoice::Intra4x4 { modes, i4 }
+            MbChoice::Intra4x4 {
+                modes,
+                i4: Box::new(i4),
+            }
         } else {
             MbChoice::Intra16x16(modes)
         };

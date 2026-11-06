@@ -515,7 +515,7 @@ pub fn reconstruct_macroblock(
         // Already reconstructed block by block while it was coded.
     } else if res.kind.is_inter() && res.cbp_luma == 0 {
         // No luma levels: the reconstruction is the prediction.
-        copy_prediction(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma, MB);
+        copy_prediction::<MB>(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma);
     } else if res.kind == ResidualKind::Inter8x8 {
         let mut residual = [0i16; MB * MB];
         for (b8, levels) in res.luma_8x8.iter().enumerate() {
@@ -523,17 +523,13 @@ pub fn reconstruct_macroblock(
             let mut block = [0i32; 64];
             dsp.h264_dequantize_8x8(levels, luma_q, &mut scaled);
             dsp.h264_inverse_8x8(&scaled, &mut block);
-            let (bx, by) = (8 * (b8 % 2), 8 * (b8 / 2));
-            for (i, &v) in block.iter().enumerate() {
-                residual[(by + i / 8) * MB + bx + i % 8] = v as i16;
-            }
+            place_block::<8>(&mut residual, MB, b8 % 2, b8 / 2, &block);
         }
-        add_residual(
+        add_residual::<MB>(
             dsp,
             recon.plane_mut(PlaneIndex::Y),
             (x, y),
             &pred.luma,
-            MB,
             &residual,
         );
     } else {
@@ -545,24 +541,18 @@ pub fn reconstruct_macroblock(
                 block[0] = d;
             }
         }
-        inverse_and_add(
+        inverse_and_add::<MB>(
             dsp,
             recon.plane_mut(PlaneIndex::Y),
             (x, y),
             &pred.luma,
-            MB,
             &scaled,
         );
     }
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         if res.cbp_chroma == CBP_CHROMA_NONE {
             // No chroma levels: the reconstruction is the prediction.
-            copy_prediction(
-                recon.plane_mut(plane),
-                (x / 2, y / 2),
-                &pred.chroma[c],
-                MB_CHROMA,
-            );
+            copy_prediction::<MB_CHROMA>(recon.plane_mut(plane), (x / 2, y / 2), &pred.chroma[c]);
             continue;
         }
         let mut scaled = [[0i32; 16]; 4];
@@ -571,12 +561,11 @@ pub fn reconstruct_macroblock(
         for (block, &d) in scaled.iter_mut().zip(&dc) {
             block[0] = d;
         }
-        inverse_and_add(
+        inverse_and_add::<MB_CHROMA>(
             dsp,
             recon.plane_mut(plane),
             (x / 2, y / 2),
             &pred.chroma[c],
-            MB_CHROMA,
             &scaled,
         );
     }
@@ -602,57 +591,74 @@ fn residual_of(
 }
 
 /// Inverse transform the scaled 4x4 blocks (raster order over the block) and
-/// write `pred + residual` into the `size` x `size` block of `plane` at `pos`.
-fn inverse_and_add(
+/// write `pred + residual` into the `N` x `N` block of `plane` at `pos`.
+fn inverse_and_add<const N: usize>(
     dsp: &Dsp,
     plane: &mut Plane,
     pos: (usize, usize),
     pred: &[u8],
-    size: usize,
     scaled: &[[i32; 16]],
 ) {
     let mut blocks = [[0i32; 16]; 16];
     let blocks = &mut blocks[..scaled.len()];
     dsp.h264_inverse_4x4(scaled, blocks);
-    // Lay the 4x4 residual blocks out as one size x size raster.
+    // Lay the 4x4 residual blocks out as one N x N raster.
     let mut residual = [0i16; MB * MB];
-    let per_row = size / 4;
+    let per_row = N / 4;
     for (blk, block) in blocks.iter().enumerate() {
-        let (bx, by) = (4 * (blk % per_row), 4 * (blk / per_row));
-        for (i, &v) in block.iter().enumerate() {
-            residual[(by + i / 4) * size + bx + i % 4] = v as i16;
-        }
+        place_block::<4>(&mut residual, N, blk % per_row, blk / per_row, block);
     }
-    add_residual(dsp, plane, pos, pred, size, &residual);
+    add_residual::<N>(dsp, plane, pos, pred, &residual);
 }
 
-/// Write `pred + residual` (raster, stride `size`) into the `size` x `size`
+/// Copy the `S` x `S` block `block` (raster) into `residual` (stride
+/// `stride`) as block (`bx`, `by`) of the grid of `S` x `S` blocks. Whole
+/// rows at a time, so the narrowing to `i16` vectorises.
+fn place_block<const S: usize>(
+    residual: &mut [i16],
+    stride: usize,
+    bx: usize,
+    by: usize,
+    block: &[i32],
+) {
+    for (r, src) in block.as_chunks::<S>().0.iter().enumerate() {
+        let start = (by * S + r) * stride + bx * S;
+        let dst: &mut [i16; S] = (&mut residual[start..start + S])
+            .try_into()
+            .expect("row of S samples");
+        for (d, &v) in dst.iter_mut().zip(src) {
+            *d = v as i16;
+        }
+    }
+}
+
+/// Write `pred + residual` (both raster, stride `N`) into the `N` x `N`
 /// block of `plane` at `pos`.
-fn add_residual(
+fn add_residual<const N: usize>(
     dsp: &Dsp,
     plane: &mut Plane,
     pos: (usize, usize),
     pred: &[u8],
-    size: usize,
     residual: &[i16],
 ) {
-    copy_prediction(plane, pos, pred, size);
+    copy_prediction::<N>(plane, pos, pred);
     let mut dst = plane
-        .region_mut(pos.0 as isize, pos.1 as isize, size, size)
+        .region_mut(pos.0 as isize, pos.1 as isize, N, N)
         .expect("block inside the picture");
-    let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
-    dsp.add_residual(block, &mut dst, &residual[..size * size], size);
+    let block = BlockSize::new(N, N).expect("macroblock sizes are kernel sizes");
+    dsp.add_residual(block, &mut dst, &residual[..N * N], N);
 }
 
-/// Copy the `size` x `size` prediction (raster, stride `size`) into the
-/// block of `plane` at `pos`.
-fn copy_prediction(plane: &mut Plane, pos: (usize, usize), pred: &[u8], size: usize) {
+/// Copy the `N` x `N` prediction (raster, stride `N`) into the block of
+/// `plane` at `pos`. Rows are fixed-size arrays: inline moves, not a
+/// `memcpy` call per row.
+fn copy_prediction<const N: usize>(plane: &mut Plane, pos: (usize, usize), pred: &[u8]) {
     let mut dst = plane
-        .region_mut(pos.0 as isize, pos.1 as isize, size, size)
+        .region_mut(pos.0 as isize, pos.1 as isize, N, N)
         .expect("block inside the picture");
-    for r in 0..size {
-        dst.row_mut(r)
-            .copy_from_slice(&pred[r * size..(r + 1) * size]);
+    for (r, src) in pred.as_chunks::<N>().0.iter().take(N).enumerate() {
+        let row: &mut [u8; N] = dst.row_mut(r).try_into().expect("row of N samples");
+        *row = *src;
     }
 }
 
@@ -669,16 +675,9 @@ fn hadamard_2x2(c: &[i32; 4]) -> [i32; 4] {
 
 /// Copy the prediction into `recon` unchanged (`P_Skip`).
 pub fn write_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
-    let mut out = recon.plane_mut(PlaneIndex::Y).view_mut();
-    for r in 0..16 {
-        out.row_mut(y + r)[x..x + 16].copy_from_slice(&pred.luma[r * 16..r * 16 + 16]);
-    }
+    copy_prediction::<MB>(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma);
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        let mut out = recon.plane_mut(plane).view_mut();
-        for r in 0..8 {
-            out.row_mut(y / 2 + r)[x / 2..x / 2 + 8]
-                .copy_from_slice(&pred.chroma[c][r * 8..r * 8 + 8]);
-        }
+        copy_prediction::<MB_CHROMA>(recon.plane_mut(plane), (x / 2, y / 2), &pred.chroma[c]);
     }
 }
 
