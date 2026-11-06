@@ -179,9 +179,14 @@ class Sweep:
             print(f"warning {encoder.name}/{clip.name}: only {len(quantizers)} distinct "
                   f"quantisers for {len(targets)} targets")
         self.db.clear_curve(encoder.name, cfg.structure_tag, clip.name, frames, self.platform)
-        passed = all([self._measure_point(encoder, clip, cfg, q, frames, work, fingerprint)
-                      for q in quantizers])
-        _remove_reconstructions(work, keep_failures=not passed)
+        try:
+            passed = all([self._measure_point(encoder, clip, cfg, q, frames, work, fingerprint)
+                          for q in quantizers])
+        finally:
+            # Rate-probe reconstructions and the trimmed reference copy are
+            # per-curve temporaries; measured points clean up after themselves.
+            for temporary in [*work.rglob("*.recon.yuv"), *work.glob("reference_*f.yuv")]:
+                temporary.unlink(missing_ok=True)
         print(f"done {encoder.name}/{cfg.structure_tag}/{clip.name}: {len(quantizers)} points"
               + ("" if passed else " (CONFORMANCE FAILURES)"), flush=True)
         return "measured" if passed else "failed"
@@ -240,6 +245,19 @@ class Sweep:
     def _measure_point(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                        quantizer: int, frames: int, work: Path, fingerprint: str) -> bool:
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
+        try:
+            return self._check_and_measure(encoder, clip, cfg, quantizer, frames, work,
+                                           fingerprint, bitstream, kbps)
+        finally:
+            # Whatever happened (pass, fail, crash, disk-guard abort), only the
+            # bitstream stays on disk: YUVs are large and can be regenerated.
+            _recon_path(bitstream).unlink(missing_ok=True)
+            for decoded in (work / "decoded").glob(f"{bitstream.stem}.*.yuv"):
+                decoded.unlink(missing_ok=True)
+
+    def _check_and_measure(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
+                           quantizer: int, frames: int, work: Path, fingerprint: str,
+                           bitstream: Path, kbps: float) -> bool:
         fmt = YuvFormat(clip.width, clip.height)
         recon = _recon_path(bitstream) if encoder.verify_recon() else None
         gate = check_stream(bitstream, encoder.codec, fmt, frames, work / "decoded", self.paths,
@@ -263,17 +281,6 @@ class Sweep:
                                f"expected {frames}")
         self.db.store(record, measured.summary, frame_info, measured.per_frame)
         return True
-
-
-def _remove_reconstructions(work: Path, keep_failures: bool) -> None:
-    """Delete encoder reconstructions of a finished curve (each is a full
-    raw clip, hundreds of MB; the bitstreams are kept and can be re-encoded
-    with --recon). Rate-probe reconstructions always go; a curve with a
-    conformance failure keeps its full-length ones for debugging."""
-    for recon in work.rglob("*.recon.yuv"):
-        if keep_failures and recon.parent == work:
-            continue
-        recon.unlink()
 
 
 def _remove_other_versions(work: Path) -> None:
