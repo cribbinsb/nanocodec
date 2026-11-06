@@ -44,6 +44,41 @@ HEVC_MATRIX=(
   "1920 1080 30 32 1"
 )
 
+# H.264: width height QP frames (16x16 macroblocks only; other sizes are
+# padded and cropped).
+H264_MATRIX=(
+  "352 288 30 3"
+  "352 288 0 2"        # lowest QP: exercises Exp-Golomb-coded levels
+  "640 360 51 2"       # highest QP
+  "200 120 20 2"       # neither dimension a multiple of 16: cropping
+  "202 98 40 2"
+  "16 16 26 2"         # a single macroblock
+  "1280 720 34 2"
+  "1920 1080 28 1"     # 1080 is not a multiple of 16
+)
+
+md5() { md5sum <"$1" | cut -d' ' -f1; }
+
+failures=0
+for entry in "${MATRIX[@]}"; do
+  read -r w h q block frames <<<"$entry"
+  src=$WORK/src.yuv stream=$WORK/out.ivf recon=$WORK/recon.yuv
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=20:allf=t" \
+    -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  "$NANOCODEC" encode --codec av1 --input "$src" --width "$w" --height "$h" --fps 30 \
+    --qp "$q" --frames "$frames" --block "$block" --output "$stream" --recon "$recon"
+  "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
+  "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
+  ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
+  want=$(md5 "$recon")
+  status=PASS
+  for dec in aomdec dav1d ffmpeg; do
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+  done
+  [[ $status == PASS ]] || failures=$((failures + 1))
+  printf '%-10s q%-3s block %-2s %5d bytes  %s\n' "${w}x${h}" "$q" "$block" "$(stat -c%s "$stream")" "$status"
+done
+
 for entry in "${HEVC_MATRIX[@]}"; do
   read -r w h q block frames <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.hevc recon=$WORK/recon.yuv
@@ -63,6 +98,22 @@ for entry in "${HEVC_MATRIX[@]}"; do
   printf 'hevc %-10s qp%-3s block %-2s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$(stat -c%s "$stream")" "$status"
 done
 
+for entry in "${H264_MATRIX[@]}"; do
+  read -r w h q frames <<<"$entry"
+  src=$WORK/src.yuv stream=$WORK/out.264 recon=$WORK/recon.yuv
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=20:allf=t" \
+    -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  "$NANOCODEC" encode --codec h264 --input "$src" --width "$w" --height "$h" --fps 30 \
+    --qp "$q" --frames "$frames" --output "$stream" --recon "$recon"
+  # JM writes its log files into the working directory.
+  (cd "$WORK" && "$ANCHORS/ldecod" -i "$stream" -o "$WORK/jm.yuv" >/dev/null)
+  ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -f rawvideo \
+    -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
+  want=$(md5 "$recon")
+  status=PASS
+  for dec in jm ffmpeg; do
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+  done
   [[ $status == PASS ]] || failures=$((failures + 1))
   printf 'h264 %-10s qp%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$(stat -c%s "$stream")" "$status"
 done

@@ -15,6 +15,7 @@ path = "src/main.rs"
 nc-common.workspace = true
 nc-encoder.workspace = true
 nc-av1.workspace = true
+nc-h264.workspace = true
 nc-hevc.workspace = true
 
 [lints]

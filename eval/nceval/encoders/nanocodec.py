@@ -38,8 +38,9 @@ class Nanocodec(EncoderAdapter):
 
 def nanocodec_encoders() -> list[Nanocodec]:
     # AV1 base_q_idx: below ~40 is far above our bitrate range.
-    # HEVC QP: below 10 likewise.
+    # H.264 and HEVC QP: below 10 likewise.
     return [
         Nanocodec(Codec.AV1, (40, 255)),
+        Nanocodec(Codec.H264, (10, 51)),
         Nanocodec(Codec.HEVC, (10, 51)),
     ]

@@ -33,6 +33,7 @@ dependencies = [
  "nc-av1",
  "nc-common",
  "nc-encoder",
+ "nc-h264",
  "nc-hevc",
 ]
 

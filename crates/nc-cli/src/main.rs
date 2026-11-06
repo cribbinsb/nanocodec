@@ -1,8 +1,8 @@
 //! `nanocodec`: the command-line encoder.
 //!
 //! ```text
-//! nanocodec encode --codec av1|hevc --input in.yuv --width W --height H
-//!                  --fps F --qp Q --frames N --output out.{ivf,hevc}
+//! nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H
+//!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
 //!                  [--recon recon.yuv] [--block 8|16|32]
 //! ```
 //!
@@ -21,6 +21,7 @@ use nc_av1::Av1Backend;
 use nc_av1::ivf::IvfWriter;
 use nc_common::{Picture, yuv};
 use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate};
+use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 
 /// Default leaf block size during intra bring-up: 16x16.
@@ -40,8 +41,8 @@ struct EncodeArgs {
     block_log2: u8,
 }
 
-const USAGE: &str = "usage: nanocodec encode --codec av1|hevc --input in.yuv --width W \
-                     --height H --fps F --qp Q --frames N --output out.{ivf,hevc} \
+const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W \
+                     --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
                      [--recon recon.yuv] [--block 8|16|32]";
 
 fn main() -> ExitCode {
@@ -73,9 +74,10 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     let codec = match required(get("--codec"), "--codec")?.as_str() {
         "av1" => Codec::Av1,
         "hevc" => Codec::Hevc,
+        "h264" => Codec::H264,
         other => {
             return Err(format!(
-                "unsupported codec '{other}' (implemented: av1, hevc)"
+                "unsupported codec '{other}' (implemented: av1, h264, hevc)"
             ));
         }
     };
@@ -152,7 +154,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
             run::<Av1Backend, _>(args, config, ivf)
         }
         Codec::Hevc => run::<HevcBackend, _>(args, config, AnnexB(output)),
-        Codec::H264 => Err("h264 is not implemented yet".to_string()),
+        Codec::H264 => run::<H264Backend, _>(args, config, AnnexB(output)),
     }
 }
 
