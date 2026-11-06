@@ -108,13 +108,13 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
     let backend: &B = backend;
+    let stats_of = |mv: Mv| match planned {
+        Some(p) if mv == search_mv => p.search,
+        Some(p) if mv == Mv::ZERO => p.zero,
+        _ => measurer.measure(mv),
+    };
     let mut cost_of = |mv: Mv| -> (f32, f32) {
-        let stats = match planned {
-            Some(p) if mv == search_mv => p.search,
-            Some(p) if mv == Mv::ZERO => p.zero,
-            _ => measurer.measure(mv),
-        };
-        let distortion = n_variance(stats, block) as f32;
+        let distortion = n_variance(stats_of(mv), block) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
         (cost, distortion)
     };
@@ -137,7 +137,9 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // PSNR-YUV): AV1 +35.0% → +33.6% (bodycam −4.7, dashcam −2.3 points),
         // HEVC −4.9% → −5.3%.
         let mut distortion_of = |mv: Mv| {
-            let (_, distortion) = cost_of(mv);
+            // Refinement uses no rate term. Do not ask the backend to
+            // price a vector here only to discard that work afterward.
+            let distortion = n_variance(stats_of(mv), block) as f32;
             (distortion, distortion)
         };
         let start = distortion_of(search_mv);
