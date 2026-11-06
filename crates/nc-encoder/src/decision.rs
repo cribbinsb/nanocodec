@@ -17,8 +17,8 @@
 //! is chosen.
 
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
-use nc_dsp::{BlockSize, Dsp, SUBPEL_VARIANCE_POSITIONS, Variance};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -115,17 +115,38 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         (cost, distortion)
     };
 
-    let mut best: Option<(f32, f32, Mv)> = None; // (cost, distortion, mv)
-    for (i, &mv) in candidates.iter().enumerate() {
-        if candidates[..i].contains(&mv) {
-            continue;
-        }
-        let (cost, distortion) = cost_of(mv);
-        if best.is_none_or(|(c, _, _)| cost < c) {
-            best = Some((cost, distortion, mv));
-        }
+    if let Some(filter) = backend.luma_filter() {
+        // SVT light-PD1 (`docs/reference/svt-av1-m12-rtc.md` §3): NEW is the
+        // search vector refined on its own (bilinear, SVT's `svf`), then
+        // zero, the codec's cheap vectors and NEW are ranked with the
+        // codec's own interpolation filter. Ranking every candidate by
+        // bilinear variance (the path below) mis-ranks sub-sample vectors on
+        // clean content. Quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12, AV1:
+        // −8.9 points overall (bodycam −36, low-light −4, dashcam −3, static
+        // −2); with bilinear ranking the same flow was +5.8 points worse than
+        // the path below. Cost: +7.8 M instructions/frame (crowd 720p).
+        let start = cost_of(search_mv);
+        let new = refine_subpel((start.0, start.1, search_mv), 0.0, &mut cost_of).2;
+        candidates.push(new);
+        let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
+            let distortion = n_variance(measurer.measure_exact(mv, filter), block) as f32;
+            (
+                distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv)),
+                distortion,
+            )
+        });
+        return intra_or_inter(
+            backend,
+            source,
+            block,
+            lambda,
+            inter_cost,
+            inter_distortion,
+            inter_mv,
+        );
     }
-    let best = best.expect("the zero vector is always a candidate");
+
+    let best = rank(candidates, &mut cost_of);
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
     let area = (block.size() * block.size()) as f32;
@@ -140,6 +161,45 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             refine_subpel(best, backend.subpel_skip_variance() * area, &mut cost_of)
         };
 
+    intra_or_inter(
+        backend,
+        source,
+        block,
+        lambda,
+        inter_cost,
+        inter_distortion,
+        inter_mv,
+    )
+}
+
+/// The cheapest of `candidates` (duplicates measured once) by `cost`, which
+/// gives (cost, distortion) of a vector. Returns (cost, distortion, vector).
+fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32, Mv) {
+    let mut best: Option<(f32, f32, Mv)> = None;
+    for (i, &mv) in candidates.iter().enumerate() {
+        if candidates[..i].contains(&mv) {
+            continue;
+        }
+        let (c, d) = cost(mv);
+        if best.is_none_or(|(b, _, _)| c < b) {
+            best = Some((c, d, mv));
+        }
+    }
+    best.expect("the zero vector is always a candidate")
+}
+
+/// DC intra when the best inter vector predicts badly and intra costs less,
+/// otherwise that vector.
+fn intra_or_inter<B: CodecBackend>(
+    backend: &B,
+    source: &Picture,
+    block: &Block,
+    lambda: f32,
+    inter_cost: f32,
+    inter_distortion: f32,
+    inter_mv: Mv,
+) -> Choice {
+    let area = (block.size() * block.size()) as f32;
     if inter_distortion > INTRA_GATE_VARIANCE_PER_SAMPLE * area {
         let intra_distortion = source_variance(source, block) as f32;
         let intra_cost =
@@ -256,6 +316,63 @@ impl<'a> Measurer<'a> {
             block: *block,
             size: BlockSize::new(n, n).expect("square engine block size"),
         }
+    }
+
+    /// Residual statistics of the block predicted at `mv` with the codec's
+    /// own luma interpolation `filter` (the prediction the codec will code).
+    pub(crate) fn measure_exact(&self, mv: Mv, filter: Filter) -> Variance {
+        if mv.x.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
+            && mv.y.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
+        {
+            // Whole-sample vectors are copies under any filter.
+            return self.measure(mv);
+        }
+        let n = self.block.size();
+        let (dx, dy) = mv.full_pel();
+        let units = MV_UNITS_PER_SAMPLE;
+        let per_unit = filter.positions() as i32 / units;
+        let fx = (i32::from(mv.x).rem_euclid(units) * per_unit) as usize;
+        let fy = (i32::from(mv.y).rem_euclid(units) * per_unit) as usize;
+        let before = filter.before() as isize;
+        let span = n + filter.taps() - 1;
+        let (x0, y0) = (
+            self.block.x as isize + dx as isize - before,
+            self.block.y as isize + dy as isize - before,
+        );
+        // A scratch array of exactly the block's area: zeroing a 64x64 one
+        // for every 16x16 candidate showed up as memset in profiles.
+        match n {
+            ..=8 => self.predict_and_measure::<64>(filter, x0, y0, span, fx, fy),
+            16 => self.predict_and_measure::<256>(filter, x0, y0, span, fx, fy),
+            32 => self.predict_and_measure::<1024>(filter, x0, y0, span, fx, fy),
+            _ => self.predict_and_measure::<4096>(filter, x0, y0, span, fx, fy),
+        }
+    }
+
+    /// [`Self::measure_exact`]'s prediction into an `AREA`-sample scratch.
+    fn predict_and_measure<const AREA: usize>(
+        &self,
+        filter: Filter,
+        x0: isize,
+        y0: isize,
+        span: usize,
+        fx: usize,
+        fy: usize,
+    ) -> Variance {
+        let n = self.block.size();
+        let mut pred = [0u8; AREA];
+        let mut dst = PlaneViewMut::new(&mut pred, n, n, n).expect("block fits");
+        if let Some(window) = self.plane.region(x0, y0, span, span) {
+            self.dsp
+                .predict(filter, self.size, &window, fx, fy, &mut dst);
+        } else {
+            let gathered = clamped_window(self.plane, x0, y0, span);
+            let window =
+                PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
+            self.dsp
+                .predict(filter, self.size, &window, fx, fy, &mut dst);
+        }
+        self.dsp.variance(self.size, &self.src, &dst.as_view())
     }
 
     /// Residual statistics of the block at `mv`.

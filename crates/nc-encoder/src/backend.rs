@@ -113,6 +113,13 @@ pub trait CodecBackend {
         0.0
     }
 
+    /// The codec's luma interpolation filter. `Some` selects the engine's
+    /// SVT light-PD1 candidate flow, which ranks vectors with this filter
+    /// (`decision::choose_inter_mode`); `None` keeps the bilinear ranking.
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        None
+    }
+
     /// Lagrange multiplier at the frame's quantiser: squared-error units per
     /// bit, used to trade prediction error against signalling cost when the
     /// engine ranks modes.

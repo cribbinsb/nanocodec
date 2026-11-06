@@ -179,6 +179,10 @@ impl CodecBackend for Av1Backend {
         true
     }
 
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        Some(nc_dsp::Filter::Av1)
+    }
+
     fn lambda(&self) -> f32 {
         let q = (self.frame_q_idx as usize).min(AC_QLOOKUP.len() - 1);
         let step = f32::from(AC_QLOOKUP[q]) / AC_Q_PER_SAMPLE_STEP;
