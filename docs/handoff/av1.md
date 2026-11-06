@@ -1,6 +1,6 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
-Last updated 2026-11-06 night, at branch tip `7424d66`.
+Last updated 2026-11-06 late night, at branch tip `ad1b23c`.
 
 ## Where things are
 
@@ -23,6 +23,17 @@ Last updated 2026-11-06 night, at branch tip `7424d66`.
 - **Key frames:** quantiser step × 0.24 (SVT fixed-QP rule).
 
 ## Numbers
+
+**Official harness, tip `ad1b23c`** (quick suite, 10 s IP, flat P, all conformant), vs svtav1-m12:
+
+| Codec | Metric | Bodycam | Crowd | Low-light | Dashcam | Static | Overall |
+|---|---|---|---|---|---|---|---|
+| AV1 | PSNR-YUV | +117.9% | +0.8% | +25.4% | +8.5% | +18.0% | **+34.1%** |
+| AV1 | VMAF-NEG | +16.0% | −1.8% | +22.4% | −5.9% | −6.1% | **+4.9%** |
+| HEVC | PSNR-YUV | −7.4% | −10.3% | +14.3% | −7.6% | −20.4% | **−6.3%** |
+| HEVC | VMAF-NEG | +41.4% | +7.1% | +27.6% | +2.9% | −12.4% | **+13.3%** |
+
+Previous milestone (`7424d66`) below for comparison.
 
 **Official harness, tip `7424d66`** (quick suite, 10 s IP, flat P; all streams conformant):
 
@@ -57,6 +68,23 @@ re-sweep the tip with `nceval sweep` for official figures.
 on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
 
 ## Findings
+
+**Round 4 (2026-11-06 late night):**
+- **NEARMV at list positions 1..3** (`av1.near_count`, drl coding): +35.5% → +35.0% fast check.
+- **HEVC opted into exact-filter ranking** (`923ffba`): fast check −3.0% → −4.9% vs SVT;
+  official −6.3% PSNR-YUV vs SVT.
+- **Bodycam is a prediction-quality gap, not a skip-decision gap.** Frames 30–40 at equal
+  base Q: our coefficient *level* bits match SVT's (`coeffs_reverse_2d` 430 vs 412/frame) but
+  we code ~2.4× more transform blocks (`coeffs_txb` 1754 vs 733), split more (32x32 29% vs
+  3%; partition bits 233 vs 51) and use NEW 4% vs 15%. Already on frames 1–5 we spend +20%
+  bits for +0.3 dB. Dropping more residuals (`av1.skip_bias_energy` 0.25 / 1.0 ≈ SVT's
+  tx-skip SSE threshold of ~0.35·qindex per sample) wins static (−6%, −15% vs SVT) but
+  loses low-light (+52%, +85%) and crowd, and doesn't move bodycam: the residual there is
+  real prediction error. Planner λ ×4/×8 and mode-bits weight 0.5/2: no help.
+- So the next lever is **better vectors on bodycam**: why our NEW (search vector refined
+  on the reconstruction) loses to NEAREST where SVT picks NEW, and why 32x32 children win
+  the planner (each child has its own whole-sample vector; check whether the 64x64
+  parent's single vector is poor because the analysis 64x64 field is coarse).
 
 **Round 3 (2026-11-06 night):**
 - **Ranking with the wrong filter.** The engine ranked candidates by bilinear variance and
