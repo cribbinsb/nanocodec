@@ -199,6 +199,11 @@ pub(crate) struct Measurer<'a> {
     dsp: &'a Dsp,
     src: PlaneView<'a>,
     plane: &'a Plane,
+    /// The whole reference plane, borders included, and the block's
+    /// top-left in its coordinates: positions are offsets into this one
+    /// view, so a measurement needs no window construction.
+    padded: PlaneView<'a>,
+    origin: (isize, isize),
     block: Block,
     size: BlockSize,
 }
@@ -211,13 +216,19 @@ impl<'a> Measurer<'a> {
         block: &Block,
     ) -> Self {
         let n = block.size();
+        let plane = reference.plane(PlaneIndex::Y);
         Self {
             dsp,
             src: source
                 .plane(PlaneIndex::Y)
                 .region(block.x as isize, block.y as isize, n, n)
                 .expect("blocks lie inside the coded picture"),
-            plane: reference.plane(PlaneIndex::Y),
+            plane,
+            padded: plane.padded_view(),
+            origin: (
+                (block.x + plane.border_x()) as isize,
+                (block.y + plane.border_y()) as isize,
+            ),
             block: *block,
             size: BlockSize::new(n, n).expect("square engine block size"),
         }
@@ -233,25 +244,33 @@ impl<'a> Measurer<'a> {
         let fx = (i32::from(mv.x).rem_euclid(units) * to_eighths) as usize;
         let fy = (i32::from(mv.y).rem_euclid(units) * to_eighths) as usize;
         let span = n + 1;
-        let (x0, y0) = (
-            self.block.x as isize + dx as isize,
-            self.block.y as isize + dy as isize,
-        );
-        let variance = |window: &PlaneView<'_>| {
-            if fx == 0 && fy == 0 {
-                self.dsp.variance(self.size, &self.src, window)
-            } else {
-                self.dsp
-                    .sub_pixel_variance(self.size, window, fx, fy, &self.src)
-            }
-        };
-        if let Some(window) = self.plane.region(x0, y0, span, span) {
-            variance(&window)
-        } else {
-            let gathered = clamped_window(self.plane, x0, y0, span);
-            variance(
-                &PlaneView::new(&gathered, span, span, span).expect("window covers its samples"),
+        let (x, y) = (self.origin.0 + dx as isize, self.origin.1 + dy as isize);
+        // Every vector reads a (n + 1)-square window: within the padded
+        // plane it is measured in place, otherwise from a clamped copy.
+        let inside = x >= 0
+            && y >= 0
+            && (x as usize) + span <= self.padded.width()
+            && (y as usize) + span <= self.padded.height();
+        if inside {
+            self.dsp.prediction_variance(
+                self.size,
+                &self.padded,
+                x as usize,
+                y as usize,
+                fx,
+                fy,
+                &self.src,
             )
+        } else {
+            let (x0, y0) = (
+                self.block.x as isize + dx as isize,
+                self.block.y as isize + dy as isize,
+            );
+            let gathered = clamped_window(self.plane, x0, y0, span);
+            let window =
+                PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
+            self.dsp
+                .prediction_variance(self.size, &window, 0, 0, fx, fy, &self.src)
         }
     }
 }

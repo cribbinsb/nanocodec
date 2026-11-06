@@ -921,6 +921,74 @@ impl Dsp {
         unsafe { (self.deblock.hevc_chroma)(dst.data_mut(), &edge) }
     }
 
+    /// Variance of `src` against the prediction at whole-sample position
+    /// (`x`, `y`) of `reference`, refined by libaom's bilinear filter at
+    /// 1/8-sample offsets: [`Self::variance`] when both offsets are zero,
+    /// otherwise [`Self::sub_pixel_variance`], with the same results.
+    ///
+    /// For callers that measure one block at many positions in one large
+    /// view (mode decision): one bounds check per call, no per-position view
+    /// construction.
+    ///
+    /// # Panics
+    ///
+    /// If the `(w + 1)` x `(h + 1)` window at (`x`, `y`) leaves `reference`,
+    /// `src` is smaller than `size`, or an offset is 8 or more.
+    #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "called per candidate vector in mode decision; the checks fold into the caller's"
+    )]
+    #[inline(always)]
+    pub fn prediction_variance(
+        &self,
+        size: BlockSize,
+        reference: &PlaneView<'_>,
+        x: usize,
+        y: usize,
+        x_offset: usize,
+        y_offset: usize,
+        src: &PlaneView<'_>,
+    ) -> Variance {
+        let (w, h) = (size.width(), size.height());
+        assert!(
+            x + w < reference.width() && y + h < reference.height(),
+            "prediction window at ({x}, {y}) leaves the {}x{} reference",
+            reference.width(),
+            reference.height()
+        );
+        assert!(
+            x_offset < SUBPEL_VARIANCE_POSITIONS && y_offset < SUBPEL_VARIANCE_POSITIONS,
+            "sub-pixel offsets ({x_offset}, {y_offset}) out of range"
+        );
+        check_covers(size, src, "source");
+        let stride = reference.stride();
+        let window = &reference.data()[y * stride + x..];
+        // SAFETY: as for `residual`; the window holds (h + 1) rows of
+        // (w + 1) samples, which the kernels check again (once per call).
+        unsafe {
+            if x_offset == 0 && y_offset == 0 {
+                (self.diff.variance[size.width_class()])(
+                    src.data(),
+                    src.stride(),
+                    window,
+                    stride,
+                    h,
+                )
+            } else {
+                (self.diff.sub_pixel_variance[size.width_class()])(
+                    window,
+                    stride,
+                    x_offset,
+                    y_offset,
+                    src.data(),
+                    src.stride(),
+                    h,
+                )
+            }
+        }
+    }
+
     /// Sum and sum of squares of `src - pred` over a `size` block.
     ///
     /// # Panics
