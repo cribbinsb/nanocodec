@@ -145,6 +145,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         });
         return intra_or_inter(
             backend,
+            dsp,
             source,
             block,
             lambda,
@@ -177,6 +178,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 
     intra_or_inter(
         backend,
+        dsp,
         source,
         block,
         lambda,
@@ -207,6 +209,7 @@ fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32,
 /// otherwise that vector.
 fn intra_or_inter<B: CodecBackend>(
     backend: &B,
+    dsp: &Dsp,
     source: &Picture,
     block: &Block,
     lambda: f32,
@@ -217,7 +220,7 @@ fn intra_or_inter<B: CodecBackend>(
 ) -> Choice {
     let area = (block.size() * block.size()) as f32;
     if inter_distortion > intra_gate_variance * area {
-        let intra_distortion = source_variance(source, block) as f32;
+        let intra_distortion = source_variance(dsp, source, block) as f32;
         let intra_cost =
             intra_distortion + lambda * backend.mode_bits(block, &PredictionMode::IntraDc);
         if intra_cost < inter_cost {
@@ -448,19 +451,22 @@ fn clamped_window(plane: &Plane, x0: isize, y0: isize, span: usize) -> Vec<u8> {
     out
 }
 
+/// A block of zero samples: the "prediction" whose residual variance is the
+/// source's own variance.
+static ZEROS: [u8; 64 * 64] = [0; 64 * 64];
+
 /// `n · variance` of the source luma of `block`: the residual variance of a
-/// flat (DC) prediction, used as intra's distortion when ranking.
-fn source_variance(source: &Picture, block: &Block) -> u64 {
+/// flat (DC) prediction, used as intra's distortion when ranking. The
+/// variance kernel against a zero block gives the plain sums of the source.
+fn source_variance(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
     let n = block.size();
-    let src = source.plane(PlaneIndex::Y).view();
-    let (mut sum, mut sse) = (0u64, 0u64);
-    for r in 0..n {
-        for &v in &src.row(block.y + r)[block.x..block.x + n] {
-            sum += u64::from(v);
-            sse += u64::from(v) * u64::from(v);
-        }
-    }
-    sse - sum * sum / (n * n) as u64
+    let size = BlockSize::new(n, n).expect("partition blocks are kernel sizes");
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(block.x as isize, block.y as isize, n, n)
+        .expect("block inside the picture");
+    let zeros = PlaneView::new(&ZEROS, 64, n, n).expect("64x64 covers every block");
+    n_variance(dsp.variance(size, &src, &zeros), block)
 }
 
 #[cfg(test)]
