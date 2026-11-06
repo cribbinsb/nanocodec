@@ -1,5 +1,9 @@
 //! HEVC core transforms (HEVC §8.6.4).
 //!
+//! The encoder runs nc-dsp's SIMD kernels (`Dsp::hevc_forward`,
+//! `Dsp::hevc_inverse`). The scalar code here is their reference: it is
+//! compiled for tests only, where it checks the kernels block for block.
+//!
 //! Every HEVC DCT is a sub-matrix of the 32-point `transMatrix` (HEVC
 //! §8.6.4.2, equations 8-315..8-318): the N-point basis vector `k` is row
 //! `k * 32 / N` of the 32-point matrix, truncated to N entries. Both
@@ -20,17 +24,22 @@ pub const MAX_LOG2: u8 = 5;
 
 /// Range of transform coefficients and intermediate values (HEVC §8.6.2,
 /// `CoeffMinY` / `CoeffMaxY` without extended precision).
+#[cfg(test)]
 pub const COEFF_MIN: i32 = -32768;
 /// See [`COEFF_MIN`].
+#[cfg(test)]
 pub const COEFF_MAX: i32 = 32767;
 
 /// Bit depth of every sample (Main profile).
 const BIT_DEPTH: u32 = 8;
+#[cfg(test)]
 /// Shift after the first (vertical) inverse stage (HEVC §8.6.4.2).
 const INV_SHIFT_1: u32 = 7;
+#[cfg(test)]
 /// Shift after the second inverse stage: `20 − BitDepth`.
 const INV_SHIFT_2: u32 = 20 - BIT_DEPTH;
 
+#[cfg(test)]
 /// The 32-point DCT matrix, `transMatrix` of HEVC §8.6.4.2.
 #[rustfmt::skip]
 const DCT32: [[i8; 32]; 32] = [
@@ -68,6 +77,7 @@ const DCT32: [[i8; 32]; 32] = [
     [4, -13, 22, -31, 38, -46, 54, -61, 67, -73, 78, -82, 85, -88, 90, -90, 90, -90, 88, -85, 82, -78, 73, -67, 61, -54, 46, -38, 31, -22, 13, -4],
 ];
 
+#[cfg(test)]
 /// Coefficient `n` of basis vector `k` of the `2^log2`-point DCT.
 fn basis(log2: u8, k: usize, n: usize) -> i32 {
     i32::from(DCT32[k << (MAX_LOG2 - log2)][n])
@@ -77,9 +87,11 @@ fn basis(log2: u8, k: usize, n: usize) -> i32 {
 pub const MAX_SIZE: usize = 1 << MAX_LOG2;
 /// Coefficients of the largest transform.
 pub const MAX_COEFFS: usize = MAX_SIZE * MAX_SIZE;
+#[cfg(test)]
 /// Half the largest transform: the size of the butterflies' scratch arrays.
 const HALF_MAX: usize = 1 << (MAX_LOG2 - 1);
 
+#[cfg(test)]
 /// One-dimensional forward DCT of `x` (length `n`, a power of two from 4
 /// to 32) into `out`, by even/odd decomposition (the "partial butterfly"
 /// of the HM reference encoder). The `N`-point matrix has even rows equal
@@ -111,6 +123,7 @@ fn forward_1d(x: &[i64], out: &mut [i64]) {
     }
 }
 
+#[cfg(test)]
 /// One-dimensional inverse DCT of coefficients `c` into `out`: the even
 /// coefficients through the half-size inverse give `E`, the odd ones `O`,
 /// and `out[i] = E[i] + O[i]`, `out[N−1−i] = E[i] − O[i]`.
@@ -152,6 +165,7 @@ pub fn forward_bound(log2: u8, abs_sum: u64) -> u64 {
     ((MAX_BASIS * MAX_BASIS * abs_sum) >> shift) + 4
 }
 
+#[cfg(test)]
 /// Forward 2-D DCT of a `2^log2`-square residual block (row-major), as in
 /// the HM encoder: rows first with shift `log2 + BitDepth − 9`, then
 /// columns with shift `log2 + 6`.
@@ -183,6 +197,7 @@ pub fn forward(log2: u8, residual: &[i16], coeffs: &mut [i32]) {
     }
 }
 
+#[cfg(test)]
 /// Normative inverse 2-D DCT (HEVC §8.6.4.2) of scaled coefficients `d`
 /// (row-major, `d[y * n + x]`), producing the residual.
 pub fn inverse(log2: u8, d: &[i32], residual: &mut [i32]) {
@@ -212,6 +227,7 @@ pub fn inverse(log2: u8, d: &[i32], residual: &mut [i32]) {
     }
 }
 
+#[cfg(test)]
 fn round_shift_i64(value: i64, shift: u32) -> i32 {
     ((value + (1 << (shift - 1))) >> shift) as i32
 }
@@ -311,6 +327,44 @@ mod tests {
                 "log2 {log2}: {:?}",
                 &out[..4]
             );
+        }
+    }
+
+    #[test]
+    fn nc_dsp_kernels_match_the_reference() {
+        use crate::quant::{dequantize, quantize};
+        use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
+        let dsp = Dsp::new();
+        let mut seed = 0x5151_7777_abcd_0123u64;
+        for log2 in MIN_LOG2..=MAX_LOG2 {
+            let n = 1usize << log2;
+            let t = HevcTransform::dct(log2).unwrap();
+            for (qp, intra) in [(0, true), (22, false), (37, true), (51, false)] {
+                let residual: Vec<i16> = (0..n * n)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed % 511) as i16 - 255
+                    })
+                    .collect();
+                let (mut want, mut got) = (vec![0; n * n], vec![0; n * n]);
+                forward(log2, &residual, &mut want);
+                dsp.hevc_forward(t, &residual, n, &mut got);
+                assert_eq!(got, want, "forward {n}");
+                let q = HevcQuantizer::new(qp as u8, log2, intra);
+                quantize(&mut want, qp, log2, intra);
+                dsp.hevc_quantize(&mut got, &q);
+                assert_eq!(got, want, "quantise {n} qp {qp}");
+                let (mut sw, mut sg) = (vec![0; n * n], vec![0; n * n]);
+                dequantize(&want, qp, log2, &mut sw);
+                dsp.hevc_dequantize(&got, &q, &mut sg);
+                assert_eq!(sg, sw, "dequantise {n} qp {qp}");
+                let (mut rw, mut rg) = (vec![0; n * n], vec![0; n * n]);
+                inverse(log2, &sw, &mut rw);
+                dsp.hevc_inverse(t, &sg, &mut rg);
+                assert_eq!(rg, rw, "inverse {n}");
+            }
         }
     }
 }

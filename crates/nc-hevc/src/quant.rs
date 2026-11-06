@@ -1,20 +1,28 @@
 //! Quantisation (encoder choice) and scaling (normative, HEVC §8.6.2–8.6.3).
 //!
+//! The encoder quantises and scales with nc-dsp's kernels
+//! (`Dsp::hevc_quantize`, `Dsp::hevc_dequantize`); the scalar versions here
+//! are their test-only reference. What stays in use is what the kernels do
+//! not cover: chroma QP mapping, the all-zero bound and sign hiding.
+//!
 //! Scaling lists are off, so the scaling factor `m` is 16 everywhere. The
 //! forward quantiser is the HM dead-zone quantiser: the rounding offset is
 //! 171/512 of a step for intra blocks and 85/512 for inter blocks.
 
 use crate::residual::SIGN_HIDING_THRESHOLD;
 use crate::scan::{SUB_BLOCK_COEFFS, Scan};
+#[cfg(test)]
 use crate::transform::{COEFF_MAX, COEFF_MIN};
 
 /// Bit depth of every sample (Main profile).
 const BIT_DEPTH: i32 = 8;
+#[cfg(test)]
 /// `levelScale` of HEVC §8.6.3, indexed by `qP % 6`.
 const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
 /// Forward scale matching `LEVEL_SCALE` (`quantScales` of HM): the product
 /// of the two is `2^20` within rounding.
 const QUANT_SCALE: [i64; 6] = [26214, 23302, 20560, 18396, 16384, 14564];
+#[cfg(test)]
 /// The flat scaling factor `m` when scaling lists are disabled (§8.6.3).
 const FLAT_SCALING_FACTOR: i64 = 16;
 /// Base shift of the forward quantiser (HM `QUANT_SHIFT`).
@@ -64,6 +72,7 @@ fn quant_params(qp: i32, log2: u8, intra: bool) -> (i32, i64, i64) {
     )
 }
 
+#[cfg(test)]
 /// Quantise transform coefficients in place into levels.
 pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
     let (qbits, scale, offset) = quant_params(qp, log2, intra);
@@ -130,6 +139,7 @@ pub fn hide_signs(coeffs: &[i32], levels: &mut [i32], scan: &Scan, qp: i32, intr
     }
 }
 
+#[cfg(test)]
 /// Scale levels back to transform coefficients (HEVC §8.6.3, eq. 8-309).
 pub fn dequantize(levels: &[i32], qp: i32, log2: u8, out: &mut [i32]) {
     let bd_shift = BIT_DEPTH + i32::from(log2) - 5;

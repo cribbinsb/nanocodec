@@ -18,7 +18,7 @@
 //! with each CTU's SAO parameters in front of it.
 
 use nc_common::{BitWriter, Picture, PlaneIndex, nal};
-use nc_dsp::Dsp;
+use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode,
@@ -34,14 +34,14 @@ use crate::headers::{
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
 use crate::predict::predict_dc;
-use crate::quant::{chroma_qp, dequantize, hide_signs, largest_zero_coefficient, quantize};
+use crate::quant::{chroma_qp, hide_signs, largest_zero_coefficient};
 use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::Scans;
 use crate::syntax::{
     CuKind, CuRecord, Item, MVD_EG_ORDER, PlaneResidual, TransformUnit, split_ctx_inc,
     split_flag_present, write_slice_data,
 };
-use crate::transform::{MAX_COEFFS, forward, forward_bound, inverse};
+use crate::transform::{MAX_COEFFS, forward_bound};
 
 /// Luma samples of the largest CU (the CTU).
 const CTU_SAMPLES: usize = 1 << (2 * LOG2_CTB);
@@ -489,6 +489,9 @@ impl HevcBackend {
             }
         }
         let residual = &residual[..n * n];
+        // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
+        let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
+        let quantizer = HevcQuantizer::new(qp as u8, log2, intra);
         let mut levels = [0i32; MAX_COEFFS];
         let levels = &mut levels[..n * n];
         // Skip the transform when no coefficient could survive quantisation
@@ -496,10 +499,10 @@ impl HevcBackend {
         // the transform work on well-predicted inter blocks).
         let abs_sum: u64 = residual.iter().map(|r| u64::from(r.unsigned_abs())).sum();
         if forward_bound(log2, abs_sum) > largest_zero_coefficient(qp, log2, intra) {
-            forward(log2, residual, levels);
+            self.dsp.hevc_forward(transform, residual, n, levels);
             let mut coeffs = [0i32; MAX_COEFFS];
             coeffs[..n * n].copy_from_slice(levels);
-            quantize(levels, qp, log2, intra);
+            self.dsp.hevc_quantize(levels, &quantizer);
             if SIGN_DATA_HIDING {
                 hide_signs(&coeffs[..n * n], levels, self.scans.get(log2), qp, intra);
             }
@@ -509,9 +512,11 @@ impl HevcBackend {
         let mut out = recon.plane_mut(plane).view_mut();
         if coded {
             let mut scaled = [0i32; MAX_COEFFS];
-            dequantize(levels, qp, log2, &mut scaled[..n * n]);
+            self.dsp
+                .hevc_dequantize(levels, &quantizer, &mut scaled[..n * n]);
             let mut decoded = [0i32; MAX_COEFFS];
-            inverse(log2, &scaled[..n * n], &mut decoded[..n * n]);
+            self.dsp
+                .hevc_inverse(transform, &scaled[..n * n], &mut decoded[..n * n]);
             for row in 0..n {
                 let dst = &mut out.row_mut(y + row)[x..x + n];
                 for ((d, &p), &r) in dst.iter_mut().zip(pred_row(row)).zip(&decoded[row * n..]) {
