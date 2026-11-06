@@ -1,0 +1,124 @@
+//! Lane abstractions: one vector type per ISA and width, so that kernels
+//! whose arithmetic is the same in every lane are written once.
+//!
+//! Prediction, residual and transform kernels apply identical arithmetic to
+//! every column (or row) of a block. Instead of writing each one four times,
+//! the arithmetic is written once in a module's `generic.rs`, over these
+//! traits, and each ISA module instantiates it with its vector types inside a
+//! `#[target_feature]` function. The traits are deliberately small: loads and
+//! stores, lane-wise integer operations and the few widening steps the
+//! kernels need.
+//!
+//! # Soundness
+//!
+//! Loads and stores take slices and index them first (`&src[..LANES]`), so
+//! they never read or write outside their arguments, whatever the caller
+//! passes. The remaining precondition is the CPU: a vector type's methods
+//! execute its ISA's instructions. They are `#[inline(always)]` and only
+//! ever called from generic kernels, which are `unsafe fn`s that callers may
+//! only use inside a `#[target_feature]` function of that ISA; those wrapper
+//! functions are reachable only through a [`crate::Dsp`] table built after
+//! [`crate::Isa::is_supported`]. Vector values cannot be created any other
+//! way: the types are crate-private, with private fields.
+//!
+//! `i32` implements [`I32Lanes`] with one lane: the transform reference is the
+//! same butterfly code on that type, computing in 64 bits where libaom does.
+//! Prediction and residual kernels have separate, plainly written scalar
+//! references instead.
+
+pub(crate) mod scalar;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx2;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod neon;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+pub(crate) mod simd128;
+
+/// A vector of `LANES` signed 32-bit lanes (transform arithmetic).
+pub(crate) trait I32Lanes: Copy {
+    /// Lanes per vector.
+    const LANES: usize;
+
+    /// Every lane `value`.
+    fn splat(value: i32) -> Self;
+    /// Lane-wise wrapping add.
+    fn add(self, other: Self) -> Self;
+    /// Lane-wise wrapping subtract.
+    fn sub(self, other: Self) -> Self;
+    /// libaom `half_btf`: `round_shift(w0 * a + w1 * b, bit)` per lane, with
+    /// `1 <= bit <= 13`. Implementations may compute in 32 bits: callers keep
+    /// `|w0 * a| + |w1 * b| < 2^30` (see the `txfm` module's range notes).
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self;
+    /// Clamp every lane to the signed 16-bit range (the 8-bit stage range).
+    fn clamp16(self) -> Self;
+    /// libaom `round_shift`: `(x + (1 << (bits - 1))) >> bits`; `bits == 0`
+    /// is the identity. `bits <= 8`.
+    fn round_shift(self, bits: u32) -> Self;
+    /// Lane-wise left shift by `bits <= 8`.
+    fn shl(self, bits: u32) -> Self;
+    /// The first `LANES` values of `src`.
+    fn load(src: &[i32]) -> Self;
+    /// Store into the first `LANES` values of `dst`.
+    fn store(self, dst: &mut [i32]);
+    /// The first `LANES` values of `src`, sign-extended.
+    fn load_i16(src: &[i16]) -> Self;
+    /// `dst[i] = clamp(dst[i] + lane i, 0, 255)` for the first `LANES` bytes.
+    fn add_to_u8(self, dst: &mut [u8]);
+    /// Transpose a `LANES` x `LANES` tile: element (row `r`, column `c`) at
+    /// `src[r * src_stride + c]` goes to `dst[c * dst_stride + r]`.
+    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize);
+}
+
+/// A vector of `LANES` signed 16-bit lanes (prediction and residual
+/// arithmetic), with a matching 32-bit accumulator.
+pub(crate) trait I16Lanes: Copy {
+    /// Lanes per vector.
+    const LANES: usize;
+    /// Signed 32-bit accumulators, one per lane (or per pair of lanes for
+    /// the order-independent sums [`Self::acc_add`] / [`Self::acc_add_sq`]).
+    type Acc: Copy;
+
+    /// Every lane `value`.
+    fn splat(value: i16) -> Self;
+    /// The first `LANES` bytes of `src`, zero-extended.
+    fn load_u8(src: &[u8]) -> Self;
+    /// The first `LANES` values of `src`.
+    fn load(src: &[i16]) -> Self;
+    /// Store into the first `LANES` values of `dst`.
+    fn store(self, dst: &mut [i16]);
+    /// Lane-wise wrapping add.
+    fn add(self, other: Self) -> Self;
+    /// Lane-wise wrapping subtract.
+    fn sub(self, other: Self) -> Self;
+    /// Lane-wise wrapping multiply (low 16 bits).
+    fn mul(self, other: Self) -> Self;
+    /// Lane-wise arithmetic right shift by `bits <= 15`.
+    fn sra(self, bits: u32) -> Self;
+    /// Clamp every lane to `0..=255`.
+    fn clamp_u8(self) -> Self;
+    /// Store `clamp(lane, 0, 255)` into the first `LANES` bytes of `dst`.
+    fn store_u8_sat(self, dst: &mut [u8]);
+
+    /// All-zero accumulators.
+    fn acc_zero() -> Self::Acc;
+    /// `acc + widen(a) * coeff`, per lane.
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc;
+    /// `acc + widen(a)`; only the total ([`Self::acc_sum`]) is meaningful.
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc;
+    /// `acc + widen(a)^2`; only the total ([`Self::acc_sum`]) is meaningful.
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc;
+    /// Store `clamp((acc + round) >> shift, 0, 255)` per lane into the first
+    /// `LANES` bytes of `dst` (accumulators from [`Self::acc_mul_add`]).
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]);
+    /// `(acc + round) >> shift` per lane, saturated to 16 bits
+    /// (accumulators from [`Self::acc_mul_add`]).
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self;
+    /// Sum of every accumulator.
+    fn acc_sum(acc: Self::Acc) -> i64;
+}

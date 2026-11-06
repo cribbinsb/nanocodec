@@ -14,6 +14,7 @@
 
 pub mod bench;
 pub mod check;
+mod check_codec;
 pub mod rng;
 
 pub use bench::{BenchResult, bench};

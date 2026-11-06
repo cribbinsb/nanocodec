@@ -9,7 +9,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, GridBest, GridRows, Isa, Moments};
+use nc_dsp::{Av1Quantizer, BlockSize, DctSize, Dsp, Filter, GridBest, GridRows, Isa, Moments};
 
 use crate::rng::Rng;
 
@@ -31,6 +31,8 @@ const TARGET: Duration = Duration::from_millis(20);
 const REPEATS: usize = 5;
 /// Stride of the benchmark planes: room for four 64-wide candidates.
 const STRIDE: usize = 4 * 64 + 32;
+/// Rows of the benchmark planes: a 64-high block plus its prediction window.
+const ROWS: usize = 64 + 8;
 
 /// One timing.
 #[derive(Debug, Clone)]
@@ -50,8 +52,8 @@ pub struct BenchResult {
 #[must_use]
 pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
     let mut rng = Rng::new(0x5EED);
-    let mut src = vec![0u8; STRIDE * 64];
-    let mut rf = vec![0u8; STRIDE * 64];
+    let mut src = vec![0u8; STRIDE * ROWS];
+    let mut rf = vec![0u8; STRIDE * ROWS];
     rng.fill(&mut src);
     rng.fill(&mut rf);
 
@@ -108,8 +110,101 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             isa,
             ns_per_call: downscale,
         });
+        bench_codec(&dsp, isa, &src, &rf, &mut results);
     }
     results
+}
+
+/// Prediction (sub-sample offsets 5/16 and 9/16), residual, variance and
+/// transform kernels.
+fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<BenchResult>) {
+    let mut push = |kernel, size, ns_per_call| {
+        results.push(BenchResult {
+            kernel,
+            size,
+            isa,
+            ns_per_call,
+        });
+    };
+    for (w, h) in SIZES {
+        let size = BlockSize::new(w, h).expect("benchmark sizes are valid");
+        let s = PlaneView::new(src, STRIDE, w, h).expect("plane covers block");
+        let window = PlaneView::new(rf, STRIDE, w + 7, h + 7).expect("plane covers window");
+        let mut out = vec![0u8; w * h];
+        let mut predict = |filter, fx, fy| {
+            time(|| {
+                let mut dst = PlaneViewMut::new(&mut out, w, w, h).expect("buffer fits");
+                dsp.predict(filter, size, &window, fx, fy, &mut dst);
+                u32::from(out[0])
+            })
+        };
+        push("av1_predict_2d", size, predict(Filter::Av1, 5, 9));
+        push("av1_predict_h", size, predict(Filter::Av1, 5, 0));
+        push("hevc_luma_2d", size, predict(Filter::HevcLuma, 1, 2));
+        push("hevc_chroma_2d", size, predict(Filter::HevcChroma, 3, 5));
+        push("h264_luma_j", size, predict(Filter::H264Luma, 2, 2));
+        push("h264_luma_f", size, predict(Filter::H264Luma, 2, 1));
+        push("h264_chroma", size, predict(Filter::H264Chroma, 3, 5));
+        let p = PlaneView::new(rf, STRIDE, w, h).expect("plane covers block");
+        let mut residual = vec![0i16; w * h];
+        push(
+            "residual",
+            size,
+            time(|| {
+                dsp.residual(size, &s, &p, &mut residual, w);
+                residual[0] as u32
+            }),
+        );
+        push("variance", size, time(|| dsp.variance(size, &s, &p).sse));
+        let window = PlaneView::new(rf, STRIDE, w + 1, h + 1).expect("plane covers window");
+        push(
+            "sub_pixel_variance",
+            size,
+            time(|| dsp.sub_pixel_variance(size, &window, 3, 5, &s).sse),
+        );
+    }
+    let q = Av1Quantizer {
+        dc_step: 120,
+        ac_step: 140,
+        rounding_q7: 48,
+        max_level: 8191,
+        log_scale: 0,
+    };
+    for dct in DctSize::ALL {
+        let n = dct.side();
+        let size = BlockSize::new(n, n).expect("DCT sizes are block sizes");
+        let residual: Vec<i16> = src[..n * n].iter().map(|&v| i16::from(v) - 128).collect();
+        let mut coeffs = vec![0i32; n * n];
+        push(
+            "av1_forward_dct",
+            size,
+            time(|| {
+                dsp.av1_forward_dct(dct, &residual, n, &mut coeffs);
+                coeffs[0] as u32
+            }),
+        );
+        let mut levels = coeffs.clone();
+        push(
+            "av1_quantize",
+            size,
+            time(|| {
+                levels.copy_from_slice(&coeffs);
+                dsp.av1_quantize(&mut levels, &q)
+            }),
+        );
+        let mut dequantized = vec![0i32; n * n];
+        dsp.av1_dequantize(&levels, &q, &mut dequantized);
+        let mut recon = vec![128u8; n * n];
+        push(
+            "av1_inverse_dct_add",
+            size,
+            time(|| {
+                let mut dst = PlaneViewMut::new(&mut recon, n, n, n).expect("buffer fits");
+                dsp.av1_inverse_dct_add(dct, &dequantized, &mut dst);
+                u32::from(recon[0])
+            }),
+        );
+    }
 }
 
 /// Kernels that exist for one block size only.

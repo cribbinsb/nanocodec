@@ -1,0 +1,282 @@
+//! Bit-exactness checks of the codec kernels (prediction, residual,
+//! variance, transforms, quantisation) against scalar.
+//!
+//! Buffers end exactly at their last sample, so an over-read or over-write
+//! leaves the allocation; outputs are compared in full, including the
+//! untouched gaps between rows.
+
+use nc_common::{PlaneView, PlaneViewMut};
+use nc_dsp::{Av1Quantizer, BlockSize, DctSize, Dsp, Filter};
+
+use crate::check::{CheckReport, MAX_EXTRA_STRIDE, PATTERNS, TestBlock, fill};
+use crate::rng::Rng;
+
+/// Every prediction filter.
+const FILTERS: [Filter; 5] = [
+    Filter::Av1,
+    Filter::HevcLuma,
+    Filter::HevcChroma,
+    Filter::H264Luma,
+    Filter::H264Chroma,
+];
+/// Sub-sample positions of the sub-pixel variance (1/8).
+const VARIANCE_POSITIONS: usize = 8;
+/// Largest quantiser step tried (AV1 8-bit `ac_q` at qindex 255 is 1828).
+const MAX_STEP: usize = 1828;
+/// Largest coefficient magnitude quantised (beyond any transform output).
+const MAX_COEFF: usize = 1 << 20;
+
+pub(crate) fn check_codec_kernels(
+    candidate: &Dsp,
+    reference: &Dsp,
+    iterations: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for size in BlockSize::all() {
+        for _ in 0..iterations {
+            for filter in FILTERS {
+                check_predict(candidate, reference, filter, size, rng, report);
+            }
+            check_residuals(candidate, reference, size, rng, report);
+        }
+    }
+    for size in DctSize::ALL {
+        for _ in 0..iterations {
+            check_transforms(candidate, reference, size, rng, report);
+        }
+    }
+    for _ in 0..iterations {
+        check_quantize(candidate, reference, rng, report);
+    }
+}
+
+/// Count a case; on mismatch, describe it (lazily: most cases pass).
+fn record(report: &mut CheckReport, isa: nc_dsp::Isa, same: bool, what: impl FnOnce() -> String) {
+    report.cases += 1;
+    if !same {
+        report.failures.push(format!("{isa} {}", what()));
+    }
+}
+
+/// A destination buffer of `w`x`h` at a random stride, exactly long enough,
+/// pre-filled with `fill_value` or random data.
+fn destination(w: usize, h: usize, rng: &mut Rng) -> (Vec<u8>, usize) {
+    let stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mut data = vec![0u8; (h - 1) * stride + w];
+    rng.fill(&mut data);
+    (data, stride)
+}
+
+fn check_predict(
+    candidate: &Dsp,
+    reference: &Dsp,
+    filter: Filter,
+    size: BlockSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (w, h) = (size.width(), size.height());
+    let extra = filter.taps() - 1;
+    let pattern = PATTERNS[rng.below(PATTERNS.len())];
+    let window = TestBlock::new(w + extra, h + extra, 1, rng);
+    let other = TestBlock::new(w + extra, h + extra, 1, rng);
+    let (data, _) = fill(pattern, &window, &other, rng);
+    let view = window.view(&data, 0);
+    // Zero offsets in either direction take separate paths: make them common.
+    let pick = |rng: &mut Rng| {
+        if rng.below(3) == 0 {
+            0
+        } else {
+            rng.below(filter.positions())
+        }
+    };
+    let (fx, fy) = (pick(rng), pick(rng));
+    let (start, stride) = destination(w, h, rng);
+    let run = |dsp: &Dsp| {
+        let mut out = start.clone();
+        let mut dst = PlaneViewMut::new(&mut out, stride, w, h).expect("buffer fits");
+        dsp.predict(filter, size, &view, fx, fy, &mut dst);
+        out
+    };
+    let same = run(candidate) == run(reference);
+    record(report, candidate.isa(), same, || {
+        format!(
+            "predict {filter:?} {w}x{h} {pattern:?} frac=({fx},{fy}) stride={}",
+            window.stride
+        )
+    });
+}
+
+fn check_residuals(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: BlockSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (w, h) = (size.width(), size.height());
+    let isa = candidate.isa();
+    let pattern = PATTERNS[rng.below(PATTERNS.len())];
+    let src = TestBlock::new(w, h, 1, rng);
+    let pred = TestBlock::new(w + 1, h + 1, 1, rng);
+    let (src_data, pred_data) = fill(pattern, &src, &pred, rng);
+    let (s, p) = (src.view(&src_data, 0), pred.view(&pred_data, 0));
+
+    let out_stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    let out_len = (h - 1) * out_stride + w;
+    let run_residual = |dsp: &Dsp| {
+        let mut out = vec![0x5A5Ai16; out_len];
+        dsp.residual(size, &s, &p, &mut out, out_stride);
+        out
+    };
+    let same = run_residual(candidate) == run_residual(reference);
+    record(report, isa, same, || {
+        format!("residual {w}x{h} {pattern:?}")
+    });
+
+    // Residuals as an inverse transform produces them: mostly small, some
+    // large enough to clip either way.
+    let residual: Vec<i16> = (0..out_len)
+        .map(|_| match rng.below(4) {
+            0 => rng.below(4001) as i16 - 2000,
+            _ => rng.below(65) as i16 - 32,
+        })
+        .collect();
+    let (start, dst_stride) = destination(w, h, rng);
+    let run_add = |dsp: &Dsp| {
+        let mut out = start.clone();
+        let mut dst = PlaneViewMut::new(&mut out, dst_stride, w, h).expect("buffer fits");
+        dsp.add_residual(size, &mut dst, &residual, out_stride);
+        out
+    };
+    let same = run_add(candidate) == run_add(reference);
+    record(report, isa, same, || format!("add_residual {w}x{h}"));
+
+    let (got, want) = (
+        candidate.variance(size, &s, &p),
+        reference.variance(size, &s, &p),
+    );
+    record(report, isa, got == want, || {
+        format!("variance {w}x{h} {pattern:?}: got {got:?}, want {want:?}")
+    });
+
+    let (xo, yo) = (rng.below(VARIANCE_POSITIONS), rng.below(VARIANCE_POSITIONS));
+    let window =
+        PlaneView::new(&pred_data[pred.start..], pred.stride, w + 1, h + 1).expect("covers");
+    let got = candidate.sub_pixel_variance(size, &window, xo, yo, &s);
+    let want = reference.sub_pixel_variance(size, &window, xo, yo, &s);
+    record(report, isa, got == want, || {
+        format!(
+            "sub_pixel_variance {w}x{h} {pattern:?} offsets=({xo},{yo}): got {got:?}, want {want:?}"
+        )
+    });
+}
+
+fn check_transforms(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: DctSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let n = size.side();
+    let isa = candidate.isa();
+    let stride = n + rng.below(MAX_EXTRA_STRIDE + 1);
+    let len = (n - 1) * stride + n;
+    let mode = rng.below(4);
+    let residual: Vec<i16> = (0..len)
+        .map(|i| match mode {
+            0 => rng.below(511) as i16 - 255,
+            1 => {
+                if rng.below(2) == 0 {
+                    255
+                } else {
+                    -255
+                }
+            }
+            2 => {
+                if ((i % stride) + i / stride).is_multiple_of(2) {
+                    255
+                } else {
+                    -255
+                }
+            }
+            _ => rng.below(21) as i16 - 10,
+        })
+        .collect();
+    let run_forward = |dsp: &Dsp| {
+        let mut out = vec![0i32; n * n];
+        dsp.av1_forward_dct(size, &residual, stride, &mut out);
+        out
+    };
+    let same = run_forward(candidate) == run_forward(reference);
+    record(report, isa, same, || {
+        format!("av1_forward_dct {n}x{n} mode={mode} stride={stride}")
+    });
+
+    let coeffs: Vec<i32> = (0..n * n)
+        .map(|_| match mode {
+            0 => rng.below(4001) as i32 - 2000,
+            1 => rng.below(1 << 16) as i32 - (1 << 15),
+            2 => rng.below(1 << 22) as i32 - (1 << 21),
+            _ => {
+                if rng.below(8) == 0 {
+                    rng.below(20001) as i32 - 10000
+                } else {
+                    0
+                }
+            }
+        })
+        .collect();
+    let (start, dst_stride) = destination(n, n, rng);
+    let run_inverse = |dsp: &Dsp| {
+        let mut out = start.clone();
+        let mut dst = PlaneViewMut::new(&mut out, dst_stride, n, n).expect("buffer fits");
+        dsp.av1_inverse_dct_add(size, &coeffs, &mut dst);
+        out
+    };
+    let same = run_inverse(candidate) == run_inverse(reference);
+    record(report, isa, same, || {
+        format!("av1_inverse_dct_add {n}x{n} mode={mode}")
+    });
+}
+
+fn check_quantize(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let isa = candidate.isa();
+    let q = Av1Quantizer {
+        dc_step: 4 + rng.below(MAX_STEP - 3) as i32,
+        ac_step: 4 + rng.below(MAX_STEP - 3) as i32,
+        rounding_q7: rng.below(128) as i32,
+        max_level: 1 + rng.below(8191) as i32,
+        log_scale: rng.below(2) as u32,
+    };
+    let len = 1 + rng.below(1024);
+    let coeffs: Vec<i32> = (0..len)
+        .map(|_| match rng.below(3) {
+            0 => rng.below(2 * MAX_COEFF + 1) as i32 - MAX_COEFF as i32,
+            1 => rng.below(8 * q.ac_step as usize + 1) as i32 - 4 * q.ac_step,
+            _ => 0,
+        })
+        .collect();
+    let run = |dsp: &Dsp| {
+        let mut levels = coeffs.clone();
+        let nonzero = dsp.av1_quantize(&mut levels, &q);
+        (levels, nonzero)
+    };
+    let same = run(candidate) == run(reference);
+    record(report, isa, same, || {
+        format!("av1_quantize len={len} {q:?}")
+    });
+
+    let levels: Vec<i32> = (0..len).map(|_| rng.below(16383) as i32 - 8191).collect();
+    let run_dq = |dsp: &Dsp| {
+        let mut out = vec![0i32; len];
+        dsp.av1_dequantize(&levels, &q, &mut out);
+        out
+    };
+    let same = run_dq(candidate) == run_dq(reference);
+    record(report, isa, same, || {
+        format!("av1_dequantize len={len} {q:?}")
+    });
+}

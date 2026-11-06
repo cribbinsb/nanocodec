@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Generate crates/nc-dsp/src/txfm/dct.rs: AV1's 1-D DCTs over SIMD lanes.
+
+nc-dsp evaluates each 1-D transform on several columns (or rows) at once:
+the butterfly network is identical for every lane, so it is written once,
+generic over a vector of `i32` lanes (`I32Lanes`), and instantiated per ISA
+(and with a one-lane scalar type as the reference).
+
+libaom writes its 1-D DCTs as long, completely regular butterfly listings
+over two ping-pong buffers (`bf1[i] = half_btf(...)`,
+`clamp_value(bf0[a] + bf0[b], stage_range[stage])`). This script translates
+them mechanically from the pinned libaom tree (BSD-2-Clause, Copyright (c)
+2016, Alliance for Open Media; see THIRD_PARTY.md):
+
+  av1/encoder/av1_fwd_txfm1d.c  av1_fdct4/8/16/32  (encoder only)
+  av1/common/av1_inv_txfm1d.c   av1_idct4/8/16/32  (normative, AV1 §7.13.2)
+
+Translation rules:
+  - `output` is the `&mut [V; N]` argument, `step` a local array; `bf0` and
+    `bf1` are tracked as aliases of `input` / `output` / `step`;
+  - `a + b`, `a - b`, `-a + b` become lane `add` / `sub`;
+  - `half_btf(w0, a, w1, b, cos_bit)` becomes `V::half_btf` with `cospi[k]`
+    taken from the table argument;
+  - `clamp_value(x, stage_range[stage])` becomes `V::clamp16`: at 8-bit depth
+    every inverse stage range is 16 bits (libaom `av1_gen_inv_stage_range`:
+    row `bd + 8`, column `max(bd + 6, 16)`);
+  - range checks, stage counters and declarations are dropped.
+
+Usage:
+    gen_dsp_dct.py <libaom source dir> <output .rs file>
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+FUNCTIONS = [
+    ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct4", "fdct4", 4),
+    ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct8", "fdct8", 8),
+    ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct16", "fdct16", 16),
+    ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct32", "fdct32", 32),
+    ("av1/common/av1_inv_txfm1d.c", "av1_idct4", "idct4", 4),
+    ("av1/common/av1_inv_txfm1d.c", "av1_idct8", "idct8", 8),
+    ("av1/common/av1_inv_txfm1d.c", "av1_idct16", "idct16", 16),
+    ("av1/common/av1_inv_txfm1d.c", "av1_idct32", "idct32", 32),
+]
+
+REF = r"(\w+)\[(\d+)\]"
+WEIGHT = r"(-?)cospi\[(\d+)\]"
+ASSIGN = re.compile(r"^\s*bf1\[(\d+)\]\s*=\s*(.+);\s*$")
+ALIAS = re.compile(r"^\s*(bf0|bf1)\s*=\s*(\w+);\s*$")
+HALF_BTF = re.compile(rf"^half_btf\({WEIGHT},\s*{REF},\s*{WEIGHT},\s*{REF},\s*cos_bit\)$")
+CLAMP = re.compile(r"^clamp_value\((.+),\s*stage_range\[stage\]\)$")
+SUM = re.compile(rf"^(-?){REF}\s*([+-])\s*{REF}$")
+COPY = re.compile(rf"^{REF}$")
+
+
+def function_body(text: str, name: str) -> list[str]:
+    start = text.index(f"void {name}(")
+    open_brace = text.index("{", start)
+    depth, i = 0, open_brace
+    while True:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    return text[open_brace + 1:i].splitlines()
+
+
+def lane_ref(name: str, index: str, alias: dict[str, str | None]) -> str:
+    target = alias[name] if name in alias else name
+    if target not in ("input", "output", "step"):
+        raise ValueError(f"unknown buffer {name!r}")
+    return f"{target}[{index}]"
+
+
+def translate_expr(expr: str, alias: dict[str, str | None]) -> str:
+    expr = expr.strip()
+    if m := CLAMP.match(expr):
+        return f"V::clamp16({translate_expr(m.group(1), alias)})"
+    if m := HALF_BTF.match(expr):
+        s0, k0, n0, i0, s1, k1, n1, i1 = m.groups()
+        a = lane_ref(n0, i0, alias)
+        b = lane_ref(n1, i1, alias)
+        return f"V::half_btf({s0}cospi[{k0}], {a}, {s1}cospi[{k1}], {b}, cos_bit)"
+    if m := SUM.match(expr):
+        neg, n0, i0, op, n1, i1 = m.groups()
+        a = lane_ref(n0, i0, alias)
+        b = lane_ref(n1, i1, alias)
+        if neg:
+            if op != "+":
+                raise ValueError(f"unsupported expression {expr!r}")
+            return f"{b}.sub({a})"
+        return f"{a}.add({b})" if op == "+" else f"{a}.sub({b})"
+    if m := COPY.match(expr):
+        return lane_ref(m.group(1), m.group(2), alias)
+    raise ValueError(f"unsupported expression {expr!r}")
+
+
+def translate(lines: list[str], rust_name: str, size: int) -> str:
+    alias: dict[str, str | None] = {"bf0": None, "bf1": None}
+    body: list[str] = []
+    uses_step = False
+    for line in lines:
+        if m := ALIAS.match(line):
+            alias[m.group(1)] = m.group(2)
+            continue
+        if m := ASSIGN.match(line):
+            target = alias["bf1"]
+            if target not in ("output", "step"):
+                raise ValueError(f"{rust_name}: bf1 aliases {target!r}")
+            uses_step |= target == "step"
+            rhs = translate_expr(m.group(2), alias)
+            uses_step |= "step[" in rhs
+            body.append(f"    {target}[{m.group(1)}] = {rhs};")
+            continue
+        if "stage" in line and "//" in line:
+            body.append(f"    // {line.strip().lstrip('/').strip()}")
+    head = [
+        f"/// libaom `av1_{rust_name}` on every lane (GENERATED; see module docs).",
+        "#[inline(always)]",
+        f"pub(crate) fn {rust_name}<V: I32Lanes>(",
+        f"    input: &[V; {size}],",
+        f"    output: &mut [V; {size}],",
+        "    cospi: &[i32; 64],",
+        "    cos_bit: u32,",
+        ") {",
+    ]
+    if uses_step:
+        head.append(f"    let mut step = [V::splat(0); {size}];")
+    return "\n".join(head + body + ["}"])
+
+
+def main() -> None:
+    libaom, out_path = Path(sys.argv[1]), Path(sys.argv[2])
+    parts = [
+        "//! AV1 1-D DCT butterflies over SIMD lanes. GENERATED by",
+        "//! `tools/codegen/gen_dsp_dct.py` from libaom (BSD-2-Clause, Copyright (c)",
+        "//! 2016, Alliance for Open Media; see `THIRD_PARTY.md`): do not edit by hand.",
+        "//!",
+        "//! Each function applies one libaom 1-D DCT independently to every lane of",
+        "//! its input vectors: `input[i]` holds element `i` of `V::LANES` separate",
+        "//! transforms. The inverse transforms clamp every stage to 16 bits, the",
+        "//! 8-bit stage range.",
+        "",
+        "#![allow(clippy::too_many_lines, clippy::inline_always)]",
+        "",
+        "use crate::simd::I32Lanes;",
+        "",
+    ]
+    for source, c_name, rust_name, size in FUNCTIONS:
+        text = (libaom / source).read_text()
+        parts.append(translate(function_body(text, c_name), rust_name, size))
+        parts.append("")
+    out_path.write_text("\n".join(parts))
+
+
+if __name__ == "__main__":
+    main()

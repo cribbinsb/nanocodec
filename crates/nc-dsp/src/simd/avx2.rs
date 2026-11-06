@@ -1,0 +1,885 @@
+//! x86-64 vector types: 256-bit AVX2 for wide rows, 128-bit SSE4.1 (implied
+//! by AVX2) for narrow ones.
+//!
+//! See the `simd` module docs for why the methods are safe functions: they
+//! are only ever called from kernels running under
+//! `#[target_feature(enable = "avx2")]`.
+
+#![allow(clippy::inline_always)]
+
+use core::arch::x86_64::{
+    __m128i, __m256i, _mm_add_epi16, _mm_add_epi32, _mm_castps_si128, _mm_castsi128_ps,
+    _mm_cvtepi16_epi32, _mm_cvtepu8_epi16, _mm_cvtepu8_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_max_epi16, _mm_max_epi32, _mm_min_epi16,
+    _mm_min_epi32, _mm_movehl_ps, _mm_mullo_epi16, _mm_mullo_epi32, _mm_packs_epi32,
+    _mm_packus_epi16, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_sll_epi32,
+    _mm_sra_epi16, _mm_sra_epi32, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
+    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm256_add_epi16, _mm256_add_epi32, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
+    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
+    _mm256_max_epi16, _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32, _mm256_mullo_epi16,
+    _mm256_mullo_epi32, _mm256_permute2x128_si256, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sll_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
+    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+};
+
+use super::{I16Lanes, I32Lanes};
+
+/// Eight `i32` lanes (AVX2).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I32x8(__m256i);
+
+/// Four `i32` lanes (SSE4.1).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I32x4(__m128i);
+
+/// Sixteen `i16` lanes (AVX2).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x16(__m256i);
+
+/// Eight `i16` lanes (SSE4.1).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x8(__m128i);
+
+/// Four `i16` lanes in the low half of an SSE register; the high half
+/// stays zero.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x4(__m128i);
+
+/// Shift counts for the variable-shift intrinsics.
+#[inline(always)]
+fn count(bits: u32) -> __m128i {
+    // SAFETY: these types run only inside AVX2 kernels (module docs);
+    // slices are indexed before every load and store.
+    unsafe { _mm_cvtsi32_si128(bits as i32) }
+}
+
+// ---------------------------------------------------------------- I32x8 ----
+
+impl I32Lanes for I32x8 {
+    const LANES: usize = 8;
+
+    #[inline(always)]
+    fn splat(value: i32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_set1_epi32(value)) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_add_epi32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_sub_epi32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let sum = _mm256_add_epi32(
+                _mm256_mullo_epi32(a.0, _mm256_set1_epi32(w0)),
+                _mm256_mullo_epi32(b.0, _mm256_set1_epi32(w1)),
+            );
+            let rounded = _mm256_add_epi32(sum, _mm256_set1_epi32(1 << (bit - 1)));
+            Self(_mm256_sra_epi32(rounded, count(bit)))
+        }
+    }
+
+    #[inline(always)]
+    fn clamp16(self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            Self(_mm256_max_epi32(
+                _mm256_min_epi32(self.0, _mm256_set1_epi32(i32::from(i16::MAX))),
+                _mm256_set1_epi32(i32::from(i16::MIN)),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn round_shift(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            if bits == 0 {
+                return self;
+            }
+            let rounded = _mm256_add_epi32(self.0, _mm256_set1_epi32(1 << (bits - 1)));
+            Self(_mm256_sra_epi32(rounded, count(bits)))
+        }
+    }
+
+    #[inline(always)]
+    fn shl(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_sll_epi32(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i32]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..8];
+            Self(_mm256_loadu_si256(src.as_ptr().cast()))
+        }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i32]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..8];
+            _mm256_storeu_si256(dst.as_mut_ptr().cast(), self.0);
+        }
+    }
+
+    #[inline(always)]
+    fn load_i16(src: &[i16]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..8];
+            Self(_mm256_cvtepi16_epi32(_mm_loadu_si128(src.as_ptr().cast())))
+        }
+    }
+
+    #[inline(always)]
+    fn add_to_u8(self, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..8];
+            let residual = _mm_packs_epi32(
+                _mm256_castsi256_si128(self.0),
+                _mm256_extracti128_si256::<1>(self.0),
+            );
+            let pred = _mm_cvtepu8_epi16(_mm_loadl_epi64(dst.as_ptr().cast()));
+            // Saturating the residual to 16 bits cannot change the clipped sum.
+            let sum = _mm_packus_epi16(_mm_add_epi16(residual, pred), _mm_setzero_si128());
+            _mm_storel_epi64(dst.as_mut_ptr().cast(), sum);
+        }
+    }
+
+    #[inline(always)]
+    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let r: [__m256i; 8] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]).0);
+            // Stage 1: interleave pairs of rows within 128-bit lanes.
+            let a0 = _mm256_unpacklo_epi32(r[0], r[1]);
+            let a1 = _mm256_unpackhi_epi32(r[0], r[1]);
+            let a2 = _mm256_unpacklo_epi32(r[2], r[3]);
+            let a3 = _mm256_unpackhi_epi32(r[2], r[3]);
+            let a4 = _mm256_unpacklo_epi32(r[4], r[5]);
+            let a5 = _mm256_unpackhi_epi32(r[4], r[5]);
+            let a6 = _mm256_unpacklo_epi32(r[6], r[7]);
+            let a7 = _mm256_unpackhi_epi32(r[6], r[7]);
+            // Stage 2: 64-bit interleave gives 4x4 transposes within each lane.
+            let b0 = _mm256_unpacklo_epi64(a0, a2);
+            let b1 = _mm256_unpackhi_epi64(a0, a2);
+            let b2 = _mm256_unpacklo_epi64(a1, a3);
+            let b3 = _mm256_unpackhi_epi64(a1, a3);
+            let b4 = _mm256_unpacklo_epi64(a4, a6);
+            let b5 = _mm256_unpackhi_epi64(a4, a6);
+            let b6 = _mm256_unpacklo_epi64(a5, a7);
+            let b7 = _mm256_unpackhi_epi64(a5, a7);
+            // Stage 3: combine the 128-bit halves of rows 0-3 and 4-7.
+            let out = [
+                _mm256_permute2x128_si256::<0x20>(b0, b4),
+                _mm256_permute2x128_si256::<0x20>(b1, b5),
+                _mm256_permute2x128_si256::<0x20>(b2, b6),
+                _mm256_permute2x128_si256::<0x20>(b3, b7),
+                _mm256_permute2x128_si256::<0x31>(b0, b4),
+                _mm256_permute2x128_si256::<0x31>(b1, b5),
+                _mm256_permute2x128_si256::<0x31>(b2, b6),
+                _mm256_permute2x128_si256::<0x31>(b3, b7),
+            ];
+            for (c, &row) in out.iter().enumerate() {
+                Self(row).store(&mut dst[c * dst_stride..]);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- I32x4 ----
+
+impl I32Lanes for I32x4 {
+    const LANES: usize = 4;
+
+    #[inline(always)]
+    fn splat(value: i32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_set1_epi32(value)) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_add_epi32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_sub_epi32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let sum = _mm_add_epi32(
+                _mm_mullo_epi32(a.0, _mm_set1_epi32(w0)),
+                _mm_mullo_epi32(b.0, _mm_set1_epi32(w1)),
+            );
+            let rounded = _mm_add_epi32(sum, _mm_set1_epi32(1 << (bit - 1)));
+            Self(_mm_sra_epi32(rounded, count(bit)))
+        }
+    }
+
+    #[inline(always)]
+    fn clamp16(self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            Self(_mm_max_epi32(
+                _mm_min_epi32(self.0, _mm_set1_epi32(i32::from(i16::MAX))),
+                _mm_set1_epi32(i32::from(i16::MIN)),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn round_shift(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            if bits == 0 {
+                return self;
+            }
+            let rounded = _mm_add_epi32(self.0, _mm_set1_epi32(1 << (bits - 1)));
+            Self(_mm_sra_epi32(rounded, count(bits)))
+        }
+    }
+
+    #[inline(always)]
+    fn shl(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_sll_epi32(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i32]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..4];
+            Self(_mm_loadu_si128(src.as_ptr().cast()))
+        }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i32]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..4];
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), self.0);
+        }
+    }
+
+    #[inline(always)]
+    fn load_i16(src: &[i16]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..4];
+            Self(_mm_cvtepi16_epi32(_mm_loadl_epi64(src.as_ptr().cast())))
+        }
+    }
+
+    #[inline(always)]
+    fn add_to_u8(self, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..4];
+            let pred = _mm_cvtepu8_epi32(_mm_cvtsi32_si128(i32::from_le_bytes(
+                (&*dst).try_into().expect("4 bytes"),
+            )));
+            let sum = _mm_add_epi32(self.0, pred);
+            let packed = _mm_packus_epi16(_mm_packs_epi32(sum, sum), _mm_setzero_si128());
+            dst.copy_from_slice(&_mm_cvtsi128_si32(packed).to_le_bytes());
+        }
+    }
+
+    #[inline(always)]
+    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let r: [__m128i; 4] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]).0);
+            let a0 = _mm_unpacklo_epi32(r[0], r[1]);
+            let a1 = _mm_unpackhi_epi32(r[0], r[1]);
+            let a2 = _mm_unpacklo_epi32(r[2], r[3]);
+            let a3 = _mm_unpackhi_epi32(r[2], r[3]);
+            let out = [
+                _mm_unpacklo_epi64(a0, a2),
+                _mm_unpackhi_epi64(a0, a2),
+                _mm_unpacklo_epi64(a1, a3),
+                _mm_unpackhi_epi64(a1, a3),
+            ];
+            for (c, &row) in out.iter().enumerate() {
+                Self(row).store(&mut dst[c * dst_stride..]);
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------- I16x16 ----
+
+/// Sum the eight `i32` lanes of `v` into an `i64`.
+#[inline(always)]
+fn sum_i32x8(v: __m256i) -> i64 {
+    let mut lanes = [0i32; 8];
+    I32x8(v).store(&mut lanes);
+    lanes.iter().map(|&x| i64::from(x)).sum()
+}
+
+/// Sum the four `i32` lanes of `v` into an `i64`.
+#[inline(always)]
+fn sum_i32x4(v: __m128i) -> i64 {
+    let mut lanes = [0i32; 4];
+    I32x4(v).store(&mut lanes);
+    lanes.iter().map(|&x| i64::from(x)).sum()
+}
+
+/// `clamp((v + round) >> shift)` on four `i32` lanes, as `i32`.
+#[inline(always)]
+fn round_shift_x4(v: __m128i, round: i32, shift: u32) -> __m128i {
+    // SAFETY: these types run only inside AVX2 kernels (module docs);
+    // slices are indexed before every load and store.
+    unsafe { _mm_sra_epi32(_mm_add_epi32(v, _mm_set1_epi32(round)), count(shift)) }
+}
+
+impl I16Lanes for I16x16 {
+    const LANES: usize = 16;
+    type Acc = [__m256i; 2];
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_set1_epi16(value)) }
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..16];
+            Self(_mm256_cvtepu8_epi16(_mm_loadu_si128(src.as_ptr().cast())))
+        }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..16];
+            Self(_mm256_loadu_si256(src.as_ptr().cast()))
+        }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..16];
+            _mm256_storeu_si256(dst.as_mut_ptr().cast(), self.0);
+        }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_add_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_sub_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_mullo_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm256_sra_epi16(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            Self(_mm256_max_epi16(
+                _mm256_min_epi16(self.0, _mm256_set1_epi16(255)),
+                _mm256_setzero_si256(),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..16];
+            let packed = _mm_packus_epi16(
+                _mm256_castsi256_si128(self.0),
+                _mm256_extracti128_si256::<1>(self.0),
+            );
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), packed);
+        }
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { [_mm256_setzero_si256(); 2] }
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let c = _mm256_set1_epi32(i32::from(coeff));
+            let lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(a.0));
+            let hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(a.0));
+            [
+                _mm256_add_epi32(acc[0], _mm256_mullo_epi32(lo, c)),
+                _mm256_add_epi32(acc[1], _mm256_mullo_epi32(hi, c)),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            [
+                _mm256_add_epi32(acc[0], _mm256_madd_epi16(a.0, _mm256_set1_epi16(1))),
+                acc[1],
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            [
+                _mm256_add_epi32(acc[0], _mm256_madd_epi16(a.0, a.0)),
+                acc[1],
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..16];
+            let part = |v: __m256i| {
+                _mm_packs_epi32(
+                    round_shift_x4(_mm256_castsi256_si128(v), round, shift),
+                    round_shift_x4(_mm256_extracti128_si256::<1>(v), round, shift),
+                )
+            };
+            let packed = _mm_packus_epi16(part(acc[0]), part(acc[1]));
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), packed);
+        }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            let part = |v: __m256i| {
+                _mm_packs_epi32(
+                    round_shift_x4(_mm256_castsi256_si128(v), round, shift),
+                    round_shift_x4(_mm256_extracti128_si256::<1>(v), round, shift),
+                )
+            };
+            Self(_mm256_set_m128i(part(acc[1]), part(acc[0])))
+        }
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        sum_i32x8(acc[0]) + sum_i32x8(acc[1])
+    }
+}
+
+// ---------------------------------------------------------------- I16x8 ----
+
+impl I16Lanes for I16x8 {
+    const LANES: usize = 8;
+    type Acc = [__m128i; 2];
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_set1_epi16(value)) }
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..8];
+            Self(_mm_cvtepu8_epi16(_mm_loadl_epi64(src.as_ptr().cast())))
+        }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..8];
+            Self(_mm_loadu_si128(src.as_ptr().cast()))
+        }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..8];
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), self.0);
+        }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_add_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_sub_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_mullo_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_sra_epi16(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            Self(_mm_max_epi16(
+                _mm_min_epi16(self.0, _mm_set1_epi16(255)),
+                _mm_setzero_si128(),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..8];
+            let packed = _mm_packus_epi16(self.0, _mm_setzero_si128());
+            _mm_storel_epi64(dst.as_mut_ptr().cast(), packed);
+        }
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { [_mm_setzero_si128(); 2] }
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let c = _mm_set1_epi32(i32::from(coeff));
+            let lo = _mm_cvtepi16_epi32(a.0);
+            let hi = _mm_cvtepi16_epi32(_mm_castps_si128(_mm_movehl_ps(
+                _mm_castsi128_ps(a.0),
+                _mm_castsi128_ps(a.0),
+            )));
+            [
+                _mm_add_epi32(acc[0], _mm_mullo_epi32(lo, c)),
+                _mm_add_epi32(acc[1], _mm_mullo_epi32(hi, c)),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            [
+                _mm_add_epi32(acc[0], _mm_madd_epi16(a.0, _mm_set1_epi16(1))),
+                acc[1],
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { [_mm_add_epi32(acc[0], _mm_madd_epi16(a.0, a.0)), acc[1]] }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..8];
+            let words = _mm_packs_epi32(
+                round_shift_x4(acc[0], round, shift),
+                round_shift_x4(acc[1], round, shift),
+            );
+            let packed = _mm_packus_epi16(words, _mm_setzero_si128());
+            _mm_storel_epi64(dst.as_mut_ptr().cast(), packed);
+        }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            Self(_mm_packs_epi32(
+                round_shift_x4(acc[0], round, shift),
+                round_shift_x4(acc[1], round, shift),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        sum_i32x4(acc[0]) + sum_i32x4(acc[1])
+    }
+}
+
+// ---------------------------------------------------------------- I16x4 ----
+
+impl I16Lanes for I16x4 {
+    const LANES: usize = 4;
+    type Acc = __m128i;
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            Self(_mm_unpacklo_epi64(
+                _mm_set1_epi16(value),
+                _mm_setzero_si128(),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let bytes = i32::from_le_bytes(src[..4].try_into().expect("4 bytes"));
+            Self(_mm_cvtepu8_epi16(_mm_cvtsi32_si128(bytes)))
+        }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..4];
+            Self(_mm_loadl_epi64(src.as_ptr().cast()))
+        }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..4];
+            _mm_storel_epi64(dst.as_mut_ptr().cast(), self.0);
+        }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_add_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_sub_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_mullo_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { Self(_mm_sra_epi16(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            Self(_mm_max_epi16(
+                _mm_min_epi16(self.0, _mm_set1_epi16(255)),
+                _mm_setzero_si128(),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let packed = _mm_packus_epi16(self.0, _mm_setzero_si128());
+            dst[..4].copy_from_slice(&_mm_cvtsi128_si32(packed).to_le_bytes());
+        }
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { _mm_setzero_si128() }
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let wide = _mm_cvtepi16_epi32(a.0);
+            _mm_add_epi32(acc, _mm_mullo_epi32(wide, _mm_set1_epi32(i32::from(coeff))))
+        }
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { _mm_add_epi32(acc, _mm_madd_epi16(a.0, _mm_set1_epi16(1))) }
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe { _mm_add_epi32(acc, _mm_madd_epi16(a.0, a.0)) }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let v = round_shift_x4(acc, round, shift);
+            let packed = _mm_packus_epi16(_mm_packs_epi32(v, v), _mm_setzero_si128());
+            dst[..4].copy_from_slice(&_mm_cvtsi128_si32(packed).to_le_bytes());
+        }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            Self(_mm_packs_epi32(
+                round_shift_x4(acc, round, shift),
+                _mm_setzero_si128(),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        sum_i32x4(acc)
+    }
+}

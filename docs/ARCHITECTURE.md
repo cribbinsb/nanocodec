@@ -101,6 +101,49 @@ Dsp (per encoder/decoder instance, Copy)
   the scalar version). The choice is explicit in that ISA's table, with the
   measurement in a comment.
 
+### Codec kernels and the lane traits
+
+Prediction, residual and transform kernels do the same arithmetic in every
+lane, so each is written **once**, generic over a small vector trait, and
+instantiated per ISA:
+
+```
+simd/            I32Lanes, I16Lanes traits + one vector type per ISA/width
+                 (avx2: I32x8, I32x4, I16x16, I16x8, I16x4; neon and simd128:
+                 I32x4, I16x8, I16x4; `i32` is the one-lane scalar I32Lanes)
+txfm/            AV1 DCT_DCT 4..32 forward / inverse+add, quantise, dequantise
+  dct.rs         1-D butterflies, GENERATED from libaom (tools/codegen)
+  generic.rs     2-D drivers: lane-parallel passes with a tile transpose
+mc/              prediction: AV1 regular filter, HEVC luma/chroma,
+                 H.264 luma (6-tap + quarter averages) / chroma (bilinear)
+diff/            residual, add-residual, variance, sub-pixel variance
+```
+
+- **Per-ISA files are thin:** a `#[target_feature]` wrapper per kernel that
+  calls the generic function with that ISA's vector type, choosing the
+  vector width from the block width (AVX2: 16 lanes from 16 wide, 8 at 8, 4
+  at 4).
+- **Soundness:** lane loads and stores index their slices first, so they
+  cannot leave their arguments. The only remaining precondition is the CPU,
+  which the dispatch argument covers (`simd` module docs).
+- **References:** the transform reference is the same butterfly code on one
+  `i32` lane (64-bit `half_btf`, as libaom). It was checked bit-exact against
+  libaom's own `av1_fwd_txfm2d_*_c` / `av1_inv_txfm2d_add_*_c` on 2400
+  random and extreme cases per run, on x86 and on the Jetson. Prediction and
+  residual references are separate plain per-sample code.
+- **Calling them from a backend:** see the `Dsp` method docs. In short:
+  - `predict(Filter, size, window, frac_x, frac_y, dst)`: `window` starts at
+    the reference sample under the block, offset by the whole-sample vector,
+    minus `Filter::before()`, and must cover `w + taps - 1` by
+    `h + taps - 1` samples. Clamp or extend reference borders before taking
+    the view (planes have padded borders).
+  - `av1_forward_dct(DctSize, residual, stride, out)`, `av1_quantize`,
+    `av1_dequantize`, `av1_inverse_dct_add(DctSize, coeffs, dst)`:
+    coefficients use libaom's column-major layout; residuals must come from
+    8-bit samples.
+  - `residual`, `add_residual`, `variance`, `sub_pixel_variance` (libaom
+    `svf` semantics, 1/8-sample offsets) for mode decision.
+
 ### SATD definition
 
 SATD is the sum of absolute 2-D Walsh-Hadamard coefficients of the

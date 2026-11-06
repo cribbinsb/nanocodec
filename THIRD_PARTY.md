@@ -18,6 +18,15 @@ Used in `crates/nc-av1`:
 - `src/coeff.rs`: coefficient coding and context derivation.
 - `src/backend.rs`: partition syntax including edge handling.
 
+Used in `crates/nc-dsp`:
+- `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..32`,
+  `av1_idct4..32`), translated mechanically by `tools/codegen/gen_dsp_dct.py`;
+  `src/txfm/generic.rs`: the 2-D shift and cosine-bit configuration of
+  `fwd_txfm2d` / `inv_txfm2d_add_c`.
+- `src/mc/mod.rs`: the regular `EIGHTTAP` interpolation filters
+  (`av1/common/filter.h`); `src/diff/mod.rs`: the bilinear sub-pixel
+  variance definition (`aom_dsp/variance.c`).
+
 > Redistribution and use in source and binary forms, with or without
 > modification, are permitted provided that the following conditions are met:
 >

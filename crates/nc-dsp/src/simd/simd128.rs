@@ -1,0 +1,387 @@
+//! WebAssembly SIMD128 vector types.
+//!
+//! See the `simd` module docs for why the methods are safe functions: they
+//! are only ever called from kernels compiled with SIMD128 enabled (the
+//! module only exists in such builds). Loads and stores index their slices
+//! first; each pointer access is one `unsafe` block.
+
+#![allow(clippy::inline_always)]
+
+use core::arch::wasm32::{
+    i16x8_add, i16x8_max, i16x8_min, i16x8_mul, i16x8_narrow_i32x4, i16x8_shr, i16x8_splat,
+    i16x8_sub, i32x4_add, i32x4_dot_i16x8, i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8,
+    i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min,
+    i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle,
+    u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u32x4_extend_low_u16x8,
+    v128, v128_load, v128_load32_zero, v128_load64_zero, v128_store, v128_store32_lane,
+    v128_store64_lane,
+};
+
+use super::{I16Lanes, I32Lanes};
+
+/// Four `i32` lanes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I32x4(v128);
+
+/// Eight `i16` lanes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x8(v128);
+
+/// Four `i16` lanes in the low half of a register; the high half stays zero.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x4(v128);
+
+/// Sum of the four `i32` lanes of `v`.
+#[inline(always)]
+fn sum_lanes(v: v128) -> i64 {
+    i64::from(i32x4_extract_lane::<0>(v))
+        + i64::from(i32x4_extract_lane::<1>(v))
+        + i64::from(i32x4_extract_lane::<2>(v))
+        + i64::from(i32x4_extract_lane::<3>(v))
+}
+
+/// `(acc + round) >> shift` on four `i32` lanes.
+#[inline(always)]
+fn round_shift_x4(acc: v128, round: i32, shift: u32) -> v128 {
+    i32x4_shr(i32x4_add(acc, i32x4_splat(round)), shift)
+}
+
+/// The low four bytes of `v` stored into `dst[..4]`.
+#[inline(always)]
+fn store_low4(v: v128, dst: &mut [u8]) {
+    let dst = &mut dst[..4];
+    // SAFETY: `dst` holds 4 bytes.
+    unsafe { v128_store32_lane::<0>(v, dst.as_mut_ptr().cast()) }
+}
+
+/// The low eight bytes of `v` stored into `dst[..8]`.
+#[inline(always)]
+fn store_low8(v: v128, dst: &mut [u8]) {
+    let dst = &mut dst[..8];
+    // SAFETY: `dst` holds 8 bytes.
+    unsafe { v128_store64_lane::<0>(v, dst.as_mut_ptr().cast()) }
+}
+
+// ---------------------------------------------------------------- I32x4 ----
+
+impl I32Lanes for I32x4 {
+    const LANES: usize = 4;
+
+    #[inline(always)]
+    fn splat(value: i32) -> Self {
+        Self(i32x4_splat(value))
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        Self(i32x4_add(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        Self(i32x4_sub(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        let sum = i32x4_add(
+            i32x4_mul(a.0, i32x4_splat(w0)),
+            i32x4_mul(b.0, i32x4_splat(w1)),
+        );
+        Self(round_shift_x4(sum, 1 << (bit - 1), bit))
+    }
+
+    #[inline(always)]
+    fn clamp16(self) -> Self {
+        Self(i32x4_max(
+            i32x4_min(self.0, i32x4_splat(i32::from(i16::MAX))),
+            i32x4_splat(i32::from(i16::MIN)),
+        ))
+    }
+
+    #[inline(always)]
+    fn round_shift(self, bits: u32) -> Self {
+        if bits == 0 {
+            return self;
+        }
+        Self(round_shift_x4(self.0, 1 << (bits - 1), bits))
+    }
+
+    #[inline(always)]
+    fn shl(self, bits: u32) -> Self {
+        Self(i32x4_shl(self.0, bits))
+    }
+
+    #[inline(always)]
+    fn load(src: &[i32]) -> Self {
+        let src = &src[..4];
+        // SAFETY: `src` holds 4 values (16 bytes).
+        Self(unsafe { v128_load(src.as_ptr().cast()) })
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i32]) {
+        let dst = &mut dst[..4];
+        // SAFETY: `dst` holds 4 values (16 bytes).
+        unsafe { v128_store(dst.as_mut_ptr().cast(), self.0) }
+    }
+
+    #[inline(always)]
+    fn load_i16(src: &[i16]) -> Self {
+        let src = &src[..4];
+        // SAFETY: `src` holds 4 values (8 bytes).
+        Self(i32x4_extend_low_i16x8(unsafe {
+            v128_load64_zero(src.as_ptr().cast())
+        }))
+    }
+
+    #[inline(always)]
+    fn add_to_u8(self, dst: &mut [u8]) {
+        let bytes = &dst[..4];
+        // SAFETY: `bytes` holds 4 bytes.
+        let packed = unsafe { v128_load32_zero(bytes.as_ptr().cast()) };
+        let pred = u32x4_extend_low_u16x8(u16x8_extend_low_u8x16(packed));
+        let sum = i32x4_add(self.0, pred);
+        let words = i16x8_narrow_i32x4(sum, sum);
+        store_low4(u8x16_narrow_i16x8(words, words), dst);
+    }
+
+    #[inline(always)]
+    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
+        let r: [v128; 4] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]).0);
+        let t0 = i32x4_shuffle::<0, 4, 1, 5>(r[0], r[1]);
+        let t1 = i32x4_shuffle::<2, 6, 3, 7>(r[0], r[1]);
+        let t2 = i32x4_shuffle::<0, 4, 1, 5>(r[2], r[3]);
+        let t3 = i32x4_shuffle::<2, 6, 3, 7>(r[2], r[3]);
+        let out = [
+            i64x2_shuffle::<0, 2>(t0, t2),
+            i64x2_shuffle::<1, 3>(t0, t2),
+            i64x2_shuffle::<0, 2>(t1, t3),
+            i64x2_shuffle::<1, 3>(t1, t3),
+        ];
+        for (c, &row) in out.iter().enumerate() {
+            Self(row).store(&mut dst[c * dst_stride..]);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- I16x8 ----
+
+impl I16Lanes for I16x8 {
+    const LANES: usize = 8;
+    type Acc = [v128; 2];
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        Self(i16x8_splat(value))
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        let src = &src[..8];
+        // SAFETY: `src` holds 8 bytes.
+        Self(unsafe { u16x8_load_extend_u8x8(src.as_ptr()) })
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        let src = &src[..8];
+        // SAFETY: `src` holds 8 values (16 bytes).
+        Self(unsafe { v128_load(src.as_ptr().cast()) })
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        let dst = &mut dst[..8];
+        // SAFETY: `dst` holds 8 values (16 bytes).
+        unsafe { v128_store(dst.as_mut_ptr().cast(), self.0) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        Self(i16x8_add(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        Self(i16x8_sub(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        Self(i16x8_mul(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        Self(i16x8_shr(self.0, bits))
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        Self(i16x8_max(
+            i16x8_min(self.0, i16x8_splat(255)),
+            i16x8_splat(0),
+        ))
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        store_low8(u8x16_narrow_i16x8(self.0, self.0), dst);
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        [i32x4_splat(0); 2]
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        let c = i16x8_splat(coeff);
+        [
+            i32x4_add(acc[0], i32x4_extmul_low_i16x8(a.0, c)),
+            i32x4_add(acc[1], i32x4_extmul_high_i16x8(a.0, c)),
+        ]
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        [i32x4_add(acc[0], i32x4_extadd_pairwise_i16x8(a.0)), acc[1]]
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        [i32x4_add(acc[0], i32x4_dot_i16x8(a.0, a.0)), acc[1]]
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        let words = i16x8_narrow_i32x4(
+            round_shift_x4(acc[0], round, shift),
+            round_shift_x4(acc[1], round, shift),
+        );
+        store_low8(u8x16_narrow_i16x8(words, words), dst);
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        Self(i16x8_narrow_i32x4(
+            round_shift_x4(acc[0], round, shift),
+            round_shift_x4(acc[1], round, shift),
+        ))
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        sum_lanes(acc[0]) + sum_lanes(acc[1])
+    }
+}
+
+// ---------------------------------------------------------------- I16x4 ----
+
+impl I16Lanes for I16x4 {
+    const LANES: usize = 4;
+    type Acc = v128;
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        let v = i16x8_splat(value);
+        Self(i64x2_shuffle::<0, 2>(v, i16x8_splat(0)))
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        let src = &src[..4];
+        // SAFETY: `src` holds 4 bytes.
+        Self(u16x8_extend_low_u8x16(unsafe {
+            v128_load32_zero(src.as_ptr().cast())
+        }))
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        let src = &src[..4];
+        // SAFETY: `src` holds 4 values (8 bytes).
+        Self(unsafe { v128_load64_zero(src.as_ptr().cast()) })
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        let dst = &mut dst[..4];
+        // SAFETY: `dst` holds 4 values (8 bytes).
+        unsafe { v128_store64_lane::<0>(self.0, dst.as_mut_ptr().cast()) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        Self(i16x8_add(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        Self(i16x8_sub(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        Self(i16x8_mul(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        Self(i16x8_shr(self.0, bits))
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        Self(i16x8_max(
+            i16x8_min(self.0, i16x8_splat(255)),
+            i16x8_splat(0),
+        ))
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        store_low4(u8x16_narrow_i16x8(self.0, self.0), dst);
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        i32x4_splat(0)
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        i32x4_add(acc, i32x4_extmul_low_i16x8(a.0, i16x8_splat(coeff)))
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        i32x4_add(acc, i32x4_extadd_pairwise_i16x8(a.0))
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        i32x4_add(acc, i32x4_dot_i16x8(a.0, a.0))
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        let v = round_shift_x4(acc, round, shift);
+        let words = i16x8_narrow_i32x4(v, v);
+        store_low4(u8x16_narrow_i16x8(words, words), dst);
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        Self(i16x8_narrow_i32x4(
+            round_shift_x4(acc, round, shift),
+            i32x4_splat(0),
+        ))
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        sum_lanes(acc)
+    }
+}

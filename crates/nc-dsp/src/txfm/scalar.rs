@@ -1,0 +1,45 @@
+//! Scalar reference transform kernels: the generic 2-D drivers on one `i32`
+//! lane, and the per-coefficient quantiser definitions.
+
+use super::generic;
+use super::{Av1Quantizer, TxfmFns, dequantize_one, quantize_one};
+
+pub(crate) fn txfm_fns() -> TxfmFns {
+    TxfmFns {
+        forward_dct: [forward_4, forward_8, forward_16, forward_32],
+        inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
+        quantize,
+        dequantize,
+    }
+}
+
+macro_rules! scalar_sizes {
+    ($($forward:ident, $inverse:ident);*) => {$(
+        unsafe fn $forward(residual: &[i16], stride: usize, out: &mut [i32]) {
+            // SAFETY: the scalar lane type needs no special CPU support.
+            unsafe { generic::$forward::<i32>(residual, stride, out) }
+        }
+        unsafe fn $inverse(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
+            // SAFETY: as above.
+            unsafe { generic::$inverse::<i32>(coeffs, dst, dst_stride) }
+        }
+    )*};
+}
+
+scalar_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16;
+              forward_32, inverse_32);
+
+unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+    let mut nonzero = 0;
+    for (i, c) in coeffs.iter_mut().enumerate() {
+        *c = quantize_one(*c, i, q);
+        nonzero += u32::from(*c != 0);
+    }
+    nonzero
+}
+
+unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
+    for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
+        *dq = dequantize_one(level, i, q);
+    }
+}

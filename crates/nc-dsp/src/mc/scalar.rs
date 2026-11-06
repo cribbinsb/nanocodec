@@ -1,0 +1,312 @@
+//! Scalar reference prediction, written out per sample as the specs state
+//! it: AV1 always runs both passes (an identity filter folds away exactly);
+//! HEVC and H.264 follow their equations case by case.
+
+use super::{H264_TAPS, HEVC_CHROMA, HEVC_LUMA, McFns, TAPS, av1_filter};
+
+pub(crate) fn mc_fns() -> McFns {
+    McFns {
+        av1: [
+            av1_convolve::<4>,
+            av1_convolve::<8>,
+            av1_convolve::<16>,
+            av1_convolve::<32>,
+            av1_convolve::<64>,
+        ],
+        hevc_luma: [
+            hevc_luma::<4>,
+            hevc_luma::<8>,
+            hevc_luma::<16>,
+            hevc_luma::<32>,
+            hevc_luma::<64>,
+        ],
+        hevc_chroma: [
+            hevc_chroma::<4>,
+            hevc_chroma::<8>,
+            hevc_chroma::<16>,
+            hevc_chroma::<32>,
+            hevc_chroma::<64>,
+        ],
+        h264_luma: [
+            h264_luma::<4>,
+            h264_luma::<8>,
+            h264_luma::<16>,
+            h264_luma::<32>,
+            h264_luma::<64>,
+        ],
+        h264_chroma: [
+            h264_chroma::<4>,
+            h264_chroma::<8>,
+            h264_chroma::<16>,
+            h264_chroma::<32>,
+            h264_chroma::<64>,
+        ],
+    }
+}
+
+/// `InterRound0` and `InterRound1` for 8-bit, non-compound prediction.
+const ROUND0: u32 = 3;
+const ROUND1: u32 = 11;
+
+fn round2(value: i32, bits: u32) -> i32 {
+    (value + (1 << (bits - 1))) >> bits
+}
+
+fn av1_convolve<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    let fx = av1_filter(W, frac_x);
+    let fy = av1_filter(h, frac_y);
+    let rows = h + TAPS - 1;
+    let mut intermediate = vec![0i32; rows * W];
+    for r in 0..rows {
+        let row = &src[r * src_stride..];
+        for c in 0..W {
+            let sum: i32 = (0..TAPS)
+                .map(|t| i32::from(fx[t]) * i32::from(row[c + t]))
+                .sum();
+            intermediate[r * W + c] = round2(sum, ROUND0);
+        }
+    }
+    for r in 0..h {
+        for c in 0..W {
+            let sum: i32 = (0..TAPS)
+                .map(|t| i32::from(fy[t]) * intermediate[(r + t) * W + c])
+                .sum();
+            dst[r * dst_stride + c] = round2(sum, ROUND1).clamp(0, 255) as u8;
+        }
+    }
+}
+
+fn clip_u8(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
+}
+
+/// HEVC uni-prediction rounding of a 14-bit sample (§8.5.3.3.4.2, 8-bit).
+fn hevc_round(value: i32) -> u8 {
+    clip_u8((value + 32) >> 6)
+}
+
+fn hevc_luma<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    hevc_separable::<W, 8>(
+        src,
+        ss,
+        dst,
+        ds,
+        h,
+        &HEVC_LUMA[frac_x],
+        &HEVC_LUMA[frac_y],
+        frac_x,
+        frac_y,
+    );
+}
+
+fn hevc_chroma<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    hevc_separable::<W, 4>(
+        src,
+        ss,
+        dst,
+        ds,
+        h,
+        &HEVC_CHROMA[frac_x],
+        &HEVC_CHROMA[frac_y],
+        frac_x,
+        frac_y,
+    );
+}
+
+/// HEVC §8.5.3.3.3 at 8-bit depth (`shift1 = 0`, `shift2 = 6`) followed by
+/// uni-prediction rounding.
+fn hevc_separable<const W: usize, const N: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fx: &[i16; N],
+    fy: &[i16; N],
+    frac_x: usize,
+    frac_y: usize,
+) {
+    let centre = N / 2 - 1;
+    let px = |r: usize, c: usize| i32::from(src[r * ss + c]);
+    let tap = |taps: &[i16; N], t: usize| i32::from(taps[t]);
+    for r in 0..h {
+        for c in 0..W {
+            let value = match (frac_x, frac_y) {
+                // A whole-sample position: (s << 6), rounded back by >> 6.
+                (0, 0) => px(r + centre, c + centre) << 6,
+                (_, 0) => (0..N).map(|t| tap(fx, t) * px(r + centre, c + t)).sum(),
+                (0, _) => (0..N).map(|t| tap(fy, t) * px(r + t, c + centre)).sum(),
+                _ => {
+                    let column: i32 = (0..N)
+                        .map(|t| {
+                            let row: i32 = (0..N).map(|u| tap(fx, u) * px(r + t, c + u)).sum();
+                            tap(fy, t) * row
+                        })
+                        .sum();
+                    column >> 6
+                }
+            };
+            dst[r * ds + c] = hevc_round(value);
+        }
+    }
+}
+
+/// H.264 luma (§8.4.2.2.1): `src` starts 2 up and 2 left of the block.
+fn h264_luma<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    let px = |r: usize, c: usize| i32::from(src[r * ss + c]);
+    let six =
+        |f: &dyn Fn(usize) -> i32| -> i32 { (0..6).map(|t| i32::from(H264_TAPS[t]) * f(t)).sum() };
+    let clip1 = |v: i32| v.clamp(0, 255);
+    for r in 0..h {
+        for c in 0..W {
+            // Integer samples G (and its right / lower neighbours).
+            let g = |dx: usize, dy: usize| px(r + 2 + dy, c + 2 + dx);
+            // Horizontal half samples b (row offset dy) and vertical h (column dx).
+            let b1 = |row: usize| six(&|t| px(row, c + t));
+            let b = |dy: usize| clip1((b1(r + 2 + dy) + 16) >> 5);
+            let hh = |dx: usize| clip1((six(&|t| px(r + t, c + 2 + dx)) + 16) >> 5);
+            let j = || clip1((six(&|t| b1(r + t)) + 512) >> 10);
+            let avg = |p: i32, q: i32| (p + q + 1) >> 1;
+            let value = match (frac_x, frac_y) {
+                (0, 0) => g(0, 0),
+                (1, 0) => avg(g(0, 0), b(0)),
+                (2, 0) => b(0),
+                (3, 0) => avg(g(1, 0), b(0)),
+                (0, 1) => avg(g(0, 0), hh(0)),
+                (0, 2) => hh(0),
+                (0, 3) => avg(g(0, 1), hh(0)),
+                (1, 1) => avg(b(0), hh(0)),
+                (3, 1) => avg(b(0), hh(1)),
+                (1, 3) => avg(hh(0), b(1)),
+                (3, 3) => avg(hh(1), b(1)),
+                (2, 1) => avg(b(0), j()),
+                (2, 3) => avg(j(), b(1)),
+                (1, 2) => avg(hh(0), j()),
+                (3, 2) => avg(j(), hh(1)),
+                _ => j(),
+            };
+            dst[r * ds + c] = value as u8;
+        }
+    }
+}
+
+/// H.264 chroma (§8.4.2.2.2): bilinear at eighth-sample positions.
+fn h264_chroma<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    let (dx, dy) = (frac_x as i32, frac_y as i32);
+    let px = |r: usize, c: usize| i32::from(src[r * ss + c]);
+    for r in 0..h {
+        for c in 0..W {
+            let sum = (8 - dx) * (8 - dy) * px(r, c)
+                + dx * (8 - dy) * px(r, c + 1)
+                + (8 - dx) * dy * px(r + 1, c)
+                + dx * dy * px(r + 1, c + 1);
+            dst[r * ds + c] = clip_u8((sum + 32) >> 6);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mc_fns;
+    use crate::mc::Filter;
+
+    /// Every filter of every codec preserves a flat block at every
+    /// sub-sample position (each filter's taps sum to its unit gain).
+    #[test]
+    fn flat_blocks_stay_flat() {
+        let fns = mc_fns();
+        let stride = 16 + 8;
+        let window = vec![77u8; stride * (16 + 8)];
+        for filter in [
+            Filter::Av1,
+            Filter::HevcLuma,
+            Filter::HevcChroma,
+            Filter::H264Luma,
+            Filter::H264Chroma,
+        ] {
+            for fx in 0..filter.positions() {
+                for fy in 0..filter.positions() {
+                    let mut out = [0u8; 16 * 16];
+                    let kernel = fns.table(filter)[2];
+                    #[allow(unsafe_code)]
+                    // SAFETY: the scalar table needs no CPU support and the
+                    // window covers 16x16 plus every filter's taps.
+                    unsafe {
+                        kernel(&window, stride, &mut out, 16, 16, fx, fy);
+                    }
+                    assert!(out.iter().all(|&v| v == 77), "{filter:?} ({fx},{fy})");
+                }
+            }
+        }
+    }
+
+    /// Whole-sample positions copy the sample under the block's corner.
+    #[test]
+    fn whole_sample_positions_copy() {
+        let fns = mc_fns();
+        let stride = 8 + 8;
+        let window: Vec<u8> = (0..stride * (8 + 8)).map(|i| (i * 7 % 251) as u8).collect();
+        for filter in [
+            Filter::Av1,
+            Filter::HevcLuma,
+            Filter::HevcChroma,
+            Filter::H264Luma,
+            Filter::H264Chroma,
+        ] {
+            let mut out = [0u8; 64];
+            #[allow(unsafe_code)]
+            // SAFETY: as above.
+            unsafe {
+                (fns.table(filter)[1])(&window, stride, &mut out, 8, 8, 0, 0);
+            }
+            let b = filter.before();
+            for r in 0..8 {
+                assert_eq!(
+                    &out[r * 8..r * 8 + 8],
+                    &window[(r + b) * stride + b..(r + b) * stride + b + 8],
+                    "{filter:?}"
+                );
+            }
+        }
+    }
+}

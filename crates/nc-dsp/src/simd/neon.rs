@@ -1,0 +1,437 @@
+//! `AArch64` Advanced SIMD vector types.
+//!
+//! See the `simd` module docs for why the methods are safe functions: they
+//! are only ever called from kernels running under
+//! `#[target_feature(enable = "neon")]`. Each method body is one `unsafe`
+//! block for that reason; slices are indexed before every load and store.
+
+#![allow(clippy::inline_always)]
+
+use core::arch::aarch64::{
+    int16x4_t, int16x8_t, int32x4_t, vadd_s16, vaddlvq_s32, vaddq_s16, vaddq_s32, vaddw_s16,
+    vcombine_s16, vcombine_s32, vcreate_u8, vdup_n_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s32,
+    vget_lane_u32, vget_low_s16, vget_low_s32, vget_low_u16, vld1_s16, vld1_u8, vld1q_s16,
+    vld1q_s32, vmax_s16, vmaxq_s16, vmaxq_s32, vmin_s16, vminq_s16, vminq_s32, vmlal_high_n_s16,
+    vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmlaq_n_s32, vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16,
+    vmulq_n_s32, vmulq_s16, vpadalq_s16, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32,
+    vreinterpret_u32_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32, vrshlq_s32, vshl_s16,
+    vshlq_s16, vshlq_s32, vst1_s16, vst1_u8, vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32,
+    vtrnq_s32,
+};
+
+use super::{I16Lanes, I32Lanes};
+
+/// Four `i32` lanes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I32x4(int32x4_t);
+
+/// Eight `i16` lanes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x8(int16x8_t);
+
+/// Four `i16` lanes (a 64-bit register).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct I16x4(int16x4_t);
+
+/// Four bytes as the low lanes of a byte vector.
+#[inline(always)]
+fn u8x4_bits(bytes: &[u8]) -> u64 {
+    u64::from(u32::from_le_bytes(bytes[..4].try_into().expect("4 bytes")))
+}
+
+// ---------------------------------------------------------------- I32x4 ----
+
+impl I32Lanes for I32x4 {
+    const LANES: usize = 4;
+
+    #[inline(always)]
+    fn splat(value: i32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vdupq_n_s32(value)) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vaddq_s32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vsubq_s32(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            let sum = vmlaq_n_s32(vmulq_n_s32(a.0, w0), b.0, w1);
+            // A rounding shift by a negative count is libaom's round_shift.
+            Self(vrshlq_s32(sum, vdupq_n_s32(-(bit as i32))))
+        }
+    }
+
+    #[inline(always)]
+    fn clamp16(self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vmaxq_s32(
+                vminq_s32(self.0, vdupq_n_s32(i32::from(i16::MAX))),
+                vdupq_n_s32(i32::from(i16::MIN)),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn round_shift(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs). A shift by 0 is the identity.
+        unsafe { Self(vrshlq_s32(self.0, vdupq_n_s32(-(bits as i32)))) }
+    }
+
+    #[inline(always)]
+    fn shl(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vshlq_s32(self.0, vdupq_n_s32(bits as i32))) }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i32]) -> Self {
+        let src = &src[..4];
+        // SAFETY: NEON kernels only; `src` holds 4 values.
+        unsafe { Self(vld1q_s32(src.as_ptr())) }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i32]) {
+        let dst = &mut dst[..4];
+        // SAFETY: NEON kernels only; `dst` holds 4 values.
+        unsafe { vst1q_s32(dst.as_mut_ptr(), self.0) }
+    }
+
+    #[inline(always)]
+    fn load_i16(src: &[i16]) -> Self {
+        let src = &src[..4];
+        // SAFETY: NEON kernels only; `src` holds 4 values.
+        unsafe { Self(vmovl_s16(vld1_s16(src.as_ptr()))) }
+    }
+
+    #[inline(always)]
+    fn add_to_u8(self, dst: &mut [u8]) {
+        let dst = &mut dst[..4];
+        // SAFETY: NEON kernels only (module docs).
+        let bytes = unsafe {
+            let pred = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(vmovl_u8(vcreate_u8(
+                u8x4_bits(dst),
+            )))));
+            let sum = vqmovun_s32(vaddq_s32(self.0, pred));
+            let narrow = vqmovn_u16(vcombine_u16_lo(sum));
+            vget_lane_u32::<0>(vreinterpret_u32_u8(narrow))
+        };
+        dst.copy_from_slice(&bytes.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn transpose_tile(src: &[i32], src_stride: usize, dst: &mut [i32], dst_stride: usize) {
+        let r: [I32x4; 4] = core::array::from_fn(|i| Self::load(&src[i * src_stride..]));
+        // SAFETY: NEON kernels only (module docs).
+        let out = unsafe {
+            let t01 = vtrnq_s32(r[0].0, r[1].0);
+            let t23 = vtrnq_s32(r[2].0, r[3].0);
+            [
+                vcombine_s32(vget_low_s32(t01.0), vget_low_s32(t23.0)),
+                vcombine_s32(vget_low_s32(t01.1), vget_low_s32(t23.1)),
+                vcombine_s32(vget_high_s32(t01.0), vget_high_s32(t23.0)),
+                vcombine_s32(vget_high_s32(t01.1), vget_high_s32(t23.1)),
+            ]
+        };
+        for (c, &row) in out.iter().enumerate() {
+            Self(row).store(&mut dst[c * dst_stride..]);
+        }
+    }
+}
+
+/// `[v, v]` as a 128-bit vector of eight `u16` lanes.
+#[inline(always)]
+fn vcombine_u16_lo(v: core::arch::aarch64::uint16x4_t) -> core::arch::aarch64::uint16x8_t {
+    // SAFETY: NEON kernels only (module docs).
+    unsafe { core::arch::aarch64::vcombine_u16(v, v) }
+}
+
+// ---------------------------------------------------------------- I16x8 ----
+
+/// `clamp((acc + round) >> shift)` of four `i32` lanes, narrowed to `i16`.
+#[inline(always)]
+fn round_shift_narrow(acc: int32x4_t, round: i32, shift: u32) -> int16x4_t {
+    // SAFETY: NEON kernels only (module docs).
+    unsafe {
+        vqmovn_s32(vshlq_s32(
+            vaddq_s32(acc, vdupq_n_s32(round)),
+            vdupq_n_s32(-(shift as i32)),
+        ))
+    }
+}
+
+impl I16Lanes for I16x8 {
+    const LANES: usize = 8;
+    type Acc = [int32x4_t; 2];
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vdupq_n_s16(value)) }
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        let src = &src[..8];
+        // SAFETY: NEON kernels only; `src` holds 8 bytes.
+        unsafe { Self(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src.as_ptr())))) }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        let src = &src[..8];
+        // SAFETY: NEON kernels only; `src` holds 8 values.
+        unsafe { Self(vld1q_s16(src.as_ptr())) }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        let dst = &mut dst[..8];
+        // SAFETY: NEON kernels only; `dst` holds 8 values.
+        unsafe { vst1q_s16(dst.as_mut_ptr(), self.0) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vaddq_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vsubq_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vmulq_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vshlq_s16(self.0, vdupq_n_s16(-(bits as i16)))) }
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vmaxq_s16(
+                vminq_s16(self.0, vdupq_n_s16(255)),
+                vdupq_n_s16(0),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        let dst = &mut dst[..8];
+        // SAFETY: NEON kernels only; `dst` holds 8 bytes.
+        unsafe { vst1_u8(dst.as_mut_ptr(), vqmovun_s16(self.0)) }
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { [vdupq_n_s32(0); 2] }
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            [
+                vmlal_n_s16(acc[0], vget_low_s16(a.0), coeff),
+                vmlal_high_n_s16(acc[1], a.0, coeff),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { [vpadalq_s16(acc[0], a.0), acc[1]] }
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            [
+                vmlal_s16(acc[0], vget_low_s16(a.0), vget_low_s16(a.0)),
+                vmlal_high_s16(acc[1], a.0, a.0),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        let dst = &mut dst[..8];
+        let words = [
+            round_shift_narrow(acc[0], round, shift),
+            round_shift_narrow(acc[1], round, shift),
+        ];
+        // SAFETY: NEON kernels only; `dst` holds 8 bytes.
+        unsafe {
+            vst1_u8(
+                dst.as_mut_ptr(),
+                vqmovun_s16(vcombine_s16(words[0], words[1])),
+            );
+        }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vcombine_s16(
+                round_shift_narrow(acc[0], round, shift),
+                round_shift_narrow(acc[1], round, shift),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vaddlvq_s32(acc[0]) + vaddlvq_s32(acc[1]) }
+    }
+}
+
+// ---------------------------------------------------------------- I16x4 ----
+
+impl I16Lanes for I16x4 {
+    const LANES: usize = 4;
+    type Acc = int32x4_t;
+
+    #[inline(always)]
+    fn splat(value: i16) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vdup_n_s16(value)) }
+    }
+
+    #[inline(always)]
+    fn load_u8(src: &[u8]) -> Self {
+        let bits = u8x4_bits(src);
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vget_low_s16(vreinterpretq_s16_u16(vmovl_u8(vcreate_u8(
+                bits,
+            )))))
+        }
+    }
+
+    #[inline(always)]
+    fn load(src: &[i16]) -> Self {
+        let src = &src[..4];
+        // SAFETY: NEON kernels only; `src` holds 4 values.
+        unsafe { Self(vld1_s16(src.as_ptr())) }
+    }
+
+    #[inline(always)]
+    fn store(self, dst: &mut [i16]) {
+        let dst = &mut dst[..4];
+        // SAFETY: NEON kernels only; `dst` holds 4 values.
+        unsafe { vst1_s16(dst.as_mut_ptr(), self.0) }
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vadd_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vsub_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn mul(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vmul_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sra(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vshl_s16(self.0, vdup_n_s16(-(bits as i16)))) }
+    }
+
+    #[inline(always)]
+    fn clamp_u8(self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vmax_s16(vmin_s16(self.0, vdup_n_s16(255)), vdup_n_s16(0))) }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat(self, dst: &mut [u8]) {
+        // SAFETY: NEON kernels only (module docs).
+        let bytes = unsafe {
+            vget_lane_u32::<0>(vreinterpret_u32_u8(vqmovun_s16(vcombine_s16(
+                self.0, self.0,
+            ))))
+        };
+        dst[..4].copy_from_slice(&bytes.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn acc_zero() -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vdupq_n_s32(0) }
+    }
+
+    #[inline(always)]
+    fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vmlal_n_s16(acc, a.0, coeff) }
+    }
+
+    #[inline(always)]
+    fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vaddw_s16(acc, a.0) }
+    }
+
+    #[inline(always)]
+    fn acc_add_sq(acc: Self::Acc, a: Self) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vmlal_s16(acc, a.0, a.0) }
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_store_u8(acc: Self::Acc, round: i32, shift: u32, dst: &mut [u8]) {
+        let v = round_shift_narrow(acc, round, shift);
+        // SAFETY: NEON kernels only (module docs).
+        let bytes =
+            unsafe { vget_lane_u32::<0>(vreinterpret_u32_u8(vqmovun_s16(vcombine_s16(v, v)))) };
+        dst[..4].copy_from_slice(&bytes.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self {
+        Self(round_shift_narrow(acc, round, shift))
+    }
+
+    #[inline(always)]
+    fn acc_sum(acc: Self::Acc) -> i64 {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vaddlvq_s32(acc) }
+    }
+}

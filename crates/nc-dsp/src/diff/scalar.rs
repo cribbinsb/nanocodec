@@ -1,0 +1,119 @@
+//! Scalar reference residual and variance kernels.
+
+use super::{DiffFns, Variance, bilinear_taps};
+
+pub(crate) fn diff_fns() -> DiffFns {
+    DiffFns {
+        residual: [
+            residual::<4>,
+            residual::<8>,
+            residual::<16>,
+            residual::<32>,
+            residual::<64>,
+        ],
+        add_residual: [
+            add_residual::<4>,
+            add_residual::<8>,
+            add_residual::<16>,
+            add_residual::<32>,
+            add_residual::<64>,
+        ],
+        variance: [
+            variance::<4>,
+            variance::<8>,
+            variance::<16>,
+            variance::<32>,
+            variance::<64>,
+        ],
+        sub_pixel_variance: [
+            sub_pixel_variance::<4>,
+            sub_pixel_variance::<8>,
+            sub_pixel_variance::<16>,
+            sub_pixel_variance::<32>,
+            sub_pixel_variance::<64>,
+        ],
+    }
+}
+
+fn residual<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    out: &mut [i16],
+    out_stride: usize,
+    h: usize,
+) {
+    for r in 0..h {
+        for c in 0..W {
+            out[r * out_stride + c] =
+                i16::from(src[r * src_stride + c]) - i16::from(pred[r * pred_stride + c]);
+        }
+    }
+}
+
+fn add_residual<const W: usize>(
+    dst: &mut [u8],
+    dst_stride: usize,
+    residual: &[i16],
+    residual_stride: usize,
+    h: usize,
+) {
+    for r in 0..h {
+        for c in 0..W {
+            let px = &mut dst[r * dst_stride + c];
+            *px =
+                (i32::from(*px) + i32::from(residual[r * residual_stride + c])).clamp(0, 255) as u8;
+        }
+    }
+}
+
+fn variance<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    h: usize,
+) -> Variance {
+    let (mut sse, mut sum) = (0u32, 0i32);
+    for r in 0..h {
+        for c in 0..W {
+            let d = i32::from(src[r * src_stride + c]) - i32::from(pred[r * pred_stride + c]);
+            sum += d;
+            sse += (d * d) as u32;
+        }
+    }
+    Variance { sse, sum }
+}
+
+/// One libaom bilinear tap pair applied to two samples.
+fn bilinear(a: i32, b: i32, (f0, f1): (i16, i16)) -> i32 {
+    (a * i32::from(f0) + b * i32::from(f1) + 64) >> 7
+}
+
+fn sub_pixel_variance<const W: usize>(
+    rf: &[u8],
+    ref_stride: usize,
+    x_offset: usize,
+    y_offset: usize,
+    src: &[u8],
+    src_stride: usize,
+    h: usize,
+) -> Variance {
+    let (fx, fy) = (bilinear_taps(x_offset), bilinear_taps(y_offset));
+    let first: Vec<i32> = (0..=h)
+        .flat_map(|r| {
+            (0..W).map(move |c| {
+                let row = &rf[r * ref_stride..];
+                bilinear(i32::from(row[c]), i32::from(row[c + 1]), fx)
+            })
+        })
+        .collect();
+    let mut pred = vec![0u8; W * h];
+    for r in 0..h {
+        for c in 0..W {
+            pred[r * W + c] = bilinear(first[r * W + c], first[(r + 1) * W + c], fy) as u8;
+        }
+    }
+    variance::<W>(src, src_stride, &pred, W, h)
+}

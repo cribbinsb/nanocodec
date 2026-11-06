@@ -1,0 +1,109 @@
+//! NEON transform kernels: the generic 2-D DCT drivers on 4 lanes, and
+//! quantisation by exact reciprocal multiplication.
+//!
+//! Kernel contract: see the `txfm` module docs.
+
+use core::arch::aarch64::{
+    vabsq_s32, vaddq_u32, vaddvq_u32, vceqzq_s32, vcombine_u32, vdupq_n_s32, vdupq_n_s64,
+    vdupq_n_u32, veorq_s32, vget_low_u32, vld1q_s32, vminq_u32, vmovn_u64, vmull_high_u32,
+    vmull_u32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32, vshlq_u64, vshrq_n_s32,
+    vshrq_n_u32, vst1q_s32, vsubq_s32,
+};
+
+use super::{
+    Av1Quantizer, Reciprocal, TxfmFns, dequantize_one, generic, quant_terms, quantize_one,
+};
+use crate::simd::neon::I32x4;
+
+/// The NEON transform table (NEON is always present on `AArch64`).
+pub(crate) fn txfm_fns() -> TxfmFns {
+    TxfmFns {
+        forward_dct: [forward_4, forward_8, forward_16, forward_32],
+        inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
+        quantize,
+        dequantize,
+    }
+}
+
+macro_rules! neon_sizes {
+    ($($forward:ident, $inverse:ident);*) => {$(
+        #[target_feature(enable = "neon")]
+        unsafe fn $forward(residual: &[i16], stride: usize, out: &mut [i32]) {
+            // SAFETY: NEON is enabled for this function.
+            unsafe { generic::$forward::<I32x4>(residual, stride, out) }
+        }
+
+        #[target_feature(enable = "neon")]
+        unsafe fn $inverse(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
+            // SAFETY: NEON is enabled for this function.
+            unsafe { generic::$inverse::<I32x4>(coeffs, dst, dst_stride) }
+        }
+    )*};
+}
+
+neon_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16;
+            forward_32, inverse_32);
+
+/// Quantise: the reference division on coefficient 0 and on ragged tails,
+/// and an exact multiply-and-shift division (`Reciprocal`) on 4 AC
+/// coefficients at a time.
+#[target_feature(enable = "neon")]
+unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+    if coeffs.is_empty() {
+        return 0;
+    }
+    let mut nonzero = 0;
+    coeffs[0] = quantize_one(coeffs[0], 0, q);
+    nonzero += u32::from(coeffs[0] != 0);
+    let (offset, divisor) = quant_terms(q, q.ac_step);
+    let Some(reciprocal) = Reciprocal::new(divisor) else {
+        return nonzero + quantize_tail(coeffs, 1, q);
+    };
+    let input_shift = vdupq_n_s32(7 + q.log_scale as i32);
+    let result_shift = vdupq_n_s64(-i64::from(reciprocal.shift));
+    let multiplier = vdupq_n_u32(reciprocal.multiplier);
+    let offset = vdupq_n_u32(offset);
+    let max_level = vdupq_n_u32(q.max_level as u32);
+    let done = 1 + (coeffs.len() - 1) / 4 * 4;
+    for chunk in coeffs[1..done].as_chunks_mut::<4>().0 {
+        // SAFETY: `chunk` holds 4 values.
+        let c = unsafe { vld1q_s32(chunk.as_ptr()) };
+        let numerator = vaddq_u32(
+            vshlq_u32(vreinterpretq_u32_s32(vabsq_s32(c)), input_shift),
+            offset,
+        );
+        let low = vshlq_u64(
+            vmull_u32(vget_low_u32(numerator), vget_low_u32(multiplier)),
+            result_shift,
+        );
+        let high = vshlq_u64(vmull_high_u32(numerator, multiplier), result_shift);
+        let level = vreinterpretq_s32_u32(vminq_u32(
+            vcombine_u32(vmovn_u64(low), vmovn_u64(high)),
+            max_level,
+        ));
+        // Negate where c < 0: (level ^ m) - m with m = c >> 31.
+        let sign = vshrq_n_s32::<31>(c);
+        let signed = vsubq_s32(veorq_s32(level, sign), sign);
+        // SAFETY: as above.
+        unsafe { vst1q_s32(chunk.as_mut_ptr(), signed) };
+        nonzero += 4 - vaddvq_u32(vshrq_n_u32::<31>(vceqzq_s32(signed)));
+    }
+    nonzero + quantize_tail(coeffs, done, q)
+}
+
+/// The reference quantiser on `coeffs[first..]`; returns the non-zero count.
+fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
+    let mut nonzero = 0;
+    for (i, c) in coeffs.iter_mut().enumerate().skip(first) {
+        *c = quantize_one(*c, i, q);
+        nonzero += u32::from(*c != 0);
+    }
+    nonzero
+}
+
+unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
+    // A multiply, a mask and a clamp: the compiler vectorises the reference.
+    for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
+        *dq = dequantize_one(level, i, q);
+    }
+}

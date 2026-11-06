@@ -14,8 +14,11 @@ use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::block::BlockSize;
 use crate::cpu::Isa;
+use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
+use crate::mc::{self, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
+use crate::txfm::{self, Av1Quantizer, DctSize, TxfmFns};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or
 /// decoder instance.
@@ -24,6 +27,9 @@ pub struct Dsp {
     isa: Isa,
     pixel: PixelFns,
     sample: SampleFns,
+    txfm: TxfmFns,
+    mc: McFns,
+    diff: DiffFns,
 }
 
 impl Default for Dsp {
@@ -45,19 +51,52 @@ impl Dsp {
         if !isa.is_supported() {
             return None;
         }
-        let (pixel, sample) = match isa {
-            Isa::Scalar => (pixel::scalar::pixel_fns(), sample::scalar::sample_fns()),
+        let (pixel, sample, txfm, mc, diff) = match isa {
+            Isa::Scalar => (
+                pixel::scalar::pixel_fns(),
+                sample::scalar::sample_fns(),
+                txfm::scalar::txfm_fns(),
+                mc::scalar::mc_fns(),
+                diff::scalar::diff_fns(),
+            ),
             #[cfg(target_arch = "x86_64")]
             // SAFETY: AVX2 support was checked just above.
-            Isa::Avx2 => unsafe { (pixel::avx2::pixel_fns(), sample::avx2::sample_fns()) },
+            Isa::Avx2 => unsafe {
+                (
+                    pixel::avx2::pixel_fns(),
+                    sample::avx2::sample_fns(),
+                    txfm::avx2::txfm_fns(),
+                    mc::avx2::mc_fns(),
+                    diff::avx2::diff_fns(),
+                )
+            },
             #[cfg(target_arch = "aarch64")]
-            Isa::Neon => (pixel::neon::pixel_fns(), sample::neon::sample_fns()),
+            Isa::Neon => (
+                pixel::neon::pixel_fns(),
+                sample::neon::sample_fns(),
+                txfm::neon::txfm_fns(),
+                mc::neon::mc_fns(),
+                diff::neon::diff_fns(),
+            ),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => (pixel::simd128::pixel_fns(), sample::simd128::sample_fns()),
+            Isa::Simd128 => (
+                pixel::simd128::pixel_fns(),
+                sample::simd128::sample_fns(),
+                txfm::simd128::txfm_fns(),
+                mc::simd128::mc_fns(),
+                diff::simd128::diff_fns(),
+            ),
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        Some(Self { isa, pixel, sample })
+        Some(Self {
+            isa,
+            pixel,
+            sample,
+            txfm,
+            mc,
+            diff,
+        })
     }
 
     /// The ISA these kernels use.
@@ -424,6 +463,270 @@ impl Dsp {
     }
 }
 
+impl Dsp {
+    /// Single-reference prediction of a `size` block into `dst` with one
+    /// codec's interpolation `filter` (`mc` module docs). `window` starts at
+    /// the reference sample under the block's top-left corner, displaced by
+    /// the motion vector's whole-sample part, minus [`Filter::before`] in
+    /// each direction; `frac_x` and `frac_y` are the vector's sub-sample
+    /// parts in the filter's units ([`Filter::positions`]).
+    ///
+    /// # Panics
+    ///
+    /// If `window` is smaller than `w + taps - 1` by `h + taps - 1`, `dst` is
+    /// smaller than `size`, or an offset is out of range.
+    pub fn predict(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        frac_x: usize,
+        frac_y: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let (w, h) = (size.width(), size.height());
+        let extra = filter.taps() - 1;
+        assert!(
+            window.width() >= w + extra && window.height() >= h + extra,
+            "{filter:?} prediction window {}x{} is smaller than {}x{}",
+            window.width(),
+            window.height(),
+            w + extra,
+            h + extra
+        );
+        assert!(
+            frac_x < filter.positions() && frac_y < filter.positions(),
+            "{filter:?} sub-sample offsets ({frac_x}, {frac_y}) out of range"
+        );
+        check_covers(size, &dst.as_view(), "destination");
+        let dst_stride = dst.stride();
+        // SAFETY: the views cover the window and the block (checked above);
+        // the table matches a supported ISA (checked in `with_isa`).
+        unsafe {
+            (self.mc.table(filter)[size.width_class()])(
+                window.data(),
+                window.stride(),
+                dst.data_mut(),
+                dst_stride,
+                h,
+                frac_x,
+                frac_y,
+            );
+        }
+    }
+
+    /// `src - pred` of a `size` block into `out` (row-major at `out_stride`).
+    ///
+    /// # Panics
+    ///
+    /// If a view is smaller than `size`, `out_stride < w`, or `out` does not
+    /// cover `h` rows.
+    pub fn residual(
+        &self,
+        size: BlockSize,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        out: &mut [i16],
+        out_stride: usize,
+    ) {
+        check_covers(size, src, "source");
+        check_covers(size, pred, "prediction");
+        check_covers_i16(size, out.len(), out_stride, "residual");
+        // SAFETY: every slice covers the block (checked above); the table
+        // matches a supported ISA.
+        unsafe {
+            (self.diff.residual[size.width_class()])(
+                src.data(),
+                src.stride(),
+                pred.data(),
+                pred.stride(),
+                out,
+                out_stride,
+                size.height(),
+            );
+        }
+    }
+
+    /// `dst = clamp(dst + residual, 0, 255)` over a `size` block. Residual
+    /// values must lie within `±(2^15 - 256)` (any inverse transform output
+    /// does); larger ones give unspecified (but memory-safe) results.
+    ///
+    /// # Panics
+    ///
+    /// If `dst` is smaller than `size`, `residual_stride < w`, or `residual`
+    /// does not cover `h` rows.
+    pub fn add_residual(
+        &self,
+        size: BlockSize,
+        dst: &mut PlaneViewMut<'_>,
+        residual: &[i16],
+        residual_stride: usize,
+    ) {
+        check_covers(size, &dst.as_view(), "destination");
+        check_covers_i16(size, residual.len(), residual_stride, "residual");
+        let dst_stride = dst.stride();
+        // SAFETY: as for `residual`.
+        unsafe {
+            (self.diff.add_residual[size.width_class()])(
+                dst.data_mut(),
+                dst_stride,
+                residual,
+                residual_stride,
+                size.height(),
+            );
+        }
+    }
+
+    /// Sum and sum of squares of `src - pred` over a `size` block.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than `size`.
+    #[must_use]
+    pub fn variance(&self, size: BlockSize, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> Variance {
+        check_covers(size, src, "source");
+        check_covers(size, pred, "prediction");
+        // SAFETY: as for `residual`.
+        unsafe {
+            (self.diff.variance[size.width_class()])(
+                src.data(),
+                src.stride(),
+                pred.data(),
+                pred.stride(),
+                size.height(),
+            )
+        }
+    }
+
+    /// Variance of `src` against libaom's bilinear prediction from
+    /// `reference` at 1/8-sample offsets (`diff` module docs). `reference`
+    /// starts at the whole-sample position and must cover `(w + 1)` x
+    /// `(h + 1)` samples.
+    ///
+    /// # Panics
+    ///
+    /// If a view is too small or an offset is 8 or more.
+    #[must_use]
+    pub fn sub_pixel_variance(
+        &self,
+        size: BlockSize,
+        reference: &PlaneView<'_>,
+        x_offset: usize,
+        y_offset: usize,
+        src: &PlaneView<'_>,
+    ) -> Variance {
+        let (w, h) = (size.width(), size.height());
+        assert!(
+            reference.width() > w && reference.height() > h,
+            "sub-pixel reference {}x{} is smaller than {}x{}",
+            reference.width(),
+            reference.height(),
+            w + 1,
+            h + 1
+        );
+        assert!(
+            x_offset < SUBPEL_VARIANCE_POSITIONS && y_offset < SUBPEL_VARIANCE_POSITIONS,
+            "sub-pixel offsets ({x_offset}, {y_offset}) out of range"
+        );
+        check_covers(size, src, "source");
+        // SAFETY: as for `residual`.
+        unsafe {
+            (self.diff.sub_pixel_variance[size.width_class()])(
+                reference.data(),
+                reference.stride(),
+                x_offset,
+                y_offset,
+                src.data(),
+                src.stride(),
+                h,
+            )
+        }
+    }
+}
+
+impl Dsp {
+    /// AV1 forward 2-D `DCT_DCT` (libaom `fwd_txfm2d`) of the `n`x`n`
+    /// residual at `residual` (row-major, `stride`), into `out` in libaom's
+    /// column-major coefficient layout (`txfm` module docs). Residuals must
+    /// be differences of 8-bit samples (`|r| <= 255`); larger values give
+    /// unspecified (but memory-safe) results.
+    ///
+    /// # Panics
+    ///
+    /// If `stride < n`, `residual` does not cover `n` rows, or
+    /// `out.len() < n * n`.
+    pub fn av1_forward_dct(&self, size: DctSize, residual: &[i16], stride: usize, out: &mut [i32]) {
+        let n = size.side();
+        assert!(
+            stride >= n && residual.len() >= (n - 1) * stride + n,
+            "residual of {} values at stride {stride} does not cover {n}x{n}",
+            residual.len()
+        );
+        assert!(
+            out.len() >= n * n,
+            "{} coefficients for a {n}x{n} block",
+            out.len()
+        );
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
+        // the kernel bounds-checks its slices.
+        unsafe { (self.txfm.forward_dct[size as usize])(residual, stride, out) }
+    }
+
+    /// AV1 inverse 2-D `DCT_DCT` of `coeffs` (dequantised, libaom layout),
+    /// added to the prediction in the top-left `n`x`n` of `dst` with 8-bit
+    /// clipping; bit-exact with AV1 §7.13.3.
+    ///
+    /// # Panics
+    ///
+    /// If `coeffs.len() < n * n` or `dst` is smaller than `n`x`n`.
+    pub fn av1_inverse_dct_add(&self, size: DctSize, coeffs: &[i32], dst: &mut PlaneViewMut<'_>) {
+        let n = size.side();
+        assert!(
+            coeffs.len() >= n * n,
+            "{} coefficients for a {n}x{n} block",
+            coeffs.len()
+        );
+        assert!(
+            dst.width() >= n && dst.height() >= n,
+            "destination {}x{} is smaller than {n}x{n}",
+            dst.width(),
+            dst.height()
+        );
+        let stride = dst.stride();
+        // SAFETY: as for `av1_forward_dct`.
+        unsafe { (self.txfm.inverse_dct_add[size as usize])(coeffs, dst.data_mut(), stride) }
+    }
+
+    /// AV1 quantisation of `coeffs` in place (`txfm` module docs); returns
+    /// the number of non-zero levels. Coefficient 0 uses the DC step.
+    ///
+    /// # Panics
+    ///
+    /// If a step is not positive.
+    pub fn av1_quantize(&self, coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+        assert!(
+            q.dc_step > 0 && q.ac_step > 0,
+            "quantiser steps must be positive"
+        );
+        // SAFETY: as for `av1_forward_dct`.
+        unsafe { (self.txfm.quantize)(coeffs, q) }
+    }
+
+    /// AV1 dequantisation (AV1 §7.12.3) of `levels` into `out`.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `levels`.
+    pub fn av1_dequantize(&self, levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
+        assert!(
+            out.len() >= levels.len(),
+            "dequantise output shorter than input"
+        );
+        // SAFETY: as for `av1_forward_dct`.
+        unsafe { (self.txfm.dequantize)(levels, q, out) }
+    }
+}
+
 /// The data of four `size` blocks at `positions` inside `reference`, each
 /// slice covering its block at the reference stride.
 fn candidate_slices<'a>(
@@ -459,6 +762,15 @@ fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
         "{what} view {}x{} is smaller than a row of {blocks} 8x8 blocks",
         view.width(),
         view.height()
+    );
+}
+
+/// An `i16` buffer of `len` values at `stride` must cover the block.
+fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {
+    let (w, h) = (size.width(), size.height());
+    assert!(
+        stride >= w && len >= (h - 1) * stride + w,
+        "{what} buffer of {len} values at stride {stride} does not cover {w}x{h}"
     );
 }
 

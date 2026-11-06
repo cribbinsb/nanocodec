@@ -6,14 +6,14 @@ use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GridBest, GridRows, Isa, Moments};
 use crate::rng::Rng;
 
 /// Largest extra stride beyond the block width; odd so strides are often odd.
-const MAX_EXTRA_STRIDE: usize = 67;
+pub(crate) const MAX_EXTRA_STRIDE: usize = 67;
 /// Largest offset of a block from the start of its buffer, so starts are
 /// usually unaligned.
 const MAX_START_OFFSET: usize = 31;
 
 /// How a test block's samples are chosen.
 #[derive(Debug, Clone, Copy)]
-enum Pattern {
+pub(crate) enum Pattern {
     /// Independent random source and reference.
     Random,
     /// Reference = source plus small noise: the typical motion-search case.
@@ -29,7 +29,7 @@ enum Pattern {
     Checkerboard,
 }
 
-const PATTERNS: [Pattern; 6] = [
+pub(crate) const PATTERNS: [Pattern; 6] = [
     Pattern::Random,
     Pattern::NearMatch,
     Pattern::AllZero,
@@ -82,6 +82,13 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
         }
     }
+    crate::check_codec::check_codec_kernels(
+        &candidate,
+        &reference,
+        iterations,
+        &mut rng,
+        &mut report,
+    );
     Some(report)
 }
 
@@ -265,16 +272,16 @@ fn check_downscale(
 /// Geometry of a test buffer holding `count` blocks side by side, laid out
 /// so the buffer ends exactly at the last block's last sample (any
 /// over-read leaves the allocation).
-struct TestBlock {
-    width: usize,
-    height: usize,
-    stride: usize,
-    start: usize,
-    count: usize,
+pub(crate) struct TestBlock {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) stride: usize,
+    pub(crate) start: usize,
+    pub(crate) count: usize,
 }
 
 impl TestBlock {
-    fn new(width: usize, height: usize, count: usize, rng: &mut Rng) -> Self {
+    pub(crate) fn new(width: usize, height: usize, count: usize, rng: &mut Rng) -> Self {
         let stride = count * width + rng.below(MAX_EXTRA_STRIDE + 1);
         Self {
             width,
@@ -285,18 +292,23 @@ impl TestBlock {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.start + (self.height - 1) * self.stride + self.count * self.width
     }
 
-    fn view<'a>(&self, data: &'a [u8], index: usize) -> PlaneView<'a> {
+    pub(crate) fn view<'a>(&self, data: &'a [u8], index: usize) -> PlaneView<'a> {
         let offset = self.start + index * self.width;
         PlaneView::new(&data[offset..], self.stride, self.width, self.height)
             .expect("test buffer covers every block")
     }
 }
 
-fn fill(pattern: Pattern, src: &TestBlock, rf: &TestBlock, rng: &mut Rng) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn fill(
+    pattern: Pattern,
+    src: &TestBlock,
+    rf: &TestBlock,
+    rng: &mut Rng,
+) -> (Vec<u8>, Vec<u8>) {
     let mut s = vec![0u8; src.len()];
     let mut r = vec![0u8; rf.len()];
     match pattern {

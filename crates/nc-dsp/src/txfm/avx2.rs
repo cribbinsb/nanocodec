@@ -1,0 +1,112 @@
+//! AVX2 transform kernels: the generic 2-D DCT drivers on 8 lanes (4 for
+//! 4x4), and quantisation by exact reciprocal multiplication.
+//!
+//! Kernel contract: see the `txfm` module docs.
+
+use core::arch::x86_64::{
+    _mm_cvtsi32_si128, _mm256_abs_epi32, _mm256_add_epi32, _mm256_blend_epi32, _mm256_castsi256_ps,
+    _mm256_cmpeq_epi32, _mm256_loadu_si256, _mm256_min_epi32, _mm256_movemask_ps, _mm256_mul_epu32,
+    _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_sign_epi32,
+    _mm256_sll_epi32, _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64, _mm256_storeu_si256,
+};
+
+use super::{
+    Av1Quantizer, Reciprocal, TxfmFns, dequantize_one, generic, quant_terms, quantize_one,
+};
+use crate::simd::avx2::{I32x4, I32x8};
+
+/// The AVX2 transform table.
+///
+/// # Safety
+///
+/// The CPU must support AVX2 (`Isa::Avx2.is_supported()`).
+pub(crate) unsafe fn txfm_fns() -> TxfmFns {
+    TxfmFns {
+        forward_dct: [forward_4, forward_8, forward_16, forward_32],
+        inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
+        quantize,
+        dequantize,
+    }
+}
+
+macro_rules! avx2_sizes {
+    ($($forward:ident, $inverse:ident, $lanes:ty);*) => {$(
+        #[target_feature(enable = "avx2")]
+        unsafe fn $forward(residual: &[i16], stride: usize, out: &mut [i32]) {
+            // SAFETY: AVX2 is enabled for this function.
+            unsafe { generic::$forward::<$lanes>(residual, stride, out) }
+        }
+
+        #[target_feature(enable = "avx2")]
+        unsafe fn $inverse(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
+            // SAFETY: AVX2 is enabled for this function.
+            unsafe { generic::$inverse::<$lanes>(coeffs, dst, dst_stride) }
+        }
+    )*};
+}
+
+avx2_sizes!(forward_4, inverse_4, I32x4; forward_8, inverse_8, I32x8;
+            forward_16, inverse_16, I32x8; forward_32, inverse_32, I32x8);
+
+/// Quantise: the reference division on coefficient 0 and on ragged tails,
+/// and an exact multiply-and-shift division (`Reciprocal`) on 8 AC
+/// coefficients at a time.
+#[target_feature(enable = "avx2")]
+unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+    if coeffs.is_empty() {
+        return 0;
+    }
+    let mut nonzero = 0;
+    coeffs[0] = quantize_one(coeffs[0], 0, q);
+    nonzero += u32::from(coeffs[0] != 0);
+    let (offset, divisor) = quant_terms(q, q.ac_step);
+    let Some(reciprocal) = Reciprocal::new(divisor) else {
+        return nonzero + quantize_tail(coeffs, 1, q);
+    };
+    let input_shift = _mm_cvtsi32_si128(7 + q.log_scale as i32);
+    let result_shift = _mm_cvtsi32_si128(reciprocal.shift as i32);
+    let multiplier = _mm256_set1_epi64x(i64::from(reciprocal.multiplier));
+    let offset = _mm256_set1_epi32(offset as i32);
+    let max_level = _mm256_set1_epi32(q.max_level);
+    let done = 1 + (coeffs.len() - 1) / 8 * 8;
+    for chunk in coeffs[1..done].as_chunks_mut::<8>().0 {
+        // SAFETY: `chunk` holds 8 values.
+        let c = unsafe { _mm256_loadu_si256(chunk.as_ptr().cast()) };
+        let numerator =
+            _mm256_add_epi32(_mm256_sll_epi32(_mm256_abs_epi32(c), input_shift), offset);
+        // 32x32 -> 64-bit products of the even and odd lanes, then the shift.
+        let even = _mm256_srl_epi64(_mm256_mul_epu32(numerator, multiplier), result_shift);
+        let odd = _mm256_srl_epi64(
+            _mm256_mul_epu32(_mm256_srli_epi64::<32>(numerator), multiplier),
+            result_shift,
+        );
+        let quotient = _mm256_blend_epi32::<0b1010_1010>(even, _mm256_slli_epi64::<32>(odd));
+        let signed = _mm256_sign_epi32(_mm256_min_epi32(quotient, max_level), c);
+        // SAFETY: as above.
+        unsafe { _mm256_storeu_si256(chunk.as_mut_ptr().cast(), signed) };
+        let zeros = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+            signed,
+            _mm256_setzero_si256(),
+        )));
+        nonzero += 8 - zeros.count_ones();
+    }
+    nonzero + quantize_tail(coeffs, done, q)
+}
+
+/// The reference quantiser on `coeffs[first..]`; returns the non-zero count.
+fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
+    let mut nonzero = 0;
+    for (i, c) in coeffs.iter_mut().enumerate().skip(first) {
+        *c = quantize_one(*c, i, q);
+        nonzero += u32::from(*c != 0);
+    }
+    nonzero
+}
+
+unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
+    // Dequantisation is a multiply, a mask and a clamp; the compiler
+    // vectorises the reference loop well, so it is shared.
+    for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
+        *dq = dequantize_one(level, i, q);
+    }
+}

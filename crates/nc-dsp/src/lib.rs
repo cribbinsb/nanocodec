@@ -17,12 +17,19 @@
 
 mod block;
 mod cpu;
+mod diff;
 mod dispatch;
+mod mc;
 mod pixel;
 mod sample;
+mod simd;
+mod txfm;
 
 pub use block::BlockSize;
 pub use cpu::Isa;
+pub use diff::{SUBPEL_VARIANCE_POSITIONS, Variance};
 pub use dispatch::Dsp;
+pub use mc::Filter;
 pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use sample::Moments;
+pub use txfm::{Av1Quantizer, DctSize};

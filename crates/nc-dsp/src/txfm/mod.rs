@@ -1,0 +1,232 @@
+//! AV1 transform and quantisation kernels: `DCT_DCT` forward and inverse
+//! for 4x4 to 32x32, and quantise / dequantise.
+//!
+//! - **Forward DCT** (encoder only): libaom's integer `fwd_txfm2d` for square
+//!   `DCT_DCT` (`av1/encoder/av1_fwd_txfm2d.c`): input shifted left by 2,
+//!   column transform, rounding shift, row transform. Coefficients have
+//!   exactly the scale AV1's quantiser tables assume.
+//! - **Inverse DCT + add** (normative, AV1 §7.13.3): libaom's
+//!   `inv_txfm2d_add_c`: row transform on 16-bit-clamped input, rounding
+//!   shift, column transform on 16-bit-clamped input, `round_shift(.., 4)`,
+//!   added to the prediction with 8-bit clipping. Every butterfly stage is
+//!   clamped to 16 bits (the 8-bit stage range).
+//! - **Quantise** (encoder): `level = (|c| * 2^log_scale * 128 +
+//!   step * rounding_q7) / (step * 128)`, capped at `max_level`, signed like
+//!   `c`. With `log_scale = 0` this is `nc-av1`'s quantiser. SIMD versions
+//!   divide exactly by a multiply and a shift (`Reciprocal`), which needs
+//!   `|c| < 2^22` (transform outputs are far smaller).
+//! - **Dequantise** (normative, AV1 §7.12.3): the magnitude
+//!   `((|level| * step) & 0xFFFFFF) >> log_scale`, signed, clamped to 16
+//!   bits. `log_scale` is 0 up to 16x16 and 1 for 32x32 (`dqDenom`).
+//!
+//! Coefficients use libaom's layout throughout: coefficient (vertical
+//! frequency `r`, horizontal frequency `c`) of an `n`x`n` block is at
+//! `c * n + r`. Step 0 is the DC coefficient.
+//!
+//! The 1-D butterflies (`dct.rs`) are generated from libaom and generic over
+//! [`I32Lanes`](crate::simd::I32Lanes): each ISA runs them on 4 or 8 columns
+//! at once; the scalar reference runs the same code on one `i32` lane,
+//! computing `half_btf` in 64 bits as libaom does.
+//!
+//! # Ranges
+//!
+//! SIMD implementations compute `half_btf` in 32 bits. That is exact because
+//! every product sum stays below `2^30`: inverse inputs are clamped to 16
+//! bits and weights are at most `2^12`; forward inputs are residuals of 8-bit
+//! samples (`|r| <= 255`, a contract of the forward kernel), so after the
+//! input shift and the growth of an `n`-point transform the largest sum is
+//! about `2^28.5` (32x32 rows: `32 * 2040 * 4096`).
+//!
+//! # Kernel contract
+//!
+//! Every kernel is an `unsafe fn`, called only from [`crate::Dsp`], which
+//! guarantees the CPU supports the kernel's ISA. Slice arguments are indexed
+//! with bounds checks inside the kernels, so short slices panic rather than
+//! read out of bounds; `Dsp` checks lengths up front for clear messages.
+
+pub(crate) mod dct;
+#[allow(unsafe_code)]
+pub(crate) mod generic;
+#[allow(unsafe_code)]
+pub(crate) mod scalar;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx2;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod neon;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+pub(crate) mod simd128;
+
+/// Square DCT sizes the transform kernels support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DctSize {
+    /// 4x4.
+    N4 = 0,
+    /// 8x8.
+    N8 = 1,
+    /// 16x16.
+    N16 = 2,
+    /// 32x32.
+    N32 = 3,
+}
+
+impl DctSize {
+    /// Every size, smallest first.
+    pub const ALL: [DctSize; 4] = [DctSize::N4, DctSize::N8, DctSize::N16, DctSize::N32];
+
+    /// The size with side `n`, or `None` if `n` is not 4, 8, 16 or 32.
+    #[must_use]
+    pub const fn from_side(n: usize) -> Option<Self> {
+        match n {
+            4 => Some(Self::N4),
+            8 => Some(Self::N8),
+            16 => Some(Self::N16),
+            32 => Some(Self::N32),
+            _ => None,
+        }
+    }
+
+    /// Side length in samples.
+    #[must_use]
+    pub const fn side(self) -> usize {
+        4 << self as usize
+    }
+
+    /// Coefficients in the block (`side^2`).
+    #[must_use]
+    pub const fn area(self) -> usize {
+        self.side() * self.side()
+    }
+}
+
+/// Parameters of AV1 quantisation and dequantisation for one block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Av1Quantizer {
+    /// Quantiser step of coefficient 0 (`dc_q`).
+    pub dc_step: i32,
+    /// Quantiser step of every other coefficient (`ac_q`).
+    pub ac_step: i32,
+    /// Encoder rounding offset in 1/128 of a step (64 rounds to nearest;
+    /// smaller values form a deadzone). Ignored by dequantisation.
+    pub rounding_q7: i32,
+    /// Largest level magnitude to emit. Ignored by dequantisation.
+    pub max_level: i32,
+    /// `log2(dqDenom)`: 0 up to 16x16, 1 for 32x32.
+    pub log_scale: u32,
+}
+
+impl Av1Quantizer {
+    fn step(&self, index: usize) -> i32 {
+        if index == 0 {
+            self.dc_step
+        } else {
+            self.ac_step
+        }
+    }
+}
+
+/// Dequantised magnitudes wrap at 24 bits (AV1 §7.12.3).
+pub(crate) const DEQUANT_MASK: i64 = 0xff_ffff;
+
+/// Forward DCT of an `n`x`n` residual at `stride` into `out` (`n^2`).
+pub(crate) type ForwardDctFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
+/// Inverse DCT of `coeffs` (`n^2`), added to `dst` (`n` rows at `stride`).
+pub(crate) type InverseDctAddFn = unsafe fn(coeffs: &[i32], dst: &mut [u8], dst_stride: usize);
+/// Quantise in place; returns the number of non-zero levels.
+pub(crate) type QuantizeFn = unsafe fn(coeffs: &mut [i32], q: &Av1Quantizer) -> u32;
+/// Dequantise `levels` into `out` (same length).
+pub(crate) type DequantizeFn = unsafe fn(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]);
+
+/// One ISA's transform kernels, indexed by [`DctSize`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TxfmFns {
+    pub forward_dct: [ForwardDctFn; 4],
+    pub inverse_dct_add: [InverseDctAddFn; 4],
+    pub quantize: QuantizeFn,
+    pub dequantize: DequantizeFn,
+}
+
+/// libaom `av1_cospi_arr_data` for 12 and 13 bits:
+/// `round(2^bits * cos(i * pi / 128))`.
+pub(crate) const COSPI_12: [i32; 64] = [
+    4096, 4095, 4091, 4085, 4076, 4065, 4052, 4036, 4017, 3996, 3973, 3948, 3920, 3889, 3857, 3822,
+    3784, 3745, 3703, 3659, 3612, 3564, 3513, 3461, 3406, 3349, 3290, 3229, 3166, 3102, 3035, 2967,
+    2896, 2824, 2751, 2675, 2598, 2520, 2440, 2359, 2276, 2191, 2106, 2019, 1931, 1842, 1751, 1660,
+    1567, 1474, 1380, 1285, 1189, 1092, 995, 897, 799, 700, 601, 501, 401, 301, 201, 101,
+];
+pub(crate) const COSPI_13: [i32; 64] = [
+    8192, 8190, 8182, 8170, 8153, 8130, 8103, 8071, 8035, 7993, 7946, 7895, 7839, 7779, 7713, 7643,
+    7568, 7489, 7405, 7317, 7225, 7128, 7027, 6921, 6811, 6698, 6580, 6458, 6333, 6203, 6070, 5933,
+    5793, 5649, 5501, 5351, 5197, 5040, 4880, 4717, 4551, 4383, 4212, 4038, 3862, 3683, 3503, 3320,
+    3135, 2948, 2760, 2570, 2378, 2185, 1990, 1795, 1598, 1401, 1202, 1003, 803, 603, 402, 201,
+];
+
+/// The cosine table for `cos_bit` (12 or 13).
+pub(crate) fn cospi(cos_bit: u32) -> &'static [i32; 64] {
+    if cos_bit == 12 { &COSPI_12 } else { &COSPI_13 }
+}
+
+/// Exact division by a constant `divisor` (not a power of two, at least 512)
+/// as a multiply and a shift, for numerators below `2^31`
+/// (Granlund–Montgomery): with `shift = 31 + ceil(log2 divisor)` and
+/// `multiplier = floor(2^shift / divisor) + 1`, the error
+/// `multiplier * divisor - 2^shift` lies in `(0, divisor]`, so
+/// `n * error < 2^31 * divisor <= 2^shift` and
+/// `(n * multiplier) >> shift == n / divisor` for every `n < 2^31`.
+/// For divisors of at least 512 that are not powers of two the multiplier
+/// fits 32 bits, so SIMD can use 32x32->64-bit multiplies. Quantiser
+/// numerators stay below `2^31` under the coefficient contract `|c| < 2^22`
+/// (`2^22 * 128 * 2 + 1828 * 127 < 2^31`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reciprocal {
+    pub multiplier: u32,
+    pub shift: u32,
+}
+
+impl Reciprocal {
+    /// The reciprocal of `divisor`, or `None` for powers of two and divisors
+    /// below 512 (callers use the reference division there).
+    pub(crate) fn new(divisor: u32) -> Option<Self> {
+        if divisor < 512 || divisor.is_power_of_two() {
+            return None;
+        }
+        let shift = 31 + (32 - (divisor - 1).leading_zeros());
+        let multiplier = (1u64 << shift) / u64::from(divisor) + 1;
+        Some(Self {
+            multiplier: u32::try_from(multiplier).ok()?,
+            shift,
+        })
+    }
+}
+
+/// The quantiser numerator and divisor of a coefficient magnitude at step
+/// `step`: `level = numerator / divisor`.
+#[inline]
+pub(crate) fn quant_terms(q: &Av1Quantizer, step: i32) -> (u32, u32) {
+    let offset = (step * q.rounding_q7) as u32;
+    (offset, (step * 128) as u32)
+}
+
+/// Quantise one coefficient: the reference every ISA matches.
+#[inline]
+pub(crate) fn quantize_one(coeff: i32, index: usize, q: &Av1Quantizer) -> i32 {
+    let step = i64::from(q.step(index));
+    let scaled = i64::from(coeff.unsigned_abs()) << q.log_scale;
+    let magnitude = (scaled * 128 + step * i64::from(q.rounding_q7)) / (step * 128);
+    let level = magnitude.min(i64::from(q.max_level)) as i32;
+    if coeff < 0 { -level } else { level }
+}
+
+/// Dequantise one level: the reference every ISA matches (AV1 §7.12.3).
+#[inline]
+pub(crate) fn dequantize_one(level: i32, index: usize, q: &Av1Quantizer) -> i32 {
+    let product = i64::from(level.unsigned_abs()) * i64::from(q.step(index));
+    let magnitude = ((product & DEQUANT_MASK) >> q.log_scale) as i32;
+    let signed = if level < 0 { -magnitude } else { magnitude };
+    signed.clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+}
