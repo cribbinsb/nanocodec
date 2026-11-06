@@ -18,13 +18,13 @@ pub(crate) fn deblock_fns() -> DeblockFns {
 #[target_feature(enable = "neon")]
 unsafe fn luma(plane: &mut [u8], edge: &Edge) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { generic::luma::<I16x8>(plane, edge) }
+    unsafe { generic::luma::<I16x8, I16x8>(plane, edge) }
 }
 
 #[target_feature(enable = "neon")]
 unsafe fn chroma(plane: &mut [u8], edge: &Edge) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { generic::chroma::<I16x8>(plane, edge) }
+    unsafe { generic::chroma::<I16x8, I16x8>(plane, edge) }
 }
 
 #[target_feature(enable = "neon")]

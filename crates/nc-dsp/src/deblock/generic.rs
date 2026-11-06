@@ -2,7 +2,7 @@
 //! the edge. Every value fits 16 bits (at most `8 · 255` before a shift).
 
 use super::{CHROMA_LINES, Edge, LUMA_LINES};
-use crate::simd::I16Lanes;
+use crate::simd::{I16Lanes, I16x8Shuffles};
 
 /// Largest lane count of any vector type (AVX2 `I16x16`).
 const MAX_LANES: usize = 16;
@@ -141,11 +141,49 @@ fn normal_delta<V: I16Lanes>([p1, p0, q0, q1]: [V; 4], tc: V) -> V {
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) unsafe fn luma<V: I16Lanes>(plane: &mut [u8], e: &Edge) {
-    let mut first = 0;
-    while first < LUMA_LINES {
-        luma_lines::<V>(plane, e, first);
-        first += V::LANES;
+pub(crate) unsafe fn luma<V: I16Lanes, T: I16x8Shuffles>(plane: &mut [u8], e: &Edge) {
+    if e.along == 1 {
+        // Horizontal edge: lines are contiguous, one load per position.
+        let mut first = 0;
+        while first < LUMA_LINES {
+            luma_lines::<V>(plane, e, first);
+            first += V::LANES;
+        }
+    } else {
+        // Vertical edge: each line's eight samples are one row; eight rows
+        // at a time are loaded whole and transposed in registers.
+        let mut first = 0;
+        while first < LUMA_LINES {
+            luma_lines_transposed::<T>(plane, e, first);
+            first += TRANSPOSED_LINES;
+        }
+    }
+}
+
+/// Lines per transposed group (an 8x8 tile of samples p3..q3).
+const TRANSPOSED_LINES: usize = 8;
+
+/// Positions p3..q3 of the vertical edge lines `first..first + 8`: eight
+/// row loads and an 8x8 transpose.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn load_transposed<T: I16x8Shuffles>(plane: &[u8], e: &Edge, first: usize) -> [T; 8] {
+    // A loop, not `array::from_fn`: closures do not inherit target features.
+    let mut rows = [T::splat(0); 8];
+    for (line, row) in rows.iter_mut().enumerate() {
+        *row = T::load_u8(&plane[index(e, first + line, -4)..]);
+    }
+    super::hevc::transpose(rows)
+}
+
+/// Store positions p3..q3 (clamped to 8 bits) of the vertical edge lines
+/// `first..first + 8`: transpose back, one 8-byte store per row.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn store_transposed<T: I16x8Shuffles>(plane: &mut [u8], e: &Edge, first: usize, positions: [T; 8]) {
+    let rows = super::hevc::transpose(positions);
+    for (line, row) in rows.iter().enumerate() {
+        row.store_u8_sat(&mut plane[index(e, first + line, -4)..]);
     }
 }
 
@@ -156,8 +194,36 @@ fn luma_lines<V: I16Lanes>(plane: &mut [u8], e: &Edge, first: usize) {
     let Some((bs, tc0)) = strengths::<V>(e, first, 4) else {
         return;
     };
+    let positions = load_lines::<V, 8>(plane, e, first);
+    let out = luma_filter(e, bs, tc0, positions);
+    store_lines(plane, e, first, -3, out);
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn luma_lines_transposed<T: I16x8Shuffles>(plane: &mut [u8], e: &Edge, first: usize) {
+    let Some((bs, tc0)) = strengths::<T>(e, first, 4) else {
+        return;
+    };
+    let positions = load_transposed::<T>(plane, e, first);
+    let [p2, p1, p0, q0, q1, q2] = luma_filter(e, bs, tc0, positions);
+    // p3 and q3 are written back unchanged.
+    store_transposed(
+        plane,
+        e,
+        first,
+        [positions[0], p2, p1, p0, q0, q1, q2, positions[7]],
+    );
+}
+
+/// The filtered p2..q2 of lines whose samples p3..q3 are `positions`
+/// (§8.7.2.3, §8.7.2.4).
+#[allow(clippy::inline_always)]
+#[inline(always)]
+#[allow(clippy::similar_names)]
+fn luma_filter<V: I16Lanes>(e: &Edge, bs: V, tc0: V, positions: [V; 8]) -> [V; 6] {
     let (alpha, beta) = (V::splat(e.alpha), V::splat(e.beta));
-    let [p3, p2, p1, p0, q0, q1, q2, q3] = load_lines::<V, 8>(plane, e, first);
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = positions;
     let flag = filter_flag(bs, [p1, p0, q0, q1], alpha, beta);
     let ap_small = less(p2.sub(p0).abs(), beta);
     let aq_small = less(q2.sub(q0).abs(), beta);
@@ -190,7 +256,7 @@ fn luma_lines<V: I16Lanes>(plane: &mut [u8], e: &Edge, first: usize) {
     for k in 0..6 {
         out[k] = select(flag, select(is_four, strong_out[k], weak[k]), original[k]);
     }
-    store_lines(plane, e, first, -3, out);
+    out
 }
 
 /// The bS == 4 outputs of one side, (x2, x1, x0) for x = p (or q, with the
@@ -228,11 +294,19 @@ fn strong_side<V: I16Lanes>(x3: V, x2: V, x1: V, x0: V, y0: V, y1: V, is_strong:
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) unsafe fn chroma<V: I16Lanes>(plane: &mut [u8], e: &Edge) {
-    let mut first = 0;
-    while first < CHROMA_LINES {
-        chroma_lines::<V>(plane, e, first);
-        first += V::LANES;
+pub(crate) unsafe fn chroma<V: I16Lanes, T: I16x8Shuffles>(plane: &mut [u8], e: &Edge) {
+    if e.along == 1 {
+        let mut first = 0;
+        while first < CHROMA_LINES {
+            chroma_lines::<V>(plane, e, first);
+            first += V::LANES;
+        }
+    } else {
+        let mut first = 0;
+        while first < CHROMA_LINES {
+            chroma_lines_transposed::<T>(plane, e, first);
+            first += TRANSPOSED_LINES;
+        }
     }
 }
 
@@ -242,8 +316,34 @@ fn chroma_lines<V: I16Lanes>(plane: &mut [u8], e: &Edge, first: usize) {
     let Some((bs, tc0)) = strengths::<V>(e, first, 2) else {
         return;
     };
+    let positions = load_lines::<V, 4>(plane, e, first);
+    store_lines(plane, e, first, -1, chroma_filter(e, bs, tc0, positions));
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn chroma_lines_transposed<T: I16x8Shuffles>(plane: &mut [u8], e: &Edge, first: usize) {
+    let Some((bs, tc0)) = strengths::<T>(e, first, 2) else {
+        return;
+    };
+    let mut positions = load_transposed::<T>(plane, e, first);
+    let [p0, q0] = chroma_filter(
+        e,
+        bs,
+        tc0,
+        [positions[2], positions[3], positions[4], positions[5]],
+    );
+    positions[3] = p0;
+    positions[4] = q0;
+    store_transposed(plane, e, first, positions);
+}
+
+/// The filtered p0 and q0 of chroma lines whose samples p1..q1 are
+/// `positions` (§8.7.2.3, §8.7.2.4 with chromaStyleFilteringFlag).
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn chroma_filter<V: I16Lanes>(e: &Edge, bs: V, tc0: V, [p1, p0, q0, q1]: [V; 4]) -> [V; 2] {
     let (alpha, beta) = (V::splat(e.alpha), V::splat(e.beta));
-    let [p1, p0, q0, q1] = load_lines::<V, 4>(plane, e, first);
     let flag = filter_flag(bs, [p1, p0, q0, q1], alpha, beta);
     let two = V::splat(2);
     let delta = normal_delta([p1, p0, q0, q1], tc0.add(V::splat(1)));
@@ -258,11 +358,5 @@ fn chroma_lines<V: I16Lanes>(plane: &mut [u8], e: &Edge, first: usize) {
         q1.mul(two).add(q0).add(p1).add(two).sra(2),
         q0.sub(delta),
     );
-    store_lines(
-        plane,
-        e,
-        first,
-        -1,
-        [select(flag, new_p0, p0), select(flag, new_q0, q0)],
-    );
+    [select(flag, new_p0, p0), select(flag, new_q0, q0)]
 }
