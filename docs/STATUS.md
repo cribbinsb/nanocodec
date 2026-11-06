@@ -1,4 +1,4 @@
-# Status (updated 2026-11-06 ~22:22)
+# Status (updated 2026-11-06 ~23:34)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -12,12 +12,16 @@ Current log: `docs/handoff/overnight.md`. Validated byte-identical H.264
 optimizations reduce the two-TRAIN-clip cost from **64.24M to 62.17M
 instructions per P frame (−3.2%)**. SIMD SAD batching also improves AV1
 and HEVC speed, with all ISA checks and decoder conformance passing.
+Removing discarded rate pricing then reduces AV1 **115.67M → 109.65M
+(−5.2%)**, HEVC **133.87M → 132.17M (−1.3%)**, with identical streams.
+These are host instruction probes; updated Jetson wall times are pending.
 
 Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
 7%/5% more P-frame instructions. It remains an optional candidate preset;
 quality defaults are unchanged. Richer AV1 keyframe intra prediction is
-being validated behind an off-by-default parameter. H.264 joint tuning
-is still pending. TEST remains sealed.
+validated behind an off-by-default parameter (full quick comparison:
+PSNR −0.2%, VMAF-NEG −1.3%; keyframe cost pending). The 100-trial H.264
+TRAIN search is running on a frozen binary. TEST remains sealed.
 
 ## Decisions so far
 
@@ -51,8 +55,8 @@ is still pending. TEST remains sealed.
 
 At equal size, SVT spends its bits on prediction: NEW vectors on 3× our area, more skip, a better keyframe. That lets it run a finer base qindex, and its better references compound over the clip.
 
-- **Our NEW candidates lose at sub-pel level.** The sub-pel step margin (1.1 on every step; SVT applies it only off zero) is the suspect: `decision.subpel_move_bias_nonzero`.
-- **Our keyframes are weak:** fixed block size and DC only. Engine planning for intra frames is `planner.intra_plan`.
+- **The nonzero sub-pel margin matters:** `decision.subpel_move_bias_nonzero=1.0` improves both metrics, at about 7% extra AV1 P instructions. It remains optional while joint tuning seeks a better trade-off.
+- **Our keyframes need better partition/chroma decisions.** SVT M12 also uses DC-only luma, confirmed by source and saved-stream inspection. Optional broader luma modes are an additional experiment; CfL is a missing SVT tool. Engine intra planning is `planner.intra_plan`, but the unrestricted small-block experiment regresses crowd/bodycam.
 - **No 4-frame effort cadence:** `decision.base_period`, `decision.base_lambda_scale`.
 - **CDEF uses one strength per frame, not per superblock.**
 - **Ruled out:** chroma QP, NEW pricing, skip margin.
@@ -66,8 +70,8 @@ historical results; the overnight log records the current continuation.
 ## Next after that
 
 1. Land whichever engine changes hold (both metrics, all codecs).
-2. AV1: SVT's I-frame intra set and CfL; per-superblock CDEF; header overhead.
-3. H.264 speed: apply the joint-search result; lighter analysis for H.264; a fused per-MB kernel.
+2. AV1: CfL and measured intra partition planning; optional broader luma modes; per-superblock CDEF; header overhead.
+3. H.264: validate the joint-search result on VAL; lighter analysis. Fused per-MB transforms and quantisation are already landed.
 4. HEVC speed: predict all-zero TUs; SAO cost.
 5. Official sweep on the full main set. Run the TEST split at the parity milestone.
 6. Not started:

@@ -9,7 +9,7 @@ on every codec the change touches.
 1. **Sub-pel step margin applied only when moving off zero (SVT style).**
    - Evidence: SVT's NEW vectors win at sub-pel level, and ours can't creep there.
    - Setting: `decision.subpel_move_bias_nonzero=1.0`. Being screened.
-2. **Partition planning for key frames** (`planner.intra_plan`), plus SVT's I-frame intra set and CfL for AV1.
+2. **Partition planning for key frames** (`planner.intra_plan`), plus CfL and optional broader luma intra modes for AV1 (SVT M12 itself uses DC-only luma).
    - Evidence: keyframe quality carries forward, since 78–93% of P-frame area is skipped.
 3. **The 4-frame effort cadence** (`decision.base_lambda_scale`). Extend it into each backend's skip and λ, not just the engine.
 4. **AV1 CDEF with 2 strengths per superblock** (SVT level 9).
