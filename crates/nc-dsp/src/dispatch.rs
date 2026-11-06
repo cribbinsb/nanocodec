@@ -13,6 +13,7 @@
 use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::block::BlockSize;
+use crate::cdef::{self, CdefArgs, CdefFns, CdefSource};
 use crate::codec_txfm::{
     self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcQuantizer, HevcTransform,
     LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
@@ -35,6 +36,7 @@ pub struct Dsp {
     codec_txfm: CodecTxfmFns,
     mc: McFns,
     diff: DiffFns,
+    cdef: CdefFns,
 }
 
 impl Default for Dsp {
@@ -94,6 +96,18 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
+        let cdef = match isa {
+            Isa::Scalar => cdef::scalar::cdef_fns(),
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: AVX2 support was checked above.
+            Isa::Avx2 => unsafe { cdef::avx2::cdef_fns() },
+            #[cfg(target_arch = "aarch64")]
+            Isa::Neon => cdef::neon::cdef_fns(),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            Isa::Simd128 => cdef::simd128::cdef_fns(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+        };
         let codec_txfm = match isa {
             Isa::Scalar => codec_txfm::scalar::codec_txfm_fns(),
             #[cfg(target_arch = "x86_64")]
@@ -113,6 +127,7 @@ impl Dsp {
             codec_txfm,
             mc,
             diff,
+            cdef,
         })
     }
 
@@ -590,6 +605,65 @@ impl Dsp {
                 residual,
                 residual_stride,
                 size.height(),
+            );
+        }
+    }
+
+    /// AV1 CDEF (§7.15.2) on the `size` x `size` block (`size` 8 for luma,
+    /// 4 for 4:2:0 chroma) whose top-left sample is (`x`, `y`): read from the
+    /// padded unfiltered `src`, written to the same position of `dst`, which
+    /// views the whole plane. `pri` is the (luma-adjusted) primary strength
+    /// (0..=15), `sec` the secondary strength (0, 1, 2 or 4), `dir` the
+    /// block's direction (0..=7) and `damping` the plane's damping
+    /// (`CdefDamping`, one less for chroma). Bit-exact with libaom.
+    ///
+    /// # Panics
+    ///
+    /// If `size` is not 4 or 8, a strength is out of range, the block does
+    /// not lie inside `src`, or `dst` is smaller than `src`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cdef_filter(
+        &self,
+        size: usize,
+        src: &CdefSource,
+        (x, y): (usize, usize),
+        (pri, sec): (u8, u8),
+        dir: u8,
+        damping: u8,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let kernel = match size {
+            8 => self.cdef.block8,
+            4 => self.cdef.block4,
+            _ => panic!("CDEF blocks are 8x8 or 4x4, not {size}"),
+        };
+        assert!(
+            pri <= 15 && matches!(sec, 0 | 1 | 2 | 4),
+            "CDEF strength out of range"
+        );
+        assert!(
+            x + size <= src.width() && y + size <= src.height(),
+            "CDEF block outside the plane"
+        );
+        assert!(
+            dst.width() >= src.width() && dst.height() >= src.height(),
+            "CDEF destination smaller than the plane"
+        );
+        let args = CdefArgs::new(pri, sec, dir, damping, src.stride());
+        let dst_stride = dst.stride();
+        let dst_data = &mut dst.data_mut()[y * dst_stride + x..];
+        // SAFETY: the table matches this CPU (built after `is_supported`);
+        // the padding guarantees every tap of the block lies inside
+        // `src.data()`, and `dst_data` starts at the block, which lies
+        // inside the plane `dst` views.
+        unsafe {
+            kernel(
+                src.data(),
+                src.stride(),
+                src.index(x, y),
+                &args,
+                dst_data,
+                dst_stride,
             );
         }
     }

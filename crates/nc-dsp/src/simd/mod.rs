@@ -127,6 +127,18 @@ pub(crate) trait I16Lanes: Copy {
     fn clamp_u8(self) -> Self;
     /// Store `clamp(lane, 0, 255)` into the first `LANES` bytes of `dst`.
     fn store_u8_sat(self, dst: &mut [u8]);
+    /// Lane-wise signed minimum.
+    fn min(self, other: Self) -> Self;
+    /// Lane-wise signed maximum.
+    fn max(self, other: Self) -> Self;
+    /// Lane-wise absolute value (`i16::MIN` stays as is).
+    fn abs(self) -> Self;
+    /// `self` negated in the lanes where `like` is negative. `self` is a
+    /// non-negative magnitude that is zero wherever `like` is zero (x86
+    /// `psignw` semantics agree with a plain negate-if-negative there).
+    fn with_sign_of(self, like: Self) -> Self;
+    /// `self` with every lane equal to `value` replaced by zero.
+    fn zero_where_eq(self, value: i16) -> Self;
 
     /// All-zero accumulators.
     fn acc_zero() -> Self::Acc;

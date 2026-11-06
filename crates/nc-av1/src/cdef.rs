@@ -1,12 +1,14 @@
 //! CDEF, the constrained directional enhancement filter (AV1 §7.15), and the
 //! encoder's choice of its strengths.
 //!
-//! The filter must match decoders bit-exactly: it is ported from libaom
-//! (`av1/common/cdef_block.c`: `cdef_find_dir_c`, `adjust_strength`,
-//! `cdef_filter_block_internal`; `av1/common/cdef.c`; BSD-2-Clause, Alliance
-//! for Open Media). Samples outside the frame are "unavailable" and take no
-//! part (libaom pads them with `CDEF_VERY_LARGE`, which every constraint and
-//! clamp ignores; skipping them is identical).
+//! The filter must match decoders bit-exactly. The direction search and
+//! strength adjustment here are ported from libaom
+//! (`av1/common/cdef_block.c`: `cdef_find_dir_c`, `adjust_strength`;
+//! `av1/common/cdef.c`; BSD-2-Clause, Alliance for Open Media); the block
+//! filter itself is `nc_dsp::Dsp::cdef_filter` (SIMD, same libaom
+//! semantics), reading a padded 16-bit copy of the unfiltered plane.
+//! Directions come from the unfiltered luma and are computed once per call,
+//! for every plane.
 //!
 //! Frames carry one strength set (`cdef_bits = 0`, so no per-block syntax);
 //! 8x8 blocks whose four 4x4 units are all `skip` are left unfiltered.
@@ -18,26 +20,11 @@
 //! distortion on every 4th row, and reused on the other frames; damping
 //! `3 + (base_q_idx >> 6)`.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::{CdefSource, Dsp};
 
 use crate::modeinfo::ModeInfoGrid;
 
-/// Filter directions (AV1 `Cdef_Directions`): (row, column) steps of the
-/// two primary taps for each of the 8 directions.
-const DIRECTIONS: [[(i32, i32); 2]; 8] = [
-    [(-1, 1), (-2, 2)],
-    [(0, 1), (-1, 2)],
-    [(0, 1), (0, 2)],
-    [(0, 1), (1, 2)],
-    [(1, 1), (2, 2)],
-    [(1, 0), (2, 1)],
-    [(1, 0), (2, 0)],
-    [(1, 0), (2, -1)],
-];
-/// Primary taps by the parity of the (adjusted) primary strength.
-const PRI_TAPS: [[i32; 2]; 2] = [[4, 2], [3, 3]];
-/// Secondary taps.
-const SEC_TAPS: [i32; 2] = [2, 1];
 /// `1 / n` scaled by 840 for the direction search's line averages.
 const DIV_TABLE: [i32; 9] = [0, 840, 420, 280, 210, 168, 140, 120, 105];
 /// Every 4th row is measured when choosing the luma strength (SVT
@@ -126,28 +113,38 @@ pub fn choose_luma(
     if candidate == (0, 0) {
         return candidate;
     }
+    let dsp = Dsp::new();
     let src = source.plane(PlaneIndex::Y).view();
-    let unfiltered = PlaneCopy::of(recon, PlaneIndex::Y);
-    let mut filtered = unfiltered.samples.clone();
+    let unfiltered = recon.plane(PlaneIndex::Y).view();
+    let (width, height) = (unfiltered.width(), unfiltered.height());
+    let directions = Directions::of(&unfiltered, skips);
+    let mut input = CdefSource::new();
+    input.fill_from(&unfiltered);
+    let mut filtered: Vec<u8> = unfiltered.rows().flatten().copied().collect();
     let trial = CdefParams {
         y_pri: candidate.0,
         y_sec: candidate.1,
         ..params
     };
+    let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
+        .expect("a buffer of the plane's size");
     filter_plane(
-        &unfiltered,
-        &mut filtered,
-        &unfiltered,
+        &dsp,
+        &input,
+        &mut out,
+        &directions,
         skips,
         trial,
         PlaneIndex::Y,
     );
-    let sse = |samples: &[u8]| -> u64 {
-        (0..unfiltered.height)
+    let filtered = PlaneView::new(&filtered, width, width, height).expect("same buffer");
+    let sse = |plane: &PlaneView<'_>| -> u64 {
+        (0..height)
             .step_by(SEARCH_ROW_STEP)
             .map(|r| {
-                let row = &samples[r * unfiltered.width..(r + 1) * unfiltered.width];
-                row.iter()
+                plane
+                    .row(r)
+                    .iter()
                     .zip(src.row(r))
                     .map(|(&a, &b)| {
                         let d = i64::from(a) - i64::from(b);
@@ -157,7 +154,7 @@ pub fn choose_luma(
             })
             .sum()
     };
-    if sse(&filtered) < sse(&unfiltered.samples) {
+    if sse(&filtered) < sse(&unfiltered) {
         candidate
     } else {
         (0, 0)
@@ -169,9 +166,11 @@ pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: CdefParams) {
     if params.luma_off() && params.chroma_off() {
         return;
     }
+    let dsp = Dsp::new();
     // Directions come from the unfiltered luma, even when only chroma is
-    // filtered.
-    let luma = PlaneCopy::of(recon, PlaneIndex::Y);
+    // filtered, so they are found before any plane changes.
+    let directions = Directions::of(&recon.plane(PlaneIndex::Y).view(), skips);
+    let mut input = CdefSource::new();
     for plane in PlaneIndex::ALL {
         let off = if plane == PlaneIndex::Y {
             params.luma_off()
@@ -181,51 +180,47 @@ pub fn apply(recon: &mut Picture, skips: &ModeInfoGrid, params: CdefParams) {
         if off {
             continue;
         }
-        let unfiltered = PlaneCopy::of(recon, plane);
-        let mut filtered = unfiltered.samples.clone();
-        filter_plane(&unfiltered, &mut filtered, &luma, skips, params, plane);
+        input.fill_from(&recon.plane(plane).view());
         let mut out = recon.plane_mut(plane).view_mut();
-        for r in 0..unfiltered.height {
-            out.row_mut(r)
-                .copy_from_slice(&filtered[r * unfiltered.width..(r + 1) * unfiltered.width]);
-        }
+        filter_plane(&dsp, &input, &mut out, &directions, skips, params, plane);
     }
 }
 
-/// A plane's visible samples, copied out (the unfiltered input).
-struct PlaneCopy {
-    samples: Vec<u8>,
-    width: usize,
-    height: usize,
+/// Direction and directional contrast of every non-skipped 8x8 luma unit,
+/// from the unfiltered luma (skipped units are never read).
+struct Directions {
+    units: Vec<(u8, i32)>,
+    cols: usize,
 }
 
-impl PlaneCopy {
-    fn of(picture: &Picture, plane: PlaneIndex) -> Self {
-        let view = picture.plane(plane).view();
-        let (width, height) = (view.width(), view.height());
-        let mut samples = Vec::with_capacity(width * height);
-        for r in 0..height {
-            samples.extend_from_slice(view.row(r));
+impl Directions {
+    fn of(luma: &PlaneView<'_>, skips: &ModeInfoGrid) -> Self {
+        let cols = skips.mi_cols.div_ceil(2);
+        let rows = skips.mi_rows.div_ceil(2);
+        let mut units = vec![(0, 0); cols * rows];
+        for mi_row in (0..skips.mi_rows).step_by(2) {
+            for mi_col in (0..skips.mi_cols).step_by(2) {
+                if !is_skip_8x8(skips, mi_row, mi_col) {
+                    units[(mi_row / 2) * cols + mi_col / 2] =
+                        find_direction(luma, mi_row * 4, mi_col * 4);
+                }
+            }
         }
-        Self {
-            samples,
-            width,
-            height,
-        }
+        Self { units, cols }
     }
 
-    fn at(&self, r: i32, c: i32) -> Option<i32> {
-        (r >= 0 && c >= 0 && (r as usize) < self.height && (c as usize) < self.width)
-            .then(|| i32::from(self.samples[r as usize * self.width + c as usize]))
+    fn at(&self, mi_row: usize, mi_col: usize) -> (u8, i32) {
+        self.units[(mi_row / 2) * self.cols + mi_col / 2]
     }
 }
 
 /// Filter every non-skipped 8x8 (luma) unit of one plane from `input` into
-/// `output`. `luma` supplies the direction search input.
+/// `output`.
 fn filter_plane(
-    input: &PlaneCopy,
-    output: &mut [u8],
-    luma: &PlaneCopy,
+    dsp: &Dsp,
+    input: &CdefSource,
+    output: &mut PlaneViewMut<'_>,
+    directions: &Directions,
     skips: &ModeInfoGrid,
     params: CdefParams,
     plane: PlaneIndex,
@@ -233,7 +228,7 @@ fn filter_plane(
     let chroma = plane != PlaneIndex::Y;
     let shift = usize::from(chroma);
     let size = 8 >> shift;
-    let damping = 3 + i32::from(params.damping_minus_3) - i32::from(chroma);
+    let damping = 3 + params.damping_minus_3 - u8::from(chroma);
     let (pri, sec) = if chroma {
         (i32::from(params.uv_pri), secondary(params.uv_sec))
     } else {
@@ -244,23 +239,24 @@ fn filter_plane(
             if is_skip_8x8(skips, mi_row, mi_col) {
                 continue;
             }
-            let (y, x) = (mi_row * 4, mi_col * 4);
-            let (dir, var) = find_direction(luma, y, x);
+            let (dir, var) = directions.at(mi_row, mi_col);
             let adjusted = if chroma {
                 pri
             } else {
                 adjust_strength(pri, var)
             };
+            if adjusted == 0 && sec == 0 {
+                continue; // the output already holds the unfiltered samples
+            }
             let dir = if pri == 0 { 0 } else { dir };
-            filter_block(
-                input,
-                output,
-                (y >> shift, x >> shift),
+            dsp.cdef_filter(
                 size,
-                adjusted,
-                sec,
+                input,
+                ((mi_col * 4) >> shift, (mi_row * 4) >> shift),
+                (adjusted as u8, sec as u8),
                 dir,
                 damping,
+                output,
             );
         }
     }
@@ -276,11 +272,12 @@ fn is_skip_8x8(skips: &ModeInfoGrid, mi_row: usize, mi_col: usize) -> bool {
 /// dominant direction and the directional contrast. The index arithmetic
 /// mirrors libaom line for line, so it stays checkable against it.
 #[allow(clippy::needless_range_loop)]
-fn find_direction(luma: &PlaneCopy, y: usize, x: usize) -> (usize, i32) {
+fn find_direction(luma: &PlaneView<'_>, y: usize, x: usize) -> (u8, i32) {
     let mut partial = [[0i32; 15]; 8];
     for i in 0..8 {
+        let row = &luma.row(y + i)[x..x + 8];
         for j in 0..8 {
-            let v = i32::from(luma.samples[(y + i) * luma.width + x + j]) - 128;
+            let v = i32::from(row[j]) - 128;
             partial[0][i + j] += v;
             partial[1][i + j / 2] += v;
             partial[2][i] += v;
@@ -324,7 +321,7 @@ fn find_direction(luma: &PlaneCopy, y: usize, x: usize) -> (usize, i32) {
         }
     }
     let var = (best_cost - cost[(best_dir + 4) & 7]) >> 10;
-    (best_dir, var)
+    (best_dir as u8, var)
 }
 
 /// libaom `adjust_strength`: scale the luma primary strength by the block's
@@ -341,82 +338,9 @@ fn adjust_strength(strength: i32, var: i32) -> i32 {
     (strength * (4 + i) + 8) >> 4
 }
 
-/// libaom `constrain`.
-fn constrain(diff: i32, threshold: i32, damping: i32) -> i32 {
-    if threshold == 0 {
-        return 0;
-    }
-    let msb = 31 - threshold.leading_zeros() as i32;
-    let shift = (damping - msb).max(0);
-    let magnitude = diff.abs().min((threshold - (diff.abs() >> shift)).max(0));
-    if diff < 0 { -magnitude } else { magnitude }
-}
-
-/// libaom `cdef_filter_block_internal` for one `size`x`size` block at
-/// (`y0`, `x0`) of the plane.
-fn filter_block(
-    input: &PlaneCopy,
-    output: &mut [u8],
-    (y0, x0): (usize, usize),
-    size: usize,
-    pri: i32,
-    sec: i32,
-    dir: usize,
-    damping: i32,
-) {
-    let (use_pri, use_sec) = (pri != 0, sec != 0);
-    if !use_pri && !use_sec {
-        return; // output already holds the unfiltered samples
-    }
-    let clip = use_pri && use_sec;
-    let pri_taps = PRI_TAPS[(pri & 1) as usize];
-    for i in 0..size {
-        for j in 0..size {
-            let (r, c) = ((y0 + i) as i32, (x0 + j) as i32);
-            let x = input.at(r, c).expect("block lies inside the plane");
-            let (mut sum, mut lo, mut hi) = (0i32, x, x);
-            let mut take = |dr: i32, dc: i32, taps: i32, strength: i32, sum: &mut i32| {
-                for sign in [1, -1] {
-                    if let Some(p) = input.at(r + sign * dr, c + sign * dc) {
-                        *sum += taps * constrain(p - x, strength, damping);
-                        lo = lo.min(p);
-                        hi = hi.max(p);
-                    }
-                }
-            };
-            for k in 0..2 {
-                if use_pri {
-                    let (dr, dc) = DIRECTIONS[dir][k];
-                    take(dr, dc, pri_taps[k], pri, &mut sum);
-                }
-                if use_sec {
-                    for d in [(dir + 2) & 7, (dir + 6) & 7] {
-                        let (dr, dc) = DIRECTIONS[d][k];
-                        take(dr, dc, SEC_TAPS[k], sec, &mut sum);
-                    }
-                }
-            }
-            let mut y = x + ((8 + sum - i32::from(sum < 0)) >> 4);
-            if clip {
-                y = y.clamp(lo, hi);
-            }
-            output[(y0 + i) * input.width + x0 + j] = y as u8;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn constrain_matches_libaom() {
-        assert_eq!(constrain(10, 0, 3), 0);
-        // damping 3, threshold 4 (msb 2): shift 1; min(10, max(0, 4 - 5)) = 0.
-        assert_eq!(constrain(10, 4, 3), 0);
-        assert_eq!(constrain(-3, 4, 3), -3);
-        assert_eq!(constrain(5, 8, 6), 5);
-    }
 
     #[test]
     fn horizontal_stripes_are_direction_2() {
@@ -424,11 +348,7 @@ mod tests {
         for (i, s) in samples.iter_mut().enumerate() {
             *s = if (i / 8) % 2 == 0 { 200 } else { 50 };
         }
-        let plane = PlaneCopy {
-            samples,
-            width: 8,
-            height: 8,
-        };
+        let plane = PlaneView::new(&samples, 8, 8, 8).expect("8x8 plane");
         assert_eq!(find_direction(&plane, 0, 0).0, 2);
     }
 }

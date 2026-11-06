@@ -8,14 +8,14 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::wasm32::{
-    i16x8_add, i16x8_max, i16x8_min, i16x8_mul, i16x8_narrow_i32x4, i16x8_shr, i16x8_splat,
-    i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq,
-    i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
-    i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min, i32x4_mul, i32x4_shl,
-    i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
-    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u32x4_extend_low_u16x8, u32x4_shr, v128,
-    v128_load, v128_load32_zero, v128_load64_zero, v128_store, v128_store32_lane,
-    v128_store64_lane, v128_xor,
+    i16x8_abs, i16x8_add, i16x8_eq, i16x8_lt, i16x8_max, i16x8_min, i16x8_mul, i16x8_narrow_i32x4,
+    i16x8_neg, i16x8_shr, i16x8_splat, i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask,
+    i32x4_dot_i16x8, i32x4_eq, i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8,
+    i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min,
+    i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle,
+    u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u32x4_extend_low_u16x8,
+    u32x4_shr, v128, v128_andnot, v128_bitselect, v128_load, v128_load32_zero, v128_load64_zero,
+    v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
 };
 
 use core::mem::MaybeUninit;
@@ -225,6 +225,35 @@ impl I16Lanes for I16x8 {
     type Acc = [v128; 2];
 
     #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Self(i16x8_min(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Self(i16x8_max(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        Self(i16x8_abs(self.0))
+    }
+
+    #[inline(always)]
+    fn with_sign_of(self, like: Self) -> Self {
+        Self(v128_bitselect(
+            i16x8_neg(self.0),
+            self.0,
+            i16x8_lt(like.0, i16x8_splat(0)),
+        ))
+    }
+
+    #[inline(always)]
+    fn zero_where_eq(self, value: i16) -> Self {
+        Self(v128_andnot(self.0, i16x8_eq(self.0, i16x8_splat(value))))
+    }
+
+    #[inline(always)]
     fn splat(value: i16) -> Self {
         Self(i16x8_splat(value))
     }
@@ -335,6 +364,35 @@ impl I16Lanes for I16x8 {
 impl I16Lanes for I16x4 {
     const LANES: usize = 4;
     type Acc = v128;
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Self(i16x8_min(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Self(i16x8_max(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        Self(i16x8_abs(self.0))
+    }
+
+    #[inline(always)]
+    fn with_sign_of(self, like: Self) -> Self {
+        Self(v128_bitselect(
+            i16x8_neg(self.0),
+            self.0,
+            i16x8_lt(like.0, i16x8_splat(0)),
+        ))
+    }
+
+    #[inline(always)]
+    fn zero_where_eq(self, value: i16) -> Self {
+        Self(v128_andnot(self.0, i16x8_eq(self.0, i16x8_splat(value))))
+    }
 
     #[inline(always)]
     fn splat(value: i16) -> Self {

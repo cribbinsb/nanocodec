@@ -16,6 +16,7 @@ pub mod bench;
 pub mod check;
 mod check_codec;
 mod check_codec_txfm;
+mod check_filters;
 pub mod rng;
 
 pub use bench::{BenchResult, bench};

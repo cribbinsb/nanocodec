@@ -89,6 +89,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
         &mut rng,
         &mut report,
     );
+    crate::check_filters::check_filters(&candidate, &reference, iterations, &mut rng, &mut report);
     Some(report)
 }
 
