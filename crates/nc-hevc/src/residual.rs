@@ -51,16 +51,29 @@ pub fn write_residual(
     let sub_side = size >> SUB_BLOCK_LOG2;
 
     // Coded flags of each 4x4 sub-block, raster order of sub-blocks.
+    // Each 4x4 sub-block is tested in raster order (four contiguous rows);
+    // the last level is then searched for only inside the last coded one.
     let mut coded = [false; MAX_SUB_BLOCKS];
-    for (i, &(xs, ys)) in scan.sub_blocks.iter().enumerate() {
-        let span = &scan.positions[i * SUB_BLOCK_COEFFS..(i + 1) * SUB_BLOCK_COEFFS];
-        coded[ys * sub_side + xs] = span.iter().any(|&p| levels[p] != 0);
+    for ys in 0..sub_side {
+        for xs in 0..sub_side {
+            let origin = 4 * ys * size + 4 * xs;
+            coded[ys * sub_side + xs] = (0..4).any(|r| {
+                let row = origin + r * size;
+                levels[row..row + 4].iter().any(|&l| l != 0)
+            });
+        }
     }
-    let last_scan_pos = scan
-        .positions
+    let last_coded = scan
+        .sub_blocks
         .iter()
-        .rposition(|&p| levels[p] != 0)
+        .rposition(|&(xs, ys)| coded[ys * sub_side + xs])
         .expect("write_residual needs a non-zero level");
+    let first = last_coded * SUB_BLOCK_COEFFS;
+    let last_scan_pos = first
+        + scan.positions[first..first + SUB_BLOCK_COEFFS]
+            .iter()
+            .rposition(|&p| levels[p] != 0)
+            .expect("a coded sub-block has a non-zero level");
     let last_sub_block = last_scan_pos / SUB_BLOCK_COEFFS;
     let last_pos = scan.positions[last_scan_pos];
     write_last_position(w, ctx, last_pos % size, last_pos / size, log2, luma);
