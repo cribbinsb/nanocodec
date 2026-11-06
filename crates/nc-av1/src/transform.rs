@@ -13,8 +13,6 @@
 //! Coefficient layout follows libaom throughout this crate: coefficient
 //! (row `r`, column `c`) of an `n`×`n` block is stored at `c * n + r`.
 
-use std::f64::consts::PI;
-
 /// Square transform sizes supported during intra bring-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TxSize {
@@ -88,47 +86,13 @@ const COSPI_12: [i32; 64] = [
     2896, 2824, 2751, 2675, 2598, 2520, 2440, 2359, 2276, 2191, 2106, 2019, 1931, 1842, 1751, 1660,
     1567, 1474, 1380, 1285, 1189, 1092, 995, 897, 799, 700, 601, 501, 401, 301, 201, 101,
 ];
-/// libaom forward-transform scale relative to the orthonormal 2-D DCT.
-const FORWARD_SCALE: f64 = 8.0;
-
 /// Forward 2-D DCT of an `n`×`n` residual given in row-major order;
-/// `out` receives coefficients in column-major (libaom) layout.
+/// `out` receives coefficients in column-major (libaom) layout. Integer
+/// butterflies ported from libaom (see `fdct`).
 pub fn forward_dct(tx: TxSize, residual: &[i16], out: &mut [i32]) {
     let n = tx.size();
     assert!(residual.len() >= n * n && out.len() >= n * n);
-    let basis = dct_basis(n);
-    // Separable: rows first into `tmp[r][k]`, then columns.
-    let mut tmp = vec![0f64; n * n];
-    for r in 0..n {
-        for k in 0..n {
-            tmp[r * n + k] = (0..n)
-                .map(|c| f64::from(residual[r * n + c]) * basis[k * n + c])
-                .sum();
-        }
-    }
-    for kc in 0..n {
-        for kr in 0..n {
-            let v: f64 = (0..n).map(|r| tmp[r * n + kc] * basis[kr * n + r]).sum();
-            out[kc * n + kr] = (v * FORWARD_SCALE).round() as i32;
-        }
-    }
-}
-
-/// Orthonormal DCT-II basis: `basis[k * n + i] = c(k) cos((2i + 1) k π / 2n)`.
-fn dct_basis(n: usize) -> Vec<f64> {
-    let nf = n as f64;
-    let mut basis = vec![0f64; n * n];
-    for k in 0..n {
-        let scale = if k == 0 {
-            (1.0 / nf).sqrt()
-        } else {
-            (2.0 / nf).sqrt()
-        };
-        for i in 0..n {
-            basis[k * n + i] = scale * (((2 * i + 1) * k) as f64 * PI / (2.0 * nf)).cos();
-        }
-    }
-    basis
+    crate::fdct::forward_dct_2d(n, residual, out);
 }
 
 /// Inverse 2-D DCT of `coeffs` (column-major, dequantised), added to the

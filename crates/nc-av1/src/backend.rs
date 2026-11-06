@@ -56,6 +56,10 @@ const AV1_MV_PER_ENGINE_MV: i32 = 2;
 /// sample units. Provisional: to be tuned with the rate–distortion loop.
 const LAMBDA_PER_STEP_SQUARED: f32 = 0.135;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
+/// Key frames are coded with the quantiser step scaled by this (SVT-AV1
+/// fixed-QP mode, `cqp_qindex_calc`: `q · (1 − 0.76)` for key frames), so the
+/// picture every following inter frame predicts from starts out good.
+const KEY_FRAME_STEP_SCALE: f64 = 0.24;
 
 /// How an inter block's vector is signalled (AV1 `YMode` of inter blocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +98,10 @@ pub struct Av1Backend {
     height: usize,
     steps: QuantSteps,
     cdfs: CoeffCdfs,
+    /// The configured `base_q_idx` (inter frames).
     base_q_idx: u32,
+    /// `base_q_idx` of the frame being coded.
+    frame_q_idx: u32,
     kind: FrameKind,
     mode_info: ModeInfoGrid,
     contexts: CoeffContexts,
@@ -123,6 +130,7 @@ impl CodecBackend for Av1Backend {
             steps: QuantSteps::for_qindex(config.quantizer),
             cdfs: CoeffCdfs::new(coeff_cdf_q_ctx(config.quantizer)),
             base_q_idx: config.quantizer,
+            frame_q_idx: config.quantizer,
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
             contexts: CoeffContexts {
@@ -147,7 +155,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn lambda(&self) -> f32 {
-        let q = (self.base_q_idx as usize).min(AC_QLOOKUP.len() - 1);
+        let q = (self.frame_q_idx as usize).min(AC_QLOOKUP.len() - 1);
         let step = f32::from(AC_QLOOKUP[q]) / AC_Q_PER_SAMPLE_STEP;
         LAMBDA_PER_STEP_SQUARED * step * step
     }
@@ -194,6 +202,12 @@ impl CodecBackend for Av1Backend {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
         };
+        self.frame_q_idx = match self.kind {
+            FrameKind::Key => scaled_qindex(self.base_q_idx, KEY_FRAME_STEP_SCALE),
+            FrameKind::Inter => self.base_q_idx,
+        };
+        self.steps = QuantSteps::for_qindex(self.frame_q_idx);
+        self.cdfs = CoeffCdfs::new(coeff_cdf_q_ctx(self.frame_q_idx));
         self.writer = SymbolWriter::new();
         self.mode_info.clear();
         self.current = None;
@@ -315,7 +329,7 @@ impl CodecBackend for Av1Backend {
             kind: self.kind,
             width: self.width,
             height: self.height,
-            base_q_idx: self.base_q_idx,
+            base_q_idx: self.frame_q_idx,
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -548,6 +562,18 @@ impl Av1Backend {
             (false, false) => assert_eq!(partition, Partition::Split, "split is implied"),
         }
     }
+}
+
+/// The `base_q_idx` whose AC quantiser step is closest to, without going
+/// below, `scale` times that of `base_q_idx` (SVT-AV1 / libaom
+/// `compute_qdelta`), never below the encoder's minimum.
+fn scaled_qindex(base_q_idx: u32, scale: f64) -> u32 {
+    let target = f64::from(AC_QLOOKUP[base_q_idx as usize]) * scale;
+    let found = AC_QLOOKUP
+        .iter()
+        .position(|&q| f64::from(q) >= target)
+        .unwrap_or(AC_QLOOKUP.len() - 1);
+    (found as u32).max(QINDEX_MIN)
 }
 
 /// `single_ref_p1`, `single_ref_p3`, `single_ref_p4`: the three binary

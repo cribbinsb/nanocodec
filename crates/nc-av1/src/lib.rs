@@ -27,6 +27,7 @@
 
 mod backend;
 mod coeff;
+mod fdct;
 mod inter;
 pub mod ivf;
 mod modeinfo;

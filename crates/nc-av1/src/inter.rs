@@ -98,36 +98,54 @@ pub fn predict(
     let pos_y = ((y as i32) << 4) + ((2 * mv.row) >> shift);
     let (int_x, frac_x) = (pos_x >> 4, (pos_x & (SUBPEL_SHIFTS - 1)) as usize);
     let (int_y, frac_y) = (pos_y >> 4, (pos_y & (SUBPEL_SHIFTS - 1)) as usize);
-    let sample = |r: i32, c: i32| -> i32 {
-        i32::from(view.row(r.clamp(0, last_y) as usize)[c.clamp(0, last_x) as usize])
-    };
+    // The reference window the filters read: the block plus the taps on
+    // either side. Rows and columns outside the picture repeat its edge
+    // (the spec's Clip3 of reference coordinates); gathering the window once
+    // keeps the filter loops free of per-sample clamping.
+    let span = size + TAPS - 1;
+    let x0 = int_x - TAP_CENTRE;
+    let y0 = int_y - TAP_CENTRE;
+    let mut window = vec![0u8; span * span];
+    for (r, window_row) in window.chunks_exact_mut(span).enumerate() {
+        let row = view.row((y0 + r as i32).clamp(0, last_y) as usize);
+        if x0 >= 0 && x0 + span as i32 - 1 <= last_x {
+            window_row.copy_from_slice(&row[x0 as usize..x0 as usize + span]);
+        } else {
+            for (c, v) in window_row.iter_mut().enumerate() {
+                *v = row[(x0 + c as i32).clamp(0, last_x) as usize];
+            }
+        }
+    }
+    let centre = TAP_CENTRE as usize;
 
     if frac_x == 0 && frac_y == 0 {
         // Both filters are the identity; the two rounding stages cancel.
-        for r in 0..size {
-            for c in 0..size {
-                out[r * size + c] = sample(int_y + r as i32, int_x + c as i32) as u8;
-            }
+        for (r, out_row) in out.chunks_exact_mut(size).take(size).enumerate() {
+            let start = (r + centre) * span + centre;
+            out_row.copy_from_slice(&window[start..start + size]);
         }
         return;
     }
 
     let fx = &filter(size)[frac_x];
     let fy = &filter(size)[frac_y];
-    let rows = size + TAPS - 1;
-    let mut intermediate = vec![0i32; rows * size];
-    for r in 0..rows {
-        let ry = int_y + r as i32 - TAP_CENTRE;
+    let mut intermediate = vec![0i32; span * size];
+    for (r, row) in window.chunks_exact(span).enumerate() {
         for c in 0..size {
-            let cx = int_x + c as i32 - TAP_CENTRE;
-            let sum: i32 = (0..TAPS).map(|t| fx[t] * sample(ry, cx + t as i32)).sum();
+            let sum: i32 = row[c..c + TAPS]
+                .iter()
+                .zip(fx)
+                .map(|(&s, &f)| f * i32::from(s))
+                .sum();
             intermediate[r * size + c] = round2(sum, ROUND0);
         }
     }
     for r in 0..size {
         for c in 0..size {
-            let sum: i32 = (0..TAPS)
-                .map(|t| fy[t] * intermediate[(r + t) * size + c])
+            let sum: i32 = fy
+                .iter()
+                .enumerate()
+                .map(|(t, &f)| f * intermediate[(r + t) * size + c])
                 .sum();
             out[r * size + c] = round2(sum, ROUND1).clamp(0, 255) as u8;
         }
