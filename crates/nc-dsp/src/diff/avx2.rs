@@ -103,7 +103,7 @@ macro_rules! width_kernels {
             h: usize,
         ) -> Variance {
             // SAFETY: AVX2 is enabled for this function.
-            unsafe { generic::variance::<$lanes>(src, src_stride, pred, pred_stride, $width, h) }
+            unsafe { generic::variance::<$lanes, $width>(src, src_stride, pred, pred_stride, h) }
         }
 
         #[target_feature(enable = "avx2")]
@@ -118,8 +118,8 @@ macro_rules! width_kernels {
         ) -> Variance {
             // SAFETY: AVX2 is enabled for this function.
             unsafe {
-                generic::sub_pixel_variance::<$lanes>(
-                    rf, ref_stride, x_offset, y_offset, src, src_stride, $width, h,
+                generic::sub_pixel_variance::<$lanes, $width>(
+                    rf, ref_stride, x_offset, y_offset, src, src_stride, h,
                 )
             }
         }

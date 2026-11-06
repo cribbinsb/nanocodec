@@ -68,25 +68,34 @@ pub(crate) unsafe fn add_residual<V: I16Lanes>(
     }
 }
 
-/// Variance of `src - pred`.
+/// Variance of `src - pred` over a `W`-wide block of `h` rows.
+///
+/// The width is a constant so that, once the rows are known to lie inside
+/// the slices (checked once, up front), every per-lane load is provably in
+/// bounds and the loop carries no per-row checks.
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available.
+///
+/// # Panics
+///
+/// If `src` or `pred` does not hold `h` rows of `W` samples at its stride.
 #[inline(always)]
-pub(crate) unsafe fn variance<V: I16Lanes>(
+pub(crate) unsafe fn variance<V: I16Lanes, const W: usize>(
     src: &[u8],
     src_stride: usize,
     pred: &[u8],
     pred_stride: usize,
-    w: usize,
     h: usize,
 ) -> Variance {
+    assert!(covers(src.len(), src_stride, h, W) && covers(pred.len(), pred_stride, h, W));
     let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
     for r in 0..h {
-        let source = &src[r * src_stride..][..w];
-        let prediction = &pred[r * pred_stride..][..w];
-        for c0 in (0..w).step_by(V::LANES) {
+        // SAFETY: the assertion above covers rows `0..h` of `W` samples.
+        let (source, prediction) =
+            unsafe { (row::<W>(src, src_stride, r), row::<W>(pred, pred_stride, r)) };
+        for c0 in (0..W).step_by(V::LANES) {
             let difference = V::load_u8(&source[c0..]).sub(V::load_u8(&prediction[c0..]));
             sum = V::acc_add(sum, difference);
             sse = V::acc_add_sq(sse, difference);
@@ -98,6 +107,41 @@ pub(crate) unsafe fn variance<V: I16Lanes>(
     }
 }
 
+/// Whether a strided buffer of `len` samples holds `rows` rows of `width`.
+#[inline(always)]
+fn covers(len: usize, stride: usize, rows: usize, width: usize) -> bool {
+    rows == 0
+        || (rows - 1)
+            .checked_mul(stride)
+            .and_then(|o| o.checked_add(width))
+            .is_some_and(|end| end <= len)
+}
+
+/// Row `r` of a strided buffer, `N` samples long, as a fixed-size slice.
+///
+/// # Safety
+///
+/// `r * stride + N <= data.len()`.
+#[inline(always)]
+unsafe fn row<const N: usize>(data: &[u8], stride: usize, r: usize) -> &[u8; N] {
+    debug_assert!(r * stride + N <= data.len());
+    // SAFETY: the caller guarantees the row lies inside `data`.
+    unsafe { &*data.as_ptr().add(r * stride).cast::<[u8; N]>() }
+}
+
+/// Row `r` of a strided buffer, `n` samples long (`n` a constant after
+/// inlining, e.g. `W + 1`).
+///
+/// # Safety
+///
+/// `r * stride + n <= data.len()`.
+#[inline(always)]
+unsafe fn row_n(data: &[u8], stride: usize, r: usize, n: usize) -> &[u8] {
+    debug_assert!(r * stride + n <= data.len());
+    // SAFETY: the caller guarantees the row lies inside `data`.
+    unsafe { core::slice::from_raw_parts(data.as_ptr().add(r * stride), n) }
+}
+
 /// Variance of `src` against libaom's two-pass bilinear prediction from
 /// `rf`. Each column of `V::LANES` samples carries its previous first-pass
 /// row in a register, so the two passes need no scratch buffer.
@@ -106,16 +150,18 @@ pub(crate) unsafe fn variance<V: I16Lanes>(
 ///
 /// `V`'s ISA must be available.
 #[inline(always)]
-pub(crate) unsafe fn sub_pixel_variance<V: I16Lanes>(
+pub(crate) unsafe fn sub_pixel_variance<V: I16Lanes, const W: usize>(
     rf: &[u8],
     ref_stride: usize,
     x_offset: usize,
     y_offset: usize,
     src: &[u8],
     src_stride: usize,
-    w: usize,
     h: usize,
 ) -> Variance {
+    // The reference window is (W + 1) x (h + 1) samples; checked once here
+    // so the row loop needs no per-row bounds checks.
+    assert!(covers(rf.len(), ref_stride, h + 1, W + 1) && covers(src.len(), src_stride, h, W));
     // A zero offset's taps are (128, 0), so its pass returns its input
     // exactly: skipping it gives the same result. The fixed-stage sub-sample
     // search mostly tries positions with one zero offset.
@@ -124,13 +170,15 @@ pub(crate) unsafe fn sub_pixel_variance<V: I16Lanes>(
         ref_stride,
         src,
         src_stride,
-        w,
         h,
     };
-    match (x_offset, y_offset) {
-        (_, 0) => block.variance::<V, true, false>(x_offset, y_offset),
-        (0, _) => block.variance::<V, false, true>(x_offset, y_offset),
-        _ => block.variance::<V, true, true>(x_offset, y_offset),
+    // SAFETY: the assertion above covers the windows every pass reads.
+    unsafe {
+        match (x_offset, y_offset) {
+            (_, 0) => block.variance::<V, W, true, false>(x_offset, y_offset),
+            (0, _) => block.variance::<V, W, false, true>(x_offset, y_offset),
+            _ => block.variance::<V, W, true, true>(x_offset, y_offset),
+        }
     }
 }
 
@@ -140,39 +188,49 @@ struct Block<'a> {
     ref_stride: usize,
     src: &'a [u8],
     src_stride: usize,
-    w: usize,
     h: usize,
 }
 
 impl Block<'_> {
-    /// [`sub_pixel_variance`] with the horizontal and vertical passes
-    /// enabled or skipped (`H`, `V_PASS`); a skipped pass must have offset 0.
+    /// [`sub_pixel_variance`] of a `W`-wide block with the horizontal and
+    /// vertical passes enabled or skipped (`H`, `V_PASS`); a skipped pass
+    /// must have offset 0.
+    ///
+    /// # Safety
+    ///
+    /// `rf` holds `h + 1` rows of `W + 1` samples at `ref_stride` and `src`
+    /// `h` rows of `W` at `src_stride`.
     #[inline(always)]
-    fn variance<V: I16Lanes, const H: bool, const V_PASS: bool>(
+    unsafe fn variance<V: I16Lanes, const W: usize, const H: bool, const V_PASS: bool>(
         &self,
         x_offset: usize,
         y_offset: usize,
     ) -> Variance {
-        let (w, h) = (self.w, self.h);
+        let h = self.h;
         let fx = bilinear_taps(x_offset);
         let (fy0, fy1) = bilinear_taps(y_offset);
         let round = V::splat(64);
-        let chunks = w / V::LANES;
+        let chunks = W / V::LANES;
         // First-pass output of the previous row, per column chunk.
         let mut upper = [V::splat(0); MAX_CHUNKS];
         if V_PASS {
-            let top = &self.rf[..=w];
+            // SAFETY: the caller guarantees the window (row 0 of W + 1).
+            let top = unsafe { row_n(self.rf, self.ref_stride, 0, W + 1) };
             for (i, row) in upper.iter_mut().enumerate().take(chunks) {
                 *row = first_pass::<V, H>(top, i * V::LANES, fx);
             }
         }
         let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
         for r in 0..h {
-            // Whole rows of known length, sliced once: the compiler can then
-            // drop the bounds checks of every load inside them.
             let next_row = if V_PASS { r + 1 } else { r };
-            let next = &self.rf[next_row * self.ref_stride..][..=w];
-            let source = &self.src[r * self.src_stride..][..w];
+            // SAFETY: rows up to `h` of W + 1 (reference) and `h - 1` of W
+            // (source) are inside the windows, as the caller guarantees.
+            let (next, source) = unsafe {
+                (
+                    row_n(self.rf, self.ref_stride, next_row, W + 1),
+                    row::<W>(self.src, self.src_stride, r),
+                )
+            };
             for (i, previous) in upper.iter_mut().enumerate().take(chunks) {
                 let c0 = i * V::LANES;
                 let lower = first_pass::<V, H>(next, c0, fx);

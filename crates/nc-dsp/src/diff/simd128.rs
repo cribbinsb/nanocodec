@@ -96,7 +96,7 @@ macro_rules! width_kernels {
             h: usize,
         ) -> Variance {
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::variance::<$lanes>(src, src_stride, pred, pred_stride, $width, h) }
+            unsafe { generic::variance::<$lanes, $width>(src, src_stride, pred, pred_stride, h) }
         }
 
         unsafe fn $subpel(
@@ -110,8 +110,8 @@ macro_rules! width_kernels {
         ) -> Variance {
             // SAFETY: SIMD128 is enabled for the whole build.
             unsafe {
-                generic::sub_pixel_variance::<$lanes>(
-                    rf, ref_stride, x_offset, y_offset, src, src_stride, $width, h,
+                generic::sub_pixel_variance::<$lanes, $width>(
+                    rf, ref_stride, x_offset, y_offset, src, src_stride, h,
                 )
             }
         }
