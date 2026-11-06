@@ -13,7 +13,7 @@
 mod reference;
 
 use nc_common::{Plane, PlaneView};
-use nc_dsp::{BlockSize, Dsp, Filter};
+use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor};
 use nc_encoder::Mv;
 
 /// Luma macroblock size.
@@ -29,99 +29,107 @@ const CHROMA_FRAC_BITS: i32 = 3;
 const LUMA_WINDOW: usize = MB + 5;
 const LUMA_WINDOW_AREA: usize = LUMA_WINDOW * LUMA_WINDOW;
 
-/// Predict the 16x16 luma block at `(x, y)` of `reference` displaced by `mv`
-/// (quarter samples), into `out` (raster).
-pub fn predict_luma_16x16(
-    dsp: &Dsp,
-    reference: &Plane,
-    x: usize,
-    y: usize,
-    mv: Mv,
-    out: &mut [u8; 256],
-) {
-    predict(
-        dsp,
-        Filter::H264Luma,
-        MB,
-        LUMA_FRAC_BITS,
-        reference,
-        (x, y),
-        mv,
-        out,
-    );
+/// The H.264 prediction kernels a macroblock uses, resolved once per
+/// encoder (`Dsp::h264_predictor`) rather than per call: resolving them per
+/// call (filter checks, block-size validation, table lookup) measured about
+/// 25 instructions of the ~130 a prediction call spent outside its kernel.
+#[derive(Debug, Clone, Copy)]
+pub struct McKernels {
+    luma_16: H264Predictor,
+    luma_8: H264Predictor,
+    chroma_8: H264Predictor,
+    chroma_4: H264Predictor,
 }
 
-/// Predict the 8x8 chroma block at chroma position `(x, y)` with the luma
-/// vector `mv`, into `out` (raster).
-pub fn predict_chroma_8x8(
-    dsp: &Dsp,
-    reference: &Plane,
-    x: usize,
-    y: usize,
-    mv: Mv,
-    out: &mut [u8; 64],
-) {
-    predict(
-        dsp,
-        Filter::H264Chroma,
-        MB_CHROMA,
-        CHROMA_FRAC_BITS,
-        reference,
-        (x, y),
-        mv,
-        out,
-    );
+impl McKernels {
+    /// The kernels of `dsp` for the macroblock and quadrant sizes.
+    pub fn new(dsp: &Dsp) -> Self {
+        let size = |n| BlockSize::new(n, n).expect("macroblock sizes are kernel sizes");
+        Self {
+            luma_16: dsp.h264_predictor(Filter::H264Luma, size(MB)),
+            luma_8: dsp.h264_predictor(Filter::H264Luma, size(MB / 2)),
+            chroma_8: dsp.h264_predictor(Filter::H264Chroma, size(MB_CHROMA)),
+            chroma_4: dsp.h264_predictor(Filter::H264Chroma, size(MB_CHROMA / 2)),
+        }
+    }
+
+    /// Predict the 16x16 luma block at `(x, y)` of `reference` displaced by
+    /// `mv` (quarter samples), into `out` (raster).
+    pub fn luma_16x16(&self, reference: &Plane, x: usize, y: usize, mv: Mv, out: &mut [u8; 256]) {
+        predict(
+            &self.luma_16,
+            Filter::H264Luma,
+            MB,
+            LUMA_FRAC_BITS,
+            reference,
+            (x, y),
+            mv,
+            out,
+        );
+    }
+
+    /// Predict the 8x8 chroma block at chroma position `(x, y)` with the
+    /// luma vector `mv`, into `out` (raster).
+    pub fn chroma_8x8(&self, reference: &Plane, x: usize, y: usize, mv: Mv, out: &mut [u8; 64]) {
+        predict(
+            &self.chroma_8,
+            Filter::H264Chroma,
+            MB_CHROMA,
+            CHROMA_FRAC_BITS,
+            reference,
+            (x, y),
+            mv,
+            out,
+        );
+    }
+
+    /// Predict the 8x8 luma quadrant at `(x, y)` displaced by `mv`, into
+    /// `out` (raster, stride 8).
+    pub fn luma_8x8(&self, reference: &Plane, (x, y): (usize, usize), mv: Mv, out: &mut [u8; 64]) {
+        predict(
+            &self.luma_8,
+            Filter::H264Luma,
+            MB / 2,
+            LUMA_FRAC_BITS,
+            reference,
+            (x, y),
+            mv,
+            out,
+        );
+    }
+
+    /// Predict the 4x4 chroma block at chroma position `(x, y)` with the
+    /// luma vector `mv`, into `out` (raster, stride 4).
+    pub fn chroma_4x4(
+        &self,
+        reference: &Plane,
+        (x, y): (usize, usize),
+        mv: Mv,
+        out: &mut [u8; 16],
+    ) {
+        predict(
+            &self.chroma_4,
+            Filter::H264Chroma,
+            MB_CHROMA / 2,
+            CHROMA_FRAC_BITS,
+            reference,
+            (x, y),
+            mv,
+            out,
+        );
+    }
 }
 
-/// Predict the `size` x `size` luma block (`size` 8 or 16) at `(x, y)` of
-/// `reference` displaced by `mv` (quarter samples), into `out` (raster,
-/// stride `size`).
-pub fn predict_luma(
-    dsp: &Dsp,
-    reference: &Plane,
-    (x, y): (usize, usize),
-    size: usize,
-    mv: Mv,
-    out: &mut [u8],
-) {
-    predict(
-        dsp,
-        Filter::H264Luma,
-        size,
-        LUMA_FRAC_BITS,
-        reference,
-        (x, y),
-        mv,
-        out,
-    );
-}
-
-/// Predict the `size` x `size` chroma block (`size` 4 or 8) at chroma
-/// position `(x, y)` with the luma vector `mv`, into `out` (raster).
-pub fn predict_chroma(
-    dsp: &Dsp,
-    reference: &Plane,
-    (x, y): (usize, usize),
-    size: usize,
-    mv: Mv,
-    out: &mut [u8],
-) {
-    predict(
-        dsp,
-        Filter::H264Chroma,
-        size,
-        CHROMA_FRAC_BITS,
-        reference,
-        (x, y),
-        mv,
-        out,
-    );
-}
-
-/// One square `size` prediction with `filter`; `frac_bits` fractional bits
-/// in each vector component.
+/// One square `size` prediction with `predictor` (`filter`'s kernel for that
+/// size); `frac_bits` fractional bits in each vector component.
+#[allow(
+    clippy::inline_always,
+    reason = "a few calls per macroblock; inlined, the window arithmetic folds into the caller's constants"
+)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn predict(
-    dsp: &Dsp,
+    predictor: &H264Predictor,
     filter: Filter,
     size: usize,
     frac_bits: i32,
@@ -135,10 +143,6 @@ fn predict(
     let side = size + filter.taps() - 1;
     let left = x as isize + (mvx >> frac_bits) as isize - filter.before() as isize;
     let top = y as isize + (mvy >> frac_bits) as isize - filter.before() as isize;
-    let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
-    // Resolved per call but without per-call checks or views: the kernel
-    // validates the window and the destination itself.
-    let predictor = dsp.h264_predictor(filter, block);
     let (frac_x, frac_y) = ((mvx & frac_mask) as usize, (mvy & frac_mask) as usize);
     if let Some(window) = reference.region(left, top, side, side) {
         predictor.predict(window.data(), window.stride(), frac_x, frac_y, out, size);
@@ -191,7 +195,7 @@ mod tests {
     /// inside the border and far outside the picture.
     #[test]
     fn kernels_match_reference() {
-        let dsp = Dsp::new();
+        let mc = McKernels::new(&Dsp::new());
         let luma = noisy_plane(64, 48, 32, 7);
         let chroma = noisy_plane(32, 24, 16, 11);
         let vectors = [(0, 0), (5, -3), (-70, 9), (13, 22), (-300, -260), (401, 77)];
@@ -203,7 +207,7 @@ mod tests {
                         y: vy * 4 + fy,
                     };
                     let (mut got, mut want) = ([0u8; 256], [0u8; 256]);
-                    predict_luma_16x16(&dsp, &luma, 16, 16, mv, &mut got);
+                    mc.luma_16x16(&luma, 16, 16, mv, &mut got);
                     reference::predict_luma_16x16(&luma.view(), 16, 16, mv, &mut want);
                     assert_eq!(got, want, "luma mv {mv:?}");
                     let (mut got, mut want) = ([0u8; 64], [0u8; 64]);
@@ -211,7 +215,7 @@ mod tests {
                         x: mv.x * 2 + 1,
                         y: mv.y,
                     };
-                    predict_chroma_8x8(&dsp, &chroma, 8, 8, cmv, &mut got);
+                    mc.chroma_8x8(&chroma, 8, 8, cmv, &mut got);
                     reference::predict_chroma_8x8(&chroma.view(), 8, 8, cmv, &mut want);
                     assert_eq!(got, want, "chroma mv {cmv:?}");
                 }

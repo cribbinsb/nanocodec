@@ -16,7 +16,7 @@ use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::Mv;
 
 use crate::mbinfo::MbPartition;
-use crate::mc::predict_luma;
+use crate::mc::McKernels;
 
 /// Search vectors this close (quarter samples, per component) to the 16x16
 /// vector mean the motion inside the macroblock is uniform.
@@ -53,31 +53,59 @@ fn vector_bits(mv: Mv, pred: Mv) -> f32 {
 /// Luma SATD of a quadrant at a given vector, each computed at most once.
 struct QuadrantCosts<'a> {
     dsp: &'a Dsp,
+    mc: &'a McKernels,
     source: &'a Picture,
     reference: &'a Picture,
     origin: (usize, usize),
-    /// `(quadrant, vector, SATD)` of every evaluation so far (a few dozen at
-    /// most, so a linear scan beats hashing).
-    cache: Vec<(usize, Mv, u32)>,
+    cache: SatdCache,
+}
+
+/// `(quadrant, vector, SATD)` of every evaluation of one macroblock's
+/// partition search: a few dozen at most, so a fixed array and a linear scan
+/// (a heap `Vec` per macroblock showed up in profiles as allocator calls).
+struct SatdCache {
+    entries: [(usize, Mv, u32); SATD_CACHE_CAPACITY],
+    len: usize,
+}
+
+/// Evaluations the partition search can make: 4 quadrants, each at a
+/// handful of candidate vectors. Beyond it, results are simply not cached.
+const SATD_CACHE_CAPACITY: usize = 48;
+
+impl SatdCache {
+    fn new() -> Self {
+        Self {
+            entries: [(0, Mv::default(), 0); SATD_CACHE_CAPACITY],
+            len: 0,
+        }
+    }
+
+    fn find(&self, q: usize, mv: Mv) -> Option<u32> {
+        self.entries[..self.len]
+            .iter()
+            .find(|&&(cq, v, _)| cq == q && v == mv)
+            .map(|&(_, _, cost)| cost)
+    }
+
+    fn push(&mut self, entry: (usize, Mv, u32)) {
+        if self.len < SATD_CACHE_CAPACITY {
+            self.entries[self.len] = entry;
+            self.len += 1;
+        }
+    }
 }
 
 impl QuadrantCosts<'_> {
     /// SATD of quadrant `q` predicted with `mv`.
     fn satd(&mut self, q: usize, mv: Mv) -> u32 {
-        if let Some(&(_, _, cost)) = self.cache.iter().find(|&&(cq, v, _)| cq == q && v == mv) {
+        if let Some(cost) = self.cache.find(q, mv) {
             return cost;
         }
         let block8 = BlockSize::new(8, 8).expect("8x8 is a kernel size");
         let (qx, qy) = (self.origin.0 + 8 * (q % 2), self.origin.1 + 8 * (q / 2));
         let mut pred = [0u8; 64];
-        predict_luma(
-            self.dsp,
-            self.reference.plane(PlaneIndex::Y),
-            (qx, qy),
-            8,
-            mv,
-            &mut pred,
-        );
+        self.mc
+            .luma_8x8(self.reference.plane(PlaneIndex::Y), (qx, qy), mv, &mut pred);
         let src = self
             .source
             .plane(PlaneIndex::Y)
@@ -101,6 +129,7 @@ impl QuadrantCosts<'_> {
 /// Returns the shape and the vector of each quadrant.
 pub fn choose_partition(
     dsp: &Dsp,
+    mc: &McKernels,
     source: &Picture,
     reference: &Picture,
     origin: (usize, usize),
@@ -119,32 +148,13 @@ pub fn choose_partition(
     // The 16x16 prediction already exists: its quadrant SATDs seed the cache
     // and gate the search (a well-predicted macroblock gains nothing from
     // splitting).
-    let block8 = BlockSize::new(8, 8).expect("8x8 is a kernel size");
-    let src = source
-        .plane(PlaneIndex::Y)
-        .region(origin.0 as isize, origin.1 as isize, 16, 16)
-        .expect("macroblock inside the picture");
-    let pred16 = PlaneView::new(luma16, 16, 16, 16).expect("prediction covers the macroblock");
-    let mut cache = Vec::with_capacity(48);
-    let mut total16 = 0;
-    for q in 0..4 {
-        let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
-        let cost = dsp.satd(
-            block8,
-            &src.sub_view(qx, qy, 8, 8)
-                .expect("quadrant inside the macroblock"),
-            &pred16
-                .sub_view(qx, qy, 8, 8)
-                .expect("quadrant inside the macroblock"),
-        );
-        total16 += cost;
-        cache.push((q, mv16, cost));
-    }
+    let (cache, total16) = seed_with_16x16(dsp, source, origin, mv16, luma16);
     if (total16 as f32) < SPLIT_GATE_SATD_PER_SAMPLE * 256.0 {
         return unsplit;
     }
     let mut costs = QuadrantCosts {
         dsp,
+        mc,
         source,
         reference,
         origin,
@@ -215,4 +225,37 @@ pub fn choose_partition(
         .min_by(|a, b| a.2.total_cmp(&b.2))
         .expect("four options");
     (shape, mvs)
+}
+
+/// The quadrant SATDs of the macroblock's existing 16x16 prediction
+/// `luma16` (vector `mv16`): a cache seeded with them, and their total.
+fn seed_with_16x16(
+    dsp: &Dsp,
+    source: &Picture,
+    origin: (usize, usize),
+    mv16: Mv,
+    luma16: &[u8; 256],
+) -> (SatdCache, u32) {
+    let block8 = BlockSize::new(8, 8).expect("8x8 is a kernel size");
+    let src = source
+        .plane(PlaneIndex::Y)
+        .region(origin.0 as isize, origin.1 as isize, 16, 16)
+        .expect("macroblock inside the picture");
+    let pred16 = PlaneView::new(luma16, 16, 16, 16).expect("prediction covers the macroblock");
+    let mut cache = SatdCache::new();
+    let mut total16 = 0;
+    for q in 0..4 {
+        let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
+        let cost = dsp.satd(
+            block8,
+            &src.sub_view(qx, qy, 8, 8)
+                .expect("quadrant inside the macroblock"),
+            &pred16
+                .sub_view(qx, qy, 8, 8)
+                .expect("quadrant inside the macroblock"),
+        );
+        total16 += cost;
+        cache.push((q, mv16, cost));
+    }
+    (cache, total16)
 }

@@ -13,7 +13,7 @@ use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 use nc_encoder::Mv;
 
-use crate::mc::{predict_chroma, predict_chroma_8x8, predict_luma, predict_luma_16x16};
+use crate::mc::McKernels;
 use crate::predict::{Availability, ChromaMode, Intra16x16Mode, chroma_8x8, luma_16x16};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
@@ -120,7 +120,7 @@ pub fn predict_intra(
 /// per 8x8 quadrant (raster). Interpolation is per sample, so predicting by
 /// quadrant gives exactly the samples of any partitioning they encode.
 pub fn predict_inter(
-    dsp: &Dsp,
+    mc: &McKernels,
     reference: &Picture,
     x: usize,
     y: usize,
@@ -130,20 +130,18 @@ pub fn predict_inter(
     let Prediction { luma, chroma } = out;
     let planes = [PlaneIndex::U, PlaneIndex::V];
     if mvs.iter().all(|&mv| mv == mvs[0]) {
-        predict_luma_16x16(dsp, reference.plane(PlaneIndex::Y), x, y, mvs[0], luma);
+        mc.luma_16x16(reference.plane(PlaneIndex::Y), x, y, mvs[0], luma);
         for (out, plane) in chroma.iter_mut().zip(planes) {
-            predict_chroma_8x8(dsp, reference.plane(plane), x / 2, y / 2, mvs[0], out);
+            mc.chroma_8x8(reference.plane(plane), x / 2, y / 2, mvs[0], out);
         }
         return;
     }
     for (q, &mv) in mvs.iter().enumerate() {
         let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
         let mut block = [0u8; 64];
-        predict_luma(
-            dsp,
+        mc.luma_8x8(
             reference.plane(PlaneIndex::Y),
             (x + qx, y + qy),
-            8,
             mv,
             &mut block,
         );
@@ -153,7 +151,7 @@ pub fn predict_inter(
         for (out, plane) in chroma.iter_mut().zip(planes) {
             let mut block = [0u8; 16];
             let (cx, cy) = (x / 2 + qx / 2, y / 2 + qy / 2);
-            predict_chroma(dsp, reference.plane(plane), (cx, cy), 4, mv, &mut block);
+            mc.chroma_4x4(reference.plane(plane), (cx, cy), mv, &mut block);
             for (r, row) in block.as_chunks::<4>().0.iter().enumerate() {
                 out[(qy / 2 + r) * MB_CHROMA + qx / 2..][..4].copy_from_slice(row);
             }

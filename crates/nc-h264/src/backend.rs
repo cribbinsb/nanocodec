@@ -27,6 +27,7 @@ use crate::macroblock::{
     reconstruct_macroblock, transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
+use crate::mc::McKernels;
 use crate::mvpred::{predict_mv, skip_mv};
 use crate::params::{
     MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
@@ -74,6 +75,8 @@ const INTRA_16X16_BITS: f32 = 9.0; // skip flag, prefix, mb_type, chroma mode
 pub struct H264Backend {
     /// Pixel kernels, chosen for this CPU.
     dsp: Dsp,
+    /// The inter prediction kernels, resolved once from `dsp`.
+    mc: McKernels,
     params: StreamParams,
     /// The configured QP, used for inter frames.
     base_qp: u8,
@@ -201,7 +204,7 @@ impl H264Backend {
             partition: MbPartition::P16x16,
             mvs: [mv; 4],
         };
-        predict_inter(&self.dsp, reference, x, y, &[mv; 4], pred);
+        predict_inter(&self.mc, reference, x, y, &[mv; 4], pred);
         let zero16 = inter_residual_proven_zero(&self.dsp, source, pred, x, y, &self.quantizers);
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector predicting a residual that quantises to nothing cannot
@@ -212,6 +215,7 @@ impl H264Backend {
         let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
         let (partition, mvs) = choose_partition(
             &self.dsp,
+            &self.mc,
             source,
             reference,
             (x, y),
@@ -223,7 +227,7 @@ impl H264Backend {
         if partition == MbPartition::P16x16 {
             return (unsplit, zero16);
         }
-        predict_inter(&self.dsp, reference, x, y, &mvs, pred);
+        predict_inter(&self.mc, reference, x, y, &mvs, pred);
         let zero = inter_residual_proven_zero(&self.dsp, source, pred, x, y, &self.quantizers);
         (MbChoice::Inter { partition, mvs }, zero)
     }
@@ -267,8 +271,10 @@ impl CodecBackend for H264Backend {
         }
         let qp = config.quantizer as u8;
         let params = StreamParams::new(config.width, config.height, config.frame_rate);
+        let dsp = Dsp::new();
         Ok(Self {
-            dsp: Dsp::new(),
+            mc: McKernels::new(&dsp),
+            dsp,
             mbs: vec![None; params.mb_count()],
             params,
             base_qp: qp,
