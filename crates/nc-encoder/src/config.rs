@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::params::{ParamError, ParamOverrides};
+
 /// The output bitstream format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -47,6 +49,9 @@ pub struct EncoderConfig {
     /// quantiser scale; `None` lets the backend choose. An experiment knob
     /// (backends that do not use it ignore it).
     pub key_qp_offset: Option<i32>,
+    /// Heuristic parameters set away from their defaults (see
+    /// `nc_encoder::engine_specs` and `nanocodec params`).
+    pub params: ParamOverrides,
 }
 
 /// Why an [`EncoderConfig`] was rejected.
@@ -77,6 +82,8 @@ pub enum ConfigError {
     FrameRate,
     /// The intra period is zero.
     IntraPeriod,
+    /// A parameter override is unknown or out of range.
+    Param(ParamError),
 }
 
 impl fmt::Display for ConfigError {
@@ -98,6 +105,7 @@ impl fmt::Display for ConfigError {
             Self::BlockSize(log2) => write!(f, "unsupported block size {}", 1u32 << log2),
             Self::FrameRate => write!(f, "frame rate must be a non-zero fraction"),
             Self::IntraPeriod => write!(f, "intra period must be at least 1"),
+            Self::Param(e) => write!(f, "{e}"),
         }
     }
 }

@@ -1,0 +1,257 @@
+//! Tunable heuristic parameters.
+//!
+//! The encoder's thresholds and multipliers interact, so tuning them one at a
+//! time misses the joint optimum, and different speed/quality trade-offs want
+//! different sets of values. Every such constant is therefore a named,
+//! range-checked parameter:
+//!
+//! - each area declares a typed group with [`param_group!`] (its fields are
+//!   plain `f32`s read once per encoder, so a lookup never sits in a hot
+//!   loop);
+//! - [`ParamOverrides`] holds the values a user (CLI, preset file, tuner)
+//!   changed; everything else keeps its default, and the defaults are the
+//!   values the encoder was tuned with by hand;
+//! - [`engine_specs`] (plus a backend's own [`CodecBackend::PARAM_SPECS`])
+//!   lists every parameter with its default, range and what it trades, for
+//!   `nanocodec params` and the tuner (`eval/nceval/tune.py`).
+//!
+//! [`CodecBackend::PARAM_SPECS`]: crate::backend::CodecBackend::PARAM_SPECS
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// One tunable parameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParamSpec {
+    /// Dotted name, `area.parameter`.
+    pub name: &'static str,
+    /// The hand-tuned value.
+    pub default: f32,
+    /// Smallest accepted value.
+    pub min: f32,
+    /// Largest accepted value.
+    pub max: f32,
+    /// What raising the value trades, in one line.
+    pub doc: &'static str,
+}
+
+/// Values set away from their defaults, by parameter name.
+#[derive(Debug, Clone, Default)]
+pub struct ParamOverrides(BTreeMap<String, f32>);
+
+impl PartialEq for ParamOverrides {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((a, x), (b, y))| a == b && x.to_bits() == y.to_bits())
+    }
+}
+
+impl Eq for ParamOverrides {}
+
+/// A parameter override that does not fit the registry.
+#[derive(Debug, Clone)]
+pub enum ParamError {
+    /// No parameter has this name.
+    Unknown(String),
+    /// The value is outside the parameter's range.
+    OutOfRange {
+        /// Parameter name.
+        name: String,
+        /// Requested value.
+        value: f32,
+        /// Accepted range.
+        min: f32,
+        /// Accepted range.
+        max: f32,
+    },
+}
+
+impl fmt::Display for ParamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(f, "unknown parameter '{name}' (see `nanocodec params`)"),
+            Self::OutOfRange {
+                name,
+                value,
+                min,
+                max,
+            } => write!(f, "parameter {name} = {value} outside {min}..={max}"),
+        }
+    }
+}
+
+impl PartialEq for ParamError {
+    fn eq(&self, other: &Self) -> bool {
+        // Compare values bit for bit, so the type can be `Eq` (configs are).
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for ParamError {}
+
+impl std::error::Error for ParamError {}
+
+impl ParamOverrides {
+    /// Set `name` to `value` (checked against the registry later, by
+    /// [`ParamOverrides::validate`]).
+    pub fn set(&mut self, name: &str, value: f32) {
+        self.0.insert(name.to_owned(), value);
+    }
+
+    /// The value of `spec`: its override if set, else its default.
+    #[must_use]
+    pub fn value(&self, spec: &ParamSpec) -> f32 {
+        self.0.get(spec.name).copied().unwrap_or(spec.default)
+    }
+
+    /// Whether no parameter is overridden.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Every override must name a parameter in `specs` and lie in its range.
+    ///
+    /// # Errors
+    /// The first override that does not.
+    pub fn validate(&self, specs: &[&[ParamSpec]]) -> Result<(), ParamError> {
+        for (name, &value) in &self.0 {
+            let spec = specs
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|s| s.name == name)
+                .ok_or_else(|| ParamError::Unknown(name.clone()))?;
+            if !(spec.min..=spec.max).contains(&value) {
+                return Err(ParamError::OutOfRange {
+                    name: name.clone(),
+                    value,
+                    min: spec.min,
+                    max: spec.max,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Declare a group of tunable parameters: a struct of `f32` fields, its
+/// [`ParamSpec`]s (`SPECS`, named `prefix.field`) and a constructor that
+/// reads overrides. Each field is `name: default, [min, max], "doc"`.
+macro_rules! param_group {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident ($prefix:literal) {
+            $( $(#[$fmeta:meta])* $field:ident : $default:expr, [$min:expr, $max:expr], $doc:literal ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        $vis struct $name {
+            $( $(#[$fmeta])* #[doc = $doc] pub $field: f32, )*
+        }
+
+        impl $name {
+            /// The group's parameters, in declaration order.
+            pub const SPECS: &'static [$crate::params::ParamSpec] = &[
+                $( $crate::params::ParamSpec {
+                    name: concat!($prefix, ".", stringify!($field)),
+                    default: $default,
+                    min: $min,
+                    max: $max,
+                    doc: $doc,
+                }, )*
+            ];
+
+            /// The group's values: overrides where set, defaults elsewhere.
+            #[must_use]
+            pub fn from_overrides(overrides: &$crate::params::ParamOverrides) -> Self {
+                let mut specs = Self::SPECS.iter();
+                Self {
+                    $( $field: overrides.value(specs.next().expect("one spec per field")), )*
+                }
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::from_overrides(&$crate::params::ParamOverrides::default())
+            }
+        }
+    };
+}
+
+param_group! {
+    /// The partition planner (`partition_plan.rs`, SVT's very-light PD0 and
+    /// depth removal).
+    pub struct PlannerParams ("planner") {
+        /// See `partition_plan.rs` for the measurements behind the default.
+        lambda_scale: 2.0, [0.25, 8.0],
+            "planner λ multiple of the mode-decision λ: higher splits less",
+        distortion_cap_per_lambda: 0.125, [0.0, 1.0],
+            "per-sample distortion cap as a fraction of planner λ: higher lets noisy blocks split",
+        split_rate_factor: 2.0, [0.5, 4.0],
+            "multiple of the split symbol's bits: higher splits less",
+        bias_base: 1100.0, [800.0, 1400.0],
+            "parent-bias base (‰) before quantiser slope: higher keeps parents",
+        bias_q_slope: 150.0, [0.0, 400.0],
+            "parent-bias reduction (‰) at the top quantiser: higher splits more at high QP",
+        bias_min: 900.0, [700.0, 1100.0],
+            "lowest parent bias (‰)",
+        bias_max: 1200.0, [1000.0, 1500.0],
+            "highest parent bias (‰)",
+        high_8x8_cost_variance: 50_000.0, [5_000.0, 500_000.0],
+            "8x8 cost spread above which blocks are capped at 32x32: lower caps more",
+        depth_removal_th_32_16: 25.0, [0.0, 200.0],
+            "depth removal 32→16 improvement threshold (‰): higher removes small blocks more",
+        depth_removal_th_16_8: 50.0, [0.0, 400.0],
+            "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
+        depth_removal_qp_scale: 2.0, [0.0, 8.0],
+            "depth removal threshold multiplier: higher removes small blocks more",
+    }
+}
+
+/// Every engine parameter group's specs.
+#[must_use]
+pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
+    vec![PlannerParams::SPECS]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_in_range_and_names_unique() {
+        let specs: Vec<&ParamSpec> = engine_specs().into_iter().flatten().collect();
+        for s in &specs {
+            assert!((s.min..=s.max).contains(&s.default), "{}", s.name);
+        }
+        let mut names: Vec<&str> = specs.iter().map(|s| s.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), specs.len());
+    }
+
+    #[test]
+    fn overrides_apply_and_validate() {
+        let mut o = ParamOverrides::default();
+        o.set("planner.lambda_scale", 3.0);
+        assert_eq!(PlannerParams::from_overrides(&o).lambda_scale, 3.0);
+        assert!(o.validate(&engine_specs()).is_ok());
+        o.set("planner.lambda_scale", 100.0);
+        assert!(matches!(
+            o.validate(&engine_specs()),
+            Err(ParamError::OutOfRange { .. })
+        ));
+        let mut u = ParamOverrides::default();
+        u.set("planner.nope", 1.0);
+        assert!(matches!(
+            u.validate(&engine_specs()),
+            Err(ParamError::Unknown(_))
+        ));
+    }
+}

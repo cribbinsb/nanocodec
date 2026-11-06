@@ -34,38 +34,32 @@ use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance, residual_stats};
 use crate::encoder::search_vector;
 use crate::mv::Mv;
+use crate::params::PlannerParams;
 use crate::partition::Block;
 
 /// Smallest inter block that may be chosen inside the frame (16x16).
 const MIN_INTER_LOG2: u8 = 4;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
-/// `HIGH_8x8_DIST_VAR_TH`: 8x8 cost spread above which the size is capped.
-const HIGH_8X8_COST_VARIANCE: f32 = 50_000.0;
-/// The planner weighs bits and caps distortion with the backend's λ times
-/// this. With the mode-decision λ itself the planner split far more than
-/// SVT (low-light: 79% of the area in 32x32 blocks against SVT's 78% in
-/// 64x64), spending coefficient bits on smaller transforms. Quick clips, 10 s
-/// IP, PSNR-YUV BD vs svtav1-m12 with ×2 against ×1: AV1 −3.2 points
-/// overall (crowd −8, dashcam −7, low-light −4, static +3), HEVC −3.2
-/// points; ×4 measured the same as ×2.
-const PLAN_LAMBDA_SCALE: f32 = 2.0;
-/// Per-sample distortion cap as a fraction of λ (SVT `λ >> 10`).
-const DISTORTION_CAP_PER_LAMBDA: f32 = 1.0 / 8.0;
-/// SVT counts the split symbol twice (`use_accurate_part_ctx = false`).
-const SPLIT_RATE_FACTOR: f32 = 2.0;
-/// Parent-bias formula (‰): base, slope over the quantiser, clip range, and
-/// the additions for an increasing 8x8 cost spread.
-const BIAS_BASE: f32 = 1100.0;
-const BIAS_Q_SLOPE: f32 = 150.0;
-const BIAS_MIN: f32 = 900.0;
-const BIAS_MAX: f32 = 1200.0;
+// The planner's tunable thresholds and multipliers are `PlannerParams`
+// (`params.rs`); the notes below explain their hand-tuned defaults.
+//
+// `lambda_scale` (default 2): the planner weighs bits and caps distortion
+// with the backend's λ times this. With the mode-decision λ itself the
+// planner split far more than SVT (low-light: 79% of the area in 32x32
+// blocks against SVT's 78% in 64x64), spending coefficient bits on smaller
+// transforms. Quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12 with ×2
+// against ×1: AV1 −3.2 points overall (crowd −8, dashcam −7, low-light −4,
+// static +3), HEVC −3.2 points; ×4 measured the same as ×2.
+// `distortion_cap_per_lambda` (1/8): per-sample distortion cap as a
+// fraction of λ (SVT `λ >> 10`). `split_rate_factor` (2): SVT counts the
+// split symbol twice (`use_accurate_part_ctx = false`). `bias_*`: the
+// parent-bias formula (‰). `high_8x8_cost_variance`: SVT
+// `HIGH_8x8_DIST_VAR_TH`. `depth_removal_*`: SVT depth-removal thresholds
+// and its `qp_scale_factor`.
+
+/// Parent-bias additions (‰) for an increasing 8x8 cost spread.
 const BIAS_SPREAD_STEPS: [(f32, f32); 3] = [(500.0, 25.0), (1000.0, 50.0), (2000.0, 75.0)];
-/// Depth-removal base thresholds (‰ improvement): 32→16 and 16→8.
-const DEPTH_REMOVAL_TH_32_16: f32 = 25.0;
-const DEPTH_REMOVAL_TH_16_8: f32 = 50.0;
-/// SVT's `qp_scale_factor` for depth removal.
-const DEPTH_REMOVAL_QP_SCALE: f32 = 2.0;
 /// SVT quantiser scale (0..63) the formulas above are written in.
 const SVT_QP_MAX: f32 = 63.0;
 
@@ -100,6 +94,8 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     /// Coded picture size.
     pub width: usize,
     pub height: usize,
+    /// Tunable thresholds.
+    pub params: &'a PlannerParams,
 }
 
 /// Per-superblock limits derived from the motion statistics.
@@ -124,7 +120,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let min_block = self.backend.min_block_log2();
         let can_split = node.log2_size > min_block && (!inside || node.log2_size > limits.min_log2);
         let may_be_leaf = inside && node.log2_size <= limits.max_log2;
-        let lambda = self.backend.lambda() * PLAN_LAMBDA_SCALE;
+        let lambda = self.backend.lambda() * self.params.lambda_scale;
 
         // A static node is never split: splitting only spends partition and
         // mode bits on blocks whose residual quantises to zero anyway.
@@ -141,7 +137,8 @@ impl<B: CodecBackend> Planner<'_, B> {
             });
         }
         let leaf_cost = leaf.map(|(cost, _)| cost);
-        let mut split_cost = lambda * SPLIT_RATE_FACTOR * self.backend.partition_bits(&node, true);
+        let mut split_cost =
+            lambda * self.params.split_rate_factor * self.backend.partition_bits(&node, true);
         let children = node.quadrants().map(|child| {
             if child.x >= self.width || child.y >= self.height {
                 // Outside the frame: no syntax, no cost.
@@ -163,7 +160,10 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// and the residual statistics it was computed from.
     fn distortion(&self, node: &Block) -> (f32, LeafStats) {
         let area = (node.size() * node.size()) as f32;
-        let cap = self.backend.lambda() * PLAN_LAMBDA_SCALE * DISTORTION_CAP_PER_LAMBDA * area;
+        let cap = self.backend.lambda()
+            * self.params.lambda_scale
+            * self.params.distortion_cap_per_lambda
+            * area;
         let measure = |mv| residual_stats(self.dsp, self.source, self.reference, node, mv);
         let search_mv = search_vector(self.motion, node);
         let search = measure(search_mv);
@@ -192,18 +192,18 @@ impl<B: CodecBackend> Planner<'_, B> {
         });
         let spread = stats.map_or(0.0, |s| s.cost_variance_8x8);
 
-        let max_log2 = if spread > HIGH_8X8_COST_VARIANCE * qp_weight(qp) {
+        let max_log2 = if spread > self.params.high_8x8_cost_variance * qp_weight(qp) {
             CAPPED_MAX_LOG2
         } else {
             sb.log2_size
         };
 
         let min_log2 = match stats {
-            Some(s) if remove_below_32(s.me_dist, spread, qp) => CAPPED_MAX_LOG2,
+            Some(s) if remove_below_32(s.me_dist, spread, qp, self.params) => CAPPED_MAX_LOG2,
             _ => MIN_INTER_LOG2,
         };
 
-        let mut bias = BIAS_BASE - BIAS_Q_SLOPE * q;
+        let mut bias = self.params.bias_base - self.params.bias_q_slope * q;
         for (threshold, add) in BIAS_SPREAD_STEPS.iter().rev() {
             if spread > *threshold {
                 bias += add;
@@ -213,7 +213,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         Limits {
             max_log2,
             min_log2: min_log2.min(max_log2),
-            bias: bias.clamp(BIAS_MIN, BIAS_MAX),
+            bias: bias.clamp(self.params.bias_min, self.params.bias_max),
         }
     }
 }
@@ -232,7 +232,7 @@ fn qp_weight(qp: f32) -> f32 {
 /// 16x16, and 16x16 into 8x8, would each improve the summed motion-search
 /// cost of the superblock by less than the scaled thresholds.
 /// `me_dist` is [8x8, 16x16, 32x32, 64x64].
-fn remove_below_32(me_dist: [u32; 4], spread: f32, qp: f32) -> bool {
+fn remove_below_32(me_dist: [u32; 4], spread: f32, qp: f32, params: &PlannerParams) -> bool {
     let headroom = (SVT_QP_MAX - qp - 10.0).max(1.0);
     let band = spread / headroom;
     let band_factor = if band < 25_000.0 {
@@ -242,7 +242,8 @@ fn remove_below_32(me_dist: [u32; 4], spread: f32, qp: f32) -> bool {
     } else {
         return false;
     };
-    let scale = band_factor * ((headroom as u32 >> 4).max(1) as f32) * DEPTH_REMOVAL_QP_SCALE;
+    let scale =
+        band_factor * ((headroom as u32 >> 4).max(1) as f32) * params.depth_removal_qp_scale;
     let improvement = |coarse: u32, fine: u32| -> f32 {
         if fine == 0 {
             0.0
@@ -251,8 +252,8 @@ fn remove_below_32(me_dist: [u32; 4], spread: f32, qp: f32) -> bool {
         }
     };
     let [c8, c16, c32, _] = me_dist;
-    improvement(c32, c16) < DEPTH_REMOVAL_TH_32_16 * scale
-        && improvement(c16, c8) < DEPTH_REMOVAL_TH_16_8 * scale
+    improvement(c32, c16) < params.depth_removal_th_32_16 * scale
+        && improvement(c16, c8) < params.depth_removal_th_16_8 * scale
 }
 
 #[cfg(test)]
@@ -262,9 +263,19 @@ mod tests {
     #[test]
     fn depth_removal_needs_small_improvements() {
         // 32x32 barely worse than 16x16 and 8x8: remove.
-        assert!(remove_below_32([1000, 1002, 1004, 1100], 100.0, 30.0));
+        assert!(remove_below_32(
+            [1000, 1002, 1004, 1100],
+            100.0,
+            30.0,
+            &PlannerParams::default()
+        ));
         // 32x32 much worse than 16x16: keep the smaller sizes.
-        assert!(!remove_below_32([500, 600, 1500, 2000], 100.0, 30.0));
+        assert!(!remove_below_32(
+            [500, 600, 1500, 2000],
+            100.0,
+            30.0,
+            &PlannerParams::default()
+        ));
     }
 
     #[test]

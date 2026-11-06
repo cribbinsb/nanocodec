@@ -4,7 +4,9 @@
 //! nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
-//!                  [--key-qp-offset D]
+//!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
+//!                  [--param name=value]...
+//! nanocodec params      # list tunable parameters, defaults, ranges
 //! ```
 //!
 //! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
@@ -15,8 +17,12 @@
 //! `--intra-period N` codes a key frame every N frames and inter frames in
 //! between (codecs without inter support yet code every frame intra); the
 //! default, 1, makes every frame a key frame.
+//! Heuristic parameters: `--preset`, then `--params FILE`, then each
+//! `--param name=value`, later settings winning (see `params.rs`).
 
 #![forbid(unsafe_code)]
+
+mod params;
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
@@ -26,7 +32,7 @@ use std::process::ExitCode;
 use nc_av1::Av1Backend;
 use nc_av1::ivf::IvfWriter;
 use nc_common::{Picture, yuv};
-use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate};
+use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides};
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 
@@ -49,15 +55,21 @@ struct EncodeArgs {
     block_log2: u8,
     intra_period: u32,
     key_qp_offset: Option<i32>,
+    params: ParamOverrides,
 }
 
 const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W \
                      --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
                      [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N] \
-                     [--key-qp-offset D]";
+                     [--key-qp-offset D] [--preset NAME] [--params FILE] \
+                     [--param name=value]...\n       nanocodec params";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("params") {
+        print!("{}", params::listing());
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) != Some("encode") {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -118,6 +130,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         key_qp_offset: get("--key-qp-offset")
             .map(|v| v.parse().map_err(|_| format!("bad --key-qp-offset {v}")))
             .transpose()?,
+        params: params::overrides_from_args(args)?,
     })
 }
 
@@ -154,6 +167,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         intra_period: args.intra_period,
         block_log2: args.block_log2,
         key_qp_offset: args.key_qp_offset,
+        params: args.params.clone(),
     };
     let output = BufWriter::new(
         File::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?,

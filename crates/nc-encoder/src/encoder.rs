@@ -15,6 +15,7 @@ use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, Predicti
 use crate::config::{ConfigError, EncoderConfig};
 use crate::decision::choose_inter_mode;
 use crate::mv::Mv;
+use crate::params::{PlannerParams, engine_specs};
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
 
@@ -69,6 +70,8 @@ pub struct Encoder<B: CodecBackend> {
     next_index: u64,
     /// Scratch list of candidate vectors, reused for every inter block.
     mv_candidates: Vec<Mv>,
+    /// Tunable partition-planner parameters.
+    planner_params: PlannerParams,
 }
 
 /// Buffers needed when the codec codes a padded picture.
@@ -91,6 +94,11 @@ impl<B: CodecBackend> Encoder<B> {
         if config.intra_period == 0 {
             return Err(ConfigError::IntraPeriod);
         }
+        config
+            .params
+            .validate(&engine_specs())
+            .map_err(ConfigError::Param)?;
+        let planner_params = PlannerParams::from_overrides(&config.params);
         let backend = B::new(&config)?;
         let multiple = 1usize << backend.min_block_log2();
         let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
@@ -143,6 +151,7 @@ impl<B: CodecBackend> Encoder<B> {
             dsp: Dsp::new(),
             next_index: 0,
             mv_candidates: Vec::with_capacity(8),
+            planner_params,
         })
     }
 
@@ -232,6 +241,7 @@ impl<B: CodecBackend> Encoder<B> {
                         pre: frame.pre,
                         width: self.coded_width,
                         height: self.coded_height,
+                        params: &self.planner_params,
                     }
                     .plan(sb)
                 });

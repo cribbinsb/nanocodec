@@ -1,0 +1,118 @@
+//! Parameter overrides from the command line: presets, parameter files and
+//! single `--param name=value` settings, applied in that order (later
+//! settings win).
+//!
+//! A parameter file is a TOML subset: one `name = value` per line, `#`
+//! comments, blank lines. Presets are parameter files in the repository's
+//! `presets/` directory, built into the binary; `default` is the hand-tuned
+//! defaults (an empty file). Tuned presets are written by
+//! `eval/nceval/tune.py`.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use nc_encoder::{ParamOverrides, engine_specs};
+
+/// Built-in presets: name and parameter-file text.
+const PRESETS: &[(&str, &str)] = &[("default", include_str!("../../../presets/default.toml"))];
+
+/// Build the overrides from `args`: `--preset NAME`, `--params FILE` and any
+/// number of `--param name=value`.
+pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
+    let mut overrides = ParamOverrides::default();
+    if let Some(name) = flag_value(args, "--preset") {
+        let text = PRESETS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| *t)
+            .ok_or_else(|| format!("unknown preset '{name}' (built in: {})", preset_names()))?;
+        apply_file_text(&mut overrides, text, &format!("preset {name}"))?;
+    }
+    if let Some(path) = flag_value(args, "--params") {
+        let text = std::fs::read_to_string(Path::new(&path)).map_err(|e| format!("{path}: {e}"))?;
+        apply_file_text(&mut overrides, &text, &path)?;
+    }
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--param" {
+            let setting = args.get(i + 1).ok_or("missing value after --param")?;
+            apply_setting(&mut overrides, setting, "--param")?;
+        }
+    }
+    Ok(overrides)
+}
+
+/// `nanocodec params`: every parameter with its default, range and doc.
+pub fn listing() -> String {
+    let mut out = String::from("# name  default  [min, max]  what raising it trades\n");
+    for spec in engine_specs().into_iter().flatten() {
+        let _ = writeln!(
+            out,
+            "{}  {}  [{}, {}]  {}",
+            spec.name, spec.default, spec.min, spec.max, spec.doc
+        );
+    }
+    let _ = writeln!(out, "# presets: {}", preset_names());
+    out
+}
+
+fn preset_names() -> String {
+    PRESETS
+        .iter()
+        .map(|(n, _)| *n)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).cloned()
+}
+
+fn apply_file_text(overrides: &mut ParamOverrides, text: &str, origin: &str) -> Result<(), String> {
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if !line.is_empty() {
+            apply_setting(overrides, line, &format!("{origin}:{}", n + 1))?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_setting(
+    overrides: &mut ParamOverrides,
+    setting: &str,
+    origin: &str,
+) -> Result<(), String> {
+    let (name, value) = setting
+        .split_once('=')
+        .ok_or_else(|| format!("{origin}: expected name=value, got '{setting}'"))?;
+    let value: f32 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("{origin}: bad number in '{setting}'"))?;
+    overrides.set(name.trim(), value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn later_settings_win_and_files_parse() {
+        let mut o = ParamOverrides::default();
+        apply_file_text(&mut o, "# c\nplanner.lambda_scale = 3 # x\n\n", "t").unwrap();
+        let o2 = overrides_from_args(&args(&["--param", "planner.lambda_scale=4"])).unwrap();
+        assert_ne!(o, o2);
+        assert!(
+            overrides_from_args(&args(&["--preset", "default"]))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(overrides_from_args(&args(&["--preset", "nope"])).is_err());
+    }
+}

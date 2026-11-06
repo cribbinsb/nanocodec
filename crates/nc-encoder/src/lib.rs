@@ -17,6 +17,7 @@
 //! - [`EncoderConfig`]: what to encode.
 //! - [`CodecBackend`]: what a codec implements.
 //! - [`Encoder`]: the frame loop; returns an [`EncodedFrame`] per input.
+//! - [`ParamOverrides`]: tunable heuristic parameters (see `params`).
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +26,7 @@ mod config;
 mod decision;
 mod encoder;
 mod mv;
+mod params;
 mod partition;
 mod partition_plan;
 
@@ -32,4 +34,5 @@ pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionM
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
+pub use params::{ParamError, ParamOverrides, ParamSpec, PlannerParams, engine_specs};
 pub use partition::Block;
