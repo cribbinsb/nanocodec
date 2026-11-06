@@ -571,6 +571,9 @@ pub fn reconstruct_macroblock(
     } else if res.kind == ResidualKind::Inter8x8 {
         let mut residual = [0i16; MB * MB];
         for (b8, levels) in res.luma_8x8.iter().enumerate() {
+            if res.cbp_luma & (1 << b8) == 0 {
+                continue; // no levels: a zero residual quadrant
+            }
             let mut scaled = [0i32; 64];
             let mut block = [0i32; 64];
             dsp.h264_dequantize_8x8(levels, luma_q, &mut scaled);
@@ -602,7 +605,12 @@ pub fn reconstruct_macroblock(
         );
     }
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        if res.cbp_chroma == CBP_CHROMA_NONE {
+        // No levels at all (none coded, or only the other component's): the
+        // reconstruction is the prediction. AC levels are only meaningful
+        // when the pattern says AC is coded.
+        let ac_coded =
+            res.cbp_chroma == CBP_CHROMA_AC && !all_zero(res.chroma_ac[c].as_flattened());
+        if res.cbp_chroma == CBP_CHROMA_NONE || (!ac_coded && all_zero(&res.chroma_dc[c])) {
             // No chroma levels: the reconstruction is the prediction.
             copy_prediction::<MB_CHROMA>(recon.plane_mut(plane), (x / 2, y / 2), &pred.chroma[c]);
             continue;
