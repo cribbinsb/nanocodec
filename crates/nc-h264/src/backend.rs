@@ -36,6 +36,13 @@ const MB_SIZE: usize = 1 << MB_LOG2;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
+/// Key frames are coded this many QP steps finer than inter frames. With
+/// long intra periods a key frame is the reference every later frame
+/// predicts from (directly or through skips), so its quality is paid for
+/// once and inherited many times; finer key frames lower the rate of the
+/// whole period at equal quality.
+const KEYFRAME_QP_OFFSET: u8 = 6;
+
 /// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type. Every
 /// picture is a reference picture.
 const NAL_SPS: u8 = 0x67;
@@ -59,8 +66,11 @@ pub struct H264Backend {
     /// Pixel kernels, chosen for this CPU.
     dsp: Dsp,
     params: StreamParams,
+    /// The configured QP, used for inter frames.
+    base_qp: u8,
+    /// QP of the current frame (finer for key frames).
     qp: u8,
-    /// Quantisers at the stream QP.
+    /// Quantisers at the current frame's QP.
     quantizers: MbQuantizers,
     /// State of every coded macroblock of the current picture.
     mbs: Vec<Option<MbInfo>>,
@@ -103,6 +113,7 @@ impl CodecBackend for H264Backend {
             dsp: Dsp::new(),
             mbs: vec![None; params.mb_count()],
             params,
+            base_qp: qp,
             qp,
             quantizers: MbQuantizers::new(qp),
             slice: SliceKind::I,
@@ -166,6 +177,11 @@ impl CodecBackend for H264Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
+        self.qp = match plan.frame_type {
+            FrameType::Key => self.base_qp.saturating_sub(KEYFRAME_QP_OFFSET),
+            FrameType::Inter => self.base_qp,
+        };
+        self.quantizers = MbQuantizers::new(self.qp);
         let header = match plan.frame_type {
             FrameType::Key => {
                 write_nal_unit(
