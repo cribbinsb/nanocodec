@@ -329,11 +329,13 @@ impl Residual {
 pub struct MbQuantizers {
     luma: [H264Quantizer; 2],
     chroma: [H264Quantizer; 2],
+    elimination: Elimination,
 }
 
 impl MbQuantizers {
-    /// Quantisers for luma QP `qp`.
-    pub fn new(qp: u8) -> Self {
+    /// Quantisers for luma QP `qp`, with sparse-residual elimination
+    /// thresholds `elimination`.
+    pub fn new(qp: u8, elimination: Elimination) -> Self {
         let qpc = chroma_qp(qp);
         Self {
             luma: [H264Quantizer::new(qp, true), H264Quantizer::new(qp, false)],
@@ -341,6 +343,7 @@ impl MbQuantizers {
                 H264Quantizer::new(qpc, true),
                 H264Quantizer::new(qpc, false),
             ],
+            elimination,
         }
     }
 
@@ -372,7 +375,16 @@ pub fn transform_macroblock(
     debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
     out.reset(kind);
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
-    out.cbp_chroma = transform_chroma(dsp, source, pred, (x, y), kind, chroma_q, zero.chroma, out);
+    out.cbp_chroma = transform_chroma(
+        dsp,
+        source,
+        pred,
+        (x, y),
+        kind,
+        (chroma_q, &quantizers.elimination),
+        zero.chroma,
+        out,
+    );
     if zero.luma {
         return;
     }
@@ -410,7 +422,7 @@ pub fn transform_macroblock(
         }
         ResidualKind::Inter => {
             dsp.h264_quantize_4x4(&mut out.luma, luma_q);
-            eliminate_sparse_luma(&mut out.luma)
+            eliminate_sparse_luma(&mut out.luma, &quantizers.elimination)
         }
         ResidualKind::Inter8x8 => {
             let mut nonzero = [0u32; 4];
@@ -419,7 +431,7 @@ pub fn transform_macroblock(
                     nonzero[b8] = dsp.h264_quantize_8x8(block, luma_q);
                 }
             }
-            eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero)
+            eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero, &quantizers.elimination)
         }
         ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };
@@ -447,7 +459,7 @@ pub fn intra_4x4_residual(
         pred,
         (x, y),
         ResidualKind::Intra4x4,
-        chroma_q,
+        (chroma_q, &quantizers.elimination),
         [false; 2],
         out,
     );
@@ -469,7 +481,7 @@ fn transform_chroma(
     pred: &Prediction,
     (x, y): (usize, usize),
     kind: ResidualKind,
-    chroma_q: &H264Quantizer,
+    (chroma_q, elimination): (&H264Quantizer, &Elimination),
     proven_zero: [bool; 2],
     out: &mut Residual,
 ) -> u8 {
@@ -502,7 +514,7 @@ fn transform_chroma(
         }
     }
     if kind.is_inter() {
-        eliminate_sparse_chroma_ac(&mut out.chroma_ac);
+        eliminate_sparse_chroma_ac(&mut out.chroma_ac, elimination);
     }
     let any_ac = !all_zero(out.chroma_ac.as_flattened().as_flattened());
     let any_dc = !all_zero(out.chroma_dc.as_flattened());
@@ -718,9 +730,16 @@ pub fn write_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usi
 /// all luma is dropped if the macroblock total is below `LUMA_MB`, and chroma
 /// AC below `CHROMA_AC`. Sparse ±1 levels cost more bits (cbp, significance
 /// map, contexts) than the distortion they remove, especially at low rates.
-const ELIMINATE_LUMA_8X8: u32 = 4;
-const ELIMINATE_LUMA_MB: u32 = 6;
-const ELIMINATE_CHROMA_AC: u32 = 4;
+/// The thresholds are tunable (`h264.eliminate_*`, see [`crate::H264Params`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Elimination {
+    /// Drop an inter 8x8 luma block costing less than this.
+    pub luma_8x8: u32,
+    /// Drop all inter luma when the macroblock total is below this.
+    pub luma_mb: u32,
+    /// Drop inter chroma AC costing less than this.
+    pub chroma_ac: u32,
+}
 /// Cost of a lone ±1 level by the number of zeros before it in scan order
 /// (JM `COEFF_COST4x4`); any level beyond ±1 makes the block "expensive".
 const COEFF_COST_BY_RUN: [u32; 16] = [3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -749,7 +768,7 @@ fn coefficient_cost(levels: &[i32; 16], first: usize) -> u32 {
 
 /// Drop cheap, sparse inter luma residual (per 8x8, then the whole
 /// macroblock) and return `CodedBlockPatternLuma`.
-fn eliminate_sparse_luma(levels: &mut [[i32; 16]; 16]) -> u8 {
+fn eliminate_sparse_luma(levels: &mut [[i32; 16]; 16], limits: &Elimination) -> u8 {
     let mut total = 0;
     for b8 in 0..4 {
         let blocks = blocks_of_8x8(b8);
@@ -757,7 +776,7 @@ fn eliminate_sparse_luma(levels: &mut [[i32; 16]; 16]) -> u8 {
             .iter()
             .map(|&blk| coefficient_cost(&levels[blk], 0))
             .sum();
-        if cost < ELIMINATE_LUMA_8X8 {
+        if cost < limits.luma_8x8 {
             for blk in blocks {
                 levels[blk] = [0; 16];
             }
@@ -765,7 +784,7 @@ fn eliminate_sparse_luma(levels: &mut [[i32; 16]; 16]) -> u8 {
             total += cost;
         }
     }
-    if total < ELIMINATE_LUMA_MB {
+    if total < limits.luma_mb {
         *levels = [[0; 16]; 16];
     }
     (0..4).fold(0u8, |cbp, b8| {
@@ -808,21 +827,25 @@ fn coefficient_cost_8x8(levels: &[i32; 64], nonzero: u32) -> u32 {
 /// [`eliminate_sparse_luma`] for 8x8 transform blocks, with the same
 /// per-8x8 and per-macroblock thresholds. `nonzero` holds each block's
 /// count of non-zero levels (from the quantiser).
-fn eliminate_sparse_luma_8x8(levels: &mut [[i32; 64]; 4], mut nonzero: [u32; 4]) -> u8 {
+fn eliminate_sparse_luma_8x8(
+    levels: &mut [[i32; 64]; 4],
+    mut nonzero: [u32; 4],
+    limits: &Elimination,
+) -> u8 {
     let mut total = 0;
     for (block, count) in levels.iter_mut().zip(nonzero.iter_mut()) {
         if *count == 0 {
             continue;
         }
         let cost = coefficient_cost_8x8(block, *count);
-        if cost < ELIMINATE_LUMA_8X8 {
+        if cost < limits.luma_8x8 {
             *block = [0; 64];
             *count = 0;
         } else {
             total += cost;
         }
     }
-    if total < ELIMINATE_LUMA_MB {
+    if total < limits.luma_mb {
         if nonzero.iter().any(|&c| c != 0) {
             *levels = [[0; 64]; 4];
         }
@@ -832,13 +855,13 @@ fn eliminate_sparse_luma_8x8(levels: &mut [[i32; 64]; 4], mut nonzero: [u32; 4])
 }
 
 /// Drop cheap, sparse inter chroma AC residual (both components together).
-fn eliminate_sparse_chroma_ac(ac: &mut [[[i32; 16]; 4]; 2]) {
+fn eliminate_sparse_chroma_ac(ac: &mut [[[i32; 16]; 4]; 2], limits: &Elimination) {
     let cost: u32 = ac
         .iter()
         .flatten()
         .map(|block| coefficient_cost(block, 1))
         .sum();
-    if cost < ELIMINATE_CHROMA_AC {
+    if cost < limits.chroma_ac {
         *ac = [[[0; 16]; 4]; 2];
     }
 }

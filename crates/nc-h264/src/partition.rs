@@ -26,10 +26,6 @@ const SHAPE_BITS: [f32; 4] = [1.0, 10.0, 10.0, 20.0];
 /// Quarter-sample refinement steps around a quadrant's best vector: a cross
 /// at half then quarter sample.
 const REFINE_STEPS: [i16; 2] = [2, 1];
-/// Splitting is only considered when the 16x16 prediction's SATD per
-/// sample exceeds this.
-const SPLIT_GATE_SATD_PER_SAMPLE: f32 = 24.0;
-
 /// Estimated bits of one `mvd` component (UEG3 binarization with sign).
 pub fn mvd_bits(d: i32) -> f32 {
     let a = d.unsigned_abs();
@@ -137,6 +133,9 @@ pub fn choose_partition(
     sub_vectors: &[Mv; 4],
     pred: Mv,
     lambda: f32,
+    // Splitting is only considered when the 16x16 prediction's SATD per
+    // sample exceeds this (`h264.split_gate_satd`).
+    split_gate_satd: f32,
 ) -> (MbPartition, [Mv; 4]) {
     let unsplit = (MbPartition::P16x16, [mv16; 4]);
     let uniform = sub_vectors.iter().all(|v| {
@@ -149,7 +148,7 @@ pub fn choose_partition(
     // and gate the search (a well-predicted macroblock gains nothing from
     // splitting).
     let (cache, total16) = seed_with_16x16(dsp, source, origin, mv16, luma16);
-    if (total16 as f32) < SPLIT_GATE_SATD_PER_SAMPLE * 256.0 {
+    if (total16 as f32) < split_gate_satd * 256.0 {
         return unsplit;
     }
     let mut costs = QuadrantCosts {

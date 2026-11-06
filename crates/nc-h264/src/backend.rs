@@ -22,7 +22,7 @@ use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
-    IntraModes, MbQuantizers, Prediction, ProvenZero, Residual, ResidualKind,
+    Elimination, IntraModes, MbQuantizers, Prediction, ProvenZero, Residual, ResidualKind,
     inter_residual_proven_zero, intra_4x4_residual, predict_inter, predict_intra,
     reconstruct_macroblock, transform_macroblock, write_prediction,
 };
@@ -42,16 +42,29 @@ const MB_SIZE: usize = 1 << MB_LOG2;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
-/// Key frames are coded this many QP steps finer than inter frames. With
-/// long intra periods a key frame is the reference every later frame
-/// predicts from (directly or through skips), so its quality is paid for
-/// once and inherited many times; finer key frames lower the rate of the
-/// whole period at equal quality.
-const KEYFRAME_QP_OFFSET: u8 = 6;
-
-/// `Intra_4x4` is tried only when the best `Intra_16x16` luma prediction's
-/// SATD per sample is at least this (see `choose_intra`).
-const INTRA_4X4_GATE_SATD_PER_SAMPLE: f32 = 8.0;
+nc_encoder::param_group! {
+    /// H.264's tunable heuristics (`nanocodec params`). Measured trade-offs
+    /// of the defaults are in `docs/handoff/h264.md`.
+    pub struct H264Params ("h264") {
+        /// Key frames are the reference every later frame predicts from
+        /// (directly or through skips), so their quality is paid for once and
+        /// inherited many times. Rounded to whole QP steps.
+        keyframe_qp_offset: 6.0, [0.0, 12.0],
+            "key frames this many QP steps finer than inter frames: higher spends more on key frames",
+        intra4x4_gate_satd: 8.0, [0.0, 64.0],
+            "Intra_4x4 tried only above this Intra_16x16 SATD/sample: higher is faster",
+        split_gate_satd: 24.0, [0.0, 96.0],
+            "16x8/8x16/8x8 tried only above this 16x16 SATD/sample: higher is faster",
+        subpel_skip_variance: 10.0, [0.0, 64.0],
+            "no sub-pel refinement below this residual variance/sample: higher is faster",
+        eliminate_luma_8x8: 4.0, [0.0, 10.0],
+            "drop inter 8x8 luma blocks costing less (JM scale): higher drops more",
+        eliminate_luma_mb: 6.0, [0.0, 16.0],
+            "drop all inter luma below this macroblock cost: higher drops more",
+        eliminate_chroma_ac: 4.0, [0.0, 10.0],
+            "drop inter chroma AC costing less: higher drops more",
+    }
+}
 
 /// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type. Every
 /// picture is a reference picture.
@@ -103,6 +116,8 @@ pub struct H264Backend {
     /// The levels of the macroblock being coded, reused across macroblocks
     /// (see [`Residual::reset`]).
     residual: Box<Residual>,
+    /// Tunable heuristics.
+    tuning: H264Params,
 }
 
 /// The vectors a macroblock can signal most cheaply.
@@ -162,7 +177,7 @@ impl H264Backend {
         // smooth macroblock gains nothing from per-4x4 directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
-        if (modes.luma_satd as f32) < INTRA_4X4_GATE_SATD_PER_SAMPLE * 256.0 {
+        if (modes.luma_satd as f32) < self.tuning.intra4x4_gate_satd * 256.0 {
             return MbChoice::Intra16x16(modes);
         }
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
@@ -223,6 +238,7 @@ impl H264Backend {
             &sub_vectors,
             predict_16x16(nb),
             self.lambda().sqrt(),
+            self.tuning.split_gate_satd,
         );
         if partition == MbPartition::P16x16 {
             return (unsplit, zero16);
@@ -258,6 +274,8 @@ impl H264Backend {
 }
 
 impl CodecBackend for H264Backend {
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.quantizer > QP_MAX {
             return Err(ConfigError::Quantizer {
@@ -270,16 +288,18 @@ impl CodecBackend for H264Backend {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
         let qp = config.quantizer as u8;
+        let tuning = H264Params::from_overrides(&config.params);
         let params = StreamParams::new(config.width, config.height, config.frame_rate);
         let dsp = Dsp::new();
         Ok(Self {
+            tuning,
             mc: McKernels::new(&dsp),
             dsp,
             mbs: vec![None; params.mb_count()],
             params,
             base_qp: qp,
             qp,
-            quantizers: MbQuantizers::new(qp),
+            quantizers: MbQuantizers::new(qp, tuning.elimination()),
             slice: SliceKind::I,
             next_frame_num: 0,
             idr_pic_id: 0,
@@ -312,10 +332,11 @@ impl CodecBackend for H264Backend {
         true
     }
 
-    /// SVT's level-8 exit: refining below 10 per sample gains H.264 nothing
-    /// measurable on the quick clips and costs 6 M instructions/frame.
+    /// SVT's level-8 exit (`h264.subpel_skip_variance`, default 10): refining
+    /// below 10 per sample gains H.264 nothing measurable on the quick clips
+    /// and costs 6 M instructions/frame.
     fn subpel_skip_variance(&self) -> f32 {
-        10.0
+        self.tuning.subpel_skip_variance
     }
 
     fn lambda(&self) -> f32 {
@@ -360,10 +381,12 @@ impl CodecBackend for H264Backend {
         self.access_unit.clear();
         self.predicted.set(None);
         self.qp = match plan.frame_type {
-            FrameType::Key => self.base_qp.saturating_sub(KEYFRAME_QP_OFFSET),
+            FrameType::Key => self
+                .base_qp
+                .saturating_sub(self.tuning.keyframe_qp_offset.round() as u8),
             FrameType::Inter => self.base_qp,
         };
-        self.quantizers = MbQuantizers::new(self.qp);
+        self.quantizers = MbQuantizers::new(self.qp, self.tuning.elimination());
         let header = match plan.frame_type {
             FrameType::Key => {
                 write_nal_unit(
@@ -531,5 +554,17 @@ impl CodecBackend for H264Backend {
         };
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
+    }
+}
+
+impl H264Params {
+    /// The sparse-residual elimination thresholds, as whole cost units.
+    fn elimination(&self) -> Elimination {
+        let units = |v: f32| v.round() as u32;
+        Elimination {
+            luma_8x8: units(self.eliminate_luma_8x8),
+            luma_mb: units(self.eliminate_luma_mb),
+            chroma_ac: units(self.eliminate_chroma_ac),
+        }
     }
 }

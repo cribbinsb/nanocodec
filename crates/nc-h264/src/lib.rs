@@ -39,4 +39,4 @@ mod residual;
 mod syntax;
 mod tables;
 
-pub use backend::H264Backend;
+pub use backend::{H264Backend, H264Params};

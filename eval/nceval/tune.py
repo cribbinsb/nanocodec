@@ -52,6 +52,7 @@ Usage (from eval/):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import queue
@@ -208,19 +209,20 @@ def mean_bd(test: dict[str, Curve], anchor: dict[str, Curve]) -> tuple[float, di
 
 
 class CorePool:
-    """Hands each concurrent trial a core of its own."""
+    """Hands each concurrent trial a core of its own (thread-safe)."""
 
     def __init__(self, workers: int):
         self._q: queue.Queue[int] = queue.Queue()
         for c in USABLE_CORES[-workers:]:
             self._q.put(c)
 
-    def __enter__(self) -> int:
-        self.core = self._q.get()
-        return self.core
-
-    def __exit__(self, *exc) -> None:
-        self._q.put(self.core)
+    @contextlib.contextmanager
+    def core(self):
+        core = self._q.get()
+        try:
+            yield core
+        finally:
+            self._q.put(core)
 
 
 def run_proxy(binary: Path, codec: Codec, overrides: dict[str, float], extra_args: list[str],
@@ -291,15 +293,19 @@ def search(args: argparse.Namespace) -> None:
 
     def objective(trial: optuna.Trial) -> tuple[float, float]:
         overrides = {n: trial.suggest_float(n, specs[n][1], specs[n][2]) for n in names}
-        with pool as core:
+        with pool.core() as core:
             curves = run_proxy(binary, codec, overrides, extra, core)
         bd, per_clip = mean_bd(curves, anchor)
         trial.set_user_attr("per_clip_bd", per_clip)
         return bd, sum(c.cpu for c in curves.values())
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
-    remaining = max(0, args.trials - len(study.trials))
-    study.optimize(objective, n_trials=remaining, n_jobs=args.workers)
+    completed = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
+    remaining = max(0, args.trials - completed)
+    # A failing trial (e.g. an encoder crash at an extreme setting) is
+    # recorded as failed; the search carries on.
+    study.optimize(objective, n_trials=remaining, n_jobs=args.workers,
+                   catch=(RuntimeError, ValueError))
     print_front(study)
 
 
