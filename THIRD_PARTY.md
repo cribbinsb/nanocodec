@@ -29,6 +29,10 @@ Used in `crates/nc-dsp`:
 - `src/mc/mod.rs`: the regular `EIGHTTAP` interpolation filters
   (`av1/common/filter.h`); `src/diff/mod.rs`: the bilinear sub-pixel
   variance definition (`aom_dsp/variance.c`).
+- `src/cdef/`: the CDEF block filter (`cdef_filter_block_internal`) and
+  direction search (`cdef_find_dir_c`, and the partial-sum formulation of
+  its SIMD version) from `av1/common/cdef_block.c` and
+  `cdef_block_simd.h`.
 
 > Redistribution and use in source and binary forms, with or without
 > modification, are permitted provided that the following conditions are met:

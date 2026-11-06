@@ -1,6 +1,7 @@
-//! H.264 deblocking (§8.7.2.3, §8.7.2.4): filtering one luma edge (16 lines)
-//! or one 4:2:0 chroma edge (8 lines) of a macroblock, given the boundary
-//! strengths and thresholds the codec derived.
+//! Deblocking edges: H.264 (§8.7.2.3, §8.7.2.4) filters one luma edge (16
+//! lines) or one 4:2:0 chroma edge (8 lines) of a macroblock, HEVC (§8.7.2.5)
+//! 8 luma lines (two 4-line segments) or 4..8 chroma lines of an edge on the
+//! 8x8 grid, given the boundary strengths and thresholds the codec derived.
 //!
 //! The lines across one edge are independent, so the kernels filter many
 //! lines at once (one vector lane per line); the order in which a codec
@@ -8,6 +9,12 @@
 //! `filterSamplesFlag` test, `ap < β`, `aq < β`, the strong-filter test) is a
 //! per-lane 0/1 mask, and each output is `old + mask · (new − old)`, so lanes
 //! that are not filtered are written back unchanged.
+//!
+//! HEVC decides per 4-line luma segment from its first and last line; the
+//! kernels compute the inputs of those decisions in every lane, take the
+//! two lines' values out to decide, and spread the segment's decisions back
+//! over its lanes (`hevc` module). They hold 8 lines per vector: a vertical
+//! edge's lines are rows, transposed into lanes with vector shuffles.
 //!
 //! # Kernel contract
 //!
@@ -18,6 +25,8 @@
 
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+#[allow(unsafe_code)]
+pub(crate) mod hevc;
 pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]
@@ -61,9 +70,43 @@ pub(crate) struct Edge {
 /// An edge kernel.
 pub(crate) type EdgeFn = unsafe fn(plane: &mut [u8], edge: &Edge);
 
-/// The H.264 deblocking kernels of one ISA.
+/// Lines of an HEVC edge kernel call (two luma segments).
+pub(crate) const HEVC_LINES: usize = 8;
+/// Luma lines per HEVC decision segment.
+pub(crate) const HEVC_SEGMENT: usize = 4;
+/// Samples on each side of an edge an HEVC kernel reads (p3..q3).
+pub(crate) const HEVC_REACH: usize = 4;
+
+/// Lines of an HEVC edge, as [`Edge`] but with HEVC's parameters.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HevcEdge {
+    /// Index of q0 of the first line.
+    pub base: usize,
+    /// Index step across the edge (p0 to q0).
+    pub across: usize,
+    /// Index step from one line to the next.
+    pub along: usize,
+    /// Lines: [`HEVC_LINES`] for luma; 4 or 8 for chroma.
+    pub lines: usize,
+    /// `tC` per group of lines (luma: per 4-line segment, entries 0..2;
+    /// chroma: per 2 lines); 0 leaves the group unfiltered.
+    pub tc: [i16; 4],
+    /// `β` (luma only).
+    pub beta: i16,
+}
+
+/// An HEVC edge kernel.
+pub(crate) type HevcEdgeFn = unsafe fn(plane: &mut [u8], edge: &HevcEdge);
+
+/// The deblocking kernels of one ISA.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeblockFns {
+    /// H.264 luma.
     pub luma: EdgeFn,
+    /// H.264 chroma.
     pub chroma: EdgeFn,
+    /// HEVC luma.
+    pub hevc_luma: HevcEdgeFn,
+    /// HEVC chroma.
+    pub hevc_chroma: HevcEdgeFn,
 }

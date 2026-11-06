@@ -8,30 +8,31 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_abs_epi16, _mm_abs_epi32, _mm_add_epi16, _mm_add_epi32, _mm_andnot_si128,
+    __m128i, __m256i, _mm_abs_epi16, _mm_abs_epi32, _mm_add_epi16, _mm_add_epi32, _mm_and_si128,
     _mm_castsi128_ps, _mm_cmpeq_epi16, _mm_cmpeq_epi32, _mm_cvtepi16_epi32, _mm_cvtepu8_epi16,
-    _mm_cvtepu8_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_madd_epi16, _mm_max_epi16, _mm_max_epi32, _mm_min_epi16, _mm_min_epi32, _mm_movemask_ps,
-    _mm_mullo_epi16, _mm_mullo_epi32, _mm_or_si128, _mm_packs_epi32, _mm_packus_epi16,
-    _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_sign_epi16, _mm_sign_epi32,
-    _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi32, _mm_storel_epi64, _mm_storeu_si128,
-    _mm_sub_epi16, _mm_sub_epi32, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_abs_epi32,
-    _mm256_add_epi16, _mm256_add_epi32, _mm256_andnot_si256, _mm256_castsi256_ps,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32, _mm256_cvtepi16_epi32,
-    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
-    _mm256_max_epi16, _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32, _mm256_movemask_ps,
+    _mm_cvtepu8_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_hadd_epi32,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_max_epi16, _mm_max_epi32, _mm_min_epi16,
+    _mm_min_epi32, _mm_min_epu16, _mm_movemask_ps, _mm_mullo_epi16, _mm_mullo_epi32, _mm_or_si128,
+    _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128,
+    _mm_shuffle_epi8, _mm_sign_epi16, _mm_sign_epi32, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32,
+    _mm_srl_epi32, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
+    _mm_subs_epu16, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi16,
+    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_and_si256, _mm256_castsi256_ps, _mm256_castsi256_si128,
+    _mm256_cmpeq_epi16, _mm256_cmpeq_epi32, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
+    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_max_epi16,
+    _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32, _mm256_min_epu16, _mm256_movemask_ps,
     _mm256_mullo_epi16, _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32,
-    _mm256_permute2x128_si256, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
-    _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
-    _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32,
-    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
-    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_permute2x128_si256, _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32,
+    _mm256_setzero_si256, _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32, _mm256_sra_epi16,
+    _mm256_sra_epi32, _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32,
+    _mm256_subs_epu16, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 
 use core::mem::MaybeUninit;
 
-use super::{I16Lanes, I32Lanes};
+use super::{I16FilterLanes, I16Lanes, I16x8Shuffles, I32Lanes};
 
 /// Eight `i32` lanes (AVX2).
 #[derive(Debug, Clone, Copy)]
@@ -547,17 +548,6 @@ impl I16Lanes for I16x16 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        // SAFETY: these types run only inside AVX2 kernels (module docs).
-        unsafe {
-            Self(_mm256_andnot_si256(
-                _mm256_cmpeq_epi16(self.0, _mm256_set1_epi16(value)),
-                self.0,
-            ))
-        }
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs);
         // slices are indexed before every load and store.
@@ -759,17 +749,6 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        // SAFETY: these types run only inside AVX2 kernels (module docs).
-        unsafe {
-            Self(_mm_andnot_si128(
-                _mm_cmpeq_epi16(self.0, _mm_set1_epi16(value)),
-                self.0,
-            ))
-        }
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs);
         // slices are indexed before every load and store.
@@ -964,17 +943,6 @@ impl I16Lanes for I16x4 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        // SAFETY: these types run only inside AVX2 kernels (module docs).
-        unsafe {
-            Self(_mm_andnot_si128(
-                _mm_cmpeq_epi16(self.0, _mm_set1_epi16(value)),
-                self.0,
-            ))
-        }
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs);
         // slices are indexed before every load and store.
@@ -1126,5 +1094,156 @@ impl I16Lanes for I16x4 {
     #[inline(always)]
     fn acc_sum(acc: Self::Acc) -> i64 {
         sum_i32x4(acc)
+    }
+}
+
+// ------------------------------------------------------- filter lanes ----
+
+impl I16FilterLanes for I16x16 {
+    #[inline(always)]
+    fn load_halves(lo: &[i16], hi: &[i16]) -> Self {
+        let (lo, hi) = (&lo[..8], &hi[..8]);
+        // SAFETY: AVX2 kernels only (module docs); `lo` and `hi` hold 8
+        // values each.
+        unsafe {
+            Self(_mm256_set_m128i(
+                _mm_loadu_si128(hi.as_ptr().cast()),
+                _mm_loadu_si128(lo.as_ptr().cast()),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]) {
+        let (lo, hi) = (&mut lo[..8], &mut hi[..8]);
+        // SAFETY: AVX2 kernels only (module docs); `lo` and `hi` hold 8
+        // bytes each.
+        unsafe {
+            let packed = _mm_packus_epi16(
+                _mm256_castsi256_si128(self.0),
+                _mm256_extracti128_si256::<1>(self.0),
+            );
+            _mm_storel_epi64(lo.as_mut_ptr().cast(), packed);
+            _mm_storel_epi64(hi.as_mut_ptr().cast(), _mm_unpackhi_epi64(packed, packed));
+        }
+    }
+
+    #[inline(always)]
+    fn min_u16(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm256_min_epu16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub_sat_u16(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm256_subs_epu16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn eq_mask(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm256_cmpeq_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn and(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm256_and_si256(self.0, other.0)) }
+    }
+}
+
+impl I16FilterLanes for I16x8 {
+    #[inline(always)]
+    fn load_halves(lo: &[i16], hi: &[i16]) -> Self {
+        let (lo, hi) = (&lo[..4], &hi[..4]);
+        // SAFETY: AVX2 kernels only (module docs); `lo` and `hi` hold 4
+        // values (8 bytes) each.
+        unsafe {
+            Self(_mm_unpacklo_epi64(
+                _mm_loadl_epi64(lo.as_ptr().cast()),
+                _mm_loadl_epi64(hi.as_ptr().cast()),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]) {
+        // SAFETY: AVX2 kernels only (module docs).
+        let (lo_bytes, hi_bytes) = unsafe {
+            let packed = _mm_packus_epi16(self.0, self.0);
+            (_mm_cvtsi128_si32(packed), _mm_extract_epi32::<1>(packed))
+        };
+        lo[..4].copy_from_slice(&lo_bytes.to_le_bytes());
+        hi[..4].copy_from_slice(&hi_bytes.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn min_u16(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_min_epu16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub_sat_u16(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_subs_epu16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn eq_mask(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_cmpeq_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn and(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_and_si128(self.0, other.0)) }
+    }
+}
+
+impl I16x8Shuffles for I16x8 {
+    type Wide = I32x4;
+
+    #[inline(always)]
+    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
+        // SAFETY: AVX2 kernels only (module docs); `pattern` holds 16 bytes.
+        // `pshufb` zeroes the bytes whose pattern has bit 7 set.
+        unsafe {
+            Self(_mm_shuffle_epi8(
+                self.0,
+                _mm_loadu_si128(pattern.as_ptr().cast()),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn zip_lo(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_unpacklo_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn zip_hi(self, other: Self) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_unpackhi_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn madd(self, other: Self) -> I32x4 {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { I32x4(_mm_madd_epi16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sum_lanes4(x: [I32x4; 4]) -> I32x4 {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe {
+            I32x4(_mm_hadd_epi32(
+                _mm_hadd_epi32(x[0].0, x[1].0),
+                _mm_hadd_epi32(x[2].0, x[3].0),
+            ))
+        }
     }
 }

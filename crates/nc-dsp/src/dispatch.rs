@@ -19,7 +19,7 @@ use crate::codec_txfm::{
     LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
 };
 use crate::cpu::Isa;
-use crate::deblock::{self, DeblockFns, Edge};
+use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
 use crate::mc::{self, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
@@ -663,6 +663,27 @@ impl Dsp {
         }
     }
 
+    /// AV1 CDEF direction search (§7.15.1, libaom `cdef_find_dir`) on the
+    /// 8x8 block of `plane` whose top-left sample is (`x`, `y`): the
+    /// block's direction (0..=7) and its directional contrast (`var`, the
+    /// input of libaom's `adjust_strength`).
+    ///
+    /// # Panics
+    ///
+    /// If the block does not lie inside `plane`.
+    #[must_use]
+    pub fn cdef_find_dir(&self, plane: &PlaneView<'_>, (x, y): (usize, usize)) -> (u8, i32) {
+        const SIDE: usize = 8;
+        assert!(
+            x + SIDE <= plane.width() && y + SIDE <= plane.height(),
+            "CDEF direction block outside the plane"
+        );
+        let stride = plane.stride();
+        // SAFETY: the table matches this CPU (built after `is_supported`);
+        // the kernel indexes its slice, which starts at the block.
+        unsafe { (self.cdef.find_dir)(&plane.data()[y * stride + x..], stride) }
+    }
+
     /// AV1 CDEF (§7.15.2) on the `size` x `size` block (`size` 8 for luma,
     /// 4 for 4:2:0 chroma) whose top-left sample is (`x`, `y`): read from the
     /// padded unfiltered `src`, written to the same position of `dst`, which
@@ -703,7 +724,7 @@ impl Dsp {
             dst.width() >= src.width() && dst.height() >= src.height(),
             "CDEF destination smaller than the plane"
         );
-        let args = CdefArgs::new(pri, sec, dir, damping, src.stride());
+        let args = CdefArgs::new(pri, sec, dir, damping);
         let dst_stride = dst.stride();
         let dst_data = &mut dst.data_mut()[y * dst_stride + x..];
         // SAFETY: the table matches this CPU (built after `is_supported`);
@@ -843,6 +864,61 @@ impl Dsp {
         let edge = deblock_edge(dst, (x, y), vertical, 2, 8, bs, tc0, (alpha, beta));
         // SAFETY: as for `h264_deblock_luma_edge`.
         unsafe { (self.deblock.chroma)(dst.data_mut(), &edge) }
+    }
+
+    /// Deblock 8 HEVC luma lines (§8.7.2.5.3, .6, .7): the two 4-line
+    /// segments of the edge whose first q0 sample is (`x`, `y`) of `dst`.
+    /// `vertical` edges separate horizontally adjacent samples. `tc` is each
+    /// segment's `tC` (0 leaves the segment unfiltered: bS 0, or a `tC` of 0
+    /// which changes nothing), `beta` the edge's `β`.
+    ///
+    /// # Panics
+    ///
+    /// If a sample the lines read (p3..q3) lies outside the plane.
+    pub fn hevc_deblock_luma_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        tc: [u8; 2],
+        beta: u8,
+    ) {
+        let edge = hevc_edge(
+            dst,
+            (x, y),
+            vertical,
+            HEVC_LINES,
+            [tc[0], tc[1], 0, 0],
+            beta,
+        );
+        // SAFETY: the table matches this CPU; `hevc_edge` checked that
+        // every sample the lines read lies inside `dst`.
+        unsafe { (self.deblock.hevc_luma)(dst.data_mut(), &edge) }
+    }
+
+    /// Deblock `lines` (4 or 8) HEVC 4:2:0 chroma lines (§8.7.2.5.5) across
+    /// the edge whose first q0 sample is (`x`, `y`); `tc` applies to pairs of
+    /// lines (line `k` uses entry `k / 2`; 0 leaves the pair unfiltered).
+    ///
+    /// # Panics
+    ///
+    /// If `lines` is not 4 or 8, or a sample within 4 of the edge on a line
+    /// lies outside the plane.
+    pub fn hevc_deblock_chroma_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        lines: usize,
+        tc: [u8; 4],
+    ) {
+        assert!(
+            lines == HEVC_LINES || lines == HEVC_LINES / 2,
+            "HEVC chroma edges are 4 or 8 lines"
+        );
+        let edge = hevc_edge(dst, (x, y), vertical, lines, tc, 0);
+        // SAFETY: as for `hevc_deblock_luma_edge`.
+        unsafe { (self.deblock.hevc_chroma)(dst.data_mut(), &edge) }
     }
 
     /// Sum and sum of squares of `src - pred` over a `size` block.
@@ -1359,6 +1435,35 @@ fn deblock_edge(
         alpha: i16::from(alpha),
         beta: i16::from(beta),
         tc0: tc0.map(i16::from),
+    }
+}
+
+/// Check an HEVC edge of `lines` lines (reading p3..q3) against `dst` and
+/// resolve it to kernel form.
+fn hevc_edge(
+    dst: &PlaneViewMut<'_>,
+    (x, y): (usize, usize),
+    vertical: bool,
+    lines: usize,
+    tc: [u8; 4],
+    beta: u8,
+) -> HevcEdge {
+    let (w, h) = (dst.width(), dst.height());
+    let inside = if vertical {
+        x >= HEVC_REACH && x + HEVC_REACH <= w && y + lines <= h
+    } else {
+        y >= HEVC_REACH && y + HEVC_REACH <= h && x + lines <= w
+    };
+    assert!(inside, "deblocking edge reads outside the plane");
+    let stride = dst.stride();
+    let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+    HevcEdge {
+        base: y * stride + x,
+        across,
+        along,
+        lines,
+        tc: tc.map(i16::from),
+        beta: i16::from(beta),
     }
 }
 

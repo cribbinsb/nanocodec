@@ -1,45 +1,55 @@
-//! SAO edge-offset kernels written once over [`I16Lanes`]: `V::LANES`
+//! SAO edge-offset kernels written once over [`I16FilterLanes`]: `V::LANES`
 //! samples per step, the rest of each row by the scalar code.
 //!
 //! The category of a lane is found without branches: `edge = clamp(c − a,
-//! −1, 1) + clamp(c − b, −1, 1)` (−2..2), and category `k`'s indicator is
-//! `1 − min(|edge − value_k|, 1)`. Each step's masked differences (|d| ≤
-//! 255) are widened straight into 32-bit accumulators.
+//! −1, 1) + clamp(c − b, −1, 1)` (−2..2), and category `k`'s mask is
+//! `edge == value_k` (all bits set, or zero). Statistics add the masked
+//! difference and subtract the mask (−1) per category in 16-bit lanes,
+//! widened into 32-bit totals every [`FLUSH_STEPS`] steps, before they could
+//! overflow.
+//!
+//! Each row's centre, neighbour and source samples are sliced once, so the
+//! steps index only those row slices.
 
 use super::scalar::{apply_row, stats_row};
 use super::{Rect, SaoStats};
-use crate::simd::I16Lanes;
+use crate::simd::I16FilterLanes;
 
 /// `edgeIdx − 2` of each category index 0..3.
 const EDGE_VALUES: [i16; 4] = [-2, -1, 1, 2];
+/// Steps a 16-bit lane may accumulate: `|source − reconstruction| <= 255`,
+/// and `128 * 255 < 2^15`.
+const FLUSH_STEPS: usize = 128;
 
 /// Lane-wise `edgeIdx − 2` of `c` against `a`, `b`.
 #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
 #[inline(always)]
-fn edge<V: I16Lanes>(c: V, a: V, b: V) -> V {
+fn edge<V: I16FilterLanes>(c: V, a: V, b: V) -> V {
     let (lo, hi) = (V::splat(-1), V::splat(1));
     c.sub(a).max(lo).min(hi).add(c.sub(b).max(lo).min(hi))
 }
 
-/// 1 in the lanes whose edge is `value`, else 0.
+/// Row `y`'s samples `x0..x1` of `plane`, displaced by `offset` (index
+/// units): one bounds-checked slice per row.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn indicator<V: I16Lanes>(edge: V, value: i16) -> V {
-    let one = V::splat(1);
-    one.sub(edge.sub(V::splat(value)).abs().min(one))
+fn row(plane: &[u8], stride: usize, y: usize, (x0, x1): (usize, usize), offset: isize) -> &[u8] {
+    let start = (y * stride + x0)
+        .checked_add_signed(offset)
+        .expect("SAO neighbour inside the plane");
+    &plane[start..start + (x1 - x0)]
 }
 
-/// The index `i + offset`.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn at(i: usize, offset: isize) -> usize {
-    i.checked_add_signed(offset)
-        .expect("SAO neighbour inside the plane")
+/// The 16-bit running sums of one flush period.
+struct Partial<V> {
+    sums: [V; 4],
+    counts: [V; 4],
+    steps: usize,
 }
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) unsafe fn stats<V: I16Lanes>(
+pub(crate) unsafe fn stats<V: I16FilterLanes>(
     src: &[u8],
     src_stride: usize,
     rec: &[u8],
@@ -47,22 +57,40 @@ pub(crate) unsafe fn stats<V: I16Lanes>(
     (off_a, off_b): (isize, isize),
     rect: Rect,
 ) -> SaoStats {
+    let zero = V::splat(0);
+    let values = [
+        V::splat(EDGE_VALUES[0]),
+        V::splat(EDGE_VALUES[1]),
+        V::splat(EDGE_VALUES[2]),
+        V::splat(EDGE_VALUES[3]),
+    ];
     let mut sums = [V::acc_zero(); 4];
     let mut counts = [V::acc_zero(); 4];
+    let mut partial = Partial {
+        sums: [zero; 4],
+        counts: [zero; 4],
+        steps: 0,
+    };
     let mut out = SaoStats::default();
+    let span = (rect.x0, rect.x1);
     for y in rect.y0..rect.y1 {
-        let mut x = rect.x0;
-        while x + V::LANES <= rect.x1 {
-            let idx = y * rec_stride + x;
-            let cur = V::load_u8(&rec[idx..]);
-            let nb_a = V::load_u8(&rec[at(idx, off_a)..]);
-            let nb_b = V::load_u8(&rec[at(idx, off_b)..]);
-            let diff = V::load_u8(&src[y * src_stride + x..]).sub(cur);
-            let class_edge = edge(cur, nb_a, nb_b);
-            for k in 0..4 {
-                let ind = indicator(class_edge, EDGE_VALUES[k]);
-                sums[k] = V::acc_add(sums[k], diff.mul(ind));
-                counts[k] = V::acc_add(counts[k], ind);
+        let cur = row(rec, rec_stride, y, span, 0);
+        let nb_a = row(rec, rec_stride, y, span, off_a);
+        let nb_b = row(rec, rec_stride, y, span, off_b);
+        let source = row(src, src_stride, y, span, 0);
+        let mut x = 0;
+        while x + V::LANES <= cur.len() {
+            let c = V::load_u8(&cur[x..]);
+            let class_edge = edge(c, V::load_u8(&nb_a[x..]), V::load_u8(&nb_b[x..]));
+            let diff = V::load_u8(&source[x..]).sub(c);
+            for (k, &value) in values.iter().enumerate() {
+                let mask = class_edge.eq_mask(value);
+                partial.sums[k] = partial.sums[k].add(diff.and(mask));
+                partial.counts[k] = partial.counts[k].sub(mask);
+            }
+            partial.steps += 1;
+            if partial.steps == FLUSH_STEPS {
+                flush(&mut partial, &mut sums, &mut counts);
             }
             x += V::LANES;
         }
@@ -73,10 +101,11 @@ pub(crate) unsafe fn stats<V: I16Lanes>(
             rec_stride,
             (off_a, off_b),
             y,
-            (x, rect.x1),
+            (rect.x0 + x, rect.x1),
             &mut out,
         );
     }
+    flush(&mut partial, &mut sums, &mut counts);
     for k in 0..4 {
         out.sum[k] += V::acc_sum(sums[k]);
         out.count[k] += V::acc_sum(counts[k]);
@@ -84,9 +113,27 @@ pub(crate) unsafe fn stats<V: I16Lanes>(
     out
 }
 
+/// Widen `partial` into the 32-bit totals and restart it.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) unsafe fn apply<V: I16Lanes>(
+fn flush<V: I16FilterLanes>(
+    partial: &mut Partial<V>,
+    sums: &mut [V::Acc; 4],
+    counts: &mut [V::Acc; 4],
+) {
+    let zero = V::splat(0);
+    for k in 0..4 {
+        sums[k] = V::acc_add(sums[k], partial.sums[k]);
+        counts[k] = V::acc_add(counts[k], partial.counts[k]);
+        partial.sums[k] = zero;
+        partial.counts[k] = zero;
+    }
+    partial.steps = 0;
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) unsafe fn apply<V: I16FilterLanes>(
     input: &[u8],
     in_stride: usize,
     out: &mut [u8],
@@ -95,6 +142,12 @@ pub(crate) unsafe fn apply<V: I16Lanes>(
     offsets: [i8; 4],
     rect: Rect,
 ) {
+    let values = [
+        V::splat(EDGE_VALUES[0]),
+        V::splat(EDGE_VALUES[1]),
+        V::splat(EDGE_VALUES[2]),
+        V::splat(EDGE_VALUES[3]),
+    ];
     // No closure (`array::map`): closures do not inherit target features.
     let offset_vectors = [
         V::splat(i16::from(offsets[0])),
@@ -102,19 +155,22 @@ pub(crate) unsafe fn apply<V: I16Lanes>(
         V::splat(i16::from(offsets[2])),
         V::splat(i16::from(offsets[3])),
     ];
+    let span = (rect.x0, rect.x1);
     for y in rect.y0..rect.y1 {
-        let mut x = rect.x0;
-        while x + V::LANES <= rect.x1 {
-            let idx = y * in_stride + x;
-            let cur = V::load_u8(&input[idx..]);
-            let nb_a = V::load_u8(&input[at(idx, off_a)..]);
-            let nb_b = V::load_u8(&input[at(idx, off_b)..]);
-            let class_edge = edge(cur, nb_a, nb_b);
-            let mut value = cur;
-            for k in 0..4 {
-                value = value.add(indicator(class_edge, EDGE_VALUES[k]).mul(offset_vectors[k]));
+        let cur = row(input, in_stride, y, span, 0);
+        let nb_a = row(input, in_stride, y, span, off_a);
+        let nb_b = row(input, in_stride, y, span, off_b);
+        let start = y * out_stride + rect.x0;
+        let dst = &mut out[start..start + cur.len()];
+        let mut x = 0;
+        while x + V::LANES <= cur.len() {
+            let c = V::load_u8(&cur[x..]);
+            let class_edge = edge(c, V::load_u8(&nb_a[x..]), V::load_u8(&nb_b[x..]));
+            let mut value = c;
+            for (&offset, &category) in offset_vectors.iter().zip(&values) {
+                value = value.add(offset.and(class_edge.eq_mask(category)));
             }
-            value.store_u8_sat(&mut out[y * out_stride + x..]);
+            value.store_u8_sat(&mut dst[x..]);
             x += V::LANES;
         }
         apply_row(
@@ -125,7 +181,7 @@ pub(crate) unsafe fn apply<V: I16Lanes>(
             (off_a, off_b),
             offsets,
             y,
-            (x, rect.x1),
+            (rect.x0 + x, rect.x1),
         );
     }
 }

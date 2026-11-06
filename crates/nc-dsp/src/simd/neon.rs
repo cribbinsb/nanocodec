@@ -9,22 +9,23 @@
 
 use core::arch::aarch64::{
     int16x4_t, int16x8_t, int32x4_t, vabs_s16, vabsq_s16, vabsq_s32, vadd_s16, vaddlvq_s32,
-    vaddq_s16, vaddq_s32, vaddvq_u32, vaddw_s16, vbic_s16, vbicq_s16, vbsl_s16, vbslq_s16,
-    vceq_s16, vceqq_s16, vceqzq_s32, vcltz_s16, vcltzq_s16, vcombine_s16, vcombine_s32, vcreate_u8,
-    vdup_n_s16, vdupq_n_s16, vdupq_n_s32, veorq_s32, vget_high_s32, vget_lane_u32, vget_low_s16,
-    vget_low_s32, vget_low_u16, vld1_s16, vld1_u8, vld1q_s16, vld1q_s32, vmax_s16, vmaxq_s16,
-    vmaxq_s32, vmin_s16, vminq_s16, vminq_s32, vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16,
-    vmlal_s16, vmlaq_n_s32, vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16, vmulq_n_s32, vmulq_s16,
-    vmulq_s32, vneg_s16, vnegq_s16, vpadalq_s16, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32,
-    vreinterpret_s16_u16, vreinterpret_u32_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32,
-    vreinterpretq_u32_s32, vrshlq_s32, vshl_s16, vshlq_s16, vshlq_s32, vshlq_u32, vshrq_n_s32,
-    vshrq_n_u32, vst1_s16, vst1_u8, vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32,
-    vtrnq_s32,
+    vaddq_s16, vaddq_s32, vaddvq_u32, vaddw_s16, vandq_s16, vbsl_s16, vbslq_s16, vceqq_s16,
+    vceqzq_s32, vcltz_s16, vcltzq_s16, vcombine_s16, vcombine_s32, vcreate_u8, vdup_n_s16,
+    vdupq_n_s16, vdupq_n_s32, veorq_s32, vget_high_s32, vget_lane_u32, vget_low_s16, vget_low_s32,
+    vget_low_u16, vld1_s16, vld1_u8, vld1q_s16, vld1q_s32, vld1q_u8, vmax_s16, vmaxq_s16,
+    vmaxq_s32, vmin_s16, vminq_s16, vminq_s32, vminq_u16, vmlal_high_n_s16, vmlal_high_s16,
+    vmlal_n_s16, vmlal_s16, vmlaq_n_s32, vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16, vmull_high_s16,
+    vmull_s16, vmulq_n_s32, vmulq_s16, vmulq_s32, vneg_s16, vnegq_s16, vpadalq_s16, vpaddq_s32,
+    vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32, vqsubq_u16, vqtbl1q_u8, vreinterpret_u32_u8,
+    vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u8_s16,
+    vreinterpretq_u16_s16, vreinterpretq_u32_s32, vrshlq_s32, vshl_s16, vshlq_s16, vshlq_s32,
+    vshlq_u32, vshrq_n_s32, vshrq_n_u32, vst1_s16, vst1_u8, vst1q_s16, vst1q_s32, vsub_s16,
+    vsubq_s16, vsubq_s32, vtrnq_s32, vzip1q_s16, vzip2q_s16,
 };
 
 use core::mem::MaybeUninit;
 
-use super::{I16Lanes, I32Lanes};
+use super::{I16FilterLanes, I16Lanes, I16x8Shuffles, I32Lanes};
 
 /// Four `i32` lanes.
 #[derive(Debug, Clone, Copy)]
@@ -271,17 +272,6 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        // SAFETY: NEON kernels only (module docs).
-        unsafe {
-            Self(vbicq_s16(
-                self.0,
-                vreinterpretq_s16_u16(vceqq_s16(self.0, vdupq_n_s16(value))),
-            ))
-        }
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vdupq_n_s16(value)) }
@@ -449,17 +439,6 @@ impl I16Lanes for I16x4 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        // SAFETY: NEON kernels only (module docs).
-        unsafe {
-            Self(vbic_s16(
-                self.0,
-                vreinterpret_s16_u16(vceq_s16(self.0, vdup_n_s16(value))),
-            ))
-        }
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vdup_n_s16(value)) }
@@ -573,5 +552,111 @@ impl I16Lanes for I16x4 {
     fn acc_sum(acc: Self::Acc) -> i64 {
         // SAFETY: NEON kernels only (module docs).
         unsafe { vaddlvq_s32(acc) }
+    }
+}
+
+// ------------------------------------------------------- filter lanes ----
+
+impl I16FilterLanes for I16x8 {
+    #[inline(always)]
+    fn load_halves(lo: &[i16], hi: &[i16]) -> Self {
+        let (lo, hi) = (&lo[..4], &hi[..4]);
+        // SAFETY: NEON kernels only; `lo` and `hi` hold 4 values each.
+        unsafe { Self(vcombine_s16(vld1_s16(lo.as_ptr()), vld1_s16(hi.as_ptr()))) }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]) {
+        // SAFETY: NEON kernels only (module docs).
+        let (lo_bytes, hi_bytes) = unsafe {
+            let words = vreinterpret_u32_u8(vqmovun_s16(self.0));
+            (vget_lane_u32::<0>(words), vget_lane_u32::<1>(words))
+        };
+        lo[..4].copy_from_slice(&lo_bytes.to_le_bytes());
+        hi[..4].copy_from_slice(&hi_bytes.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn min_u16(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpretq_s16_u16(vminq_u16(
+                vreinterpretq_u16_s16(self.0),
+                vreinterpretq_u16_s16(other.0),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn sub_sat_u16(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpretq_s16_u16(vqsubq_u16(
+                vreinterpretq_u16_s16(self.0),
+                vreinterpretq_u16_s16(other.0),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn eq_mask(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vreinterpretq_s16_u16(vceqq_s16(self.0, other.0))) }
+    }
+
+    #[inline(always)]
+    fn and(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vandq_s16(self.0, other.0)) }
+    }
+}
+
+impl I16x8Shuffles for I16x8 {
+    type Wide = I32x4;
+
+    #[inline(always)]
+    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
+        // SAFETY: NEON kernels only; `pattern` holds 16 bytes. `tbl` zeroes
+        // the bytes whose index is out of range.
+        unsafe {
+            Self(vreinterpretq_s16_u8(vqtbl1q_u8(
+                vreinterpretq_u8_s16(self.0),
+                vld1q_u8(pattern.as_ptr()),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn zip_lo(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vzip1q_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn zip_hi(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vzip2q_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn madd(self, other: Self) -> I32x4 {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            I32x4(vpaddq_s32(
+                vmull_s16(vget_low_s16(self.0), vget_low_s16(other.0)),
+                vmull_high_s16(self.0, other.0),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn sum_lanes4(x: [I32x4; 4]) -> I32x4 {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            I32x4(vpaddq_s32(
+                vpaddq_s32(x[0].0, x[1].0),
+                vpaddq_s32(x[2].0, x[3].0),
+            ))
+        }
     }
 }

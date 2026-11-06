@@ -8,19 +8,19 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::wasm32::{
-    i16x8_abs, i16x8_add, i16x8_eq, i16x8_lt, i16x8_max, i16x8_min, i16x8_mul, i16x8_narrow_i32x4,
-    i16x8_neg, i16x8_shr, i16x8_splat, i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask,
-    i32x4_dot_i16x8, i32x4_eq, i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8,
-    i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min,
-    i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle,
-    u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u32x4_extend_low_u16x8,
-    u32x4_shr, v128, v128_andnot, v128_bitselect, v128_load, v128_load32_zero, v128_load64_zero,
-    v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
+    i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_eq, i16x8_lt, i16x8_max, i16x8_min, i16x8_mul,
+    i16x8_narrow_i32x4, i16x8_neg, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_abs,
+    i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq, i32x4_extadd_pairwise_i16x8,
+    i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane,
+    i32x4_max, i32x4_min, i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub,
+    i64x2_shuffle, u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_min,
+    u16x8_sub_sat, u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_bitselect, v128_load,
+    v128_load32_zero, v128_load64_zero, v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
 };
 
 use core::mem::MaybeUninit;
 
-use super::{I16Lanes, I32Lanes};
+use super::{I16FilterLanes, I16Lanes, I16x8Shuffles, I32Lanes};
 
 /// Four `i32` lanes.
 #[derive(Debug, Clone, Copy)]
@@ -249,11 +249,6 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        Self(v128_andnot(self.0, i16x8_eq(self.0, i16x8_splat(value))))
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         Self(i16x8_splat(value))
     }
@@ -390,11 +385,6 @@ impl I16Lanes for I16x4 {
     }
 
     #[inline(always)]
-    fn zero_where_eq(self, value: i16) -> Self {
-        Self(v128_andnot(self.0, i16x8_eq(self.0, i16x8_splat(value))))
-    }
-
-    #[inline(always)]
     fn splat(value: i16) -> Self {
         let v = i16x8_splat(value);
         Self(i64x2_shuffle::<0, 2>(v, i16x8_splat(0)))
@@ -494,5 +484,91 @@ impl I16Lanes for I16x4 {
     #[inline(always)]
     fn acc_sum(acc: Self::Acc) -> i64 {
         sum_lanes(acc)
+    }
+}
+
+// ------------------------------------------------------- filter lanes ----
+
+impl I16FilterLanes for I16x8 {
+    #[inline(always)]
+    fn load_halves(lo: &[i16], hi: &[i16]) -> Self {
+        let (lo, hi) = (&lo[..4], &hi[..4]);
+        // SAFETY: `lo` and `hi` hold 4 values (8 bytes) each.
+        unsafe {
+            Self(i64x2_shuffle::<0, 2>(
+                v128_load64_zero(lo.as_ptr().cast()),
+                v128_load64_zero(hi.as_ptr().cast()),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]) {
+        let packed = u8x16_narrow_i16x8(self.0, self.0);
+        lo[..4].copy_from_slice(&i32x4_extract_lane::<0>(packed).to_le_bytes());
+        hi[..4].copy_from_slice(&i32x4_extract_lane::<1>(packed).to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn min_u16(self, other: Self) -> Self {
+        Self(u16x8_min(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sub_sat_u16(self, other: Self) -> Self {
+        Self(u16x8_sub_sat(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn eq_mask(self, other: Self) -> Self {
+        Self(i16x8_eq(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn and(self, other: Self) -> Self {
+        Self(v128_and(self.0, other.0))
+    }
+}
+
+impl I16x8Shuffles for I16x8 {
+    type Wide = I32x4;
+
+    #[inline(always)]
+    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
+        // SAFETY: `pattern` holds 16 bytes. `swizzle` zeroes the bytes whose
+        // index is out of range.
+        Self(i8x16_swizzle(self.0, unsafe {
+            v128_load(pattern.as_ptr().cast())
+        }))
+    }
+
+    #[inline(always)]
+    fn zip_lo(self, other: Self) -> Self {
+        Self(i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn zip_hi(self, other: Self) -> Self {
+        Self(i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn madd(self, other: Self) -> I32x4 {
+        I32x4(i32x4_dot_i16x8(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn sum_lanes4(x: [I32x4; 4]) -> I32x4 {
+        let pairs = |a: v128, b: v128| {
+            i32x4_add(
+                i32x4_shuffle::<0, 4, 2, 6>(a, b),
+                i32x4_shuffle::<1, 5, 3, 7>(a, b),
+            )
+        };
+        let (lo, hi) = (pairs(x[0].0, x[1].0), pairs(x[2].0, x[3].0));
+        I32x4(i32x4_add(
+            i32x4_shuffle::<0, 1, 4, 5>(lo, hi),
+            i32x4_shuffle::<2, 3, 6, 7>(lo, hi),
+        ))
     }
 }

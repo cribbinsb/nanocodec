@@ -137,8 +137,6 @@ pub(crate) trait I16Lanes: Copy {
     /// non-negative magnitude that is zero wherever `like` is zero (x86
     /// `psignw` semantics agree with a plain negate-if-negative there).
     fn with_sign_of(self, like: Self) -> Self;
-    /// `self` with every lane equal to `value` replaced by zero.
-    fn zero_where_eq(self, value: i16) -> Self;
 
     /// All-zero accumulators.
     fn acc_zero() -> Self::Acc;
@@ -163,4 +161,49 @@ pub(crate) trait I16Lanes: Copy {
     fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self;
     /// Sum of every accumulator.
     fn acc_sum(acc: Self::Acc) -> i64;
+}
+
+/// Further 16-bit operations of the loop-filter kernels, on the vector
+/// types those kernels use: half-vector row access, so one vector can hold
+/// two short block rows, and unsigned lane arithmetic.
+pub(crate) trait I16FilterLanes: I16Lanes {
+    /// Lanes `0..LANES / 2` from the start of `lo`, the others from the
+    /// start of `hi`.
+    fn load_halves(lo: &[i16], hi: &[i16]) -> Self;
+    /// Store `clamp(lane, 0, 255)` of lanes `0..LANES / 2` into the start of
+    /// `lo`, and of the others into the start of `hi`.
+    fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]);
+    /// Lane-wise minimum, comparing the lanes as unsigned 16-bit values.
+    fn min_u16(self, other: Self) -> Self;
+    /// Lane-wise `max(self - other, 0)`, on the lanes as unsigned 16-bit
+    /// values.
+    fn sub_sat_u16(self, other: Self) -> Self;
+    /// −1 (all bits set) in the lanes where `self == other`, else 0.
+    fn eq_mask(self, other: Self) -> Self;
+    /// Lane-wise bitwise and.
+    fn and(self, other: Self) -> Self;
+}
+
+/// Byte-shuffle pattern entry that yields a zero byte.
+pub(crate) const ZERO_BYTE: u8 = 0x80;
+
+/// Lane rearrangements on eight 16-bit lanes, and a pairwise multiply-add
+/// into four 32-bit lanes: what the CDEF direction search needs.
+pub(crate) trait I16x8Shuffles: I16Lanes {
+    /// Four 32-bit lanes.
+    type Wide: I32Lanes;
+
+    /// Byte `i` of the result is byte `pattern[i]` of `self`, or zero where
+    /// `pattern[i]` is [`ZERO_BYTE`] (every entry is below 16 or
+    /// [`ZERO_BYTE`]).
+    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self;
+    /// Lanes `0..4` of `self` and `other`, interleaved: `s0 o0 s1 o1 ..`.
+    fn zip_lo(self, other: Self) -> Self;
+    /// Lanes `4..8` of `self` and `other`, interleaved.
+    fn zip_hi(self, other: Self) -> Self;
+    /// `self[2k] * other[2k] + self[2k + 1] * other[2k + 1]` in 32-bit lane
+    /// `k` (the products must not overflow their sum).
+    fn madd(self, other: Self) -> Self::Wide;
+    /// Lane `k` of the result is the sum of the lanes of `x[k]` (wrapping).
+    fn sum_lanes4(x: [Self::Wide; 4]) -> Self::Wide;
 }

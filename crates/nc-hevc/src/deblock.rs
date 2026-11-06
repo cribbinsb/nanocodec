@@ -7,10 +7,12 @@
 //! luma is filtered in 4-sample segments, chroma (4:2:0) only on the 8x8
 //! chroma grid and only where the boundary strength is 2.
 //!
-//! The per-segment filters are plain scalar functions over a sample
-//! accessor, so SIMD versions can be swapped in later.
+//! The boundary strengths are derived here; the decisions and filtering of
+//! the samples are `nc_dsp` kernels (`Dsp::hevc_deblock_luma_edge`, 8 luma
+//! lines at a time, and `Dsp::hevc_deblock_chroma_edge`).
 
 use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
 
 use crate::grid::{Cell, Grid};
 use crate::quant::chroma_qp;
@@ -21,6 +23,10 @@ const EDGE_SPACING: usize = 8;
 const SEGMENT: usize = 4;
 /// Chroma edges are filtered on the 8x8 chroma grid: every 16 luma samples.
 const CHROMA_EDGE_SPACING_LUMA: usize = 16;
+/// Chroma lines per kernel call (16 luma lines: four luma segments).
+const CHROMA_PIECE: usize = 8;
+/// Only this boundary strength filters chroma (§8.7.2.5.5).
+const CHROMA_BS: u8 = 2;
 /// A motion vector difference of one whole sample (quarter units) or more
 /// across an edge gives boundary strength 1 (§8.7.2.4).
 const MV_DIFF_THRESHOLD: i32 = 4;
@@ -49,33 +55,40 @@ enum Direction {
 
 /// Deblock `recon` in place using the coding information in `grid`.
 pub fn deblock(recon: &mut Picture, grid: &Grid, qp: i32) {
+    let dsp = Dsp::new();
     for dir in [Direction::Vertical, Direction::Horizontal] {
         let strengths = boundary_strengths(grid, dir);
-        filter_luma(recon, grid, dir, &strengths, qp);
-        filter_chroma(recon, grid, dir, &strengths, qp);
+        filter_luma(&dsp, recon, grid, dir, &strengths, qp);
+        filter_chroma(&dsp, recon, grid, dir, &strengths, qp);
     }
 }
 
 /// Boundary strength of every 4-sample segment of every edge on the 8x8
 /// grid, indexed `[(y / 4) * (width / 4) + x / 4]` by the segment's first
-/// sample on the Q side (0 where there is no edge).
+/// sample on the Q side (0 where there is no edge). The grid's cells are
+/// 8x8, so both segments of an 8-sample edge piece share their strength.
 fn boundary_strengths(grid: &Grid, dir: Direction) -> Vec<u8> {
     let (w, h) = (grid.width(), grid.height());
     let cols = w / SEGMENT;
     let mut bs = vec![0u8; cols * (h / SEGMENT)];
-    let mut set = |x: usize, y: usize, v: u8| bs[(y / SEGMENT) * cols + x / SEGMENT] = v;
     match dir {
         Direction::Vertical => {
-            for x in (EDGE_SPACING..w).step_by(EDGE_SPACING) {
-                for y in (0..h).step_by(SEGMENT) {
-                    set(x, y, strength(grid.at(x - 1, y), grid.at(x, y)));
+            for y in (0..h).step_by(EDGE_SPACING) {
+                let row = (y / SEGMENT) * cols;
+                for x in (EDGE_SPACING..w).step_by(EDGE_SPACING) {
+                    let v = strength(grid.at(x - 1, y), grid.at(x, y));
+                    bs[row + x / SEGMENT] = v;
+                    bs[row + cols + x / SEGMENT] = v;
                 }
             }
         }
         Direction::Horizontal => {
             for y in (EDGE_SPACING..h).step_by(EDGE_SPACING) {
-                for x in (0..w).step_by(SEGMENT) {
-                    set(x, y, strength(grid.at(x, y - 1), grid.at(x, y)));
+                let row = (y / SEGMENT) * cols;
+                for x in (0..w).step_by(EDGE_SPACING) {
+                    let v = strength(grid.at(x, y - 1), grid.at(x, y));
+                    bs[row + x / SEGMENT] = v;
+                    bs[row + x / SEGMENT + 1] = v;
                 }
             }
         }
@@ -103,181 +116,87 @@ fn strength(p: &Cell, q: &Cell) -> u8 {
     u8::from(prediction_edge && differs)
 }
 
-/// A line of samples across an edge: `p[i]` at offset `-1 - i` from the
-/// edge, `q[i]` at offset `i`.
-struct Line<'a> {
-    data: &'a mut [u8],
-    /// Index of `q0`.
-    q0: usize,
-    /// Distance between successive samples across the edge.
-    step: usize,
+/// `tC` (§8.7.2.5.3) of a luma segment of boundary strength `bs` (0 for
+/// none: the segment is not filtered).
+fn luma_tc(bs: u8, qp: i32) -> u8 {
+    if bs == 0 {
+        return 0;
+    }
+    TC_TABLE[(qp + 2 * (i32::from(bs) - 1)).clamp(0, 53) as usize] as u8
 }
 
-impl Line<'_> {
-    fn p(&self, i: usize) -> i32 {
-        i32::from(self.data[self.q0 - (i + 1) * self.step])
-    }
-    fn q(&self, i: usize) -> i32 {
-        i32::from(self.data[self.q0 + i * self.step])
-    }
-    fn set_p(&mut self, i: usize, v: i32) {
-        self.data[self.q0 - (i + 1) * self.step] = v.clamp(0, 255) as u8;
-    }
-    fn set_q(&mut self, i: usize, v: i32) {
-        self.data[self.q0 + i * self.step] = v.clamp(0, 255) as u8;
-    }
-}
-
-fn filter_luma(recon: &mut Picture, grid: &Grid, dir: Direction, bs: &[u8], qp: i32) {
+fn filter_luma(dsp: &Dsp, recon: &mut Picture, grid: &Grid, dir: Direction, bs: &[u8], qp: i32) {
     let (w, h) = (grid.width(), grid.height());
     let cols = w / SEGMENT;
-    let beta = BETA_TABLE[qp.clamp(0, 51) as usize];
+    let beta = BETA_TABLE[qp.clamp(0, 51) as usize] as u8;
     let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
-    let stride = view.stride();
-    // Starts at sample (0, 0); rows are `stride` apart. Only picture samples
-    // are touched, never the bytes between rows.
-    let data = view.data_mut();
-    for sy in 0..h / SEGMENT {
-        for sx in 0..cols {
-            let strength = bs[sy * cols + sx];
-            if strength == 0 {
-                continue;
+    // Each kernel call covers two segments of one edge: (x, y) and the next
+    // segment along the edge.
+    let (edges, along_edge) = match dir {
+        Direction::Vertical => ((EDGE_SPACING..w, 0..h), (0, SEGMENT)),
+        Direction::Horizontal => ((0..w, EDGE_SPACING..h), (SEGMENT, 0)),
+    };
+    let (xs, ys) = edges;
+    for y in ys.step_by(EDGE_SPACING) {
+        for x in xs.clone().step_by(EDGE_SPACING) {
+            let segment_tc =
+                |x: usize, y: usize| luma_tc(bs[(y / SEGMENT) * cols + x / SEGMENT], qp);
+            let tc = [
+                segment_tc(x, y),
+                segment_tc(x + along_edge.0, y + along_edge.1),
+            ];
+            if tc != [0, 0] {
+                dsp.hevc_deblock_luma_edge(&mut view, (x, y), dir == Direction::Vertical, tc, beta);
             }
-            let tc = TC_TABLE[(qp + 2 * (i32::from(strength) - 1)).clamp(0, 53) as usize];
-            let (x, y) = (sx * SEGMENT, sy * SEGMENT);
-            // The four lines of the segment, each across the edge.
-            let (start, along, across) = match dir {
-                Direction::Vertical => (y * stride + x, stride, 1),
-                Direction::Horizontal => (y * stride + x, 1, stride),
-            };
-            filter_luma_segment(data, start, along, across, beta, tc);
         }
     }
 }
 
-/// Decide and filter one 4-line luma segment (§8.7.2.5.3, .6, .7).
-fn filter_luma_segment(
-    data: &mut [u8],
-    start: usize,
-    along: usize,
-    across: usize,
-    beta: i32,
-    tc: i32,
-) {
-    let line = |data: &mut [u8], k: usize| -> (i32, i32, i32, i32, i32, i32, i32, i32) {
-        let l = Line {
-            data,
-            q0: start + k * along,
-            step: across,
-        };
+fn filter_chroma(dsp: &Dsp, recon: &mut Picture, grid: &Grid, dir: Direction, bs: &[u8], qp: i32) {
+    let (w, h) = (grid.width(), grid.height());
+    let cols = w / SEGMENT;
+    // QpP == QpQ: QpC is the chroma QP of the slice QP (cQpPicOffset 0).
+    let tc = TC_TABLE[(chroma_qp(qp) + 2).clamp(0, 53) as usize] as u8;
+    let vertical = dir == Direction::Vertical;
+    // Kernel calls cover up to CHROMA_PIECE chroma lines (two per luma
+    // segment) of an edge on the chroma grid.
+    let piece = 2 * CHROMA_PIECE;
+    let (xs, ys) = if vertical {
         (
-            l.p(0),
-            l.p(1),
-            l.p(2),
-            l.p(3),
-            l.q(0),
-            l.q(1),
-            l.q(2),
-            l.q(3),
+            (CHROMA_EDGE_SPACING_LUMA..w).step_by(CHROMA_EDGE_SPACING_LUMA),
+            (0..h).step_by(piece),
+        )
+    } else {
+        (
+            (0..w).step_by(piece),
+            (CHROMA_EDGE_SPACING_LUMA..h).step_by(CHROMA_EDGE_SPACING_LUMA),
         )
     };
-    let (p00, p10, p20, p30, q00, q10, q20, q30) = line(data, 0);
-    let (p03, p13, p23, p33, q03, q13, q23, q33) = line(data, 3);
-    let dp0 = (p20 - 2 * p10 + p00).abs();
-    let dp3 = (p23 - 2 * p13 + p03).abs();
-    let dq0 = (q20 - 2 * q10 + q00).abs();
-    let dq3 = (q23 - 2 * q13 + q03).abs();
-    let dpq0 = dp0 + dq0;
-    let dpq3 = dp3 + dq3;
-    let d = dpq0 + dpq3;
-    if d >= beta {
-        return;
-    }
-    let strong_line = |dpq: i32, p0: i32, p3: i32, q0: i32, q3: i32| {
-        2 * dpq < (beta >> 2)
-            && (p3 - p0).abs() + (q0 - q3).abs() < (beta >> 3)
-            && (p0 - q0).abs() < ((5 * tc + 1) >> 1)
-    };
-    let strong = strong_line(dpq0, p00, p30, q00, q30) && strong_line(dpq3, p03, p33, q03, q33);
-    let side_threshold = (beta + (beta >> 1)) >> 3;
-    let filter_p1 = dp0 + dp3 < side_threshold;
-    let filter_q1 = dq0 + dq3 < side_threshold;
-
-    for k in 0..SEGMENT {
-        let mut l = Line {
-            data,
-            q0: start + k * along,
-            step: across,
-        };
-        let (p0, p1, p2, p3) = (l.p(0), l.p(1), l.p(2), l.p(3));
-        let (q0, q1, q2, q3) = (l.q(0), l.q(1), l.q(2), l.q(3));
-        if strong {
-            let c = |v: i32, orig: i32| v.clamp(orig - 2 * tc, orig + 2 * tc);
-            l.set_p(0, c((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3, p0));
-            l.set_p(1, c((p2 + p1 + p0 + q0 + 2) >> 2, p1));
-            l.set_p(2, c((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3, p2));
-            l.set_q(0, c((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3, q0));
-            l.set_q(1, c((p0 + q0 + q1 + q2 + 2) >> 2, q1));
-            l.set_q(2, c((p0 + q0 + q1 + 3 * q2 + 2 * q3 + 4) >> 3, q2));
-        } else {
-            let mut delta = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
-            if delta.abs() >= tc * 10 {
-                continue;
+    let mut calls = Vec::new();
+    for y in ys {
+        for x in xs.clone() {
+            let along = if vertical { h - y } else { w - x };
+            let segments = along.min(piece) / SEGMENT;
+            let mut tcs = [0u8; 4];
+            for (s, t) in tcs.iter_mut().enumerate().take(segments) {
+                let (sx, sy) = if vertical {
+                    (x, y + s * SEGMENT)
+                } else {
+                    (x + s * SEGMENT, y)
+                };
+                if bs[(sy / SEGMENT) * cols + sx / SEGMENT] == CHROMA_BS {
+                    *t = tc;
+                }
             }
-            delta = delta.clamp(-tc, tc);
-            l.set_p(0, p0 + delta);
-            l.set_q(0, q0 - delta);
-            let half = tc >> 1;
-            if filter_p1 {
-                let dp = ((((p2 + p0 + 1) >> 1) - p1 + delta) >> 1).clamp(-half, half);
-                l.set_p(1, p1 + dp);
-            }
-            if filter_q1 {
-                let dq = ((((q2 + q0 + 1) >> 1) - q1 - delta) >> 1).clamp(-half, half);
-                l.set_q(1, q1 + dq);
+            if tcs != [0; 4] {
+                calls.push(((x / 2, y / 2), 2 * segments, tcs));
             }
         }
     }
-}
-
-fn filter_chroma(recon: &mut Picture, grid: &Grid, dir: Direction, bs: &[u8], qp: i32) {
-    let cols = grid.width() / SEGMENT;
-    let rows = grid.height() / SEGMENT;
-    // QpP == QpQ: QpC is the chroma QP of the slice QP (cQpPicOffset 0).
-    let tc = TC_TABLE[(chroma_qp(qp) + 2).clamp(0, 53) as usize];
     for plane in [PlaneIndex::U, PlaneIndex::V] {
         let mut view = recon.plane_mut(plane).view_mut();
-        let stride = view.stride();
-        let data = view.data_mut();
-        for sy in 0..rows {
-            for sx in 0..cols {
-                let (luma_x, luma_y) = (sx * SEGMENT, sy * SEGMENT);
-                let on_chroma_grid = match dir {
-                    Direction::Vertical => luma_x.is_multiple_of(CHROMA_EDGE_SPACING_LUMA),
-                    Direction::Horizontal => luma_y.is_multiple_of(CHROMA_EDGE_SPACING_LUMA),
-                };
-                if bs[sy * cols + sx] != 2 || !on_chroma_grid {
-                    continue;
-                }
-                // A 4-sample luma segment is 2 chroma lines.
-                let (cx, cy) = (luma_x / 2, luma_y / 2);
-                for k in 0..SEGMENT / 2 {
-                    let (q0_index, step) = match dir {
-                        Direction::Vertical => ((cy + k) * stride + cx, 1),
-                        Direction::Horizontal => (cy * stride + cx + k, stride),
-                    };
-                    let mut line = Line {
-                        data,
-                        q0: q0_index,
-                        step,
-                    };
-                    let (p0, p1) = (line.p(0), line.p(1));
-                    let (q0, q1) = (line.q(0), line.q(1));
-                    let delta = ((((q0 - p0) << 2) + p1 - q1 + 4) >> 3).clamp(-tc, tc);
-                    line.set_p(0, p0 + delta);
-                    line.set_q(0, q0 - delta);
-                }
-            }
+        for &(at, lines, tcs) in &calls {
+            dsp.hevc_deblock_chroma_edge(&mut view, at, vertical, lines, tcs);
         }
     }
 }

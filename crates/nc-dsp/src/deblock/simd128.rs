@@ -1,13 +1,18 @@
-//! SIMD128 H.264 deblocking kernels: luma on I16x8, chroma on I16x8.
+//! SIMD128 deblocking kernels: H.264 luma on I16x8, chroma on I16x8; HEVC on I16x8.
 
-use super::{DeblockFns, Edge, generic};
+use super::{DeblockFns, Edge, HevcEdge, generic, hevc};
 use crate::simd::simd128::I16x8;
 
 /// The SIMD128 table.
 ///
 /// The build enables `simd128`.
 pub(crate) fn deblock_fns() -> DeblockFns {
-    DeblockFns { luma, chroma }
+    DeblockFns {
+        luma,
+        chroma,
+        hevc_luma,
+        hevc_chroma,
+    }
 }
 
 #[target_feature(enable = "simd128")]
@@ -20,4 +25,16 @@ unsafe fn luma(plane: &mut [u8], edge: &Edge) {
 unsafe fn chroma(plane: &mut [u8], edge: &Edge) {
     // SAFETY: SIMD128 is enabled for this function (dispatch contract).
     unsafe { generic::chroma::<I16x8>(plane, edge) }
+}
+
+#[target_feature(enable = "simd128")]
+unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
+    // SAFETY: SIMD128 is enabled for this function (dispatch contract).
+    unsafe { hevc::luma::<I16x8>(plane, edge) }
+}
+
+#[target_feature(enable = "simd128")]
+unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
+    // SAFETY: SIMD128 is enabled for this function (dispatch contract).
+    unsafe { hevc::chroma::<I16x8>(plane, edge) }
 }

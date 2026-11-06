@@ -1,11 +1,22 @@
-//! NEON CDEF kernels: the generic filter on 8 (luma) or 4 (chroma) lanes.
+//! NEON CDEF kernels: the generic filter on 8 lanes, one row of an 8x8
+//! luma block or two rows of a 4x4 chroma block per vector.
 
-use super::{CdefArgs, CdefFns, generic};
-use crate::simd::neon::{I16x4, I16x8};
+use super::{CdefArgs, CdefFns, direction, generic};
+use crate::simd::neon::I16x8;
 
 /// The NEON table (NEON is always present on `AArch64`).
 pub(crate) fn cdef_fns() -> CdefFns {
-    CdefFns { block8, block4 }
+    CdefFns {
+        find_dir,
+        block8,
+        block4,
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn find_dir(src: &[u8], stride: usize) -> (u8, i32) {
+    // SAFETY: NEON is enabled for this function (dispatch contract).
+    unsafe { direction::find_dir::<I16x8>(src, stride) }
 }
 
 #[target_feature(enable = "neon")]
@@ -18,7 +29,7 @@ unsafe fn block8(
     dst_stride: usize,
 ) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { generic::filter::<I16x8>(src, stride, origin, args, dst, dst_stride) }
+    unsafe { generic::filter_any_dir::<I16x8, 1, 12>(src, stride, origin, args, dst, dst_stride) }
 }
 
 #[target_feature(enable = "neon")]
@@ -31,5 +42,5 @@ unsafe fn block4(
     dst_stride: usize,
 ) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { generic::filter::<I16x4>(src, stride, origin, args, dst, dst_stride) }
+    unsafe { generic::filter_any_dir::<I16x8, 2, 8>(src, stride, origin, args, dst, dst_stride) }
 }

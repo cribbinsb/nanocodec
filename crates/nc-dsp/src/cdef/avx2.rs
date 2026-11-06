@@ -1,7 +1,8 @@
-//! AVX2 CDEF kernels: the generic filter on 8 (luma) or 4 (chroma) lanes.
+//! AVX2 CDEF kernels: the generic filter with two block rows per vector
+//! (16 lanes for 8x8 luma blocks, 8 for 4x4 chroma).
 
-use super::{CdefArgs, CdefFns, generic};
-use crate::simd::avx2::{I16x4, I16x8};
+use super::{CdefArgs, CdefFns, direction, generic};
+use crate::simd::avx2::{I16x8, I16x16};
 
 /// The AVX2 table.
 ///
@@ -9,7 +10,17 @@ use crate::simd::avx2::{I16x4, I16x8};
 ///
 /// The CPU must support AVX2 (`Isa::Avx2.is_supported()`).
 pub(crate) unsafe fn cdef_fns() -> CdefFns {
-    CdefFns { block8, block4 }
+    CdefFns {
+        find_dir,
+        block8,
+        block4,
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn find_dir(src: &[u8], stride: usize) -> (u8, i32) {
+    // SAFETY: AVX2 is enabled for this function (dispatch contract).
+    unsafe { direction::find_dir::<I16x8>(src, stride) }
 }
 
 #[target_feature(enable = "avx2")]
@@ -22,7 +33,7 @@ unsafe fn block8(
     dst_stride: usize,
 ) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { generic::filter::<I16x8>(src, stride, origin, args, dst, dst_stride) }
+    unsafe { generic::filter_any_dir::<I16x16, 2, 12>(src, stride, origin, args, dst, dst_stride) }
 }
 
 #[target_feature(enable = "avx2")]
@@ -35,5 +46,5 @@ unsafe fn block4(
     dst_stride: usize,
 ) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { generic::filter::<I16x4>(src, stride, origin, args, dst, dst_stride) }
+    unsafe { generic::filter_any_dir::<I16x8, 2, 8>(src, stride, origin, args, dst, dst_stride) }
 }

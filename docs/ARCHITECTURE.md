@@ -110,7 +110,11 @@ instantiated per ISA:
 ```
 simd/            I32Lanes, I16Lanes traits + one vector type per ISA/width
                  (avx2: I32x8, I32x4, I16x16, I16x8, I16x4; neon and simd128:
-                 I32x4, I16x8, I16x4; `i32` is the one-lane scalar I32Lanes)
+                 I32x4, I16x8, I16x4; `i32` is the one-lane scalar I32Lanes);
+                 loop-filter extras: I16FilterLanes (two short rows per
+                 vector, unsigned min / saturating subtract, lane masks) and
+                 I16x8Shuffles (byte shuffles, interleaves, pairwise
+                 multiply-add on the 8-lane types)
 txfm/            AV1 DCT_DCT 4..32 forward / inverse+add, quantise, dequantise
   dct.rs         1-D butterflies, GENERATED from libaom (tools/codegen)
   generic.rs     2-D drivers: lane-parallel passes with a tile transpose
@@ -122,10 +126,15 @@ mc/              prediction: AV1 regular filter, HEVC luma/chroma,
                  H.264 luma (6-tap + quarter averages) / chroma (bilinear)
 diff/            residual, add-residual, variance, sub-pixel variance
 cdef/            AV1 CDEF block filter (8x8 luma, 4x4 chroma) on a padded
-                 16-bit plane copy (`CdefSource`)
-sao/             HEVC SAO edge offset: per-category statistics and apply
+                 16-bit plane copy (`CdefSource`), the direction a const
+                 parameter so every tap is a fixed window position; direction
+                 search (libaom `cdef_find_dir`)
+sao/             HEVC SAO edge offset: per-category statistics (16-bit lane
+                 sums, flushed to 32 bits) and apply
 deblock/         H.264 deblocking of one luma (16 lines) / chroma (8 lines)
-                 edge; one lane per line, decisions as 0/1 lane masks
+                 edge; HEVC deblocking of 8 luma lines (two segments) / 4..8
+                 chroma lines; one lane per line, decisions as 0/1 lane masks
+                 (vertical edges transposed in registers for HEVC)
 ```
 
 - **Per-ISA files are thin:** a `#[target_feature]` wrapper per kernel that
@@ -154,13 +163,15 @@ deblock/         H.264 deblocking of one luma (16 lines) / chroma (8 lines)
     8-bit samples.
   - `residual`, `add_residual`, `variance`, `sub_pixel_variance` (libaom
     `svf` semantics, 1/8-sample offsets) for mode decision.
-  - Loop filters: `cdef_filter` (fill a `CdefSource` from the unfiltered
-    plane once, then filter blocks straight into the reconstruction),
+  - Loop filters: `cdef_find_dir` (8x8 luma blocks of the unfiltered
+    plane), `cdef_filter` (fill a `CdefSource` from the unfiltered plane
+    once, then filter blocks straight into the reconstruction),
     `sao_edge_stats` / `sao_edge_apply` (whole-plane views plus a
     rectangle whose neighbours lie inside the plane),
-    `h264_deblock_luma_edge` / `h264_deblock_chroma_edge` (edges are
+    `h264_deblock_luma_edge` / `h264_deblock_chroma_edge` and
+    `hevc_deblock_luma_edge` / `hevc_deblock_chroma_edge` (edges are
     filtered in the standard's order by the caller; the lines of one edge
-    are independent).
+    are independent; HEVC luma decisions happen inside the kernel).
 - **Branch-free lane decisions:** with only lane-wise arithmetic, a
   comparison is `min(max(b - a, 0), 1)` (1 where `a < b`) and a select is
   `old + mask * (new - old)`; the loop-filter kernels are written this way.

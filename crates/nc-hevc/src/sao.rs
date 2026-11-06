@@ -15,7 +15,7 @@
 //! left or upper neighbour's parameters, or turns SAO off, whichever costs
 //! least in squared error plus λ times the signalling bits.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::Dsp;
 
 use crate::cabac::CabacWriter;
@@ -340,14 +340,21 @@ fn decide_component(
 
 /// Apply `sao` to `recon` (deblocked on entry, SAO output on return).
 /// Classification reads the deblocked samples (§8.7.3.1), so a copy of
-/// each plane is taken first.
+/// each plane's samples is taken first.
 pub fn apply(recon: &mut Picture, sao: &PictureSao) {
     let dsp = Dsp::new();
     let ctb = 1usize << LOG2_CTB;
+    let mut deblocked = Vec::new();
     for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let input = recon.plane(plane).clone();
-        let input = input.view();
+        let view = recon.plane(plane).view();
+        let (width, height) = (view.width(), view.height());
+        deblocked.clear();
+        for row in view.rows() {
+            deblocked.extend_from_slice(row);
+        }
+        let input =
+            PlaneView::new(&deblocked, width, width, height).expect("a buffer of the plane's size");
         let mut out = recon.plane_mut(plane).view_mut();
         for (index, (params, _)) in sao.ctbs.iter().enumerate() {
             let edge = if plane == PlaneIndex::Y {
@@ -431,7 +438,6 @@ fn write_component(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::PlaneView;
 
     /// The categories of §8.7.3.2 on a horizontal triple `a c b`: one sample
     /// classified per plane, counted by the statistics kernel.

@@ -1,6 +1,9 @@
 //! Bit-exactness checks of the loop-filter kernels (AV1 CDEF, HEVC SAO edge
 //! offset, H.264 deblocking) against scalar.
 //!
+//! Deblocking cases use smooth content with optional steps across the edge
+//! (HEVC also nearly flat content, for the strong filter).
+//! Direction-search cases use random, extreme, flat and striped blocks.
 //! CDEF cases filter every block of a small plane (so frame edges, where the
 //! padding is unavailable, are exercised on every side) with random
 //! strengths, direction and damping, and compare the whole output plane. SAO
@@ -27,8 +30,10 @@ pub(crate) fn check_filters(
 ) {
     for _ in 0..iterations * 8 {
         check_cdef(candidate, reference, rng, report);
+        check_cdef_direction(candidate, reference, rng, report);
         check_sao(candidate, reference, rng, report);
         check_h264_deblock(candidate, reference, rng, report);
+        check_hevc_deblock(candidate, reference, rng, report);
     }
 }
 
@@ -76,9 +81,45 @@ fn check_cdef(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
     });
 }
 
-/// SAO planes: wide enough for several vector steps per row.
+/// Direction-search planes: room for an 8x8 block at any offset 0..8.
+const DIR_SIDE: usize = 16;
+
+fn check_cdef_direction(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let mut samples = vec![0u8; DIR_SIDE * DIR_SIDE];
+    match rng.below(4) {
+        0 => rng.fill(&mut samples),
+        // Extremes: the largest partial sums and costs.
+        1 => {
+            for s in &mut samples {
+                *s = if rng.below(2) == 0 { 0 } else { 255 };
+            }
+        }
+        2 => samples.fill(rng.byte()),
+        // Lines at a random slope: a clear dominant direction.
+        _ => {
+            let (a, b) = (rng.below(5), rng.below(5));
+            let (low, high) = (rng.byte(), rng.byte());
+            for (i, s) in samples.iter_mut().enumerate() {
+                let (r, c) = (i / DIR_SIDE, i % DIR_SIDE);
+                *s = if (a * r + b * c) % 4 < 2 { low } else { high };
+            }
+        }
+    }
+    let view = PlaneView::new(&samples, DIR_SIDE, DIR_SIDE, DIR_SIDE).expect("plane");
+    let at = (rng.below(DIR_SIDE - 7), rng.below(DIR_SIDE - 7));
+    let found = [candidate, reference].map(|d| d.cdef_find_dir(&view, at));
+    record(report, candidate.isa(), found[0] == found[1], || {
+        format!(
+            "cdef direction at {at:?}: {:?}, reference {:?}",
+            found[0], found[1]
+        )
+    });
+}
+
+/// SAO planes: wide enough for several vector steps per row, and tall
+/// enough that the 16-bit statistics flush on every ISA.
 const SAO_W: usize = 70;
-const SAO_H: usize = 20;
+const SAO_H: usize = 72;
 
 fn check_sao(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     let mut rec = vec![0u8; SAO_W * SAO_H];
@@ -91,7 +132,16 @@ fn check_sao(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Check
             *r = 120 + (rng.byte() % 3) * 4;
         }
     }
-    rng.fill(&mut src);
+    if rng.below(4) == 0 {
+        // The largest differences, all of one sign, on a checkerboard of
+        // local extremes: the 16-bit sums' limit.
+        src.fill(255);
+        for (i, r) in rec.iter_mut().enumerate() {
+            *r = ((i / SAO_W + i % SAO_W) % 2) as u8;
+        }
+    } else {
+        rng.fill(&mut src);
+    }
     let class = rng.below(4) as u8;
     let [(ax, ay), (bx, by)] = SAO_EO_NEIGHBOURS[usize::from(class)];
     let (left, right) = (usize::from(ax < 0 || bx < 0), usize::from(ax > 0 || bx > 0));
@@ -169,5 +219,54 @@ fn check_h264_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
         format!(
             "h264 deblock luma {luma} vertical {vertical} bs {bs:?} tc0 {tc0:?} alpha {alpha} beta {beta}"
         )
+    });
+}
+
+fn check_hevc_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let mut plane = vec![0u8; DB_W * DB_H];
+    // Smooth content, often flat (strong filter) or with a step across the
+    // edge, so every decision outcome occurs.
+    let level = rng.byte();
+    let max_spread = if rng.below(2) == 0 { 4 } else { 40 };
+    let spread = 1 + rng.below(max_spread) as u8;
+    for s in &mut plane {
+        *s = level.saturating_add(rng.byte() % spread);
+    }
+    let vertical = rng.below(2) == 0;
+    if rng.below(2) == 0 {
+        let step = rng.byte() % 32;
+        for (i, s) in plane.iter_mut().enumerate() {
+            let (r, c) = (i / DB_W, i % DB_W);
+            if (if vertical { c } else { r }) >= DB_W / 2 {
+                *s = s.saturating_add(step);
+            }
+        }
+    }
+    let luma = rng.below(2) == 0;
+    let lines = if luma || rng.below(2) == 0 { 8 } else { 4 };
+    let tc: [u8; 4] = core::array::from_fn(|_| {
+        if rng.below(4) == 0 {
+            0
+        } else {
+            rng.below(25) as u8
+        }
+    });
+    let beta = rng.below(65) as u8;
+    let pos = if vertical {
+        (DB_W / 2, 4 + rng.below(8))
+    } else {
+        (4 + rng.below(8), DB_H / 2)
+    };
+    let mut outputs = [plane.clone(), plane.clone()];
+    for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+        let mut dst = PlaneViewMut::new(out, DB_W, DB_W, DB_H).expect("plane");
+        if luma {
+            dsp.hevc_deblock_luma_edge(&mut dst, pos, vertical, [tc[0], tc[1]], beta);
+        } else {
+            dsp.hevc_deblock_chroma_edge(&mut dst, pos, vertical, lines, tc);
+        }
+    }
+    record(report, candidate.isa(), outputs[0] == outputs[1], || {
+        format!("hevc deblock luma {luma} vertical {vertical} lines {lines} tc {tc:?} beta {beta}")
     });
 }
