@@ -221,3 +221,21 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   syntax emission and signed-rounding/known-slope tests. Only fmt/diff check
   so far. Do not claim conformance or quality until built and gated. Build
   after the active heavy study finishes, in a fresh target (not search).
+
+### Prepared follow-up work (23:30 UTC)
+
+- `work/overnight/validate-h264-study.py` selects quality-neutral feasible
+  TRAIN front candidates only after study finishes, writes candidate presets,
+  runs full main.json **VAL** curves versus defaults, reports PSNR/VMAF-NEG.
+  Run from primary eval directory with PYTHONPATH=. (script is outside repo).
+  Do not select based on VAL outcomes or touch TEST.
+- native-wall.py now covers H.264, HEVC and AV1 on two clips each, still five
+  alternating pinned-core runs with decoder gates and byte-identical assertions.
+- Additional isolated worktree/branch `overnight-reuse` at 3b538b7 has one
+  uncommitted, uncompiled engine change: exact ranking reuses planner stats
+  for whole-pixel search/zero MVs through existing stats_of, since integer
+  prediction is filter-independent. Potential free AV1/HEVC saving; needs
+  build, parity, conformance, host/cross checks and callgrind measurement.
+  Priority after search/VAL: validate this small exact change before CfL.
+- CfL prototype's own docs/handoff/cfl-experiment.md has implementation and
+  validation checklist. No prototype has been landed or measured.
