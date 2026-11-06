@@ -1,6 +1,6 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
-Last updated 2026-11-06, at branch tip `89d325d`.
+Last updated 2026-11-06 evening, at branch tip `906b43f`.
 
 ## Where things are
 
@@ -24,37 +24,46 @@ Last updated 2026-11-06, at branch tip `89d325d`.
 
 ## Numbers
 
-Quick clips, 10 s intra period, flat P, at tip `ac3cd9d`. All streams bit-exact on dav1d and aomdec.
+**Latest (tip `906b43f`)**, fast check (`tools/dev/fastbd.py av1 <anchor> <binary>`,
+quick clips, 10 s IP, PSNR-YUV BD from our verified reconstruction, qindex
+40..240). The fast check reads different rate points from the harness, so
+compare only like with like:
 
-**BD-rate vs svtav1-m12:**
-
-| Metric | Bodycam | Crowd | Low-light | Dashcam | Static | Overall |
+| vs | Static | Crowd | Dashcam | Bodycam | Low-light | Mean |
 |---|---|---|---|---|---|---|
-| PSNR-YUV | unreliable | −1.3% | +39.9% | +14.5% | +77.3% | **+32.6%** |
-| VMAF-NEG | +35.4% | −0.9% | +26.3% | −4.0% | +9.6% | **+13.3%** |
+| svtav1-m12, this round's start (`2b78b74`) | +61.9% | +3.2% | +11.8% | ~+690% (low overlap) | +54.7% | — |
+| svtav1-m12, now | **+28.9%** | **+1.2%** | **+8.5%** | **+159%** | **+45.8%** | **+48.7%** |
+| openh264-baseline, now (before the planner change) | −58.9% | +3.7% | −25.2% | −46.5% | −50.5% | −35.5% |
 
-**BD-rate vs openh264-baseline:**
+The harness numbers (earlier round, tip `ac3cd9d`, vs svtav1-m12) were PSNR-YUV +32.6% / VMAF-NEG +13.3%;
+re-sweep the tip with `nceval sweep` for official figures.
 
-| Metric | Bodycam | Crowd | Low-light | Dashcam | Static | Overall |
-|---|---|---|---|---|---|---|
-| PSNR-YUV | −23.8% | −13.1% | −36.9% | −36.6% | −57.1% | **−33.5%** |
-| VMAF-NEG | −48.9% | −32.0% | −51.1% | −40.1% | −42.3% | **−42.9%** |
-
-**Trajectory, overall vs svtav1-m12 (PSNR-YUV / VMAF-NEG):**
-
-| Stage | PSNR-YUV | VMAF-NEG |
-|---|---|---|
-| Step 3 (`2ba6107`) | +59% | +43% |
-| Static skip (`bb5cd71`) | +57% | +42% |
-| CDF adaptation | +31.7% | +15.7% |
-| Skip removed | +32.6% | +13.3% |
-
-**Speed** (callgrind, crowd 720p, qindex 180–200, per inter frame):
-- 182 M instructions before SIMD CDEF; CDEF then fell from 52 M to 18.5 M (`5c2927a`).
-- openh264-baseline is about 44 M on the PROCEDURES command, and about 22 M on our earlier command.
-- Jetson wall time, 45.8 ms/frame on bodycam (SVT M12: 9.0), is **stale**: it predates the SIMD CDEF, the 64-point transform savings and the CDF work. Re-time on a quiet machine.
+**Speed** (callgrind, crowd 720p, qindex 180, 20 frames): 123 M (round start) → 132.8 M
+(sub-pel refinement on every block) → **113.7 M instructions/frame** (64x64 transforms
+on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
 
 ## Findings
+
+**This round (2026-11-06 evening):**
+- **Bodycam/static "decay" was not drift.** P-frame PSNR falls from the key frame's to the base
+  quantiser's steady state in both encoders; the gap was P-frame *efficiency*: at equal total rate
+  SVT ran a finer quantiser (qindex 128 vs our 153 on static) with fewer P bits (1.7 k vs 2.7 k),
+  94% skip area vs our 70%, and 64x64 blocks vs our 32x32.
+- **Sub-pel early exit blocked all refinement on clean content** (SVT's `var < 10·area` at
+  46–50 dB): we coded only whole-sample vectors where SVT uses (2,−6)/8-pel ones. Fixed by
+  `CodecBackend::subpel_skip_variance` (default 0; H.264 keeps 10). See `engine.md`.
+- **Luma residual RD check** (`drop_unprofitable_luma_residual`): coefficients priced exactly
+  with the current CDFs (`CoeffCdfs::cost`, a `BitCounter` sink over the real writer) against
+  the SSE they remove; near-static blocks (|mv| ≤ 1 sample) only. Static −36 points, bodycam
+  −120. Measured and rejected: chroma too (worse everywhere, static +11), any vector (dashcam
+  +10), λ×2 (dashcam/crowd/low-light much worse), zero-vector only (bodycam worse), gated on
+  pre-analysis `is_static` (almost never set on these clips).
+- **Planner λ ×2** (`PLAN_LAMBDA_SCALE`): our VLPD0 split low-light into 79% 32x32 where SVT
+  keeps 78% 64x64. AV1 −3.2 points, HEVC −3.2 points.
+- **A provable all-zero test before the forward transform** (`gain·SAD` bound) never fired on
+  real content: rejected, not committed.
+
+**Earlier:**
 
 - **λ calibration.** Scaling the engine λ by ×2 or ×4 is worse overall:
 
@@ -82,14 +91,16 @@ Quick clips, 10 s intra period, flat P, at tip `ac3cd9d`. All streams bit-exact 
 
 ## Next steps
 
-1. **Static (+77% PSNR, +10% VMAF vs SVT) and low-light (+40%).**
-   - Use the per-frame data (`frames` table) to compare quality over time and the key-frame vs P-frame bit split with SVT.
-   - Earlier, at a matched rate, our P-frame PSNR decayed (41.8 → 36.2 dB over 300 frames) while SVT's held (37.9 → 37.6).
-2. **Speed:**
-   - SIMD (or auto-vectorised across columns) for the 64-point forward transform: `fdct64_low` is still about 16 M per frame.
-   - Profile `encode_block` again now that CDFs are in.
-   - The loop-filter agent is reusing `choose_luma` work in `apply`.
-3. **Re-time on PC and Jetson against openh264 and SVT** (quiet machine only).
+1. **Bodycam (+159%) and low-light (+46%) vs SVT.** On low-light frame ~100 SVT spends
+   22% NEW / 21% NEAR with quarter-pel vectors and 94% skip area; we spend 50% more P bits,
+   mostly coefficients (`coeffs_reverse_2d` 4.4 k vs 2.4 k bits/frame) at the same base Q.
+   Candidates: SVT's tx-skip score on low-variance frames only, its light-PD1 NEAR count,
+   checking our sub-pel ranking (bilinear vs regular filter mismatch), and λ for the
+   NEW/NEAR decision.
+2. **Speed**: `encode_block` self time (~26 M/frame incl. coefficient writing and the RD check's
+   cost estimate), `mode_bits` (6.7 M), CDEF (~13 M), sub-pixel variance.
+3. **Official numbers**: re-sweep `nanocodec-av1` on the quick suite with the harness; re-time on PC
+   and Jetson against openh264 and SVT on a quiet machine.
 
 ## Gotchas
 

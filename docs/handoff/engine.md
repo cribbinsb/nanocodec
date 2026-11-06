@@ -25,6 +25,14 @@ Several agents edit the engine: the AV1 agent (this note's original author), the
 
 ## Findings
 
+- **2026-11-06 evening (AV1 agent):**
+  - `CodecBackend::subpel_skip_variance()` replaces the fixed sub-pel early exit (was 10/sample):
+    default 0, nc-h264 returns 10. AV1 bodycam vs SVT ~+690% → +280%; HEVC −1.1 points;
+    H.264 BD unchanged but +6 M instr/frame, hence its override.
+  - Partition planner uses `PLAN_LAMBDA_SCALE = 2` × the mode-decision λ for bits and the
+    distortion cap: AV1 −3.2, HEVC −3.2 points (HEVC then −3.0% vs svtav1-m12, fast check).
+    ×4 measured the same.
+
 - **The forced static skip was REMOVED** (`ac3cd9d`). It forced zero-vector skip on blocks that were static in pre-analysis with prediction error ≤ λ/8 per sample, and it hurt bodycam on every codec:
 
   | Codec | Bodycam without skip | Bodycam with skip |
