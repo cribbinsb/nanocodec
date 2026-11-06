@@ -361,17 +361,6 @@ impl CodecBackend for H264Backend {
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let (choice, pred) = match decision.mode {
             PredictionMode::IntraDc => self.choose_intra(source, recon, (col, row), &nb),
-            // The engine found a static block whose zero-vector residual is
-            // within the noise floor: no residual, no partition search.
-            PredictionMode::Inter(mv) if decision.skip_residual => {
-                let reference = reference.expect("inter blocks need a reference picture");
-                let mvs = [mv; 4];
-                let choice = MbChoice::Inter {
-                    partition: MbPartition::P16x16,
-                    mvs,
-                };
-                (choice, predict_inter(&self.dsp, reference, x, y, &mvs))
-            }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 self.choose_inter(source, reference, (x, y), mv, sub_vectors, &nb)
@@ -394,9 +383,6 @@ impl CodecBackend for H264Backend {
                     chroma: [false; 2],
                 },
             ),
-            MbChoice::Inter { .. } if decision.skip_residual => {
-                Residual::empty(ResidualKind::Inter)
-            }
             MbChoice::Inter { .. } => {
                 let zero =
                     inter_residual_proven_zero(&self.dsp, source, &pred, x, y, &self.quantizers);

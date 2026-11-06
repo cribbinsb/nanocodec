@@ -119,7 +119,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let lambda = self.backend.lambda();
 
         // A static node is never split: splitting only spends partition and
-        // mode bits on blocks that will all be skipped (`decision::static_skip`).
+        // mode bits on blocks whose residual quantises to zero anyway.
         let leaf = may_be_leaf.then(|| {
             let (distortion, stats) = self.distortion(&node);
             (

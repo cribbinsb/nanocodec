@@ -13,7 +13,7 @@ use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{ConfigError, EncoderConfig};
-use crate::decision::{choose_inter_mode, static_skip};
+use crate::decision::choose_inter_mode;
 use crate::mv::Mv;
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
@@ -294,23 +294,8 @@ impl<B: CodecBackend> Encoder<B> {
             }
             return;
         }
-        let (mode, skip_residual, reference) = match inter {
-            None => (PredictionMode::IntraDc, false, None),
-            Some(frame)
-                if frame.pre.is_some_and(|pre| {
-                    static_skip(
-                        &self.dsp,
-                        &self.backend,
-                        pre,
-                        &node,
-                        source,
-                        &self.reference,
-                        planned,
-                    )
-                }) =>
-            {
-                (PredictionMode::Inter(Mv::ZERO), true, Some(&self.reference))
-            }
+        let (mode, reference) = match inter {
+            None => (PredictionMode::IntraDc, None),
             Some(frame) => {
                 let search_mv = search_vector(frame.motion, &node);
                 let choice = choose_inter_mode(
@@ -328,15 +313,12 @@ impl<B: CodecBackend> Encoder<B> {
                     let count = sub_block_vectors(frame.motion, &node, &mut vectors);
                     self.backend.sub_block_motion(&node, &vectors[..count]);
                 }
-                (choice.mode, false, Some(&self.reference))
+                (choice.mode, Some(&self.reference))
             }
         };
         self.backend.encode_block(
             &node,
-            &BlockDecision {
-                mode,
-                skip_residual,
-            },
+            &BlockDecision { mode },
             source,
             reference,
             &mut self.recon,
