@@ -105,6 +105,14 @@ pub trait CodecBackend {
         false
     }
 
+    /// Whole-sample residual variance per sample below which the engine
+    /// does not refine a vector to sub-sample precision (the refinement then
+    /// rarely pays for its search cost). 0 refines every block that is not
+    /// predicted exactly. See `decision::refine_subpel` for measurements.
+    fn subpel_skip_variance(&self) -> f32 {
+        0.0
+    }
+
     /// Lagrange multiplier at the frame's quantiser: squared-error units per
     /// bit, used to trade prediction error against signalling cost when the
     /// engine ranks modes.

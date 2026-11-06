@@ -31,10 +31,6 @@ use crate::partition_plan::LeafStats;
 /// the equivalent per-block gate here. Provisional: to be tuned on the
 /// training clips.
 const INTRA_GATE_VARIANCE_PER_SAMPLE: f32 = 64.0;
-/// Sub-sample refinement is skipped when the whole-sample residual variance
-/// is already below this per sample (SVT `md_subpel_search` level 8 early
-/// exit, `var < 10 · area`).
-const SUBPEL_SKIP_VARIANCE_PER_SAMPLE: f32 = 10.0;
 /// A sub-sample step is taken only if it costs less than the current best
 /// divided by this (SVT's `bias_fp = 110`: moving off a position must win
 /// by 10%).
@@ -124,7 +120,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
     let area = (block.size() * block.size()) as f32;
-    let (inter_cost, inter_distortion, inter_mv) = refine_subpel(best, area, &mut cost_of);
+    let (inter_cost, inter_distortion, inter_mv) =
+        refine_subpel(best, backend.subpel_skip_variance() * area, &mut cost_of);
 
     if inter_distortion > INTRA_GATE_VARIANCE_PER_SAMPLE * area {
         let intra_distortion = source_variance(source, block) as f32;
@@ -146,13 +143,23 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 /// neighbours, then the four quarter-sample neighbours of the best, each
 /// move having to win by [`SUBPEL_MOVE_BIAS`]. `cost` gives (cost,
 /// distortion) of a vector. Returns the best `(cost, distortion, vector)`.
+///
+/// Starts with distortion below `skip_below` are not refined (the backend's
+/// [`CodecBackend::subpel_skip_variance`] times the block area). SVT's
+/// level-8 exit (`var < 10 · area`) for every codec blocked all refinement
+/// on clean, well-predicted content (`bodycam_airport` at 46–50 dB): AV1 coded
+/// only whole-sample vectors where SVT uses quarter-sample ones. Removing it
+/// (quick clips, PSNR-YUV BD): AV1 bodycam vs svtav1-m12 about +690% → +280%,
+/// low-light −5 points; HEVC −1.1 points overall; H.264 unchanged at
+/// −8.4% vs openh264 but +6 M instructions/frame on crowd, so H.264 keeps
+/// the exit. AV1 +10 M instructions/frame on crowd.
 fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
-    area: f32,
+    skip_below: f32,
     mut cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
-    if start_distortion < SUBPEL_SKIP_VARIANCE_PER_SAMPLE * area {
+    if start_distortion < skip_below {
         return best;
     }
     for step in SUBPEL_STEPS {

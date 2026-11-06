@@ -304,6 +304,12 @@ impl CodecBackend for H264Backend {
         true
     }
 
+    /// SVT's level-8 exit: refining below 10 per sample gains H.264 nothing
+    /// measurable on the quick clips and costs 6 M instructions/frame.
+    fn subpel_skip_variance(&self) -> f32 {
+        10.0
+    }
+
     fn lambda(&self) -> f32 {
         LAMBDA_SCALE * 2f32.powf((f32::from(self.qp) - 12.0) / 3.0)
     }
