@@ -86,6 +86,20 @@ tools/  eval/  docs/
   only needs to handle our own subset; WebCodecs is an optional extra.
 - Codecs: H.264, HEVC and AV1 only. EVC was considered and rejected.
 
+## Working in parallel (multiple agents)
+
+- **Each agent works in its own git worktree** (e.g.
+  `~/nanocodec-data/worktrees/<name>`), rebased on the branch. Never run
+  `git checkout`, `restore`, `reset` or `stash` on another tree's files, and
+  never edit or `git add` in the shared checkout's index.
+- **Each agent builds into its own target directory** and points the
+  harness at it (`NC_NANOCODEC_BIN`), so it never measures another agent's
+  build.
+- **Load:** one heavy job per agent at a time (≤ 8 workers, `cargo -j8`);
+  check `uptime` first and wait while the load is above 24.
+- **Timing runs only on a quiet machine;** otherwise report callgrind
+  instruction counts.
+
 ## Testing
 
 - **Bounded disk usage (hard rule).** Never fill the disk.
