@@ -131,6 +131,21 @@ pub(crate) trait I16Lanes: Copy {
     fn clamp_u8(self) -> Self;
     /// Store `clamp(lane, 0, 255)` into the first `LANES` bytes of `dst`.
     fn store_u8_sat(self, dst: &mut [u8]);
+    /// `a[i]·wa + b[i]·wb` over the first `LANES` bytes of `a` and `b`, for
+    /// unsigned weights with `wa + wb <= 128` (so no lane exceeds 32640 and
+    /// the result is exact in 16 bits). x86 computes it with one
+    /// `pmaddubsw` on the interleaved bytes, NEON with a widening
+    /// multiply-accumulate; the default is the plain widened form.
+    #[allow(
+        clippy::inline_always,
+        reason = "lane operations must inline into the kernels"
+    )]
+    #[inline(always)]
+    fn mul_add_u8_pair(a: &[u8], b: &[u8], wa: u8, wb: u8) -> Self {
+        Self::load_u8(a)
+            .mul(Self::splat(i16::from(wa)))
+            .add(Self::load_u8(b).mul(Self::splat(i16::from(wb))))
+    }
     /// Lane-wise signed minimum.
     fn min(self, other: Self) -> Self;
     /// Lane-wise signed maximum.

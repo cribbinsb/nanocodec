@@ -14,7 +14,7 @@
 
 #![allow(clippy::inline_always)]
 
-use super::{H264_TAPS, TAP_CENTRE, TAPS, av1_filter, halved};
+use super::{TAP_CENTRE, TAPS, av1_filter, halved};
 use crate::simd::I16Lanes;
 
 /// AV1 prediction of a `w`x`h` block from its window (module contract).
@@ -259,7 +259,7 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
         let mut sums: [V; 6] = [V::splat(0); 6];
         let mut samples: [V; 6] = [V::splat(0); 6];
         for t in 0..6 {
-            sums[t] = filter_row::<V>(&src[t * src_stride..], c0, &H264_TAPS);
+            sums[t] = six_tap_row::<V>(&src[t * src_stride..], c0);
             if vertical_dx.is_some() {
                 samples[t] = sample_row::<V>(src, src_stride, t, col);
             }
@@ -277,7 +277,7 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
             value.store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
             if r + 1 < h {
                 sums.copy_within(1..6, 0);
-                sums[5] = filter_row::<V>(&src[(r + 6) * src_stride..], c0, &H264_TAPS);
+                sums[5] = six_tap_row::<V>(&src[(r + 6) * src_stride..], c0);
                 if vertical_dx.is_some() {
                     samples.copy_within(1..6, 0);
                     samples[5] = sample_row::<V>(src, src_stride, r + 6, col);
@@ -285,6 +285,42 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
             }
         }
     }
+}
+
+/// H.264's six-tap `[1, -5, 20, 20, -5, 1]` filter, unrounded, of six
+/// vectors, using the filter's symmetry: `(x0 + x5) - 5·(x1 + x4) +
+/// 20·(x2 + x3)` (spec eq. 8-241). Three adds and two multiplies instead of
+/// six multiplies and five adds; the integer result is identical, and no
+/// intermediate leaves the 16-bit range for 8-bit samples (|sum| < 2^14).
+#[inline(always)]
+fn six_tap<V: I16Lanes>(x: [V; 6]) -> V {
+    let outer = x[0].add(x[5]);
+    let inner = x[1].add(x[4]);
+    let centre = x[2].add(x[3]);
+    outer
+        .sub(inner.mul(V::splat(5)))
+        .add(centre.mul(V::splat(20)))
+}
+
+/// The six-tap sum of `V::LANES` outputs from column `c0` of a row.
+#[inline(always)]
+fn six_tap_row<V: I16Lanes>(row: &[u8], c0: usize) -> V {
+    let row = &row[c0..c0 + V::LANES + 5];
+    six_tap([
+        V::load_u8(&row[0..]),
+        V::load_u8(&row[1..]),
+        V::load_u8(&row[2..]),
+        V::load_u8(&row[3..]),
+        V::load_u8(&row[4..]),
+        V::load_u8(&row[5..]),
+    ])
+}
+
+/// `(sum + 16) >> 5` without the clip: for values stored straight to bytes,
+/// whose saturating store performs `Clip1` itself.
+#[inline(always)]
+fn half_unclipped<V: I16Lanes>(sum: V) -> V {
+    sum.add(V::splat(16)).sra(5)
 }
 
 /// `V::LANES` samples of row `r` from column `col`.
@@ -296,11 +332,7 @@ fn sample_row<V: I16Lanes>(src: &[u8], stride: usize, r: usize, col: usize) -> V
 /// The vertical half sample (rounded, clipped) of six rows of samples.
 #[inline(always)]
 fn vertical_half<V: I16Lanes>(rows: &[V; 6]) -> V {
-    let mut sum = V::splat(0);
-    for (row, &tap) in rows.iter().zip(&H264_TAPS) {
-        sum = sum.add(row.mul(V::splat(tap)));
-    }
-    half(sum)
+    half(six_tap(*rows))
 }
 
 /// H.264 luma at a full-sample position: a copy of the window's centre.
@@ -335,11 +367,11 @@ fn h264_luma_horizontal<V: I16Lanes>(
         let row = &src[(r + 2) * src_stride..(r + 2) * src_stride + w + 5];
         let out = &mut dst[r * dst_stride..r * dst_stride + w];
         for c0 in (0..w).step_by(V::LANES) {
-            let b = half(filter_row::<V>(row, c0, &H264_TAPS));
+            let sum = six_tap_row::<V>(row, c0);
             let value = match frac_x {
-                1 => avg(V::load_u8(&row[c0 + 2..]), b),
-                3 => avg(V::load_u8(&row[c0 + 3..]), b),
-                _ => b,
+                1 => avg(V::load_u8(&row[c0 + 2..]), half(sum)),
+                3 => avg(V::load_u8(&row[c0 + 3..]), half(sum)),
+                _ => half_unclipped(sum),
             };
             value.store_u8_sat(&mut out[c0..]);
         }
@@ -366,15 +398,11 @@ fn h264_luma_vertical<V: I16Lanes>(
             *row = sample_row::<V>(src, src_stride, t, col);
         }
         for r in 0..h {
-            let mut sum = V::splat(0);
-            for (row, &tap) in rows.iter().zip(&H264_TAPS) {
-                sum = sum.add(row.mul(V::splat(tap)));
-            }
-            let half_v = half(sum);
+            let sum = six_tap(rows);
             let value = match frac_y {
-                1 => avg(rows[2], half_v),
-                3 => avg(rows[3], half_v),
-                _ => half_v,
+                1 => avg(rows[2], half(sum)),
+                3 => avg(rows[3], half(sum)),
+                _ => half_unclipped(sum),
             };
             value.store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
             if r + 1 < h {
@@ -400,20 +428,15 @@ fn half<V: I16Lanes>(sum: V) -> V {
 /// Centre sample `j` from six unrounded horizontal sums, top to bottom.
 #[inline(always)]
 fn centre<V: I16Lanes>(sums: &[V; 6]) -> V {
-    let mut acc = V::acc_zero();
-    for t in (0..6).step_by(2) {
-        acc = V::acc_mul_add2(acc, sums[t], H264_TAPS[t], sums[t + 1], H264_TAPS[t + 1]);
-    }
+    // Symmetric form, as in `six_tap`. The pair sums stay inside 16 bits
+    // (each horizontal sum is in [-2550, 10710], so a pair is in
+    // [-5100, 21420]); the weighted total needs 32 bits.
+    let outer = sums[0].add(sums[5]);
+    let inner = sums[1].add(sums[4]);
+    let middle = sums[2].add(sums[3]);
+    let acc = V::acc_mul_add2(V::acc_zero(), outer, 1, inner, -5);
+    let acc = V::acc_mul_add2(acc, middle, 20, V::splat(0), 0);
     V::acc_round_shift_narrow(acc, 512, 10).clamp_u8()
-}
-
-/// `(8 - dx)·A + dx·B` over `V::LANES` samples of `row` (`V::LANES + 1`
-/// samples long).
-#[inline(always)]
-fn chroma_horizontal<V: I16Lanes>(row: &[u8], wx0: V, wx1: V) -> V {
-    V::load_u8(&row[..V::LANES])
-        .mul(wx0)
-        .add(V::load_u8(&row[1..]).mul(wx1))
 }
 
 /// H.264 chroma prediction: bilinear at eighth-sample offsets.
@@ -433,20 +456,21 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
     frac_y: usize,
 ) {
     // Separable form of the standard's 2-D weights (eq. 8-266): a
-    // horizontal pass `(8 - dx)·A + dx·B` per row (at most 2040), then
-    // `((8 - dy)·top + dy·bottom + 32) >> 6` between consecutive rows. The
-    // products distribute exactly, so the result is identical, and each
-    // source row is filtered once instead of twice. Rows are sliced once per
-    // vector, so the loads need no further checks.
-    let (dx, dy) = (frac_x as i16, frac_y as i16);
-    let (wx0, wx1) = (V::splat(8 - dx), V::splat(dx));
-    let (wy0, wy1) = (V::splat(8 - dy), V::splat(dy));
+    // horizontal pass `(8 - dx)·A + dx·B` per row (at most 2040, one
+    // byte-pair multiply-add), then `((8 - dy)·top + dy·bottom + 32) >> 6`
+    // between consecutive rows. The products distribute exactly, so the
+    // result is identical, and each source row is filtered once instead of
+    // twice.
+    let (dx, dy) = (frac_x as u8, frac_y as u8);
+    let (wy0, wy1) = (V::splat(8 - i16::from(dy)), V::splat(i16::from(dy)));
     let span = V::LANES + 1;
     for c0 in (0..w).step_by(V::LANES) {
-        let mut top = chroma_horizontal(&src[c0..c0 + span], wx0, wx1);
+        let first = &src[c0..c0 + span];
+        let mut top = V::mul_add_u8_pair(first, &first[1..], 8 - dx, dx);
         for r in 0..h {
             let start = (r + 1) * src_stride + c0;
-            let bottom = chroma_horizontal(&src[start..start + span], wx0, wx1);
+            let row = &src[start..start + span];
+            let bottom = V::mul_add_u8_pair(row, &row[1..], 8 - dx, dx);
             top.mul(wy0)
                 .add(bottom.mul(wy1))
                 .add(V::splat(32))
