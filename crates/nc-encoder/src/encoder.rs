@@ -98,7 +98,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         config
             .params
-            .validate(&engine_specs())
+            .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);

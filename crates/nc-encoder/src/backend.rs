@@ -72,6 +72,11 @@ pub struct BlockDecision {
 
 /// A codec as seen by the engine.
 pub trait CodecBackend {
+    /// The backend's own tunable parameters (declared with
+    /// [`param_group!`](crate::param_group), read from `config.params` in
+    /// [`CodecBackend::new`]). Validated by the engine together with its own.
+    const PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
+
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.
     ///

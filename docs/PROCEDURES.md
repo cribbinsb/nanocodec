@@ -78,6 +78,37 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   - the same on the Jetson with `--core 3` from its repo copy, with `NC_DATA_ROOT=/home/mark/nanocodec-data`;
   - quiet machine only.
 
+## Tunable parameters and tuning
+
+- **Every heuristic threshold or multiplier is a registered parameter**, not a
+  bare constant. Declare it in a `param_group!` in
+  `crates/nc-encoder/src/params.rs` (engine), with name, default (the
+  hand-tuned value), range and a one-line "what raising it trades". Read it
+  once per encoder into the typed struct, never per call. Defaults must keep
+  output byte-identical when a constant is migrated.
+- **List them:** `nanocodec params`.
+- **Set them:** `--preset NAME` (built-in files in `presets/`), then
+  `--params FILE` (`name = value` lines), then `--param name=value`; later
+  settings win.
+- **Tune them** with `eval/nceval/tune.py` (Optuna multi-objective TPE):
+
+  ```sh
+  cd eval
+  python3 -m nceval.tune search --codec hevc --binary BIN --params a,b,c --trials 100 --workers 8
+  python3 -m nceval.tune front --study NAME
+  python3 -m nceval.tune write-presets --codec hevc --study NAME --trials 41:fast,77:better
+  python3 -m nceval.tune validate --codec hevc --binary BIN --preset-files presets/hevc-fast.toml
+  ```
+
+- **Held-out rule (strict):**
+  - search on the TRAIN proxy only;
+  - choose presets from the Pareto front;
+  - report their full-length VAL BD-rate beside the train number;
+  - TEST stays sealed (coordinator runs it at milestones).
+  - VAL is slightly contaminated (bodycam_airport is in the quick suite).
+- Studies and anchors live in `~/nanocodec-data/tuning/`, and resume where
+  they stopped. Details and results: `docs/handoff/tuning.md`.
+
 ## Kernels
 
 - **Every SIMD kernel has a scalar reference.** `cargo run --release -p nc-checkasm` checks bit-exactness; `-- --bench` gives timings.

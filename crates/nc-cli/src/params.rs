@@ -11,7 +11,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use nc_encoder::{ParamOverrides, engine_specs};
+use nc_av1::Av1Backend;
+use nc_encoder::{CodecBackend, ParamOverrides, engine_specs};
+use nc_h264::H264Backend;
+use nc_hevc::HevcBackend;
 
 /// Built-in presets: name and parameter-file text.
 const PRESETS: &[(&str, &str)] = &[("default", include_str!("../../../presets/default.toml"))];
@@ -44,7 +47,15 @@ pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
 /// `nanocodec params`: every parameter with its default, range and doc.
 pub fn listing() -> String {
     let mut out = String::from("# name  default  [min, max]  what raising it trades\n");
-    for spec in engine_specs().into_iter().flatten() {
+    let backends = [
+        Av1Backend::PARAM_SPECS,
+        HevcBackend::PARAM_SPECS,
+        H264Backend::PARAM_SPECS,
+    ];
+    let groups = engine_specs()
+        .into_iter()
+        .chain(backends.into_iter().flatten().copied());
+    for spec in groups.flatten() {
         let _ = writeln!(
             out,
             "{}  {}  [{}, {}]  {}",

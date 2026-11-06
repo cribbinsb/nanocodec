@@ -11,7 +11,8 @@
 //! - [`ParamOverrides`] holds the values a user (CLI, preset file, tuner)
 //!   changed; everything else keeps its default, and the defaults are the
 //!   values the encoder was tuned with by hand;
-//! - [`engine_specs`] (plus a backend's own [`CodecBackend::PARAM_SPECS`])
+//! - [`engine_specs`] (plus a backend's own [`CodecBackend::PARAM_SPECS`],
+//!   declared with the same exported macro)
 //!   lists every parameter with its default, range and what it trades, for
 //!   `nanocodec params` and the tuner (`eval/nceval/tune.py`).
 //!
@@ -141,6 +142,7 @@ impl ParamOverrides {
 /// Declare a group of tunable parameters: a struct of `f32` fields, its
 /// [`ParamSpec`]s (`SPECS`, named `prefix.field`) and a constructor that
 /// reads overrides. Each field is `name: default, [min, max], "doc"`.
+#[macro_export]
 macro_rules! param_group {
     (
         $(#[$meta:meta])*
