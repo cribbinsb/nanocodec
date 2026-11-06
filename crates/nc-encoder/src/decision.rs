@@ -18,11 +18,12 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
-use nc_dsp::{BlockSize, Dsp, SUBPEL_VARIANCE_POSITIONS};
+use nc_dsp::{BlockSize, Dsp, SUBPEL_VARIANCE_POSITIONS, Variance};
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::partition::Block;
+use crate::partition_plan::LeafStats;
 
 /// Residual variance per luma sample above which DC intra is also tried.
 /// SVT skips intra in P frames unless motion search did badly
@@ -89,13 +90,18 @@ pub(crate) fn static_skip<B: CodecBackend>(
     block: &Block,
     source: &Picture,
     reference: &Picture,
+    planned: Option<&LeafStats>,
 ) -> bool {
     if !is_static(pre, block) {
         return false;
     }
     let area = (block.size() * block.size()) as f32;
     let floor = backend.lambda() * STATIC_SKIP_VARIANCE_PER_LAMBDA * area;
-    (residual_variance(dsp, source, reference, block, Mv::ZERO) as f32) <= floor
+    let zero = planned.map_or_else(
+        || residual_stats(dsp, source, reference, block, Mv::ZERO),
+        |p| p.zero,
+    );
+    (n_variance(zero, block) as f32) <= floor
 }
 
 /// The engine's choice for one block on an inter frame.
@@ -108,7 +114,10 @@ pub(crate) struct Choice {
 /// vectors the codec signals cheaply and the whole-sample motion search
 /// result by residual variance + λ · bits, refine only the winner to
 /// quarter samples, and fall back to DC intra when even that predicts badly.
-/// `candidates` is scratch space reused across blocks.
+/// `candidates` is scratch space reused across blocks. `planned` holds the
+/// residual statistics the partition planner already measured for this
+/// block (at `search_mv` and the zero vector), if any.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
@@ -116,6 +125,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     source: &Picture,
     reference: &Picture,
     search_mv: Mv,
+    planned: Option<&LeafStats>,
     candidates: &mut Vec<Mv>,
 ) -> Choice {
     candidates.clear();
@@ -123,8 +133,15 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     backend.mv_candidates(block, candidates);
     candidates.push(search_mv);
     let lambda = backend.lambda();
+    // The planner already measured the block at the search vector and at
+    // zero; every other vector is measured here.
     let cost_of = |backend: &B, mv: Mv| -> (f32, f32) {
-        let distortion = residual_variance(dsp, source, reference, block, mv) as f32;
+        let stats = match planned {
+            Some(p) if mv == search_mv => p.search,
+            Some(p) if mv == Mv::ZERO => p.zero,
+            _ => residual_stats(dsp, source, reference, block, mv),
+        };
+        let distortion = n_variance(stats, block) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
         (cost, distortion)
     };
@@ -191,19 +208,25 @@ fn refine_subpel(
     best
 }
 
-/// `n · variance` (sum of squared residuals minus the squared residual sum
-/// over the area) of the luma residual of `block` predicted from
-/// `reference` at `mv`. Sub-sample positions use libaom's bilinear
-/// sub-pixel variance (SVT's `svf`). Reference samples outside the picture
-/// repeat its edge: reconstructions carry extended borders, and vectors
-/// that reach past them use a clamped copy of the reference window.
-pub(crate) fn residual_variance(
+/// `n · variance` of residual statistics over `block`: the sum of squared
+/// residuals minus the squared residual sum over the area.
+pub(crate) fn n_variance(stats: Variance, block: &Block) -> u64 {
+    u64::from(stats.n_variance((block.size() * block.size()) as u32))
+}
+
+/// Sum and sum of squares of the luma residual of `block` predicted from
+/// `reference` at `mv`; [`n_variance`] of them is the mean-removed
+/// distortion mode decision ranks by. Sub-sample positions use libaom's
+/// bilinear sub-pixel variance (SVT's `svf`). Reference samples outside the
+/// picture repeat its edge: reconstructions carry extended borders, and
+/// vectors that reach past them use a clamped copy of the reference window.
+pub(crate) fn residual_stats(
     dsp: &Dsp,
     source: &Picture,
     reference: &Picture,
     block: &Block,
     mv: Mv,
-) -> u64 {
+) -> Variance {
     let n = block.size();
     let size = BlockSize::new(n, n).expect("square engine block size");
     let src = source
@@ -229,13 +252,12 @@ pub(crate) fn residual_variance(
             dsp.sub_pixel_variance(size, window, fx, fy, &src)
         }
     };
-    let result = if let Some(window) = plane.region(x0, y0, span, span) {
+    if let Some(window) = plane.region(x0, y0, span, span) {
         variance(&window)
     } else {
         let gathered = clamped_window(plane, x0, y0, span);
         variance(&PlaneView::new(&gathered, span, span, span).expect("window covers its samples"))
-    };
-    u64::from(result.n_variance((n * n) as u32))
+    }
 }
 
 /// A `span`x`span` copy of `plane` at (`x0`, `y0`) with coordinates clamped
@@ -272,6 +294,13 @@ fn source_variance(source: &Picture, block: &Block) -> u64 {
 mod tests {
     use super::*;
 
+    fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
+        n_variance(
+            residual_stats(&Dsp::new(), source, reference, block, mv),
+            block,
+        )
+    }
+
     fn picture_with(f: impl Fn(usize, usize) -> u8) -> Picture {
         let mut p = Picture::new(32, 32, 0).unwrap();
         let mut y = p.plane_mut(PlaneIndex::Y).view_mut();
@@ -294,16 +323,10 @@ mod tests {
             log2_size: 3,
         };
         assert_eq!(
-            residual_variance(
-                &Dsp::new(),
-                &source,
-                &reference,
-                &block,
-                Mv::from_full_pel(3, 2)
-            ),
+            residual_variance(&source, &reference, &block, Mv::from_full_pel(3, 2)),
             0
         );
-        assert!(residual_variance(&Dsp::new(), &source, &reference, &block, Mv::ZERO) > 0);
+        assert!(residual_variance(&source, &reference, &block, Mv::ZERO) > 0);
     }
 
     #[test]
@@ -315,13 +338,7 @@ mod tests {
             log2_size: 3,
         };
         assert_eq!(
-            residual_variance(
-                &Dsp::new(),
-                &flat,
-                &flat,
-                &block,
-                Mv::from_full_pel(-40, -40)
-            ),
+            residual_variance(&flat, &flat, &block, Mv::from_full_pel(-40, -40)),
             0
         );
     }

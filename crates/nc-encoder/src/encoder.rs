@@ -273,7 +273,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let children = match plan {
             Some(Partition::Split(children)) => Some(Some(children)),
-            Some(Partition::Leaf) => None,
+            Some(Partition::Leaf(_)) => None,
             None => should_split(
                 &node,
                 self.config.block_log2,
@@ -284,6 +284,10 @@ impl<B: CodecBackend> Encoder<B> {
             .then_some(None),
         };
         self.backend.write_partition(&node, children.is_some());
+        let planned = match plan {
+            Some(Partition::Leaf(stats)) => stats.as_ref(),
+            _ => None,
+        };
         if let Some(child_plans) = children {
             for (i, child) in node.quadrants().into_iter().enumerate() {
                 self.code_node(child, child_plans.map(|c| &c[i]), source, inter);
@@ -301,6 +305,7 @@ impl<B: CodecBackend> Encoder<B> {
                         &node,
                         source,
                         &self.reference,
+                        planned,
                     )
                 }) =>
             {
@@ -315,6 +320,7 @@ impl<B: CodecBackend> Encoder<B> {
                     source,
                     &self.reference,
                     search_mv,
+                    planned,
                     &mut self.mv_candidates,
                 );
                 if node.log2_size > SUB_BLOCK_LOG2 {

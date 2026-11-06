@@ -28,10 +28,10 @@
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::Picture;
-use nc_dsp::Dsp;
+use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
-use crate::decision::{is_static, residual_variance};
+use crate::decision::{is_static, n_variance, residual_stats};
 use crate::encoder::search_vector;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -64,10 +64,20 @@ const SVT_QP_MAX: f32 = 63.0;
 /// The chosen partition of a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Partition {
-    /// Code the node as one block.
-    Leaf,
+    /// Code the node as one block, with the residual statistics measured
+    /// for it while planning (`None` for blocks the planner did not cost).
+    Leaf(Option<LeafStats>),
     /// Split into four quadrants (raster order).
     Split(Box<[Partition; 4]>),
+}
+
+/// Residual statistics of a planned leaf at its whole-sample search vector
+/// and at the zero vector, reused by mode decision instead of measured
+/// again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeafStats {
+    pub search: Variance,
+    pub zero: Variance,
 }
 
 /// Everything the planner needs for one frame.
@@ -110,42 +120,53 @@ impl<B: CodecBackend> Planner<'_, B> {
 
         // A static node is never split: splitting only spends partition and
         // mode bits on blocks that will all be skipped (`decision::static_skip`).
-        if may_be_leaf && self.pre.is_some_and(|pre| is_static(pre, &node)) {
-            return (
-                self.distortion(&node) + lambda * self.backend.partition_bits(&node, false),
-                Partition::Leaf,
-            );
+        let leaf = may_be_leaf.then(|| {
+            let (distortion, stats) = self.distortion(&node);
+            (
+                distortion + lambda * self.backend.partition_bits(&node, false),
+                stats,
+            )
+        });
+        if (leaf.is_some() && self.pre.is_some_and(|pre| is_static(pre, &node))) || !can_split {
+            return leaf.map_or((0.0, Partition::Leaf(None)), |(cost, stats)| {
+                (cost, Partition::Leaf(Some(stats)))
+            });
         }
-        let leaf_cost = may_be_leaf
-            .then(|| self.distortion(&node) + lambda * self.backend.partition_bits(&node, false));
-        if !can_split {
-            return (leaf_cost.unwrap_or(0.0), Partition::Leaf);
-        }
+        let leaf_cost = leaf.map(|(cost, _)| cost);
         let mut split_cost = lambda * SPLIT_RATE_FACTOR * self.backend.partition_bits(&node, true);
         let children = node.quadrants().map(|child| {
             if child.x >= self.width || child.y >= self.height {
                 // Outside the frame: no syntax, no cost.
-                return Partition::Leaf;
+                return Partition::Leaf(None);
             }
             let (cost, plan) = self.plan_node(child, limits);
             split_cost += cost;
             plan
         });
         match leaf_cost {
-            Some(leaf) if limits.bias * leaf <= 1000.0 * split_cost => (leaf, Partition::Leaf),
+            Some(cost) if limits.bias * cost <= 1000.0 * split_cost => {
+                (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)))
+            }
             _ => (split_cost, Partition::Split(Box::new(children))),
         }
     }
 
-    /// Capped prediction variance of `node` at its best whole-sample vector.
-    fn distortion(&self, node: &Block) -> f32 {
+    /// Capped prediction variance of `node` at its best whole-sample vector,
+    /// and the residual statistics it was computed from.
+    fn distortion(&self, node: &Block) -> (f32, LeafStats) {
         let area = (node.size() * node.size()) as f32;
         let cap = self.backend.lambda() * DISTORTION_CAP_PER_LAMBDA * area;
-        [search_vector(self.motion, node), Mv::ZERO]
+        let measure = |mv| residual_stats(self.dsp, self.source, self.reference, node, mv);
+        let stats = LeafStats {
+            search: measure(search_vector(self.motion, node)),
+            zero: measure(Mv::ZERO),
+        };
+        let distortion = [stats.search, stats.zero]
             .iter()
-            .map(|&mv| residual_variance(self.dsp, self.source, self.reference, node, mv) as f32)
+            .map(|&s| n_variance(s, node) as f32)
             .fold(f32::MAX, f32::min)
-            .min(cap)
+            .min(cap);
+        (distortion, stats)
     }
 
     fn limits(&self, sb: &Block) -> Limits {
