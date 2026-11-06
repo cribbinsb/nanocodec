@@ -23,8 +23,8 @@ use crate::deblock::deblock_picture;
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
     IntraModes, MbQuantizers, Prediction, ProvenZero, Residual, ResidualKind,
-    choose_inter_transform, inter_residual_proven_zero, intra_4x4_residual, predict_inter,
-    predict_intra, reconstruct_macroblock, transform_macroblock, write_prediction,
+    inter_residual_proven_zero, intra_4x4_residual, predict_inter, predict_intra,
+    reconstruct_macroblock, transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mvpred::{predict_mv, skip_mv};
@@ -416,10 +416,17 @@ impl CodecBackend for H264Backend {
                 if zero.all() {
                     residual.reset(ResidualKind::Inter);
                 } else {
+                    // Coded inter luma always uses the 8x8 transform: on the
+                    // quick clips choosing per macroblock by 4x4- vs
+                    // 8x8-Hadamard SATD gave -8.0% BD-rate against
+                    // openh264-baseline and always-8x8 -8.1% (always-4x4
+                    // +1.6%), so the two SATDs (about 5M instructions per
+                    // 720p frame) buy nothing. Proven-zero luma is coded
+                    // empty (the 4x4 kind, no levels).
                     let kind = if zero.luma {
                         ResidualKind::Inter
                     } else {
-                        choose_inter_transform(&self.dsp, source, &pred, x, y)
+                        ResidualKind::Inter8x8
                     };
                     transform_macroblock(
                         &self.dsp,

@@ -234,33 +234,6 @@ pub fn inter_residual_proven_zero(
     ProvenZero { luma, chroma }
 }
 
-/// Choose the luma transform of an inter macroblock: the 8x8 transform when
-/// the residual's 8x8-Hadamard cost is no higher than its 4x4-Hadamard
-/// cost. Hadamard energy compaction tracks that of the matching integer
-/// transform, so the cheaper SATD predicts the cheaper residual (the x264
-/// heuristic: smooth residual favours 8x8, detailed residual 4x4).
-pub fn choose_inter_transform(
-    dsp: &Dsp,
-    source: &Picture,
-    pred: &Prediction,
-    x: usize,
-    y: usize,
-) -> ResidualKind {
-    let src = source
-        .plane(PlaneIndex::Y)
-        .region(x as isize, y as isize, MB, MB)
-        .expect("macroblock inside the picture");
-    let pred = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the macroblock");
-    let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
-    let satd_8x8 = dsp.satd(size_16, &src, &pred);
-    let satd_4x4 = dsp.satd_4x4_tiles(size_16, &src, &pred);
-    if satd_8x8 <= satd_4x4 {
-        ResidualKind::Inter8x8
-    } else {
-        ResidualKind::Inter
-    }
-}
-
 /// How the residual is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResidualKind {
