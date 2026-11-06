@@ -169,6 +169,7 @@ class Sweep:
         self.db.clear_curve(encoder.name, cfg.structure_tag, clip.name, frames, self.platform)
         passed = all([self._measure_point(encoder, clip, cfg, q, frames, work, fingerprint)
                       for q in quantizers])
+        _remove_reconstructions(work, keep_failures=not passed)
         print(f"done {encoder.name}/{cfg.structure_tag}/{clip.name}: {len(quantizers)} points"
               + ("" if passed else " (CONFORMANCE FAILURES)"), flush=True)
         return "measured" if passed else "failed"
@@ -208,7 +209,8 @@ class Sweep:
         # The frame count is part of the name: a shorter encode (a rate probe,
         # an earlier --max-frames run) must never be mistaken for this one.
         bitstream = work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
-        if not bitstream.is_file():
+        recon_missing = encoder.verify_recon() and not _recon_path(bitstream).is_file()
+        if not bitstream.is_file() or recon_missing:
             # Encode to a temporary name and rename on success, so an
             # interrupted run never leaves a truncated stream in the cache.
             partial = bitstream.with_name("partial-" + bitstream.name)
@@ -249,6 +251,17 @@ class Sweep:
                                f"expected {frames}")
         self.db.store(record, measured.summary, frame_info, measured.per_frame)
         return True
+
+
+def _remove_reconstructions(work: Path, keep_failures: bool) -> None:
+    """Delete encoder reconstructions of a finished curve (each is a full
+    raw clip, hundreds of MB; the bitstreams are kept and can be re-encoded
+    with --recon). Rate-probe reconstructions always go; a curve with a
+    conformance failure keeps its full-length ones for debugging."""
+    for recon in work.rglob("*.recon.yuv"):
+        if keep_failures and recon.parent == work:
+            continue
+        recon.unlink()
 
 
 def _recon_path(bitstream: Path) -> Path:
