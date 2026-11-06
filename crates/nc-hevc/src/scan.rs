@@ -1,9 +1,10 @@
-//! Coefficient scan orders (HEVC §6.5.3, §7.3.8.11).
+//! Coefficient scan orders (HEVC §6.5.3–§6.5.5, §7.3.8.11).
 //!
-//! Intra DC blocks always use the up-right diagonal scan (`scanIdx` 0): a
-//! transform block is split into 4x4 sub-blocks visited in diagonal order,
-//! and each sub-block's coefficients are visited in the same 4x4 diagonal
-//! order.
+//! A transform block is split into 4x4 sub-blocks; the sub-blocks, and the
+//! coefficients inside each, are visited in the same order: up-right
+//! diagonal (`scanIdx` 0), horizontal (1) or vertical (2). The horizontal
+//! and vertical scans are used only by 4x4 and 8x8 intra blocks whose mode
+//! is near vertical or near horizontal (§7.4.9.11).
 
 use crate::transform::{MAX_LOG2, MIN_LOG2};
 
@@ -32,11 +33,56 @@ pub fn up_right_diagonal(size: usize) -> Vec<(usize, usize)> {
     order
 }
 
+/// `scanIdx` (§7.4.9.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanKind {
+    /// Up-right diagonal (`scanIdx` 0).
+    #[default]
+    Diagonal,
+    /// Row by row (`scanIdx` 1).
+    Horizontal,
+    /// Column by column (`scanIdx` 2).
+    Vertical,
+}
+
+impl ScanKind {
+    /// The scan of an intra transform block of side `2^log2` predicted with
+    /// mode `mode` (§7.4.9.11; 4:2:0, so for chroma only 4x4 blocks).
+    #[must_use]
+    pub fn for_intra(mode: u8, log2: u8, luma: bool) -> Self {
+        let mode_dependent = if luma {
+            log2 == 2 || log2 == 3
+        } else {
+            log2 == 2
+        };
+        match mode {
+            6..=14 if mode_dependent => Self::Vertical,
+            22..=30 if mode_dependent => Self::Horizontal,
+            _ => Self::Diagonal,
+        }
+    }
+}
+
+/// Positions of a `size`-square array in the order of `kind`.
+fn traverse(kind: ScanKind, size: usize) -> Vec<(usize, usize)> {
+    match kind {
+        ScanKind::Diagonal => up_right_diagonal(size),
+        ScanKind::Horizontal => (0..size)
+            .flat_map(|y| (0..size).map(move |x| (x, y)))
+            .collect(),
+        ScanKind::Vertical => (0..size)
+            .flat_map(|x| (0..size).map(move |y| (x, y)))
+            .collect(),
+    }
+}
+
 /// Scan order of one transform size.
 #[derive(Debug, Clone)]
 pub struct Scan {
     /// log2 of the transform side.
     pub log2: u8,
+    /// The scan order.
+    pub kind: ScanKind,
     /// Sub-block positions `(xS, yS)` in scan order.
     pub sub_blocks: Vec<(usize, usize)>,
     /// Raster index (`y * size + x`) of each coefficient, in scan order:
@@ -45,12 +91,12 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// The diagonal scan of a `2^log2`-square transform block.
+    /// The `kind` scan of a `2^log2`-square transform block.
     #[must_use]
-    pub fn diagonal(log2: u8) -> Self {
+    pub fn new(log2: u8, kind: ScanKind) -> Self {
         let size = 1usize << log2;
-        let sub_blocks = up_right_diagonal(size >> SUB_BLOCK_LOG2);
-        let in_block = up_right_diagonal(1 << SUB_BLOCK_LOG2);
+        let sub_blocks = traverse(kind, size >> SUB_BLOCK_LOG2);
+        let in_block = traverse(kind, 1 << SUB_BLOCK_LOG2);
         let positions = sub_blocks
             .iter()
             .flat_map(|&(xs, ys)| {
@@ -61,27 +107,36 @@ impl Scan {
             .collect();
         Self {
             log2,
+            kind,
             sub_blocks,
             positions,
         }
     }
 }
 
-/// Diagonal scans of every transform size, indexed by `log2 - MIN_LOG2`.
+/// Every scan of every transform size, indexed by `log2 - MIN_LOG2` and
+/// scan kind.
 #[derive(Debug, Clone)]
-pub struct Scans(Vec<Scan>);
+pub struct Scans(Vec<[Scan; 3]>);
 
 impl Scans {
     /// Build all scans once per encoder.
     #[must_use]
     pub fn new() -> Self {
-        Self((MIN_LOG2..=MAX_LOG2).map(Scan::diagonal).collect())
+        Self(
+            (MIN_LOG2..=MAX_LOG2)
+                .map(|log2| {
+                    [ScanKind::Diagonal, ScanKind::Horizontal, ScanKind::Vertical]
+                        .map(|kind| Scan::new(log2, kind))
+                })
+                .collect(),
+        )
     }
 
-    /// The scan of a `2^log2` transform.
+    /// The `kind` scan of a `2^log2` transform.
     #[must_use]
-    pub fn get(&self, log2: u8) -> &Scan {
-        &self.0[usize::from(log2 - MIN_LOG2)]
+    pub fn get(&self, log2: u8, kind: ScanKind) -> &Scan {
+        &self.0[usize::from(log2 - MIN_LOG2)][kind as usize]
     }
 }
 
@@ -109,10 +164,22 @@ mod tests {
     #[test]
     fn block_scan_visits_every_coefficient_once() {
         for log2 in MIN_LOG2..=MAX_LOG2 {
-            let scan = Scan::diagonal(log2);
-            let mut seen = scan.positions.clone();
-            seen.sort_unstable();
-            assert_eq!(seen, (0..1usize << (2 * log2)).collect::<Vec<_>>());
+            for kind in [ScanKind::Diagonal, ScanKind::Horizontal, ScanKind::Vertical] {
+                let scan = Scan::new(log2, kind);
+                let mut seen = scan.positions.clone();
+                seen.sort_unstable();
+                assert_eq!(seen, (0..1usize << (2 * log2)).collect::<Vec<_>>());
+            }
         }
+    }
+
+    #[test]
+    fn eight_by_eight_horizontal_visits_sub_blocks_row_by_row() {
+        // §6.5.4: sub-blocks (0,0) (1,0) (0,1) (1,1), each row by row.
+        let scan = Scan::new(3, ScanKind::Horizontal);
+        assert_eq!(scan.sub_blocks, vec![(0, 0), (1, 0), (0, 1), (1, 1)]);
+        assert_eq!(&scan.positions[..5], &[0, 1, 2, 3, 8]);
+        let scan = Scan::new(3, ScanKind::Vertical);
+        assert_eq!(&scan.positions[..5], &[0, 8, 16, 24, 1]);
     }
 }

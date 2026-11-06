@@ -12,11 +12,17 @@ use crate::headers::{LOG2_CTB, LOG2_MIN_CB};
 /// log2 of the minimum transform block (4x4), the unit of the z-scan order.
 const LOG2_MIN_TB: usize = 2;
 
+/// `v` with its bits spread to the even bit positions (bit `i` → bit `2i`),
+/// for the 4-bit block coordinates inside a 64x64 CTB.
+const SPREAD_BITS: [usize; 16] = [0, 1, 4, 5, 16, 17, 20, 21, 64, 65, 68, 69, 80, 81, 84, 85];
+
 /// What is known about one 8x8 cell of the current picture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cell {
     /// The CU covering the cell is intra coded.
     pub intra: bool,
+    /// Luma intra prediction mode of an intra CU (for `MPM` derivation).
+    pub intra_mode: u8,
     /// The CU covering the cell is skipped (`cu_skip_flag`).
     pub skip: bool,
     /// Motion vector of the (single) prediction unit, inter CUs only.
@@ -123,11 +129,7 @@ impl Grid {
         let ctb = (y >> LOG2_CTB) * self.ctb_cols + (x >> LOG2_CTB);
         let mask = (1 << (LOG2_CTB as usize - LOG2_MIN_TB)) - 1;
         let (bx, by) = ((x >> LOG2_MIN_TB) & mask, (y >> LOG2_MIN_TB) & mask);
-        let mut morton = 0;
-        for bit in 0..(LOG2_CTB as usize - LOG2_MIN_TB) {
-            morton |= ((bx >> bit) & 1) << (2 * bit);
-            morton |= ((by >> bit) & 1) << (2 * bit + 1);
-        }
+        let morton = SPREAD_BITS[bx] | (SPREAD_BITS[by] << 1);
         (ctb << (2 * (LOG2_CTB as usize - LOG2_MIN_TB))) | morton
     }
 }

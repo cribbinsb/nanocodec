@@ -18,32 +18,42 @@ use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Grid;
 use crate::headers::{LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, SIGN_DATA_HIDING};
 use crate::mvpred::MAX_MERGE_CANDIDATES;
+use crate::predict::ModeCode;
 use crate::residual::write_residual;
 use crate::sao::{self, PictureSao};
-use crate::scan::Scans;
+use crate::scan::{ScanKind, Scans};
 
-/// `mpm_idx` truncated-rice binarisation of 1 (cMax 2): bins "10". With
-/// every neighbour DC, inter or unavailable (all of which count as DC), the
-/// candidate list is {Planar, DC, Angular 26} (HEVC §8.4.2), so DC is entry 1.
-const MPM_IDX_DC_BINS: (u32, u32) = (0b10, 2);
+/// Bits of `rem_intra_luma_pred_mode` (fixed length, bypass).
+const REM_INTRA_MODE_BITS: u32 = 5;
 /// `intra_chroma_pred_mode` 4 (DM: chroma follows luma) is the single bin 0.
 const CHROMA_PRED_MODE_DM_BIN: bool = false;
 /// Exp-Golomb order of `abs_mvd_minus2` (§9.3.3.x, EG1).
 pub const MVD_EG_ORDER: u32 = 1;
 
 /// One plane's quantised residual for a transform block.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct PlaneResidual {
     /// log2 of the transform side.
     pub log2: u8,
-    /// Levels, row-major (empty when not coded).
-    pub levels: Vec<i32>,
+    /// Coefficient scan order (`scanIdx`).
+    pub scan: ScanKind,
+    /// Start of the block's row-major levels in the picture's level store
+    /// (`side²` entries; meaningful only when coded).
+    pub levels: usize,
     /// Any level is non-zero (`cbf`).
     pub coded: bool,
 }
 
+impl PlaneResidual {
+    /// The block's levels in `store`.
+    #[must_use]
+    pub fn levels<'a>(&self, store: &'a [i32]) -> &'a [i32] {
+        &store[self.levels..self.levels + (1 << (2 * self.log2))]
+    }
+}
+
 /// The three residual blocks of one transform unit.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TransformUnit {
     /// Luma position of the unit.
     pub x: usize,
@@ -70,8 +80,11 @@ impl TransformUnit {
 /// How a CU is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CuKind {
-    /// Intra DC.
-    Intra,
+    /// Intra, with the luma mode coded as `code`; chroma follows luma.
+    Intra {
+        /// The luma mode against the candidate list.
+        code: ModeCode,
+    },
     /// `cu_skip_flag`: merge candidate `merge_idx`, no residual.
     Skip {
         /// Merge candidate index.
@@ -93,6 +106,30 @@ pub enum CuKind {
     },
 }
 
+/// Most transform units in a CU: a 64x64 CU holds four 32x32 units.
+pub const MAX_TUS: usize = 4;
+
+/// The transform units of one CU, in coding order (no heap allocation).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TransformUnits {
+    units: [TransformUnit; MAX_TUS],
+    len: usize,
+}
+
+impl TransformUnits {
+    /// Append a unit.
+    pub fn push(&mut self, tu: TransformUnit) {
+        self.units[self.len] = tu;
+        self.len += 1;
+    }
+
+    /// The units.
+    #[must_use]
+    pub fn as_slice(&self) -> &[TransformUnit] {
+        &self.units[..self.len]
+    }
+}
+
 /// One recorded CU.
 #[derive(Debug)]
 pub struct CuRecord {
@@ -101,10 +138,14 @@ pub struct CuRecord {
     /// Its coding mode.
     pub kind: CuKind,
     /// Its transform units in coding order.
-    pub tus: Vec<TransformUnit>,
+    pub tus: TransformUnits,
 }
 
 /// One element of the slice data, in coding order.
+// The CU variant carries its transform units inline; the item list is reused
+// from picture to picture, so the wasted space of the small variants costs
+// no allocation, while boxing the CU would allocate once per CU.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Item {
     /// Start of the CTU with top-left luma sample `(x, y)`.
@@ -130,12 +171,14 @@ pub enum Item {
 #[must_use]
 pub fn write_slice_data(
     items: &[Item],
+    levels: &[i32],
     slice: SliceKind,
     qp: i32,
     grid: &Grid,
     scans: &Scans,
     sao: Option<&PictureSao>,
 ) -> BitWriter {
+    let tables = Tables { scans, levels };
     let mut w = CabacWriter::new();
     // Contexts are initialised at the start of every slice (§9.3.2.2).
     let mut ctx = Contexts::for_slice(slice, qp);
@@ -158,7 +201,7 @@ pub fn write_slice_data(
                     w.encode_bin(&mut ctx.split_cu_flag[ctx_inc], *split);
                 }
             }
-            Item::Cu(cu) => write_cu(&mut w, &mut ctx, grid, scans, slice, cu),
+            Item::Cu(cu) => write_cu(&mut w, &mut ctx, grid, &tables, slice, cu),
         }
     }
     // end_of_slice_segment_flag = 1, then rbsp_slice_segment_trailing_bits().
@@ -199,11 +242,18 @@ fn skip_ctx_inc(grid: &Grid, block: &Block) -> usize {
 }
 
 /// `coding_unit()` (§7.3.8.5) with a single 2Nx2N prediction unit.
+/// Read-only data the residual writer needs.
+struct Tables<'a> {
+    scans: &'a Scans,
+    /// The picture's level store.
+    levels: &'a [i32],
+}
+
 fn write_cu(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
     grid: &Grid,
-    scans: &Scans,
+    tables: &Tables<'_>,
     slice: SliceKind,
     cu: &CuRecord,
 ) {
@@ -214,17 +264,30 @@ fn write_cu(
     }
     match cu.kind {
         CuKind::Skip { merge_idx } => write_merge_idx(w, ctx, merge_idx),
-        CuKind::Intra => {
+        CuKind::Intra { code } => {
             if slice == SliceKind::Predicted {
                 w.encode_bin(&mut ctx.pred_mode_flag, true); // MODE_INTRA
             }
             if block.log2_size == LOG2_MIN_CB as u8 {
                 w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
             }
-            w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, true);
-            w.encode_bypass(MPM_IDX_DC_BINS.0, MPM_IDX_DC_BINS.1);
+            match code {
+                ModeCode::Mpm(idx) => {
+                    w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, true);
+                    // mpm_idx: truncated rice, cMax 2, bypass bins.
+                    match idx {
+                        0 => w.encode_bypass(0, 1),
+                        1 => w.encode_bypass(0b10, 2),
+                        _ => w.encode_bypass(0b11, 2),
+                    }
+                }
+                ModeCode::Rem(rem) => {
+                    w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, false);
+                    w.encode_bypass(u32::from(rem), REM_INTRA_MODE_BITS);
+                }
+            }
             w.encode_bin(&mut ctx.intra_chroma_pred_mode, CHROMA_PRED_MODE_DM_BIN);
-            write_transform_tree(w, ctx, scans, block, &cu.tus, true);
+            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), true);
         }
         CuKind::Merge { merge_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -232,7 +295,7 @@ fn write_cu(
             w.encode_bin(&mut ctx.merge_flag, true);
             write_merge_idx(w, ctx, merge_idx);
             // rqt_root_cbf is inferred 1 for a merged 2Nx2N CU.
-            write_transform_tree(w, ctx, scans, block, &cu.tus, false);
+            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), false);
         }
         CuKind::Amvp { mv, pred, mvp_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -240,10 +303,10 @@ fn write_cu(
             w.encode_bin(&mut ctx.merge_flag, false);
             write_mvd(w, ctx, mv, pred);
             w.encode_bin(&mut ctx.mvp_flag, mvp_idx == 1);
-            let residual = cu.tus.iter().any(TransformUnit::coded);
+            let residual = cu.tus.as_slice().iter().any(TransformUnit::coded);
             w.encode_bin(&mut ctx.rqt_root_cbf, residual);
             if residual {
-                write_transform_tree(w, ctx, scans, block, &cu.tus, false);
+                write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), false);
             }
         }
     }
@@ -255,7 +318,7 @@ fn write_cu(
 fn write_transform_tree(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
-    scans: &Scans,
+    tables: &Tables<'_>,
     block: &Block,
     tus: &[TransformUnit],
     intra: bool,
@@ -271,7 +334,7 @@ fn write_transform_tree(
         } else {
             debug_assert!(tu.luma.coded);
         }
-        write_tu_residuals(w, ctx, scans, tu);
+        write_tu_residuals(w, ctx, tables, tu);
         return;
     }
     debug_assert_eq!(block.log2_size, LOG2_MAX_TB as u8 + 1);
@@ -288,19 +351,24 @@ fn write_transform_tree(
         }
         // At trafoDepth 1, cbf_luma is always present (ctxInc 0).
         w.encode_bin(&mut ctx.cbf_luma[0], tu.luma.coded);
-        write_tu_residuals(w, ctx, scans, tu);
+        write_tu_residuals(w, ctx, tables, tu);
     }
 }
 
 /// `transform_unit()` residuals in Y, Cb, Cr order (§7.3.8.10).
-fn write_tu_residuals(w: &mut CabacWriter, ctx: &mut Contexts, scans: &Scans, tu: &TransformUnit) {
+fn write_tu_residuals(
+    w: &mut CabacWriter,
+    ctx: &mut Contexts,
+    tables: &Tables<'_>,
+    tu: &TransformUnit,
+) {
     for (residual, luma) in [(&tu.luma, true), (&tu.cb, false), (&tu.cr, false)] {
         if residual.coded {
             write_residual(
                 w,
                 ctx,
-                scans.get(residual.log2),
-                &residual.levels,
+                tables.scans.get(residual.log2, residual.scan),
+                residual.levels(tables.levels),
                 luma,
                 SIGN_DATA_HIDING,
             );

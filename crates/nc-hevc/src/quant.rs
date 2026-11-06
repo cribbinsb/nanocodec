@@ -166,6 +166,7 @@ pub fn dequantize(levels: &[i32], qp: i32, log2: u8, out: &mut [i32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan::ScanKind;
 
     #[test]
     fn chroma_qp_follows_table_8_10() {
@@ -192,7 +193,7 @@ mod tests {
 
     #[test]
     fn hidden_signs_get_the_right_parity() {
-        let scan = Scan::diagonal(3);
+        let scan = Scan::new(3, ScanKind::Diagonal);
         let mut seed = 0x0bad_5eed_1234_5678u64;
         for _ in 0..200 {
             let coeffs: Vec<i32> = (0..64)

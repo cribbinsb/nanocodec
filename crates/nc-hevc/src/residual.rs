@@ -1,6 +1,6 @@
 //! `residual_coding()` (HEVC §7.3.8.11) and its context selection
-//! (HEVC §9.3.4.2.4–9.3.4.2.7), for the up-right diagonal scan with
-//! transform skip and sign data hiding disabled.
+//! (HEVC §9.3.4.2.4–9.3.4.2.7), for all three scan orders, without
+//! transform skip.
 //!
 //! The structure follows kvazaar's `kvz_encode_coeff_nxn_generic` and
 //! `kvz_encode_last_significant_xy` (BSD-3-Clause, see `THIRD_PARTY.md`).
@@ -10,7 +10,7 @@ use crate::contexts::{
     CODED_SUB_BLOCK_CHROMA_OFFSET, Contexts, GREATER1_CHROMA_OFFSET, GREATER2_CHROMA_OFFSET,
     LAST_CHROMA_OFFSET, SIG_CHROMA_OFFSET,
 };
-use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan};
+use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan, ScanKind};
 
 /// A sub-block hides a sign when its last and first non-zero levels are
 /// more than this many scan positions apart (`sbhThreshold`, §7.3.8.11).
@@ -76,7 +76,7 @@ pub fn write_residual(
             .expect("a coded sub-block has a non-zero level");
     let last_sub_block = last_scan_pos / SUB_BLOCK_COEFFS;
     let last_pos = scan.positions[last_scan_pos];
-    write_last_position(w, ctx, last_pos % size, last_pos / size, log2, luma);
+    write_last_position(w, ctx, scan, last_pos, luma);
 
     // `lastGreater1Ctx` carried between sub-blocks (HEVC §9.3.4.2.6).
     let mut greater1_state = 1usize;
@@ -124,7 +124,7 @@ pub fn write_residual(
                 // significant if nothing else in it was (HEVC §7.4.9.11).
                 let inferred = scan_pos as usize == first && i > 0 && count == 0;
                 if !inferred {
-                    let sig_ctx = sig_ctx_inc(pattern, p % size, p / size, log2, luma);
+                    let sig_ctx = sig_ctx_inc(pattern, p % size, p / size, log2, luma, scan.kind);
                     let base = if luma { 0 } else { SIG_CHROMA_OFFSET };
                     w.encode_bin(&mut ctx.sig_coeff_flag[base + sig_ctx], level != 0);
                 }
@@ -254,11 +254,17 @@ fn write_remaining(w: &mut CabacWriter, value: u32, rice: u32) {
 fn write_last_position(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
-    x: usize,
-    y: usize,
-    log2: u8,
+    scan: &Scan,
+    last_pos: usize,
     luma: bool,
 ) {
+    let log2 = scan.log2;
+    let size = 1usize << log2;
+    // A vertical scan codes the last position with x and y swapped.
+    let (x, y) = match scan.kind {
+        ScanKind::Vertical => (last_pos / size, last_pos % size),
+        _ => (last_pos % size, last_pos / size),
+    };
     // ctxOffset / ctxShift of HEVC §9.3.4.2.3.
     let log2 = u32::from(log2);
     let (offset, shift) = if luma {
@@ -305,7 +311,14 @@ fn sig_pattern(coded: &[bool], side: usize, xs: usize, ys: usize) -> Option<usiz
 }
 
 /// `ctxInc` of `sig_coeff_flag` before the chroma offset (HEVC §9.3.4.2.5).
-fn sig_ctx_inc(pattern: Option<usize>, x: usize, y: usize, log2: u8, luma: bool) -> usize {
+fn sig_ctx_inc(
+    pattern: Option<usize>,
+    x: usize,
+    y: usize,
+    log2: u8,
+    luma: bool,
+    kind: ScanKind,
+) -> usize {
     if x + y == 0 {
         return 0;
     }
@@ -323,9 +336,10 @@ fn sig_ctx_inc(pattern: Option<usize>, x: usize, y: usize, log2: u8, luma: bool)
         2 => usize::from(xp <= 1) + usize::from(xp == 0),
         _ => 2,
     };
-    // Diagonal scan: 8x8 blocks use offset 9; larger ones 21 (luma) / 12.
+    // 8x8 blocks use offset 9 (diagonal scan) or 15; larger ones 21 (luma)
+    // or 12.
     let offset = if log2 == 3 {
-        9
+        if kind == ScanKind::Diagonal { 9 } else { 15 }
     } else if luma {
         21
     } else {

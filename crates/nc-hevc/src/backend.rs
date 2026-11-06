@@ -5,7 +5,7 @@
 //! `TRAIL_R` P slice predicted from the previous picture. Per CTU,
 //! `coding_quadtree()` (HEVC §7.3.8.4); per CU, `coding_unit()` (§7.3.8.5)
 //! with a single 2Nx2N prediction unit:
-//! - intra: `INTRA_DC`, chroma in DM mode;
+//! - intra: planar, DC or angular luma (SATD shortlist), chroma in DM mode;
 //! - inter: skip (merge, no residual), merge with residual, or AMVP with a
 //!   motion vector difference, one reference picture.
 //!
@@ -35,16 +35,19 @@ use crate::headers::{
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
-use crate::predict::predict_dc;
+use crate::predict::{self, ModeCode, Refs, most_probable};
 use crate::quant::{chroma_qp, hide_signs, largest_zero_coefficient};
 use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
-use crate::scan::Scans;
+use crate::scan::{ScanKind, Scans};
 use crate::syntax::{
-    CuKind, CuRecord, Item, MVD_EG_ORDER, PlaneResidual, TransformUnit, split_ctx_inc,
-    split_flag_present, write_slice_data,
+    CuKind, CuRecord, Item, MAX_TUS, MVD_EG_ORDER, PlaneResidual, TransformUnit, TransformUnits,
+    split_ctx_inc, split_flag_present, write_slice_data,
 };
 use crate::transform::{MAX_COEFFS, forward_bound};
 
+/// Side of the minimum (4x4) luma transform block: the unit of z-scan
+/// availability (§6.4.1).
+const MIN_TB_SIDE: usize = 4;
 /// Luma samples of the largest CU (the CTU).
 const CTU_SAMPLES: usize = 1 << (2 * LOG2_CTB);
 /// Largest leaf CU: the CTU.
@@ -125,6 +128,9 @@ pub struct HevcBackend {
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
     scratch: RefCell<Scratch>,
+    /// Levels of every coded transform block of the picture, appended in
+    /// coding order (cleared per picture, so no per-block allocation).
+    level_store: RefCell<Vec<i32>>,
 }
 
 /// Working buffers of [`HevcBackend::code_residual`].
@@ -194,6 +200,7 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
             ],
             scratch: RefCell::default(),
+            level_store: RefCell::default(),
         })
     }
 
@@ -280,6 +287,7 @@ impl CodecBackend for HevcBackend {
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.items.clear();
+        self.level_store.get_mut().clear();
         self.sao = None;
         // The previous picture (the only reference) is the collocated
         // picture of the next one.
@@ -335,6 +343,7 @@ impl CodecBackend for HevcBackend {
     fn end_frame(&mut self) -> Vec<u8> {
         let data = write_slice_data(
             &self.items,
+            self.level_store.get_mut(),
             self.slice,
             self.qp,
             &self.grid,
@@ -381,47 +390,139 @@ impl HevcBackend {
         }
     }
 
-    /// An intra DC CU: each transform unit is predicted from the
-    /// reconstruction so far, then coded.
-    fn encode_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
-        let tus: Vec<TransformUnit> = transform_units(block)
+    /// The luma modes of the left and above neighbours, as the candidate
+    /// list derivation sees them (§8.4.2): the above CU only within the
+    /// current CTB row, and only intra CUs.
+    fn most_probable_modes(&self, x: usize, y: usize) -> [u8; 3] {
+        let neighbour_mode = |cell: Option<&Cell>| cell.filter(|c| c.intra).map(|c| c.intra_mode);
+        let left = neighbour_mode(self.grid.available(x, y, x as isize - 1, y as isize));
+        let above = if y.is_multiple_of(1 << LOG2_CTB) {
+            None
+        } else {
+            neighbour_mode(self.grid.available(x, y, x as isize, y as isize - 1))
+        };
+        most_probable(left, above)
+    }
+
+    /// The reference samples of a transform block of `plane` at `(x, y)`
+    /// (plane coordinates), with availability in z-scan order (§6.4.1).
+    fn intra_refs(&self, recon: &Picture, plane: PlaneIndex, x: usize, y: usize, n: usize) -> Refs {
+        // Chroma positions map to luma at twice the coordinates (4:2:0).
+        let scale = usize::from(plane != PlaneIndex::Y);
+        let (lx, ly) = (x << scale, y << scale);
+        // Availability is per 4x4 luma block: 4 luma or 2 chroma samples.
+        let unit = MIN_TB_SIDE >> scale;
+        Refs::gather(recon.plane(plane), (x, y), n, unit, |xn, yn| {
+            self.grid
+                .available(lx, ly, (xn << scale) as isize, (yn << scale) as isize)
+                .is_some()
+        })
+    }
+
+    /// Choose the luma mode of an intra CU by SATD + √λ·(mode bits) on its
+    /// first transform block: planar, DC, every fourth angle and the
+    /// candidate list, then ±2 and ±1 around the best angle (a coarse-to-fine
+    /// search in the manner of kvazaar's rough intra search).
+    fn choose_intra_mode(
+        &self,
+        block: &Block,
+        source: &Picture,
+        recon: &Picture,
+        mpm: [u8; 3],
+    ) -> u8 {
+        let log2 = block.log2_size.min(LOG2_MAX_TB as u8);
+        let n = 1usize << log2;
+        let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
+        let size = BlockSize::new(n, n).expect("intra blocks are 8..32");
+        let src = source.plane(PlaneIndex::Y).view();
+        let src = src
+            .sub_view(block.x, block.y, n, n)
+            .expect("block inside the picture");
+        // Horizontal modes are predicted transposed; compare them against
+        // the transposed source (SATD is transpose invariant).
+        let mut src_t = [0u8; MAX_COEFFS];
+        for (row, out) in src_t[..n * n].chunks_exact_mut(n).enumerate() {
+            for (col, o) in out.iter_mut().enumerate() {
+                *o = src.row(col)[row];
+            }
+        }
+        let src_t = PlaneView::new(&src_t, n, n, n).expect("block buffer");
+        let sqrt_lambda = self.lambda().sqrt();
+        let mut pred = [0u8; MAX_COEFFS];
+        let mut tried = [false; predict::MODES as usize];
+        let mut cost = |mode: u8, best: &mut (f32, u8)| {
+            if std::mem::replace(&mut tried[usize::from(mode)], true) {
+                return;
+            }
+            let transposed = predict::predict_oriented(&refs, mode, true, &mut pred);
+            let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
+            let reference = if transposed { &src_t } else { &src };
+            let satd = self.dsp.satd(size, reference, &view) as f32;
+            let c = satd + sqrt_lambda * ModeCode::of(mode, mpm).bits();
+            if c < best.0 {
+                *best = (c, mode);
+            }
+        };
+        let mut best = (f32::MAX, predict::DC);
+        for mode in [predict::PLANAR, predict::DC]
             .into_iter()
-            .map(|(x, y, log2)| {
-                let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
-                    let (px, py, n) = plane_rect(plane, x, y, log2);
-                    let mut pred = [0u8; MAX_COEFFS];
-                    predict_dc(
-                        recon.plane(plane),
-                        px,
-                        py,
-                        n,
-                        plane == PlaneIndex::Y,
-                        &mut pred,
-                    );
-                    self.code_residual(plane, px, py, n, (&pred, n), source, recon, true)
-                });
-                TransformUnit {
-                    x,
-                    y,
-                    log2,
-                    luma,
-                    cb,
-                    cr,
+            .chain((2..predict::MODES).step_by(4))
+            .chain(mpm)
+        {
+            cost(mode, &mut best);
+        }
+        for step in [2, 1] {
+            let centre = best.1;
+            if centre >= 2 {
+                for mode in [centre.saturating_sub(step).max(2), (centre + step).min(34)] {
+                    cost(mode, &mut best);
                 }
-            })
-            .collect();
+            }
+        }
+        best.1
+    }
+
+    /// An intra CU: the luma mode is chosen once, then each transform unit
+    /// is predicted from the reconstruction so far (chroma follows luma,
+    /// DM) and coded.
+    fn encode_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
+        let mpm = self.most_probable_modes(block.x, block.y);
+        let mode = self.choose_intra_mode(block, source, recon, mpm);
+        let mut tus = TransformUnits::default();
+        for &(x, y, log2) in transform_units(block).as_slice() {
+            let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
+                let (px, py, n) = plane_rect(plane, x, y, log2);
+                let luma = plane == PlaneIndex::Y;
+                let refs = self.intra_refs(recon, plane, px, py, n);
+                let mut pred = [0u8; MAX_COEFFS];
+                predict::predict(&refs, mode, luma, &mut pred);
+                let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, luma);
+                self.code_residual(plane, px, py, n, (&pred, n), source, recon, true, scan)
+            });
+            tus.push(TransformUnit {
+                x,
+                y,
+                log2,
+                luma,
+                cb,
+                cr,
+            });
+        }
 
         self.record_cu(
             block,
             Cell {
                 intra: true,
+                intra_mode: mode,
                 ..Cell::default()
             },
-            &tus,
+            tus.as_slice(),
         );
         self.items.push(Item::Cu(CuRecord {
             block: *block,
-            kind: CuKind::Intra,
+            kind: CuKind::Intra {
+                code: ModeCode::of(mode, mpm),
+            },
             tus,
         }));
     }
@@ -440,28 +541,36 @@ impl HevcBackend {
             .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
             .unwrap_or_else(|| self.predictors(block));
         predict_cu(&self.dsp, block, mv, reference, &mut self.inter_pred);
-        let tus: Vec<TransformUnit> = transform_units(block)
-            .into_iter()
-            .map(|(x, y, log2)| {
-                let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
-                    let (px, py, size) = plane_rect(plane, x, y, log2);
-                    // The transform unit's part of the CU prediction.
-                    let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
-                    let start = (py - cu_y) * cu_n + px - cu_x;
-                    let pred = &self.inter_pred[plane as usize][start..];
-                    self.code_residual(plane, px, py, size, (pred, cu_n), source, recon, false)
-                });
-                TransformUnit {
-                    x,
-                    y,
-                    log2,
-                    luma,
-                    cb,
-                    cr,
-                }
-            })
-            .collect();
-        let residual = tus.iter().any(TransformUnit::coded);
+        let mut tus = TransformUnits::default();
+        for &(x, y, log2) in transform_units(block).as_slice() {
+            let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
+                let (px, py, size) = plane_rect(plane, x, y, log2);
+                // The transform unit's part of the CU prediction.
+                let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+                let start = (py - cu_y) * cu_n + px - cu_x;
+                let pred = &self.inter_pred[plane as usize][start..];
+                self.code_residual(
+                    plane,
+                    px,
+                    py,
+                    size,
+                    (pred, cu_n),
+                    source,
+                    recon,
+                    false,
+                    ScanKind::Diagonal,
+                )
+            });
+            tus.push(TransformUnit {
+                x,
+                y,
+                log2,
+                luma,
+                cb,
+                cr,
+            });
+        }
+        let residual = tus.as_slice().iter().any(TransformUnit::coded);
         let merge_idx = predictors.merge.iter().position(|&m| m == mv);
 
         let kind = match merge_idx {
@@ -484,7 +593,7 @@ impl HevcBackend {
             mv,
             ..Cell::default()
         };
-        self.record_cu(block, cell, &tus);
+        self.record_cu(block, cell, tus.as_slice());
         self.items.push(Item::Cu(CuRecord {
             block: *block,
             kind,
@@ -493,9 +602,9 @@ impl HevcBackend {
     }
 
     /// Transform, quantise and reconstruct one plane of a transform block
-    /// whose prediction is `pred` (samples, row stride). Scratch lives on the
-    /// stack; only a coded block's levels are kept (on the heap) for the
-    /// syntax writer.
+    /// whose prediction is `pred` (samples, row stride). Scratch is reused;
+    /// a coded block's levels are appended to the picture's level store for
+    /// the syntax writer.
     fn code_residual(
         &self,
         plane: PlaneIndex,
@@ -506,6 +615,7 @@ impl HevcBackend {
         source: &Picture,
         recon: &mut Picture,
         intra: bool,
+        scan: ScanKind,
     ) -> PlaneResidual {
         let log2 = n.trailing_zeros() as u8;
         let qp = if plane == PlaneIndex::Y {
@@ -525,7 +635,8 @@ impl HevcBackend {
         } = &mut *scratch;
         let size = BlockSize::new(n, n).expect("transform sizes 4..32");
         let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
-        let pred_block = PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
+        let pred_block =
+            PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
         self.dsp
             .residual(size, &src_block, &pred_block, &mut residual[..], n);
         let residual = &residual[..n * n];
@@ -550,7 +661,13 @@ impl HevcBackend {
         // Parity adjustment never zeroes or creates a coded block, so an
         // all-zero block (most transformed inter blocks) skips it.
         if coded && SIGN_DATA_HIDING {
-            hide_signs(&coeffs[..n * n], levels, self.scans.get(log2), qp, intra);
+            hide_signs(
+                &coeffs[..n * n],
+                levels,
+                self.scans.get(log2, scan),
+                qp,
+                intra,
+            );
         }
 
         let mut out = recon.plane_mut(plane).view_mut();
@@ -570,9 +687,18 @@ impl HevcBackend {
                 out.row_mut(y + row)[x..x + n].copy_from_slice(pred_row(row));
             }
         }
+        let start = if coded {
+            let mut store = self.level_store.borrow_mut();
+            let start = store.len();
+            store.extend_from_slice(levels);
+            start
+        } else {
+            0
+        };
         PlaneResidual {
             log2,
-            levels: if coded { levels.to_vec() } else { Vec::new() },
+            scan,
+            levels: start,
             coded,
         }
     }
@@ -593,15 +719,33 @@ impl HevcBackend {
 
 /// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
 /// (z) order.
-fn transform_units(block: &Block) -> Vec<(usize, usize, u8)> {
+fn transform_units(block: &Block) -> TuPositions {
+    let mut out = TuPositions::default();
     if block.log2_size <= LOG2_MAX_TB as u8 {
-        vec![(block.x, block.y, block.log2_size)]
+        out.push((block.x, block.y, block.log2_size));
     } else {
-        block
-            .quadrants()
-            .iter()
-            .map(|q| (q.x, q.y, q.log2_size))
-            .collect()
+        for q in block.quadrants() {
+            out.push((q.x, q.y, q.log2_size));
+        }
+    }
+    out
+}
+
+/// Positions of a CU's transform units (no heap allocation).
+#[derive(Debug, Default)]
+struct TuPositions {
+    positions: [(usize, usize, u8); MAX_TUS],
+    len: usize,
+}
+
+impl TuPositions {
+    fn push(&mut self, position: (usize, usize, u8)) {
+        self.positions[self.len] = position;
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[(usize, usize, u8)] {
+        &self.positions[..self.len]
     }
 }
 
