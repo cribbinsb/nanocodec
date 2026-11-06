@@ -62,10 +62,6 @@ const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// fixed-QP mode, `cqp_qindex_calc`: `q · (1 − 0.76)` for key frames), so the
 /// picture every following inter frame predicts from starts out good.
 const KEY_FRAME_STEP_SCALE: f64 = 0.24;
-/// The luma residual rate–distortion check only runs on blocks whose vector
-/// is within one luma sample in each direction (1/8-sample units); see
-/// `drop_unprofitable_luma_residual`.
-const RESIDUAL_RD_MAX_MV: i32 = 8;
 
 /// How an inter block's vector is signalled (AV1 `YMode` of inter blocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,9 +122,24 @@ pub struct Av1Backend {
     writer: SymbolWriter,
     dsp: Dsp,
     scratch: Scratch,
+    params: Av1Params,
+}
+
+nc_encoder::param_group! {
+    /// AV1 backend heuristics (`drop_unprofitable_luma_residual`).
+    pub struct Av1Params ("av1") {
+        residual_rd_max_mv: 8.0, [0.0, 64.0],
+            "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
+        skip_bias_pct: 60.0, [40.0, 100.0],
+            "biased skip on low-energy blocks: drop the residual if pct% of the skip distortion is below the coded RD cost (SVT lpd1_blk_skip_luma_rd); lower skips more",
+        skip_bias_energy: 0.0625, [0.0, 1.0],
+            "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
+    }
 }
 
 impl CodecBackend for Av1Backend {
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
+
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
             return Err(ConfigError::Quantizer {
@@ -164,6 +175,7 @@ impl CodecBackend for Av1Backend {
             writer: SymbolWriter::new(),
             dsp: Dsp::new(),
             scratch: Scratch::new(),
+            params: Av1Params::from_overrides(&config.params),
         })
     }
 
@@ -615,16 +627,21 @@ impl Av1Backend {
     /// Rate–distortion check of a coded inter luma residual: if its
     /// coefficients cost more (λ · bits, priced with the current CDFs) than
     /// the squared error they remove, they are not coded and the luma
-    /// reconstruction goes back to the prediction.
+    /// reconstruction goes back to the prediction. On blocks whose
+    /// prediction error is already tiny (below `skip_bias_energy` · λ per
+    /// sample) the test is biased towards skipping as SVT's
+    /// `lpd1_blk_skip_luma_rd` is: drop if `pct · D_skip < 100 · (D_coded +
+    /// λ·R)`. Coding such residuals often makes the picture *worse*: their
+    /// sub-unit mean corrections round to scattered ±1 samples.
     ///
-    /// Restricted to near-static blocks (vector within
-    /// [`RESIDUAL_RD_MAX_MV`]) and to luma. Measured on the quick clips, 10 s
-    /// intra period, PSNR-YUV BD-rate vs svtav1-m12, against the same build
-    /// without the check: static −36 points, bodycam −120, low-light 0,
-    /// dashcam +4, crowd +6. Without the vector limit dashcam lost 10 points;
-    /// with chroma included every clip got worse; λ × 2 hurt moving content
-    /// more (residuals dropped there degrade the references of later
-    /// frames, which a one-frame rate–distortion check does not see).
+    /// Restricted to near-static blocks (`residual_rd_max_mv`) and to luma.
+    /// Quick clips, 10 s IP, PSNR-YUV BD vs svtav1-m12 (fast check):
+    /// - the plain check: static −36 points, bodycam −120, low-light 0,
+    ///   dashcam +4, crowd +6 (without the vector limit dashcam lost 10
+    ///   points; with chroma included every clip got worse);
+    /// - the bias at 60% below λ/16: static −11, bodycam −15, crowd +3.7,
+    ///   dashcam +1.2, low-light −0.5 (mean −4.3). Unconditional 75% gave
+    ///   static −36 but low-light +29 and crowd +12.
     fn drop_unprofitable_luma_residual(
         &mut self,
         block: &Block,
@@ -635,7 +652,8 @@ impl Av1Backend {
         let Prediction::Inter { mv, .. } = prediction else {
             return;
         };
-        if luma.eob == 0 || mv.row.abs() > RESIDUAL_RD_MAX_MV || mv.col.abs() > RESIDUAL_RD_MAX_MV {
+        let max_mv = self.params.residual_rd_max_mv as i32;
+        if luma.eob == 0 || mv.row.abs() > max_mv || mv.col.abs() > max_mv {
             return;
         }
         let tx = luma.tx;
@@ -651,8 +669,16 @@ impl Av1Backend {
                     .cdfs
                     .coeff
                     .cost(tx, PlaneType::Luma, true, ctx, levels, 0);
-        let gain = luma.sse_predicted as f32 - luma.sse_coded as f32;
-        if gain < self.lambda() * coefficient_bits {
+        let lambda = self.lambda();
+        let area = (block.size() * block.size()) as f32;
+        let skip_distortion = luma.sse_predicted as f32;
+        let pct = if skip_distortion < self.params.skip_bias_energy * lambda * area {
+            self.params.skip_bias_pct
+        } else {
+            100.0
+        };
+        let coded_cost = luma.sse_coded as f32 + lambda * coefficient_bits;
+        if pct * skip_distortion < 100.0 * coded_cost {
             self.scratch.levels[0].fill(0);
             // The reconstruction holds prediction + residual: predict again.
             self.predict_plane(block, PlaneIndex::Y, prediction, recon);

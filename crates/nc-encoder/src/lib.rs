@@ -26,7 +26,8 @@ mod config;
 mod decision;
 mod encoder;
 mod mv;
-mod params;
+// Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
+pub mod params;
 mod partition;
 mod partition_plan;
 
