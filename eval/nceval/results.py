@@ -28,6 +28,9 @@ from pathlib import Path
 
 from .framestats import FrameInfo
 
+# How long a write waits for another process holding the database lock.
+DB_LOCK_TIMEOUT_SECONDS = 300
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS encodes (
     id INTEGER PRIMARY KEY,
@@ -127,7 +130,12 @@ class ResultsDb:
         # connection, and EVERY statement (reads too) goes through self.lock.
         # Unlocked concurrent reads on a shared sqlite3 connection return
         # garbled rows.
-        self.conn = sqlite3.connect(path, check_same_thread=False)
+        # Several sweeps (one per agent/codec) share this database file:
+        # wait for another process's write rather than failing with
+        # "database is locked", and use WAL so readers never block writers.
+        self.conn = sqlite3.connect(path, check_same_thread=False,
+                                    timeout=DB_LOCK_TIMEOUT_SECONDS)
+        self.conn.execute("PRAGMA journal_mode = WAL")
         self.lock = threading.Lock()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
