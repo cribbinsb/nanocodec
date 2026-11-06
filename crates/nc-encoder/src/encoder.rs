@@ -67,6 +67,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
+    /// Scratch list of candidate vectors, reused for every inter block.
+    mv_candidates: Vec<Mv>,
 }
 
 /// Buffers needed when the codec codes a padded picture.
@@ -140,6 +142,7 @@ impl<B: CodecBackend> Encoder<B> {
             analyzer,
             dsp: Dsp::new(),
             next_index: 0,
+            mv_candidates: Vec::with_capacity(8),
         })
     }
 
@@ -215,8 +218,11 @@ impl<B: CodecBackend> Encoder<B> {
                     log2_size: sb_log2,
                 };
                 // Inter frames choose their partition per superblock first
-                // (VLPD0); key frames code the configured fixed size.
-                let plan = inter.as_ref().map(|frame| {
+                // (VLPD0); key frames code the configured fixed size. A
+                // superblock that cannot be split (H.264 macroblocks) has
+                // nothing to plan.
+                let splittable = sb_log2 > self.backend.min_block_log2();
+                let plan = inter.as_ref().filter(|_| splittable).map(|frame| {
                     Planner {
                         dsp: &self.dsp,
                         backend: &self.backend,
@@ -309,7 +315,13 @@ impl<B: CodecBackend> Encoder<B> {
                     source,
                     &self.reference,
                     search_mv,
+                    &mut self.mv_candidates,
                 );
+                if node.log2_size > SUB_BLOCK_LOG2 {
+                    let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
+                    let count = sub_block_vectors(frame.motion, &node, &mut vectors);
+                    self.backend.sub_block_motion(&node, &vectors[..count]);
+                }
                 (choice.mode, false, Some(&self.reference))
             }
         };
@@ -324,6 +336,30 @@ impl<B: CodecBackend> Encoder<B> {
             &mut self.recon,
         );
     }
+}
+
+/// log2 of the sub-blocks whose search vectors
+/// [`CodecBackend::sub_block_motion`] reports (the analysis's 8x8 field).
+const SUB_BLOCK_LOG2: u8 = 3;
+/// Sub-blocks of the largest (64x64) block.
+const MAX_SUB_BLOCKS: usize = 64;
+
+/// The fine (8x8) search vectors of the sub-blocks of `block`, raster order,
+/// written to the front of `out`; returns how many. Zero where no search
+/// result exists.
+fn sub_block_vectors(motion: Option<&MotionAnalysis>, block: &Block, out: &mut [Mv]) -> usize {
+    let per_side = block.size() >> SUB_BLOCK_LOG2;
+    let (col0, row0) = (block.x >> SUB_BLOCK_LOG2, block.y >> SUB_BLOCK_LOG2);
+    for r in 0..per_side {
+        for c in 0..per_side {
+            out[r * per_side + c] = motion
+                .and_then(|m| m.fine.try_get((col0 + c) as isize, (row0 + r) as isize))
+                .map_or(Mv::ZERO, |b| {
+                    Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y))
+                });
+        }
+    }
+    per_side * per_side
 }
 
 /// Per-frame inputs to the inter-frame block decision.

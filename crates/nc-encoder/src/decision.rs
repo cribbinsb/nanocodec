@@ -104,8 +104,11 @@ pub(crate) struct Choice {
     pub mode: PredictionMode,
 }
 
-/// Choose the mode of `block`: the cheapest of the candidate vectors, or DC
-/// intra if every vector predicts badly and intra is cheaper.
+/// Choose the mode of an inter-frame block: rank the zero vector, the
+/// vectors the codec signals cheaply and the whole-sample motion search
+/// result by residual variance + λ · bits, refine only the winner to
+/// quarter samples, and fall back to DC intra when even that predicts badly.
+/// `candidates` is scratch space reused across blocks.
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
@@ -113,32 +116,35 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     source: &Picture,
     reference: &Picture,
     search_mv: Mv,
+    candidates: &mut Vec<Mv>,
 ) -> Choice {
-    let mut candidates = vec![Mv::ZERO];
-    backend.mv_candidates(block, &mut candidates);
+    candidates.clear();
+    candidates.push(Mv::ZERO);
+    backend.mv_candidates(block, candidates);
+    candidates.push(search_mv);
     let lambda = backend.lambda();
     let cost_of = |backend: &B, mv: Mv| -> (f32, f32) {
         let distortion = residual_variance(dsp, source, reference, block, mv) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
         (cost, distortion)
     };
-    let area = (block.size() * block.size()) as f32;
-    candidates.push(refine_subpel(search_mv, area, |mv| cost_of(backend, mv)));
 
     let mut best: Option<(f32, f32, Mv)> = None; // (cost, distortion, mv)
-    let mut seen: Vec<Mv> = Vec::with_capacity(candidates.len());
-    for mv in candidates {
-        if seen.contains(&mv) {
+    for (i, &mv) in candidates.iter().enumerate() {
+        if candidates[..i].contains(&mv) {
             continue;
         }
-        seen.push(mv);
         let (cost, distortion) = cost_of(backend, mv);
         if best.is_none_or(|(c, _, _)| cost < c) {
             best = Some((cost, distortion, mv));
         }
     }
+    let best = best.expect("the zero vector is always a candidate");
+    // Only the winner is refined: refining every candidate (or the search
+    // vector before ranking) costs up to 8 more evaluations each.
+    let area = (block.size() * block.size()) as f32;
     let (inter_cost, inter_distortion, inter_mv) =
-        best.expect("the zero vector is always a candidate");
+        refine_subpel(best, area, |mv| cost_of(backend, mv));
 
     if inter_distortion > INTRA_GATE_VARIANCE_PER_SAMPLE * area {
         let intra_distortion = source_variance(source, block) as f32;
@@ -156,26 +162,29 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 }
 
 /// SVT-AV1's fixed-stage sub-sample search (`md_subpel_search_fixed_stage`):
-/// from the whole-sample vector, try the four half-sample neighbours, then
-/// the four quarter-sample neighbours of the best, each move having to win
-/// by [`SUBPEL_MOVE_BIAS`]. `cost` gives (cost, distortion) of a vector.
-fn refine_subpel(start: Mv, area: f32, cost: impl Fn(Mv) -> (f32, f32)) -> Mv {
-    let (mut best_cost, distortion) = cost(start);
-    if distortion < SUBPEL_SKIP_VARIANCE_PER_SAMPLE * area {
-        return start;
+/// from the starting `(cost, distortion, vector)`, try the four half-sample
+/// neighbours, then the four quarter-sample neighbours of the best, each
+/// move having to win by [`SUBPEL_MOVE_BIAS`]. `cost` gives (cost,
+/// distortion) of a vector. Returns the best `(cost, distortion, vector)`.
+fn refine_subpel(
+    (start_cost, start_distortion, start): (f32, f32, Mv),
+    area: f32,
+    cost: impl Fn(Mv) -> (f32, f32),
+) -> (f32, f32, Mv) {
+    let mut best = (start_cost, start_distortion, start);
+    if start_distortion < SUBPEL_SKIP_VARIANCE_PER_SAMPLE * area {
+        return best;
     }
-    let mut best = start;
     for step in SUBPEL_STEPS {
-        let centre = best;
+        let centre = best.2;
         for (dx, dy) in CROSS {
             let mv = Mv {
                 x: centre.x + dx * step,
                 y: centre.y + dy * step,
             };
-            let (c, _) = cost(mv);
-            if c * SUBPEL_MOVE_BIAS < best_cost {
-                best_cost = c;
-                best = mv;
+            let (c, d) = cost(mv);
+            if c * SUBPEL_MOVE_BIAS < best.0 {
+                best = (c, d, mv);
             }
         }
     }

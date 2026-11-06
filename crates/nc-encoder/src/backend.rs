@@ -15,7 +15,8 @@
 //!     begin_superblock
 //!     partition walk (depth first, children in raster order):
 //!       write_partition for every node, then either recurse or:
-//!         (inter frames) mv_candidates, mode_bits for each candidate mode
+//!         (inter frames) mv_candidates, mode_bits for each candidate mode,
+//!                        sub_block_motion
 //!         encode_block
 //! loop_filter_frame
 //! end_frame
@@ -140,6 +141,18 @@ pub trait CodecBackend {
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         let _ = (node, split);
         0.0
+    }
+
+    /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an
+    /// inter `block` (at least 16x16), raster order within the block
+    /// (`(size / 8)²` entries; zero where the search has no result). Called
+    /// on inter frames right before [`CodecBackend::encode_block`] of that
+    /// block, whatever mode the engine chose. Codecs that can split a block's
+    /// motion finer than the engine's partition (H.264 16x8 / 8x16 / 8x8
+    /// macroblock partitions) use these as candidate vectors; the default
+    /// ignores them.
+    fn sub_block_motion(&mut self, block: &Block, vectors: &[Mv]) {
+        let _ = (block, vectors);
     }
 
     /// Estimated bits to signal `mode` for `block` (mode and vector syntax
