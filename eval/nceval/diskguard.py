@@ -1,7 +1,9 @@
 """Hard bounds on the harness's disk usage.
 
-The harness writes bitstreams and temporary YUVs under the data root. Two
-limits are enforced before every curve, and the sweep stops (rather than
+The harness writes bitstreams and temporary YUVs under the data root. Several
+sweeps run concurrently (one per agent, up to 14 workers each, each holding a
+few 300-frame YUVs in flight), so the budget allows for that transient peak
+while staying far below the disk's free space. Two limits are enforced before every curve, and the sweep stops (rather than
 filling the disk) when either is crossed:
 
   - the work directory may not exceed WORK_BUDGET_BYTES;
@@ -19,7 +21,7 @@ import shutil
 from pathlib import Path
 
 GIB = 1 << 30
-WORK_BUDGET_BYTES = 40 * GIB
+WORK_BUDGET_BYTES = 100 * GIB
 MIN_FREE_BYTES = 200 * GIB
 
 

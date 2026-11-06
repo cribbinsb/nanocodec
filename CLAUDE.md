@@ -89,7 +89,7 @@ tools/  eval/  docs/
 ## Testing
 
 - **Bounded disk usage (hard rule).** Never fill the disk.
-  - The eval harness enforces a 40 GiB budget on `~/nanocodec-data/work` and
+  - The eval harness enforces a 100 GiB budget on `~/nanocodec-data/work` and
     stops a sweep if fewer than 200 GiB are free (`eval/nceval/diskguard.py`).
   - Keep only bitstreams; delete decoded and reconstructed YUVs as soon as they
     have been checked.
