@@ -23,6 +23,22 @@ impl Av1Mv {
     pub const ZERO: Av1Mv = Av1Mv { row: 0, col: 0 };
 }
 
+/// How a coded block was predicted, as far as later contexts care.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BlockMode {
+    /// Intra (or not coded yet).
+    #[default]
+    Intra,
+    /// Inter, `NEARESTMV`.
+    Nearest,
+    /// Inter, `NEARMV`.
+    Near,
+    /// Inter, `GLOBALMV`.
+    Global,
+    /// Inter, `NEWMV`.
+    New,
+}
+
 /// State of one 4x4 cell.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ModeInfo {
@@ -31,16 +47,26 @@ pub struct ModeInfo {
     pub size_log2_mi: u8,
     /// The block's `skip` flag.
     pub skip: bool,
-    /// Inter (predicted from `LAST_FRAME`) rather than intra.
-    pub is_inter: bool,
+    /// Prediction mode.
+    pub mode: BlockMode,
     /// The block's vector (inter blocks only).
     pub mv: Av1Mv,
-    /// The block was coded with `NEWMV` (libaom `have_newmv_in_inter_mode`,
-    /// which feeds the reference-list mode contexts).
-    pub new_mv: bool,
 }
 
 impl ModeInfo {
+    /// Inter (predicted from `LAST_FRAME`) rather than intra.
+    #[must_use]
+    pub fn is_inter(&self) -> bool {
+        self.mode != BlockMode::Intra
+    }
+
+    /// Coded with `NEWMV` (libaom `have_newmv_in_inter_mode`, which feeds
+    /// the reference-list mode contexts).
+    #[must_use]
+    pub fn is_new_mv(&self) -> bool {
+        self.mode == BlockMode::New
+    }
+
     /// Side length of the covering block, in 4x4 units.
     #[must_use]
     pub fn size_mi(&self) -> usize {

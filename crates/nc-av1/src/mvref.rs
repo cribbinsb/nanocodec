@@ -13,6 +13,8 @@
 //! predictor `NEWMV` is coded against, and the contexts of the inter-mode
 //! symbols, so the encoder must build it exactly as a decoder does.
 
+#[cfg(test)]
+use crate::modeinfo::BlockMode;
 use crate::modeinfo::{Av1Mv, MI_LOG2, ModeInfo, ModeInfoGrid};
 
 /// Longest list kept (libaom `MAX_REF_MV_STACK_SIZE`).
@@ -303,7 +305,7 @@ impl Scan<'_> {
     /// Add one neighbour's vector with `weight` (libaom
     /// `add_ref_mv_candidate`). Returns 1 if it matched the reference.
     fn add(&mut self, cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
-        if !cand.is_inter {
+        if !cand.is_inter() {
             return 0;
         }
         let stack = &mut self.stack;
@@ -314,7 +316,7 @@ impl Scan<'_> {
             stack.weights[stack.count] = weight;
             stack.count += 1;
         }
-        if cand.new_mv && count_new {
+        if cand.is_new_mv() && count_new {
             self.newmv_count += 1;
         }
         1
@@ -412,7 +414,7 @@ fn extend_single(
     let span = |limit: usize, pos: i32| size.min(SB_MI).min(limit as i32 - pos);
     let mi_size = span(grid.mi_cols, mi_col).min(span(grid.mi_rows, mi_row));
     let push = |cand: ModeInfo, stack: &mut MvStack| {
-        if cand.is_inter && !stack.mvs[..stack.count].contains(&cand.mv) {
+        if cand.is_inter() && !stack.mvs[..stack.count].contains(&cand.mv) {
             stack.mvs[stack.count] = cand.mv;
             stack.weights[stack.count] = 2;
             stack.count += 1;
@@ -459,9 +461,12 @@ mod tests {
         ModeInfo {
             size_log2_mi,
             skip: false,
-            is_inter: true,
+            mode: if new_mv {
+                BlockMode::New
+            } else {
+                BlockMode::Nearest
+            },
             mv: Av1Mv { row, col },
-            new_mv,
         }
     }
 

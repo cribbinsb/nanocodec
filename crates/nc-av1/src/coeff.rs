@@ -113,6 +113,11 @@ fn luma_skip_context(top: u8, left: u8) -> usize {
 
 /// Scan order (coefficient index for each scan position). 64x64 transforms
 /// code their top-left 32x32 with the 32x32 scan and contexts.
+#[must_use]
+pub fn coefficient_scan(tx: TxSize) -> &'static [u16] {
+    scan(tx)
+}
+
 fn scan(tx: TxSize) -> &'static [u16] {
     match tx {
         TxSize::Tx4x4 => &DEFAULT_SCAN_4X4,

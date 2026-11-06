@@ -22,9 +22,12 @@ use nc_encoder::{
 };
 
 use crate::cdef::{self, CdefParams};
-use crate::coeff::{CoeffCdfs, PlaneType, TxbContext, end_of_block, entropy_context};
+use crate::coeff::{
+    CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context,
+};
 use crate::inter;
-use crate::modeinfo::{Av1Mv, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::mds3;
+use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvcoding::{mv_diff_bits, symbol_bits, write_mv_diff};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
@@ -316,9 +319,13 @@ impl CodecBackend for Av1Backend {
                 self.write_ref_frame(above, left);
                 let stack = self.stack_for(block);
                 let mode = self.write_inter_mode(&stack, mv);
-                info.is_inter = true;
                 info.mv = mv;
-                info.new_mv = mode == InterMode::New;
+                info.mode = match mode {
+                    InterMode::Nearest => BlockMode::Nearest,
+                    InterMode::Near => BlockMode::Near,
+                    InterMode::Global => BlockMode::Global,
+                    InterMode::New => BlockMode::New,
+                };
             }
         }
 
@@ -338,7 +345,7 @@ impl CodecBackend for Av1Backend {
                     &mut self.writer,
                     tx,
                     plane_type,
-                    info.is_inter,
+                    info.is_inter(),
                     ctx,
                     &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
                     residual.eob,
@@ -518,10 +525,19 @@ impl Av1Backend {
         self.dsp
             .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
         let levels = &mut scratch.levels[plane as usize][..coded_area];
+        let inter = matches!(prediction, Prediction::Inter { .. });
+        // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
+        if inter && plane != PlaneIndex::Y && mds3::skip_chroma_residual(&scratch.residual, n) {
+            levels.fill(0);
+            return PlaneResidual { tx, eob: 0 };
+        }
         forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
         let quantizer = self.steps.quantizer(tx);
         self.dsp.av1_quantize(levels, &quantizer);
-        let eob = end_of_block(tx, levels);
+        let mut eob = end_of_block(tx, levels);
+        if inter && eob > 0 {
+            eob = mds3::shave_trailing_ones(coefficient_scan(tx), levels, eob);
+        }
         if eob > 0 {
             let dequant = &mut scratch.dequant[..coded_area];
             self.dsp.av1_dequantize(levels, &quantizer, dequant);
@@ -757,12 +773,12 @@ fn skip_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
 /// Context of `is_inter` (libaom `av1_get_intra_inter_context`).
 fn intra_inter_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
     match (above, left) {
-        (Some(a), Some(l)) => match (!a.is_inter, !l.is_inter) {
+        (Some(a), Some(l)) => match (!a.is_inter(), !l.is_inter()) {
             (true, true) => 3,
             (false, false) => 0,
             _ => 1,
         },
-        (Some(n), None) | (None, Some(n)) => 2 * usize::from(!n.is_inter),
+        (Some(n), None) | (None, Some(n)) => 2 * usize::from(!n.is_inter()),
         (None, None) => 0,
     }
 }
@@ -774,7 +790,7 @@ fn intra_inter_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize
 fn single_ref_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
     let last_refs = [above, left]
         .iter()
-        .filter(|n| n.is_some_and(|m| m.is_inter))
+        .filter(|n| n.is_some_and(|m| m.is_inter()))
         .count();
     if last_refs == 0 { 1 } else { 2 }
 }

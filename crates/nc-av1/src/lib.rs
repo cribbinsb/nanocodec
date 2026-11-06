@@ -32,6 +32,7 @@ mod coeff;
 mod dct_large;
 mod inter;
 pub mod ivf;
+mod mds3;
 mod modeinfo;
 mod mvcoding;
 mod mvref;
