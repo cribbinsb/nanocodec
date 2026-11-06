@@ -450,12 +450,13 @@ pub fn transform_macroblock(
             eliminate_sparse_luma(&mut out.luma)
         }
         ResidualKind::Inter8x8 => {
+            let mut nonzero = [0u32; 4];
             for (b8, block) in out.luma_8x8.iter_mut().enumerate() {
                 if zero.luma_quadrants & (1 << b8) == 0 {
-                    dsp.h264_quantize_8x8(block, luma_q);
+                    nonzero[b8] = dsp.h264_quantize_8x8(block, luma_q);
                 }
             }
-            eliminate_sparse_luma_8x8(&mut out.luma_8x8)
+            eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero)
         }
         ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };
@@ -810,18 +811,23 @@ const COEFF_COST_8X8_BY_RUN: [u32; 24] = [
 ];
 
 /// The elimination cost of one 8x8 block's levels (raster).
-fn coefficient_cost_8x8(levels: &[i32; 64]) -> u32 {
-    if all_zero(levels) {
-        return 0;
-    }
+fn coefficient_cost_8x8(levels: &[i32; 64], nonzero: u32) -> u32 {
+    // The quantiser counted the non-zero levels: the scan stops after the
+    // last one instead of walking all 64 positions (most coded blocks hold
+    // a handful of low-frequency levels).
+    let mut remaining = nonzero;
     let mut cost = 0;
     let mut run = 0usize;
     for &pos in &ZIGZAG_8X8 {
+        if remaining == 0 {
+            break;
+        }
         match levels[pos].unsigned_abs() {
             0 => run += 1,
             1 => {
                 cost += COEFF_COST_8X8_BY_RUN.get(run).copied().unwrap_or(0);
                 run = 0;
+                remaining -= 1;
             }
             _ => return EXPENSIVE_COEFF_COST,
         }
@@ -830,23 +836,29 @@ fn coefficient_cost_8x8(levels: &[i32; 64]) -> u32 {
 }
 
 /// [`eliminate_sparse_luma`] for 8x8 transform blocks, with the same
-/// per-8x8 and per-macroblock thresholds.
-fn eliminate_sparse_luma_8x8(levels: &mut [[i32; 64]; 4]) -> u8 {
+/// per-8x8 and per-macroblock thresholds. `nonzero` holds each block's
+/// count of non-zero levels (from the quantiser).
+fn eliminate_sparse_luma_8x8(levels: &mut [[i32; 64]; 4], mut nonzero: [u32; 4]) -> u8 {
     let mut total = 0;
-    for block in levels.iter_mut() {
-        let cost = coefficient_cost_8x8(block);
+    for (block, count) in levels.iter_mut().zip(nonzero.iter_mut()) {
+        if *count == 0 {
+            continue;
+        }
+        let cost = coefficient_cost_8x8(block, *count);
         if cost < ELIMINATE_LUMA_8X8 {
             *block = [0; 64];
+            *count = 0;
         } else {
             total += cost;
         }
     }
     if total < ELIMINATE_LUMA_MB {
-        *levels = [[0; 64]; 4];
+        if nonzero.iter().any(|&c| c != 0) {
+            *levels = [[0; 64]; 4];
+        }
+        return 0;
     }
-    (0..4).fold(0u8, |cbp, b8| {
-        cbp | (u8::from(!all_zero(&levels[b8])) << b8)
-    })
+    (0..4).fold(0u8, |cbp, b8| cbp | (u8::from(nonzero[b8] != 0) << b8))
 }
 
 /// Drop cheap, sparse inter chroma AC residual (both components together).

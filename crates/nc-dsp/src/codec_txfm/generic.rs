@@ -737,17 +737,22 @@ pub(crate) unsafe fn quantize<V: I32Lanes>(
     let offset_v = V::splat(offset);
     let max_v = V::splat(max_level);
     let mut nonzero = 0;
-    for i in (0..done).step_by(lanes) {
-        let c = V::load(&coeffs[i..]);
-        let magnitude = c
-            .abs()
-            .mul(V::load(&mf[i % period..]))
-            .add(offset_v)
-            .shr_logical(qbits)
-            .min(max_v);
-        let level = magnitude.with_sign_of(c);
-        level.store(&mut coeffs[i..]);
-        nonzero += level.count_nonzero();
+    // One period of coefficients at a time, zipped with the factors in
+    // whole vectors: no per-vector index arithmetic or bounds checks (the
+    // indexed form cost ~37 instructions per 8 coefficients).
+    for block in coeffs[..done].chunks_exact_mut(period) {
+        for (c, m) in block.chunks_exact_mut(lanes).zip(mf.chunks_exact(lanes)) {
+            let v = V::load(c);
+            let magnitude = v
+                .abs()
+                .mul(V::load(m))
+                .add(offset_v)
+                .shr_logical(qbits)
+                .min(max_v);
+            let level = magnitude.with_sign_of(v);
+            level.store(c);
+            nonzero += level.count_nonzero();
+        }
     }
     for i in done..coeffs.len() {
         let c = coeffs[i];
