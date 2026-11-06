@@ -17,13 +17,12 @@ Used in `crates/nc-av1`:
 - `src/cdf.rs`: CDF adaptation (`update_cdf`) and the symbol cost
   approximation (`av1_cost_symbol`).
 - `src/mvcoding.rs`: motion-vector difference coding and default CDFs.
-- `src/transform.rs`: the inverse DCT (bit-exact with the AV1 spec).
 - `src/coeff.rs`: coefficient coding and context derivation.
 - `src/backend.rs`: partition syntax including edge handling.
 
 Used in `crates/nc-dsp`:
-- `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..32`,
-  `av1_idct4..32`), translated mechanically by `tools/codegen/gen_dsp_dct.py`;
+- `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..64`,
+  `av1_idct4..64`), translated mechanically by `tools/codegen/gen_dsp_dct.py`;
   `src/txfm/generic.rs`: the 2-D shift and cosine-bit configuration of
   `fwd_txfm2d` / `inv_txfm2d_add_c`.
 - `src/mc/mod.rs`: the regular `EIGHTTAP` interpolation filters

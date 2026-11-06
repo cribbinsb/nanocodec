@@ -193,6 +193,123 @@ dct_2d!(forward_8, inverse_8, 8, fdct8, idct8, FORWARD_8, 1);
 dct_2d!(forward_16, inverse_16, 16, fdct16, idct16, FORWARD_16, 2);
 dct_2d!(forward_32, inverse_32, 32, fdct32, idct32, FORWARD_32, 2);
 
+/// 64x64 forward configuration (libaom `fwd_shift_64x64` = {0, -2, -2},
+/// `av1_fwd_cos_bit_col/row` = 13 / 10).
+const FORWARD_64: ForwardConfig = ForwardConfig {
+    input_shift: 0,
+    mid_shift: 2,
+    cos_bit_col: 13,
+    cos_bit_row: 10,
+};
+/// Rounding shift after the 64x64 row pass (`fwd_shift_64x64[2]`).
+const FORWARD_64_FINAL_SHIFT: u32 = 2;
+/// Coefficients kept by a 64x64 transform: the top-left 32x32
+/// (libaom `av1_get_adjusted_tx_size`).
+const CODED_64: usize = 32;
+/// libaom `inv_shift_64x64[0]`, negated.
+const INVERSE_64_ROW_SHIFT: u32 = 2;
+
+/// Forward 64x64 DCT of a residual (row-major at `stride`), keeping the
+/// top-left 32x32 coefficients, column-major, in `out` (libaom
+/// `fwd_txfm2d_c` with `TX_64X64`). Only the 32 lowest outputs of each
+/// column transform feed the 32 row transforms; `fdct64` is inlined, so the
+/// butterflies that feed only the discarded outputs are removed.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs).
+#[inline(always)]
+pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, out: &mut [i32]) {
+    const N: usize = 64;
+    let cfg = &FORWARD_64;
+    // Rows 0..31 of the column pass's output, transposed: `buf[c * 32 + r]`.
+    let mut buf = [MaybeUninit::<i32>::uninit(); N * CODED_64];
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
+    for c0 in (0..N).step_by(V::LANES) {
+        for (r, lane) in x.iter_mut().enumerate() {
+            *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
+        }
+        dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
+        for lane in &mut y[..CODED_64] {
+            *lane = lane.round_shift(cfg.mid_shift);
+        }
+        // Column c0 + i's low outputs become row c0 + i of the buffer.
+        store_pass::<V>(&y[..CODED_64], c0, CODED_64, &mut buf);
+    }
+    // SAFETY: the loop above wrote every element (for each c0, buffer rows
+    // c0..c0 + LANES, all 32 columns), and `MaybeUninit<i32>` has the layout
+    // of `i32`.
+    let transposed: &[i32] = {
+        let elements = buf.as_ptr().cast::<i32>();
+        // SAFETY: as stated above.
+        unsafe { core::slice::from_raw_parts(elements, N * CODED_64) }
+    };
+    for r0 in (0..CODED_64).step_by(V::LANES) {
+        for (c, lane) in x.iter_mut().enumerate() {
+            *lane = V::load(&transposed[c * CODED_64 + r0..]);
+        }
+        dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
+        for (k, lane) in y[..CODED_64].iter().enumerate() {
+            lane.round_shift(FORWARD_64_FINAL_SHIFT)
+                .store(&mut out[k * CODED_64 + r0..]);
+        }
+    }
+}
+
+/// Inverse 64x64 DCT of the top-left 32x32 column-major `coeffs` (the rest
+/// are zero), added to the 64x64 prediction in `dst` (at `dst_stride`) with
+/// 8-bit clipping (libaom `inv_txfm2d_add_c` with `TX_64X64`). Rows 32..63
+/// of the input are zero and transform to zero, so only 32 row transforms
+/// run, and the column transforms see zeros in their upper half.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs).
+#[inline(always)]
+pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
+    const N: usize = 64;
+    // The 32 row transforms' outputs, row-major: `buf[r * 64 + c]`.
+    let mut buf = [MaybeUninit::<i32>::uninit(); CODED_64 * N];
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
+    for r0 in (0..CODED_64).step_by(V::LANES) {
+        for (c, lane) in x[..CODED_64].iter_mut().enumerate() {
+            *lane = V::load(&coeffs[c * CODED_64 + r0..]).clamp16();
+        }
+        for lane in &mut x[CODED_64..] {
+            *lane = V::splat(0);
+        }
+        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
+        for lane in &mut y {
+            *lane = lane.round_shift(INVERSE_64_ROW_SHIFT);
+        }
+        // Row r0 + i's outputs become row r0 + i of the buffer.
+        store_pass::<V>(&y, r0, N, &mut buf);
+    }
+    // SAFETY: the loop above wrote every element (for each r0, buffer rows
+    // r0..r0 + LANES, all 64 columns), and `MaybeUninit<i32>` has the layout
+    // of `i32`.
+    let rows: &[i32] = {
+        let elements = buf.as_ptr().cast::<i32>();
+        // SAFETY: as stated above.
+        unsafe { core::slice::from_raw_parts(elements, CODED_64 * N) }
+    };
+    for c0 in (0..N).step_by(V::LANES) {
+        for (r, lane) in x[..CODED_64].iter_mut().enumerate() {
+            *lane = V::load(&rows[r * N + c0..]).clamp16();
+        }
+        for lane in &mut x[CODED_64..] {
+            *lane = V::splat(0);
+        }
+        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT);
+        for (r, lane) in y.iter().enumerate() {
+            lane.round_shift(INVERSE_COLUMN_SHIFT)
+                .add_to_u8(&mut dst[r * dst_stride + c0..]);
+        }
+    }
+}
+
 /// AV1 dequantisation (`dequantize_one`, AV1 §7.12.3) of `levels` into
 /// `out`, `V::LANES` AC levels at a time; coefficient 0 (the DC step) and a
 /// ragged tail use the reference.

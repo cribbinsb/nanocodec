@@ -8,6 +8,8 @@ pub(crate) fn txfm_fns() -> TxfmFns {
     TxfmFns {
         forward_dct: [forward_4, forward_8, forward_16, forward_32],
         inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
+        forward_dct_64: forward_64,
+        inverse_dct_add_64: inverse_64,
         quantize,
         dequantize,
     }
@@ -27,7 +29,7 @@ macro_rules! scalar_sizes {
 }
 
 scalar_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16;
-              forward_32, inverse_32);
+              forward_32, inverse_32; forward_64, inverse_64);
 
 unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
     let mut nonzero = 0;

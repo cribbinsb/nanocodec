@@ -147,12 +147,22 @@ pub(crate) type DequantizeFn = unsafe fn(levels: &[i32], q: &Av1Quantizer, out: 
 pub(crate) struct TxfmFns {
     pub forward_dct: [ForwardDctFn; 4],
     pub inverse_dct_add: [InverseDctAddFn; 4],
+    /// 64x64, keeping (forward) or taking (inverse) only the top-left 32x32
+    /// coefficients: not a [`DctSize`], whose sizes keep every coefficient.
+    pub forward_dct_64: ForwardDctFn,
+    pub inverse_dct_add_64: InverseDctAddFn,
     pub quantize: QuantizeFn,
     pub dequantize: DequantizeFn,
 }
 
-/// libaom `av1_cospi_arr_data` for 12 and 13 bits:
+/// libaom `av1_cospi_arr_data` for 10, 12 and 13 bits:
 /// `round(2^bits * cos(i * pi / 128))`.
+pub(crate) const COSPI_10: [i32; 64] = [
+    1024, 1024, 1023, 1021, 1019, 1016, 1013, 1009, 1004, 999, 993, 987, 980, 972, 964, 955, 946,
+    936, 926, 915, 903, 891, 878, 865, 851, 837, 822, 807, 792, 775, 759, 742, 724, 706, 688, 669,
+    650, 630, 610, 590, 569, 548, 526, 505, 483, 460, 438, 415, 392, 369, 345, 321, 297, 273, 249,
+    224, 200, 175, 150, 125, 100, 75, 50, 25,
+];
 pub(crate) const COSPI_12: [i32; 64] = [
     4096, 4095, 4091, 4085, 4076, 4065, 4052, 4036, 4017, 3996, 3973, 3948, 3920, 3889, 3857, 3822,
     3784, 3745, 3703, 3659, 3612, 3564, 3513, 3461, 3406, 3349, 3290, 3229, 3166, 3102, 3035, 2967,
@@ -166,9 +176,13 @@ pub(crate) const COSPI_13: [i32; 64] = [
     3135, 2948, 2760, 2570, 2378, 2185, 1990, 1795, 1598, 1401, 1202, 1003, 803, 603, 402, 201,
 ];
 
-/// The cosine table for `cos_bit` (12 or 13).
+/// The cosine table for `cos_bit` (10, 12 or 13).
 pub(crate) fn cospi(cos_bit: u32) -> &'static [i32; 64] {
-    if cos_bit == 12 { &COSPI_12 } else { &COSPI_13 }
+    match cos_bit {
+        10 => &COSPI_10,
+        12 => &COSPI_12,
+        _ => &COSPI_13,
+    }
 }
 
 /// Exact division by a constant `divisor` (not a power of two, at least 512)

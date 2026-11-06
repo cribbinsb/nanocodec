@@ -48,6 +48,9 @@ pub(crate) fn check_codec_kernels(
         }
     }
     for _ in 0..iterations {
+        check_transforms_64(candidate, reference, rng, report);
+    }
+    for _ in 0..iterations {
         check_quantize(candidate, reference, rng, report);
     }
     crate::check_codec_txfm::check_codec_txfm(candidate, reference, iterations, rng, report);
@@ -246,6 +249,63 @@ fn check_transforms(
     let same = run_inverse(candidate) == run_inverse(reference);
     record(report, isa, same, || {
         format!("av1_inverse_dct_add {n}x{n} mode={mode}")
+    });
+}
+
+/// The 64x64 transforms, which keep (forward) or take (inverse) only the
+/// top-left 32x32 coefficients.
+fn check_transforms_64(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    const N: usize = 64;
+    const CODED: usize = 32 * 32;
+    let isa = candidate.isa();
+    let stride = N + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mode = rng.below(3);
+    let residual: Vec<i16> = (0..(N - 1) * stride + N)
+        .map(|_| match mode {
+            0 => rng.below(511) as i16 - 255,
+            1 => {
+                if rng.below(2) == 0 {
+                    255
+                } else {
+                    -255
+                }
+            }
+            _ => rng.below(21) as i16 - 10,
+        })
+        .collect();
+    let run_forward = |dsp: &Dsp| {
+        let mut out = vec![0i32; CODED];
+        dsp.av1_forward_dct_64(&residual, stride, &mut out);
+        out
+    };
+    let same = run_forward(candidate) == run_forward(reference);
+    record(report, isa, same, || {
+        format!("av1_forward_dct_64 mode={mode} stride={stride}")
+    });
+
+    let coeffs: Vec<i32> = (0..CODED)
+        .map(|_| match mode {
+            0 => rng.below(4001) as i32 - 2000,
+            1 => rng.below(1 << 22) as i32 - (1 << 21),
+            _ => {
+                if rng.below(8) == 0 {
+                    rng.below(20001) as i32 - 10000
+                } else {
+                    0
+                }
+            }
+        })
+        .collect();
+    let (start, dst_stride) = destination(N, N, rng);
+    let run_inverse = |dsp: &Dsp| {
+        let mut out = start.clone();
+        let mut dst = PlaneViewMut::new(&mut out, dst_stride, N, N).expect("buffer fits");
+        dsp.av1_inverse_dct_add_64(&coeffs, &mut dst);
+        out
+    };
+    let same = run_inverse(candidate) == run_inverse(reference);
+    record(report, isa, same, || {
+        format!("av1_inverse_dct_add_64 mode={mode}")
     });
 }
 

@@ -12,8 +12,8 @@ over two ping-pong buffers (`bf1[i] = half_btf(...)`,
 them mechanically from the pinned libaom tree (BSD-2-Clause, Copyright (c)
 2016, Alliance for Open Media; see THIRD_PARTY.md):
 
-  av1/encoder/av1_fwd_txfm1d.c  av1_fdct4/8/16/32  (encoder only)
-  av1/common/av1_inv_txfm1d.c   av1_idct4/8/16/32  (normative, AV1 §7.13.2)
+  av1/encoder/av1_fwd_txfm1d.c  av1_fdct4/8/16/32/64  (encoder only)
+  av1/common/av1_inv_txfm1d.c   av1_idct4/8/16/32/64  (normative, AV1 §7.13.2)
 
 Translation rules:
   - `output` is the `&mut [V; N]` argument, `step` a local array; `bf0` and
@@ -41,10 +41,12 @@ FUNCTIONS = [
     ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct8", "fdct8", 8),
     ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct16", "fdct16", 16),
     ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct32", "fdct32", 32),
+    ("av1/encoder/av1_fwd_txfm1d.c", "av1_fdct64", "fdct64", 64),
     ("av1/common/av1_inv_txfm1d.c", "av1_idct4", "idct4", 4),
     ("av1/common/av1_inv_txfm1d.c", "av1_idct8", "idct8", 8),
     ("av1/common/av1_inv_txfm1d.c", "av1_idct16", "idct16", 16),
     ("av1/common/av1_inv_txfm1d.c", "av1_idct32", "idct32", 32),
+    ("av1/common/av1_inv_txfm1d.c", "av1_idct64", "idct64", 64),
 ]
 
 REF = r"(\w+)\[(\d+)\]"

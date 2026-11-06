@@ -1109,6 +1109,49 @@ impl Dsp {
         unsafe { (self.txfm.inverse_dct_add[size as usize])(coeffs, dst.data_mut(), stride) }
     }
 
+    /// AV1 forward 64x64 `DCT_DCT` of `residual` (row-major at `stride`),
+    /// keeping the top-left 32x32 coefficients, column-major, in
+    /// `out[..1024]` (libaom `fwd_txfm2d_c` with `TX_64X64`).
+    ///
+    /// # Panics
+    ///
+    /// If `residual` does not cover 64x64 at `stride` or `out` is shorter
+    /// than 1024.
+    pub fn av1_forward_dct_64(&self, residual: &[i16], stride: usize, out: &mut [i32]) {
+        assert!(
+            stride >= 64 && residual.len() >= 63 * stride + 64,
+            "residual of {} values at stride {stride} does not cover 64x64",
+            residual.len()
+        );
+        assert!(out.len() >= 32 * 32, "{} coefficients for 32x32", out.len());
+        // SAFETY: as for `av1_forward_dct`.
+        unsafe { (self.txfm.forward_dct_64)(residual, stride, out) }
+    }
+
+    /// AV1 inverse 64x64 `DCT_DCT` of the top-left 32x32 column-major
+    /// `coeffs` (the rest zero), added to the prediction in the top-left
+    /// 64x64 of `dst` with 8-bit clipping; bit-exact with AV1 §7.13.3.
+    ///
+    /// # Panics
+    ///
+    /// If `coeffs` is shorter than 1024 or `dst` smaller than 64x64.
+    pub fn av1_inverse_dct_add_64(&self, coeffs: &[i32], dst: &mut PlaneViewMut<'_>) {
+        assert!(
+            coeffs.len() >= 32 * 32,
+            "{} coefficients for 32x32",
+            coeffs.len()
+        );
+        assert!(
+            dst.width() >= 64 && dst.height() >= 64,
+            "destination {}x{} is smaller than 64x64",
+            dst.width(),
+            dst.height()
+        );
+        let stride = dst.stride();
+        // SAFETY: as for `av1_forward_dct`.
+        unsafe { (self.txfm.inverse_dct_add_64)(coeffs, dst.data_mut(), stride) }
+    }
+
     /// AV1 quantisation of `coeffs` in place (`txfm` module docs); returns
     /// the number of non-zero levels. Coefficient 0 uses the DC step.
     ///

@@ -208,11 +208,37 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             }),
         );
     }
+    bench_av1_64(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
     bench_h264(dsp, src, &mut push);
 }
 
 /// HEVC transforms and quantisers: DST 4x4 is reported as `hevc_*_dst`.
+/// The AV1 64x64 transforms (top-left 32x32 coefficients).
+fn bench_av1_64(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    let size_64 = BlockSize::new(64, 64).expect("64x64 is a block size");
+    let residual: Vec<i16> = src[..64 * 64].iter().map(|&v| i16::from(v) - 128).collect();
+    let mut coeffs = vec![0i32; 32 * 32];
+    push(
+        "av1_forward_dct_64",
+        size_64,
+        time(|| {
+            dsp.av1_forward_dct_64(&residual, 64, &mut coeffs);
+            coeffs[0] as u32
+        }),
+    );
+    let mut recon = vec![128u8; 64 * 64];
+    push(
+        "av1_inverse_dct_add_64",
+        size_64,
+        time(|| {
+            let mut dst = PlaneViewMut::new(&mut recon, 64, 64, 64).expect("buffer fits");
+            dsp.av1_inverse_dct_add_64(&coeffs, &mut dst);
+            u32::from(recon[0])
+        }),
+    );
+}
+
 fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
     for transform in HevcTransform::ALL {
         let n = transform.side();

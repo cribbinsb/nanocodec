@@ -31,7 +31,6 @@ mod backend;
 mod cdef;
 mod cdf;
 mod coeff;
-mod dct_large;
 mod inter;
 pub mod ivf;
 mod mds3;

@@ -16,7 +16,7 @@ under node via `tools/ci/wasi-run.mjs`). There is no AVX-512 path.
 | `sample/` | 8x8 moments, 2x downscale, 8x8-quadrant SADs | pre-analysis |
 | `mc/` | prediction: AV1 regular 8/4-tap, HEVC luma 8-tap / chroma 4-tap, H.264 6-tap + quarter averages / bilinear chroma | `Dsp::predict(Filter, …)` |
 | `diff/` | residual, add-residual, variance, sub-pixel variance (libaom `svf`) | |
-| `txfm/` | AV1 DCT_DCT 4–32 forward, inverse + add, quantise, dequantise | AV1 64-point is still **scalar in `nc-av1/src/dct_large.rs`** (AV1 agent owns it) |
+| `txfm/` | AV1 DCT_DCT 4–64 forward, inverse + add (64x64 keeps/takes the top-left 32x32), quantise, dequantise | 64x64: AVX2 4.7× scalar forward |
 | `codec_txfm/` | HEVC DCT 4–32 + DST 4x4, HM quantiser, scaling; H.264 4x4/8x8, Intra16x16 DC Hadamard, quantise/scale | |
 | `cdef/` | AV1 CDEF block filter (8x8 / 4x4), direction search (`cdef_find_dir`) | `CdefSource`: padded 16-bit plane |
 | `sao/` | HEVC SAO edge-offset statistics and apply | |
@@ -51,7 +51,7 @@ All of these changes were byte-identical, verified by stream compare and the con
 2. **32-point transforms are about 2–2.5× slower than SVT** on x86, and the inverse 32x32 on the Orin too. dav1d uses 16-bit intermediates where the range allows.
 3. **NEON prediction is about 1.4–1.5× slower than SVT.** SVT uses a NEON dot-product path on the Orin (`neon_dotprod`).
 4. **NEON sub-pixel variance is 2.9× slower.** NEON inverse 8x8 is 1.6×.
-5. **AV1 64-point DCT** (scalar, about 22M per frame) needs coordinating with the AV1 agent: either they SIMD it, or it moves into `nc-dsp/txfm`.
+5. ~~AV1 64-point DCT~~: done, `Dsp::av1_forward_dct_64` / `av1_inverse_dct_add_64` (lane-generic, all ISAs).
 6. **Kernel timings in `ASM.md` predate the HEVC odd-part (`9704b76`) and loop-filter round 2 (`5c2927a`) changes.** Re-run `tools/bench-svt/run.sh` on a quiet machine.
 
 ## Gotchas
