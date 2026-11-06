@@ -60,14 +60,13 @@ macro_rules! width_kernels {
         ) {
             // SAFETY: AVX2 is enabled for this function.
             unsafe {
-                generic::residual::<$lanes>(
+                generic::residual::<$lanes, $width>(
                     src,
                     src_stride,
                     pred,
                     pred_stride,
                     out,
                     out_stride,
-                    $width,
                     h,
                 );
             }
@@ -83,12 +82,11 @@ macro_rules! width_kernels {
         ) {
             // SAFETY: AVX2 is enabled for this function.
             unsafe {
-                generic::add_residual::<$lanes>(
+                generic::add_residual::<$lanes, $width>(
                     dst,
                     dst_stride,
                     residual,
                     residual_stride,
-                    $width,
                     h,
                 );
             }

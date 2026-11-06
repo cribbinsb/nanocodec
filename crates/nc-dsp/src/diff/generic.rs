@@ -13,27 +13,41 @@ use crate::simd::I16Lanes;
 /// lanes (4-lane vectors only serve 4-wide blocks).
 const MAX_CHUNKS: usize = 8;
 
-/// `src - pred` into `out`.
+/// `src - pred` into `out`, over a `W`-wide block of `h` rows (width a
+/// constant and the buffers checked once, as for [`variance`]).
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available.
+///
+/// # Panics
+///
+/// If a buffer does not hold `h` rows of `W` values at its stride.
 #[inline(always)]
-pub(crate) unsafe fn residual<V: I16Lanes>(
+pub(crate) unsafe fn residual<V: I16Lanes, const W: usize>(
     src: &[u8],
     src_stride: usize,
     pred: &[u8],
     pred_stride: usize,
     out: &mut [i16],
     out_stride: usize,
-    w: usize,
     h: usize,
 ) {
+    assert!(
+        covers(src.len(), src_stride, h, W)
+            && covers(pred.len(), pred_stride, h, W)
+            && covers(out.len(), out_stride, h, W)
+    );
     for r in 0..h {
-        let source = &src[r * src_stride..][..w];
-        let prediction = &pred[r * pred_stride..][..w];
-        let difference = &mut out[r * out_stride..][..w];
-        for c0 in (0..w).step_by(V::LANES) {
+        // SAFETY: the assertion above covers rows `0..h` of `W` values.
+        let (source, prediction, difference) = unsafe {
+            (
+                row::<W>(src, src_stride, r),
+                row::<W>(pred, pred_stride, r),
+                row_mut_i16::<W>(out, out_stride, r),
+            )
+        };
+        for c0 in (0..W).step_by(V::LANES) {
             V::load_u8(&source[c0..])
                 .sub(V::load_u8(&prediction[c0..]))
                 .store(&mut difference[c0..]);
@@ -41,29 +55,39 @@ pub(crate) unsafe fn residual<V: I16Lanes>(
     }
 }
 
-/// `dst = clamp(dst + residual)`.
+/// `dst = clamp(dst + residual)` over a `W`-wide block of `h` rows.
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available.
+///
+/// # Panics
+///
+/// If a buffer does not hold `h` rows of `W` values at its stride.
 #[inline(always)]
-pub(crate) unsafe fn add_residual<V: I16Lanes>(
+pub(crate) unsafe fn add_residual<V: I16Lanes, const W: usize>(
     dst: &mut [u8],
     dst_stride: usize,
     residual: &[i16],
     residual_stride: usize,
-    w: usize,
     h: usize,
 ) {
+    assert!(covers(dst.len(), dst_stride, h, W) && covers(residual.len(), residual_stride, h, W));
     for r in 0..h {
-        for c0 in (0..w).step_by(V::LANES) {
-            let d = &mut dst[r * dst_stride + c0..];
+        // SAFETY: the assertion above covers rows `0..h` of `W` values.
+        let (d, res) = unsafe {
+            (
+                row_mut_u8::<W>(dst, dst_stride, r),
+                row_i16::<W>(residual, residual_stride, r),
+            )
+        };
+        for c0 in (0..W).step_by(V::LANES) {
             // The 16-bit add cannot wrap for 8-bit samples plus residuals
             // within the transform range (|r| < 2^15 - 255); the saturating
             // store then clips.
-            V::load_u8(d)
-                .add(V::load(&residual[r * residual_stride + c0..]))
-                .store_u8_sat(d);
+            V::load_u8(&d[c0..])
+                .add(V::load(&res[c0..]))
+                .store_u8_sat(&mut d[c0..]);
         }
     }
 }
@@ -127,6 +151,42 @@ unsafe fn row<const N: usize>(data: &[u8], stride: usize, r: usize) -> &[u8; N] 
     debug_assert!(r * stride + N <= data.len());
     // SAFETY: the caller guarantees the row lies inside `data`.
     unsafe { &*data.as_ptr().add(r * stride).cast::<[u8; N]>() }
+}
+
+/// Writable `u8` row `r` of a strided buffer, `N` samples long.
+///
+/// # Safety
+///
+/// `r * stride + N <= data.len()`.
+#[inline(always)]
+unsafe fn row_mut_u8<const N: usize>(data: &mut [u8], stride: usize, r: usize) -> &mut [u8; N] {
+    debug_assert!(r * stride + N <= data.len());
+    // SAFETY: the caller guarantees the row lies inside `data`.
+    unsafe { &mut *data.as_mut_ptr().add(r * stride).cast::<[u8; N]>() }
+}
+
+/// `i16` row `r` of a strided buffer, `N` values long.
+///
+/// # Safety
+///
+/// `r * stride + N <= data.len()`.
+#[inline(always)]
+unsafe fn row_i16<const N: usize>(data: &[i16], stride: usize, r: usize) -> &[i16; N] {
+    debug_assert!(r * stride + N <= data.len());
+    // SAFETY: the caller guarantees the row lies inside `data`.
+    unsafe { &*data.as_ptr().add(r * stride).cast::<[i16; N]>() }
+}
+
+/// Writable `i16` row `r` of a strided buffer, `N` values long.
+///
+/// # Safety
+///
+/// `r * stride + N <= data.len()`.
+#[inline(always)]
+unsafe fn row_mut_i16<const N: usize>(data: &mut [i16], stride: usize, r: usize) -> &mut [i16; N] {
+    debug_assert!(r * stride + N <= data.len());
+    // SAFETY: the caller guarantees the row lies inside `data`.
+    unsafe { &mut *data.as_mut_ptr().add(r * stride).cast::<[i16; N]>() }
 }
 
 /// Row `r` of a strided buffer, `n` samples long (`n` a constant after
