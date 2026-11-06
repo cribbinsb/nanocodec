@@ -228,23 +228,43 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         stream.unlink(missing_ok=True)
 
 
-def p_frame_instructions(binary: Path, codec: Codec, overrides: dict[str, float],
-                         work: Path) -> float:
-    """Millions of instructions per P frame, averaged over COST_CLIPS."""
+@dataclass
+class InstructionCost:
+    """Millions of instructions per P/key frame, averaged over COST_CLIPS."""
+    p: float
+    key: float
+
+    def per_frame(self, intra_period: int) -> float:
+        """Amortise the measured key frame over a GOP of `intra_period`."""
+        return (self.key + (intra_period - 1) * self.p) / intra_period
+
+
+def instruction_cost(binary: Path, codec: Codec, overrides: dict[str, float],
+                     work: Path) -> InstructionCost:
+    """Separate I/P costs using the same two gated runs as the P objective."""
     by_name = {c.name: c for c in load_clips("train")}
     per_frame = []
+    keys = []
     for name in COST_CLIPS:
         clip = by_name[name]
         key = instructions(binary, codec, clip, 1, overrides, work)
         total = instructions(binary, codec, clip, 1 + COST_P_FRAMES, overrides, work)
         per_frame.append((total - key) / COST_P_FRAMES / 1e6)
-    return sum(per_frame) / len(per_frame)
+        keys.append(key / 1e6)
+    return InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
+
+
+def p_frame_instructions(binary: Path, codec: Codec, overrides: dict[str, float],
+                         work: Path) -> float:
+    """Millions of instructions per P frame (compatibility for cost scripts)."""
+    return instruction_cost(binary, codec, overrides, work).p
 
 
 @dataclass
 class Evaluation:
     curves: dict[str, Curve]
     p_instructions: float
+    key_instructions: float = 0.0
 
 
 def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
@@ -253,7 +273,8 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
     try:
         curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work)
                   for c in proxy_clips()}
-        return Evaluation(curves, p_frame_instructions(binary, codec, overrides, work))
+        cost = instruction_cost(binary, codec, overrides, work)
+        return Evaluation(curves, cost.p, cost.key)
     finally:
         for f in work.iterdir():
             f.unlink(missing_ok=True)
@@ -345,10 +366,12 @@ def search(args: argparse.Namespace) -> None:
         base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor")
         data = {"curves": {k: v.__dict__ for k, v in base.curves.items()},
                 "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
+                "key_instructions": base.key_instructions,
                 "identity": identity}
         anchor_file.write_text(json.dumps(data, indent=1))
     anchor = {k: Curve(**v) for k, v in data["curves"].items()}
     base_instructions = data["p_instructions"]
+    base_cost = InstructionCost(base_instructions, data["key_instructions"])
     print(f"defaults: {base_instructions:.1f} M instructions per P frame", flush=True)
 
     sampler = optuna.samplers.TPESampler(multivariate=True, seed=args.seed,
@@ -369,6 +392,12 @@ def search(args: argparse.Namespace) -> None:
         class_p, class_v = class_means(bd_p), class_means(bd_v)
         trial.set_user_attr("class_bd_psnr", class_p)
         trial.set_user_attr("class_bd_vmaf_neg", class_v)
+        cost = InstructionCost(result.p_instructions, result.key_instructions)
+        trial.set_user_attr("instruction_cost", {
+            "p_million": cost.p, "key_million": cost.key,
+            "ip60_ratio": cost.per_frame(60) / base_cost.per_frame(60),
+            "ip300_ratio": cost.per_frame(300) / base_cost.per_frame(300),
+        })
         trial.set_user_attr("constraint", [max(class_p.values()) - MAX_CLASS_REGRESSION,
                                            max(class_v.values()) - MAX_CLASS_REGRESSION])
         return mean(bd_p.values()), mean(bd_v.values()), result.p_instructions / base_instructions
@@ -390,8 +419,10 @@ def print_front(study: optuna.Study) -> None:
           f"+{MAX_CLASS_REGRESSION}% on both metrics):")
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
+        ip300 = t.user_attrs.get("instruction_cost", {}).get("ip300_ratio")
+        whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None else ""
         print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  VMAF-NEG {t.values[1]:+6.2f}%  "
-              f"instr x{t.values[2]:.3f}  {params}")
+              f"P-instr x{t.values[2]:.3f}{whole_gop}  {params}")
 
 
 def front(args: argparse.Namespace) -> None:

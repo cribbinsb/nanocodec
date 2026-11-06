@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,6 +14,19 @@ from nceval import tune
 
 
 class TuningGuards(unittest.TestCase):
+    def test_key_cost_is_separated_and_amortised(self):
+        clips = [SimpleNamespace(name=name) for name in tune.COST_CLIPS]
+        # Two clips: I/P costs 200/100M and 400/200M, respectively.
+        with patch.object(tune, 'load_clips', return_value=clips), \
+             patch.object(tune, 'instructions', side_effect=[200_000_000, 1_400_000_000,
+                                                            400_000_000, 2_800_000_000]):
+            cost = tune.instruction_cost(Path('/binary'), tune.Codec.H264, {}, Path('/work'))
+        self.assertEqual(cost.p, 150)
+        self.assertEqual(cost.key, 300)
+        self.assertEqual(cost.per_frame(1), 300)
+        self.assertEqual(cost.per_frame(60), 152.5)
+        self.assertEqual(cost.per_frame(300), 150.5)
+
     def test_missing_quality_overlap_rejects_whole_trial(self):
         anchor = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], [60, 65, 70, 80])
         disjoint = tune.Curve([100, 200, 400, 800], [41, 42, 43, 44], [81, 82, 83, 84])
