@@ -216,58 +216,74 @@ fn filter_luma_edge(
             let (x, y) = (mb_x + dx, mb_y + dy);
             let s = read_line(plane, dir, x, y, 4);
             if let Some(out) = filter_luma_line(&s, strength, t) {
-                write_samples(plane, dir, x, y, &out);
+                // p2..q2: the only samples the luma filters change.
+                write_samples(
+                    plane,
+                    dir,
+                    x,
+                    y,
+                    &[
+                        (-3, out[1]),
+                        (-2, out[2]),
+                        (-1, out[3]),
+                        (0, out[4]),
+                        (1, out[5]),
+                        (2, out[6]),
+                    ],
+                );
             }
         }
     }
 }
 
 /// Luma sample filtering (§8.7.2.3, 8.7.2.4); `s` = p3..p0, q0..q3.
-/// Returns the modified samples as (offset from q0, value).
-fn filter_luma_line(s: &[i32; 8], bs: u8, t: Thresholds) -> Option<Vec<(isize, i32)>> {
+/// Returns the filtered line (only p2..q2 can change), or `None` if the
+/// edge is not filtered here.
+fn filter_luma_line(s: &[i32; 8], bs: u8, t: Thresholds) -> Option<[i32; 8]> {
     let [p3, p2, p1, p0, q0, q1, q2, q3] = *s;
     if (p0 - q0).abs() >= t.alpha || (p1 - p0).abs() >= t.beta || (q1 - q0).abs() >= t.beta {
         return None;
     }
     let ap = (p2 - p0).abs();
     let aq = (q2 - q0).abs();
-    let mut out = Vec::with_capacity(6);
+    let mut out = *s;
     if bs < 4 {
         let tc0 = t.tc0(bs);
         let tc = tc0 + i32::from(ap < t.beta) + i32::from(aq < t.beta);
         let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-        out.push((-1, p0 + delta));
-        out.push((0, q0 - delta));
+        set(&mut out, -1, p0 + delta);
+        set(&mut out, 0, q0 - delta);
         if ap < t.beta {
-            out.push((
-                -2,
-                p1 + ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).clamp(-tc0, tc0),
-            ));
+            let p1_new = p1 + ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).clamp(-tc0, tc0);
+            set(&mut out, -2, p1_new);
         }
         if aq < t.beta {
-            out.push((
-                1,
-                q1 + ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).clamp(-tc0, tc0),
-            ));
+            let q1_new = q1 + ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).clamp(-tc0, tc0);
+            set(&mut out, 1, q1_new);
         }
     } else {
         let strong = (p0 - q0).abs() < ((t.alpha >> 2) + 2);
         if ap < t.beta && strong {
-            out.push((-1, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3));
-            out.push((-2, (p2 + p1 + p0 + q0 + 2) >> 2));
-            out.push((-3, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3));
+            set(&mut out, -1, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
+            set(&mut out, -2, (p2 + p1 + p0 + q0 + 2) >> 2);
+            set(&mut out, -3, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
         } else {
-            out.push((-1, (2 * p1 + p0 + q1 + 2) >> 2));
+            set(&mut out, -1, (2 * p1 + p0 + q1 + 2) >> 2);
         }
         if aq < t.beta && strong {
-            out.push((0, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3));
-            out.push((1, (p0 + q0 + q1 + q2 + 2) >> 2));
-            out.push((2, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3));
+            set(&mut out, 0, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
+            set(&mut out, 1, (p0 + q0 + q1 + q2 + 2) >> 2);
+            set(&mut out, 2, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
         } else {
-            out.push((0, (2 * q1 + q0 + p1 + 2) >> 2));
+            set(&mut out, 0, (2 * q1 + q0 + p1 + 2) >> 2);
         }
     }
     Some(out)
+}
+
+/// Store `v` at `offset` from q0 (p3 = -4 … q3 = 3) of a line.
+fn set(line: &mut [i32; 8], offset: isize, v: i32) {
+    line[(offset + 4) as usize] = v;
 }
 
 fn filter_chroma_edge(

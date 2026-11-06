@@ -19,8 +19,8 @@ use nc_encoder::{
 use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
 use crate::macroblock::{
-    ResidualKind, predict_inter, predict_intra_dc, reconstruct_macroblock, transform_macroblock,
-    write_prediction,
+    MbQuantizers, ResidualKind, predict_inter, predict_intra_dc, reconstruct_macroblock,
+    transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, Neighbours};
 use crate::mvpred::{predict_mv, skip_mv};
@@ -29,8 +29,6 @@ use crate::params::{
     sequence_parameter_set,
 };
 use crate::syntax::{CodedMb, write_macroblock};
-use crate::tables::chroma_qp;
-use crate::transform::Quantizer;
 
 /// Macroblock size.
 const MB_LOG2: u8 = 4;
@@ -62,8 +60,8 @@ pub struct H264Backend {
     dsp: Dsp,
     params: StreamParams,
     qp: u8,
-    luma_q: Quantizer,
-    chroma_q: Quantizer,
+    /// Quantisers at the stream QP.
+    quantizers: MbQuantizers,
     /// State of every coded macroblock of the current picture.
     mbs: Vec<Option<MbInfo>>,
     slice: SliceKind,
@@ -106,8 +104,7 @@ impl CodecBackend for H264Backend {
             mbs: vec![None; params.mb_count()],
             params,
             qp,
-            luma_q: Quantizer::new(qp),
-            chroma_q: Quantizer::new(chroma_qp(qp)),
+            quantizers: MbQuantizers::new(qp),
             slice: SliceKind::I,
             next_frame_num: 0,
             idr_pic_id: 0,
@@ -210,7 +207,6 @@ impl CodecBackend for H264Backend {
     ) {
         debug_assert_eq!(block.log2_size, MB_LOG2);
         let (x, y) = (block.x, block.y);
-        let (luma_q, chroma_q) = (self.luma_q, self.chroma_q);
         let (col, row) = Self::mb_index(block);
         let index = row * self.params.mb_cols + col;
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
@@ -229,7 +225,7 @@ impl CodecBackend for H264Backend {
                 )
             }
         };
-        let residual = transform_macroblock(source, &pred, x, y, kind, luma_q, chroma_q);
+        let residual = transform_macroblock(&self.dsp, source, &pred, x, y, kind, &self.quantizers);
         let coded = match mv {
             None => CodedMb::Intra16x16(&residual),
             // P_Skip: the skip vector and nothing to code (§7.4.4).
@@ -249,7 +245,7 @@ impl CodecBackend for H264Backend {
         if matches!(coded, CodedMb::Skip(_)) {
             write_prediction(recon, &pred, x, y);
         } else {
-            reconstruct_macroblock(recon, &pred, x, y, &residual, luma_q, chroma_q);
+            reconstruct_macroblock(&self.dsp, recon, &pred, x, y, &residual, &self.quantizers);
         }
 
         let cabac = self.cabac.as_mut().expect("encode_block outside a frame");

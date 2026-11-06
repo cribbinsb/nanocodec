@@ -10,13 +10,13 @@
 //! Module map:
 //! - `backend`: access units, slice loop, mode signalling costs — [`H264Backend`];
 //! - `params`: SPS, PPS, slice headers, level selection;
-//! - `macroblock`: prediction, transform, quantisation, reconstruction;
+//! - `macroblock`: prediction, transform, quantisation, reconstruction
+//!   (transform and quantiser kernels come from nc-dsp);
 //! - `syntax`: macroblock-layer CABAC syntax; `residual`: residual blocks;
 //! - `mbinfo`: per-macroblock state and neighbourhoods; `mvpred`: MV prediction;
 //! - `mc`: motion-compensated interpolation; `predict`: intra DC prediction;
 //! - `deblock`: the in-loop deblocking filter;
 //! - `cabac`: the arithmetic encoder and context variables;
-//! - `transform`: integer transforms, quantisation, scaling;
 //! - `tables`: constants; CABAC and deblocking tables are generated from openh264.
 //!
 //! The generated tables keep openh264 attribution (BSD-2-Clause, Cisco
@@ -36,6 +36,5 @@ mod predict;
 mod residual;
 mod syntax;
 mod tables;
-mod transform;
 
 pub use backend::H264Backend;
