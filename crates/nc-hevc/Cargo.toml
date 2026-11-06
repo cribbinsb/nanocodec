@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 nc-common.workspace = true
 nc-encoder.workspace = true
+nc-dsp.workspace = true
 
 [lints]
 workspace = true

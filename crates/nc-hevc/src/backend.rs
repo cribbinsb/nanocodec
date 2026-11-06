@@ -14,6 +14,7 @@
 //! filter runs after the last CU; SAO is off.
 
 use nc_common::{BitWriter, Picture, PlaneIndex, nal};
+use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode,
@@ -118,6 +119,8 @@ pub struct HevcBackend {
     /// CTUs started in the current slice, for `end_of_slice_segment_flag`.
     ctus_started: usize,
     current: Option<Predictors>,
+    /// Pixel kernels (motion compensation), chosen for this CPU.
+    dsp: Dsp,
 }
 
 impl CodecBackend for HevcBackend {
@@ -153,6 +156,7 @@ impl CodecBackend for HevcBackend {
             next_tu: 0,
             ctus_started: 0,
             current: None,
+            dsp: Dsp::new(),
         })
     }
 
@@ -397,7 +401,7 @@ impl HevcBackend {
             .current
             .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
             .unwrap_or_else(|| self.predictors(block));
-        let prediction = predict_cu(block, mv, reference);
+        let prediction = predict_cu(&self.dsp, block, mv, reference);
         let tus: Vec<TransformUnit> = transform_units(block)
             .into_iter()
             .map(|(x, y, log2)| {
@@ -712,7 +716,7 @@ impl CuPrediction {
 }
 
 /// Predict all three planes of `block` from `reference` with `mv`.
-fn predict_cu(block: &Block, mv: Mv, reference: &Picture) -> CuPrediction {
+fn predict_cu(dsp: &Dsp, block: &Block, mv: Mv, reference: &Picture) -> CuPrediction {
     let planes = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
         let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
         let mut pred = vec![0u8; n * n];
@@ -721,7 +725,7 @@ fn predict_cu(block: &Block, mv: Mv, reference: &Picture) -> CuPrediction {
         } else {
             predict_chroma
         };
-        predict(reference.plane(plane), x, y, n, n, mv, &mut pred);
+        predict(dsp, reference.plane(plane), x, y, n, n, mv, &mut pred);
         pred
     });
     CuPrediction { planes }
