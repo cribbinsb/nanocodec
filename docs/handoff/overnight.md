@@ -203,3 +203,21 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   Prepared native-wall.py and baseline source are described earlier; remote
   latest source still needs syncing/rebuilding after search. No native wall
   improvement claimed yet. Keep subpel=1.0 optional (extra CPU cost).
+
+### Search neighbourhood and next AV1 prototype (23:27 UTC)
+
+- H.264 trial 12 (zero-based) is a promising TRAIN proxy: PSNR −5.59%,
+  VMAF-NEG −12.63%, P instructions x0.995, GOP300 x0.996. All class means
+  improve. Params differ from defaults: keyframe_qp_offset=8,
+  split_gate_satd=32, subpel_skip_variance=20, eliminate_luma_8x8=3.
+  **Not VAL-validated or adopted.** Eight local TRAIN-only priors enqueued
+  around it; marker work/overnight/h264-local-priors-2.json.
+- Saved SVT bodycam key accounting confirms CfL signs in 76/1068 intra
+  blocks (alpha U nonzero64, V36). Artifact svt-bodycam-key-accounting.json.
+- New isolated worktree/branch overnight-cfl, based c94fc57. **Uncommitted,
+  uncompiled prototype**: av1.keyframe_cfl default0, allowed ≤32 luma,
+  reconstructed-luma 4:2:0 Q3 AC, search slopes ±1..16 and zero by SSE,
+  compare syntax-priced improvement over DC; generated sign/magnitude CDFs,
+  syntax emission and signed-rounding/known-slope tests. Only fmt/diff check
+  so far. Do not claim conformance or quality until built and gated. Build
+  after the active heavy study finishes, in a fresh target (not search).
