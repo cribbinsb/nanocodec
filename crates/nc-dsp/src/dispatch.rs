@@ -481,6 +481,30 @@ impl Dsp {
         // matches a supported ISA (checked in `with_isa`).
         unsafe { kernel(src.data(), src.stride(), rf.data(), rf.stride(), w, h) }
     }
+
+    /// [`Self::satd`] computed on 4x4 tiles whatever the block size (the
+    /// cost of coding the block with 4x4 transforms, where `satd` estimates
+    /// 8x8 transforms for blocks of 8x8 and larger).
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than `size`.
+    #[must_use]
+    pub fn satd_4x4_tiles(&self, size: BlockSize, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> u32 {
+        check_covers(size, src, "source");
+        check_covers(size, rf, "reference");
+        // SAFETY: as for `satd`; the 4x4-tile kernel accepts every size.
+        unsafe {
+            (self.pixel.satd_4x4)(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                size.width(),
+                size.height(),
+            )
+        }
+    }
 }
 
 impl Dsp {

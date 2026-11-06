@@ -201,6 +201,38 @@ impl H264Quantizer {
         }
     }
 
+    /// The largest SAD of a 4x4 residual block whose 4x4 core transform
+    /// is guaranteed to quantise to all zeros (DC included).
+    ///
+    /// Each coefficient of the core transform `Cf · X · Cfᵀ` (§8.5.12) is a
+    /// weighted sum of the residual with weights `wu · wv`, `w = 1` for even
+    /// and 2 for odd frequencies, so `|F(u, v)| <= wu · wv · SAD`. A level is
+    /// zero when `|F| · MF + offset < 2^qbits`; taking the worst position
+    /// class gives a bound that needs no transform at all.
+    #[must_use]
+    pub fn zero_sad_threshold_4x4(&self) -> u32 {
+        let (qbits, offset) = self.forward_terms(0);
+        let mf = QUANT_MF_4X4[self.rem];
+        // Classes: 0 = (even, even) weight 1, 1 = (odd, odd) weight 4,
+        // 2 = mixed weight 2.
+        let worst = (mf[0]).max(4 * mf[1]).max(2 * mf[2]);
+        let limit = (1i64 << qbits) - i64::from(offset);
+        // Strictly below: SAD * worst + offset < 2^qbits.
+        ((limit - 1) / i64::from(worst)) as u32
+    }
+
+    /// The largest SAD of an 8x8 chroma residual block (4:2:0) whose 2x2
+    /// DC transform is guaranteed to quantise to zero: each 4x4 block's DC
+    /// is the sum of its residual, so every Hadamard output is bounded by
+    /// the SAD of the whole 8x8 block (§8.5.11).
+    #[must_use]
+    pub fn zero_sad_threshold_chroma_dc(&self) -> u32 {
+        let (qbits, offset) = self.forward_terms(1);
+        let mf = QUANT_MF_4X4[self.rem][0];
+        let limit = (1i64 << qbits) - i64::from(offset);
+        ((limit - 1) / i64::from(mf)) as u32
+    }
+
     /// `(qbits, offset)` of forward quantisation with `extra` more bits of
     /// precision than 4x4 AC (1 for DC blocks, 1 for 8x8).
     pub(crate) fn forward_terms(&self, extra: u32) -> (u32, i32) {

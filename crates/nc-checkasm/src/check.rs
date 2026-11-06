@@ -138,6 +138,11 @@ fn check_case(
         &[reference.satd(size, &src_view, &ref_views[0])],
     );
     compare(
+        "satd_4x4_tiles",
+        &[candidate.satd_4x4_tiles(size, &src_view, &ref_views[0])],
+        &[reference.satd_4x4_tiles(size, &src_view, &ref_views[0])],
+    );
+    compare(
         "sad_x4",
         &candidate.sad_x4(size, &src_view, &ref_views),
         &reference.sad_x4(size, &src_view, &ref_views),
