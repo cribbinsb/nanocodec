@@ -23,6 +23,7 @@ and the handoff note for its area in `docs/handoff/`.
   - commit from your own worktree (`~/nanocodec-data/worktrees/<area>`), or with a private `GIT_INDEX_FILE`;
   - never `git add` in the shared index;
   - one logical change per commit, with the attribution lines.
+- **The main checkout** (`/home/mark/stuff/cribbinsb/nanocodec`) is a read-only mirror of HEAD, refreshed by the coordinator. Agents never edit, stage or reset it; they work in their own worktrees and land commits with `git update-ref`.
 - **Load:** one sweep or heavy job at a time per agent, at most 8 workers.
 - **Timing:** only on a quiet machine. Check `uptime` and others' encoder processes first; otherwise use callgrind instruction counts.
 - **Disk:**

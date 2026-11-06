@@ -1,4 +1,4 @@
-# Status (updated 2026-11-06 ~17:30)
+# Status (updated 2026-11-06 ~18:00)
 
 Read with `docs/PROCEDURES.md` (how) and `ENCODER_PLAN.md` (why). Per-area
 detail and next steps are in `docs/handoff/<area>.md`.
@@ -22,13 +22,23 @@ detail and next steps are in `docs/handoff/<area>.md`.
 - **Jetson single core, SVT M12:** about 10.5 ms/frame at 720p, 20–31 ms at 1080p, 48–74 ms at 5 MP.
 - **openh264-baseline:** about 2.0 ms/frame at 720p on the PC, about 7.2 ms on the Jetson; 44.3M instructions/frame (crowd, QP 36).
 
+## Speed snapshot (tip 2b78b74, callgrind, 20 frames crowd 720p)
+
+| Encoder | Instructions/frame |
+|---|---|
+| openh264-baseline | 44.3M |
+| SVT-AV1 M12 rtc | 57M (at a lower rate: 61 KB vs ours 165–247 KB) |
+| nanocodec-h264 | 96M |
+| nanocodec-av1 | 123M (was 492M before the SIMD loop filters) |
+| nanocodec-hevc | 127M (was 357M) |
+
 ## Where each codec stands (quick suite, 10 s IP, PSNR-YUV BD)
 
 | Codec | vs openh264-baseline | vs SVT M12 | Speed | Notes |
 |---|---|---|---|---|
 | HEVC | −39% | **+1.8% (≈ parity)** | far above openh264 (filters now SIMD; re-measure) | SAO bug fixed; key-QP offset follows IP |
 | AV1 | −16% (partial re-sweep) | +38% | 45.8 ms/frame on the Jetson before SIMD CDEF | λ ×4 too small and static splitting being fixed; CDEF now SIMD |
-| H.264 | **−8.1%** | — | 109M instr/frame vs openh264 44.3M (target ≤53M) | speed round 2 in progress |
+| H.264 | **−8.4%** | — | 96M instr/frame vs openh264 44.3M (target ≤53M) | next lever: shared half-pel planes (engine) |
 
 ## Components
 
