@@ -15,6 +15,7 @@
 
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
+use nc_encoder::Mv;
 
 use crate::mbinfo::MbInfo;
 use crate::tables::{DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0, chroma_qp};
@@ -56,14 +57,21 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
             // The internal edges of an inter macroblock with no coded luma
             // and one vector are all bS 0 (§8.7.2.1: same vector, no
             // coefficients on either side), so they are not derived one by one.
-            let uniform_inter =
-                !mb.is_intra() && mb.luma_coded == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0]);
+            let uniform_inter = is_uniform_inter(mb);
             let strengths: [[u8; 4]; 4] = core::array::from_fn(|edge| {
                 if edge > 0 && uniform_inter {
-                    [0; 4]
-                } else {
-                    core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
+                    return [0; 4];
                 }
+                // Between two uniform inter macroblocks with no coded luma
+                // (most of a P picture) every segment of edge 0 has the
+                // same bS: only their single vectors differ or not.
+                if edge == 0
+                    && uniform_inter
+                    && let Some(n) = neighbour.filter(|n| is_uniform_inter(n))
+                {
+                    return [mv_strength(mb.mvs[0], n.mvs[0]); 4];
+                }
+                core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
             });
             for (edge, bs) in strengths.iter().enumerate() {
                 // With the 8x8 transform the internal luma edges 1 and 3 are
@@ -92,6 +100,22 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
             }
         }
     }
+}
+
+/// An inter macroblock with no coded luma and one vector: all its internal
+/// edges have bS 0 and its edges to another such macroblock one bS.
+fn is_uniform_inter(mb: &MbInfo) -> bool {
+    !mb.is_intra() && mb.luma_coded == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0])
+}
+
+/// bS 1 if two vectors differ by at least one sample in either component,
+/// else 0 (§8.7.2.1, same reference picture).
+fn mv_strength(q_mv: Mv, p_mv: Mv) -> u8 {
+    let (dx, dy) = (
+        i32::from(q_mv.x) - i32::from(p_mv.x),
+        i32::from(q_mv.y) - i32::from(p_mv.y),
+    );
+    u8::from(dx.abs() >= MV_DIFF_STRENGTH_THRESHOLD || dy.abs() >= MV_DIFF_STRENGTH_THRESHOLD)
 }
 
 /// bS of segment `seg` of luma edge `edge` (0..=3) of `mb` (§8.7.2.1).
@@ -136,13 +160,10 @@ fn boundary_strength(
         return 2;
     }
     // Vectors of the 8x8 quadrants holding the q and p blocks.
-    let q_mv = mb.mvs[(q_blk.1 / 2) * 2 + q_blk.0 / 2];
-    let p_mv = p_mb.mvs[(p_blk.1 / 2) * 2 + p_blk.0 / 2];
-    let (dx, dy) = (
-        i32::from(q_mv.x) - i32::from(p_mv.x),
-        i32::from(q_mv.y) - i32::from(p_mv.y),
-    );
-    u8::from(dx.abs() >= MV_DIFF_STRENGTH_THRESHOLD || dy.abs() >= MV_DIFF_STRENGTH_THRESHOLD)
+    mv_strength(
+        mb.mvs[(q_blk.1 / 2) * 2 + q_blk.0 / 2],
+        p_mb.mvs[(p_blk.1 / 2) * 2 + p_blk.0 / 2],
+    )
 }
 
 /// Thresholds of one edge at the (equal) QP of both sides (§8.7.2.2).
