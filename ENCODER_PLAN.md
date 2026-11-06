@@ -92,6 +92,9 @@ Consequences:
   x265/kvazaar show HEVC's current gap is engineering, not format.
 - **Every comparison report includes SVT-AV1 M12 (and M13) as a reference
   line**, next to openh264.
+- **Milestone order (Mark, 2026-11-06): first reach ~parity with SVT M12**
+  (BD-rate and speed) by reimplementing its pipeline closely. Only then look
+  for ways to beat it (camera-specific tools, crowd content, LTR/background).
 
 ## 1. Lessons carried forward
 
