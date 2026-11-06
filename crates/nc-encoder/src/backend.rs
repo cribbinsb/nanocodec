@@ -178,6 +178,16 @@ pub trait CodecBackend {
         let _ = recon;
     }
 
+    /// The engine's in-loop filtering entry point: like
+    /// [`CodecBackend::loop_filter_frame`], with the coded source picture
+    /// for filters whose strength the encoder chooses by measuring
+    /// distortion (AV1 CDEF). The default ignores the source and calls
+    /// `loop_filter_frame`.
+    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+        let _ = source;
+        self.loop_filter_frame(recon);
+    }
+
     /// Finish the frame and return its bitstream unit (one AV1 temporal
     /// unit, or the H.264/HEVC access unit's NAL units in Annex B form).
     fn end_frame(&mut self) -> Vec<u8>;

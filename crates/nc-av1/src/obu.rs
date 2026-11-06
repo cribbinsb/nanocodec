@@ -1,13 +1,15 @@
 //! AV1 OBU framing, sequence header and frame header (AV1 §5.3–§5.9).
 //!
 //! The headers describe exactly the subset this encoder produces: profile 0
-//! (8-bit 4:2:0), 64x64 superblocks, one tile, and every optional tool off
-//! (filter intra, intra edge filter, CDEF, loop restoration, superres,
-//! screen content, order hints, film grain). Every field is written
+//! (8-bit 4:2:0), 64x64 superblocks, one tile, CDEF on, and every other
+//! optional tool off (filter intra, intra edge filter, loop restoration,
+//! superres, screen content, order hints, film grain). Every field is written
 //! explicitly with its spec name so the header can be checked line by line
 //! against §5.5 and §5.9.
 
 use nc_common::{BitWriter, leb128};
+
+use crate::cdef::CdefParams;
 
 /// OBU types used (AV1 §6.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +68,7 @@ pub fn sequence_header(width: usize, height: usize) -> Vec<u8> {
     w.put_bit(false); // seq_force_screen_content_tools = 0
     // seq_force_integer_mv is not coded: screen content tools are off.
     w.put_bit(false); // enable_superres
-    w.put_bit(false); // enable_cdef
+    w.put_bit(true); // enable_cdef
     w.put_bit(false); // enable_restoration
     // color_config() (§5.5.2)
     w.put_bit(false); // high_bitdepth
@@ -123,6 +125,8 @@ pub struct FrameHeader {
     pub height: usize,
     /// `base_q_idx` (1..=255; 0 would select lossless coding).
     pub base_q_idx: u32,
+    /// CDEF strengths of the frame.
+    pub cdef: CdefParams,
 }
 
 impl FrameHeader {
@@ -180,7 +184,8 @@ impl FrameHeader {
         w.put_bits(0, 6); // loop_filter_level[1] (U/V levels not coded: both zero)
         w.put_bits(0, 3); // loop_filter_sharpness
         w.put_bit(false); // loop_filter_delta_enabled
-        // cdef_params(), lr_params(): disabled in the sequence header, not coded.
+        self.cdef.write(w); // cdef_params()
+        // lr_params(): loop restoration is disabled in the sequence header.
         w.put_bit(false); // tx_mode_select: TX_MODE_LARGEST
         if inter {
             w.put_bit(false); // reference_select: single reference only

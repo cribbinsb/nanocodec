@@ -224,7 +224,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.code_node(sb, plan.as_ref(), coded_source, inter.as_ref());
             }
         }
-        self.backend.loop_filter_frame(&mut self.recon);
+        self.backend.filter_frame(coded_source, &mut self.recon);
         let data = self.backend.end_frame();
         self.analyzer = analyzer;
         self.recon.extend_borders();

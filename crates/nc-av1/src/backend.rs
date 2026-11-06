@@ -21,6 +21,7 @@ use nc_encoder::{
     PredictionMode,
 };
 
+use crate::cdef::{self, CdefParams};
 use crate::coeff::{CoeffCdfs, PlaneType, TxbContext, end_of_block, entropy_context};
 use crate::inter;
 use crate::modeinfo::{Av1Mv, MI_LOG2, ModeInfo, ModeInfoGrid};
@@ -103,6 +104,13 @@ pub struct Av1Backend {
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
     frame_q_idx: u32,
+    /// Index of the frame being coded.
+    frame_index: u64,
+    /// CDEF strengths of the frame being coded.
+    cdef: CdefParams,
+    /// Luma CDEF strength chosen on the last searched frame, reused until
+    /// the next (SVT level 9).
+    cdef_luma: (u8, u8),
     kind: FrameKind,
     mode_info: ModeInfoGrid,
     contexts: CoeffContexts,
@@ -132,6 +140,9 @@ impl CodecBackend for Av1Backend {
             cdfs: CoeffCdfs::new(coeff_cdf_q_ctx(config.quantizer)),
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
+            frame_index: 0,
+            cdef: CdefParams::default(),
+            cdef_luma: (0, 0),
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
             contexts: CoeffContexts {
@@ -224,6 +235,7 @@ impl CodecBackend for Av1Backend {
             FrameKind::Key => scaled_qindex(self.base_q_idx, KEY_FRAME_STEP_SCALE),
             FrameKind::Inter => self.base_q_idx,
         };
+        self.frame_index = plan.index;
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
         self.cdfs = CoeffCdfs::new(coeff_cdf_q_ctx(self.frame_q_idx));
         self.writer = SymbolWriter::new();
@@ -340,6 +352,25 @@ impl CodecBackend for Av1Backend {
         self.current = None;
     }
 
+    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+        let q = AC_QLOOKUP[self.frame_q_idx as usize];
+        let (luma_model, chroma) =
+            cdef::strengths_from_q(f32::from(q), self.kind == FrameKind::Key);
+        let mut params = CdefParams {
+            damping_minus_3: (self.frame_q_idx >> 6) as u8,
+            y_pri: self.cdef_luma.0,
+            y_sec: self.cdef_luma.1,
+            uv_pri: chroma.0,
+            uv_sec: chroma.1,
+        };
+        if self.kind == FrameKind::Key || self.frame_index.is_multiple_of(cdef::SEARCH_PERIOD) {
+            self.cdef_luma = cdef::choose_luma(source, recon, &self.mode_info, params, luma_model);
+            (params.y_pri, params.y_sec) = self.cdef_luma;
+        }
+        cdef::apply(recon, &self.mode_info, &params);
+        self.cdef = params;
+    }
+
     fn end_frame(&mut self) -> Vec<u8> {
         let tile = std::mem::take(&mut self.writer).finish();
         let mut frame = BitWriter::new();
@@ -348,6 +379,7 @@ impl CodecBackend for Av1Backend {
             width: self.width,
             height: self.height,
             base_q_idx: self.frame_q_idx,
+            cdef: self.cdef,
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,

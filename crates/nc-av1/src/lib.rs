@@ -4,8 +4,8 @@
 //! 4:2:0. Current scope (`ENCODER_PLAN.md` §5, inter bring-up): shown key
 //! frames of DC-predicted blocks, and shown inter frames predicted from the
 //! previous frame (`LAST_FRAME` only) with whole-sample vectors or DC intra;
-//! `DCT_DCT` at block size, fixed quantiser; CDEF, loop restoration and
-//! deblocking are off.
+//! `DCT_DCT` at block size, fixed quantiser; CDEF on, loop restoration and
+//! deblocking off.
 //!
 //! Module map:
 //! - `backend`: block and frame syntax, reconstruction — [`Av1Backend`];
@@ -14,6 +14,7 @@
 //! - `mvref`: the reference motion-vector list (`find_mv_stack`);
 //! - `mvcoding`: motion-vector difference coding and its bit cost;
 //! - `inter`: motion-compensated prediction;
+//! - `cdef`: the CDEF loop filter and its strength choice;
 //! - `coeff`: coefficient coding and its contexts;
 //! - `range_coder`: the symbol (range) encoder;
 //! - `transform`, `quant`, `predict`: the signal path;
@@ -26,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod cdef;
 mod coeff;
 mod dct_large;
 mod fdct;
