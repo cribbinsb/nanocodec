@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Generate crates/nc-av1/src/tables/generated.rs from libaom's C sources.
+
+AV1 needs large constant tables (default CDFs, quantiser lookups, scan
+orders, coefficient context offsets). Typing them by hand invites errors, so
+they are extracted mechanically from the pinned libaom tree (BSD-2-Clause,
+Copyright (c) 2016, Alliance for Open Media; see THIRD_PARTY.md).
+
+CDF tables keep libaom's *inverse* CDF convention: each entry is
+32768 - cdf, the last real entry is 0, and libaom's trailing adaptation
+counter is dropped (we never adapt: frames set disable_cdf_update = 1).
+Short CDFs inside a wider declared slot are zero-padded.
+
+Usage:
+    gen_av1_tables.py <libaom source dir> <output .rs file>
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+# Constants used in the declarations we extract (libaom enums.h/entropy.h).
+CONSTANTS = {
+    "KF_MODE_CONTEXTS": 5, "INTRA_MODES": 13, "CFL_ALLOWED_TYPES": 2, "UV_INTRA_MODES": 14,
+    "PARTITION_CONTEXTS": 20, "EXT_PARTITION_TYPES": 10, "EXT_TX_SETS_INTRA": 3,
+    "EXT_TX_SIZES": 4, "TX_TYPES": 16, "SKIP_CONTEXTS": 3, "TOKEN_CDF_Q_CTXS": 4,
+    "TX_SIZES": 5, "TXB_SKIP_CONTEXTS": 13, "PLANE_TYPES": 2, "EOB_COEF_CONTEXTS": 9,
+    "DC_SIGN_CONTEXTS": 3, "SIG_COEF_CONTEXTS_EOB": 4, "SIG_COEF_CONTEXTS": 42,
+    "NUM_BASE_LEVELS": 2, "LEVEL_CONTEXTS": 21, "BR_CDF_SIZE": 4, "QINDEX_RANGE": 256,
+}
+
+# (C name, source file, Rust name). CDF tables.
+CDF_TABLES = [
+    ("default_kf_y_mode_cdf", "av1/common/entropymode.c", "KF_Y_MODE_CDF"),
+    ("default_uv_mode_cdf", "av1/common/entropymode.c", "UV_MODE_CDF"),
+    ("default_partition_cdf", "av1/common/entropymode.c", "PARTITION_CDF"),
+    ("default_intra_ext_tx_cdf", "av1/common/entropymode.c", "INTRA_EXT_TX_CDF"),
+    ("default_skip_txfm_cdfs", "av1/common/entropymode.c", "SKIP_CDF"),
+    ("av1_default_txb_skip_cdfs", "av1/common/token_cdfs.h", "TXB_SKIP_CDF"),
+    ("av1_default_eob_extra_cdfs", "av1/common/token_cdfs.h", "EOB_EXTRA_CDF"),
+    ("av1_default_dc_sign_cdfs", "av1/common/token_cdfs.h", "DC_SIGN_CDF"),
+    ("av1_default_eob_multi16_cdfs", "av1/common/token_cdfs.h", "EOB_PT_16_CDF"),
+    ("av1_default_eob_multi32_cdfs", "av1/common/token_cdfs.h", "EOB_PT_32_CDF"),
+    ("av1_default_eob_multi64_cdfs", "av1/common/token_cdfs.h", "EOB_PT_64_CDF"),
+    ("av1_default_eob_multi128_cdfs", "av1/common/token_cdfs.h", "EOB_PT_128_CDF"),
+    ("av1_default_eob_multi256_cdfs", "av1/common/token_cdfs.h", "EOB_PT_256_CDF"),
+    ("av1_default_eob_multi512_cdfs", "av1/common/token_cdfs.h", "EOB_PT_512_CDF"),
+    ("av1_default_eob_multi1024_cdfs", "av1/common/token_cdfs.h", "EOB_PT_1024_CDF"),
+    ("av1_default_coeff_base_eob_multi_cdfs", "av1/common/token_cdfs.h",
+     "COEFF_BASE_EOB_CDF"),
+    ("av1_default_coeff_base_multi_cdfs", "av1/common/token_cdfs.h", "COEFF_BASE_CDF"),
+    ("av1_default_coeff_lps_multi_cdfs", "av1/common/token_cdfs.h", "COEFF_BR_CDF"),
+]
+
+# (C name, source file, Rust name, Rust element type). Plain integer tables.
+INT_TABLES = [
+    ("dc_qlookup_QTX", "av1/common/quant_common.c", "DC_QLOOKUP", "i16"),
+    ("ac_qlookup_QTX", "av1/common/quant_common.c", "AC_QLOOKUP", "i16"),
+    ("default_scan_4x4", "av1/common/scan.c", "DEFAULT_SCAN_4X4", "u16"),
+    ("default_scan_8x8", "av1/common/scan.c", "DEFAULT_SCAN_8X8", "u16"),
+    ("default_scan_16x16", "av1/common/scan.c", "DEFAULT_SCAN_16X16", "u16"),
+    ("av1_nz_map_ctx_offset_4x4", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_4X4", "u8"),
+    ("av1_nz_map_ctx_offset_8x8", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_8X8", "u8"),
+    ("av1_nz_map_ctx_offset_16x16", "av1/common/txb_common.c", "NZ_MAP_CTX_OFFSET_16X16",
+     "u8"),
+]
+
+CDF_PROB_TOP = 32768
+
+
+def strip_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", text)
+
+
+def find_initializer(text: str, name: str) -> tuple[list[int], str]:
+    """Return (declared dims, initializer body) of the C array `name`."""
+    match = re.search(rf"\b{name}\s*((?:\[[^\]]*\]\s*)+)\)?\s*=\s*\{{", text)
+    if not match:
+        raise KeyError(f"array {name} not found")
+    dims = [evaluate(d) for d in re.findall(r"\[([^\]]*)\]", match.group(1))]
+    start = match.end() - 1
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return dims, text[start:i + 1]
+    raise ValueError(f"unterminated initializer for {name}")
+
+
+def evaluate(expr: str) -> int:
+    expr = re.sub(r"CDF_SIZE\(([^)]*)\)", r"(\1 + 1)", expr)
+    for key, value in CONSTANTS.items():
+        expr = re.sub(rf"\b{key}\b", str(value), expr)
+    return int(eval(expr, {"__builtins__": {}}))  # noqa: S307 - trusted pinned source
+
+
+def expand_cdf_macros(body: str) -> str:
+    """Replace AOM_CDFn(a, b, ...) with the inverse-CDF values (no counter)."""
+    def repl(m: re.Match) -> str:
+        args = [evaluate(a) for a in split_args(m.group(2))]
+        icdf = [CDF_PROB_TOP - a for a in args] + [0]
+        return ", ".join(map(str, icdf))
+    pattern = re.compile(r"AOM_CDF(\d+)\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
+    return pattern.sub(repl, body)
+
+
+def split_args(args: str) -> list[str]:
+    return [a.strip() for a in args.split(",") if a.strip()]
+
+
+def parse_braces(body: str):
+    """Parse a C brace initializer into nested Python lists of ints."""
+    tokens = re.findall(r"\{|\}|[^{},\s][^{},]*", body)
+    stack = [[]]
+    for tok in tokens:
+        tok = tok.strip()
+        if tok == "{":
+            stack.append([])
+        elif tok == "}":
+            done = stack.pop()
+            stack[-1].append(done)
+        elif tok:
+            stack[-1].append(evaluate(tok))
+    assert len(stack) == 1 and len(stack[0]) == 1
+    return stack[0][0]
+
+
+def shape_to(node, dims: list[int]):
+    """Fit `node` to `dims`, zero-filling missing trailing elements/levels."""
+    if not dims:
+        if isinstance(node, list):
+            raise ValueError("initializer nested deeper than its declaration")
+        return node
+    if not isinstance(node, list):
+        node = [node]
+    # A `{ 0 }` placeholder for a whole sub-array: flatten scalars into zeros.
+    if len(dims) > 1 and node and not isinstance(node[0], list):
+        if any(v != 0 for v in node):
+            raise ValueError("scalar initializer for a nested level must be zero")
+        node = []
+    if len(node) > dims[0]:
+        raise ValueError(f"too many elements: {len(node)} > {dims[0]}")
+    zero = zeros(dims[1:])
+    return [shape_to(n, dims[1:]) for n in node] + [zero] * (dims[0] - len(node))
+
+
+def zeros(dims: list[int]):
+    return 0 if not dims else [zeros(dims[1:]) for _ in range(dims[0])]
+
+
+def rust_type(base: str, dims: list[int]) -> str:
+    t = base
+    for d in reversed(dims):
+        t = f"[{t}; {d}]"
+    return t
+
+
+def rust_value(node) -> str:
+    if isinstance(node, list):
+        return "[" + ", ".join(rust_value(n) for n in node) + "]"
+    return str(node)
+
+
+def main() -> int:
+    src, out = Path(sys.argv[1]), Path(sys.argv[2])
+    cache: dict[str, str] = {}
+
+    def source(rel: str) -> str:
+        if rel not in cache:
+            cache[rel] = strip_comments((src / rel).read_text())
+        return cache[rel]
+
+    lines = [
+        "//! Constant tables extracted from libaom v3.15.3 (BSD-2-Clause, Copyright (c)",
+        "//! 2016, Alliance for Open Media). GENERATED by `tools/codegen/gen_av1_tables.py`",
+        "//! -- do not edit by hand.",
+        "//!",
+        "//! CDFs use libaom's inverse convention (32768 - cdf, terminated by 0) and omit",
+        "//! the adaptation counter; short CDFs are zero-padded to their slot width.",
+        "",
+        "// Complete libaom tables: not every transform size is used yet.",
+        "#![allow(dead_code, clippy::unreadable_literal, clippy::large_const_arrays)]",
+        "",
+    ]
+    for cname, rel, rname in CDF_TABLES:
+        dims, body = find_initializer(source(rel), cname)
+        dims[-1] -= 1  # drop the adaptation counter slot
+        data = shape_to(parse_braces(expand_cdf_macros(body)), dims)
+        lines.append(f"/// libaom `{cname}`.")
+        lines.append(f"pub const {rname}: {rust_type('u16', dims)} = {rust_value(data)};")
+        lines.append("")
+    for cname, rel, rname, ty in INT_TABLES:
+        dims, body = find_initializer(source(rel), cname)
+        data = shape_to(parse_braces(body), dims)
+        lines.append(f"/// libaom `{cname}`.")
+        lines.append(f"pub const {rname}: {rust_type(ty, dims)} = {rust_value(data)};")
+        lines.append("")
+    out.write_text("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

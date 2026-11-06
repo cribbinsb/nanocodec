@@ -1,6 +1,7 @@
-"""Encoder adapters and the registry of anchor configurations.
+"""Encoder adapters and the registry of encoder configurations.
 
-Names in ANCHORS are stable: they are the keys stored in the results
+ANCHORS are the third-party reference encoders; ENCODERS adds our own
+(nanocodec-*). Names are stable: they are the keys stored in the results
 database, so renaming one orphans its history.
 """
 
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 from .anchors import X264, X265, Kvazaar, LibaomRealtime, SvtAv1
 from .base import CodingStructure, EncodeJob, EncoderAdapter
+from .nanocodec import nanocodec_encoders
 from .openh264 import openh264_anchors
 
 
@@ -24,5 +26,6 @@ def _build_registry() -> dict[str, EncoderAdapter]:
 
 
 ANCHORS: dict[str, EncoderAdapter] = _build_registry()
+ENCODERS: dict[str, EncoderAdapter] = {**ANCHORS, **{e.name: e for e in nanocodec_encoders()}}
 
-__all__ = ["ANCHORS", "CodingStructure", "EncodeJob", "EncoderAdapter"]
+__all__ = ["ANCHORS", "ENCODERS", "CodingStructure", "EncodeJob", "EncoderAdapter"]

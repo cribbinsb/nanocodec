@@ -1,0 +1,389 @@
+//! AV1 transform-coefficient coding (AV1 §5.11.39 `coeffs()`, contexts §8.3.2).
+//!
+//! Ported from libaom's `av1_write_coeffs_txb` and `txb_common.h`
+//! (BSD-2-Clause, Alliance for Open Media), in libaom's coefficient layout:
+//! index `c * n + r` for row `r`, column `c` (see `transform.rs`). Contexts
+//! are computed from the complete set of levels; that is equivalent to the
+//! decoder's partial view because every context only looks at coefficients
+//! later in scan order, which the decoder has already decoded.
+//!
+//! Only `DCT_DCT` (transform class 2D) and square sizes up to 16x16 are
+//! supported, which is all intra bring-up uses.
+
+use crate::range_coder::SymbolWriter;
+use crate::tables::{
+    COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_PRED, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
+    DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, EOB_EXTRA_CDF, EOB_PT_16_CDF, EOB_PT_64_CDF,
+    EOB_PT_256_CDF, INTRA_EXT_TX_CDF, NZ_MAP_CTX_OFFSET_4X4, NZ_MAP_CTX_OFFSET_8X8,
+    NZ_MAP_CTX_OFFSET_16X16, TXB_SKIP_CDF,
+};
+use crate::transform::TxSize;
+
+/// Levels coded by `coeff_base` / `coeff_base_eob` (AV1 `NUM_BASE_LEVELS`).
+const NUM_BASE_LEVELS: i32 = 2;
+/// Extra levels coded by `coeff_br` (AV1 `COEFF_BASE_RANGE`).
+const COEFF_BASE_RANGE: i32 = 12;
+/// Symbols per `coeff_br` CDF (AV1 `BR_CDF_SIZE`).
+const BR_CDF_SIZE: i32 = 4;
+/// Largest level whose value is fully coded by base + range symbols.
+const MAX_BASE_BR_RANGE: i32 = NUM_BASE_LEVELS + COEFF_BASE_RANGE + 1;
+/// Entropy contexts keep the level sum saturated at 3 bits (libaom
+/// `COEFF_CONTEXT_MASK`); only the classes 0 / 1–3 / 4+ matter.
+const CUL_LEVEL_MASK: u8 = 7;
+/// Shift of the DC-sign category within an entropy context byte.
+const DC_SIGN_SHIFT: u32 = 3;
+/// Start of each `eob_pt` group (libaom `av1_eob_group_start`).
+const EOB_GROUP_START: [usize; 12] = [0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513];
+/// Extra bits after each `eob_pt` (libaom `av1_eob_offset_bits`).
+const EOB_OFFSET_BITS: [u32; 12] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+/// `DCT_DCT`'s symbol in both intra transform sets (libaom `av1_ext_tx_ind`).
+const DCT_DCT_SYMBOL: usize = 1;
+
+/// Luma or chroma: selects the coefficient CDF set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaneType {
+    /// Y.
+    Luma = 0,
+    /// U and V.
+    Chroma = 1,
+}
+
+/// Contexts derived from neighbouring transform blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxbContext {
+    /// Context of the `all_zero` (`txb_skip`) symbol.
+    pub skip: usize,
+    /// Context of the DC sign symbol.
+    pub dc_sign: usize,
+}
+
+impl TxbContext {
+    /// Derive the contexts from the above and left entropy-context bytes
+    /// covering the transform block (libaom `get_txb_ctx`). `tx_fills_block`
+    /// is true when the transform covers the whole (plane) block.
+    #[must_use]
+    pub fn derive(plane: PlaneType, tx_fills_block: bool, above: &[u8], left: &[u8]) -> Self {
+        let sign_sum: i32 = above
+            .iter()
+            .chain(left)
+            .map(|&v| match v >> DC_SIGN_SHIFT {
+                1 => -1,
+                2 => 1,
+                _ => 0,
+            })
+            .sum();
+        let dc_sign = match sign_sum.signum() {
+            -1 => 1,
+            1 => 2,
+            _ => 0,
+        };
+        let skip = match plane {
+            PlaneType::Luma if tx_fills_block => 0,
+            PlaneType::Luma => {
+                let top = above.iter().fold(0, |a, &v| a | v) & CUL_LEVEL_MASK;
+                let left = left.iter().fold(0, |a, &v| a | v) & CUL_LEVEL_MASK;
+                luma_skip_context(top.min(4), left.min(4))
+            }
+            PlaneType::Chroma => {
+                let any = |s: &[u8]| usize::from(s.iter().any(|&v| v != 0));
+                let offset = if tx_fills_block { 7 } else { 10 };
+                any(above) + any(left) + offset
+            }
+        };
+        Self { skip, dc_sign }
+    }
+}
+
+/// libaom `kTxbCtxSkipContexts[top][left]` (both already capped at 4).
+fn luma_skip_context(top: u8, left: u8) -> usize {
+    let (max, min) = (top.max(left), top.min(left));
+    if max == 0 {
+        1
+    } else if min == 0 {
+        2 + usize::from(max > 3)
+    } else if max <= 3 {
+        4
+    } else if min <= 3 {
+        5
+    } else {
+        6
+    }
+}
+
+/// Scan order (coefficient index for each scan position).
+fn scan(tx: TxSize) -> &'static [u16] {
+    match tx {
+        TxSize::Tx4x4 => &DEFAULT_SCAN_4X4,
+        TxSize::Tx8x8 => &DEFAULT_SCAN_8X8,
+        TxSize::Tx16x16 => &DEFAULT_SCAN_16X16,
+    }
+}
+
+fn nz_map_ctx_offset(tx: TxSize) -> &'static [u8] {
+    match tx {
+        TxSize::Tx4x4 => &NZ_MAP_CTX_OFFSET_4X4,
+        TxSize::Tx8x8 => &NZ_MAP_CTX_OFFSET_8X8,
+        TxSize::Tx16x16 => &NZ_MAP_CTX_OFFSET_16X16,
+    }
+}
+
+/// End of block: one past the last non-zero level in scan order.
+#[must_use]
+pub fn end_of_block(tx: TxSize, levels: &[i32]) -> usize {
+    scan(tx)
+        .iter()
+        .rposition(|&pos| levels[usize::from(pos)] != 0)
+        .map_or(0, |p| p + 1)
+}
+
+/// The entropy-context byte a transform block leaves for its neighbours
+/// (libaom `av1_get_txb_entropy_context`): saturated level sum and DC sign.
+#[must_use]
+pub fn entropy_context(tx: TxSize, levels: &[i32], eob: usize) -> u8 {
+    if eob == 0 {
+        return 0;
+    }
+    let sum: u32 = scan(tx)[..eob]
+        .iter()
+        .map(|&p| levels[usize::from(p)].unsigned_abs())
+        .sum();
+    let cul = sum.min(u32::from(CUL_LEVEL_MASK)) as u8;
+    let dc_category = match levels[0].signum() {
+        -1 => 1,
+        1 => 2,
+        _ => 0,
+    };
+    cul | (dc_category << DC_SIGN_SHIFT)
+}
+
+/// Coefficient CDFs of one frame: the default set chosen by `base_q_idx`.
+#[derive(Debug, Clone, Copy)]
+pub struct CoeffCdfs {
+    q_ctx: usize,
+}
+
+impl CoeffCdfs {
+    /// The default CDF set for quantiser context `q_ctx` (0..4).
+    #[must_use]
+    pub fn new(q_ctx: usize) -> Self {
+        Self { q_ctx }
+    }
+
+    /// Code one transform block's coefficients (AV1 §5.11.39), including the
+    /// luma transform type. `levels` are signed, in libaom layout.
+    pub fn write(
+        self,
+        w: &mut SymbolWriter,
+        tx: TxSize,
+        plane: PlaneType,
+        ctx: TxbContext,
+        levels: &[i32],
+        eob: usize,
+    ) {
+        let q = self.q_ctx;
+        let txs = tx.index();
+        let pt = plane as usize;
+        w.write_bool(eob == 0, &TXB_SKIP_CDF[q][txs][ctx.skip]);
+        if eob == 0 {
+            return;
+        }
+        if plane == PlaneType::Luma {
+            write_intra_tx_type_dct(w, tx);
+        }
+        self.write_eob(w, tx, pt, eob);
+
+        let scan = scan(tx);
+        let n = tx.size();
+        let bhl = u32::from(tx.log2());
+        let level_at = |row: usize, col: usize| -> i32 {
+            if row < n && col < n {
+                levels[col * n + row].abs()
+            } else {
+                0
+            }
+        };
+        for c in (0..eob).rev() {
+            let pos = usize::from(scan[c]);
+            let level = levels[pos].abs();
+            let (row, col) = (pos & (n - 1), pos >> bhl);
+            if c == eob - 1 {
+                let ctx = base_eob_context(c, n);
+                w.write_symbol(
+                    (level.min(3) - 1) as usize,
+                    &COEFF_BASE_EOB_CDF[q][txs][pt][ctx],
+                    3,
+                );
+            } else {
+                let ctx = base_context(tx, pos, row, col, level_at);
+                w.write_symbol(level.min(3) as usize, &COEFF_BASE_CDF[q][txs][pt][ctx], 4);
+            }
+            if level > NUM_BASE_LEVELS {
+                let cdf = &COEFF_BR_CDF[q][txs.min(3)][pt][br_context(pos, row, col, level_at)];
+                let base_range = level - 1 - NUM_BASE_LEVELS;
+                let mut idx = 0;
+                while idx < COEFF_BASE_RANGE {
+                    let k = (base_range - idx).min(BR_CDF_SIZE - 1);
+                    w.write_symbol(k as usize, cdf, BR_CDF_SIZE as usize);
+                    if k < BR_CDF_SIZE - 1 {
+                        break;
+                    }
+                    idx += BR_CDF_SIZE - 1;
+                }
+            }
+        }
+
+        for (c, &p) in scan[..eob].iter().enumerate() {
+            let v = levels[usize::from(p)];
+            if v == 0 {
+                continue;
+            }
+            if c == 0 {
+                w.write_bool(v < 0, &DC_SIGN_CDF[q][pt][ctx.dc_sign]);
+            } else {
+                w.write_literal_bit(v < 0);
+            }
+            if v.abs() > COEFF_BASE_RANGE + NUM_BASE_LEVELS {
+                write_golomb(w, (v.abs() - MAX_BASE_BR_RANGE) as u32);
+            }
+        }
+    }
+
+    /// `eob_pt_*` and `eob_extra` (AV1 §5.11.39).
+    fn write_eob(self, w: &mut SymbolWriter, tx: TxSize, pt: usize, eob: usize) {
+        let q = self.q_ctx;
+        let eob_pt = EOB_GROUP_START
+            .iter()
+            .rposition(|&s| s <= eob)
+            .expect("eob >= 1");
+        let extra = eob - EOB_GROUP_START[eob_pt];
+        let symbol = eob_pt - 1;
+        // `eob_multi_ctx` is 0 for transform class 2D.
+        match tx {
+            TxSize::Tx4x4 => w.write_symbol(symbol, &EOB_PT_16_CDF[q][pt][0], 5),
+            TxSize::Tx8x8 => w.write_symbol(symbol, &EOB_PT_64_CDF[q][pt][0], 7),
+            TxSize::Tx16x16 => w.write_symbol(symbol, &EOB_PT_256_CDF[q][pt][0], 9),
+        }
+        let bits = EOB_OFFSET_BITS[eob_pt];
+        if bits > 0 {
+            let top = (extra >> (bits - 1)) & 1 != 0;
+            w.write_bool(top, &EOB_EXTRA_CDF[q][tx.index()][pt][eob_pt - 3]);
+            for i in (0..bits - 1).rev() {
+                w.write_literal_bit((extra >> i) & 1 != 0);
+            }
+        }
+    }
+}
+
+/// `intra_tx_type` for `DCT_DCT` with a `DC_PRED` block (AV1 §5.11.47; libaom
+/// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
+/// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2).
+fn write_intra_tx_type_dct(w: &mut SymbolWriter, tx: TxSize) {
+    let (set, nsyms) = if tx == TxSize::Tx16x16 {
+        (2, 5)
+    } else {
+        (1, 7)
+    };
+    w.write_symbol(
+        DCT_DCT_SYMBOL,
+        &INTRA_EXT_TX_CDF[set][tx.index()][DC_PRED],
+        nsyms,
+    );
+}
+
+/// Context of `coeff_base_eob` from the scan position (libaom
+/// `get_lower_levels_ctx_eob`).
+fn base_eob_context(scan_idx: usize, n: usize) -> usize {
+    let area = n * n;
+    if scan_idx == 0 {
+        0
+    } else if scan_idx <= area / 8 {
+        1
+    } else if scan_idx <= area / 4 {
+        2
+    } else {
+        3
+    }
+}
+
+/// Context of `coeff_base` for transform class 2D (libaom
+/// `get_lower_levels_ctx_2d`): magnitudes of five later neighbours.
+fn base_context(
+    tx: TxSize,
+    pos: usize,
+    row: usize,
+    col: usize,
+    level_at: impl Fn(usize, usize) -> i32,
+) -> usize {
+    if pos == 0 {
+        return 0;
+    }
+    let mag: i32 = [
+        (row, col + 1),
+        (row + 1, col),
+        (row + 1, col + 1),
+        (row, col + 2),
+        (row + 2, col),
+    ]
+    .iter()
+    .map(|&(r, c)| level_at(r, c).min(3))
+    .sum();
+    (((mag + 1) >> 1).min(4) as usize) + usize::from(nz_map_ctx_offset(tx)[pos])
+}
+
+/// Context of `coeff_br` for transform class 2D (libaom `get_br_ctx`).
+fn br_context(pos: usize, row: usize, col: usize, level_at: impl Fn(usize, usize) -> i32) -> usize {
+    let mag: i32 = [(row, col + 1), (row + 1, col), (row + 1, col + 1)]
+        .iter()
+        .map(|&(r, c)| level_at(r, c).min(MAX_BASE_BR_RANGE))
+        .sum();
+    let mag = ((mag + 1) >> 1).min(6) as usize;
+    if pos == 0 {
+        mag
+    } else if row < 2 && col < 2 {
+        mag + 7
+    } else {
+        mag + 14
+    }
+}
+
+/// Exp-Golomb code of the remainder above `MAX_BASE_BR_RANGE - 1` in raw
+/// bits (AV1 §5.11.39 `read_golomb`; libaom `write_golomb`).
+fn write_golomb(w: &mut SymbolWriter, value: u32) {
+    let x = value + 1;
+    let length = 32 - x.leading_zeros();
+    for _ in 0..length - 1 {
+        w.write_literal_bit(false);
+    }
+    w.write_literal(x, length);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eob_is_one_past_last_nonzero_in_scan_order() {
+        let mut levels = vec![0i32; 16];
+        assert_eq!(end_of_block(TxSize::Tx4x4, &levels), 0);
+        levels[0] = 3;
+        assert_eq!(end_of_block(TxSize::Tx4x4, &levels), 1);
+        levels[4] = -1; // scan position 1 in libaom's 4x4 default scan
+        assert_eq!(end_of_block(TxSize::Tx4x4, &levels), 2);
+    }
+
+    #[test]
+    fn entropy_context_saturates_and_records_dc_sign() {
+        let mut levels = vec![0i32; 16];
+        levels[0] = -20;
+        assert_eq!(entropy_context(TxSize::Tx4x4, &levels, 1), 7 | (1 << 3));
+        levels[0] = 2;
+        assert_eq!(entropy_context(TxSize::Tx4x4, &levels, 1), 2 | (2 << 3));
+    }
+
+    #[test]
+    fn chroma_skip_context_counts_nonzero_neighbours() {
+        let ctx = TxbContext::derive(PlaneType::Chroma, true, &[0, 3], &[0, 0]);
+        assert_eq!(ctx.skip, 8);
+        assert_eq!(ctx.dc_sign, 0);
+    }
+}

@@ -8,17 +8,20 @@
 //! - [`PlaneView`] / [`PlaneViewMut`]: borrowed, bounds-checked windows into a
 //!   plane. Kernels operate on views, never on raw pointers.
 //! - [`yuv`]: raw I420 file reading and writing.
+//! - [`BitWriter`] / [`leb128`]: MSB-first header bit writing for all codecs.
 //! - [`Error`]: the error type for everything above.
 
 #![forbid(unsafe_code)]
 
 mod aligned;
+mod bitwriter;
 mod error;
 mod picture;
 mod plane;
 mod view;
 pub mod yuv;
 
+pub use bitwriter::{BitWriter, leb128};
 pub use error::{Error, Result};
 pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{Plane, ROW_ALIGNMENT};

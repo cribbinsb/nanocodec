@@ -210,10 +210,13 @@ class Sweep:
             # Encode to a temporary name and rename on success, so an
             # interrupted run never leaves a truncated stream in the cache.
             partial = bitstream.with_name("partial-" + bitstream.name)
+            partial_recon = _recon_path(partial) if encoder.verify_recon() else None
             job = EncodeJob(clip=clip, quantizer=quantizer, structure=cfg.structure_for(clip),
-                            frames=frames, bitstream=partial)
+                            frames=frames, bitstream=partial, recon=partial_recon)
             encoder.check_job(job)
             _run(encoder.command(job, self.paths), f"{encoder.name}/{clip.name}/q{quantizer}")
+            if partial_recon is not None:
+                partial_recon.rename(_recon_path(bitstream))
             partial.rename(bitstream)
         kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
         return bitstream, kbps
@@ -222,7 +225,9 @@ class Sweep:
                        quantizer: int, frames: int, work: Path, fingerprint: str) -> bool:
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
         fmt = YuvFormat(clip.width, clip.height)
-        gate = check_stream(bitstream, encoder.codec, fmt, frames, work / "decoded", self.paths)
+        recon = _recon_path(bitstream) if encoder.verify_recon() else None
+        gate = check_stream(bitstream, encoder.codec, fmt, frames, work / "decoded", self.paths,
+                            recon_yuv=recon)
         record = EncodeRecord(
             encoder=encoder.name, structure=cfg.structure_tag, clip=clip.name,
             quantizer=quantizer, frames=frames,
@@ -242,6 +247,11 @@ class Sweep:
                                f"expected {frames}")
         self.db.store(record, measured.summary, frame_info, measured.per_frame)
         return True
+
+
+def _recon_path(bitstream: Path) -> Path:
+    """Where an encoder's reconstruction of `bitstream` is kept."""
+    return bitstream.with_suffix(".recon.yuv")
 
 
 class SweepSummary:

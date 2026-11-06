@@ -8,6 +8,7 @@ hard-codes a path. Defaults can be overridden with environment variables:
     NC_ANCHORS       install prefix of tools/anchors/build_anchors.sh
                      (default: $NC_DATA_ROOT/anchors/<machine>)
     NC_NANOCODEC_BIN directory holding our own encoder/decoder binaries
+                     (default: the cargo release output, target/release)
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def load_paths() -> Paths:
     data_root = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
     anchors = Path(os.environ.get("NC_ANCHORS", data_root / "anchors" / platform.machine()))
     repo_root = Path(__file__).resolve().parents[2]
-    nanocodec_bin = Path(os.environ.get("NC_NANOCODEC_BIN", repo_root / "build" / "bin"))
+    nanocodec_bin = Path(os.environ.get("NC_NANOCODEC_BIN", repo_root / "target" / "release"))
     return Paths(data_root=data_root, anchors=anchors, nanocodec_bin=nanocodec_bin)
 
 

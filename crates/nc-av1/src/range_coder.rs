@@ -1,0 +1,183 @@
+//! The AV1 symbol (range) encoder: the inverse of the decoder in AV1 §8.2.
+//!
+//! This is the Daala/libaom `od_ec` encoder (libaom `aom_dsp/entenc.c`,
+//! BSD-2-Clause, Alliance for Open Media), restructured: a 32-bit `low`
+//! window, output bytes buffered with their carry bit ("precarry") and the
+//! carries resolved once in [`SymbolWriter::finish`].
+//!
+//! CDFs are in libaom's inverse convention (`32768 - cdf`, last entry 0),
+//! which is how `tables::generated` stores them. Adaptation is never needed:
+//! our frames set `disable_cdf_update = 1`.
+
+/// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
+const PROB_TOP: u32 = 1 << 15;
+/// Low bits of each probability dropped before the range multiply
+/// (`EC_PROB_SHIFT`).
+const PROB_SHIFT: u32 = 6;
+/// Minimum range reserved per symbol so none has zero width (`EC_MIN_PROB`).
+const MIN_PROB: u32 = 4;
+/// Probability of a literal bit being 1, as used by `L(1)` (AV1 §8.2.3).
+const HALF: u32 = PROB_TOP / 2;
+
+/// Writes symbols into an AV1 tile's entropy-coded data.
+#[derive(Debug)]
+pub struct SymbolWriter {
+    /// Output bytes, each with a possible pending carry in bit 8.
+    precarry: Vec<u16>,
+    low: u32,
+    rng: u32,
+    /// Bits in `low` not yet ready for output, offset by −9 (see `new`).
+    cnt: i32,
+}
+
+impl Default for SymbolWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SymbolWriter {
+    /// A fresh encoder. `cnt` starts at −9 so it crosses zero once a byte
+    /// plus a carry bit have accumulated.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            precarry: Vec::with_capacity(1 << 12),
+            low: 0,
+            rng: 0x8000,
+            cnt: -9,
+        }
+    }
+
+    /// Code symbol `s` from an alphabet of `nsyms` symbols with inverse CDF
+    /// `icdf` (the inverse of AV1 §8.2.6 `read_symbol`).
+    pub fn write_symbol(&mut self, s: usize, icdf: &[u16], nsyms: usize) {
+        debug_assert!(s < nsyms && nsyms <= icdf.len());
+        debug_assert_eq!(icdf[nsyms - 1], 0, "CDF not terminated");
+        let fl = if s > 0 {
+            u32::from(icdf[s - 1])
+        } else {
+            PROB_TOP
+        };
+        let fh = u32::from(icdf[s]);
+        let last = (nsyms - 1) as u32;
+        let s32 = s as u32;
+        let r = self.rng;
+        let scaled = |f: u32| ((r >> 8) * (f >> PROB_SHIFT)) >> (7 - PROB_SHIFT);
+        let (low, rng) = if fl < PROB_TOP {
+            let u = scaled(fl) + MIN_PROB * (last - (s32 - 1));
+            let v = scaled(fh) + MIN_PROB * (last - s32);
+            (self.low + (r - u), u - v)
+        } else {
+            (self.low, r - (scaled(fh) + MIN_PROB * (last - s32)))
+        };
+        self.normalize(low, rng);
+    }
+
+    /// Code a boolean with a 2-entry inverse CDF.
+    pub fn write_bool(&mut self, bit: bool, icdf: &[u16]) {
+        self.write_symbol(usize::from(bit), icdf, 2);
+    }
+
+    /// Code one equiprobable bit: AV1 `L(1)` (§4.10.2, `read_literal`).
+    pub fn write_literal_bit(&mut self, bit: bool) {
+        let r = self.rng;
+        let v = (((r >> 8) * (HALF >> PROB_SHIFT)) >> (7 - PROB_SHIFT)) + MIN_PROB;
+        let (low, rng) = if bit {
+            (self.low + (r - v), v)
+        } else {
+            (self.low, r - v)
+        };
+        self.normalize(low, rng);
+    }
+
+    /// Code the low `n` bits of `value`, most significant first: AV1 `L(n)`.
+    pub fn write_literal(&mut self, value: u32, n: u32) {
+        for i in (0..n).rev() {
+            self.write_literal_bit((value >> i) & 1 != 0);
+        }
+    }
+
+    /// Renormalise `rng` back into [32768, 65536), moving finished bytes of
+    /// `low` into the output.
+    fn normalize(&mut self, mut low: u32, rng: u32) {
+        debug_assert!((1..=0xffff).contains(&rng));
+        let d = 16 - (32 - rng.leading_zeros()) as i32; // leading zeros in 16 bits
+        let mut c = self.cnt;
+        let mut s = c + d;
+        if s >= 0 {
+            c += 16;
+            let mut mask = (1u32 << c) - 1;
+            if s >= 8 {
+                self.precarry.push((low >> c) as u16);
+                low &= mask;
+                c -= 8;
+                mask >>= 8;
+            }
+            self.precarry.push((low >> c) as u16);
+            s = c + d - 24;
+            low &= mask;
+        }
+        self.low = low << d;
+        self.rng = rng << d;
+        self.cnt = s;
+    }
+
+    /// Flush and return the coded bytes: the minimum number of bits that
+    /// decode the symbols correctly whatever follows (libaom `od_ec_enc_done`).
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
+        // Round `low` up to the shortest bit pattern inside the final range,
+        // then emit its remaining bytes.
+        let mut pending = self.cnt;
+        let mut remaining_bits = 10 + pending;
+        let mask: u32 = 0x3fff;
+        let mut end = ((self.low + mask) & !mask) | (mask + 1);
+        if remaining_bits > 0 {
+            let mut keep = (1u32 << (pending + 16)) - 1;
+            loop {
+                self.precarry.push((end >> (pending + 16)) as u16);
+                end &= keep;
+                remaining_bits -= 8;
+                pending -= 8;
+                keep >>= 8;
+                if remaining_bits <= 0 {
+                    break;
+                }
+            }
+        }
+        let mut out = vec![0u8; self.precarry.len()];
+        let mut carry = 0u32;
+        for (dst, &v) in out.iter_mut().zip(&self.precarry).rev() {
+            carry += u32::from(v);
+            *dst = carry as u8;
+            carry >>= 8;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_stream_flushes_to_minimal_bytes() {
+        // With no symbols the flush still emits the terminating bits.
+        let out = SymbolWriter::new().finish();
+        assert!(!out.is_empty() && out.len() <= 2);
+    }
+
+    #[test]
+    fn many_symbols_do_not_overflow() {
+        let icdf = [24576u16, 16384, 8192, 0];
+        let mut w = SymbolWriter::new();
+        for i in 0..100_000usize {
+            w.write_symbol(i % 4, &icdf, 4);
+            w.write_literal_bit(i % 3 == 0);
+        }
+        let out = w.finish();
+        // ~2 bits per symbol + 1 per literal bit.
+        assert!(out.len() > 30_000 && out.len() < 45_000, "{}", out.len());
+    }
+}

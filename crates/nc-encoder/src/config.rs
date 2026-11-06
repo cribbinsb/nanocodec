@@ -1,0 +1,97 @@
+//! Encoder configuration: what to encode, independent of how.
+
+use std::fmt;
+
+/// The output bitstream format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    /// H.264 / AVC.
+    H264,
+    /// H.265 / HEVC.
+    Hevc,
+    /// AV1.
+    Av1,
+}
+
+/// A frame rate as an exact rational number (e.g. 30000/1001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRate {
+    /// Frames per `den` seconds.
+    pub num: u32,
+    /// Time base denominator.
+    pub den: u32,
+}
+
+/// Everything the encoder needs to know about the stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderConfig {
+    /// Output format.
+    pub codec: Codec,
+    /// Luma width in samples.
+    pub width: usize,
+    /// Luma height in samples.
+    pub height: usize,
+    /// Nominal frame rate (signalled in containers and timing info).
+    pub frame_rate: FrameRate,
+    /// Fixed quantiser in the codec's native scale: QP 0–51 for H.264 and
+    /// HEVC, `base_q_idx` 1–255 for AV1.
+    pub quantizer: u32,
+    /// Frames between intra (key/IDR) frames. During intra bring-up every
+    /// frame is intra and this only affects signalling.
+    pub intra_period: u32,
+    /// log2 of the luma size every leaf block is coded at (bring-up: one
+    /// fixed size; frame edges may force smaller blocks).
+    pub block_log2: u8,
+}
+
+/// Why an [`EncoderConfig`] was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    /// Width or height is zero, odd, or not a multiple of the codec's
+    /// minimum block size.
+    Dimensions {
+        /// Requested width.
+        width: usize,
+        /// Requested height.
+        height: usize,
+        /// The multiple both must be.
+        multiple: usize,
+    },
+    /// The quantiser is outside the codec's range.
+    Quantizer {
+        /// Requested value.
+        value: u32,
+        /// Smallest accepted value.
+        min: u32,
+        /// Largest accepted value.
+        max: u32,
+    },
+    /// The block size is not one the backend can code.
+    BlockSize(u8),
+    /// The frame rate has a zero numerator or denominator.
+    FrameRate,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dimensions {
+                width,
+                height,
+                multiple,
+            } => {
+                write!(
+                    f,
+                    "{width}x{height}: dimensions must be non-zero multiples of {multiple}"
+                )
+            }
+            Self::Quantizer { value, min, max } => {
+                write!(f, "quantizer {value} outside {min}..={max}")
+            }
+            Self::BlockSize(log2) => write!(f, "unsupported block size {}", 1u32 << log2),
+            Self::FrameRate => write!(f, "frame rate must be a non-zero fraction"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}

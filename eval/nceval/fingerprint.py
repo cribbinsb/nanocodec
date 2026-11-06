@@ -25,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .clips import Clip
-from .config import Paths
+from .config import Paths, find_tool
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .metrics import METRICS_REVISION
 
@@ -38,6 +38,9 @@ _TOOL_KEYS = {
     "openh264": "OPENH264", "x264": "X264", "x265": "X265", "kvazaar": "KVAZAAR",
     "svtav1": "SVTAV1", "aom": "LIBAOM",
 }
+# Adapters named "nanocodec-*" run our own binary (crates/nc-cli).
+NANOCODEC_PREFIX = "nanocodec"
+NANOCODEC_BINARY = "nanocodec"
 _MEASUREMENT_KEYS = ("DAV1D", "JM", "HM", "LIBAOM", "VMAF")
 
 _DUMMY_CLIP = Clip(name="fingerprint", yuv=Path("/in.yuv"), width=1280, height=720, fps=30.0,
@@ -65,10 +68,14 @@ def measurement_fingerprint() -> str:
 def encoder_fingerprint(adapter: EncoderAdapter, structure: CodingStructure,
                         paths: Paths) -> str:
     prefix = adapter.name.split("-")[0]
-    tool = _TOOL_KEYS.get(prefix)
-    if tool is None:
-        raise KeyError(f"no pinned version known for adapter {adapter.name}")
-    parts = [f"{tool}={pinned_commits().get(tool, '?')}"]
+    if prefix == NANOCODEC_PREFIX:
+        # Our own encoder has no pinned version: its identity is the binary.
+        parts = [hashlib.sha256(find_tool(NANOCODEC_BINARY, paths).read_bytes()).hexdigest()]
+    else:
+        tool = _TOOL_KEYS.get(prefix)
+        if tool is None:
+            raise KeyError(f"no pinned version known for adapter {adapter.name}")
+        parts = [f"{tool}={pinned_commits().get(tool, '?')}"]
     if prefix == "openh264":
         parts.append(hashlib.sha256(OPENH264_HARNESS_SOURCE.read_bytes()).hexdigest())
     lo, _ = adapter.quantizer_range

@@ -27,7 +27,7 @@ from pathlib import Path
 from . import report, speed
 from .clips import ClipSet, load_clipset
 from .config import load_paths
-from .encoders import ANCHORS, EncoderAdapter
+from .encoders import ENCODERS, EncoderAdapter
 from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
@@ -119,10 +119,10 @@ def _setup(args):
 
 
 def _encoders(names: str) -> list[EncoderAdapter]:
-    unknown = [n for n in names.split(",") if n not in ANCHORS]
+    unknown = [n for n in names.split(",") if n not in ENCODERS]
     if unknown:
-        raise SystemExit(f"unknown encoder(s) {unknown}; known: {', '.join(ANCHORS)}")
-    return [ANCHORS[n] for n in names.split(",")]
+        raise SystemExit(f"unknown encoder(s) {unknown}; known: {', '.join(ENCODERS)}")
+    return [ENCODERS[n] for n in names.split(",")]
 
 
 def _csv(text: str | None) -> tuple[str, ...]:

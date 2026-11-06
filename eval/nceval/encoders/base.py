@@ -59,6 +59,11 @@ class EncoderAdapter(ABC):
     def supports_recon(self) -> bool:
         return False
 
+    def verify_recon(self) -> bool:
+        """Whether the conformance gate also checks the encoder's own
+        reconstruction against the decoders (always for nanocodec)."""
+        return False
+
     def check_job(self, job: EncodeJob) -> None:
         if not self.supports_temporal_layers(job.structure.temporal_layers):
             raise ValueError(f"{self.name} cannot code {job.structure.temporal_layers} "

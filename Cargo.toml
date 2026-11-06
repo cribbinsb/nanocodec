@@ -2,7 +2,15 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/nc-common", "crates/nc-dsp", "crates/nc-analysis", "crates/nc-checkasm"]
+members = [
+    "crates/nc-common",
+    "crates/nc-dsp",
+    "crates/nc-analysis",
+    "crates/nc-checkasm",
+    "crates/nc-encoder",
+    "crates/nc-av1",
+    "crates/nc-cli",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +23,8 @@ publish = false
 nc-common = { path = "crates/nc-common" }
 nc-dsp = { path = "crates/nc-dsp" }
 nc-analysis = { path = "crates/nc-analysis" }
+nc-encoder = { path = "crates/nc-encoder" }
+nc-av1 = { path = "crates/nc-av1" }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`, so that nc-dsp can allow it on its kernel modules
