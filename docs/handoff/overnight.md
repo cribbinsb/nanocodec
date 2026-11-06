@@ -140,3 +140,34 @@ Main checkout remains untouched. Build directories are `targets/overnight`
   and mode-context tables from pinned libaom. Defaults preserve old behavior.
   Need build/clippy, default byte parity, enabled two-decoder conformance,
   both-metric screens and speed. All licensing attribution updated.
+
+## CPU trade-off and landed speed work (22:22)
+
+- `ad18ac7` commits the quadrant-SAD batching after every target check,
+  native NEON and both conformance matrices passed. All ISAs now check
+  262,200 cases, including partial-batch tails. Two-TRAIN-clip P costs:
+
+  | Codec | Fused baseline | Batched SAD | Change |
+  |---|---:|---:|---:|
+  | H.264 | 62.77753M | 62.17387M | −0.96% |
+  | HEVC | 134.38528M | 133.86778M | −0.39% |
+  | AV1 | 116.19036M | 115.67286M | −0.45% |
+
+  H.264 totals **64.23693M → 62.17387M (−3.21%)** including earlier
+  caching and fusion. Streams remain byte-identical.
+- **Important: do not adopt subpel=1.0 as the default yet.** Cost on the
+  same TRAIN probe is AV1 **123.69966M (+6.94%)**, HEVC **140.99588M
+  (+5.32%)**, versus the batched baseline. Quality wins are real but
+  represent a quality/CPU trade-off, not a free improvement. Keep as the
+  candidate preset; joint tuning may recover its CPU cost.
+- Consequently `overnight-defaults` is **deferred preparation**, not an
+  accepted default change. Leave it isolated/uncommitted until a better
+  Pareto combination justifies adoption. Current codec defaults stay 1.1.
+- `overnight-intra` now includes the validated SAD batching. Release build
+  succeeded; a single unused-import lint was fixed. Active session **5092**
+  rebuilds and runs host checks. Target `targets/overnight-intra`.
+  Next: default parity, enabled rich-intra decoder conformance, cross-target
+  checks, two-metric screen and cost. New params default off.
+- Before concluding native speed, compare the frozen pre-fusion and latest
+  H.264 binaries on the idle Jetson (all streams gated). Only host
+  instruction improvements are claimed so far.

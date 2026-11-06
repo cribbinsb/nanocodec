@@ -1,10 +1,23 @@
-# Status (updated 2026-11-06 ~21:40)
+# Status (updated 2026-11-06 ~22:22)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
 AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`; the full list of
 next ideas is `docs/IDEAS.md`. Branch:
 `phase0-harness`.
+
+## Overnight continuation
+
+Current log: `docs/handoff/overnight.md`. Validated byte-identical H.264
+optimizations reduce the two-TRAIN-clip cost from **64.24M to 62.17M
+instructions per P frame (−3.2%)**. SIMD SAD batching also improves AV1
+and HEVC speed, with all ISA checks and decoder conformance passing.
+
+Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
+7%/5% more P-frame instructions. It remains an optional candidate preset;
+quality defaults are unchanged. Richer AV1 keyframe intra prediction is
+being validated behind an off-by-default parameter. H.264 joint tuning
+is still pending. TEST remains sealed.
 
 ## Decisions so far
 
@@ -44,13 +57,11 @@ At equal size, SVT spends its bits on prediction: NEW vectors on 3× our area, m
 - **CDEF uses one strength per frame, not per superblock.**
 - **Ruled out:** chroma QP, NEW pricing, skip margin.
 
-## In flight (2026-11-06 ~21:40)
+## In flight
 
-| Agent area | Doing |
-|---|---|
-| AV1/engine | Three-codec screening, both metrics (fastbd FRAMES=150, then confirm), of: subpel_move_bias_nonzero=1.0, new_rate_scale=0.5, intra_plan=1, base_lambda_scale 0.8/0.6. Work in `~/nanocodec-data/worktrees/av1`; all options default off. |
-| HEVC | Landing dead zone 128 + shave_gap 8 (954ad5e), conformance, official sweep, handoff. Next: check the same dead-zone idea in H.264. |
-| Tuning | H.264 joint search: 15 TRAIN clips, 150 frames, 4 QPs, PSNR + VMAF-NEG every 3rd frame, ≤3% per-class guard, deterministic P-frame instructions. Then validate on VAL. `docs/handoff/tuning.md`. |
+See `docs/handoff/overnight.md` for active sessions, frozen binaries,
+experiments, measurements and next steps. Earlier work-area handoffs retain
+historical results; the overnight log records the current continuation.
 
 ## Next after that
 
