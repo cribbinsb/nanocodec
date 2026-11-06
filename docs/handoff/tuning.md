@@ -63,7 +63,38 @@
 ## H.264 joint search — study `h264-v1` (new protocol)
 
 - **Parameters:** decision ×3 and `h264.*` ×7 (gates, sub-pel skip, elimination, key-frame offset); 100 trials.
-- **Status and results:** see the report, or `python3 -m nceval.tune front --study h264-v1`.
+- **Protocol (tuner v2):**
+  - 15 TRAIN clips (3 per class), 150 frames at the 10 s intra period, 4 QPs (24/28/32/36);
+  - objectives: BD on PSNR-YUV and on VMAF-NEG (every 3rd frame) vs H.264 defaults, plus instructions per P frame (callgrind, crowd_mot17_09 + bodycam_bc1);
+  - constraint: no class worse than +3% on either metric;
+  - 8 workers; binary `targets/tuning/release/nanocodec` built at 9d1e330 plus the H264Params commit.
+- **Started 21:09** on 2026-11-06; about 2–3 minutes per trial, 8 in parallel.
+- **Resume or inspect** (from `eval/`), using the same command to continue an unfinished study:
+
+  ```sh
+  python3 -m nceval.tune front --study h264-v1
+  python3 -m nceval.tune search --codec h264 --binary ~/nanocodec-data/targets/tuning/release/nanocodec \
+      --params decision.intra_gate_variance,decision.skip_no_refine_lambdas,decision.subpel_move_bias,h264.keyframe_qp_offset,h264.intra4x4_gate_satd,h264.split_gate_satd,h264.subpel_skip_variance,h264.eliminate_luma_8x8,h264.eliminate_luma_mb,h264.eliminate_chroma_ac \
+      --trials 100 --workers 8 --study h264-v1
+  ```
+
+  The anchor (defaults) is cached in `~/nanocodec-data/tuning/h264-v1.anchor.json`. **Rebuild the binary only for a new study.** The anchor and the trials must come from the same build.
+- **Then:**
+  1. `write-presets` for 2 front points (cheapest feasible, best BD);
+  2. validate on VAL with the harness, ≤8 workers, two points plus the default and the anchors:
+
+     ```sh
+     NC_NANOCODEC_BIN=~/nanocodec-data/targets/tuning/release \
+     python3 -m nceval sweep --clipset ~/nanocodec-data/clips/main.json --split val \
+         --encoders nanocodec-h264,nanocodec-h264@candidates/h264-X,openh264-baseline \
+         --intra-period-seconds 10 --temporal-layers 1 --workers 8
+     python3 -m nceval report --clipset ~/nanocodec-data/clips/main.json --split val \
+         --intra-period-seconds 10 --temporal-layers 1 --anchor nanocodec-h264 \
+         --metric psnr_yuv,vmaf_neg,xpsnr_y
+     ```
+
+  3. report train vs VAL side by side;
+  4. adopt as `presets/h264-*.toml` and register it in `crates/nc-cli/src/params.rs` `PRESETS` only if it holds.
 
 ## Caveats / gotchas
 
