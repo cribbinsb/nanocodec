@@ -73,3 +73,33 @@ Main checkout remains untouched. Build directories are `targets/overnight`
    binary and new study name, choose Pareto points, full VAL validation.
 4. Continue measured optimization (AV1 intra set/CfL, CDEF, HEVC SAO,
    fused H.264 kernels). TEST remains sealed.
+
+## Later progress (21:55)
+
+- Landed the validated neutral-default changes through `8fe33fe` on
+  `phase0-harness` and refreshed the clean main mirror with `read-tree`.
+- `deacc52` commits the exercised saved-curve fastbd support.
+- Full-length equal-curve AV1 subpel confirmation: **−2.1% PSNR-YUV /
+  −1.2% VMAF-NEG**, every clip improves both. HEVC: **−1.0% / −1.1%**,
+  four clips improve; static regresses +0.1/+0.2%. Logs/points in
+  `full-{av1,hevc}-{base,subpel}.{log,json}`.
+- Session 5771 has advanced to H.264 rounding screens (divisors 4/3).
+- Uncommitted next performance experiment in this worktree: cache zero-SAD
+  limits per QP, plus `Dsp::h264_forward_quantize_mb` (four 8x8 transforms
+  and quantisation in one dispatch, respecting every proven-zero quadrant).
+  Composed scalar reference, checkasm coverage and a benchmark added;
+  **not compiled or measured yet**. `validate-fused.sh` builds into
+  `targets/overnight-fused` and checks all platforms/matrices/parity.
+- Separate preparation worktree/branch `overnight-defaults` at
+  `/home/mark/nanocodec-data/worktrees/overnight-defaults`: measured
+  codec-specific parameter defaults through `CodecBackend::PARAM_DEFAULTS`,
+  explicit user overrides preserved; `params --codec NAME` and tuner
+  codec-effective default listing; AV1 subpel defaults to 1.0, H.264 and
+  HEVC unchanged. Tests added but Rust not compiled yet. Python tests pass.
+  Do not land until official metrics and candidate/default equivalence pass.
+- `official-subpel.sh` is prepared (not started): full quick-suite official
+  default/candidate curves for AV1 and HEVC with frozen next binary.
+  Candidate preset is `presets/candidates/subpel-nonzero.toml` (uncommitted).
+- Only one heavy job at a time: let 5771 finish, then validate fused path,
+  measure against frozen next binary, native NEON checks, official metrics,
+  and start the fresh H.264 TRAIN search. Keep TEST sealed.
