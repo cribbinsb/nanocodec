@@ -52,6 +52,12 @@ const CHROMA_PRED_MODE_DM_BIN: bool = false;
 /// Lagrange multiplier at QP 12 in squared-error units per bit; it doubles
 /// every 3 QP (the HM model, λ = 0.57 · 2^((QP − 12) / 3)).
 const LAMBDA_AT_QP12: f32 = 0.57;
+/// Key frames are coded this many QP finer than the configured QP, which
+/// applies to P frames. Key frames are referenced (directly or through the
+/// chain) by every following frame, so their quality pays off many times
+/// (SVT-AV1 CQP scales the key-frame quantiser step by 0.24, about −12 QP).
+/// Measured on the quick suite: see the commit message.
+const KEY_FRAME_QP_OFFSET: i32 = 12;
 /// Exp-Golomb order of `abs_mvd_minus2` (§9.3.3.x, EG1).
 const MVD_EG_ORDER: u32 = 1;
 
@@ -245,7 +251,10 @@ impl CodecBackend for HevcBackend {
                 self.poc += 1;
             }
         }
-        self.qp = plan.quantizer as i32;
+        self.qp = match plan.frame_type {
+            FrameType::Key => (plan.quantizer as i32 - KEY_FRAME_QP_OFFSET).max(QP_MIN as i32),
+            FrameType::Inter => plan.quantizer as i32,
+        };
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.writer = CabacWriter::new();
