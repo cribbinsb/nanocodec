@@ -7,19 +7,23 @@ Both PSNR-YUV and VMAF-NEG come from the same encodes (one run, two tables).
 Cost knobs (environment): FASTBD_FRAMES caps frames per clip (default: whole
 clip; 150 keeps P frames dominant at 10 s IP), FASTBD_WORKERS (default 6),
 FASTBD_VMAF_SUBSAMPLE scores every Nth frame for VMAF (default 3).
+FASTBD_JSON saves the measured points for later comparison. ANCHOR may be
+that JSON file to compare two builds over matching clip lengths instead
+of comparing shortened encodes against full-clip database anchors.
 
 usage: python3 -I fastbd.py CODEC ANCHOR BINARY [ENV=VAL | name=value ...]
   ENV=VAL with an upper-case name sets an environment variable; a lower-case
   dotted name=value is passed as `--param name=value` (see `nanocodec params`).
   e.g. fastbd.py av1 svtav1-m12 targets/av1/release/nanocodec NC_FOO=1
 """
-import json, os, sqlite3, subprocess, sys, tempfile
+import hashlib, json, os, sqlite3, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval.bdrate import bd_rate
 from nceval.codecs import Codec
 from nceval.conformance import check_stream
+from nceval.diskguard import check_disk
 from nceval.config import find_tool, load_paths
 from nceval.metrics import psnr
 from nceval.yuv import YuvFormat
@@ -39,6 +43,13 @@ WORKERS = int(os.environ.get("FASTBD_WORKERS", "6"))
 VMAF_SUBSAMPLE = int(os.environ.get("FASTBD_VMAF_SUBSAMPLE", "3"))
 PATHS = load_paths()
 db = sqlite3.connect("file:/home/mark/nanocodec-data/results/results.sqlite?mode=ro", uri=True)
+saved_anchor = None
+if Path(anchor).is_file():
+    saved_anchor = json.loads(Path(anchor).read_text())
+    if (saved_anchor["codec"], saved_anchor["frames"], saved_anchor["vmaf_subsample"]) != (
+            codec, FRAMES, VMAF_SUBSAMPLE):
+        raise ValueError("saved anchor must use the same codec, frame count and VMAF subsampling")
+check_disk(PATHS.data_root / "work")
 tmp = Path(tempfile.mkdtemp(dir="/home/mark/nanocodec-data/work"))
 
 
@@ -58,6 +69,7 @@ def vmaf_neg(reference: Path, distorted: Path, c: dict, frames: int) -> float:
 
 
 def run(args):
+    check_disk(PATHS.data_root / "work")
     name, qp = args
     c = clips[name]
     frames = min(c["frames"], FRAMES) if FRAMES else c["frames"]
@@ -92,18 +104,27 @@ def run(args):
 with ThreadPoolExecutor(WORKERS) as ex:
     res = list(ex.map(run, [(n, q) for n in names for q in qps]))
 tmp.rmdir()
+if os.environ.get("FASTBD_JSON"):
+    Path(os.environ["FASTBD_JSON"]).write_text(json.dumps({
+        "codec": codec, "frames": FRAMES, "vmaf_subsample": VMAF_SUBSAMPLE,
+        "binary": binary, "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
+        "settings": settings, "points": res,
+    }, indent=2))
 # Anchor points come from full-length clips; with FASTBD_FRAMES the comparison
 # is approximate (shorter clip, same anchor curve) and is labelled as such.
-note = f" (first {FRAMES} frames vs full-clip anchor: approximate)" if FRAMES else ""
+note = f" (first {FRAMES} frames vs full-clip anchor: approximate)" if FRAMES and saved_anchor is None else ""
 for metric in ("psnr_yuv", "vmaf_neg"):
     print(f"== {codec} vs {anchor}, {metric}{note}")
     total = []
     for n in names:
         ours = sorted((k, q[metric]) for nn, k, q in res if nn == n)
-        anc = db.execute(
-            "select e.kbps, m.value from encodes e join metrics m on m.encode_id=e.id where e.encoder=? "
-            "and e.structure='ip10s-tl1' and e.clip=? and e.conformance='pass' and m.name=? order by e.kbps",
-            (anchor, n, metric)).fetchall()
+        if saved_anchor is not None:
+            anc = sorted((k, q[metric]) for nn, k, q in saved_anchor["points"] if nn == n)
+        else:
+            anc = db.execute(
+                "select e.kbps, m.value from encodes e join metrics m on m.encode_id=e.id where e.encoder=? "
+                "and e.structure='ip10s-tl1' and e.clip=? and e.conformance='pass' and m.name=? order by e.kbps",
+                (anchor, n, metric)).fetchall()
         r = bd_rate([a[0] for a in anc], [a[1] for a in anc], [o[0] for o in ours], [o[1] for o in ours])
         if r.bd_rate_percent is None:
             print(f"{n:24s}     n/a  (no quality overlap)")
