@@ -94,13 +94,16 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     backend.mv_candidates(block, candidates);
     candidates.push(search_mv);
     let lambda = backend.lambda();
+    let measurer = Measurer::new(dsp, source, reference, block);
     // The planner already measured the block at the search vector and at
-    // zero; every other vector is measured here.
-    let cost_of = |backend: &B, mv: Mv| -> (f32, f32) {
+    // zero; every other vector is measured here. (Caching every measured
+    // vector was tried: revisits are too rare to pay for the lookups.)
+    let backend: &B = backend;
+    let mut cost_of = |mv: Mv| -> (f32, f32) {
         let stats = match planned {
             Some(p) if mv == search_mv => p.search,
             Some(p) if mv == Mv::ZERO => p.zero,
-            _ => residual_stats(dsp, source, reference, block, mv),
+            _ => measurer.measure(mv),
         };
         let distortion = n_variance(stats, block) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
@@ -112,7 +115,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         if candidates[..i].contains(&mv) {
             continue;
         }
-        let (cost, distortion) = cost_of(backend, mv);
+        let (cost, distortion) = cost_of(mv);
         if best.is_none_or(|(c, _, _)| cost < c) {
             best = Some((cost, distortion, mv));
         }
@@ -121,8 +124,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
     let area = (block.size() * block.size()) as f32;
-    let (inter_cost, inter_distortion, inter_mv) =
-        refine_subpel(best, area, |mv| cost_of(backend, mv));
+    let (inter_cost, inter_distortion, inter_mv) = refine_subpel(best, area, &mut cost_of);
 
     if inter_distortion > INTRA_GATE_VARIANCE_PER_SAMPLE * area {
         let intra_distortion = source_variance(source, block) as f32;
@@ -147,7 +149,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     area: f32,
-    cost: impl Fn(Mv) -> (f32, f32),
+    mut cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
     if start_distortion < SUBPEL_SKIP_VARIANCE_PER_SAMPLE * area {
@@ -188,36 +190,69 @@ pub(crate) fn residual_stats(
     block: &Block,
     mv: Mv,
 ) -> Variance {
-    let n = block.size();
-    let size = BlockSize::new(n, n).expect("square engine block size");
-    let src = source
-        .plane(PlaneIndex::Y)
-        .region(block.x as isize, block.y as isize, n, n)
-        .expect("blocks lie inside the coded picture");
-    let (dx, dy) = mv.full_pel();
-    let units = MV_UNITS_PER_SAMPLE;
-    // Bilinear kernel offsets are in 1/8 samples.
-    let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / units;
-    let fx = (i32::from(mv.x).rem_euclid(units) * to_eighths) as usize;
-    let fy = (i32::from(mv.y).rem_euclid(units) * to_eighths) as usize;
-    let span = n + 1;
-    let (x0, y0) = (
-        block.x as isize + dx as isize,
-        block.y as isize + dy as isize,
-    );
-    let plane = reference.plane(PlaneIndex::Y);
-    let variance = |window: &PlaneView<'_>| {
-        if fx == 0 && fy == 0 {
-            dsp.variance(size, &src, window)
-        } else {
-            dsp.sub_pixel_variance(size, window, fx, fy, &src)
+    Measurer::new(dsp, source, reference, block).measure(mv)
+}
+
+/// [`residual_stats`] of one block at many vectors, with the source view
+/// and kernel size set up once.
+pub(crate) struct Measurer<'a> {
+    dsp: &'a Dsp,
+    src: PlaneView<'a>,
+    plane: &'a Plane,
+    block: Block,
+    size: BlockSize,
+}
+
+impl<'a> Measurer<'a> {
+    pub(crate) fn new(
+        dsp: &'a Dsp,
+        source: &'a Picture,
+        reference: &'a Picture,
+        block: &Block,
+    ) -> Self {
+        let n = block.size();
+        Self {
+            dsp,
+            src: source
+                .plane(PlaneIndex::Y)
+                .region(block.x as isize, block.y as isize, n, n)
+                .expect("blocks lie inside the coded picture"),
+            plane: reference.plane(PlaneIndex::Y),
+            block: *block,
+            size: BlockSize::new(n, n).expect("square engine block size"),
         }
-    };
-    if let Some(window) = plane.region(x0, y0, span, span) {
-        variance(&window)
-    } else {
-        let gathered = clamped_window(plane, x0, y0, span);
-        variance(&PlaneView::new(&gathered, span, span, span).expect("window covers its samples"))
+    }
+
+    /// Residual statistics of the block at `mv`.
+    pub(crate) fn measure(&self, mv: Mv) -> Variance {
+        let n = self.block.size();
+        let (dx, dy) = mv.full_pel();
+        let units = MV_UNITS_PER_SAMPLE;
+        // Bilinear kernel offsets are in 1/8 samples.
+        let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / units;
+        let fx = (i32::from(mv.x).rem_euclid(units) * to_eighths) as usize;
+        let fy = (i32::from(mv.y).rem_euclid(units) * to_eighths) as usize;
+        let span = n + 1;
+        let (x0, y0) = (
+            self.block.x as isize + dx as isize,
+            self.block.y as isize + dy as isize,
+        );
+        let variance = |window: &PlaneView<'_>| {
+            if fx == 0 && fy == 0 {
+                self.dsp.variance(self.size, &self.src, window)
+            } else {
+                self.dsp
+                    .sub_pixel_variance(self.size, window, fx, fy, &self.src)
+            }
+        };
+        if let Some(window) = self.plane.region(x0, y0, span, span) {
+            variance(&window)
+        } else {
+            let gathered = clamped_window(self.plane, x0, y0, span);
+            variance(
+                &PlaneView::new(&gathered, span, span, span).expect("window covers its samples"),
+            )
+        }
     }
 }
 
