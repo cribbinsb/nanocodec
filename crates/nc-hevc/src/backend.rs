@@ -10,8 +10,12 @@
 //!   motion vector difference, one reference picture.
 //!
 //! Transform units equal the CU up to 32x32; a 64x64 CU is split into four
-//! 32x32 transform units (the split is implied, §7.3.8.8). The deblocking
-//! filter runs after the last CU; SAO is off.
+//! 32x32 transform units (the split is implied, §7.3.8.8).
+//!
+//! Decisions and reconstruction happen during the engine's partition walk;
+//! the syntax is only recorded ([`crate::syntax`]). After the last CU the
+//! deblocking filter and SAO run, and then the slice data is entropy coded
+//! with each CTU's SAO parameters in front of it.
 
 use nc_common::{BitWriter, Picture, PlaneIndex, nal};
 use nc_dsp::Dsp;
@@ -20,7 +24,6 @@ use nc_encoder::{
     PredictionMode,
 };
 
-use crate::cabac::CabacWriter;
 use crate::contexts::{Contexts, SliceKind};
 use crate::deblock::deblock;
 use crate::grid::{Cell, Grid};
@@ -32,8 +35,12 @@ use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
 use crate::predict::predict_dc;
 use crate::quant::{chroma_qp, dequantize, hide_signs, largest_zero_coefficient, quantize};
-use crate::residual::write_residual;
+use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::Scans;
+use crate::syntax::{
+    CuKind, CuRecord, Item, MVD_EG_ORDER, PlaneResidual, TransformUnit, split_ctx_inc,
+    split_flag_present, write_slice_data,
+};
 use crate::transform::{MAX_COEFFS, forward, forward_bound, inverse};
 
 /// Luma samples of the largest CU (the CTU).
@@ -43,12 +50,6 @@ const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 /// QP range of 8-bit HEVC.
 const QP_MIN: u32 = 0;
 const QP_MAX: u32 = 51;
-/// `mpm_idx` truncated-rice binarisation of 1 (cMax 2): bins "10". With
-/// every neighbour DC, inter or unavailable (all of which count as DC), the
-/// candidate list is {Planar, DC, Angular 26} (HEVC §8.4.2), so DC is entry 1.
-const MPM_IDX_DC_BINS: (u32, u32) = (0b10, 2);
-/// `intra_chroma_pred_mode` 4 (DM: chroma follows luma) is the single bin 0.
-const CHROMA_PRED_MODE_DM_BIN: bool = false;
 /// Lagrange multiplier at QP 12 in squared-error units per bit; it doubles
 /// every 3 QP (the HM model, λ = 0.57 · 2^((QP − 12) / 3)).
 const LAMBDA_AT_QP12: f32 = 0.57;
@@ -58,9 +59,6 @@ const LAMBDA_AT_QP12: f32 = 0.57;
 /// (SVT-AV1 CQP scales the key-frame quantiser step by 0.24, about −12 QP).
 /// Measured on the quick suite: see the commit message.
 const KEY_FRAME_QP_OFFSET: i32 = 12;
-/// Exp-Golomb order of `abs_mvd_minus2` (§9.3.3.x, EG1).
-const MVD_EG_ORDER: u32 = 1;
-
 /// Approximate signalling cost of the CU-level syntax, in bits, for mode
 /// ranking only.
 mod cost {
@@ -74,29 +72,6 @@ mod cost {
     pub const INTRA_DC: f32 = 4.0;
     /// `merge_idx` with two candidates: one bin.
     pub const MERGE_IDX: f32 = 1.0;
-}
-
-/// One plane's quantised residual for a transform block.
-struct PlaneResidual {
-    log2: u8,
-    levels: Vec<i32>,
-    coded: bool,
-}
-
-/// The three residual blocks of one transform unit.
-struct TransformUnit {
-    x: usize,
-    y: usize,
-    log2: u8,
-    luma: PlaneResidual,
-    cb: PlaneResidual,
-    cr: PlaneResidual,
-}
-
-impl TransformUnit {
-    fn coded(&self) -> bool {
-        self.luma.coded || self.cb.coded || self.cr.coded
-    }
 }
 
 /// Predictor lists of the block the engine is currently deciding.
@@ -119,15 +94,20 @@ pub struct HevcBackend {
     /// Picture order count of the current picture (0 at each IDR).
     poc: u32,
     scans: Scans,
+    /// Context states used for rate estimates during decisions (the slice's
+    /// initial states; the real coding pass starts from these too).
     contexts: Contexts,
-    writer: CabacWriter,
+    /// The slice data recorded so far.
+    items: Vec<Item>,
+    /// SAO decision of the current picture (made in `filter_frame`).
+    sao: Option<PictureSao>,
+    /// Per-CTB SAO classes of the last SAO search frame, for reuse.
+    sao_classes: Vec<(Option<u8>, Option<u8>)>,
     grid: Grid,
     /// The previous picture's grid: the collocated motion for TMVP.
     col_grid: Grid,
     next_cu: u32,
     next_tu: u32,
-    /// CTUs started in the current slice, for `end_of_slice_segment_flag`.
-    ctus_started: usize,
     current: Option<Predictors>,
     /// Pixel kernels (motion compensation), chosen for this CPU.
     dsp: Dsp,
@@ -162,12 +142,13 @@ impl CodecBackend for HevcBackend {
             poc: 0,
             scans: Scans::new(),
             contexts: Contexts::for_slice(SliceKind::Intra, qp),
-            writer: CabacWriter::new(),
+            items: Vec::new(),
+            sao: None,
+            sao_classes: Vec::new(),
             grid: Grid::new(config.width, config.height),
             col_grid: Grid::new(config.width, config.height),
             next_cu: 0,
             next_tu: 0,
-            ctus_started: 0,
             current: None,
             dsp: Dsp::new(),
             inter_pred: [
@@ -199,8 +180,8 @@ impl CodecBackend for HevcBackend {
     }
 
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
-        if self.split_flag_present(node) {
-            self.contexts.split_cu_flag[self.split_ctx_inc(node)].bits(split)
+        if split_flag_present(&self.grid, node) {
+            self.contexts.split_cu_flag[split_ctx_inc(&self.grid, node)].bits(split)
         } else {
             0.0
         }
@@ -260,31 +241,23 @@ impl CodecBackend for HevcBackend {
         };
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
-        self.writer = CabacWriter::new();
+        self.items.clear();
+        self.sao = None;
         // The previous picture (the only reference) is the collocated
         // picture of the next one.
         std::mem::swap(&mut self.grid, &mut self.col_grid);
         self.grid.reset();
         self.next_cu = 0;
         self.next_tu = 0;
-        self.ctus_started = 0;
         self.current = None;
     }
 
-    fn begin_superblock(&mut self, _x: usize, _y: usize) {
-        if self.ctus_started > 0 {
-            // end_of_slice_segment_flag of the previous CTU (§7.3.8.1).
-            self.writer.encode_terminate(false);
-        }
-        self.ctus_started += 1;
+    fn begin_superblock(&mut self, x: usize, y: usize) {
+        self.items.push(Item::Ctu { x, y });
     }
 
     fn write_partition(&mut self, node: &Block, split: bool) {
-        if self.split_flag_present(node) {
-            let ctx_inc = self.split_ctx_inc(node);
-            self.writer
-                .encode_bin(&mut self.contexts.split_cu_flag[ctx_inc], split);
-        }
+        self.items.push(Item::Split { node: *node, split });
     }
 
     fn encode_block(
@@ -305,17 +278,31 @@ impl CodecBackend for HevcBackend {
         self.current = None;
     }
 
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         deblock(recon, &self.grid, self.qp);
+        // SAO classes are searched on key frames and every SEARCH_INTERVAL-th
+        // frame, and reused (offsets re-derived) in between.
+        let search =
+            self.slice == SliceKind::Intra || u64::from(self.poc).is_multiple_of(SEARCH_INTERVAL);
+        let reuse =
+            (!search && !self.sao_classes.is_empty()).then_some(self.sao_classes.as_slice());
+        let decision = sao::decide(source, recon, f64::from(self.lambda()), reuse);
+        if search {
+            self.sao_classes = sao::classes(&decision);
+        }
+        sao::apply(recon, &decision);
+        self.sao = Some(decision);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        // end_of_slice_segment_flag = 1 after the last CTU, then
-        // rbsp_slice_segment_trailing_bits().
-        let mut cabac = std::mem::take(&mut self.writer);
-        cabac.encode_terminate(true);
-        let mut data = cabac.finish();
-        data.trailing_bits();
+        let data = write_slice_data(
+            &self.items,
+            self.slice,
+            self.qp,
+            &self.grid,
+            &self.scans,
+            self.sao.as_ref(),
+        );
 
         let qp_delta = self.qp - self.info.init_qp;
         let mut header = BitWriter::new();
@@ -386,22 +373,6 @@ impl HevcBackend {
             })
             .collect();
 
-        if self.slice == SliceKind::Predicted {
-            let ctx_inc = self.skip_ctx_inc(block);
-            self.writer
-                .encode_bin(&mut self.contexts.cu_skip_flag[ctx_inc], false);
-            self.writer
-                .encode_bin(&mut self.contexts.pred_mode_flag, true); // MODE_INTRA
-        }
-        let ctx = &mut self.contexts;
-        let w = &mut self.writer;
-        if block.log2_size == LOG2_MIN_CB as u8 {
-            w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
-        }
-        w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, true);
-        w.encode_bypass(MPM_IDX_DC_BINS.0, MPM_IDX_DC_BINS.1);
-        w.encode_bin(&mut ctx.intra_chroma_pred_mode, CHROMA_PRED_MODE_DM_BIN);
-        self.write_transform_tree(block, &tus, true);
         self.record_cu(
             block,
             Cell {
@@ -410,6 +381,11 @@ impl HevcBackend {
             },
             &tus,
         );
+        self.items.push(Item::Cu(CuRecord {
+            block: *block,
+            kind: CuKind::Intra,
+            tus,
+        }));
     }
 
     /// An inter CU predicted with `mv` from `reference`.
@@ -450,21 +426,10 @@ impl HevcBackend {
         let residual = tus.iter().any(TransformUnit::coded);
         let merge_idx = predictors.merge.iter().position(|&m| m == mv);
 
-        let skip_ctx = self.skip_ctx_inc(block);
-        let ctx = &mut self.contexts;
-        let w = &mut self.writer;
-        let skip = merge_idx.is_some() && !residual;
-        w.encode_bin(&mut ctx.cu_skip_flag[skip_ctx], skip);
-        if let (true, Some(idx)) = (skip, merge_idx) {
-            write_merge_idx(w, ctx, idx);
-        } else {
-            w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
-            w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
-            // prediction_unit() (§7.3.8.6).
-            w.encode_bin(&mut ctx.merge_flag, merge_idx.is_some());
-            if let Some(idx) = merge_idx {
-                write_merge_idx(w, ctx, idx);
-            } else {
+        let kind = match merge_idx {
+            Some(merge_idx) if !residual => CuKind::Skip { merge_idx },
+            Some(merge_idx) => CuKind::Merge { merge_idx },
+            None => {
                 let (mvp_idx, pred) = predictors
                     .amvp
                     .iter()
@@ -472,21 +437,21 @@ impl HevcBackend {
                     .enumerate()
                     .min_by(|a, b| mvd_bits(mv, a.1).total_cmp(&mvd_bits(mv, b.1)))
                     .expect("two AMVP candidates");
-                write_mvd(w, ctx, mv, pred);
-                w.encode_bin(&mut ctx.mvp_flag, mvp_idx == 1);
-                // rqt_root_cbf: a merged 2Nx2N CU always has a residual.
-                w.encode_bin(&mut ctx.rqt_root_cbf, residual);
+                CuKind::Amvp { mv, pred, mvp_idx }
             }
-            if residual {
-                self.write_transform_tree(block, &tus, false);
-            }
-        }
+        };
+        let skip = matches!(kind, CuKind::Skip { .. });
         let cell = Cell {
             skip,
             mv,
             ..Cell::default()
         };
         self.record_cu(block, cell, &tus);
+        self.items.push(Item::Cu(CuRecord {
+            block: *block,
+            kind,
+            tus,
+        }));
     }
 
     /// Transform, quantise and reconstruct one plane of a transform block
@@ -565,44 +530,6 @@ impl HevcBackend {
         }
     }
 
-    /// `transform_tree()` (§7.3.8.8) of a CU whose transform units are
-    /// `tus`: one unit at depth 0, or four 32x32 units at depth 1 for a
-    /// 64x64 CU (the split is implied by the 32x32 maximum).
-    fn write_transform_tree(&mut self, block: &Block, tus: &[TransformUnit], intra: bool) {
-        let ctx = &mut self.contexts;
-        let w = &mut self.writer;
-        if let [tu] = tus {
-            // Depth 0; chroma flags are present as log2TrafoSize > 2.
-            w.encode_bin(&mut ctx.cbf_chroma[0], tu.cb.coded);
-            w.encode_bin(&mut ctx.cbf_chroma[0], tu.cr.coded);
-            // cbf_luma is inferred 1 for an inter unit without chroma
-            // (rqt_root_cbf says something is coded).
-            if intra || tu.cb.coded || tu.cr.coded {
-                w.encode_bin(&mut ctx.cbf_luma[1], tu.luma.coded);
-            } else {
-                debug_assert!(tu.luma.coded);
-            }
-            write_tu_residuals(w, ctx, &self.scans, tu);
-            return;
-        }
-        debug_assert_eq!(block.log2_size, LOG2_MAX_TB as u8 + 1);
-        let cb = tus.iter().any(|t| t.cb.coded);
-        let cr = tus.iter().any(|t| t.cr.coded);
-        w.encode_bin(&mut ctx.cbf_chroma[0], cb);
-        w.encode_bin(&mut ctx.cbf_chroma[0], cr);
-        for tu in tus {
-            if cb {
-                w.encode_bin(&mut ctx.cbf_chroma[1], tu.cb.coded);
-            }
-            if cr {
-                w.encode_bin(&mut ctx.cbf_chroma[1], tu.cr.coded);
-            }
-            // At trafoDepth 1, cbf_luma is always present (ctxInc 0).
-            w.encode_bin(&mut ctx.cbf_luma[0], tu.luma.coded);
-            write_tu_residuals(w, ctx, &self.scans, tu);
-        }
-    }
-
     /// Store what later CUs and the deblocking filter need about a CU.
     fn record_cu(&mut self, block: &Block, mut cell: Cell, tus: &[TransformUnit]) {
         cell.depth = LOG2_CTB as u8 - block.log2_size;
@@ -614,36 +541,6 @@ impl HevcBackend {
                 .set_transform(tu.x, tu.y, 1 << tu.log2, self.next_tu, tu.luma.coded);
             self.next_tu += 1;
         }
-    }
-
-    /// `split_cu_flag` is present only for nodes inside the picture and
-    /// above the minimum size (§7.3.8.4); otherwise it is inferred.
-    fn split_flag_present(&self, node: &Block) -> bool {
-        node.log2_size > LOG2_MIN_CB as u8 && node.is_inside(self.info.width, self.info.height)
-    }
-
-    /// `ctxInc` of `split_cu_flag` (§9.3.4.2.2): one for each available
-    /// left / above neighbour that is deeper than `node`.
-    fn split_ctx_inc(&self, node: &Block) -> usize {
-        let depth = LOG2_CTB as u8 - node.log2_size;
-        let deeper = |xn: isize, yn: isize| {
-            self.grid
-                .available(node.x, node.y, xn, yn)
-                .is_some_and(|c| c.depth > depth)
-        };
-        let (x, y) = (node.x as isize, node.y as isize);
-        usize::from(deeper(x - 1, y)) + usize::from(deeper(x, y - 1))
-    }
-
-    /// `ctxInc` of `cu_skip_flag` (§9.3.4.2.2): skipped available neighbours.
-    fn skip_ctx_inc(&self, block: &Block) -> usize {
-        let skipped = |xn: isize, yn: isize| {
-            self.grid
-                .available(block.x, block.y, xn, yn)
-                .is_some_and(|c| c.skip)
-        };
-        let (x, y) = (block.x as isize, block.y as isize);
-        usize::from(skipped(x - 1, y)) + usize::from(skipped(x, y - 1))
     }
 }
 
@@ -665,72 +562,6 @@ fn transform_units(block: &Block) -> Vec<(usize, usize, u8)> {
 fn plane_rect(plane: PlaneIndex, x: usize, y: usize, log2: u8) -> (usize, usize, usize) {
     let shift = usize::from(plane != PlaneIndex::Y);
     (x >> shift, y >> shift, 1 << (usize::from(log2) - shift))
-}
-
-/// `transform_unit()` residuals in Y, Cb, Cr order (§7.3.8.10).
-fn write_tu_residuals(w: &mut CabacWriter, ctx: &mut Contexts, scans: &Scans, tu: &TransformUnit) {
-    for (residual, luma) in [(&tu.luma, true), (&tu.cb, false), (&tu.cr, false)] {
-        if residual.coded {
-            write_residual(
-                w,
-                ctx,
-                scans.get(residual.log2),
-                &residual.levels,
-                luma,
-                SIGN_DATA_HIDING,
-            );
-        }
-    }
-}
-
-/// `merge_idx` (§9.3.3.x): truncated rice with cMax `MaxNumMergeCand − 1`,
-/// first bin context coded, the rest bypass.
-fn write_merge_idx(w: &mut CabacWriter, ctx: &mut Contexts, idx: usize) {
-    if MAX_MERGE_CANDIDATES < 2 {
-        return;
-    }
-    w.encode_bin(&mut ctx.merge_idx, idx > 0);
-    let c_max = MAX_MERGE_CANDIDATES - 1;
-    let mut bin = 1;
-    while bin < c_max && idx >= bin {
-        w.encode_bypass(u32::from(idx > bin), 1);
-        bin += 1;
-    }
-}
-
-/// `mvd_coding()` (§7.3.8.9) of `mv − pred`.
-fn write_mvd(w: &mut CabacWriter, ctx: &mut Contexts, mv: Mv, pred: Mv) {
-    let d = [
-        i32::from(mv.x) - i32::from(pred.x),
-        i32::from(mv.y) - i32::from(pred.y),
-    ];
-    for v in d {
-        w.encode_bin(&mut ctx.abs_mvd_greater0, v != 0);
-    }
-    for v in d {
-        if v != 0 {
-            w.encode_bin(&mut ctx.abs_mvd_greater1, v.abs() > 1);
-        }
-    }
-    for v in d {
-        if v != 0 {
-            if v.abs() > 1 {
-                write_exp_golomb(w, v.unsigned_abs() - 2, MVD_EG_ORDER);
-            }
-            w.encode_bypass(u32::from(v < 0), 1);
-        }
-    }
-}
-
-/// k-th order Exp-Golomb bypass bins (§9.3.3.3).
-fn write_exp_golomb(w: &mut CabacWriter, mut value: u32, mut k: u32) {
-    while value >= (1 << k) {
-        w.encode_bypass(1, 1);
-        value -= 1 << k;
-        k += 1;
-    }
-    w.encode_bypass(0, 1);
-    w.encode_bypass(value, k);
 }
 
 /// Bits of `mvd_coding()` for `mv − pred` (exact count of its bins).

@@ -18,6 +18,8 @@ pub enum SliceKind {
 
 /// Initial values per `initType` (index 0: I slice, 1: P slice).
 struct InitTable {
+    sao_merge_flag: u8,
+    sao_type_idx: [u8; 2],
     split_cu_flag: [[u8; 3]; 2],
     cu_skip_flag: [u8; 3],
     pred_mode_flag: u8,
@@ -43,6 +45,8 @@ struct InitTable {
 /// (their `initType` 1 values).
 #[rustfmt::skip]
 const INIT: InitTable = InitTable {
+    sao_merge_flag: 153,
+    sao_type_idx: [200, 185],
     split_cu_flag: [[139, 141, 157], [107, 139, 126]],
     cu_skip_flag: [197, 185, 201],
     pred_mode_flag: 149,
@@ -98,6 +102,10 @@ pub const CODED_SUB_BLOCK_CHROMA_OFFSET: usize = 2;
 /// Every context variable of an I or P slice segment.
 #[derive(Debug, Clone)]
 pub struct Contexts {
+    /// `sao_merge_left_flag` and `sao_merge_up_flag` (shared).
+    pub sao_merge_flag: Context,
+    /// `sao_type_idx_luma` / `sao_type_idx_chroma` bin 0 (shared).
+    pub sao_type_idx: Context,
     /// `split_cu_flag`, by `ctxInc` 0..2.
     pub split_cu_flag: [Context; 3],
     /// `cu_skip_flag`, by `ctxInc` 0..2 (P slices).
@@ -150,6 +158,8 @@ impl Contexts {
         };
         let one = |v: u8| Context::new(v, slice_qp);
         Self {
+            sao_merge_flag: one(INIT.sao_merge_flag),
+            sao_type_idx: one(INIT.sao_type_idx[t]),
             split_cu_flag: init(&INIT.split_cu_flag[t], slice_qp),
             cu_skip_flag: init(&INIT.cu_skip_flag, slice_qp),
             pred_mode_flag: one(INIT.pred_mode_flag),

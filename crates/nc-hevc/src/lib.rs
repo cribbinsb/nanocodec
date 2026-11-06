@@ -4,14 +4,15 @@
 //! 4:2:0. Current scope: IDR pictures and single-reference P pictures of
 //! 2Nx2N CUs (8x8 to 64x64) — DC intra, skip, merge and AMVP inter with
 //! quarter-sample motion — at a fixed QP per picture, with the deblocking
-//! filter on and SAO off.
+//! filter and SAO (edge offset) on.
 //!
 //! Module map:
 //! - `backend`: CTU and CU syntax, reconstruction — [`HevcBackend`];
 //! - `grid`: per-picture state of coded blocks (contexts, MV prediction,
 //!   deblocking);
 //! - `mvpred`, `inter`: merge/AMVP candidate lists and motion compensation;
-//! - `deblock`: the deblocking filter;
+//! - `deblock`, `sao`: the in-loop filters;
+//! - `syntax`: entropy coding of the recorded slice data;
 //! - `headers`: NAL unit headers, VPS/SPS/PPS, slice header;
 //! - `cabac`, `contexts`: the arithmetic coder and its context variables;
 //! - `residual`, `scan`: `residual_coding()` and coefficient scans;
@@ -33,7 +34,9 @@ mod mvpred;
 mod predict;
 mod quant;
 mod residual;
+mod sao;
 mod scan;
+mod syntax;
 mod transform;
 
 pub use backend::HevcBackend;

@@ -135,7 +135,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(0); // max_transform_hierarchy_depth_intra
     w.put_bit(false); // scaling_list_enabled_flag
     w.put_bit(false); // amp_enabled_flag
-    w.put_bit(false); // sample_adaptive_offset_enabled_flag (bring-up: SAO off)
+    w.put_bit(true); // sample_adaptive_offset_enabled_flag
     w.put_bit(false); // pcm_enabled_flag
     w.put_ue(1); // num_short_term_ref_pic_sets
     // st_ref_pic_set(0) (§7.3.7): one negative picture, POC − 1, used.
@@ -153,7 +153,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
 }
 
 /// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). The deblocking filter is on
-/// with zero offsets; SAO is off (in the SPS).
+/// with zero offsets.
 #[must_use]
 pub fn pps(info: &StreamInfo) -> Vec<u8> {
     let mut w = BitWriter::new();
@@ -201,6 +201,8 @@ pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32) {
     w.put_bit(false); // no_output_of_prior_pics_flag (IRAP picture)
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_I); // slice_type
+    w.put_bit(true); // slice_sao_luma_flag
+    w.put_bit(true); // slice_sao_chroma_flag
     w.put_se(qp_delta); // slice_qp_delta
     w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
 }
@@ -219,6 +221,8 @@ pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32) {
     // slice_temporal_mvp_enabled_flag. The collocated picture is the one
     // reference (collocated_ref_idx is inferred 0 and not coded).
     w.put_bit(true);
+    w.put_bit(true); // slice_sao_luma_flag
+    w.put_bit(true); // slice_sao_chroma_flag
     w.put_bit(false); // num_ref_idx_active_override_flag (one reference)
     w.put_ue(5 - MAX_NUM_MERGE_CAND); // five_minus_max_num_merge_cand
     w.put_se(qp_delta); // slice_qp_delta
