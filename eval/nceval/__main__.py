@@ -27,6 +27,7 @@ from pathlib import Path
 from . import report, speed
 from .clips import ClipSet, load_clipset
 from .config import load_paths
+from .encoders.nanocodec import nanocodec_with_preset
 from .encoders import ENCODERS, EncoderAdapter
 from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
 from .results import ResultsDb
@@ -120,10 +121,13 @@ def _setup(args):
 
 
 def _encoders(names: str) -> list[EncoderAdapter]:
-    unknown = [n for n in names.split(",") if n not in ENCODERS]
+    # `nanocodec-<codec>@<preset>` is our encoder with presets/<preset>.toml.
+    resolved = {n: ENCODERS.get(n) or nanocodec_with_preset(n) for n in names.split(",")}
+    unknown = [n for n, e in resolved.items() if e is None]
     if unknown:
-        raise SystemExit(f"unknown encoder(s) {unknown}; known: {', '.join(ENCODERS)}")
-    return [ENCODERS[n] for n in names.split(",")]
+        raise SystemExit(f"unknown encoder(s) {unknown}; known: {', '.join(ENCODERS)} "
+                         f"(and nanocodec-<codec>@<preset>)")
+    return list(resolved.values())
 
 
 def _csv(text: str | None) -> tuple[str, ...]:

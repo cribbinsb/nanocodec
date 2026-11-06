@@ -1,64 +1,59 @@
 """Multi-objective tuning of the encoder's heuristic parameters.
 
-The thresholds and multipliers in the encoder interact (tuning one at a time
+The encoder's thresholds and multipliers interact (tuning one at a time
 misses the joint optimum), and different speed/quality trade-offs want
 different value sets. This module searches a chosen subset of the
 registered parameters (`nanocodec params`) with Optuna's multi-objective
-TPE sampler and reports the Pareto front of
+TPE sampler and reports the Pareto front of three objectives, all relative
+to the encoder's *default* parameters:
 
-  1. BD-rate (PSNR-YUV, our own reconstruction) against the encoder's
-     *default* parameters — negative is better compression;
-  2. CPU time against the default parameters — below 1 is faster. Every
-     tenth trial re-runs the defaults, and cost is normalised by their
-     median, so concurrent load affects both sides alike. CPU time stays an
-     estimate: chosen presets are re-timed sequentially in `validate`.
+  1. BD-rate on PSNR-YUV (6:1:1), from our own reconstruction;
+  2. BD-rate on VMAF-NEG (libvmaf, every `VMAF_SUBSAMPLE`-th frame);
+  3. instructions per P frame — a deterministic cost (callgrind), not CPU
+     time, which on this shared machine varied ×0.68–×1.15 for identical
+     settings.
+
+A trial is *feasible* only if no content class regresses by more than
+`MAX_CLASS_REGRESSION` percent on either metric (Optuna constraint), so a
+gain on static scenes cannot buy a loss on low light.
 
 Held-out discipline (Mark, 2026-11-06), strictly:
 
   - The search objective uses TRAIN clips of `clips/main.json` only: a
-    class-balanced proxy subset, a short prefix of each clip, 4 quantisers.
-  - Presets are chosen from the Pareto front, then their BD-rate is measured
-    on the VAL clips at full length (`validate`); that is the honest number,
-    reported beside the train (proxy) number so overfitting shows.
-  - The TEST split is sealed: never used in tuning or selection (it is run by
-    the coordinator at milestones only).
+    class-balanced proxy of `PROXY_CLIPS` (3 per class, distinct sources,
+    sizes every codec accepts), `PROXY_FRAMES` frames each at the 10 s
+    intra period so P frames dominate, 4 quantisers.
+  - Presets are chosen from the Pareto front, then measured on the VAL
+    clips through the full harness (`nceval sweep --split val` with
+    `nanocodec-<codec>@candidates/<name>`; PSNR-YUV, VMAF-NEG, XPSNR, every
+    stream gated by two standard decoders). That is the honest number,
+    reported beside the train number; a wide train/val gap means overfitting.
+  - The TEST split is sealed: never used in tuning or selection (the
+    coordinator runs it at milestones only). `load_clips` refuses it.
   - VAL is slightly contaminated: the daily quick suite contains
     `bodycam_airport` (a VAL clip) and hand-tuning has looked at it. Treat
-    VAL as an optimistic estimate; TEST stays pristine for that reason.
+    VAL as optimistic; TEST stays pristine for that reason.
 
-Cost and safety:
-
-  - Each trial encodes the proxy set sequentially, pinned with `taskset` to a
-    core of its own, so CPU times of concurrent trials do not mix; at most
-    `--workers` trials run at once (≤8 by project rule).
-  - Reconstructions are deleted as soon as PSNR is computed; the trimmed
-    proxy references are cached once under the tuning directory.
-  - Trials are stored in an Optuna SQLite study, so a search resumes where it
-    stopped and every trial is kept.
-  - Proxy trials skip the conformance gate (the default parameters are gated
-    by the main harness); `validate` gates one stream per preset with the two
-    standard decoders before any number is reported.
+Mechanics: trials run up to 8 at once (project rule); reconstructions are
+deleted as soon as they are measured; proxy references are cached once under
+the tuning directory; studies live in Optuna SQLite files and resume.
 
 Usage (from eval/):
 
-    python3 -m nceval.tune search --codec hevc --binary BIN \\
-        --params planner.lambda_scale,planner.split_rate_factor --trials 100
-    python3 -m nceval.tune front --codec hevc --study NAME
-    python3 -m nceval.tune write-presets --codec hevc --study NAME --trials 12,37
-    python3 -m nceval.tune validate --codec hevc --binary BIN \\
-        --preset-files presets/hevc-fast.toml,presets/hevc-better.toml
+    python3 -m nceval.tune search --codec h264 --binary BIN --params a,b,c --trials 100
+    python3 -m nceval.tune front --study NAME
+    python3 -m nceval.tune write-presets --codec h264 --study NAME --trials 12:fast,37:better
+    python3 -m nceval.tune cost --codec hevc --binary BIN --preset-files F1,F2
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
-import os
-import queue
-import resource
 import subprocess
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,33 +61,36 @@ import optuna
 
 from .bdrate import bd_rate
 from .codecs import Codec
-from .config import load_paths
-from .conformance import check_stream
+from .config import find_tool, load_paths
 from .metrics import psnr
 from .yuv import YuvFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TUNING_DIR = load_paths().data_root / "tuning"
 
-# Class-balanced proxy subset of the TRAIN split (one clip per class; widths
-# that every codec accepts without padding quirks).
-PROXY_CLIPS = ("static_meva_hospital", "crowd_pp22_027", "pan_jaad_0223",
-               "bodycam_bc1", "lowlight_city_night")
-PROXY_FRAMES = 60
+# Class-balanced TRAIN proxy: three clips per class, distinct sources, sizes
+# that are multiples of 8 (HEVC accepts no others yet).
+PROXY_CLIPS = (
+    "bodycam_bc1", "bodycam_antare_0815", "handheld_mot17_11",
+    "crowd_pp22_027", "crowd_mot17_09", "crowd_mot20_02",
+    "lowlight_pp22_004", "lowlight_bdd_00c497ae", "lowlight_city_night",
+    "pan_bdd_00c12bd0", "pan_jaad_0117", "pan_jaad_0223",
+    "static_meva_hospital", "static_otw_homes432", "static_cam22",
+)
+# 150 frames at a 10 s intra period: one key frame, 149 P frames.
+PROXY_FRAMES = 150
+INTRA_PERIOD_SECONDS = 10
+VMAF_SUBSAMPLE = 3
 # Native quantisers spanning roughly 150-800 kbps at 720p30.
 QUANTIZERS = {Codec.H264: (24, 28, 32, 36), Codec.HEVC: (26, 31, 36, 41),
               Codec.AV1: (100, 140, 180, 220)}
-VALIDATE_QUANTIZERS = {Codec.H264: (22, 26, 30, 34, 38, 42), Codec.HEVC: (24, 28, 32, 36, 40, 44),
-                       Codec.AV1: (80, 110, 140, 170, 200, 230)}
 SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
-# Trials run on distinct physical cores (on this 16-core/32-thread machine
-# CPUs n and n+16 are SMT siblings), the upper half, clear of interactive use.
-USABLE_CORES = [c for c in sorted(os.sched_getaffinity(0)) if 8 <= c < 16]
-# Every this-many trials is a default-parameter trial: CPU time is noisy under
-# concurrent load, so cost is reported relative to defaults measured in the
-# same conditions during the search.
-DEFAULT_EVERY = 10
-INTRA_PERIOD_SECONDS = 10
+# Deterministic cost: instructions per P frame on these clips, from two
+# callgrind runs each (1 frame, and 1 + COST_P_FRAMES frames).
+COST_CLIPS = ("crowd_mot17_09", "bodycam_bc1")
+COST_P_FRAMES = 12
+MAX_CLASS_REGRESSION = 3.0  # percent, per class, per metric
+MAX_WORKERS = 8
 
 
 @dataclass(frozen=True)
@@ -104,7 +102,6 @@ class ClipRef:
     fps: float
     frames: int
     content_class: str
-    split: str
 
     @property
     def fmt(self) -> YuvFormat:
@@ -118,7 +115,7 @@ def load_clips(split: str) -> list[ClipRef]:
     data_root = load_paths().data_root
     raw = json.loads((data_root / "clips" / "main.json").read_text())
     return [ClipRef(c["name"], data_root / c["yuv"], c["width"], c["height"], float(c["fps"]),
-                    c["frames"], c["content_class"], c["split"])
+                    c["frames"], c["content_class"])
             for c in raw["clips"] if c["split"] == split]
 
 
@@ -127,34 +124,25 @@ def proxy_clips() -> list[ClipRef]:
     return [by_name[n] for n in PROXY_CLIPS]
 
 
-# ----------------------------------------------------------------- encoding
-
-
-def parse_fps_arg(fps: float) -> str:
-    return f"{fps:g}"
-
-
-def encode(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, frames: int,
-           overrides: dict[str, float], extra_args: list[str], core: int,
-           out_dir: Path) -> tuple[int, float, Path]:
-    """Encode one point pinned to `core`; return (bytes, CPU seconds, recon path)."""
-    stream = out_dir / f"{clip.name}_q{quantizer}{SUFFIX[codec]}"
-    recon = out_dir / f"{clip.name}_q{quantizer}.yuv"
-    cmd = ["taskset", "-c", str(core), str(binary), "encode", "--codec", codec.value,
-           "--input", str(clip.yuv), "--width", str(clip.width), "--height", str(clip.height),
-           "--fps", parse_fps_arg(clip.fps), "--qp", str(quantizer), "--frames", str(frames),
+def encode_command(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, frames: int,
+                   overrides: dict[str, float], stream: Path,
+                   recon: Path | None) -> list[str]:
+    cmd = [str(binary), "encode", "--codec", codec.value, "--input", str(clip.yuv),
+           "--width", str(clip.width), "--height", str(clip.height), "--fps", f"{clip.fps:g}",
+           "--qp", str(quantizer), "--frames", str(frames),
            "--intra-period", str(round(clip.fps * INTRA_PERIOD_SECONDS)),
-           "--output", str(stream), "--recon", str(recon), *extra_args]
+           "--output", str(stream)]
+    if recon:
+        cmd += ["--recon", str(recon)]
     for name, value in sorted(overrides.items()):
         cmd += ["--param", f"{name}={value!r}"]
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return cmd
+
+
+def run(cmd: list[str]) -> None:
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
     if proc.returncode:
-        raise RuntimeError(f"encode failed: {' '.join(cmd)}\n{proc.stderr.strip()}")
-    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-    size = stream.stat().st_size
-    return size, cpu, recon
+        raise RuntimeError(f"{' '.join(cmd[:4])}... failed: {proc.stderr.strip()[-400:]}")
 
 
 def trimmed_reference(clip: ClipRef, frames: int) -> Path:
@@ -167,75 +155,120 @@ def trimmed_reference(clip: ClipRef, frames: int) -> Path:
     return path
 
 
+def vmaf_neg(reference: Path, distorted: Path, fmt: YuvFormat) -> float:
+    """Mean VMAF-NEG over every VMAF_SUBSAMPLE-th frame."""
+    paths = load_paths()
+    model = paths.anchors / "share" / "vmaf" / "model" / "vmaf_v0.6.1neg.json"
+    with tempfile.TemporaryDirectory(prefix="nc-tune-vmaf-") as tmp:
+        out = Path(tmp) / "v.json"
+        run([str(find_tool("vmaf", paths)), "-r", str(reference), "-d", str(distorted),
+             "-w", str(fmt.width), "-h", str(fmt.height), "-p", "420", "-b", "8",
+             "--model", f"path={model}:name=vmaf_neg", "--subsample", str(VMAF_SUBSAMPLE),
+             "--threads", "1", "--json", "-o", str(out), "-q"])
+        return json.loads(out.read_text())["pooled_metrics"]["vmaf_neg"]["mean"]
+
+
 @dataclass
 class Curve:
     kbps: list[float]
     psnr: list[float]
-    cpu: float
+    vmaf_neg: list[float]
 
 
 def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
-                  quantizers: tuple[int, ...], overrides: dict[str, float],
-                  extra_args: list[str], core: int, work: Path) -> Curve:
-    """Encode `clip` at every quantiser; PSNR-YUV from our reconstruction."""
+                  overrides: dict[str, float], work: Path) -> Curve:
+    """Encode `clip` at every quantiser; PSNR-YUV and VMAF-NEG from our recon."""
     reference = clip.yuv if frames == clip.frames else trimmed_reference(clip, frames)
-    curve = Curve([], [], 0.0)
-    for q in quantizers:
-        size, cpu, recon = encode(binary, codec, clip, q, frames, overrides, extra_args, core,
-                                  work)
+    curve = Curve([], [], [])
+    for q in QUANTIZERS[codec]:
+        stream = work / f"{clip.name}_q{q}{SUFFIX[codec]}"
+        recon = work / f"{clip.name}_q{q}.yuv"
         try:
-            quality = psnr(reference, recon, clip.fmt).summary["psnr_yuv"]
+            run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
+            curve.kbps.append(stream.stat().st_size * 8 / 1000 / (frames / clip.fps))
+            curve.psnr.append(psnr(reference, recon, clip.fmt).summary["psnr_yuv"])
+            curve.vmaf_neg.append(vmaf_neg(reference, recon, clip.fmt))
         finally:
             recon.unlink(missing_ok=True)
-        curve.kbps.append(size * 8 / 1000 / (frames / clip.fps))
-        curve.psnr.append(quality)
-        curve.cpu += cpu
+            stream.unlink(missing_ok=True)
     return curve
 
 
-def mean_bd(test: dict[str, Curve], anchor: dict[str, Curve]) -> tuple[float, dict[str, float]]:
-    """Mean BD-rate (%) over clips; clips with unreliable overlap count as-is
-    but are reported."""
-    per_clip = {}
-    for name, a in anchor.items():
-        t = test[name]
-        r = bd_rate(a.kbps, a.psnr, t.kbps, t.psnr)
-        per_clip[name] = r.bd_rate_percent if r.bd_rate_percent is not None else float("nan")
-    values = [v for v in per_clip.values() if v == v]
-    return (sum(values) / len(values) if values else float("nan")), per_clip
+def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
+                 overrides: dict[str, float], work: Path) -> int:
+    """Instructions executed encoding `frames` frames (callgrind; deterministic)."""
+    out = work / f"cg.{clip.name}.{frames}"
+    stream = work / f"cost_{clip.name}{SUFFIX[codec]}"
+    try:
+        run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
+             *encode_command(binary, codec, clip, QUANTIZERS[codec][2], frames, overrides,
+                             stream, None)])
+        for line in out.read_text().splitlines():
+            if line.startswith(("summary:", "totals:")):
+                return int(line.split()[1])
+        raise RuntimeError(f"no instruction total in {out}")
+    finally:
+        out.unlink(missing_ok=True)
+        stream.unlink(missing_ok=True)
 
 
-# ------------------------------------------------------------------ search
+def p_frame_instructions(binary: Path, codec: Codec, overrides: dict[str, float],
+                         work: Path) -> float:
+    """Millions of instructions per P frame, averaged over COST_CLIPS."""
+    by_name = {c.name: c for c in load_clips("train")}
+    per_frame = []
+    for name in COST_CLIPS:
+        clip = by_name[name]
+        key = instructions(binary, codec, clip, 1, overrides, work)
+        total = instructions(binary, codec, clip, 1 + COST_P_FRAMES, overrides, work)
+        per_frame.append((total - key) / COST_P_FRAMES / 1e6)
+    return sum(per_frame) / len(per_frame)
 
 
-class CorePool:
-    """Hands each concurrent trial a core of its own (thread-safe)."""
-
-    def __init__(self, workers: int):
-        self._q: queue.Queue[int] = queue.Queue()
-        for c in USABLE_CORES[-workers:]:
-            self._q.put(c)
-
-    @contextlib.contextmanager
-    def core(self):
-        core = self._q.get()
-        try:
-            yield core
-        finally:
-            self._q.put(core)
+@dataclass
+class Evaluation:
+    curves: dict[str, Curve]
+    p_instructions: float
 
 
-def run_proxy(binary: Path, codec: Codec, overrides: dict[str, float], extra_args: list[str],
-              core: int) -> dict[str, Curve]:
-    work = TUNING_DIR / "work" / f"core{core}"
+def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
+             work: Path) -> Evaluation:
     work.mkdir(parents=True, exist_ok=True)
     try:
-        return {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, QUANTIZERS[codec],
-                                      overrides, extra_args, core, work)
-                for c in proxy_clips()}
+        curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work)
+                  for c in proxy_clips()}
+        return Evaluation(curves, p_frame_instructions(binary, codec, overrides, work))
     finally:
         for f in work.iterdir():
             f.unlink(missing_ok=True)
+        work.rmdir()
+
+
+def bd_by_clip(test: dict[str, Curve], anchor: dict[str, Curve],
+               metric: str) -> dict[str, float]:
+    out = {}
+    for name, a in anchor.items():
+        t = test[name]
+        r = bd_rate(a.kbps, getattr(a, metric), t.kbps, getattr(t, metric))
+        out[name] = r.bd_rate_percent if r.bd_rate_percent is not None else float("nan")
+    return out
+
+
+def class_means(per_clip: dict[str, float]) -> dict[str, float]:
+    classes = {c.name: c.content_class for c in proxy_clips()}
+    grouped: dict[str, list[float]] = {}
+    for name, value in per_clip.items():
+        if value == value:
+            grouped.setdefault(classes[name], []).append(value)
+    return {k: sum(v) / len(v) for k, v in grouped.items()}
+
+
+def mean(values) -> float:
+    values = [v for v in values if v == v]
+    return sum(values) / len(values) if values else float("nan")
+
+
+# ------------------------------------------------------------------ search
 
 
 def specs_of(binary: Path) -> dict[str, tuple[float, float, float]]:
@@ -251,8 +284,13 @@ def specs_of(binary: Path) -> dict[str, tuple[float, float, float]]:
     return specs
 
 
-def anchor_path(study: str) -> Path:
-    return TUNING_DIR / f"{study}.anchor.json"
+def storage_of(study: str) -> str:
+    return f"sqlite:///{TUNING_DIR / (study + '.sqlite')}"
+
+
+def constraints(trial: optuna.trial.FrozenTrial) -> list[float]:
+    """≤ 0 when feasible: worst class regression minus the allowance, per metric."""
+    return trial.user_attrs.get("constraint", [0.0, 0.0])
 
 
 def search(args: argparse.Namespace) -> None:
@@ -265,91 +303,83 @@ def search(args: argparse.Namespace) -> None:
             raise SystemExit(f"unknown parameter {n}")
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
     study_name = args.study or f"{codec.value}-{int(time.time())}"
-    extra = args.extra_args.split() if args.extra_args else []
 
-    # The anchor: default parameters, measured twice to see the CPU noise.
-    anchor_file = anchor_path(study_name)
+    anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     if anchor_file.is_file():
-        anchor_data = json.loads(anchor_file.read_text())
+        data = json.loads(anchor_file.read_text())
     else:
-        runs = [run_proxy(binary, codec, {}, extra, USABLE_CORES[-1]) for _ in range(2)]
-        anchor_data = {"curves": {k: v.__dict__ for k, v in runs[0].items()},
-                       "cpu": [sum(c.cpu for c in r.values()) for r in runs],
-                       "binary": str(binary), "params": names, "extra_args": extra}
-        anchor_file.write_text(json.dumps(anchor_data, indent=1))
-    anchor = {k: Curve(**v) for k, v in anchor_data["curves"].items()}
-    print(f"anchor (defaults, alone) CPU {anchor_data['cpu']} s", flush=True)
+        base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor")
+        data = {"curves": {k: v.__dict__ for k, v in base.curves.items()},
+                "p_instructions": base.p_instructions, "binary": str(binary), "params": names}
+        anchor_file.write_text(json.dumps(data, indent=1))
+    anchor = {k: Curve(**v) for k, v in data["curves"].items()}
+    base_instructions = data["p_instructions"]
+    print(f"defaults: {base_instructions:.1f} M instructions per P frame", flush=True)
 
-    storage = f"sqlite:///{TUNING_DIR / (study_name + '.sqlite')}"
-    study = optuna.create_study(
-        study_name=study_name, storage=storage, load_if_exists=True,
-        directions=["minimize", "minimize"],
-        sampler=optuna.samplers.TPESampler(multivariate=True, seed=args.seed))
-    defaults = {n: specs[n][0] for n in names}
+    sampler = optuna.samplers.TPESampler(multivariate=True, seed=args.seed,
+                                         constraints_func=constraints)
+    study = optuna.create_study(study_name=study_name, storage=storage_of(study_name),
+                                load_if_exists=True,
+                                directions=["minimize", "minimize", "minimize"],
+                                sampler=sampler)
     if len(study.trials) == 0:
-        for _ in range(max(1, args.trials // DEFAULT_EVERY)):
-            study.enqueue_trial(defaults, user_attrs={"default": True})
-    pool = CorePool(args.workers)
+        study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
-    def objective(trial: optuna.Trial) -> tuple[float, float]:
+    def objective(trial: optuna.Trial) -> tuple[float, float, float]:
         overrides = {n: trial.suggest_float(n, specs[n][1], specs[n][2]) for n in names}
-        with pool.core() as core:
-            curves = run_proxy(binary, codec, overrides, extra, core)
-        bd, per_clip = mean_bd(curves, anchor)
-        trial.set_user_attr("per_clip_bd", per_clip)
-        return bd, sum(c.cpu for c in curves.values())
+        result = evaluate(binary, codec, overrides,
+                          TUNING_DIR / "work" / f"{study_name}-{trial.number}")
+        bd_p = bd_by_clip(result.curves, anchor, "psnr")
+        bd_v = bd_by_clip(result.curves, anchor, "vmaf_neg")
+        class_p, class_v = class_means(bd_p), class_means(bd_v)
+        trial.set_user_attr("class_bd_psnr", class_p)
+        trial.set_user_attr("class_bd_vmaf_neg", class_v)
+        trial.set_user_attr("constraint", [max(class_p.values()) - MAX_CLASS_REGRESSION,
+                                           max(class_v.values()) - MAX_CLASS_REGRESSION])
+        return mean(bd_p.values()), mean(bd_v.values()), result.p_instructions / base_instructions
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     completed = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
-    remaining = max(0, args.trials - completed)
     # A failing trial (e.g. an encoder crash at an extreme setting) is
     # recorded as failed; the search carries on.
-    study.optimize(objective, n_trials=remaining, n_jobs=args.workers,
-                   catch=(RuntimeError, ValueError))
+    study.optimize(objective, n_trials=max(0, args.trials - completed),
+                   n_jobs=min(args.workers, MAX_WORKERS), catch=(RuntimeError, ValueError))
     print_front(study)
 
 
-def default_cpu(study: optuna.Study) -> float:
-    """Median CPU seconds of the default-parameter trials."""
-    cpus = sorted(t.values[1] for t in study.trials
-                  if t.user_attrs.get("default") and t.values is not None)
-    return cpus[len(cpus) // 2]
-
-
 def print_front(study: optuna.Study) -> None:
-    base = default_cpu(study)
     done = [t for t in study.trials if t.values is not None]
-    spread = [t.values[1] / base for t in done if t.user_attrs.get("default")]
-    print(f"study {study.study_name}: {len(done)} trials; default-trial CPU spread "
-          f"x{min(spread):.3f}..x{max(spread):.3f}; Pareto front (train proxy, vs default):")
-    for t in sorted(study.best_trials, key=lambda t: t.values[1]):
+    feasible = [t for t in study.best_trials if max(constraints(t)) <= 0]
+    print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
+          f"(train proxy, BD vs default parameters; worst class within "
+          f"+{MAX_CLASS_REGRESSION}% on both metrics):")
+    for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
-        print(f"  #{t.number:3d}  BD {t.values[0]:+6.2f}%  CPU x{t.values[1] / base:.3f}  "
-              f"{params}")
+        print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  VMAF-NEG {t.values[1]:+6.2f}%  "
+              f"instr x{t.values[2]:.3f}  {params}")
 
 
 def front(args: argparse.Namespace) -> None:
-    storage = f"sqlite:///{TUNING_DIR / (args.study + '.sqlite')}"
-    print_front(optuna.load_study(study_name=args.study, storage=storage))
+    print_front(optuna.load_study(study_name=args.study, storage=storage_of(args.study)))
 
 
 def write_presets(args: argparse.Namespace) -> None:
-    storage = f"sqlite:///{TUNING_DIR / (args.study + '.sqlite')}"
-    study = optuna.load_study(study_name=args.study, storage=storage)
+    study = optuna.load_study(study_name=args.study, storage=storage_of(args.study))
     for spec in args.trials.split(","):
         number, _, name = spec.partition(":")
         trial = study.trials[int(number)]
-        path = REPO_ROOT / "presets" / f"{args.codec}-{name or 'trial' + number}.toml"
-        lines = [f"# {args.codec} preset from tuning study {args.study}, trial {number}.",
-                 f"# Train proxy vs default parameters: BD {trial.values[0]:+.2f}%, "
-                 f"CPU x{trial.values[1] / default_cpu(study):.3f}. "
-                 f"Validate on VAL before use (nceval.tune validate)."]
+        # Candidates stay under presets/candidates/ until validated on VAL.
+        path = REPO_ROOT / "presets" / "candidates" / f"{args.codec}-{name or 'trial' + number}.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [f"# {args.codec} candidate from tuning study {args.study}, trial {number}.",
+                 f"# Train proxy vs defaults: " + ", ".join(
+                     f"{label} {value:+.2f}{unit}" for label, value, unit in
+                     zip(("PSNR-YUV BD", "VMAF-NEG BD", "instructions x"), trial.values,
+                         ("%", "%", ""))) + ".",
+                 "# Validate on VAL (nceval sweep --split val) before adopting."]
         lines += [f"{k} = {v:.6g}" for k, v in sorted(trial.params.items())]
         path.write_text("\n".join(lines) + "\n")
         print(f"wrote {path}")
-
-
-# ---------------------------------------------------------------- validate
 
 
 def read_preset(path: Path) -> dict[str, float]:
@@ -362,50 +392,29 @@ def read_preset(path: Path) -> dict[str, float]:
     return overrides
 
 
-def validate(args: argparse.Namespace) -> None:
-    """Full-length VAL clips: BD-rate and CPU of each preset vs the defaults,
-    with one conformance-gated stream per preset."""
+def cost(args: argparse.Namespace) -> None:
+    """Deterministic P-frame instruction cost of preset files vs the defaults."""
     codec = Codec(args.codec)
     binary = Path(args.binary).resolve()
-    extra = args.extra_args.split() if args.extra_args else []
-    clips = [c for c in load_clips("val") if c.content_class != "synthetic_noise"
-             and c.width % 8 == 0 and c.height % 8 == 0]
     presets = {"default": {}} | {Path(p).stem: read_preset(Path(p))
                                  for p in args.preset_files.split(",") if p}
-    work = TUNING_DIR / "work" / "validate"
-    work.mkdir(parents=True, exist_ok=True)
-    results: dict[str, dict[str, Curve]] = {}
-    for name, overrides in presets.items():
-        results[name] = {}
-        for clip in clips:
-            results[name][clip.name] = measure_curve(
-                binary, codec, clip, clip.frames, VALIDATE_QUANTIZERS[codec], overrides, extra,
-                USABLE_CORES[-1], work)
-        gate_clip = clips[0]
-        q = VALIDATE_QUANTIZERS[codec][2]
-        _, _, recon = encode(binary, codec, gate_clip, q, gate_clip.frames, overrides, extra,
-                             USABLE_CORES[-1], work)
-        stream = work / f"{gate_clip.name}_q{q}{SUFFIX[codec]}"
-        gate = check_stream(stream, codec, gate_clip.fmt, gate_clip.frames, work / "decoded",
-                            load_paths(), recon_yuv=recon)
-        for f in work.rglob("*.yuv"):
-            f.unlink()
-        print(f"{name}: conformance {'pass' if gate.passed else 'FAIL ' + gate.reason}",
-              flush=True)
+
+    def one(item):
+        name, overrides = item
+        work = TUNING_DIR / "work" / f"cost-{name}"
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            return name, p_frame_instructions(binary, codec, overrides, work)
+        finally:
+            for f in work.iterdir():
+                f.unlink(missing_ok=True)
+            work.rmdir()
+
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        results = dict(pool.map(one, presets.items()))
     base = results["default"]
-    base_cpu = sum(c.cpu for c in base.values())
-    print(f"VAL ({len(clips)} clips, full length, {len(VALIDATE_QUANTIZERS[codec])} QPs), "
-          f"vs default parameters:")
-    for name, curves in results.items():
-        if name == "default":
-            continue
-        bd, per_clip = mean_bd(curves, base)
-        cpu = sum(c.cpu for c in curves.values()) / base_cpu
-        detail = ", ".join(f"{k}:{v:+.1f}" for k, v in per_clip.items())
-        print(f"  {name}: BD {bd:+.2f}%  CPU x{cpu:.3f}   [{detail}]")
-    for f in work.iterdir():
-        if f.is_file():
-            f.unlink()
+    for name, value in results.items():
+        print(f"  {name}: {value:.1f} M instructions/P frame (x{value / base:.3f})")
 
 
 def main() -> None:
@@ -416,10 +425,9 @@ def main() -> None:
     s.add_argument("--binary", required=True)
     s.add_argument("--params", required=True, help="comma-separated parameter names")
     s.add_argument("--trials", type=int, default=100)
-    s.add_argument("--workers", type=int, default=8)
+    s.add_argument("--workers", type=int, default=MAX_WORKERS)
     s.add_argument("--study")
     s.add_argument("--seed", type=int, default=1)
-    s.add_argument("--extra-args", default="", help="extra encoder flags, e.g. --block 64")
     s.set_defaults(func=search)
     f = sub.add_parser("front")
     f.add_argument("--study", required=True)
@@ -429,15 +437,14 @@ def main() -> None:
     w.add_argument("--study", required=True)
     w.add_argument("--trials", required=True, help="trial[:name],... e.g. 12:fast,37:better")
     w.set_defaults(func=write_presets)
-    v = sub.add_parser("validate")
-    v.add_argument("--codec", required=True, choices=[c.value for c in Codec])
-    v.add_argument("--binary", required=True)
-    v.add_argument("--preset-files", required=True)
-    v.add_argument("--extra-args", default="")
-    v.set_defaults(func=validate)
+    c = sub.add_parser("cost")
+    c.add_argument("--codec", required=True, choices=[c.value for c in Codec])
+    c.add_argument("--binary", required=True)
+    c.add_argument("--preset-files", required=True)
+    c.set_defaults(func=cost)
     args = parser.parse_args()
-    if getattr(args, "workers", 1) > 8:
-        raise SystemExit("at most 8 workers (project rule)")
+    if getattr(args, "workers", 1) > MAX_WORKERS:
+        raise SystemExit(f"at most {MAX_WORKERS} workers (project rule)")
     args.func(args)
 
 

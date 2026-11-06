@@ -17,7 +17,13 @@ use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 
 /// Built-in presets: name and parameter-file text.
-const PRESETS: &[(&str, &str)] = &[("default", include_str!("../../../presets/default.toml"))];
+const PRESETS: &[(&str, &str)] = &[
+    ("default", include_str!("../../../presets/default.toml")),
+    (
+        "hevc-better",
+        include_str!("../../../presets/hevc-better.toml"),
+    ),
+];
 
 /// Build the overrides from `args`: `--preset NAME`, `--params FILE` and any
 /// number of `--param name=value`.

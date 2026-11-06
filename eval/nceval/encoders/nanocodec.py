@@ -6,9 +6,13 @@ conformance gate: it must be bit-exact with both standard decoders.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..codecs import Codec
 from ..config import Paths, find_tool
 from .base import EncodeJob, EncoderAdapter, fps_fraction
+
+PRESETS_DIR = Path(__file__).resolve().parents[3] / "presets"
 
 
 class Nanocodec(EncoderAdapter):
@@ -16,10 +20,14 @@ class Nanocodec(EncoderAdapter):
     codecs whose backend supports them (AV1 so far; H.264 and HEVC still code
     every frame intra)."""
 
-    def __init__(self, codec: Codec, quantizer_range: tuple[int, int]):
+    def __init__(self, codec: Codec, quantizer_range: tuple[int, int],
+                 preset: str | None = None):
         self.codec = codec
         self.quantizer_range = quantizer_range
-        self.name = f"nanocodec-{codec.value}"
+        self.name = f"nanocodec-{codec.value}" + (f"@{preset}" if preset else "")
+        # A preset's values go on the command line as --param pairs (not
+        # --params FILE), so the result fingerprint covers the values.
+        self.overrides = read_preset(PRESETS_DIR / f"{preset}.toml") if preset else {}
 
     def supports_recon(self) -> bool:
         return True
@@ -36,7 +44,31 @@ class Nanocodec(EncoderAdapter):
                "--output", str(job.bitstream)]
         if job.recon:
             cmd += ["--recon", str(job.recon)]
+        for name, value in sorted(self.overrides.items()):
+            cmd += ["--param", f"{name}={value!r}"]
         return cmd
+
+
+def read_preset(path: Path) -> dict[str, float]:
+    """A parameter file: `name = value` lines, `#` comments."""
+    overrides = {}
+    for line in path.read_text().splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            name, value = line.split("=")
+            overrides[name.strip()] = float(value)
+    return overrides
+
+
+def nanocodec_with_preset(name: str) -> Nanocodec | None:
+    """`nanocodec-<codec>@<preset>`: our encoder with presets/<preset>.toml."""
+    base, _, preset = name.partition("@")
+    if not preset or not base.startswith("nanocodec-"):
+        return None
+    for encoder in nanocodec_encoders():
+        if encoder.name == base and (PRESETS_DIR / f"{preset}.toml").is_file():
+            return Nanocodec(encoder.codec, encoder.quantizer_range, preset)
+    return None
 
 
 def nanocodec_encoders() -> list[Nanocodec]:
