@@ -233,6 +233,15 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    // One-dimensional positions have their own loops (each row read once,
+    // no per-row position dispatch): most predictions are full-sample,
+    // horizontal-only or vertical-only.
+    match (frac_x, frac_y) {
+        (0, 0) => return h264_luma_copy(src, src_stride, dst, dst_stride, w, h),
+        (_, 0) => return h264_luma_horizontal::<V>(src, src_stride, dst, dst_stride, w, h, frac_x),
+        (0, _) => return h264_luma_vertical::<V>(src, src_stride, dst, dst_stride, w, h, frac_y),
+        _ => {}
+    }
     let needs_centre = frac_x == 2 && frac_y != 0 || frac_y == 2 && frac_x != 0;
     for c0 in (0..w).step_by(V::LANES) {
         let mut sums = [V::splat(0); 6];
@@ -275,6 +284,87 @@ pub(crate) unsafe fn h264_luma<V: I16Lanes>(
                 _ => j,
             };
             value.store_u8_sat(&mut dst[r * dst_stride + c0..]);
+        }
+    }
+}
+
+/// H.264 luma at a full-sample position: a copy of the window's centre.
+#[inline(always)]
+fn h264_luma_copy(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+) {
+    for r in 0..h {
+        let from = (r + 2) * src_stride + 2;
+        dst[r * dst_stride..r * dst_stride + w].copy_from_slice(&src[from..from + w]);
+    }
+}
+
+/// H.264 luma at `(frac_x, 0)`, `frac_x` 1..=3: the horizontal half sample
+/// `b`, averaged with `G` (1) or its right neighbour (3).
+#[inline(always)]
+fn h264_luma_horizontal<V: I16Lanes>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    frac_x: usize,
+) {
+    for r in 0..h {
+        let row = &src[(r + 2) * src_stride..(r + 2) * src_stride + w + 5];
+        let out = &mut dst[r * dst_stride..r * dst_stride + w];
+        for c0 in (0..w).step_by(V::LANES) {
+            let b = half(filter_row::<V>(row, c0, &H264_TAPS));
+            let value = match frac_x {
+                1 => avg(V::load_u8(&row[c0 + 2..]), b),
+                3 => avg(V::load_u8(&row[c0 + 3..]), b),
+                _ => b,
+            };
+            value.store_u8_sat(&mut out[c0..]);
+        }
+    }
+}
+
+/// H.264 luma at `(0, frac_y)`, `frac_y` 1..=3: the vertical half sample
+/// `h`, averaged with `G` (1) or the sample below it (3). A rolling window
+/// of six rows per column of outputs: each source row is loaded once.
+#[inline(always)]
+fn h264_luma_vertical<V: I16Lanes>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    frac_y: usize,
+) {
+    for c0 in (0..w).step_by(V::LANES) {
+        let col = c0 + 2;
+        let load =
+            |r: usize| V::load_u8(&src[r * src_stride + col..r * src_stride + col + V::LANES]);
+        let mut rows: [V; 6] = core::array::from_fn(load);
+        for r in 0..h {
+            let mut sum = V::splat(0);
+            for (row, &tap) in rows.iter().zip(&H264_TAPS) {
+                sum = sum.add(row.mul(V::splat(tap)));
+            }
+            let half_v = half(sum);
+            let value = match frac_y {
+                1 => avg(rows[2], half_v),
+                3 => avg(rows[3], half_v),
+                _ => half_v,
+            };
+            value.store_u8_sat(&mut dst[r * dst_stride + c0..r * dst_stride + c0 + V::LANES]);
+            if r + 1 < h {
+                rows.copy_within(1..6, 0);
+                rows[5] = load(r + 6);
+            }
         }
     }
 }
