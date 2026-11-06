@@ -13,7 +13,7 @@
 //! edge (§8.7.2.3, §8.7.2.4) is `nc_dsp::Dsp::h264_deblock_luma_edge` /
 //! `h264_deblock_chroma_edge` (SIMD across the lines of an edge).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::Dsp;
 use nc_encoder::Mv;
 
@@ -40,66 +40,114 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
     let dsp = Dsp::new();
     let luma = Thresholds::at(qp);
     let chroma = Thresholds::at(chroma_qp(qp));
-    for (index, mb) in mbs.iter().enumerate() {
-        let mb = mb
-            .as_ref()
-            .expect("every macroblock is coded before deblocking");
+    // Boundary strengths of every macroblock first (`None`: all zero), then
+    // each plane filtered in one pass with one view. Planes do not interact,
+    // and within a plane the order (macroblocks in raster order, vertical
+    // edges before horizontal ones) is the standard's.
+    let strengths: Vec<Option<MbStrengths>> = (0..mbs.len())
+        .map(|index| mb_strengths(mbs, mb_cols, index))
+        .collect();
+    let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
+    for (index, (bs, mb)) in strengths.iter().zip(mbs).enumerate() {
+        let (Some(bs), Some(mb)) = (bs, mb) else {
+            continue;
+        };
         let (col, row) = (index % mb_cols, index / mb_cols);
-        let left = (col > 0).then(|| mbs[index - 1].as_ref()).flatten();
-        let above = (row > 0).then(|| mbs[index - mb_cols].as_ref()).flatten();
-        for dir in [Direction::Vertical, Direction::Horizontal] {
-            let neighbour = if dir == Direction::Vertical {
-                left
-            } else {
-                above
-            };
-            // bS of the four 4-sample segments of each of the four luma edges.
-            // The internal edges of an inter macroblock with no coded luma
-            // and one vector are all bS 0 (§8.7.2.1: same vector, no
-            // coefficients on either side), so they are not derived one by one.
-            let uniform_inter = is_uniform_inter(mb);
-            let strengths: [[u8; 4]; 4] = core::array::from_fn(|edge| {
-                if edge > 0 && uniform_inter {
-                    return [0; 4];
-                }
-                // Between two uniform inter macroblocks with no coded luma
-                // (most of a P picture) every segment of edge 0 has the
-                // same bS: only their single vectors differ or not.
-                if edge == 0
-                    && uniform_inter
-                    && let Some(n) = neighbour.filter(|n| is_uniform_inter(n))
-                {
-                    return [mv_strength(mb.mvs[0], n.mvs[0]); 4];
-                }
-                core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
-            });
-            for (edge, bs) in strengths.iter().enumerate() {
+        for (d, dir) in [Direction::Vertical, Direction::Horizontal]
+            .into_iter()
+            .enumerate()
+        {
+            for (edge, &edge_bs) in bs[d].iter().enumerate() {
                 // With the 8x8 transform the internal luma edges 1 and 3 are
                 // not transform block edges and are not filtered (§8.7).
                 if mb.transform_8x8 && edge % 2 == 1 {
                     continue;
                 }
-                filter_luma_edge(&dsp, recon, (col, row), dir, edge, *bs, luma);
+                filter_luma_edge(&dsp, &mut view, (col, row), dir, edge, edge_bs, luma);
             }
-            // Chroma edges 0 and 1 (4 chroma samples apart) sit on luma
-            // edges 0 and 2; chroma sample k of an edge takes the bS of luma
-            // segment k / 2.
-            for plane in [PlaneIndex::U, PlaneIndex::V] {
+        }
+    }
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        let mut view = recon.plane_mut(plane).view_mut();
+        for (index, bs) in strengths.iter().enumerate() {
+            let Some(bs) = bs else {
+                continue;
+            };
+            let (col, row) = (index % mb_cols, index / mb_cols);
+            for (d, dir) in [Direction::Vertical, Direction::Horizontal]
+                .into_iter()
+                .enumerate()
+            {
+                // Chroma edges 0 and 1 (4 chroma samples apart) sit on luma
+                // edges 0 and 2; chroma sample k of an edge takes the bS of
+                // luma segment k / 2.
                 for chroma_edge in 0..2 {
+                    let edge_bs = bs[d][2 * chroma_edge];
                     filter_chroma_edge(
                         &dsp,
-                        recon,
-                        plane,
+                        &mut view,
                         (col, row),
                         dir,
                         chroma_edge,
-                        strengths[2 * chroma_edge],
+                        edge_bs,
                         chroma,
                     );
                 }
             }
         }
     }
+}
+
+/// Boundary strengths of one macroblock: per direction (vertical edges,
+/// then horizontal), per luma edge, per 4-sample segment.
+type MbStrengths = [[[u8; 4]; 4]; 2];
+
+/// [`MbStrengths`] of macroblock `index`, or `None` when every one is zero.
+fn mb_strengths(mbs: &[Option<MbInfo>], mb_cols: usize, index: usize) -> Option<MbStrengths> {
+    let mb = mbs[index]
+        .as_ref()
+        .expect("every macroblock is coded before deblocking");
+    let (col, row) = (index % mb_cols, index / mb_cols);
+    let left = (col > 0).then(|| mbs[index - 1].as_ref()).flatten();
+    let above = (row > 0).then(|| mbs[index - mb_cols].as_ref()).flatten();
+    let uniform_inter = is_uniform_inter(mb);
+    // A uniform inter macroblock whose left and top neighbours are uniform
+    // inter with the same vector (or absent) has bS 0 on every edge: most
+    // of a P picture.
+    if uniform_inter {
+        let quiet = |n: Option<&MbInfo>| {
+            n.is_none_or(|n| is_uniform_inter(n) && mv_strength(mb.mvs[0], n.mvs[0]) == 0)
+        };
+        if quiet(left) && quiet(above) {
+            return None;
+        }
+    }
+    Some([Direction::Vertical, Direction::Horizontal].map(|dir| {
+        let neighbour = if dir == Direction::Vertical {
+            left
+        } else {
+            above
+        };
+        core::array::from_fn(|edge| {
+            // The internal edges of an inter macroblock with no coded luma
+            // and one vector are all bS 0 (§8.7.2.1: same vector, no
+            // coefficients on either side), so they are not derived one by
+            // one.
+            if edge > 0 && uniform_inter {
+                return [0; 4];
+            }
+            // Between two uniform inter macroblocks with no coded luma every
+            // segment of edge 0 has the same bS: only their single vectors
+            // differ or not.
+            if edge == 0
+                && uniform_inter
+                && let Some(n) = neighbour.filter(|n| is_uniform_inter(n))
+            {
+                return [mv_strength(mb.mvs[0], n.mvs[0]); 4];
+            }
+            core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
+        })
+    }))
 }
 
 /// An inter macroblock with no coded luma and one vector: all its internal
@@ -197,7 +245,7 @@ impl Thresholds {
 /// Filter luma edge `edge` (0..=3) of the macroblock at (`col`, `row`).
 fn filter_luma_edge(
     dsp: &Dsp,
-    recon: &mut Picture,
+    plane: &mut PlaneViewMut<'_>,
     (col, row): (usize, usize),
     dir: Direction,
     edge: usize,
@@ -211,9 +259,8 @@ fn filter_luma_edge(
         Direction::Vertical => (col * 16 + edge * 4, row * 16),
         Direction::Horizontal => (col * 16, row * 16 + edge * 4),
     };
-    let mut plane = recon.plane_mut(PlaneIndex::Y).view_mut();
     dsp.h264_deblock_luma_edge(
-        &mut plane,
+        plane,
         (x, y),
         dir == Direction::Vertical,
         bs,
@@ -222,13 +269,12 @@ fn filter_luma_edge(
     );
 }
 
-/// Filter chroma edge `chroma_edge` (0..=1) of `plane` of the macroblock
-/// at (`col`, `row`); chroma line `k` takes the bS of luma segment `k / 2`.
-#[allow(clippy::too_many_arguments)]
+/// Filter chroma edge `chroma_edge` (0..=1) of the chroma `plane` of the
+/// macroblock at (`col`, `row`); chroma line `k` takes the bS of luma
+/// segment `k / 2`.
 fn filter_chroma_edge(
     dsp: &Dsp,
-    recon: &mut Picture,
-    plane: PlaneIndex,
+    plane: &mut PlaneViewMut<'_>,
     (col, row): (usize, usize),
     dir: Direction,
     chroma_edge: usize,
@@ -242,9 +288,8 @@ fn filter_chroma_edge(
         Direction::Vertical => (col * 8 + chroma_edge * 4, row * 8),
         Direction::Horizontal => (col * 8, row * 8 + chroma_edge * 4),
     };
-    let mut plane = recon.plane_mut(plane).view_mut();
     dsp.h264_deblock_chroma_edge(
-        &mut plane,
+        plane,
         (x, y),
         dir == Direction::Vertical,
         bs,
