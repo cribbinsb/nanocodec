@@ -88,6 +88,15 @@ tools/  eval/  docs/
 
 ## Testing
 
+- **Bounded disk usage (hard rule).** Never fill the disk.
+  - The eval harness enforces a 40 GiB budget on `~/nanocodec-data/work` and
+    stops a sweep if fewer than 200 GiB are free (`eval/nceval/diskguard.py`).
+  - Keep only bitstreams; delete decoded and reconstructed YUVs as soon as they
+    have been checked.
+  - Keep one result version per curve.
+  - Delete scratch files when done.
+  - Never write to `/mldata`.
+
 - **Every stream we generate must decode with standard decoders:**
   - H.264: ffmpeg + JM;
   - HEVC: ffmpeg + HM;

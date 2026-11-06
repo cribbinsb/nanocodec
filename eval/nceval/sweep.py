@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 import platform
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ import numpy as np
 from .clips import Clip
 from .codecs import Codec
 from .conformance import check_stream
+from .diskguard import DiskBudgetExceeded, check_disk
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
@@ -128,6 +130,7 @@ class Sweep:
             cfg: SweepConfig) -> SweepSummary:
         jobs = [(enc, clip) for enc in encoders for clip in clips
                 if enc.supports_temporal_layers(cfg.temporal_layers)]
+        check_disk(self.paths.work)  # fail fast, before any work starts
         summary = SweepSummary()
         with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
             for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg),
@@ -139,6 +142,8 @@ class Sweep:
         """One broken curve (e.g. an encoder crash) must not stop the whole sweep."""
         try:
             return self._run_curve(encoder, clip, cfg)
+        except DiskBudgetExceeded:
+            raise  # never carry on filling the disk
         except Exception as err:  # noqa: BLE001 - reported, counted, and the sweep continues
             print(f"ERROR {encoder.name}/{cfg.structure_tag}/{clip.name}: {err}", flush=True)
             return "error"
@@ -158,7 +163,9 @@ class Sweep:
                                     self.platform, fingerprint,
                                     failures_count_as_current=not cfg.retry_failed):
             return "current"
+        check_disk(self.paths.work)
         work = self.paths.work / encoder.name / cfg.structure_tag / clip.name / fingerprint
+        _remove_other_versions(work)
 
         rates = self._estimate_rates(encoder, clip, cfg, frames, work)
         targets = fit_targets(nominal_targets(clip), min(rates.values()), clip.max_test_kbps)
@@ -267,6 +274,14 @@ def _remove_reconstructions(work: Path, keep_failures: bool) -> None:
         if keep_failures and recon.parent == work:
             continue
         recon.unlink()
+
+
+def _remove_other_versions(work: Path) -> None:
+    """Keep one fingerprint directory per curve: older versions are stale."""
+    if work.parent.is_dir():
+        for sibling in work.parent.iterdir():
+            if sibling != work and sibling.is_dir():
+                shutil.rmtree(sibling, ignore_errors=True)
 
 
 def _recon_path(bitstream: Path) -> Path:
