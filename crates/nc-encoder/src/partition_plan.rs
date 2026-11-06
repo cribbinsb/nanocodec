@@ -42,6 +42,14 @@ const MIN_INTER_LOG2: u8 = 4;
 const CAPPED_MAX_LOG2: u8 = 5;
 /// `HIGH_8x8_DIST_VAR_TH`: 8x8 cost spread above which the size is capped.
 const HIGH_8X8_COST_VARIANCE: f32 = 50_000.0;
+/// The planner weighs bits and caps distortion with the backend's λ times
+/// this. With the mode-decision λ itself the planner split far more than
+/// SVT (low-light: 79% of the area in 32x32 blocks against SVT's 78% in
+/// 64x64), spending coefficient bits on smaller transforms. Quick clips, 10 s
+/// IP, PSNR-YUV BD vs svtav1-m12 with ×2 against ×1: AV1 −3.2 points
+/// overall (crowd −8, dashcam −7, low-light −4, static +3), HEVC −3.2
+/// points; ×4 measured the same as ×2.
+const PLAN_LAMBDA_SCALE: f32 = 2.0;
 /// Per-sample distortion cap as a fraction of λ (SVT `λ >> 10`).
 const DISTORTION_CAP_PER_LAMBDA: f32 = 1.0 / 8.0;
 /// SVT counts the split symbol twice (`use_accurate_part_ctx = false`).
@@ -116,7 +124,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let min_block = self.backend.min_block_log2();
         let can_split = node.log2_size > min_block && (!inside || node.log2_size > limits.min_log2);
         let may_be_leaf = inside && node.log2_size <= limits.max_log2;
-        let lambda = self.backend.lambda();
+        let lambda = self.backend.lambda() * PLAN_LAMBDA_SCALE;
 
         // A static node is never split: splitting only spends partition and
         // mode bits on blocks whose residual quantises to zero anyway.
@@ -155,7 +163,7 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// and the residual statistics it was computed from.
     fn distortion(&self, node: &Block) -> (f32, LeafStats) {
         let area = (node.size() * node.size()) as f32;
-        let cap = self.backend.lambda() * DISTORTION_CAP_PER_LAMBDA * area;
+        let cap = self.backend.lambda() * PLAN_LAMBDA_SCALE * DISTORTION_CAP_PER_LAMBDA * area;
         let measure = |mv| residual_stats(self.dsp, self.source, self.reference, node, mv);
         let search_mv = search_vector(self.motion, node);
         let search = measure(search_mv);
