@@ -55,6 +55,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nc-h264"
+version = "0.1.0"
+dependencies = [
+ "nc-common",
+ "nc-encoder",
+]
+
+[[package]]
 name = "nc-hevc"
 version = "0.1.0"
 dependencies = [

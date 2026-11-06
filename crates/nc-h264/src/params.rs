@@ -1,0 +1,221 @@
+//! Parameter sets and slice headers (H.264 §7.3.2.1, §7.3.2.2, §7.3.3).
+//!
+//! One SPS and one PPS, both with id 0, are re-sent before every IDR picture
+//! with identical content (constant ids keep CMAF segmenters happy, see
+//! `ENCODER_PLAN.md` §4.2.1).
+
+use nc_common::BitWriter;
+use nc_encoder::FrameRate;
+
+use crate::tables::LEVELS;
+
+/// High profile (H.264 §A.2.4): CABAC plus 8x8 transforms.
+const PROFILE_IDC_HIGH: u32 = 100;
+/// `chroma_format_idc` for 4:2:0.
+const CHROMA_FORMAT_IDC_420: u32 = 1;
+/// `log2_max_frame_num_minus4`: `frame_num` is 4 bits.
+const LOG2_MAX_FRAME_NUM_MINUS4: u32 = 0;
+const FRAME_NUM_BITS: u32 = LOG2_MAX_FRAME_NUM_MINUS4 + 4;
+/// `pic_order_cnt_type` 2: output order = decoding order, nothing in the
+/// slice header (valid because frames are never reordered).
+const PIC_ORDER_CNT_TYPE: u32 = 2;
+/// `pic_init_qp_minus26`: slice QPs are sent as deltas from 26.
+const PIC_INIT_QP: i32 = 26;
+/// `slice_type` 7: I, and all slices of the picture are I (Table 7-6).
+const SLICE_TYPE_I_ALL: u32 = 7;
+/// `disable_deblocking_filter_idc` 1: the loop filter is off for this
+/// bring-up stage (it is optional in the decoding process, §8.7).
+const DISABLE_DEBLOCKING: u32 = 1;
+/// Chroma cropping unit for 4:2:0 progressive video (§7.4.2.1.1, eq. 7-19/7-20).
+const CROP_UNIT: usize = 2;
+
+/// Stream-level parameters shared by the SPS, PPS and slice headers.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamParams {
+    /// Visible picture size.
+    pub width: usize,
+    /// Visible picture height.
+    pub height: usize,
+    /// Picture size in macroblocks.
+    pub mb_cols: usize,
+    /// Picture height in macroblocks.
+    pub mb_rows: usize,
+    /// Signalled in the VUI timing information.
+    pub frame_rate: FrameRate,
+    /// `level_idc` (Table A-1).
+    pub level_idc: u8,
+}
+
+impl StreamParams {
+    /// Parameters for a `width` x `height` stream at `frame_rate`.
+    pub fn new(width: usize, height: usize, frame_rate: FrameRate) -> Self {
+        let mb_cols = width.div_ceil(16);
+        let mb_rows = height.div_ceil(16);
+        Self {
+            width,
+            height,
+            mb_cols,
+            mb_rows,
+            frame_rate,
+            level_idc: level_for(mb_cols, mb_rows, frame_rate),
+        }
+    }
+
+    /// Number of macroblocks in a picture.
+    pub fn mb_count(&self) -> usize {
+        self.mb_cols * self.mb_rows
+    }
+}
+
+/// The lowest level whose frame size and macroblock rate limits hold
+/// (Table A-1); level 6 if none does (bring-up: never refuse a size).
+fn level_for(mb_cols: usize, mb_rows: usize, frame_rate: FrameRate) -> u8 {
+    let frame_mbs = (mb_cols * mb_rows) as u64;
+    let mbs_per_second =
+        (frame_mbs * u64::from(frame_rate.num)).div_ceil(u64::from(frame_rate.den));
+    let longest_side = mb_cols.max(mb_rows) as u64;
+    LEVELS
+        .iter()
+        .find(|l| {
+            let max_fs = u64::from(l.max_frame_mbs);
+            // §A.3.1 h/i: neither dimension may exceed sqrt(8 * MaxFS).
+            frame_mbs <= max_fs
+                && longest_side * longest_side <= 8 * max_fs
+                && mbs_per_second <= u64::from(l.max_mbs_per_second)
+        })
+        .map_or(LEVELS[LEVELS.len() - 1].level_idc, |l| l.level_idc)
+}
+
+/// `seq_parameter_set_rbsp()` (§7.3.2.1.1), with VUI timing and bitstream
+/// restrictions saying no frame is ever reordered.
+pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put_bits(PROFILE_IDC_HIGH, 8);
+    w.put_bits(0, 8); // constraint_set0..5_flag, reserved_zero_2bits
+    w.put_bits(u32::from(p.level_idc), 8);
+    w.put_ue(0); // seq_parameter_set_id
+    w.put_ue(CHROMA_FORMAT_IDC_420);
+    w.put_ue(0); // bit_depth_luma_minus8
+    w.put_ue(0); // bit_depth_chroma_minus8
+    w.put_bit(false); // qpprime_y_zero_transform_bypass_flag
+    w.put_bit(false); // seq_scaling_matrix_present_flag
+    w.put_ue(LOG2_MAX_FRAME_NUM_MINUS4);
+    w.put_ue(PIC_ORDER_CNT_TYPE);
+    w.put_ue(1); // max_num_ref_frames
+    w.put_bit(false); // gaps_in_frame_num_value_allowed_flag
+    w.put_ue(p.mb_cols as u32 - 1); // pic_width_in_mbs_minus1
+    w.put_ue(p.mb_rows as u32 - 1); // pic_height_in_map_units_minus1
+    w.put_bit(true); // frame_mbs_only_flag
+    w.put_bit(true); // direct_8x8_inference_flag
+    let crop_right = (p.mb_cols * 16 - p.width) / CROP_UNIT;
+    let crop_bottom = (p.mb_rows * 16 - p.height) / CROP_UNIT;
+    let cropping = crop_right != 0 || crop_bottom != 0;
+    w.put_bit(cropping); // frame_cropping_flag
+    if cropping {
+        w.put_ue(0); // frame_crop_left_offset
+        w.put_ue(crop_right as u32);
+        w.put_ue(0); // frame_crop_top_offset
+        w.put_ue(crop_bottom as u32);
+    }
+    w.put_bit(true); // vui_parameters_present_flag
+    write_vui(&mut w, p.frame_rate);
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+/// `vui_parameters()` (§E.1.1): timing information and bitstream
+/// restrictions only.
+fn write_vui(w: &mut BitWriter, frame_rate: FrameRate) {
+    w.put_bit(false); // aspect_ratio_info_present_flag
+    w.put_bit(false); // overscan_info_present_flag
+    w.put_bit(false); // video_signal_type_present_flag
+    w.put_bit(false); // chroma_loc_info_present_flag
+    w.put_bit(true); // timing_info_present_flag
+    // A frame lasts two ticks (§E.2.1: frame rate = time_scale / (2 * num_units_in_tick)).
+    w.put_bits(frame_rate.den, 32); // num_units_in_tick
+    w.put_bits(frame_rate.num * 2, 32); // time_scale
+    w.put_bit(true); // fixed_frame_rate_flag
+    w.put_bit(false); // nal_hrd_parameters_present_flag
+    w.put_bit(false); // vcl_hrd_parameters_present_flag
+    w.put_bit(false); // pic_struct_present_flag
+    w.put_bit(true); // bitstream_restriction_flag
+    w.put_bit(true); // motion_vectors_over_pic_boundaries_flag
+    w.put_ue(0); // max_bytes_per_pic_denom: no limit
+    w.put_ue(0); // max_bits_per_mb_denom: no limit
+    w.put_ue(16); // log2_max_mv_length_horizontal
+    w.put_ue(16); // log2_max_mv_length_vertical
+    w.put_ue(0); // max_num_reorder_frames: zero-latency output
+    w.put_ue(1); // max_dec_frame_buffering
+}
+
+/// `pic_parameter_set_rbsp()` (§7.3.2.2): CABAC, no 8x8 transform yet, no
+/// scaling matrices, deblocking control in the slice header.
+pub fn picture_parameter_set() -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put_ue(0); // pic_parameter_set_id
+    w.put_ue(0); // seq_parameter_set_id
+    w.put_bit(true); // entropy_coding_mode_flag: CABAC
+    w.put_bit(false); // bottom_field_pic_order_in_frame_present_flag
+    w.put_ue(0); // num_slice_groups_minus1
+    w.put_ue(0); // num_ref_idx_l0_default_active_minus1
+    w.put_ue(0); // num_ref_idx_l1_default_active_minus1
+    w.put_bit(false); // weighted_pred_flag
+    w.put_bits(0, 2); // weighted_bipred_idc
+    w.put_se(PIC_INIT_QP - 26); // pic_init_qp_minus26
+    w.put_se(0); // pic_init_qs_minus26
+    w.put_se(0); // chroma_qp_index_offset
+    w.put_bit(true); // deblocking_filter_control_present_flag
+    w.put_bit(false); // constrained_intra_pred_flag
+    w.put_bit(false); // redundant_pic_cnt_present_flag
+    w.put_bit(false); // transform_8x8_mode_flag
+    w.put_bit(false); // pic_scaling_matrix_present_flag
+    w.put_se(0); // second_chroma_qp_index_offset
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+/// `slice_header()` (§7.3.3) of the single I slice of an IDR picture,
+/// followed by `cabac_alignment_one_bit`s (§7.3.4). The returned writer is
+/// byte aligned, ready for CABAC slice data.
+pub fn idr_slice_header(idr_pic_id: u32, slice_qp: u8) -> BitWriter {
+    let mut w = BitWriter::new();
+    w.put_ue(0); // first_mb_in_slice
+    w.put_ue(SLICE_TYPE_I_ALL);
+    w.put_ue(0); // pic_parameter_set_id
+    w.put_bits(0, FRAME_NUM_BITS); // frame_num: 0 for IDR pictures
+    w.put_ue(idr_pic_id);
+    // dec_ref_pic_marking() for IDR (§7.3.3.3).
+    w.put_bit(false); // no_output_of_prior_pics_flag
+    w.put_bit(false); // long_term_reference_flag
+    w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
+    w.put_ue(DISABLE_DEBLOCKING);
+    while !w.is_byte_aligned() {
+        w.put_bit(true); // cabac_alignment_one_bit
+    }
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FPS30: FrameRate = FrameRate { num: 30, den: 1 };
+
+    #[test]
+    fn levels_for_common_sizes() {
+        assert_eq!(StreamParams::new(640, 360, FPS30).level_idc, 30);
+        assert_eq!(StreamParams::new(1280, 720, FPS30).level_idc, 31);
+        assert_eq!(StreamParams::new(1920, 1080, FPS30).level_idc, 40);
+    }
+
+    #[test]
+    fn cropping_only_when_needed() {
+        let exact = StreamParams::new(1280, 720, FPS30);
+        let cropped = StreamParams::new(1920, 1080, FPS30);
+        assert_eq!((cropped.mb_cols, cropped.mb_rows), (120, 68));
+        assert_ne!(
+            sequence_parameter_set(&exact),
+            sequence_parameter_set(&cropped)
+        );
+    }
+}

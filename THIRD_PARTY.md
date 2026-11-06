@@ -84,3 +84,16 @@ Used in `crates/nc-hevc`:
 HEVC is covered by patents licensed through pools (Access Advance, Via LA);
 this licence grants no patent rights.
 
+## openh264 — BSD-2-Clause
+
+Copyright (c) 2013, Cisco Systems. All rights reserved.
+Source: https://github.com/cisco/openh264 (pinned v2.7.0, see
+`tools/anchors/versions.env`).
+
+Used in `crates/nc-h264`:
+- `src/tables/generated.rs`: CABAC context initialisation values, the LPS
+  range table and the state transition table (H.264 Tables 9-12..9-33,
+  9-44, 9-45). Extracted mechanically by `tools/codegen/gen_h264_tables.py`.
+
+The licence text is the BSD-2-Clause text reproduced under libaom above,
+with "Cisco Systems" as the copyright holder.

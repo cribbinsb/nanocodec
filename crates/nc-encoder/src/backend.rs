@@ -74,6 +74,16 @@ pub trait CodecBackend {
     /// log2 of the smallest block the partition walk may produce.
     fn min_block_log2(&self) -> u8;
 
+    /// The picture size the codec actually codes for a `width` x `height`
+    /// input. Codecs whose syntax can only describe whole units larger than
+    /// the minimum block (H.264 macroblocks) code a padded picture and
+    /// signal a cropping window; the engine then pads the source by edge
+    /// replication, walks the coded size, and crops the reconstruction back.
+    /// The default is no padding.
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        (width, height)
+    }
+
     /// Start a frame. Resets frame-level state (entropy coder, contexts).
     fn begin_frame(&mut self, plan: &FramePlan);
 

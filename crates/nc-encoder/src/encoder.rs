@@ -1,6 +1,6 @@
 //! The frame loop: drives a [`CodecBackend`] over every frame and block.
 
-use nc_common::Picture;
+use nc_common::{Picture, PlaneIndex};
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{ConfigError, EncoderConfig};
@@ -35,8 +35,23 @@ pub struct EncodedFrame {
 pub struct Encoder<B: CodecBackend> {
     config: EncoderConfig,
     backend: B,
+    /// Coded picture size ([`CodecBackend::coded_size`]); the partition walk
+    /// covers this, not just the visible picture.
+    coded_width: usize,
+    coded_height: usize,
+    /// Reconstruction of the whole coded picture.
     recon: Picture,
+    /// Present only when the coded size exceeds the visible size: the source
+    /// padded to the coded size, and the visible part of the reconstruction.
+    padding: Option<Padding>,
     next_index: u64,
+}
+
+/// Buffers needed when the codec codes a padded picture.
+#[derive(Debug)]
+struct Padding {
+    source: Picture,
+    visible_recon: Picture,
 }
 
 impl<B: CodecBackend> Encoder<B> {
@@ -51,8 +66,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let backend = B::new(&config)?;
         let multiple = 1usize << backend.min_block_log2();
+        let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
         let dims_ok = |d: usize| d > 0 && d.is_multiple_of(multiple);
-        if !dims_ok(config.width) || !dims_ok(config.height) {
+        if config.width == 0
+            || config.height == 0
+            || !dims_ok(coded_width)
+            || !dims_ok(coded_height)
+        {
             return Err(ConfigError::Dimensions {
                 width: config.width,
                 height: config.height,
@@ -64,17 +84,27 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
-        let recon = Picture::new(config.width, config.height, RECON_BORDER).map_err(|_| {
-            ConfigError::Dimensions {
-                width: config.width,
-                height: config.height,
-                multiple,
-            }
-        })?;
+        let bad_dims = |_| ConfigError::Dimensions {
+            width: config.width,
+            height: config.height,
+            multiple,
+        };
+        let recon = Picture::new(coded_width, coded_height, RECON_BORDER).map_err(bad_dims)?;
+        let padding = if (coded_width, coded_height) == (config.width, config.height) {
+            None
+        } else {
+            Some(Padding {
+                source: Picture::new(coded_width, coded_height, 0).map_err(bad_dims)?,
+                visible_recon: Picture::new(config.width, config.height, 0).map_err(bad_dims)?,
+            })
+        };
         Ok(Self {
             config,
             backend,
+            coded_width,
+            coded_height,
             recon,
+            padding,
             next_index: 0,
         })
     }
@@ -86,10 +116,13 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The reconstruction of the most recently encoded frame: exactly what a
-    /// conforming decoder outputs for it.
+    /// conforming decoder outputs for it (the visible picture, after any
+    /// cropping).
     #[must_use]
     pub fn reconstruction(&self) -> &Picture {
-        &self.recon
+        self.padding
+            .as_ref()
+            .map_or(&self.recon, |p| &p.visible_recon)
     }
 
     /// Encode one frame. `source` must match the configured dimensions.
@@ -106,11 +139,21 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.next_index += 1;
 
+        // The coded source: the input itself, or a padded copy of it.
+        let mut padding = self.padding.take();
+        let coded_source = match padding.as_mut() {
+            Some(p) => {
+                copy_padded(source, &mut p.source);
+                &p.source
+            }
+            None => source,
+        };
+
         self.backend.begin_frame(&plan);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
-        for y in (0..self.config.height).step_by(sb) {
-            for x in (0..self.config.width).step_by(sb) {
+        for y in (0..self.coded_height).step_by(sb) {
+            for x in (0..self.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
                 self.code_node(
                     Block {
@@ -118,12 +161,16 @@ impl<B: CodecBackend> Encoder<B> {
                         y,
                         log2_size: sb_log2,
                     },
-                    source,
+                    coded_source,
                 );
             }
         }
         let data = self.backend.end_frame();
         self.recon.extend_borders();
+        if let Some(p) = padding.as_mut() {
+            copy_visible(&self.recon, &mut p.visible_recon);
+        }
+        self.padding = padding;
         EncodedFrame {
             data,
             metadata: FrameMetadata {
@@ -136,7 +183,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Depth-first partition walk of one node.
     fn code_node(&mut self, node: Block, source: &Picture) {
-        let (width, height) = (self.config.width, self.config.height);
+        let (width, height) = (self.coded_width, self.coded_height);
         if node.x >= width || node.y >= height {
             return; // entirely outside the frame: no syntax in any codec
         }
@@ -158,6 +205,36 @@ impl<B: CodecBackend> Encoder<B> {
             };
             self.backend
                 .encode_block(&node, &decision, source, &mut self.recon);
+        }
+    }
+}
+
+/// Copy `src` into the larger `dst`, filling the extra columns and rows by
+/// repeating the last visible sample (what the padded area should look like
+/// to keep its residual small; it is cropped away after decoding).
+fn copy_padded(src: &Picture, dst: &mut Picture) {
+    for index in PlaneIndex::ALL {
+        let from = src.plane(index).view();
+        let mut to = dst.plane_mut(index).view_mut();
+        let (w, h) = (from.width(), from.height());
+        for y in 0..to.height() {
+            let row = from.row(y.min(h - 1));
+            let out = to.row_mut(y);
+            out[..w].copy_from_slice(row);
+            let last = row[w - 1];
+            out[w..].fill(last);
+        }
+    }
+}
+
+/// Copy the top-left (visible) part of `src` into the smaller `dst`.
+fn copy_visible(src: &Picture, dst: &mut Picture) {
+    for index in PlaneIndex::ALL {
+        let from = src.plane(index).view();
+        let mut to = dst.plane_mut(index).view_mut();
+        let w = to.width();
+        for y in 0..to.height() {
+            to.row_mut(y).copy_from_slice(&from.row(y)[..w]);
         }
     }
 }
