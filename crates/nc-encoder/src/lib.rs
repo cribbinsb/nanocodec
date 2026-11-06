@@ -34,5 +34,7 @@ pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionM
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
-pub use params::{ParamError, ParamOverrides, ParamSpec, PlannerParams, engine_specs};
+pub use params::{
+    DecisionParams, ParamError, ParamOverrides, ParamSpec, PlannerParams, engine_specs,
+};
 pub use partition::Block;

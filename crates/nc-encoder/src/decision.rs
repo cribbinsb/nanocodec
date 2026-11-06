@@ -22,26 +22,27 @@ use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
+use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 
-/// Residual variance per luma sample above which DC intra is also tried.
-/// SVT skips intra in P frames unless motion search did badly
-/// (`skip_intra`, about 1.2 SAD per sample); a standard deviation of 8 is
-/// the equivalent per-block gate here. Provisional: to be tuned on the
-/// training clips.
-const INTRA_GATE_VARIANCE_PER_SAMPLE: f32 = 64.0;
-/// Residual variance, in λ per luma sample, below which the codec's skip
-/// vector ([`CodecBackend::skip_vector`]) winning the candidate ranking is
-/// kept without sub-sample refinement. H.264 (crowd 720p, QP 36): 5.6M
-/// fewer instructions per frame (refinement skipped on most macroblocks that
-/// end as `P_Skip`) and BD-rate -8.4% -> -8.7% vs openh264-baseline on the
-/// quick clips; 0.5 λ/sample breaks low-light (+24%), so 0.25.
-const SKIP_NO_REFINE_LAMBDAS_PER_SAMPLE: f32 = 0.25;
-/// A sub-sample step is taken only if it costs less than the current best
-/// divided by this (SVT's `bias_fp = 110`: moving off a position must win
-/// by 10%).
-const SUBPEL_MOVE_BIAS: f32 = 1.1;
+// The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
+// notes below explain their hand-tuned defaults.
+//
+// `intra_gate_variance` (64): residual variance per luma sample above which
+// DC intra is also tried. SVT skips intra in P frames unless motion search
+// did badly (`skip_intra`, about 1.2 SAD per sample); a standard deviation
+// of 8 is the equivalent per-block gate here.
+// `skip_no_refine_lambdas` (0.25): residual variance, in λ per luma sample,
+// below which the codec's skip vector ([`CodecBackend::skip_vector`])
+// winning the candidate ranking is kept without sub-sample refinement.
+// H.264 (crowd 720p, QP 36): 5.6M fewer instructions per frame and BD-rate
+// -8.4% -> -8.7% vs openh264-baseline on the quick clips; 0.5 λ/sample
+// breaks low-light (+24%), so 0.25.
+// `subpel_move_bias` (1.1): a sub-sample step is taken only if it costs
+// less than the current best divided by this (SVT's `bias_fp = 110`: moving
+// off a position must win by 10%).
+
 /// The fixed-stage search: half-sample then quarter-sample crosses, in
 /// quarter-sample units.
 const SUBPEL_STEPS: [i16; 2] = [2, 1];
@@ -93,6 +94,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     planned: Option<&LeafStats>,
     candidates: &mut Vec<Mv>,
     skip_vector: Option<Mv>,
+    params: &DecisionParams,
 ) -> Choice {
     candidates.clear();
     candidates.push(Mv::ZERO);
@@ -126,7 +128,13 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // −2); with bilinear ranking the same flow was +5.8 points worse than
         // the path below. Cost: +7.8 M instructions/frame (crowd 720p).
         let start = cost_of(search_mv);
-        let new = refine_subpel((start.0, start.1, search_mv), 0.0, &mut cost_of).2;
+        let new = refine_subpel(
+            (start.0, start.1, search_mv),
+            0.0,
+            params.subpel_move_bias,
+            &mut cost_of,
+        )
+        .2;
         candidates.push(new);
         let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
             let distortion = n_variance(measurer.measure_exact(mv, filter), block) as f32;
@@ -140,6 +148,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             source,
             block,
             lambda,
+            params.intra_gate_variance,
             inter_cost,
             inter_distortion,
             inter_mv,
@@ -153,12 +162,17 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // The codec's skip vector winning with a negligible residual is final:
     // refining it would cost up to 8 evaluations to move a block that is
     // about to be coded as skip anyway.
-    let negligible = SKIP_NO_REFINE_LAMBDAS_PER_SAMPLE * lambda * area;
+    let negligible = params.skip_no_refine_lambdas * lambda * area;
     let (inter_cost, inter_distortion, inter_mv) =
         if Some(best.2) == skip_vector && best.1 < negligible {
             best
         } else {
-            refine_subpel(best, backend.subpel_skip_variance() * area, &mut cost_of)
+            refine_subpel(
+                best,
+                backend.subpel_skip_variance() * area,
+                params.subpel_move_bias,
+                &mut cost_of,
+            )
         };
 
     intra_or_inter(
@@ -166,6 +180,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         source,
         block,
         lambda,
+        params.intra_gate_variance,
         inter_cost,
         inter_distortion,
         inter_mv,
@@ -195,12 +210,13 @@ fn intra_or_inter<B: CodecBackend>(
     source: &Picture,
     block: &Block,
     lambda: f32,
+    intra_gate_variance: f32,
     inter_cost: f32,
     inter_distortion: f32,
     inter_mv: Mv,
 ) -> Choice {
     let area = (block.size() * block.size()) as f32;
-    if inter_distortion > INTRA_GATE_VARIANCE_PER_SAMPLE * area {
+    if inter_distortion > intra_gate_variance * area {
         let intra_distortion = source_variance(source, block) as f32;
         let intra_cost =
             intra_distortion + lambda * backend.mode_bits(block, &PredictionMode::IntraDc);
@@ -218,7 +234,7 @@ fn intra_or_inter<B: CodecBackend>(
 /// SVT-AV1's fixed-stage sub-sample search (`md_subpel_search_fixed_stage`):
 /// from the starting `(cost, distortion, vector)`, try the four half-sample
 /// neighbours, then the four quarter-sample neighbours of the best, each
-/// move having to win by [`SUBPEL_MOVE_BIAS`]. `cost` gives (cost,
+/// move having to win by `move_bias` (`decision.subpel_move_bias`). `cost` gives (cost,
 /// distortion) of a vector. Returns the best `(cost, distortion, vector)`.
 ///
 /// Starts with distortion below `skip_below` are not refined (the backend's
@@ -233,6 +249,7 @@ fn intra_or_inter<B: CodecBackend>(
 fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
+    move_bias: f32,
     mut cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
@@ -247,7 +264,7 @@ fn refine_subpel(
                 y: centre.y + dy * step,
             };
             let (c, d) = cost(mv);
-            if c * SUBPEL_MOVE_BIAS < best.0 {
+            if c * move_bias < best.0 {
                 best = (c, d, mv);
             }
         }

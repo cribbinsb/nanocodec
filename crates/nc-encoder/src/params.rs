@@ -214,10 +214,22 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Inter-frame mode decision (`decision.rs`, SVT's light PD1).
+    pub struct DecisionParams ("decision") {
+        intra_gate_variance: 64.0, [0.0, 1024.0],
+            "residual variance/sample above which DC intra is tried: lower tries intra more (slower)",
+        skip_no_refine_lambdas: 0.25, [0.0, 1.0],
+            "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
+        subpel_move_bias: 1.1, [1.0, 1.5],
+            "a sub-pel move must beat the best by this factor: higher moves less",
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
-    vec![PlannerParams::SPECS]
+    vec![DecisionParams::SPECS, PlannerParams::SPECS]
 }
 
 #[cfg(test)]

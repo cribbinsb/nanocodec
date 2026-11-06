@@ -15,7 +15,7 @@ use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, Predicti
 use crate::config::{ConfigError, EncoderConfig};
 use crate::decision::choose_inter_mode;
 use crate::mv::Mv;
-use crate::params::{PlannerParams, engine_specs};
+use crate::params::{DecisionParams, PlannerParams, engine_specs};
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
 
@@ -72,6 +72,8 @@ pub struct Encoder<B: CodecBackend> {
     mv_candidates: Vec<Mv>,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
+    /// Tunable mode-decision parameters.
+    decision_params: DecisionParams,
 }
 
 /// Buffers needed when the codec codes a padded picture.
@@ -99,6 +101,7 @@ impl<B: CodecBackend> Encoder<B> {
             .validate(&engine_specs())
             .map_err(ConfigError::Param)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
+        let decision_params = DecisionParams::from_overrides(&config.params);
         let backend = B::new(&config)?;
         let multiple = 1usize << backend.min_block_log2();
         let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
@@ -152,6 +155,7 @@ impl<B: CodecBackend> Encoder<B> {
             next_index: 0,
             mv_candidates: Vec::with_capacity(8),
             planner_params,
+            decision_params,
         })
     }
 
@@ -319,6 +323,7 @@ impl<B: CodecBackend> Encoder<B> {
                     planned,
                     &mut self.mv_candidates,
                     skip_vector,
+                    &self.decision_params,
                 );
                 if node.log2_size > SUB_BLOCK_LOG2 {
                     let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
