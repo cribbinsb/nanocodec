@@ -29,12 +29,13 @@ fn clip<V: I16Lanes>(x: V, t: V) -> V {
 }
 
 /// Index of sample `pos` across the edge (p3 = −4 … q3 = 3) of line `line`.
+/// Unchecked: [`crate::Dsp`] verified that every sample of every line of the
+/// edge lies inside the plane (`deblock_edge`) before calling a kernel, so
+/// the kernels load and store through pointers at these indices.
 #[allow(clippy::inline_always)]
 #[inline(always)]
 fn index(e: &Edge, line: usize, pos: isize) -> usize {
-    (e.base + line * e.along)
-        .checked_add_signed(pos * e.across as isize)
-        .expect("deblocking sample inside the plane")
+    (e.base + line * e.along).wrapping_add_signed(pos * e.across as isize)
 }
 
 /// The samples at positions `-(N / 2)..N / 2` across the edge (p side
@@ -50,7 +51,8 @@ fn load_lines<V: I16Lanes, const N: usize>(plane: &[u8], e: &Edge, first: usize)
     let mut out = [V::splat(0); N];
     if e.along == 1 {
         for (k, v) in out.iter_mut().enumerate() {
-            *v = V::load_u8(&plane[index(e, first, k as isize - half)..]);
+            // SAFETY: inside the plane, as checked by the dispatcher (`index`).
+            *v = unsafe { V::load_u8_at(plane.as_ptr().add(index(e, first, k as isize - half))) };
         }
     } else {
         let mut lanes = [[0i16; MAX_LANES]; N];
@@ -81,7 +83,10 @@ fn store_lines<V: I16Lanes, const N: usize>(
 ) {
     if e.along == 1 {
         for (k, v) in values.iter().enumerate() {
-            v.store_u8_sat(&mut plane[index(e, first, from + k as isize)..]);
+            // SAFETY: inside the plane, as checked by the dispatcher (`index`).
+            unsafe {
+                v.store_u8_sat_at(plane.as_mut_ptr().add(index(e, first, from + k as isize)));
+            }
         }
     } else {
         let mut lanes = [[0i16; MAX_LANES]; N];
@@ -171,7 +176,8 @@ fn load_transposed<T: I16x8Shuffles>(plane: &[u8], e: &Edge, first: usize) -> [T
     // A loop, not `array::from_fn`: closures do not inherit target features.
     let mut rows = [T::splat(0); 8];
     for (line, row) in rows.iter_mut().enumerate() {
-        *row = T::load_u8(&plane[index(e, first + line, -4)..]);
+        // SAFETY: inside the plane, as checked by the dispatcher (`index`).
+        *row = unsafe { T::load_u8_at(plane.as_ptr().add(index(e, first + line, -4))) };
     }
     super::hevc::transpose(rows)
 }
@@ -183,7 +189,8 @@ fn load_transposed<T: I16x8Shuffles>(plane: &[u8], e: &Edge, first: usize) -> [T
 fn store_transposed<T: I16x8Shuffles>(plane: &mut [u8], e: &Edge, first: usize, positions: [T; 8]) {
     let rows = super::hevc::transpose(positions);
     for (line, row) in rows.iter().enumerate() {
-        row.store_u8_sat(&mut plane[index(e, first + line, -4)..]);
+        // SAFETY: inside the plane, as checked by the dispatcher (`index`).
+        unsafe { row.store_u8_sat_at(plane.as_mut_ptr().add(index(e, first + line, -4))) };
     }
 }
 

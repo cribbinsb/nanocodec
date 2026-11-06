@@ -925,8 +925,9 @@ impl Dsp {
     ///
     /// # Panics
     ///
-    /// If a sample the edge reads (p1..q1) lies outside the plane, or a bS
-    /// exceeds 4.
+    /// If a sample the edge reads lies outside the plane (p1..q1, or p3..q3
+    /// for a vertical edge, whose lines are transposed 8 samples at a time),
+    /// or a bS exceeds 4.
     pub fn h264_deblock_chroma_edge(
         &self,
         dst: &mut PlaneViewMut<'_>,
@@ -936,7 +937,11 @@ impl Dsp {
         tc0: [u8; 4],
         (alpha, beta): (u8, u8),
     ) {
-        let edge = deblock_edge(dst, (x, y), vertical, 2, 8, bs, tc0, (alpha, beta));
+        // A vertical edge's lines are transposed through 8-sample loads
+        // (p3..q3), so its reach is checked as for luma; a horizontal one
+        // reads only p1..q1.
+        let reach = if vertical { 4 } else { 2 };
+        let edge = deblock_edge(dst, (x, y), vertical, reach, 8, bs, tc0, (alpha, beta));
         // SAFETY: as for `h264_deblock_luma_edge`.
         unsafe { (self.deblock.chroma)(dst.data_mut(), &edge) }
     }
