@@ -18,6 +18,10 @@
 //! - [`CodecBackend`]: what a codec implements.
 //! - [`Encoder`]: the frame loop; returns an [`EncodedFrame`] per input.
 //! - [`ParamOverrides`]: tunable heuristic parameters (see `params`).
+//! - [`RateControlConfig`]: optional runtime target/peak/buffer control, enabled
+//!   by [`Encoder::set_rate_control`], with measured [`RateControlStats`].
+//!   Fixed-QP remains the default. Targets are best-effort at quantizer limits
+//!   and scene cuts; no padding or frame dropping conceals missed budgets.
 
 #![forbid(unsafe_code)]
 

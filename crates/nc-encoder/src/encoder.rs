@@ -34,7 +34,8 @@ pub struct FrameMetadata {
     pub index: u64,
     /// Frame type.
     pub frame_type: FrameType,
-    /// Quantiser used, in the codec's native scale.
+    /// Requested frame quantizer in the codec's native scale. Fixed-QP keys
+    /// may apply a backend quality boost; under rate control this is actual QP.
     pub quantizer: u32,
 }
 
