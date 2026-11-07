@@ -50,6 +50,13 @@ mod tests {
             Self(self.0.checked_sub(rhs.0).unwrap())
         }
         fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+            // The NEON equal-weight shortcut also requires its pre-add or
+            // pre-subtract to fit, not just the rounded butterfly output.
+            if w0 == w1 {
+                a.0.checked_add(b.0).unwrap();
+            } else if w0 == -w1 {
+                a.0.checked_sub(b.0).unwrap();
+            }
             let value = (i64::from(w0) * i64::from(a.0)
                 + i64::from(w1) * i64::from(b.0)
                 + (1_i64 << (bit - 1)))

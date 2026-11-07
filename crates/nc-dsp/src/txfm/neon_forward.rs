@@ -9,9 +9,10 @@ use super::{cospi, dct, forward_lanes::ForwardLanes, generic};
 use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
     int16x8_t, vaddq_s16, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s16, vget_low_s16,
-    vld1q_s16, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vreinterpretq_s16_s64,
-    vreinterpretq_s32_s16, vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16, vshlq_n_s16, vst1q_s32,
-    vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+    vld1q_s16, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vqrdmulhq_n_s16,
+    vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16,
+    vshlq_n_s16, vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32,
+    vtrn2q_s64,
 };
 use core::mem::MaybeUninit;
 
@@ -39,6 +40,18 @@ impl ForwardLanes for Column {
         // SAFETY: NEON is enabled. Q13 weights fit i16; widened product
         // sums fit i32, and the rounded column result fits i16.
         unsafe {
+            // The equal-weight rotations can add/subtract first. For these
+            // low-bit-depth columns that intermediate fits i16 (checked by
+            // the scalar stage tests). Q15 doubling-high multiplication then
+            // performs the exact original Q12/Q13 rounding in one instruction.
+            if (w0 == w1 || w0 == -w1) && w0.abs() < (1 << bit) {
+                let sum = if w0 == w1 {
+                    vaddq_s16(a.0, b.0)
+                } else {
+                    vsubq_s16(a.0, b.0)
+                };
+                return Self(vqrdmulhq_n_s16(sum, (w0 << (15 - bit)) as i16));
+            }
             let low = vmlal_n_s16(
                 vmull_n_s16(vget_low_s16(a.0), w0 as i16),
                 vget_low_s16(b.0),
