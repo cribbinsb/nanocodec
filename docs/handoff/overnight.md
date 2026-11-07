@@ -160,8 +160,12 @@ Keep explicit tradeoffs; do not claim full validation.
   -19.934%/-15.129% CPU, with worse compact natural quality than row2.
   `hevc-selector-sao-joint/native-summary.json`. Native machine released;
   motion agent has next priority for exact prediction-cache measurements.
-  Root selected fixed row2 for full21 TRAIN:
-  session48617, `hevc-selector-sao-fulltrain/`, only16new curves, two workers.
+  Full21 row2 TRAIN completed: natural PSNR+0.2860%/V1-1.2563%;
+  bodycam class+3.4269%/+1.7269%, worst fixed noise-0.1176dB/-0.3636V1,
+  best noise PSNR-0.00527dB. All gates/caps/coverage pass. Fixed row2 now runs
+  candidate-only supported12 VAL session97164, `hevc-selector-sao-val/`,
+  two workers. Reuse HEVC agent baseline after it completes, no duplicate
+  default encodes. Exact same frozenEVAL/fullframeprotocol as selector.5 VAL.
 - Exact prediction-SSE reuse a339aed landed. Host unit43, formatting, strict
   host/ARM/WASM lint, eight60-frame standard/recon checks and before/after
   stream+recon identity passed. Enabled70 host instructions fall0.035%/0.081%;
@@ -180,12 +184,14 @@ Keep explicit tradeoffs; do not claim full validation.
   branches inside each row. Constant primary/secondary cases remove those.
   AVX2/NEON/WASM each263600 scalar comparisons pass; host/ARM strict lint pass.
   Native block8 text grows10776→23204bytes; end-to-end gain is not assumed.
-  Paired native timing session3415/controller
+  Paired native timing completed (session3415 terminal0); controller
   `/home/mark/nanocodec-data/work/cdef-specialize-root/controller.py` compares
   frozen330307e with only this kernel patch, both using full joint-fast params;
   every preflight must be byte-identical and decoder/reconstruction gated.
-  `cdef-specialize-native/`. Main remains unchanged pending measured benefit.
-  Motion agent owns next native slot after this exact controller exits.
+  `cdef-specialize-native/timing.json`: bodycam +0.194% CPU, crowd -1.324%.
+  All preflight/timed hashes agree. Keep private pending prioritization against
+  the larger cache improvement and code-size cost; no default speed claim.
+  Native machine released to motion agent for cache timing.
 - Motion cache865aace first bodycamQ100 real result:60frame standard/recon
   parity passes for default and joint-fast. Joint GOP300 host instructions
   -4.997%, default -4.431%; no native speed claim yet. Counters show all
