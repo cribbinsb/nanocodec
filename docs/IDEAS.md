@@ -66,7 +66,9 @@ on every codec the change touches.
 15. LTR with ack/invalidate feedback, GDR intra refresh, keyframe on request, and the recovery-policy options (LTR-first / GDR-only / IDR-only for MoQ).
 16. Real-time rate control: 1-pass CBR/VBV, frame-size cap, keyframe cap, frame-drop policy (switchable off), cyclic refresh, and changing fps/GOP mid-stream.
 17. Per-frame metadata out of the encoder, plus a C API crate (`nc-capi`).
-18. Subset decoders for the three codecs (sharing the reconstruction code), WASM builds, a browser demo, and WASM speed targets.
+18. Subset decoders for the three codecs (sharing reconstruction), a browser
+    demo and WASM speed targets. WASI SIMD128 CLI builds and cross-ISA
+    bitstream/conformance cases are now validated; browser integration remains.
 
 ## Evaluation and tooling
 

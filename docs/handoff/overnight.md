@@ -220,6 +220,36 @@ Do not compile it concurrently with active TRAIN search. Future concerns:
 strict lint, default disabled overhead, exhaustive normative conformance and
 cross-ISA parity, mode costs/quality, and fresh TRAIN/held-out gates.
 
+### Additional light preparation and split audit (04:59 UTC)
+
+Study44601/PID750005 remains live and sole heavy job; anchor18/21 clips
+calibrated. Clean-reference parent audit confirms all6 TRAIN noise parents
+are TRAIN with matching dimensions/fps/frame counts/source bitrate; evidence
+av1-train-clean-parent-audit.json. No change to frozen measurement protocol.
+
+CDEF prototype privately committed92211f8;385 added LOC, still uncompiled.
+Old base+diff manifest preserved and private commit mapping appended.
+
+Second isolated worktree overnight-neon-dot, base0b7dee7, private commit
+c90ab4c: AV1 horizontal signed-dot filtering using halved even taps, exact
+8192 unsigned correction, safe overlapping8-byte source loads for4/8-wide
+output groups, existing AV1 rounding and widening vertical pass. Runtime
+std dotprod check gates installation; other codec kernels unchanged. Orin
+metadata confirms asimddp. Python proof640 phase/pattern cases reads actual
+source shuffle masks and compares signed-dot first stage to direct unsigned
+convolution; ALL16 phases match. This is algebra only, NOT compiled/native
+correctness or speed evidence. Rust unit5120 fullphase/size/minimal-unaligned
+window cases are written but NOT RUN. Source formatted only. Future heavy
+gates listedneon-dot-prototype-manifest.json; mathneon-dot-math.json and
+check-neon-dot-math.py. Do NOT build/benchmark alongside active TRAIN search.
+
+Potential order after current selection/VAL: validate NEON exact speed path
+first (zero quality effect if proven), then per-SB CDEF and fresh TRAIN gates.
+No armed heavy queues besides active run-av1-study.py. Both prototype trees
+are clean private commits and not merged into primary. Main quality defaults
+remain unchanged. Historical STATUS now distinguishes validated WASI CLI
+builds from still-pending browser integration/subset decoders.
+
 ## Validated so far
 
 - Cherry-picked `av1-round6-wip` (`d0dd165`) onto `2e1d875`, as `e23eaa5`.

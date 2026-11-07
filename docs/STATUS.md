@@ -109,7 +109,7 @@ historical results; the overnight log records the current continuation.
    - hierarchical-P and temporal layers;
    - LTR, intra refresh, the feedback API;
    - real-time rate control (CBR/VBV, cyclic refresh);
-   - decoders and WASM codec builds;
+   - subset decoders and browser WASM integration (WASI CLI builds are now validated);
    - the C API.
 
 ## Harness gotchas
