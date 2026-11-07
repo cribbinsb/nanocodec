@@ -1,5 +1,12 @@
 # Overnight handoff — 2026-11-07
 
+AV1 Fast now enables reconstructed integer probes gated at .0094 lambda.
+Completed21 TRAIN/12 VAL: incremental PSNR/V1 BD−1.700%/−1.948% TRAIN,
+−1.989%/−1.077% VAL. Airport V1+6.470% is a disclosed regression; native CPU
+−.767%body/−1.362%crowd/+2.170%static. All68 fresh VAL points conform.
+Updated VAL versus SVT PSNR+11.545%/V1−2.377%; not uniform parity.
+See [AV1 Fast handoff](av1-fast.md). Browser build pending.
+
 Root worktree: `/home/mark/nanocodec-data/worktrees/overnight`, branch `overnight`.
 Shared checkout is a clean mirror, updated with external `mirror.py`.
 Evidence/scripts below are relative to `/home/mark/nanocodec-data/work/overnight/`.

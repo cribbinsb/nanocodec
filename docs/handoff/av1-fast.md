@@ -51,11 +51,10 @@ External evidence under `/home/mark/nanocodec-data/work/overnight/cdef-agent/`:
 `adaptive-chroma-native-current/summary.json`, and
 `av1-fast-native-720/native-timing.json`.
 
-## Optional gated integer-probe interaction
+## Adopted gated integer-probe interaction
 
 Fast plus `decision.codec_fullpel_probe=1` and
-`decision.codec_fullpel_probe_min_lambdas=.0094` is a frozen TRAIN candidate;
-these settings are not enabled by the preset. Three150f pilots improve quality
+`decision.codec_fullpel_probe_min_lambdas=.0094` is now enabled in Fast after completed TRAIN and VAL. Three150f pilots improve quality
 versus cached current Fast at interpolated equal rates: bodyBC1 Q241
 PSNR+.12946dB/V1+2.10859points, crowd09 Q228+.01247/+1.07181,
 staticcam22 Q229+.01106/+.14557. No extrapolation, BD-rate or VAL claim.
@@ -77,13 +76,23 @@ Direct TRAIN versus adopted Default: PSNR+2.6480%, V1−2.4187%.
 Evidence `work/av1-post-demo-speed/recon-integer-fast-fulltrain/`
 (`summary.json`, `verification.json`).
 
-Root independently verified all90 stream hashes, identities, caps and decoder
-certificates, plus all150 per-frame V1 scores for87 fresh points. The unchanged
-candidate is selected for12-clip held-out validation:68 fresh points, exactly
-cached Fast grids and300/240/250-frame lengths, no calibration or retuning.
-Root PID181108/session65970, cores0,2 CPU2/12GiB/no swap. Evidence
-`work/av1-post-demo-speed/recon-integer-fast-val/` (identity, train-review,
-run.py, run.log, per-point records). No preset promotion yet.
+Root independently verified all90 TRAIN stream hashes, identities, caps and
+certificates. All68 fresh VAL points completed and passed own/libdav1d/aomdec
+against reconstruction, with all-frame V1, frozen grids and300/240/250 frames.
+No held-out tuning. Natural10 mean PSNR/V1 BD versus previous Fast is
+−1.9895%/−1.0773% (medians−1.2386%/−1.9964%). Airport PSNR improves9.2028%
+but V1 regresses6.4699%; crowd regresses.3813%/1.6447%. Eight of ten improve V1.
+Worst incremental fixed-rate noise losses are.02104dB/.28332 V1 points.
+This overall improvement with disclosed losses is adopted into Fast only.
+
+Updated direct VAL versus adaptive Default: PSNR+3.2804%, V1+2.2965%; versus
+SVT M12: PSNR+11.5447%, V1−2.3769%. Medians versus SVT are+1.5660%/−4.4676%.
+Excluding the previously identified flat homes390 curve, SVT means are
++13.6718%/+.3373%; do not claim broad parity. All comparisons are reliable.
+Evidence `work/av1-post-demo-speed/recon-integer-fast-val/`:
+`summary.json`, `verification.json`, `completion.json`, `audit.py` and68 records.
+The opening section records the previous Fast baseline; this section supersedes
+its headline comparisons. Browser deployment is pending a combined preset build.
 
 ## Exact ARM kernel update
 

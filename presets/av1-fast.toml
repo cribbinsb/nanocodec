@@ -1,4 +1,11 @@
-# AV1 speed/quality tradeoff: early residual rejection and adaptive chroma.
+# AV1 speed/quality tradeoff: residual rejection, adaptive chroma, gated probes.
+# Gated probes add TRAIN PSNR/V1 BD -1.700%/-1.948%, VAL -1.989%/-1.077%
+# versus the previous Fast below. VAL airport V1 regresses +6.470%.
+# Updated Fast versus adaptive Default: VAL +3.280% PSNR/+2.296% V1.
+# Incremental native CPU: body -0.767%, crowd -1.362%, static +2.170%.
+# Worst incremental VAL noise: -0.0211 dB/-0.2834 V1 at fixed rates.
+# Evidence: work/av1-post-demo-speed/recon-integer-fast-val/verification.json.
+# Historical pre-probe Fast results follow:
 # Frozen 21-clip TRAIN, 15 natural clips versus historical fast0: PSNR/VMAF-v1 BD
 # -8.232%/-5.979%; versus olddefault0: -3.617%/-6.645%.
 # Supported 12-clip held-out VAL 10 natural clips versus CURRENT adaptive default:
@@ -26,3 +33,5 @@ decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
 av1.chroma_delta_q = -24
 av1.chroma_noise_scale = 2
+decision.codec_fullpel_probe = 1
+decision.codec_fullpel_probe_min_lambdas = 0.0094

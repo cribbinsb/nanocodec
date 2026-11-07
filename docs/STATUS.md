@@ -1,5 +1,12 @@
 # Status (updated 2026-11-07)
 
+AV1 Fast now enables reconstructed integer probes gated at .0094 lambda.
+Completed21 TRAIN/12 VAL: incremental PSNR/V1 BD−1.700%/−1.948% TRAIN,
+−1.989%/−1.077% VAL. Airport V1+6.470% is a disclosed regression; native CPU
+−.767%body/−1.362%crowd/+2.170%static. All68 fresh VAL points conform.
+Updated VAL versus SVT PSNR+11.545%/V1−2.377%; not uniform parity.
+See [AV1 Fast handoff](handoff/av1-fast.md). Browser build pending.
+
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
 AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`; the full list of
