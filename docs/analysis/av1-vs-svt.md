@@ -9,6 +9,44 @@ mode set. Variable partitioning, chroma prediction, and keyframe quality
 remain relevant; broader luma modes are an optional additional experiment.
 The saved flat-IPP frame headers also confirm previous-frame-only references.
 
+## Updated diagnostic checkpoint, 2026-11-07
+
+The original comparison below is historical. Fresh 300-frame, GOP300
+stream inspection matches all six native profile streams byte-for-byte;
+standard decoder and reconstruction checks passed. These are nearby-rate
+operating points, not matched-quality timing or BD-rate measurements.
+
+| Clip / encoder | kbps | P skip area | P NEW area | P PSNR-Y |
+|---|---:|---:|---:|---:|
+| Bodycam default v7 | 326.41 | 76.81% | 5.15% | 45.437 |
+| Bodycam full proxy prototype | 313.44 | 81.87% | 5.43% | 45.338 |
+| Bodycam SVT M12 | 317.02 | 89.44% | 15.82% | 47.283 |
+| Crowd default v7 | 932.38 | 77.18% | 11.02% | 31.167 |
+| Crowd full proxy prototype | 927.14 | 79.39% | 11.05% | 30.950 |
+| Crowd SVT M12 | 944.99 | 85.73% | 16.12% | 31.688 |
+
+Evidence: external `work/overnight/av1-v7-rd-native-cycles/streamstats/summary.json`.
+The full-proxy prototype in this diagnostic is not the later gain1.25/sigma1
+candidate. Its luma PSNR also hides chroma loss; inspect Y/U/V separately.
+
+Native profiles identify forward transforms as 14.87%/14.97% of default
+bodycam/crowd cycles, versus SVT 3.88%/6.50%; inverse transforms are
+13.24%/8.36%, falling to 3.31%/3.96% with the full proxy. Each percentage
+uses that encoder's own total cycles; equal percentages do not imply equal
+absolute CPU cost. Narrow-column and rounded-high ARM kernels are now
+integrated; pre-transform and later residual exits target work avoidance.
+
+The low NEW share still matters, but lowering NEW rate cost was already
+measured and was worse. Existing block comparisons point toward vector
+quality; do not repeat a rate-discount experiment based only on NEW share.
+Source-guided subpixel walk, seed refinement exits, CfL, keyframe planning,
+base-frame effort controls, and local CDEF have now been implemented as
+optional controls. Their measured tradeoffs and current validation status
+are in [the overnight handoff](../handoff/overnight.md). The ranked fixes
+below describe the original diagnosis, not a list of unimplemented features.
+
+## Original comparison
+
 **Date:** 2026-11-06.
 **Builds:** nanocodec tip `dbd4d8d`; SVT-AV1 v4.3.0 with `--rtc 1 --preset 12`, flat IPP, CQP, 1 thread.
 **Method:**
