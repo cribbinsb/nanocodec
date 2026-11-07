@@ -133,6 +133,12 @@ fn class_rect(
 }
 
 /// Edge-offset statistics of one CTB of one plane for `class`.
+///
+/// A row step above one approximates parameter selection by sampling rows;
+/// the selected normative filter still runs on every pixel. Step two saves
+/// 3.26% GOP300 instructions, costing 0.34% PSNR / 0.50% VMAF-NEG BD-rate
+/// on supported VAL. Noise best PSNR loses up to 0.033dB on VAL (0.198dB
+/// on TRAIN): this optional tradeoff does not pass the strict no-loss guard.
 fn stats(
     dsp: &Dsp,
     source: &nc_common::Plane,

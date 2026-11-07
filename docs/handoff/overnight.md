@@ -37,6 +37,14 @@ Earlier checkpoint history is available in git; this file records current state.
 
 ## Current work
 
+- Sampled SAO row2 VAL is complete:144 scored/gated streams, fresh identical-
+  binary default baseline. Natural PSNR/VMAF BD +0.339%/+0.504%, all classes
+  within3%; worst noise best PSNR -0.0328dB, fixed400 VMAF -0.1861.
+  Together with TRAIN +0.257%/+0.288% and -3.26% GOP instructions, this is
+  an explicit speed-quality option, not a strict noise-guard pass. Native
+  CPU timing is queued after AV1 zero-row timing (`native-sao-row2-run.log`).
+  Evidence: `cdef-agent/hevc-sao-val-summary.json`. Defaults remain row1.
+
 - Current AV1 ARM cycle profile is in external `av1-current-native-cycles/`:
   inverse64/32 consume9.50%/8.62% of bodycam CPU. Root private d557d53
   skips all-zero first-pass coefficient row groups; ARM tests/checkasm/timing
