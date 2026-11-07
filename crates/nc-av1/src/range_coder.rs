@@ -20,6 +20,8 @@ const PROB_SHIFT: u32 = 6;
 const MIN_PROB: u32 = 4;
 /// Probability of a literal bit being 1, as used by `L(1)` (AV1 §8.2.3).
 const HALF: u32 = PROB_TOP / 2;
+/// Reserved interval marker: real alphabets have at most sixteen symbols.
+const OMITTED_INTERVAL: u16 = u16::MAX;
 
 /// Something symbols can be coded into: the real [`SymbolWriter`], or a
 /// [`BitCounter`] that only adds up their cost. Syntax writers are generic
@@ -71,11 +73,43 @@ impl SymbolSink for SymbolWriter {
     }
 }
 
+/// One frozen probability interval, before range normalization.
+#[derive(Debug, Clone, Copy)]
+struct Interval {
+    fl: u16,
+    fh: u16,
+    remaining: u16,
+}
+
+impl Interval {
+    fn literal(bit: bool) -> Self {
+        if bit {
+            Self {
+                fl: HALF as u16,
+                fh: 0,
+                remaining: 0,
+            }
+        } else {
+            Self {
+                fl: PROB_TOP as u16,
+                fh: HALF as u16,
+                remaining: 1,
+            }
+        }
+    }
+}
+
+/// A deferred fixed-probability bit that can be chosen after reconstruction.
+#[derive(Debug, Clone, Copy)]
+pub struct LiteralSlot(usize);
+
 /// Writes symbols into an AV1 tile's entropy-coded data.
 #[derive(Debug)]
 pub struct SymbolWriter {
     /// Output bytes, each with a possible pending carry in bit 8.
     precarry: Vec<u16>,
+    /// Deferred intervals preserve adaptive probabilities without coding twice.
+    intervals: Option<Vec<Interval>>,
     low: u32,
     rng: u32,
     /// Bits in `low` not yet ready for output, offset by −9 (see `new`).
@@ -95,10 +129,40 @@ impl SymbolWriter {
     pub fn new() -> Self {
         Self {
             precarry: Vec::with_capacity(1 << 12),
+            intervals: None,
             low: 0,
             rng: 0x8000,
             cnt: -9,
         }
+    }
+
+    /// Record intervals for later coding, allowing fixed bits to be filled in.
+    #[must_use]
+    pub fn new_deferred() -> Self {
+        Self {
+            intervals: Some(Vec::with_capacity(1 << 12)),
+            ..Self::new()
+        }
+    }
+
+    /// Reserve a literal bit in a deferred stream (initially false).
+    pub fn reserve_literal(&mut self) -> LiteralSlot {
+        let intervals = self.intervals.as_mut().expect("writer must be deferred");
+        let slot = LiteralSlot(intervals.len());
+        intervals.push(Interval::literal(false));
+        slot
+    }
+
+    /// Choose a reserved literal without changing any adaptive CDF state.
+    pub fn set_literal(&mut self, slot: LiteralSlot, bit: bool) {
+        let intervals = self.intervals.as_mut().expect("writer must be deferred");
+        intervals[slot.0] = Interval::literal(bit);
+    }
+
+    /// Remove a reserved bit when the frame instead signals one global strength.
+    pub fn omit_literal(&mut self, slot: LiteralSlot) {
+        let intervals = self.intervals.as_mut().expect("writer must be deferred");
+        intervals[slot.0].remaining = OMITTED_INTERVAL;
     }
 
     /// Code symbol `s` from an alphabet of `nsyms` symbols with `cdf`, then
@@ -124,22 +188,41 @@ impl SymbolWriter {
             PROB_TOP
         };
         let fh = u32::from(icdf[s]);
-        let last = (nsyms - 1) as u32;
-        let s32 = s as u32;
+        let remaining = (nsyms - 1 - s) as u16;
+        let interval = Interval {
+            fl: fl as u16,
+            fh: fh as u16,
+            remaining,
+        };
+        if let Some(intervals) = self.intervals.as_mut() {
+            intervals.push(interval);
+        } else {
+            self.write_interval(interval);
+        }
+    }
+
+    fn write_interval(&mut self, interval: Interval) {
+        let fl = u32::from(interval.fl);
+        let fh = u32::from(interval.fh);
+        let remaining = u32::from(interval.remaining);
         let r = self.rng;
         let scaled = |f: u32| ((r >> 8) * (f >> PROB_SHIFT)) >> (7 - PROB_SHIFT);
         let (low, rng) = if fl < PROB_TOP {
-            let u = scaled(fl) + MIN_PROB * (last - (s32 - 1));
-            let v = scaled(fh) + MIN_PROB * (last - s32);
+            let u = scaled(fl) + MIN_PROB * (remaining + 1);
+            let v = scaled(fh) + MIN_PROB * remaining;
             (self.low + (r - u), u - v)
         } else {
-            (self.low, r - (scaled(fh) + MIN_PROB * (last - s32)))
+            (self.low, r - (scaled(fh) + MIN_PROB * remaining))
         };
         self.normalize(low, rng);
     }
 
     /// Code one equiprobable bit: AV1 `L(1)` (§4.10.2, `read_literal`).
     pub fn write_literal_bit(&mut self, bit: bool) {
+        if let Some(intervals) = self.intervals.as_mut() {
+            intervals.push(Interval::literal(bit));
+            return;
+        }
         let r = self.rng;
         let v = (((r >> 8) * (HALF >> PROB_SHIFT)) >> (7 - PROB_SHIFT)) + MIN_PROB;
         let (low, rng) = if bit {
@@ -179,6 +262,13 @@ impl SymbolWriter {
     /// decode the symbols correctly whatever follows (libaom `od_ec_enc_done`).
     #[must_use]
     pub fn finish(mut self) -> Vec<u8> {
+        if let Some(intervals) = self.intervals.take() {
+            for interval in intervals {
+                if interval.remaining != OMITTED_INTERVAL {
+                    self.write_interval(interval);
+                }
+            }
+        }
         // Round `low` up to the shortest bit pattern inside the final range,
         // then emit its remaining bytes.
         let mut pending = self.cnt;
@@ -218,6 +308,55 @@ mod tests {
         // With no symbols the flush still emits the terminating bits.
         let out = SymbolWriter::new().finish();
         assert!(!out.is_empty() && out.len() <= 2);
+    }
+
+    #[test]
+    fn deferred_adaptation_and_late_literals_match_immediate() {
+        let mut immediate = SymbolWriter::new();
+        let mut deferred = SymbolWriter::new_deferred();
+        let mut direct_cdf = Cdf::new([30000, 16000, 5000, 0]);
+        let mut deferred_cdf = direct_cdf;
+        let fixed = [24576, 16384, 8192, 0];
+        let mut slots = Vec::new();
+        let mut state = 0x1234_5678_u32;
+        for i in 0..100_000 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let symbol = (state >> 30) as usize;
+            immediate.write_symbol(symbol, &mut direct_cdf, 4);
+            deferred.write_symbol(symbol, &mut deferred_cdf, 4);
+            immediate.write_fixed(3 - symbol, &fixed, 4);
+            deferred.write_fixed(3 - symbol, &fixed, 4);
+            let bit = state & 1 != 0;
+            immediate.write_literal_bit(bit);
+            if i % 17 == 0 {
+                slots.push((deferred.reserve_literal(), bit));
+            } else {
+                deferred.write_literal_bit(bit);
+            }
+        }
+        for (slot, bit) in slots.into_iter().rev() {
+            deferred.set_literal(slot, bit);
+        }
+        assert_eq!(direct_cdf.icdf, deferred_cdf.icdf);
+        assert_eq!(immediate.finish(), deferred.finish());
+        assert_eq!(
+            SymbolWriter::new().finish(),
+            SymbolWriter::new_deferred().finish()
+        );
+    }
+
+    #[test]
+    fn omitted_late_literal_matches_a_stream_without_that_bit() {
+        let mut direct = SymbolWriter::new();
+        let mut deferred = SymbolWriter::new_deferred();
+        let fixed = [24576, 16384, 8192, 0];
+        direct.write_fixed(2, &fixed, 4);
+        deferred.write_fixed(2, &fixed, 4);
+        let slot = deferred.reserve_literal();
+        direct.write_fixed(1, &fixed, 4);
+        deferred.write_fixed(1, &fixed, 4);
+        deferred.omit_literal(slot);
+        assert_eq!(direct.finish(), deferred.finish());
     }
 
     #[test]

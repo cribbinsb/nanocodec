@@ -41,7 +41,10 @@ Earlier checkpoint history is available in git; this file records current state.
   instructions -42.82%, GOP300 -1.04%; 17 enabled stream cases exact and gated.
 - CDEF local selection + decision lambda .5926 improves full TRAIN aggregate
   BD-rate 1.139% PSNR /0.903% VMAF; 35/36 noise checks pass, one best-point
-  PSNR delta -0.0099dB. Not default; VAL running. Sparse SSE optimization
+  PSNR delta -0.0099dB. Not default. Completed supported VAL gives
+  -3.3026% PSNR/-1.9303% VMAF; all class/noise limits pass. Explicit
+  trade-off preset: `presets/candidates/av1-local-cdef.toml`; original TRAIN
+  guard still fails at that one point. Sparse SSE optimization
   preserves output. Integrated source `5154b1c` passes x86/ARM/WASM stream
   checks including CfL. Native CPU +3.660% bodycam/+3.252% crowd, same QP
   (rates change), evidence `native-cdef-5154b1c-timing.json`.

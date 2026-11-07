@@ -131,6 +131,8 @@ pub struct FrameHeader {
     pub chroma_delta_q: i32,
     /// CDEF strengths of the frame.
     pub cdef: CdefParams,
+    /// Optional second strength set, selected by one literal per filter block.
+    pub cdef_alternate: Option<CdefParams>,
 }
 
 impl FrameHeader {
@@ -195,7 +197,7 @@ impl FrameHeader {
         w.put_bits(0, 6); // loop_filter_level[1] (U/V levels not coded: both zero)
         w.put_bits(0, 3); // loop_filter_sharpness
         w.put_bit(false); // loop_filter_delta_enabled
-        self.cdef.write(w); // cdef_params()
+        self.cdef.write(w, self.cdef_alternate); // cdef_params()
         // lr_params(): loop restoration is disabled in the sequence header.
         w.put_bit(false); // tx_mode_select: TX_MODE_LARGEST
         if inter {

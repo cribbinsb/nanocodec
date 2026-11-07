@@ -10,7 +10,8 @@
 //! from the unfiltered luma and are found once per call, for every plane,
 //! and only when a primary strength is in use (they are unused otherwise).
 //!
-//! Frames carry one strength set (`cdef_bits = 0`, so no per-block syntax).
+//! Frames default to one strength set (`cdef_bits = 0`); the optional
+//! two-set path selects luma off/model per 64x64 filter block.
 //! 8x8 blocks whose four 4x4 units are all `skip` are left unfiltered, as
 //! decoders do; the non-skipped ones are listed once per call, so a 64x64
 //! filter block with none (libaom `cdef_count == 0`) costs nothing.
@@ -27,12 +28,10 @@ use nc_dsp::{CdefSource, Dsp};
 
 use crate::modeinfo::ModeInfoGrid;
 
-/// Every 4th row is measured when choosing the luma strength (SVT
-/// `subsampling_factor 4`).
-const SEARCH_ROW_STEP: usize = 4;
-/// Frames whose luma strength is searched: every 4th frame (SVT's
-/// pseudo-layer "base" frames in flat IPP); the others reuse it.
-pub const SEARCH_PERIOD: u64 = 4;
+/// Normative CDEF filter-block size, independent of coding partitions.
+const FILTER_BLOCK_SIZE: usize = 64;
+/// Luma samples covered by one normatively filtered unit.
+const FILTER_UNIT_SIZE: usize = 8;
 
 /// One frame's CDEF parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -55,14 +54,17 @@ fn secondary(coded: u8) -> i32 {
 }
 
 impl CdefParams {
-    /// Write `cdef_params()` (AV1 §5.9.19) with `cdef_bits = 0`.
-    pub fn write(self, w: &mut nc_common::BitWriter) {
+    /// Write one or two strength sets (AV1 §5.9.19).
+    pub fn write(self, w: &mut nc_common::BitWriter, alternate: Option<Self>) {
         w.put_bits(u32::from(self.damping_minus_3), 2); // cdef_damping_minus_3
-        w.put_bits(0, 2); // cdef_bits: one strength set for the frame
-        w.put_bits(u32::from(self.y_pri), 4); // cdef_y_pri_strength[0]
-        w.put_bits(u32::from(self.y_sec), 2); // cdef_y_sec_strength[0]
-        w.put_bits(u32::from(self.uv_pri), 4); // cdef_uv_pri_strength[0]
-        w.put_bits(u32::from(self.uv_sec), 2); // cdef_uv_sec_strength[0]
+        w.put_bits(u32::from(alternate.is_some()), 2); // cdef_bits
+        for strength in std::iter::once(self).chain(alternate) {
+            debug_assert_eq!(strength.damping_minus_3, self.damping_minus_3);
+            w.put_bits(u32::from(strength.y_pri), 4);
+            w.put_bits(u32::from(strength.y_sec), 2);
+            w.put_bits(u32::from(strength.uv_pri), 4);
+            w.put_bits(u32::from(strength.uv_sec), 2);
+        }
     }
 
     fn luma_off(self) -> bool {
@@ -112,7 +114,7 @@ pub struct LumaSearch {
 }
 
 /// Choose the luma strength of a base frame: off or `candidate`, whichever
-/// leaves less squared error against `source` (every 4th row measured).
+/// leaves less squared error against `source` (registered row stride, default4).
 /// `recon` is the unfiltered frame; it is not modified.
 #[must_use]
 pub fn choose_luma(
@@ -121,6 +123,7 @@ pub fn choose_luma(
     skips: &ModeInfoGrid,
     params: CdefParams,
     candidate: (u8, u8),
+    row_step: usize,
 ) -> LumaSearch {
     if candidate == (0, 0) {
         return LumaSearch {
@@ -150,7 +153,7 @@ pub fn choose_luma(
     filter_plane(&dsp, &input, &mut out, &units.list, trial, PlaneIndex::Y);
     let sse = |plane: &PlaneView<'_>| -> u64 {
         (0..height)
-            .step_by(SEARCH_ROW_STEP)
+            .step_by(row_step)
             .map(|r| {
                 plane
                     .row(r)
@@ -171,6 +174,102 @@ pub fn choose_luma(
         units: Some(units),
         filtered: better.then_some(filtered),
     }
+}
+
+/// Choose luma off/model independently in each 64x64 filter block and apply
+/// the result. Both strength sets share the modeled chroma strengths.
+/// `row_step` is the registered distortion-sampling stride (default4).
+/// Directions and all filter inputs come from the unfiltered reconstruction.
+#[must_use]
+pub fn choose_superblocks(
+    source: &Picture,
+    recon: &mut Picture,
+    skips: &ModeInfoGrid,
+    params: CdefParams,
+    row_step: usize,
+) -> Vec<bool> {
+    let dsp = Dsp::new();
+    let unfiltered = recon.plane(PlaneIndex::Y).view();
+    let (width, height) = (unfiltered.width(), unfiltered.height());
+    let sb_cols = width.div_ceil(FILTER_BLOCK_SIZE);
+    let units = Units::of(
+        &dsp,
+        &unfiltered,
+        skips,
+        params.y_pri != 0 || params.uv_pri != 0,
+    );
+    if units.list.is_empty() {
+        return vec![false; sb_cols * height.div_ceil(FILTER_BLOCK_SIZE)];
+    }
+    let mut input = CdefSource::new();
+    input.fill_from(&unfiltered);
+    let mut filtered = Vec::with_capacity(width * height);
+    for row in unfiltered.rows() {
+        filtered.extend_from_slice(row);
+    }
+    let mut trial =
+        PlaneViewMut::new(&mut filtered, width, width, height).expect("a luma-sized buffer");
+    filter_plane(&dsp, &input, &mut trial, &units.list, params, PlaneIndex::Y);
+    let selected = local_luma_choices(
+        &source.plane(PlaneIndex::Y).view(),
+        &unfiltered,
+        &filtered,
+        &units.list,
+        row_step,
+    );
+    // Chroma shares one modeled strength, and uses the same unfiltered-luma
+    // directions irrespective of which luma option won in a filter block.
+    if !params.chroma_off() {
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let mut out = recon.plane_mut(plane).view_mut();
+            input.fill_from(&out.as_view());
+            filter_plane(&dsp, &input, &mut out, &units.list, params, plane);
+        }
+    }
+    let mut out = recon.plane_mut(PlaneIndex::Y).view_mut();
+    for y in 0..height {
+        for left in (0..width).step_by(FILTER_BLOCK_SIZE) {
+            if selected[y / FILTER_BLOCK_SIZE * sb_cols + left / FILTER_BLOCK_SIZE] {
+                let right = (left + FILTER_BLOCK_SIZE).min(width);
+                out.row_mut(y)[left..right]
+                    .copy_from_slice(&filtered[y * width + left..y * width + right]);
+            }
+        }
+    }
+    selected
+}
+
+/// Outside the active 8x8 filter units, model and off samples are identical.
+/// Their SSE terms cancel exactly. Accumulate only those units, retaining the
+/// original sampling phase relative to each 64x64 filter block.
+fn local_luma_choices(
+    source: &PlaneView<'_>,
+    unfiltered: &PlaneView<'_>,
+    filtered: &[u8],
+    units: &[Unit],
+    row_step: usize,
+) -> Vec<bool> {
+    let (width, height) = (unfiltered.width(), unfiltered.height());
+    let columns = width.div_ceil(FILTER_BLOCK_SIZE);
+    let mut improvements = vec![0_i64; columns * height.div_ceil(FILTER_BLOCK_SIZE)];
+    for unit in units {
+        let index = unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE;
+        let phase = (unit.y % FILTER_BLOCK_SIZE) % row_step;
+        let first = unit.y + (row_step - phase) % row_step;
+        let right = (unit.x + FILTER_UNIT_SIZE).min(width);
+        for y in (first..(unit.y + FILTER_UNIT_SIZE).min(height)).step_by(row_step) {
+            for ((&original, &off), &model) in source.row(y)[unit.x..right]
+                .iter()
+                .zip(&unfiltered.row(y)[unit.x..right])
+                .zip(&filtered[y * width + unit.x..y * width + right])
+            {
+                let off_error = i32::from(original) - i32::from(off);
+                let model_error = i32::from(original) - i32::from(model);
+                improvements[index] += i64::from(off_error * off_error - model_error * model_error);
+            }
+        }
+    }
+    improvements.into_iter().map(|gain| gain > 0).collect()
 }
 
 /// Apply CDEF to `recon` in place (AV1 §7.15). `search` is this frame's
@@ -342,4 +441,196 @@ fn adjust_strength(strength: i32, var: i32) -> i32 {
         0
     };
     (strength * (4 + i) + 8) >> 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modeinfo::ModeInfo;
+    use nc_common::BitWriter;
+
+    #[test]
+    fn strength_table_has_exact_legacy_and_two_set_syntax() {
+        let params = CdefParams {
+            damping_minus_3: 2,
+            y_pri: 1,
+            y_sec: 2,
+            uv_pri: 3,
+            uv_sec: 1,
+        };
+        let mut one = BitWriter::new();
+        params.write(&mut one, None);
+        assert_eq!(one.into_bytes(), [0x81, 0x8d]);
+        let mut two = BitWriter::new();
+        params.write(
+            &mut two,
+            Some(CdefParams {
+                y_pri: 0,
+                y_sec: 0,
+                ..params
+            }),
+        );
+        two.byte_align_zero();
+        assert_eq!(two.into_bytes(), [0x91, 0x8d, 0x00, 0xd0]);
+    }
+
+    #[test]
+    fn sparse_selection_matches_dense_sse_for_every_sampling_stride() {
+        let (width, height) = (200, 120);
+        let mut recon = Picture::new(width, height, 0).unwrap();
+        let mut source = recon.clone();
+        for y in 0..height {
+            for x in 0..width {
+                let value = (80 + (x * 3 + y * 7 + (x ^ y) % 5) % 80) as u8;
+                recon.plane_mut(PlaneIndex::Y).view_mut().row_mut(y)[x] = value;
+                let noise = ((x * 13 + y * 19) % 11) as i32 - 5;
+                source.plane_mut(PlaneIndex::Y).view_mut().row_mut(y)[x] =
+                    (i32::from(value) + noise).clamp(0, 255) as u8;
+            }
+        }
+        let mut grid = ModeInfoGrid::new(width / 4, height / 4);
+        for row in 0..grid.mi_rows {
+            for col in 0..grid.mi_cols {
+                if (row / 2 + col / 2).is_multiple_of(5) {
+                    grid.fill(
+                        row,
+                        col,
+                        ModeInfo {
+                            skip: true,
+                            ..ModeInfo::default()
+                        },
+                    );
+                }
+            }
+        }
+        let params = CdefParams {
+            damping_minus_3: 1,
+            y_pri: 8,
+            y_sec: 2,
+            uv_pri: 0,
+            uv_sec: 0,
+        };
+        let mut model = recon.clone();
+        apply(&mut model, &grid, params, None);
+        let original = source.plane(PlaneIndex::Y).view();
+        let unfiltered = recon.plane(PlaneIndex::Y).view();
+        let filtered: Vec<u8> = model
+            .plane(PlaneIndex::Y)
+            .view()
+            .rows()
+            .flatten()
+            .copied()
+            .collect();
+        let units = Units::of(&Dsp::new(), &unfiltered, &grid, true);
+        for row_step in 1..=8 {
+            let sparse =
+                local_luma_choices(&original, &unfiltered, &filtered, &units.list, row_step);
+            let mut dense = Vec::new();
+            for top in (0..height).step_by(FILTER_BLOCK_SIZE) {
+                for left in (0..width).step_by(FILTER_BLOCK_SIZE) {
+                    let mut improvement = 0_i64;
+                    for y in (top..(top + FILTER_BLOCK_SIZE).min(height)).step_by(row_step) {
+                        for x in left..(left + FILTER_BLOCK_SIZE).min(width) {
+                            let value = i32::from(original.row(y)[x]);
+                            let off = value - i32::from(unfiltered.row(y)[x]);
+                            let model = value - i32::from(filtered[y * width + x]);
+                            improvement += i64::from(off * off - model * model);
+                        }
+                    }
+                    dense.push(improvement > 0);
+                }
+            }
+            assert_eq!(sparse, dense, "row stride{row_step}");
+        }
+    }
+
+    #[test]
+    fn local_choices_equal_independent_full_frame_filters_including_edges() {
+        for (width, height, row_step) in [(192, 128, 1), (200, 120, 4), (200, 120, 8)] {
+            let mut recon = Picture::new(width, height, 0).unwrap();
+            for plane in PlaneIndex::ALL {
+                let mut out = recon.plane_mut(plane).view_mut();
+                for y in 0..out.height() {
+                    for (x, value) in out.row_mut(y).iter_mut().enumerate() {
+                        *value = (80 + (x * 3 + y * 7 + (x ^ y) % 5) % 80) as u8;
+                    }
+                }
+            }
+            let grid = ModeInfoGrid::new(width / 4, height / 4);
+            let params = CdefParams {
+                damping_minus_3: 1,
+                y_pri: 8,
+                y_sec: 2,
+                uv_pri: 3,
+                uv_sec: 1,
+            };
+            let mut model = recon.clone();
+            apply(&mut model, &grid, params, None);
+            let mut off = recon.clone();
+            apply(
+                &mut off,
+                &grid,
+                CdefParams {
+                    y_pri: 0,
+                    y_sec: 0,
+                    ..params
+                },
+                None,
+            );
+            let mut source = off.clone();
+            for y in 0..height {
+                for x in 0..width {
+                    if (x / FILTER_BLOCK_SIZE + y / FILTER_BLOCK_SIZE).is_multiple_of(2) {
+                        source.plane_mut(PlaneIndex::Y).view_mut().row_mut(y)[x] =
+                            model.plane(PlaneIndex::Y).view().row(y)[x];
+                    }
+                }
+            }
+            let mut actual = recon.clone();
+            let selected = choose_superblocks(&source, &mut actual, &grid, params, row_step);
+            assert!(selected.iter().any(|&choice| choice));
+            assert!(selected.iter().any(|&choice| !choice));
+            let columns = width.div_ceil(FILTER_BLOCK_SIZE);
+            for plane in PlaneIndex::ALL {
+                let out = actual.plane(plane).view();
+                for y in 0..out.height() {
+                    for (x, &value) in out.row(y).iter().enumerate() {
+                        let model_chosen = plane != PlaneIndex::Y
+                            || selected[y / FILTER_BLOCK_SIZE * columns + x / FILTER_BLOCK_SIZE];
+                        let expected = if model_chosen { &model } else { &off };
+                        assert_eq!(value, expected.plane(plane).view().row(y)[x]);
+                    }
+                }
+            }
+            let mut skipped = grid;
+            for row in 0..skipped.mi_rows {
+                for col in 0..skipped.mi_cols {
+                    skipped.fill(
+                        row,
+                        col,
+                        ModeInfo {
+                            skip: true,
+                            ..ModeInfo::default()
+                        },
+                    );
+                }
+            }
+            let mut all_skipped = recon.clone();
+            assert!(
+                choose_superblocks(&source, &mut all_skipped, &skipped, params, row_step)
+                    .iter()
+                    .all(|&v| !v)
+            );
+            for plane in PlaneIndex::ALL {
+                for (a, b) in all_skipped
+                    .plane(plane)
+                    .view()
+                    .rows()
+                    .zip(recon.plane(plane).view().rows())
+                {
+                    assert_eq!(a, b);
+                }
+            }
+        }
+    }
 }

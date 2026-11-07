@@ -32,7 +32,7 @@ use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
 use crate::predict::{IntraEdges, IntraMode, dc_value};
 use crate::quant::QuantSteps;
-use crate::range_coder::SymbolWriter;
+use crate::range_coder::{LiteralSlot, SymbolWriter};
 use crate::tables::{
     AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODE_CONTEXT, INTRA_MODES, Partition,
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
@@ -57,11 +57,6 @@ const QINDEX_MAX: u32 = 255;
 const AV1_MV_PER_ENGINE_MV: i32 = 2;
 /// Highest list position NEARMV can name (`RefMvIdx` 1 + two `drl_mode` bits).
 const MAX_NEAR_INDEX: usize = 3;
-/// Lagrange multiplier per squared quantiser step, in squared-error units
-/// per bit: H.264's 0.85 · 2^((QP − 12) / 3) expressed in terms of the step
-/// size (0.85 · 2^(−8/3) ≈ 0.135). AV1's 8-bit `ac_q` is 8× the step in
-/// sample units. Provisional: to be tuned with the rate–distortion loop.
-const LAMBDA_PER_STEP_SQUARED: f32 = 0.135;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// Per-mille representation keeps the default key-step scale exactly equal
 /// to the original f64 0.24 when converting the registered f32 parameter.
@@ -119,10 +114,15 @@ pub struct Av1Backend {
     frame_q_idx: u32,
     /// Registered frame-kind rounding, converted once rather than per block.
     rounding_q7: i32,
-    /// Index of the frame being coded.
-    frame_index: u64,
+    /// Registered backend base-frame cadence and this frame's cached flag.
+    base_period: u64,
+    is_base_frame: bool,
     /// CDEF strengths of the frame being coded.
     cdef: CdefParams,
+    /// A second strength and its deferred per-filter-block syntax slots.
+    cdef_alternate: Option<CdefParams>,
+    cdef_slots: Vec<Option<LiteralSlot>>,
+    cdef_per_sb_active: bool,
     /// Luma CDEF strength chosen on the last searched frame, reused until
     /// the next (SVT level 9).
     cdef_luma: (u8, u8),
@@ -137,8 +137,13 @@ pub struct Av1Backend {
 }
 
 nc_encoder::param_group! {
-    /// AV1 backend heuristics (`drop_unprofitable_luma_residual`).
+    /// AV1 backend frame, mode-rate, residual and CDEF heuristics.
     pub struct Av1Params ("av1") {
+        /// Initial weight is the old H.264-derived0.135 in sample-SSE/bit
+        /// units; SVT stage-specific distortion normalization needs separate
+        /// auditing before adopting a different model.
+        lambda_per_step_squared: 0.135, [0.01, 1.0],
+            "bit cost per squared quantizer sample step: higher favours cheaper modes and residual skipping",
         /// SVT CQP `cqp_qindex_calc` boosts key references by q · (1 − 0.76).
         keyframe_step_permille: 240.0, [100.0, 500.0],
             "key-frame AC step in per mille of the inter step (SVT 240): lower spends more on the reference key frame",
@@ -146,6 +151,12 @@ nc_encoder::param_group! {
             "key-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
         inter_rounding_q7: 48.0, [16.0, 64.0],
             "P-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
+        base_period: 4.0, [1.0, 16.0],
+            "backend base-frame period: higher searches global CDEF and uses the gentler residual margin less often",
+        cdef_search_row_step: 4.0, [1.0, 8.0],
+            "luma CDEF search row stride: lower samples more distortion rows at extra search cost",
+        cdef_per_superblock: 0.0, [0.0, 1.0],
+            "CDEF luma off/model selection per 64x64 block: 1 spends filter search and literal bits for local distortion decisions",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
         keyframe_intra_modes: 0.0, [0.0, 2.0],
@@ -182,6 +193,7 @@ impl CodecBackend for Av1Backend {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
         let params = Av1Params::from_overrides(&config.params);
+        let base_period = (params.base_period.round() as u64).max(1);
         let mi_cols = config.width >> MI_LOG2;
         let mi_rows = config.height >> MI_LOG2;
         let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
@@ -195,8 +207,12 @@ impl CodecBackend for Av1Backend {
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
-            frame_index: 0,
+            base_period,
+            is_base_frame: true,
             cdef: CdefParams::default(),
+            cdef_alternate: None,
+            cdef_slots: vec![None; config.width.div_ceil(64) * config.height.div_ceil(64)],
+            cdef_per_sb_active: false,
             cdef_luma: (0, 0),
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
@@ -231,7 +247,7 @@ impl CodecBackend for Av1Backend {
     fn lambda(&self) -> f32 {
         let q = (self.frame_q_idx as usize).min(AC_QLOOKUP.len() - 1);
         let step = f32::from(AC_QLOOKUP[q]) / AC_Q_PER_SAMPLE_STEP;
-        LAMBDA_PER_STEP_SQUARED * step * step
+        self.params.lambda_per_step_squared * step * step
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -308,7 +324,7 @@ impl CodecBackend for Av1Backend {
             ),
             FrameKind::Inter => self.base_q_idx,
         };
-        self.frame_index = plan.index;
+        self.is_base_frame = plan.index.is_multiple_of(self.base_period);
         self.rounding_q7 = match self.kind {
             FrameKind::Key => self.params.keyframe_rounding_q7,
             FrameKind::Inter => self.params.inter_rounding_q7,
@@ -325,7 +341,19 @@ impl CodecBackend for Av1Backend {
                 .clone()
                 .expect("inter frames follow a key frame"),
         };
-        self.writer = SymbolWriter::new();
+        let model = cdef::strengths_from_q(
+            f32::from(AC_QLOOKUP[self.frame_q_idx as usize]),
+            self.kind == FrameKind::Key,
+        )
+        .0;
+        self.cdef_per_sb_active = self.params.cdef_per_superblock >= 0.5 && model != (0, 0);
+        self.cdef_alternate = None;
+        self.cdef_slots.fill(None);
+        self.writer = if self.cdef_per_sb_active {
+            SymbolWriter::new_deferred()
+        } else {
+            SymbolWriter::new()
+        };
         self.mode_info.clear();
         self.current = None;
         for above in &mut self.contexts.above {
@@ -397,6 +425,7 @@ impl CodecBackend for Av1Backend {
         let (above, left) = self.neighbours(block);
         self.writer
             .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
+        self.write_cdef_index(block, skip);
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size - MI_LOG2 as u8,
             skip,
@@ -478,9 +507,28 @@ impl CodecBackend for Av1Backend {
             uv_pri: chroma.0,
             uv_sec: chroma.1,
         };
+        if self.cdef_per_sb_active {
+            (params.y_pri, params.y_sec) = luma_model;
+            let selected = cdef::choose_superblocks(
+                source,
+                recon,
+                &self.mode_info,
+                params,
+                self.params.cdef_search_row_step.round() as usize,
+            );
+            self.finish_cdef_indices(params, &selected);
+            return;
+        }
         let mut search = None;
-        if self.kind == FrameKind::Key || self.frame_index.is_multiple_of(cdef::SEARCH_PERIOD) {
-            let found = cdef::choose_luma(source, recon, &self.mode_info, params, luma_model);
+        if self.kind == FrameKind::Key || self.is_base_frame {
+            let found = cdef::choose_luma(
+                source,
+                recon,
+                &self.mode_info,
+                params,
+                luma_model,
+                self.params.cdef_search_row_step.round() as usize,
+            );
             self.cdef_luma = found.strength;
             (params.y_pri, params.y_sec) = found.strength;
             search = Some(found);
@@ -502,6 +550,7 @@ impl CodecBackend for Av1Backend {
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
             cdef: self.cdef,
+            cdef_alternate: self.cdef_alternate,
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -571,6 +620,46 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// Uniform choices need no per-block syntax: discard the reserved bits
+    /// and use their common strength as the only frame-header strength set.
+    fn finish_cdef_indices(&mut self, model: CdefParams, selected: &[bool]) {
+        debug_assert_eq!(self.cdef_slots.len(), selected.len());
+        let choices = || {
+            self.cdef_slots
+                .iter()
+                .zip(selected)
+                .filter_map(|(slot, &choice)| slot.map(|_| choice))
+        };
+        let first = choices().next().unwrap_or(false);
+        let uniform = choices().all(|choice| choice == first);
+        for (slot, &choice) in self.cdef_slots.iter().zip(selected) {
+            if let Some(slot) = slot {
+                if uniform {
+                    self.writer.omit_literal(*slot);
+                } else {
+                    self.writer.set_literal(*slot, choice);
+                }
+            }
+        }
+        let off = CdefParams {
+            y_pri: 0,
+            y_sec: 0,
+            ..model
+        };
+        self.cdef = if uniform && first { model } else { off };
+        self.cdef_alternate = (!uniform).then_some(model);
+    }
+
+    /// Reserve the filter index immediately after `skip_txfm` (AV1 `read_cdef`).
+    fn write_cdef_index(&mut self, block: &Block, skip: bool) {
+        if self.cdef_per_sb_active && !skip {
+            let index = block.y / 64 * self.width.div_ceil(64) + block.x / 64;
+            if self.cdef_slots[index].is_none() {
+                self.cdef_slots[index] = Some(self.writer.reserve_literal());
+            }
+        }
+    }
+
     /// The chroma quantiser offset (`av1.chroma_delta_q`), in the range of
     /// `delta_q` (su(1+6)).
     fn chroma_delta_q(&self) -> i32 {
@@ -889,7 +978,7 @@ impl Av1Backend {
         let pct = if skip_distortion < self.params.skip_bias_energy * lambda * area {
             // SVT's pseudo-layer cadence: every 4th frame ("base") runs a
             // gentler light-PD1 level, whose skip margin is wider.
-            if self.frame_index.is_multiple_of(cdef::SEARCH_PERIOD) {
+            if self.is_base_frame {
                 self.params.skip_bias_pct_base
             } else {
                 self.params.skip_bias_pct
