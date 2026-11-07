@@ -18,7 +18,8 @@ pub struct RateControlConfig {
     pub min_quantizer: Option<u32>,
     /// Maximum actual QP/qindex; `None` uses the codec maximum.
     pub max_quantizer: Option<u32>,
-    /// Maximum native quantizer change per frame; defaults to4QP or20AV1indices.
+    /// Maximum native quantizer change between inter frames; defaults to4QP/20AV1indices.
+    /// Keys use their own budget/model directly within the actual QP bounds.
     /// Live explicit bound changes take priority over this movement limit.
     pub max_step: Option<u32>,
     /// Keyframe budget relative to an inter frame, amortized over the GOP.
@@ -49,7 +50,7 @@ impl RateControlConfig {
             model_smoothing: 0.25,
             scene_change_ratio: 3.,
             rate_exponent: 1.1,
-            initial_key_complexity: 4.,
+            initial_key_complexity: 8.,
             initial_bits_per_pixel: None,
         }
     }
@@ -191,6 +192,7 @@ pub(crate) struct RateController {
     steps: Vec<f64>,
     pixels: f64,
     current: u32,
+    last_inter_quantizer: Option<u32>,
     seed: u32,
     model: [Option<f64>; 2],
     fullness: f64,
@@ -225,6 +227,7 @@ impl RateController {
             steps,
             pixels: pixels as f64,
             current: q,
+            last_inter_quantizer: None,
             seed: q,
             model: [None, None],
             fullness: s.capacity / 2.,
@@ -266,6 +269,7 @@ impl RateController {
         }
         self.settings = s;
         self.current = self.current.clamp(s.min, s.max);
+        self.last_inter_quantizer = self.last_inter_quantizer.map(|q| q.clamp(s.min, s.max));
         self.stats.current_quantizer = self.current;
         self.stats.buffer_fullness = (self.occupancy / s.capacity).clamp(0., 1.);
         self.stats.target_bps = config.target_bps;
@@ -287,7 +291,7 @@ impl RateController {
             .min(s.peak / self.fps + (s.capacity - self.occupancy))
             .max(1.)
     }
-    pub fn select(&mut self, key: bool, index: u64, hint: Complexity) -> u32 {
+    pub fn select(&mut self, key: bool, _index: u64, hint: Complexity) -> u32 {
         let h = hint.value(key);
         let budget = self.budget(key);
         let class = usize::from(key);
@@ -311,30 +315,22 @@ impl RateController {
                 };
             self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
         };
-        let mut goal = self.quantizer_for(step);
-        // GOP timing is known without lookahead. Approach the next key's neededQP
-        // early enough that the configured per-frame QP limit remains meaningful.
-        if !key && self.period > 1 {
-            let until = u64::from(self.period) - index % u64::from(self.period);
-            if let Some(model) = self.model[1] {
-                let key_step = (model * hint.value(true) / self.budget(true)).powf(1. / exponent);
-                let key_q = self.quantizer_for(key_step);
-                let reachable =
-                    key_q.saturating_sub((until as u32).saturating_mul(self.settings.step));
-                let finer_bound =
-                    key_q.saturating_add((until as u32).saturating_mul(self.settings.step));
-                goal = goal.clamp(reachable, finer_bound);
-            }
-        }
-        let q = if self.stats.frames == 0 {
-            goal
-        } else {
+        let goal = self.quantizer_for(step);
+        // Smooth comparable frames, not the deliberately different I/P budget.
+        // Cross-class limits otherwise force a low-QP key's following P frames
+        // to overspend for several frames and then visibly over-correct.
+        let q = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
             goal.clamp(
-                self.current.saturating_sub(self.settings.step),
-                self.current.saturating_add(self.settings.step),
+                previous.saturating_sub(self.settings.step),
+                previous.saturating_add(self.settings.step),
             )
+        } else {
+            goal
         }
         .clamp(self.settings.min, self.settings.max);
+        if !key {
+            self.last_inter_quantizer = Some(q);
+        }
         self.current = q;
         self.last_hint = h;
         self.last_key = key;
@@ -425,7 +421,7 @@ mod tests {
     #[test]
     fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {
         let mut r = controller(500_000);
-        let mut previous = None;
+        let mut previous = [None, None];
         let mut bits = 0u64;
         for i in 0..300 {
             let key = i % 30 == 0;
@@ -435,10 +431,11 @@ mod tests {
                 temporal: HINT.temporal * multiplier,
             };
             let q = r.select(key, i, hint);
-            if let Some(old) = previous {
+            let class = usize::from(key);
+            if !key && let Some(old) = previous[class] {
                 assert!(q.abs_diff(old) <= 4);
             }
-            previous = Some(q);
+            previous[class] = Some(q);
             let step = 2f64.powf(f64::from(q) / 6.);
             let reference = 2f64.powf(32. / 6.);
             let actual = (500_000. / 30.
@@ -476,6 +473,25 @@ mod tests {
         assert!(r.reconfigure(cfg).is_err());
         assert_eq!(r.stats(), before);
     }
+    #[test]
+    fn key_budget_does_not_drag_following_inter_quantizer() {
+        let mut r = controller(500_000);
+        r.last_inter_quantizer = Some(40);
+        r.current = 20;
+        r.model[0] = Some(
+            r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
+        );
+        let inter = r.select(false, 1, HINT);
+        assert!(inter >= 36);
+        r.model[1] =
+            Some(r.steps[10].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
+        assert!(
+            r.select(true, 30, HINT) <= 11,
+            "key budget must not wait for inter-QP ramps"
+        );
+        assert_eq!(r.last_inter_quantizer, Some(inter));
+    }
+
     #[test]
     fn saturation_is_reported_instead_of_fake_padding_or_dropping() {
         let mut cfg = RateControlConfig::new(1000);
