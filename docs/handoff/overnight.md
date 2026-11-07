@@ -6,7 +6,7 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 05:15 UTC
+## Current state at 2026-11-07 05:55 UTC
 
 This section is authoritative; later checkpoints/job lists are historical.
 User requests continuous autonomous optimization without questions/stopping.
@@ -46,9 +46,9 @@ unchanged; experimental candidate files are not built-in/default promotion.
 ### The only active heavy job
 
 **Host session44601, PID750005**, run-av1-study.py, logav1-study.log.
-Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,13 initial
-engineering priors plus2 explicit boundary cases. Anchor COMPLETE:21 curves/84 scored points, all legal
-actual rates and finite metrics. Trial status at05:15:8 COMPLETE,8 RUNNING; default is sole eligible so far.
+Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,17 documented engineering priors (13 initial,2 explicit boundary cases,
+2 TRAIN-local mode/rate followups). Anchor COMPLETE:21 curves/84 scored points, all legal
+actual rates and finite metrics. Trial status at05:55:33 COMPLETE,7 FAIL,8 RUNNING; default is sole eligible so far.
 Natural15 TRAIN clips enter both BD objectives;6 TRAIN noise clips use clean
 references and best/fixed-rate no-loss guards, never BD. Clean parents audited
 as TRAIN, with matching geometry/fps/length/source bitrate. No VAL/TEST used.
@@ -79,7 +79,7 @@ All previous native/speed/CfL validation/cost jobs ended; no armed post job.
    the single remaining crowd sample. Require complete/reliable both-metric
    BD, all classes≤3%, global BD≤0 and all clean-noise deltas≥0. Never TEST.
 4. After selection/VAL, validate isolated exact ARM optimization first, then
-   CDEF quality work. No other heavy build/benchmark while study runs.
+   staged RD-model and CfL search work, followed by CDEF quality work. No other heavy build/benchmark while study runs.
 
 ### Isolated prototypes (NOT validated or merged)
 
@@ -89,12 +89,24 @@ All previous native/speed/CfL validation/cost jobs ended; no armed post job.
   phases matches direct convolution; compiled Rust/checkasm/conformance/timing
   NOT run. Rust5120 phase/size/minimal-unaligned-window cases prepared. Source
   formatted only. Manifestneon-dot-prototype-manifest.json/mathneon-dot-math.json.
-- **overnight-cdef**, private92211f8, base0b7dee7.385LOC deferred frozen
+- **overnight-cdef**, privateb8f1b44, base0b7dee7. deferred frozen
   entropy intervals and late literals, optional luma off/model per64x64
   post-reconstruction SSE; modeled UV shared. Default0. Exact syntax placement
   checked against pinned libaom read_cdef and engine filter-before-end order.
   Unit/property cases written, NOT run. Onlyformat/parse passes. Manifest
   cdef-prototype-manifest.json retains precommit patch identity and commit map.
+
+- **overnight-av1-rd-model**, private5124bad, base0b7dee7. Optional SVT-derived
+  DC-quantizer RD model with distinct full-SSE and partition weights; optional
+  per-sample variance flooring. Legacy defaults retained in source. Source
+  audit distinguishes spatial SSE scaling from VLPD units; this is not a
+  demonstrated correction or measured quality gain. UNCOMPILED/UNTESTED.
+- **overnight-cfl-bound**, private6d08331, base0b7dee7. Exact nonnegative
+  partial-SSE termination and cached winning improvement for CfL alpha search.
+  Exhaustive-reference comparison cases prepared. UNCOMPILED/UNTESTED.
+
+Current patch hashes and source commits for these three prototypes are saved
+in work/overnight/{cdef,av1-rd-model,cfl-bound}-prototype-current.json.
 
 Do not infer success from these prototypes. Required next gates include strict
 lint, unit tests, default-disabled overhead, all ISA exactness, full standard
@@ -115,7 +127,7 @@ intra modes use0.5/1.5 thresholds and min_log2 rounds. These remain valid
 explicit engineering trials, not a sampler repair. Original plan hash/selection
 policy and100-complete target unchanged;
 amendment av1-integer-endpoint-priors.json and study metadata document them.
-Total engineering priors15. Supporting25 evaluation module hashes captured
+Total engineering priors17 after two TRAIN-local mode2/rate-scale followups. Supporting25 evaluation module hashes captured
 in av1-study-supporting-code.json, verified unchanged from start0b7dee7.
 
 Prepared select-av1.py is unexecuted and checks these source hashes, full
