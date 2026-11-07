@@ -9,8 +9,9 @@
 //! - inter: skip (merge, no residual), merge with residual, or AMVP with a
 //!   motion vector difference, one reference picture.
 //!
-//! Transform units equal the CU up to 32x32; a 64x64 CU is split into four
-//! 32x32 transform units (the split is implied, §7.3.8.8).
+//! Transform units equal the CU up to the configured16x16 or32x32 maximum;
+//! larger CUs split implicitly. An optional inter heuristic further splits
+//! diffuse chroma residuals to16x16 luma TUs (§7.3.8.8).
 //!
 //! Decisions and reconstruction happen during the engine's partition walk;
 //! the syntax is only recorded ([`crate::syntax`]). After the last CU the
@@ -43,8 +44,8 @@ use crate::quant::{
 use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::{ScanKind, Scans};
 use crate::syntax::{
-    CuKind, CuRecord, Item, MAX_TUS, MVD_EG_ORDER, PlaneResidual, TransformUnit, TransformUnits,
-    split_ctx_inc, split_flag_present, write_slice_data,
+    CuKind, CuRecord, Item, MAX_TUS, MVD_EG_ORDER, PlaneResidual, TransformSyntax, TransformUnit,
+    TransformUnits, split_ctx_inc, split_flag_present, write_slice_data,
 };
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
@@ -183,6 +184,7 @@ pub struct HevcBackend {
     lambda_scale: f32,
     frame_quantization: FrameQuantization,
     column_zero_scale: f32,
+    tu16_chroma_concentration_q16: u32,
     /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
     shave_gap: usize,
     /// SAO components and luma λ multiple (`hevc.sao_*`).
@@ -230,6 +232,8 @@ nc_encoder::param_group! {
         // -0.673% VMAF. Bodycam PSNR class +14.19%; keep TU32 default.
         max_transform_log2: LOG2_MAX_TB as f32, [4.0, LOG2_MAX_TB as f32],
             "largest luma transform log2:4 uses16x16,5 uses32x32; smaller trades compression for transform speed",
+        tu16_chroma_concentration: 0.0, [0.0, 1.0],
+            "optional inter TU16 when chroma low-frequency energy fraction is below threshold;0 disables",
         chroma_qp_offset: 0.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
@@ -282,6 +286,13 @@ impl CodecBackend for HevcBackend {
             level_idc: level_idc(config.width, config.height, fps),
             init_qp: qp,
             max_transform_log2: params.max_transform_log2.round() as u8,
+            inter_transform_depth: if params.max_transform_log2.round() >= 5.0
+                && (params.tu16_chroma_concentration * 65536.0).round() > 0.0
+            {
+                2
+            } else {
+                0
+            },
             chroma_qp_offset: params.chroma_qp_offset.round() as i32,
             deblock_offsets_div2: (
                 params.deblock_beta_offset.round() as i32,
@@ -321,6 +332,8 @@ impl CodecBackend for HevcBackend {
             rounding,
             frame_quantization,
             column_zero_scale: params.column_zero_scale,
+            tu16_chroma_concentration_q16: (params.tu16_chroma_concentration * 65536.0).round()
+                as u32,
             shave_gap: params.shave_gap.round() as usize,
             lambda_scale: params.lambda_scale,
             sao_components: sao::Components {
@@ -513,7 +526,11 @@ impl CodecBackend for HevcBackend {
             self.slice,
             self.qp,
             &self.grid,
-            &self.scans,
+            TransformSyntax {
+                scans: &self.scans,
+                max_log2: self.info.max_transform_log2,
+                inter_depth: self.info.inter_transform_depth,
+            },
             self.sao.as_ref().map(|sao| (sao, self.sao_components)),
         );
 
@@ -708,7 +725,7 @@ impl HevcBackend {
             .unwrap_or_else(|| self.predictors(block));
         predict_cu(&self.dsp, block, mv, reference, &mut self.inter_pred);
         let mut tus = TransformUnits::default();
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
+        for &(x, y, log2) in self.inter_transform_units(block, source).as_slice() {
             let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
                 let (px, py, size) = plane_rect(plane, x, y, log2);
                 // The transform unit's part of the CU prediction.
@@ -765,6 +782,64 @@ impl HevcBackend {
             kind,
             tus,
         }));
+    }
+
+    /// Preserve large chroma transforms for coherent residuals, while
+    /// allowing smaller/faster transforms for diffuse fine detail.
+    fn inter_transform_units(&self, block: &Block, source: &Picture) -> TuPositions {
+        let base = transform_units(block, self.info.max_transform_log2);
+        if self.info.inter_transform_depth == 0 || block.log2_size < 5 {
+            return base;
+        }
+        let mut out = TuPositions::default();
+        for &(x, y, log2) in base.as_slice() {
+            if log2 == 5 && self.prefer_tu16(block, source, x, y) {
+                for child in (Block { x, y, log2_size: 5 }).quadrants() {
+                    out.push((child.x, child.y, child.log2_size));
+                }
+            } else {
+                out.push((x, y, log2));
+            }
+        }
+        out
+    }
+
+    fn prefer_tu16(&self, block: &Block, source: &Picture, x: usize, y: usize) -> bool {
+        let size16 = BlockSize::new(16, 16).expect("chroma16");
+        let mut views = [None, None];
+        let zero_limit = self.frame_quantization.planes[1].transforms[0][2].zero_limit;
+        let mut negligible = true;
+        for (slot, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+            let (px, py, _) = plane_rect(plane, x, y, 5);
+            let (cu_x, cu_y, stride) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let offset = (py - cu_y) * stride + px - cu_x;
+            let src = source
+                .plane(plane)
+                .view()
+                .sub_view(px, py, 16, 16)
+                .expect("chroma TU");
+            let pred = PlaneView::new(&self.inter_pred[plane as usize][offset..], stride, 16, 16)
+                .expect("chroma prediction");
+            let stats = self.dsp.variance(size16, &src, &pred);
+            // Cauchy bounds L1 by sqrt(area*SSE), so this avoids quadrant
+            // analysis for residuals whose large chroma transform is zero.
+            let squared_bound = u64::from(stats.sse) * 256;
+            let root = squared_bound.isqrt();
+            let abs_bound = root + u64::from(root * root != squared_bound);
+            negligible &= forward_bound(4, abs_bound) <= zero_limit;
+            views[slot] = Some((src, pred));
+        }
+        if negligible {
+            return false;
+        }
+        let mut energy = 0;
+        let mut squared_error = 0;
+        for (src, pred) in views.iter().flatten() {
+            let (e, s) = chroma_coarse_energy(&self.dsp, src, pred);
+            energy += e;
+            squared_error += s;
+        }
+        energy * 65536 < squared_error * 64 * u64::from(self.tu16_chroma_concentration_q16)
     }
 
     /// Transform, quantise and reconstruct one plane of a transform block
@@ -905,6 +980,24 @@ impl HevcBackend {
             self.next_tu += 1;
         }
     }
+}
+
+/// Energy captured by four8x8 residual means in one16x16 chroma TU.
+fn chroma_coarse_energy(dsp: &Dsp, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> (u64, u64) {
+    let mut coarse = 0;
+    let mut sse = 0;
+    let size = BlockSize::new(8, 8).expect("chroma quadrant");
+    for y in [0, 8] {
+        for x in [0, 8] {
+            let a = src.sub_view(x, y, 8, 8).expect("quadrant");
+            let b = pred.sub_view(x, y, 8, 8).expect("quadrant");
+            let stats = dsp.variance(size, &a, &b);
+            let sum = i64::from(stats.sum);
+            coarse += (sum * sum) as u64;
+            sse += u64::from(stats.sse);
+        }
+    }
+    (coarse, sse)
 }
 
 /// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
@@ -1120,5 +1213,144 @@ mod transform_unit_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod selective_transform_tests {
+    use super::chroma_coarse_energy;
+    use nc_common::PlaneView;
+    use nc_dsp::Dsp;
+
+    #[test]
+    fn chroma_concentration_distinguishes_coherent_and_fine_residuals() {
+        let pred = [128u8; 256];
+        let reference = PlaneView::new(&pred, 16, 16, 16).unwrap();
+        let dsp = Dsp::new();
+        for pattern in 0..4 {
+            let source: Vec<u8> = (0..256)
+                .map(|i| {
+                    let (x, y) = (i % 16, i / 16);
+                    match pattern {
+                        0 => 128,
+                        1 => 136,
+                        2 => {
+                            if (x / 8 + y / 8) % 2 == 0 {
+                                120
+                            } else {
+                                136
+                            }
+                        }
+                        _ => {
+                            if (x + y) % 2 == 0 {
+                                120
+                            } else {
+                                136
+                            }
+                        }
+                    }
+                })
+                .collect();
+            let src = PlaneView::new(&source, 16, 16, 16).unwrap();
+            let (energy, sse) = chroma_coarse_energy(&dsp, &src, &reference);
+            match pattern {
+                0 => assert_eq!((energy, sse), (0, 0)),
+                1 | 2 => assert_eq!(energy, 64 * sse),
+                _ => {
+                    assert_eq!(energy, 0);
+                    assert!(sse > 0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mixed_transform_tests {
+    use super::HevcBackend;
+    use nc_common::{Picture, PlaneIndex};
+    use nc_encoder::{Block, Codec, CodecBackend, EncoderConfig, FrameRate, ParamOverrides};
+
+    #[test]
+    fn selective_transform_tiles_mix_sizes_in_morton_order() {
+        let mut params = ParamOverrides::default();
+        params.set("hevc.tu16_chroma_concentration", 0.5);
+        let mut config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 28,
+            intra_period: 300,
+            block_log2: 6,
+            key_qp_offset: Some(0),
+            params,
+        };
+        let mut backend = HevcBackend::new(&config).unwrap();
+        for plane in &mut backend.inter_pred {
+            plane.fill(128);
+        }
+        let mut source = Picture::new(64, 64, 0).unwrap();
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let mut view = source.plane_mut(plane).view_mut();
+            for y in 0..32 {
+                for x in 0..32 {
+                    view.row_mut(y)[x] = match x / 16 + 2 * (y / 16) {
+                        0 => {
+                            if (x + y) % 2 == 0 {
+                                96
+                            } else {
+                                160
+                            }
+                        }
+                        1 => 144,
+                        2 => 128,
+                        _ => {
+                            if (x / 8 + y / 8) % 2 == 0 {
+                                96
+                            } else {
+                                160
+                            }
+                        }
+                    };
+                }
+            }
+        }
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 6,
+        };
+        let positions = backend.inter_transform_units(&block, &source);
+        assert_eq!(
+            positions.as_slice(),
+            &[
+                (0, 0, 4),
+                (16, 0, 4),
+                (0, 16, 4),
+                (16, 16, 4),
+                (32, 0, 5),
+                (0, 32, 5),
+                (32, 32, 5),
+            ]
+        );
+        backend.info.inter_transform_depth = 0;
+        assert_eq!(
+            backend
+                .inter_transform_units(&block, &source)
+                .as_slice()
+                .len(),
+            4
+        );
+        config.params.set("hevc.max_transform_log2", 4.0);
+        let forced16 = HevcBackend::new(&config).unwrap();
+        assert_eq!(forced16.info.inter_transform_depth, 0);
+        assert_eq!(
+            forced16
+                .inter_transform_units(&block, &source)
+                .as_slice()
+                .len(),
+            16
+        );
     }
 }

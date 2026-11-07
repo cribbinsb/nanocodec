@@ -32,6 +32,7 @@ struct InitTable {
     rqt_root_cbf: u8,
     abs_mvd_greater0: u8,
     abs_mvd_greater1: u8,
+    transform_split: [[u8; 3]; 2],
     cbf_luma: [[u8; 2]; 2],
     cbf_chroma: [[u8; 4]; 2],
     last_sig_coeff_prefix: [[u8; 18]; 2],
@@ -59,6 +60,7 @@ const INIT: InitTable = InitTable {
     rqt_root_cbf: 79,
     abs_mvd_greater0: 140,
     abs_mvd_greater1: 198,
+    transform_split: [[153, 138, 138], [124, 138, 94]],
     cbf_luma: [[111, 141], [153, 111]],
     cbf_chroma: [[94, 138, 182, 154], [149, 107, 167, 154]],
     // 15 luma contexts, then 3 chroma contexts.
@@ -130,6 +132,8 @@ pub struct Contexts {
     pub abs_mvd_greater0: Context,
     /// `abs_mvd_greater1_flag` (both components).
     pub abs_mvd_greater1: Context,
+    /// `split_transform_flag`, by `5 - log2TrafoSize`.
+    pub transform_split: [Context; 3],
     /// `cbf_luma`, by `ctxInc` (`trafoDepth == 0`).
     pub cbf_luma: [Context; 2],
     /// `cbf_cb` and `cbf_cr` (shared), by `trafoDepth`.
@@ -172,6 +176,7 @@ impl Contexts {
             rqt_root_cbf: one(INIT.rqt_root_cbf),
             abs_mvd_greater0: one(INIT.abs_mvd_greater0),
             abs_mvd_greater1: one(INIT.abs_mvd_greater1),
+            transform_split: init(&INIT.transform_split[t], slice_qp),
             cbf_luma: init(&INIT.cbf_luma[t], slice_qp),
             cbf_chroma: init(&INIT.cbf_chroma[t], slice_qp),
             last_x_prefix: init(&INIT.last_sig_coeff_prefix[t], slice_qp),

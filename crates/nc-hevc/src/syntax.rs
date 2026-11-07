@@ -16,7 +16,7 @@ use nc_encoder::{Block, Mv};
 use crate::cabac::CabacWriter;
 use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Grid;
-use crate::headers::{LOG2_CTB, LOG2_MIN_CB, SIGN_DATA_HIDING};
+use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SIGN_DATA_HIDING};
 use crate::mvpred::MAX_MERGE_CANDIDATES;
 use crate::predict::ModeCode;
 use crate::residual::write_residual;
@@ -210,10 +210,10 @@ pub fn write_slice_data(
     slice: SliceKind,
     qp: i32,
     grid: &Grid,
-    scans: &Scans,
+    transform: TransformSyntax<'_>,
     sao: Option<(&PictureSao, sao::Components)>,
 ) -> BitWriter {
-    let tables = Tables { scans, levels };
+    let tables = Tables { transform, levels };
     let mut w = CabacWriter::new();
     // Contexts are initialised at the start of every slice (§9.3.2.2).
     let mut ctx = Contexts::for_slice(slice, qp);
@@ -282,10 +282,18 @@ fn skip_ctx_inc(grid: &Grid, block: &Block) -> usize {
     usize::from(skipped(x - 1, y)) + usize::from(skipped(x, y - 1))
 }
 
-/// `coding_unit()` (§7.3.8.5) with a single 2Nx2N prediction unit.
-/// Read-only data the residual writer needs.
+/// SPS transform-tree constraints and coefficient scan tables.
+pub struct TransformSyntax<'a> {
+    /// Normative coefficient scan tables.
+    pub scans: &'a Scans,
+    /// SPS maximum transform log2.
+    pub max_log2: u8,
+    /// SPS `max_transform_hierarchy_depth_inter`.
+    pub inter_depth: u8,
+}
+
 struct Tables<'a> {
-    scans: &'a Scans,
+    transform: TransformSyntax<'a>,
     /// The picture's level store.
     levels: &'a [i32],
 }
@@ -353,8 +361,7 @@ fn write_cu(
     }
 }
 
-/// `transform_tree()` (§7.3.8.8). All splits are implied by the stream's
-/// maximum transform size: depth0,64→32,32→16, or64→32→16.
+/// `transform_tree()` with maximum-size implied splits and optional inter splits.
 fn write_transform_tree(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
@@ -364,21 +371,40 @@ fn write_transform_tree(
     intra: bool,
 ) {
     debug_assert!(!tus.is_empty());
-    debug_assert_eq!(tus.len(), 1 << (2 * (block.log2_size - tus[0].log2)));
-    write_transform_node(w, ctx, tables, tus, intra, 0, (true, true));
+    let optional_depth = if intra {
+        0
+    } else {
+        tables.transform.inter_depth
+    };
+    // HEVC derives the minimum TU in this CU from its hierarchy limit,
+    // clamped by the SPS minimum/maximum transform sizes.
+    let min_log2 = block
+        .log2_size
+        .saturating_sub(optional_depth)
+        .clamp(LOG2_MIN_TB as u8, tables.transform.max_log2);
+    write_transform_node(w, ctx, tables, block, tus, intra, 0, min_log2, (true, true));
 }
 
 /// Chroma flags aggregate each subtree and gate its children's flags.
-/// Leaf luma flags use ctxInc1 only at depth0; deeper leaves use ctxInc0.
+#[allow(clippy::too_many_arguments)]
 fn write_transform_node(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
     tables: &Tables<'_>,
+    node: &Block,
     tus: &[TransformUnit],
     intra: bool,
     depth: usize,
+    min_log2: u8,
     parent_chroma: (bool, bool),
 ) {
+    let split = tus.len() != 1 || tus[0].log2 != node.log2_size;
+    if node.log2_size <= tables.transform.max_log2 && node.log2_size > min_log2 {
+        w.encode_bin(
+            &mut ctx.transform_split[usize::from(5 - node.log2_size)],
+            split,
+        );
+    }
     let cb = tus.iter().any(|tu| tu.cb.coded);
     let cr = tus.iter().any(|tu| tu.cr.coded);
     if depth == 0 || parent_chroma.0 {
@@ -387,19 +413,42 @@ fn write_transform_node(
     if depth == 0 || parent_chroma.1 {
         w.encode_bin(&mut ctx.cbf_chroma[depth], cr);
     }
-    if let [tu] = tus {
-        // Root inter luma is inferred1 when chroma is absent; a split
-        // leaf always signals its luma flag (§7.3.8.10).
+    if split {
+        let mut remaining = tus;
+        for child in node.quadrants() {
+            let count = remaining
+                .iter()
+                .take_while(|tu| {
+                    tu.x >= child.x
+                        && tu.x < child.x + child.size()
+                        && tu.y >= child.y
+                        && tu.y < child.y + child.size()
+                })
+                .count();
+            debug_assert!(count > 0);
+            let (leaves, rest) = remaining.split_at(count);
+            write_transform_node(
+                w,
+                ctx,
+                tables,
+                &child,
+                leaves,
+                intra,
+                depth + 1,
+                min_log2,
+                (cb, cr),
+            );
+            remaining = rest;
+        }
+        debug_assert!(remaining.is_empty());
+    } else {
+        let tu = &tus[0];
         if intra || depth != 0 || cb || cr {
             w.encode_bin(&mut ctx.cbf_luma[usize::from(depth == 0)], tu.luma.coded);
         } else {
             debug_assert!(tu.luma.coded);
         }
         write_tu_residuals(w, ctx, tables, tu);
-    } else {
-        for child in tus.chunks_exact(tus.len() / 4) {
-            write_transform_node(w, ctx, tables, child, intra, depth + 1, (cb, cr));
-        }
     }
 }
 
@@ -415,7 +464,7 @@ fn write_tu_residuals(
             write_residual(
                 w,
                 ctx,
-                tables.scans.get(residual.log2, residual.scan),
+                tables.transform.scans.get(residual.log2, residual.scan),
                 residual.levels(tables.levels),
                 luma,
                 SIGN_DATA_HIDING,
