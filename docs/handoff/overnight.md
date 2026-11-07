@@ -87,9 +87,11 @@ Earlier checkpoint history is available in git; this file records current state.
   Five paired300f runs, pinned core, standard decoder gates. Neither speed
   target is met. Actual ARM cycle profile: bodycam forward32 16.61%, SAO
   statistics10.77%, subpixel variance64+32 11.82%. Native subpixel dot-product
-  prototype6999dcf is in isolated overnight-subpel-neon. ARM tests/lint and
-  262200 checkasm pass; native bodycam HEVC CPU-5.91% versus a19eb1c,
-  five exact gated pairs; crowd/AV1 timing still running.
+  kernel is integrated as98555c4. ARM tests/lint and262200 checkasm pass.
+  Versus a19eb1c, native CPU: HEVC -5.91% bodycam/-5.66% crowd; AV1
+  -7.02%/-6.28%. Five paired300f runs per case, exact streams and decoder
+  gates; native-subpel-neon-timing.json. Combined bound+narrow+kernel timing
+  remains pending; do not multiply independent gains into a measured total.
 - Root RD stage-model variants failed short screens; no code promoted.
 - Tunable SAO sampling integrated (`0969f8a`, `a41ca14`), default rowstep1.
   Rowstep2 host GOP instructions-3.26%; four-TRAIN natural PSNR BD+.087%/
