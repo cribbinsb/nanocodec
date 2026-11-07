@@ -139,7 +139,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             (distortion, distortion)
         };
         let start = distortion_of(search_mv);
-        let integer = (params.codec_fullpel_probe >= 0.5)
+        let area = (block.size() * block.size()) as f32;
+        let integer = integer_probe_worth_trying(start.0, lambda, area, params)
             .then(|| best_integer_neighbor(search_mv, start.0, block, stats_of))
             .flatten();
         let new = refine_codec_seed(
@@ -243,6 +244,21 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         inter_distortion,
         inter_mv,
     )
+}
+
+/// Optional work/quality tradeoff, using already measured seed variance.
+/// A saved13f TRAIN Antare oracle places the90%-retained-RD-gain quantile at
+/// 0.009413; fixed0.0094 skips56.02% probe area in that diagnostic. This is
+/// an empirical candidate gate, not a proof that other predictors cannot win.
+fn integer_probe_worth_trying(
+    seed_variance: f32,
+    lambda: f32,
+    area: f32,
+    params: &DecisionParams,
+) -> bool {
+    params.codec_fullpel_probe >= 0.5
+        && (params.codec_fullpel_probe_min_lambdas <= 0.0
+            || seed_variance >= lambda * area * params.codec_fullpel_probe_min_lambdas)
 }
 
 /// The source ME seed can miss an integer predictor on the coded reference.
@@ -738,6 +754,32 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn integer_probe_variance_gate_preserves_disabled_and_strict_boundary() {
+        let mut params = DecisionParams::default();
+        assert_eq!(params.codec_fullpel_probe_min_lambdas, 0.0);
+        assert!(!integer_probe_worth_trying(1000.0, 2.0, 200.0, &params));
+        params.codec_fullpel_probe = 1.0;
+        assert!(integer_probe_worth_trying(0.0, 2.0, 200.0, &params));
+        params.codec_fullpel_probe_min_lambdas = 0.25;
+        assert!(!integer_probe_worth_trying(99.0, 2.0, 200.0, &params));
+        assert!(integer_probe_worth_trying(100.0, 2.0, 200.0, &params));
+        assert!(integer_probe_worth_trying(101.0, 2.0, 200.0, &params));
+        for (value, valid) in [
+            (0.0, true),
+            (0.0094, true),
+            (64.0, true),
+            (-0.1, false),
+            (64.1, false),
+            (f32::NAN, false),
+            (f32::INFINITY, false),
+        ] {
+            let mut overrides = crate::ParamOverrides::default();
+            overrides.set("decision.codec_fullpel_probe_min_lambdas", value);
+            assert_eq!(overrides.validate(&[DecisionParams::SPECS]).is_ok(), valid);
+        }
     }
 
     #[test]

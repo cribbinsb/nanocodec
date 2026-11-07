@@ -231,6 +231,8 @@ param_group! {
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
         codec_fullpel_probe: 0.0, [0.0, 1.0],
             "exact-filter codecs: test four neighboring integer predictors on reconstruction and retain the best as an extra NEW candidate; 0 disables",
+        codec_fullpel_probe_min_lambdas: 0.0, [0.0, 64.0],
+            "skip integer-neighbor probes below this seed residual variance/sample lambda multiple: 0 preserves unrestricted probes; higher saves work and can lose prediction quality",
         codec_subpel_seed_lambdas: 0.0, [0.0, 64.0],
             "exact-filter codecs: skip NEW sub-pel refinement when seed residual variance/sample is below this lambda multiple (0 disables)",
         subpel_walk_max_noise_sigma: 255.0, [0.0, 255.0],
