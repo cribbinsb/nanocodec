@@ -102,8 +102,11 @@ Earlier checkpoint history is available in git; this file records current state.
   Full21TRAIN strong operating point: -2.249% PSNR/-1.408% VMAF versus
   original baseline, every natural class improves; all six noise curves
   exactly match earlier local CDEF, retaining its one tiny TRAIN loss.
-  Host cost+.290%; supported VAL running on frozen95a1104. Enabled combined
-  host/WASM/ARM integration checks pending. Not default-promoted.
+  Host cost+.290%; supported VAL fails: overall PSNR-.695%/VMAF+.612%,
+  static class+6.754%/+4.349%. Noise curves remain exactly accepted.
+  The prior local preset is better on VAL at similar cost; stronger setting
+  is not promoted.72 candidate streams gated. Enabled combined host/WASM
+  integration checks are running; ARM checks pending.
 - Joint AV1 and HEVC32-trial studies are now active, four workers each,
   all21TRAIN and no TEST. Framework49bf89c adds bounded/categorical domains
   and explicit noise-report mode; original strict guards remain available.

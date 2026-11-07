@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~06:29)
+# Status (updated 2026-11-07 ~08:38)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -8,47 +8,53 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
-Actual bitrate ceilings are now enforced in tuning, sweeps and reports
-(7014bb6). The initial uncapped overnight study was retired without adopting
-any preset. Its quality numbers, and older broad fastbd screens, must be
-remeasured in the legal rate domain before use. Historical fixed-QP CPU
-probes remain labelled as such; new cost QPs come from legal curves.
+Current evidence and live jobs: `docs/handoff/overnight.md`. The actual-rate
+cap is enforced throughout evaluation; TEST remains sealed. The user requests
+measured speed/PSNR/VMAF tradeoffs, including approximate early exits and joint
+threshold tuning. Exact equivalence is useful, not an optimization requirement;
+bitstream conformance and decoder/reconstruction agreement remain mandatory.
 
-Current log: `docs/handoff/overnight.md`. Cumulative native Jetson results at77ed9b7
-versus the starting2e1d875 baseline now show CPU-time geomean reductions of
-**1.93% H.264, 1.89% HEVC, 6.49% AV1**, over bodycam_airport and
-crowd_mot17_09. Five alternating paired runs,300frames, one pinned core,
-fixed1.728GHz, legal actual bitrates; every output decoder/recon gated and
-all before/after streams byte identical. These are same-stream speed gains,
-not new compression gains or fresh speed comparisons against external anchors.
+Fresh default comparison: five natural clips,150 frames,10-second GOP,
+all clips reliable for both metrics, actual source/2 bitrate caps, every stream
+independently decoder-gated. This is a descriptive quick comparison, not full VAL.
 
-The selected new batch omits an extra NEWMV bound: that bound saves host
-instructions but slows native AV1 by0.33%, so was rejected. The simpler batch
-reduces host P instructions by5.80% AV1/2.31% HEVC/H264 unchanged beyond
-previous accepted changes, at calibrated legal cost QPs. The selected batch is landed as77ed9b7 after full selected
-host/cross/WASM/decoder checks, native workspace tests and NEON checks. Artifacts: work/overnight/native-final-summary.json,
-native-free-final.json and combined-cost.json under the data root.
+| Codec | Reference | PSNR-YUV BD-rate | VMAF-NEG BD-rate |
+|---|---|---:|---:|
+| AV1 | SVT M12 RTC | +9.74% | +2.71% |
+| HEVC | SVT M12 RTC | +3.77% | +12.34% |
+| H.264 | OpenH264 baseline | -11.36% | -22.07% |
 
-Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
-7%/5% more P-frame instructions. It remains an optional candidate preset;
-quality defaults are unchanged. Richer AV1 keyframe intra prediction is
-validated behind an off-by-default parameter; its earlier uncapped quick
-quality screen is provisional and needs a capped rerun. The 100-trial H.264
-TRAIN search v2 has completed100 valid trials on a frozen binary and capped
-QPs. Full VAL confirms natural-clip gains for all three selections (balanced:
-−14.5% PSNR / −12.6% VMAF-NEG), but each fails the predeclared clean-noise
-guard. They remain experimental candidate files; no preset is promoted.
-The tuner now supports clean-reference TRAIN noise constraints;34 Python
-tests pass. The larger AV1 "header/unaccounted" inspection residual is not
-a demonstrated header-size problem: saved-stream trace inspection finds
-112-bit P headers vs SVT120–152. Optional CfL and quantization controls are landed as0b7dee7: host/ARM/WASM
-tests and conformance pass, enabled streams match across ISAs, defaults stay
-byte-identical. Host GOP300 overhead is0.125% disabled/2.14% with full CfL
-search (GOP60 enabled9.8%). The AV1 TRAIN-only search was stopped at47 completed trials with no new
-eligible point, to prioritize compiled implementation work. Its frozen
-results are preserved; no100-trial completion or candidate promotion is
-claimed. The NEON dot-product prototype is now undergoing validation.
-TEST remains sealed.
+Frozen5154b1c defaults; later exact speed changes preserve these streams.
+Evidence: external `work/overnight/reference-refresh/report-coverage.json`.
+
+Native Jetson speed still misses the reference targets. Before the newest
+HEVC work, matched-rate bodycam/crowd CPU was2.85x/2.05x SVT M12. Integrated
+transform bounds save a measured3.21%/2.55% versus the preceding optimized
+build. The new dot-product subpixel kernel independently saves HEVC5.91%/5.66%
+and AV1 7.02%/6.28%, five paired300-frame runs, identical streams. A combined
+all-codec timing run is active; do not multiply independent measurements into
+an asserted total. H.264 previously required1.14x/1.43x OpenH264 CPU before
+its latest caches and subpixel kernel. Full ARM workspace tests/lint pass.
+
+Optional quality presets now include local CDEF and the source-correct motion
+walk. The walk improves supported VAL by1.62% PSNR/1.31% VMAF, with unchanged
+noise curves but more instructions. Stronger noise-adaptive CDEF improves
+full TRAIN by2.25%/1.41% at+.29% instructions, but fails held-out VAL:
+static-class PSNR/VMAF regress6.75%/4.35%; overall-.70%/+.61%. The earlier
+local CDEF preset remains better validated; the stronger setting is not promoted.
+It preserves the prior local CDEF noise curves, including the disclosed
+-0.0099dB TRAIN exception. No default quality change is claimed.
+
+Tunable AV1 pre-transform skipping, HEVC column thresholds and sampled SAO
+are integrated, with original behavior as defaults. Joint32-trial AV1 and
+HEVC studies are active on15 natural+6 noise TRAIN clips. Noise-report mode
+retains explicit losses alongside the original strict guard status; it does
+not silently call a tradeoff guard-passed. Bounded/categorical domains and
+seed/binary hashes are recorded.39 evaluation tests and11 subtests pass.
+
+Earlier AV1 search was stopped at47 COMPLETE/25 FAIL, not100 completed;
+its frozen results remain separate from these new studies. The H.264 v2
+quality presets remain experimental because their clean-noise guard failed.
 
 ## Decisions so far
 
