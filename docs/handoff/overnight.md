@@ -55,6 +55,30 @@ preset timing (session 95695); do not adopt without native parity and timing.
 Root joint quality session 90504 uses two workers. Agent compact studies and
 motion instruction costs continue in parallel. Keep TEST sealed.
 
+### Completed joint screen and follow-up
+
+`av1-seed-walk-v1/` completed all 24 curves, no errors. Four-natural means
+(PSNR / V1 subsample-3 BD-rate): walk -0.857% / -2.967%; walk+seed .01
+-0.663% / -2.508%; walk+seed .05 -0.168% / -1.954%. Static-noise checks
+are unchanged to rounding. Gated host instruction costs on two legal TRAIN
+points, GOP300-amortized: +4.174%, -1.185%, -11.877%, respectively.
+These are not native speed measurements. `cost.json` retains raw key/P counts.
+Selected .05 combination now has full-frame V1 confirmation running in
+`av1-seed-walk-fullframe-v1/`, session 90638, two root workers. Six exact
+full-frame default curves reused from completed cdef compact study, with
+source hash and exact metric-protocol assertion; only six candidate curves
+are new. Wider TRAIN/VAL still pending.
+
+Native legacy-VAL preset reranking completed: trial 15 CPU +0.091% bodycam /
++3.410% crowd; trial 7 +3.748% / +7.402%. These quality wins cost time;
+see `native-av1-rd50-presets-summary.json` and separate timing JSONs.
+Motion agent now queues isolated pre-TX score50/70 native trials behind exact
+rotation PID1135080, using accepted v7, and confirms score70 with full-frame
+V1. Cdef compact60/60 completed; full21 proxy study session2314 is running,
+reusing12 matching curves. HEVC seed .01 compact natural means -0.185% PSNR /
+-0.191% V1, static noise unchanged; .05 +0.918% / -0.087%, tiny noise loss.
+Selective HEVC TU measurements remain the next larger-speed experiment.
+
 ## Accepted results
 
 - New ARM dot-product MC: **0.79% bodycam /0.44% crowd less AV1 CPU**
