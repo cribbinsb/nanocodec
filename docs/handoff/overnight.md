@@ -532,3 +532,21 @@ older running/pending descriptions.
   dominators cannot hide valid front points. Seven tuning tests pass,
   including regression for hidden feasible points, ties, and unfinished
   trials. Hold this commit outside primary until the frozen queue ends.
+
+### Isolated harness fixes during VAL (02:21 UTC)
+
+- Active VAL continues unchanged; baseline and balanced13/13 curves finished,
+  quality11/13, fast in progress. No conformance errors reported so far.
+- overnight-speed-gate branch holds **5a05622** (gate every warm-up/timed/perf
+  stream outside timing, verify warm-up recon and timed hash for nanocodec,
+  actual payload rate enforcement, bounded decoder/recon scratch, filenames
+  safe for candidate names) and **5fd80dd** (filter historical over-cap points
+  before choosing a speed quantizer). **28 Python tests pass** on this branch.
+- Tiny real smoke:64x64 synthetic,4frames,all3codecs,1warm-up+5timed each.
+  All18 streams pass two standard decoders; all3 encoder recons match and
+  subsequent bytes match the preflight. Timings discarded on this busy host.
+  Artifact speed-gate-smoke.json. No long concurrent encode job was started.
+- Hold these commits and front fix02ea691 outside primary until the queue
+  ends. Combined suite should then contain29 tests. Native timing script's
+  old `_timed` import corrected to the actual `_timed_run` helper; it remains
+  prepared, not launched. All seven encoder patches remain unchanged.
