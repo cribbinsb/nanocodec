@@ -13,7 +13,11 @@ on every codec the change touches.
    - Evidence: keyframe quality carries forward, since 78–93% of P-frame area is skipped.
 3. **The 4-frame effort cadence** (`decision.base_lambda_scale`). Extend it into each backend's skip and λ, not just the engine.
 4. **AV1 CDEF with 2 strengths per superblock** (SVT level 9).
-5. **Header overhead:** 120–160 bits per P frame more than SVT. Compare our frame header with SVT's field by field.
+5. **Investigate unaccounted coding bits:** the inspection residual is larger,
+   but actual saved-stream P headers are112 bits vs SVT120–152 across the
+   three diagnostic clips. Header syntax is not the demonstrated cause;
+   investigate symbol-accounting estimates and entropy overhead instead.
+   See docs/analysis/av1-vs-svt.md.
 6. **Dead zone and coefficient shaving for H.264 and AV1.**
    - Evidence: the HEVC finding (954ad5e). openh264's dead-zone tables may drop texture the same way.
 7. **Joint parameter search for every codec**, with the new protocol (≥12 TRAIN clips, 150 frames, PSNR + VMAF-NEG, ≤3% per-class guard, deterministic instruction cost). Presets fast/default/better are points on the front.

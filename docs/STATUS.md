@@ -36,7 +36,7 @@ checks; native Jetson selected the simpler variant; final baseline timings and i
 full host validation are pending before landing. Host
 instruction probes show AV1 −5.8%, HEVC −2.3%, H264 unchanged at legal
 cost QPs. The tuner now supports clean-reference TRAIN noise constraints;
-33 Python tests pass. See the handoff for running-job provenance.
+34 Python tests pass. See the handoff for running-job provenance.
 TEST remains sealed.
 
 ## Decisions so far
@@ -92,7 +92,7 @@ historical results; the overnight log records the current continuation.
 ## Next after that
 
 1. Land whichever engine changes hold (both metrics, all codecs).
-2. AV1: CfL and measured intra partition planning; optional broader luma modes; per-superblock CDEF; header overhead.
+2. AV1: CfL and measured intra partition planning; optional broader luma modes; per-superblock CDEF; investigate unaccounted coding bits.
 3. H.264: validate the joint-search result on VAL; lighter analysis. Fused per-MB transforms and quantisation are already landed.
 4. HEVC speed: predict all-zero TUs; SAO cost.
 5. Official sweep on the full main set. Run the TEST split at the parity milestone.

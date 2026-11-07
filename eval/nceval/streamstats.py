@@ -207,6 +207,8 @@ def _bit_categories(frame: dict, frame_bytes: int) -> dict[str, float]:
             category = AV1_SYMBOL_CATEGORY.get(names[entry[0]], "other")
             bits[category] += entry[1] / 8.0
         # Two-element entries mark a new (x, y) context, not a symbol.
+    # This residual includes headers AND symbol-accounting/coder differences.
+    # It is not a direct header-size measurement; use trace_headers for that.
     bits["headers"] = max(0.0, frame_bytes * 8 - sum(bits.values()))
     return dict(bits)
 

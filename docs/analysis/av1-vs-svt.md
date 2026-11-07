@@ -107,9 +107,21 @@ We code about twice as much picture area with residual, at a coarser quantiser. 
 - **Evidence:** our CDEF signals 0 bits, so the whole frame uses one strength. SVT signals a per-superblock index (2 strengths; 22–36 bits per P frame).
 - **Fix:** 2-strength CDEF with per-superblock selection, as in SVT level 9.
 
-**5. Header overhead.**
-- **Evidence:** 120–160 more header or unaccounted bits per P frame than SVT, on every clip. That's 1.5–2% of P-frame bits at these rates.
-- **Fix:** compare our uncompressed frame header field by field with SVT's (e.g. explicit quantiser/delta-q/loop-filter fields, refresh flags, tile info) and drop what we don't need to signal.
+**5. Unaccounted coding bits; header hypothesis ruled out on saved samples.**
+- The inspection residual is 120–160 bits larger per P frame, but it is
+  actual frame bits minus libaom's symbol-accounting estimates, not a direct
+  measurement of header length. It cannot establish removable header syntax.
+- Fresh read-only `ffmpeg trace_headers` inspection of the first16 saved
+  diagnostic frames on bodycam_airport, crowd_mot17_09 and lowlight_pp22_004
+  finds our uncompressed P header **112 bits**, including byte alignment;
+  SVT's is **120–152 bits**. Key headers are64 bits vs80–104. OBU framing
+  and tile payload are excluded from these header lengths. No TEST inputs
+  or new encodes were used, and this is a syntax diagnosis, not a legal-rate
+  quality comparison.
+- Evidence: work/overnight/actual-header-comparison.json, source hashes and
+  per-field traces; reproducible with work/overnight/compare-headers.py.
+  The next investigation is symbol-cost accounting/entropy overhead; do
+  not spend effort on a speculative header rewrite based on the residual.
 
 **Not a cause:**
 - **Chroma:** ours is slightly better than SVT's, a side effect of the coarser luma qindex. Making chroma coarser was measured worse.
