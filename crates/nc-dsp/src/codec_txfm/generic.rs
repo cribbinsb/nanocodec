@@ -122,6 +122,27 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
     R: Line,
     C: Line,
 {
+    // SAFETY: forwarded driver contract; no coefficient bound requested.
+    unsafe { rows_then_columns_bounded::<V, E, R, C, N>(input, stride, first, second, out, None) };
+}
+
+/// As `rows_then_columns`, optionally proving all coefficients quantize to
+/// zero after the first pass. False leaves out untouched.
+#[inline(always)]
+unsafe fn rows_then_columns_bounded<V, E, R, C, const N: usize>(
+    input: &[E],
+    stride: usize,
+    first: Pass,
+    second: Pass,
+    out: &mut [i32],
+    zero_limit: Option<u32>,
+) -> bool
+where
+    V: I32Lanes,
+    E: Element,
+    R: Line,
+    C: Line,
+{
     let lanes = V::LANES;
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
@@ -149,6 +170,28 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
     }
     // SAFETY: rows r0..r0 + LANES of `m` were written for every r0.
     let m = unsafe { written(&m, N * N) };
+    if let Some(limit) = zero_limit {
+        // Every HEVC DCT matrix entry has magnitude <= 90 (verified against the matrix in tests).
+        // A column dot product has magnitude <= 90 * sum(abs(column)). The
+        // positive rounding endpoint bounds both signs. Clamping can only
+        // reduce magnitude. Rearrange the exact rounded inequality once.
+        const MAX_DCT_BASIS: u64 = 90;
+        let rounding = 1u64 << (second.shift - 1);
+        let column_limit =
+            ((u64::from(limit) << second.shift) + (1u64 << second.shift) - 1 - rounding)
+                / MAX_DCT_BASIS;
+        let mut sums = [0i32; N];
+        for c0 in (0..N).step_by(lanes) {
+            let mut sum = V::splat(0);
+            for r in 0..N {
+                sum = sum.add(V::load(&m[r * N + c0..]).abs());
+            }
+            sum.store(&mut sums[c0..]);
+        }
+        if sums[..N].iter().all(|&sum| sum as u64 <= column_limit) {
+            return false;
+        }
+    }
     for c0 in (0..N).step_by(lanes) {
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&m[r * N + c0..]);
@@ -159,6 +202,7 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
             lane.store(&mut out[v * N + c0..]);
         }
     }
+    true
 }
 
 /// 2-D transform, columns first (HEVC inverse): `input` is row-major
@@ -348,6 +392,31 @@ fn hevc_idst4<V: I32Lanes>(c: &[V], y: &mut [V]) {
             .add(c[1].mul_scalar(DST4[1][j]))
             .add(c[2].mul_scalar(DST4[2][j]))
             .add(c[3].mul_scalar(DST4[3][j]));
+    }
+}
+
+/// Forward32 with an exact all-zero coefficient bound between passes.
+///
+/// # Safety
+/// As `rows_then_columns`; V's lane count divides 32.
+#[inline(always)]
+pub(crate) unsafe fn hevc_forward32_bounded<V: I32Lanes>(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+) -> bool {
+    let (first, second) = hevc_forward_passes(5);
+    // SAFETY: forwarded contract, using the HEVC32 matrices and shifts.
+    unsafe {
+        rows_then_columns_bounded::<V, i16, HevcFdct32, HevcFdct32, 32>(
+            residual,
+            stride,
+            first,
+            second,
+            out,
+            Some(zero_limit),
+        )
     }
 }
 
@@ -818,6 +887,7 @@ macro_rules! codec_txfm_kernels {
                 hevc_forward: [hevc_fdst4, hevc_fdct4, hevc_fdct8, hevc_fdct16, hevc_fdct32],
                 hevc_inverse: [hevc_idst4, hevc_idct4, hevc_idct8, hevc_idct16, hevc_idct32],
                 hevc_dequantize,
+                hevc_forward32_bounded,
                 h264_forward_4x4,
                 h264_inverse_4x4,
                 h264_hadamard_4x4,
@@ -839,6 +909,12 @@ macro_rules! codec_txfm_kernels {
             hevc_fdct16, hevc_idct16, HevcFdct16, HevcIdct16, $v8, 16, 4);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
             hevc_fdct32, hevc_idct32, HevcFdct32, HevcIdct32, $v8, 32, 5);
+
+        $(#[$attr])*
+        unsafe fn hevc_forward32_bounded(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32]) -> bool {
+            // SAFETY: see module docs.
+            unsafe { g::hevc_forward32_bounded::<$v8>(residual, stride, zero_limit, out) }
+        }
 
         $(#[$attr])*
         unsafe fn hevc_dequantize(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {

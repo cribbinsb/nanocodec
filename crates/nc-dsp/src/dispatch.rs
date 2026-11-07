@@ -1301,6 +1301,26 @@ impl Dsp {
         unsafe { (self.codec_txfm.hevc_forward[transform as usize])(residual, stride, out) }
     }
 
+    /// Forward32, omitting the second pass when all coefficients provably
+    /// have magnitude <= `zero_limit`. False leaves out untouched; true gives
+    /// exactly the usual forward transform, including raw coefficients.
+    /// Residuals must be differences of 8-bit samples.
+    ///
+    /// # Panics
+    /// If input/output do not cover a 32x32 block at stride >= 32.
+    pub fn hevc_forward32_unless_zero(
+        &self,
+        residual: &[i16],
+        stride: usize,
+        zero_limit: u32,
+        out: &mut [i32],
+    ) -> bool {
+        check_square_i16(32, residual.len(), stride);
+        check_coeffs(32, out.len());
+        // SAFETY: supported ISA, slices checked above.
+        unsafe { (self.codec_txfm.hevc_forward32_bounded)(residual, stride, zero_limit, out) }
+    }
+
     /// HEVC normative inverse transform (§8.6.4.2) of row-major `coeffs`
     /// (clamped to 16 bits on load) into the row-major residual `out`.
     ///

@@ -544,3 +544,37 @@ fn h264_macroblock_quantisation_matches_separate_blocks() {
         }
     }
 }
+
+#[test]
+fn hevc_forward32_column_bound_preserves_raw_fallback() {
+    assert!(DCT32.iter().flatten().all(|&v| v.unsigned_abs() <= 90));
+    let [scalar, best] = dsps();
+    let t = HevcTransform::dct(5).unwrap();
+    let mut rng = Rng(0x1717_fefe_abab_5151);
+    let mut hits = 0;
+    for qp in 0..=51 {
+        let q = HevcQuantizer::new(qp, 5, false);
+        let limit = (((1u64 << q.qbits) - q.offset as u64 - 1) / q.scale as u64) as u32;
+        for amplitude in [0, 1, 2, 4, 8, 32, 255] {
+            let input: Vec<i16> = (0..1024).map(|_| rng.next(amplitude) as i16).collect();
+            let mut raw = [0; 1024];
+            scalar.hevc_forward(t, &input, 32, &mut raw);
+            for dsp in [&scalar, &best] {
+                let mut got = [i32::MIN; 1024];
+                if dsp.hevc_forward32_unless_zero(&input, 32, limit, &mut got) {
+                    assert_eq!(got, raw, "qp {qp} amplitude {amplitude}");
+                } else {
+                    hits += 1;
+                    assert_eq!(got, [i32::MIN; 1024]);
+                    let mut quantized = raw;
+                    assert_eq!(
+                        dsp.hevc_quantize(&mut quantized, &q),
+                        0,
+                        "false zero qp {qp} amplitude {amplitude}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(hits > 100);
+}
