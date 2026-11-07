@@ -248,8 +248,8 @@ pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, ou
     forward_64_rows::<V>(transposed, out);
 }
 
-/// Wide32-point row pass shared with the narrow-column NEON driver.
-#[cfg(target_arch = "aarch64")]
+/// Wide32-point reference row pass for the native benchmark baseline.
+#[cfg(all(target_arch = "aarch64", test))]
 #[inline(always)]
 pub(crate) fn forward_32_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
     const N: usize = 32;
@@ -279,7 +279,7 @@ pub(crate) fn forward_64_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) 
 
 /// Pruned row pass for the NEON low-bit-depth driver; the scalar oracle keeps
 /// the full graph in both passes.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", test))]
 pub(crate) fn forward_64_rows_low32<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
     forward_64_rows_impl::<V, true>(transposed, out);
 }

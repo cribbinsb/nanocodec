@@ -1,17 +1,24 @@
 //! Shared eight-lane narrow forward butterflies for AV1 columns and optional
 //! HEVC rows. Per-size input shifts keep all graph stages within i16;
-//! multiplication widens before rounding. AV1 later rows use32-bit lanes.
+//! multiplication widens before rounding. Optional AV1 rows use an exact L1
+//! guard and eight lanes, retaining wide fallback for high-range batches.
 
 #![allow(clippy::inline_always)]
 
-use super::{cospi, dct, forward_lanes::ForwardLanes, generic};
+#[cfg(test)]
+use super::generic;
+use super::{
+    cospi, dct,
+    forward_lanes::{ForwardLanes, NARROW_ROW_L1_LIMIT},
+};
+use crate::simd::I32Lanes;
 use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
-    int16x8_t, vaddq_s16, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s16, vget_low_s16,
-    vld1q_s16, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vmulq_n_s32, vqrdmulhq_n_s16,
-    vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16,
-    vrshrq_n_s32, vshlq_n_s16, vst1q_s16, vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64,
-    vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+    int16x8_t, vabsq_s32, vaddq_s16, vaddq_s32, vcombine_s16, vdupq_n_s16, vdupq_n_s32,
+    vget_high_s16, vget_low_s16, vld1q_s16, vmaxvq_s32, vmlal_n_s16, vmovl_s16, vmovn_s32,
+    vmull_n_s16, vmulq_n_s32, vqrdmulhq_n_s16, vreinterpretq_s16_s64, vreinterpretq_s32_s16,
+    vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16, vrshrq_n_s32, vshlq_n_s16, vst1q_s16,
+    vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
 };
 use core::mem::MaybeUninit;
 
@@ -185,8 +192,9 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
 /// Computing only retained outputs saves 1.05% native encode CPU on the
 /// 240-frame studio static case (three paired runs, identical stream/recon).
 /// The full scalar graph remains the independent coefficient oracle.
+#[cfg(test)]
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
+unsafe fn forward_64_wide_reference(residual: &[i16], stride: usize, out: &mut [i32]) {
     const N: usize = 64;
     const CODED: usize = 32;
     let mut buf = [MaybeUninit::<i32>::uninit(); N * CODED];
@@ -222,8 +230,9 @@ pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]
 }
 
 /// Low-bit-depth32-point columns: shift2, Q12 cosines, mid-shift4.
+#[cfg(test)]
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]) {
+unsafe fn forward_32_wide_reference(residual: &[i16], stride: usize, out: &mut [i32]) {
     const N: usize = 32;
     let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
     let mut input = [Column::splat(0); N];
@@ -255,9 +264,286 @@ pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]
     generic::forward_32_rows::<I32x4>(transposed, out);
 }
 
+/// Exact guarded eight-lane AV1 forward rows; high-range batches retain
+/// the wide graph. Guard accumulation shares the required row-input loads.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
+    unsafe {
+        forward_narrow_rows::<32>(residual, stride, out);
+    }
+}
+
+/// Exact guarded eight-lane AV1 forward rows; high-range batches retain
+/// the wide graph. Guard accumulation shares the required row-input loads.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
+    unsafe {
+        forward_narrow_rows::<64>(residual, stride, out);
+    }
+}
+
+/// Exact eight-lane row pass, guarded while loading the required
+/// inputs. A conservative L1 envelope bounds every butterfly and the special
+/// equal-weight pre-adds; high-range batches retain the wide row graph.
+#[target_feature(enable = "neon")]
+unsafe fn forward_narrow_rows<const N: usize>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) -> u32 {
+    const KEPT: usize = 32;
+    assert!(matches!(N, 32 | 64));
+    let mut buf = [MaybeUninit::<i16>::uninit(); 64 * KEPT];
+    let mut input = [Column::splat(0); 64];
+    let mut output = input;
+    // SAFETY: caller checked8-bit residual windows and NEON support; every
+    // load/store below is one complete checked eight-sample slice.
+    unsafe {
+        for x in (0..N).step_by(8) {
+            for r in 0..N {
+                let row = &residual[r * stride + x..][..8];
+                let value = vld1q_s16(row.as_ptr());
+                input[r] = Column(if N == 32 {
+                    vshlq_n_s16::<2>(value)
+                } else {
+                    value
+                });
+            }
+            if N == 32 {
+                dct::fdct32(
+                    input[..32].try_into().unwrap(),
+                    (&mut output[..32]).try_into().unwrap(),
+                    cospi(12),
+                    12,
+                );
+            } else {
+                dct::fdct64_low32(&input, &mut output, cospi(13), 13);
+            }
+            for k in (0..KEPT).step_by(8) {
+                let tile = transpose(core::array::from_fn(|i| {
+                    if N == 32 {
+                        vrshrq_n_s16::<4>(output[k + i].0)
+                    } else {
+                        vrshrq_n_s16::<2>(output[k + i].0)
+                    }
+                }));
+                for (i, row) in tile.into_iter().enumerate() {
+                    let dest = &mut buf[(x + i) * KEPT + k..][..8];
+                    vst1q_s16(dest.as_mut_ptr().cast::<i16>(), row);
+                }
+            }
+        }
+        let initialized = core::slice::from_raw_parts(buf.as_ptr().cast::<i16>(), N * KEPT);
+        narrow_rows::<N>(initialized, out)
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn narrow_rows<const N: usize>(buf: &[i16], out: &mut [i32]) -> u32 {
+    let mut input = [Column::splat(0); 64];
+    let mut output = input;
+    let mut narrow_batches = 0;
+    for r0 in (0..32).step_by(8) {
+        let mut low = vdupq_n_s32(0);
+        let mut high = low;
+        for c in 0..N {
+            let values = &buf[c * 32 + r0..][..8];
+            // SAFETY: complete eight-element checked slice and NEON enabled.
+            let row = unsafe { vld1q_s16(values.as_ptr()) };
+            input[c] = Column(row);
+            low = vaddq_s32(low, vabsq_s32(vmovl_s16(vget_low_s16(row))));
+            high = vaddq_s32(high, vabsq_s32(vmovl_s16(vget_high_s16(row))));
+        }
+        if std::cmp::max(vmaxvq_s32(low), vmaxvq_s32(high)) <= NARROW_ROW_L1_LIMIT {
+            narrow_batches += 1;
+            if N == 32 {
+                dct::fdct32(
+                    input[..32].try_into().unwrap(),
+                    (&mut output[..32]).try_into().unwrap(),
+                    cospi(12),
+                    12,
+                );
+            } else {
+                dct::fdct64_low32(&input, &mut output, cospi(10), 10);
+            }
+            for (k, value) in output[..32].iter().enumerate() {
+                let row = if N == 64 {
+                    vrshrq_n_s16::<2>(value.0)
+                } else {
+                    value.0
+                };
+                let dest = &mut out[k * 32 + r0..][..8];
+                // SAFETY: both four-lane stores stay in the checked output row.
+                unsafe {
+                    vst1q_s32(dest.as_mut_ptr(), vmovl_s16(vget_low_s16(row)));
+                    vst1q_s32(dest.as_mut_ptr().add(4), vmovl_s16(vget_high_s16(row)));
+                }
+            }
+        } else {
+            let mut x = [<I32x4 as I32Lanes>::splat(0); 64];
+            let mut y = x;
+            for first in [r0, r0 + 4] {
+                for c in 0..N {
+                    x[c] = I32x4::load_i16(&buf[c * 32 + first..]);
+                }
+                if N == 32 {
+                    dct::fdct32(
+                        x[..32].try_into().unwrap(),
+                        (&mut y[..32]).try_into().unwrap(),
+                        cospi(12),
+                        12,
+                    );
+                } else {
+                    dct::fdct64_low32(&x, &mut y, cospi(10), 10);
+                }
+                for (k, value) in y[..32].iter().enumerate() {
+                    let value = if N == 64 {
+                        value.round_shift(2)
+                    } else {
+                        *value
+                    };
+                    value.store(&mut out[k * 32 + first..]);
+                }
+            }
+        }
+    }
+    narrow_batches
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_narrow_rows_match_full_scalar_and_cover_fallback() {
+        for n in [32, 64] {
+            for extra in [0, 5] {
+                let stride = n + extra;
+                for pattern in 0..7 {
+                    let mut residual = vec![0i16; (n - 1) * stride + n + 1];
+                    for r in 0..n {
+                        for c in 0..n {
+                            residual[1 + r * stride + c] = match pattern {
+                                0 => 255,
+                                1 => -255,
+                                2 => {
+                                    if (r + c) % 2 == 0 {
+                                        255
+                                    } else {
+                                        -255
+                                    }
+                                }
+                                3 => ((r * 73 + c * 101) % 511) as i16 - 255,
+                                4 => ((r * 7 + c * 3) % 5) as i16 - 2,
+                                5 => {
+                                    if r < n / 2 {
+                                        255
+                                    } else {
+                                        -255
+                                    }
+                                }
+                                _ => {
+                                    if c < n / 2 {
+                                        255
+                                    } else {
+                                        -255
+                                    }
+                                }
+                            };
+                        }
+                    }
+                    let mut expected = [0; 1024];
+                    let mut actual = [0; 1024];
+                    // SAFETY: NEON is always present, windows are complete and residuals8-bit.
+                    let batches = unsafe {
+                        if n == 32 {
+                            generic::forward_32::<i32>(&residual[1..], stride, &mut expected);
+                            forward_narrow_rows::<32>(&residual[1..], stride, &mut actual)
+                        } else {
+                            generic::forward_64::<i32>(&residual[1..], stride, &mut expected);
+                            forward_narrow_rows::<64>(&residual[1..], stride, &mut actual)
+                        }
+                    };
+                    assert_eq!(actual, expected, "N{n} extra{extra} pattern{pattern}");
+                    let dsp = crate::Dsp::with_isa(crate::Isa::Neon).unwrap();
+                    let mut dispatched = [0; 1024];
+                    if n == 32 {
+                        dsp.av1_forward_dct(
+                            crate::DctSize::N32,
+                            &residual[1..],
+                            stride,
+                            &mut dispatched,
+                        );
+                    } else {
+                        dsp.av1_forward_dct_64(&residual[1..], stride, &mut dispatched);
+                    }
+                    assert_eq!(
+                        dispatched, actual,
+                        "production dispatch equals measured91 narrow-helper oracle"
+                    );
+                    if pattern == 0 {
+                        assert!(batches < 4, "dense DC must exercise wide fallback");
+                    }
+                    if pattern == 4 {
+                        assert_eq!(batches, 4, "low energy exercises every narrow row batch");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bounded native kernel timing"]
+    fn guarded_narrow_rows_native_screen() {
+        for n in [32, 64] {
+            for amplitude in [4, 32, 255, 0] {
+                let residual: Vec<i16> = (0..n * n)
+                    .map(|i| {
+                        if amplitude == 0 {
+                            255
+                        } else {
+                            ((i * 73 + i / 17) % (2 * amplitude + 1)) as i16 - amplitude as i16
+                        }
+                    })
+                    .collect();
+                let mut out = [0; 1024];
+                for round in 0..3 {
+                    for narrow in if round % 2 == 0 {
+                        [false, true]
+                    } else {
+                        [true, false]
+                    } {
+                        let start = std::time::Instant::now();
+                        let mut hits = 0;
+                        for _ in 0..2000 {
+                            // SAFETY: NEON present and complete8-bit residual/output windows.
+                            unsafe {
+                                let input = std::hint::black_box(&residual);
+                                if narrow {
+                                    hits += if n == 32 {
+                                        forward_narrow_rows::<32>(input, n, &mut out)
+                                    } else {
+                                        forward_narrow_rows::<64>(input, n, &mut out)
+                                    };
+                                } else if n == 32 {
+                                    forward_32_wide_reference(input, n, &mut out);
+                                } else {
+                                    forward_64_wide_reference(input, n, &mut out);
+                                }
+                            }
+                            std::hint::black_box(&out);
+                        }
+                        println!(
+                            "NARROW_ROW N{n} amplitude{amplitude} round{round} enabled{narrow} ns{} batches{hits}",
+                            start.elapsed().as_nanos()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lowbd_columns_match_scalar_on_extremes_and_unaligned_strides() {

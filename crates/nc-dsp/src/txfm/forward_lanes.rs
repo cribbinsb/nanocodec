@@ -5,6 +5,11 @@
 
 use crate::simd::I32Lanes;
 
+/// Integer-overflow safety envelope for the guarded AV1 row graph, not an
+/// RD control. The outward-rounded interval test below checks every stage.
+#[cfg(any(target_arch = "aarch64", test))]
+pub(super) const NARROW_ROW_L1_LIMIT: i32 = 32000;
+
 pub(crate) trait ForwardLanes: Copy {
     fn splat(value: i32) -> Self;
     fn add(self, other: Self) -> Self;
@@ -208,5 +213,126 @@ mod tests {
                 assert_eq!(wide, narrow.map(|v| i32::from(v.0)), "n={n}, case={case}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod row_range_probe {
+    use super::ForwardLanes;
+    use crate::txfm::{cospi, dct};
+
+    const SCALE: i128 = 1 << 40;
+    #[derive(Clone, Copy)]
+    struct Gain {
+        lo: [i128; 64],
+        hi: [i128; 64],
+        error: i128,
+        limit: i128,
+    }
+    impl Gain {
+        fn record(mut self) -> Self {
+            let gain = self
+                .lo
+                .iter()
+                .zip(self.hi)
+                .map(|(&lo, hi)| lo.abs().max(hi.abs()))
+                .max()
+                .unwrap();
+            if gain > 0 {
+                self.limit = self.limit.min((32767 * SCALE - self.error) / gain);
+            }
+            self
+        }
+        fn combine(a: Self, aw: i128, b: Self, bw: i128, bit: u32) -> Self {
+            let divisor = 1i128 << bit;
+            let endpoint = |i: usize, upper: bool| {
+                let weighted = |v: Self, w: i128| {
+                    if (w >= 0) == upper {
+                        v.hi[i] * w
+                    } else {
+                        v.lo[i] * w
+                    }
+                };
+                let numerator = weighted(a, aw) + weighted(b, bw);
+                if upper {
+                    -(-numerator).div_euclid(divisor)
+                } else {
+                    numerator.div_euclid(divisor)
+                }
+            };
+            let error = a.error * aw.abs() + b.error * bw.abs();
+            Self {
+                lo: core::array::from_fn(|i| endpoint(i, false)),
+                hi: core::array::from_fn(|i| endpoint(i, true)),
+                error: -(-error).div_euclid(divisor) + if bit > 0 { SCALE / 2 } else { 0 },
+                limit: a.limit.min(b.limit),
+            }
+            .record()
+        }
+    }
+    impl ForwardLanes for Gain {
+        fn splat(v: i32) -> Self {
+            assert_eq!(v, 0);
+            Self {
+                lo: [0; 64],
+                hi: [0; 64],
+                error: 0,
+                limit: 32767,
+            }
+        }
+        fn add(self, rhs: Self) -> Self {
+            Self::combine(self, 1, rhs, 1, 0)
+        }
+        fn sub(self, rhs: Self) -> Self {
+            Self::combine(self, 1, rhs, -1, 0)
+        }
+        fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+            let preadd_limit = if (w0 == w1 || w0 == -w1) && w0.abs() < (1 << bit) {
+                Self::combine(a, 1, b, if w0 == w1 { 1 } else { -1 }, 0).limit
+            } else {
+                32767
+            };
+            let mut result = Self::combine(a, i128::from(w0), b, i128::from(w1), bit);
+            result.limit = result.limit.min(preadd_limit);
+            result
+        }
+    }
+    // The coefficient-envelope scalar deliberately expands each lane; its
+    // dedicated16MiB thread stack also covers generated graph temporaries.
+    #[test]
+    #[allow(clippy::large_stack_arrays)]
+    fn row_graphs_fit_i16_for_l1_at_most_32000() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                for n in [32, 64] {
+                    let input: [Gain; 64] = core::array::from_fn(|i| {
+                        let mut v = Gain::splat(0);
+                        v.lo[i] = SCALE;
+                        v.hi[i] = SCALE;
+                        v
+                    });
+                    let mut output = [Gain::splat(0); 64];
+                    if n == 32 {
+                        dct::fdct32(
+                            input[..32].try_into().unwrap(),
+                            (&mut output[..32]).try_into().unwrap(),
+                            cospi(12),
+                            12,
+                        );
+                    } else {
+                        dct::fdct64_low32(&input, &mut output, cospi(10), 10);
+                    }
+                    let limit = output[..32].iter().map(|v| v.limit).min().unwrap();
+                    println!("ROW_L1_LIMIT N{n} {limit}");
+                    assert!(
+                        limit >= i128::from(super::NARROW_ROW_L1_LIMIT),
+                        "every butterfly and equal-weight pre-add must fit"
+                    );
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
