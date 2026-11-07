@@ -93,6 +93,9 @@ struct CurrentBlock {
     x: usize,
     y: usize,
     stack: MvStack,
+    /// Candidate-independent inter syntax cost, before any block CDF updates.
+    /// Caching saves 0.22% P instructions on two legal TRAIN points, exact streams.
+    inter_base_bits: f32,
 }
 
 /// The AV1 backend.
@@ -294,17 +297,20 @@ impl CodecBackend for Av1Backend {
                     + cdfs.uv_mode[uv_mode_alphabet(block).0][DC_PRED].bits(UV_DC_PRED)
             }
             PredictionMode::Inter(mv) => {
-                let stack = self
+                let (stack, base_bits) = self
                     .current
                     .filter(|c| (c.x, c.y) == (block.x, block.y))
                     .map_or_else(
-                        || find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size),
-                        |c| c.stack,
+                        || {
+                            (
+                                find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size),
+                                self.cdfs.intra_inter[intra_inter].bits(1)
+                                    + ref_frame_bits(&self.cdfs, above, left),
+                            )
+                        },
+                        |c| (c.stack, c.inter_base_bits),
                     );
-                let mv = to_av1_mv(mv);
-                self.cdfs.intra_inter[intra_inter].bits(1)
-                    + ref_frame_bits(&self.cdfs, above, left)
-                    + inter_mode_bits(&self.cdfs, &stack, mv)
+                base_bits + inter_mode_bits(&self.cdfs, &stack, to_av1_mv(mv))
             }
         }
     }
@@ -673,10 +679,14 @@ impl Av1Backend {
             return c.stack;
         }
         let stack = find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size);
+        let (above, left) = self.neighbours(block);
+        let inter_base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
+            + ref_frame_bits(&self.cdfs, above, left);
         self.current = Some(CurrentBlock {
             x: block.x,
             y: block.y,
             stack,
+            inter_base_bits,
         });
         stack
     }
