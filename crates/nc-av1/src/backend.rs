@@ -957,15 +957,16 @@ impl Av1Backend {
             && matches!(prediction, Prediction::Inter { mv, .. }
                 if mv.row.abs() <= max_mv && mv.col.abs() <= max_mv);
         // Full SSE preserves mean residual energy; variance is unsafe here.
+        let mut pre_tx_sse = None;
         let pre_tx_skip = plane == PlaneIndex::Y
             && self.params.pre_tx_skip > 0.0
             && self.params.pre_tx_skip_score > 0.0
             && match prediction {
-                Prediction::Inter { mv, .. } => self.skip_luma_before_transform(
-                    block,
-                    *mv,
-                    self.dsp.variance(size, &src, &dst.as_view()).sse,
-                ),
+                Prediction::Inter { mv, .. } => {
+                    let sse = self.dsp.variance(size, &src, &dst.as_view()).sse;
+                    pre_tx_sse = Some(sse);
+                    self.skip_luma_before_transform(block, *mv, sse)
+                }
                 _ => false,
             };
         let scratch = &mut self.scratch;
@@ -1015,8 +1016,11 @@ impl Av1Backend {
         // Quantisation does not change the prediction. Delay its SSE until
         // we know this is a coded inter-luma residual whose RD decision uses
         // it; chroma, key frames and larger vectors never consume these stats.
-        let sse_predicted =
-            needs_distortion.then(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
+        // The pre-transform gate already measured this exact prediction.
+        // Forward transform and quantisation only modify coefficient scratch.
+        let sse_predicted = needs_distortion.then(|| {
+            pre_tx_sse.unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
+        });
         let dequant = &mut scratch.dequant[..coded_area];
         if eob == 1 {
             // Every AC level is zero; the inverse is a constant residual.
