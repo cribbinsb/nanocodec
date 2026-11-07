@@ -120,6 +120,35 @@ reusing12 matching curves. HEVC seed .01 compact natural means -0.185% PSNR /
 -0.191% V1, static noise unchanged; .05 +0.918% / -0.087%, tiny noise loss.
 Selective HEVC TU measurements remain the next larger-speed experiment.
 
+### Latest completed studies and active follow-up
+
+- Pre-TX70 full21 TRAIN finished: natural +2.659% PSNR / -0.194% V1 BD-rate;
+  worst V1 class +0.533%. All six noise curves cover fixed200/400 targets;
+  worst noise PSNR -0.06636 dB, V1 -0.26997 points. Strict PSNR-class and
+  no-noise-loss guards do not pass; user-authorized speed/perceptual tradeoff
+  is retained. Fixed candidate is in `presets/candidates/av1-pretx-fast.toml`.
+  Motion agent starts unchanged70 on12 supported held-out VAL clips with fresh
+  300-frame full-frame V1 baselines; no VAL threshold tuning.
+- Walk+seed .05 full21 TRAIN finished42 curves: natural +0.7802% PSNR /
+  -0.1656% V1; worst fixed noise -0.04981 dB / -1.04120 V1 points. Native
+  CPU -1.4308% bodycam / -0.1729% crowd. Small standalone benefit; do not
+  prioritize its VAL over pre-TX70. Retain for joint interaction measurement.
+- HEVC seed .01 native complete: CPU -0.4757% / -0.5577%; evidence
+  `native-hevc-seed001-timing.json`. Native controller1136914 completed;
+  HEVC agent now owns selective TU .5/1 native queue.
+- Combined proxy+walk+seed .05, with/without pre-TX70: host gates passed,
+  ARM/WASM strict workspace lint passed after private330307e moves a NEON
+  function before its test module. Frozen x86 binary e04ec remains unchanged.
+  Cdef agent completed78 full-stream component parity pairs and starts12 new
+  compact full-frame V1 curves (session19253). Source/artifact manifests remain
+  `joint-rd-seed-manifest.json` and `joint-rd-seed-pretx-manifest.json`.
+- Root measures same-binary component/joint instruction costs in
+  `av1-joint-rd-seed-cost/`, session1078, two workers. Original launcher named
+  queue.py shadowed Python's stdlib queue and spawned448 recursive owned
+  children before measurements; all were stopped, launcher renamed, and the
+  corrected run has one controller. `launcher-fix.json` records the incident;
+  no native timing or quality result was taken from that failed launch.
+
 ## Accepted results
 
 - New ARM dot-product MC: **0.79% bodycam /0.44% crowd less AV1 CPU**
