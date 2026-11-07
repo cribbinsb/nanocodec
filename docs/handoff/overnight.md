@@ -6,7 +6,7 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 04:13 UTC
+## Current state at 2026-11-07 04:28 UTC
 
 - Continuous autonomous optimization remains active. Quality defaults unchanged;
   TEST sealed. Main mirror last7dc2a0f; primary branch now includes Python
@@ -70,6 +70,43 @@ and read-tree; experiments remain in isolated worktrees. Logs and scripts:
   Pinned-libaom table regeneration matches exactly. Merge selected speed
   commit into this branch after landing; then build/check. Original prototype
   worktree and frozen manifests remain intact.
+
+### Native completed; selected host validation running (04:28 UTC)
+
+Native-resume session57233 finished successfully. Cumulative results compare
+starting2e1d875 to selected plain diff13d94780, not just the last speed batch.
+All6 pairs/60 timed streams are exact before/after; preflight reconstruction
+also exact against both standard decoders. Core3, fixed1.728GHz,5 alternating
+runs,300frames. Actual payload cap enforced; no TEST input.
+
+| Codec / clip | QP | kbps | CPU ms/frame before → after | Change |
+|---|---:|---:|---:|---:|
+| H264 bodycam |26|381.8|8.4312 →8.2525|−2.120%|
+| H264 crowd |39|845.4|12.5616 →12.3420|−1.748%|
+| HEVC bodycam |26|398.9|27.5492 →27.1461|−1.463%|
+| HEVC crowd |40|857.2|26.8456 →26.2245|−2.314%|
+| AV1 bodycam |87|401.9|24.1503 →23.0241|−4.663%|
+| AV1 crowd |190|932.4|27.1185 →24.8723|−8.283%|
+
+CPU geomean changes H264−1.934%, HEVC−1.889%, AV1−6.491%. Full samples,
+source/binary hashes and protocol in native-free-final.json; concise summary
+native-final-summary.json. Native build/workspace/neon logs copied locally.
+Post-native session50335 now runs plain host validation, logplain-validation.log
+(currently default parity). It will then build/run full WASM CLI smoke and
+write native-selected-ready.json. Only then commit frozen plain source and
+cherry to primary. Keep candidate source manifests/binaries unchanged.
+
+Primary now has34 Python tests, official sublinear noise rate scaling and
+study metadata for noise guards. Header diagnostic follow-up committed22cc339:
+actual saved P headers112 bits vsSVT120–152; investigate symbol accounting
+rather than speculative header rewrite. Read-only traces/JSON preserved.
+Prepared AV1 plan av1-train-study-plan.json:100trials,15natural+6noise TRAIN,
+13 engineering priors, fixed seed and selection policy before results. Select
+by measured key/P costs amortised at GOP300 (also report GOP60), since CfL
+adds key work; natural BD/class and clean-noise guards all required. This
+plan is not launched until CfL/default/cross/decoder validation passes.
+validate-cfl.py and cfl-smoke.py prepared, not launched. Latest CfL worktree
+97bb237; source formatted/parse checked only, pinned tables regenerate exactly.
 
 ## Validated so far
 

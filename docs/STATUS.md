@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~04:13)
+# Status (updated 2026-11-07 ~04:28)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -14,13 +14,21 @@ any preset. Its quality numbers, and older broad fastbd screens, must be
 remeasured in the legal rate domain before use. Historical fixed-QP CPU
 probes remain labelled as such; new cost QPs come from legal curves.
 
-Current log: `docs/handoff/overnight.md`. Validated byte-identical H.264
-optimizations reduce the two-TRAIN-clip cost from **64.24M to 62.17M
-instructions per P frame (−3.2%)**. SIMD SAD batching also improves AV1
-and HEVC speed, with all ISA checks and decoder conformance passing.
-Removing discarded rate pricing then reduces AV1 **115.67M → 109.65M
-(−5.2%)**, HEVC **133.87M → 132.17M (−1.3%)**, with identical streams.
-These are host instruction probes; updated Jetson wall times are pending.
+Current log: `docs/handoff/overnight.md`. Cumulative native Jetson results
+versus the starting2e1d875 baseline now show CPU-time geomean reductions of
+**1.93% H.264, 1.89% HEVC, 6.49% AV1**, over bodycam_airport and
+crowd_mot17_09. Five alternating paired runs,300frames, one pinned core,
+fixed1.728GHz, legal actual bitrates; every output decoder/recon gated and
+all before/after streams byte identical. These are same-stream speed gains,
+not new compression gains or fresh speed comparisons against external anchors.
+
+The selected new batch omits an extra NEWMV bound: that bound saves host
+instructions but slows native AV1 by0.33%, so was rejected. The simpler batch
+reduces host P instructions by5.80% AV1/2.31% HEVC/H264 unchanged beyond
+previous accepted changes, at calibrated legal cost QPs. Its full selected
+host/cross/WASM/decoder checks are running before landing; native workspace
+tests and NEON checks pass. Artifacts: work/overnight/native-final-summary.json,
+native-free-final.json and combined-cost.json under the data root.
 
 Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
 7%/5% more P-frame instructions. It remains an optional candidate preset;
@@ -31,12 +39,11 @@ TRAIN search v2 has completed100 valid trials on a frozen binary and capped
 QPs. Full VAL confirms natural-clip gains for all three selections (balanced:
 −14.5% PSNR / −12.6% VMAF-NEG), but each fails the predeclared clean-noise
 guard. They remain experimental candidate files; no preset is promoted.
-Combined byte-identical speed candidates have passed full host/cross-ISA
-checks; native Jetson selected the simpler variant; final baseline timings and its
-full host validation are pending before landing. Host
-instruction probes show AV1 −5.8%, HEVC −2.3%, H264 unchanged at legal
-cost QPs. The tuner now supports clean-reference TRAIN noise constraints;
-34 Python tests pass. See the handoff for running-job provenance.
+The tuner now supports clean-reference TRAIN noise constraints;34 Python
+tests pass. The larger AV1 "header/unaccounted" inspection residual is not
+a demonstrated header-size problem: saved-stream trace inspection finds
+112-bit P headers vs SVT120–152. CfL/quantization prototype validation and
+TRAIN-only joint search are next; see the handoff for job provenance.
 TEST remains sealed.
 
 ## Decisions so far
