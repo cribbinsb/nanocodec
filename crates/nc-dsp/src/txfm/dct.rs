@@ -535,9 +535,31 @@ pub(crate) fn fdct32<V: super::forward_lanes::ForwardLanes>(
     output[31] = step[31];
 }
 
-/// libaom `av1_fdct64` on every lane (GENERATED; see module docs).
+/// Full 64-point graph retained as the scalar/reference implementation.
 #[inline(always)]
 pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
+    input: &[V; 64],
+    output: &mut [V; 64],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    fdct64_impl::<V, false>(input, output, cospi, cos_bit);
+}
+
+/// Exact low32 outputs; entries32..63 are scratch and must not be consumed.
+#[inline(always)]
+pub(crate) fn fdct64_low32<V: super::forward_lanes::ForwardLanes>(
+    input: &[V; 64],
+    output: &mut [V; 64],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+) {
+    fdct64_impl::<V, true>(input, output, cospi, cos_bit);
+}
+
+/// libaom `av1_fdct64` on every lane (GENERATED; see module docs).
+#[inline(always)]
+fn fdct64_impl<V: super::forward_lanes::ForwardLanes, const LOW32: bool>(
     input: &[V; 64],
     output: &mut [V; 64],
     cospi: &[i32; 64],
@@ -872,9 +894,13 @@ pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     output[63] = step[63].add(step[56]);
     // stage 6
     step[0] = V::half_btf(cospi[32], output[0], cospi[32], output[1], cos_bit);
-    step[1] = V::half_btf(-cospi[32], output[1], cospi[32], output[0], cos_bit);
+    if !LOW32 {
+        step[1] = V::half_btf(-cospi[32], output[1], cospi[32], output[0], cos_bit);
+    }
     step[2] = V::half_btf(cospi[48], output[2], cospi[16], output[3], cos_bit);
-    step[3] = V::half_btf(cospi[48], output[3], -cospi[16], output[2], cos_bit);
+    if !LOW32 {
+        step[3] = V::half_btf(cospi[48], output[3], -cospi[16], output[2], cos_bit);
+    }
     step[4] = output[4].add(output[5]);
     step[5] = output[4].sub(output[5]);
     step[6] = output[7].sub(output[6]);
@@ -937,13 +963,21 @@ pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     step[63] = output[63];
     // stage 7
     output[0] = step[0];
-    output[1] = step[1];
+    if !LOW32 {
+        output[1] = step[1];
+    }
     output[2] = step[2];
-    output[3] = step[3];
+    if !LOW32 {
+        output[3] = step[3];
+    }
     output[4] = V::half_btf(cospi[56], step[4], cospi[8], step[7], cos_bit);
-    output[5] = V::half_btf(cospi[24], step[5], cospi[40], step[6], cos_bit);
+    if !LOW32 {
+        output[5] = V::half_btf(cospi[24], step[5], cospi[40], step[6], cos_bit);
+    }
     output[6] = V::half_btf(cospi[24], step[6], -cospi[40], step[5], cos_bit);
-    output[7] = V::half_btf(cospi[56], step[7], -cospi[8], step[4], cos_bit);
+    if !LOW32 {
+        output[7] = V::half_btf(cospi[56], step[7], -cospi[8], step[4], cos_bit);
+    }
     output[8] = step[8].add(step[9]);
     output[9] = step[8].sub(step[9]);
     output[10] = step[11].sub(step[10]);
@@ -1002,21 +1036,37 @@ pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     output[63] = step[63].add(step[60]);
     // stage 8
     step[0] = output[0];
-    step[1] = output[1];
+    if !LOW32 {
+        step[1] = output[1];
+    }
     step[2] = output[2];
-    step[3] = output[3];
+    if !LOW32 {
+        step[3] = output[3];
+    }
     step[4] = output[4];
-    step[5] = output[5];
+    if !LOW32 {
+        step[5] = output[5];
+    }
     step[6] = output[6];
-    step[7] = output[7];
+    if !LOW32 {
+        step[7] = output[7];
+    }
     step[8] = V::half_btf(cospi[60], output[8], cospi[4], output[15], cos_bit);
-    step[9] = V::half_btf(cospi[28], output[9], cospi[36], output[14], cos_bit);
+    if !LOW32 {
+        step[9] = V::half_btf(cospi[28], output[9], cospi[36], output[14], cos_bit);
+    }
     step[10] = V::half_btf(cospi[44], output[10], cospi[20], output[13], cos_bit);
-    step[11] = V::half_btf(cospi[12], output[11], cospi[52], output[12], cos_bit);
+    if !LOW32 {
+        step[11] = V::half_btf(cospi[12], output[11], cospi[52], output[12], cos_bit);
+    }
     step[12] = V::half_btf(cospi[12], output[12], -cospi[52], output[11], cos_bit);
-    step[13] = V::half_btf(cospi[44], output[13], -cospi[20], output[10], cos_bit);
+    if !LOW32 {
+        step[13] = V::half_btf(cospi[44], output[13], -cospi[20], output[10], cos_bit);
+    }
     step[14] = V::half_btf(cospi[28], output[14], -cospi[36], output[9], cos_bit);
-    step[15] = V::half_btf(cospi[60], output[15], -cospi[4], output[8], cos_bit);
+    if !LOW32 {
+        step[15] = V::half_btf(cospi[60], output[15], -cospi[4], output[8], cos_bit);
+    }
     step[16] = output[16].add(output[17]);
     step[17] = output[16].sub(output[17]);
     step[18] = output[19].sub(output[18]);
@@ -1067,37 +1117,69 @@ pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     step[63] = output[63];
     // stage 9
     output[0] = step[0];
-    output[1] = step[1];
+    if !LOW32 {
+        output[1] = step[1];
+    }
     output[2] = step[2];
-    output[3] = step[3];
+    if !LOW32 {
+        output[3] = step[3];
+    }
     output[4] = step[4];
-    output[5] = step[5];
+    if !LOW32 {
+        output[5] = step[5];
+    }
     output[6] = step[6];
-    output[7] = step[7];
+    if !LOW32 {
+        output[7] = step[7];
+    }
     output[8] = step[8];
-    output[9] = step[9];
+    if !LOW32 {
+        output[9] = step[9];
+    }
     output[10] = step[10];
-    output[11] = step[11];
+    if !LOW32 {
+        output[11] = step[11];
+    }
     output[12] = step[12];
-    output[13] = step[13];
+    if !LOW32 {
+        output[13] = step[13];
+    }
     output[14] = step[14];
-    output[15] = step[15];
+    if !LOW32 {
+        output[15] = step[15];
+    }
     output[16] = V::half_btf(cospi[62], step[16], cospi[2], step[31], cos_bit);
-    output[17] = V::half_btf(cospi[30], step[17], cospi[34], step[30], cos_bit);
+    if !LOW32 {
+        output[17] = V::half_btf(cospi[30], step[17], cospi[34], step[30], cos_bit);
+    }
     output[18] = V::half_btf(cospi[46], step[18], cospi[18], step[29], cos_bit);
-    output[19] = V::half_btf(cospi[14], step[19], cospi[50], step[28], cos_bit);
+    if !LOW32 {
+        output[19] = V::half_btf(cospi[14], step[19], cospi[50], step[28], cos_bit);
+    }
     output[20] = V::half_btf(cospi[54], step[20], cospi[10], step[27], cos_bit);
-    output[21] = V::half_btf(cospi[22], step[21], cospi[42], step[26], cos_bit);
+    if !LOW32 {
+        output[21] = V::half_btf(cospi[22], step[21], cospi[42], step[26], cos_bit);
+    }
     output[22] = V::half_btf(cospi[38], step[22], cospi[26], step[25], cos_bit);
-    output[23] = V::half_btf(cospi[6], step[23], cospi[58], step[24], cos_bit);
+    if !LOW32 {
+        output[23] = V::half_btf(cospi[6], step[23], cospi[58], step[24], cos_bit);
+    }
     output[24] = V::half_btf(cospi[6], step[24], -cospi[58], step[23], cos_bit);
-    output[25] = V::half_btf(cospi[38], step[25], -cospi[26], step[22], cos_bit);
+    if !LOW32 {
+        output[25] = V::half_btf(cospi[38], step[25], -cospi[26], step[22], cos_bit);
+    }
     output[26] = V::half_btf(cospi[22], step[26], -cospi[42], step[21], cos_bit);
-    output[27] = V::half_btf(cospi[54], step[27], -cospi[10], step[20], cos_bit);
+    if !LOW32 {
+        output[27] = V::half_btf(cospi[54], step[27], -cospi[10], step[20], cos_bit);
+    }
     output[28] = V::half_btf(cospi[14], step[28], -cospi[50], step[19], cos_bit);
-    output[29] = V::half_btf(cospi[46], step[29], -cospi[18], step[18], cos_bit);
+    if !LOW32 {
+        output[29] = V::half_btf(cospi[46], step[29], -cospi[18], step[18], cos_bit);
+    }
     output[30] = V::half_btf(cospi[30], step[30], -cospi[34], step[17], cos_bit);
-    output[31] = V::half_btf(cospi[62], step[31], -cospi[2], step[16], cos_bit);
+    if !LOW32 {
+        output[31] = V::half_btf(cospi[62], step[31], -cospi[2], step[16], cos_bit);
+    }
     output[32] = step[32].add(step[33]);
     output[33] = step[32].sub(step[33]);
     output[34] = step[35].sub(step[34]);
@@ -1132,69 +1214,133 @@ pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     output[63] = step[63].add(step[62]);
     // stage 10
     step[0] = output[0];
-    step[1] = output[1];
+    if !LOW32 {
+        step[1] = output[1];
+    }
     step[2] = output[2];
-    step[3] = output[3];
+    if !LOW32 {
+        step[3] = output[3];
+    }
     step[4] = output[4];
-    step[5] = output[5];
+    if !LOW32 {
+        step[5] = output[5];
+    }
     step[6] = output[6];
-    step[7] = output[7];
+    if !LOW32 {
+        step[7] = output[7];
+    }
     step[8] = output[8];
-    step[9] = output[9];
+    if !LOW32 {
+        step[9] = output[9];
+    }
     step[10] = output[10];
-    step[11] = output[11];
+    if !LOW32 {
+        step[11] = output[11];
+    }
     step[12] = output[12];
-    step[13] = output[13];
+    if !LOW32 {
+        step[13] = output[13];
+    }
     step[14] = output[14];
-    step[15] = output[15];
+    if !LOW32 {
+        step[15] = output[15];
+    }
     step[16] = output[16];
-    step[17] = output[17];
+    if !LOW32 {
+        step[17] = output[17];
+    }
     step[18] = output[18];
-    step[19] = output[19];
+    if !LOW32 {
+        step[19] = output[19];
+    }
     step[20] = output[20];
-    step[21] = output[21];
+    if !LOW32 {
+        step[21] = output[21];
+    }
     step[22] = output[22];
-    step[23] = output[23];
+    if !LOW32 {
+        step[23] = output[23];
+    }
     step[24] = output[24];
-    step[25] = output[25];
+    if !LOW32 {
+        step[25] = output[25];
+    }
     step[26] = output[26];
-    step[27] = output[27];
+    if !LOW32 {
+        step[27] = output[27];
+    }
     step[28] = output[28];
-    step[29] = output[29];
+    if !LOW32 {
+        step[29] = output[29];
+    }
     step[30] = output[30];
-    step[31] = output[31];
+    if !LOW32 {
+        step[31] = output[31];
+    }
     step[32] = V::half_btf(cospi[63], output[32], cospi[1], output[63], cos_bit);
-    step[33] = V::half_btf(cospi[31], output[33], cospi[33], output[62], cos_bit);
+    if !LOW32 {
+        step[33] = V::half_btf(cospi[31], output[33], cospi[33], output[62], cos_bit);
+    }
     step[34] = V::half_btf(cospi[47], output[34], cospi[17], output[61], cos_bit);
-    step[35] = V::half_btf(cospi[15], output[35], cospi[49], output[60], cos_bit);
+    if !LOW32 {
+        step[35] = V::half_btf(cospi[15], output[35], cospi[49], output[60], cos_bit);
+    }
     step[36] = V::half_btf(cospi[55], output[36], cospi[9], output[59], cos_bit);
-    step[37] = V::half_btf(cospi[23], output[37], cospi[41], output[58], cos_bit);
+    if !LOW32 {
+        step[37] = V::half_btf(cospi[23], output[37], cospi[41], output[58], cos_bit);
+    }
     step[38] = V::half_btf(cospi[39], output[38], cospi[25], output[57], cos_bit);
-    step[39] = V::half_btf(cospi[7], output[39], cospi[57], output[56], cos_bit);
+    if !LOW32 {
+        step[39] = V::half_btf(cospi[7], output[39], cospi[57], output[56], cos_bit);
+    }
     step[40] = V::half_btf(cospi[59], output[40], cospi[5], output[55], cos_bit);
-    step[41] = V::half_btf(cospi[27], output[41], cospi[37], output[54], cos_bit);
+    if !LOW32 {
+        step[41] = V::half_btf(cospi[27], output[41], cospi[37], output[54], cos_bit);
+    }
     step[42] = V::half_btf(cospi[43], output[42], cospi[21], output[53], cos_bit);
-    step[43] = V::half_btf(cospi[11], output[43], cospi[53], output[52], cos_bit);
+    if !LOW32 {
+        step[43] = V::half_btf(cospi[11], output[43], cospi[53], output[52], cos_bit);
+    }
     step[44] = V::half_btf(cospi[51], output[44], cospi[13], output[51], cos_bit);
-    step[45] = V::half_btf(cospi[19], output[45], cospi[45], output[50], cos_bit);
+    if !LOW32 {
+        step[45] = V::half_btf(cospi[19], output[45], cospi[45], output[50], cos_bit);
+    }
     step[46] = V::half_btf(cospi[35], output[46], cospi[29], output[49], cos_bit);
-    step[47] = V::half_btf(cospi[3], output[47], cospi[61], output[48], cos_bit);
+    if !LOW32 {
+        step[47] = V::half_btf(cospi[3], output[47], cospi[61], output[48], cos_bit);
+    }
     step[48] = V::half_btf(cospi[3], output[48], -cospi[61], output[47], cos_bit);
-    step[49] = V::half_btf(cospi[35], output[49], -cospi[29], output[46], cos_bit);
+    if !LOW32 {
+        step[49] = V::half_btf(cospi[35], output[49], -cospi[29], output[46], cos_bit);
+    }
     step[50] = V::half_btf(cospi[19], output[50], -cospi[45], output[45], cos_bit);
-    step[51] = V::half_btf(cospi[51], output[51], -cospi[13], output[44], cos_bit);
+    if !LOW32 {
+        step[51] = V::half_btf(cospi[51], output[51], -cospi[13], output[44], cos_bit);
+    }
     step[52] = V::half_btf(cospi[11], output[52], -cospi[53], output[43], cos_bit);
-    step[53] = V::half_btf(cospi[43], output[53], -cospi[21], output[42], cos_bit);
+    if !LOW32 {
+        step[53] = V::half_btf(cospi[43], output[53], -cospi[21], output[42], cos_bit);
+    }
     step[54] = V::half_btf(cospi[27], output[54], -cospi[37], output[41], cos_bit);
-    step[55] = V::half_btf(cospi[59], output[55], -cospi[5], output[40], cos_bit);
+    if !LOW32 {
+        step[55] = V::half_btf(cospi[59], output[55], -cospi[5], output[40], cos_bit);
+    }
     step[56] = V::half_btf(cospi[7], output[56], -cospi[57], output[39], cos_bit);
-    step[57] = V::half_btf(cospi[39], output[57], -cospi[25], output[38], cos_bit);
+    if !LOW32 {
+        step[57] = V::half_btf(cospi[39], output[57], -cospi[25], output[38], cos_bit);
+    }
     step[58] = V::half_btf(cospi[23], output[58], -cospi[41], output[37], cos_bit);
-    step[59] = V::half_btf(cospi[55], output[59], -cospi[9], output[36], cos_bit);
+    if !LOW32 {
+        step[59] = V::half_btf(cospi[55], output[59], -cospi[9], output[36], cos_bit);
+    }
     step[60] = V::half_btf(cospi[15], output[60], -cospi[49], output[35], cos_bit);
-    step[61] = V::half_btf(cospi[47], output[61], -cospi[17], output[34], cos_bit);
+    if !LOW32 {
+        step[61] = V::half_btf(cospi[47], output[61], -cospi[17], output[34], cos_bit);
+    }
     step[62] = V::half_btf(cospi[31], output[62], -cospi[33], output[33], cos_bit);
-    step[63] = V::half_btf(cospi[63], output[63], -cospi[1], output[32], cos_bit);
+    if !LOW32 {
+        step[63] = V::half_btf(cospi[63], output[63], -cospi[1], output[32], cos_bit);
+    }
     // stage 11
     output[0] = step[0];
     output[1] = step[32];
@@ -1228,38 +1374,40 @@ pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     output[29] = step[46];
     output[30] = step[30];
     output[31] = step[62];
-    output[32] = step[1];
-    output[33] = step[33];
-    output[34] = step[17];
-    output[35] = step[49];
-    output[36] = step[9];
-    output[37] = step[41];
-    output[38] = step[25];
-    output[39] = step[57];
-    output[40] = step[5];
-    output[41] = step[37];
-    output[42] = step[21];
-    output[43] = step[53];
-    output[44] = step[13];
-    output[45] = step[45];
-    output[46] = step[29];
-    output[47] = step[61];
-    output[48] = step[3];
-    output[49] = step[35];
-    output[50] = step[19];
-    output[51] = step[51];
-    output[52] = step[11];
-    output[53] = step[43];
-    output[54] = step[27];
-    output[55] = step[59];
-    output[56] = step[7];
-    output[57] = step[39];
-    output[58] = step[23];
-    output[59] = step[55];
-    output[60] = step[15];
-    output[61] = step[47];
-    output[62] = step[31];
-    output[63] = step[63];
+    if !LOW32 {
+        output[32] = step[1];
+        output[33] = step[33];
+        output[34] = step[17];
+        output[35] = step[49];
+        output[36] = step[9];
+        output[37] = step[41];
+        output[38] = step[25];
+        output[39] = step[57];
+        output[40] = step[5];
+        output[41] = step[37];
+        output[42] = step[21];
+        output[43] = step[53];
+        output[44] = step[13];
+        output[45] = step[45];
+        output[46] = step[29];
+        output[47] = step[61];
+        output[48] = step[3];
+        output[49] = step[35];
+        output[50] = step[19];
+        output[51] = step[51];
+        output[52] = step[11];
+        output[53] = step[43];
+        output[54] = step[27];
+        output[55] = step[59];
+        output[56] = step[7];
+        output[57] = step[39];
+        output[58] = step[23];
+        output[59] = step[55];
+        output[60] = step[15];
+        output[61] = step[47];
+        output[62] = step[31];
+        output[63] = step[63];
+    }
 }
 
 /// libaom `av1_idct4` on every lane (GENERATED; see module docs).

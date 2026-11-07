@@ -212,8 +212,8 @@ const INVERSE_64_ROW_SHIFT: u32 = 2;
 /// Forward 64x64 DCT of a residual (row-major at `stride`), keeping the
 /// top-left 32x32 coefficients, column-major, in `out` (libaom
 /// `fwd_txfm2d_c` with `TX_64X64`). Only the 32 lowest outputs of each
-/// column transform feed the 32 row transforms; `fdct64` is inlined, so the
-/// butterflies that feed only the discarded outputs are removed.
+/// column transform feed the 32 row transforms. The scalar path retains the
+/// full graph as a reference; the NEON driver explicitly prunes unused outputs.
 ///
 /// # Safety
 ///
@@ -274,6 +274,18 @@ pub(crate) fn forward_32_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) 
 /// Row pass shared with the NEON eight-lane low-bit-depth column driver.
 #[inline(always)]
 pub(crate) fn forward_64_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
+    forward_64_rows_impl::<V, false>(transposed, out);
+}
+
+/// Pruned row pass for the NEON low-bit-depth driver; the scalar oracle keeps
+/// the full graph in both passes.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn forward_64_rows_low32<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
+    forward_64_rows_impl::<V, true>(transposed, out);
+}
+
+#[inline(always)]
+fn forward_64_rows_impl<V: I32Lanes, const LOW32: bool>(transposed: &[i32], out: &mut [i32]) {
     const N: usize = 64;
     let cfg = &FORWARD_64;
     let mut x = [V::splat(0); N];
@@ -282,7 +294,11 @@ pub(crate) fn forward_64_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) 
         for (c, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&transposed[c * CODED_64 + r0..]);
         }
-        dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
+        if LOW32 {
+            dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
+        } else {
+            dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
+        }
         for (k, lane) in y[..CODED_64].iter().enumerate() {
             lane.round_shift(FORWARD_64_FINAL_SHIFT)
                 .store(&mut out[k * CODED_64 + r0..]);

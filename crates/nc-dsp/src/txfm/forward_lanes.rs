@@ -66,6 +66,44 @@ mod tests {
     }
 
     #[test]
+    fn low32_forward64_equals_full_retained_coefficients() {
+        let mut rng = 0x9182_3311_u32;
+        for (bits, amplitude) in [(13, 255), (10, 4095), (12, 1023)] {
+            for case in 0..512 {
+                let input = core::array::from_fn(|i| match case {
+                    0 => amplitude,
+                    1 => -amplitude,
+                    2..=129 => {
+                        if i == (case - 2) / 2 {
+                            if case % 2 == 0 { amplitude } else { -amplitude }
+                        } else {
+                            0
+                        }
+                    }
+                    130..=193 => {
+                        if (i * (case - 129)) % 64 < 32 {
+                            amplitude
+                        } else {
+                            -amplitude
+                        }
+                    }
+                    _ => {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 17;
+                        rng ^= rng << 5;
+                        (rng % (2 * amplitude + 1) as u32) as i32 - amplitude
+                    }
+                });
+                let mut full = [0_i32; 64];
+                let mut pruned = [0x1234_i32; 64];
+                dct::fdct64(&input, &mut full, cospi(bits), bits);
+                dct::fdct64_low32(&input, &mut pruned, cospi(bits), bits);
+                assert_eq!(pruned[..32], full[..32], "bits{bits} case{case}");
+            }
+        }
+    }
+
+    #[test]
     fn lowbd_64_columns_fit_narrow_stages_and_match_wide_graph() {
         let mut rng = 0x42a1_u32;
         for case in 0..512 {

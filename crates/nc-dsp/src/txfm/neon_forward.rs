@@ -195,7 +195,7 @@ pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]
             // SAFETY: the checked slice contains eight residual samples.
             *column = Column(unsafe { vld1q_s16(row.as_ptr()) });
         }
-        dct::fdct64(&input, &mut output, cospi(13), 13);
+        dct::fdct64_low32(&input, &mut output, cospi(13), 13);
         for k in (0..CODED).step_by(8) {
             let tile = core::array::from_fn(|i| vrshrq_n_s16::<2>(output[k + i].0));
             // SAFETY: NEON is enabled and the tile contains only registers.
@@ -215,7 +215,7 @@ pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]
     // SAFETY: x covers all64 columns and k covers their32 kept outputs;
     // the tiled stores initialize every i32 in the inter-pass buffer.
     let transposed = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), N * CODED) };
-    generic::forward_64_rows::<I32x4>(transposed, out);
+    generic::forward_64_rows_low32::<I32x4>(transposed, out);
 }
 
 /// Low-bit-depth32-point columns: shift2, Q12 cosines, mid-shift4.
