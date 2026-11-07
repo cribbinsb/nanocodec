@@ -19,6 +19,7 @@ use nc_hevc::HevcBackend;
 /// Built-in presets: name and parameter-file text.
 const PRESETS: &[(&str, &str)] = &[
     ("default", include_str!("../../../presets/default.toml")),
+    ("hevc-fast", include_str!("../../../presets/hevc-fast.toml")),
     (
         "h264-balanced",
         include_str!("../../../presets/h264-balanced.toml"),

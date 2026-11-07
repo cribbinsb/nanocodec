@@ -1,0 +1,9 @@
+# HEVC fast: sample every second row when choosing SAO parameters.
+# Native Jetson CPU -5.86% bodycam / -4.93% crowd, five paired300-frame
+# runs; actual bitrate changes below0.3%. Full decoder/reconstruction gates pass.
+# Supported12-clip VAL: PSNR-YUV BD +0.339%, VMAF-NEG BD +0.504%.
+# Explicit tradeoff: strict noise no-loss guard FAILED. Worst best-measured
+# PSNR delta -0.033dB VAL / -0.198dB TRAIN; VAL fixed400 VMAF worst -0.186.
+# The normative filter still runs on every pixel. Defaults remain unchanged.
+# Evidence: docs/handoff/overnight.md.
+hevc.sao_stats_row_step = 2

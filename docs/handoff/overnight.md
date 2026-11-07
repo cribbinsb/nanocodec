@@ -42,8 +42,10 @@ Earlier checkpoint history is available in git; this file records current state.
   within3%; worst noise best PSNR -0.0328dB, fixed400 VMAF -0.1861.
   Together with TRAIN +0.257%/+0.288% and -3.26% GOP instructions, this is
   an explicit speed-quality option, not a strict noise-guard pass. Native
-  CPU timing is queued after AV1 zero-row timing (`native-sao-row2-run.log`).
-  Evidence: `cdef-agent/hevc-sao-val-summary.json`. Defaults remain row1.
+  CPU timing is complete: bodycam22.254→20.951ms (-5.86%), crowd24.025→
+  22.840ms (-4.93%), bitrate changes below0.3%, five paired300-frame runs.
+  Available as `--preset hevc-fast`. Evidence: `native-hevc-sao-row2-timing.json`
+  and `cdef-agent/hevc-sao-val-summary.json`. Defaults remain row1.
 
 - Current AV1 ARM cycle profile is in external `av1-current-native-cycles/`:
   inverse64/32 consume9.50%/8.62% of bodycam CPU. Root private d557d53

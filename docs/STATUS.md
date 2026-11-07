@@ -40,6 +40,11 @@ five-pair run; AV1 regression timing is clear.262200 ARM checkasm cases pass.
 Full ARM workspace
 tests/lint pass. Evidence: external `work/overnight/native-integrated-v5-timing.json`.
 
+`--preset hevc-fast` enables row2 SAO statistics: native CPU -5.86%/-4.93%
+(bodycam/crowd), with bitrate changes below0.3%. Supported VAL BD-rate costs
++0.339% PSNR/+0.504% VMAF; worst best-noise PSNR -0.033dB VAL/-0.198dB
+TRAIN. This is an explicit speed-quality tradeoff, not a strict no-loss pass.
+
 Optional quality presets now include local CDEF and the source-correct motion
 walk. The walk improves supported VAL by1.62% PSNR/1.31% VMAF, with unchanged
 noise curves but more instructions. Stronger noise-adaptive CDEF improves
