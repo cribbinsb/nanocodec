@@ -516,9 +516,19 @@ older running/pending descriptions.
   −7.228% VMAF-NEG, P×1.00857), fast52. Full class means in
   h264-v2-validation-selection.json. Quality95 supersedes earlier quality2.
 - post-h264-v2.py PID4130581 now owns validate-h264-v2.py PID134700;
-  sweep PID134840. Baseline plus three candidates, seven VAL clips including
-  two noise clips, full length,8workers,300-frame GOP. Log h264-v2-val-sweep.log.
+  sweep PID134840. Baseline plus three candidates, **13 VAL clips** (11
+  natural and two noise), full length,8workers,300-frame GOP. Log h264-v2-val-sweep.log.
   These are unadopted candidate files in primary's presets/candidates/.
 - Seven exact probes follow automatically. Do not rebuild the frozen search
   binary or start another heavy job while this queue runs. Full validation
   and natural/noise guards must be inspected before promoting any preset.
+
+- Correction to earlier informal planning: main VAL is13 clips, not seven.
+  The running script loads the complete split and derives expected coverage
+  from it, so no clip was omitted. Natural classes: static3; bodycam, crowd,
+  lowlight and pan2 each; plus two synthetic-noise clips.
+- Separate reporting fix prepared/committed as02ea691 on overnight-front:
+  filter class feasibility before computing nondominance, so infeasible
+  dominators cannot hide valid front points. Seven tuning tests pass,
+  including regression for hidden feasible points, ties, and unfinished
+  trials. Hold this commit outside primary until the frozen queue ends.
