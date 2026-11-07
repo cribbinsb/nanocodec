@@ -58,6 +58,13 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
 
   - Every stream passes the two-decoder conformance gate before any metric is stored.
   - Results are fingerprinted (encoder binary/flags + clip), so reruns skip what is current.
+- **Fixed experimental QP grids:** when calling `tune.measure_curve` for a
+  prescribed grid or a single point, pass `fixed_grid=True` with explicit
+  quantizers. This disables minimum-four-point expansion and over-cap QP
+  replacement; over-cap streams still pass conformance but receive no score.
+  The returned legal subset may be too small for BD-rate. The default mode
+  retains calibration/coverage behavior; never assume a one-QP request in
+  that mode encodes only one point. Do not change runners mid-experiment.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).

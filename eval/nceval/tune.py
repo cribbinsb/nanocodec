@@ -356,13 +356,21 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   quantizers: list[int] | None = None,
                   extend_noise_range: bool = False,
                   metric_profile: str = V1_METRIC_PROFILE,
-                  keep_streams: bool = False) -> Curve:
+                  keep_streams: bool = False,
+                  fixed_grid: bool = False) -> Curve:
     """Score legal points; optionally extend noise coverage without extrapolation.
 
     Keep every original QP and append only coarser points, so existing point
     positions/cost probes are unchanged. At most four fixed-step extensions
     reach the codec maximum; overshooting rates still receive no quality score.
+
+    fixed_grid measures only the supplied QPs, including single-point jobs:
+    no calibration, minimum-size expansion or replacement of over-cap points.
+    It returns the legal subset (which may be too small for BD-rate), and fails
+    if none are legal. Noise-range extension is incompatible with a fixed grid.
     """
+    if fixed_grid and (not quantizers or extend_noise_range):
+        raise ValueError("fixed_grid requires explicit nonempty quantizers and no noise extension")
     check_disk(work)
     metric = quality_metric(metric_profile)
     metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
@@ -383,7 +391,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         return (target_floor is not None and bool(curve.kbps)
                 and min(curve.kbps) > target_floor and max(seen) < max_q)
 
-    while todo or len(curve.kbps) < MIN_POINTS or needs_extension():
+    while todo or (not fixed_grid and (len(curve.kbps) < MIN_POINTS or needs_extension())):
         if not todo:
             if len(curve.kbps) >= MIN_POINTS and needs_extension():
                 todo.append(min(max_q, max(seen) + extension_step))
@@ -405,7 +413,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             verify_stream(stream, codec, clip, frames, recon, work)
             kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             if kbps > clip.max_test_kbps:
-                if q < max_q:
+                if not fixed_grid and q < max_q:
                     todo.insert(0, q + 1)
                 continue
             curve.kbps.append(kbps)
@@ -435,7 +443,9 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         finally:
             recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)
-    if len(curve.kbps) < MIN_POINTS:
+    if fixed_grid and not curve.kbps:
+        raise ValueError(f"{clip.name}: no requested points below source ceiling")
+    if not fixed_grid and len(curve.kbps) < MIN_POINTS:
         raise ValueError(f"{clip.name}: fewer than four scored points below source ceiling")
     order = sorted(range(len(curve.quantizers)), key=curve.quantizers.__getitem__)
     for name in ("quantizers", "kbps", "psnr", metric):

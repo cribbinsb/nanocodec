@@ -289,7 +289,7 @@ class TuningGuards(unittest.TestCase):
                     study.tell(trial, [0, 0, 1])
             self.assertEqual(seen, set(range(16)))
 
-    def _mock_noise_measurement(self, codec, qs, rates, extend):
+    def _mock_noise_measurement(self, codec, qs, rates, extend, fixed_grid=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clip = tune.ClipRef("noise", root / "noisy", 1280, 720, 30, 30,
@@ -309,8 +309,34 @@ class TuningGuards(unittest.TestCase):
                  patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as metric, \
                  patch.object(tune, "vmaf_v1", return_value=80):
                 curve = tune.measure_curve(Path("/binary"), codec, clip, 30, {}, root, qs,
-                                           extend_noise_range=extend)
+                                           extend_noise_range=extend, fixed_grid=fixed_grid)
             return curve, clip, seen, gate.call_count, metric.call_count
+
+    def test_fixed_grid_does_not_expand_single_point(self):
+        curve, _, seen, gated, scored = self._mock_noise_measurement(
+            tune.Codec.AV1, [220], {220: 200}, False, fixed_grid=True)
+        self.assertEqual(curve.quantizers, [220])
+        self.assertEqual(seen, [220])
+        self.assertEqual((gated, scored), (1, 1))
+
+    def test_fixed_grid_gates_but_does_not_replace_over_cap_points(self):
+        curve, _, seen, gated, scored = self._mock_noise_measurement(
+            tune.Codec.AV1, [180, 220], {180: 1100, 220: 200}, False, fixed_grid=True)
+        self.assertEqual(seen, [180, 220])
+        self.assertEqual(curve.quantizers, [220])
+        self.assertEqual((gated, scored), (2, 1))
+        with self.assertRaisesRegex(ValueError, "no requested points"):
+            self._mock_noise_measurement(
+                tune.Codec.AV1, [180], {180: 1100}, False, fixed_grid=True)
+
+    def test_fixed_grid_rejects_implicit_or_extensible_grid_before_work(self):
+        for qs, extend in [(None, False), ([], False), ([220], True)]:
+            with self.subTest(qs=qs, extend=extend), patch.object(tune, "check_disk") as disk:
+                with self.assertRaisesRegex(ValueError, "fixed_grid requires"):
+                    tune.measure_curve(Path("/binary"), tune.Codec.AV1, None, 1, {},
+                                       Path("/work"), qs, extend_noise_range=extend,
+                                       fixed_grid=True)
+                disk.assert_not_called()
 
     def test_noise_extension_preserves_original_points_and_cost_index(self):
         for codec, qs, extra in [(tune.Codec.H264, [20, 30, 40, 44], [46, 48]),
