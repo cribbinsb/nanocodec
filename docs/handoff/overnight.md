@@ -614,3 +614,22 @@ predeclared shortlist, so this overlaps remaining search without early selection
 Broad snapshot124/128curves,706V1points,noerrors,37capexclusions; stillincomplete.
 Integer-tail noise2complete:both exactly near3baseline, but staticclassregression
 still prevents standalonepromotion. Agent now screens scopedNEARrankingcost.
+
+### First continuous-search outcomes and broad coverage repair
+
+Trials0/1 COMPLETE,0FAIL: control2 PSNRBD+0.5733%,rawMSBD+0.5593%,
+GOP300instructions-7.8684%; fractional2.25+1.3353/+0.3050/-8.6952%.
+Both pass naturalclass3%guards and cover all6noiseclips at200/400; noise losses
+remain reported, not silently rejected. Trials2/3live; study unchanged.
+`fractional-search/first-completed-results.json`. Control0V1 PID3291203 still
+active (13/44points lastcheck), cfl prepares BD/noise comparison whencomplete.
+
+Broad SVT`external_meva_admin_720p` completed only3distinct calibrationQPs
+[20,26,34], preventing complete28sourcecoverage despite completed execution.
+Root queued ONE interiorQP30 (no recalibration or tuning) via frozenSweep,
+identicalfingerprint/gates/V1protocol. `broad-evaluation/supplement-admin.py`,
+session51708,PID in`supplement-admin-plan.json`; waits for controlV1PID3291203
+then measuresonepoint and atomicallyextends the curve's plannedQPs to4.
+Do not duplicate. MainbroadPID3118579 lastverifiedlive at125/128curves.
+After both finish regenerate report; check remaining metric overlap before
+claiming fullcohortmeans. Cfl also audits other gaps without newmeasurement.
