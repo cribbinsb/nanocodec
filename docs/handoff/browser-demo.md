@@ -1,14 +1,15 @@
 # Browser demo and Rust subset decoders — 2026-11-07
 
-Latest deployment: browser source4e06a4e includes adopted AV1 Fast gated
+Latest deployment: browser source88f39072 includes adopted AV1 Fast gated
 integer probes (.0094) and HEVC Fast subpel seed gate(.05), corresponding to
-main3677c33. Served at http://localhost:8765/. Eight CPU-only Node WASM cases
+main283bc42, including exact CDEF buffer reuse. Served at http://localhost:8765/. Eight CPU-only Node WASM cases
 (AV1/HEVC × Default/Fast × CQP/CBR,12 moving64×64frames, GOP4) match native
 packets and decoded samples; native own and both standard decoders match
 reconstruction. Existing150f integration certificates also match each adopted
 CLI preset. HTTP HTML/JS/WASM bytes equal the verified build; Pause and30s
 keyframe options remain present. No GPU/browser automation was run. Evidence:
-`work/overnight/fast-presets-browser/{verified,served,cli-parity}.json` and
+`work/overnight/cdef-browser-integration/{verified,served}.json`,
+`work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/av1-gated-preset-integration/verification.json`.
 
 ## Current AV1 default (2026-11-07)

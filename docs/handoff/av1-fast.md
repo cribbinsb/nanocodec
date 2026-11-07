@@ -190,4 +190,25 @@ match cached own/two-standard certificates, with fresh own decode. Native
 checks certify all warmup and timed streams.59AV1tests, DSP tests, strict host/
 ARM/WASM SIMD128 all-target lint pass; native grow/shrink/border test passes.
 Evidence `work/av1-post-demo-speed/cdef-{sampled-search,grow-only}/verification.json`.
-Browser rebuild pending this exact allocation update.
+Browser88f39072 is built/served;8 CPU-only WASM/native CQP+CBR cases
+match the prior native baseline and own/two-standard reconstruction. HTTP
+assets match. Evidence `work/overnight/cdef-browser-integration/`.
+
+## Reference qualification and active seed-skip validation
+
+Fresh pinned150f V1 reference points do not establish a general TRAIN bodycam
+quality gap: at BC1 SVT325.305kbps, cached Fast interpolation is+.658dB/
++6.892V1points better; Antare at156.086kbps is−.652dBPSNR but+.258V1points.
+Do not infer quality inferiority merely from different block sizes or NEW MVs.
+A complete15natural×4QP current-V1 TRAIN reference set is running, using
+2compatiblepoint reuses and58fresh SVT points; no Fast measurements repeated.
+Evidence `cdef-agent/av1-bodycam-diagnosis/*reference-v1.json` and
+`cdef-agent/svt-train15-v1/`.
+
+Seed.1 (instead of.05) full21 TRAIN completed90points:85fresh/5certified pilot
+reuses. Natural15 PSNR/V1 BD+0.9747%/+1.2790%; allclassmeans<3%, worst V1
+clip crowd027+3.385%. Worst fixed noise loss.884V1points, worstbest.155points.
+Native CPU−2.688%body/−3.911%crowd from four Latin rounds. Candidate is
+selected unchanged for68fresh12clip held-out points at300/240/250frames,
+prepared but not yet launched while the short reference job owns nested RAM
+leases. No preset promotion. Evidence `work/av1-post-demo-speed/seed010-{train21,val12}/`.
