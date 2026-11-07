@@ -245,16 +245,6 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     )
 }
 
-/// Optional approximation, not a literal SVT threshold. Pinned SVT light-PD1
-/// omits subpel for small/intra-bordered blocks (`product_coding_loop.c:2721`);
-/// its VLPD0 variance model (:8241) compares residual variance/sample to lambda.
-/// Here a cached ME seed below a tunable noise floor bypasses only refinement:
-/// codec-filter ranking and intra/skip decisions still run normally.
-/// At 0.05, five paired native runs reduced AV1 CPU 5.04%/3.86% and HEVC
-/// 6.09%/2.09% (bodycam/crowd). Four-natural TRAIN full-frame VMAF v1
-/// BD-rate changed +1.24% AV1/-0.09% HEVC; PSNR +1.00%/+0.92%.
-/// The default stays disabled: this trades motion accuracy for speed.
-/// Evidence: docs/handoff/overnight.md and its frozen seed-study paths.
 /// The source ME seed can miss an integer predictor on the coded reference.
 /// A decision-neutral13f TRAIN oracle found omitted integer winners on11.53%
 /// of Antare area (0.986% summed inter-RD potential, not a bitrate gain).
@@ -268,10 +258,14 @@ fn best_integer_neighbor(
     let mut best = None;
     let mut distortion = start_distortion;
     for (dx, dy) in INTEGER_PROBE_CROSS {
-        let mv = Mv {
-            x: start.x.saturating_add(dx * MV_UNITS_PER_SAMPLE as i16),
-            y: start.y.saturating_add(dy * MV_UNITS_PER_SAMPLE as i16),
+        // Saturation could turn a full-pel coordinate into a fractional one.
+        let (Some(x), Some(y)) = (
+            start.x.checked_add(dx * MV_UNITS_PER_SAMPLE as i16),
+            start.y.checked_add(dy * MV_UNITS_PER_SAMPLE as i16),
+        ) else {
+            continue;
         };
+        let mv = Mv { x, y };
         let stats = stats_of(mv);
         let candidate = n_variance(stats, block) as f32;
         if candidate < distortion {
@@ -282,6 +276,16 @@ fn best_integer_neighbor(
     best
 }
 
+/// Optional approximation, not a literal SVT threshold. Pinned SVT light-PD1
+/// omits subpel for small/intra-bordered blocks (`product_coding_loop.c:2721`);
+/// its VLPD0 variance model (:8241) compares residual variance/sample to lambda.
+/// Here a cached ME seed below a tunable noise floor bypasses only refinement:
+/// codec-filter ranking and intra/skip decisions still run normally.
+/// At 0.05, five paired native runs reduced AV1 CPU 5.04%/3.86% and HEVC
+/// 6.09%/2.09% (bodycam/crowd). Four-natural TRAIN full-frame VMAF v1
+/// BD-rate changed +1.24% AV1/-0.09% HEVC; PSNR +1.00%/+0.92%.
+/// The default stays disabled: this trades motion accuracy for speed.
+/// Evidence: docs/handoff/overnight.md and its frozen seed-study paths.
 fn refine_codec_seed(
     start: (f32, f32, Mv),
     lambda: f32,
@@ -726,6 +730,26 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn integer_probe_skips_overflow_and_keeps_full_pel_coordinates() {
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 4,
+        };
+        let max_full_pel = i16::MAX - (MV_UNITS_PER_SAMPLE as i16 - 1);
+        for edge in [i16::MIN, max_full_pel] {
+            let mut calls = 0;
+            let best = best_integer_neighbor(Mv { x: edge, y: edge }, 100.0, &block, |mv| {
+                assert!(mv.is_full_pel());
+                calls += 1;
+                Variance { sum: 0, sse: 100 }
+            });
+            assert_eq!(calls, 2);
+            assert!(best.is_none());
+        }
     }
 
     #[test]
