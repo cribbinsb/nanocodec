@@ -5,11 +5,18 @@ use super::{DiffFns, Variance, bilinear_taps};
 pub(crate) fn diff_fns() -> DiffFns {
     DiffFns {
         residual: [
-            residual::<4>,
-            residual::<8>,
-            residual::<16>,
-            residual::<32>,
-            residual::<64>,
+            residual::<4, false>,
+            residual::<8, false>,
+            residual::<16, false>,
+            residual::<32, false>,
+            residual::<64, false>,
+        ],
+        residual_sad: [
+            residual::<4, true>,
+            residual::<8, true>,
+            residual::<16, true>,
+            residual::<32, true>,
+            residual::<64, true>,
         ],
         add_residual: [
             add_residual::<4>,
@@ -35,7 +42,7 @@ pub(crate) fn diff_fns() -> DiffFns {
     }
 }
 
-fn residual<const W: usize>(
+fn residual<const W: usize, const SUM_ABS: bool>(
     src: &[u8],
     src_stride: usize,
     pred: &[u8],
@@ -43,13 +50,18 @@ fn residual<const W: usize>(
     out: &mut [i16],
     out_stride: usize,
     h: usize,
-) {
+) -> u32 {
+    let mut sum = 0;
     for r in 0..h {
         for c in 0..W {
             out[r * out_stride + c] =
                 i16::from(src[r * src_stride + c]) - i16::from(pred[r * pred_stride + c]);
+            if SUM_ABS {
+                sum += u32::from(out[r * out_stride + c].unsigned_abs());
+            }
         }
     }
+    sum
 }
 
 fn add_residual<const W: usize>(

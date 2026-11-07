@@ -15,11 +15,18 @@ use crate::simd::avx2::{I16x4, I16x8, I16x16};
 pub(crate) unsafe fn diff_fns() -> DiffFns {
     DiffFns {
         residual: [
-            residual_w4,
-            residual_w8,
-            residual_w16,
-            residual_w32,
-            residual_w64,
+            residual_w4::<false>,
+            residual_w8::<false>,
+            residual_w16::<false>,
+            residual_w32::<false>,
+            residual_w64::<false>,
+        ],
+        residual_sad: [
+            residual_w4::<true>,
+            residual_w8::<true>,
+            residual_w16::<true>,
+            residual_w32::<true>,
+            residual_w64::<true>,
         ],
         add_residual: [
             add_residual_w4,
@@ -49,7 +56,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
 macro_rules! width_kernels {
     ($lanes:ty, $width:literal, $residual:ident, $add:ident, $variance:ident, $subpel:ident) => {
         #[target_feature(enable = "avx2")]
-        unsafe fn $residual(
+        unsafe fn $residual<const SUM_ABS: bool>(
             src: &[u8],
             src_stride: usize,
             pred: &[u8],
@@ -57,10 +64,10 @@ macro_rules! width_kernels {
             out: &mut [i16],
             out_stride: usize,
             h: usize,
-        ) {
+        ) -> u32 {
             // SAFETY: AVX2 is enabled for this function.
             unsafe {
-                generic::residual::<$lanes, $width>(
+                generic::residual::<$lanes, $width, SUM_ABS>(
                     src,
                     src_stride,
                     pred,
@@ -68,7 +75,7 @@ macro_rules! width_kernels {
                     out,
                     out_stride,
                     h,
-                );
+                )
             }
         }
 

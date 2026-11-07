@@ -146,6 +146,25 @@ fn check_residuals(
         format!("residual {w}x{h} {pattern:?}")
     });
 
+    let expected = run_residual(reference);
+    let expected_sum: u32 = expected
+        .chunks(out_stride)
+        .map(|row| {
+            row[..w]
+                .iter()
+                .map(|v| u32::from(v.unsigned_abs()))
+                .sum::<u32>()
+        })
+        .sum();
+    let mut fused = vec![0x5A5Ai16; out_len];
+    let sum = candidate.residual_sad(size, &s, &p, &mut fused, out_stride);
+    record(
+        report,
+        isa,
+        fused == expected && sum == expected_sum,
+        || format!("residual_sad {w}x{h} {pattern:?}"),
+    );
+
     // Residuals as an inverse transform produces them: mostly small, some
     // large enough to clip either way.
     let residual: Vec<i16> = (0..out_len)

@@ -944,8 +944,9 @@ impl HevcBackend {
         let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
         let pred_block =
             PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
-        self.dsp
-            .residual(size, &src_block, &pred_block, &mut residual[..], n);
+        let abs_sum = self
+            .dsp
+            .residual_sad(size, &src_block, &pred_block, &mut residual[..], n);
         let residual = &residual[..n * n];
         // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
         let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
@@ -954,8 +955,7 @@ impl HevcBackend {
         // Skip the transform when no coefficient could survive quantisation
         // (a provable bound, so the output is identical; it saves most of
         // the transform work on well-predicted inter blocks).
-        // (u32 sums vectorise; at most 1024 * 255 fits.)
-        let abs_sum: u32 = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
+        // Accumulate the bound during residual generation, avoiding a second pass.
         let mut nonzero = 0;
         let coded = if forward_bound(log2, u64::from(abs_sum)) > quantization.zero_limit {
             // A second exact bound after the row pass skips column work

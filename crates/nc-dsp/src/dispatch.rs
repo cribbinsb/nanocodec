@@ -719,6 +719,39 @@ impl Dsp {
         }
     }
 
+    /// Write the residual and return its absolute sum without rereading it.
+    /// The sum is at most `64 * 64 * 255` for supported 8-bit blocks.
+    ///
+    /// # Panics
+    ///
+    /// If a view is smaller than `size`, `out_stride < w`, or `out` does not
+    /// cover `h` rows.
+    pub fn residual_sad(
+        &self,
+        size: BlockSize,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        out: &mut [i16],
+        out_stride: usize,
+    ) -> u32 {
+        check_covers(size, src, "source");
+        check_covers(size, pred, "prediction");
+        check_covers_i16(size, out.len(), out_stride, "residual");
+        // SAFETY: every slice covers the block (checked above); the table
+        // matches a supported ISA.
+        unsafe {
+            (self.diff.residual_sad[size.width_class()])(
+                src.data(),
+                src.stride(),
+                pred.data(),
+                pred.stride(),
+                out,
+                out_stride,
+                size.height(),
+            )
+        }
+    }
+
     /// `dst = clamp(dst + residual, 0, 255)` over a `size` block. Residual
     /// values must lie within `±(2^15 - 256)` (any inverse transform output
     /// does); larger ones give unspecified (but memory-safe) results.

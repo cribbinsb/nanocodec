@@ -73,7 +73,7 @@ pub(crate) fn bilinear_taps(offset: usize) -> (i16, i16) {
     (128 - second, second)
 }
 
-/// `src - pred` into `out` (`w` wide).
+/// `src - pred` into `out` (`w` wide), optionally returning its absolute sum.
 pub(crate) type ResidualFn = unsafe fn(
     src: &[u8],
     src_stride: usize,
@@ -82,7 +82,7 @@ pub(crate) type ResidualFn = unsafe fn(
     out: &mut [i16],
     out_stride: usize,
     h: usize,
-);
+) -> u32;
 /// `dst = clamp(dst + residual)` (`w` wide).
 pub(crate) type AddResidualFn = unsafe fn(
     dst: &mut [u8],
@@ -109,6 +109,7 @@ pub(crate) type SubpelVarianceFn = unsafe fn(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DiffFns {
     pub residual: [ResidualFn; 5],
+    pub residual_sad: [ResidualFn; 5],
     pub add_residual: [AddResidualFn; 5],
     pub variance: [VarianceFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],

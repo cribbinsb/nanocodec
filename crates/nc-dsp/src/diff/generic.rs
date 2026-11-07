@@ -24,7 +24,7 @@ const MAX_CHUNKS: usize = 8;
 ///
 /// If a buffer does not hold `h` rows of `W` values at its stride.
 #[inline(always)]
-pub(crate) unsafe fn residual<V: I16Lanes, const W: usize>(
+pub(crate) unsafe fn residual<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
     src: &[u8],
     src_stride: usize,
     pred: &[u8],
@@ -32,12 +32,13 @@ pub(crate) unsafe fn residual<V: I16Lanes, const W: usize>(
     out: &mut [i16],
     out_stride: usize,
     h: usize,
-) {
+) -> u32 {
     assert!(
         covers(src.len(), src_stride, h, W)
             && covers(pred.len(), pred_stride, h, W)
             && covers(out.len(), out_stride, h, W)
     );
+    let mut sum = V::acc_zero();
     for r in 0..h {
         // SAFETY: the assertion above covers rows `0..h` of `W` values.
         let (source, prediction, difference) = unsafe {
@@ -48,11 +49,14 @@ pub(crate) unsafe fn residual<V: I16Lanes, const W: usize>(
             )
         };
         for c0 in (0..W).step_by(V::LANES) {
-            V::load_u8(&source[c0..])
-                .sub(V::load_u8(&prediction[c0..]))
-                .store(&mut difference[c0..]);
+            let delta = V::load_u8(&source[c0..]).sub(V::load_u8(&prediction[c0..]));
+            delta.store(&mut difference[c0..]);
+            if SUM_ABS {
+                sum = V::acc_add(sum, delta.abs());
+            }
         }
     }
+    if SUM_ABS { V::acc_sum(sum) as u32 } else { 0 }
 }
 
 /// `dst = clamp(dst + residual)` over a `W`-wide block of `h` rows.
