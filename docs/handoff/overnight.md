@@ -27,7 +27,7 @@ Evidence `av1-fast-integration/` and `cdef-agent/av1-fast-native-720/`.
 Integrated `03ee2c6` guards byte-wide NEON HEVC SAO statistics to profitable
 widths. Native40DSP tests and encoder certificates pass; CPU−.469% bodycam,
 crowd neutral. The initial unguarded kernel regressed and remains rejected.
-See [dsp.md](dsp.md) and `sao-neon16/wide/`. Jetson is now free.
+See [dsp.md](dsp.md) and `sao-neon16/wide/`.
 
 Current two-clip native reference comparison is complete: default CPU/SVT
 1.2983×body/1.4459×crowd, current fast1.1254×/1.2070×, rates within4.47%.
@@ -46,9 +46,16 @@ investigates one TRAIN-only minimum seed-variance threshold to reduce probe cost
 Rate-cost multiplier4 is rejected globally: body CPU+1.073% with V1BD+2.497%;
 crowd/static save1.869%/1.201% CPU, too weak to justify the global tradeoff.
 Cfl's fresh caller profile rules out ranking-MC fusion as a useful target;
-ordinary variance accounts for8.62%static CPU and is the next exact NEON
-16-byte dot-product candidate. Cfl owns that DSP work/native scheduling.
-Cdef completed integer timing and reference comparison; no job remains from it.
+ordinary variance accounts for8.62%static CPU. Adopted `b241a80` uses exact
+16-byte UDOT for whole-pel widths16/32/64: AV1 Fast CPU−3.625%body/−3.032%crowd/
+−3.110%static in three paired150f runs, all nine pairs faster and bytes identical.
+Native41DSP tests pass; host34tests and strict host/ARM/WASM checks pass.
+See [dsp.md](dsp.md), evidence `ordinary-variance-dotprod/`.
+Cdef is preparing current HEVCdefault/fast vs SVT with this new frozen binary,
+reusing cached QP estimates and exact reference inputs. No new ratio yet.
+Motion's single .0094 seed-variance gate pilot is TRAIN-only: the saved oracle
+predicts90.155% of omitted RD gain retained while skipping56.022% probe area.
+That is a work estimate, not measured encoder speed or compression.
 Host experiments remain capped; coordinate exclusive Jetson use.
 
 Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point

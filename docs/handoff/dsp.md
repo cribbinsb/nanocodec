@@ -1,5 +1,29 @@
 # Handoff: nc-dsp (SIMD kernels) and loop filters
 
+## Adopted whole-pel NEON dot-product variance (2026-11-07)
+
+Integrated `b241a80` (agent source `94c3975`) dispatches widths 16/32/64 to
+existing exact 16-byte UDOT accumulation on supporting ARM CPUs. Both input
+windows are checked without requiring subpixel filter borders; narrower widths
+and CPUs without dotprod retain generic NEON. No thresholds or output change.
+
+Three alternating 150-frame AV1 Fast pairs on Jetson core 3 at 1.728 GHz:
+bodycamBC1 Q241 CPU −3.6251%, crowd09 Q228 −3.0322%, staticcam22 Q229 −3.1097%.
+All nine pairs improve. All six warmups match certified standard-decoder streams
+and reconstruction, plus fresh native own decode; all 18 timed streams match.
+Quality metrics therefore remain unchanged for these streams. Isolated square
+kernel savings are 48.75%, 54.21%, and 56.57% at widths 16, 32, and 64; these
+are not whole-encoder savings. HEVC impact is being measured separately.
+
+Native DSP suite: 41 passed, 2 ignored benchmarks; the new benchmark was run
+separately. Tight/unaligned/unequal-stride windows, zero height, signed sums,
+extremes and scalar equality are covered. Host 34 DSP tests, host/ARM/WASM
+strict all-target DSP lint, and formatting checks pass. Evidence:
+`work/overnight/ordinary-variance-dotprod/` (manifest, results, native test log).
+Frozen native candidate SHA256:
+`0723af511d47932df398d39c24192ecdf050fd8d5815294906103ef2cbb169af`.
+Browser/WASM and x86 code paths are unchanged.
+
 ## Adopted guarded NEON SAO statistics (2026-11-07)
 
 Only widths>=64 divisible by16 use byte-wide edge classification;32-pixel

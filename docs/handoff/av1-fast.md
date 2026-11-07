@@ -51,7 +51,14 @@ External evidence under `/home/mark/nanocodec-data/work/overnight/cdef-agent/`:
 `adaptive-chroma-native-current/summary.json`, and
 `av1-fast-native-720/native-timing.json`.
 
-## Current nearby-rate SVT CPU comparison
+## Exact ARM kernel update
+
+Subsequent `b241a80` preserves Fast packets/reconstruction and reduces native
+CPU a further3.625%body/3.032%crowd/3.110%static versus6a31a31 in three150f pairs.
+See [dsp.md](dsp.md). The reference ratios below predate this kernel; they have
+not been remeasured and should not be relabeled as current post-kernel ratios.
+
+## Nearby-rate SVT CPU comparison before the variance kernel
 
 Frozen source75adc95 with explicit current default/fast parameters, native Orin
 core3 fixed1.728GHz, three balanced150frame rounds; no quality metric inference:
