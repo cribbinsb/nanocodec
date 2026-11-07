@@ -129,6 +129,11 @@ fn mb_strengths(mbs: &[Option<MbInfo>], mb_cols: usize, index: usize) -> Option<
             above
         };
         core::array::from_fn(|edge| {
+            // These are not 8x8 transform boundaries. Luma skips them and
+            // chroma only uses strengths from edges 0 and 2.
+            if mb.transform_8x8 && edge % 2 == 1 {
+                return [0; 4];
+            }
             // The internal edges of an inter macroblock with no coded luma
             // and one vector are all bS 0 (§8.7.2.1: same vector, no
             // coefficients on either side), so they are not derived one by
