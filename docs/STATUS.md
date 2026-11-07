@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~05:15)
+# Status (updated 2026-11-07 ~06:29)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -44,8 +44,10 @@ a demonstrated header-size problem: saved-stream trace inspection finds
 112-bit P headers vs SVT120–152. Optional CfL and quantization controls are landed as0b7dee7: host/ARM/WASM
 tests and conformance pass, enabled streams match across ISAs, defaults stay
 byte-identical. Host GOP300 overhead is0.125% disabled/2.14% with full CfL
-search (GOP60 enabled9.8%). A100-trial AV1 TRAIN-only search is now running
-on15 natural+6 clean-reference noise clips, with frozen selection rules.
+search (GOP60 enabled9.8%). The AV1 TRAIN-only search was stopped at47 completed trials with no new
+eligible point, to prioritize compiled implementation work. Its frozen
+results are preserved; no100-trial completion or candidate promotion is
+claimed. The NEON dot-product prototype is now undergoing validation.
 TEST remains sealed.
 
 ## Decisions so far
