@@ -150,6 +150,11 @@ Keep explicit tradeoffs; do not claim full validation.
   accuracy. Both combined variants now run supported12 VAL, cdef session5113
   `cdef-agent/joint-v1-val/`, reusing completed baseline curves and fresh SVT
   reference; fixed selection saved before encodes, no threshold tuning.
+  First joint variant completed all12: natural versus default +4.103%PSNR/
+  +1.293%V1, body V1+9.660%; versus SVT +21.292%PSNR/+10.307%V1.
+  Noise fixed worst -0.1398dB/-0.3649V1. This is a real held-out quality cost,
+  not a balanced-default improvement. `cdef-agent/joint-v1-val/interim-joint/`;
+  preTX variant still running, no VAL-based threshold changes.
 - Root HEVC selector.5+SAO row2/4 compact TRAIN completed, all gates/caps.
   Row2 natural PSNR+1.174%/V1-0.625% versus selector alone+1.345%/-0.270%;
   all sampled noise PSNR improves, worst fixed V1 -0.2054point. Row4 natural
@@ -192,11 +197,17 @@ Keep explicit tradeoffs; do not claim full validation.
   All preflight/timed hashes agree. Keep private pending prioritization against
   the larger cache improvement and code-size cost; no default speed claim.
   Native machine released to motion agent for cache timing.
-- Motion cache865aace first bodycamQ100 real result:60frame standard/recon
-  parity passes for default and joint-fast. Joint GOP300 host instructions
-  -4.997%, default -4.431%; no native speed claim yet. Counters show all
-  fractional winners hit, eliminating249initial+3.78restore predictions/P
-  for joint-fast, with289candidate cache copies/P. Crowd checks are running.
+- Motion cache865aace integrated as80f7103. Four60frame real cases (default
+  and joint-fast on body/crowd) have identical stream/reconstruction hashes;
+  all fractional winners hit. Joint GOP300 host instructions -4.997%/-2.538%,
+  defaults -4.431%/-1.868%. Native joint-fast five pairs: body14.2431→13.6002ms
+  (-4.514%), crowd18.3460→18.1931ms (-0.834%); every decoder/recon/hash gate
+  passes. Defaults are still timing under motion controller1146397.
+  `motion-agent/prediction-cache/native/joint-fast-timing.json`.
+  Root integrated workspace tests, host/ARM/WASM strict lint and18synthetic
+  decoder/recon gates plus frozen stream hashes pass; `cache-integration-summary.json`.
+  Constant specialization opts in AV1 only, one keyed4KiB buffer per encoder;
+  no quality changes or new VMAF measurements needed for exact reuse.
 - Cdef agent prepared a TRAIN-only detail-recovery combination for after its
   fixed VAL job: pure transform proxy plus prior trial15 RD50/localCDEF/
   decision-lambda controls, retaining keyframe defaults and disabling walk/seed.

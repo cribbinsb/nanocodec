@@ -1,0 +1,9 @@
+# Frozen TRAIN-selected HEVC selector + SAO sampling candidate; VAL pending.
+# Five paired300-frame Jetson runs: CPU -17.53% bodycam / -12.82% crowd.
+# Same-QP comparison, not matched quality; standard decoders/recon/hashes pass.
+# Full21 TRAIN150frames, full-frame VMAF v1: PSNR BD +0.286%, V1 BD -1.256%.
+# Bodycam class PSNR +3.427%, V1 +1.727%; worst fixed noise -0.1176dB/-0.3636V1.
+# Best noise PSNR loses0.00527dB. Explicit quality/speed tradeoff, not a default.
+# Evidence: work/overnight/hevc-selector-sao-fulltrain/ and hevc-selector-sao-joint/.
+hevc.tu16_chroma_concentration = 0.5
+hevc.sao_stats_row_step = 2
