@@ -5,8 +5,8 @@ The seed update saves2.69%body/3.91%crowd CPU in four native rounds; incremental
 held-out PSNR/V1 BD+1.018%/+1.109%, worst crowd V1+4.035%. All68 fresh VAL
 points pass own/two-standard reconstruction checks. Direct current Fast VAL
 versus SVT: PSNR+12.600%/V1−.690%; uniform parity remains unfinished.
-See [AV1 Fast handoff](handoff/av1-fast.md). Browser88f39072 includes the exact
-CDEF buffer reuse; the newly adopted seed preset still needs browser deployment.
+See [AV1 Fast handoff](handoff/av1-fast.md). Browserfeefca5 includes the exact
+CDEF buffer reuse and seed update; eight WASM/native/standard CQP+CBR checks pass.
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the

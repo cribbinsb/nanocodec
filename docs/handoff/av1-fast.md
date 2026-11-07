@@ -224,3 +224,7 @@ Preset integration check: five original-class150f CLI streams and reconstruction
 exactly match the frozen seed.1 pilot certificates; fresh own decode also matches.
 Preset parsing tests and formatting pass. Evidence
 `work/overnight/seed010-integration/verification.json`.
+
+Browserfeefca5 now deploys the seed.1 preset. Eight CPU-only WASM/native
+CQP/CBR cases pass own and both standard decoder checks; served HTML/JS/WASM
+match the verified build. Evidence `work/overnight/seed010-browser-integration/`.

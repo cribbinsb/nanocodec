@@ -1,5 +1,29 @@
 # Overnight handoff — 2026-11-07
 
+## Latest checkpoint — 2026-11-07 23:47 UTC
+
+Main f0add73 adopts AV1 Fast seed .1 after 90 TRAIN and 68 held-out points.
+Native CPU improves 2.69% body / 3.91% crowd; incremental held-out PSNR/V1
+BD-rate costs 1.018%/1.109%, worst crowd V1 4.035%. Five-class CLI parity
+and fresh own decode pass. Browser feefca5 is built and served with eight
+WASM/native/standard CQP+CBR cases passing. See av1-fast.md and STATUS.md
+for current reference comparisons; older checkpoints below are historical.
+
+The full pinned V1 TRAIN SVT reference set is complete (60 points, 15 sources).
+Active experiments, each in isolated work/evidence roots:
+- cfl: HEVC seed .2 × cheap fractional ranking cap; five-class quality screen
+  complete, three-class native timing underway before selecting broader curves.
+- motion: AV1 CDEF UV quantizer blend 1, fixed five-class pilot complete;
+  native timing queued behind cfl. Historical .05 seed baseline remains frozen.
+- cdef: stronger luma CDEF using existing controls; real PP22 low-light gap
+  improves at one point, MEVA neutral; four other natural pilot points underway.
+
+These candidates are not adopted. Native timings remain exclusive Jetson core3;
+host experiments use bounded CPU/RAM scopes. Work uses 39 GiB, disk has516 GiB
+free. Next: shortlist from native payoff, freeze any joint controls before full
+TRAIN and held-out validation, then update actual combined native parity.
+
+
 AV1 Fast now enables reconstructed integer probes gated at .0094 lambda.
 Completed21 TRAIN/12 VAL: incremental PSNR/V1 BD−1.700%/−1.948% TRAIN,
 −1.989%/−1.077% VAL. Airport V1+6.470% is a disclosed regression; native CPU
