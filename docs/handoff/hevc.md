@@ -1,6 +1,25 @@
 # HEVC handoff (nc-hevc)
 
-Last updated 2026-11-06 ~18:15, HEVC work up to `d0f98c8` (angular intra).
+Current optimization work is tracked in `overnight.md`; older architectural
+notes below describe the initial angular-intra implementation.
+
+## Optional transform-size control (2026-11-07)
+
+`hevc.max_transform_log2=4` caps TUs at16; default5 retains TU32. The SPS
+signals the cap, transform trees support forced64→32→16 splits, and parent
+chroma flags follow the tree. Default CU records keep four inline TUs; only
+optional64-CU/TU16 spills to one allocation.
+
+Native CPU falls20.64%/9.95% on bodycam/crowd, but full21 TRAIN curves cost
+4.886% PSNR BD and improve0.673% VMAF BD overall. Bodycam PSNR class loses
+14.19%; strict noise no-loss fails. This is an explicit optional tradeoff,
+not a new default or validated preset. TU16+SAOrow2 saves25.67%/15.04% CPU
+with TRAIN +5.035%PSNR/-0.344%VMAF. Per-plane diagnosis precedes VAL.
+
+33 HEVC tests, strict lint,36 native synthetic decoder/recon gates, and
+real-clip default parity pass. Evidence: external
+`work/overnight/hevc-tu16-agent/train-screen/summary.json` and
+`native-hevc-tu16{-sao,}-timing.json`.
 
 ## Where things are
 
@@ -19,7 +38,7 @@ Last updated 2026-11-06 ~18:15, HEVC work up to `d0f98c8` (angular intra).
 ## Stream and coder
 
 - **Stream:**
-  - Main 8-bit 4:2:0, CTU 64, CU 8..64 (2Nx2N), TU = CU (64 split to 32).
+  - Main 8-bit 4:2:0, CTU 64, CU 8..64 (2Nx2N), TU = CU up to the signalled16/32 cap (default32).
   - IDR_W_RADL + TRAIL_R P slices, one reference (POC-1), RPS in the SPS.
   - Merge (2 candidates) / skip / AMVP, TMVP, quarter-pel MC via `Dsp::predict`.
   - Intra: planar/DC/angular luma chosen per CU by SATD + √λ·bits (planar, DC,

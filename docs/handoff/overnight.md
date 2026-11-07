@@ -87,10 +87,11 @@ Earlier checkpoint history is available in git; this file records current state.
 - Native TU16+SAOrow2 is complete:18 synthetic standard/recon gates and
   five paired300-frame runs. CPU bodycam22.1789→16.4852ms (-25.67%),
   crowd24.0439→20.4266ms (-15.04%); rates312.17→303.61/980.79→983.04kbps.
-  Quality pending: the HEVC agent drained its current search without losing
-  in-flight work (13 COMPLETE/3 FAIL), verified real-clip default parity, and
-  is running full21 TRAIN TU16 andTU16+row2 curves. Evidence:
-  `native-hevc-tu16-sao-timing.json`. No prototype adoption yet.
+  The HEVC agent drained its prior search without losing in-flight work
+  (13 COMPLETE/3 FAIL), verified real-clip default parity, and completed
+  full21 TRAIN TU16 andTU16+row2 curves (quality below). Evidence:
+  `native-hevc-tu16-sao-timing.json`. Optional TU16 control is integrated as1919681 (default32 unchanged);
+  no new preset adoption. Root33 HEVC tests and strict lint pass.
 - H264 joint7 native timing complete: bodycam7.5802→7.0742ms (-6.67%),
   crowd11.7571→10.4876ms (-10.80%), sameQP rates303.90→351.31 and
   845.40→917.80kbps; not matchedrate/quality. TRAIN noise best improves both
@@ -107,10 +108,14 @@ Earlier checkpoint history is available in git; this file records current state.
   archived hosthash comparisons. Exactdefaultoff and optional proxy-full /
   cdf-wide timings follow. Host fullskip gains only0.88–2.07% GOP instructions
   with material clean-noise PSNR losses; ARM results determine its value.
-- Early TU16 TRAIN quality is mixed: first two bodycam clips cost~18% PSNR
-  BD/~3.3%VMAF BD; lowlight improves. Full21-clip screen continues. Agent
-  will diagnose per-plane quantization/bit allocation before selecting any
-  compensation, so the25.7% native speed gain is not an adopted preset.
+- Full21 TRAIN TU16 quality: +4.886%PSNR/-0.673%VMAF; bodycam class
+  +14.19%PSNR/+2.315%VMAF. TU16+row2 +5.035%/-0.344%; allgates/caps
+  pass but strictnoiseguardfails. Per-plane/key-vs-P diagnosis is running.
+  Keyframes alreadyuseTU16 underdefaultblock16, so loss comes fromPframes.
+- Private gainSIMD369bf89 adds exact widening NEON/AVX2 gain kernels atop
+  earlyRD3e2110a, retaining zero-vector quantizer bypass. AArchmetadata check
+  passes; native tests/checkasm/54streamgates and same-parameter exacttiming
+  queued afterCDEFisolation (session29096, native-av1-transform-rd-simd-run.py).
 - 4061a3e adds explicit `--extend-noise-range` for future studies/validation:
   append gated coarser noise QPs toward scaled200kbps, keep original grid and
   cost positions, stop at codec maximum, never extrapolate. Range status and

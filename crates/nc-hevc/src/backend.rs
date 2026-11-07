@@ -225,6 +225,9 @@ nc_encoder::param_group! {
     /// HEVC backend heuristics: quantiser dead zones, chroma QP and the
     /// in-loop filters' strength (perceptual vs PSNR trade-offs).
     pub struct HevcParams ("hevc") {
+        // Optional TU16 trades transform work for compression: native CPU
+        // -20.64%/-9.95% (bodycam/crowd); full TRAIN BD +4.886% PSNR,
+        // -0.673% VMAF. Bodycam PSNR class +14.19%; keep TU32 default.
         max_transform_log2: LOG2_MAX_TB as f32, [4.0, LOG2_MAX_TB as f32],
             "largest luma transform log2:4 uses16x16,5 uses32x32; smaller trades compression for transform speed",
         chroma_qp_offset: 0.0, [-12.0, 12.0],
