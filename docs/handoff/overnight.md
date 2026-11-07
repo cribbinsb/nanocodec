@@ -1,4 +1,4 @@
-# Overnight handoff — 2026-11-07 06:29 UTC
+# Overnight handoff — 2026-11-07
 
 Worktree: `/home/mark/nanocodec-data/worktrees/overnight`, branch `overnight`.
 Logs/results/scripts: `/home/mark/nanocodec-data/work/overnight/`.
@@ -29,12 +29,26 @@ Earlier checkpoint history is available in git; this file records current state.
   natural VAL but fail original noise guards; experimental files are rejected.
   Evidence: `h264-v2-val-summary.json`. Quality defaults unchanged. TEST sealed.
 
-## Current job
+## Current work
 
-Focused RD-model unit tests/build in `overnight-av1-rd-model`, owned target
-`targets/overnight-av1-rd-model`. Next: `screen-rd.py`, a four-clip TRAIN screen
-of four explicit variants. No broad search or automatic continuation is armed.
-The native dot-product validation and paired timings are complete.
+- H264 cache/deblock and SATD wrapper changes integrated as `eab64ac` and
+  `92ed8b5`; measured host P instructions about 1.77% lower combined, exact
+  streams. ARM tests/lint pass; native release build and paired timing pending.
+  Evidence: `h264-speed-agent/result.json`, `satd-result.json`.
+- CfL search bound/reused distortion landed as `57a58d9`: enabled keyframe
+  instructions -42.82%, GOP300 -1.04%; 17 enabled stream cases exact and gated.
+- CDEF local selection + decision lambda .5926 improves full TRAIN aggregate
+  BD-rate 1.139% PSNR /0.903% VMAF; 35/36 noise checks pass, one best-point
+  PSNR delta -0.0099dB. Not default. Agent reducing CPU cost and preparing VAL.
+- Motion agent is testing SVT's updated-centre quarter-pel search and relative
+  seed bias. Extra predicted-vector refinement failed full TRAIN; not integrated.
+- Fresh native reference timings in `reference-speed.json`: bodycam/crowd
+  nanocodec AV1 22.018/24.896ms versus SVT M12 9.063/13.088ms; H264
+  7.700/12.381ms versus OpenH264 6.742/8.658ms. Five paired 300-frame runs,
+  nearby actual rates, pinned core, standard decoder gates; these precede
+  the new H264 changes. Neither speed target is met.
+- Root RD stage-model variants failed short screens; no code promoted.
+  No broad search or automatic tuning continuation is armed.
 
 ## Stopped tuning study
 

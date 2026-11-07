@@ -523,6 +523,12 @@ impl Dsp {
     ///
     /// If either view is smaller than `size`.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "constant block sizes eliminate SATD dispatch and redundant view checks"
+    )]
+    #[inline(always)]
+    // H264 legal two-clip probe: P -0.85%, key -0.38% instructions, exact bytes.
     pub fn satd(&self, size: BlockSize, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> u32 {
         check_covers(size, src, "source");
         check_covers(size, rf, "reference");
@@ -545,6 +551,11 @@ impl Dsp {
     ///
     /// If either view is smaller than `size`.
     #[must_use]
+    #[allow(
+        clippy::inline_always,
+        reason = "constant block sizes eliminate SATD dispatch and redundant view checks"
+    )]
+    #[inline(always)]
     pub fn satd_4x4_tiles(&self, size: BlockSize, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> u32 {
         check_covers(size, src, "source");
         check_covers(size, rf, "reference");
