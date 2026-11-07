@@ -151,3 +151,23 @@ saves3.325%/5.359%. All paired signs improve, but quality costs above remain.
 Probe-only is weaker than seed.1 on both tested clips. No promotion/full-curve
 expansion yet: compare the independent quarter-stage-gain candidate first.
 Evidence `fast-gates-factorial/native/{summary,results}.json`.
+
+## Rejected planner syntax-price alternative
+
+TRAIN bodycam streamstats show Fast uses85.7%32x32/9.6%64x64 area on BC1,
+versus SVT20.2%/74.9%. Removing the hard32cap counterfactually recovers64 on
+only.189%BC1/.338%Antare superblocks, so that is not the cause. Private1b1db54
+adds fractional mode/MV pricing per leaf: an empirical alternative, not a
+missing SVT term (SVT VLPD0 also prices partition syntax only). At scale.125,
+fixed150f BC1/Antare rates fall10.2%/6.1%; cached-curve interpolated PSNR gains
+.303/.557dB and V1 .443/2.670points. Four other classes have small mixedV1
+deltas−.346..+.349points. These are singlepoints, not BD-rate.
+
+Reject for Fast: native3paired150f runs slow BC1 by9.9188%, crowd6.3030%;
+all6pairs slower. Four warmups match host/own/two-standard/reconstruction
+certificates,12timed hashes match. BC1 coded64 area rises3.37%→33.22%,
+while total skip falls62.60%→51.56%. The extra large transforms outweigh
+less syntax. Full21 was prepared but never launched; no preset/public knob
+promoted. Continue causal ME/prediction/skip analysis rather than a cap sweep.
+Evidence `work/overnight/cdef-agent/av1-bodycam-diagnosis/` and
+`av1-mode-rate-native/`. Private optional source and frozen point data retained.
