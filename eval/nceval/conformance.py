@@ -32,6 +32,9 @@ from .config import Paths, find_tool
 from .yuv import YuvFormat, first_mismatch, frame_md5s
 
 DECODE_TIMEOUT_SECONDS = 600
+# Outer clip workers provide parallelism; auto decoder/filter pools otherwise
+# oversubscribe the machine during concurrent conformance checks.
+FFMPEG_DECODE_THREADS = 2
 
 
 @dataclass
@@ -55,8 +58,9 @@ class _Ffmpeg(_Decoder):
         demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf"}[codec]
         decoder = ["-c:v", "libdav1d"] if codec is Codec.AV1 else []
         return [str(find_tool("ffmpeg", paths)), "-nostdin", "-v", "error", "-xerror",
-                "-err_detect", "explode", "-f", demuxer, *decoder, "-i", str(bitstream),
-                "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                "-err_detect", "explode", "-filter_threads", "1",
+                "-threads", str(FFMPEG_DECODE_THREADS), "-f", demuxer, *decoder, "-i", str(bitstream),
+                "-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p",
                 "-y", str(out_yuv)]
 
 
