@@ -343,3 +343,16 @@ Evidence under `work/overnight/cdef-agent/`:
 versus SVT M12 RTC:−4.2517%/−10.6940%. All comparisons reliable. Final audit
 checks70 stream hashes and certificates; .05 is adopted in Fast only.
 Browser source4e06a4e is built and served;8 WASM/native/standard cases pass.
+
+## Exact ARM zero-residual reconstruction copies
+
+Prototype5d4b881 specializes4/8/16/32-byte prediction row copies, removing
+the dynamic per-row memcpy call for zero-residual TUs. Three native150f pairs
+against91d385b currentFast save.7571%body/.9811%crowd/.7014%lowlight CPU;
+all9pairs improve, all6warmups match cached standard/own/reconstruction
+certificates with fresh native own decode, all18timed hashes match. Assembly
+removes the zero-TU memcpy call; coefficient-store memcpy remains. Function
+size grows2780bytes. Production restricts specialization to measured AArch64;
+x86/WASM retain their prior code. Production conditional wrapper not separately
+retimed. Host46HEVCtests and strict host/ARM all-target lint pass. Evidence:
+`work/overnight/hevc-copy-fixed-native/`. No threshold or quality change.
