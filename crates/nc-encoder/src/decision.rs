@@ -255,6 +255,11 @@ fn best_integer_neighbor(
     block: &Block,
     mut stats_of: impl FnMut(Mv) -> Variance,
 ) -> Option<(Mv, Variance)> {
+    // Variance is nonnegative. Strict ties keep the existing predictor, so
+    // a zero-variance seed needs no probes (common on flat/static blocks).
+    if start_distortion == 0.0 {
+        return None;
+    }
     let mut best = None;
     let mut distortion = start_distortion;
     for (dx, dy) in INTEGER_PROBE_CROSS {
@@ -271,6 +276,9 @@ fn best_integer_neighbor(
         if candidate < distortion {
             distortion = candidate;
             best = Some((mv, stats));
+            if candidate == 0.0 {
+                return best;
+            }
         }
     }
     best
@@ -750,6 +758,30 @@ mod tests {
             assert_eq!(calls, 2);
             assert!(best.is_none());
         }
+    }
+
+    #[test]
+    fn integer_probe_stops_when_zero_variance_cannot_be_improved() {
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 4,
+        };
+        assert!(
+            best_integer_neighbor(Mv::ZERO, 0.0, &block, |_| {
+                panic!("zero-variance seed must not probe")
+            })
+            .is_none()
+        );
+        let mut calls = 0;
+        let winner = best_integer_neighbor(Mv::ZERO, 100.0, &block, |_| {
+            calls += 1;
+            Variance { sse: 0, sum: 0 }
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(winner.0, Mv::from_full_pel(1, 0));
+        assert_eq!(winner.1, Variance { sse: 0, sum: 0 });
     }
 
     #[test]
