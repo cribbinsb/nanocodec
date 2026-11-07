@@ -40,6 +40,25 @@ unsafe fn blend(a: uint8x16_t, b: uint8x16_t, offset: usize) -> uint8x16_t {
     vcombine_u8(vrshrn_n_u16::<3>(low), vrshrn_n_u16::<3>(high))
 }
 
+/// Whole-pel variance with exact W-byte rows: unlike subpel, neither input
+/// needs a filter border or an extra bottom row. Only16/32/64 widths use this
+/// table entry; narrower widths and CPUs without dotprod retain generic NEON.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn variance<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    h: usize,
+) -> Variance {
+    assert!(matches!(W, 16 | 32 | 64));
+    assert!(super::generic::covers(src.len(), src_stride, h, W));
+    assert!(super::generic::covers(pred.len(), pred_stride, h, W));
+    // SAFETY: both exact-width windows are checked above. H=false/V=false
+    // reads no neighboring samples; every16-byte load ends within its row.
+    unsafe { block::<W, false, false>(pred, pred_stride, 0, 0, src, src_stride, h) }
+}
+
 /// The checked reference window holds W+1 bytes per row for h+1 rows;
 /// source holds W bytes per row for h rows. W is16,32 or64.
 #[target_feature(enable = "neon,dotprod")]
@@ -82,7 +101,7 @@ unsafe fn block<const W: usize, const H: bool, const V: bool>(
     let mut pred_sum = vdupq_n_u32(0);
     let ones = vdupq_n_u8(1);
     // Keep each column's previous filtered row in a register across rows.
-    // SAFETY: subpel validated both windows; c+16 never exceeds W.
+    // SAFETY: entry points validate both windows; c+16 never exceeds W.
     unsafe {
         for c in (0..W).step_by(16) {
             let mut previous = vdupq_n_u8(0);
@@ -117,6 +136,108 @@ unsafe fn block<const W: usize, const H: bool, const V: bool>(
 #[cfg(test)]
 mod tests {
     use super::subpel;
+
+    #[test]
+    fn ordinary_variance_exact_tight_unaligned_and_extreme_windows() {
+        if !std::arch::is_aarch64_feature_detected!("dotprod") {
+            return;
+        }
+        let scalar = crate::diff::scalar::diff_fns();
+        for (index, w) in [(2, 16), (3, 32), (4, 64)] {
+            for h in [0, 1, 2, 7, 15, 16, 31, 32, 63, 64] {
+                for extra in [0, 5] {
+                    let ss = w + extra;
+                    let ps = w + extra * 2;
+                    let slen = if h == 0 { 0 } else { (h - 1) * ss + w };
+                    let plen = if h == 0 { 0 } else { (h - 1) * ps + w };
+                    for pattern in 0..6 {
+                        let src: Vec<u8> = (0..=slen)
+                            .map(|i| match pattern {
+                                0 => 0,
+                                1 => 255,
+                                2 => (i % 2 * 255) as u8,
+                                3 => ((i / ss + i % ss) % 2 * 255) as u8,
+                                _ => ((i * 73 + i / 17) % 256) as u8,
+                            })
+                            .collect();
+                        let pred: Vec<u8> = (0..plen + 3)
+                            .map(|i| match pattern {
+                                0 => 255,
+                                1 => 0,
+                                2 => ((i + 1) % 2 * 255) as u8,
+                                3 => ((i / ps + i % ps + 1) % 2 * 255) as u8,
+                                4 => ((i * 19 + i / 13) % 256) as u8,
+                                _ => 128,
+                            })
+                            .collect();
+                        let (src, pred) = (&src[1..], &pred[3..]);
+                        // SAFETY: exact strided windows include every row,
+                        // with no extra filtering border even on the last row.
+                        let (actual, expected) = unsafe {
+                            let actual = match w {
+                                16 => super::variance::<16>(src, ss, pred, ps, h),
+                                32 => super::variance::<32>(src, ss, pred, ps, h),
+                                _ => super::variance::<64>(src, ss, pred, ps, h),
+                            };
+                            (actual, (scalar.variance[index])(src, ss, pred, ps, h))
+                        };
+                        assert_eq!(actual, expected, "W{w} H{h} extra{extra} pattern{pattern}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bounded native kernel timing"]
+    fn ordinary_variance_native_screen() {
+        use crate::simd::neon::I16x8;
+        type Kernel = unsafe fn(&[u8], usize, &[u8], usize, usize) -> super::Variance;
+        if !std::arch::is_aarch64_feature_detected!("dotprod") {
+            return;
+        }
+        for (w, old, new) in [
+            (
+                16,
+                crate::diff::generic::variance::<I16x8, 16> as Kernel,
+                super::variance::<16> as Kernel,
+            ),
+            (
+                32,
+                crate::diff::generic::variance::<I16x8, 32> as Kernel,
+                super::variance::<32> as Kernel,
+            ),
+            (
+                64,
+                crate::diff::generic::variance::<I16x8, 64> as Kernel,
+                super::variance::<64> as Kernel,
+            ),
+        ] {
+            for h in [w / 2, w] {
+                let a: Vec<u8> = (0..w * h).map(|i| (i * 73) as u8).collect();
+                let b: Vec<u8> = (0..w * h).map(|i| (i * 101 + 17) as u8).collect();
+                for round in 0..3 {
+                    for (name, f) in if round % 2 == 0 {
+                        [("before", old), ("after", new)]
+                    } else {
+                        [("after", new), ("before", old)]
+                    } {
+                        let start = std::time::Instant::now();
+                        for _ in 0..100_000 {
+                            // SAFETY: feature checked and both exact windows cover W*h.
+                            std::hint::black_box(unsafe {
+                                f(std::hint::black_box(&a), w, std::hint::black_box(&b), w, h)
+                            });
+                        }
+                        println!(
+                            "variance W{w} H{h} round{round} {name} ns {}",
+                            start.elapsed().as_nanos()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_offsets_tight_windows_match_scalar() {

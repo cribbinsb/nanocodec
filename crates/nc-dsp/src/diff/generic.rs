@@ -137,7 +137,7 @@ pub(crate) unsafe fn variance<V: I16Lanes, const W: usize>(
 
 /// Whether a strided buffer of `len` samples holds `rows` rows of `width`.
 #[inline(always)]
-fn covers(len: usize, stride: usize, rows: usize, width: usize) -> bool {
+pub(super) fn covers(len: usize, stride: usize, rows: usize, width: usize) -> bool {
     rows == 0
         || (rows - 1)
             .checked_mul(stride)

@@ -47,6 +47,11 @@ pub(crate) fn diff_fns() -> DiffFns {
         ],
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
+        functions.variance[2..].copy_from_slice(&[
+            super::neon_dotprod::variance::<16>,
+            super::neon_dotprod::variance::<32>,
+            super::neon_dotprod::variance::<64>,
+        ]);
         functions.sub_pixel_variance[2..].copy_from_slice(&[
             super::neon_dotprod::subpel::<16>,
             super::neon_dotprod::subpel::<32>,
