@@ -1,30 +1,27 @@
 # Handoff: nc-dsp (SIMD kernels) and loop filters
 
-## Private SAO byte-classification experiment (2026-11-07)
+## Adopted guarded NEON SAO statistics (2026-11-07)
 
-Root worktree `sao-neon16` contains an exact16pixel NEON SAO statistics
-prototype; it is NOT integrated. Initial96356bd passed40 native DSP tests,
-including sampled widths/tails/extremes against scalar, and strict
-ARM lint. Full64x64 kernel microbench improved7.5–11%, but real150frame HEVC
-three-pair CPU regressed+.735% bodycam/+.420% crowd. Every timed packet and
-warmup reconstruction matched existing standard certificates; fresh own decode
-also matched. Do not adopt that first version.
+Only widths>=64 divisible by16 use byte-wide edge classification;32-pixel
+chroma and partial rows retain the generic8-lane kernel. This is exact: bounded
+signed sums and byte counts flush before overflow. Final04aa86c passed40
+native DSP tests (1 ignored microbenchmark), covering scalar comparisons at
+odd widths, extremes, flush boundaries and sampled rows. Strict ARM all-target
+lint passes. Encoder conformance uses exact saved standard stream/reconstruction
+certificates plus fresh own decode; every timed stream also matches.
 
-Expanded shape benchmark2ea07b7 explains the mismatch: width31 is~60% slower,
-width63~28% slower, width32 is3–11% slower, width64~10–11% faster. The follow-up
-90ccc3b uses the old generic8lane kernel for widths<64 or not divisible by16.
-Its final lint-only follow-up uses `is_multiple_of`; ARM all-target lint passes.
-The guarded CLI was built natively but NOT timed yet. Rebuild the final source
-before timing; the initial96356bd binary/artifacts must stay frozen.
-Evidence `work/overnight/sao-neon16/` contains source archives, native test and
-kernel logs, old whole-encoder results and the two-clip certificate-based runner.
-Remote initial target `nanocodec-tools/targets/sao-neon16` is frozen;
-`targets/sao-neon16-wide` is the untimed follow-up. Native lease was released
-to cdef for current AV1 default/fast timing; coordinate before resuming.
+Native fixed1.728GHz core3, three paired150frame encode-only runs against75adc95:
+bodycamAntare960x720/Q38 CPU median−.4691% (all three faster), crowd1280x720/Q40
+−.0376% (neutral; one pair+.0455%). No new quality metrics were needed for
+identical output. This is a small exact bodycam gain, not an11% encoder gain.
+Evidence `work/overnight/sao-neon16/wide/{results.json,final-tests.log}`; source
+04aa86c and both binary hashes are recorded there. Initial96356bd remains
+frozen privately and rejected: its whole-encoder CPU regressed+.735%/+.420%.
 
+The shape benchmark explains the guard: width31 was~60% slower, width63~28%
+slower, width32 was3–11% slower, while full64 rows were10–11% faster. Evidence
+`work/overnight/sao-neon16/shapes-bench.log`. Host/WASM kernels are unchanged.
 
-Updated 2026-11-06 ~17:45. Owner: the kernels / loop-filter agent.
-Conventions are in `docs/ARCHITECTURE.md`; procedures in `docs/PROCEDURES.md`.
 
 ## Kernels and SIMD status
 
