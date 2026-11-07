@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~10:04)
+# Status (updated 2026-11-07 ~11:05)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -13,6 +13,14 @@ cap is enforced throughout evaluation; TEST remains sealed. The user requests
 measured speed/PSNR/VMAF tradeoffs, including approximate early exits and joint
 threshold tuning. Exact equivalence is useful, not an optimization requirement;
 bitstream conformance and decoder/reconstruction agreement remain mandatory.
+
+New quality measurements use pinned VMAF v1.0.16_3d0h with aspect-preserving
+1080p/10-bit display preprocessing and all-frame scoring. Model, preprocessing,
+and actual ffmpeg build are fingerprinted; `-vmaf-v1` result namespaces preserve
+legacy curves. MS-SSIM is explicit/shortlist-only, with occasional LPIPS diagnostics.
+The tables below remain **legacy VMAF v0.6.1NEG**, not newly measured v1 scores.
+The migration passes56 Python tests plus13 subtests. Current AV1/HEVC threshold
+and transform experiments are measuring fresh v1 baselines.
 
 Fresh default comparison: five natural clips,150 frames,10-second GOP,
 all clips reliable for both metrics, actual source/2 bitrate caps, every stream

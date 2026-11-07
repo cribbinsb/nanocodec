@@ -4,6 +4,54 @@ Worktree: `/home/mark/nanocodec-data/worktrees/overnight`, branch `overnight`.
 Logs/results/scripts: `/home/mark/nanocodec-data/work/overnight/`.
 Earlier checkpoint history is available in git; this file records current state.
 
+## Current performance work (~11:05)
+
+Main `e17d172` includes the VMAF v1 migration (`2293c59`) and actual
+preprocessing-tool identity. Root56 tests+13 subtests pass. Existing legacy
+VAL jobs/reports remain explicitly v0; do not mix their curves with v1.
+
+- Shared AV1/HEVC seed-subpel exit, private `d4058f5`, default off:
+  `decision.codec_subpel_seed_lambdas` .01/.05/.25 saves respectively
+  AV1 5.46/13.39/18.09% and HEVC 5.06/13.48/18.26% GOP-amortized
+  instructions on the two TRAIN cost points. These are high-QP points,
+  not deployment native timings. All32 tiny candidate+8 baseline streams
+  passed host and ARM decoder/reconstruction gates. V1 quality and native
+  .05/.25 timing are running; no adoption claim yet.
+- AV1 transform-RD SIMD `369bf89` vs scalar `3e2110a`: native proxy CPU
+  -1.800% bodycam/-.665% crowd; CDFwide -1.665%/-.957%, identical output.
+  Full21 TRAIN rules out wide-CDF sigma1 as a general quality win:
+  +2.325% PSNR/+.925% legacy VMAF BD, substantial pan/noise losses.
+  NarrowCDF and proxygain1.25 sigma1 frozen `905f6ce` have36 portable gates;
+  fresh v1 quality running, native queued after seed measurements.
+- Root six/four active-tap MC experiment `d87af35`: native CPU -.384%
+  bodycam/+.014% crowd, identical streams; not integrated (small/mixed).
+- Fresh AV1 native profiles: default forward transforms14.87/14.97% cycles
+  (bodycam/crowd), versus SVT3.88/6.50%; inverse13.24/8.36%, versus
+  proxyfullSIMD3.31/3.96%. Profile files and source/stream identities live in
+  `av1-v7-rd-native-cycles/`; same-operating-point decoder stats running.
+- Root prototype `487c8d7`: 64-point forward columns use eight16-bit lanes
+  with widened products, retaining32-bit row pass. Checked-stage512-pattern
+  oracle tests and ARM lint pass; native tests/timing pending. Combined private
+  `ad2ac81` adds agent `b6e8cb4` HEVC separate-output quantization (removes
+  raw-coefficient copy): exact36 synthetic/real gates, ~.5% fewer host
+  instructions. No new default codec optimization promoted yet.
+- HEVC bounded36-point metric pilot finished, all gates/caps. TU16+row2+UV-3
+  v1 subsample3 BD vs TU32: antare+9.711%, crowd-.917%, lowlight-8.466%.
+  New compact joint rounding/lambda study uses all-frame v1 and fresh baselines;
+  old subsample3 curves are deliberately not reused. Selective TU16 prototype
+  is assigned to HEVC agent; concentration in chroma residual guides TU32.
+- H264 frozen trial11 fullVAL completed: all natural classes improve,
+  overall -6.178% PSNR/-11.941% legacy VMAF BD. Both noise clips pass best
+  and fixed200/400kbps comparisons. Existing candidate preset retained;
+  native timing remains pending and AV1/HEVC keep scheduling priority.
+
+Native serialized chain: seed run session64666/PID1129674; narrowRD
+session75306/PID1129766; combined forward/quant session10847. Prior MC
+session88441 completed. Root host decoder-stats session85765; prior H264
+VAL session97259 completed. External scripts/logs use corresponding prefixes.
+Agent V1 jobs: cdef compact60 curves session98616; HEVC compact30 curves
+session3236 (restarted after correctly rejecting subsample3 curve reuse).
+
 ## Accepted results
 
 - New ARM dot-product MC: **0.79% bodycam /0.44% crowd less AV1 CPU**
