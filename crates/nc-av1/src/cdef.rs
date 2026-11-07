@@ -239,6 +239,37 @@ pub fn choose_superblocks(
     selected
 }
 
+/// Reapply a cached local choice using the current reconstruction directions.
+/// Only selected luma units are filtered; chroma retains its current QP model.
+pub fn apply_selected(
+    recon: &mut Picture,
+    skips: &ModeInfoGrid,
+    params: CdefParams,
+    selected: &[bool],
+) {
+    let dsp = Dsp::new();
+    let luma = recon.plane(PlaneIndex::Y).view();
+    let columns = luma.width().div_ceil(FILTER_BLOCK_SIZE);
+    let units = Units::of(&dsp, &luma, skips, params.y_pri != 0 || params.uv_pri != 0);
+    let luma_units: Vec<Unit> = units
+        .list
+        .iter()
+        .copied()
+        .filter(|unit| selected[unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE])
+        .collect();
+    let mut input = CdefSource::new();
+    for plane in PlaneIndex::ALL {
+        let mut out = recon.plane_mut(plane).view_mut();
+        input.fill_from(&out.as_view());
+        let list = if plane == PlaneIndex::Y {
+            &luma_units
+        } else {
+            &units.list
+        };
+        filter_plane(&dsp, &input, &mut out, list, params, plane);
+    }
+}
+
 /// Outside the active 8x8 filter units, model and off samples are identical.
 /// Their SSE terms cancel exactly. Accumulate only those units, retaining the
 /// original sampling phase relative to each 64x64 filter block.
@@ -443,11 +474,76 @@ fn adjust_strength(strength: i32, var: i32) -> i32 {
     (strength * (4 + i) + 8) >> 4
 }
 
+/// Exact RTC `BLOCK_MEAN_PREC_SUB` picture variance, in 8-bit sample squared units.
+/// Preserve all three levels of fixed-point truncation and edge replication.
+pub fn picture_variance(luma: &PlaneView<'_>) -> u32 {
+    let mut total = 0_u64;
+    let mut count = 0;
+    for top in (0..luma.height()).step_by(64) {
+        for left in (0..luma.width()).step_by(64) {
+            let mut means = [0_u64; 64];
+            let mut squares = [0_u64; 64];
+            for by in 0..8 {
+                for bx in 0..8 {
+                    let index = by * 8 + bx;
+                    for dy in (0..8).step_by(2) {
+                        let row = luma.row((top + by * 8 + dy).min(luma.height() - 1));
+                        for dx in 0..8 {
+                            let value = u64::from(row[(left + bx * 8 + dx).min(luma.width() - 1)]);
+                            means[index] += value;
+                            squares[index] += value * value;
+                        }
+                    }
+                    means[index] <<= 3;
+                    squares[index] <<= 11;
+                }
+            }
+            for side in [8, 4, 2] {
+                for y in 0..side / 2 {
+                    for x in 0..side / 2 {
+                        let indices = [
+                            y * 2 * side + x * 2,
+                            y * 2 * side + x * 2 + 1,
+                            (y * 2 + 1) * side + x * 2,
+                            (y * 2 + 1) * side + x * 2 + 1,
+                        ];
+                        means[y * side / 2 + x] =
+                            indices.iter().map(|&i| means[i]).sum::<u64>() >> 2;
+                        squares[y * side / 2 + x] =
+                            indices.iter().map(|&i| squares[i]).sum::<u64>() >> 2;
+                    }
+                }
+            }
+            total += (squares[0] - means[0] * means[0]) >> 16;
+            count += 1;
+        }
+    }
+    (total / count) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::modeinfo::ModeInfo;
     use nc_common::BitWriter;
+
+    #[test]
+    fn reference_variance_scale_and_classification_boundary() {
+        for (amplitude, expected) in [(37, 342), (38, 361)] {
+            let pixels: Vec<u8> = (0..4096)
+                .map(|i| if i % 2 == 0 { 0 } else { amplitude })
+                .collect();
+            let view = PlaneView::new(&pixels, 64, 64, 64).unwrap();
+            assert_eq!(picture_variance(&view), expected);
+        }
+        let edge: Vec<u8> = (0..72 * 72)
+            .map(|i| if i % 72 % 2 == 0 { 0 } else { 40 })
+            .collect();
+        assert_eq!(
+            picture_variance(&PlaneView::new(&edge, 72, 72, 72).unwrap()),
+            246
+        );
+    }
 
     #[test]
     fn strength_table_has_exact_legacy_and_two_set_syntax() {
@@ -588,6 +684,18 @@ mod tests {
             }
             let mut actual = recon.clone();
             let selected = choose_superblocks(&source, &mut actual, &grid, params, row_step);
+            let mut cached = recon.clone();
+            apply_selected(&mut cached, &grid, params, &selected);
+            for plane in PlaneIndex::ALL {
+                assert!(
+                    cached
+                        .plane(plane)
+                        .view()
+                        .rows()
+                        .zip(actual.plane(plane).view().rows())
+                        .all(|(a, b)| a == b)
+                );
+            }
             assert!(selected.iter().any(|&choice| choice));
             assert!(selected.iter().any(|&choice| !choice));
             let columns = width.div_ceil(FILTER_BLOCK_SIZE);

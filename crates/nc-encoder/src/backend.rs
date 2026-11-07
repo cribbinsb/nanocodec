@@ -87,6 +87,10 @@ pub trait CodecBackend {
     where
         Self: Sized;
 
+    /// Supply the existing analyzer's running sensor-noise estimate once per frame.
+    /// Backends that do not use noise adaptation keep the default no-op.
+    fn set_noise_sigma(&mut self, _sigma: f32) {}
+
     /// log2 of the top-level coding unit: AV1 superblock, HEVC CTU, H.264
     /// macroblock. The engine walks the frame in units of this size.
     fn superblock_log2(&self) -> u8;

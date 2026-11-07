@@ -133,7 +133,8 @@ Used as an algorithm guide and reimplemented in:
   including `product_coding_loop.c:md_subpel_search_fixed_stage` coordinate
   search and initial-offset bias.
 - `crates/nc-av1`: keyframe quantizer scaling, light residual decisions
-  (including `lpd1_should_perform_tx` score controls), and CDEF search cadence.
+  (including `lpd1_should_perform_tx` score controls), CDEF search cadence,
+  and sampled fixed-point SUB picture variance (`pic_analysis_process.c`).
 
 The pinned source LICENSE.md states:
 

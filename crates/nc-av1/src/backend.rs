@@ -126,6 +126,10 @@ pub struct Av1Backend {
     cdef_alternate: Option<CdefParams>,
     cdef_slots: Vec<Option<LiteralSlot>>,
     cdef_per_sb_active: bool,
+    cdef_cached_selection: Vec<bool>,
+    cdef_search_this_frame: bool,
+    noise_sigma: f32,
+    cdef_previous_candidate: Option<(u8, u8)>,
     /// Luma CDEF strength chosen on the last searched frame, reused until
     /// the next (SVT level 9).
     cdef_luma: (u8, u8),
@@ -160,6 +164,12 @@ nc_encoder::param_group! {
             "luma CDEF search row stride: lower samples more distortion rows at extra search cost",
         cdef_per_superblock: 0.0, [0.0, 1.0],
             "CDEF luma off/model selection per 64x64 block: 1 spends filter search and literal bits for local distortion decisions",
+        cdef_local_search_period: 1.0, [1.0, 16.0],
+            "local CDEF search period: higher reuses the previous block choices between searched frames to save work",
+        cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
+            "noise sigma at which local CDEF searches every frame despite its period; 0 disables adaptation",
+        cdef_local_strong_luma: 0.0, [0.0, 1.0],
+            "local CDEF high-variance low-noise P-frame search: 1 tests off/15 at the configured cadence, retaining QP-model UV",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
         keyframe_intra_modes: 0.0, [0.0, 2.0],
@@ -226,6 +236,10 @@ impl CodecBackend for Av1Backend {
             cdef_alternate: None,
             cdef_slots: vec![None; config.width.div_ceil(64) * config.height.div_ceil(64)],
             cdef_per_sb_active: false,
+            cdef_cached_selection: Vec::new(),
+            cdef_search_this_frame: true,
+            noise_sigma: 0.0,
+            cdef_previous_candidate: None,
             cdef_luma: (0, 0),
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
@@ -325,10 +339,15 @@ impl CodecBackend for Av1Backend {
         }
     }
 
+    fn set_noise_sigma(&mut self, sigma: f32) {
+        self.noise_sigma = sigma;
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
         // crosses frames (no temporal vectors).
+        let previous_was_key = self.kind == FrameKind::Key;
         self.kind = match plan.frame_type {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
@@ -341,6 +360,13 @@ impl CodecBackend for Av1Backend {
             FrameKind::Inter => self.base_q_idx,
         };
         self.is_base_frame = plan.index.is_multiple_of(self.base_period);
+        let local_period = self.params.cdef_local_search_period.round() as u64;
+        let noise_limit = self.params.cdef_local_noise_full_search_sigma;
+        self.cdef_search_this_frame = self.kind == FrameKind::Key
+            || plan.index.is_multiple_of(local_period.max(1))
+            || previous_was_key
+            || (noise_limit > 0.0 && self.noise_sigma >= noise_limit)
+            || self.cdef_cached_selection.is_empty();
         self.rounding_q7 = match self.kind {
             FrameKind::Key => self.params.keyframe_rounding_q7,
             FrameKind::Inter => self.params.inter_rounding_q7,
@@ -362,7 +388,9 @@ impl CodecBackend for Av1Backend {
             self.kind == FrameKind::Key,
         )
         .0;
-        self.cdef_per_sb_active = self.params.cdef_per_superblock >= 0.5 && model != (0, 0);
+        self.cdef_per_sb_active = self.params.cdef_per_superblock >= 0.5
+            && (model != (0, 0)
+                || (self.params.cdef_local_strong_luma >= 0.5 && self.kind == FrameKind::Inter));
         self.cdef_alternate = None;
         self.cdef_slots.fill(None);
         self.writer = if self.cdef_per_sb_active {
@@ -524,14 +552,31 @@ impl CodecBackend for Av1Backend {
             uv_sec: chroma.1,
         };
         if self.cdef_per_sb_active {
-            (params.y_pri, params.y_sec) = luma_model;
-            let selected = cdef::choose_superblocks(
-                source,
-                recon,
-                &self.mode_info,
-                params,
-                self.params.cdef_search_row_step.round() as usize,
-            );
+            let strong_enabled = self.params.cdef_local_strong_luma >= 0.5;
+            let noise_limit = self.params.cdef_local_noise_full_search_sigma;
+            let strong = strong_enabled
+                && self.kind == FrameKind::Inter
+                && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
+                && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) >= 350;
+            let candidate = if strong { (15, 0) } else { luma_model };
+            (params.y_pri, params.y_sec) = candidate;
+            let must_search = self.cdef_search_this_frame
+                || (strong_enabled && !strong)
+                || self.cdef_previous_candidate != Some(candidate);
+            self.cdef_previous_candidate = Some(candidate);
+            let selected = if must_search {
+                cdef::choose_superblocks(
+                    source,
+                    recon,
+                    &self.mode_info,
+                    params,
+                    self.params.cdef_search_row_step.round() as usize,
+                )
+            } else {
+                cdef::apply_selected(recon, &self.mode_info, params, &self.cdef_cached_selection);
+                self.cdef_cached_selection.clone()
+            };
+            self.cdef_cached_selection.clone_from(&selected);
             self.finish_cdef_indices(params, &selected);
             return;
         }

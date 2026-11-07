@@ -237,6 +237,8 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.frame_decision_params = decision_params;
 
+        self.backend
+            .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
         self.backend.begin_frame(&plan);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
