@@ -574,7 +574,7 @@ Completed broad lowlight class5 (frozen081caa7) shows AV1+23.235%PSNR/
 +10.291%V1 vsSVT; jointfast+30.243/+12.507. Cdef investigates existing TRAIN
 lowlight statistics for a structural cause; broad clips remain diagnostic.
 
-### Active exact HEVC DC reconstruction experiment
+### Archived exact HEVC DC reconstruction experiment
 
 Root private worktree `overnight-hevc-dc-recon` atop9f1d25d now dequantizes
 only DC and adds its constant inverse directly, avoiding full-block dequant/fill.
@@ -598,3 +598,19 @@ coordinated separately from motion NEAR policy; no broad-cohort tuning.
 Broad externalreport now requires terminal planned curves (matching snapshot
 QP fingerprints) before completed-cohort headlines, rather than fourpoints
 alone. Fresh snapshot111/128curves,644V1points,zeroerrors,24capexclusions.
+
+DC reconstruction screening completed:29DSP+38HEVCtests, strict hostlint,
+release pass; valid body exact-output GOP300instructions only-0.0697%.
+Crowd13frame probe exceeded1499kbpscap (2276.197), excluded, rawscratchremoved.
+Archived without native or wider quality/cost: `hevc-dc-recon/decision.json`
+and `experiment.patch`. Private worktree remains; root target release currently
+contains this UNACCEPTED binary, so use frozen accepted binaries explicitly.
+
+Shared V1 baseline is COMPLETE44points/11curves. Root control0V1 worker
+`fractional-search/rescore-control.py`, session4815 (PID incontrol-v1-runtime.json)
+waits for11controlcheckpoints then scores retained streams into
+`shortlist-v1/control0.json`; no reencoding. Combinedcontrol0 was mandatory in
+predeclared shortlist, so this overlaps remaining search without early selection.
+Broad snapshot124/128curves,706V1points,noerrors,37capexclusions; stillincomplete.
+Integer-tail noise2complete:both exactly near3baseline, but staticclassregression
+still prevents standalonepromotion. Agent now screens scopedNEARrankingcost.
