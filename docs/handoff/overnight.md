@@ -785,3 +785,19 @@ AV1 preTX70/50 five-natural TRAIN screen completed: mean PSNR BD +1.4083%,
 V1 -0.20855%; V1 by class lowlight -1.286%, body +0.623%, crowd -0.509%,
 pan +0.245%, static -0.115%. Cdef owns six-noise continuation session22965,
 then body/crowd instruction cost. No native test or promotion yet.
+
+Static gate correction is now private commit0f55106. Actual three-frame TRAIN
+trace proved1034HEVC/1006AV1 hits; trace streams decoder/recon-gated and logging
+removed before cost. Fifteen engine tests and strict lint pass. Six production
+150-frame disabled streams/recons match prior certificates. TRAINstatic_cam22
+GOP300 instructions improve HEVC10.3635%, AV1joint6.4588%; this is host cost,
+not native timing. Fixed0.25lambda/maxMV1 costs crowd1.3744V1 points(HEVC) and
+2.2061(AV1) at near-identical rates, so no promotion. Four body/crowd cost cases
+running session35895 before fractional tuning. Evidence `static-zero-agent/
+fixed-pilot/`; cost.json initially mislabels raw counts as millions, explicitly
+corrected by cost-unit-addendum.json (ratios unchanged).
+
+AV1cadence70/50 all-six-noise complete: worst fixed PSNR-0.0271dB/V1-0.1462,
+worst best-quality-0.0629dB/-0.4070V1. Body/crowd GOP300 instructions improve
+1.9998%/2.3509%. Cdef owns lean three-pair Jetson followup at existing legal
+150-frame QPs; no extra calibration or VMAF. Jetson access coordinated with cfl.
