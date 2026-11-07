@@ -37,6 +37,18 @@ Earlier checkpoint history is available in git; this file records current state.
 
 ## Current work
 
+- H264 joint search `h264-joint-skip-v1` is active:64 planned trials,
+  15 interacting thresholds,12 explicit seeds,4 workers, all21 TRAIN clips.
+  Frozen binary/source d1ae2fd and evaluator46f3375; manifests and logs in
+  external `work/overnight/h264-joint-skip/`. SQLite WAL/60s timeout and
+  serialized acquisition are built into the evaluator;40 tests+11 subtests pass.
+  The initial4-clip combination screen shows why joint tuning is necessary:
+  balanced+1.5 residual thresholds saves17.14% GOP instructions, but natural
+  PSNR BD becomes+2.07%/+6.30% versus defaults; VMAF-NEG -3.31%/+3.49%.
+  Do not promote that combination from its speed result alone. Evidence:
+  `h264-balanced-skip/{result,summary}.json`. Current built-in balanced preset
+  matches its original candidate in15 gated stream pairs; CLI/DSP tests/lint pass.
+
 - H264 cache/deblock and SATD wrapper changes integrated as `eab64ac` and
   `1f21ecc`; measured host P instructions about 1.77% lower combined, exact
   streams. Five native pairs show CPU -0.224% bodycam /-1.835% crowd.
