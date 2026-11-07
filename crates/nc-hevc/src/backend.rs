@@ -117,10 +117,17 @@ struct PlaneQuantization {
 struct TransformQuantization {
     quantizer: HevcQuantizer,
     zero_limit: u64,
+    column_zero_limit: u32,
 }
 
 impl FrameQuantization {
-    fn new(qp: i32, chroma_offset: i32, rounding: (i32, i32), lambda_scale: f32) -> Self {
+    fn new(
+        qp: i32,
+        chroma_offset: i32,
+        rounding: (i32, i32),
+        lambda_scale: f32,
+        column_zero_scale: f32,
+    ) -> Self {
         let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
         Self {
             lambda,
@@ -130,9 +137,11 @@ impl FrameQuantization {
                 transforms: [rounding.1, rounding.0].map(|rounding| {
                     std::array::from_fn(|index| {
                         let log2 = index as u8 + 2;
+                        let zero_limit = largest_zero_coefficient(qp, log2, rounding);
                         TransformQuantization {
+                            column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
                             quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
-                            zero_limit: largest_zero_coefficient(qp, log2, rounding),
+                            zero_limit,
                         }
                     })
                 }),
@@ -173,6 +182,7 @@ pub struct HevcBackend {
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
     frame_quantization: FrameQuantization,
+    column_zero_scale: f32,
     /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
     shave_gap: usize,
     /// SAO components and luma λ multiple (`hevc.sao_*`).
@@ -233,6 +243,8 @@ nc_encoder::param_group! {
             "pps_tc_offset_div2: higher allows larger deblocking corrections",
         lambda_scale: 1.0, [0.25, 4.0],
             "multiple of HM's λ for mode decisions and SAO: lower codes more residual (fewer skips)",
+        column_zero_scale: 1.0, [1.0, 4.0],
+            "intermediate-column zero bound multiplier: higher skips more residual detail for speed;1 is exact",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         key_qp_offset_delta: 0.0, [-6.0, 6.0],
@@ -273,8 +285,13 @@ impl CodecBackend for HevcBackend {
             params.intra_rounding.round() as i32,
             params.inter_rounding.round() as i32,
         );
-        let frame_quantization =
-            FrameQuantization::new(qp, info.chroma_qp_offset, rounding, params.lambda_scale);
+        let frame_quantization = FrameQuantization::new(
+            qp,
+            info.chroma_qp_offset,
+            rounding,
+            params.lambda_scale,
+            params.column_zero_scale,
+        );
         Ok(Self {
             info,
             slice: SliceKind::Intra,
@@ -295,6 +312,7 @@ impl CodecBackend for HevcBackend {
             }),
             rounding,
             frame_quantization,
+            column_zero_scale: params.column_zero_scale,
             shave_gap: params.shave_gap.round() as usize,
             lambda_scale: params.lambda_scale,
             sao_components: sao::Components {
@@ -405,6 +423,7 @@ impl CodecBackend for HevcBackend {
             self.info.chroma_qp_offset,
             self.rounding,
             self.lambda_scale,
+            self.column_zero_scale,
         );
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
@@ -797,7 +816,7 @@ impl HevcBackend {
                     transform,
                     residual,
                     n,
-                    quantization.zero_limit as u32,
+                    quantization.column_zero_limit,
                     levels,
                 )
             } else {
@@ -977,7 +996,7 @@ mod frame_quantization_tests {
             for offset in [-12, 0, 12] {
                 for rounding in [(0, 0), (171, 128), (256, 256)] {
                     for scale in [0.25, 1.0, 4.0] {
-                        let frame = FrameQuantization::new(qp, offset, rounding, scale);
+                        let frame = FrameQuantization::new(qp, offset, rounding, scale, 1.0);
                         let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());
@@ -992,6 +1011,7 @@ mod frame_quantization_tests {
                                         t.quantizer,
                                         HevcQuantizer::with_rounding(q as u8, log2, rounding)
                                     );
+                                    assert_eq!(u64::from(t.column_zero_limit), t.zero_limit);
                                     assert_eq!(
                                         t.zero_limit,
                                         largest_zero_coefficient(q, log2, rounding)
