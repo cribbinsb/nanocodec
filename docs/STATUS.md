@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~04:37)
+# Status (updated 2026-11-07 ~04:42)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -14,7 +14,7 @@ any preset. Its quality numbers, and older broad fastbd screens, must be
 remeasured in the legal rate domain before use. Historical fixed-QP CPU
 probes remain labelled as such; new cost QPs come from legal curves.
 
-Current log: `docs/handoff/overnight.md`. Cumulative native Jetson results
+Current log: `docs/handoff/overnight.md`. Cumulative native Jetson results at77ed9b7
 versus the starting2e1d875 baseline now show CPU-time geomean reductions of
 **1.93% H.264, 1.89% HEVC, 6.49% AV1**, over bodycam_airport and
 crowd_mot17_09. Five alternating paired runs,300frames, one pinned core,
@@ -41,10 +41,11 @@ guard. They remain experimental candidate files; no preset is promoted.
 The tuner now supports clean-reference TRAIN noise constraints;34 Python
 tests pass. The larger AV1 "header/unaccounted" inspection residual is not
 a demonstrated header-size problem: saved-stream trace inspection finds
-112-bit P headers vs SVT120–152. CfL/quantization prototype now passes host/ARM/WASM tests and conformance,
-with identical enabled-case streams across all three ISAs and unchanged
-default output. Disabled overhead/key-search cost is being measured before
-landing the optional tools and starting TRAIN-only joint search; see the handoff.
+112-bit P headers vs SVT120–152. Optional CfL and quantization controls are landed as0b7dee7: host/ARM/WASM
+tests and conformance pass, enabled streams match across ISAs, defaults stay
+byte-identical. Host GOP300 overhead is0.125% disabled/2.14% with full CfL
+search (GOP60 enabled9.8%). A100-trial AV1 TRAIN-only search is now running
+on15 natural+6 clean-reference noise clips, with frozen selection rules.
 TEST remains sealed.
 
 ## Decisions so far

@@ -161,6 +161,43 @@ run21 TRAIN clips including6 clean-reference noise constraints. Selection
 uses GOP300 cost, both natural BD objectives, class and noise guards; VAL only
 after selection. No TEST inputs. Main mirror latest8822ead before this note.
 
+### Optional AV1 tools landed; TRAIN search active (04:42 UTC)
+
+CfL cost probe63175 ended0. Accepted-repeat is exactly identical. Compared
+to accepted speed binary, prototype-off P+0.122%/key+0.663%/GOP300+0.125%;
+CfL-on key644.63M vs139.88M, P86.9507M vs86.7750M; GOP300+2.136%,
+GOP60+9.79%. This is key-heavy work; selection must include measured key cost.
+No compression/default-quality gain is claimed yet.
+
+Optional source landed as0b7dee7 after applying only validated code/license/
+codegen files to primary (no WIP merges). Committed Rust fingerprint exactly
+matches cross-ISA validated prototype20a2216. Mapping accepted-cfl-commit.json.
+CfL defaults off; new key-step and rounding knobs retain exact previous values.
+
+ONE active heavy job: host session44601, PID750005, run-av1-study.py,
+av1-study.log. Study **av1-noise-20261107-v1**,100trials,8workers,13 engineering
+priors; anchor currently calibrating/scoring its21 TRAIN curves. Natural15
+clips alone enter BD; all6 TRAIN noise clips use clean references and best/
+fixed-rate no-loss constraints. TEST never used. Frozen search binary
+**targets/overnight-av1-noise-v1/release/nanocodec**, SHA a808217df6f35d826c87f5cebf945510113b85b76d430c31856f75ffaa95609f.
+**Never rebuild or overwrite it. Do not edit primary tune.py/report.py/sweep.py
+or other measurement inputs while this study runs.** Source Rust may only be
+experimented with in isolated trees; one heavy job total remains the rule.
+
+Plan av1-train-study-plan.json SHA4eb0889dcb515c83c739c241ed85fec25e92f1c669a6db822b777fd0592b0641;
+run identity av1-study-run-identity.json records accepted/prototype commits,
+Rust/binary/protocol fingerprints and all TRAIN clip names. Selection policy
+stored on the study: require both global BD≤0, every class≤3%, every TRAIN
+noise delta≥0, then balanced/quality/fast by GOP300 instruction cost (caps
+1.005/1.05 for balanced/quality). Report GOP60 too. Select before any full VAL.
+Baseline cache/SQLite under tuning/. Do not touch retired H264 studies.
+
+Old native and CfL validation queues all ended. No armed post-CfL queue.
+Next light work while search runs: inspect/prepare off-by-default per-SB CDEF
+in a new isolated worktree; do not build/benchmark it concurrently. Main
+mirror will include current0b7dee7 and these notes. Current quality defaults
+remain unchanged, including CfL off and optional presets unpromoted.
+
 ## Validated so far
 
 - Cherry-picked `av1-round6-wip` (`d0dd165`) onto `2e1d875`, as `e23eaa5`.
