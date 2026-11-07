@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~04:10)
+# Status (updated 2026-11-07 ~04:13)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -32,10 +32,11 @@ QPs. Full VAL confirms natural-clip gains for all three selections (balanced:
 −14.5% PSNR / −12.6% VMAF-NEG), but each fails the predeclared clean-noise
 guard. They remain experimental candidate files; no preset is promoted.
 Combined byte-identical speed candidates have passed full host/cross-ISA
-checks; native Jetson timing selects the final variant before landing. Host
-instruction probes show AV1 −6.2%, HEVC −2.3%, H264 unchanged at legal
+checks; native Jetson selected the simpler variant; final baseline timings and its
+full host validation are pending before landing. Host
+instruction probes show AV1 −5.8%, HEVC −2.3%, H264 unchanged at legal
 cost QPs. The tuner now supports clean-reference TRAIN noise constraints;
-32 Python tests pass. See the handoff for running-job provenance.
+33 Python tests pass. See the handoff for running-job provenance.
 TEST remains sealed.
 
 ## Decisions so far

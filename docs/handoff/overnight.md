@@ -6,10 +6,10 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 04:10 UTC
+## Current state at 2026-11-07 04:13 UTC
 
 - Continuous autonomous optimization remains active. Quality defaults unchanged;
-  TEST sealed. Main mirror last023eb9a; primary branch now includes Python
+  TEST sealed. Main mirror last7dc2a0f; primary branch now includes Python
   fixes ab27e1d/fda4bd3/53a19c9 plus TRAIN-noise guards (f8529da original).
 - H264 v2 complete:100 complete/2 failed, all source caps audited. Full VAL
   natural gains remain strong, but all three preselected candidates fail the
@@ -56,6 +56,20 @@ and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 - No additional heavy job until native runner ends. All experiment manifests,
   patches, rejected results and runners remain work/overnight/. Frozen search
   binary targets/overnight-search/release/nanocodec must never be rebuilt.
+- Native comparison COMPLETE: chose **integrated (plain)**. Bound increased
+  CPU geomean +0.333% (clip ratios1.002631/1.004025), wall +0.324%; it fails
+  the predeclared policy. Native-free-final is now timing original baseline
+  vs plain across3 codecs. Host plain-only cost AV1−5.80%, key−3.85%,
+  HEVC−2.31%, H264 unchanged; use these selected figures instead of bound's.
+- Post-native queue session50335 (`post-native.py`, post-native.log) waits
+  for native_wall_passed, copies evidence, then runs plain full host/cross
+  parity/CI and full WASM CLI smoke. NO additional heavy job until queue
+  ends. If native fails, inspect/fix own runner rather than start more jobs.
+- CfL prototype archived privately5d18c75; refreshed own worktree
+  overnight-cfl-current nowdd089d5 atop7dc2a0f. Still uncompiled/unvalidated.
+  Pinned-libaom table regeneration matches exactly. Merge selected speed
+  commit into this branch after landing; then build/check. Original prototype
+  worktree and frozen manifests remain intact.
 
 ## Validated so far
 
