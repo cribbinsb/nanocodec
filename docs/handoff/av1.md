@@ -23,15 +23,35 @@ legal/gated,20reused points proven current-byte-identical. Do not launch prepare
 67point VAL before resolving this TRAIN noise tradeoff. Evidence
 `work/av1-post-demo-speed/chroma24-fulltrain/`.
 
-Private75adc95 adds optional fractional `av1.chroma_noise_scale` (default0),
-linearly fading the offset with analyzed noise. Scale2 TRAIN pilot underway;
-quantization/header share one cached effective offset,58units/strictlint pass.
-No default changes or held-out tuning. Motion agent owns the pilot.
+Integrated `ca57558` adds optional fractional `av1.chroma_noise_scale`
+(default0), linearly fading the offset with analyzed noise. Fixed−24/scale2
+completed original21 TRAIN:15natural mean PSNR-YUV/V1 BD−7.7726%/−6.2779%,
+every natural clip improves both. Five noise families retain default output;
+pan-low has best PSNR−.00417dB, fixed200/400kbps PSNR+.04685/+.07075dB and
+V1+.6941/+.7443points. Evidence `work/av1-post-demo-speed/noise-chroma-fulltrain/`:
+53 fresh decoder-gated points plus37 documented reuses (4 pilot,8 sigma-zero
+constant-offset,25 effective-zero default noise). Reused metrics are not fresh
+decoder measurements. Native source geometry is720-height with variable width,
+not uniformly1280x720. Quantization/header share one cached effective offset;
+58units and host/ARM/WASM strict checks pass.
 
-Existing fast preset +−24 natural5 screen improves PSNR/V1 BD−4.408%/−4.276%
-versus cacheddefault; bodyV1+.278% remains a small regression. All20points gated
-and current-byte correspondence proven. Cdef owns combined native cost screen;
-no preset promotion yet. FullTRAINfast expansion deferred until noise addressed.
+Held-out12 VAL is running with the frozen−24/scale2 policy, no retuning:
+56 fresh natural points and11 effective-zero noise reuses. First airport curve
+trades PSNR BD+3.2893% for V1−2.7967%; do not infer universal improvement from
+TRAIN. All completed fresh points pass standard/own/reconstruction gates.
+Defaults remain chroma_delta_q0/noise_scale0 until the full result is reviewed.
+
+Current corrected-RC native cost is neutral: body CPU−.14318%,crowd+.09253%
+(three paired batches each,36 timed sessions total). Actual rate changes<.03%,
+all four variants pass own/dav1d/aomdec/reconstruction gates and timed hashes,
+zero buffer overflows. This is360p90f200CBR, not matched-quality or SVT parity.
+Evidence `work/overnight/cdef-agent/adaptive-chroma-native-current/`.
+
+Fast+adaptive natural5 screen: mean PSNR/V1 BD−4.003%/−4.002% versus cached
+default, bodyV1+.186% remains a small regression. All20 fresh points gated.
+Cdef is expanding to original21 TRAIN using compatible cached points; cfl is
+measuring a private static-zero gate interaction on12 prescribed points.
+Neither the combined fast settings nor the private gate are promoted.
 
 The RCfix+−24 fiveclip200CBR interaction gainsmeanV1+1.838points/YUV+.281dB,
 withY−.110dB; staticstartup physical overflow grows3.6→8.3kbits. Isolated oldRC

@@ -5,6 +5,24 @@ Shared checkout is a clean mirror, updated with external `mirror.py`.
 Evidence/scripts below are relative to `/home/mark/nanocodec-data/work/overnight/`.
 Earlier checkpoints remain in git; this file describes current work.
 
+## Current continuation checkpoint
+
+Coordinator `dc98c11` includes optional noise-aware chroma (defaults unchanged).
+Full original21 adaptive TRAIN is complete: natural15 PSNR/V1 BD−7.7726%/−6.2779%
+versus default, with material noise regressions removed. See [av1.md](av1.md)
+for metric reuse counts, geometry and current native cost (neutral).
+
+Active: motion owns frozen adaptive12 VAL on cores10,12; cfl owns the private
+static-zero/adaptive12point interaction on4,14; cdef is broadening fast+adaptive
+original21 TRAIN on6,8. Each heavy scope is capped at2CPU/12GiB/no swap.
+Jetson is free after completed current-RC adaptive timing. Do not restart old
+controllers described below; verify a live process before treating them as active.
+
+Seven reboot-corrupted empty Git objects were reconstructed and restored with
+exact original object hashes; refs and working files were unchanged by repair.
+Both full fsck variants passed. Evidence `git-object-recovery/`. Recovered
+metadata documentation was then normally cherry-picked as `dc98c11`.
+
 ## Latest completed measurements
 
 Broad frozen081caa7 quality evaluation is complete:28 independent sources plus
