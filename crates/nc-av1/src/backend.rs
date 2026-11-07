@@ -866,8 +866,8 @@ impl Av1Backend {
         }
     }
 
-    /// The chroma quantiser offset (`av1.chroma_delta_q`), in the range of
-    /// `delta_q` (su(1+6)).
+    /// The effective offset cached at frame start for quantization and header
+    /// syntax, in the range of `delta_q` (su(1+6)).
     fn chroma_delta_q(&self) -> i32 {
         self.frame_chroma_delta_q
     }
@@ -1803,7 +1803,9 @@ pub(crate) mod decoder;
 /// Retain the chroma allocation on clean input, without spending it on noise.
 /// Scale2 is a TRAIN pilot: existing sigma traces put five noise families above2,
 /// while natural lowlight is0.22–0.49; natural motion can also cause high spikes.
-/// Reuses frame analysis, with no extra pixel pass. Quality/cost validation pending.
+/// Reuses frame analysis, with no extra pixel pass. Scale2 TRAIN pilot: bodycam
+/// Antare PSNR/V1 BD -5.24%/-2.43% versus default; worst crowd-high noise is
+/// byte-identical to default0 over150frames. Native CPU cost is unmeasured.
 fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
     let attenuation = if scale > 0.0 {
         (1.0 - sigma.max(0.0) / scale).clamp(0.0, 1.0)
