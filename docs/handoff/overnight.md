@@ -6,40 +6,37 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 23:50 UTC — RATE-DOMAIN CORRECTION
+## Current state at 2026-11-07 00:15 UTC
 
-- **H.264 study v1 is retired, not a source of valid quality claims.** Its
-  fixed QPs24/28/32/36 put most TRAIN points above source_kbps/2; some clips
-  have no legal point. No preset/default was adopted. Earlier TRAIN BD
-  numbers and broad fastbd quality screens are provisional outside the
-  required operating domain. Byte-identical speed proofs remain valid for
-  their stated QP probes; repeat costs at valid operating rates as well.
-- Both automatic waiters were terminated: sessions51796 and75940 are dead;
-  they will NOT launch VAL or exact probes. Old search PID3416378 received
-  SIGINT and is draining its in-flight eight trials (40 COMPLETE at update).
-  **Do not start a heavy job or edit its primary tune.py until PID exits.**
-  Archived study has retired_reason attribute. Its binary remains frozen.
-- New worktree/branch **overnight-cap**, base62f99f5, prepares the fix. Need
-  per-clip adaptive QPs in tuner, actual bitrate filtering before metrics,
-  capped report points including old database curves, source_kbps in clip
-  identity, cap-aware fastbd comparisons and gated rate probes. Add meaningful
-  guard tests. Study v2 must start with a new identity; use v1 points only as
-  engineering priors, remeasure them in the valid domain before selection.
-- Audit also found report.compute/noise_summary does not filter actual rates,
-  fastbd scores all coarse QPs, and official sweep targets the cap but does
-  not reject overshoot. Correct these before trusting new VAL reports.
-- All accepted encoder code through91e3f57 is validated; defaults unchanged.
-  Native wall times pending. Primary holds latest docs; main is a clean
-  mirror advanced only with validated code/documentation.
-- Uncompiled isolated exact changes remain: overnight-zero, overnight-residual,
-  overnight-stats, overnight-bound, overnight-reuse. Their bench-exact.py is
-  prepared but **no longer queued**. Update its cost protocol after the cap
-  fix, then execute when no other heavy job runs. Hold candidate sources fixed.
-- Optional CfL remains uncompiled/uncommitted in overnight-cfl, default off.
-- Suggested order: fix/validate rate-domain harness; run capped baseline and
-  re-evaluate a few H.264 priors; resume capped joint search if useful; full
-  VAL selected on TRAIN; exact speed probes, full checks/native wall; CfL and
-  further AV1 optimization. TEST remains sealed. Continue autonomously.
+- **Source-cap repair committed:** 215271b on overnight-cap, cherry-picked
+  as **7014bb6** on primary. 22 Python tests, real all-codec capped calibration,
+  official overshoot exclusion, and 32-point fastbd export/replay all pass.
+  Python only; accepted encoder code through91e3f57 remains unchanged.
+- **Active heavy job:** session **15660**, PID **3719052**,
+  work/overnight/tune-h264-v2.sh. Study **h264-overnight-20261107-v2**;
+  100 trials,8 workers, same frozen targets/overnight-search binary. Currently
+  calibrating its baseline; log tune-h264-v2.log. Eight parameter vectors
+  enqueued as engineering priors, not old quality evidence; marker
+  h264-v2-priors.json. Every trial will be remeasured inside source caps.
+- **Freeze primary eval/nceval/tune.py, rate_domain.py, sweep.py and the search
+  binary throughout this study.** New anchors hash protocol and clip metadata.
+  Quality arrays/actual QPs are now retained per trial. No other heavy job.
+- Old h264-overnight-20261106-v1 is retired (48 COMPLETE,3 WAITING), because
+  fixed QPs scored above source ceilings. Earlier TRAIN BD numbers and broad
+  fastbd quality screens are provisional; no v1 preset/default was adopted.
+  Retired studies can no longer publish presets through the new CLI.
+- Old waiters51796/75940 are dead. v2 continuation scripts are being prepared;
+  do not restart old post-h264.py/post-exact.py (they refer to retired v1).
+- Pure byte-identical speed proofs remain valid for their stated historical
+  QP probes. Repeat costs at calibrated legal operating QPs before final speed
+  claims/native comparison. Encoder defaults remain unchanged.
+- Uncompiled exact worktrees: overnight-zero, overnight-residual,
+  overnight-stats, overnight-bound, overnight-reuse. Sources held fixed;
+  bench-exact.py must use calibrated cost QPs. Optional overnight-cfl is
+  separate/uncompiled/default-off. No source candidate landed yet.
+- Next: capped TRAIN search → selected full VAL → exact probes/required
+  checks/commits → native free-speed wall comparison → CfL/AV1 iterations.
+  TEST remains sealed. Continue autonomously without asking the user.
 
 Earlier entries below are chronological history; later updates supersede
 older running/pending descriptions.

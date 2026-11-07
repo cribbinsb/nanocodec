@@ -1,4 +1,4 @@
-# Status (updated 2026-11-06 ~23:34)
+# Status (updated 2026-11-07 ~00:15)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -7,6 +7,12 @@ next ideas is `docs/IDEAS.md`. Branch:
 `phase0-harness`.
 
 ## Overnight continuation
+
+Actual bitrate ceilings are now enforced in tuning, sweeps and reports
+(7014bb6). The initial uncapped overnight study was retired without adopting
+any preset. Its quality numbers, and older broad fastbd screens, must be
+remeasured in the legal rate domain before use. Historical fixed-QP CPU
+probes remain labelled as such; new cost QPs come from legal curves.
 
 Current log: `docs/handoff/overnight.md`. Validated byte-identical H.264
 optimizations reduce the two-TRAIN-clip cost from **64.24M to 62.17M
@@ -21,7 +27,8 @@ Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
 quality defaults are unchanged. Richer AV1 keyframe intra prediction is
 validated behind an off-by-default parameter (full quick comparison:
 PSNR −0.2%, VMAF-NEG −1.3%; keyframe cost pending). The 100-trial H.264
-TRAIN search is running on a frozen binary. TEST remains sealed.
+TRAIN search v2 is calibrating legal per-clip QPs on a frozen binary.
+TEST remains sealed.
 
 ## Decisions so far
 
