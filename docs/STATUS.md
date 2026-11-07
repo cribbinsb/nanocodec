@@ -13,6 +13,20 @@ AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`; the full list of
 next ideas is `docs/IDEAS.md`. Branch:
 `phase0-harness`.
 
+## Current Fast performance checkpoint
+
+HEVC Fast now includes the .05 subpel seed gate: native CPU−6.94% bodycam/
+−8.73% crowd versus previous Fast, for held-out PSNR/V1 BD+0.877%/+0.723%.
+All70 fresh VAL points conform; TRAIN pan-low noise loses1.181V1 points at
+200kbps, while worst VAL noise loss is.00856points. Direct HEVCFast VAL
+versus SVT M12 RTC: PSNR−4.252%/V1−10.694%; see the HEVC handoff.
+
+Five original TRAIN content classes,150f, three balanced Orin core3 rounds:
+Fast AV1 CPU/SVT geometric mean1.1355×, Fast HEVC1.1580×. All rates are
+within10% of SVT and all timed hashes certified. These are nearby-rate timings,
+not matched-quality or suite parity. Evidence:
+`work/av1-post-demo-speed/adopted-fast-reference-native/{summary,verification}.json`.
+
 ## Rust decoders and browser demo
 
 Independent Rust decoders now handle the syntax emitted by all three encoders,

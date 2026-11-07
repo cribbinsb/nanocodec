@@ -314,3 +314,32 @@ Every non-default combination tried is bit-exact with HM and ffmpeg.
 - `targets/hevc/release` is the measured binary. Don't rebuild it while a sweep that uses it is running.
 - `cargo` is not on PATH: `export PATH=$HOME/.cargo/bin:$PATH`.
 - Clip widths need not be multiples of 64 (static is 1080 wide). Edge CTUs force 8x8/16x16 CUs.
+
+## Fast subpel gate .05 — completed TRAIN and held-out validation
+
+Fast adds `decision.codec_subpel_seed_lambdas=.05`: skip bilinear refinement
+when the existing seed residual is small relative to lambda and block area.
+Exact codec-filter ranking, intra and residual decisions still run. This is
+an empirical speed/quality tradeoff, not a proof of equal decisions.
+
+Full21 TRAIN:84 legal points (83 fresh, one certified pilot reuse), natural15
+mean PSNR/VMAF-v1 BD+0.8356%/+1.0111% versus previous Fast. Worst fixed noise
+loss is1.1809 V1 points on pan-low; best noise has no material loss. Supported12
+VAL:70 fresh fixed points at300/240/250frames, all own/ffmpeg/HM/reconstruction
+gates pass. Natural10 mean PSNR/V1 BD+0.8772%/+0.7229%, all reliable; worst
+V1 clip crowd+1.4700%. Worst VAL noise loss.00856 V1 points at fixed rate;
+best noise is unchanged. No held-out retuning or hidden QP expansion.
+
+Three native150f paired rounds against previous Fast save6.9407% bodycam and
+8.7295% crowd CPU, with every pair faster and rates−.0313%/−.0935%. All warmups
+match certified host streams/reconstructions and fresh own decode;18 timed
+stream hashes match. These are fixed-QP speed results, not matched quality.
+Integrated CLI preset reproduces the certified150f bodycam/crowd streams and
+reconstructions exactly (`work/overnight/fast-presets-browser/cli-parity.json`).
+
+Evidence under `work/overnight/cdef-agent/`:
+`hevc-fast-seed005-train21`, `hevc-fast-seed005-val12`, and
+`hevc-fast-controls-native`. Direct VAL versus current Default: PSNR/V1 BD+2.6936%/+2.1726%;
+versus SVT M12 RTC:−4.2517%/−10.6940%. All comparisons reliable. Final audit
+checks70 stream hashes and certificates; .05 is adopted in Fast only.
+Browser module update is pending.

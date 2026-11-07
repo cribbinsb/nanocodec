@@ -1,4 +1,11 @@
-# Faster HEVC: packed forward rows, sampled SAO, and empirical pre-transform skip.
+# Faster HEVC: packed transforms, sampled SAO, pre-transform and subpel gates.
+# Subpel seed .05 adds native CPU savings of 6.94% bodycam / 8.73% crowd
+# versus the previous Fast below (three paired150f runs, same QP).
+# Incremental full21 TRAIN PSNR/V1 BD +0.836%/+1.011%; supported12 VAL
+# +0.877%/+0.723%. Worst VAL V1 clip +1.470%; all10 natural curves reliable.
+# TRAIN noise worst fixed-rate V1 -1.181points; VAL -0.00856points.
+# Evidence: cdef-agent/hevc-fast-seed005-{train21,val12}, hevc-fast-controls-native.
+# Historical pre-subpel-gate Fast results follow:
 # Three paired 300-frame Jetson runs: CPU -12.71% bodycam / -8.97% crowd
 # versus the default TU0.5/SAOrow2 policy; same QP, not matched-quality timing.
 # Supported12 VAL (10 natural, full-frame VMAF v1): PSNR BD +1.850%,
@@ -13,3 +20,4 @@ hevc.sao_stats_row_step = 4
 hevc.fast_forward16 = 1
 hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
+decision.codec_subpel_seed_lambdas = 0.05
