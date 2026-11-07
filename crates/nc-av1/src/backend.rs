@@ -635,16 +635,14 @@ impl Av1Backend {
         let uv = &self.cdfs.uv_mode[CFL_ALLOWED][mode.symbol()];
         let mut bits =
             uv.bits(UV_CFL_PRED) - uv.bits(UV_DC_PRED) + self.cdfs.cfl_sign.bits(cfl.joint_sign());
-        let mut improvement = 0i64;
         for (p, &alpha) in cfl.alpha.iter().enumerate() {
-            improvement +=
-                cfl.sse(source, block, p, 0) as i64 - cfl.sse(source, block, p, alpha) as i64;
             if alpha != 0 {
                 bits += self.cdfs.cfl_alpha[cfl.alpha_context(p)]
                     .bits(usize::from(alpha.unsigned_abs() - 1));
             }
         }
-        (improvement as f32 > self.lambda() * self.params.intra_rate_scale * bits).then_some(cfl)
+        (cfl.improvement as f32 > self.lambda() * self.params.intra_rate_scale * bits)
+            .then_some(cfl)
     }
 
     /// A small SATD + mode-rate search on key frames only; transform and
