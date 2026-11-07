@@ -98,6 +98,7 @@ pub struct H264Backend {
     mc: McKernels,
     params: StreamParams,
     /// The configured QP, used for inter frames.
+    rate_control_enabled: bool,
     base_qp: u8,
     /// QP of the current frame (finer for key frames).
     qp: u8,
@@ -307,6 +308,7 @@ impl CodecBackend for H264Backend {
             dsp,
             mbs: vec![None; params.mb_count()],
             params,
+            rate_control_enabled: false,
             base_qp: qp,
             qp,
             rd_lambda,
@@ -395,14 +397,19 @@ impl CodecBackend for H264Backend {
         }
     }
 
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.rate_control_enabled = enabled;
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
         self.predicted.set(None);
+        self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
-            FrameType::Key => self
+            FrameType::Key if !self.rate_control_enabled => self
                 .base_qp
                 .saturating_sub(self.tuning.keyframe_qp_offset.round() as u8),
-            FrameType::Inter => self.base_qp,
+            _ => self.base_qp,
         };
         (self.rd_lambda, self.satd_lambda) = frame_weights(self.qp);
         self.quantizers = MbQuantizers::new(

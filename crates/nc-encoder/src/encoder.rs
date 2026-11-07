@@ -18,6 +18,9 @@ use crate::mv::Mv;
 use crate::params::{DecisionParams, PlannerParams, engine_specs};
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
+use crate::rate_control::{
+    Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
+};
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -68,6 +71,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
+    rate_control: Option<RateController>,
+    force_keyframe: bool,
     /// Scratch list of candidate vectors, reused for every inter block.
     mv_candidates: Vec<Mv>,
     /// Tunable partition-planner parameters.
@@ -155,6 +160,8 @@ impl<B: CodecBackend> Encoder<B> {
             analyzer,
             dsp: Dsp::new(),
             next_index: 0,
+            rate_control: None,
+            force_keyframe: false,
             mv_candidates: Vec::with_capacity(8),
             planner_params,
             decision_params,
@@ -178,6 +185,72 @@ impl<B: CodecBackend> Encoder<B> {
             .map_or(&self.reference, |p| &p.visible_recon)
     }
 
+    /// Enable or update rate control without resetting references or learned rate models.
+    /// # Errors
+    /// Rejects invalid targets, buffers or actual codec quantizer bounds.
+    pub fn set_rate_control(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.reconfigure(config)?;
+        } else {
+            let maximum = if self.config.codec == crate::Codec::Av1 {
+                255
+            } else {
+                51
+            };
+            let steps = (0..=maximum)
+                .map(|q| self.backend.rate_control_quantizer_step(q))
+                .collect();
+            self.rate_control = Some(RateController::new(
+                config,
+                self.config.codec,
+                self.config.frame_rate,
+                self.config.intra_period,
+                self.config.quantizer,
+                steps,
+                self.config.width * self.config.height,
+            )?);
+        }
+        self.backend.set_rate_control_enabled(true);
+        Ok(())
+    }
+
+    /// Restore fixed-QP operation and its configured keyframe quality boost.
+    pub fn disable_rate_control(&mut self) {
+        self.rate_control = None;
+        self.backend.set_rate_control_enabled(false);
+    }
+
+    /// Packet feedback and VBV statistics, or `None` in fixed-QP mode.
+    #[must_use]
+    pub fn rate_control_stats(&self) -> Option<RateControlStats> {
+        self.rate_control.as_ref().map(RateController::stats)
+    }
+
+    /// Request an intra refresh on the next input frame, without resetting RC history.
+    pub fn request_keyframe(&mut self) {
+        self.force_keyframe = true;
+    }
+
+    fn frame_plan(
+        &mut self,
+        index: u64,
+        frame_type: FrameType,
+        pre: Option<&PreAnalysis>,
+    ) -> FramePlan {
+        let quantizer = if let Some(controller) = self.rate_control.as_mut() {
+            // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
+            let hint = Complexity::from_preanalysis(pre);
+            controller.select(frame_type == FrameType::Key, index, hint)
+        } else {
+            self.config.quantizer
+        };
+        FramePlan {
+            index,
+            frame_type,
+            quantizer,
+        }
+    }
+
     /// Encode one frame. `source` must match the configured dimensions.
     pub fn encode(&mut self, source: &Picture) -> EncodedFrame {
         assert_eq!(
@@ -187,19 +260,15 @@ impl<B: CodecBackend> Encoder<B> {
         );
         let index = self.next_index;
         self.next_index += 1;
-        let frame_type = if self.backend.supports_inter()
+        let forced = std::mem::take(&mut self.force_keyframe);
+        let frame_type = if !forced
+            && self.backend.supports_inter()
             && !index.is_multiple_of(u64::from(self.config.intra_period))
         {
             FrameType::Inter
         } else {
             FrameType::Key
         };
-        let plan = FramePlan {
-            index,
-            frame_type,
-            quantizer: self.config.quantizer,
-        };
-
         // Analysis runs on every frame (key frames included) so that the
         // next frame always has its predecessor to search against. The
         // analyzer is moved out of `self` for the frame so its results can
@@ -210,6 +279,8 @@ impl<B: CodecBackend> Encoder<B> {
         // Static detection compares with the previous source frame, so it
         // means nothing on the first frame.
         let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
+
+        let plan = self.frame_plan(index, frame_type, analysis.map(|a| &a.pre));
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.padding.take();
@@ -279,6 +350,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.backend.filter_frame(coded_source, &mut self.recon);
         let data = self.backend.end_frame();
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.feedback((data.len() as u64).saturating_mul(8));
+        }
         self.analyzer = analyzer;
         self.recon.extend_borders();
         std::mem::swap(&mut self.recon, &mut self.reference);

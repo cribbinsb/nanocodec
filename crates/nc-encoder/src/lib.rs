@@ -30,6 +30,7 @@ mod mv;
 pub mod params;
 mod partition;
 mod partition_plan;
+mod rate_control;
 
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
@@ -39,3 +40,5 @@ pub use params::{
     DecisionParams, ParamError, ParamOverrides, ParamSpec, PlannerParams, engine_specs,
 };
 pub use partition::Block;
+
+pub use rate_control::{RateControlConfig, RateControlError, RateControlStats};

@@ -195,6 +195,7 @@ pub struct HevcBackend {
     next_tu: u32,
     current: Option<Predictors>,
     /// Key frames are coded this many QP finer than P frames.
+    rate_control_enabled: bool,
     key_qp_offset: i32,
     /// Forward quantiser rounding offsets (1/512 step): intra, inter.
     rounding: (i32, i32),
@@ -356,6 +357,7 @@ impl CodecBackend for HevcBackend {
             next_cu: 0,
             next_tu: 0,
             current: None,
+            rate_control_enabled: false,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 key_frame_qp_offset(config.intra_period) + params.key_qp_offset_delta.round() as i32
             }),
@@ -483,6 +485,10 @@ impl CodecBackend for HevcBackend {
         }
     }
 
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.rate_control_enabled = enabled;
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.frame_index = plan.index;
         self.cached_luma = None;
@@ -497,8 +503,10 @@ impl CodecBackend for HevcBackend {
             }
         }
         self.qp = match plan.frame_type {
-            FrameType::Key => (plan.quantizer as i32 - self.key_qp_offset).max(QP_MIN as i32),
-            FrameType::Inter => plan.quantizer as i32,
+            FrameType::Key if !self.rate_control_enabled => {
+                (plan.quantizer as i32 - self.key_qp_offset).max(QP_MIN as i32)
+            }
+            _ => plan.quantizer as i32,
         };
         self.frame_quantization = FrameQuantization::new(
             self.qp,

@@ -207,7 +207,15 @@ pub trait CodecBackend {
         0.0
     }
 
-    /// Start a frame. Resets frame-level state (entropy coder, contexts).
+    /// Whether frame quantizers are owned by rate control rather than fixed-QP boosts.
+    fn set_rate_control_enabled(&mut self, _enabled: bool) {}
+
+    /// Quantization step at an actual frame QP/qindex, for bitrate modelling.
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        2f64.powf(f64::from(quantizer) / 6.)
+    }
+
+    /// Start a frame, resetting entropy state and using the planned quantizer.
     fn begin_frame(&mut self, plan: &FramePlan);
 
     /// Start the superblock whose top-left luma sample is `(x, y)`.

@@ -102,6 +102,12 @@ struct CurrentBlock {
 }
 
 /// The AV1 backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuantizerMode {
+    Fixed,
+    RateControlled,
+}
+
 #[derive(Debug)]
 pub struct Av1Backend {
     width: usize,
@@ -115,6 +121,7 @@ pub struct Av1Backend {
     /// inter frame loads (`primary_ref_frame` = `LAST_FRAME`).
     last_frame_cdfs: Option<CdfContext>,
     /// The configured `base_q_idx` (inter frames).
+    quantizer_mode: QuantizerMode,
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
     frame_q_idx: u32,
@@ -258,6 +265,7 @@ impl CodecBackend for Av1Backend {
             chroma_steps: QuantSteps::for_qindex(config.quantizer),
             cdfs: CdfContext::new(coeff_cdf_q_ctx(config.quantizer)),
             last_frame_cdfs: None,
+            quantizer_mode: QuantizerMode::Fixed,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
@@ -403,6 +411,18 @@ impl CodecBackend for Av1Backend {
         self.noise_sigma = sigma;
     }
 
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        f64::from(AC_QLOOKUP[(quantizer as usize).min(255)])
+    }
+
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.quantizer_mode = if enabled {
+            QuantizerMode::RateControlled
+        } else {
+            QuantizerMode::Fixed
+        };
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         // The engine uses one immutable reference throughout this frame.
         self.scratch.cached_luma = None;
@@ -414,12 +434,13 @@ impl CodecBackend for Av1Backend {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
         };
+        self.base_q_idx = plan.quantizer;
         self.frame_q_idx = match self.kind {
-            FrameKind::Key => scaled_qindex(
+            FrameKind::Key if self.quantizer_mode == QuantizerMode::Fixed => scaled_qindex(
                 self.base_q_idx,
                 f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR,
             ),
-            FrameKind::Inter => self.base_q_idx,
+            _ => self.base_q_idx,
         };
         self.is_base_frame = plan.index.is_multiple_of(self.base_period);
         self.pre_tx_score_this_frame = if self.kind == FrameKind::Inter
