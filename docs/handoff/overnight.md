@@ -53,8 +53,14 @@ identical reported quality/rates to unguarded joint. No gain established;
 do not widen this sweep without a cheap decision-hit/threshold diagnostic.
 AV1 detail recovery full21TRAIN V1 BD-1.180%, PSNR+1.392%; native cost vs
 pureproxy+0.955%/+2.715%. Frozen old-cohort VAL already started; let it finish.
-HEVC exact prediction-cache native controller PID1150870 owns Jetson after
-CDEF release, comparing d439d74/f90c91c explicit .5+row2. No second native job.
+HEVC exact prediction-cache f90c91c integrated as1214d91. Native controller
+PID1150870 completed/released: explicit .5+row2 CPU18.260→17.916ms body,
+20.827→20.710ms crowd (-1.885%/-0.565%), five alternating pairs, exact outputs.
+Evidence: hevc-prediction-cache-agent/native/{state,timing-joint}.json. Root
+workspace tests, host/ARM/WASM lint and12 synthetic frozen-reference parity
+gates passed; release built. Broader evaluation has next native priority.
+Root broad-evaluation/quality.py prepared using existing gated Sweep; selection
+and frozen inputs are prerequisites, so no broad encodes launched yet.
 
 ## Integrated exact work and reference gap
 

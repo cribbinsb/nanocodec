@@ -9,7 +9,7 @@ next ideas is `docs/IDEAS.md`. Branch:
 ## Overnight continuation
 
 Latest integration includes exact AV1 winning-prediction reuse and CDEF tap
-specialization, plus optional transform-RD controls. HEVC now defaults to the validated
+specialization, HEVC winning-prediction reuse, plus optional transform-RD controls. HEVC now defaults to the validated
 selective-TU threshold0.5 and SAO row step2.
 Prediction reuse saves4.23%/0.13% native default CPU (bodycam/crowd) and
 4.51%/0.83% with the AV1 fast candidate; outputs are identical. Separate CDEF
@@ -32,13 +32,16 @@ AV1 fast loses2.229% V1 BD-rate versus our default; it is a disclosed speed
 tradeoff, not a quality-preserving default.
 
 Latest measured native candidate CPU (bodycam/crowd): AV1 fast+exact cache
-13.600/18.193ms; HEVC `candidates/hevc-joint-fast`18.296/20.866ms. Nearby-rate
+13.600/18.193ms; HEVC default plus exact cache17.916/20.710ms. Nearby-rate
 SVT is9.074/12.999ms: these are not matched-quality timings. HEVC joint-fast
 saves17.53%/12.82% versus its paired prior default. Completed held-out VAL
 improves PSNR BD0.562% and V1 BD1.648% versus that prior default. Bodycam
 V1 BD regresses2.341%; high-noise400kbps loses0.246 V1 points. These are
 disclosed tradeoffs, not improvements on every clip. The AV1 timing
-predates CDEF specialization. Reference CPU parity remains unmet.
+predates CDEF specialization. HEVC cache alone saves1.89%/0.57% in five
+paired runs with identical outputs. Both CPU comparisons cover only two clips;
+a broader source-diverse quality/CPU set is being prepared at the user’s request.
+Reference CPU parity remains unmet.
 
 Evidence: external `work/overnight/reference-val-v1/`,
 `cdef-agent/joint-v1-val/summary-svt.json`,

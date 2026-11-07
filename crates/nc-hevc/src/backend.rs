@@ -387,6 +387,8 @@ impl CodecBackend for HevcBackend {
 
     // Exact candidate ranking has already filtered the winning fractional luma.
     // Keep those pixels in inter_pred; the following CU predicts chroma normally.
+    // With selector0.5/SAO row2, five native paired runs save1.89% bodycam
+    // and0.57% crowd CPU. Streams are identical, so quality is unchanged.
     const CACHE_EXACT_LUMA: bool = true;
 
     fn cache_exact_luma(
