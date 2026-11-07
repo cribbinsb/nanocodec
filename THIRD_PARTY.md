@@ -137,7 +137,8 @@ Used as an algorithm guide and reimplemented in:
   search and initial-offset bias.
 - `crates/nc-av1`: keyframe quantizer scaling, light residual decisions
   (including `lpd1_should_perform_tx` score controls), CDEF search cadence,
-  and sampled fixed-point SUB picture variance (`pic_analysis_process.c`).
+  sampled fixed-point SUB picture variance (`pic_analysis_process.c`), and
+  transform-domain luma RD gating (`product_coding_loop.c` light-PD1).
 
 The pinned source LICENSE.md states:
 

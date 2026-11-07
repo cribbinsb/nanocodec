@@ -150,6 +150,23 @@ pub fn inverse_dct_add_eob(
     }
 }
 
+/// Estimated spatial SSE gain from coding a quantized residual. Forward
+/// coefficients have spatial energy gain `2^(6-2*dequant_shift)`; dequantized
+/// coefficients are in that same forward domain. Keep the actual prediction
+/// SSE at the caller, so uncoded64x64 high-frequency energy is retained.
+/// Valid forward coefficients fit22 bits; dequantized inputs are clamped16-bit.
+pub fn coefficient_gain(tx: TxSize, original: &[i32], dequantized: &[i32]) -> f64 {
+    let gain: i64 = original
+        .iter()
+        .zip(dequantized)
+        .map(|(&c, &d)| {
+            let (c, d) = (i64::from(c), i64::from(d));
+            2 * c * d - d * d
+        })
+        .sum();
+    gain as f64 / f64::from(1_u32 << (6 - 2 * tx.dequant_shift()))
+}
+
 /// Inverse `DCT_DCT` when DC is the only nonzero dequantised coefficient.
 /// The two 1-D inverses produce a constant block (AV1 §7.13.3); retain their
 /// input clamps and each rounding step, then use the existing SIMD add.
@@ -201,6 +218,55 @@ fn round_shift(value: i32, shift: u32) -> i32 {
 mod tests {
     use super::*;
     use nc_common::Plane;
+
+    #[test]
+    fn coefficient_gain_uses_spatial_scale_and_keeps_uncoded_energy() {
+        let dsp = Dsp::new();
+        for log2 in 2..=6 {
+            let tx = TxSize::from_log2(log2).unwrap();
+            let n = tx.size();
+            for value in [-64_i16, -7, -1, 0, 1, 7, 64] {
+                let residual = vec![value; n * n];
+                let mut coefficients = vec![0; tx.coded_size() * tx.coded_size()];
+                forward_dct(&dsp, tx, &residual, n, &mut coefficients);
+                let energy = (n * n) as f64 * f64::from(value).powi(2);
+                let ideal_dc = ((8 * n) >> tx.dequant_shift()) as i32 * i32::from(value);
+                assert_eq!(coefficient_gain(tx, &[ideal_dc], &[ideal_dc]), energy);
+                assert_eq!(
+                    coefficient_gain(tx, &[ideal_dc], &[ideal_dc / 2]),
+                    energy * 0.75
+                );
+                let gain = coefficient_gain(tx, &coefficients, &coefficients);
+                // Integer FDCT rounding matters at unit residuals, but this
+                // tolerance is far smaller than a 16x normalization mistake.
+                assert!(
+                    (gain - energy).abs() <= (n * n) as f64 * (0.5 * f64::from(value).abs() + 0.25),
+                    "{tx:?} value{value}: gain{gain}, SSE{energy}"
+                );
+                assert_eq!(
+                    coefficient_gain(tx, &coefficients, &vec![0; coefficients.len()]),
+                    0.0
+                );
+            }
+        }
+        let tx = TxSize::Tx64x64;
+        let residual: Vec<i16> = (0..4096)
+            .map(|i| if (i / 64 + i % 64) % 2 == 0 { 20 } else { -20 })
+            .collect();
+        let mut coefficients = vec![0; 1024];
+        forward_dct(&dsp, tx, &residual, 64, &mut coefficients);
+        let prediction_sse = 4096.0 * 400.0;
+        let gain = coefficient_gain(tx, &coefficients, &coefficients);
+        assert!(
+            gain < prediction_sse * 0.1,
+            "uncoded three-quadrant energy must remain in actual prediction SSE"
+        );
+        let original = vec![(1 << 22) - 1; 1024];
+        let dequant = vec![-32768; 1024];
+        let expected =
+            1024.0 * (2.0 * f64::from((1 << 22) - 1) * -32768.0 - 32768.0 * 32768.0) / 4.0;
+        assert_eq!(coefficient_gain(tx, &original, &dequant), expected);
+    }
 
     #[test]
     fn sparse_inverse_matches_full_scalar_at_scan_boundaries_and_extremes() {

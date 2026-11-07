@@ -183,6 +183,14 @@ nc_encoder::param_group! {
             "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
         intra_rate_scale: 1.0, [0.25, 4.0],
             "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
+        transform_rd_skip: 0.0, [0.0, 2.0],
+            "reject near-MV luma before inverse using transform gain: 0 off, 1 current CDF rate, 2 SVT EOB proxy",
+        transform_rd_skip_chroma: 0.0, [0.0, 1.0],
+            "on transform-domain luma rejection, retain UV prediction and bypass UV residual work; ordinary zero luma is unaffected",
+        transform_rd_gain_scale: 1.0, [0.25, 2.0],
+            "estimated spatial distortion gain multiplier before inverse: higher retains more luma residuals",
+        transform_rd_rate_scale: 1.0, [0.0, 4.0],
+            "coefficient-rate multiplier in pre-inverse luma RD: higher rejects more residuals",
         pre_tx_skip: 0.0, [0.0, 1.0],
             "enable SVT light-PD1 luma pre-transform skip using prediction SSE and current syntax costs",
         pre_tx_skip_energy: 30.0, [0.0, 100.0],
@@ -473,8 +481,8 @@ impl CodecBackend for Av1Backend {
             },
             Prediction::ChromaFromLuma,
         );
-        let u = self.code_plane(block, PlaneIndex::U, &chroma_prediction, source, recon);
-        let v = self.code_plane(block, PlaneIndex::V, &chroma_prediction, source, recon);
+        let skip_chroma = luma.transform_rd_rejected && self.params.transform_rd_skip_chroma >= 0.5;
+        let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
         let mut residuals = [luma, u, v];
         self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
         let skip = residuals.iter().all(|r| r.eob == 0);
@@ -663,6 +671,19 @@ struct PlaneResidual {
     eob: usize,
     /// Present only for a coded luma residual eligible for the RD check.
     distortion: Option<ResidualDistortion>,
+    /// Specific transform-domain rejection; ordinary eob0 never enables UV bypass.
+    transform_rd_rejected: bool,
+}
+
+impl PlaneResidual {
+    fn uncoded(tx: TxSize) -> Self {
+        Self {
+            tx,
+            eob: 0,
+            distortion: None,
+            transform_rd_rejected: false,
+        }
+    }
 }
 
 /// Squared errors used only by the near-static inter-luma residual decision.
@@ -671,6 +692,8 @@ struct ResidualDistortion {
     sse_predicted: u32,
     /// Squared error of the reconstruction with the residual coded.
     sse_coded: u32,
+    /// Reuse the exact early CDF estimate on surviving residuals.
+    coefficient_bits: Option<f32>,
 }
 
 /// Buffers reused by every block (no per-block allocation).
@@ -682,6 +705,8 @@ struct Scratch {
     levels: [Vec<i32>; 3],
     /// Dequantised coefficients of the plane being coded.
     dequant: Vec<i32>,
+    /// Allocated only for enabled transform-domain luma RD.
+    original_coefficients: Vec<i32>,
 }
 
 /// Largest block and largest coded coefficient array.
@@ -694,6 +719,7 @@ impl Scratch {
             residual: vec![0; MAX_BLOCK_AREA],
             levels: std::array::from_fn(|_| vec![0; MAX_CODED_AREA]),
             dequant: vec![0; MAX_CODED_AREA],
+            original_coefficients: Vec::new(),
         }
     }
 }
@@ -925,6 +951,38 @@ impl Av1Backend {
         }
     }
 
+    fn code_chroma(
+        &mut self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+        source: &Picture,
+        recon: &mut Picture,
+        skip_residual: bool,
+    ) -> [PlaneResidual; 2] {
+        [PlaneIndex::U, PlaneIndex::V].map(|plane| {
+            if skip_residual {
+                self.predict_without_residual(block, plane, prediction, recon)
+            } else {
+                self.code_plane(block, plane, prediction, source, recon)
+            }
+        })
+    }
+
+    fn predict_without_residual(
+        &mut self,
+        block: &Block,
+        plane: PlaneIndex,
+        prediction: &Prediction<'_>,
+        recon: &mut Picture,
+    ) -> PlaneResidual {
+        self.predict_plane(block, plane, prediction, recon);
+        let shift = u8::from(plane != PlaneIndex::Y);
+        let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
+        self.scratch.levels[plane as usize][..tx.coded_size() * tx.coded_size()].fill(0);
+        PlaneResidual::uncoded(tx)
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the borrowed prediction/transform scratch pipeline together.
     fn code_plane(
         &mut self,
         block: &Block,
@@ -969,14 +1027,17 @@ impl Av1Backend {
                 }
                 _ => false,
             };
+        let transform_rd_context =
+            (needs_distortion && self.params.transform_rd_skip >= 0.5).then(|| {
+                let (x4, y4, units) = Self::plane_units(block, 0);
+                let (above, left) = self.context_slices(0, x4, y4, units);
+                TxbContext::derive(PlaneType::Luma, true, above, left)
+            });
+        let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(prediction, Prediction::Inter { .. });
-        let uncoded = PlaneResidual {
-            tx,
-            eob: 0,
-            distortion: None,
-        };
+        let uncoded = PlaneResidual::uncoded(tx);
         if pre_tx_skip {
             levels.fill(0);
             return uncoded;
@@ -992,6 +1053,12 @@ impl Av1Backend {
             return uncoded;
         }
         forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
+        if transform_rd_context.is_some() {
+            if scratch.original_coefficients.is_empty() {
+                scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
+            }
+            scratch.original_coefficients[..coded_area].copy_from_slice(levels);
+        }
         let steps = if plane == PlaneIndex::Y {
             self.steps
         } else {
@@ -1022,18 +1089,68 @@ impl Av1Backend {
             pre_tx_sse.unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
         });
         let dequant = &mut scratch.dequant[..coded_area];
+        let dequant_area = if eob == 1 { 1 } else { coded_area };
+        self.dsp.av1_dequantize(
+            &levels[..dequant_area],
+            &quantizer,
+            &mut dequant[..dequant_area],
+        );
+        let mut cached_coefficient_bits = None;
+        if let Some(ctx) = transform_rd_context {
+            let lambda = transform_rd_lambda.expect("enabled luma RD caches lambda");
+            let predicted = f64::from(sse_predicted.expect("enabled luma RD needs prediction SSE"));
+            let gain = crate::transform::coefficient_gain(
+                tx,
+                &scratch.original_coefficients[..dequant_area],
+                &dequant[..dequant_area],
+            ) * f64::from(self.params.transform_rd_gain_scale);
+            let estimated_coded = (predicted - gain).max(0.0);
+            let bits = if self.params.transform_rd_skip >= 1.5 {
+                // Pinned SVT product_coding_loop.c:5530, coeff_rate_est_lvl0.
+                let slope = if eob < n * n / 64 { 1000.0 } else { 400.0 };
+                (6000.0 + eob as f32 * slope) / 512.0 + self.cdfs.coeff.skip_rate_delta(tx, ctx)
+            } else {
+                self.cdfs
+                    .coeff
+                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, eob)
+                    - self
+                        .cdfs
+                        .coeff
+                        .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0)
+            };
+            if self.params.transform_rd_skip < 1.5 {
+                cached_coefficient_bits = Some(bits);
+            }
+            let pct = if (predicted as f32) < self.params.skip_bias_energy * lambda * (n * n) as f32
+            {
+                if self.is_base_frame {
+                    self.params.skip_bias_pct_base
+                } else {
+                    self.params.skip_bias_pct
+                }
+            } else {
+                100.0
+            };
+            let coded_cost =
+                estimated_coded + f64::from(lambda * bits * self.params.transform_rd_rate_scale);
+            if f64::from(pct) * predicted < 100.0 * coded_cost {
+                levels.fill(0);
+                return PlaneResidual {
+                    transform_rd_rejected: true,
+                    ..uncoded
+                };
+                // Prediction remains untouched: no inverse or re-predict.
+            }
+        }
         if eob == 1 {
-            // Every AC level is zero; the inverse is a constant residual.
-            self.dsp
-                .av1_dequantize(&levels[..1], &quantizer, &mut dequant[..1]);
             inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
         } else {
-            self.dsp.av1_dequantize(levels, &quantizer, dequant);
             inverse_dct_add_eob(&self.dsp, tx, dequant, eob, &mut dst);
         }
         let distortion = sse_predicted.map(|sse_predicted| ResidualDistortion {
             sse_predicted,
             sse_coded: self.dsp.variance(size, &src, &dst.as_view()).sse,
+            coefficient_bits: cached_coefficient_bits,
         });
         PlaneResidual {
             eob,
@@ -1109,14 +1226,15 @@ impl Av1Backend {
         let (above_ctx, left_ctx) = self.context_slices(0, x4, y4, units);
         let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
         let levels = &self.scratch.levels[0][..tx.coded_size() * tx.coded_size()];
-        let coefficient_bits =
+        let coefficient_bits = distortion.coefficient_bits.unwrap_or_else(|| {
             self.cdfs
                 .coeff
                 .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, luma.eob)
                 - self
                     .cdfs
                     .coeff
-                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0);
+                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0)
+        });
         let lambda = self.lambda();
         let area = (block.size() * block.size()) as f32;
         let skip_distortion = distortion.sse_predicted as f32;

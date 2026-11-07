@@ -352,6 +352,11 @@ impl CoeffCdfs {
         counter.bits
     }
 
+    /// Current nonzero-vs-zero transform skip-flag rate, in literal bits.
+    pub fn skip_rate_delta(&self, tx: TxSize, ctx: TxbContext) -> f32 {
+        self.txb_skip[tx.index()][ctx.skip].bits(0) - self.txb_skip[tx.index()][ctx.skip].bits(1)
+    }
+
     /// `eob_pt_*` and `eob_extra` (AV1 §5.11.39).
     fn write_eob<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize, pt: usize, eob: usize) {
         let eob_pt = EOB_GROUP_START
