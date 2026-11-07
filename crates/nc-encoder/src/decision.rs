@@ -143,13 +143,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             (distortion, distortion)
         };
         let start = distortion_of(search_mv);
-        let new = refine_subpel(
-            (start.0, start.1, search_mv),
-            0.0,
-            (params.subpel_move_bias, params.subpel_move_bias_nonzero),
-            &mut distortion_of,
-        )
-        .2;
+        let new = refine_codec_subpel((start.0, start.1, search_mv), params, &mut distortion_of).2;
         candidates.push(new);
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
         let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
@@ -218,6 +212,62 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         inter_distortion,
         inter_mv,
     )
+}
+
+/// SVT's quarter-pel loop walks around the updated winner, rather than
+/// evaluating one fixed cross. Its first-move bias is relative to the ME
+/// starting vector, not to absolute zero, and disappears after the first
+/// accepted move (`md_subpel_search_fixed_stage`, pinned SVT4.3.0).
+fn refine_codec_subpel(
+    start: (f32, f32, Mv),
+    params: &DecisionParams,
+    mut cost: impl FnMut(Mv) -> (f32, f32),
+) -> (f32, f32, Mv) {
+    if params.subpel_walk < 0.5 {
+        return refine_subpel(
+            start,
+            0.0,
+            (params.subpel_move_bias, params.subpel_move_bias_nonzero),
+            cost,
+        );
+    }
+    let svt = params.subpel_walk >= 1.5;
+    let directions = if svt {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    } else {
+        CROSS
+    };
+    let bias_percent = (params.subpel_move_bias * 100.0).round() as u64;
+    let mut best = start;
+    for step in SUBPEL_STEPS {
+        let stage_origin = best.2;
+        let old_bias = if stage_origin == Mv::ZERO {
+            params.subpel_move_bias
+        } else {
+            params.subpel_move_bias_nonzero
+        };
+        for (dx, dy) in directions {
+            let centre = if step == 1 { best.2 } else { stage_origin };
+            let mv = Mv {
+                x: centre.x + dx * step,
+                y: centre.y + dy * step,
+            };
+            let (c, d) = cost(mv);
+            let biased = if svt {
+                if best.2 == start.2 {
+                    ((c as u64 * bias_percent) / 100) as f32
+                } else {
+                    c
+                }
+            } else {
+                c * old_bias
+            };
+            if biased < best.0 {
+                best = (c, d, mv);
+            }
+        }
+    }
+    best
 }
 
 /// The cheapest of `candidates` (duplicates measured once) by `cost`, which
@@ -526,6 +576,51 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn quarter_walk_reaches_a_diagonal_from_an_updated_winner() {
+        let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+        let cost = |mv: Mv| {
+            let value = match (mv.x, mv.y) {
+                (0, 0) => 100.0,
+                (-1, 0) => 70.0,
+                (-1, -1) => 20.0,
+                _ => 200.0,
+            };
+            (value, value)
+        };
+        let start = (100.0, 100.0, Mv::ZERO);
+        assert_eq!(
+            refine_codec_subpel(start, &params, cost).2,
+            Mv { x: -1, y: 0 }
+        );
+        params.subpel_walk = 1.0;
+        assert_eq!(
+            refine_codec_subpel(start, &params, cost).2,
+            Mv { x: -1, y: -1 }
+        );
+    }
+
+    #[test]
+    fn svt_bias_is_relative_to_the_initial_me_vector_and_only_the_first_move() {
+        let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+        params.subpel_walk = 2.0;
+        let mut calls = 0;
+        let result = refine_codec_subpel((100.0, 100.0, Mv { x: 4, y: 0 }), &params, |mv| {
+            calls += 1;
+            let value = match (mv.x, mv.y) {
+                (6, 0) => 95.0,
+                (2, 0) => 80.0,
+                (4, 2) => 76.0,
+                (5, 2) => 75.0,
+                (5, 3) => 74.0,
+                _ => 200.0,
+            };
+            (value, value)
+        });
+        assert_eq!(result, (74.0, 74.0, Mv { x: 5, y: 3 }));
+        assert_eq!(calls, 8);
     }
 
     #[test]

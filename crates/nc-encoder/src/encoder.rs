@@ -229,6 +229,12 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
         }
+        // A changed search can fit sensor noise rather than real motion.
+        // The noise estimate already exists; apply this content gate once per
+        // frame, preserving the legacy search when the configured limit wins.
+        if analysis.is_some_and(|a| a.noise_sigma > decision_params.subpel_walk_max_noise_sigma) {
+            decision_params.subpel_walk = 0.0;
+        }
         self.frame_decision_params = decision_params;
 
         self.backend.begin_frame(&plan);

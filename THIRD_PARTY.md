@@ -129,7 +129,9 @@ commit e3d63405f9ba8219913a7276c2c47d10e5d022fe; see `tools/anchors/versions.env
 Used as an algorithm guide and reimplemented in:
 
 - `crates/nc-analysis`: real-time pre-analysis and hierarchical motion search.
-- `crates/nc-encoder`: variance partition planning and light mode decision.
+- `crates/nc-encoder`: variance partition planning and light mode decision,
+  including `product_coding_loop.c:md_subpel_search_fixed_stage` coordinate
+  search and initial-offset bias.
 - `crates/nc-av1`: keyframe quantizer scaling, light residual decisions and
   CDEF search cadence.
 

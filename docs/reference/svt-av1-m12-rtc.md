@@ -246,8 +246,12 @@ up).
   - LVL_1–3 → 7, LVL_4+ → 8: `md_subpel_search_fixed_stage`.
 - **Fixed-stage search:** a full-pel variance baseline, then the 4 half-pel cross
   positions, then the 4 quarter-pel cross positions around the best. It uses the
-  `svf` sub-pixel variance (bilinear, libaom-style), and a move away from (0,0)
-  must beat 110% of the current cost.
+  `svf` sub-pixel variance (bilinear, libaom-style). Half-pel positions use
+  the original ME centre; each quarter-pel position uses the **updated** best
+  vector, allowing a coordinate walk. Direction order is +x, -x, +y, -y.
+  The 110% integer margin applies only while the best offset **relative to
+  the initial ME vector** is zero; after the first accepted move it is off.
+  This is not a test of whether the absolute MV is zero.
   - Level 8 adds an early exit when var < 10·area; level 9 uses 20·area and also
     skips when the variance of the full-pel prediction is < 100.
 - **Subpel is skipped entirely** at LVL_4+ when the reference SB was skip (with
