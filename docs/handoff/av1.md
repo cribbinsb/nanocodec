@@ -71,6 +71,26 @@ PSNR/V1 BD+5.310%/+3.447% versus the adopted adaptive default. Historical
 candidate0/0 files remain frozen. Integer-candidate and rate-cost skipping
 experiments remain private; see [overnight.md](overnight.md) for ownership.
 
+Optional shared integer-candidate probing is integrated through `6a31a31`,
+`decision.codec_fullpel_probe=0` by default. It tests four integer neighbors
+on the reconstructed reference while retaining the original candidate pool.
+Checked offsets preserve whole-sample precision at i16 limits; zero variance
+stops probes exactly without changing strict ties. Full original21 TRAIN:
+natural PSNR/V1 BD−1.2261%/−1.6524% versus adaptive default; every class mean
+improves, with small staticOTW/lowlightPP per-clip tradeoffs. Worst fixed noise
+loss .02330dB/.37354V1points.90 points comprise84fresh+6measuredreuses, all gated.
+Evidence `work/av1-post-demo-speed/recon-integer-natural/aggregate.json`.
+
+Final integration passes27encoder+10CLI tests and host/ARM/WASM strict checks;
+enabled/disabled150frame Antare stream/reconstruction match prior certificates,
+fresh own decode matches, and enabled shared HEVC passes own/ffmpeg/HM on a
+five-frame synthetic case. Native enabled CPU costs+.978%body/+3.154%crowd/
++4.096%static; disabled screening is neutral. Defaults and fast preset stay off.
+Held-out67point run is prepared but unlaunched while a TRAIN-only fractional
+minimum seed-variance threshold is investigated. Evidence
+`work/av1-post-demo-speed/recon-integer-integration/` and
+`work/overnight/cdef-agent/integer-integration-native/`.
+
 The RCfix+−24 fiveclip200CBR interaction gainsmeanV1+1.838points/YUV+.281dB,
 withY−.110dB; staticstartup physical overflow grows3.6→8.3kbits. Isolated oldRC
 native chroma cost shows no material penalty onbody/crowd (three paired batches).

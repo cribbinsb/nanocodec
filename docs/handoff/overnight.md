@@ -29,17 +29,27 @@ widths. Native40DSP tests and encoder certificates pass; CPU−.469% bodycam,
 crowd neutral. The initial unguarded kernel regressed and remains rejected.
 See [dsp.md](dsp.md) and `sao-neon16/wide/`. Jetson is now free.
 
-Active fixed TRAIN experiments, no promotion or VAL tuning:
-- Motion: integer reconstructed-reference candidate source3a35c05, natural15
-  expansion (54newpoints,6reused). Antare4QP PSNR/V1 BD−2.097%/−3.118%;
-  crowd/static single-point controls improve, but AntareQ240 regresses slightly.
-- Cdef: same frozen integer candidate,6noise/30freshpoints on cores6,8.
-- Cfl: optional rate-cost skipping multiplier4,3clip/12point RD screen on4,14
-  (9new,3reused). Clean one-pair host CPU−.63%body/−3.03%crowd/−2.71%static;
-  no native claim. Multiplier1 is exact;4 is explicitly approximate.
-Motion uses10,12; each host scope is capped at2CPU/12GiB/no swap.
-Old sample1 static-zero gate remains private: CPU−.452%body/−2.094%crowd/
-−2.196%static for mean PSNR/V1 BD+.890%/+1.123%; no broader/noise/VAL claim.
+Current two-clip native reference comparison is complete: default CPU/SVT
+1.2983×body/1.4459×crowd, current fast1.1254×/1.2070×, rates within4.47%.
+Three balanced150frame rounds, all timed hashes certified, two standard
+reference decoders pass. Nearby-rate, not matched-quality or broad parity.
+See [av1-fast.md](av1-fast.md) and `cdef-agent/av1-current-svt-native/`.
+
+Integer reconstructed-reference candidate is integrated OPTIONAL/OFF through
+6a31a31 (bounds fix plus exact zero-variance exit). Full21 TRAIN is complete:
+natural PSNR/V1 BD−1.2261%/−1.6524%, all class means improve; small per-clip and
+noise tradeoffs remain. Native CPU+.978%body/+3.154%crowd/+4.096%static;
+all stream/reconstruction/own checks exact.27encoder+10CLI tests and host/ARM/
+WASM strict checks pass. Held-out67points prepared but unlaunched. Motion
+investigates one TRAIN-only minimum seed-variance threshold to reduce probe cost.
+
+Rate-cost multiplier4 is rejected globally: body CPU+1.073% with V1BD+2.497%;
+crowd/static save1.869%/1.201% CPU, too weak to justify the global tradeoff.
+Cfl's fresh caller profile rules out ranking-MC fusion as a useful target;
+ordinary variance accounts for8.62%static CPU and is the next exact NEON
+16-byte dot-product candidate. Cfl owns that DSP work/native scheduling.
+Cdef completed integer timing and reference comparison; no job remains from it.
+Host experiments remain capped; coordinate exclusive Jetson use.
 
 Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point
 QP expansion;44 targeted tests pass. Existing frozen runners are unchanged.

@@ -50,3 +50,20 @@ External evidence under `/home/mark/nanocodec-data/work/overnight/cdef-agent/`:
 `fast-chroma24-train20/current-parity.json`, and
 `adaptive-chroma-native-current/summary.json`, and
 `av1-fast-native-720/native-timing.json`.
+
+## Current nearby-rate SVT CPU comparison
+
+Frozen source75adc95 with explicit current default/fast parameters, native Orin
+core3 fixed1.728GHz, three balanced150frame rounds; no quality metric inference:
+
+| TRAIN clip | SVT M12 ms/frame | Default / SVT CPU | Fast / SVT CPU |
+| --- | ---: | ---: | ---: |
+| bodycam_bc1 | 17.208 | 1.2983× | 1.1254× |
+| crowd_mot17_09 | 13.414 | 1.4459× | 1.2070× |
+
+SVT Q58 body yields325.305kbps, Q56 crowd450.901kbps; nanocodec rates differ
+by at most4.47%. Both reference streams pass dav1d/aomdec, all eighteen timed
+streams match their certified hashes, and our streams reuse exact prior own/
+standard/reconstruction certificates. These are two nearby-rate points, not
+matched-quality or broad-suite parity. Evidence
+`work/overnight/cdef-agent/av1-current-svt-native/{results,summary}.json`.
