@@ -75,8 +75,10 @@ match. Fast interaction is complete: matched-rate PSNR/V1 gains body+.12946dB/
 +2.10859points, crowd+.01247/+1.07181, static+.01106/+.14557. Native same1176
 CPU−.7672%body/−1.3620%crowd/+2.1700%static, all18timed hashes and6warmup
 certificates pass. Evidence `work/av1-post-demo-speed/recon-integer-fast/`.
-Full21 TRAIN is prepared but held for the cheap chroma-shortcut interaction;
-no VAL yet.
+Full21 TRAIN Fast+.0094 is now running:90 fixed points,3 pilot reuses and
+87 fresh points, original15natural+6clean-reference noise. The chroma shortcut
+was rejected, so there is no combined variant. Evidence
+`work/av1-post-demo-speed/recon-integer-fast-fulltrain/`; no VAL yet.
 Evidence `work/av1-post-demo-speed/recon-integer-gated/screen.json`.
 Cfl's observational forward32/64 diagnostic found many zero/DC-only outputs.
 A centered post-column AC shortcut is being implemented with explicit handling
@@ -86,14 +88,19 @@ texture and exact rounded DC. All-plane1.25 regresses host CPU after fixing a mi
 (fbfc277): +3.41%body/+4.25%static, so it is not adopted. Chroma32-only69ab763
 has provisional host one-pair savings4.39%/1.40%, matched-rate V1 costs.2405/
 .2558points and PSNR costs.02681/.00220dB, all decoder gates pass. Native
-same-binary timing/fullDSP tests are active under cfl's exclusive lease.
-If worthwhile, add WASM SIMD128 dispatch before any browser-preset promotion.
+same-binary timing is complete: body−.1385%/static−.1154% CPU, mixed pair
+signs, effectively neutral. This does not justify the quality cost;69ab763 is
+rejected and remains private. Native43DSP tests and all timed/gated hashes pass.
+No WASM/preset promotion; cfl next examines direct narrow forward-row throughput.
 Evidence `ordinary-variance-dotprod/` and `av1-transform-zero-diagnostic/`.
 Root's current HEVC Fast+TU16 two-point pilot exposes body−.4055dB/−1.8683V1
 and crowd−.0952dB/−.3446V1 at matched rates, with all decoder gates. Historical
 TU16 fullTRAIN used VMAF-NEG, not V1. Cdef's Fast seed.05 interaction is nearly
-quality-neutral. After cfl releases Jetson, cdef will compare Fast baseline,
-seed.05 and TU16 in one native timing job using existing binaries/certificates.
+quality-neutral. Same-binary native timing is complete: Fast+seed.05 saves6.9407%body/
+8.7295%crowd CPU; Fast+TU16 saves11.6265%/4.7873%. All6warmups match host
+stream/reconstruction certificates plus fresh own;18 timed hashes match.
+Fast+seed.05 is selected for full21TRAIN at the existing frozen grids, with
+class/noise tradeoffs reported before VAL or promotion.
 See [hevc.md](hevc.md) for evidence and scope.
 Host experiments remain capped; coordinate exclusive Jetson use.
 

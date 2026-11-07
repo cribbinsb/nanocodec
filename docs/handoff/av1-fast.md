@@ -66,8 +66,10 @@ Same native1176c9b binary, three paired150f runs per clip: CPU−.7672%body,
 match host-certified stream/reconstruction and fresh own decode;18 timed
 packets match. Evidence `work/av1-post-demo-speed/recon-integer-fast/`
 (`screen.json`, `verification.json`, `native/native-timing.json`).
-Full21 TRAIN input grids are prepared but launch waits for a cheap interaction
-with the separate chroma-only transform shortcut, to avoid broad scoring twice.
+The chroma-only transform shortcut was rejected after neutral native timing.
+Full21 TRAIN Fast+.0094 now runs90 fixed points (3 pilot reuses,87 fresh),
+including all six noise families, before VAL or preset promotion. Evidence
+`work/av1-post-demo-speed/recon-integer-fast-fulltrain/`.
 
 ## Exact ARM kernel update
 

@@ -80,8 +80,15 @@ has small point-quality changes: body+.01335dB/−.06653V1, crowd−.00570dB/
 −.01154V1. Default interaction is less neutral: body−.0814dB/−.4204V1,
 crowd−.0419dB/+.0644V1. All four points pass fresh own/ffmpeg/HM/reconstruction
 checks. Evidence `work/overnight/cdef-agent/hevc-seed005-current/`.
-A single same-binary Fast baseline/seed.05/TU16 native comparison is queued,
-reusing both sets of certificates and avoiding duplicate baseline timing.
+The same-binary Fast baseline/seed.05/TU16 native comparison is complete:
+three balanced150f rounds using1176c9b/core3 at1.728GHz. Seed.05 saves6.9407%
+body CPU and8.7295%crowd; all pairs improve, rates change−.031%/−.094%.
+TU16 saves11.6265%/4.7873%, rates+2.273%/−.0209%. All six warmups match
+host-certified packets/reconstruction and fresh own decode;18 timed packet
+hashes match. Evidence `work/overnight/cdef-agent/hevc-fast-controls-native/`.
+Fast+seed.05 is the stronger balanced candidate; full21 TRAIN is authorized
+at the existing Fast QP grids before VAL/preset promotion. TU16 remains an
+explicit optional speed/quality tradeoff, especially costly on bodycam.
 
 ## Where things are
 
