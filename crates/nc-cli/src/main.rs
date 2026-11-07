@@ -1,4 +1,4 @@
-//! `nanocodec`: the command-line encoder.
+//! `nanocodec`: the command-line encoder and subset decoder.
 //!
 //! ```text
 //! nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H
@@ -6,6 +6,7 @@
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
 //!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
 //!                  [--param name=value]...
+//! nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv
 //! nanocodec params      # list tunable parameters, defaults, ranges
 //! ```
 //!
@@ -22,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+mod decode;
 mod params;
 
 use std::fs::File;
@@ -62,13 +64,22 @@ const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yu
                      --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
                      [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N] \
                      [--key-qp-offset D] [--preset NAME] [--params FILE] \
-                     [--param name=value]...\n       nanocodec params";
+                     [--param name=value]...\n       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n       nanocodec params";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("params") {
         print!("{}", params::listing());
         return ExitCode::SUCCESS;
+    }
+    if args.first().map(String::as_str) == Some("decode") {
+        return match decode::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("nanocodec: {message}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if args.first().map(String::as_str) != Some("encode") {
         eprintln!("{USAGE}");
