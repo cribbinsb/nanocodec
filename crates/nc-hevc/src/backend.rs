@@ -826,15 +826,17 @@ impl HevcBackend {
                     residual,
                     n,
                     quantization.column_zero_limit,
-                    levels,
+                    &mut coeffs[..n * n],
                 )
             } else {
-                self.dsp.hevc_forward(transform, residual, n, levels);
+                self.dsp
+                    .hevc_forward(transform, residual, n, &mut coeffs[..n * n]);
                 true
             };
             if transformed {
-                coeffs[..n * n].copy_from_slice(levels);
-                nonzero = self.dsp.hevc_quantize(levels, quantizer);
+                nonzero = self
+                    .dsp
+                    .hevc_quantize_from(&coeffs[..n * n], quantizer, levels);
                 nonzero > 0
                     && (self.shave_gap == 0
                         || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap))

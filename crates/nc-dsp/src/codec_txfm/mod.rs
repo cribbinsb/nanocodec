@@ -495,6 +495,7 @@ pub(crate) struct CodecTxfmFns {
     /// Indexed by [`HevcTransform`].
     pub hevc_inverse: [HevcInverseFn; 5],
     pub hevc_dequantize: HevcScaleFn,
+    pub hevc_quantize_from: unsafe fn(&[i32], &HevcQuantizer, &mut [i32]) -> u32,
     pub h264_forward_4x4: H264Forward4Fn,
     pub h264_inverse_4x4: H264Blocks4Fn,
     pub h264_hadamard_4x4: H264Blocks4Fn,

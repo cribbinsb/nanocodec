@@ -1451,6 +1451,19 @@ impl Dsp {
         }
     }
 
+    /// HEVC quantisation into `out`, preserving raw `coeffs` for sign hiding.
+    /// Returns the number of non-zero levels. Coefficients must be within
+    /// the forward transform's signed 16-bit range.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `coeffs`.
+    pub fn hevc_quantize_from(&self, coeffs: &[i32], q: &HevcQuantizer, out: &mut [i32]) -> u32 {
+        assert!(out.len() >= coeffs.len());
+        // SAFETY: inputs have the same coefficient bounds as hevc_quantize.
+        unsafe { (self.codec_txfm.hevc_quantize_from)(coeffs, q, out) }
+    }
+
     /// HEVC scaling (§8.6.3, eq. 8-309, flat scaling lists) of `levels`
     /// into `out`, clamped to 16 bits.
     ///

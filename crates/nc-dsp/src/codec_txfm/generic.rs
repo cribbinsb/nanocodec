@@ -839,6 +839,48 @@ pub(crate) unsafe fn h264_forward_quantize_mb<T: I32Lanes, Q: I32Lanes>(
 
 // ------------------------------------------------------------ quantiser
 
+/// Quantise raw HEVC coefficients into a separate level buffer, preserving
+/// the originals needed by sign-data hiding without a preliminary copy.
+pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes>(
+    coeffs: &[i32],
+    q: &HevcQuantizer,
+    out: &mut [i32],
+) -> u32 {
+    let scale = V::splat(q.scale);
+    let offset = V::splat(q.offset);
+    let maximum = V::splat(super::HEVC_MAX_LEVEL);
+    let mut nonzero = 0;
+    let done = coeffs.len() / V::LANES * V::LANES;
+    for (input, output) in coeffs[..done]
+        .chunks_exact(V::LANES)
+        .zip(out[..done].chunks_exact_mut(V::LANES))
+    {
+        let raw = V::load(input);
+        let level = raw
+            .abs()
+            .mul(scale)
+            .add(offset)
+            .shr_logical(q.qbits)
+            .min(maximum)
+            .with_sign_of(raw);
+        level.store(output);
+        nonzero += level.count_nonzero();
+    }
+    for i in done..coeffs.len() {
+        let raw = coeffs[i];
+        let magnitude = I32Lanes::shr_logical(
+            raw.wrapping_abs()
+                .wrapping_mul(q.scale)
+                .wrapping_add(q.offset),
+            q.qbits,
+        );
+        let level = I32Lanes::with_sign_of(Ord::min(magnitude, super::HEVC_MAX_LEVEL), raw);
+        out[i] = level;
+        nonzero += u32::from(level != 0);
+    }
+    nonzero
+}
+
 /// Dead-zone quantisation shared by HEVC and H.264 (`ScaleQuantizeFn`).
 ///
 /// # Safety
@@ -910,6 +952,7 @@ macro_rules! codec_txfm_kernels {
                 hevc_forward: [hevc_fdst4, hevc_fdct4, hevc_fdct8, hevc_fdct16, hevc_fdct32],
                 hevc_inverse: [hevc_idst4, hevc_idct4, hevc_idct8, hevc_idct16, hevc_idct32],
                 hevc_dequantize,
+                hevc_quantize_from,
                 hevc_forward_bounded: [hevc_forward4_bounded, hevc_forward8_bounded, hevc_forward16_bounded, hevc_forward32_bounded],
                 h264_forward_4x4,
                 h264_inverse_4x4,
@@ -995,6 +1038,12 @@ macro_rules! codec_txfm_kernels {
         unsafe fn h264_dequantize(levels: &[i32], ls: &[i32], shift: i32, out: &mut [i32]) {
             // SAFETY: see the module docs.
             unsafe { g::h264_dequantize::<$v>(levels, ls, shift, out) }
+        }
+
+        $(#[$attr])*
+        unsafe fn hevc_quantize_from(coeffs: &[i32], q: &HevcQuantizer, out: &mut [i32]) -> u32 {
+            // SAFETY: see the module docs.
+            unsafe { g::hevc_quantize_from::<$v>(coeffs, q, out) }
         }
 
         $(#[$attr])*

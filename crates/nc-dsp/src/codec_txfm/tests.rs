@@ -147,6 +147,11 @@ fn hevc_quantisers_match_the_backend() {
                     let coeffs: Vec<i32> = (0..n * n).map(|_| rng.next(32768)).collect();
                     let mut got = coeffs.clone();
                     let nonzero = dsp.hevc_quantize(&mut got, &q);
+                    let mut separate = vec![i32::MIN; n * n + 3];
+                    let separate_nonzero = dsp.hevc_quantize_from(&coeffs, &q, &mut separate);
+                    assert_eq!(&separate[..n * n], got);
+                    assert_eq!(&separate[n * n..], &[i32::MIN; 3]);
+                    assert_eq!(separate_nonzero, nonzero);
                     let mut want = coeffs.clone();
                     hevc_quantize_ref(&mut want, i32::from(qp), log2, intra);
                     assert_eq!(got, want, "qp {qp} log2 {log2}");
@@ -586,4 +591,26 @@ fn hevc_forward_column_bound_preserves_raw_fallback() {
         }
     }
     assert!(hits > 100);
+}
+
+#[test]
+fn hevc_separate_quantisation_matches_in_place_at_all_qps() {
+    let mut rng = Rng(0x8b24_f671_01cc_3a90);
+    for dsp in dsps() {
+        for qp in 0..=51 {
+            for log2 in 2..=5 {
+                for rounding in [0, 85, 128, 171, 256] {
+                    let q = HevcQuantizer::with_rounding(qp, log2, rounding);
+                    let mut coeffs: Vec<i32> =
+                        (0..1usize << (2 * log2)).map(|_| rng.next(32768)).collect();
+                    coeffs[..5].copy_from_slice(&[-32768, 32767, 0, -1, 1]);
+                    let mut expected = coeffs.clone();
+                    let count = dsp.hevc_quantize(&mut expected, &q);
+                    let mut actual = vec![i32::MIN; coeffs.len()];
+                    assert_eq!(dsp.hevc_quantize_from(&coeffs, &q, &mut actual), count);
+                    assert_eq!(actual, expected, "QP{qp} log2{log2} rounding{rounding}");
+                }
+            }
+        }
+    }
 }
