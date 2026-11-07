@@ -418,21 +418,21 @@ fn hevc_idst4<V: I32Lanes>(c: &[V], y: &mut [V]) {
     }
 }
 
-/// Forward32 with an exact all-zero coefficient bound between passes.
+/// Forward DCT with an exact all-zero coefficient bound between passes.
 ///
 /// # Safety
-/// As `rows_then_columns`; V's lane count divides 32.
+/// As `rows_then_columns`; V's lane count divides N.
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward32_bounded<V: I32Lanes>(
+pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, const LOG2: u32>(
     residual: &[i16],
     stride: usize,
     zero_limit: u32,
     out: &mut [i32],
 ) -> bool {
-    let (first, second) = hevc_forward_passes(5);
-    // SAFETY: forwarded contract, using the HEVC32 matrices and shifts.
+    let (first, second) = hevc_forward_passes(LOG2);
+    // SAFETY: forwarded contract, using the HEVC DCT matrices and shifts.
     unsafe {
-        rows_then_columns_bounded::<V, i16, HevcFdct32, HevcFdct32, 32>(
+        rows_then_columns_bounded::<V, i16, T, T, N>(
             residual,
             stride,
             first,
@@ -910,7 +910,7 @@ macro_rules! codec_txfm_kernels {
                 hevc_forward: [hevc_fdst4, hevc_fdct4, hevc_fdct8, hevc_fdct16, hevc_fdct32],
                 hevc_inverse: [hevc_idst4, hevc_idct4, hevc_idct8, hevc_idct16, hevc_idct32],
                 hevc_dequantize,
-                hevc_forward32_bounded,
+                hevc_forward_bounded: [hevc_forward4_bounded, hevc_forward8_bounded, hevc_forward16_bounded, hevc_forward32_bounded],
                 h264_forward_4x4,
                 h264_inverse_4x4,
                 h264_hadamard_4x4,
@@ -933,11 +933,10 @@ macro_rules! codec_txfm_kernels {
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
             hevc_fdct32, hevc_idct32, HevcFdct32, HevcIdct32, $v8, 32, 5);
 
-        $(#[$attr])*
-        unsafe fn hevc_forward32_bounded(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32]) -> bool {
-            // SAFETY: see module docs.
-            unsafe { g::hevc_forward32_bounded::<$v8>(residual, stride, zero_limit, out) }
-        }
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward4_bounded, $v4, HevcFdct4, 4, 2);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward8_bounded, $v8, HevcFdct8, 8, 3);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward16_bounded, $v8, HevcFdct16, 16, 4);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward32_bounded, $v8, HevcFdct32, 32, 5);
 
         $(#[$attr])*
         unsafe fn hevc_dequantize(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {
@@ -1008,6 +1007,13 @@ macro_rules! codec_txfm_kernels {
         ) -> u32 {
             // SAFETY: see the module docs.
             unsafe { g::quantize::<$v>(coeffs, mf, offset, qbits, max_level) }
+        }
+    };
+    (@bounded [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $log2:literal) => {
+        $(#[$attr])*
+        unsafe fn $name(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32]) -> bool {
+            // SAFETY: see module docs.
+            unsafe { g::hevc_forward_bounded::<$lanes, $transform, $n, $log2>(residual, stride, zero_limit, out) }
         }
     };
     (@hevc [$(#[$attr:meta])*]

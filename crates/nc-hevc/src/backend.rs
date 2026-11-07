@@ -792,8 +792,9 @@ impl HevcBackend {
             // A second exact bound after the row pass skips column work
             // and quantisation on proven-zero blocks. Including the bound,
             // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
-            let transformed = if n == 32 {
-                self.dsp.hevc_forward32_unless_zero(
+            let transformed = if n >= 16 {
+                self.dsp.hevc_forward_unless_zero(
+                    transform,
                     residual,
                     n,
                     quantization.zero_limit as u32,

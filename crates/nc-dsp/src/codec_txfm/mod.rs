@@ -453,8 +453,8 @@ pub(crate) const DST4: [[i32; 4]; 4] = [
 /// Forward HEVC transform: residual (row-major at `stride`) to row-major
 /// coefficients (`n^2`).
 pub(crate) type HevcForwardFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
-/// Forward32, returning false if every coefficient provably quantizes to zero.
-pub(crate) type HevcForward32BoundedFn = unsafe fn(&[i16], usize, u32, &mut [i32]) -> bool;
+/// Forward DCT, returning false if every coefficient provably quantizes to zero.
+pub(crate) type HevcForwardBoundedFn = unsafe fn(&[i16], usize, u32, &mut [i32]) -> bool;
 /// Inverse HEVC transform: row-major coefficients to row-major residual.
 pub(crate) type HevcInverseFn = unsafe fn(coeffs: &[i32], out: &mut [i32]);
 /// Forward H.264 4x4 transform of `out.len()` blocks, `blocks_wide` per row
@@ -491,7 +491,7 @@ pub(crate) type HevcScaleFn = unsafe fn(levels: &[i32], q: &HevcQuantizer, out: 
 pub(crate) struct CodecTxfmFns {
     /// Indexed by [`HevcTransform`].
     pub hevc_forward: [HevcForwardFn; 5],
-    pub hevc_forward32_bounded: HevcForward32BoundedFn,
+    pub hevc_forward_bounded: [HevcForwardBoundedFn; 4],
     /// Indexed by [`HevcTransform`].
     pub hevc_inverse: [HevcInverseFn; 5],
     pub hevc_dequantize: HevcScaleFn,
