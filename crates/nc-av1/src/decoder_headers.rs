@@ -1,12 +1,9 @@
 //! Bounded OBU framing and the exact single-tile headers emitted by nc-av1.
 use crate::{
     cdef::CdefParams,
-    obu::{FrameHeader, FrameKind, sequence_header},
+    obu::{FrameHeader, FrameKind},
 };
-use nc_common::{
-    BitWriter,
-    decode::{BitReader, DecodeError},
-};
+use nc_common::decode::{BitReader, DecodeError};
 
 pub(super) fn packets(mut packet: &[u8]) -> Result<Vec<(u8, &[u8])>, DecodeError> {
     let mut out = Vec::new();
@@ -32,7 +29,15 @@ pub(super) fn packets(mut packet: &[u8]) -> Result<Vec<(u8, &[u8])>, DecodeError
 }
 pub(super) fn sequence(payload: &[u8]) -> Result<(usize, usize), DecodeError> {
     let mut r = BitReader::new(payload);
-    r.skip_bits(3 + 1 + 1 + 1 + 1 + 5 + 12 + 5 + 1)?;
+    expect(&mut r, 3, 0)?; // Main profile.
+    expect(&mut r, 1, 0)?; // still_picture
+    expect(&mut r, 1, 0)?; // reduced_still_picture_header
+    expect(&mut r, 1, 0)?; // timing_info_present_flag
+    expect(&mut r, 1, 0)?; // initial_display_delay_present_flag
+    expect(&mut r, 5, 0)?; // one operating point
+    expect(&mut r, 12, 0)?; // operating_point_idc
+    expect(&mut r, 5, 31)?; // unconstrained level
+    expect(&mut r, 1, 0)?; // main tier
     let wb = r.read_bits(4)? + 1;
     let hb = r.read_bits(4)? + 1;
     let width = r.read_bits(wb)? as usize + 1;
@@ -42,10 +47,23 @@ pub(super) fn sequence(payload: &[u8]) -> Result<(usize, usize), DecodeError> {
             "AV1 dimensions must be multiples of 8 within 4096x2304",
         ));
     }
-    if payload != sequence_header(width, height) {
-        return Err(DecodeError::Unsupported(
-            "AV1 sequence tools outside nc-av1 subset",
-        ));
+    // Frame IDs, 128x128 SBs, filter/edge intra, compound/warped/dual
+    // filtering, order hints, screen content and superresolution are off.
+    for _ in 0..12 {
+        expect(&mut r, 1, 0)?;
+    }
+    expect(&mut r, 1, 1)?; // enable_cdef
+    expect(&mut r, 1, 0)?; // enable_restoration
+    expect(&mut r, 1, 0)?; // high_bitdepth
+    expect(&mut r, 1, 0)?; // mono_chrome
+    expect(&mut r, 1, 0)?; // color_description_present_flag
+    expect(&mut r, 1, 0)?; // studio-range color
+    expect(&mut r, 2, 0)?; // unspecified chroma sample position
+    expect(&mut r, 1, 0)?; // separate_uv_delta_q
+    expect(&mut r, 1, 0)?; // film grain
+    r.trailing_bits()?;
+    if r.remaining_bits() != 0 {
+        return Err(DecodeError::Malformed("AV1 sequence trailing data"));
     }
     Ok((width, height))
 }
@@ -154,11 +172,6 @@ pub(super) fn frame(
         cdef,
         cdef_alternate: alternate,
     };
-    let mut canonical = BitWriter::new();
-    header.write(&mut canonical);
-    if payload.get(..r.position() / 8) != Some(canonical.into_bytes().as_slice()) {
-        return Err(DecodeError::Malformed("AV1 noncanonical frame header"));
-    }
     Ok((header, r.remaining_bytes()?))
 }
 
