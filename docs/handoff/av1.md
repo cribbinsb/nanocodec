@@ -16,7 +16,7 @@ allpairs faster; stream/recon identical and own/dav1d/aomdec gates exact. Full
 scalar graph remains the oracle; generation remains reproducible. Evidence
 `work/overnight/av1-forward64-low32/native-results.json`.
 
-Chroma−24 remains experimental. Original21 TRAIN/native720p150f:15natural
+Unattenuated chroma−24 remains experimental; the noise-aware default is described below. Original21 TRAIN/native720p150f:15natural
 mean PSNR-YUV/V1 BD−8.9769%/−7.1600%, every natural clip improves both; six
 noise families expose worstfixedV1−3.6287points/PSNR−.13035dB. All90points
 legal/gated,20reused points proven current-byte-identical. Do not launch prepared
@@ -68,8 +68,8 @@ Current `av1-fast` is integrated as an explicit speed/quality preset and is
 used by the browser Fast option. Full TRAIN/VAL and current native cost are
 in [av1-fast.md](av1-fast.md): native body/crowd CPU−13.421%/−16.667%, held-out
 PSNR/V1 BD+5.310%/+3.447% versus the adopted adaptive default. Historical
-candidate0/0 files remain frozen. Integer-candidate and rate-cost skipping
-experiments remain private; see [overnight.md](overnight.md) for ownership.
+candidate0/0 files remain frozen. Integer probing is integrated but disabled;
+rate-cost skipping remains private. See [overnight.md](overnight.md) for ownership.
 
 Optional shared integer-candidate probing is integrated through `6a31a31`,
 `decision.codec_fullpel_probe=0` by default. It tests four integer neighbors
@@ -84,12 +84,32 @@ Evidence `work/av1-post-demo-speed/recon-integer-natural/aggregate.json`.
 Final integration passes27encoder+10CLI tests and host/ARM/WASM strict checks;
 enabled/disabled150frame Antare stream/reconstruction match prior certificates,
 fresh own decode matches, and enabled shared HEVC passes own/ffmpeg/HM on a
-five-frame synthetic case. Native enabled CPU costs+.978%body/+3.154%crowd/
+five-frame synthetic case. Before the new variance kernel, native enabled CPU
+costs+.978%body/+3.154%crowd/
 +4.096%static; disabled screening is neutral. Defaults and fast preset stay off.
 Held-out67point run is prepared but unlaunched while a TRAIN-only fractional
 minimum seed-variance threshold is investigated. Evidence
 `work/av1-post-demo-speed/recon-integer-integration/` and
 `work/overnight/cdef-agent/integer-integration-native/`.
+
+The optional minimum seed-variance gate is integrated in `1176c9b`:
+`decision.codec_fullpel_probe_min_lambdas` defaults to0 (unrestricted when
+probing is enabled). A TRAIN oracle selected0.0094 before the three-clip pilot.
+All three150f pilot streams pass own/dav1d/aomdec/reconstruction checks. At
+interpolated equal rates versus adaptive default, PSNR/V1 changes are
+body+.0930dB/+1.7466points, crowd+.0417/+.8088, static+.0222/+.2290.
+These are point comparisons, not BD-rate or held-out results.
+
+Native `1176c9b` includes the adopted dot-product variance kernel. Three
+balanced150f rounds compare baseline, unrestricted probes and gated probes in
+the SAME binary. Gated CPU versus baseline is−1.4984%body,−.1361%crowd (neutral),
++1.1855%static; versus unrestricted probes it is−.4191%,−.9983%,−.7826%.
+All nine warmups match host-certified packets/reconstruction plus fresh own
+decode; all27 timed packets match. The previous pre-kernel probe overhead is
+superseded for these operating points. Neither default nor Fast enables probes.
+Next is a three-point interaction with Fast, before broader quality evaluation.
+Evidence `work/av1-post-demo-speed/recon-integer-gated/` (host `screen.json`,
+frozen native manifest, source1176 archive and native timing results).
 
 The RCfix+−24 fiveclip200CBR interaction gainsmeanV1+1.838points/YUV+.281dB,
 withY−.110dB; staticstartup physical overflow grows3.6→8.3kbits. Isolated oldRC

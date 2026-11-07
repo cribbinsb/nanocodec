@@ -58,7 +58,8 @@ CPU/SVT1.2684×body/1.2789×crowd; Fast1.2061×/1.2209×, rates within6.61%.
 All4HEVC warmups pass ffmpeg/HM/own/recon;18timed hashes match. Nearby-rate,
 not matched-quality or broad parity. See [hevc.md](hevc.md), evidence
 `cdef-agent/hevc-current-svt-native/`. Jetson passed directly to motion's
-same-binary baseline/unrestricted/.0094 probe timing; cdef reviews HEVC hotspots.
+same-binary baseline/unrestricted/.0094 probe timing, now complete. Cdef has
+the next lease for one current HEVC profile; old profiles predate adopted skips.
 Motion's single .0094 seed-variance gate pilot is TRAIN-only: the saved oracle
 predicts90.155% of omitted RD gain retained while skipping56.022% probe area.
 That is a work estimate, not measured encoder speed or compression.
@@ -66,8 +67,18 @@ The three150f gated quality pilots pass own/two-standard/reconstruction checks.
 Matched-rate PSNR/V1 deltas versus adopted adaptive default: body+.0930dB/
 +1.7466points, crowd+.0417/+.8088, static+.0222/+.2290 (interpolation without
 extrapolation, not BD-rate). Nine short host instruction profiles completed;
-native cost with adopted variance kernel remains the acceptance measurement.
+Native1176c9b with the adopted variance kernel completed three balanced150f
+rounds: gated CPU−1.4984%body/−.1361%crowd/+1.1855%static versus adaptive0,
+and−.4191%/−.9983%/−.7826% versus unrestricted probes. All9warmups match
+host packet/reconstruction certificates and fresh own decode;27timed hashes
+match. Next is three fixed TRAIN Fast-interaction points, no VAL yet.
 Evidence `work/av1-post-demo-speed/recon-integer-gated/screen.json`.
+Cfl's observational forward32/64 diagnostic found many zero/DC-only outputs.
+A centered post-column AC shortcut is being implemented with explicit handling
+of row>0 horizontal DC (also 2D AC). Fixed1.25 is an empirical candidate,
+not an exact bound; default0/off, inter luma and chroma, tests include vertical
+texture and exact rounded DC. Host pilot precedes native timing and adoption.
+Evidence `ordinary-variance-dotprod/` and `av1-transform-zero-diagnostic/`.
 Host experiments remain capped; coordinate exclusive Jetson use.
 
 Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point
