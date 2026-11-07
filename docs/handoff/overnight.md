@@ -120,12 +120,25 @@ crowd17.81672→17.57721ms (-1.344%, all pairs positive). Joint host instruction
 preflight gates/hashes, without historical-load waiting. Evidence:
 motion-agent/av1-quant-count/{result.json,native/three-pairs.json}.
 
+Integrated sparse AV1 EOB eb039eb/72744a6 asb19f0d1/bb7439b: forward scan
+stops after the quantizer's count of nonzeros for counts<=8; dense blocks keep
+reverse scan. Exact output, no quality decision. Named cutoff follow-up is
+semantically identical to the measured build. Native three pairs save1.790%
+bodycam/.923% crowd, all pairs positive. Host instructions-2.102%/-3.159%.
+47 integrated tests, agent three-target lint and two60f exact gates pass.
+Evidence motion-agent/av1-sparse-eob/{result.json,native/three-pairs.json}.
+The intervening entropy-context saturation experiment was rejected cheaply:
+P-frame branch cost erased its keyframe savings; no native/quality sweep.
+
 Packed HEVC9068368 remains private: three native pairs confirm body-3.278%,
-crowd-1.699% CPU. Five-curve TRAIN pilot (three natural/two noise) averages
-+0.056%PSNR/+0.406%V1 BD; crowd V1+1.435%, worst noise loss0.135 V1 points.
-This is a plausible disclosed speed tradeoff, not a quality-preserving change;
-cfl_speed is preparing wider frozen-setting validation with baseline reuse.
-Evidence: hevc-row-narrow-agent/{native/three-pairs.json,quality/}.
+crowd-1.699% CPU. Full21 TRAIN complete:15 natural mean+0.0483%PSNR/+0.0998%V1
+BD, worst V1 class+0.4684%, worst individual+1.617%. Six noise clips cover
+fixed200/400: worst PSNR-0.01405dB(high crowd200), V1-0.55004(low crowd200);
+worst best-quality losses-0.00464dB/-0.13473V1. No errors/cap/coverage gaps.
+VAL is deliberately held while choosing a combined fast candidate with pre-L1
+skipping and existing SAOrow4; no separate extra threshold grid. Cfl prepares
+combined source onb03bb5b, preserving defaults, before one compact joint pilot.
+Evidence hevc-row-narrow-agent/{native/three-pairs.json,full-train/summary.json}.
 
 Integrated root exact fused HEVC residual/SAD581f4a0 asbb8cfde. Avoids
 rereading residuals for the existing exact zero bound. Host GOP300 instructions
@@ -136,8 +149,17 @@ checks, integrated workspace tests, three-target lint, native NEON53720 and
 WASM268600 checkasm cases pass. Motion agent reviewed accumulator bounds and
 all dispatch specializations with no findings. No quality remeasurement needed.
 Evidence hevc-residual-sad/{result.json,three-pairs.json,integrated-workspace.log}.
-Native1159531/session7999 and repeat45101 completed. Root now runs only the
-roundabout broad one-round screen1160077/session7933, saved rates, no calibration.
+Native1159531/session7999 and repeat45101 completed. Roundabout broad screen
+1160077/session7933 also finished: one actual round, explicitly provisional,
+HEVC1.474×/AV1default1.371×/AV1fast1.020×SVT CPU, rates within3.3%.
+Saved separately in broad-evaluation/native-screening; no pooled headline.
+CDEF agent now owns native PID1161025, /work/hevc-prezero-agent/native.py.
+Optional ec9e6d4 caches inter-only pre-L1 scale, default1 exact. Two legal150f
+TRAIN points show scale1.5 byte-identical; scale2 near-identical rates and
+V1+.183/+.271points. Host instructions1.5:-1.862/-1.452%;2:-3.525/-2.713%.
+Native screen uses same150f/TRAIN/QP38/40/GOP10s, one round, host-gated stream
+AND reconstruction hashes for warmups, matching timed hashes; no duplicate
+native decodes. Do not relabel it as the usual300f quick comparison.
 
 Broad CPU batch is stopped, preserving checkpoints. Additional traffic720 case
 has five actual rounds: HEVC1.420×, AV1default1.476×, fast1.168× SVT CPU, rates
@@ -166,11 +188,9 @@ First-key byte/SSE gains did not reliably transfer:12-point, three-natural TRAIN
 sequence pilot averages-0.368%PSNR/+0.123%V1 BD. No wider sweep/promotion.
 CDEF agent instead diagnoses HEVC pre-transform L1 threshold scaling on two
 short TRAIN sequences, exact decisions unchanged, before choosing thresholds.
-Motion agent tests exact AV1 entropy-context early saturation using saved
-post-count baselines and two instruction cases; no quality sweep.
-Packed HEVC full-TRAIN continuation session42193 reuses21 baselines and five
-candidate curves; only16 missing candidate curves are encoded, two workers,
-frozen9068368/150f/full-frame V1, BOTH-on setting without retuning.
+Motion agent now inspects the larger AV1 prediction/partition gap using saved
+block comparisons; do not repeat the failed NEW-rate discount, confidence or
+UV-energy settings. No new broad sweep is authorized by that diagnostic task.
 Motion confidence variants remain private: their measured quality cost did not
 justify adoption. No TEST use or tuning on the new broad diagnostic set.
 

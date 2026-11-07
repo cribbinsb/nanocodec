@@ -8,6 +8,12 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
+Latest AV1 integration b19f0d1/bb7439b scans sparse coefficient blocks forward
+using their known nonzero count. Three native pairs save1.79% bodycam and0.92%
+crowd CPU, all pairs positive and byte-identical.47 integrated AV1 tests and
+agent host/ARM/WASM lint pass. Evidence: `motion-agent/av1-sparse-eob/`.
+The named cutoff only selects equivalent scan directions, not coding policy.
+
 HEVC integration bb8cfde accumulates the absolute residual sum during SIMD
 subtraction, removing a second pass without changing output. Three native pairs
 save0.74% bodycam and0.87% crowd CPU, all pairs positive. Host instructions
@@ -15,7 +21,7 @@ fall2.62%/2.40%; independent review, integrated workspace tests, three-target
 lint, native NEON53720 and WASM268600 checkasm cases pass. Evidence:
 `hevc-residual-sad/`. Approximate HEVC row transforms remain under validation.
 
-Latest AV1 integration a356aa8 reuses the quantizer's nonzero count to avoid
+Earlier AV1 integration a356aa8 reuses the quantizer's nonzero count to avoid
 redundant EOB scans. Three native pairs save1.34% crowd CPU; body is near-neutral
 (-0.19%). Four natural exact stream/reconstruction checks,47 tests and strict
 host/ARM/WASM lint pass. No quality change. Evidence:
