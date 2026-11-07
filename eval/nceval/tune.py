@@ -601,7 +601,7 @@ def search(args: argparse.Namespace) -> None:
                 trial.set_user_attr(f"noise_{metric}_deltas", deltas)
                 noise_constraints.append(-min(v for rows in deltas.values() for v in rows.values()))
             trial.set_user_attr("noise_no_loss_constraint", noise_constraints)
-            trial.set_user_attr("noise_no_loss_passed", max(noise_constraints) <= 0)
+            trial.set_user_attr("noise_no_loss_passed", bool(max(noise_constraints) <= 0))
             if strict_noise_guard:
                 guards.extend(noise_constraints)
         trial.set_user_attr("constraint", guards)

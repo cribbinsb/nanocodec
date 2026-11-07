@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+import numpy as np
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -64,8 +65,11 @@ class TuningGuards(unittest.TestCase):
             noisy = tune.Curve([100, 200, 400, 800], [37, 36, 35, 34], [70, 69, 68, 67], [1, 2, 3, 4])
             worse = tune.Curve([100, 200, 400, 800], [36, 35, 34, 33], [68, 67, 66, 65], [1, 2, 3, 4])
             base = {c.name: curve for c in clips} | {"noise": noisy}
+            worse.psnr = [np.float64(v) for v in worse.psnr]
+            worse.vmaf_neg = [np.float64(v) for v in worse.vmaf_neg]
             candidate = base | {"noise": worse}
-            study = tune.optuna.create_study(directions=["minimize"] * 3)
+            study = tune.optuna.create_study(directions=["minimize"] * 3,
+                                             storage=f"sqlite:///{root / 'study.sqlite'}")
             args = argparse.Namespace(codec="av1", binary=str(binary), params="test.value",
                                       study="noise-test", seed=1, trials=1, workers=1,
                                       noise_guard=strict, noise_report=True)
