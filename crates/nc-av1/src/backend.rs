@@ -126,6 +126,8 @@ pub struct Av1Backend {
     /// Registered backend base-frame cadence and this frame's cached flag.
     base_period: u64,
     is_base_frame: bool,
+    /// Effective optional pre-transform threshold, selected once per frame.
+    pre_tx_score_this_frame: f32,
     /// CDEF strengths of the frame being coded.
     cdef: CdefParams,
     /// A second strength and its deferred per-filter-block syntax slots.
@@ -202,6 +204,8 @@ nc_encoder::param_group! {
             "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
         pre_tx_skip_score: 125.0, [0.0, 250.0],
             "pre-transform skip score threshold (0 disables): lower skips more; SVT levels use 125/70/50",
+        pre_tx_skip_score_nonbase: 0.0, [0.0, 250.0],
+            "when pre_tx_skip is enabled, positive score overrides nonbase frames only; 0 inherits pre_tx_skip_score (fractional values preserved)",
         pre_tx_skip_rd: 100.0, [0.0, 400.0],
             "pre-transform RD threshold: 100*skip_cost < threshold*reference_cost; 0 disables RD signal",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0],
@@ -256,6 +260,7 @@ impl CodecBackend for Av1Backend {
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
             base_period,
             is_base_frame: true,
+            pre_tx_score_this_frame: params.pre_tx_skip_score,
             cdef: CdefParams::default(),
             cdef_alternate: None,
             cdef_slots: vec![None; config.width.div_ceil(64) * config.height.div_ceil(64)],
@@ -414,6 +419,15 @@ impl CodecBackend for Av1Backend {
             FrameKind::Inter => self.base_q_idx,
         };
         self.is_base_frame = plan.index.is_multiple_of(self.base_period);
+        self.pre_tx_score_this_frame = if self.kind == FrameKind::Inter
+            && self.params.pre_tx_skip > 0.0
+            && !self.is_base_frame
+            && self.params.pre_tx_skip_score_nonbase > 0.0
+        {
+            self.params.pre_tx_skip_score_nonbase
+        } else {
+            self.params.pre_tx_skip_score
+        };
         let local_period = self.params.cdef_local_search_period.round() as u64;
         let noise_limit = self.params.cdef_local_noise_full_search_sigma;
         self.cdef_search_this_frame = self.kind == FrameKind::Key
@@ -1103,7 +1117,7 @@ impl Av1Backend {
         };
         let pre_tx_skip = plane == PlaneIndex::Y
             && self.params.pre_tx_skip > 0.0
-            && self.params.pre_tx_skip_score > 0.0
+            && self.pre_tx_score_this_frame > 0.0
             && match prediction {
                 Prediction::Inter { mv, .. } => {
                     let sse = pre_tx_sse
@@ -1301,7 +1315,7 @@ impl Av1Backend {
             self.frame_q_idx,
             self.params.pre_tx_luma_dominant > 0.0,
         ) as f32
-            >= self.params.pre_tx_skip_score
+            >= self.pre_tx_score_this_frame
     }
 
     /// Rate–distortion check of a coded inter luma residual: if its
@@ -1772,10 +1786,12 @@ mod parameter_tests {
     #[test]
     fn pre_transform_controls_are_optional_and_range_checked() {
         assert_eq!(Av1Params::default().pre_tx_skip, 0.0);
+        assert_eq!(Av1Params::default().pre_tx_skip_score_nonbase, 0.0);
         for (name, low, high) in [
             ("av1.pre_tx_skip", 0.0, 1.0),
             ("av1.pre_tx_skip_energy", 0.0, 100.0),
             ("av1.pre_tx_skip_score", 0.0, 250.0),
+            ("av1.pre_tx_skip_score_nonbase", 0.0, 250.0),
             ("av1.pre_tx_skip_rd", 0.0, 400.0),
             ("av1.pre_tx_luma_dominant", 0.0, 1.0),
         ] {
@@ -1804,6 +1820,41 @@ mod parameter_tests {
             params: ParamOverrides::default(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn nonbase_pre_transform_score_inherits_and_preserves_fractional_thresholds() {
+        let mut backend = prediction_backend();
+        backend.params.pre_tx_skip_score = 70.0;
+        backend.params.pre_tx_skip_score_nonbase = 50.25;
+        for enabled in [0.0, 1.0] {
+            backend.params.pre_tx_skip = enabled;
+            for index in 0..8 {
+                backend.begin_frame(&FramePlan {
+                    index,
+                    frame_type: if index == 0 {
+                        FrameType::Key
+                    } else {
+                        FrameType::Inter
+                    },
+                    quantizer: 100,
+                });
+                let expected = if enabled > 0.0 && index % 4 != 0 {
+                    50.25
+                } else {
+                    70.0
+                };
+                assert_eq!(backend.pre_tx_score_this_frame, expected);
+                let _ = backend.end_frame();
+            }
+        }
+        backend.params.pre_tx_skip_score_nonbase = 0.0;
+        backend.begin_frame(&FramePlan {
+            index: 9,
+            frame_type: FrameType::Inter,
+            quantizer: 100,
+        });
+        assert_eq!(backend.pre_tx_score_this_frame, 70.0);
     }
 
     #[test]
