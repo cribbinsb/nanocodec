@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~04:28)
+# Status (updated 2026-11-07 ~04:30)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -25,9 +25,8 @@ not new compression gains or fresh speed comparisons against external anchors.
 The selected new batch omits an extra NEWMV bound: that bound saves host
 instructions but slows native AV1 by0.33%, so was rejected. The simpler batch
 reduces host P instructions by5.80% AV1/2.31% HEVC/H264 unchanged beyond
-previous accepted changes, at calibrated legal cost QPs. Its full selected
-host/cross/WASM/decoder checks are running before landing; native workspace
-tests and NEON checks pass. Artifacts: work/overnight/native-final-summary.json,
+previous accepted changes, at calibrated legal cost QPs. The selected batch is landed as77ed9b7 after full selected
+host/cross/WASM/decoder checks, native workspace tests and NEON checks. Artifacts: work/overnight/native-final-summary.json,
 native-free-final.json and combined-cost.json under the data root.
 
 Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about

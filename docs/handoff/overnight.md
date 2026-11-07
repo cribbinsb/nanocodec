@@ -108,6 +108,31 @@ plan is not launched until CfL/default/cross/decoder validation passes.
 validate-cfl.py and cfl-smoke.py prepared, not launched. Latest CfL worktree
 97bb237; source formatted/parse checked only, pinned tables regenerate exactly.
 
+### Speed batch landed; CfL validation started (04:30 UTC)
+
+All selected plain gates PASS, including full cross/lint/checkasm/extended
+parity/decoder CI and9-case native/WASM full CLI smoke. Original source
+commit7fada21 cherry-picked to primary as77ed9b7. Provenance mapping in
+selected-speed-commit.json proves committed Rust files match the native
+archive rust_sha256 and the tested host binary. Old source manifests retain
+the precommit HEAD+diff identities; do not rewrite those historical facts.
+Post-native session50335 ended0; native-resume57233 ended0. No native heavy
+job now. Next main CAS mirror will include77ed9b7 and these notes.
+
+ONE active heavy job: host session4468, validate-cfl.py, cfl-validation.log.
+Tree overnight-cfl-current commit e949b906 merges current accepted speed+
+noise-aware harness into archived optional CfL/quantizer prototype. Source
+is clean and formatted; no build claims yet. Runner serially executes unit,
+lint, default byte parity vs selected accepted binary,17 enabled CfL cases,
+full conformance, cross lint, host checkasm, WASM build and17 native/WASM
+CfL cases. Fix failures in own tree, update source identity and rerun affected
+gates. Do not start another heavy job concurrently.
+
+After host CfL gates: native archive/build/tests/checkasm/17 enabled cases,
+then legal-rate TRAIN screens and measured key/P costs. Default CfL is off;
+no quality/default promotion without all noise/class and held-out guards.
+Prepared AV1 plan remains unlaunched until feature validation succeeds.
+
 ## Validated so far
 
 - Cherry-picked `av1-round6-wip` (`d0dd165`) onto `2e1d875`, as `e23eaa5`.
