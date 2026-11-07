@@ -5,6 +5,44 @@ Shared checkout is a clean mirror, updated with external `mirror.py`.
 Evidence/scripts below are relative to `/home/mark/nanocodec-data/work/overnight/`.
 Earlier checkpoints remain in git; this file describes current work.
 
+## Latest completed measurements
+
+Broad frozen081caa7 quality evaluation is complete:28 independent sources plus
+4 paired1080 variants,128curves,726V1points,zeroerrors,37sourcecapexclusions.
+All28primary and4paired comparisons have reliable PSNR/V1 overlap. OneSVT
+MEVAadmin interiorQP30 supplemented a3point calibration curve; same frozen
+fingerprint/gates, no recalibration. Evidence `broad-evaluation/quality-report.json`
+and `supplement-admin-plan.json`; all broad/supplement controllers terminal.
+
+| vs SVT M12 RTC,28 independent sources | PSNR BD-rate | VMAF v1 BD-rate |
+| --- | ---: | ---: |
+| HEVC default | -2.261% | -7.336% |
+| AV1 default | +13.733% | +6.941% |
+| AV1 joint-fast | +18.316% | +6.890% |
+
+Paired1080 results stay separate: HEVC-5.752/-9.545%,AV1default+3.214/+3.472%,
+jointfast+6.946/+1.207%PSNR/V1. These are compression results, notCPUparity.
+AV1 main primaryV1weaknesses:pan+13.51%,lowlight+10.29%,crowd+9.97%.
+
+CombinedHEVCcontrol2/SAOrow4/packed16+32 completed retainedV1compact11TRAIN:
+5naturalPSNRBD+0.5733%,V1+0.7025%; V1classesbody-0.223,crowd+1.180,
+lowlight+1.547,pan+0.375,static+0.634%. All6noise fixedtargets covered;
+worstbestPSNR-0.08020dB/V1-0.26266, worstfixedPSNR-0.000419/V1-0.24880.
+Native3pairs CPU-12.706%body/-8.970%crowd; hostinstructions-7.868%.
+This is a disclosed tradeoff, notno-lossorselectedoptimum. Evidence
+`hevc-packed-prezero-agent/fractional-search/shortlist-v1/control0-comparison.json`.
+ControlV1PID3291203 terminal. Cfl prepares missing10TRAIN-only expansion;
+root will execute2workers, reuseexisting11curves andcompatiblebaselines.
+ContinuousstudyPID3245095 remainslive,24plannedtrials; noVALyet.
+
+Lowlightcausalaudit:10.82%blockarea rejected beneficial refinements due existing
+10%movementbias,2.87%searchpathmisses,1.53%actualbilinear/exactrankreversal.
+Cdef now screens EXISTINGfloat decision.subpel_move_bias and_nonzero at
+1.00/1.03/1.06, default1.10unchanged; no blanketexactfiltersearch.
+Motion scopedNEARranking optionaldabb95c saves0.717/1.703%instructions;
+49AV1+15encoder tests andhost/ARM/WASMlintpass. Compact6qualitypilotactive,
+no native/promotion. Integer-tail policy remainsarchived due staticregression.
+
 ## Objective and measurement rules
 
 Close AV1 and HEVC CPU/quality gaps versus SVT M12 RTC. H264/OpenH264 remains
