@@ -187,6 +187,8 @@ nc_encoder::param_group! {
             "reject near-MV luma before inverse using transform gain: 0 off, 1 current CDF rate, 2 SVT EOB proxy",
         transform_rd_skip_chroma: 0.0, [0.0, 1.0],
             "on transform-domain luma rejection, retain UV prediction and bypass UV residual work; ordinary zero luma is unaffected",
+        transform_rd_uv_max_noise_sigma: 255.0, [0.0, 255.0],
+            "allow transform-RD UV bypass only at or below this analyzed noise sigma; 255 keeps the unrestricted policy",
         transform_rd_gain_scale: 1.0, [0.25, 2.0],
             "estimated spatial distortion gain multiplier before inverse: higher retains more luma residuals",
         transform_rd_rate_scale: 1.0, [0.0, 4.0],
@@ -481,7 +483,7 @@ impl CodecBackend for Av1Backend {
             },
             Prediction::ChromaFromLuma,
         );
-        let skip_chroma = luma.transform_rd_rejected && self.params.transform_rd_skip_chroma >= 0.5;
+        let skip_chroma = self.bypass_uv_residual(&luma);
         let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
         let mut residuals = [luma, u, v];
         self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
@@ -949,6 +951,12 @@ impl Av1Backend {
                 );
             }
         }
+    }
+
+    fn bypass_uv_residual(&self, luma: &PlaneResidual) -> bool {
+        luma.transform_rd_rejected
+            && self.params.transform_rd_skip_chroma >= 0.5
+            && self.noise_sigma <= self.params.transform_rd_uv_max_noise_sigma
     }
 
     fn code_chroma(
