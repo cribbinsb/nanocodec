@@ -6,42 +6,61 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 00:55 UTC
+## Current state at 2026-11-07 03:10 UTC
 
-- **Source-cap repair committed:** 215271b on overnight-cap, cherry-picked
-  as **7014bb6** on primary. 22 Python tests, real all-codec capped calibration,
-  official overshoot exclusion, and 32-point fastbd export/replay all pass.
-  Python only; accepted encoder code through91e3f57 remains unchanged.
-- **Active heavy job:** session **15660**, PID **3719052**,
-  work/overnight/tune-h264-v2.sh. Study **h264-overnight-20261107-v2**;
-  100 trials,8 workers, same frozen targets/overnight-search binary. Baseline
-  calibrated (49.3M P instructions); 24 trials completed at latest poll.
-  Log tune-h264-v2.log. Eight parameter vectors
-  enqueued as engineering priors, not old quality evidence; marker
-  h264-v2-priors.json. Every trial will be remeasured inside source caps.
-- **Freeze primary eval/nceval/tune.py, rate_domain.py, sweep.py and the search
-  binary throughout this study.** New anchors hash protocol and clip metadata.
-  Quality arrays/actual QPs are now retained per trial. No other heavy job.
-- Old h264-overnight-20261106-v1 is retired (48 COMPLETE,3 WAITING), because
-  fixed QPs scored above source ceilings. Earlier TRAIN BD numbers and broad
-  fastbd quality screens are provisional; no v1 preset/default was adopted.
-  Retired studies can no longer publish presets through the new CLI.
-- **v2 continuation session48965 is armed:** post-h264-v2.py waits the study,
-  resumes unchanged protocol toward100 completed trials if needed, checks all
-  recorded rates, runs full VAL then seven exact probes. Do not start another
-  heavy job after the search exits. Old waiters51796/75940 are dead; do not
-  restart old post-h264.py/post-exact.py (retired v1).
-- Pure byte-identical speed proofs remain valid for their stated historical
-  QP probes. Repeat costs at calibrated legal operating QPs before final speed
-  claims/native comparison. Encoder defaults remain unchanged.
-- Uncompiled exact worktrees: overnight-zero, overnight-residual,
-  overnight-stats, overnight-bound, overnight-reuse, overnight-new-bound and
-  overnight-zero-transform. Sources frozen in exact-candidates-manifest.json;
-  bench-exact.py now uses calibrated cost QPs. Optional overnight-cfl is
-  separate/uncompiled/default-off. No source candidate landed yet.
-- Next: capped TRAIN search → selected full VAL → exact probes/required
-  checks/commits → native free-speed wall comparison → CfL/AV1 iterations.
-  TEST remains sealed. Continue autonomously without asking the user.
+- User requests continuous autonomous optimization; no questions/final stop.
+  Main accepted encoder source still through91e3f57; harness cap fix7014bb6.
+  Quality defaults unchanged. TEST remains sealed; never encode/select on it.
+- **H264 v2 complete:**100 completed trials,2 rate-domain failures. All source
+  caps/completeness audited. Full VAL52 curves (baseline +3 candidates ×13
+  clips), all conformance passes. Natural11-clip BD improves for all; balanced
+  −14.51% PSNR/−12.56% VMAF-NEG with TRAIN P×0.879. **All fail the predeclared
+  noise guard**, so no built-in/default promotion. Experimental TOMLs and
+  complete failure notes committed023eb9a; data in h264-v2-val-summary.json.
+- **Original seven exact probes finished**, exact-cost.json. At legal cost
+  QPs, stats+partition-bound combination P−2.30%HEVC/−2.33%AV1; all default,
+  subpel/intra-small/intra-large parity passed. Original NEWMV bound AV1−0.55%
+  and all extended parity passed. Zero-cost/zero-transform shortcuts bring
+  negligible gain; residual-slice SSE makes AV1+0.97% slower. Do not land them.
+- **Fused residual/SSE follow-up finished:** overnight-residual-fused,
+  host scalar/AVX2 checkasm267200 cases, default/subpel byte parity passed.
+  AV1 P−0.968%, key−1.793%; other codecs effectively unchanged. Results
+  fused-cost.json. Still requires cross ISA checks/full CI/native timing.
+- **DC-only inverse follow-up finished:** overnight-dc-inverse,35 library
+  tests passed including full scalar inverse vs constant-add across all sizes,
+  clipping/extreme coefficients and supported ISAs. AV1 P−2.267%, key−1.454%.
+  Default/subpel/rich-intra/chroma±extreme parity passed. dc-inverse-cost.json.
+- **Tighter NEWMV bound finished:** overnight-new-bound-tight, joint/sign
+  minimum + original rate bound, adapted-CDF property tests and all parity
+  settings pass. AV1 P−0.633%; increment over simpler bound small, may prefer
+  simpler code. new-bound-tight-cost.json. No encoder patch landed yet.
+- **ONE active heavy job:** session19592, bench-followup.py rd-stats,
+  log rd-stats-probe.log. New overnight-rd-stats computes SSE only for coded
+  near-static inter luma. PlaneResidual uses Option<ResidualDistortion> to
+  make unused statistics absent; same RD eligibility/decisions. Source only
+  formatted so far when launched; unit/build/cost/byte parity underway.
+  Other queues/post-followups.py/post-h264-v2.py ended; no armed future job.
+- All prototype source patches/manifests and runners under work/overnight/.
+  Original frozen target overnight-search must remain unchanged as baseline.
+  No concurrent heavy job while rd-stats runs; wait at host load>24 before
+  starting another. Brief other-project Go tests raised load; next runner
+  waited correctly. Native timing remains on quiet Jetson only.
+- Deferred validated Python fixes:02ea691 on overnight-front (feasibility
+  before dominance;23 tests),5a05622+5fd80dd on overnight-speed-gate (gate every
+  speed stream/recon outside timing, actual payload cap, safe preset paths;
+  28 tests and tiny all-codec real smoke). Land after active queue ends;
+  combined Python suite should have29 tests. v2 protocol must not be resumed
+  after changing tune.py; retain old frozen study evidence.
+- Next: finish RD-stats comparison, choose leanest measured improvements;
+  combine only winners, same-path baseline/candidate cost check, full host/
+  AArch64/WASM checks + conformance, commit/CAS mirror; native free-speed wall
+  comparison before optional quality changes; then CfL/AV1 joint iterations.
+  CfL prototype remains uncompiled/default-off, includes key scale/rounding
+  knobs. Future tuning must include TRAIN noise constraints, not VAL fitting.
+- Jetson idle at last check, core3 min=max1.728GHz, NumPy1.26.4 and decoders
+  ready. native-wall.py prepared with recon preflight, hash/cap checks,
+  quiet-start requirement, metadata and explicit binary/source overrides;
+  _timed_run import fixed. Must copy anew after accepted source builds.
 
 Earlier entries below are chronological history; later updates supersede
 older running/pending descriptions.
@@ -624,3 +643,26 @@ nonregression guard**, so none becomes a built-in preset or default:
 - Remote light readiness: Python /usr/bin/python3, NumPy1.26.4; decoders are
   ldecod, **TAppDecoder** (not TAppDecoderStatic), aomdec/dav1d. Remote timing
   script still needs copying anew after accepted sources/builds are ready.
+
+### Follow-ups and unused distortion audit (03:10 UTC)
+
+- Fused runner session21350 finished0; DC runner61686 finished0; automatic
+  waiter12140/PID385155 and tighter runnerPID454852 finished successfully.
+- DC prototype base648eada: inverse_dct_dc_add computes normative constant
+  using two cospi[32] multiplies, per-pass clamps/rounding and existing SIMD
+  residual add. EOB1 dequantises only DC. Patch dc-inverse.patch and manifest.
+  Numeric tests compare all supported ISAs against full scalar inverse for
+  transform4..64, signed/large DC and clipping, preserving row padding.
+- New RD-stats prototype base648eada, uncommitted: predicted SSE delayed until
+  after nonzero quantisation; both SSEs computed only for inter Y with MV
+  within residual_rd_max_mv, exactly matching old consumer eligibility.
+  Zero/key/chroma/high-MV planes carry None. RD drop consumes Some and clears
+  it when dropping residual. No new heuristic or parameter. Patch/manifest
+  rd-stats.patch / rd-stats-manifest.json. Generic runner supports rd-stats,
+  adds max-MV0/64 and rich-intra parity. Active session19592, no other job.
+- If RD gating wins, test whether conditional residual/SSE fusion adds value
+  before accepting a new DSP API; prefer omission of unused work over doing
+  it faster. Never add isolated savings without measuring the combination.
+- Source archive/native builds and CfL are still pending. The old exact queue
+  completed safely; no default tuning change was adopted despite large
+  natural-clip gains, because the original noise guard remains binding.
