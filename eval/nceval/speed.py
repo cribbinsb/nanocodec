@@ -8,6 +8,10 @@ Method:
   - wall time and user+sys CPU time (os.wait4 rusage) per run; medians kept;
   - if perf is usable, one extra run per encoder under `perf stat` for
     instruction and cycle counts (kept separate so perf never skews timing).
+  - every warm-up, timed and perf stream passes the standard decoder gate
+    outside timing; nanocodec's warm-up also verifies its reconstruction,
+    and timed streams must match those verified bytes;
+  - actual payload rates must stay below the clip's source-rate ceiling.
 
 Each encoder is timed at the quantiser whose bitrate (from the sweep results)
 is closest to a target bitrate, so all encoders are compared at about the same
@@ -20,6 +24,7 @@ Conditions are reported with the results: a CPU governor other than
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import statistics
@@ -31,8 +36,12 @@ from pathlib import Path
 
 from .clips import Clip
 from .config import Paths
+from .conformance import check_stream
+from .diskguard import check_disk
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .results import ResultsDb, SpeedRecord
+from .sweep import payload_bytes
+from .yuv import YuvFormat
 
 WARMUP_RUNS = 1
 MIN_TIMED_RUNS = 5
@@ -81,19 +90,59 @@ def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructu
     """Time each encoder at its given (quantizer, kbps); nothing is stored here."""
     runs = max(runs, MIN_TIMED_RUNS)
     adapters = {enc.name: enc for enc in encoders}
+    check_disk(paths.work)
     scratch = Path(tempfile.mkdtemp(prefix="nc-speed-", dir=_fast_tmp()))
+    validation: Path | None = None
     try:
-        def command(name: str) -> list[str]:
+        validation = Path(tempfile.mkdtemp(prefix="nc-speed-check-", dir=paths.work))
+        # Numeric filenames also support candidate names containing '/'.
+        outputs = {name: scratch / f"encode-{i}{enc.codec.bitstream_suffix}"
+                   for i, (name, enc) in enumerate(adapters.items())}
+        reconstructions = {name: validation / f"recon-{i}.yuv"
+                           for i, name in enumerate(adapters)}
+        verified_hashes: dict[str, str] = {}
+        rates: dict[str, list[float]] = {name: [] for name in adapters}
+
+        def command(name: str, recon: Path | None = None) -> list[str]:
             enc = adapters[name]
-            out = scratch / f"{name}{enc.codec.bitstream_suffix}"
             job = EncodeJob(clip=clip, quantizer=quantizers[name][0], structure=structure,
-                            frames=frames, bitstream=out)
+                            frames=frames, bitstream=outputs[name], recon=recon)
+            enc.check_job(job)
             return ["taskset", "-c", str(core), *enc.command(job, paths)]
+
+        def verify(name: str, recon: Path | None = None) -> None:
+            enc = adapters[name]
+            out = outputs[name]
+            check_disk(paths.work)
+            # Decoded YUVs belong on the bounded data disk, not the RAM disk
+            # used for tiny timed bitstreams. All validation is untimed.
+            with tempfile.TemporaryDirectory(prefix="speed-decode-", dir=paths.work) as tmp:
+                gate = check_stream(out, enc.codec, YuvFormat(clip.width, clip.height),
+                                    frames, Path(tmp), paths, recon)
+                if not gate.passed:
+                    raise RuntimeError(f"{name}: speed conformance failed: {gate.reason}")
+            if enc.verify_recon():
+                digest = hashlib.sha256(out.read_bytes()).hexdigest()
+                if recon is not None:
+                    verified_hashes[name] = digest
+                elif verified_hashes.get(name) != digest:
+                    raise RuntimeError(f"{name}: timed stream differs from verified reconstruction")
+            kbps = payload_bytes(out, enc.codec, frames) * 8 / 1000 / (frames / clip.fps)
+            if not clip.allows_kbps(kbps):
+                raise ValueError(f"{name}: speed stream {kbps:.0f} kbps exceeds "
+                                 f"source cap {clip.max_test_kbps:.0f}")
+            rates[name].append(kbps)
+            if recon is not None:
+                recon.unlink()
 
         names = list(adapters)
         for _ in range(WARMUP_RUNS):
             for name in names:
-                _timed_run(command(name))
+                # Request recon only in the untimed warm-up, then require
+                # each timed stream to match the bytes checked against it.
+                recon = reconstructions[name] if adapters[name].verify_recon() else None
+                _timed_run(command(name, recon))
+                verify(name, recon)
 
         wall: dict[str, list[float]] = {n: [] for n in names}
         cpu: dict[str, list[float]] = {n: [] for n in names}
@@ -101,21 +150,28 @@ def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructu
             order = names if round_index % 2 == 0 else list(reversed(names))
             for name in order:
                 w, c = _timed_run(command(name))
+                verify(name)
                 wall[name].append(w)
                 cpu[name].append(c)
 
         results = []
         for name in names:
-            q, kbps = quantizers[name]
-            counters = _perf_counters(command(name)) if _perf_usable() else (None, None)
+            q, _ = quantizers[name]
+            if _perf_usable():
+                counters = _perf_counters(command(name))
+                verify(name)
+            else:
+                counters = (None, None)
             results.append(SpeedResult(
-                encoder=name, quantizer=q, kbps=kbps,
+                encoder=name, quantizer=q, kbps=statistics.median(rates[name]),
                 ms_per_frame=statistics.median(wall[name]) * 1000 / frames,
                 cpu_ms_per_frame=statistics.median(cpu[name]) * 1000 / frames,
                 instructions=counters[0], cycles=counters[1]))
         return results
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+        if validation is not None:
+            shutil.rmtree(validation, ignore_errors=True)
 
 
 def store(results: list[SpeedResult], db: ResultsDb, structure_tag: str, clip: Clip,
