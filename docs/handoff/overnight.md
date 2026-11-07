@@ -6,7 +6,7 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 05:55 UTC
+## Current state at 2026-11-07 06:13 UTC
 
 This section is authoritative; later checkpoints/job lists are historical.
 User requests continuous autonomous optimization without questions/stopping.
@@ -48,7 +48,7 @@ unchanged; experimental candidate files are not built-in/default promotion.
 **Host session44601, PID750005**, run-av1-study.py, logav1-study.log.
 Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,17 documented engineering priors (13 initial,2 explicit boundary cases,
 2 TRAIN-local mode/rate followups). Anchor COMPLETE:21 curves/84 scored points, all legal
-actual rates and finite metrics. Trial status at05:55:33 COMPLETE,7 FAIL,8 RUNNING; default is sole eligible so far.
+actual rates and finite metrics. Trial status at06:13:42 COMPLETE,12 FAIL,8 RUNNING; default is sole eligible so far.
 Natural15 TRAIN clips enter both BD objectives;6 TRAIN noise clips use clean
 references and best/fixed-rate no-loss guards, never BD. Clean parents audited
 as TRAIN, with matching geometry/fps/length/source bitrate. No VAL/TEST used.
@@ -60,7 +60,9 @@ Never rebuild/overwrite it, nor original overnight-search binary e9ddcc56….
 Protocol hash297159fc…; plan SHA4eb0889d…; complete identities and clip names
 in av1-study-run-identity.json and av1-train-study-plan.json. SQLite/anchor
 under tuning/. Anchor-rate and clean-parent audits saved under work/overnight/.
-All previous native/speed/CfL validation/cost jobs ended; no armed post job.
+All previous native/speed/CfL validation/cost jobs ended. A lightweight
+continuation controller is now armed (see below); do not launch overlapping
+backfill, selection, VAL, builds or benchmarks when it advances.
 
 ### Selection and next actions
 
@@ -135,7 +137,28 @@ curves/caps/class/noise guards before applying frozen GOP300 policy.
 Prepared validate-av1-selection.py is unexecuted; uses owned av1-val-data
 root/results database with read-only clips symlink and frozen binary. It
 runs only the predeclared12 supported VAL clips and reports the excluded
-1884-wide crowd clip explicitly. No armed automatic post-study runner.
+1884-wide crowd clip explicitly. An automatic post-study continuation is now armed; see the next section.
+
+### Armed continuation at 06:13 UTC
+
+**Host session49027, controller PID1318599**, continue-av1-study.py, log
+av1-continuation.log, state av1-continuation-state.json. Verified live in
+waiting-owned-study stage; original heavy PID750005 remains live. The
+controller holds an exclusive lock, watches original PID birth identity,
+and verifies frozen binary/plan/all25 evaluation module hashes before each
+child. It waits for the original process to end, refuses unexpected RUNNING
+or WAITING trials, then repeats the unchanged study runner until100 COMPLETE.
+No-progress backfill or any unexpected error stops for inspection. It then
+runs select-av1.py and only runs validate-av1-selection.py if a distinct
+non-default TRAIN-eligible point exists. No preset promotion, source commit,
+or subsequent optimization build is automatic. Treat the controller and its
+children as the owner of the one-heavy-job slot until terminal. Do not launch
+another job merely because PID750005 exits; inspect controller stage/PID.
+
+Frozen NEON archive native-neon-dot-c90ab4c5.tar.gz and config
+native-neon-dot-config.json are prepared for later validation; no build ran.
+CDEF literal arithmetic audit cdef-literal-range-audit.json passes65536
+normalized range/bit combinations in Python; compiled/conformance pending.
 
 ### Follow-up audit at 06:03 UTC
 
