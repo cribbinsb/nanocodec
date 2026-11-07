@@ -59,7 +59,7 @@ changes on bodycam/crowd; host instructions are not native CPU estimates.
 | pre-TX70 | +2.659% | -0.194% | -11.07% / -9.28% | full21 TRAIN |
 | proxy gain1.25, sigma1 | +2.159% | -0.523% | -12.87% / -9.76% | full21 TRAIN |
 | walk2 + seed .05 | +0.780% | -0.166% | -1.43% / -0.17% | full21 TRAIN |
-| proxy + walk + seed .05 | +2.435% | -2.110% | pending | four-natural compact only |
+| proxy + walk + seed .05 | +2.435% | -2.110% | -17.51% / -11.99% | four-natural compact only |
 
 - Pre-TX70 all six TRAIN noise curves cover200/400: worst PSNR -0.06636dB,
   V1 -0.26997points. Strict PSNR-class/no-noise-loss guards do not pass.
@@ -86,8 +86,9 @@ only-.476%/-.558%. None is a newly adopted default.
 Selective HEVC TU16/TU32 source80976c3 is promising. Compact3-natural .25
 means-.204%PSNR/-.276%V1; all three regressions below3%. At.5 means+1.345%/
 -.270%, but bodycam+6.921%PSNR/+5.166%V1. Host instructions decline1–6% by
-threshold/clip. First completed .5 native bodycam saves12.36% CPU; other native
-cases/noise remain pending. Keep explicit tradeoffs; do not claim full validation.
+threshold/clip. Native .5 saves12.36%/8.07% CPU; 1.0 saves18.48%/8.74%. Compact .25 noise
+losses are modest (worst fixed .0501dB/.2480V1); its full21 TRAIN is running.
+Keep explicit tradeoffs; do not claim full validation.
 
 ## Active jobs and next decisions
 
@@ -116,6 +117,10 @@ cases/noise remain pending. Keep explicit tradeoffs; do not claim full validatio
   then builds330307e, checks native/host parity, and times only the two frozen
   combined AV1 variants versus accepted v7. `native-av1-joint-run.py/.log`.
   Do not start another native job outside this chain.
+  First combined AV1 variant finished:18.807→15.515ms bodycam,
+  22.127→19.474ms crowd, five pairs/gates; actual rates316.48/932.69kbps.
+  `native-av1-joint-rd-seed-timing.json`. Variant with preTX70 is running.
+  These compare the combined build against v7, including later exact kernels.
 - Root host slot now runs fresh SVT M12 supportedVAL references: session69422,
   `reference-val-v1/`, two workers. Same12 clips,300frames,GOP10s/TL1, identical
   full-frame V1 protocol as motion's frozen VAL. Separate SQLiteDB is retained
@@ -128,7 +133,10 @@ cases/noise remain pending. Keep explicit tradeoffs; do not claim full validatio
   stream+recon identity passed. Enabled70 host instructions fall0.035%/0.081%;
   disabled overhead0.007%/0.010%. This is a small exact cleanup, not a native
   timing claim. `av1-pretx-sse-reuse/result.json` preserves counts and hashes.
-  Motion agent prepares another exact pre-TX score-bound shortcut separately.
+  Exact pre-TX score-bound shortcut391d558 is validated privately asf6845b0:
+  44 unit tests, host/ARM/WASM lint,32 synthetic before/after parity pairs pass.
+  Frozen cost/natural parity queued session63309 after root reference PID2802387;
+  `av1-pretx-score-bound/`. Not landed until cost is measured.
 
 ## Measurement incidents retained
 
