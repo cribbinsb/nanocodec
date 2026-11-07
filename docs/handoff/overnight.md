@@ -69,11 +69,22 @@ Earlier checkpoint history is available in git; this file records current state.
   `native-hevc-tu16-timing.json`, combined prototype source037a952.
   Quality pending; do not adopt on speed alone. Approximate forward32 passed
   all36 native gates and is now in the native timing driver.
-- H264 joint first4 COMPLETE: luma1.25 saves2.36% GOP instructions with
-  natural PSNR/VMAF BD +0.040%/-0.062%, class guards pass; worst noise
-  -0.0083dB/-0.1741VMAF. Both1.5/2.0 save5.25%/8.58% but PSNR BD
-  costs3.17%/5.91%. All remain TRAIN candidates while compensation is searched.
-  Evidence: `h264-joint-skip/current-summary.json` and frozen study database.
+- H264 joint now5 COMPLETE/3 FAIL/4 RUNNING. Failed4/6/7 retain complete
+  measured curves and cost; report failure is missing fixed200kbps noise
+  coverage, including genuine QP51 floors. Do not extrapolate or mark passed.
+  Read-only `h264-joint-skip/measured-diagnostics.json` preserves natural
+  quality and available noise points with null missing fixed-rate values.
+  Trial7 (balanced+luma1.25) natural PSNR/VMAF BD -6.729%/-4.448%,
+  GOP instructions -14.263%; every natural class improves both metrics.
+  Trial6 balanced baseline is -9.370%/-4.824%, -11.642% instructions;
+  thus trial7 trades some compression benefit for speed. Both need noise
+  coverage disclosure; no new preset adopted. Trial5 both1.5+lambda.75:
+  +0.719%/-3.621%, -6.734% instructions, static PSNR class+4.047% fails.
+  Remaining joint search continues with frozen binary and framework.
+- Native TU16+SAOrow2 is queued after approximate-forward32, with18 synthetic
+  standard/recon gates before five-pair native timing. Reuses the combined
+  prototype binary, no rebuild or overlapping Jetson workload. External
+  `native-tu16-sao-run.py`/`.log`, live root session84470.
 
 - Sampled SAO row2 VAL is complete:144 scored/gated streams, fresh identical-
   binary default baseline. Natural PSNR/VMAF BD +0.339%/+0.504%, all classes
