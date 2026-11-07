@@ -68,6 +68,24 @@ motion instruction costs continue in parallel. Keep TEST sealed.
 
 ### Completed joint screen and follow-up
 
+Full-frame compact confirmation finished all12 curves: natural means
+-0.168% PSNR / -1.972% VMAF v1; static noise unchanged to rounding.
+The fixed combination is now expanding to the 21-clip TRAIN proxy set under
+`av1-seed-walk-train-v1/`, session97748 (two workers). It reuses12 compact
+curves plus14 additional matching baseline curves from the parallel proxy
+study. Exact metric/binary/frame identities checked; redundant partial
+baseline work was stopped with owned PIDs recorded in
+`parallel-baseline-reuse.json`. One baseline and15 candidate curves remained
+at restart. Runner now supports SIGUSR1 to drain active curves safely.
+
+Private joint-code build `5d7c828` in `overnight-av1-joint-rd-seed` combines
+current accepted kernels/seed control with optional transform-RD proxy knobs.
+Host DSP/encoder/AV1 tests and workspace lint passed; release build and combined
+portable gates are next. Defaults remain unchanged; no combined speed/quality
+claim yet. External validator `validate-joint-rd-seed.py` exercises Q100/190/255,
+flat/textured input, disabled parity and combined .01/.05 seed+walk+proxy.
+
+
 `av1-seed-walk-v1/` completed all 24 curves, no errors. Four-natural means
 (PSNR / V1 subsample-3 BD-rate): walk -0.857% / -2.967%; walk+seed .01
 -0.663% / -2.508%; walk+seed .05 -0.168% / -1.954%. Static-noise checks
