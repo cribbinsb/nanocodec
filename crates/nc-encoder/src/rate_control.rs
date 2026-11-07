@@ -196,6 +196,11 @@ pub(crate) struct RateController {
     seed: u32,
     model: [Option<f64>; 2],
     fullness: f64,
+    /// Outstanding nominal periodic-key allocation, amortized by subsequent Ps.
+    /// Subtracting it from actual target debt prevents expected key bursts from
+    /// causing a second, unintended quality penalty on the following frames.
+    scheduled_key_debt: f64,
+    last_index: u64,
     occupancy: f64,
     last_hint: f64,
     last_budget: f64,
@@ -231,6 +236,8 @@ impl RateController {
             seed: q,
             model: [None, None],
             fullness: s.capacity / 2.,
+            scheduled_key_debt: 0.,
+            last_index: 0,
             occupancy: 0.,
             last_hint: 1.,
             last_budget: 1.,
@@ -268,6 +275,17 @@ impl RateController {
             self.model = [None, None];
         }
         self.settings = s;
+        // Preserve real accumulated target debt. Only the part of the old
+        // key reservation repayable by the remaining Ps is still scheduled;
+        // shrinking the target must not forgive an already emitted large key.
+        // Increasing it cannot invent credit for a key that was never emitted.
+        let remaining = if self.stats.frames == 0 {
+            0
+        } else {
+            u64::from(self.period.max(1) - 1) - self.last_index % u64::from(self.period.max(1))
+        };
+        let repayment = (self.uniform_budget() - self.inter_budget()).max(0.);
+        self.scheduled_key_debt = self.scheduled_key_debt.min(remaining as f64 * repayment);
         self.current = self.current.clamp(s.min, s.max);
         self.last_inter_quantizer = self.last_inter_quantizer.map(|q| q.clamp(s.min, s.max));
         self.stats.current_quantizer = self.current;
@@ -280,18 +298,24 @@ impl RateController {
             .find(|&q| self.steps[q as usize] >= step)
             .unwrap_or(self.settings.max)
     }
+    fn uniform_budget(&self) -> f64 {
+        self.settings.config.target_bps as f64 / self.fps
+    }
+    fn inter_budget(&self) -> f64 {
+        let frames = f64::from(self.period.max(1));
+        self.uniform_budget() * frames / (frames - 1. + self.settings.config.keyframe_boost)
+    }
     fn budget(&self, key: bool) -> f64 {
         let s = self.settings;
-        let frames = f64::from(self.period.max(1));
-        let p = s.config.target_bps as f64 / self.fps * frames
-            / (frames - 1. + s.config.keyframe_boost);
+        let p = self.inter_budget();
         let scheduled = if key { p * s.config.keyframe_boost } else { p };
-        let correction = (1. - (self.fullness - s.capacity / 2.) / s.capacity).clamp(0.25, 2.);
+        let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
+        let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
         (scheduled * correction)
             .min(s.peak / self.fps + (s.capacity - self.occupancy))
             .max(1.)
     }
-    pub fn select(&mut self, key: bool, _index: u64, hint: Complexity) -> u32 {
+    pub fn select(&mut self, key: bool, index: u64, hint: Complexity) -> u32 {
         let h = hint.value(key);
         let budget = self.budget(key);
         let class = usize::from(key);
@@ -333,6 +357,7 @@ impl RateController {
         }
         self.current = q;
         self.last_hint = h;
+        self.last_index = index;
         self.last_key = key;
         self.last_budget = budget;
         self.last_peak = self.settings.peak / self.fps + (self.settings.capacity - self.occupancy);
@@ -354,7 +379,21 @@ impl RateController {
         };
         self.model[class] =
             Some(self.model[class].map_or(value, |old| old * (1. - weight) + value * weight));
-        self.fullness += bits as f64 - self.settings.config.target_bps as f64 / self.fps;
+        let uniform = self.uniform_budget();
+        let p = self.inter_budget();
+        self.fullness += bits as f64 - uniform;
+        // Encoder::encode schedules periodic keys on the absolute input index;
+        // request_keyframe() adds an extra key without resetting that cadence.
+        // Such extra keys therefore receive no additional scheduled loan.
+        if self.last_key
+            && self
+                .last_index
+                .is_multiple_of(u64::from(self.period.max(1)))
+        {
+            self.scheduled_key_debt = (p * self.settings.config.keyframe_boost - uniform).max(0.);
+        } else {
+            self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
+        }
         self.occupancy += bits as f64 - self.settings.peak / self.fps;
         if self.occupancy > self.settings.capacity {
             self.stats.buffer_overflows += 1;
@@ -400,6 +439,85 @@ mod tests {
         spatial: 460_800.,
         temporal: 460_800.,
     };
+    #[test]
+    fn reserved_key_cycle_does_not_penalize_following_frames() {
+        let mut r = controller(500_000);
+        for i in 0..90 {
+            let key = i % 30 == 0;
+            let nominal = r.inter_budget() * if key { 8. } else { 1. };
+            // Rounded packet lengths accumulate less than one bit per frame.
+            assert!((r.budget(key) / nominal - 1.).abs() < 0.001, "frame{i}");
+            r.select(key, i, HINT);
+            r.feedback(nominal.round() as u64);
+            if key {
+                assert!(r.scheduled_key_debt > r.uniform_budget() * 5.);
+            }
+        }
+        assert!(r.scheduled_key_debt < 0.001);
+    }
+
+    #[test]
+    fn actual_overspend_and_unscheduled_keys_still_create_debt() {
+        let mut r = controller(500_000);
+        let p = r.inter_budget();
+        let key = p * 8.;
+        r.select(true, 0, HINT);
+        r.feedback((key + 10_000.).round() as u64);
+        assert!((r.budget(false) / p - 0.96).abs() < 0.001);
+        r.select(false, 1, HINT);
+        r.feedback(p.round() as u64);
+        let loan = r.scheduled_key_debt;
+        let error = r.fullness - r.settings.capacity / 2. - loan;
+        r.select(true, 2, HINT); // Explicit refresh, not the periodic key.
+        r.feedback(key.round() as u64);
+        assert!((r.scheduled_key_debt - (loan - (r.uniform_budget() - p))).abs() < 0.001);
+        let after = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
+        assert!((after - error - (key - p)).abs() < 1.);
+        assert!(r.budget(false) < p * 0.6);
+    }
+
+    #[test]
+    fn period_one_has_no_key_loan_or_phase_correction() {
+        let mut r = controller(500_000);
+        r.period = 1;
+        for i in 0..12 {
+            let nominal = r.uniform_budget();
+            assert!((r.budget(true) / nominal - 1.).abs() < 0.001);
+            r.select(true, i, HINT);
+            r.feedback(nominal.round() as u64);
+            assert!(r.scheduled_key_debt < 0.001);
+        }
+    }
+
+    #[test]
+    fn live_target_change_preserves_real_debt_and_limits_planned_loan() {
+        let mut r = controller(500_000);
+        let p = r.inter_budget();
+        r.select(true, 0, HINT);
+        r.feedback((p * 8.).round() as u64);
+        for i in 1..5 {
+            r.select(false, i, HINT);
+            r.feedback(p.round() as u64);
+        }
+        let actual_debt = r.fullness - r.settings.capacity / 2.;
+        let loan = r.scheduled_key_debt;
+        r.reconfigure(RateControlConfig::new(250_000)).unwrap();
+        assert!((r.fullness - r.settings.capacity / 2. - actual_debt).abs() < 0.001);
+        assert!((r.scheduled_key_debt - loan / 2.).abs() < 0.001);
+        assert!(r.budget(false) < r.inter_budget());
+        let loan = r.scheduled_key_debt;
+        r.reconfigure(RateControlConfig::new(1_000_000)).unwrap();
+        assert_eq!(r.scheduled_key_debt, loan); // No fabricated key credit.
+    }
+
+    #[test]
+    fn enabling_mid_gop_does_not_invent_a_previous_key_reservation() {
+        let mut r = controller(500_000);
+        r.select(false, 15, HINT);
+        r.feedback(r.inter_budget().round() as u64);
+        assert_eq!(r.scheduled_key_debt, 0.);
+    }
+
     #[test]
     fn first_key_responds_to_target_and_current_complexity() {
         let mut low = controller(100_000);
