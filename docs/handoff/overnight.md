@@ -6,7 +6,7 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 05:05 UTC
+## Current state at 2026-11-07 05:15 UTC
 
 This section is authoritative; later checkpoints/job lists are historical.
 User requests continuous autonomous optimization without questions/stopping.
@@ -46,9 +46,9 @@ unchanged; experimental candidate files are not built-in/default promotion.
 ### The only active heavy job
 
 **Host session44601, PID750005**, run-av1-study.py, logav1-study.log.
-Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,13 fixed
-engineering priors. Anchor COMPLETE:21 curves/84 scored points, all legal
-actual rates and finite metrics. Trial status at05:05:8 RUNNING,5 WAITING.
+Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,13 initial
+engineering priors plus2 explicit integer endpoints. Anchor COMPLETE:21 curves/84 scored points, all legal
+actual rates and finite metrics. Trial status at05:15:8 COMPLETE,8 RUNNING; default is sole eligible so far.
 Natural15 TRAIN clips enter both BD objectives;6 TRAIN noise clips use clean
 references and best/fixed-rate no-loss guards, never BD. Clean parents audited
 as TRAIN, with matching geometry/fps/length/source bitrate. No VAL/TEST used.
@@ -99,6 +99,29 @@ All previous native/speed/CfL validation/cost jobs ended; no armed post job.
 Do not infer success from these prototypes. Required next gates include strict
 lint, unit tests, default-disabled overhead, all ISA exactness, full standard
 conformance and meaningful performance/quality measurements before landing.
+
+### Early TRAIN evidence and prepared validation (05:15 UTC)
+
+First8 completed: default passes all guards. Inter rounding32 improves natural
+BD−4.41% PSNR/−0.61% VMAF and GOP300−3.50%, but worst class VMAF+3.60%
+and clean-noise losses fail it. CfL-only−0.24%/−0.04%, GOP300+2.01%, also
+fails noise. No candidate promotion or selection yet; joint study continues.
+Read-only av1-progress.py writes a compact progress snapshot when invoked.
+
+Two additional endpoint priors were queued from registry/cast semantics,
+not VAL evidence: keyframe_intra_modes2 and intra_min_log2=6/intra_plan1.
+Continuous suggest_float otherwise never reaches these truncated integer
+maxima. Original plan hash/selection policy and100-complete target unchanged;
+amendment av1-integer-endpoint-priors.json and study metadata document them.
+Total engineering priors15. Supporting25 evaluation module hashes captured
+in av1-study-supporting-code.json, verified unchanged from start0b7dee7.
+
+Prepared select-av1.py is unexecuted and checks these source hashes, full
+curves/caps/class/noise guards before applying frozen GOP300 policy.
+Prepared validate-av1-selection.py is unexecuted; uses owned av1-val-data
+root/results database with read-only clips symlink and frozen binary. It
+runs only the predeclared12 supported VAL clips and reports the excluded
+1884-wide crowd clip explicitly. No armed automatic post-study runner.
 
 ## Superseded status checkpoints (04:28–04:59)
 
