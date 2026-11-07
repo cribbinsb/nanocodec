@@ -101,13 +101,13 @@ struct CurrentBlock {
     inter_base_bits: f32,
 }
 
-/// The AV1 backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuantizerMode {
     Fixed,
     RateControlled,
 }
 
+/// The AV1 backend.
 #[derive(Debug)]
 pub struct Av1Backend {
     width: usize,
