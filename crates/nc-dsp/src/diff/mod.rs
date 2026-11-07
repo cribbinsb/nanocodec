@@ -37,6 +37,10 @@ pub(crate) mod avx2;
 #[allow(unsafe_code)]
 pub(crate) mod neon;
 
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon_dotprod;
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 pub(crate) mod simd128;

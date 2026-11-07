@@ -9,7 +9,7 @@ use crate::simd::neon::{I16x4, I16x8};
 
 /// The NEON residual table (NEON is always present on `AArch64`).
 pub(crate) fn diff_fns() -> DiffFns {
-    DiffFns {
+    let mut functions = DiffFns {
         residual: [
             residual_w4,
             residual_w8,
@@ -38,7 +38,15 @@ pub(crate) fn diff_fns() -> DiffFns {
             sub_pixel_variance_w32,
             sub_pixel_variance_w64,
         ],
+    };
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        functions.sub_pixel_variance[2..].copy_from_slice(&[
+            super::neon_dotprod::subpel::<16>,
+            super::neon_dotprod::subpel::<32>,
+            super::neon_dotprod::subpel::<64>,
+        ]);
     }
+    functions
 }
 
 /// Defines the four kernels of one width on one lane type.
