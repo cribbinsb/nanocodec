@@ -580,3 +580,47 @@ nonregression guard**, so none becomes a built-in preset or default:
 - Automatic queue is now **bench-exact.py**: calibrated H264 and starting
   HEVC/AV1 cost QPs, then baseline and seven isolated builds/cost/parity probes.
   No other heavy job should start until it ends or fails.
+
+### Isolated speed results and two follow-ups prepared (02:42 UTC)
+
+- Legal baseline cost QPs (crowd/body): H26445/49; HEVC47/49; AV1228/241.
+  Baseline P/key millions: H26449.34235/180.57719;
+  HEVC95.77043/321.73797; AV192.11681/145.46807.
+- exact-cost.json is authoritative. Zero shortcut: no useful host gain
+  (+0.002/+0.026/+0.015% P for H264/HEVC/AV1), parity passed. Residual-slice
+  SSE: AV1 **+0.970%** P, so reject this form; parity passed.
+- Statistics reuse: HEVC−1.194%, AV1−1.166% P; default/subpel parity passed.
+  Partition bound: HEVC−1.088%, AV1−1.169%; extended parity in progress.
+  H264 is effectively unchanged (≈−0.026%). Reuse combination, original
+  NEWMV bound and zero-transform still queued. Do not add isolated savings.
+- Tiny unchanged-code cost drift (H264≈0.03%) likely reflects argument/scratch
+  path lengths and allocation alignment. Treat such differences as neutral.
+  Final combined comparison should use the **same executable symlink and
+  cost-work path** for baseline/candidate to remove this avoidable variation,
+  then verify actual wall time on quiet Jetson. Significant ≈1% effects exceed
+  the observed drift, but repeated broad sweeps are not warranted.
+- New **overnight-residual-fused**, base023eb9a: uncommitted/uncompiled,
+  formatting/parsing passes. Adds Dsp::residual_sse with scalar reference and
+  generic AVX2/NEON/SIMD128 implementations, computes residual+SSE in one pass
+  without unused sum. AV1 calls it instead of residual then variance. Checkasm
+  independently compares output/padding and SSE against existing scalar
+  residual+variance; microbench compares both-call baseline and fused kernel.
+  Patch residual-fused.patch, frozen source residual-fused-manifest.json.
+  **Outside active queue.** bench-fused.py is prepared but NOT armed: requires
+  old post PID gone/all7 parity passes, builds/checkasms host, gated costs at
+  existing QPs, default/subpel byte parity, saves fused-cost.json. Full cross
+  and integration checks still needed. Run serially after original queue.
+- New **overnight-new-bound-tight**, base023eb9a: original NEWMV patch plus
+  MvCdfs::nonzero_bits_lower_bound (minimum nonzero-joint bits + minimum
+  component-sign bits). Any unoffered vector differs from stack0, so both are
+  mandatory. Backend uses base+(mode+vector_bound), preserving actual cost's
+  f32 addition grouping. Unit properties include adapted MV CDFs and broad
+  nonzero differences; tests NOT RUN. Formatting/parsing passes. Patch and
+  manifest new-bound-tight.patch / new-bound-tight-manifest.json. Outside
+  current queue; no runner armed. Measure if original bound justifies it.
+- Active heavy job remains post-h264-v2.py PID4130581 → bench-exact.py
+  PID218657. No other heavy job was started. Do not compile these follow-ups
+  or CfL until queue finishes/fails. Candidate source manifests unchanged.
+- Remote light readiness: Python /usr/bin/python3, NumPy1.26.4; decoders are
+  ldecod, **TAppDecoder** (not TAppDecoderStatic), aomdec/dav1d. Remote timing
+  script still needs copying anew after accepted sources/builds are ready.
