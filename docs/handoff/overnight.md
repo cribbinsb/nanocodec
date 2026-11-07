@@ -518,3 +518,31 @@ joint AV1 quality/cost results, then freeze the stronger combination for wider
 validation. Integrate accepted changes, refresh the clean mirror, and keep TEST
 sealed. H264 trial11 fullVAL quality succeeded (-6.178%PSNR/-11.941%legacyVMAF),
 but its native timing remains lower priority than AV1/HEVC.
+
+## Fractional search follow-through and retained V1 rescoring
+
+Integrated retained-stream rescoring 0f7a1b2 as d433069. New
+`nceval.tune_rescore` validates original binary/protocol/source/reference,
+stream certificates and source caps, decodes once and requires the saved encoder
+reconstruction SHA before pinned full-frame V1 scoring. Separate atomic point
+cache/results leave screening artifacts unchanged. Agent validation:90 tests+
+19 subtests; real four-point smoke used zero encodes and repeat needed neither
+decode nor metric. Root reviewed implementation and confirmed tune.py/metrics.py
+identical to frozen9eaae88. Actual-study certificate compatibility check assigned
+to cfl; no shortlist V1 work started yet.
+
+Search controller3245095 verified live after all11 anchor curves completed;
+default cost87.8M instructions/frame GOP300. The continuous1–4 multiplier and
+joint SAO/transform study remains the sole search. No optimum selected.
+Combined control first native pair: body17.78399→15.53588ms(-12.641%),
+crowd20.59640→18.71134ms(-9.152%). Same binary, encode-only timing, gated
+warmups and timed hashes. Two confirming pairs assigned; one pair remains
+provisional and is not a matched-quality or whole-suite claim.
+
+Broad quality controller3118579 verified live. Fresh snapshot:106/128 curves,
+618 V1 points, zero errors/skips/warnings,16 source-cap exclusions. Frozen081caa7
+baseline remains unchanged; incomplete-cohort means are not headlines.
+AV1 oracle suggests retaining integer higher NEARs preserves the same fractional
+MC-call reduction as near_count1 while reducing body changed area2.77→0.883%.
+Motion agent assigned optional policy plus compact quality comparison before any
+broader ranking machinery. This is diagnostic evidence, not yet a codec win.
