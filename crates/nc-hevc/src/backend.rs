@@ -118,6 +118,7 @@ struct PlaneQuantization {
 struct TransformQuantization {
     quantizer: HevcQuantizer,
     zero_limit: u64,
+    pre_transform_zero_limit: u64,
     column_zero_limit: u32,
 }
 
@@ -128,6 +129,7 @@ impl FrameQuantization {
         rounding: (i32, i32),
         lambda_scale: f32,
         column_zero_scale: f32,
+        pre_transform_zero_scale: f32,
     ) -> Self {
         let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
         Self {
@@ -135,7 +137,8 @@ impl FrameQuantization {
             sqrt_lambda: lambda.sqrt(),
             planes: [qp, chroma_qp(qp + chroma_offset)].map(|qp| PlaneQuantization {
                 qp,
-                transforms: [rounding.1, rounding.0].map(|rounding| {
+                transforms: std::array::from_fn(|intra| {
+                    let rounding = [rounding.1, rounding.0][intra];
                     std::array::from_fn(|index| {
                         let log2 = index as u8 + 2;
                         let zero_limit = largest_zero_coefficient(qp, log2, rounding);
@@ -143,6 +146,11 @@ impl FrameQuantization {
                             column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
                             quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
                             zero_limit,
+                            pre_transform_zero_limit: if intra == 0 {
+                                (zero_limit as f64 * f64::from(pre_transform_zero_scale)) as u64
+                            } else {
+                                zero_limit
+                            },
                         }
                     })
                 }),
@@ -196,6 +204,7 @@ pub struct HevcBackend {
     column_zero_scale: f32,
     fast_forward16: bool,
     fast_forward32: bool,
+    pre_transform_zero_scale: f32,
     tu16_chroma_concentration_q16: u32,
     /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
     shave_gap: usize,
@@ -273,6 +282,8 @@ nc_encoder::param_group! {
             "encoder-only staged16-point row approximation retaining column zero bound",
         fast_forward32: 0.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
+        pre_transform_zero_scale: 1.0, [1.0, 4.0],
+            "inter residual L1 zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         key_qp_offset_delta: 0.0, [-6.0, 6.0],
@@ -327,6 +338,7 @@ impl CodecBackend for HevcBackend {
             rounding,
             params.lambda_scale,
             params.column_zero_scale,
+            params.pre_transform_zero_scale,
         );
         Ok(Self {
             info,
@@ -352,6 +364,7 @@ impl CodecBackend for HevcBackend {
             column_zero_scale: params.column_zero_scale,
             fast_forward16: params.fast_forward16 >= 0.5,
             fast_forward32: params.fast_forward32 >= 0.5,
+            pre_transform_zero_scale: params.pre_transform_zero_scale,
             tu16_chroma_concentration_q16: (params.tu16_chroma_concentration * 65536.0).round()
                 as u32,
             shave_gap: params.shave_gap.round() as usize,
@@ -493,6 +506,7 @@ impl CodecBackend for HevcBackend {
             self.rounding,
             self.lambda_scale,
             self.column_zero_scale,
+            self.pre_transform_zero_scale,
         );
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
@@ -981,11 +995,14 @@ impl HevcBackend {
         let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
         // Skip the transform when no coefficient could survive quantisation
-        // (a provable bound, so the output is identical; it saves most of
+        // (at scale1 this is provably identical; a larger optional inter
+        // threshold deliberately discards near-zero residual detail). It saves most of
         // the transform work on well-predicted inter blocks).
         // Accumulate the bound during residual generation, avoiding a second pass.
         let mut nonzero = 0;
-        let coded = if forward_bound(log2, u64::from(abs_sum)) > quantization.zero_limit {
+        let coded = if forward_bound(log2, u64::from(abs_sum))
+            > quantization.pre_transform_zero_limit
+        {
             // A second exact bound after the row pass skips column work
             // and quantisation on proven-zero blocks. Including the bound,
             // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
@@ -1195,12 +1212,40 @@ mod frame_quantization_tests {
     };
 
     #[test]
+    fn scaled_pre_transform_bound_changes_only_inter_threshold() {
+        for qp in [0, 12, 28, 40, 51] {
+            let exact = FrameQuantization::new(qp, -3, (171, 128), 1.0, 1.0, 1.0);
+            for scale in [1.5, 2.0, 3.0, 4.0] {
+                let scaled = FrameQuantization::new(qp, -3, (171, 128), 1.0, 1.0, scale);
+                for (a, b) in exact.planes.iter().zip(&scaled.planes) {
+                    for intra in 0..2 {
+                        for (x, y) in a.transforms[intra].iter().zip(&b.transforms[intra]) {
+                            assert_eq!(x.zero_limit, y.zero_limit);
+                            assert_eq!(x.column_zero_limit, y.column_zero_limit);
+                            assert_eq!(x.quantizer, y.quantizer);
+                            assert_eq!(x.pre_transform_zero_limit, x.zero_limit);
+                            if intra == 1 {
+                                assert_eq!(x.pre_transform_zero_limit, y.pre_transform_zero_limit);
+                            } else {
+                                assert_eq!(
+                                    y.pre_transform_zero_limit,
+                                    (x.zero_limit as f64 * f64::from(scale)) as u64
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cached_weights_and_quantizers_match_uncached_formulas() {
         for qp in 0..=51 {
             for offset in [-12, 0, 12] {
                 for rounding in [(0, 0), (171, 128), (256, 256)] {
                     for scale in [0.25, 1.0, 4.0] {
-                        let frame = FrameQuantization::new(qp, offset, rounding, scale, 1.0);
+                        let frame = FrameQuantization::new(qp, offset, rounding, scale, 1.0, 1.0);
                         let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());
