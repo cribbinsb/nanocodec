@@ -100,6 +100,8 @@ pub(crate) unsafe fn filter<
     const ROWS: usize,
     const S: usize,
     const DIR: usize,
+    const USE_PRI: bool,
+    const USE_SEC: bool,
 >(
     src: &[i16],
     stride: usize,
@@ -117,8 +119,7 @@ pub(crate) unsafe fn filter<
             .try_into()
             .expect("an S-sample slice")
     });
-    let (use_pri, use_sec) = (args.pri != 0, args.sec != 0);
-    let clip = use_pri && use_sec;
+    let clip = USE_PRI && USE_SEC;
     let (pri, sec) = (V::splat(args.pri), V::splat(args.sec));
     let pri_taps = [V::splat(args.pri_taps[0]), V::splat(args.pri_taps[1])];
     let pri_dir = DIRECTIONS[DIR];
@@ -128,7 +129,7 @@ pub(crate) unsafe fn filter<
         let x = load::<V, ROWS, S>(&window, row, CDEF_PADDING);
         let mut range = Range { lo: x, hi: x };
         let mut sum = V::splat(0);
-        if use_pri {
+        if USE_PRI {
             for k in 0..2 {
                 let taps = tap_pair::<V, ROWS, S>(
                     &window,
@@ -142,7 +143,7 @@ pub(crate) unsafe fn filter<
                 sum = sum.add(taps.mul(pri_taps[k]));
             }
         }
-        if use_sec {
+        if USE_SEC {
             // Weights SEC_TAPS = [2, 1]: the k = 0 sum is doubled.
             debug_assert_eq!(SEC_TAPS, [2, 1]);
             let mut sec_sum = [V::splat(0); 2];
@@ -188,19 +189,74 @@ pub(crate) unsafe fn filter_any_dir<V: I16FilterLanes, const ROWS: usize, const 
     dst: &mut [u8],
     dst_stride: usize,
 ) {
+    // Select active taps once per block. Const cases eliminate per-tap
+    // clipping masks and inner-loop branches visible in the ARM profile.
+    // The arithmetic and clipping rules are unchanged; zero strengths are
+    // still accepted by checkasm even though callers normally omit them.
+    // SAFETY: each case forwards the caller's slice and SIMD contracts.
+    unsafe {
+        match (args.pri != 0, args.sec != 0) {
+            (true, true) => {
+                filter_dirs::<V, ROWS, S, true, true>(src, stride, origin, args, dst, dst_stride);
+            }
+            (true, false) => {
+                filter_dirs::<V, ROWS, S, true, false>(src, stride, origin, args, dst, dst_stride);
+            }
+            (false, true) => {
+                filter_dirs::<V, ROWS, S, false, true>(src, stride, origin, args, dst, dst_stride);
+            }
+            (false, false) => {
+                filter_dirs::<V, ROWS, S, false, false>(src, stride, origin, args, dst, dst_stride);
+            }
+        }
+    }
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+unsafe fn filter_dirs<
+    V: I16FilterLanes,
+    const ROWS: usize,
+    const S: usize,
+    const USE_PRI: bool,
+    const USE_SEC: bool,
+>(
+    src: &[i16],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
     // Direct calls, not function pointers: each body must inline into the
     // caller's `#[target_feature]` function.
     // SAFETY: every arm forwards the caller's contract unchanged.
     unsafe {
         match args.dir {
-            0 => filter::<V, ROWS, S, 0>(src, stride, origin, args, dst, dst_stride),
-            1 => filter::<V, ROWS, S, 1>(src, stride, origin, args, dst, dst_stride),
-            2 => filter::<V, ROWS, S, 2>(src, stride, origin, args, dst, dst_stride),
-            3 => filter::<V, ROWS, S, 3>(src, stride, origin, args, dst, dst_stride),
-            4 => filter::<V, ROWS, S, 4>(src, stride, origin, args, dst, dst_stride),
-            5 => filter::<V, ROWS, S, 5>(src, stride, origin, args, dst, dst_stride),
-            6 => filter::<V, ROWS, S, 6>(src, stride, origin, args, dst, dst_stride),
-            _ => filter::<V, ROWS, S, 7>(src, stride, origin, args, dst, dst_stride),
+            0 => filter::<V, ROWS, S, 0, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            1 => filter::<V, ROWS, S, 1, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            2 => filter::<V, ROWS, S, 2, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            3 => filter::<V, ROWS, S, 3, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            4 => filter::<V, ROWS, S, 4, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            5 => filter::<V, ROWS, S, 5, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            6 => filter::<V, ROWS, S, 6, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
+            _ => filter::<V, ROWS, S, 7, USE_PRI, USE_SEC>(
+                src, stride, origin, args, dst, dst_stride,
+            ),
         }
     }
 }
