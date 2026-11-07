@@ -42,6 +42,15 @@ class TuningGuards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "noise.*cover 200"):
             tune.noise_deltas({"noise": short}, {"noise": anchor}, [clip], "psnr")
 
+    def test_noise_fixed_rates_match_official_sublinear_scaling(self):
+        clip = tune.ClipRef("noise", Path("/noise"), 1280, 720, 15, 150,
+                            "synthetic_noise", 2000, clean_reference=Path("/clean"))
+        curve = tune.Curve([100, 200, 400, 800], [35, 37, 36, 34], [60, 70, 65, 55])
+        with patch.object(tune, "_interpolate_log_rate", return_value=40) as interpolate:
+            tune.noise_deltas({"noise": curve}, {"noise": curve}, [clip], "psnr")
+        targets = [call.args[1] for call in interpolate.call_args_list]
+        self.assertEqual(targets, [200 * 0.5 ** 0.75] * 2 + [400 * 0.5 ** 0.75] * 2)
+
     def test_noise_loss_is_a_constraint_not_a_bd_objective(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -73,7 +73,7 @@ from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .metrics import psnr
 from .rate_domain import bounded_quantizers, MIN_POINTS
 from .report import NOISE_REPORT_KBPS_720P30, _interpolate_log_rate
-from .sweep import nominal_targets, payload_bytes
+from .sweep import REFERENCE_TARGETS_KBPS, nominal_targets, payload_bytes
 from .yuv import YuvFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -394,7 +394,7 @@ def noise_deltas(test: dict[str, Curve], anchor: dict[str, Curve],
         if not ap or not tp:
             raise ValueError(f"{clip.name}: missing noise curve")
         deltas = {"best": max(q for _, q in tp) - max(q for _, q in ap)}
-        scale = clip.width * clip.height * clip.fps / (1280 * 720 * 30)
+        scale = nominal_targets(clip)[0] / REFERENCE_TARGETS_KBPS[0]
         for nominal in NOISE_REPORT_KBPS_720P30:
             aq = _interpolate_log_rate(ap, nominal * scale)
             if aq is None:
