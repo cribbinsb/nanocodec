@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~11:05)
+# Status (updated 2026-11-07)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -8,11 +8,39 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
-Latest integrated exact kernels reduce AV1 native CPU by **1.72% / 1.43%**
-and HEVC by **0.23% / 0.39%** (bodycam / crowd, paired against v7).
-All outputs match; host, ARM, and WASM checks passed. Detailed evidence and
-larger approximate speed/quality experiments are in the overnight handoff.
-The historical v7 timings below precede these latest improvements.
+Latest integration includes exact AV1 winning-prediction reuse and CDEF tap
+specialization, plus optional transform-RD and HEVC selective-TU controls.
+Prediction reuse saves4.23%/0.13% native default CPU (bodycam/crowd) and
+4.51%/0.83% with the AV1 fast candidate; outputs are identical. Separate CDEF
+measurements save1.32% crowd CPU with0.19% bodycam overhead; do not add gains.
+
+Fresh supported12 VAL comparisons use10 natural clips, up to300frames,
+GOP10s/TL1, full-frame VMAF v1, source-rate caps and independent decoder gates.
+Negative BD-rate means fewer bits than SVT M12 RTC at equal metric quality.
+
+| Encoder/settings | PSNR-YUV BD-rate vs SVT | VMAF v1 BD-rate vs SVT |
+|---|---:|---:|
+| AV1 default | +16.537% | +8.021% |
+| AV1 `candidates/av1-joint-fast` | +20.910% | +10.660% |
+| HEVC default | -6.395% | -11.442% |
+
+HEVC beats SVT on these aggregate quality measures, but its bodycam V1 class
+remains+5.385%. Its main remaining gap is CPU. These use a different cohort and
+metric from the historical quick table below, not a before/after quality gain.
+AV1 fast loses2.229% V1 BD-rate versus our default; it is a disclosed speed
+tradeoff, not a quality-preserving default.
+
+Latest measured native candidate CPU (bodycam/crowd): AV1 fast+exact cache
+13.600/18.193ms; HEVC `candidates/hevc-joint-fast`18.296/20.866ms. Nearby-rate
+SVT is9.074/12.999ms: these are not matched-quality timings. HEVC joint-fast
+saves17.53%/12.82% versus its paired default and improves full TRAIN V1 BD1.256%
+with0.286% PSNR cost; held-out candidate validation is running. The AV1 timing
+predates CDEF specialization. Reference CPU parity remains unmet.
+
+Evidence: external `work/overnight/reference-val-v1/`,
+`cdef-agent/joint-v1-val/summary-svt.json`,
+`hevc-select-tu-agent/val-050/baseline-vs-svt.json`,
+`motion-agent/prediction-cache/native/`, and `hevc-selector-sao-joint/`.
 
 Current evidence and live jobs: `docs/handoff/overnight.md`. The actual-rate
 cap is enforced throughout evaluation; TEST remains sealed. The user requests
@@ -24,7 +52,7 @@ New quality measurements use pinned VMAF v1.0.16_3d0h with aspect-preserving
 1080p/10-bit display preprocessing and all-frame scoring. Model, preprocessing,
 and actual ffmpeg build are fingerprinted; `-vmaf-v1` result namespaces preserve
 legacy curves. MS-SSIM is explicit/shortlist-only, with occasional LPIPS diagnostics.
-The tables below remain **legacy VMAF v0.6.1NEG**, not newly measured v1 scores.
+The historical quick table below uses **legacy VMAF v0.6.1NEG**, not v1.
 The migration passes56 Python tests plus13 subtests. Current AV1/HEVC threshold
 and transform experiments are measuring fresh v1 baselines.
 
@@ -43,7 +71,7 @@ Evidence: external `work/overnight/reference-refresh/report-coverage.json`.
 
 Native Jetson combined default v7 timing is complete: five alternating300-frame
 pairs per clip, pinned1.728GHz core, identical streams and decoder gates.
-Current CPU ms/frame (bodycam/crowd): H.2647.569/11.700, HEVC22.207/24.065,
+Historical v7 CPU ms/frame (bodycam/crowd): H.2647.569/11.700, HEVC22.207/24.065,
 AV1 18.806/22.109. Within this paired batch, reductions versus v5 are
 H.2640.25%/0.45%, HEVC2.09%/0.98%, AV1 9.09%/6.17%.
 Compared across batches against the earlier04e61f2 checkpoint, reductions are

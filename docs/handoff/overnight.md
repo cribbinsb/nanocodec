@@ -34,7 +34,11 @@ HEVC22.207/24.065, AV1 18.806/22.109. Evidence
 `native-integrated-v7-timing.json`, binary SHA
 `15b5fa9e8f0189c49ad43d01de9e22ac1b42cf0f79a020c331ac54779546a4f0`.
 Nearby-rate references: SVT9.07/~13.0, OpenH2646.74/8.66; not matched-quality
-comparisons. Reference parity is not achieved.
+comparisons. Reference parity is not achieved. Fresh HEVC default supported12 VAL now
+beats SVT on10-natural aggregate quality: PSNR BD-6.395%, V1 BD-11.442%,
+XPSNR-14.342%; bodycam V1 class remains+5.385%. All10natural clips reliable.
+`hevc-select-tu-agent/val-050/baseline-vs-svt.json`; different cohort/model
+from legacy quick comparisons, not a claimed before/after quality improvement.
 
 Later integrated kernels: AV1 narrow columns81fefe6/d1b1cbc save1.72%/1.43%
 CPU; HEVC coefficient-copy removal0b521d0 saves0.23%/0.39% in that same batch.
@@ -204,9 +208,11 @@ Keep explicit tradeoffs; do not claim full validation.
   `cdef-integration-summary.json`. All three SIMD backends separately pass
   263600 scalar comparisons. Host/WASM CPU benefit is not yet measured.
   These timings predate the cache; do not add isolated gains.
-  Native machine now belongs to HEVC DC-only controller1147792,
-  `/home/mark/nanocodec-data/work/hevc-dc-native-agent/controller.py`, source
-  404901b versus80976c3; joint HEVC settings first, defaults only if worthwhile.
+  HEVC DC native jobs completed: mixed404901b joint -0.820%/+0.166%,
+  defaults -0.265%/+0.234%; TU32-onlyc271fbf short two-pair screen
+  -0.549%/-0.183%. Both are archived, not adopted; further host cost cancelled.
+  Native now reserved next for Cdef agent's frozen detail-recovery pack.
+  HEVC agent instead prototypes reuse of the shared exact prediction cache.
 - Motion cache865aace integrated as80f7103. Four60frame real cases (default
   and joint-fast on body/crowd) have identical stream/reconstruction hashes;
   all fractional winners hit. Joint GOP300 host instructions -4.997%/-2.538%,
