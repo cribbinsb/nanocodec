@@ -1031,3 +1031,29 @@ Cfl assembly inspection confirmed discarded AV1 fdct64 output work survives LLVM
 Private candidate uses codegen const-generic retained-output pruning, preserving
 full scalar oracle. Focused tests authorized under1CPU/4GiB/no-swap/core4;
 HEVC remains2CPU/12GiB/core0,2. No performance claim before native validation.
+
+### HEVC scale2 held-out validation COMPLETE
+
+All12VALcurves/70points completed; automatic finalizer checked all70 with the
+current Rustdecoder, exact to saved encoder/two-standard reconstruction.
+Fixedcandidate vsdefault natural10 mean PSNR/V1 BD+0.03856%/+0.12947%.
+V1 classcostsstatic+.46254%,pan+.08623%,crowd+.64001%,body-.17218%,
+lowlight-.28052%. Noise worstbest/fixedPSNR-.006805/-.000076dB;
+V1-.005804/-.003359points. DirectSVT naturalmeanPSNR/V1 -6.3790%/-12.3501%
+on this supportedVALcohort, not a broad/current-speed parity claim.
+Evidence `hevc-packed-prezero-agent/trial2-val/{summary,own-decoder-gates}.json`.
+
+Currentnative confirmation prepared and copied to Jetson
+`/home/mark/nanocodec-data/work/hevc-trial2-current-native/launch.sh`, local
+`hevc-packed-prezero-agent/trial2-current-native/`. Reuses source3de594b native
+binarySHA665c2775…,2pilot150f inputs, exact historical standard certificates plus
+fresh own-decoder checks. Three alternating encode-only pairs scale1/2, no build
+or repeatedquality. ROOT owns this after cdef's four1080 batch, then explicitly
+releases Jetson to cfl for AV1prunedtransform. Not launched yet.
+Motion agent preparing minimal defaultscale2 change and relevant tests in its
+private worktree; promotion waits for currentnative speed confirmation.
+
+HEVC finalizer terminalsuccess automatically started AV1chroma24 job via
+session79660. Active scope `nanocodec-av1-chroma24-r2.scope`, queue.log under
+`work/av1-post-demo-speed/chroma24-r2/`; don't duplicate. Cfl ARMcompile/lint
+passed, native correctness/timing remains pending Jetson slot.
