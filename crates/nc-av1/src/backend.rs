@@ -1104,6 +1104,11 @@ impl Av1Backend {
             &mut dequant[..dequant_area],
         );
         let mut cached_coefficient_bits = None;
+        // Approximate spatial gain avoids inverse/reconstruction work for weak
+        // residuals. Mode2, gain1.25, UV sigma1 and maxMV8 measured native CPU
+        // -12.87%/-9.76% (bodycam/crowd), with full21 TRAIN PSNR/VMAF-v1 BD
+        // +2.16%/-0.52%. Useful residuals can be lost, especially on noisy input;
+        // docs/handoff/overnight.md records the tradeoffs. Disabled by default.
         if let Some(ctx) = transform_rd_context {
             let lambda = transform_rd_lambda.expect("enabled luma RD caches lambda");
             let predicted = f64::from(sse_predicted.expect("enabled luma RD needs prediction SSE"));
@@ -1143,12 +1148,12 @@ impl Av1Backend {
             let coded_cost =
                 estimated_coded + f64::from(lambda * bits * self.params.transform_rd_rate_scale);
             if f64::from(pct) * predicted < 100.0 * coded_cost {
+                // Prediction remains untouched: no inverse or re-predict.
                 levels.fill(0);
                 return PlaneResidual {
                     transform_rd_rejected: true,
                     ..uncoded
                 };
-                // Prediction remains untouched: no inverse or re-predict.
             }
         }
         if eob == 1 {

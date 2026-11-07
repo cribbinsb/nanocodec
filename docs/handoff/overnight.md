@@ -59,7 +59,8 @@ changes on bodycam/crowd; host instructions are not native CPU estimates.
 | pre-TX70 | +2.659% | -0.194% | -11.07% / -9.28% | full21 TRAIN |
 | proxy gain1.25, sigma1 | +2.159% | -0.523% | -12.87% / -9.76% | full21 TRAIN |
 | walk2 + seed .05 | +0.780% | -0.166% | -1.43% / -0.17% | full21 TRAIN |
-| proxy + walk + seed .05 | +2.435% | -2.110% | -17.51% / -11.99% | four-natural compact only |
+| proxy + walk + seed .05 | +2.678% | -0.747% | -17.51% / -11.99% | full21 TRAIN |
+| proxy + walk + seed .05 + pre-TX70 | +5.117% | -0.751% | -23.48% / -16.74% | full21 TRAIN |
 
 - Pre-TX70 all six TRAIN noise curves cover200/400: worst PSNR -0.06636dB,
   V1 -0.26997points. Strict PSNR-class/no-noise-loss guards do not pass.
@@ -87,47 +88,47 @@ Selective HEVC TU16/TU32 source80976c3 is promising. Compact3-natural .25
 means-.204%PSNR/-.276%V1; all three regressions below3%. At.5 means+1.345%/
 -.270%, but bodycam+6.921%PSNR/+5.166%V1. Host instructions decline1–6% by
 threshold/clip. Native .5 saves12.36%/8.07% CPU; 1.0 saves18.48%/8.74%. Compact .25 noise
-losses are modest (worst fixed .0501dB/.2480V1); its full21 TRAIN is running.
+losses are modest. Full21 .25 TRAIN: natural -0.357%PSNR/-0.872%V1,
+worst fixed noise -0.0567dB/-0.2726V1. Native .25 saves1.25%/4.52%.
+Full21 .5 TRAIN is running, reusing verified baseline/compact curves.
 Keep explicit tradeoffs; do not claim full validation.
 
 ## Active jobs and next decisions
 
 - Motion agent: unchanged pre-TX70 now undergoing12-supported-clip held-out
   VAL, fresh300-frame full-frame V1 baselines. No threshold tuning on VAL.
-  It also prepares an exact reuse of duplicate prediction SSE, without
-  interrupting its heavy VAL job.
-- Cdef agent:12 compact joint curves, proxy+walk+seed .05 with/without
-  pre-TX70; session62990. Frozen source5d7c828/x86 SHA
+  Exact prediction-SSE reuse has landed; prediction-pixel reuse is in progress.
+- Optional transform-RD controls are integrated (6206bf2,5853850,b1a51f3,
+  eac8bcc), disabled by default. Frozen combined settings are available in
+  `presets/candidates/av1-joint-fast.toml`; not a validated default.
+  Workspace tests, strict host/ARM/WASM lint, formatting, AVX2 and WASM
+  263600-case checkasm pass. Twelve candidate/six baseline integration streams
+  pass independent-decoder/reconstruction gates and frozen-build hash parity;
+  `joint-main-integration-gates.json`. Integrated prediction-SSE reuse is exact.
+- Full21 joint TRAIN completed, frozen source5d7c828/x86 SHA
   `e04ec2152a0c07426411cbba855d4472666d9b9d27a4d8ee318a07a64ee1b789`.
-  Manifests `joint-rd-seed[-pretx]-manifest.json`; host synthetic gates passed.
-  Component reuse has78 full150-frame stream/recon parity pairs; future
-  reuse audits should sample representative points plus source/kernel evidence.
-  Driver aliasing/retry is recorded in `cdef-agent/joint-v1-driver-retry.json`;
-  finished curves now have independent checkpoints.
-- Root combined source330307e only moves a NEON function before tests;
-  strict ARM/WASM workspace lint passes. Host frozen binary stays unchanged.
-  Same-binary high-QP host costs: preTX70 -9.11%, proxy -1.71%, walkseed
-  -11.93%, joint -14.62%, joint+preTX70 -23.31%.
-  At actual native crowd TRAIN source/Q190: -7.94%, -3.03%, -2.29%, -5.53%,
-  -13.22%. All six300-frame preflights satisfy rate caps/reconstruction gates.
-  Evidence `av1-joint-rd-seed-cost/` and `av1-joint-rd-seed-native-qp-cost/`.
-- Native queue: HEVC controller1137628 runs.5/1, then exact follow-up1138905
-  `/home/mark/nanocodec-data/work/hevc-select-native-agent/native-select025-queue.py`
-  runs.25. Root controller1139045/session46075 waits for that exact follow-up,
-  then builds330307e, checks native/host parity, and times only the two frozen
-  combined AV1 variants versus accepted v7. `native-av1-joint-run.py/.log`.
-  Do not start another native job outside this chain.
-  First combined AV1 variant finished:18.807→15.515ms bodycam,
-  22.127→19.474ms crowd, five pairs/gates; actual rates316.48/932.69kbps.
-  `native-av1-joint-rd-seed-timing.json`. Variant with preTX70 is running.
-  These compare the combined build against v7, including later exact kernels.
+  `cdef-agent/joint-rd-seed-fulltrain-vmaf-v1-{curves,summary}.json`.
+  Joint worst fixed noise: -0.1055dB/-0.6685V1; with preTX70:
+  -0.1510dB/-1.0525V1. Both are explicit quality/speed tradeoffs.
+  Cdef agent now measures MS-SSIM and occasional LPIPS on four TRAIN clips,
+  baseline and both variants, same frozen QPs; no VAL tuning.
+- Native combined timing completed: joint18.807→15.515ms bodycam and
+  22.127→19.474ms crowd; with preTX70 18.780→14.369ms and22.131→18.426ms.
+  Five paired runs, both decoder/reconstruction gates, every timed hash checked.
+  `native-av1-joint-rd-seed[-pretx]-timing.json`; source330307e versus v7,
+  including intervening exact kernels. Extra main SSE reuse is not retimed.
+  Faster variant remains about1.58x/1.42x nearby-rate SVT CPU, not matched quality.
+- Fresh native profiles completed for fast AV1, HEVC selector.5 and SVT M12:
+  `current-candidates-native-cycles/`. AV1 body motion prediction consumes
+  about27–28% of CPU; crowd CDEF about10%. HEVC SAO statistics consume11–13%,
+  bounded16/32 transforms remain substantial. Native machine is free.
+  `current-av1-mc-callers/` adds a gated DWARF caller profile. Motion agent
+  prototypes reuse of exact winning prediction pixels/statistics; HEVC agent
+  investigates certifying DC-only transforms without another spatial scan.
 - Root host slot now runs fresh SVT M12 supportedVAL references: session69422,
   `reference-val-v1/`, two workers. Same12 clips,300frames,GOP10s/TL1, identical
   full-frame V1 protocol as motion's frozen VAL. Separate SQLiteDB is retained
   for direct reference-gap reports. No VAL tuning or protocol mixing.
-- Both joint AV1 variants now expand to21 TRAIN clips, cdef session20604:
-  reuse21 baseline+12compact curves, measure only30missing candidate curves,
-  prioritizing pan/crowd noise. Frozen manifests and binary unchanged.
 - Exact prediction-SSE reuse a339aed landed. Host unit43, formatting, strict
   host/ARM/WASM lint, eight60-frame standard/recon checks and before/after
   stream+recon identity passed. Enabled70 host instructions fall0.035%/0.081%;
