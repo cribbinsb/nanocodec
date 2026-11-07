@@ -295,13 +295,13 @@ fn write_last_position(
 }
 
 /// True if the sub-block to the right or below is coded (`csbfCtx`).
-fn neighbour_coded(coded: &[bool], side: usize, xs: usize, ys: usize) -> bool {
+pub(crate) fn neighbour_coded(coded: &[bool], side: usize, xs: usize, ys: usize) -> bool {
     (xs + 1 < side && coded[ys * side + xs + 1]) || (ys + 1 < side && coded[(ys + 1) * side + xs])
 }
 
 /// `prevCsbf` of HEVC §9.3.4.2.5: bit 0 = right sub-block coded, bit 1 =
 /// lower sub-block coded. `None` for 4x4 transforms (one sub-block).
-fn sig_pattern(coded: &[bool], side: usize, xs: usize, ys: usize) -> Option<usize> {
+pub(crate) fn sig_pattern(coded: &[bool], side: usize, xs: usize, ys: usize) -> Option<usize> {
     if side == 1 {
         return None;
     }
@@ -311,7 +311,7 @@ fn sig_pattern(coded: &[bool], side: usize, xs: usize, ys: usize) -> Option<usiz
 }
 
 /// `ctxInc` of `sig_coeff_flag` before the chroma offset (HEVC §9.3.4.2.5).
-fn sig_ctx_inc(
+pub(crate) fn sig_ctx_inc(
     pattern: Option<usize>,
     x: usize,
     y: usize,

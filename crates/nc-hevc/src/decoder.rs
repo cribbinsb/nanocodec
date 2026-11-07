@@ -1,0 +1,763 @@
+//! Independent decoder for nanocodec's bounded HEVC Main-profile packet subset.
+use crate::{
+    contexts::{Contexts, SliceKind},
+    deblock,
+    decoder_cabac::Reader,
+    decoder_headers as headers, decoder_residual,
+    grid::{Cell, Grid},
+    inter, mvpred, predict, quant, sao,
+    scan::{ScanKind, Scans},
+    syntax,
+};
+use nc_common::decode::{DecodeError, annex_b_units, unescape_rbsp};
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
+use nc_encoder::{Block, Mv};
+
+/// Stateful single-reference decoder. Each packet contains one Annex-B access unit.
+pub struct Decoder {
+    sequence: Option<headers::Sequence>,
+    parameters: Option<headers::Parameters>,
+    reference: Option<Picture>,
+    collocated: Option<Grid>,
+    dsp: Dsp,
+}
+impl std::fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Decoder")
+            .field("sequence", &self.sequence)
+            .field("parameters", &self.parameters)
+            .field("has_reference", &self.reference.is_some())
+            .finish_non_exhaustive()
+    }
+}
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Decoder {
+    /// Construct an empty decoder; the first packet must carry parameter sets and an IDR.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sequence: None,
+            parameters: None,
+            reference: None,
+            collocated: None,
+            dsp: Dsp::new(),
+        }
+    }
+    /// Parse and reconstruct one packet without consulting encoder decisions.
+    /// # Errors
+    /// Rejects malformed/truncated packets and syntax outside the supported subset.
+    pub fn decode(&mut self, packet: &[u8]) -> Result<Picture, DecodeError> {
+        let units = annex_b_units(packet)?;
+        let mut picture = None;
+        let mut sequence = self.sequence;
+        let mut parameters = self.parameters;
+        for nal in units {
+            if nal.len() < 2 {
+                return Err(DecodeError::Truncated);
+            }
+            if nal[0] & 0x81 != 0 || nal[1] != 1 {
+                return Err(DecodeError::Unsupported("NAL layer or temporal id"));
+            }
+            let kind = (nal[0] >> 1) & 63;
+            let rbsp = unescape_rbsp(&nal[2..])?;
+            match kind {
+                32 => headers::vps(&rbsp)?,
+                33 => sequence = Some(headers::sequence(&rbsp)?),
+                34 => parameters = Some(headers::parameters(&rbsp)?),
+                1 | 19 => {
+                    if picture.is_some() {
+                        return Err(DecodeError::Unsupported("multiple pictures in packet"));
+                    }
+                    let sequence = sequence.ok_or(DecodeError::Malformed("missing SPS"))?;
+                    let parameters = parameters.ok_or(DecodeError::Malformed("missing PPS"))?;
+                    let slice = headers::slice(&rbsp, kind == 19, parameters)?;
+                    if kind == 1
+                        && self.reference.as_ref().is_none_or(|p| {
+                            p.width() != sequence.width || p.height() != sequence.height
+                        })
+                    {
+                        return Err(DecodeError::Malformed("missing matching reference picture"));
+                    }
+                    let (mut recon, grid) = decode_picture(
+                        sequence,
+                        parameters,
+                        &slice,
+                        self.reference.as_ref(),
+                        self.collocated.as_ref(),
+                        &self.dsp,
+                    )?;
+                    recon.extend_borders();
+                    picture = Some((recon, grid));
+                }
+                _ => return Err(DecodeError::Unsupported("NAL type")),
+            }
+        }
+        let (recon, grid) = picture.ok_or(DecodeError::Malformed("packet has no picture"))?;
+        self.sequence = sequence;
+        self.parameters = parameters;
+        self.reference = Some(recon.clone());
+        self.collocated = Some(grid);
+        Ok(recon)
+    }
+}
+struct Frame<'a> {
+    seq: headers::Sequence,
+    pps: headers::Parameters,
+    kind: SliceKind,
+    qp: i32,
+    grid: Grid,
+    col: Option<&'a Grid>,
+    reference: Option<&'a Picture>,
+    recon: Picture,
+    dsp: &'a Dsp,
+    scans: Scans,
+    next_cu: u32,
+    next_tu: u32,
+}
+fn decode_picture(
+    seq: headers::Sequence,
+    pps: headers::Parameters,
+    slice: &headers::Slice<'_>,
+    reference: Option<&Picture>,
+    col: Option<&Grid>,
+    dsp: &Dsp,
+) -> Result<(Picture, Grid), DecodeError> {
+    let mut f = Frame {
+        seq,
+        pps,
+        kind: slice.kind,
+        qp: slice.qp,
+        grid: Grid::new(seq.width, seq.height),
+        col: if slice.kind == SliceKind::Intra {
+            None
+        } else {
+            col
+        },
+        reference,
+        recon: Picture::new(seq.width, seq.height, 64)?,
+        dsp,
+        scans: Scans::new(),
+        next_cu: 0,
+        next_tu: 0,
+    };
+    let mut r = Reader::new(slice.data)?;
+    let mut ctx = Contexts::for_slice(slice.kind, slice.qp);
+    let mut offsets = sao::PictureSao {
+        cols: seq.width.div_ceil(64),
+        ctbs: Vec::new(),
+    };
+    let rows = seq.height.div_ceil(64);
+    for cy in 0..rows {
+        for cx in 0..offsets.cols {
+            read_sao(&mut r, &mut ctx, &mut offsets, cx, cy, slice.sao)?;
+            f.node(
+                &mut r,
+                &mut ctx,
+                Block {
+                    x: cx * 64,
+                    y: cy * 64,
+                    log2_size: 6,
+                },
+            )?;
+            let end = r.terminate()?;
+            if end != (cy + 1 == rows && cx + 1 == offsets.cols) {
+                return Err(DecodeError::Malformed("slice termination"));
+            }
+        }
+    }
+    deblock::deblock(
+        &mut f.recon,
+        &f.grid,
+        &deblock::Strength {
+            qp: f.qp,
+            chroma_qp_offset: pps.chroma_offset,
+            beta_offset_div2: pps.beta,
+            tc_offset_div2: pps.tc,
+        },
+    );
+    sao::apply(&mut f.recon, &offsets);
+    Ok((f.recon, f.grid))
+}
+fn read_sao(
+    r: &mut Reader<'_>,
+    ctx: &mut Contexts,
+    pic: &mut sao::PictureSao,
+    x: usize,
+    y: usize,
+    enabled: (bool, bool),
+) -> Result<(), DecodeError> {
+    let active = enabled.0 || enabled.1;
+    let (value, signal) = if active && x > 0 && r.bin(&mut ctx.sao_merge_flag)? {
+        (pic.ctbs[y * pic.cols + x - 1].0, sao::Signal::MergeLeft)
+    } else if active && y > 0 && r.bin(&mut ctx.sao_merge_flag)? {
+        (pic.ctbs[(y - 1) * pic.cols + x].0, sao::Signal::MergeUp)
+    } else {
+        let mut value = sao::CtbSao::default();
+        for (luma, on) in [(true, enabled.0), (false, enabled.1)] {
+            if !on || !r.bin(&mut ctx.sao_type_idx)? {
+                continue;
+            }
+            if !r.bypass()? {
+                return Err(DecodeError::Unsupported("SAO band offset"));
+            }
+            let mut edge = sao::EdgeOffset {
+                class: 0,
+                offsets: [[0; 4]; 2],
+            };
+            for plane in 0..if luma { 1 } else { 2 } {
+                for cat in 0..4 {
+                    let mut magnitude = 0;
+                    while magnitude < 7 && r.bypass()? {
+                        magnitude += 1;
+                    }
+                    edge.offsets[plane][cat] = if cat < 2 { magnitude } else { -magnitude };
+                }
+                if plane == 0 {
+                    edge.class = r.bypass_bits(2)? as u8;
+                }
+            }
+            if luma {
+                value.luma = Some(edge);
+            } else {
+                value.chroma = Some(edge);
+            }
+        }
+        (value, sao::Signal::Explicit)
+    };
+    pic.ctbs.push((value, signal));
+    Ok(())
+}
+impl Frame<'_> {
+    fn node(
+        &mut self,
+        r: &mut Reader<'_>,
+        ctx: &mut Contexts,
+        b: Block,
+    ) -> Result<(), DecodeError> {
+        if b.x >= self.seq.width || b.y >= self.seq.height {
+            return Ok(());
+        }
+        let inside = b.is_inside(self.seq.width, self.seq.height);
+        let split = if b.log2_size <= 3 {
+            false
+        } else if !inside {
+            true
+        } else {
+            let i = syntax::split_ctx_inc(&self.grid, &b);
+            r.bin(&mut ctx.split_cu_flag[i])?
+        };
+        if split {
+            for child in b.quadrants() {
+                self.node(r, ctx, child)?;
+            }
+            return Ok(());
+        }
+        if !inside {
+            return Err(DecodeError::Malformed("partial minimum CU"));
+        }
+        self.cu(r, ctx, b)
+    }
+    fn intra_mode(
+        &self,
+        r: &mut Reader<'_>,
+        ctx: &mut Contexts,
+        b: &Block,
+    ) -> Result<u8, DecodeError> {
+        if b.log2_size == 3 && !r.bin(&mut ctx.part_mode)? {
+            return Err(DecodeError::Unsupported("intra NxN partition"));
+        }
+        let nmode = |c: Option<&Cell>| c.filter(|c| c.intra).map(|c| c.intra_mode);
+        let left = nmode(
+            self.grid
+                .available(b.x, b.y, b.x as isize - 1, b.y as isize),
+        );
+        let above = if b.y.is_multiple_of(64) {
+            None
+        } else {
+            nmode(
+                self.grid
+                    .available(b.x, b.y, b.x as isize, b.y as isize - 1),
+            )
+        };
+        let mpm = predict::most_probable(left, above);
+        let mode = if r.bin(&mut ctx.prev_intra_luma_pred_flag)? {
+            let index = if r.bypass()? {
+                1 + usize::from(r.bypass()?)
+            } else {
+                0
+            };
+            mpm[index]
+        } else {
+            let mut mode = r.bypass_bits(5)? as u8;
+            let mut sorted = mpm;
+            sorted.sort_unstable();
+            for m in sorted {
+                if mode >= m {
+                    mode += 1;
+                }
+            }
+            mode
+        };
+        if mode > 34 {
+            return Err(DecodeError::Malformed("intra prediction mode"));
+        }
+        if r.bin(&mut ctx.intra_chroma_pred_mode)? {
+            return Err(DecodeError::Unsupported("non-derived chroma mode"));
+        }
+        Ok(mode)
+    }
+    fn cu(&mut self, r: &mut Reader<'_>, ctx: &mut Contexts, b: Block) -> Result<(), DecodeError> {
+        let neighbour_skip =
+            |x: isize, y: isize| self.grid.available(b.x, b.y, x, y).is_some_and(|c| c.skip);
+        let skip_index = usize::from(neighbour_skip(b.x as isize - 1, b.y as isize))
+            + usize::from(neighbour_skip(b.x as isize, b.y as isize - 1));
+        let skip = self.kind == SliceKind::Predicted && r.bin(&mut ctx.cu_skip_flag[skip_index])?;
+        let intra = !skip && (self.kind == SliceKind::Intra || r.bin(&mut ctx.pred_mode_flag)?);
+        let mut cell = Cell {
+            skip,
+            depth: 6 - b.log2_size,
+            cu: self.next_cu,
+            ..Cell::default()
+        };
+        self.next_cu += 1;
+        let mut residual = true;
+        if intra {
+            let mode = self.intra_mode(r, ctx, &b)?;
+            cell.intra = true;
+            cell.intra_mode = mode;
+        } else {
+            let merge = skip || {
+                if !r.bin(&mut ctx.part_mode)? {
+                    return Err(DecodeError::Unsupported("inter non-square partition"));
+                }
+                r.bin(&mut ctx.merge_flag)?
+            };
+            cell.mv = if merge {
+                let index = usize::from(r.bin(&mut ctx.merge_idx)?);
+                mvpred::merge_candidates(&self.grid, self.col, b.x, b.y, b.size())[index]
+            } else {
+                let mut nonzero = [false; 2];
+                for n in &mut nonzero {
+                    *n = r.bin(&mut ctx.abs_mvd_greater0)?;
+                }
+                let mut greater = [false; 2];
+                for (i, g) in greater.iter_mut().enumerate() {
+                    if nonzero[i] {
+                        *g = r.bin(&mut ctx.abs_mvd_greater1)?;
+                    }
+                }
+                let mut delta = [0i32; 2];
+                for i in 0..2 {
+                    if nonzero[i] {
+                        let mag = if greater[i] {
+                            r.eg(1)?
+                                .checked_add(2)
+                                .ok_or(DecodeError::Malformed("motion delta"))?
+                        } else {
+                            1
+                        };
+                        delta[i] = i32::try_from(mag)
+                            .map_err(|_| DecodeError::Malformed("motion delta"))?;
+                        if r.bypass()? {
+                            delta[i] = -delta[i];
+                        }
+                    }
+                }
+                let index = usize::from(r.bin(&mut ctx.mvp_flag)?);
+                let pred = mvpred::amvp_candidates(&self.grid, self.col, b.x, b.y, b.size())[index];
+                residual = r.bin(&mut ctx.rqt_root_cbf)?;
+                Mv {
+                    x: i16::try_from(i32::from(pred.x) + delta[0])
+                        .map_err(|_| DecodeError::Malformed("motion vector"))?,
+                    y: i16::try_from(i32::from(pred.y) + delta[1])
+                        .map_err(|_| DecodeError::Malformed("motion vector"))?,
+                }
+            };
+            if skip {
+                residual = false;
+            }
+            self.inter_prediction(&b, cell.mv)?;
+        }
+        let mut tus = Vec::new();
+        if residual {
+            let depth = if intra { 0 } else { self.seq.inter_depth };
+            let min = b.log2_size.saturating_sub(depth).clamp(2, self.seq.max_tu);
+            self.tu(
+                r,
+                ctx,
+                b,
+                intra,
+                cell.intra_mode,
+                0,
+                min,
+                (true, true),
+                &mut tus,
+            )?;
+        }
+        self.grid.fill(b.x, b.y, b.size(), cell);
+        for (tu, coded) in tus {
+            self.grid
+                .set_transform(tu.x, tu.y, tu.size(), self.next_tu, coded);
+            self.next_tu += 1;
+        }
+        Ok(())
+    }
+    fn inter_prediction(&mut self, b: &Block, mv: Mv) -> Result<(), DecodeError> {
+        let reference = self
+            .reference
+            .ok_or(DecodeError::Malformed("missing reference"))?;
+        for plane in PlaneIndex::ALL {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let (x, y, n) = (b.x >> shift, b.y >> shift, b.size() >> shift);
+            let mut pred = vec![0; n * n];
+            if shift == 0 {
+                inter::predict_luma(self.dsp, reference.plane(plane), x, y, n, n, mv, &mut pred);
+            } else {
+                inter::predict_chroma(self.dsp, reference.plane(plane), x, y, n, n, mv, &mut pred);
+            }
+            let mut view = self.recon.plane_mut(plane).view_mut();
+            for row in 0..n {
+                view.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
+            }
+        }
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn tu(
+        &mut self,
+        r: &mut Reader<'_>,
+        ctx: &mut Contexts,
+        b: Block,
+        intra: bool,
+        mode: u8,
+        depth: usize,
+        min: u8,
+        parent: (bool, bool),
+        tus: &mut Vec<(Block, bool)>,
+    ) -> Result<(), DecodeError> {
+        let split = if b.log2_size > self.seq.max_tu {
+            true
+        } else if b.log2_size > min {
+            r.bin(&mut ctx.transform_split[usize::from(5 - b.log2_size)])?
+        } else {
+            false
+        };
+        let cb = if depth == 0 || parent.0 {
+            r.bin(&mut ctx.cbf_chroma[depth])?
+        } else {
+            false
+        };
+        let cr = if depth == 0 || parent.1 {
+            r.bin(&mut ctx.cbf_chroma[depth])?
+        } else {
+            false
+        };
+        if split {
+            if b.log2_size <= 3 {
+                return Err(DecodeError::Unsupported("4x4 luma TU"));
+            }
+            for child in b.quadrants() {
+                self.tu(r, ctx, child, intra, mode, depth + 1, min, (cb, cr), tus)?;
+            }
+            return Ok(());
+        }
+        let y = if intra || depth != 0 || cb || cr {
+            r.bin(&mut ctx.cbf_luma[usize::from(depth == 0)])?
+        } else {
+            true
+        };
+        for (plane, coded) in [(PlaneIndex::Y, y), (PlaneIndex::U, cb), (PlaneIndex::V, cr)] {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let log2 = b.log2_size - shift as u8;
+            let scan = if intra {
+                ScanKind::for_intra(mode, log2, shift == 0)
+            } else {
+                ScanKind::Diagonal
+            };
+            let levels = if coded {
+                Some(decoder_residual::read(
+                    r,
+                    ctx,
+                    self.scans.get(log2, scan),
+                    shift == 0,
+                    self.pps.sign_hiding,
+                )?)
+            } else {
+                None
+            };
+            self.reconstruct(&b, plane, intra, mode, levels.as_deref())?;
+        }
+        if tus.len() >= 16 {
+            return Err(DecodeError::Malformed("too many transform units"));
+        }
+        tus.push((b, y));
+        Ok(())
+    }
+    fn reconstruct(
+        &mut self,
+        b: &Block,
+        plane: PlaneIndex,
+        intra: bool,
+        mode: u8,
+        levels: Option<&[i32]>,
+    ) -> Result<(), DecodeError> {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y, n) = (b.x >> shift, b.y >> shift, b.size() >> shift);
+        let mut pred = vec![0; n * n];
+        if intra {
+            let (lx, ly) = (x << shift, y << shift);
+            let refs =
+                predict::Refs::gather(self.recon.plane(plane), (x, y), n, 4 >> shift, |xn, yn| {
+                    self.grid
+                        .available(lx, ly, (xn << shift) as isize, (yn << shift) as isize)
+                        .is_some()
+                });
+            predict::predict(&refs, mode, shift == 0, &mut pred);
+        } else {
+            let view = self.recon.plane(plane).view();
+            for row in 0..n {
+                pred[row * n..(row + 1) * n].copy_from_slice(&view.row(y + row)[x..x + n]);
+            }
+        }
+        let mut decoded = vec![0; n * n];
+        if let Some(levels) = levels {
+            let qp = if shift == 0 {
+                self.qp
+            } else {
+                quant::chroma_qp(self.qp + self.pps.chroma_offset)
+            };
+            let mut scaled = vec![0; n * n];
+            let log2 = n.trailing_zeros() as u8;
+            let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, 0);
+            self.dsp.hevc_dequantize(levels, &quantizer, &mut scaled);
+            let transform =
+                HevcTransform::dct(log2).ok_or(DecodeError::Unsupported("transform size"))?;
+            self.dsp.hevc_inverse(transform, &scaled, &mut decoded);
+        }
+        let mut view = self.recon.plane_mut(plane).view_mut();
+        for row in 0..n {
+            for col in 0..n {
+                view.row_mut(y + row)[x + col] =
+                    (i32::from(pred[row * n + col]) + decoded[row * n + col]).clamp(0, 255) as u8;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HevcBackend;
+    use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+    fn compare(a: &Picture, b: &Picture) {
+        for p in PlaneIndex::ALL {
+            let av = a.plane(p).view();
+            let bv = b.plane(p).view();
+            for (y, (x, z)) in av.rows().zip(bv.rows()).enumerate() {
+                assert_eq!(x, z, "{p:?} row{y}");
+            }
+        }
+    }
+    #[test]
+    fn actual_encoder_packets_reconstruct_exactly() {
+        for (width, height) in [(16, 16), (64, 64), (72, 40)] {
+            for qp in [0, 28, 51] {
+                let config = EncoderConfig {
+                    codec: Codec::Hevc,
+                    width,
+                    height,
+                    frame_rate: FrameRate { num: 30, den: 1 },
+                    quantizer: qp,
+                    intra_period: 3,
+                    block_log2: 6,
+                    key_qp_offset: None,
+                    params: ParamOverrides::default(),
+                };
+                let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+                let mut decoder = Decoder::new();
+                for frame in 0..4 {
+                    let mut source = Picture::new(width, height, 0).unwrap();
+                    for p in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(p).view_mut();
+                        for y in 0..v.height() {
+                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                *s = ((x * 17 + y * 29 + x * y + frame * 7 + p as usize * 31) % 256)
+                                    as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder
+                        .decode(&packet.data)
+                        .unwrap_or_else(|e| panic!("{width}x{height} qp{qp} frame{frame}: {e}"));
+                    compare(&decoded, encoder.reconstruction());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+    use crate::HevcBackend;
+    use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+    fn fast_parameters() -> ParamOverrides {
+        let mut p = ParamOverrides::default();
+        for line in include_str!("../../../presets/hevc-fast.toml").lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if let Some((key, value)) = line.split_once('=') {
+                p.set(key.trim(), value.trim().parse().unwrap());
+            }
+        }
+        p
+    }
+    pub(super) fn config(width: usize, height: usize, qp: u32, fast: bool) -> EncoderConfig {
+        EncoderConfig {
+            codec: Codec::Hevc,
+            width,
+            height,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: qp,
+            intra_period: 3,
+            block_log2: 6,
+            key_qp_offset: None,
+            params: if fast {
+                fast_parameters()
+            } else {
+                ParamOverrides::default()
+            },
+        }
+    }
+    pub(super) fn pixels_equal(a: &Picture, b: &Picture) {
+        for plane in PlaneIndex::ALL {
+            for (y, (a, b)) in a
+                .plane(plane)
+                .view()
+                .rows()
+                .zip(b.plane(plane).view().rows())
+                .enumerate()
+            {
+                assert_eq!(a, b, "{plane:?} row{y}");
+            }
+        }
+    }
+    #[test]
+    fn all_qps_and_actual_fast_preset() {
+        for qp in 0..=51 {
+            for fast in [false, true] {
+                let mut encoder = Encoder::<HevcBackend>::new(config(16, 16, qp, fast)).unwrap();
+                let mut decoder = Decoder::new();
+                for frame in 0..3 {
+                    let mut source = Picture::new(16, 16, 0).unwrap();
+                    for p in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(p).view_mut();
+                        for y in 0..v.height() {
+                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                *s = ((x * 17 + y * 31 + frame * 7) % 256) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode(&packet.data).unwrap();
+                    pixels_equal(&decoded, encoder.reconstruction());
+                }
+            }
+        }
+    }
+    #[test]
+    fn browser_resolutions_and_fast_preset() {
+        for (w, h) in [(384, 216), (640, 360), (1280, 720)] {
+            for qp in [0, 28, 51] {
+                for fast in [false, true] {
+                    let mut encoder = Encoder::<HevcBackend>::new(config(w, h, qp, fast)).unwrap();
+                    let mut decoder = Decoder::new();
+                    for frame in 0..3 {
+                        let mut source = Picture::new(w, h, 0).unwrap();
+                        for p in PlaneIndex::ALL {
+                            let mut v = source.plane_mut(p).view_mut();
+                            for y in 0..v.height() {
+                                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                    *s = (((x + frame) * 13
+                                        + y * 7
+                                        + (x / 64 + y / 64) * 19
+                                        + p as usize * 31)
+                                        % 256) as u8;
+                                }
+                            }
+                        }
+                        let packet = encoder.encode(&source);
+                        let decoded = decoder.decode(&packet.data).unwrap_or_else(|e| {
+                            panic!("{w}x{h} qp{qp} fast{fast} frame{frame}: {e}")
+                        });
+                        pixels_equal(&decoded, encoder.reconstruction());
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn truncated_and_mutated_packets_never_panic() {
+        let mut encoder = Encoder::<HevcBackend>::new(config(16, 16, 28, true)).unwrap();
+        let source = Picture::new(16, 16, 0).unwrap();
+        let packet = encoder.encode(&source).data;
+        for n in 0..packet.len() {
+            let result = std::panic::catch_unwind(|| Decoder::new().decode(&packet[..n]));
+            assert!(result.is_ok(), "truncation {n}");
+            if n < packet.len() / 2 {
+                assert!(result.unwrap().is_err());
+            }
+        }
+        let mut random = 17u32;
+        for _ in 0..500 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let mut bytes = packet.clone();
+            let index = random as usize % bytes.len();
+            bytes[index] ^= 1 << (random >> 29);
+            assert!(std::panic::catch_unwind(|| Decoder::new().decode(&bytes)).is_ok());
+        }
+    }
+}
+
+#[cfg(test)]
+mod external_fixture {
+    use super::browser_tests::{config, pixels_equal};
+    use super::*;
+    use crate::HevcBackend;
+    use nc_encoder::Encoder;
+    use std::io::Write;
+    #[test]
+    #[ignore = "requires explicitly provided 720p TRAIN I420 fixture and output directory"]
+    fn real_train_round_trip() {
+        let input = std::env::var_os("NC_HEVC_DECODER_SOURCE").expect("TRAIN source");
+        let output = std::path::PathBuf::from(
+            std::env::var_os("NC_HEVC_DECODER_OUTPUT").expect("output directory"),
+        );
+        std::fs::create_dir_all(&output).unwrap();
+        for fast in [false, true] {
+            let label = if fast { "fast" } else { "default" };
+            let mut reader = std::io::BufReader::new(std::fs::File::open(&input).unwrap());
+            let mut stream = std::fs::File::create(output.join(format!("{label}.hevc"))).unwrap();
+            let mut raw = std::fs::File::create(output.join(format!("{label}.yuv"))).unwrap();
+            let mut encoder = Encoder::<HevcBackend>::new(config(1280, 720, 28, fast)).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..3 {
+                let mut source = Picture::new(1280, 720, 0).unwrap();
+                assert!(nc_common::yuv::read_frame(&mut reader, &mut source).unwrap());
+                let packet = encoder.encode(&source);
+                stream.write_all(&packet.data).unwrap();
+                let decoded = decoder
+                    .decode(&packet.data)
+                    .unwrap_or_else(|e| panic!("{label} frame{frame}: {e}"));
+                pixels_equal(&decoded, encoder.reconstruction());
+                nc_common::yuv::write_frame(&mut raw, &decoded).unwrap();
+            }
+        }
+    }
+}

@@ -1,10 +1,13 @@
-//! nanocodec's HEVC backend.
+//! nanocodec's HEVC backend and independent packet subset decoder.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for HEVC Main profile, 8-bit
 //! 4:2:0. Current scope: IDR pictures and single-reference P pictures of
 //! 2Nx2N CUs (8x8 to 64x64) — DC intra, skip, merge and AMVP inter with
 //! quarter-sample motion — at a fixed QP per picture, with the deblocking
 //! filter and SAO (edge offset) on.
+//!
+//! [`Decoder`] reconstructs Annex-B frame packets by parsing their headers,
+//! CABAC syntax and coefficients; it shares only normative reconstruction helpers.
 //!
 //! Module map:
 //! - `backend`: CTU and CU syntax, reconstruction — [`HevcBackend`];
@@ -27,6 +30,10 @@ mod backend;
 mod cabac;
 mod contexts;
 mod deblock;
+mod decoder;
+mod decoder_cabac;
+mod decoder_headers;
+mod decoder_residual;
 mod grid;
 mod headers;
 mod inter;
@@ -40,3 +47,5 @@ mod syntax;
 mod transform;
 
 pub use backend::HevcBackend;
+
+pub use decoder::Decoder;

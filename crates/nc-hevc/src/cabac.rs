@@ -10,7 +10,7 @@ use nc_common::BitWriter;
 
 /// A context variable: `(pStateIdx << 1) | valMps` (HEVC §9.3.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Context(u8);
+pub struct Context(pub(crate) u8);
 
 impl Context {
     /// Initialise from an 8-bit `initValue` at slice QP `qp` (HEVC §9.3.2.2,
@@ -43,11 +43,11 @@ impl Context {
         -p.log2()
     }
 
-    fn state(self) -> usize {
+    pub(crate) fn state(self) -> usize {
         usize::from(self.0 >> 1)
     }
 
-    fn mps(self) -> bool {
+    pub(crate) fn mps(self) -> bool {
         self.0 & 1 == 1
     }
 }
@@ -216,7 +216,7 @@ const RENORM_SHIFT: [u8; 32] = [
 
 /// Next state after an MPS, indexed by `(pStateIdx << 1) | valMps`.
 #[rustfmt::skip]
-const NEXT_STATE_MPS: [u8; 128] = [
+pub(crate) const NEXT_STATE_MPS: [u8; 128] = [
     2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
     18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
     34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
@@ -229,7 +229,7 @@ const NEXT_STATE_MPS: [u8; 128] = [
 
 /// Next state after an LPS, indexed by `(pStateIdx << 1) | valMps`.
 #[rustfmt::skip]
-const NEXT_STATE_LPS: [u8; 128] = [
+pub(crate) const NEXT_STATE_LPS: [u8; 128] = [
     1, 0, 0, 1, 2, 3, 4, 5, 4, 5, 8, 9, 8, 9, 10, 11,
     12, 13, 14, 15, 16, 17, 18, 19, 18, 19, 22, 23, 22, 23, 24, 25,
     26, 27, 26, 27, 30, 31, 30, 31, 32, 33, 32, 33, 36, 37, 36, 37,
@@ -242,7 +242,7 @@ const NEXT_STATE_LPS: [u8; 128] = [
 
 /// `rangeTabLps[pStateIdx][qRangeIdx]` (HEVC Table 9-46).
 #[rustfmt::skip]
-const RANGE_TAB_LPS: [[u8; 4]; 64] = [
+pub(crate) const RANGE_TAB_LPS: [[u8; 4]; 64] = [
     [128, 176, 208, 240],
     [128, 167, 197, 227],
     [128, 158, 187, 216],
