@@ -97,6 +97,9 @@ pub struct H264Backend {
     base_qp: u8,
     /// QP of the current frame (finer for key frames).
     qp: u8,
+    /// Frame-constant squared-error and SATD weights.
+    rd_lambda: f32,
+    satd_lambda: f32,
     /// Quantisers at the current frame's QP.
     quantizers: MbQuantizers,
     /// State of every coded macroblock of the current picture.
@@ -190,7 +193,7 @@ impl H264Backend {
             (x, y),
             top_right_mb,
             self.quantizers.luma_intra(),
-            self.lambda().sqrt(),
+            self.satd_lambda,
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
         );
         if i4.cost < modes.luma_satd as f32 {
@@ -239,7 +242,7 @@ impl H264Backend {
             (mv, &pred.luma),
             &sub_vectors,
             predict_16x16(nb),
-            self.lambda().sqrt(),
+            self.satd_lambda,
             self.tuning.split_gate_satd,
         );
         if partition == MbPartition::P16x16 {
@@ -291,6 +294,7 @@ impl CodecBackend for H264Backend {
         }
         let qp = config.quantizer as u8;
         let tuning = H264Params::from_overrides(&config.params);
+        let (rd_lambda, satd_lambda) = frame_weights(qp);
         let params = StreamParams::new(config.width, config.height, config.frame_rate);
         let dsp = Dsp::new();
         Ok(Self {
@@ -301,6 +305,8 @@ impl CodecBackend for H264Backend {
             params,
             base_qp: qp,
             qp,
+            rd_lambda,
+            satd_lambda,
             quantizers: MbQuantizers::new(
                 qp,
                 tuning.elimination(),
@@ -346,7 +352,7 @@ impl CodecBackend for H264Backend {
     }
 
     fn lambda(&self) -> f32 {
-        LAMBDA_SCALE * 2f32.powf((f32::from(self.qp) - 12.0) / 3.0)
+        self.rd_lambda
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -392,6 +398,7 @@ impl CodecBackend for H264Backend {
                 .saturating_sub(self.tuning.keyframe_qp_offset.round() as u8),
             FrameType::Inter => self.base_qp,
         };
+        (self.rd_lambda, self.satd_lambda) = frame_weights(self.qp);
         self.quantizers = MbQuantizers::new(
             self.qp,
             self.tuning.elimination(),
@@ -575,6 +582,60 @@ impl H264Params {
             luma_8x8: units(self.eliminate_luma_8x8),
             luma_mb: units(self.eliminate_luma_mb),
             chroma_ac: units(self.eliminate_chroma_ac),
+        }
+    }
+}
+
+/// QP changes only at frame boundaries. Keep the old operation order so
+/// caching removes repeated exponentials and square roots without new weights.
+/// Two legal TRAIN cost points: P -0.39%, GOP300 -0.38% instructions, exact bytes.
+fn frame_weights(qp: u8) -> (f32, f32) {
+    let lambda = LAMBDA_SCALE * 2f32.powf((f32::from(qp) - 12.0) / 3.0);
+    (lambda, lambda.sqrt())
+}
+
+#[cfg(test)]
+mod weight_tests {
+    use super::*;
+    use nc_encoder::{Codec, FrameRate, ParamOverrides};
+
+    #[test]
+    fn frame_cache_retains_old_bits_across_key_inter_transitions_and_clipping() {
+        for qp in 0..=QP_MAX as u8 {
+            for offset in [0.0, 6.0, 12.0] {
+                let mut params = ParamOverrides::default();
+                params.set("h264.keyframe_qp_offset", offset);
+                let config = EncoderConfig {
+                    codec: Codec::H264,
+                    width: 16,
+                    height: 16,
+                    frame_rate: FrameRate { num: 30, den: 1 },
+                    quantizer: u32::from(qp),
+                    intra_period: 300,
+                    block_log2: MB_LOG2,
+                    key_qp_offset: None,
+                    params,
+                };
+                let mut backend = H264Backend::new(&config).unwrap();
+                for (index, frame_type) in [FrameType::Key, FrameType::Inter, FrameType::Key]
+                    .into_iter()
+                    .enumerate()
+                {
+                    backend.begin_frame(&FramePlan {
+                        index: index as u64,
+                        frame_type,
+                        quantizer: u32::from(qp),
+                    });
+                    let expected_qp = if frame_type == FrameType::Key {
+                        qp.saturating_sub(offset as u8)
+                    } else {
+                        qp
+                    };
+                    let expected = LAMBDA_SCALE * 2f32.powf((f32::from(expected_qp) - 12.0) / 3.0);
+                    assert_eq!(backend.lambda().to_bits(), expected.to_bits());
+                    assert_eq!(backend.satd_lambda.to_bits(), expected.sqrt().to_bits());
+                }
+            }
         }
     }
 }

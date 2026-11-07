@@ -32,16 +32,30 @@ Earlier checkpoint history is available in git; this file records current state.
 ## Current work
 
 - H264 cache/deblock and SATD wrapper changes integrated as `eab64ac` and
-  `92ed8b5`; measured host P instructions about 1.77% lower combined, exact
-  streams. ARM tests/lint pass; native release build and paired timing pending.
+  `1f21ecc`; measured host P instructions about 1.77% lower combined, exact
+  streams. Five native pairs show CPU -0.224% bodycam /-1.835% crowd.
+  ARM tests/lint and decoder/reconstruction gates pass. Shared mirror updated.
+  Native evidence: `native-h264-92ed8b5-timing.json`.
   Evidence: `h264-speed-agent/result.json`, `satd-result.json`.
 - CfL search bound/reused distortion landed as `57a58d9`: enabled keyframe
   instructions -42.82%, GOP300 -1.04%; 17 enabled stream cases exact and gated.
 - CDEF local selection + decision lambda .5926 improves full TRAIN aggregate
   BD-rate 1.139% PSNR /0.903% VMAF; 35/36 noise checks pass, one best-point
-  PSNR delta -0.0099dB. Not default. Agent reducing CPU cost and preparing VAL.
-- Motion agent is testing SVT's updated-centre quarter-pel search and relative
-  seed bias. Extra predicted-vector refinement failed full TRAIN; not integrated.
+  PSNR delta -0.0099dB. Not default; VAL running. Sparse SSE optimization
+  preserves output. Integrated source `5154b1c` passes x86/ARM/WASM stream
+  checks including CfL. Native CPU +3.660% bodycam/+3.252% crowd, same QP
+  (rates change), evidence `native-cdef-5154b1c-timing.json`.
+- Motion source `0d7d9d8`: corrected SVT quarter-pel walk/relative seed bias,
+  fixed noise sigma limit 1.0. Full TRAIN -0.559% PSNR/-1.453% VMAF; all six
+  noise clips unchanged. Instructions +4.39%; held-out + fresh M12 curves
+  running. Root tests exact previous-winner reuse to reduce cost.
+- AV1 mode-cost cache `49d1c61` (private) saves 0.22% instructions, exact
+  15 natural/synthetic stream pairs, 34 tests/lint pass; not yet integrated.
+- H264 frame-weight cache (this commit) saves another 0.39% P instructions,
+  20 tests/lint and 15 exact gated pairs pass; native validation pending.
+- Fresh five-natural-clip all-codec/M12/OpenH264 comparison prepared in
+  `reference-refresh/`; chained after the short root motion-cache cost job.
+  TEST excluded. HEVC versus M12 native speed run also in progress.
 - Fresh native reference timings in `reference-speed.json`: bodycam/crowd
   nanocodec AV1 22.018/24.896ms versus SVT M12 9.063/13.088ms; H264
   7.700/12.381ms versus OpenH264 6.742/8.658ms. Five paired 300-frame runs,
