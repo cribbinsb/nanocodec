@@ -24,3 +24,7 @@ av1.transform_rd_uv_max_noise_sigma = 1
 decision.codec_subpel_seed_lambdas = 0.05
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
+
+# Preserve the measured chroma allocation if encoder defaults evolve.
+av1.chroma_delta_q = 0
+av1.chroma_noise_scale = 0

@@ -10,3 +10,7 @@ av1.pre_tx_skip = 1
 av1.pre_tx_skip_energy = 30
 av1.pre_tx_skip_rd = 100
 av1.pre_tx_skip_score = 70
+
+# Preserve the measured chroma allocation if encoder defaults evolve.
+av1.chroma_delta_q = 0
+av1.chroma_noise_scale = 0
