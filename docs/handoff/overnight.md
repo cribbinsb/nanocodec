@@ -96,6 +96,37 @@ speed tests pass, including changed reference/timed/perf outputs, failed
 decoders and actual-rate caps. Existing native run still uses old harness;
 apply the new helper only after its terminal boundary and record protocol.
 
+## Latest execution checkpoint
+
+Broad set extraction is complete32/32, primary28sources plus four1080pairs.
+Immutable first17 and supplemental15 manifests live in broad-evaluation/.
+Root calibration session93717/PID3046745 remains active; session48762 waits its
+exact starttime and completion marker before starting the15 supplement curves.
+Native session75200/PID1155123 runs the certified timing harness8c6c289 after
+completed-point interruption of the old harness (no completed results lost).
+Supplement raw YUV transfer is complete. Native case JSONs record helperSHA.
+Use build-and-extraction.json for subsequent handle updates; never start a
+second native controller while this one is alive. Source binary remains081caa7.
+
+Five new sources have timing evidence so far, with bitrate mismatches explicitly
+excluded from aggregate ratios. Campus60fps AV1fast CPU ratios1.237/1.284/1.381
+at the three nominal rates, actual rates within2% ofSVT; default1.625/1.755/2.054.
+These partial nearby-rate measurements are not matched-quality or full-suite claims.
+
+Integrated scratch9701eaa as2124225: metric inputs now reserve proportional
+4GiB slots from the same four lockfiles/16GiB budget.600-frame display pairs
+need about7GiB and previously spilled to disk despite almost-empty tmpfs.
+Observed I/O pressure full34% and~40MB/s aggregate NVMe traffic accompanied
+blocked calibration/ffmpeg threads.39 scratch/profile/speed tests passed.
+CDEF agent coordinates one four-worker clip-first restart with the scratch fix,
+explicit planned-QP completion and per-point reuse; model/pixels stay identical.
+
+Motion confidence guards remain private: one-pixel NEW protection saves~0.93%
+body/~2.03%crowd instructions but compactV1 BD+1.65%, static+3.69%; not adopted.
+Motion agent now profiles prediction-cache copy removal as an exact speed task.
+HEVC agent pursues row-first staged transforms privately after column-only
+quality cost(+0.747%V1) outweighed its small speed benefit. No native queue.
+
 ## Integrated exact work and reference gap
 
 Accepted default v7 timings (bodycam/crowd ms/frame): H2647.569/11.700,
