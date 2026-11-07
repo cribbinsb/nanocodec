@@ -358,3 +358,33 @@ older running/pending descriptions.
   CfL is separate and not included. After probes, inspect exact-cost.json and
   parity logs, integrate winners into primary, run required host/cross/full
   conformance checks, then commit and measure native wall times.
+
+## Rate-domain repair validation (2026-11-07 ~00:10)
+
+- Old study process has exited (48 COMPLETE,3 WAITING); both continuation
+  waiters are dead. No v1 preset was created. Only active heavy job is
+  session **74551**, cap-fastbd-smoke.py, export/replay validation.
+- `overnight-cap` contains uncommitted harness changes: per-clip full-rate
+  calibration using source cap/headroom and encoder floor; actual overshoot
+  retry; legal-curve cost QPs; retained per-trial curves/cost QPs; reliable
+  overlap guard; metadata-aware fingerprints and trimmed references; capped
+  historical reports; gated official rate probes; actual-cap exclusion before
+  official quality metrics; capped fastbd export/replay with protocol identity;
+  retired-study preset prohibition; round-trip preset float values.
+- **21 Python tests pass.** Real all-decoder/recon checks passed on H264 TRAIN
+  bodycam_bc1, crowd_mot17_09, static_otw_homes432; AV1 and HEVC bodycam_bc1.
+  Bodycam caps710kbps require H264 QPs45/47/49/51 (608/441/326/216kbps),
+  AV1 214/229/241/253 (639/438/298/203), HEVC44/47/49/51 (624/394/285/198).
+- Official sweep smoke uses a disposable Paths.data_root/results DB (no
+  production result edits). It gated/excluded an actual810kbps overshoot,
+  retained five legal points and passed. Session91914 finished0. Cross smoke
+  session90766 finished0. Logs cap-smoke*, cap-official-smoke*.
+- Fastbd first capped default/export run succeeded vs the external anchor;
+  default self-replay currently running. After it passes: commit cap changes
+  and cherry-pick onto primary; update STATUS warning about historical rate
+  domains; start **h264-overnight-20261107-v2** with frozen search binary and
+  new protocol. Remeasure old parameter vectors only as engineering priors.
+- Recreate later VAL/benchmark continuation scripts for v2; old scripts are
+  pinned to retired v1 and must not be restarted. Update bench-exact.py to
+  pass calibrated cost QPs (legacy instruction helper intentionally remains
+  fixed-QP for historical reproduction). No further heavy queue is armed.
