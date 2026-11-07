@@ -151,6 +151,15 @@ impl FrameQuantization {
     }
 }
 
+/// Exact engine prediction stored directly in the reusable luma CU buffer.
+#[derive(Debug, Clone, Copy)]
+struct CachedLuma {
+    block: Block,
+    mv: Mv,
+    filter: nc_dsp::Filter,
+    frame_index: u64,
+}
+
 /// The HEVC backend.
 #[derive(Debug)]
 pub struct HevcBackend {
@@ -160,6 +169,7 @@ pub struct HevcBackend {
     qp: i32,
     /// Picture order count of the current picture (0 at each IDR).
     poc: u32,
+    frame_index: u64,
     scans: Scans,
     /// Context states used for rate estimates during decisions (the slice's
     /// initial states; the real coding pass starts from these too).
@@ -193,6 +203,7 @@ pub struct HevcBackend {
     dsp: Dsp,
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
+    cached_luma: Option<CachedLuma>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
     scratch: RefCell<Scratch>,
@@ -316,6 +327,7 @@ impl CodecBackend for HevcBackend {
             slice: SliceKind::Intra,
             qp,
             poc: 0,
+            frame_index: 0,
             scans: Scans::new(),
             contexts: Contexts::for_slice(SliceKind::Intra, qp),
             items: Vec::new(),
@@ -348,6 +360,7 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
                 vec![0; CTU_SAMPLES / 4],
             ],
+            cached_luma: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
         })
@@ -370,6 +383,28 @@ impl CodecBackend for HevcBackend {
     /// (fast check): −3.0% → −4.9%.
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
         Some(nc_dsp::Filter::HevcLuma)
+    }
+
+    // Exact candidate ranking has already filtered the winning fractional luma.
+    // Keep those pixels in inter_pred; the following CU predicts chroma normally.
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        let area = block.size() * block.size();
+        self.inter_pred[0][..area].copy_from_slice(prediction);
+        self.cached_luma = Some(CachedLuma {
+            block: *block,
+            mv,
+            filter,
+            frame_index: self.frame_index,
+        });
     }
 
     fn lambda(&self) -> f32 {
@@ -426,6 +461,8 @@ impl CodecBackend for HevcBackend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        self.frame_index = plan.index;
+        self.cached_luma = None;
         match plan.frame_type {
             FrameType::Key => {
                 self.slice = SliceKind::Intra;
@@ -485,6 +522,7 @@ impl CodecBackend for HevcBackend {
             }
         }
         self.current = None;
+        self.cached_luma = None;
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -710,6 +748,25 @@ impl HevcBackend {
         }));
     }
 
+    /// Consume only a matching exact luma prediction. The one-reference frame
+    /// contract guarantees its reference pixels stay unchanged until this CU.
+    fn predict_inter_cu(&mut self, block: &Block, mv: Mv, reference: &Picture) {
+        let reuse_luma = self.cached_luma.take().is_some_and(|cached| {
+            cached.block == *block
+                && cached.mv == mv
+                && cached.filter == nc_dsp::Filter::HevcLuma
+                && cached.frame_index == self.frame_index
+        });
+        predict_cu(
+            &self.dsp,
+            block,
+            mv,
+            reference,
+            &mut self.inter_pred,
+            reuse_luma,
+        );
+    }
+
     /// An inter CU predicted with `mv` from `reference`.
     fn encode_inter_cu(
         &mut self,
@@ -723,7 +780,7 @@ impl HevcBackend {
             .current
             .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
             .unwrap_or_else(|| self.predictors(block));
-        predict_cu(&self.dsp, block, mv, reference, &mut self.inter_pred);
+        self.predict_inter_cu(block, mv, reference);
         let mut tus = TransformUnits::default();
         for &(x, y, log2) in self.inter_transform_units(block, source).as_slice() {
             let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
@@ -1074,11 +1131,21 @@ fn mvd_bits(mv: Mv, pred: Mv) -> f32 {
 /// Motion-compensated prediction of all three planes of `block` from
 /// `reference` with `mv`, into `planes` (row-major, one per plane, each at
 /// least the CU's size; reused across CUs).
-fn predict_cu(dsp: &Dsp, block: &Block, mv: Mv, reference: &Picture, planes: &mut [Vec<u8>; 3]) {
+fn predict_cu(
+    dsp: &Dsp,
+    block: &Block,
+    mv: Mv,
+    reference: &Picture,
+    planes: &mut [Vec<u8>; 3],
+    reuse_luma: bool,
+) {
     for (plane, pred) in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
         .into_iter()
         .zip(planes)
     {
+        if plane == PlaneIndex::Y && reuse_luma {
+            continue;
+        }
         let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
         let predict = if plane == PlaneIndex::Y {
             predict_luma
@@ -1359,5 +1426,149 @@ mod mixed_transform_tests {
                 .len(),
             16
         );
+    }
+}
+
+#[cfg(test)]
+mod exact_prediction_cache_tests {
+    use super::{HevcBackend, predict_cu};
+    use nc_common::{Picture, PlaneIndex};
+    use nc_dsp::{Filter, Variance};
+    use nc_encoder::{
+        Block, Codec, CodecBackend, EncoderConfig, FramePlan, FrameRate, FrameType, Mv,
+        ParamOverrides,
+    };
+
+    fn backend() -> HevcBackend {
+        HevcBackend::new(&EncoderConfig {
+            codec: Codec::Hevc,
+            width: 128,
+            height: 128,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 28,
+            intra_period: 300,
+            block_log2: 6,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        })
+        .unwrap()
+    }
+
+    fn reference() -> Picture {
+        let mut picture = Picture::new(128, 128, 0).unwrap();
+        for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
+            let mut view = picture.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for (x, value) in view.row_mut(y).iter_mut().enumerate() {
+                    *value = ((x * 17 + y * 29 + x * y + plane as usize * 43) & 255) as u8;
+                }
+            }
+        }
+        picture
+    }
+
+    #[test]
+    fn matching_cache_preserves_canonical_pixels_and_chroma_at_edges() {
+        let mut backend = backend();
+        let reference = reference();
+        for log2_size in 3..=6 {
+            let n = 1 << log2_size;
+            for (x, y) in [(0, 0), (128 - n, 128 - n)] {
+                let block = Block { x, y, log2_size };
+                for mv in [
+                    Mv::ZERO,
+                    Mv { x: -1, y: 3 },
+                    Mv { x: 3, y: -7 },
+                    Mv { x: 36, y: 2 },
+                ] {
+                    let mut expected = backend.inter_pred.clone();
+                    predict_cu(&backend.dsp, &block, mv, &reference, &mut expected, false);
+                    backend.cache_exact_luma(
+                        &block,
+                        mv,
+                        Filter::HevcLuma,
+                        &expected[0][..n * n],
+                        Variance { sse: 0, sum: 0 },
+                    );
+                    backend.predict_inter_cu(&block, mv, &reference);
+                    for (plane, want) in expected.iter().enumerate() {
+                        let area = (n * n) >> (2 * usize::from(plane != 0));
+                        assert_eq!(&backend.inter_pred[plane][..area], &want[..area]);
+                    }
+                    assert!(backend.cached_luma.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cache_hits_skip_luma_and_misses_restore_canonical_prediction() {
+        let mut backend = backend();
+        let reference = reference();
+        let block = Block {
+            x: 16,
+            y: 16,
+            log2_size: 4,
+        };
+        let mv = Mv { x: -1, y: 3 };
+        let mut expected = backend.inter_pred.clone();
+        predict_cu(&backend.dsp, &block, mv, &reference, &mut expected, false);
+        for miss in 0..6 {
+            backend.cache_exact_luma(
+                &block,
+                mv,
+                Filter::HevcLuma,
+                &[47; 256],
+                Variance { sse: 0, sum: 0 },
+            );
+            let cached = backend.cached_luma.as_mut().unwrap();
+            match miss {
+                0 => {}
+                1 => cached.block.x += 16,
+                2 => cached.block.log2_size += 1,
+                3 => cached.mv.x += 1,
+                4 => cached.filter = Filter::Av1,
+                _ => cached.frame_index += 1,
+            }
+            backend.predict_inter_cu(&block, mv, &reference);
+            assert_eq!(
+                &backend.inter_pred[0][..256],
+                if miss == 0 {
+                    &[47; 256]
+                } else {
+                    &expected[0][..256]
+                }
+            );
+            for (got, want) in backend.inter_pred[1..].iter().zip(&expected[1..]) {
+                assert_eq!(&got[..64], &want[..64]);
+            }
+            assert!(backend.cached_luma.is_none());
+        }
+    }
+
+    #[test]
+    fn every_new_frame_invalidates_matching_cache_even_when_poc_resets() {
+        let mut backend = backend();
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 4,
+        };
+        for (index, frame_type) in [(1, FrameType::Inter), (2, FrameType::Key)] {
+            backend.cache_exact_luma(
+                &block,
+                Mv::ZERO,
+                Filter::HevcLuma,
+                &[47; 256],
+                Variance { sse: 0, sum: 0 },
+            );
+            backend.begin_frame(&FramePlan {
+                index,
+                frame_type,
+                quantizer: 28,
+            });
+            assert!(backend.cached_luma.is_none());
+            assert_eq!(backend.frame_index, index);
+        }
     }
 }
