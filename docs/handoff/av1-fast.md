@@ -1,9 +1,12 @@
 # AV1 fast preset
 
 `presets/av1-fast.toml` preserves the thirteen measured early-residual and
-motion controls and explicitly selects chroma−24/noise scale2. CLI users select
+motion controls, selects chroma−24/noise scale2, and enables gated integer
+probes at .0094. CLI users select
 `--preset av1-fast`; browser Fast selects the same file. Historical
 `candidates/av1-joint-fast` and `av1-pretx-fast` retain chroma0/scale0.
+
+## Historical Fast baseline before gated integer probes
 
 The frozen21 TRAIN experiment uses 150 frames, GOP10s/TL1, fixed legal QPs,
 full-frame VMAF v1 and PSNR-YUV. Natural15 mean BD-rate versus old fast0 is
