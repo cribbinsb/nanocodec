@@ -385,3 +385,41 @@ older running/pending descriptions.
   pinned to retired v1 and must not be restarted. Update bench-exact.py to
   pass calibrated cost QPs (legacy instruction helper intentionally remains
   fixed-QP for historical reproduction). No further heavy queue is armed.
+
+## Capped search and additional exact bound (00:38 UTC)
+
+- v2 baseline complete: **49.3M P instructions** at calibrated cost QPs (a
+  different rate-domain probe from historical62.2M). First8 trials completed;
+  capped trial4: PSNR −8.55%, VMAF-NEG −5.62%, P x0.945, class guard passes.
+  Trial2: −9.16/−6.04%, x0.991. Trial7: −5.09/−2.74%, x0.928, near the class
+  guard boundary. **TRAIN only; no adoption before full VAL.** Four local
+  trial4 neighbours enqueued; marker h264-v2-local-priors.json.
+- **One automatic heavy pipeline armed again:** session **48965**, script
+  post-h264-v2.py/log post-h264-v2.log, waits search PID3719052. It can resume
+  unchanged v2 to100 completed trials (resource guards, max5 resumes), audits
+  all stored curves against caps, runs validate-h264-v2.py, then bench-exact.py.
+  Do not run other heavy jobs until this pipeline ends/fails. The old v1
+  waiters remain dead. No adoption or source integration is automatic.
+- VAL selector uses all feasible completed TRAIN points (avoids losing a
+  feasible point behind an infeasible Pareto dominator). Balanced minimises
+  mean BD within P≤1.005, quality within P≤1.05, fast minimises P while both
+  global BD metrics improve. Duplicates removed. Full VAL JSON requires every
+  non-noise clip and both metrics/class guards; no partial means for adoption.
+- Added sixth isolated exact candidate: **overnight-new-bound**, base136c045,
+  uncommitted/uncompiled. CodecBackend::new_mv_bits_lower_bound defaultsNone;
+  AV1 returns mandatory inter/ref/NEWMV/DRL bits only with near_count≥3.
+  Rank cheap candidates first; if their best cost≤λ·new_scale·lower_bound,
+  refinement cannot win (duplicates already ranked, all other vectors pay
+  NEW plus nonnegative distortion/MV bits). Otherwise reuse cheap ranking
+  and preserve search/new strict tie order. Unit property test spans stacks,
+  adapted CDFs and shortened-NEAR fallback. Not run yet. Patch new-mv-bound.patch.
+- bench-exact.py now uses calibrated cost QPs and includes new-bound last,
+  plus parity with near_count1/2.99 and new_rate_scale0/.5. This is part of the
+  armed pipeline; keep all six candidate sources fixed until it finishes.
+- overnight-cfl also exposes keyframe_step_permille240 [100,500], and key/P
+  rounding offsets48 [16,64], cached per frame. Defaults preserve original
+  scale240/1000=0.24 and rounding48/128. All remain uncompiled/unmeasured.
+  Use PRIMARY capped harness for its eventual quality tests.
+- 6eb7f76 adds missing SVT-AV1 attribution, retaining the exact BSD-3-Clause-
+  Clear notice verified from the pinned Jetson source commit. No encoder
+  change. Source guide's generic BSD wording should be read with that notice.
