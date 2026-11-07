@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~02:05)
+# Status (updated 2026-11-07 ~02:27)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -28,10 +28,10 @@ quality defaults are unchanged. Richer AV1 keyframe intra prediction is
 validated behind an off-by-default parameter; its earlier uncapped quick
 quality screen is provisional and needs a capped rerun. The 100-trial H.264
 TRAIN search v2 has completed100 valid trials on a frozen binary and capped
-QPs. Full VAL is running for fast, balanced and quality selections; seven
-isolated exact-speed probes follow sequentially.
-Provisional TRAIN candidates improve both quality metrics with lower cost;
-none has been adopted.
+QPs. Full VAL confirms natural-clip gains for all three selections (balanced:
+−14.5% PSNR / −12.6% VMAF-NEG), but each fails the predeclared clean-noise
+guard. They remain experimental candidate files; no preset is promoted.
+Seven isolated exact-speed probes are now running.
 TEST remains sealed.
 
 ## Decisions so far

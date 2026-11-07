@@ -550,3 +550,33 @@ older running/pending descriptions.
   ends. Combined suite should then contain29 tests. Native timing script's
   old `_timed` import corrected to the actual `_timed_run` helper; it remains
   prepared, not launched. All seven encoder patches remain unchanged.
+
+### Full VAL complete; no tuning preset promoted (02:27 UTC)
+
+All52 curves measured; all streams passed standard decoders and recon checks.
+Every candidate has complete11-natural-clip comparison; every natural class
+improves on both metrics. However **all three fail the predeclared clean-noise
+nonregression guard**, so none becomes a built-in preset or default:
+
+| Candidate | TRAIN P ratio | Full VAL PSNR BD | Full VAL VMAF-NEG BD | Noise blocker |
+|---|---:|---:|---:|---|
+| balanced51 | 0.87904 | −14.506% | −12.556% | high-noise best-measured PSNR −0.0356dB |
+| quality95 | 1.00857 | −11.955% | −10.991% | peak PSNR/VMAF losses; low-noise400kbps PSNR−0.0418dB |
+| fast52 | 0.85766 | −12.621% | −7.605% | peak losses; high-noise400kbps VMAF−0.4779 |
+
+- Balanced improves every common200/400kbps noise comparison on both metrics;
+  its sole guard failure is the small high-noise peak PSNR loss. This is the
+  **best measured** peak, not a claim about all possible quantizers. Keep the
+  original rejection; do not loosen thresholds after seeing VAL. Any future
+  noise-aware tuning must use TRAIN noise clips and a new frozen protocol,
+  not parameter adjustments selected on VAL. Optional measurement refinement
+  would need the same fixed dense noise grid for baseline and all candidates.
+- Candidate TOMLs retained with explicit failure/provenance comments for
+  review, not registered in CLI PRESETS. JSON h264-v2-val-summary.json contains
+  all class means and each noise comparison; log h264-v2-val-report.log.
+- h264-v2-pareto.png shows all100 trials,48 class-feasible points, actual
+  three-objective front and separate VAL rejection markers. Labels adjusted
+  for readability. Do not confuse natural improvements with full guard pass.
+- Automatic queue is now **bench-exact.py**: calibrated H264 and starting
+  HEVC/AV1 cost QPs, then baseline and seven isolated builds/cost/parity probes.
+  No other heavy job should start until it ends or fails.
