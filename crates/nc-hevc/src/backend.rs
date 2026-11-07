@@ -283,7 +283,9 @@ nc_encoder::param_group! {
             "encoder-only staged16-point row approximation retaining column zero bound",
         fast_forward32: 0.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
-        pre_transform_zero_scale: 1.0, [1.0, 4.0],
+        // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN
+        // PSNR/V1 BD -0.017%/+0.338%, held-out +0.039%/+0.129%.
+        pre_transform_zero_scale: 2.0, [1.0, 4.0],
             "inter residual L1 zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",

@@ -3,6 +3,27 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Adopted pre-transform skip default (2026-11-07)
+
+The default changes only `hevc.pre_transform_zero_scale` from1 to2.
+This empirical inter-residual L1 bound skips more near-zero detail before the
+transform; intra coding is unchanged. Set1 explicitly to recover the exact
+bound. Current-build native timing and the full TRAIN/held-out checks below support
+this default. It is an empirical speed/quality tradeoff, not an exact-zero proof.
+
+Full21 TRAIN (15 natural,6 noise) gives natural mean PSNR/VMAF v1 BD-rate
+-0.01677%/+0.33824% versus scale1. Supported12 held-out VAL gives
++0.03856%/+0.12947%. Positive BD-rate means a quality cost. Current source3de594b native150-frame three-pair timing saves3.5635% bodycam
+and4.1631% crowd CPU (median paired differences); all six pairs improve.
+Timed streams match the standard-decoder certificates, and fresh own-decoder
+outputs match reconstruction. Timing excludes reconstruction-file writes.
+Evidence: external `work/overnight/hevc-packed-prezero-agent/trial2-fulltrain/`
+and `trial2-val/`, plus `trial2-current-native/results.json`.
+
+Unspecified HEVC parameters inherit this default, including ordinary CLI/library
+and browser configurations. `hevc-fast` already explicitly sets2 and is unchanged;
+no frozen candidate or preset values were edited.
+
 ## Optional transform-size control (2026-11-07)
 
 `hevc.max_transform_log2=4` caps TUs at16; default5 retains TU32. The SPS
