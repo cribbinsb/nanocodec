@@ -1,0 +1,52 @@
+# AV1 fast preset
+
+`presets/av1-fast.toml` preserves the thirteen measured early-residual and
+motion controls and explicitly selects chroma−24/noise scale2. CLI users select
+`--preset av1-fast`; browser Fast selects the same file. Historical
+`candidates/av1-joint-fast` and `av1-pretx-fast` retain chroma0/scale0.
+
+The frozen21 TRAIN experiment uses 150 frames, GOP10s/TL1, fixed legal QPs,
+full-frame VMAF v1 and PSNR-YUV. Natural15 mean BD-rate versus old fast0 is
+−8.232% PSNR/−5.979% VMAF; versus old default0 it is−3.617%/−6.645%.
+All five natural classes improve VMAF against the old default. Existing fast
+noise losses remain; adaptive chroma adds no loss on five effective-zero
+noise families, and improves pan-low noise.
+
+Supported 12-clip held-out VAL uses up to 300 frames (two 240-frame and one 250-frame
+sources), the frozen fast QP grids and the same metric protocol. Direct mean
+BD-rate versus the **current adaptive default** is+5.310% PSNR/+3.447% VMAF,
+with all10 natural comparisons reliable. Airport/homes390 VMAF costs are
++11.824%/+14.893%; crowd improves 2.305%. The current default remains the quality
+choice. Direct versus SVT M12 RTC is+14.627% PSNR/−0.606% VMAF overall, with a
+large remaining bodycam gap; this is not suite parity.
+
+Noise is compared against clean references using best quality and fixed rates,
+never BD-rate. Worst fixed VAL losses versus current default are 0.154 dB PSNR
+and 0.365 VMAF points; best high-noise VMAF loses 0.594 points. Both noise curves
+are identical to old fast0, proved with 300-frame stream/reconstruction equality
+and the all-frame source-only sigma audit.
+
+Validation comprises 90 legal TRAIN points and 68 legal VAL points. Fresh points
+pass our independent decoder plus two standard decoders and encoder
+reconstruction; effective-zero noise metrics reuse cached fast0 after sample
+byte/reconstruction proofs. All 20 compact combined-candidate streams and
+reconstructions match the current CLI byte-for-byte. Parameters were frozen
+before VAL; no held-out thresholds were tuned.
+
+Native 720p fixed-QP timing uses the same75adc95 ARM binary for both current
+adaptive default and adaptive fast, three alternating 150-frame pairs, core 3
+fixed 1728 MHz. Bodycam Q241 saves 13.42% CPU (22.397→19.391ms/frame), crowd Q228
+saves 16.67% (19.456→16.213ms/frame). Actual rates are327.889→325.380kbps and
+471.040→468.331kbps. These are same-QP, nearby-rate timings, not matched quality.
+All four native warmup streams and reconstructions match host certificates
+that passed our own and two standard decoders; fresh native own-decoder output
+also matches. All 12 encode-only timed streams match those warmups. No build or
+calibration was needed for timing. Current adaptive chroma alone is CPU-neutral.
+Earlier 360p CBR results use old R2 control and are a separate operating point.
+
+External evidence under `/home/mark/nanocodec-data/work/overnight/cdef-agent/`:
+`fast-adaptive-train21/{summary,completion}.json`,
+`fast-adaptive-val12/report-final.json`,
+`fast-chroma24-train20/current-parity.json`, and
+`adaptive-chroma-native-current/summary.json`, and
+`av1-fast-native-720/native-timing.json`.

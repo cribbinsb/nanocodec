@@ -84,7 +84,7 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
     let text = match codec {
         Codec::H264 => include_str!("../../../presets/candidates/h264-joint-fast.toml"),
         Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
-        Codec::Av1 => include_str!("../../../presets/candidates/av1-joint-fast.toml"),
+        Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
     };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -316,5 +316,31 @@ impl BrowserEncoder {
             return Err(js_error("Decoded frame dimensions differ from the source"));
         }
         Ok(pixels::psnr(&self.source, decoded))
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+    use nc_av1::Av1Backend;
+    use nc_encoder::CodecBackend;
+
+    #[test]
+    fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
+        let fast = preset(Codec::Av1, true).unwrap();
+        for (name, expected) in [
+            ("av1.chroma_delta_q", -24.0),
+            ("av1.chroma_noise_scale", 2.0),
+            ("av1.transform_rd_skip", 2.0),
+            ("av1.pre_tx_skip", 1.0),
+        ] {
+            let spec = Av1Backend::PARAM_SPECS
+                .iter()
+                .flat_map(|specs| specs.iter())
+                .find(|s| s.name == name)
+                .unwrap();
+            assert_eq!(fast.value(spec), expected);
+        }
+        assert!(preset(Codec::Av1, false).unwrap().is_empty());
     }
 }

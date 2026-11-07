@@ -46,7 +46,7 @@ are needed: each worker has its own ordinary WASM memory.
   qindex). Lower values usually preserve more detail at a larger bitrate.
   QP numbers are not comparable between codecs. Lower QP generally means more data.
 - **Fast:** uses the checked-in `candidates/h264-joint-fast`, `hevc-fast`, or
-  `candidates/av1-joint-fast` preset. These are explicit speed/quality tradeoffs.
+  `av1-fast` preset. These are explicit speed/quality tradeoffs.
 - **Other live changes:** codec, quantizer, preset, GOP, resolution and fps changes
   restart both pipelines on a keyframe and
   clears statistics/download buffers. Video files continue from their current

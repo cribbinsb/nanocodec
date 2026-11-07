@@ -10,6 +10,10 @@ nanocodec encode --codec av1 --input input.yuv --width 640 --height 480 \
   --output video.ivf --recon encoder.yuv
 ```
 
+Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
+browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
+the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).
+
 Enable single-pass realtime bitrate control instead of fixed quantization:
 
 ```sh

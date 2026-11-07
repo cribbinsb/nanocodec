@@ -1,0 +1,28 @@
+# AV1 speed/quality tradeoff: early residual rejection and adaptive chroma.
+# Frozen 21-clip TRAIN, 15 natural clips versus historical fast0: PSNR/VMAF-v1 BD
+# -8.232%/-5.979%; versus olddefault0: -3.617%/-6.645%.
+# Supported 12-clip held-out VAL 10 natural clips versus CURRENT adaptive default:
+# PSNR/VMAF-v1 BD +5.310%/+3.447%. Airport/homes390 VMAF costs
+# +11.824%/+14.893%; crowd improves 2.305%. All 10 comparisons reliable.
+# Inherited fast noise: worst fixed VAL loss 0.154 dB PSNR/0.365 V1 points;
+# best high-noise V1 loses 0.594 points. No BD-rate is used on noise.
+# This is not superior to current default; use it when its CPU saving matters.
+# Native 720p fixed-QP three paired 150f runs: CPU -13.42% bodycam/-16.67%
+# crowd versus current adaptive default, rates -0.77%/-0.58%; not matched-quality.
+# Evidence: external cdef-agent/fast-adaptive-{train21,val12}/summary.json
+# and fast-adaptive-val12/report-final.json. Historical candidates stay0/0.
+av1.pre_tx_luma_dominant = 1
+av1.pre_tx_skip = 1
+av1.pre_tx_skip_energy = 30
+av1.pre_tx_skip_rd = 100
+av1.pre_tx_skip_score = 70
+av1.residual_rd_max_mv = 8
+av1.transform_rd_gain_scale = 1.25
+av1.transform_rd_skip = 2
+av1.transform_rd_skip_chroma = 1
+av1.transform_rd_uv_max_noise_sigma = 1
+decision.codec_subpel_seed_lambdas = 0.05
+decision.subpel_walk = 2
+decision.subpel_walk_max_noise_sigma = 1
+av1.chroma_delta_q = -24
+av1.chroma_noise_scale = 2

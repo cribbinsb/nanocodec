@@ -43,6 +43,17 @@ families retain old output; current native360p CBR cost is effectively neutral.
 Historical fast candidate presets retain their measured0/0 chroma settings.
 See `docs/handoff/av1.md` for scope, gates, reuse and remaining reference gaps.
 
+## AV1 fast preset
+
+`--preset av1-fast` and the browser Fast option combine the measured early
+residual controls with adaptive chroma−24/scale2. Supported12 VAL costs
++5.31% PSNR/+3.45% VMAF-v1 BD-rate versus the current adaptive default;
+airport and homes390 have larger quality costs. Three paired150f720p native
+runs save13.42% bodycam/16.67% crowd CPU versus current default at the same QPs
+(rates within1%; not matched quality). Noise losses from the old fast
+policy remain. This is an optional speed/quality tradeoff. Historical candidates
+retain0/0 chroma. Details: `docs/handoff/av1-fast.md`.
+
 ## Overnight continuation
 
 Broad quality evaluation is complete on28 independent sources, with four paired

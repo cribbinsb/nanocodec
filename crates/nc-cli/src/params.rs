@@ -19,6 +19,7 @@ use nc_hevc::HevcBackend;
 /// Built-in presets: name and parameter-file text.
 const PRESETS: &[(&str, &str)] = &[
     ("default", include_str!("../../../presets/default.toml")),
+    ("av1-fast", include_str!("../../../presets/av1-fast.toml")),
     ("hevc-fast", include_str!("../../../presets/hevc-fast.toml")),
     (
         "h264-balanced",
@@ -136,5 +137,32 @@ mod tests {
                 .is_empty()
         );
         assert!(overrides_from_args(&args(&["--preset", "nope"])).is_err());
+    }
+    #[test]
+    fn av1_fast_preserves_frozen_controls_and_accepts_chroma_override() {
+        let mut expected = ParamOverrides::default();
+        apply_file_text(
+            &mut expected,
+            include_str!("../../../presets/candidates/av1-joint-fast.toml"),
+            "historical AV1 fast",
+        )
+        .unwrap();
+        expected.set("av1.chroma_delta_q", -24.0);
+        expected.set("av1.chroma_noise_scale", 2.0);
+        assert_eq!(
+            overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
+            expected
+        );
+        expected.set("av1.chroma_delta_q", -12.0);
+        assert_eq!(
+            overrides_from_args(&args(&[
+                "--preset",
+                "av1-fast",
+                "--param",
+                "av1.chroma_delta_q=-12"
+            ]))
+            .unwrap(),
+            expected
+        );
     }
 }
