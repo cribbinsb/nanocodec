@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~01:35)
+# Status (updated 2026-11-07 ~02:05)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -27,8 +27,9 @@ Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
 quality defaults are unchanged. Richer AV1 keyframe intra prediction is
 validated behind an off-by-default parameter; its earlier uncapped quick
 quality screen is provisional and needs a capped rerun. The 100-trial H.264
-TRAIN search v2 has completed70 trials on a frozen binary and capped QPs.
-A sequential full VAL and seven isolated exact-speed probes are armed.
+TRAIN search v2 has completed100 valid trials on a frozen binary and capped
+QPs. Full VAL is running for fast, balanced and quality selections; seven
+isolated exact-speed probes follow sequentially.
 Provisional TRAIN candidates improve both quality metrics with lower cost;
 none has been adopted.
 TEST remains sealed.

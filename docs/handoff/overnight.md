@@ -507,3 +507,18 @@ older running/pending descriptions.
   work was started while the host search remains active.
 - summarise-exact.py prepared for read-only result tables (cost fields are
   already millions of instructions). No isolated costs exist yet.
+
+### TRAIN complete; full VAL active (02:05 UTC)
+
+- **100 COMPLETE / 2 FAIL / no RUNNING** after the automatic two-trial resume.
+  Final audit passed every retained curve's completeness and actual cap.
+- VAL selection fixed from TRAIN: balanced51, **quality95** (−9.478% PSNR,
+  −7.228% VMAF-NEG, P×1.00857), fast52. Full class means in
+  h264-v2-validation-selection.json. Quality95 supersedes earlier quality2.
+- post-h264-v2.py PID4130581 now owns validate-h264-v2.py PID134700;
+  sweep PID134840. Baseline plus three candidates, seven VAL clips including
+  two noise clips, full length,8workers,300-frame GOP. Log h264-v2-val-sweep.log.
+  These are unadopted candidate files in primary's presets/candidates/.
+- Seven exact probes follow automatically. Do not rebuild the frozen search
+  binary or start another heavy job while this queue runs. Full validation
+  and natural/noise guards must be inspected before promoting any preset.
