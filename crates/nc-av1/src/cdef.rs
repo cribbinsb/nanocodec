@@ -481,40 +481,35 @@ pub fn picture_variance(luma: &PlaneView<'_>) -> u32 {
     let mut count = 0;
     for top in (0..luma.height()).step_by(64) {
         for left in (0..luma.width()).step_by(64) {
-            let mut means = [0_u64; 64];
-            let mut squares = [0_u64; 64];
-            for by in 0..8 {
-                for bx in 0..8 {
-                    let index = by * 8 + bx;
-                    for dy in (0..8).step_by(2) {
-                        let row = luma.row((top + by * 8 + dy).min(luma.height() - 1));
-                        for dx in 0..8 {
-                            let value = u64::from(row[(left + bx * 8 + dx).min(luma.width() - 1)]);
-                            means[index] += value;
-                            squares[index] += value * value;
+            let mut mean = 0_u64;
+            let mut square_sum = 0_u64;
+            for quadrant in 0..4 {
+                let qx = left + (quadrant % 2) * 32;
+                let qy = top + (quadrant / 2) * 32;
+                let mut sum = 0_u64;
+                for dy in (0..32).step_by(2) {
+                    let row = luma.row((qy + dy).min(luma.height() - 1));
+                    if qx + 32 <= luma.width() {
+                        for &value in &row[qx..qx + 32] {
+                            let value = u64::from(value);
+                            sum += value;
+                            square_sum += value * value;
+                        }
+                    } else {
+                        for dx in 0..32 {
+                            let value = u64::from(row[(qx + dx).min(luma.width() - 1)]);
+                            sum += value;
+                            square_sum += value * value;
                         }
                     }
-                    means[index] <<= 3;
-                    squares[index] <<= 11;
                 }
+                // 8x8 Q8 means are sum<<3; 16x16 averaging is exact.
+                // The 32x32 truncation leaves floor(quadrant_sum/2).
+                mean += sum >> 1;
             }
-            for side in [8, 4, 2] {
-                for y in 0..side / 2 {
-                    for x in 0..side / 2 {
-                        let indices = [
-                            y * 2 * side + x * 2,
-                            y * 2 * side + x * 2 + 1,
-                            (y * 2 + 1) * side + x * 2,
-                            (y * 2 + 1) * side + x * 2 + 1,
-                        ];
-                        means[y * side / 2 + x] =
-                            indices.iter().map(|&i| means[i]).sum::<u64>() >> 2;
-                        squares[y * side / 2 + x] =
-                            indices.iter().map(|&i| squares[i]).sum::<u64>() >> 2;
-                    }
-                }
-            }
-            total += (squares[0] - means[0] * means[0]) >> 16;
+            mean >>= 2;
+            // All three Q16 square-mean averages are exact: sum<<11 /64.
+            total += ((square_sum << 5) - mean * mean) >> 16;
             count += 1;
         }
     }
@@ -526,6 +521,73 @@ mod tests {
     use super::*;
     use crate::modeinfo::ModeInfo;
     use nc_common::BitWriter;
+
+    fn hierarchical_variance_oracle(luma: &PlaneView<'_>) -> u32 {
+        let mut total = 0_u64;
+        let mut count = 0;
+        for top in (0..luma.height()).step_by(64) {
+            for left in (0..luma.width()).step_by(64) {
+                let mut means = [0_u64; 64];
+                let mut squares = [0_u64; 64];
+                for by in 0..8 {
+                    for bx in 0..8 {
+                        let index = by * 8 + bx;
+                        for dy in (0..8).step_by(2) {
+                            let row = luma.row((top + by * 8 + dy).min(luma.height() - 1));
+                            for dx in 0..8 {
+                                let value =
+                                    u64::from(row[(left + bx * 8 + dx).min(luma.width() - 1)]);
+                                means[index] += value;
+                                squares[index] += value * value;
+                            }
+                        }
+                        means[index] <<= 3;
+                        squares[index] <<= 11;
+                    }
+                }
+                for side in [8, 4, 2] {
+                    for y in 0..side / 2 {
+                        for x in 0..side / 2 {
+                            let indices = [
+                                y * 2 * side + x * 2,
+                                y * 2 * side + x * 2 + 1,
+                                (y * 2 + 1) * side + x * 2,
+                                (y * 2 + 1) * side + x * 2 + 1,
+                            ];
+                            means[y * side / 2 + x] =
+                                indices.iter().map(|&i| means[i]).sum::<u64>() >> 2;
+                            squares[y * side / 2 + x] =
+                                indices.iter().map(|&i| squares[i]).sum::<u64>() >> 2;
+                        }
+                    }
+                }
+                total += (squares[0] - means[0] * means[0]) >> 16;
+                count += 1;
+            }
+        }
+        (total / count) as u32
+    }
+
+    #[test]
+    fn quadrant_variance_equals_fixed_point_hierarchy() {
+        for (width, height) in [(8, 8), (64, 64), (72, 72), (200, 120), (128, 192)] {
+            for seed in 0..8_u32 {
+                let mut state = seed + 1;
+                let pixels: Vec<u8> = (0..width * height)
+                    .map(|_| {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        ((state >> 24) % (32 + seed * 31).min(256)) as u8
+                    })
+                    .collect();
+                let view = PlaneView::new(&pixels, width, width, height).unwrap();
+                assert_eq!(
+                    picture_variance(&view),
+                    hierarchical_variance_oracle(&view),
+                    "{width}x{height}, seed{seed}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn reference_variance_scale_and_classification_boundary() {
