@@ -1,5 +1,34 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Overnight update 2026-11-07 04:49 UTC
+
+Read docs/handoff/overnight.md first for active jobs and frozen identities.
+Accepted77ed9b7 reduces AV1 legal-QP host P instructions5.80% beyond earlier
+speed work. Cumulative native ARM speed versus starting2e1d875 is−4.66% CPU
+on bodycam/−8.28% crowd (5 alternating runs,300frames, same stream bytes).
+Native numbers measure77ed9b7 before the subsequent optional feature code.
+
+Optional CfL and quantizer controls landed0b7dee7. CfL remains off by default;
+keyframe_step_permille240 and both rounding_q7 values48 preserve old output.
+Host/ARM tests, host/ARM/WASM lint, default all-codec byte parity, full decoder
+CI, checkasm and17 enabled cases pass; enabled bytes match across all3 ISAs.
+An inspected correlated case actually selects CfL throughout both keyframes.
+Disabled host GOP300 overhead0.125%; enabled full slope-search cost+2.14%
+at GOP300/+9.8% at GOP60, so key cost matters when selecting settings.
+
+Frozen100-trial AV1 study av1-noise-20261107-v1 now uses15 natural and6
+clean-reference noise TRAIN clips. Do not change measurement code or rebuild
+its binary. No VAL selection or default promotion yet; TEST stays sealed.
+
+An uncompiled per-SB CDEF prototype is isolated in worktrees/overnight-cdef:
+optional two luma strengths(off/model), modeled chroma shared, local sampled
+SSE, and deferred frozen entropy intervals with literal placeholders chosen
+post-reconstruction. It has only format/parse checks, not unit/build evidence.
+Wait for the active study to end before heavy validation. Prototype manifest
+and patch: work/overnight/cdef-prototype*. Its unit cases are written but not
+run; syntax placement was checked against pinned libaom read_cdef.
+
+
 Last updated 2026-11-06 late (round 6 in progress), on top of `10b177a`.
 
 ## Where things are

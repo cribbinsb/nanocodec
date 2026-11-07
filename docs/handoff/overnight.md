@@ -198,6 +198,28 @@ in a new isolated worktree; do not build/benchmark it concurrently. Main
 mirror will include current0b7dee7 and these notes. Current quality defaults
 remain unchanged, including CfL off and optional presets unpromoted.
 
+### Light CDEF preparation while anchor runs (04:49 UTC)
+
+AV1 study44601/PID750005 remains the sole heavy job; eight natural TRAIN
+clips calibrated so far, valid capped QPs logged. Baseline anchor scoring is
+ongoing. No protocol/source/binary changes to that running study.
+
+New own worktree overnight-cdef, branchsame, base0b7dee7. Uncommitted385LOC
+prototype: SymbolWriter optionally freezes CDF intervals (adapting CDFs now,
+coding ranges once at finish), late literal slots at normative read_cdef
+position(after skip_txfm), and optional luma off/model choice per64x64 from
+sampled post-reconstruction SSE; UV modeled strength shared. Frame header
+signals2 strengths only when parameter active and modeled luma nonzero.
+Parameter av1.cdef_per_superblock defaults0. Pinned libaom decoder syntax
+checked; engine filter_frame-before-end_frame ordering checked. Unit cases
+for deferred/adaptive byte equivalence, late bits, exact header fields,
+local-vs-global filter outputs, edges and all-skipped units are written but
+NOT RUN. Only rustfmt/parse/diff checks pass. Source is NOT validated/landed.
+Patch+source identity savedcdef-prototype.patch/cdef-prototype-manifest.json.
+Do not compile it concurrently with active TRAIN search. Future concerns:
+strict lint, default disabled overhead, exhaustive normative conformance and
+cross-ISA parity, mode costs/quality, and fresh TRAIN/held-out gates.
+
 ## Validated so far
 
 - Cherry-picked `av1-round6-wip` (`d0dd165`) onto `2e1d875`, as `e23eaa5`.
