@@ -881,3 +881,33 @@ Cfl resumes AV1 static fractional finalist selection from completed pilot on
 cores6,8; motion investigates a separate AV1 speed opportunity from profiling
 on10,12. Cdef reviews cadence interaction/atomic-trim readiness without heavy
 measurement. All own private worktrees; no duplicate broad sweep authorized.
+
+### AV1 candidate triage and broad-runner repair
+
+Cfl selected static-gate sample5 (.668697707, whole-MV bound2) for three-clip
+4QP paired V1/PSNR curves, using frozen0f55106 binary741a454. Existing native
+one-pair savings:6.78%static/5.15%crowd. Single-QP crowdloss .1574dB/.003408
+MS-SSIM, body .0153dB/.000193: better quality knee than slightlyfastersample4.
+These are provisional, notBD/nativefinalvalidation. Reuses six certified streams
+and three matching baselineV1points;18new encodes needed. Old purepreTX70
+baselines differ from explicitjoint70 and must not be reused.
+
+Motion investigates exact AV1 regular-filter zero outer taps: taps0/7 arezero
+in everyphase; privatecandidate trims generic6tap support and ARMverticalwork.
+Existing checkasm and two targeted TRAIN parity/cost screens precede native.
+Jetson left free for candidate validation, no broad CPU batch restarted.
+
+Cdef closes fixed70/50 cadence as a joint-fast candidate: hostinstructions
+-1.573%body/-2.026%crowd do not warrant full curves given existingpointquality
+losses. Matched-quality interpolation diagnostics approxbody+4.90%PSNR/+1.13%V1
+andcrowd+1.25%/+1.22% rate cost are NOTBD-rate results. Optionalcadenceparameter
+remains available for futurejointsearch; no newVAL ornative measurement.
+
+Root fixed dormant external `broad-evaluation/native.py`: quiet-process preflight
+used `active` for process scanning, overwriting its selected encoder objects.
+Renamed to `active_processes`; syntax and an isolated execution of the actual
+preflight AST verify selected encoders survive. No timing results regenerated;
+future runner sync to Jetson must include this repair.
+
+Atomictrim d4e4a3b independentlyreviewed ready after retainedV1workersdrain.
+Do not mix old cachewriters with atomicpublish workers or mutate frozen evaluator.
