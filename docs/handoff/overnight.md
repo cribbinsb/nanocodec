@@ -6,64 +6,56 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 03:10 UTC
+## Current state at 2026-11-07 04:10 UTC
 
-- User requests continuous autonomous optimization; no questions/final stop.
-  Main accepted encoder source still through91e3f57; harness cap fix7014bb6.
-  Quality defaults unchanged. TEST remains sealed; never encode/select on it.
-- **H264 v2 complete:**100 completed trials,2 rate-domain failures. All source
-  caps/completeness audited. Full VAL52 curves (baseline +3 candidates ×13
-  clips), all conformance passes. Natural11-clip BD improves for all; balanced
-  −14.51% PSNR/−12.56% VMAF-NEG with TRAIN P×0.879. **All fail the predeclared
-  noise guard**, so no built-in/default promotion. Experimental TOMLs and
-  complete failure notes committed023eb9a; data in h264-v2-val-summary.json.
-- **Original seven exact probes finished**, exact-cost.json. At legal cost
-  QPs, stats+partition-bound combination P−2.30%HEVC/−2.33%AV1; all default,
-  subpel/intra-small/intra-large parity passed. Original NEWMV bound AV1−0.55%
-  and all extended parity passed. Zero-cost/zero-transform shortcuts bring
-  negligible gain; residual-slice SSE makes AV1+0.97% slower. Do not land them.
-- **Fused residual/SSE follow-up finished:** overnight-residual-fused,
-  host scalar/AVX2 checkasm267200 cases, default/subpel byte parity passed.
-  AV1 P−0.968%, key−1.793%; other codecs effectively unchanged. Results
-  fused-cost.json. Still requires cross ISA checks/full CI/native timing.
-- **DC-only inverse follow-up finished:** overnight-dc-inverse,35 library
-  tests passed including full scalar inverse vs constant-add across all sizes,
-  clipping/extreme coefficients and supported ISAs. AV1 P−2.267%, key−1.454%.
-  Default/subpel/rich-intra/chroma±extreme parity passed. dc-inverse-cost.json.
-- **Tighter NEWMV bound finished:** overnight-new-bound-tight, joint/sign
-  minimum + original rate bound, adapted-CDF property tests and all parity
-  settings pass. AV1 P−0.633%; increment over simpler bound small, may prefer
-  simpler code. new-bound-tight-cost.json. No encoder patch landed yet.
-- **ONE active heavy job:** session19592, bench-followup.py rd-stats,
-  log rd-stats-probe.log. New overnight-rd-stats computes SSE only for coded
-  near-static inter luma. PlaneResidual uses Option<ResidualDistortion> to
-  make unused statistics absent; same RD eligibility/decisions. Source only
-  formatted so far when launched; unit/build/cost/byte parity underway.
-  Other queues/post-followups.py/post-h264-v2.py ended; no armed future job.
-- All prototype source patches/manifests and runners under work/overnight/.
-  Original frozen target overnight-search must remain unchanged as baseline.
-  No concurrent heavy job while rd-stats runs; wait at host load>24 before
-  starting another. Brief other-project Go tests raised load; next runner
-  waited correctly. Native timing remains on quiet Jetson only.
-- Deferred validated Python fixes:02ea691 on overnight-front (feasibility
-  before dominance;23 tests),5a05622+5fd80dd on overnight-speed-gate (gate every
-  speed stream/recon outside timing, actual payload cap, safe preset paths;
-  28 tests and tiny all-codec real smoke). Land after active queue ends;
-  combined Python suite should have29 tests. v2 protocol must not be resumed
-  after changing tune.py; retain old frozen study evidence.
-- Next: finish RD-stats comparison, choose leanest measured improvements;
-  combine only winners, same-path baseline/candidate cost check, full host/
-  AArch64/WASM checks + conformance, commit/CAS mirror; native free-speed wall
-  comparison before optional quality changes; then CfL/AV1 joint iterations.
-  CfL prototype remains uncompiled/default-off, includes key scale/rounding
-  knobs. Future tuning must include TRAIN noise constraints, not VAL fitting.
-- Jetson idle at last check, core3 min=max1.728GHz, NumPy1.26.4 and decoders
-  ready. native-wall.py prepared with recon preflight, hash/cap checks,
-  quiet-start requirement, metadata and explicit binary/source overrides;
-  _timed_run import fixed. Must copy anew after accepted source builds.
-
-Earlier entries below are chronological history; later updates supersede
-older running/pending descriptions.
+- Continuous autonomous optimization remains active. Quality defaults unchanged;
+  TEST sealed. Main mirror last023eb9a; primary branch now includes Python
+  fixes ab27e1d/fda4bd3/53a19c9 plus TRAIN-noise guards (f8529da original).
+- H264 v2 complete:100 complete/2 failed, all source caps audited. Full VAL
+  natural gains remain strong, but all three preselected candidates fail the
+  predeclared noise guard. No promotion. See h264-v2-val-summary.json.
+- Combined exact-speed winner candidates are frozen in overnight-integrated
+  (diff13d94780) and overnight-integrated-bound (diffab0bc8d4). Both combine
+  planner statistics reuse, partition cost bounds, AV1 DC-only inverse and
+  omission of unused RD statistics. Bound variant adds the simpler NEWMV
+  lower bound; tighter bound, fused DSP and early-RD variants rejected for
+  complexity without sufficient incremental benefit.
+- combined-cost.json uses the SAME executable/scratch paths for all probes.
+  Baseline repeat is exactly identical: H26449.3264M, HEVC95.7828M,
+  AV1 92.1150M instructions/P. Bound candidate: H26449.3264M (unchanged),
+  HEVC93.5747M (−2.31%), AV1 86.4111M (−6.19%); AV1 key−3.84%.
+  Plain candidate AV1 86.7750M. All streams byte identical; no quality change.
+- Both variants pass workspace tests. Bound passes full host/AArch64/WASM
+  lint, checkasm, extended default/override parity, full standard-decoder CI,
+  plus full SIMD128 WASM CLI smoke:9 codec/QP cases,18 streams, native bytes
+  equal WASM and encoder reconstruction equal standard decoders.
+  Evidence combined-checks.json, wasm-codec-smoke.json.
+- ONE active heavy job: Jetson native-resume.py, host session57233/log
+  native-resume.log, remote work/overnight-native/. All three native builds,
+  candidate workspace tests, NEON clippy/checkasm pass. Initial timing failed
+  before measurements because old ffmpeg rejects -fps_mode; external timing
+  script now translates to equivalent -vsync0. Strict error checking and
+  both standard decoders/reconstruction remain enabled. Rust sources frozen.
+- Native policy fixed before timing: select bound only if AV1 CPU geomean
+  improves≥0.2%, neither clip regresses>0.5%, wall geomean≤1.0; else plain.
+  Then compare original2e1d875 vs selected across all3 codecs, same owned
+  executable path, core3,5 alternating runs,300frames, actual cap enforced.
+  Copy native-checks.json/native-bound-comparison.json/native-free-final.json
+  and logs back before landing. If plain selected, run its full host CI too.
+- Python harness: feasibility BEFORE Pareto dominance; gate every warmup,
+  timing/perf output outside timed regions; ignore overcap speed QPs. New
+  opt-in --noise-guard adds all6 TRAIN noise clean references, best measured
+  and baseline-covered fixed200/400kbps quality guards; no noise BD-rate.
+  Clean references/report logic fingerprinted.32 Python tests pass.
+  Do not resume completed v2 under changed protocol.
+- Next: finish native selection/timing; commit selected frozen source, cherry
+  to primary, update docs and CAS mirror clean main. Then integrate/build
+  off-by-default CfL/quantizer-knob prototype from overnight-cfl; conformance,
+  default exact parity, cross ISA, and capped TRAIN screens before joint search
+  with noise guards. No VAL-driven parameter tweaking. Never touch TEST.
+- No additional heavy job until native runner ends. All experiment manifests,
+  patches, rejected results and runners remain work/overnight/. Frozen search
+  binary targets/overnight-search/release/nanocodec must never be rebuilt.
 
 ## Validated so far
 
