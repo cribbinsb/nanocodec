@@ -7,7 +7,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import metrics, fingerprint, report, tune
+from nceval import metrics, fingerprint, report, tune, metric_scratch
 from nceval.clips import Clip, ClipSet
 from nceval.config import Paths
 from nceval.framestats import FrameInfo
@@ -48,7 +48,7 @@ def test_v1_cli_uses_display_10bit_and_original_encode_cambi_hints(tmp_path):
     with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name), \
          patch.object(metrics.subprocess, 'run', side_effect=run), \
          patch.object(metrics, 'check_disk'), \
-         patch.object(metrics.shutil, 'disk_usage', return_value=SimpleNamespace(free=1 << 40)):
+         patch.object(metric_scratch.shutil, 'disk_usage', return_value=SimpleNamespace(free=1 << 40)):
 
         result = metrics.vmaf_v1(reference, distorted, YuvFormat(1280, 720), paths)
     assert result.summary == {'vmaf_v1': 90.5}
@@ -175,11 +175,11 @@ def test_v1_display_buffers_respect_free_space_floor_before_subprocess(tmp_path)
     ref.write_bytes(bytes(fmt.frame_size))
     dist.write_bytes(ref.read_bytes())
     with patch.object(metrics, 'check_disk'), \
-         patch.object(metrics.shutil, 'disk_usage', return_value=SimpleNamespace(free=metrics.MIN_FREE_BYTES+1)), \
+         patch.object(metric_scratch.shutil, 'disk_usage', return_value=SimpleNamespace(free=metric_scratch.MIN_FREE_BYTES+1)), \
          patch.object(metrics.subprocess, 'run') as run:
         try:
             metrics.vmaf_v1(ref, dist, fmt, paths)
-        except metrics.DiskBudgetExceeded:
+        except metric_scratch.DiskBudgetExceeded:
             pass
         else:
             assert False, 'display conversion must not consume reserved free space'

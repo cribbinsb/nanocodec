@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import hashlib
-import shutil
 import re
 import subprocess
 import tempfile
@@ -30,8 +29,9 @@ from pathlib import Path
 import numpy as np
 
 from .config import Paths, find_tool
-from .diskguard import check_disk, DiskBudgetExceeded, MIN_FREE_BYTES
+from .diskguard import check_disk
 from .yuv import YuvFormat, open_frames
+from .metric_scratch import metric_directory
 
 # Bump when a metric's definition or invocation changes: results measured
 # with an older revision become stale (see nceval.fingerprint).
@@ -185,10 +185,7 @@ def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
     if sizes[0] != sizes[1] or sizes[0] == 0 or sizes[0] % frame_bytes:
         raise ValueError("VMAF inputs must contain equal nonempty complete raw frames")
     required = (sizes[0] // frame_bytes) * width * height * 3 * 2
-    if shutil.disk_usage(paths.work).free - required < MIN_FREE_BYTES:
-        raise DiskBudgetExceeded(f"VMAF display copies need {required} bytes while retaining the free-space floor")
-    with tempfile.TemporaryDirectory(prefix="nc-vmaf-v1-", dir=paths.work) as tmp:
-        root = Path(tmp)
+    with metric_directory(paths.work, required) as root:
         converted = []
         for name, source in [("reference", reference), ("distorted", distorted)]:
             dest = root / (name + ".yuv")
