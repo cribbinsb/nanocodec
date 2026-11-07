@@ -29,7 +29,7 @@ widths. Native40DSP tests and encoder certificates pass; CPU−.469% bodycam,
 crowd neutral. The initial unguarded kernel regressed and remains rejected.
 See [dsp.md](dsp.md) and `sao-neon16/wide/`.
 
-Current two-clip native reference comparison is complete: default CPU/SVT
+The two-clip AV1 comparison before the variance kernel is complete: default CPU/SVT
 1.2983×body/1.4459×crowd, current fast1.1254×/1.2070×, rates within4.47%.
 Three balanced150frame rounds, all timed hashes certified, two standard
 reference decoders pass. Nearby-rate, not matched-quality or broad parity.
@@ -40,8 +40,10 @@ Integer reconstructed-reference candidate is integrated OPTIONAL/OFF through
 natural PSNR/V1 BD−1.2261%/−1.6524%, all class means improve; small per-clip and
 noise tradeoffs remain. Native CPU+.978%body/+3.154%crowd/+4.096%static;
 all stream/reconstruction/own checks exact.27encoder+10CLI tests and host/ARM/
-WASM strict checks pass. Held-out67points prepared but unlaunched. Motion
-investigates one TRAIN-only minimum seed-variance threshold to reduce probe cost.
+WASM strict checks pass. Held-out67points prepared but unlaunched. Integrated1176c9b adds `decision.codec_fullpel_probe_min_lambdas`, default0,
+so existing unrestricted probes and disabled defaults remain unchanged.
+Integrated28encoder tests and strict host/ARM/WASM lint pass. Motion evaluates
+one TRAIN-only minimum seed-variance threshold to reduce probe cost.
 
 Rate-cost multiplier4 is rejected globally: body CPU+1.073% with V1BD+2.497%;
 crowd/static save1.869%/1.201% CPU, too weak to justify the global tradeoff.
@@ -51,11 +53,21 @@ ordinary variance accounts for8.62%static CPU. Adopted `b241a80` uses exact
 −3.110%static in three paired150f runs, all nine pairs faster and bytes identical.
 Native41DSP tests pass; host34tests and strict host/ARM/WASM checks pass.
 See [dsp.md](dsp.md), evidence `ordinary-variance-dotprod/`.
-Cdef is preparing current HEVCdefault/fast vs SVT with this new frozen binary,
-reusing cached QP estimates and exact reference inputs. No new ratio yet.
+Current HEVC reference comparison on this new binary is complete: Default
+CPU/SVT1.2684×body/1.2789×crowd; Fast1.2061×/1.2209×, rates within6.61%.
+All4HEVC warmups pass ffmpeg/HM/own/recon;18timed hashes match. Nearby-rate,
+not matched-quality or broad parity. See [hevc.md](hevc.md), evidence
+`cdef-agent/hevc-current-svt-native/`. Jetson passed directly to motion's
+same-binary baseline/unrestricted/.0094 probe timing; cdef reviews HEVC hotspots.
 Motion's single .0094 seed-variance gate pilot is TRAIN-only: the saved oracle
 predicts90.155% of omitted RD gain retained while skipping56.022% probe area.
 That is a work estimate, not measured encoder speed or compression.
+The three150f gated quality pilots pass own/two-standard/reconstruction checks.
+Matched-rate PSNR/V1 deltas versus adopted adaptive default: body+.0930dB/
++1.7466points, crowd+.0417/+.8088, static+.0222/+.2290 (interpolation without
+extrapolation, not BD-rate). Nine short host instruction profiles completed;
+native cost with adopted variance kernel remains the acceptance measurement.
+Evidence `work/av1-post-demo-speed/recon-integer-gated/screen.json`.
 Host experiments remain capped; coordinate exclusive Jetson use.
 
 Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point

@@ -3,6 +3,27 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Current nearby-rate CPU comparison (2026-11-07)
+
+Frozen native `94c3975` includes adopted prezero2, guarded SAO and exact
+whole-pel dot-product variance. Three balanced 150-frame rounds on Jetson
+core3 at 1.728 GHz compare HEVC Default/Fast with SVT M12 RTC:
+
+| TRAIN clip | Default kbps / ms per frame | Fast kbps / ms per frame | SVT kbps / ms per frame | Paired CPU ratio Default / Fast |
+| --- | --- | --- | --- | --- |
+| bodycamBC1 | 346.613 / 21.982 | 346.779 / 20.974 | 325.305 / 17.337 | 1.2684 / 1.2061 |
+| crowd09 | 428.200 / 17.301 | 429.314 / 16.516 | 450.901 / 13.528 | 1.2789 / 1.2209 |
+
+HEVC Q48/Q47 and SVT Q58/Q56 were chosen from cached rates; no corrective
+QP sweep was needed. Rates differ by at most6.61%. This is nearby-rate CPU,
+not matched-quality or broad-suite parity, and not an isolated measurement of
+the latest kernel's HEVC saving. No quality metrics were recomputed.
+All four HEVC warmups pass ffmpeg/HM/own against encoder reconstruction;
+SVT matches prior two-standard-decoder certificates and all18 timed hashes
+match. Evidence `work/overnight/cdef-agent/hevc-current-svt-native/`
+(`manifest.json`, `results.json`, `summary.json`); candidate SHA256
+`0723af511d47932df398d39c24192ecdf050fd8d5815294906103ef2cbb169af`.
+
 ## Adopted pre-transform skip default (2026-11-07)
 
 The default changes only `hevc.pre_transform_zero_scale` from1 to2.
