@@ -60,14 +60,19 @@ Earlier checkpoint history is available in git; this file records current state.
   integrated into coordinator branch; host P instructions cumulatively
   -9.33% bodycam/-5.87% crowd versus original profile, including DC/cache.
   Natural/synthetic streams remain exact and decoder-gated. Integrated
-  host/ARM DSP+HEVC tests and ARM workspace lint pass; native timing pending.
+  host/ARM DSP+HEVC tests and ARM workspace lint pass. Five native pairs
+  versus a19eb1c: bodycam25.0505→24.2464ms (-3.21%), crowd26.5621→25.8837ms
+  (-2.55%), identical streams/gates; native-hevc-bound-timing.json.
 - Separate NEON narrow32 candidate saves native CPU0.800% bodycam/0.784%
   crowd versus `a19eb1c`, five paired300f, exact streams/gates. Not yet
   combined with bounded transform path. Evidence: native-hevc-narrow-timing.json.
 - Tunable AV1 pre-transform skip controls integrated as optional/default-off
   `8102952`; agent explores energy/score/RD thresholds. HEVC column threshold
   scaling is separately optional/private. At scale2, host P instructions
-  -13.33% bodycam/-7.39% crowd versus exact-bound baseline; quality pending.
+  -13.33% bodycam/-7.39% crowd versus exact-bound baseline, but natural PSNR
+  BD+13.20%/+10.59% and VMAF+5.67%/+3.37%. Scale1.25 is a milder tradeoff:
+  instructions-5.00%/-1.08%, PSNR+2.01%/+1.19%, VMAF-.28%/-.74%.
+  Evidence: hevc-speed-agent/scale-screen/tradeoffs.json.
   User explicitly requests approximate heuristics and eventual joint search:
   optimize measured speed/PSNR/VMAF tradeoffs, not only exact equivalence.
 - Fresh descriptive five-natural-clip150f comparison complete, all clips
@@ -82,9 +87,28 @@ Earlier checkpoint history is available in git; this file records current state.
   Five paired300f runs, pinned core, standard decoder gates. Neither speed
   target is met. Actual ARM cycle profile: bodycam forward32 16.61%, SAO
   statistics10.77%, subpixel variance64+32 11.82%. Native subpixel dot-product
-  prototype is in isolated overnight-subpel-neon; validation running.
+  prototype6999dcf is in isolated overnight-subpel-neon. ARM tests/lint and
+  262200 checkasm pass; native bodycam HEVC CPU-5.91% versus a19eb1c,
+  five exact gated pairs; crowd/AV1 timing still running.
 - Root RD stage-model variants failed short screens; no code promoted.
-  No broad search or automatic tuning continuation is armed.
+- Tunable SAO sampling integrated (`0969f8a`, `a41ca14`), default rowstep1.
+  Rowstep2 host GOP instructions-3.26%; four-TRAIN natural PSNR BD+.087%/
+  +.393%, VMAF-.013%/-.017%, small explicit noise tradeoffs. Full21TRAIN
+  running under sao-train/. Kernel implementation preserves the earlier
+  sampling output:15 gated pairs, scalar/SIMD edge tests, x86/ARM/WASM lint.
+- Adaptive/cached/strong CDEF controls integrated `d660d76`, defaults retained.
+  Full21TRAIN strong operating point: -2.249% PSNR/-1.408% VMAF versus
+  original baseline, every natural class improves; all six noise curves
+  exactly match earlier local CDEF, retaining its one tiny TRAIN loss.
+  Host cost+.290%; supported VAL running on frozen95a1104. Enabled combined
+  host/WASM/ARM integration checks pending. Not default-promoted.
+- Joint AV1 and HEVC32-trial studies are now active, four workers each,
+  all21TRAIN and no TEST. Framework49bf89c adds bounded/categorical domains
+  and explicit noise-report mode; original strict guards remain available.
+  AV1 frozen8102952: motion-agent/joint-search-run.json. HEVC frozenfbc92ef:
+  hevc-speed-agent/joint-study/run.json. Both record binary/domain/seed hashes
+  and pause new measurement jobs at host load24. Agents supervise live jobs.
+  These replace neither the retired study nor its frozen binaries.
 
 ## Stopped tuning study
 
@@ -108,5 +132,5 @@ new protocol, never extrapolation or weaker quality guards.
 Finish native bound/subpixel measurements, integrate measured winners, and
 refresh the clean shared mirror. Agents own tunable AV1 pre-TX, HEVC bound
 scaling, and cheaper/noise-adaptive CDEF. Initial TRAIN screens establish
-ranges for a joint speed/quality search; retain all tradeoff measurements.
+ranges for the active joint speed/quality searches; retain all tradeoff measurements.
 Use held-out VAL for selected configurations and keep TEST sealed.
