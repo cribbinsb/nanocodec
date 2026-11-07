@@ -483,3 +483,27 @@ older running/pending descriptions.
   Full conformance matrices still cover larger sizes and edges before landing.
   Script syntax checked; queued execution has not begun. Candidate manifests
   and capped cost quantizers are unchanged.
+
+### Late search audit and native preparation (01:55 UTC)
+
+- 91 COMPLETE / 2 FAIL / 7 RUNNING. Failed trials84/88 both lack four legal
+  bodycam_bc1 rate points (rounding divisor≈2), with no decoder failure.
+  First100 attempts therefore need two replacement completions; waiter
+  handles this automatically using the identical command/protocol.
+- Last full audit (87 completed): all15 TRAIN clips present, ≥4 retained
+  legal points each; frozen search binary SHA matches its recorded manifest.
+- Current TRAIN selectors: fast52 (PSNR−7.756%, VMAF−1.395%, P×0.85766),
+  balanced51 (−9.370/−4.824%, P×0.87904), quality2
+  (−9.164/−6.043%, P×0.99065). Provisional; no VAL selection result yet.
+- All seven exact candidate worktrees pass cargo fmt --all --check without
+  edits and still match their source manifests. CfL prototype also passes
+  formatting/parsing; none has been compiled/tested yet.
+- Host native-wall.py now preflights both binaries with recon matching outside
+  timing, asserts every timed stream matches those exact bytes and legal
+  payload rate, raises QP if required before timing, records architecture,
+  kernel/governor/min/max frequencies and requires initial load<0.5. It must
+  be copied again after syncing/building final accepted free-speed sources.
+  Jetson currently idle; core3 min=max1728000kHz, schedutil. No heavy remote
+  work was started while the host search remains active.
+- summarise-exact.py prepared for read-only result tables (cost fields are
+  already millions of instructions). No isolated costs exist yet.
