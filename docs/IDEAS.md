@@ -17,6 +17,11 @@ on every codec the change touches.
 6. **Dead zone and coefficient shaving for H.264 and AV1.**
    - Evidence: the HEVC finding (954ad5e). openh264's dead-zone tables may drop texture the same way.
 7. **Joint parameter search for every codec**, with the new protocol (≥12 TRAIN clips, 150 frames, PSNR + VMAF-NEG, ≤3% per-class guard, deterministic instruction cost). Presets fast/default/better are points on the front.
+   - H.264 v2 improves natural full-VAL quality, but all three selections fail
+     the clean-reference noise guard. A future study must include TRAIN noise
+     constraints (best measured quality and common fixed-rate quality on both
+     metrics), rather than selecting parameters against VAL failures. Do not
+     use BD-rate on noise clips.
 8. **Re-tune after each structural change:** parameters interact. For example, hevc-better p69 was tuned before the dead-zone change.
 9. **Beat SVT on camera content**, once at parity:
    - a background long-term reference for static scenes;
