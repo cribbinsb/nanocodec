@@ -8,9 +8,10 @@ Method:
   - wall time and user+sys CPU time (os.wait4 rusage) per run; medians kept;
   - if perf is usable, one extra run per encoder under `perf stat` for
     instruction and cycle counts (kept separate so perf never skews timing).
-  - every warm-up, timed and perf stream passes the standard decoder gate
-    outside timing; nanocodec's warm-up also verifies its reconstruction,
-    and timed streams must match those verified bytes;
+  - each warm-up passes the standard decoder gate outside timing; our
+    encoder also verifies its reconstruction. Every timed and perf stream
+    must hash-match that encoder's verified warm-up, including reference
+    encoders, avoiding repeated decoding of identical bytes;
   - actual payload rates must stay below the clip's source-rate ceiling.
 
 Each encoder is timed at the quantiser whose bitrate (from the sweep results)
@@ -114,19 +115,19 @@ def measure(encoders: list[EncoderAdapter], clip: Clip, structure: CodingStructu
             enc = adapters[name]
             out = outputs[name]
             check_disk(paths.work)
-            # Decoded YUVs belong on the bounded data disk, not the RAM disk
-            # used for tiny timed bitstreams. All validation is untimed.
-            with tempfile.TemporaryDirectory(prefix="speed-decode-", dir=paths.work) as tmp:
-                gate = check_stream(out, enc.codec, YuvFormat(clip.width, clip.height),
-                                    frames, Path(tmp), paths, recon)
-                if not gate.passed:
-                    raise RuntimeError(f"{name}: speed conformance failed: {gate.reason}")
-            if enc.verify_recon():
-                digest = hashlib.sha256(out.read_bytes()).hexdigest()
-                if recon is not None:
-                    verified_hashes[name] = digest
-                elif verified_hashes.get(name) != digest:
-                    raise RuntimeError(f"{name}: timed stream differs from verified reconstruction")
+            digest = hashlib.sha256(out.read_bytes()).hexdigest()
+            if name not in verified_hashes or recon is not None:
+                # Decode each encoder's warm-up once, including references.
+                # Timed streams carry the same conformance certificate only
+                # when their complete bytes match this verified stream.
+                with tempfile.TemporaryDirectory(prefix="speed-decode-", dir=paths.work) as tmp:
+                    gate = check_stream(out, enc.codec, YuvFormat(clip.width, clip.height),
+                                        frames, Path(tmp), paths, recon)
+                    if not gate.passed:
+                        raise RuntimeError(f"{name}: speed conformance failed: {gate.reason}")
+                verified_hashes[name] = digest
+            elif verified_hashes[name] != digest:
+                raise RuntimeError(f"{name}: timed stream differs from decoder-verified warmup")
             kbps = payload_bytes(out, enc.codec, frames) * 8 / 1000 / (frames / clip.fps)
             if not clip.allows_kbps(kbps):
                 raise ValueError(f"{name}: speed stream {kbps:.0f} kbps exceeds "

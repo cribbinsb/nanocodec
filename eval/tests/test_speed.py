@@ -33,18 +33,21 @@ class Adapter(EncoderAdapter):
 
 
 def setup_measurement(tmp_path, monkeypatch, *, corrupt=False, failed=False, perf=False,
-                      cap=1000):
+                      cap=1000, corrupt_perf=False):
     paths = Paths(tmp_path, tmp_path / 'anchors', tmp_path / 'bin')
     clip = Clip(name='pattern', yuv=tmp_path / 'in.yuv', width=16, height=8,
                 fps=30, frames=4, source_kbps=cap, content_class='static', split='train')
     commands, gates = [], []
+    seen = set()
 
     def run(command):
         commands.append(command)
         out = Path(command[command.index('--output') + 1])
         data = b'valid-stream' * 20
-        if corrupt and '--recon' not in command:
+        name = command[command.index('--name') + 1]
+        if corrupt and name in seen:
             data += b'changed'
+        seen.add(name)
         out.write_bytes(data)
         if '--recon' in command:
             Path(command[command.index('--recon') + 1]).write_bytes(b'reconstruction')
@@ -60,6 +63,9 @@ def setup_measurement(tmp_path, monkeypatch, *, corrupt=False, failed=False, per
 
     def counters(command):
         run(command)
+        if corrupt_perf:
+            output = Path(command[command.index('--output') + 1])
+            output.write_bytes(output.read_bytes() + b'corrupt-perf-output')
         # The encoder can run even when perf reports no usable counters.
         return None, None
 
@@ -79,7 +85,8 @@ def test_all_speed_streams_are_gated_and_only_warmup_writes_recon(tmp_path, monk
     result = speed.measure(encoders, clip, CodingStructure(300),
                            {e.name: (40, 100) for e in encoders}, 4, 3, 5, paths)
     expected = 2 * (speed.WARMUP_RUNS + speed.MIN_TIMED_RUNS + int(perf))
-    assert len(commands) == len(gates) == expected
+    assert len(commands) == expected
+    assert len(gates) == len(encoders)
     assert sum('--recon' in command for command in commands) == speed.WARMUP_RUNS
     assert sum(gates) == speed.WARMUP_RUNS
     assert all(r.ms_per_frame == 125 and r.cpu_ms_per_frame == 62.5 for r in result)
@@ -88,7 +95,7 @@ def test_all_speed_streams_are_gated_and_only_warmup_writes_recon(tmp_path, monk
 
 
 @pytest.mark.parametrize('mode,error', [('failed', 'conformance failed'),
-                                        ('corrupt', 'differs from verified reconstruction'),
+                                        ('corrupt', 'differs from decoder-verified warmup'),
                                         ('cap', 'exceeds source cap')])
 def test_bad_speed_samples_cannot_be_reported(tmp_path, monkeypatch, mode, error):
     paths, clip, _, _ = setup_measurement(tmp_path, monkeypatch, failed=mode == 'failed',
@@ -108,3 +115,24 @@ def test_speed_quantizer_selection_ignores_historical_over_cap_points(tmp_path, 
     db.swept_points = lambda *args: [(20, 600)]
     with pytest.raises(LookupError, match='no legal sweep results'):
         speed.choose_quantizers(db, [encoder], 'ip10s-tl1', clip, 'x86_64', 600)
+
+
+@pytest.mark.parametrize('perf', [False, True])
+def test_reference_timed_bytes_must_match_decoder_verified_warmup(tmp_path, monkeypatch, perf):
+    paths, clip, _, gates = setup_measurement(tmp_path, monkeypatch, corrupt=True, perf=perf)
+    with pytest.raises(RuntimeError, match='differs from decoder-verified warmup'):
+        speed.measure([Adapter('reference', False)], clip, CodingStructure(300),
+                      {'reference': (40, 100)}, 4, 3, 5, paths)
+    assert gates == [False]
+    assert list(paths.work.iterdir()) == []
+
+
+@pytest.mark.parametrize('recon', [False, True])
+def test_perf_output_is_certified_even_without_counters(tmp_path, monkeypatch, recon):
+    paths, clip, _, gates = setup_measurement(tmp_path, monkeypatch, perf=True,
+                                             corrupt_perf=True)
+    with pytest.raises(RuntimeError, match='differs from decoder-verified warmup'):
+        speed.measure([Adapter('encoder', recon)], clip, CodingStructure(300),
+                      {'encoder': (40, 100)}, 4, 3, 5, paths)
+    assert gates == [recon]
+    assert list(paths.work.iterdir()) == []

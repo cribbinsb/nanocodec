@@ -73,18 +73,28 @@ the existing harness schema. Frozen tools/anchors/versions.env was added before
 encoding after a startup dependency check. No pixels or selection changed.
 Root calibration session93717/PID3046745 is live with two workers, class-roundrobin
 order; first bodycam,lowlight,crowd checkpoints completed. Root owns Jetson:
-native session31783/PID1152352 timings live, native build081caa7 SHA
+native resumed session43419/PID1153255 timings live, native build081caa7 SHA
 4ddbadb089a9398a5276393d18fb35de89f99794c45ddb4f3c60e05fc1fcc679.
-Raw first17 transfer complete. Next invocation should upload local native.py
-(wait for quiet once per exclusive batch, not for its own load to decay per case),
-sync new calibration JSONs and resume per-target checkpoints; never overlap jobs.
+Raw first17 transfer complete. Local native.py with once-per-batch quiet waiting is uploaded; previous runner
+was stopped asleep between completed cases and resumed without losing results.
+Sync new calibration JSONs and resume per-target checkpoints; never overlap jobs.
 First bodycam10fps/~80kbps CPU ratios vsSVT: HEVC1.484,AV1default1.571,
 AV1fast1.292; rates within3%,five rounds/gates. This is one operating point.
 Evidence: broad-evaluation/native-first/,speed-summary.json. report-speed.py
 keeps bitrate and resolution strata separate, weights sources equally and
 excludes>10%rate mismatches from aggregates. All broad results still partial.
-CDEF agent finalizes28source selection; it will extract remaining sources and
-run broad quality after existing recovery VAL. Root retains CPU work.
+Final28source/32variant selection is frozen,13sourcegroups,10–60fps. CDEF agent
+is extracting final manifest (reusing first17 hashes), then full32 quality on its
+slot. Root retains CPU work. Recovery VAL complete: vsdefault+2.318%PSNR/
++0.165%V1; body V1+7.752%, so remains experimental. Noise V1 best/fixed all
+improve; only noise PSNR loss is0.0048dB at low200kbps.
+
+Shared speed harness now decodes each warm-up once and certifies every timed
+and perf output by its full stream hash, including reference encoders. This
+avoids repeated decoding of identical outputs outside the timed region. Ten
+speed tests pass, including changed reference/timed/perf outputs, failed
+decoders and actual-rate caps. Existing native run still uses old harness;
+apply the new helper only after its terminal boundary and record protocol.
 
 ## Integrated exact work and reference gap
 
