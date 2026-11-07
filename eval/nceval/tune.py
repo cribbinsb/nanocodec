@@ -24,6 +24,9 @@ noise deltas and strict no-loss status but does not constrain them; these
 exploratory Pareto candidates must not be presented as strict guard passes.
 --search-space FILE selects bounded numeric or categorical domains without
 changing registered encoder limits; domain contents are part of study identity.
+--extend-noise-range appends gated coarser noise QPs when needed to reach the
+scaled200 kbps report point, stopping at the codec maximum rather than
+extrapolating. The original grid remains intact; this protocol flag is recorded.
 
 Held-out discipline (Mark, 2026-11-06), strictly:
 
@@ -249,10 +252,33 @@ def calibrate_quantizers(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     return chosen
 
 
+def noise_report_floor(clip: ClipRef) -> float:
+    return min(NOISE_REPORT_KBPS_720P30) * nominal_targets(clip)[0] / REFERENCE_TARGETS_KBPS[0]
+
+
+def noise_range_status(curve: Curve, clip: ClipRef, codec: Codec) -> str:
+    """Distinguish a sampled-range gap from an observed maximum-QP floor."""
+    if not curve.kbps:
+        return "unmeasured"
+    target = noise_report_floor(clip)
+    if min(curve.kbps) <= target <= max(curve.kbps):
+        return "covered"
+    if min(curve.kbps) > target:
+        return ("max_qp_floor" if quantizer_bounds(codec)[1] in curve.quantizers
+                else "insufficient_coarse_samples")
+    return "insufficient_fine_samples"
+
+
 def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   overrides: dict[str, float], work: Path,
-                  quantizers: list[int] | None = None) -> Curve:
-    """Score four legal points; move overshooting QPs up instead of scoring them."""
+                  quantizers: list[int] | None = None,
+                  extend_noise_range: bool = False) -> Curve:
+    """Score legal points; optionally extend noise coverage without extrapolation.
+
+    Keep every original QP and append only coarser points, so existing point
+    positions/cost probes are unchanged. At most four fixed-step extensions
+    reach the codec maximum; overshooting rates still receive no quality score.
+    """
     check_disk(work)
     metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
     reference = metric_clip.yuv if frames == clip.frames else trimmed_reference(metric_clip, frames)
@@ -261,14 +287,24 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                 calibrate_quantizers(binary, codec, clip, frames, overrides, work))
     seen = set()
     max_q = quantizer_bounds(codec)[1]
-    while todo or len(curve.kbps) < MIN_POINTS:
+    target_floor = noise_report_floor(clip) if extend_noise_range and clip.clean_reference else None
+    extension_step = max(1, (max_q - max(todo, default=max_q) + 3) // 4)
+
+    def needs_extension():
+        return (target_floor is not None and bool(curve.kbps)
+                and min(curve.kbps) > target_floor and max(seen) < max_q)
+
+    while todo or len(curve.kbps) < MIN_POINTS or needs_extension():
         if not todo:
-            if not curve.quantizers:
-                break
-            missing = [q for q in range(min(curve.quantizers), max_q + 1) if q not in seen]
-            if not missing:
-                break
-            todo.append(missing[0])
+            if len(curve.kbps) >= MIN_POINTS and needs_extension():
+                todo.append(min(max_q, max(seen) + extension_step))
+            else:
+                if not curve.quantizers:
+                    break
+                missing = [q for q in range(min(curve.quantizers), max_q + 1) if q not in seen]
+                if not missing:
+                    break
+                todo.append(missing[0])
         q = todo.pop(0)
         if q in seen:
             continue
@@ -358,11 +394,13 @@ class Evaluation:
 
 def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              work: Path, quantizers: dict[str, list[int]] | None = None,
-             clips: list[ClipRef] | None = None) -> Evaluation:
+             clips: list[ClipRef] | None = None,
+             extend_noise_range: bool = False) -> Evaluation:
     work.mkdir(parents=True, exist_ok=True)
     try:
         curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work,
-                                       quantizers.get(c.name) if quantizers else None)
+                                       quantizers.get(c.name) if quantizers else None,
+                                       extend_noise_range=extend_noise_range)
                   for c in (clips if clips is not None else proxy_clips())}
         cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
         cost = instruction_cost(binary, codec, overrides, work, cost_qs)
@@ -562,6 +600,7 @@ def search(args: argparse.Namespace) -> None:
         raise SystemExit("--cost-gop must be zero (P) or a positive integer")
     strict_noise_guard = getattr(args, "noise_guard", False)
     include_noise = strict_noise_guard or getattr(args, "noise_report", False)
+    extend_noise_range = getattr(args, "extend_noise_range", False)
     clips = proxy_clips(True) if include_noise else proxy_clips()
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     # A path is not a build identity: rebuilding it must never reuse an old
@@ -580,6 +619,7 @@ def search(args: argparse.Namespace) -> None:
         "include_noise": include_noise,
         "search_space": domains,
         "cost_gop_period": cost_gop,
+        "extend_noise_range": extend_noise_range,
         "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
         "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
                              for c in clips if c.clean_reference},
@@ -591,7 +631,7 @@ def search(args: argparse.Namespace) -> None:
                              "use a new --study name")
     else:
         base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor",
-                        clips=clips)
+                        clips=clips, extend_noise_range=extend_noise_range)
         data = {"curves": {k: v.__dict__ for k, v in base.curves.items()},
                 "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
                 "key_instructions": base.key_instructions,
@@ -620,6 +660,7 @@ def search(args: argparse.Namespace) -> None:
     study.set_user_attr("noise_report", include_noise)
     study.set_user_attr("search_space", domains)
     study.set_user_attr("cost_gop_period", cost_gop)
+    study.set_user_attr("extend_noise_range", extend_noise_range)
     if len(study.trials) == 0 and all(domain_contains(domains[n], specs[n][0]) for n in names):
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
@@ -627,8 +668,13 @@ def search(args: argparse.Namespace) -> None:
         overrides = suggest_parameters(trial, domains)
         result = evaluate(binary, codec, overrides,
                           TUNING_DIR / "work" / f"{study_name}-{trial.number}",
-                          {name: c.quantizers for name, c in anchor.items()}, clips=clips)
+                          {name: c.quantizers for name, c in anchor.items()}, clips=clips,
+                          extend_noise_range=extend_noise_range)
         trial.set_user_attr("curves", {name: c.__dict__ for name, c in result.curves.items()})
+        if include_noise:
+            trial.set_user_attr("noise_range_status", {
+                c.name: noise_range_status(result.curves[c.name], c, codec)
+                for c in clips if c.clean_reference})
         trial.set_user_attr("cost_quantizers", {
             name: result.curves[name].quantizers[2] for name in COST_CLIPS})
         bd_p = bd_by_clip(result.curves, natural_anchor, "psnr")
@@ -708,7 +754,7 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
             print(f"       strict noise no-loss {status}; worst PSNR {-minima[0]:+.6f} dB, "
                   f"VMAF-NEG {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
         if details:
-            for key in ("instruction_cost", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+            for key in ("instruction_cost", "noise_range_status", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
                 if key in t.user_attrs:
                     print(f"       {key}: {json.dumps(t.user_attrs[key], sort_keys=True)}")
 
@@ -735,7 +781,7 @@ def write_presets(args: argparse.Namespace) -> None:
                           cpu_objective_label(study.user_attrs.get("cost_gop_period", 0)) + " x"), trial.values,
                          ("%", "%", ""))) + ".",
                  "# Validate on VAL (nceval sweep --split val) before adopting."]
-        for key in ("constraint", "instruction_cost", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+        for key in ("constraint", "instruction_cost", "noise_range_status", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
             if key in trial.user_attrs:
                 lines.append(f"# {key}: {json.dumps(trial.user_attrs[key], sort_keys=True)}")
         if "noise_no_loss_passed" in trial.user_attrs:
@@ -799,6 +845,8 @@ def main() -> None:
                    help="CPU objective: 0 keeps historical P instructions; positive period includes amortized key cost")
     s.add_argument("--noise-guard", action="store_true",
                    help="include all TRAIN noise clips with clean-reference no-loss guards")
+    s.add_argument("--extend-noise-range", action="store_true",
+                   help="append gated coarser noise points toward scaled200kbps, stopping at codec max QP")
     s.add_argument("--noise-report", action="store_true",
                    help="measure all TRAIN clean-reference noise deltas without constraining them")
     s.add_argument("--search-space", help="JSON domains for exactly --params: {low,high,log?} or {choices:[...]}")

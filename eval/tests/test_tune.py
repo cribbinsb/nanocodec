@@ -215,6 +215,65 @@ class TuningGuards(unittest.TestCase):
                     study.tell(trial, [0, 0, 1])
             self.assertEqual(seen, set(range(16)))
 
+    def _mock_noise_measurement(self, codec, qs, rates, extend):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clip = tune.ClipRef("noise", root / "noisy", 1280, 720, 30, 30,
+                                "synthetic_noise", 2000, clean_reference=root / "clean")
+            seen = []
+
+            def run(command):
+                seen.append(int(command[command.index("--qp") + 1]))
+
+            def size(stream, *_):
+                q = int(stream.stem.rsplit("_q", 1)[1])
+                return rates[q] * 125  # 30 frames / 30 fps = one second.
+
+            with patch.object(tune, "check_disk"), patch.object(tune, "run", side_effect=run), \
+                 patch.object(tune, "verify_stream") as gate, \
+                 patch.object(tune, "payload_bytes", side_effect=size), \
+                 patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as metric, \
+                 patch.object(tune, "vmaf_neg", return_value=80):
+                curve = tune.measure_curve(Path("/binary"), codec, clip, 30, {}, root, qs,
+                                           extend_noise_range=extend)
+            return curve, clip, seen, gate.call_count, metric.call_count
+
+    def test_noise_extension_preserves_original_points_and_cost_index(self):
+        for codec, qs, extra in [(tune.Codec.H264, [20, 30, 40, 44], [46, 48]),
+                                 (tune.Codec.AV1, [160, 180, 200, 220], [229, 238])]:
+            with self.subTest(codec=codec):
+                rates = dict(zip(qs + extra, [600, 400, 300, 220, 210, 190]))
+                curve, clip, seen, gated, scored = self._mock_noise_measurement(codec, qs, rates, True)
+                self.assertEqual(seen, qs + extra)
+                self.assertEqual(curve.quantizers[:4], qs)
+                self.assertEqual(curve.quantizers[2], qs[2])
+                self.assertEqual((gated, scored), (6, 6))
+                self.assertEqual(tune.noise_range_status(curve, clip, codec), "covered")
+
+    def test_noise_extension_stops_at_true_maximum_qp_floor(self):
+        qs, extra = [20, 30, 40, 44], [46, 48, 50, 51]
+        rates = dict(zip(qs + extra, [600, 400, 300, 220, 215, 210, 208, 205]))
+        curve, clip, seen, gated, scored = self._mock_noise_measurement(tune.Codec.H264, qs, rates, True)
+        self.assertEqual(seen, qs + extra)
+        self.assertEqual((gated, scored), (8, 8))
+        self.assertEqual(tune.noise_range_status(curve, clip, tune.Codec.H264), "max_qp_floor")
+        anchor = tune.Curve([100, 200, 400, 800], [35, 37, 36, 34], [60, 70, 65, 55])
+        with self.assertRaisesRegex(ValueError, "noise.*cover 200"):
+            tune.noise_deltas({"noise": curve}, {"noise": anchor}, [clip], "psnr")
+
+    def test_noise_extension_is_explicit_and_never_scores_overshooting_points(self):
+        qs = [20, 30, 40, 44]
+        rates = dict(zip(qs + [46, 47], [600, 400, 300, 220, 1100, 190]))
+        short, clip, seen, _, _ = self._mock_noise_measurement(tune.Codec.H264, qs, rates, False)
+        self.assertEqual(seen, qs)
+        self.assertEqual(tune.noise_range_status(short, clip, tune.Codec.H264), "insufficient_coarse_samples")
+        curve, _, seen, gated, scored = self._mock_noise_measurement(tune.Codec.H264, qs, rates, True)
+        self.assertEqual(seen, qs + [46, 47])
+        self.assertEqual(gated, 6)  # Even rejected rate probes must decode/reconstruct.
+        self.assertEqual(scored, 5)
+        self.assertNotIn(46, curve.quantizers)
+        self.assertTrue(all(rate <= clip.max_test_kbps for rate in curve.kbps))
+
     def test_noise_metrics_receive_clean_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -316,6 +375,10 @@ class TuningGuards(unittest.TestCase):
                     tune.search(args)
                 args.noise_report = False
                 args.cost_gop = 300
+                with self.assertRaisesRegex(SystemExit, "new --study"):
+                    tune.search(args)
+                args.cost_gop = 0
+                args.extend_noise_range = True
                 with self.assertRaisesRegex(SystemExit, "new --study"):
                     tune.search(args)
                 self.assertEqual(evaluate.call_count, 1)
