@@ -35,11 +35,23 @@ decoder measurements. Native source geometry is720-height with variable width,
 not uniformly1280x720. Quantization/header share one cached effective offset;
 58units and host/ARM/WASM strict checks pass.
 
-Held-out12 VAL is running with the frozen−24/scale2 policy, no retuning:
-56 fresh natural points and11 effective-zero noise reuses. First airport curve
-trades PSNR BD+3.2893% for V1−2.7967%; do not infer universal improvement from
-TRAIN. All completed fresh points pass standard/own/reconstruction gates.
-Defaults remain chroma_delta_q0/noise_scale0 until the full result is reviewed.
+Held-out12 VAL completed with the frozen−24/scale2 policy and no retuning:
+56 fresh natural points passed own/libdav1d/aomdec/reconstruction checks and
+source caps;11 effective-zero noise scores were reused with full300frame sigma
+proof plus a fresh byte/reconstruction sample. Natural10 mean PSNR/V1 BD is
+−7.1333%/−11.3107% versus old default. All10 V1 improve; airport PSNR+3.2893%
+is the one PSNR regression. Every class mean improves both metrics. V1 median
+is−7.0937%; excluding static_otw_homes390 gives−7.3496%. Its−46.96% V1 BD
+occurs over a narrow saturated range and must not be presented as typical.
+Direct same-cohort SVT M12 comparison: PSNR+10.5792%,V1−4.0306%; without the
+static outlier V1−.3333%. This is not broad-suite or CPU parity.
+Evidence `work/av1-post-demo-speed/noise-chroma-val/verification.json`.
+
+Default allocation is now chroma_delta_q−24/noise_scale2. Historical candidate
+presets explicitly retain0/0; explicit `av1.chroma_delta_q=0` restores the old
+allocation. The promotion accepts the airport PSNR tradeoff, supported by all
+natural TRAIN and VAL V1 gains and neutral measured native CPU. Host58 AV1 and
+9 CLI tests plus AV1/CLI/web strict lint pass; release/WASM integration follows.
 
 Current corrected-RC native cost is neutral: body CPU−.14318%,crowd+.09253%
 (three paired batches each,36 timed sessions total). Actual rate changes<.03%,

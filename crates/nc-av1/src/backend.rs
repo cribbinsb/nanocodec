@@ -234,9 +234,9 @@ nc_encoder::param_group! {
             "skip_bias_pct on every 4th frame (SVT flat-IPP pseudo-layer base frames, gentler light-PD1): higher codes more residual there",
         skip_bias_energy: 0.0625, [0.0, 1.0],
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
-        chroma_delta_q: 0.0, [-64.0, 63.0],
+        chroma_delta_q: -24.0, [-64.0, 63.0],
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
-        chroma_noise_scale: 0.0, [0.0, 32.0],
+        chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
@@ -1823,8 +1823,9 @@ mod parameter_tests {
     use nc_encoder::ParamOverrides;
 
     #[test]
-    fn noise_chroma_scale_is_optional_and_range_checked() {
-        assert_eq!(Av1Params::default().chroma_noise_scale, 0.0);
+    fn noise_chroma_defaults_and_scale_are_range_checked() {
+        assert_eq!(Av1Params::default().chroma_delta_q, -24.0);
+        assert_eq!(Av1Params::default().chroma_noise_scale, 2.0);
         for value in [0.0, 0.125, 2.0, 32.0] {
             let mut overrides = ParamOverrides::default();
             overrides.set("av1.chroma_noise_scale", value);

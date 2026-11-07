@@ -32,6 +32,17 @@ controls and per-frame logs; the browser defaults both panels to 500 kbps.
 This is one-pass control without filler, dropped frames or re-encoding. Buffer
 and unattainable-target events are reported. See `docs/handoff/rate-control.md`.
 
+## Noise-aware AV1 chroma allocation
+
+AV1 now defaults to a −24 chroma qindex offset that fades to zero at analyzed
+noise sigma2. On the original TRAIN natural15, mean PSNR/VMAF-v1 BD-rate improves
+7.77%/6.28% versus the prior default. Held-out natural10 improves7.13%/11.31%;
+the VMAF median improvement is7.09% and all10 improve VMAF. Airport regresses
+PSNR3.29%, and a saturated static curve inflates the VMAF mean. Protected noise
+families retain old output; current native360p CBR cost is effectively neutral.
+Historical fast candidate presets retain their measured0/0 chroma settings.
+See `docs/handoff/av1.md` for scope, gates, reuse and remaining reference gaps.
+
 ## Overnight continuation
 
 Broad quality evaluation is complete on28 independent sources, with four paired
