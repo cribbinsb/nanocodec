@@ -526,6 +526,39 @@ mod tests {
     }
 
     #[test]
+    fn uncoded_coefficients_do_not_read_stale_levels() {
+        use crate::range_coder::SymbolWriter;
+        for tx in [
+            TxSize::Tx4x4,
+            TxSize::Tx8x8,
+            TxSize::Tx16x16,
+            TxSize::Tx32x32,
+            TxSize::Tx64x64,
+        ] {
+            // Empty levels deliberately prove the EOB-zero contract used by
+            // backend scratch reuse; poisoned old coefficients must also be inert.
+            let poisoned = vec![i32::MIN; tx.coded_size() * tx.coded_size()];
+            for plane in [PlaneType::Luma, PlaneType::Chroma] {
+                for inter in [false, true] {
+                    let ctx = TxbContext::derive(plane, true, &[0], &[0]);
+                    let mut bytes = Vec::new();
+                    let mut costs = Vec::new();
+                    for levels in [&[][..], poisoned.as_slice()] {
+                        let mut cdfs = CoeffCdfs::new(2);
+                        costs.push(cdfs.cost(tx, plane, inter, 0, ctx, levels, 0));
+                        let mut writer = SymbolWriter::new();
+                        cdfs.write(&mut writer, tx, plane, inter, 0, ctx, levels, 0);
+                        bytes.push(writer.finish());
+                        assert_eq!(entropy_context(tx, levels, 0), 0);
+                    }
+                    assert_eq!(bytes[0], bytes[1]);
+                    assert_eq!(costs[0], costs[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn chroma_skip_context_counts_nonzero_neighbours() {
         let ctx = TxbContext::derive(PlaneType::Chroma, true, &[0, 3], &[0, 0]);
         assert_eq!(ctx.skip, 8);

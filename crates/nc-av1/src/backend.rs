@@ -744,6 +744,8 @@ struct Scratch {
     /// Residual of the plane being coded, row-major.
     residual: Vec<i16>,
     /// Quantised levels of the block, per plane (libaom layout).
+    /// Contents are unspecified when eob is zero: coefficient coding/context
+    /// return before reading them, and the next forward overwrites its area.
     levels: [Vec<i32>; 3],
     /// Dequantised coefficients of the plane being coded.
     dequant: Vec<i32>,
@@ -1054,7 +1056,6 @@ impl Av1Backend {
         self.predict_plane(block, plane, prediction, recon);
         let shift = u8::from(plane != PlaneIndex::Y);
         let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
-        self.scratch.levels[plane as usize][..tx.coded_size() * tx.coded_size()].fill(0);
         PlaneResidual::uncoded(tx)
     }
 
@@ -1121,7 +1122,6 @@ impl Av1Backend {
         let inter = matches!(prediction, Prediction::Inter { .. });
         let uncoded = PlaneResidual::uncoded(tx);
         if pre_tx_skip {
-            levels.fill(0);
             return uncoded;
         }
         self.dsp
@@ -1131,7 +1131,6 @@ impl Av1Backend {
             && plane != PlaneIndex::Y
             && mds3::skip_chroma_residual(&scratch.residual, n, self.chroma_skip_sad_num)
         {
-            levels.fill(0);
             return uncoded;
         }
         forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
@@ -1223,7 +1222,6 @@ impl Av1Backend {
                 estimated_coded + f64::from(lambda * bits * self.params.transform_rd_rate_scale);
             if f64::from(pct) * predicted < 100.0 * coded_cost {
                 // Prediction remains untouched: no inverse or re-predict.
-                levels.fill(0);
                 return PlaneResidual {
                     transform_rd_rejected: true,
                     ..uncoded
@@ -1339,7 +1337,6 @@ impl Av1Backend {
         };
         let coded_cost = distortion.sse_coded as f32 + lambda * coefficient_bits;
         if pct * skip_distortion < 100.0 * coded_cost {
-            self.scratch.levels[0].fill(0);
             // The reconstruction holds prediction + residual: predict again.
             self.predict_plane(block, PlaneIndex::Y, prediction, recon);
             luma.eob = 0;
