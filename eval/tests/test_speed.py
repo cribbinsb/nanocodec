@@ -97,3 +97,14 @@ def test_bad_speed_samples_cannot_be_reported(tmp_path, monkeypatch, mode, error
         speed.measure([Adapter('ours', True)], clip, CodingStructure(300),
                       {'ours': (40, 100)}, 4, 3, 5, paths)
     assert list(paths.work.iterdir()) == []
+
+
+def test_speed_quantizer_selection_ignores_historical_over_cap_points(tmp_path, monkeypatch):
+    _, clip, _, _ = setup_measurement(tmp_path, monkeypatch)
+    encoder = Adapter('ours', True)
+    db = SimpleNamespace(swept_points=lambda *args: [(20, 600), (30, 300), (51, 0)])
+    assert speed.choose_quantizers(db, [encoder], 'ip10s-tl1', clip, 'x86_64', 600) == \
+        {'ours': (30, 300)}
+    db.swept_points = lambda *args: [(20, 600)]
+    with pytest.raises(LookupError, match='no legal sweep results'):
+        speed.choose_quantizers(db, [encoder], 'ip10s-tl1', clip, 'x86_64', 600)

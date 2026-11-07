@@ -80,7 +80,7 @@ def choose_quantizers(db: ResultsDb, encoders: list[EncoderAdapter], structure_t
                       clip: Clip, machine: str, target_kbps: float) -> dict[str, tuple[int, float]]:
     """Per encoder, the swept quantiser whose bitrate is nearest the target."""
     return {enc.name: _quantizer_near(db, enc.name, structure_tag, clip.name, machine,
-                                      target_kbps)
+                                      target_kbps, clip.max_test_kbps)
             for enc in encoders}
 
 
@@ -205,10 +205,12 @@ def format_speed(results: list[SpeedResult], anchor: str, clip: Clip,
 
 
 def _quantizer_near(db: ResultsDb, encoder: str, structure: str, clip: str, machine: str,
-                    target_kbps: float) -> tuple[int, float]:
-    points = db.swept_points(encoder, structure, clip, machine)
+                    target_kbps: float, cap_kbps: float) -> tuple[int, float]:
+    points = [(q, rate) for q, rate in db.swept_points(encoder, structure, clip, machine)
+              if 0 < rate <= cap_kbps]
     if not points:
-        raise LookupError(f"no sweep results for {encoder}/{clip}/{structure}: run 'sweep' first")
+        raise LookupError(f"no legal sweep results for {encoder}/{clip}/{structure}: "
+                          "run 'sweep' first")
     return min(points, key=lambda point: abs(point[1] - target_kbps))
 
 
