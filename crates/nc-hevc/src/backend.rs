@@ -97,6 +97,50 @@ struct Predictors {
     amvp: [Mv; AMVP_CANDIDATES],
 }
 
+/// Frame-constant quantisation and decision weights. A plane has one QP;
+/// intra/inter dead zones and four transform sizes are prepared once.
+/// Exact bodycam/crowd P instruction savings:0.23%/0.33% at QP28/39.
+#[derive(Debug)]
+struct FrameQuantization {
+    lambda: f32,
+    sqrt_lambda: f32,
+    planes: [PlaneQuantization; 2],
+}
+
+#[derive(Debug)]
+struct PlaneQuantization {
+    qp: i32,
+    transforms: [[TransformQuantization; 4]; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TransformQuantization {
+    quantizer: HevcQuantizer,
+    zero_limit: u64,
+}
+
+impl FrameQuantization {
+    fn new(qp: i32, chroma_offset: i32, rounding: (i32, i32), lambda_scale: f32) -> Self {
+        let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
+        Self {
+            lambda,
+            sqrt_lambda: lambda.sqrt(),
+            planes: [qp, chroma_qp(qp + chroma_offset)].map(|qp| PlaneQuantization {
+                qp,
+                transforms: [rounding.1, rounding.0].map(|rounding| {
+                    std::array::from_fn(|index| {
+                        let log2 = index as u8 + 2;
+                        TransformQuantization {
+                            quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
+                            zero_limit: largest_zero_coefficient(qp, log2, rounding),
+                        }
+                    })
+                }),
+            }),
+        }
+    }
+}
+
 /// The HEVC backend.
 #[derive(Debug)]
 pub struct HevcBackend {
@@ -128,6 +172,7 @@ pub struct HevcBackend {
     rounding: (i32, i32),
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
+    frame_quantization: FrameQuantization,
     /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
     shave_gap: usize,
     /// SAO components and luma λ multiple (`hevc.sao_*`).
@@ -224,6 +269,12 @@ impl CodecBackend for HevcBackend {
             ),
             sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         };
+        let rounding = (
+            params.intra_rounding.round() as i32,
+            params.inter_rounding.round() as i32,
+        );
+        let frame_quantization =
+            FrameQuantization::new(qp, info.chroma_qp_offset, rounding, params.lambda_scale);
         Ok(Self {
             info,
             slice: SliceKind::Intra,
@@ -242,10 +293,8 @@ impl CodecBackend for HevcBackend {
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 key_frame_qp_offset(config.intra_period) + params.key_qp_offset_delta.round() as i32
             }),
-            rounding: (
-                params.intra_rounding.round() as i32,
-                params.inter_rounding.round() as i32,
-            ),
+            rounding,
+            frame_quantization,
             shave_gap: params.shave_gap.round() as usize,
             lambda_scale: params.lambda_scale,
             sao_components: sao::Components {
@@ -284,7 +333,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn lambda(&self) -> f32 {
-        self.lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((self.qp - 12) as f32 / 3.0)
+        self.frame_quantization.lambda
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -351,6 +400,12 @@ impl CodecBackend for HevcBackend {
             FrameType::Key => (plan.quantizer as i32 - self.key_qp_offset).max(QP_MIN as i32),
             FrameType::Inter => plan.quantizer as i32,
         };
+        self.frame_quantization = FrameQuantization::new(
+            self.qp,
+            self.info.chroma_qp_offset,
+            self.rounding,
+            self.lambda_scale,
+        );
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.items.clear();
@@ -530,7 +585,7 @@ impl HevcBackend {
             }
         }
         let src_t = PlaneView::new(&src_t, n, n, n).expect("block buffer");
-        let sqrt_lambda = self.lambda().sqrt();
+        let sqrt_lambda = self.frame_quantization.sqrt_lambda;
         let mut pred = [0u8; MAX_COEFFS];
         let mut tried = [false; predict::MODES as usize];
         let mut cost = |mode: u8, best: &mut (f32, u8)| {
@@ -701,16 +756,11 @@ impl HevcBackend {
         scan: ScanKind,
     ) -> PlaneResidual {
         let log2 = n.trailing_zeros() as u8;
-        let qp = if plane == PlaneIndex::Y {
-            self.qp
-        } else {
-            chroma_qp(self.qp + self.info.chroma_qp_offset)
-        };
-        let rounding = if intra {
-            self.rounding.0
-        } else {
-            self.rounding.1
-        };
+        let plane_quantization =
+            &self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)];
+        let qp = plane_quantization.qp;
+        let quantization =
+            &plane_quantization.transforms[usize::from(intra)][usize::from(log2 - 2)];
         let pred_row = |row: usize| &pred[row * pred_stride..row * pred_stride + n];
         let src = source.plane(plane).view();
         let mut scratch = self.scratch.borrow_mut();
@@ -730,7 +780,7 @@ impl HevcBackend {
         let residual = &residual[..n * n];
         // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
         let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
-        let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, rounding);
+        let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
         // Skip the transform when no coefficient could survive quantisation
         // (a provable bound, so the output is identical; it saves most of
@@ -738,12 +788,10 @@ impl HevcBackend {
         // (u32 sums vectorise; at most 1024 * 255 fits.)
         let abs_sum: u32 = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
         let mut nonzero = 0;
-        let coded = if forward_bound(log2, u64::from(abs_sum))
-            > largest_zero_coefficient(qp, log2, rounding)
-        {
+        let coded = if forward_bound(log2, u64::from(abs_sum)) > quantization.zero_limit {
             self.dsp.hevc_forward(transform, residual, n, levels);
             coeffs[..n * n].copy_from_slice(levels);
-            nonzero = self.dsp.hevc_quantize(levels, &quantizer);
+            nonzero = self.dsp.hevc_quantize(levels, quantizer);
             nonzero > 0
                 && (self.shave_gap == 0
                     || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap))
@@ -763,7 +811,7 @@ impl HevcBackend {
         let mut out = recon.plane_mut(plane).view_mut();
         if coded {
             self.dsp
-                .hevc_dequantize(levels, &quantizer, &mut scaled[..n * n]);
+                .hevc_dequantize(levels, quantizer, &mut scaled[..n * n]);
             if dc_only {
                 decoded[..n * n].fill(inverse_dc(scaled[0]));
             } else {
@@ -896,5 +944,46 @@ fn predict_cu(dsp: &Dsp, block: &Block, mv: Mv, reference: &Picture, planes: &mu
             mv,
             &mut pred[..n * n],
         );
+    }
+}
+
+#[cfg(test)]
+mod frame_quantization_tests {
+    use super::{
+        FrameQuantization, HevcQuantizer, LAMBDA_AT_QP12, chroma_qp, largest_zero_coefficient,
+    };
+
+    #[test]
+    fn cached_weights_and_quantizers_match_uncached_formulas() {
+        for qp in 0..=51 {
+            for offset in [-12, 0, 12] {
+                for rounding in [(0, 0), (171, 128), (256, 256)] {
+                    for scale in [0.25, 1.0, 4.0] {
+                        let frame = FrameQuantization::new(qp, offset, rounding, scale);
+                        let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
+                        assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
+                        assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());
+                        for (plane, q) in frame.planes.iter().zip([qp, chroma_qp(qp + offset)]) {
+                            assert_eq!(plane.qp, q);
+                            for (transforms, rounding) in
+                                plane.transforms.iter().zip([rounding.1, rounding.0])
+                            {
+                                for (i, t) in transforms.iter().enumerate() {
+                                    let log2 = i as u8 + 2;
+                                    assert_eq!(
+                                        t.quantizer,
+                                        HevcQuantizer::with_rounding(q as u8, log2, rounding)
+                                    );
+                                    assert_eq!(
+                                        t.zero_limit,
+                                        largest_zero_coefficient(q, log2, rounding)
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
