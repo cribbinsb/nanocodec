@@ -37,6 +37,19 @@ Earlier checkpoint history is available in git; this file records current state.
 
 ## Current work
 
+- Exact NEON quantizer zero-vector bypass is integrated as c75a280:
+  native AV1 CPU -2.14% bodycam/-2.92% crowd versus ec867a0, identical
+  streams, threshold boundary tests/ARM lint/checkasm pass. Evidence:
+  `native-av1-quant-zero-timing.json`. Do not add to sparse-kernel gains;
+  combined all-codec v7 timing and feature gates are running in `native-v7-run.log`.
+  v7 privateba76c25 also validates optional MDS3 shaving/chroma thresholds;
+  these controls are not integrated until its default/endpoint gates complete.
+- H264 joint first4 COMPLETE: luma1.25 saves2.36% GOP instructions with
+  natural PSNR/VMAF BD +0.040%/-0.062%, class guards pass; worst noise
+  -0.0083dB/-0.1741VMAF. Both1.5/2.0 save5.25%/8.58% but PSNR BD
+  costs3.17%/5.91%. All remain TRAIN candidates while compensation is searched.
+  Evidence: `h264-joint-skip/current-summary.json` and frozen study database.
+
 - Sampled SAO row2 VAL is complete:144 scored/gated streams, fresh identical-
   binary default baseline. Natural PSNR/VMAF BD +0.339%/+0.504%, all classes
   within3%; worst noise best PSNR -0.0328dB, fixed400 VMAF -0.1861.
