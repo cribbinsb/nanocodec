@@ -491,12 +491,26 @@ def search(args: argparse.Namespace) -> None:
     print_front(study)
 
 
+def feasible_front(trials: list[optuna.trial.FrozenTrial]) -> list[optuna.trial.FrozenTrial]:
+    """Nondominated completed trials after applying the class guards.
+
+    All three study objectives are minimised. Filtering an unconstrained
+    front afterwards can hide useful trials behind infeasible dominators.
+    """
+    feasible = [t for t in trials if t.state == optuna.trial.TrialState.COMPLETE
+                and t.values is not None and max(constraints(t)) <= 0]
+    return [t for t in feasible if not any(
+        all(a <= b for a, b in zip(other.values, t.values))
+        and any(a < b for a, b in zip(other.values, t.values))
+        for other in feasible)]
+
+
 def print_front(study: optuna.Study) -> None:
     if reason := study.user_attrs.get("retired_reason"):
         print(f"study {study.study_name} is retired: {reason}")
         return
     done = [t for t in study.trials if t.values is not None]
-    feasible = [t for t in study.best_trials if max(constraints(t)) <= 0]
+    feasible = feasible_front(study.trials)
     print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
           f"(train proxy, BD vs default parameters; worst class within "
           f"+{MAX_CLASS_REGRESSION}% on both metrics):")

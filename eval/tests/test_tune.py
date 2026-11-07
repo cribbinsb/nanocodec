@@ -14,6 +14,19 @@ from nceval import tune
 
 
 class TuningGuards(unittest.TestCase):
+    def test_front_filters_constraints_before_dominance(self):
+        def trial(number, values, constraint=(0, 0), state=tune.optuna.trial.TrialState.COMPLETE):
+            return SimpleNamespace(number=number, values=values, state=state,
+                                   user_attrs={'constraint': constraint})
+
+        trials = [trial(0, [-5, -3, 0.9]),
+                  trial(1, [-10, -8, 0.8], constraint=(1, -2)),
+                  trial(2, [-4, -2, 1.0]),
+                  trial(3, [-8, -1, 1.0]),
+                  trial(4, None, state=tune.optuna.trial.TrialState.RUNNING),
+                  trial(5, [-5, -3, 0.9])]
+        self.assertEqual([t.number for t in tune.feasible_front(trials)], [0, 3, 5])
+
     def test_key_cost_is_separated_and_amortised(self):
         clips = [SimpleNamespace(name=name) for name in tune.COST_CLIPS]
         # Two clips: I/P costs 200/100M and 400/200M, respectively.
