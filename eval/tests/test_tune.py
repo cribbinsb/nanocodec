@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,79 @@ from nceval import tune
 
 
 class TuningGuards(unittest.TestCase):
+    def test_trimmed_reference_repairs_partial_cache_and_reuses_complete_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.yuv'
+            source.write_bytes(bytes(range(96)))
+            clip = SimpleNamespace(name='shared', yuv=source,
+                                   fmt=SimpleNamespace(frame_size=24))
+            cached = root / 'refs/shared_2f_fixed.yuv'
+            cached.parent.mkdir()
+            cached.write_bytes(b'partial')
+            with patch.object(tune, 'TUNING_DIR', root), \
+                    patch.object(tune, 'clip_fingerprint', return_value='fixed'):
+                self.assertEqual(tune.trimmed_reference(clip, 2), cached)
+                self.assertEqual(cached.read_bytes(), bytes(range(48)))
+                source.unlink()  # A valid cached reference needs no source read.
+                self.assertEqual(tune.trimmed_reference(clip, 2), cached)
+            self.assertEqual(list(cached.parent.glob('*.tmp')), [])
+
+    def test_trimmed_reference_does_not_publish_short_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.yuv'
+            source.write_bytes(b'short')
+            clip = SimpleNamespace(name='shared', yuv=source,
+                                   fmt=SimpleNamespace(frame_size=24))
+            with patch.object(tune, 'TUNING_DIR', root), \
+                    patch.object(tune, 'clip_fingerprint', return_value='fixed'):
+                with self.assertRaisesRegex(ValueError, 'shorter than 2 complete frames'):
+                    tune.trimmed_reference(clip, 2)
+            self.assertEqual(list((root / 'refs').iterdir()), [])
+
+    def test_trimmed_reference_concurrent_reader_never_reuses_unpublished_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.yuv'
+            source.write_bytes(bytes(range(96)))
+            clip = SimpleNamespace(name='shared', yuv=source,
+                                   fmt=SimpleNamespace(frame_size=24))
+            cached = root / 'refs/shared_2f_fixed.yuv'
+            ready, release = threading.Event(), threading.Event()
+            lock = threading.Lock()
+            first = True
+            real_replace = Path.replace
+
+            def delay_first_publication(temporary, destination):
+                nonlocal first
+                with lock:
+                    pause, first = first, False
+                if pause:
+                    ready.set()
+                    if not release.wait(5):
+                        raise RuntimeError('test publication barrier timed out')
+                return real_replace(temporary, destination)
+
+            with patch.object(tune, 'TUNING_DIR', root), \
+                    patch.object(tune, 'clip_fingerprint', return_value='fixed'), \
+                    patch.object(Path, 'replace', autospec=True,
+                                 side_effect=delay_first_publication), \
+                    ThreadPoolExecutor(max_workers=2) as pool:
+                writer = pool.submit(tune.trimmed_reference, clip, 2)
+                try:
+                    self.assertTrue(ready.wait(5))
+                    self.assertFalse(cached.exists())
+                    # The second caller can publish its own complete copy. It
+                    # cannot return an empty/partial file owned by the writer.
+                    reader = pool.submit(tune.trimmed_reference, clip, 2)
+                    self.assertEqual(reader.result(timeout=5).read_bytes(), bytes(range(48)))
+                finally:
+                    release.set()
+                self.assertEqual(writer.result(timeout=5), cached)
+            self.assertEqual(cached.read_bytes(), bytes(range(48)))
+            self.assertEqual(list(cached.parent.glob('*.tmp')), [])
+
     def test_front_filters_constraints_before_dominance(self):
         def trial(number, values, constraint=(0, 0), state=tune.optuna.trial.TrialState.COMPLETE):
             return SimpleNamespace(number=number, values=values, state=state,

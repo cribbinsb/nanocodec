@@ -195,11 +195,29 @@ def run(cmd: list[str]) -> None:
 def trimmed_reference(clip: ClipRef, frames: int) -> Path:
     """First `frames` frames of a clip, cached under the tuning directory."""
     path = TUNING_DIR / "refs" / f"{clip.name}_{frames}f_{clip_fingerprint(clip)}.yuv"
-    if not path.is_file():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with clip.yuv.open("rb") as src, path.open("wb") as dst:
-            dst.write(src.read(frames * clip.fmt.frame_size))
-    return path
+    expected = frames * clip.fmt.frame_size
+    try:
+        if path.is_file() and path.stat().st_size == expected:
+            return path
+    except FileNotFoundError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        # Concurrent codecs/trials share this cache. Publish only after close;
+        # each writer owns a distinct same-filesystem temporary file.
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.",
+                                         suffix=".tmp", delete=False) as dst:
+            temporary = Path(dst.name)
+            with clip.yuv.open("rb") as src:
+                written = dst.write(src.read(expected))
+            if written != expected:
+                raise ValueError(f"{clip.name}: reference shorter than {frames} complete frames")
+        temporary.replace(path)
+        return path
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def vmaf_neg(reference: Path, distorted: Path, fmt: YuvFormat) -> float:
