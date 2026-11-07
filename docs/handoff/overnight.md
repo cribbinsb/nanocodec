@@ -801,3 +801,27 @@ AV1cadence70/50 all-six-noise complete: worst fixed PSNR-0.0271dB/V1-0.1462,
 worst best-quality-0.0629dB/-0.4070V1. Body/crowd GOP300 instructions improve
 1.9998%/2.3509%. Cdef owns lean three-pair Jetson followup at existing legal
 150-frame QPs; no extra calibration or VMAF. Jetson access coordinated with cfl.
+
+### Optional AV1 cadence control integrated; native benefit confirmed
+
+Integrated3882ab2/1544d47 as9c7d3e8/7434cd4. No preset/default change.
+The AV1/engine/analysis/DSP subtrees match the agent's tested1544d47 exactly;
+reuse48AV1tests and host/ARM/WASM strict lint. Root CLI tests and release build
+pass. Root actual150-frame bodybc1Q241 uniform70 and70/50 streams AND recons
+match the saved independent-decoder certificates (`av1-pretx-cadence/
+integration-gates.json`); no redundant quality scoring. Temporary recons removed.
+Native three paired trials finished PID1165245: median paired CPU improves
+1.2424% bodycam and2.1822% crowd, same legal QPs/150frames/core3/1.728GHz.
+All warmup/reconstruction and timedstream hashes verified. This is relative to
+uniform70, not default or SVT. Jetson released. Cdef expansion session69464 now
+measures only10missingnaturalTRAIN curves with2workers;21-curve uniform70
+anchor verified,5natural+6noise candidate curves reused. No VAL selection yet.
+
+Static gate's remaining host costs complete: bodyHEVC-0.0966%, AV1-0.2783%;
+crowdHEVC-7.7548%, AV1-3.7166%. Material crowd quality losses from prior pilot
+remain; cfl prepares fractional residual-threshold search and discrete whole-MV
+bounds onTRAIN, using fresh identities for changed baselines. No gate promotion.
+The HEVC shortlist selector independently reviewed:22checks including malformed
+metadata; recomputed objectives/constraints/costs and protocol identities all
+match16COMPLETE trials, no discrepancies. Selection remains provisional until
+24terminal; no V1 finalist measurement launched prematurely.
