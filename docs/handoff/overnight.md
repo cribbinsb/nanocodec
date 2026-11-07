@@ -68,7 +68,9 @@ Earlier checkpoint history is available in git; this file records current state.
   (-9.95%), bitrate980.79→982.20kbps. Evidence:
   `native-hevc-tu16-timing.json`, combined prototype source037a952.
   Quality pending; do not adopt on speed alone. Approximate forward32 passed
-  all36 native gates and is now in the native timing driver.
+  all36 native gates and completed timing: CPU -2.946% bodycam/-2.841% crowd,
+  rates312.17→312.38/980.79→980.85kbps; quality pending. Evidence:
+  `native-hevc-forward32-timing.json`.
 - H264 joint now5 COMPLETE/3 FAIL/4 RUNNING. Failed4/6/7 retain complete
   measured curves and cost; report failure is missing fixed200kbps noise
   coverage, including genuine QP51 floors. Do not extrapolate or mark passed.
@@ -84,7 +86,11 @@ Earlier checkpoint history is available in git; this file records current state.
 - Native TU16+SAOrow2 is queued after approximate-forward32, with18 synthetic
   standard/recon gates before five-pair native timing. Reuses the combined
   prototype binary, no rebuild or overlapping Jetson workload. External
-  `native-tu16-sao-run.py`/`.log`, live root session84470.
+  `native-tu16-sao-run.py`/`.log`, live root session84470. All18 gates passed;
+  paired timing is running. H264 joint trial7 is queued behind it in
+  `native-h264-joint7-run.py` (session53043), existing v7 binary with frozen
+  full15-parameter candidate file. Both preflight streams are independently
+  decoder/recon checked and every timed output must match its own preflight.
 
 - Sampled SAO row2 VAL is complete:144 scored/gated streams, fresh identical-
   binary default baseline. Natural PSNR/VMAF BD +0.339%/+0.504%, all classes
