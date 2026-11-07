@@ -64,11 +64,12 @@ all four variants pass own/dav1d/aomdec/reconstruction gates and timed hashes,
 zero buffer overflows. This is360p90f200CBR, not matched-quality or SVT parity.
 Evidence `work/overnight/cdef-agent/adaptive-chroma-native-current/`.
 
-Fast+adaptive natural5 screen: mean PSNR/V1 BD−4.003%/−4.002% versus cached
-default, bodyV1+.186% remains a small regression. All20 fresh points gated.
-Cdef is expanding to original21 TRAIN using compatible cached points; cfl is
-measuring a private static-zero gate interaction on12 prescribed points.
-Neither the combined fast settings nor the private gate are promoted.
+Current `av1-fast` is integrated as an explicit speed/quality preset and is
+used by the browser Fast option. Full TRAIN/VAL and current native cost are
+in [av1-fast.md](av1-fast.md): native body/crowd CPU−13.421%/−16.667%, held-out
+PSNR/V1 BD+5.310%/+3.447% versus the adopted adaptive default. Historical
+candidate0/0 files remain frozen. Integer-candidate and rate-cost skipping
+experiments remain private; see [overnight.md](overnight.md) for ownership.
 
 The RCfix+−24 fiveclip200CBR interaction gainsmeanV1+1.838points/YUV+.281dB,
 withY−.110dB; staticstartup physical overflow grows3.6→8.3kbits. Isolated oldRC

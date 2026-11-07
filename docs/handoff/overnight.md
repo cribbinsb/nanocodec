@@ -13,16 +13,33 @@ completed original21 TRAIN and supported12 VAL. Natural TRAIN PSNR/V1 BD
 outlier inflates the mean). Airport PSNR+3.2893% is disclosed. See [av1.md](av1.md)
 for metric reuse counts, conformance, current native cost (neutral), and completed
 CLI/WASM integration. Historical fast preset chroma0/0 is explicitly pinned.
-Browser `e7bfd05` is built/served with the new default and existing pause/30s GOP.
+Browser `ebf73d9` is built/served with new default/fast settings and pause/30s GOP.
 
-Completed fast+adaptive original21 TRAIN: versus olddefault mean PSNR/V1 BD
-−3.6171%/−6.6447%; inherited fast noise tradeoffs remain. Cdef owns its frozen
-12VAL on6,8 (56freshnatural+12effectivezero noise reuses after fast-specific proofs).
-Motion now diagnoses remaining TRAIN bodycam gaps; cfl audits next CPU hotspots.
-Each heavy host scope is capped at2CPU/12GiB/no swap. Jetson is free after
-sample1 static-zero interaction timing: body−.452%,crowd−2.094%,static−2.196%
-CPU for mean PSNR/V1 BD+.890%/+1.123% on3TRAINclips. Private/unpromoted;
-no broader/noise/VAL claim. Sample5 remains rejected for crowd quality loss.
+Integrated `89389ec` exposes validated `av1-fast` in CLI and browser. Full21
+TRAIN versus olddefault PSNR/V1 BD−3.6171%/−6.6447%; supported12 VAL versus
+CURRENT adaptive default +5.310%/+3.447%. This explicit speed/quality tradeoff
+saves13.421% bodycam/16.667% crowd native720p CPU in three150frame pairs.
+All warmup/timed streams match certified host curves, fresh own decode exact.
+Integrated CLI150f body/crowd stream parity and CPU-only WASM/native/standard
+checks pass; HTTP WASM equals the tested module. See [av1-fast.md](av1-fast.md).
+Evidence `av1-fast-integration/` and `cdef-agent/av1-fast-native-720/`.
+
+Integrated `03ee2c6` guards byte-wide NEON HEVC SAO statistics to profitable
+widths. Native40DSP tests and encoder certificates pass; CPU−.469% bodycam,
+crowd neutral. The initial unguarded kernel regressed and remains rejected.
+See [dsp.md](dsp.md) and `sao-neon16/wide/`. Jetson is now free.
+
+Active fixed TRAIN experiments, no promotion or VAL tuning:
+- Motion: integer reconstructed-reference candidate source3a35c05, natural15
+  expansion (54newpoints,6reused). Antare4QP PSNR/V1 BD−2.097%/−3.118%;
+  crowd/static single-point controls improve, but AntareQ240 regresses slightly.
+- Cdef: same frozen integer candidate,6noise/30freshpoints on cores6,8.
+- Cfl: optional rate-cost skipping multiplier4,3clip/12point RD screen on4,14
+  (9new,3reused). Clean one-pair host CPU−.63%body/−3.03%crowd/−2.71%static;
+  no native claim. Multiplier1 is exact;4 is explicitly approximate.
+Motion uses10,12; each host scope is capped at2CPU/12GiB/no swap.
+Old sample1 static-zero gate remains private: CPU−.452%body/−2.094%crowd/
+−2.196%static for mean PSNR/V1 BD+.890%/+1.123%; no broader/noise/VAL claim.
 
 Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point
 QP expansion;44 targeted tests pass. Existing frozen runners are unchanged.

@@ -2,12 +2,16 @@
 
 ## Current AV1 default (2026-11-07)
 
-Browser source `e7bfd05` includes validated noise-aware chroma−24/scale2,
-matching coordinator `2a1477d`. Historical fast candidate stays explicitly0/0.
-Build completed; served WASM hash matches the tested local module. CPU-only
-Node WASM integration checked both default and fast with12frames/periodic keys
-and CBR: packets equal native, WASM/native/standard decoders equal reconstruction.
-Evidence `work/overnight/chroma-default-integration/`. No GPU/browser automation.
+Browser source `ebf73d9` includes validated noise-aware chroma−24/scale2
+and the new adaptive `av1-fast` preset (coordinator `89389ec`). The UI Fast
+option now uses that preset; historical candidate files stay explicitly0/0.
+See [av1-fast.md](av1-fast.md) for the13–17% native CPU saving and held-out
+PSNR/V1 tradeoff versus current default. Build completed; served WASM hash
+matches the tested local module. CPU-only Node checks exercised default/fast
+with12frames/periodic keys/CBR: packets equal native, WASM/native/standard
+decoders equal reconstruction. Integrated CLI150f body/crowd streams match
+measured candidates. Evidence `work/overnight/av1-fast-integration/`.
+No GPU/browser automation was needed.
 Pause/resume and the30second keyframe interval remain available.
 
 
