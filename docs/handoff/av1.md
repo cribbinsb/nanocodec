@@ -8,11 +8,13 @@ and25 FAIL, with no RUNNING trials; it must not be restarted as though pending.
 Per-superblock CDEF is now implemented and decoder-tested, default off.
 Realtime rate control and the WASM demo are integrated; see [rate-control.md](rate-control.md).
 
-Current candidate `3c10451` (private `av1-forward64-low32` worktree) prunes
+Integrated `3cc437f` (from `3c10451`) prunes
 unused forward64 output dependencies on NEON. Host1536-case coefficient
-comparison, all34DSP tests, and ARM all-target strict clippy pass. Native ARM
-correctness/timing remain pending; no integration or speed claim yet. Full
-scalar graph remains the oracle; generation remains reproducible.
+comparison, all34DSP tests, ARM all-target strict clippy and native1D/2D
+coefficient checks pass. Native static240f three-pair CPU median improves1.045%,
+allpairs faster; stream/recon identical and own/dav1d/aomdec gates exact. Full
+scalar graph remains the oracle; generation remains reproducible. Evidence
+`work/overnight/av1-forward64-low32/native-results.json`.
 
 One fixed chroma-offset CBR revalidation is queued after the current HEVC
 validation: `work/av1-post-demo-speed/chroma24-r2/`. Historical negative offsets

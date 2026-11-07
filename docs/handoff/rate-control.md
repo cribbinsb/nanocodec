@@ -106,3 +106,26 @@ excess is3,637.33 bits (3.64% of capacity), not16,970.67 bits. The original
 `maximum_interval_excess_bits` report used the200kbps average-target drain;
 that is a separate average-rate envelope and must not be described as peak-buffer
 overflow. No streams or metrics were recomputed for this audit.
+
+## Planned keyframe allocation correction (2026-11-07)
+
+Integrated5a9e445/2708858 correct the expected periodic-key burst being treated
+as excess rate debt. A scheduled key allocation is amortized across the GOP;
+extra forced keys receive no free allocation. Real signed target debt is retained
+when buffers shrink, and physical peak/VBV occupancy remains separate. Eleven
+unit tests include periodic/forced keys, live target changes, period1, mid-GOP
+enable, and a900frame buffer1ms/keyboost64 stress case.
+
+R3 validation: all18cases pass standard+own/recon gates; actual198.01–200.47kbps
+at200target. AV1five natural V1 mean+.542points, including lowlight-.403; actual
+bitrate is closer to target than R2, so this is not an equal-rate RD claim.
+Post-key P Y-PSNR mean gains across6contents H264+1.349/HEVC+1.102/AV1+.972dB.
+The two AV1 startup3637bit physical overflow events are unchanged from R2.
+
+Integrated source2708858 live test (includes HEVCscale2):180frames,500→250kbps
+at90,peak2x/buffer1s,forcedkey125. Overall H264/HEVC/AV1 rates374.004/373.896/
+375.037kbps vs375expected; all540frames standard+own/recon exact. Parsed keys
+[0,30,60,90,120,125,150]; zero physical/peak overflows. Source is the native90frame
+bodycam prefix looped twice, not the original browser test's input identity.
+Evidence `work/overnight/cdef-agent/realtime-ratecontrol/round3-planned-key/`
+and `dynamic-r3/`. No GPU/browser automation used for these checks.
