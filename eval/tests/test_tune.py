@@ -27,6 +27,49 @@ class TuningGuards(unittest.TestCase):
                   trial(5, [-5, -3, 0.9])]
         self.assertEqual([t.number for t in tune.feasible_front(trials)], [0, 3, 5])
 
+    def test_noise_uses_best_and_fixed_quality_without_bd(self):
+        clip = tune.ClipRef("noise", Path("/noise"), 1280, 720, 30, 150,
+                            "synthetic_noise", 2000, clean_reference=Path("/clean"))
+        # Nonmonotonic quality is deliberate: noise must never require BD overlap.
+        anchor = tune.Curve([100, 200, 400, 800], [35, 37, 36, 34], [60, 70, 65, 55])
+        better = tune.Curve([800, 400, 200, 100], [35, 37, 38, 36], [56, 66, 71, 61])
+        for metric in ("psnr", "vmaf_neg"):
+            result = tune.noise_deltas({"noise": better}, {"noise": anchor}, [clip], metric)
+            self.assertEqual(result["noise"], {"best": 1, "at_200_kbps": 1, "at_400_kbps": 1})
+            self.assertEqual(tune.noise_deltas({"noise": anchor}, {"noise": anchor},
+                                              [clip], metric)["noise"]["best"], 0)
+        short = tune.Curve([300, 400, 600, 800], [40, 41, 42, 43], [80, 81, 82, 83])
+        with self.assertRaisesRegex(ValueError, "noise.*cover 200"):
+            tune.noise_deltas({"noise": short}, {"noise": anchor}, [clip], "psnr")
+
+    def test_noise_metrics_receive_clean_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean, noisy = root / "clean.yuv", root / "noisy.yuv"
+            clean.write_bytes(bytes(24))
+            noisy.write_bytes(bytes([200]) * 24)
+            clip = tune.ClipRef("noise", noisy, 4, 4, 30, 1, "synthetic_noise", 10000,
+                                clean_reference=clean)
+            with patch.object(tune, "check_disk"), patch.object(tune, "run"), \
+                 patch.object(tune, "verify_stream"), patch.object(tune, "payload_bytes", return_value=10), \
+                 patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as psnr, \
+                 patch.object(tune, "vmaf_neg", return_value=80) as vmaf:
+                tune.measure_curve(Path("/binary"), tune.Codec.AV1, clip, 1, {}, root, [1, 2, 3, 4])
+                self.assertTrue(all(call.args[0] == clean for call in psnr.call_args_list))
+                self.assertTrue(all(call.args[0] == clean for call in vmaf.call_args_list))
+
+    def test_noise_proxy_only_adds_train_noise_with_clean_references(self):
+        natural = [SimpleNamespace(name=n, content_class="static") for n in tune.PROXY_CLIPS]
+        noise = SimpleNamespace(name="noise", content_class="synthetic_noise",
+                                clean_reference=Path("/clean"))
+        with patch.object(tune, "load_clips", return_value=natural + [noise]) as load:
+            self.assertEqual(tune.proxy_clips(), natural)
+            self.assertEqual(tune.proxy_clips(True), natural + [noise])
+            load.assert_called_with("train")
+            noise.clean_reference = None
+            with self.assertRaisesRegex(ValueError, "clean reference"):
+                tune.proxy_clips(True)
+
     def test_key_cost_is_separated_and_amortised(self):
         clips = [SimpleNamespace(name=name) for name in tune.COST_CLIPS]
         # Two clips: I/P costs 200/100M and 400/200M, respectively.

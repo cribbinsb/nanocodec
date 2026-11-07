@@ -15,7 +15,10 @@ to the encoder's *default* parameters:
 
 A trial is *feasible* only if no content class regresses by more than
 `MAX_CLASS_REGRESSION` percent on either metric (Optuna constraint), so a
-gain on static scenes cannot buy a loss on low light.
+gain on static scenes cannot buy a loss on low light. With --noise-guard,
+all TRAIN noise clips are also constrained to lose no clean-reference quality
+at their best measured point or the baseline-covered fixed report bitrates.
+Noise clips never enter BD-rate objectives.
 
 Held-out discipline (Mark, 2026-11-06), strictly:
 
@@ -55,7 +58,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import optuna
@@ -69,6 +72,7 @@ from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .metrics import psnr
 from .rate_domain import bounded_quantizers, MIN_POINTS
+from .report import NOISE_REPORT_KBPS_720P30, _interpolate_log_rate
 from .sweep import nominal_targets, payload_bytes
 from .yuv import YuvFormat
 
@@ -112,6 +116,7 @@ class ClipRef:
     content_class: str
     source_kbps: float
     split: str = "train"
+    clean_reference: Path | None = None
 
     @property
     def max_test_kbps(self) -> float:
@@ -129,13 +134,18 @@ def load_clips(split: str) -> list[ClipRef]:
     data_root = load_paths().data_root
     raw = json.loads((data_root / "clips" / "main.json").read_text())
     return [ClipRef(c["name"], data_root / c["yuv"], c["width"], c["height"], float(c["fps"]),
-                    c["frames"], c["content_class"], c["source_kbps"], c["split"])
+                    c["frames"], c["content_class"], c["source_kbps"], c["split"],
+                    data_root / c["clean_reference"] if c.get("clean_reference") else None)
             for c in raw["clips"] if c["split"] == split]
 
 
-def proxy_clips() -> list[ClipRef]:
+def proxy_clips(include_noise: bool = False) -> list[ClipRef]:
     by_name = {c.name: c for c in load_clips("train")}
-    return [by_name[n] for n in PROXY_CLIPS]
+    natural = [by_name[n] for n in PROXY_CLIPS]
+    noise = [c for c in by_name.values() if c.content_class == "synthetic_noise"]
+    if include_noise and (not noise or any(c.clean_reference is None for c in noise)):
+        raise ValueError("every TRAIN noise clip needs a clean reference")
+    return natural + noise if include_noise else natural
 
 
 def encode_command(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, frames: int,
@@ -234,7 +244,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   quantizers: list[int] | None = None) -> Curve:
     """Score four legal points; move overshooting QPs up instead of scoring them."""
     check_disk(work)
-    reference = clip.yuv if frames == clip.frames else trimmed_reference(clip, frames)
+    metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
+    reference = metric_clip.yuv if frames == clip.frames else trimmed_reference(metric_clip, frames)
     curve = Curve([], [], [])
     todo = list(quantizers if quantizers is not None else
                 calibrate_quantizers(binary, codec, clip, frames, overrides, work))
@@ -336,12 +347,13 @@ class Evaluation:
 
 
 def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
-             work: Path, quantizers: dict[str, list[int]] | None = None) -> Evaluation:
+             work: Path, quantizers: dict[str, list[int]] | None = None,
+             clips: list[ClipRef] | None = None) -> Evaluation:
     work.mkdir(parents=True, exist_ok=True)
     try:
         curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work,
                                        quantizers.get(c.name) if quantizers else None)
-                  for c in proxy_clips()}
+                  for c in (clips if clips is not None else proxy_clips())}
         cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
         cost = instruction_cost(binary, codec, overrides, work, cost_qs)
         return Evaluation(curves, cost.p, cost.key)
@@ -362,6 +374,36 @@ def bd_by_clip(test: dict[str, Curve], anchor: dict[str, Curve],
             # and could promote a trial with an unmeasured regression.
             raise ValueError(f"{name}: cannot compare {metric}: insufficient quality overlap")
         out[name] = r.bd_rate_percent
+    return out
+
+
+def noise_deltas(test: dict[str, Curve], anchor: dict[str, Curve],
+                 clips: list[ClipRef], metric: str) -> dict[str, dict[str, float]]:
+    """Clean-reference quality deltas, never BD-rate on nonmonotonic noise.
+
+    Require candidate coverage wherever the baseline covers a fixed rate.
+    Best quality is the best measured point, as in the official report.
+    """
+    out = {}
+    for clip in clips:
+        if clip.content_class != "synthetic_noise":
+            continue
+        a, t = anchor[clip.name], test[clip.name]
+        ap = sorted(zip(a.kbps, getattr(a, metric)))
+        tp = sorted(zip(t.kbps, getattr(t, metric)))
+        if not ap or not tp:
+            raise ValueError(f"{clip.name}: missing noise curve")
+        deltas = {"best": max(q for _, q in tp) - max(q for _, q in ap)}
+        scale = clip.width * clip.height * clip.fps / (1280 * 720 * 30)
+        for nominal in NOISE_REPORT_KBPS_720P30:
+            aq = _interpolate_log_rate(ap, nominal * scale)
+            if aq is None:
+                continue
+            tq = _interpolate_log_rate(tp, nominal * scale)
+            if tq is None:
+                raise ValueError(f"{clip.name}: noise curve does not cover {nominal:g} kbps")
+            deltas[f"at_{nominal:g}_kbps"] = tq - aq
+        out[clip.name] = deltas
     return out
 
 
@@ -400,7 +442,7 @@ def storage_of(study: str) -> str:
 
 
 def constraints(trial: optuna.trial.FrozenTrial) -> list[float]:
-    """≤ 0 when feasible: worst class regression minus the allowance, per metric."""
+    """≤ 0 when feasible: class allowances and optional clean-reference noise guards."""
     return trial.user_attrs.get("constraint", [0.0, 0.0])
 
 
@@ -415,6 +457,8 @@ def search(args: argparse.Namespace) -> None:
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
     study_name = args.study or f"{codec.value}-{int(time.time())}"
 
+    include_noise = getattr(args, "noise_guard", False)
+    clips = proxy_clips(True) if include_noise else proxy_clips()
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     # A path is not a build identity: rebuilding it must never reuse an old
     # anchor or mix old trials with new ones. Include the measurement protocol
@@ -427,7 +471,11 @@ def search(args: argparse.Namespace) -> None:
         "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "rate_domain": hashlib.sha256(Path(__file__).with_name("rate_domain.py").read_bytes()).hexdigest(),
         "rate_targets": hashlib.sha256(Path(__file__).with_name("sweep.py").read_bytes()).hexdigest(),
-        "clips": {c.name: clip_fingerprint(c) for c in proxy_clips()},
+        "clips": {c.name: clip_fingerprint(c) for c in clips},
+        "noise_guard": include_noise,
+        "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
+        "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
+                             for c in clips if c.clean_reference},
     }
     if anchor_file.is_file():
         data = json.loads(anchor_file.read_text())
@@ -435,16 +483,20 @@ def search(args: argparse.Namespace) -> None:
             raise SystemExit("study anchor does not match this binary, protocol or inputs; "
                              "use a new --study name")
     else:
-        base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor")
+        base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor",
+                        clips=clips)
         data = {"curves": {k: v.__dict__ for k, v in base.curves.items()},
                 "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
                 "key_instructions": base.key_instructions,
                 "identity": identity}
         anchor_file.write_text(json.dumps(data, indent=1))
     anchor = {k: Curve(**v) for k, v in data["curves"].items()}
+    natural_anchor = {c.name: anchor[c.name] for c in clips
+                      if c.content_class != "synthetic_noise"}
     # Do not launch a study whose own baseline cannot produce valid BD curves.
     for metric in ("psnr", "vmaf_neg"):
-        bd_by_clip(anchor, anchor, metric)
+        bd_by_clip(natural_anchor, natural_anchor, metric)
+        noise_deltas(anchor, anchor, clips, metric)
     base_instructions = data["p_instructions"]
     base_cost = InstructionCost(base_instructions, data["key_instructions"])
     print(f"defaults: {base_instructions:.1f} M instructions per P frame", flush=True)
@@ -463,12 +515,12 @@ def search(args: argparse.Namespace) -> None:
         overrides = {n: trial.suggest_float(n, specs[n][1], specs[n][2]) for n in names}
         result = evaluate(binary, codec, overrides,
                           TUNING_DIR / "work" / f"{study_name}-{trial.number}",
-                          {name: c.quantizers for name, c in anchor.items()})
+                          {name: c.quantizers for name, c in anchor.items()}, clips=clips)
         trial.set_user_attr("curves", {name: c.__dict__ for name, c in result.curves.items()})
         trial.set_user_attr("cost_quantizers", {
             name: result.curves[name].quantizers[2] for name in COST_CLIPS})
-        bd_p = bd_by_clip(result.curves, anchor, "psnr")
-        bd_v = bd_by_clip(result.curves, anchor, "vmaf_neg")
+        bd_p = bd_by_clip(result.curves, natural_anchor, "psnr")
+        bd_v = bd_by_clip(result.curves, natural_anchor, "vmaf_neg")
         class_p, class_v = class_means(bd_p), class_means(bd_v)
         trial.set_user_attr("class_bd_psnr", class_p)
         trial.set_user_attr("class_bd_vmaf_neg", class_v)
@@ -478,8 +530,14 @@ def search(args: argparse.Namespace) -> None:
             "ip60_ratio": cost.per_frame(60) / base_cost.per_frame(60),
             "ip300_ratio": cost.per_frame(300) / base_cost.per_frame(300),
         })
-        trial.set_user_attr("constraint", [max(class_p.values()) - MAX_CLASS_REGRESSION,
-                                           max(class_v.values()) - MAX_CLASS_REGRESSION])
+        guards = [max(class_p.values()) - MAX_CLASS_REGRESSION,
+                  max(class_v.values()) - MAX_CLASS_REGRESSION]
+        if include_noise:
+            for metric in ("psnr", "vmaf_neg"):
+                deltas = noise_deltas(result.curves, anchor, clips, metric)
+                trial.set_user_attr(f"noise_{metric}_deltas", deltas)
+                guards.append(-min(v for rows in deltas.values() for v in rows.values()))
+        trial.set_user_attr("constraint", guards)
         return mean(bd_p.values()), mean(bd_v.values()), result.p_instructions / base_instructions
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -596,6 +654,8 @@ def main() -> None:
     s.add_argument("--workers", type=int, default=MAX_WORKERS)
     s.add_argument("--study")
     s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--noise-guard", action="store_true",
+                   help="include all TRAIN noise clips with clean-reference no-loss guards")
     s.set_defaults(func=search)
     f = sub.add_parser("front")
     f.add_argument("--study", required=True)
