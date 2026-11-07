@@ -27,7 +27,8 @@ from pathlib import Path
 from .clips import Clip
 from .config import Paths, find_tool
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
-from .metrics import METRICS_REVISION
+from .metrics import (METRICS_REVISION, LEGACY_METRICS_REVISION, V1_PROFILE, LEGACY_PROFILE,
+                      vmaf_v1_protocol)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERSIONS_FILE = REPO_ROOT / "tools" / "anchors" / "versions.env"
@@ -58,15 +59,24 @@ def pinned_commits() -> dict[str, str]:
     return commits
 
 
-def measurement_fingerprint() -> str:
+def measurement_fingerprint(profile: str = V1_PROFILE, paths: Paths | None = None) -> str:
     commits = pinned_commits()
     parts = [f"{k}={commits.get(k, '?')}" for k in _MEASUREMENT_KEYS]
-    parts.append(f"metrics={METRICS_REVISION}")
+    if profile == LEGACY_PROFILE:
+        parts.append(f"metrics={LEGACY_METRICS_REVISION}")
+    elif profile == V1_PROFILE:
+        import json
+        from .config import load_paths
+        parts.append(f"metrics={METRICS_REVISION}")
+        parts.append(json.dumps(vmaf_v1_protocol(paths or load_paths()), sort_keys=True))
+        parts.append("default_secondary=psnr-xpsnr;float_ms_ssim=explicit-shortlist-only")
+    else:
+        raise ValueError(f"unknown measurement profile {profile!r}")
     return _digest(parts)
 
 
 def encoder_fingerprint(adapter: EncoderAdapter, structure: CodingStructure,
-                        paths: Paths) -> str:
+                        paths: Paths, measurement_profile: str = V1_PROFILE) -> str:
     prefix = adapter.name.split("-")[0]
     if prefix == NANOCODEC_PREFIX:
         # Our own encoder has no pinned version: its identity is the binary.
@@ -83,7 +93,7 @@ def encoder_fingerprint(adapter: EncoderAdapter, structure: CodingStructure,
                       bitstream=Path("/out" + adapter.codec.bitstream_suffix))
     parts.append(" ".join(Path(a).name if a.startswith("/") else a
                           for a in adapter.command(dummy, paths)))
-    parts.append(measurement_fingerprint())
+    parts.append(measurement_fingerprint(measurement_profile, paths))
     return _digest(parts)
 
 

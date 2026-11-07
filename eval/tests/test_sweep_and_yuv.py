@@ -70,7 +70,7 @@ def test_intra_period_rounds_up_to_whole_temporal_gops():
     assert tl3.structure_for(_clip(30.0)).intra_period_frames == 300
     tl1 = SweepConfig(intra_period_seconds=2, temporal_layers=1)
     assert tl1.structure_for(_clip(25.0)).intra_period_frames == 50
-    assert tl1.structure_tag == "ip2s-tl1"
+    assert tl1.structure_tag == "ip2s-tl1-vmaf-v1"
 
 
 def test_payload_bytes_strips_ivf_framing_only():

@@ -1,12 +1,11 @@
 """Quality metrics for a verified decode (ENCODER_PLAN.md §4.3).
 
-Primary:   psnr_yuv (6:1:1), vmaf_neg, xpsnr_y
+Primary:   psnr_yuv (6:1:1), vmaf_v1 (v1.0.16_3d0h), xpsnr_y
 Secondary: psnr_y, vmaf, xpsnr_yuv (6:1:1)
 
-MS-SSIM (libvmaf float_ms_ssim) is no longer computed in sweeps: it took
-about 70% of all measurement CPU (70 s per 720p 300-frame point vs 30 s for
-VMAF + VMAF-NEG together) and is only a secondary metric. Older rows may still
-carry an ms_ssim value.
+Native-geometry float_ms_ssim is an explicit shortlist-only secondary metric;
+it is not run by default during V1 sweeps.
+Legacy profiles retain the old v0.6.1/v0.6.1neg calls without relabelling them.
 
 PSNR is computed here directly from the YUV files, so its definition is
 exact and under our control: per-frame PSNR per plane (MSE 0 is capped at
@@ -20,6 +19,8 @@ results database can explain *where* an encoder loses (ENCODER_PLAN §4.5a).
 from __future__ import annotations
 
 import json
+import hashlib
+import shutil
 import re
 import subprocess
 import tempfile
@@ -29,11 +30,50 @@ from pathlib import Path
 import numpy as np
 
 from .config import Paths, find_tool
+from .diskguard import check_disk, DiskBudgetExceeded, MIN_FREE_BYTES
 from .yuv import YuvFormat, open_frames
 
 # Bump when a metric's definition or invocation changes: results measured
 # with an older revision become stale (see nceval.fingerprint).
-METRICS_REVISION = 3  # 2: XPSNR reference first; 3: AV1 bitrate without IVF framing
+METRICS_REVISION = 4  # VMAF v1 preprocessing/model, explicit MS-SSIM secondary.
+LEGACY_METRICS_REVISION = 3
+V1_PROFILE = "vmaf-v1"
+LEGACY_PROFILE = "legacy"
+VMAF_V1_MODEL = Path("share/vmaf/model/vmaf_v1.0.16/vmaf_v1.0.16_3d0h.json")
+VMAF_V1_PREPROCESS_REVISION = 1
+
+
+def structure_for_profile(tag: str, profile: str) -> str:
+    base = tag.removesuffix("-vmaf-v1")
+    if profile == LEGACY_PROFILE:
+        return base
+    if profile != V1_PROFILE:
+        raise ValueError(f"unknown measurement profile {profile!r}")
+    return base + "-vmaf-v1"
+
+
+def structure_for_metric(tag: str, metric: str) -> str:
+    if metric in ("vmaf", "vmaf_neg"):
+        return structure_for_profile(tag, LEGACY_PROFILE)
+    if metric == "vmaf_v1":
+        return structure_for_profile(tag, V1_PROFILE)
+    return tag
+
+
+def vmaf_v1_protocol(paths: Paths, subsample: int = 1) -> dict:
+    model = paths.anchors / VMAF_V1_MODEL
+    return {"metric": "vmaf_v1", "model": "v1.0.16_3d0h",
+            "model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+            "preprocessing_revision": VMAF_V1_PREPROCESS_REVISION,
+            "display": "aspect-preserving1080-height-landscape/1080-width-portrait;nearest-even420",
+            "scale": "ffmpeg-bicubic", "pixel_format": "yuv420p10le", "bitdepth": 10,
+            "cambi": "original encoded width/height/8-bit", "subsample": subsample}
+
+
+def vmaf_v1_geometry(fmt: YuvFormat) -> tuple[int, int]:
+    even = lambda numerator, denominator: max(2, 2 * ((numerator + denominator) // (2 * denominator)))
+    return ((even(fmt.width * 1080, fmt.height), 1080) if fmt.width >= fmt.height else
+            (1080, even(fmt.height * 1080, fmt.width)))
 
 PSNR_CAP_DB = 100.0
 VMAF_THREADS = 2  # sweeps run ~14 points in parallel
@@ -120,10 +160,80 @@ def vmaf(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Meas
     return Measurement(summary, per_frame)
 
 
+def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
+            subsample: int = 1) -> Measurement:
+    """Pinned1080p3H v1 model,10-bit bicubic display preprocessing and native CAMBI hints.
+
+    Netflix's pinned resource/doc/models_v1.md specifies the encode-side
+    CAMBI options. Input YUV remains unchanged; temporary display copies are removed.
+    """
+    if subsample < 1:
+        raise ValueError("VMAF subsample must be positive")
+    model = paths.anchors / VMAF_V1_MODEL
+    if not model.is_file():
+        raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
+    width, height = vmaf_v1_geometry(fmt)
+    paths.work.mkdir(parents=True, exist_ok=True)
+    check_disk(paths.work)
+    frame_bytes = fmt.frame_size
+    sizes = [source.stat().st_size for source in (reference, distorted)]
+    if sizes[0] != sizes[1] or sizes[0] == 0 or sizes[0] % frame_bytes:
+        raise ValueError("VMAF inputs must contain equal nonempty complete raw frames")
+    required = (sizes[0] // frame_bytes) * width * height * 3 * 2
+    if shutil.disk_usage(paths.work).free - required < MIN_FREE_BYTES:
+        raise DiskBudgetExceeded(f"VMAF display copies need {required} bytes while retaining the free-space floor")
+    with tempfile.TemporaryDirectory(prefix="nc-vmaf-v1-", dir=paths.work) as tmp:
+        root = Path(tmp)
+        converted = []
+        for name, source in [("reference", reference), ("distorted", distorted)]:
+            dest = root / (name + ".yuv")
+            command = [str(find_tool("ffmpeg", paths)), "-hide_banner", "-nostdin", "-v", "error",
+                       "-threads", "1", "-filter_threads", "1", "-f", "rawvideo",
+                       "-pixel_format", "yuv420p", "-video_size", f"{fmt.width}x{fmt.height}",
+                       "-i", str(source), "-vf", f"scale={width}:{height}:flags=bicubic,format=yuv420p10le",
+                       "-pix_fmt", "yuv420p10le", "-threads", "1", "-f", "rawvideo", "-y", str(dest)]
+            subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+            converted.append(dest)
+            check_disk(paths.work)
+        out = root / "vmaf.json"
+        command = [str(find_tool("vmaf", paths)), "-r", str(converted[0]), "-d", str(converted[1]),
+                   "-w", str(width), "-h", str(height), "-p", "420", "-b", "10", "--model",
+                   f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}:cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
+                   "--threads", str(VMAF_THREADS), "--subsample", str(subsample), "--json", "-o", str(out), "-q"]
+        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+        data = json.loads(out.read_text())
+    frames = sorted(data["frames"], key=lambda f: f["frameNum"])
+    return Measurement({"vmaf_v1": float(data["pooled_metrics"]["vmaf_v1"]["mean"])},
+                       [{"vmaf_v1": float(f["metrics"]["vmaf_v1"])} for f in frames])
+
+
+def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
+    """Native-geometry8-bit libvmaf float MS-SSIM, raw [0,1] scores."""
+    with tempfile.TemporaryDirectory(prefix="nc-ms-ssim-") as tmp:
+        out = Path(tmp) / "ms-ssim.json"
+        command = [str(find_tool("vmaf", paths)), "-r", str(reference), "-d", str(distorted),
+                   "-w", str(fmt.width), "-h", str(fmt.height), "-p", "420", "-b", "8",
+                   "--no_prediction", "--feature", "float_ms_ssim", "--threads", str(VMAF_THREADS),
+                   "--json", "-o", str(out), "-q"]
+        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+        data = json.loads(out.read_text())
+    return Measurement({"ms_ssim": float(data["pooled_metrics"]["float_ms_ssim"]["mean"])},
+                       [{"ms_ssim": float(f["metrics"]["float_ms_ssim"])}
+                        for f in sorted(data["frames"], key=lambda f: f["frameNum"])])
+
+
 def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
-                paths: Paths) -> Measurement:
-    parts = (psnr(reference, distorted, fmt), xpsnr(reference, distorted, fmt, fps, paths),
-             vmaf(reference, distorted, fmt, paths))
+                paths: Paths, profile: str = V1_PROFILE,
+                include_ms_ssim: bool = False) -> Measurement:
+    if profile not in (V1_PROFILE, LEGACY_PROFILE):
+        raise ValueError(f"unknown measurement profile {profile!r}")
+    parts = [psnr(reference, distorted, fmt), xpsnr(reference, distorted, fmt, fps, paths)]
+    if profile == LEGACY_PROFILE:
+        parts.append(vmaf(reference, distorted, fmt, paths))
+    else:
+        parts.append(vmaf_v1(reference, distorted, fmt, paths))
+    if include_ms_ssim:
+        parts.append(ms_ssim(reference, distorted, fmt, paths))
     summary: dict[str, float] = {}
     for part in parts:
         summary.update(part.summary)

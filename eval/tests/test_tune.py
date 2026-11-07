@@ -64,12 +64,12 @@ class TuningGuards(unittest.TestCase):
                      for n in tune.COST_CLIPS]
             clips += [tune.ClipRef("noise", root / "noise", 1280, 720, 30, 150,
                                   "synthetic_noise", 2000, clean_reference=root / "clean")]
-            curve = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], [60, 65, 70, 80], [1, 2, 3, 4])
-            noisy = tune.Curve([100, 200, 400, 800], [37, 36, 35, 34], [70, 69, 68, 67], [1, 2, 3, 4])
-            worse = tune.Curve([100, 200, 400, 800], [36, 35, 34, 33], [68, 67, 66, 65], [1, 2, 3, 4])
+            curve = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], quantizers=[1, 2, 3, 4], vmaf_v1=[60, 65, 70, 80])
+            noisy = tune.Curve([100, 200, 400, 800], [37, 36, 35, 34], quantizers=[1, 2, 3, 4], vmaf_v1=[70, 69, 68, 67])
+            worse = tune.Curve([100, 200, 400, 800], [36, 35, 34, 33], quantizers=[1, 2, 3, 4], vmaf_v1=[68, 67, 66, 65])
             base = {c.name: curve for c in clips} | {"noise": noisy}
             worse.psnr = [np.float64(v) for v in worse.psnr]
-            worse.vmaf_neg = [np.float64(v) for v in worse.vmaf_neg]
+            worse.vmaf_v1 = [np.float64(v) for v in worse.vmaf_v1]
             candidate = base | {"noise": worse}
             study = tune.optuna.create_study(directions=["minimize"] * 3,
                                              storage=f"sqlite:///{root / 'study.sqlite'}")
@@ -97,7 +97,7 @@ class TuningGuards(unittest.TestCase):
             self.assertEqual(trial.user_attrs["noise_no_loss_constraint"], [1, 2])
             self.assertFalse(trial.user_attrs["noise_no_loss_passed"])
             self.assertIn("noise_psnr_deltas", trial.user_attrs)
-            self.assertIn("noise_vmaf_neg_deltas", trial.user_attrs)
+            self.assertIn("noise_vmaf_v1_deltas", trial.user_attrs)
             self.assertEqual(tune.feasible_front(study.trials), [] if strict else [trial])
 
     def test_noise_loss_is_a_constraint_not_a_bd_objective(self):
@@ -233,7 +233,7 @@ class TuningGuards(unittest.TestCase):
                  patch.object(tune, "verify_stream") as gate, \
                  patch.object(tune, "payload_bytes", side_effect=size), \
                  patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as metric, \
-                 patch.object(tune, "vmaf_neg", return_value=80):
+                 patch.object(tune, "vmaf_v1", return_value=80):
                 curve = tune.measure_curve(Path("/binary"), codec, clip, 30, {}, root, qs,
                                            extend_noise_range=extend)
             return curve, clip, seen, gate.call_count, metric.call_count
@@ -285,7 +285,7 @@ class TuningGuards(unittest.TestCase):
             with patch.object(tune, "check_disk"), patch.object(tune, "run"), \
                  patch.object(tune, "verify_stream"), patch.object(tune, "payload_bytes", return_value=10), \
                  patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as psnr, \
-                 patch.object(tune, "vmaf_neg", return_value=80) as vmaf:
+                 patch.object(tune, "vmaf_v1", return_value=80) as vmaf:
                 tune.measure_curve(Path("/binary"), tune.Codec.AV1, clip, 1, {}, root, [1, 2, 3, 4])
                 self.assertTrue(all(call.args[0] == clean for call in psnr.call_args_list))
                 self.assertTrue(all(call.args[0] == clean for call in vmaf.call_args_list))
@@ -379,6 +379,13 @@ class TuningGuards(unittest.TestCase):
                     tune.search(args)
                 args.cost_gop = 0
                 args.extend_noise_range = True
+                with self.assertRaisesRegex(SystemExit, "new --study"):
+                    tune.search(args)
+                args.extend_noise_range = False
+                anchor_path = root / "domain-test.anchor.json"
+                old_metric = json.loads(anchor_path.read_text())
+                old_metric["identity"]["vmaf_metric"] = "vmaf_neg"
+                anchor_path.write_text(json.dumps(old_metric))
                 with self.assertRaisesRegex(SystemExit, "new --study"):
                     tune.search(args)
                 self.assertEqual(evaluate.call_count, 1)

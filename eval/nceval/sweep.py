@@ -47,7 +47,7 @@ from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
 from .framestats import probe_frames
-from .metrics import all_metrics
+from .metrics import all_metrics, V1_PROFILE, structure_for_profile
 from .results import EncodeRecord, ResultsDb
 from .yuv import YuvFormat
 
@@ -86,10 +86,12 @@ class SweepConfig:
     # unchanged encoder fails the same way), but needed after an environment
     # failure such as a full disk truncating a decode.
     retry_failed: bool = False
+    measurement_profile: str = V1_PROFILE
 
     @property
     def structure_tag(self) -> str:
-        return f"ip{self.intra_period_seconds:g}s-tl{self.temporal_layers}"
+        return structure_for_profile(f"ip{self.intra_period_seconds:g}s-tl{self.temporal_layers}",
+                                     self.measurement_profile)
 
     def structure_for(self, clip: Clip) -> CodingStructure:
         # Round up to whole temporal GOPs (2^(layers-1) frames), so every intra
@@ -155,7 +157,7 @@ class Sweep:
         # follows from the (fingerprinted) code, not from the template.
         template = CodingStructure(intra_period_frames=round(cfg.intra_period_seconds * 30),
                                    temporal_layers=cfg.temporal_layers)
-        return curve_fingerprint(encoder_fingerprint(encoder, template, self.paths), clip)
+        return curve_fingerprint(encoder_fingerprint(encoder, template, self.paths, cfg.measurement_profile), clip)
 
     def _run_curve(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
         frames = min(clip.frames, cfg.max_frames or clip.frames)
@@ -300,7 +302,8 @@ class Sweep:
                   f"{kbps:.0f} kbps exceeds source cap {clip.max_test_kbps:.0f}")
             return True
         reference = _first_frames(clip.metric_reference, fmt, frames, work)
-        measured = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths)
+        measured = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths,
+                               profile=cfg.measurement_profile)
         gate.decoded_yuv.unlink()  # large; the bitstream is kept and can be re-decoded
         frame_info = probe_frames(bitstream, self.paths)
         if len(frame_info) != frames:

@@ -123,7 +123,7 @@
   ],
   "metrics": [
     "psnr_yuv",
-    "vmaf_neg",
+    "vmaf_v1",
     "xpsnr_y"
   ],
   "report_anchors": [

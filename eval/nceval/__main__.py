@@ -32,8 +32,9 @@ from .encoders import ENCODERS, EncoderAdapter
 from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
+from .metrics import V1_PROFILE, LEGACY_PROFILE
 
-PRIMARY_METRICS = ("psnr_yuv", "vmaf_neg", "xpsnr_y")
+PRIMARY_METRICS = ("psnr_yuv", "vmaf_v1", "xpsnr_y")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,7 +117,10 @@ def _setup(args):
     cfg = SweepConfig(intra_period_seconds=args.intra_period_seconds,
                       temporal_layers=args.temporal_layers, max_frames=args.max_frames,
                       workers=getattr(args, "workers", 1),
-                      retry_failed=getattr(args, "retry_failed", False))
+                      retry_failed=getattr(args, "retry_failed", False),
+                      measurement_profile=LEGACY_PROFILE if getattr(args, "legacy_metrics", False)
+                      or any(m in ("vmaf_neg", "vmaf") for m in getattr(args, "metric", "").split(","))
+                      else V1_PROFILE)
     return paths, db, clipset, cfg
 
 
@@ -177,6 +181,8 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument("--temporal-layers", type=int, default=1, choices=(1, 2, 3))
         sp.add_argument("--max-frames", type=int, help="encode at most this many frames")
         sp.add_argument("--split", help="comma-separated splits (train,val,test)")
+        sp.add_argument("--legacy-metrics", action="store_true",
+                        help="use legacy v0.6.1neg measurement namespace; vmaf_neg reports autodetect it")
 
     sweep = sub.add_parser("sweep", help="fixed-QP RD sweep + conformance + metrics")
     common(sweep)

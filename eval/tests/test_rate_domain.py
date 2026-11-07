@@ -58,7 +58,7 @@ def test_tuning_retries_overshoot_without_scoring_it(tmp_path):
          patch.object(tune, 'verify_stream') as gate, \
          patch.object(tune, 'check_disk'), \
          patch.object(tune, 'psnr', side_effect=quality), \
-         patch.object(tune, 'vmaf_neg', return_value=50):
+         patch.object(tune, 'vmaf_v1', return_value=50):
         curve = tune.measure_curve(Path('/bin'), tune.Codec.H264, clip, 4, {},
                                    tmp_path, [40, 41, 43, 45])
     assert len(curve.kbps) == 4

@@ -8,7 +8,7 @@ TPE sampler and reports the Pareto front of three objectives, all relative
 to the encoder's *default* parameters:
 
   1. BD-rate on PSNR-YUV (6:1:1), from our own reconstruction;
-  2. BD-rate on VMAF-NEG (libvmaf, every `VMAF_SUBSAMPLE`-th frame);
+  2. BD-rate on VMAF v1.0.16_3d0h (1080 display,10-bit, every frame);
   3. instructions per P frame — a deterministic cost (callgrind), not CPU
      time, which on this shared machine varied ×0.68–×1.15 for identical
      settings. --cost-gop 300 instead optimizes amortized GOP300 instructions,
@@ -36,7 +36,7 @@ Held-out discipline (Mark, 2026-11-06), strictly:
     intra period so P frames dominate, 4 quantisers.
   - Presets are chosen from the Pareto front, then measured on the VAL
     clips through the full harness (`nceval sweep --split val` with
-    `nanocodec-<codec>@candidates/<name>`; PSNR-YUV, VMAF-NEG, XPSNR, every
+    `nanocodec-<codec>@candidates/<name>`; PSNR-YUV, VMAF v1, XPSNR, every
     stream gated by two standard decoders). That is the honest number,
     reported beside the train number; a wide train/val gap means overfitting.
   - The TEST split is sealed: never used in tuning or selection (the
@@ -84,6 +84,7 @@ from .conformance import check_stream
 from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .metrics import psnr
+from . import metrics as metric_api
 from .rate_domain import bounded_quantizers, MIN_POINTS
 from .report import NOISE_REPORT_KBPS_720P30, _interpolate_log_rate
 from .sweep import REFERENCE_TARGETS_KBPS, nominal_targets, payload_bytes
@@ -104,7 +105,9 @@ PROXY_CLIPS = (
 # 150 frames at a 10 s intra period: one key frame, 149 P frames.
 PROXY_FRAMES = 150
 INTRA_PERIOD_SECONDS = 10
-VMAF_SUBSAMPLE = 3
+VMAF_SUBSAMPLE = 1
+LEGACY_VMAF_SUBSAMPLE = 3
+PRIMARY_VMAF_METRIC = "vmaf_v1"
 # Legacy fixed-QP instruction probes, retained for historical scripts only.
 # Search quality and cost QPs are calibrated per clip inside its source cap.
 QUANTIZERS = {Codec.H264: (24, 28, 32, 36), Codec.HEVC: (26, 31, 36, 41),
@@ -193,24 +196,48 @@ def trimmed_reference(clip: ClipRef, frames: int) -> Path:
 
 
 def vmaf_neg(reference: Path, distorted: Path, fmt: YuvFormat) -> float:
-    """Mean VMAF-NEG over every VMAF_SUBSAMPLE-th frame."""
+    """Legacy v0.6.1neg helper at its original three-frame sampling."""
     paths = load_paths()
     model = paths.anchors / "share" / "vmaf" / "model" / "vmaf_v0.6.1neg.json"
     with tempfile.TemporaryDirectory(prefix="nc-tune-vmaf-") as tmp:
         out = Path(tmp) / "v.json"
         run([str(find_tool("vmaf", paths)), "-r", str(reference), "-d", str(distorted),
              "-w", str(fmt.width), "-h", str(fmt.height), "-p", "420", "-b", "8",
-             "--model", f"path={model}:name=vmaf_neg", "--subsample", str(VMAF_SUBSAMPLE),
+             "--model", f"path={model}:name=vmaf_neg", "--subsample", str(LEGACY_VMAF_SUBSAMPLE),
              "--threads", "1", "--json", "-o", str(out), "-q"])
         return json.loads(out.read_text())["pooled_metrics"]["vmaf_neg"]["mean"]
+
+
+def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat) -> float:
+    measured = metric_api.vmaf_v1(reference, distorted, fmt, load_paths(), subsample=VMAF_SUBSAMPLE)
+    return float(measured.summary["vmaf_v1"])
+
+
+def study_vmaf_metric(study) -> str:
+    metric = study.user_attrs.get("vmaf_metric", "vmaf_neg")
+    if metric not in ("vmaf_v1", "vmaf_neg"):
+        raise ValueError(f"unknown study VMAF metric {metric!r}")
+    return metric
+
+
+def vmaf_label(metric: str) -> str:
+    return "VMAF v1.0.16_3d0h" if metric == "vmaf_v1" else "VMAF v0.6.1neg (legacy)"
 
 
 @dataclass
 class Curve:
     kbps: list[float]
     psnr: list[float]
-    vmaf_neg: list[float]
+    vmaf_neg: list[float] = field(default_factory=list)  # Legacy only; never relabelled.
     quantizers: list[int] = field(default_factory=list)
+    vmaf_v1: list[float] = field(default_factory=list)
+
+
+def curve_record(curve: Curve) -> dict:
+    if len(curve.vmaf_v1) != len(curve.kbps):
+        raise ValueError("new study curve requires explicit vmaf_v1 scores; legacy values cannot be reused")
+    return {"kbps": curve.kbps, "psnr": curve.psnr, "quantizers": curve.quantizers,
+            "vmaf_v1": curve.vmaf_v1}
 
 
 def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
@@ -282,7 +309,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     check_disk(work)
     metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
     reference = metric_clip.yuv if frames == clip.frames else trimmed_reference(metric_clip, frames)
-    curve = Curve([], [], [])
+    curve = Curve(kbps=[], psnr=[], vmaf_v1=[])
     todo = list(quantizers if quantizers is not None else
                 calibrate_quantizers(binary, codec, clip, frames, overrides, work))
     seen = set()
@@ -321,15 +348,15 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                 continue
             curve.kbps.append(kbps)
             curve.psnr.append(psnr(reference, recon, clip.fmt).summary["psnr_yuv"])
-            curve.vmaf_neg.append(vmaf_neg(reference, recon, clip.fmt))
+            curve.vmaf_v1.append(vmaf_v1(reference, recon, clip.fmt))
             curve.quantizers.append(q)
         finally:
             recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)
     if len(curve.kbps) < MIN_POINTS:
         raise ValueError(f"{clip.name}: fewer than four scored points below source ceiling")
-    points = sorted(zip(curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_neg))
-    curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_neg = map(list, zip(*points))
+    points = sorted(zip(curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_v1))
+    curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_v1 = map(list, zip(*points))
     return curve
 
 
@@ -611,6 +638,8 @@ def search(args: argparse.Namespace) -> None:
         "codec": codec.value,
         "params": names,
         "measurement": measurement_fingerprint(),
+        "vmaf_metric": PRIMARY_VMAF_METRIC,
+        "vmaf_protocol": metric_api.vmaf_v1_protocol(load_paths(), VMAF_SUBSAMPLE),
         "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "rate_domain": hashlib.sha256(Path(__file__).with_name("rate_domain.py").read_bytes()).hexdigest(),
         "rate_targets": hashlib.sha256(Path(__file__).with_name("sweep.py").read_bytes()).hexdigest(),
@@ -632,7 +661,7 @@ def search(args: argparse.Namespace) -> None:
     else:
         base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor",
                         clips=clips, extend_noise_range=extend_noise_range)
-        data = {"curves": {k: v.__dict__ for k, v in base.curves.items()},
+        data = {"curves": {k: curve_record(v) for k, v in base.curves.items()},
                 "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
                 "key_instructions": base.key_instructions,
                 "identity": identity}
@@ -641,7 +670,7 @@ def search(args: argparse.Namespace) -> None:
     natural_anchor = {c.name: anchor[c.name] for c in clips
                       if c.content_class != "synthetic_noise"}
     # Do not launch a study whose own baseline cannot produce valid BD curves.
-    for metric in ("psnr", "vmaf_neg"):
+    for metric in ("psnr", PRIMARY_VMAF_METRIC):
         bd_by_clip(natural_anchor, natural_anchor, metric)
         noise_deltas(anchor, anchor, clips, metric)
     base_instructions = data["p_instructions"]
@@ -656,6 +685,8 @@ def search(args: argparse.Namespace) -> None:
         study_name=study_name, storage=study_storage(study_name), load_if_exists=True,
         directions=["minimize", "minimize", "minimize"], sampler=sampler))
     study.set_user_attr("rate_domain", "source-capped-v1")
+    study.set_user_attr("vmaf_metric", PRIMARY_VMAF_METRIC)
+    study.set_user_attr("vmaf_protocol", identity["vmaf_protocol"])
     study.set_user_attr("noise_guard", strict_noise_guard)
     study.set_user_attr("noise_report", include_noise)
     study.set_user_attr("search_space", domains)
@@ -670,7 +701,7 @@ def search(args: argparse.Namespace) -> None:
                           TUNING_DIR / "work" / f"{study_name}-{trial.number}",
                           {name: c.quantizers for name, c in anchor.items()}, clips=clips,
                           extend_noise_range=extend_noise_range)
-        trial.set_user_attr("curves", {name: c.__dict__ for name, c in result.curves.items()})
+        trial.set_user_attr("curves", {name: curve_record(c) for name, c in result.curves.items()})
         if include_noise:
             trial.set_user_attr("noise_range_status", {
                 c.name: noise_range_status(result.curves[c.name], c, codec)
@@ -678,10 +709,10 @@ def search(args: argparse.Namespace) -> None:
         trial.set_user_attr("cost_quantizers", {
             name: result.curves[name].quantizers[2] for name in COST_CLIPS})
         bd_p = bd_by_clip(result.curves, natural_anchor, "psnr")
-        bd_v = bd_by_clip(result.curves, natural_anchor, "vmaf_neg")
+        bd_v = bd_by_clip(result.curves, natural_anchor, PRIMARY_VMAF_METRIC)
         class_p, class_v = class_means(bd_p), class_means(bd_v)
         trial.set_user_attr("class_bd_psnr", class_p)
-        trial.set_user_attr("class_bd_vmaf_neg", class_v)
+        trial.set_user_attr("class_bd_vmaf_v1", class_v)
         cost = InstructionCost(result.p_instructions, result.key_instructions)
         trial.set_user_attr("instruction_cost", {
             "p_million": cost.p, "key_million": cost.key,
@@ -696,7 +727,7 @@ def search(args: argparse.Namespace) -> None:
                   max(class_v.values()) - MAX_CLASS_REGRESSION]
         if include_noise:
             noise_constraints = []
-            for metric in ("psnr", "vmaf_neg"):
+            for metric in ("psnr", PRIMARY_VMAF_METRIC):
                 deltas = noise_deltas(result.curves, anchor, clips, metric)
                 trial.set_user_attr(f"noise_{metric}_deltas", deltas)
                 noise_constraints.append(-min(v for rows in deltas.values() for v in rows.values()))
@@ -742,19 +773,20 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
           f"(train proxy, BD vs default parameters; worst class within "
           f"+{MAX_CLASS_REGRESSION}% on both metrics{noise_note}):")
     cost_gop = study.user_attrs.get("cost_gop_period", 0)
+    metric = study_vmaf_metric(study)
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
         ip300 = t.user_attrs.get("instruction_cost", {}).get("ip300_ratio")
         whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None and cost_gop != 300 else ""
-        print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  VMAF-NEG {t.values[1]:+6.2f}%  "
+        print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  {vmaf_label(metric)} {t.values[1]:+6.2f}%  "
               f"{cpu_objective_label(cost_gop)} x{t.values[2]:.3f}{whole_gop}  {params}")
         if "noise_no_loss_passed" in t.user_attrs:
             status = "PASS" if t.user_attrs["noise_no_loss_passed"] else "FAIL"
             minima = t.user_attrs["noise_no_loss_constraint"]
             print(f"       strict noise no-loss {status}; worst PSNR {-minima[0]:+.6f} dB, "
-                  f"VMAF-NEG {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
+                  f"{vmaf_label(metric)} {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
         if details:
-            for key in ("instruction_cost", "noise_range_status", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+            for key in ("instruction_cost", "noise_range_status", "class_bd_psnr", f"class_bd_{metric}", "noise_psnr_deltas", f"noise_{metric}_deltas"):
                 if key in t.user_attrs:
                     print(f"       {key}: {json.dumps(t.user_attrs[key], sort_keys=True)}")
 
@@ -768,6 +800,7 @@ def write_presets(args: argparse.Namespace) -> None:
     study = optuna.load_study(study_name=args.study, storage=study_storage(args.study))
     if reason := study.user_attrs.get("retired_reason"):
         raise SystemExit(f"cannot publish presets from retired study: {reason}")
+    metric = study_vmaf_metric(study)
     for spec in args.trials.split(","):
         number, _, name = spec.partition(":")
         trial = study.trials[int(number)]
@@ -777,11 +810,11 @@ def write_presets(args: argparse.Namespace) -> None:
         lines = [f"# {args.codec} candidate from tuning study {args.study}, trial {number}.",
                  f"# Train proxy vs defaults: " + ", ".join(
                      f"{label} {value:+.2f}{unit}" for label, value, unit in
-                     zip(("PSNR-YUV BD", "VMAF-NEG BD",
+                     zip(("PSNR-YUV BD", vmaf_label(metric) + " BD",
                           cpu_objective_label(study.user_attrs.get("cost_gop_period", 0)) + " x"), trial.values,
                          ("%", "%", ""))) + ".",
                  "# Validate on VAL (nceval sweep --split val) before adopting."]
-        for key in ("constraint", "instruction_cost", "noise_range_status", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+        for key in ("constraint", "instruction_cost", "noise_range_status", "class_bd_psnr", f"class_bd_{metric}", "noise_psnr_deltas", f"noise_{metric}_deltas"):
             if key in trial.user_attrs:
                 lines.append(f"# {key}: {json.dumps(trial.user_attrs[key], sort_keys=True)}")
         if "noise_no_loss_passed" in trial.user_attrs:

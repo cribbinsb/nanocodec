@@ -24,6 +24,7 @@ import numpy as np
 from .bdrate import BdResult, bd_rate
 from .clips import ClipSet
 from .results import ResultsDb
+from .metrics import structure_for_metric
 
 # Classes with no BD-rate; reported by noise_summary() instead.
 SEPARATE_CLASSES = ("synthetic_noise",)
@@ -49,6 +50,7 @@ def noise_summary(db: ResultsDb, clipset: ClipSet, metric: str, structure: str,
     pixel rate. Quality at a fixed rate is interpolated linearly in
     log(bitrate) between measured points; outside the measured range it is None.
     """
+    structure = structure_for_metric(structure, metric)
     rows = []
     for clip in clipset.clips:
         if clip.content_class not in SEPARATE_CLASSES:
@@ -85,6 +87,7 @@ class ClipBd:
 def compute(db: ResultsDb, clipset: ClipSet, anchor: str, metric: str, structure: str,
             platform: str, encoders: list[str] | None = None) -> list[ClipBd]:
     """BD-rate of every encoder (default: all in the database) vs the anchor, per clip."""
+    structure = structure_for_metric(structure, metric)
     rows: list[ClipBd] = []
     for encoder in encoders or db.encoders(structure, platform):
         if encoder == anchor:
@@ -141,7 +144,11 @@ def ordered_classes(rows: list[ClipBd]) -> list[str]:
 
 
 def format_report(rows: list[ClipBd], anchor: str, metric: str, per_clip: bool) -> str:
-    lines = [f"BD-rate vs {anchor} on {metric} (negative = fewer bits than the anchor)", ""]
+    label = {"vmaf_v1": "vmaf_v1 (v1.0.16_3d0h,1080 display10bit)",
+             "vmaf_neg": "vmaf_neg (legacy v0.6.1neg)",
+             "vmaf": "vmaf (legacy v0.6.1)",
+             "ms_ssim": "ms_ssim (native8bit float)"}.get(metric, metric)
+    lines = [f"BD-rate vs {anchor} on {label} (negative = fewer bits than the anchor)", ""]
     classes = ordered_classes(rows)
     header = f"{'encoder':<20}" + "".join(f"{c:>12}" for c in classes) + f"{'overall':>12}"
     lines += [header, "-" * len(header)]

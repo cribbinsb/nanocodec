@@ -254,7 +254,7 @@ class Reference:
                  f"bitrate where it occurs); fixed-rate columns are interpolated at "
                  f"{'/'.join(f'{k:g}' for k in fixed)} kbps (720p30-equivalent).", ""]
         for cfg in suite.structures:
-            for metric in ("psnr_yuv", "vmaf_neg"):
+            for metric in ("psnr_yuv", "vmaf_neg" if cfg.measurement_profile == "legacy" else "vmaf_v1"):
                 rows = report.noise_summary(self.db, clipset, metric, cfg.structure_tag,
                                             LOCAL_PLATFORM, suite.anchors, scale)
                 if not rows:
@@ -407,7 +407,8 @@ def _parse_suite(raw: dict, workers: int) -> Suite:
 
 def _parse_structure(raw: dict, workers: int) -> SweepConfig:
     return SweepConfig(intra_period_seconds=float(raw["intra_period_seconds"]),
-                       temporal_layers=int(raw["temporal_layers"]), workers=workers)
+                       temporal_layers=int(raw["temporal_layers"]), workers=workers,
+                       measurement_profile=raw.get("measurement_profile", "vmaf-v1"))
 
 
 def _split(clipset: ClipSet, split: str) -> ClipSet:

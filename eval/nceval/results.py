@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS frames (
     temporal_id INTEGER,
     qp REAL,
     psnr_y REAL, psnr_u REAL, psnr_v REAL,
-    vmaf REAL, vmaf_neg REAL,
+    vmaf REAL, vmaf_neg REAL, vmaf_v1 REAL, ms_ssim REAL,
     PRIMARY KEY (encode_id, frame)
 );
 CREATE TABLE IF NOT EXISTS speed (
@@ -139,6 +139,15 @@ class ResultsDb:
         self.lock = threading.Lock()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        for column in ("vmaf_v1", "ms_ssim"):
+            columns = {row[1] for row in self.conn.execute("PRAGMA table_info(frames)")}
+            if column not in columns:
+                try:
+                    self.conn.execute(f"ALTER TABLE frames ADD COLUMN {column} REAL")
+                except sqlite3.OperationalError:
+                    if column not in {row[1] for row in self.conn.execute("PRAGMA table_info(frames)")}:
+                        raise
+        self.conn.commit()
 
     # --- encodes -----------------------------------------------------------
 
@@ -176,10 +185,10 @@ class ResultsDb:
             m = frame_metrics[i] if frame_metrics else {}
             rows.append((encode_id, i, info.bytes, info.frame_type, info.temporal_id, info.qp,
                          m.get("psnr_y"), m.get("psnr_u"), m.get("psnr_v"),
-                         m.get("vmaf"), m.get("vmaf_neg")))
+                         m.get("vmaf"), m.get("vmaf_neg"), m.get("vmaf_v1"), m.get("ms_ssim")))
         self.conn.executemany(
             "INSERT INTO frames (encode_id, frame, bytes, frame_type, temporal_id, qp, "
-            "psnr_y, psnr_u, psnr_v, vmaf, vmaf_neg) VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+            "psnr_y, psnr_u, psnr_v, vmaf, vmaf_neg, vmaf_v1, ms_ssim) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     def curve_is_current(self, encoder: str, structure: str, clip: str, frames: int,
                          platform: str, fingerprint: str,
