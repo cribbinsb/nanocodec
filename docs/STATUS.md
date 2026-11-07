@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~08:38)
+# Status (updated 2026-11-07 ~10:04)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -27,18 +27,21 @@ independently decoder-gated. This is a descriptive quick comparison, not full VA
 Frozen5154b1c defaults; later exact speed changes preserve these streams.
 Evidence: external `work/overnight/reference-refresh/report-coverage.json`.
 
-Native Jetson combined default timing is complete: five alternating300-frame
-runs per clip, pinned1.728GHz core, identical streams and decoder gates. Versus
-04e61f2, bodycam/crowd CPU reductions are H.2640.64%/3.23%,
-HEVC12.50%/8.87%, and AV1 6.36%/5.31%. These are directly measured totals,
-not compounded isolated gains. Current CPU ms/frame are H.2647.59/11.75,
-HEVC22.70/24.35, AV1 20.66/23.58. Reference targets remain unmet;
-nearby-rate reference timings are OpenH2646.74/8.66 and SVT M12 9.07/~13.0.
-These reference points are not matched-quality comparisons. A subsequent exact
-HEVC motion-compensation kernel saves a further2.04%/1.50% CPU in a separate
-five-pair run; AV1 regression timing is clear.262200 ARM checkasm cases pass.
-Full ARM workspace
-tests/lint pass. Evidence: external `work/overnight/native-integrated-v5-timing.json`.
+Native Jetson combined default v7 timing is complete: five alternating300-frame
+pairs per clip, pinned1.728GHz core, identical streams and decoder gates.
+Current CPU ms/frame (bodycam/crowd): H.2647.569/11.700, HEVC22.207/24.065,
+AV1 18.806/22.109. Within this paired batch, reductions versus v5 are
+H.2640.25%/0.45%, HEVC2.09%/0.98%, AV1 9.09%/6.17%.
+Compared across batches against the earlier04e61f2 checkpoint, reductions are
+H.2640.95%/3.65%, HEVC14.40%/9.95%, AV1 14.79%/11.22%.
+These compare measured combined builds; isolated gains are not added.
+All six stream hashes match across batches. The latest protocol validates both
+preflight streams independently and certifies every timed output against its
+preflight hash, avoiding redundant decoding between identical timed outputs.
+Reference targets remain unmet; nearby-rate reference CPU ms/frame are
+OpenH2646.74/8.66 and SVT M12 9.07/~13.0, not matched-quality comparisons.
+Full ARM workspace tests/lint/checkasm and combined-feature gates pass.
+Evidence: external `work/overnight/native-integrated-v{5,7}-timing.json`.
 
 `--preset hevc-fast` enables row2 SAO statistics: native CPU -5.86%/-4.93%
 (bodycam/crowd), with bitrate changes below0.3%. Supported VAL BD-rate costs
