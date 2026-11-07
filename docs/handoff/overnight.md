@@ -447,3 +447,27 @@ older running/pending descriptions.
 - Read-only capped baseline report regenerated: AV1 vs SVT +30.0% PSNR /
   +4.2% VMAF-NEG; HEVC −6.4/+8.1. Log capped-baseline-report.log. This is a
   domain correction, not an encoder quality improvement.
+
+### Capped search monitoring (01:32 UTC)
+
+- 64 COMPLETE / 8 RUNNING; no failed trials. Frozen binary and protocol remain
+  unchanged. Twenty engineering priors total (initial eight, four quality
+  neighbours, six fast neighbours, two conservative-refinement neighbours).
+- TRAIN trial28 improves PSNR BD −8.63%, VMAF-NEG BD −2.17%, with P instruction
+  ratio0.8608. All five TRAIN class means improve both metrics. Cost quantizers
+  remain crowd45/body49. Provisional; no VAL or adoption yet.
+- Selector policy fixed before VAL: balanced minimises PSNR BD + VMAF BD +
+  100*(P ratio−1), within P≤1.005; separate quality minimises mean BD within
+  P≤1.05; fast minimises P. Deduplicate. The older 00:38 balanced description
+  above is superseded. h264-v2-selection-policy.json records this policy.
+- Full VAL also requires clean-reference noise nonregression: best quality
+  and common 200/400kbps points on both metrics. Missing candidate coverage
+  fails when the baseline covers that rate. Natural clip completeness and
+  3% class guards remain mandatory. No tuning on VAL.
+- Pipeline waiter rearmed with load guard before any search resume; current
+  PID4130581, post-h264-v2.py, same log. Search PID3719052 untouched. It still
+  runs VAL then all seven exact probes sequentially. Do not start another
+  heavy job until that pipeline ends/fails.
+- plot-h264-v2.py writes h264-v2-pareto.png after VAL; optional plotting cannot
+  block the exact probes. Figure distinguishes class-feasible TRAIN points,
+  actual three-objective Pareto frontier and selected VAL pass/reject results.
