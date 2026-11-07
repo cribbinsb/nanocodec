@@ -149,6 +149,7 @@ mod tests {
         .unwrap();
         expected.set("av1.chroma_delta_q", -24.0);
         expected.set("av1.chroma_noise_scale", 2.0);
+        expected.set("decision.codec_subpel_seed_lambdas", 0.1);
         expected.set("decision.codec_fullpel_probe", 1.0);
         expected.set("decision.codec_fullpel_probe_min_lambdas", 0.0094);
         assert_eq!(

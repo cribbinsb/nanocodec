@@ -200,7 +200,7 @@ Fresh pinned150f V1 reference points do not establish a general TRAIN bodycam
 quality gap: at BC1 SVT325.305kbps, cached Fast interpolation is+.658dB/
 +6.892V1points better; Antare at156.086kbps is−.652dBPSNR but+.258V1points.
 Do not infer quality inferiority merely from different block sizes or NEW MVs.
-A complete15natural×4QP current-V1 TRAIN reference set is running, using
+The complete15natural×4QP current-V1 TRAIN reference set finished in235s, using
 2compatiblepoint reuses and58fresh SVT points; no Fast measurements repeated.
 Evidence `cdef-agent/av1-bodycam-diagnosis/*reference-v1.json` and
 `cdef-agent/svt-train15-v1/`.
@@ -209,6 +209,18 @@ Seed.1 (instead of.05) full21 TRAIN completed90points:85fresh/5certified pilot
 reuses. Natural15 PSNR/V1 BD+0.9747%/+1.2790%; allclassmeans<3%, worst V1
 clip crowd027+3.385%. Worst fixed noise loss.884V1points, worstbest.155points.
 Native CPU−2.688%body/−3.911%crowd from four Latin rounds. Candidate is
-selected unchanged for68fresh12clip held-out points at300/240/250frames,
-prepared but not yet launched while the short reference job owns nested RAM
-leases. No preset promotion. Evidence `work/av1-post-demo-speed/seed010-{train21,val12}/`.
+validated unchanged on68fresh12clip held-out points at300/240/250frames.
+All packets, frame counts, own/two-standard reconstruction gates and legal rates
+passed the independent audit. Incremental PSNR/V1 BD+1.0182%/+1.1093%,
+V1 median+.4391%; worst crowd051+4.0346%. Worst fixed VAL noise loses
+.00553dB/.02815V1points; best high-noise PSNR loses.000165dB.
+Adopted in Fast after these results: the native CPU savings justify the measured
+quality cost. Direct VAL versus Default+4.3844%PSNR/+3.4508%V1; versus
+SVT+12.5997%PSNR/−.6897%V1 (median+3.0353%/−3.6516%).
+Native five-class parity checkpoint predates this and the exact copy/CDEF changes;
+no updated combined CPU ratio is claimed. Evidence `work/av1-post-demo-speed/seed010-{train21,val12}/`.
+
+Preset integration check: five original-class150f CLI streams and reconstructions
+exactly match the frozen seed.1 pilot certificates; fresh own decode also matches.
+Preset parsing tests and formatting pass. Evidence
+`work/overnight/seed010-integration/verification.json`.

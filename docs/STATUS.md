@@ -1,12 +1,12 @@
 # Status (updated 2026-11-07)
 
-AV1 Fast now enables reconstructed integer probes gated at .0094 lambda.
-Completed21 TRAIN/12 VAL: incremental PSNR/V1 BD−1.700%/−1.948% TRAIN,
-−1.989%/−1.077% VAL. Airport V1+6.470% is a disclosed regression; native CPU
-−.767%body/−1.362%crowd/+2.170%static. All68 fresh VAL points conform.
-Updated VAL versus SVT PSNR+11.545%/V1−2.377%; not uniform parity.
-See [AV1 Fast handoff](handoff/av1-fast.md). Browser source4e06a4e is built and served with both updated Fast presets;
-eight WASM/native/standard CQP+CBR cases pass.
+AV1 Fast now uses the .1 subpel seed gate alongside .0094 gated integer probes.
+The seed update saves2.69%body/3.91%crowd CPU in four native rounds; incremental
+held-out PSNR/V1 BD+1.018%/+1.109%, worst crowd V1+4.035%. All68 fresh VAL
+points pass own/two-standard reconstruction checks. Direct current Fast VAL
+versus SVT: PSNR+12.600%/V1−.690%; uniform parity remains unfinished.
+See [AV1 Fast handoff](handoff/av1-fast.md). Browser88f39072 includes the exact
+CDEF buffer reuse; the newly adopted seed preset still needs browser deployment.
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -15,6 +15,22 @@ next ideas is `docs/IDEAS.md`. Branch:
 `phase0-harness`.
 
 ## Current Fast performance checkpoint
+
+The pinned full-frame V1 TRAIN reference set is now complete:15 natural sources,
+60legal SVT points (58fresh/2reuse),150frames each. Mean BD-rate versus SVT:
+
+| Preset | TRAIN PSNR | TRAIN V1 | held-out PSNR | held-out V1 |
+| --- | ---: | ---: | ---: | ---: |
+| AV1 Default | −2.60% | −0.15% | +10.58% | −4.03% |
+| AV1 Fast (seed .1) | +0.66% | −1.71% | +12.60% | −0.69% |
+| HEVC Fast | −1.96% | −11.04% | −4.25% | −10.69% |
+
+Negative means less bitrate at equal metric. Held-out covers10 natural sources;
+noise families are reported separately. Mean values conceal large individual
+outliers. Current AV1 TRAIN V1 deficits are concentrated in lowlightPP22_004
+and MEVA hospital, now under targeted CDEF investigation. Evidence:
+`work/overnight/current-cross-codec/report.json`,
+`work/overnight/cdef-agent/svt-train15-v1/summary.json`, and seed VAL audit.
 
 HEVC Fast now includes the .05 subpel seed gate: native CPU−6.94% bodycam/
 −8.73% crowd versus previous Fast, for held-out PSNR/V1 BD+0.877%/+0.723%.

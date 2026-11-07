@@ -1,3 +1,10 @@
+# Seed gate .1 versus .05: native CPU -2.688% body/-3.911% crowd (4 rounds).
+# Incremental TRAIN PSNR/V1 BD +0.975%/+1.279%; held-out +1.018%/+1.109%.
+# Worst held-out V1 clip: crowd +4.035%; fixed noise loss .0282 V1 points.
+# Current Fast vs Default VAL: +4.384% PSNR/+3.451% V1; versus SVT
+# +12.600% PSNR/-.690% V1. This remains a speed/quality tradeoff.
+# Evidence: work/av1-post-demo-speed/seed010-val12/verification.json.
+# Earlier probe-stage measurements below precede the seed .1 update.
 # AV1 speed/quality tradeoff: residual rejection, adaptive chroma, gated probes.
 # Gated probes add TRAIN PSNR/V1 BD -1.700%/-1.948%, VAL -1.989%/-1.077%
 # versus the previous Fast below. VAL airport V1 regresses +6.470%.
@@ -28,7 +35,7 @@ av1.transform_rd_gain_scale = 1.25
 av1.transform_rd_skip = 2
 av1.transform_rd_skip_chroma = 1
 av1.transform_rd_uv_max_noise_sigma = 1
-decision.codec_subpel_seed_lambdas = 0.05
+decision.codec_subpel_seed_lambdas = 0.1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
 av1.chroma_delta_q = -24
