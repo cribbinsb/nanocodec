@@ -59,8 +59,15 @@ PID1150870 completed/released: explicit .5+row2 CPU18.260→17.916ms body,
 Evidence: hevc-prediction-cache-agent/native/{state,timing-joint}.json. Root
 workspace tests, host/ARM/WASM lint and12 synthetic frozen-reference parity
 gates passed; release built. Broader evaluation has next native priority.
-Root broad-evaluation/quality.py prepared using existing gated Sweep; selection
-and frozen inputs are prerequisites, so no broad encodes launched yet.
+Root broad-evaluation/quality.py prepared using existing gated Sweep; frozen
+code/presets at081caa7 and compiled cache-enabled binary are in frozen/.
+calibrate.py independently prepares full-sequence CPU quantizers at scaled
+200/400/800kbps, with10% matching tolerance and explicit cap/mismatch statuses.
+It uses existing decoder-gated rate probes, two workers and per-curve checkpoints;
+clip-first scheduling permits native timing before the entire cohort finishes.
+extract.py wraps the existing hash/scene-cut checked extractor with two workers.
+All runners compile; real execution awaits CDEF agent source selection. Root
+currently has no heavy host job. Existing detail-recovery VAL PID3014141 is live.
 
 ## Integrated exact work and reference gap
 
