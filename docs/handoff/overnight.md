@@ -106,7 +106,8 @@ Keep explicit tradeoffs; do not claim full validation.
   noise fixed V1 deltas nonnegative, worst best PSNR -0.0094dB. This is a
   speed/quality tradeoff, not a no-loss default. Evidence
   `motion-agent/pretx-v1-val70/summary.json`. Motion agent now prototypes exact
-  prediction-pixel/statistics reuse; no additional VAL tuning.
+  prediction-pixel/statistics reuse865aace (46AV1+13engine tests and lint pass),
+  now preparing real-clip parity/cost evidence; no additional VAL tuning.
 - Optional transform-RD controls are integrated (6206bf2,5853850,b1a51f3,
   eac8bcc), disabled by default. Frozen combined settings are available in
   `presets/candidates/av1-joint-fast.toml`; not a validated default.
@@ -146,16 +147,20 @@ Keep explicit tradeoffs; do not claim full validation.
   joint MS-SSIM delta -0.00105, LPIPS -0.00117 (lower LPIPS better);
   adding preTX70 yields -0.00325/+0.00270. Bodycam/crowd lose detail while
   static/lowlight improve LPIPS. These are sampled-frame metrics, not CNN
-  accuracy. Cdef agent is freezing both combined variants for supported12 VAL,
-  reusing completed baseline curves and fresh SVT reference; no threshold tuning.
+  accuracy. Both combined variants now run supported12 VAL, cdef session5113
+  `cdef-agent/joint-v1-val/`, reusing completed baseline curves and fresh SVT
+  reference; fixed selection saved before encodes, no threshold tuning.
 - Root HEVC selector.5+SAO row2/4 compact TRAIN completed, all gates/caps.
   Row2 natural PSNR+1.174%/V1-0.625% versus selector alone+1.345%/-0.270%;
   all sampled noise PSNR improves, worst fixed V1 -0.2054point. Row4 natural
   +1.941%/+0.292%; noise improves but natural quality is worse than row2.
   Native row2 completed:22.184→18.296ms bodycam (-17.525%),23.934→20.866ms
   crowd (-12.820%), five pairs/standard gates/timed hash checks.
-  `hevc-selector-sao-joint/timing-row2.json`. Row4 native session52513 remains
-  reserved until completion. Root selected fixed row2 for full21 TRAIN:
+  `hevc-selector-sao-joint/timing-row2.json`. Row4 also completed:
+  -19.934%/-15.129% CPU, with worse compact natural quality than row2.
+  `hevc-selector-sao-joint/native-summary.json`. Native machine released;
+  motion agent has next priority for exact prediction-cache measurements.
+  Root selected fixed row2 for full21 TRAIN:
   session48617, `hevc-selector-sao-fulltrain/`, only16new curves, two workers.
 - Exact prediction-SSE reuse a339aed landed. Host unit43, formatting, strict
   host/ARM/WASM lint, eight60-frame standard/recon checks and before/after
