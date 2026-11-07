@@ -21,6 +21,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         forward_dct_64: forward_64,
         inverse_dct_add_64: inverse_64,
         inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
+        coefficient_gain: super::scalar::coefficient_gain,
         quantize,
         dequantize,
     }

@@ -144,6 +144,8 @@ pub(crate) type ForwardDctFn = unsafe fn(residual: &[i16], stride: usize, out: &
 pub(crate) type InverseDctAddFn = unsafe fn(coeffs: &[i32], dst: &mut [u8], dst_stride: usize);
 /// Sparse large inverse; only a low8/16/32 coefficient square is nonzero.
 pub(crate) type SparseInverseDctAddFn = unsafe fn(&[i32], &mut [u8], usize, usize);
+/// Exact unnormalized gain with `|original| < 2^22`, signed16-bit dequantized values.
+pub(crate) type CoefficientGainFn = unsafe fn(&[i32], &[i32]) -> i64;
 /// Quantise in place; returns the number of non-zero levels.
 pub(crate) type QuantizeFn = unsafe fn(coeffs: &mut [i32], q: &Av1Quantizer) -> u32;
 /// Dequantise `levels` into `out` (same length).
@@ -159,6 +161,7 @@ pub(crate) struct TxfmFns {
     pub forward_dct_64: ForwardDctFn,
     pub inverse_dct_add_64: InverseDctAddFn,
     pub inverse_dct_add_sparse: [SparseInverseDctAddFn; 2],
+    pub coefficient_gain: CoefficientGainFn,
     pub quantize: QuantizeFn,
     pub dequantize: DequantizeFn,
 }
@@ -256,6 +259,58 @@ pub(crate) fn dequantize_one(level: i32, index: usize, q: &Av1Quantizer) -> i32 
 #[cfg(test)]
 mod sparse_tests {
     use super::{COSPI_12, dct};
+
+    #[test]
+    fn gain_dispatch_matches_original_formula_at_extremes_and_tails() {
+        use crate::{Dsp, Isa};
+        let reference = Dsp::with_isa(Isa::Scalar).unwrap();
+        let cs = [-(1 << 22) + 1, -32768, -1, 0, 1, 32767, (1 << 22) - 1];
+        let ds = [-32768, -32767, -1, 0, 1, 32766, 32767];
+        for n in [
+            0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 65, 255, 256, 1023, 1024,
+        ] {
+            for offset in 0..8 {
+                let mut c = vec![0_i32; n + offset];
+                let mut d = vec![0_i32; n + offset];
+                for seed in 0..8_u32 {
+                    let mut state = seed + 17;
+                    for i in 0..n {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        c[offset + i] = if seed < 4 {
+                            cs[(i + seed as usize) % cs.len()]
+                        } else {
+                            ((state >> 8) % ((1 << 23) - 1)) as i32 - ((1 << 22) - 1)
+                        };
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        d[offset + i] = if seed < 4 {
+                            ds[(i + offset + seed as usize) % ds.len()]
+                        } else {
+                            (state >> 16) as i32 - 32768
+                        };
+                    }
+                    let expected = reference.av1_coefficient_gain(&c[offset..], &d[offset..]);
+                    for isa in Isa::ALL {
+                        if let Some(dsp) = Dsp::with_isa(isa) {
+                            assert_eq!(
+                                dsp.av1_coefficient_gain(&c[offset..], &d[offset..]),
+                                expected,
+                                "{isa:?} len{n} offset{offset} seed{seed}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for isa in Isa::ALL {
+            if let Some(dsp) = Dsp::with_isa(isa) {
+                let original = vec![-(1 << 22) + 1; 1024];
+                let d = vec![32767; 1024];
+                let gain = dsp.av1_coefficient_gain(&original, &d);
+                assert!(gain < 0);
+                assert_eq!(gain, reference.av1_coefficient_gain(&original, &d));
+            }
+        }
+    }
 
     #[test]
     fn specialized_graphs_equal_full_before_pixel_clipping() {

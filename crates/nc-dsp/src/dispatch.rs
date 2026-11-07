@@ -1334,6 +1334,23 @@ impl Dsp {
         }
     }
 
+    /// Exact transform-domain distortion gain numerator, `sum(2*c*d-d*d)`.
+    /// Original coefficient magnitudes are below `2^22`; dequantized values are
+    /// signed16-bit. These are semantic arithmetic bounds, not memory-safety
+    /// prerequisites. Negative gains and sums up to49 bits are retained.
+    ///
+    /// # Panics
+    /// If slice lengths differ or exceed1024 (or bounds fail in debug builds).
+    #[must_use]
+    pub fn av1_coefficient_gain(&self, original: &[i32], dequantized: &[i32]) -> i64 {
+        assert_eq!(original.len(), dequantized.len());
+        assert!(original.len() <= 1024, "AV1 coded coefficient extent");
+        debug_assert!(original.iter().all(|&c| c.unsigned_abs() < 1 << 22));
+        debug_assert!(dequantized.iter().all(|&d| i16::try_from(d).is_ok()));
+        // SAFETY: ISA checked at dispatch installation; buffer lengths checked.
+        unsafe { (self.txfm.coefficient_gain)(original, dequantized) }
+    }
+
     /// AV1 quantisation of `coeffs` in place (`txfm` module docs); returns
     /// the number of non-zero levels. Coefficient 0 uses the DC step.
     ///

@@ -155,15 +155,8 @@ pub fn inverse_dct_add_eob(
 /// coefficients are in that same forward domain. Keep the actual prediction
 /// SSE at the caller, so uncoded64x64 high-frequency energy is retained.
 /// Valid forward coefficients fit22 bits; dequantized inputs are clamped16-bit.
-pub fn coefficient_gain(tx: TxSize, original: &[i32], dequantized: &[i32]) -> f64 {
-    let gain: i64 = original
-        .iter()
-        .zip(dequantized)
-        .map(|(&c, &d)| {
-            let (c, d) = (i64::from(c), i64::from(d));
-            2 * c * d - d * d
-        })
-        .sum();
+pub fn coefficient_gain(dsp: &Dsp, tx: TxSize, original: &[i32], dequantized: &[i32]) -> f64 {
+    let gain = dsp.av1_coefficient_gain(original, dequantized);
     gain as f64 / f64::from(1_u32 << (6 - 2 * tx.dequant_shift()))
 }
 
@@ -231,12 +224,12 @@ mod tests {
                 forward_dct(&dsp, tx, &residual, n, &mut coefficients);
                 let energy = (n * n) as f64 * f64::from(value).powi(2);
                 let ideal_dc = ((8 * n) >> tx.dequant_shift()) as i32 * i32::from(value);
-                assert_eq!(coefficient_gain(tx, &[ideal_dc], &[ideal_dc]), energy);
+                assert_eq!(coefficient_gain(&dsp, tx, &[ideal_dc], &[ideal_dc]), energy);
                 assert_eq!(
-                    coefficient_gain(tx, &[ideal_dc], &[ideal_dc / 2]),
+                    coefficient_gain(&dsp, tx, &[ideal_dc], &[ideal_dc / 2]),
                     energy * 0.75
                 );
-                let gain = coefficient_gain(tx, &coefficients, &coefficients);
+                let gain = coefficient_gain(&dsp, tx, &coefficients, &coefficients);
                 // Integer FDCT rounding matters at unit residuals, but this
                 // tolerance is far smaller than a 16x normalization mistake.
                 assert!(
@@ -244,7 +237,7 @@ mod tests {
                     "{tx:?} value{value}: gain{gain}, SSE{energy}"
                 );
                 assert_eq!(
-                    coefficient_gain(tx, &coefficients, &vec![0; coefficients.len()]),
+                    coefficient_gain(&dsp, tx, &coefficients, &vec![0; coefficients.len()]),
                     0.0
                 );
             }
@@ -256,7 +249,7 @@ mod tests {
         let mut coefficients = vec![0; 1024];
         forward_dct(&dsp, tx, &residual, 64, &mut coefficients);
         let prediction_sse = 4096.0 * 400.0;
-        let gain = coefficient_gain(tx, &coefficients, &coefficients);
+        let gain = coefficient_gain(&dsp, tx, &coefficients, &coefficients);
         assert!(
             gain < prediction_sse * 0.1,
             "uncoded three-quadrant energy must remain in actual prediction SSE"
@@ -265,7 +258,7 @@ mod tests {
         let dequant = vec![-32768; 1024];
         let expected =
             1024.0 * (2.0 * f64::from((1 << 22) - 1) * -32768.0 - 32768.0 * 32768.0) / 4.0;
-        assert_eq!(coefficient_gain(tx, &original, &dequant), expected);
+        assert_eq!(coefficient_gain(&dsp, tx, &original, &dequant), expected);
     }
 
     #[test]

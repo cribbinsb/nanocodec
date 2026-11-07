@@ -1100,6 +1100,7 @@ impl Av1Backend {
             let lambda = transform_rd_lambda.expect("enabled luma RD caches lambda");
             let predicted = f64::from(sse_predicted.expect("enabled luma RD needs prediction SSE"));
             let gain = crate::transform::coefficient_gain(
+                &self.dsp,
                 tx,
                 &scratch.original_coefficients[..dequant_area],
                 &dequant[..dequant_area],

@@ -354,6 +354,14 @@ fn check_quantize(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut 
     record(report, isa, same, || {
         format!("av1_dequantize len={len} {q:?}")
     });
+    let dequantized = run_dq(reference);
+    record(
+        report,
+        isa,
+        candidate.av1_coefficient_gain(&coeffs, &dequantized)
+            == reference.av1_coefficient_gain(&coeffs, &dequantized),
+        || format!("av1_coefficient_gain len={len}"),
+    );
 }
 
 /// Sparse kernels always compare against the unchanged full scalar transform.

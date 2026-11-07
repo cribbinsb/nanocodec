@@ -4,10 +4,11 @@
 //! Kernel contract: see the `txfm` module docs.
 
 use core::arch::x86_64::{
-    _mm_cvtsi32_si128, _mm256_abs_epi32, _mm256_add_epi32, _mm256_blend_epi32, _mm256_castsi256_ps,
-    _mm256_cmpeq_epi32, _mm256_loadu_si256, _mm256_min_epi32, _mm256_movemask_ps, _mm256_mul_epu32,
-    _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_sign_epi32,
-    _mm256_sll_epi32, _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64, _mm256_storeu_si256,
+    _mm_cvtsi32_si128, _mm256_abs_epi32, _mm256_add_epi32, _mm256_add_epi64, _mm256_blend_epi32,
+    _mm256_castsi256_ps, _mm256_cmpeq_epi32, _mm256_loadu_si256, _mm256_min_epi32,
+    _mm256_movemask_ps, _mm256_mul_epi32, _mm256_mul_epu32, _mm256_set1_epi32, _mm256_set1_epi64x,
+    _mm256_setzero_si256, _mm256_sign_epi32, _mm256_sll_epi32, _mm256_slli_epi32,
+    _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64, _mm256_storeu_si256, _mm256_sub_epi32,
 };
 
 use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
@@ -25,6 +26,7 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
         forward_dct_64: forward_64,
         inverse_dct_add_64: inverse_64,
         inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
+        coefficient_gain,
         quantize,
         dequantize,
     }
@@ -121,4 +123,32 @@ unsafe fn inverse_32_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit
 unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
     // SAFETY: this table is installed only when its ISA is supported.
     unsafe { generic::inverse_64_sparse::<I32x8>(coeffs, dst, stride, limit) }
+}
+
+/// Same bounded factoring as NEON, with signed widening products for even
+/// and odd i32 lanes;64-bit accumulators preserve negative gains exactly.
+#[target_feature(enable = "avx2")]
+unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
+    // SAFETY: AVX2 table installed only with ISA support; complete groups
+    // are checked before loads. Remaining coefficients use the scalar oracle.
+    unsafe {
+        let n = original.len().min(dequantized.len());
+        let end = n / 8 * 8;
+        let mut even = _mm256_setzero_si256();
+        let mut odd = _mm256_setzero_si256();
+        for i in (0..end).step_by(8) {
+            let c = _mm256_loadu_si256(original.as_ptr().add(i).cast());
+            let d = _mm256_loadu_si256(dequantized.as_ptr().add(i).cast());
+            let t = _mm256_sub_epi32(_mm256_slli_epi32::<1>(c), d);
+            even = _mm256_add_epi64(even, _mm256_mul_epi32(t, d));
+            odd = _mm256_add_epi64(
+                odd,
+                _mm256_mul_epi32(_mm256_srli_epi64::<32>(t), _mm256_srli_epi64::<32>(d)),
+            );
+        }
+        let mut lanes = [0_i64; 4];
+        _mm256_storeu_si256(lanes.as_mut_ptr().cast(), _mm256_add_epi64(even, odd));
+        lanes.iter().sum::<i64>()
+            + super::scalar::coefficient_gain(&original[end..], &dequantized[end..])
+    }
 }

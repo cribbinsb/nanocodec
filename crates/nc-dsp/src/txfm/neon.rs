@@ -4,10 +4,11 @@
 //! Kernel contract: see the `txfm` module docs.
 
 use core::arch::aarch64::{
-    vabsq_s32, vaddq_u32, vaddvq_u32, vceqzq_s32, vcombine_u32, vdupq_n_s32, vdupq_n_s64,
-    vdupq_n_u32, veorq_s32, vget_low_u32, vld1q_s32, vmaxvq_u32, vminq_u32, vmovn_u64,
-    vmull_high_u32, vmull_u32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32, vshlq_u64,
-    vshrq_n_s32, vshrq_n_u32, vst1q_s32, vsubq_s32,
+    vabsq_s32, vaddq_s64, vaddq_u32, vaddvq_s64, vaddvq_u32, vceqzq_s32, vcombine_u32, vdupq_n_s32,
+    vdupq_n_s64, vdupq_n_u32, veorq_s32, vget_low_s32, vget_low_u32, vld1q_s32, vmaxvq_u32,
+    vminq_u32, vmlal_high_s32, vmlal_s32, vmovn_u64, vmull_high_u32, vmull_u32,
+    vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_n_s32, vshlq_u32, vshlq_u64, vshrq_n_s32,
+    vshrq_n_u32, vst1q_s32, vsubq_s32,
 };
 
 use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
@@ -26,6 +27,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         forward_dct_64: super::neon_forward::forward_64,
         inverse_dct_add_64: inverse_64,
         inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
+        coefficient_gain,
         quantize,
         dequantize,
     }
@@ -181,5 +183,28 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// `|c| < 2^22`, `d` is signed16-bit: `|2c-d| < 2^24`; the1024-term
+/// sum magnitude is below `2^49`. Widen only the multiply, not its inputs.
+#[target_feature(enable = "neon")]
+unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
+    // SAFETY: NEON table installed only with ISA support; complete groups
+    // are checked before loads. Remaining coefficients use the scalar oracle.
+    unsafe {
+        let n = original.len().min(dequantized.len());
+        let end = n / 4 * 4;
+        let mut low = vdupq_n_s64(0);
+        let mut high = vdupq_n_s64(0);
+        for i in (0..end).step_by(4) {
+            let c = vld1q_s32(original.as_ptr().add(i));
+            let d = vld1q_s32(dequantized.as_ptr().add(i));
+            let t = vsubq_s32(vshlq_n_s32::<1>(c), d);
+            low = vmlal_s32(low, vget_low_s32(t), vget_low_s32(d));
+            high = vmlal_high_s32(high, t, d);
+        }
+        vaddvq_s64(vaddq_s64(low, high))
+            + super::scalar::coefficient_gain(&original[end..], &dequantized[end..])
     }
 }

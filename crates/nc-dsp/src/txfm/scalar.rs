@@ -11,6 +11,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         forward_dct_64: forward_64,
         inverse_dct_add_64: inverse_64,
         inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
+        coefficient_gain,
         quantize,
         dequantize,
     }
@@ -55,4 +56,16 @@ unsafe fn inverse_32_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit
 unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
     // SAFETY: this table is installed only when its ISA is supported.
     unsafe { generic::inverse_64_sparse::<i32>(coeffs, dst, stride, limit) }
+}
+
+/// Independent scalar oracle: retain the original two-product formula.
+pub(crate) unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
+    original
+        .iter()
+        .zip(dequantized)
+        .map(|(&c, &d)| {
+            let (c, d) = (i64::from(c), i64::from(d));
+            2 * c * d - d * d
+        })
+        .sum()
 }

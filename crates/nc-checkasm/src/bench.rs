@@ -197,6 +197,11 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
         );
         let mut dequantized = vec![0i32; n * n];
         dsp.av1_dequantize(&levels, &q, &mut dequantized);
+        push(
+            "av1_coefficient_gain",
+            size,
+            time(|| dsp.av1_coefficient_gain(&coeffs, &dequantized) as u32),
+        );
         let mut recon = vec![128u8; n * n];
         push(
             "av1_inverse_dct_add",
