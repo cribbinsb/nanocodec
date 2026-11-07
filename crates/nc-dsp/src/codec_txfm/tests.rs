@@ -548,6 +548,12 @@ fn h264_macroblock_quantisation_matches_separate_blocks() {
 #[test]
 fn hevc_forward32_column_bound_preserves_raw_fallback() {
     assert!(DCT32.iter().flatten().all(|&v| v.unsigned_abs() <= 90));
+    assert!(DCT32[0].iter().all(|&v| v == 64));
+    assert!(
+        DCT32[1..]
+            .iter()
+            .all(|row| row.iter().map(|&v| i32::from(v)).sum::<i32>() == 0)
+    );
     let [scalar, best] = dsps();
     let t = HevcTransform::dct(5).unwrap();
     let mut rng = Rng(0x1717_fefe_abab_5151);
