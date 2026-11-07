@@ -132,8 +132,8 @@ Used as an algorithm guide and reimplemented in:
 - `crates/nc-encoder`: variance partition planning and light mode decision,
   including `product_coding_loop.c:md_subpel_search_fixed_stage` coordinate
   search and initial-offset bias.
-- `crates/nc-av1`: keyframe quantizer scaling, light residual decisions and
-  CDEF search cadence.
+- `crates/nc-av1`: keyframe quantizer scaling, light residual decisions
+  (including `lpd1_should_perform_tx` score controls), and CDEF search cadence.
 
 The pinned source LICENSE.md states:
 

@@ -166,6 +166,16 @@ nc_encoder::param_group! {
             "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
         intra_rate_scale: 1.0, [0.25, 4.0],
             "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
+        pre_tx_skip: 0.0, [0.0, 1.0],
+            "enable SVT light-PD1 luma pre-transform skip using prediction SSE and current syntax costs",
+        pre_tx_skip_energy: 30.0, [0.0, 100.0],
+            "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
+        pre_tx_skip_score: 125.0, [0.0, 250.0],
+            "pre-transform skip score threshold (0 disables): lower skips more; SVT levels use 125/70/50",
+        pre_tx_skip_rd: 100.0, [0.0, 400.0],
+            "pre-transform RD threshold: 100*skip_cost < threshold*reference_cost; 0 disables RD signal",
+        pre_tx_luma_dominant: 1.0, [0.0, 1.0],
+            "conservative low-qindex protection: 1 treats every input as luma-dominant; 0 uses SVT nondominant penalties",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
@@ -883,9 +893,19 @@ impl Av1Backend {
         let needs_distortion = plane == PlaneIndex::Y
             && matches!(prediction, Prediction::Inter { mv, .. }
                 if mv.row.abs() <= max_mv && mv.col.abs() <= max_mv);
+        // Full SSE preserves mean residual energy; variance is unsafe here.
+        let pre_tx_skip = plane == PlaneIndex::Y
+            && self.params.pre_tx_skip > 0.0
+            && self.params.pre_tx_skip_score > 0.0
+            && match prediction {
+                Prediction::Inter { mv, .. } => self.skip_luma_before_transform(
+                    block,
+                    *mv,
+                    self.dsp.variance(size, &src, &dst.as_view()).sse,
+                ),
+                _ => false,
+            };
         let scratch = &mut self.scratch;
-        self.dsp
-            .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(prediction, Prediction::Inter { .. });
         let uncoded = PlaneResidual {
@@ -893,6 +913,12 @@ impl Av1Backend {
             eob: 0,
             distortion: None,
         };
+        if pre_tx_skip {
+            levels.fill(0);
+            return uncoded;
+        }
+        self.dsp
+            .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
         // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
         if inter && plane != PlaneIndex::Y && mds3::skip_chroma_residual(&scratch.residual, n) {
             levels.fill(0);
@@ -939,6 +965,40 @@ impl Av1Backend {
             distortion,
             ..uncoded
         }
+    }
+
+    /// Pinned SVT `lpd1_should_perform_tx` score with configurable controls.
+    /// Rate units here are bits, not SVT's 1/512 bits. The current encoder's
+    /// lambda and syntax CDFs supply the rate-distortion units.
+    fn skip_luma_before_transform(&self, block: &Block, mv: Av1Mv, sse: u32) -> bool {
+        let area = (block.size() * block.size()) as f32;
+        let (above, left) = self.neighbours(block);
+        let energy =
+            100.0 * (sse as f32) < self.params.pre_tx_skip_energy * area * self.frame_q_idx as f32;
+        let neighbours = above.zip(left).map(|(above, left)| {
+            (
+                above.skip && left.skip,
+                above.mode == BlockMode::Nearest && left.mode == BlockMode::Nearest,
+            )
+        });
+        let rd = if self.params.pre_tx_skip_rd > 0.0 {
+            let mode_bits = self.mode_bits(block, &PredictionMode::Inter(to_engine_mv(mv)));
+            let skip_cdf = &self.cdfs.skip[skip_context(above, left)];
+            let skip_cost = sse as f32 + self.lambda() * (mode_bits + skip_cdf.bits(1));
+            let reference_cost =
+                area + self.lambda() * (mode_bits + skip_cdf.bits(0) + 6000.0 / 512.0);
+            100.0 * skip_cost < self.params.pre_tx_skip_rd * reference_cost
+        } else {
+            false
+        };
+        mds3::pre_tx_skip_score(
+            energy,
+            neighbours,
+            rd,
+            self.frame_q_idx,
+            self.params.pre_tx_luma_dominant > 0.0,
+        ) as f32
+            >= self.params.pre_tx_skip_score
     }
 
     /// Rate–distortion check of a coded inter luma residual: if its
@@ -1380,4 +1440,33 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
     };
     let sum: u32 = parts.iter().map(|&p| prob(p)).sum();
     [sum as u16, 0]
+}
+
+#[cfg(test)]
+mod pre_tx_parameter_tests {
+    use super::*;
+    use nc_encoder::ParamOverrides;
+
+    #[test]
+    fn pre_transform_controls_are_optional_and_range_checked() {
+        assert_eq!(Av1Params::default().pre_tx_skip, 0.0);
+        for (name, low, high) in [
+            ("av1.pre_tx_skip", 0.0, 1.0),
+            ("av1.pre_tx_skip_energy", 0.0, 100.0),
+            ("av1.pre_tx_skip_score", 0.0, 250.0),
+            ("av1.pre_tx_skip_rd", 0.0, 400.0),
+            ("av1.pre_tx_luma_dominant", 0.0, 1.0),
+        ] {
+            for value in [low, high] {
+                let mut overrides = ParamOverrides::default();
+                overrides.set(name, value);
+                assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_ok());
+            }
+            for value in [low - 1.0, high + 1.0, f32::NAN, f32::INFINITY] {
+                let mut overrides = ParamOverrides::default();
+                overrides.set(name, value);
+                assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
+            }
+        }
+    }
 }

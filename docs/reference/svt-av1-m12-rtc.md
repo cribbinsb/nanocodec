@@ -278,11 +278,21 @@ up).
    - +50;
    - +20 if both neighbours are skip, +15 if both are NEAREST, +15 more if both
      conditions hold;
-   - +150 if `RDCOST(skip) < rd_skip_th%` of a reference cost;
-   - minus a low-QP penalty.
+   Separately, add +150 if `RDCOST(skip) < rd_skip_th%` of a reference
+   cost, then subtract the low-QP penalty. The RD signal does not require
+   the energy condition.
    - The transform is skipped when the score reaches `skip_tx_score_th`: 125
      (lpd1 tx-skip levels 1–2), 70 (level 3), 50 (levels 4–5). LVL_5/6 SBs with
      low `me_8x8_var`/`me_dist` move up to levels 4/5.
+   Nanocodec exposes this score as an optional experiment:
+   `av1.pre_tx_skip=1`, with `pre_tx_skip_energy`, `pre_tx_skip_score` and
+   `pre_tx_skip_rd` controls (defaults 30, 125, 100). Score zero disables
+   the gate; RD zero disables its RD signal. `pre_tx_luma_dominant=1`
+   conservatively applies SVT's luma-dominant low-qindex protection to every
+   input because no equivalent input classifier is available. Setting it to
+   zero uses the source's nondominant penalties. The gate uses prediction
+   SSE, current syntax CDF rates and nanocodec's lambda. It skips luma only;
+   existing chroma decisions remain separate. It is disabled by default.
 2. **Luma transform** (`perform_dct_dct_tx_light_pd1`): **DCT_DCT only**, at the
    **largest transform size** (= block size; 64-point transforms keep the
    top-left 32×32).
