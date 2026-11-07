@@ -16,6 +16,7 @@
 
 mod aligned;
 mod bitwriter;
+pub mod decode;
 mod error;
 pub mod nal;
 mod picture;
