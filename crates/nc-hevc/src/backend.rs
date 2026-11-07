@@ -930,6 +930,10 @@ impl HevcBackend {
         energy * 65536 < squared_error * 64 * u64::from(self.tu16_chroma_concentration_q16)
     }
 
+    // Optional staged rows approximate forward coefficients; normative inverse
+    // reconstruction is unchanged. Packed16+32 alone saved 3.28%/1.70% native
+    // bodycam/crowd CPU, with +0.05% PSNR/+0.10% V1 BD-rate on natural TRAIN.
+    // Evidence: docs/handoff/overnight.md (hevc-row-narrow-agent).
     fn forward_residual(
         &self,
         transform: HevcTransform,
@@ -994,11 +998,13 @@ impl HevcBackend {
         let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
         let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
-        // Skip the transform when no coefficient could survive quantisation
-        // (at scale1 this is provably identical; a larger optional inter
-        // threshold deliberately discards near-zero residual detail). It saves most of
-        // the transform work on well-predicted inter blocks).
-        // Accumulate the bound during residual generation, avoiding a second pass.
+        // On the default exact transform path, scale1 proves no coefficient
+        // survives quantisation. Larger inter thresholds deliberately discard
+        // near-zero detail. Scale2 together with packed rows and SAO row4 saved
+        // 12.71%/8.97% native bodycam/crowd CPU at +0.81% PSNR/+0.84% V1 BD-rate
+        // over natural TRAIN; these are joint, not isolated, threshold results.
+        // See docs/handoff/overnight.md (control-fulltrain). Accumulating the
+        // bound during residual generation avoids another pass over the block.
         let mut nonzero = 0;
         let coded = if forward_bound(log2, u64::from(abs_sum))
             > quantization.pre_transform_zero_limit
