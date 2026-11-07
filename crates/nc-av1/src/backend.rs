@@ -203,7 +203,10 @@ nc_encoder::param_group! {
         pre_tx_skip_energy: 30.0, [0.0, 100.0],
             "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
         pre_tx_skip_score: 125.0, [0.0, 250.0],
-            "pre-transform skip score threshold (0 disables): lower skips more; SVT levels use 125/70/50",
+            "base/inherited pre-transform skip score (0 disables this score); positive nonbase override takes precedence; lower skips more",
+        // TRAIN five-class70base/50nonbase vs uniform70: V1 BD -0.209%,
+        // PSNR BD +1.408%. Host GOP300 instructions body/crowd -2.00/-2.35%;
+        // Jetson150f three-pair median CPU -1.24/-2.18%. Optional tradeoff only.
         pre_tx_skip_score_nonbase: 0.0, [0.0, 250.0],
             "when pre_tx_skip is enabled, positive score overrides nonbase frames only; 0 inherits pre_tx_skip_score (fractional values preserved)",
         pre_tx_skip_rd: 100.0, [0.0, 400.0],
