@@ -516,6 +516,57 @@ mod tests {
         }
     }
     #[test]
+    fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
+        let mut cfg = config(64, 64, 190, 6);
+        cfg.params.set("av1.chroma_delta_q", -24.0);
+        cfg.params.set("av1.chroma_noise_scale", 2.0);
+        let mut encoder = Av1Backend::new(&cfg).unwrap();
+        let mut decoder = Decoder::new();
+        let mut previous = None;
+        for (index, sigma, delta) in [(0, 0.0, -24), (1, 1.0, -12), (2, 5.0, 0)] {
+            encoder.set_noise_sigma(sigma);
+            encoder.begin_frame(&FramePlan {
+                index,
+                frame_type: if index == 0 {
+                    FrameType::Key
+                } else {
+                    FrameType::Inter
+                },
+                quantizer: cfg.quantizer,
+            });
+            let input = source(64, 64, index as usize);
+            let mut expected = Picture::new(64, 64, 64).unwrap();
+            let block = Block {
+                x: 0,
+                y: 0,
+                log2_size: 6,
+            };
+            encoder.begin_superblock(0, 0);
+            encoder.write_partition(&block, false);
+            encoder.encode_block(
+                &block,
+                &BlockDecision {
+                    mode: PredictionMode::IntraDc,
+                },
+                &input,
+                previous.as_ref(),
+                &mut expected,
+            );
+            let packet = encoder.end_frame();
+            let units = headers::packets(&packet).unwrap();
+            let frame = units.iter().find(|(kind, _)| *kind == 6).unwrap().1;
+            assert_eq!(
+                headers::frame(frame, 64, 64).unwrap().0.chroma_delta_q,
+                delta
+            );
+            let decoded = decoder.decode(&packet).unwrap();
+            assert_picture(&decoded, &expected);
+            expected.extend_borders();
+            previous = Some(expected);
+        }
+    }
+
+    #[test]
     fn optional_intra_cfl_local_cdef_and_fast_controls_roundtrip() {
         for variant in 0..4 {
             let mut cfg = config(128, 72, 190, 5);

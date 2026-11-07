@@ -125,6 +125,8 @@ pub struct Av1Backend {
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
     frame_q_idx: u32,
+    /// One offset shared by chroma quantization and the eventual frame header.
+    frame_chroma_delta_q: i32,
     /// Registered frame-kind rounding, converted once rather than per block.
     rounding_q7: i32,
     /// Integer MDS3 controls, converted once at encoder creation.
@@ -234,6 +236,8 @@ nc_encoder::param_group! {
             "biased skip applies when the prediction error per sample is below this × λ: higher applies it to more blocks",
         chroma_delta_q: 0.0, [-64.0, 63.0],
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
+        chroma_noise_scale: 0.0, [0.0, 32.0],
+            "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
     }
@@ -268,6 +272,11 @@ impl CodecBackend for Av1Backend {
             quantizer_mode: QuantizerMode::Fixed,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
+            frame_chroma_delta_q: noise_adapted_chroma_delta(
+                params.chroma_delta_q,
+                0.0,
+                params.chroma_noise_scale,
+            ),
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
             base_period,
             is_base_frame: true,
@@ -464,6 +473,11 @@ impl CodecBackend for Av1Backend {
             FrameKind::Inter => self.params.inter_rounding_q7,
         }
         .round() as i32;
+        self.frame_chroma_delta_q = noise_adapted_chroma_delta(
+            self.params.chroma_delta_q,
+            self.noise_sigma,
+            self.params.chroma_noise_scale,
+        );
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
@@ -855,7 +869,7 @@ impl Av1Backend {
     /// The chroma quantiser offset (`av1.chroma_delta_q`), in the range of
     /// `delta_q` (su(1+6)).
     fn chroma_delta_q(&self) -> i32 {
-        (self.params.chroma_delta_q.round() as i32).clamp(-64, 63)
+        self.frame_chroma_delta_q
     }
 
     /// The reference list of `block`, built once per block and kept until
@@ -1786,10 +1800,75 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
 #[path = "decoder.rs"]
 pub(crate) mod decoder;
 
+/// Retain the chroma allocation on clean input, without spending it on noise.
+/// Scale2 is a TRAIN pilot: existing sigma traces put five noise families above2,
+/// while natural lowlight is0.22–0.49; natural motion can also cause high spikes.
+/// Reuses frame analysis, with no extra pixel pass. Quality/cost validation pending.
+fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
+    let attenuation = if scale > 0.0 {
+        (1.0 - sigma.max(0.0) / scale).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    ((base * attenuation).round() as i32).clamp(-64, 63)
+}
+
 #[cfg(test)]
 mod parameter_tests {
     use super::*;
     use nc_encoder::ParamOverrides;
+
+    #[test]
+    fn noise_chroma_scale_is_optional_and_range_checked() {
+        assert_eq!(Av1Params::default().chroma_noise_scale, 0.0);
+        for value in [0.0, 0.125, 2.0, 32.0] {
+            let mut overrides = ParamOverrides::default();
+            overrides.set("av1.chroma_noise_scale", value);
+            assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_ok());
+        }
+        for value in [-0.1, 32.1, f32::NAN, f32::INFINITY] {
+            let mut overrides = ParamOverrides::default();
+            overrides.set("av1.chroma_noise_scale", value);
+            assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
+        }
+        for sigma in [0.0, 0.25, 2.0, 12.0] {
+            assert_eq!(noise_adapted_chroma_delta(0.0, sigma, 2.0), 0);
+            assert_eq!(noise_adapted_chroma_delta(-24.0, sigma, 0.0), -24);
+        }
+        assert_eq!(noise_adapted_chroma_delta(-24.0, 0.0, 2.0), -24);
+        assert_eq!(noise_adapted_chroma_delta(-24.0, 1.0, 2.0), -12);
+        assert_eq!(noise_adapted_chroma_delta(-24.0, 2.0, 2.0), 0);
+        assert_eq!(noise_adapted_chroma_delta(-24.0, 12.0, 2.0), 0);
+        assert_eq!(noise_adapted_chroma_delta(24.0, 1.25, 2.5), 12);
+    }
+
+    #[test]
+    fn chroma_quantization_and_header_keep_one_frame_offset() {
+        let mut backend = prediction_backend();
+        backend.params.chroma_delta_q = -24.0;
+        backend.params.chroma_noise_scale = 2.0;
+        for (index, sigma, delta) in [(0, 0.0, -24), (1, 1.0, -12), (2, 5.0, 0)] {
+            backend.set_noise_sigma(sigma);
+            backend.begin_frame(&FramePlan {
+                index,
+                frame_type: if index == 0 {
+                    FrameType::Key
+                } else {
+                    FrameType::Inter
+                },
+                quantizer: 100,
+            });
+            assert_eq!(backend.chroma_delta_q(), delta);
+            assert_eq!(
+                backend.chroma_steps,
+                QuantSteps::for_qindex((backend.frame_q_idx as i32 + delta).clamp(0, 255) as u32)
+            );
+            // Header emission must retain the value used for this frame's pixels.
+            backend.set_noise_sigma(100.0);
+            assert_eq!(backend.chroma_delta_q(), delta);
+            let _ = backend.end_frame();
+        }
+    }
 
     #[test]
     fn mds3_threshold_defaults_and_limits_are_registered() {
