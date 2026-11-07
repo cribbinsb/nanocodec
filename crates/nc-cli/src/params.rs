@@ -20,6 +20,10 @@ use nc_hevc::HevcBackend;
 const PRESETS: &[(&str, &str)] = &[
     ("default", include_str!("../../../presets/default.toml")),
     (
+        "h264-balanced",
+        include_str!("../../../presets/h264-balanced.toml"),
+    ),
+    (
         "hevc-better",
         include_str!("../../../presets/hevc-better.toml"),
     ),

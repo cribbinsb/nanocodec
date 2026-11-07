@@ -24,10 +24,16 @@ Earlier checkpoint history is available in git; this file records current state.
   Evidence: `accepted-cfl-commit.json`, `cfl-all-isa-summary.json`.
 - Evaluation fixes enforce actual rate caps, feasible-before-Pareto selection,
   decoder-gated speed outputs and clean-reference TRAIN noise constraints.
-  34 Python tests passed. No adopted compression gain from this continuation.
+  34 Python tests passed at that checkpoint.
 - H264 capped study v2:100 completed trials. All three TRAIN selections improve
-  natural VAL but fail original noise guards; experimental files are rejected.
-  Evidence: `h264-v2-val-summary.json`. Quality defaults unchanged. TEST sealed.
+  natural VAL but fail original noise guards. With the user's explicit measured
+  tradeoff policy, trial51 is now exposed as `--preset h264-balanced`:
+  natural VAL PSNR/VMAF BD -14.506%/-12.556%; current GOP300 instructions
+  -11.66%. One best noise PSNR point loses0.0356dB at different bitrates;
+  both noise clips improve both metrics at fixed200/400kbps. This does not
+  pass the original no-loss guard. Other candidates remain experimental.
+  Evidence: `h264-v2-val-summary.json`, `h264-balanced-skip/result.json`.
+  Quality defaults unchanged. TEST sealed.
 
 ## Current work
 

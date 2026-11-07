@@ -34,7 +34,10 @@ HEVC12.50%/8.87%, and AV1 6.36%/5.31%. These are directly measured totals,
 not compounded isolated gains. Current CPU ms/frame are H.2647.59/11.75,
 HEVC22.70/24.35, AV1 20.66/23.58. Reference targets remain unmet;
 nearby-rate reference timings are OpenH2646.74/8.66 and SVT M12 9.07/~13.0.
-These reference points are not matched-quality comparisons. Full ARM workspace
+These reference points are not matched-quality comparisons. A subsequent exact
+HEVC motion-compensation kernel saves a further2.04%/1.50% CPU in a separate
+five-pair run; AV1 regression timing is clear.262200 ARM checkasm cases pass.
+Full ARM workspace
 tests/lint pass. Evidence: external `work/overnight/native-integrated-v5-timing.json`.
 
 Optional quality presets now include local CDEF and the source-correct motion
@@ -54,8 +57,13 @@ not silently call a tradeoff guard-passed. Bounded/categorical domains and
 seed/binary hashes are recorded.39 evaluation tests and11 subtests pass.
 
 Earlier AV1 search was stopped at47 COMPLETE/25 FAIL, not100 completed;
-its frozen results remain separate from these new studies. The H.264 v2
-quality presets remain experimental because their clean-noise guard failed.
+its frozen results remain separate from these new studies. The TRAIN-selected
+H.264 balanced set is available explicitly as `--preset h264-balanced`:
+full VAL natural BD-rate -14.51% PSNR/-12.56% VMAF, current GOP300
+instructions -11.66%. It is an explicit tradeoff: one best-measured noise PSNR
+point loses0.0356dB (at different rates), although both noise clips improve
+both metrics at fixed200/400kbps. The strict no-loss guard remains failed;
+defaults are unchanged. New skip-threshold combinations are still under evaluation.
 
 ## Decisions so far
 
