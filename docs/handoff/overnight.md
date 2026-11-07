@@ -1096,3 +1096,19 @@ all12 own+two-standard/recon gates and2timedrounds. Historicalprimaryrows remain
 older frozen081 diagnostic evidence, not currentgate suiteacceptance. Combined
 report `broad-evaluation/speed-summary.json`; newsubset nearbyrate CPU/SVT
 geomeansAV1default1.462(n3),fast1.136(n3),HEVC1.547(n2); mismatchcasesexcluded.
+
+### Integration and current experiment ownership
+
+Integrated RC5a9e445/2708858 and exact ARM AV1transform3cc437f, documentedd31f14f.
+Browser17724b4 rebuiltWASM; HTTPbytes matchdiskmodule. Host34DSP+24encoder
+tests pass, strict all-target host/ARM/WASMlint pass. Initial WASMlint omitted
+required+simd128 andfailedunused-code checks; correctedflags rerunpassed, no
+code workaround. Corrupt incremental artifact afterreboot bypassed using
+CARGO_INCREMENTAL=0 forWASMlint. Logs `work/browser-demo/rc-phase-*`.
+
+Current AV1chroma/default/fast/noise/LPIPS outcomes are consolidated inav1.md.
+Unconditional−24 fullTRAIN noise loss ismaterial; preparedVAL NOTlaunched.
+Motion owns75adc95 optionalnoise-scale2 pilot (bytepair thenbodyAntare4points),
+cdef owns native3variant default0/fast0/fast−24 oldRC cost PID1170800/session63738,
+cfl owns read-only pinnedSVT chroma/noise reference audit. No other nativeowner.
+All artifact roots areoutside repo; presets/defaultchroma remainunchanged.

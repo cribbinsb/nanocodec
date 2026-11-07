@@ -16,10 +16,29 @@ allpairs faster; stream/recon identical and own/dav1d/aomdec gates exact. Full
 scalar graph remains the oracle; generation remains reproducible. Evidence
 `work/overnight/av1-forward64-low32/native-results.json`.
 
-One fixed chroma-offset CBR revalidation is queued after the current HEVC
-validation: `work/av1-post-demo-speed/chroma24-r2/`. Historical negative offsets
-improved aggregate PSNR but hurt VMAF-NEG; inspect current per-plane/V1 changes
-and bitrate together, without assuming an improvement. Defaults remain unchanged.
+Chroma−24 remains experimental. Original21 TRAIN/native720p150f:15natural
+mean PSNR-YUV/V1 BD−8.9769%/−7.1600%, every natural clip improves both; six
+noise families expose worstfixedV1−3.6287points/PSNR−.13035dB. All90points
+legal/gated,20reused points proven current-byte-identical. Do not launch prepared
+67point VAL before resolving this TRAIN noise tradeoff. Evidence
+`work/av1-post-demo-speed/chroma24-fulltrain/`.
+
+Private75adc95 adds optional fractional `av1.chroma_noise_scale` (default0),
+linearly fading the offset with analyzed noise. Scale2 TRAIN pilot underway;
+quantization/header share one cached effective offset,58units/strictlint pass.
+No default changes or held-out tuning. Motion agent owns the pilot.
+
+Existing fast preset +−24 natural5 screen improves PSNR/V1 BD−4.408%/−4.276%
+versus cacheddefault; bodyV1+.278% remains a small regression. All20points gated
+and current-byte correspondence proven. Cdef owns combined native cost screen;
+no preset promotion yet. FullTRAINfast expansion deferred until noise addressed.
+
+The RCfix+−24 fiveclip200CBR interaction gainsmeanV1+1.838points/YUV+.281dB,
+withY−.110dB; staticstartup physical overflow grows3.6→8.3kbits. Isolated oldRC
+native chroma cost shows no material penalty onbody/crowd (three paired batches).
+Six-frame CPU LPIPS-AlexNet sample mean improves1.93/4.17/4.24% body/crowd/static;
+small per-frame regressions remain, not downstream-task accuracy evidence.
+See `work/overnight/lpips-r3-chroma/` and `av1-chroma-native/`.
 
 ## Historical overnight update 2026-11-07 04:49 UTC
 
