@@ -226,6 +226,11 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 /// its VLPD0 variance model (:8241) compares residual variance/sample to lambda.
 /// Here a cached ME seed below a tunable noise floor bypasses only refinement:
 /// codec-filter ranking and intra/skip decisions still run normally.
+/// At 0.05, five paired native runs reduced AV1 CPU 5.04%/3.86% and HEVC
+/// 6.09%/2.09% (bodycam/crowd). Four-natural TRAIN full-frame VMAF v1
+/// BD-rate changed +1.24% AV1/-0.09% HEVC; PSNR +1.00%/+0.92%.
+/// The default stays disabled: this trades motion accuracy for speed.
+/// Evidence: docs/handoff/overnight.md and its frozen seed-study paths.
 fn refine_codec_seed(
     start: (f32, f32, Mv),
     lambda: f32,
