@@ -46,7 +46,7 @@ use crate::syntax::{
     CuKind, CuRecord, Item, MAX_TUS, MVD_EG_ORDER, PlaneResidual, TransformUnit, TransformUnits,
     split_ctx_inc, split_flag_present, write_slice_data,
 };
-use crate::transform::{MAX_COEFFS, forward_bound};
+use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
 /// availability (§6.4.1).
@@ -737,12 +737,14 @@ impl HevcBackend {
         // the transform work on well-predicted inter blocks).
         // (u32 sums vectorise; at most 1024 * 255 fits.)
         let abs_sum: u32 = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
+        let mut nonzero = 0;
         let coded = if forward_bound(log2, u64::from(abs_sum))
             > largest_zero_coefficient(qp, log2, rounding)
         {
             self.dsp.hevc_forward(transform, residual, n, levels);
             coeffs[..n * n].copy_from_slice(levels);
-            self.dsp.hevc_quantize(levels, &quantizer) > 0
+            nonzero = self.dsp.hevc_quantize(levels, &quantizer);
+            nonzero > 0
                 && (self.shave_gap == 0
                     || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap))
         } else {
@@ -750,7 +752,11 @@ impl HevcBackend {
         };
         // Parity adjustment never zeroes or creates a coded block, so an
         // all-zero block (most transformed inter blocks) skips it.
-        if coded && SIGN_DATA_HIDING {
+        // A lone DC has no sign-hiding span and reconstructs to a constant.
+        // Exact shortcut: bodycam/crowd P instructions fall 3.79%/0.99%
+        // at QP28/39, with unchanged streams and reconstruction.
+        let dc_only = nonzero == 1 && levels[0] != 0;
+        if coded && SIGN_DATA_HIDING && !dc_only {
             hide_signs(&coeffs[..n * n], levels, self.scans.get(log2, scan), qp);
         }
 
@@ -758,8 +764,12 @@ impl HevcBackend {
         if coded {
             self.dsp
                 .hevc_dequantize(levels, &quantizer, &mut scaled[..n * n]);
-            self.dsp
-                .hevc_inverse(transform, &scaled[..n * n], &mut decoded[..n * n]);
+            if dc_only {
+                decoded[..n * n].fill(inverse_dc(scaled[0]));
+            } else {
+                self.dsp
+                    .hevc_inverse(transform, &scaled[..n * n], &mut decoded[..n * n]);
+            }
             for row in 0..n {
                 let dst = &mut out.row_mut(y + row)[x..x + n];
                 for ((d, &p), &r) in dst.iter_mut().zip(pred_row(row)).zip(&decoded[row * n..]) {

@@ -17,6 +17,15 @@
 //! The matrix values are the specification's; they were taken from kvazaar's
 //! `kvz_g_dct_32` (BSD-3-Clause, see `THIRD_PARTY.md`).
 
+/// Constant reconstructed residual when the DCT has only a DC coefficient.
+/// Preserve both normative rounding stages and the intermediate clamp.
+pub fn inverse_dc(dc: i32) -> i32 {
+    const DC_BASIS: i32 = 64;
+    let first =
+        ((DC_BASIS * dc + (1 << (INV_SHIFT_1 - 1))) >> INV_SHIFT_1).clamp(COEFF_MIN, COEFF_MAX);
+    (DC_BASIS * first + (1 << (INV_SHIFT_2 - 1))) >> INV_SHIFT_2
+}
+
 /// Smallest and largest transform: 4x4 to 32x32.
 pub const MIN_LOG2: u8 = 2;
 /// Largest transform size (log2).
@@ -24,18 +33,14 @@ pub const MAX_LOG2: u8 = 5;
 
 /// Range of transform coefficients and intermediate values (HEVC §8.6.2,
 /// `CoeffMinY` / `CoeffMaxY` without extended precision).
-#[cfg(test)]
 pub const COEFF_MIN: i32 = -32768;
 /// See [`COEFF_MIN`].
-#[cfg(test)]
 pub const COEFF_MAX: i32 = 32767;
 
 /// Bit depth of every sample (Main profile).
 const BIT_DEPTH: u32 = 8;
-#[cfg(test)]
 /// Shift after the first (vertical) inverse stage (HEVC §8.6.4.2).
 const INV_SHIFT_1: u32 = 7;
-#[cfg(test)]
 /// Shift after the second inverse stage: `20 − BitDepth`.
 const INV_SHIFT_2: u32 = 20 - BIT_DEPTH;
 
@@ -306,6 +311,34 @@ mod tests {
                 assert!(
                     max <= forward_bound(log2, abs_sum),
                     "log2 {log2} amp {amplitude}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dc_shortcut_matches_every_scaled_coefficient() {
+        // All dequantized coefficients are clamped to this signed range.
+        // The 4x4 reference exercises every rounding boundary exhaustively;
+        // larger SIMD transforms additionally cover both extrema and signs.
+        let mut coeffs = [0; 16];
+        let mut out = [0; 16];
+        for dc in -32768..=32767 {
+            coeffs[0] = dc;
+            inverse(2, &coeffs, &mut out);
+            assert!(out.iter().all(|&v| v == inverse_dc(dc)), "dc {dc}");
+        }
+        let dsp = nc_dsp::Dsp::new();
+        for log2 in MIN_LOG2..=MAX_LOG2 {
+            let n = 1usize << log2;
+            let mut coeffs = vec![0; n * n];
+            let mut out = vec![0; n * n];
+            for dc in (-32768..=32767).step_by(127).chain([32767, -1, 0, 1]) {
+                coeffs[0] = dc;
+                dsp.hevc_inverse(nc_dsp::HevcTransform::dct(log2).unwrap(), &coeffs, &mut out);
+                assert!(
+                    out.iter().all(|&v| v == inverse_dc(dc)),
+                    "log2 {log2} dc {dc}"
                 );
             }
         }
