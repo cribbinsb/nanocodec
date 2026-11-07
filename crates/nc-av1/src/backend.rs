@@ -15,7 +15,7 @@
 //! then the residual of Y, U, V (one transform block each:
 //! `TX_MODE_LARGEST`, square blocks ≤ 16x16).
 
-use nc_common::{BitWriter, Picture, PlaneIndex};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode,
@@ -290,6 +290,26 @@ impl CodecBackend for Av1Backend {
         true
     }
 
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        stats: nc_dsp::Variance,
+    ) {
+        let area = block.size() * block.size();
+        self.scratch.luma_prediction[..area].copy_from_slice(prediction);
+        self.scratch.cached_luma = Some(CachedLuma {
+            block: *block,
+            mv: to_av1_mv(mv),
+            filter,
+            stats,
+        });
+    }
+
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
         Some(nc_dsp::Filter::Av1)
     }
@@ -367,6 +387,8 @@ impl CodecBackend for Av1Backend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        // The engine uses one immutable reference throughout this frame.
+        self.scratch.cached_luma = None;
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
         // crosses frames (no temporal vectors).
@@ -698,9 +720,21 @@ struct ResidualDistortion {
     coefficient_bits: Option<f32>,
 }
 
+/// One improving exact candidate, valid only in the current frame/reference.
+#[derive(Debug, Clone, Copy)]
+struct CachedLuma {
+    block: Block,
+    mv: Av1Mv,
+    filter: nc_dsp::Filter,
+    stats: nc_dsp::Variance,
+}
+
 /// Buffers reused by every block (no per-block allocation).
 #[derive(Debug)]
 struct Scratch {
+    /// Exact filtered prediction, untouched by forward/inverse transforms.
+    luma_prediction: Vec<u8>,
+    cached_luma: Option<CachedLuma>,
     /// Residual of the plane being coded, row-major.
     residual: Vec<i16>,
     /// Quantised levels of the block, per plane (libaom layout).
@@ -718,6 +752,8 @@ const MAX_CODED_AREA: usize = 32 * 32;
 impl Scratch {
     fn new() -> Self {
         Self {
+            luma_prediction: vec![0; MAX_BLOCK_AREA],
+            cached_luma: None,
             residual: vec![0; MAX_BLOCK_AREA],
             levels: std::array::from_fn(|_| vec![0; MAX_CODED_AREA]),
             dequant: vec![0; MAX_CODED_AREA],
@@ -893,6 +929,22 @@ impl Av1Backend {
 
     /// Predict, transform, quantise and reconstruct one plane of a block.
     /// Write `block`'s `plane` prediction into the reconstruction.
+    fn cached_luma_stats(
+        &self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+    ) -> Option<nc_dsp::Variance> {
+        let Prediction::Inter { mv, .. } = prediction else {
+            return None;
+        };
+        self.scratch
+            .cached_luma
+            .filter(|cached| {
+                cached.block == *block && cached.mv == *mv && cached.filter == nc_dsp::Filter::Av1
+            })
+            .map(|cached| cached.stats)
+    }
+
     fn predict_plane(
         &self,
         block: &Block,
@@ -903,6 +955,16 @@ impl Av1Backend {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y) = (block.x >> shift, block.y >> shift);
         let n = 1usize << (block.log2_size - shift as u8);
+        if plane == PlaneIndex::Y && self.cached_luma_stats(block, prediction).is_some() {
+            let cached = PlaneView::new(&self.scratch.luma_prediction[..n * n], n, n, n)
+                .expect("cached prediction is tightly packed");
+            recon
+                .plane_mut(plane)
+                .region_mut(x as isize, y as isize, n, n)
+                .expect("block inside reconstruction")
+                .copy_from(&cached);
+            return;
+        }
         match prediction {
             Prediction::Intra(mode) => {
                 let mode = if plane == PlaneIndex::Y {
@@ -1023,13 +1085,19 @@ impl Av1Backend {
             && matches!(prediction, Prediction::Inter { mv, .. }
                 if mv.row.abs() <= max_mv && mv.col.abs() <= max_mv);
         // Full SSE preserves mean residual energy; variance is unsafe here.
-        let mut pre_tx_sse = None;
+        let mut pre_tx_sse = if plane == PlaneIndex::Y {
+            self.cached_luma_stats(block, prediction)
+                .map(|stats| stats.sse)
+        } else {
+            None
+        };
         let pre_tx_skip = plane == PlaneIndex::Y
             && self.params.pre_tx_skip > 0.0
             && self.params.pre_tx_skip_score > 0.0
             && match prediction {
                 Prediction::Inter { mv, .. } => {
-                    let sse = self.dsp.variance(size, &src, &dst.as_view()).sse;
+                    let sse = pre_tx_sse
+                        .unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse);
                     pre_tx_sse = Some(sse);
                     self.skip_luma_before_transform(block, *mv, sse)
                 }
@@ -1692,6 +1760,145 @@ mod parameter_tests {
                 let mut overrides = ParamOverrides::default();
                 overrides.set(name, value);
                 assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
+            }
+        }
+    }
+    fn prediction_backend() -> Av1Backend {
+        Av1Backend::new(&EncoderConfig {
+            codec: nc_encoder::Codec::Av1,
+            width: 128,
+            height: 128,
+            frame_rate: nc_encoder::FrameRate { num: 30, den: 1 },
+            quantizer: 100,
+            intra_period: 300,
+            block_log2: 6,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn exact_luma_cache_is_keyed_and_invalidated_at_frame_boundary() {
+        let mut backend = prediction_backend();
+        let block = Block {
+            x: 16,
+            y: 16,
+            log2_size: 4,
+        };
+        let mv = Mv { x: -1, y: 3 };
+        let reference = Picture::new(128, 128, 0).unwrap();
+        let prediction = Prediction::Inter {
+            reference: &reference,
+            mv: to_av1_mv(mv),
+        };
+        let stats = nc_dsp::Variance { sse: 99, sum: -7 };
+        backend.cache_exact_luma(&block, mv, nc_dsp::Filter::Av1, &[47; 256], stats);
+        assert_eq!(backend.cached_luma_stats(&block, &prediction), Some(stats));
+        for other in [
+            Block { x: 32, ..block },
+            Block {
+                log2_size: 5,
+                ..block
+            },
+        ] {
+            assert_eq!(backend.cached_luma_stats(&other, &prediction), None);
+        }
+        let other_mv = Prediction::Inter {
+            reference: &reference,
+            mv: to_av1_mv(Mv { x: 1, ..mv }),
+        };
+        assert_eq!(backend.cached_luma_stats(&block, &other_mv), None);
+        backend.cache_exact_luma(&block, mv, nc_dsp::Filter::HevcLuma, &[47; 256], stats);
+        assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
+        backend.cache_exact_luma(&block, mv, nc_dsp::Filter::Av1, &[47; 256], stats);
+        backend.begin_frame(&FramePlan {
+            index: 2,
+            frame_type: FrameType::Key,
+            quantizer: 100,
+        });
+        assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
+    }
+
+    #[test]
+    fn cached_luma_initial_prediction_restore_and_misses_match_canonical_filter() {
+        let mut backend = prediction_backend();
+        let mut reference = Picture::new(128, 128, 64).unwrap();
+        for y in 0..128 {
+            for (x, v) in reference
+                .plane_mut(PlaneIndex::Y)
+                .view_mut()
+                .row_mut(y)
+                .iter_mut()
+                .enumerate()
+            {
+                *v = ((x * 17 + y * 31 + (x ^ y) * 7) % 256) as u8;
+            }
+        }
+        reference.extend_borders();
+        let mut recon = Picture::new(128, 128, 0).unwrap();
+        for log2_size in [3, 4, 5, 6] {
+            let n = 1 << log2_size;
+            for mv in [
+                Mv { x: -3, y: 1 },
+                Mv { x: 5, y: -7 },
+                Mv { x: -300, y: 350 },
+            ] {
+                let block = Block {
+                    x: 0,
+                    y: 0,
+                    log2_size,
+                };
+                let prediction = Prediction::Inter {
+                    reference: &reference,
+                    mv: to_av1_mv(mv),
+                };
+                let mut expected = vec![0; n * n];
+                let mut dst = nc_common::PlaneViewMut::new(&mut expected, n, n, n).unwrap();
+                inter::predict(
+                    &backend.dsp,
+                    reference.plane(PlaneIndex::Y),
+                    0,
+                    0,
+                    n,
+                    to_av1_mv(mv),
+                    false,
+                    &mut dst,
+                );
+                backend.cache_exact_luma(
+                    &block,
+                    mv,
+                    nc_dsp::Filter::Av1,
+                    &expected,
+                    nc_dsp::Variance::default(),
+                );
+                for _ in 0..2 {
+                    recon.plane_mut(PlaneIndex::Y).view_mut().fill(255);
+                    backend.predict_plane(&block, PlaneIndex::Y, &prediction, &mut recon);
+                    for y in 0..n {
+                        assert_eq!(
+                            &recon.plane(PlaneIndex::Y).view().row(y)[..n],
+                            &expected[y * n..][..n]
+                        );
+                    }
+                }
+                // A different vector must follow the unchanged interpolation fallback.
+                let miss = Prediction::Inter {
+                    reference: &reference,
+                    mv: to_av1_mv(Mv { x: mv.x + 1, ..mv }),
+                };
+                backend.predict_plane(&block, PlaneIndex::Y, &miss, &mut recon);
+                let actual: Vec<_> = (0..n)
+                    .flat_map(|y| recon.plane(PlaneIndex::Y).view().row(y)[..n].to_vec())
+                    .collect();
+                backend.scratch.cached_luma = None;
+                backend.predict_plane(&block, PlaneIndex::Y, &miss, &mut recon);
+                for y in 0..n {
+                    assert_eq!(
+                        &recon.plane(PlaneIndex::Y).view().row(y)[..n],
+                        &actual[y * n..][..n]
+                    );
+                }
             }
         }
     }

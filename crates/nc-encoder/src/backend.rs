@@ -129,6 +129,23 @@ pub trait CodecBackend {
         None
     }
 
+    /// Preserve exact fractional luma candidates for the following block encode.
+    /// Other backends retain their existing prediction path at compile time.
+    const CACHE_EXACT_LUMA: bool = false;
+
+    /// Save an improving codec-filter candidate, tightly packed at block width.
+    /// The reference picture stays unchanged through `encode_block`. Implementors
+    /// must key reuse by block/vector and invalidate it when a new frame begins.
+    fn cache_exact_luma(
+        &mut self,
+        _block: &Block,
+        _mv: Mv,
+        _filter: nc_dsp::Filter,
+        _prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+    }
+
     /// Lagrange multiplier at the frame's quantiser: squared-error units per
     /// bit, used to trade prediction error against signalling cost when the
     /// engine ranks modes.

@@ -107,16 +107,10 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
-    let backend: &B = backend;
     let stats_of = |mv: Mv| match planned {
         Some(p) if mv == search_mv => p.search,
         Some(p) if mv == Mv::ZERO => p.zero,
         _ => measurer.measure(mv),
-    };
-    let mut cost_of = |mv: Mv| -> (f32, f32) {
-        let distortion = n_variance(stats_of(mv), block) as f32;
-        let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
-        (cost, distortion)
     };
 
     if let Some(filter) = backend.luma_filter() {
@@ -153,28 +147,40 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         .2;
         candidates.push(new);
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
-        let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
-            // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
-            // (zero BD-rate change).
-            // Integer prediction is identical under every codec filter. Reuse
-            // the planner's search/zero statistics instead of measuring those
-            // same samples again during exact candidate ranking.
-            let integer = mv.x.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
-                && mv.y.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0;
-            let stats = if integer {
-                stats_of(mv)
-            } else {
-                measurer.measure_exact(mv, filter)
-            };
-            let distortion = n_variance(stats, block) as f32;
-            let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-            let scale = if cheap.contains(&mv) {
-                1.0
-            } else {
-                new_rate_scale
-            };
-            (distortion + lambda * scale * bits, distortion)
-        });
+        let (inter_cost, inter_distortion, inter_mv) = if B::CACHE_EXACT_LUMA {
+            rank_cached_exact(
+                backend,
+                block,
+                &measurer,
+                candidates,
+                cheap,
+                filter,
+                lambda,
+                new_rate_scale,
+                stats_of,
+            )
+        } else {
+            rank(candidates, |mv| {
+                // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
+                // (zero BD-rate change).
+                // Integer prediction is identical under every codec filter. Reuse
+                // the planner's search/zero statistics instead of measuring those
+                // same samples again during exact candidate ranking.
+                let stats = if mv.is_full_pel() {
+                    stats_of(mv)
+                } else {
+                    measurer.measure_exact(mv, filter)
+                };
+                let distortion = n_variance(stats, block) as f32;
+                let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+                let scale = if cheap.contains(&mv) {
+                    1.0
+                } else {
+                    new_rate_scale
+                };
+                (distortion + lambda * scale * bits, distortion)
+            })
+        };
         return intra_or_inter(
             backend,
             dsp,
@@ -188,6 +194,11 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         );
     }
 
+    let mut cost_of = |mv: Mv| -> (f32, f32) {
+        let distortion = n_variance(stats_of(mv), block) as f32;
+        let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
+        (cost, distortion)
+    };
     let best = rank(candidates, &mut cost_of);
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
@@ -326,6 +337,49 @@ fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32,
         }
     }
     best.expect("the zero vector is always a candidate")
+}
+
+/// Cache improving exact pixels with the same rate-weighted ordering as rank.
+#[allow(clippy::too_many_arguments)]
+fn rank_cached_exact<B: CodecBackend>(
+    backend: &mut B,
+    block: &Block,
+    measurer: &Measurer<'_>,
+    candidates: &[Mv],
+    cheap: &[Mv],
+    filter: Filter,
+    lambda: f32,
+    new_rate_scale: f32,
+    mut stats_of: impl FnMut(Mv) -> Variance,
+) -> (f32, f32, Mv) {
+    let mut cached_best_cost = None;
+    rank(candidates, |mv| {
+        let mut consider = |stats: Variance, pixels: Option<&[u8]>| {
+            let distortion = n_variance(stats, block) as f32;
+            let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+            let scale = if cheap.contains(&mv) {
+                1.0
+            } else {
+                new_rate_scale
+            };
+            let cost = distortion + lambda * scale * bits;
+            // Mirror rank's strict comparison, including first-candidate
+            // and tie behavior; integer winners need no filtered cache.
+            if cached_best_cost.is_none_or(|best| cost < best) {
+                cached_best_cost = Some(cost);
+                if let Some(pixels) = pixels {
+                    backend.cache_exact_luma(block, mv, filter, pixels, stats);
+                }
+            }
+            (cost, distortion)
+        };
+        if mv.is_full_pel() {
+            consider(stats_of(mv), None)
+        } else {
+            measurer
+                .with_exact_prediction(mv, filter, |stats, pixels| consider(stats, Some(pixels)))
+        }
+    })
 }
 
 /// DC intra when the best inter vector predicts badly and intra costs less,
@@ -476,6 +530,18 @@ impl<'a> Measurer<'a> {
             // Whole-sample vectors are copies under any filter.
             return self.measure(mv);
         }
+        self.with_exact_prediction(mv, filter, |stats, _| stats)
+    }
+
+    /// Borrow the exact samples while they are alive, avoiding a second filter
+    /// when a backend preserves the improving candidate for reconstruction.
+    fn with_exact_prediction<R>(
+        &self,
+        mv: Mv,
+        filter: Filter,
+        consume: impl FnOnce(Variance, &[u8]) -> R,
+    ) -> R {
+        debug_assert!(!mv.is_full_pel());
         let n = self.block.size();
         let (dx, dy) = mv.full_pel();
         let units = MV_UNITS_PER_SAMPLE;
@@ -491,15 +557,15 @@ impl<'a> Measurer<'a> {
         // A scratch array of exactly the block's area: zeroing a 64x64 one
         // for every 16x16 candidate showed up as memset in profiles.
         match n {
-            ..=8 => self.predict_and_measure::<64>(filter, x0, y0, span, fx, fy),
-            16 => self.predict_and_measure::<256>(filter, x0, y0, span, fx, fy),
-            32 => self.predict_and_measure::<1024>(filter, x0, y0, span, fx, fy),
-            _ => self.predict_and_measure::<4096>(filter, x0, y0, span, fx, fy),
+            ..=8 => self.predict_and_measure::<64, R>(filter, x0, y0, span, fx, fy, consume),
+            16 => self.predict_and_measure::<256, R>(filter, x0, y0, span, fx, fy, consume),
+            32 => self.predict_and_measure::<1024, R>(filter, x0, y0, span, fx, fy, consume),
+            _ => self.predict_and_measure::<4096, R>(filter, x0, y0, span, fx, fy, consume),
         }
     }
 
     /// [`Self::measure_exact`]'s prediction into an `AREA`-sample scratch.
-    fn predict_and_measure<const AREA: usize>(
+    fn predict_and_measure<const AREA: usize, R>(
         &self,
         filter: Filter,
         x0: isize,
@@ -507,7 +573,8 @@ impl<'a> Measurer<'a> {
         span: usize,
         fx: usize,
         fy: usize,
-    ) -> Variance {
+        consume: impl FnOnce(Variance, &[u8]) -> R,
+    ) -> R {
         let n = self.block.size();
         let mut pred = [0u8; AREA];
         let mut dst = PlaneViewMut::new(&mut pred, n, n, n).expect("block fits");
@@ -521,7 +588,8 @@ impl<'a> Measurer<'a> {
             self.dsp
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         }
-        self.dsp.variance(self.size, &self.src, &dst.as_view())
+        let stats = self.dsp.variance(self.size, &self.src, &dst.as_view());
+        consume(stats, &pred[..n * n])
     }
 
     /// Residual statistics of the block at `mv`.
@@ -719,5 +787,93 @@ mod tests {
             residual_variance(&flat, &flat, &block, Mv::from_full_pel(-40, -40)),
             0
         );
+    }
+    struct RankingCacheBackend {
+        saved: Option<(Mv, Vec<u8>, Variance)>,
+    }
+    impl CodecBackend for RankingCacheBackend {
+        const CACHE_EXACT_LUMA: bool = true;
+        fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
+            Ok(Self { saved: None })
+        }
+        fn superblock_log2(&self) -> u8 {
+            6
+        }
+        fn min_block_log2(&self) -> u8 {
+            3
+        }
+        fn luma_filter(&self) -> Option<Filter> {
+            Some(Filter::Av1)
+        }
+        fn mv_candidates(&mut self, _: &Block, out: &mut Vec<Mv>) {
+            out.push(Mv { x: -1, y: 0 });
+        }
+        fn mode_bits(&self, _: &Block, mode: &PredictionMode) -> f32 {
+            if *mode == PredictionMode::Inter(Mv { x: -1, y: 0 }) {
+                0.0
+            } else {
+                1e9
+            }
+        }
+        fn cache_exact_luma(
+            &mut self,
+            _: &Block,
+            mv: Mv,
+            _: Filter,
+            pixels: &[u8],
+            stats: Variance,
+        ) {
+            self.saved = Some((mv, pixels.to_vec(), stats));
+        }
+        fn begin_frame(&mut self, _: &crate::backend::FramePlan) {}
+        fn begin_superblock(&mut self, _: usize, _: usize) {}
+        fn write_partition(&mut self, _: &Block, _: bool) {}
+        fn encode_block(
+            &mut self,
+            _: &Block,
+            _: &crate::backend::BlockDecision,
+            _: &Picture,
+            _: Option<&Picture>,
+            _: &mut Picture,
+        ) {
+        }
+        fn end_frame(&mut self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn cached_prediction_tracks_rate_weighted_winner_not_lowest_distortion() {
+        let reference = picture_with(|y, x| ((x * 13 + y * 7 + (x ^ y) * 3) % 251) as u8);
+        let source = picture_with(|y, x| (((x + 1) * 13 + y * 7 + ((x + 1) ^ y) * 3) % 251) as u8);
+        let dsp = Dsp::new();
+        let block = Block {
+            x: 8,
+            y: 8,
+            log2_size: 3,
+        };
+        let measurer = Measurer::new(&dsp, &source, &reference, &block);
+        assert_eq!(measurer.measure(Mv { x: 4, y: 0 }).sse, 0);
+        let mut backend = RankingCacheBackend { saved: None };
+        let params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+        let choice = choose_inter_mode(
+            &dsp,
+            &mut backend,
+            &block,
+            &source,
+            &reference,
+            Mv { x: 4, y: 0 },
+            None,
+            &mut Vec::new(),
+            None,
+            &params,
+        );
+        assert_eq!(choice.mode, PredictionMode::Inter(Mv { x: -1, y: 0 }));
+        let (mv, pixels, stats) = backend.saved.unwrap();
+        assert_eq!(mv, Mv { x: -1, y: 0 });
+        measurer.with_exact_prediction(mv, Filter::Av1, |expected_stats, expected_pixels| {
+            assert_eq!(stats, expected_stats);
+            assert_eq!(pixels, expected_pixels);
+        });
     }
 }
