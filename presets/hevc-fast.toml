@@ -1,11 +1,15 @@
-# Validated HEVC default: selective TU16 plus sampled SAO statistics.
-# Five paired300-frame native runs: CPU -17.53% bodycam / -12.82% crowd
-# versus the prior TU32/full-SAO default, same QP, not matched-quality timing.
-# Supported12 VAL (10 natural): PSNR BD -0.562%, VMAF v1 BD -1.648%.
-# Bodycam class +1.286% PSNR/+2.341% V1. Both noise best scores and all
-# fixed PSNR points improve; high-noise400kbps loses0.246 V1 points.
-# Direct SVT M12 gap: -6.421% PSNR/-12.253% V1 overall; CPU parity unmet.
-# Evidence: work/overnight/hevc-selector-sao-val/interim-joint/ and
-# hevc-selector-sao-joint/timing-row2.json. TEST remains sealed.
+# Faster HEVC: packed forward rows, sampled SAO, and empirical pre-transform skip.
+# Three paired 300-frame Jetson runs: CPU -12.71% bodycam / -8.97% crowd
+# versus the default TU0.5/SAOrow2 policy; same QP, not matched-quality timing.
+# Supported12 VAL (10 natural, full-frame VMAF v1): PSNR BD +1.850%,
+# VMAF BD +1.575% versus default; -5.216%/-11.245% versus SVT M12 RTC.
+# Static class costs +4.673% PSNR/+3.846% VMAF; worst clip +9.838%/+9.214%.
+# Noise: worst best PSNR -0.1532dB; worst fixed-rate VMAF -0.2713 points.
+# This is a disclosed speed/quality tradeoff, not a no-loss or parity claim.
+# Evidence: work/overnight/hevc-packed-prezero-agent/control-val/summary.json
+# and native/three-pairs.json. Continuous TRAIN tuning continues; not an optimum.
 hevc.tu16_chroma_concentration = 0.5
-hevc.sao_stats_row_step = 2
+hevc.sao_stats_row_step = 4
+hevc.fast_forward16 = 1
+hevc.fast_forward32 = 1
+hevc.pre_transform_zero_scale = 2.0

@@ -30,7 +30,13 @@ NEON tests also pass. The combined control(scale2,packed16+32,SAOrow4) saves
 12.71% bodycam/8.97% crowd native CPU in three pairs. Across21 TRAIN clips,
 15-natural PSNR/VMAF BD-rate costs are+0.81%/+0.84%; all classes below3%.
 Noise losses are disclosed in the handoff; this is not a no-loss claim.
-Fixed-control supported12 VAL is running before preset adoption.
+`--preset hevc-fast` now selects this control. Supported12 VAL costs
++1.85% PSNR/+1.58% VMAF BD-rate versus default, while remaining
+-5.22%/-11.24% versus SVT overall. Static-class costs are+4.67%/+3.85%,
+with one clip+9.84%/+9.21%; worst noise best PSNR loses0.153dB and
+fixed-rate VMAF0.271points. These are explicit tradeoffs, not a3%class-guard
+pass. Default encoding is unchanged. Compiled preset/default streams and
+reconstructions match their prior two-decoder certificates on two150-frame clips.
 
 The fractional joint search(scale1–4,SAOrows2/4,packed16/32) continues toward
 24 total trials. Natural-only successor hevc-fractional-natural-002 has

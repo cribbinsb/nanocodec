@@ -724,3 +724,34 @@ also regressV1. Motionnowtests decision-neutral fractionalparent64variance
 oracle. CdefconfirmedSVTconstantactualQ128/no segmentation/deltaQ/matrices,
 allreferencealiasespreviouspicture; investigates internal4frameencoder policy
 rather than hiddenquant/referencehierarchy. Production defaults unchanged.
+
+### Faster HEVC preset adopted as an explicit tradeoff
+
+Fixedcontrol12VAL COMPLETE, report.py verifies savedbaseline-vsSVT exactly
+reproduces prior-6.4209258%PSNR/-12.2534275%V1 before comparingcandidate.
+Control natural10: versusdefault+1.84954%PSNR/+1.57527%V1; directvsSVT
+-5.21619%/-11.24494%. Staticclass+4.6731/+3.8459%, worstclip+9.838/+9.214%;
+bodycamclassversusSVT still+11.544%V1. Noise worstbestPSNR-0.15316dB,
+worstfixedPSNR-0.05029dB/V1-0.27126points. `control-val/summary.json`.
+This DOES NOT pass a3%perclass no-regression screen; adoption is an explicit
+fasterpreset tradeoff underuserauthorization, notdefaultorparityoroptimum.
+
+Built-in presets/hevc-fast.toml now setsTU.5/SAOrow4/packed16+32/prezero2.
+Default and historicalpinnedcandidate remainunchanged. CLItests/releasepass;
+actualcompileddefault+hevc-fast onbodybc1Q44/crowd09Q38,150frames each,
+matchsavedstreamANDreconSHAexactly: integration/preset-gates.json. No repeated
+metrics/decodersforidenticalbytes. Newhostbinary copiedtointegration/nanocodec-hevc-fast
+withSHA inpromoted-binary.json. Earlierallplatformsourcechecks remainapplicable;
+presetandcomments areonlysubsequentcodeconfigurationchanges.
+
+AV1parentprobecompactnaturalmeanPSNR-2.039%,V1-0.689% butbody/crowdcost
++1.766/+0.746%,lowlightV1+3.449%,noiseV1loss0.24–0.61; archivedprivate3587e6b.
+TXauditshowsSVTalsoTX64insidecoded64; no transform-sizeexplanation. Motion
+reviews cfl'snewsharedstaticzero gate. Cfl ownsdefault-offgateimplementation,
+TRAINstatic/body/crowd pilot; studio broadsourceprofilediagnosticonly.
+Cdef optional3882ab2 preTXbase70/nonbase50: TRAINlowlightV1BD-1.286%,
+PSNR+1.791%,instructions-4.862%, truebasepayload+17.72%. Fourmore natural
+classes nowauthorizedwithcacheduniform70baselines; noisevalidation ifuseful.
+Native20source+3staticprofilescompleteandreleased; summary/profilesunder
+hevc-packed-prezero-agent/{broad-midrate,static-profile}/. Allnativebroad results
+areone-round provisional frozen081, NOTnewhevc-fast ormatchedquality.
