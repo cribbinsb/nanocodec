@@ -71,18 +71,19 @@ Earlier checkpoint history is available in git; this file records current state.
   all36 native gates and completed timing: CPU -2.946% bodycam/-2.841% crowd,
   rates312.17→312.38/980.79→980.85kbps; quality pending. Evidence:
   `native-hevc-forward32-timing.json`.
-- H264 joint now5 COMPLETE/3 FAIL/4 RUNNING. Failed4/6/7 retain complete
-  measured curves and cost; report failure is missing fixed200kbps noise
-  coverage, including genuine QP51 floors. Do not extrapolate or mark passed.
-  Read-only `h264-joint-skip/measured-diagnostics.json` preserves natural
-  quality and available noise points with null missing fixed-rate values.
-  Trial7 (balanced+luma1.25) natural PSNR/VMAF BD -6.729%/-4.448%,
-  GOP instructions -14.263%; every natural class improves both metrics.
-  Trial6 balanced baseline is -9.370%/-4.824%, -11.642% instructions;
-  thus trial7 trades some compression benefit for speed. Both need noise
-  coverage disclosure; no new preset adopted. Trial5 both1.5+lambda.75:
-  +0.719%/-3.621%, -6.734% instructions, static PSNR class+4.047% fails.
-  Remaining joint search continues with frozen binary and framework.
+- H264 joint fixed12 seeds are measured. Seed11 (balanced+both1.5+lambda.75)
+  is selected from TRAIN for fullVAL: natural PSNR/VMAF BD -4.198%/-7.250%,
+  GOP300 instructions -17.400%, every natural class improves both metrics.
+  Its original FAIL status is retained for missing fixed noise coverage:
+  static low needs coarser samples; pan high remains above target at QP51.
+  Measured noise best minima +0.163dB/+1.639VMAF, available fixed minima
+  -0.077dB/+0.562VMAF; no full-noise-coverage/no-loss claim. Candidate file
+  `presets/candidates/h264-joint-fast.toml` is experimental, not a built-in preset.
+  Frozen selection: `h264-joint-val-selection.json`. Root requested graceful
+  SIGINT dispatch stop of ownstudy2331439; current4 sampled trials finish,
+  preserving all measurements. FullVAL driver waits for complete drain before
+  starting4workers on0/2/3/4 (`validate-h264-joint.py`,session97259). Original
+  study stays resumable. Read-only alltrial data: `h264-joint-skip/measured-diagnostics.json`.
 - Native TU16+SAOrow2 is complete:18 synthetic standard/recon gates and
   five paired300-frame runs. CPU bodycam22.1789→16.4852ms (-25.67%),
   crowd24.0439→20.4266ms (-15.04%); rates312.17→303.61/980.79→983.04kbps.
