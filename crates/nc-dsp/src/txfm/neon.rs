@@ -148,6 +148,29 @@ unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit
     unsafe { generic::inverse_64_sparse::<I32x4>(coeffs, dst, stride, limit) }
 }
 
+/// `|c| < 2^22`, `d` is signed16-bit: `|2c-d| < 2^24`; the1024-term
+/// sum magnitude is below `2^49`. Widen only the multiply, not its inputs.
+#[target_feature(enable = "neon")]
+unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
+    // SAFETY: NEON table installed only with ISA support; complete groups
+    // are checked before loads. Remaining coefficients use the scalar oracle.
+    unsafe {
+        let n = original.len().min(dequantized.len());
+        let end = n / 4 * 4;
+        let mut low = vdupq_n_s64(0);
+        let mut high = vdupq_n_s64(0);
+        for i in (0..end).step_by(4) {
+            let c = vld1q_s32(original.as_ptr().add(i));
+            let d = vld1q_s32(dequantized.as_ptr().add(i));
+            let t = vsubq_s32(vshlq_n_s32::<1>(c), d);
+            low = vmlal_s32(low, vget_low_s32(t), vget_low_s32(d));
+            high = vmlal_high_s32(high, t, d);
+        }
+        vaddvq_s64(vaddq_s64(low, high))
+            + super::scalar::coefficient_gain(&original[end..], &dequantized[end..])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,28 +206,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-/// `|c| < 2^22`, `d` is signed16-bit: `|2c-d| < 2^24`; the1024-term
-/// sum magnitude is below `2^49`. Widen only the multiply, not its inputs.
-#[target_feature(enable = "neon")]
-unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
-    // SAFETY: NEON table installed only with ISA support; complete groups
-    // are checked before loads. Remaining coefficients use the scalar oracle.
-    unsafe {
-        let n = original.len().min(dequantized.len());
-        let end = n / 4 * 4;
-        let mut low = vdupq_n_s64(0);
-        let mut high = vdupq_n_s64(0);
-        for i in (0..end).step_by(4) {
-            let c = vld1q_s32(original.as_ptr().add(i));
-            let d = vld1q_s32(dequantized.as_ptr().add(i));
-            let t = vsubq_s32(vshlq_n_s32::<1>(c), d);
-            low = vmlal_s32(low, vget_low_s32(t), vget_low_s32(d));
-            high = vmlal_high_s32(high, t, d);
-        }
-        vaddvq_s64(vaddq_s64(low, high))
-            + super::scalar::coefficient_gain(&original[end..], &dequantized[end..])
     }
 }
