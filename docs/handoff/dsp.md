@@ -4,7 +4,7 @@
 
 Root worktree `sao-neon16` contains an exact16pixel NEON SAO statistics
 prototype; it is NOT integrated. Initial96356bd passed40 native DSP tests,
-including exhaustive sampled widths/tails/extremes against scalar, and strict
+including sampled widths/tails/extremes against scalar, and strict
 ARM lint. Full64x64 kernel microbench improved7.5–11%, but real150frame HEVC
 three-pair CPU regressed+.735% bodycam/+.420% crowd. Every timed packet and
 warmup reconstruction matched existing standard certificates; fresh own decode
