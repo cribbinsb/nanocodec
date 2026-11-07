@@ -2,6 +2,7 @@ import { Panel } from './panel.js';
 import { drawScene } from './scene.js';
 
 const $ = selector => document.querySelector(selector);
+const pauseButton = $('#pause');
 const startButton = $('#start'), video = $('#input-video'), notice = $('#notice');
 const surface = document.createElement('canvas'), capture = surface.getContext('2d', { willReadFrequently: true });
 const preview = $('#source-preview').getContext('2d');
@@ -9,6 +10,7 @@ let kind = 'scene', file = null, fileUrl = null, loadedFile = null, camera = nul
 let running = false, preparing = false, generation = 0, workers = [], timer = 0, restartTimer = 0;
 let frameId = 0, results = [null, null], original = null, showOriginal = false, delivered = 0, started = 0;
 let pendingRateChange = false;
+let paused = false, pausedAt = 0, inFlight = false;
 let settings, nextDeadline = 0, firstDeliveredAt = 0;
 const workerTimeouts = new Set();
 const panels = [new Panel('A', 'h264', $('#versions'), settingsChanged), new Panel('B', 'av1', $('#versions'), settingsChanged)];
@@ -18,7 +20,10 @@ function stop(keepSource = false) {
   ++generation; clearTimeout(timer); clearTimeout(restartTimer);
   for (const timeout of workerTimeouts) clearTimeout(timeout); workerTimeouts.clear();
   for (const worker of workers) worker.terminate(); workers = [];
-  running = false; preparing = false; results = [null, null];
+  running = false; preparing = false; paused = false; inFlight = false;
+  pauseButton.disabled = true; pauseButton.textContent = 'Pause';
+  pauseButton.setAttribute('aria-pressed', 'false');
+  results = [null, null];
   $("#keyframe").disabled = true;
   document.body.classList.remove('running'); startButton.innerHTML = 'Start comparison <span aria-hidden="true">↗</span>';
   $('#runtime-label').textContent = 'WASM encode + decode';
@@ -26,6 +31,30 @@ function stop(keepSource = false) {
     video.pause();
     if (camera) { for (const track of camera.getTracks()) track.stop(); camera = null; video.srcObject = null; }
   }
+}
+function pause() {
+  if (!running || paused) return;
+  paused = true; pausedAt = performance.now(); clearTimeout(timer);
+  if (kind !== 'scene') video.pause();
+  pauseButton.textContent = 'Resume'; pauseButton.setAttribute('aria-pressed', 'true');
+  $('#runtime-label').textContent = 'Paused';
+}
+async function resume() {
+  if (!running || !paused) return;
+  const token = generation;
+  pauseButton.disabled = true;
+  try {
+    if (kind !== 'scene') await video.play();
+    if (token !== generation) return;
+    const now = performance.now(), gap = now - pausedAt;
+    started += gap;
+    if (delivered) firstDeliveredAt += gap;
+    paused = false; nextDeadline = now;
+    pauseButton.disabled = false; pauseButton.textContent = 'Pause';
+    pauseButton.setAttribute('aria-pressed', 'false');
+    $('#runtime-label').textContent = 'Encoding + decoding live';
+    if (!inFlight) scheduleFrame(token);
+  } catch (error) { if (token === generation) fail(error); }
 }
 function fail(error) {
   stop();
@@ -115,21 +144,21 @@ async function start() {
     await Promise.all(panels.map((p, i) => initWorker(p, i, token)));
     if (token !== generation) return;
     pendingRateChange = false;
-    $("#keyframe").disabled = false;
+    $("#keyframe").disabled = false; pauseButton.disabled = false;
     running = true; preparing = false; delivered = 0; firstDeliveredAt = 0; frameId = 0; started = performance.now(); nextDeadline = started;
     document.body.classList.add('running'); startButton.textContent = 'Stop comparison'; $('#runtime-label').textContent = 'Encoding + decoding live';
     scheduleFrame(token);
   } catch (error) { if (token === generation) fail(error); }
 }
 function scheduleFrame(token) {
-  if (token !== generation || !running) return;
+  if (token !== generation || !running || paused) return;
   timer = setTimeout(() => sendFrame(token), Math.max(0, nextDeadline - performance.now()));
 }
 function sendFrame(token) {
   try { captureFrame(token); } catch (error) { if (token === generation) fail(error); }
 }
 function captureFrame(token) {
-  if (token !== generation || !running) return;
+  if (token !== generation || !running || paused) return;
   if (kind !== 'scene' && video.readyState < 2) { nextDeadline = performance.now() + 100; scheduleFrame(token); return; }
   if (kind === 'file' && video.ended) { stop(); $('#session-stats').textContent = `${delivered} frames compared · video ended`; return; }
   const now = performance.now(), { width, height, fps } = settings;
@@ -151,17 +180,18 @@ function captureFrame(token) {
     });
     pendingRateChange = false;
   }
-  results = [null, null]; ++frameId;
+  results = [null, null]; ++frameId; inFlight = true;
   for (const worker of workers) {
     const rgba = original.data.slice().buffer;
     worker.postMessage({ type: 'frame', id: frameId, timestamp, rgba }, [rgba]);
   }
 }
 function finishFrame(token) {
+  inFlight = false;
   try { panels.forEach((panel, i) => panel.frame(results[i], showOriginal, original)); }
   catch (error) { fail(error); return; }
   ++delivered;
-  const now = performance.now();
+  const now = paused ? pausedAt : performance.now();
   if (delivered === 1) firstDeliveredAt = now;
   const deliveryRate = delivered > 1 ? (delivered - 1) * 1000 / Math.max(now - firstDeliveredAt, 1) : 0;
   $('#session-stats').textContent = `${delivered} frames compared · ${deliveryRate.toFixed(1)} fps delivered · bitrate @ ${settings.fps} fps`;
@@ -179,6 +209,7 @@ for (const button of document.querySelectorAll('[data-source]')) button.addEvent
 $('#file').addEventListener('change', event => { const selected = event.target.files[0]; if (selected) { file = selected; sourceChanged('file'); } });
 for (const control of [$('#resolution'), $('#fps')]) control.addEventListener('change', settingsChanged);
 $('#keyframe').addEventListener('click', () => { if (running) for (const worker of workers) worker.postMessage({ type: 'keyframe' }); });
+pauseButton.addEventListener('click', () => { if (paused) resume(); else pause(); });
 startButton.addEventListener('click', () => { if (running || preparing) stop(); else start(); });
 const originalButton = $('#original');
 function toggleOriginal(value) {

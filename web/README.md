@@ -34,6 +34,12 @@ are needed: each worker has its own ordinary WASM memory.
 - **Live rate changes:** target, peak, buffer and rate-mode changes apply at the
   next frame without restarting references or clearing the download. The rolling
   measurement window restarts so it reflects the new setting.
+- **Pause / Resume:** stops submitting frames and pauses file playback or the test
+  animation while preserving codec references, rate-control history and downloads.
+  An already submitted frame finishes before the views settle. Webcam capture
+  resumes from the live feed. Stop releases camera access.
+- **Keyframe interval:** choose 1, 2, 5, 10 or 30 seconds independently per version
+  (converted to frames using the target frame rate).
 - **Request keyframes:** refreshes both versions on their next input frame while
   retaining rate-control history.
 - **Fixed quantizer:** native fixed QP (0–51 for H.264/HEVC,1–255 AV1
