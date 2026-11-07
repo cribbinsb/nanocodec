@@ -137,6 +137,24 @@ root/results database with read-only clips symlink and frozen binary. It
 runs only the predeclared12 supported VAL clips and reports the excluded
 1884-wide crowd clip explicitly. No armed automatic post-study runner.
 
+### Follow-up audit at 06:03 UTC
+
+Live PID750005 verified;37 COMPLETE/8 FAIL/8 RUNNING, default sole eligible.
+Interim TRAIN diagnosis av1-noise-failure-diagnosis.json finds failures spread
+across static, pan and crowd noise, including both best and fixed-rate checks;
+this is not evidence to relax the frozen guards. Selection helper now checks
+frozen binary SHA, finite values and aligned curve arrays before ranking.
+No primary evaluation module or study binary changed. Resume logic subtracts
+COMPLETE count from the100 target, so failed trials can be backfilled under
+unchanged identity after the current batch ends.
+
+NEON source arithmetic audit neon-dot-range-audit.json bounds first-stage
+values to[-892,4973] and vertical accumulator magnitude to400382 for all
+regular4/8 tap phases; rounding offsets fit. This is algebra only, not a
+compiled ARM or speed result. RD-model, CDEF entropy and bounded CfL source
+review found no additional change justified before their pending compiled
+gates. No extra heavy job was launched.
+
 ## Superseded status checkpoints (04:28–04:59)
 
 - Continuous autonomous optimization remains active. Quality defaults unchanged;

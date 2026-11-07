@@ -113,7 +113,9 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   identities require a new study; never resume old studies across changes.
 - **Held-out rule (strict):**
   - search on the TRAIN proxy only;
-  - choose presets from the Pareto front;
+  - freeze the selection policy before VAL; apply all feasibility guards before
+    ranking or constructing a Pareto front (the overnight AV1 policy ranks all
+    feasible trials using its recorded GOP300 cost limits);
   - report their full-length VAL BD-rate beside the train number;
   - TEST stays sealed (coordinator runs it at milestones).
   - VAL is slightly contaminated (bodycam_airport is in the quick suite).
