@@ -264,7 +264,7 @@ impl RateController {
             return Err(RateControlError("quantizer table too short"));
         }
         let debt = self.fullness - self.settings.capacity / 2.;
-        self.fullness = (s.capacity / 2. + debt).clamp(-s.capacity, 2. * s.capacity);
+        self.fullness = s.capacity / 2. + debt;
         if self.occupancy > s.capacity {
             self.stats.buffer_overflows += 1;
         }
@@ -405,9 +405,10 @@ impl RateController {
             self.stats.target_unreachable_frames += 1;
         }
         self.occupancy = self.occupancy.clamp(0., self.settings.capacity);
-        self.fullness = self
-            .fullness
-            .clamp(-self.settings.capacity, 2. * self.settings.capacity);
+        // Keep actual target debt even when it exceeds the physical buffer.
+        // Clipping it independently of a large scheduled key loan invents
+        // negative excess (and undeserved extra P budget). Response is already
+        // bounded by budget()'s correction clamp; physical VBV is separate.
         self.stats.frames += 1;
         self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
         self.stats.current_quantizer = self.current;
@@ -439,6 +440,34 @@ mod tests {
         spatial: 460_800.,
         temporal: 460_800.,
     };
+    #[test]
+    fn tiny_buffer_large_key_loan_does_not_invent_credit() {
+        let mut r = controller(200_000);
+        let mut cfg = RateControlConfig::new(200_000);
+        cfg.buffer_ms = 1;
+        cfg.keyframe_boost = 64.;
+        r.period = 300;
+        r.reconfigure(cfg).unwrap();
+        let key = r.inter_budget() * 64.;
+        r.select(true, 0, HINT);
+        r.feedback(key.round() as u64);
+        assert!(r.scheduled_key_debt > r.settings.capacity * 100.);
+        // A nominally sized key has no excess: it must not double P budgets
+        // just because its actual target debt exceeds the buffer-size clamp.
+        assert!((r.budget(false) / r.inter_budget() - 1.).abs() < 0.01);
+        for i in 1..900 {
+            r.select(i % 300 == 0, i, HINT);
+            r.feedback(r.last_budget.round() as u64);
+            let expected = r.stats.total_bits as f64 - r.uniform_budget() * (i + 1) as f64;
+            assert!((r.fullness - r.settings.capacity / 2. - expected).abs() < 0.001);
+        }
+        assert!(r.stats.actual_bps / 200_000. < 1.01);
+        let before = r.fullness - r.settings.capacity / 2.;
+        cfg.target_bps = 100_000;
+        r.reconfigure(cfg).unwrap();
+        assert!((r.fullness - r.settings.capacity / 2. - before).abs() < 0.001);
+    }
+
     #[test]
     fn reserved_key_cycle_does_not_penalize_following_frames() {
         let mut r = controller(500_000);
