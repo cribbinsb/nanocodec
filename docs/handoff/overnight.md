@@ -546,3 +546,30 @@ AV1 oracle suggests retaining integer higher NEARs preserves the same fractional
 MC-call reduction as near_count1 while reducing body changed area2.77→0.883%.
 Motion agent assigned optional policy plus compact quality comparison before any
 broader ranking machinery. This is diagnostic evidence, not yet a codec win.
+
+### Confirmed combined-control timing and shared V1 baseline
+
+Three native pairs now complete: body17.79589→15.53470ms(-12.7062%),
+crowd20.55509→18.71134ms(-8.9698%). All six pairs favor the combined control.
+Rates319.642→322.435kbps and985.887→988.519kbps respectively: sameQP,
+not matched-quality. Same native binarySHA db3d5d237fb8f4a1d635befa346e8fce97625f8aa8cf1be5dec03290acc827d6,
+explicit before/after params; saved gated warmup hashes certify encode-only
+runs. `hevc-packed-prezero-agent/native/three-pairs.json`. Jetson released.
+
+Actual search anchor44retained points passed read-only certificate compatibility:
+`fractional-search/retained-anchor-validation.json`. Root started one-worker
+shared full-frame V1 anchor rescore PID3268428/session53154, cores0,2, shared
+RAM leases, existing tuning refs; `fractional-search/rescore-anchor.py`, log
+`anchor-v1.log`, result `shortlist-v1/anchor.json`. No matching V1 baseline
+existed; no encodes repeated. Search trials0/1 (2.0 and2.25) verified RUNNING
+in live SQLite alongside controller3245095. Shortlist rule recorded externally
+before outcomes in `fractional-search/shortlist-rule.json`; retain streams,
+rescore11existing curves, expand missing10TRAIN only for V1 survivors.
+
+Rescore test formatting9076cf0 integrated ased537bc. Full prior90tests+
+19subtests evidence and real zero-encode smoke are in
+`cdef-agent/hevc-prezero-search-review/{rescore-all-tests.log,real-retained-v1-smoke.json}`;
+format-only focused4tests+6subtests pass, no repeated real metric smoke.
+Completed broad lowlight class5 (frozen081caa7) shows AV1+23.235%PSNR/
++10.291%V1 vsSVT; jointfast+30.243/+12.507. Cdef investigates existing TRAIN
+lowlight statistics for a structural cause; broad clips remain diagnostic.
