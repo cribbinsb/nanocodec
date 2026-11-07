@@ -235,6 +235,8 @@ nc_encoder::param_group! {
             "luma SAO edge offset on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO edge offset on (1) or off (0)",
+        sao_stats_row_step: 1.0, [1.0, 4.0],
+            "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
@@ -319,6 +321,7 @@ impl CodecBackend for HevcBackend {
                 luma: params.sao_luma >= 0.5,
                 chroma: params.sao_chroma >= 0.5,
                 luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
+                stats_row_step: params.sao_stats_row_step.round() as usize,
             },
             dsp: Dsp::new(),
             inter_pred: [

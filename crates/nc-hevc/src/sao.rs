@@ -139,14 +139,33 @@ fn stats(
     deblocked: &nc_common::Plane,
     (cx, cy, ctb): (usize, usize, usize),
     class: usize,
+    row_step: usize,
 ) -> ClassStats {
     let rec = deblocked.view();
     let rect = class_rect(class, (rec.width(), rec.height()), (cx, cy, ctb));
-    let s = dsp.sao_edge_stats(class as u8, &source.view(), &rec, rect);
-    ClassStats {
-        sum: s.sum,
-        count: s.count,
+    let source = source.view();
+    if row_step == 1 {
+        let s = dsp.sao_edge_stats(class as u8, &source, &rec, rect);
+        return ClassStats {
+            sum: s.sum,
+            count: s.count,
+        };
     }
+    // Approximate the statistics from one row per group, preserving actual
+    // adjacent-row edge classification. Weight the final partial group by
+    // its size so the estimated distortion retains the same RD units.
+    // This only changes encoder decisions; signalled offsets remain normative.
+    let (x0, y0, x1, y1) = rect;
+    let mut out = ClassStats::default();
+    for y in (y0..y1).step_by(row_step) {
+        let s = dsp.sao_edge_stats(class as u8, &source, &rec, (x0, y, x1, y + 1));
+        let weight = row_step.min(y1 - y) as i64;
+        for c in 0..CATEGORIES {
+            out.sum[c] += s.sum[c] * weight;
+            out.count[c] += s.count[c] * weight;
+        }
+    }
+    out
 }
 
 /// Approximate bits of explicit edge-offset parameters for one component
@@ -171,6 +190,8 @@ pub struct Components {
     pub chroma: bool,
     /// Luma decisions use λ times this (higher: fewer luma offsets).
     pub luma_lambda_scale: f64,
+    /// Sample one row per group for encoder statistics (1 is full sampling).
+    pub stats_row_step: usize,
 }
 
 /// Decide the SAO parameters of a picture from the deblocked
@@ -195,6 +216,7 @@ pub fn decide(
             let (reuse_luma, reuse_chroma) = reuse.map_or((None, None), |r| r[index]);
             let luma_component = Component {
                 dsp: &dsp,
+                stats_row_step: components.stats_row_step,
                 source,
                 deblocked,
                 planes: &[PlaneIndex::Y],
@@ -202,6 +224,7 @@ pub fn decide(
             };
             let chroma_component = Component {
                 dsp: &dsp,
+                stats_row_step: components.stats_row_step,
                 source,
                 deblocked,
                 planes: &[PlaneIndex::U, PlaneIndex::V],
@@ -276,6 +299,7 @@ type ComponentStats = [Option<[ClassStats; 2]>; CLASSES];
 /// One component of one CTB: the planes and their CTB rectangle.
 struct Component<'a> {
     dsp: &'a Dsp,
+    stats_row_step: usize,
     source: &'a Picture,
     deblocked: &'a Picture,
     planes: &'a [PlaneIndex],
@@ -293,6 +317,7 @@ impl Component<'_> {
                 self.deblocked.plane(plane),
                 (cx, cy, ctb),
                 class,
+                self.stats_row_step,
             );
         }
         out
