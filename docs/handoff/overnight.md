@@ -47,7 +47,7 @@ unchanged; experimental candidate files are not built-in/default promotion.
 
 **Host session44601, PID750005**, run-av1-study.py, logav1-study.log.
 Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,13 initial
-engineering priors plus2 explicit integer endpoints. Anchor COMPLETE:21 curves/84 scored points, all legal
+engineering priors plus2 explicit boundary cases. Anchor COMPLETE:21 curves/84 scored points, all legal
 actual rates and finite metrics. Trial status at05:15:8 COMPLETE,8 RUNNING; default is sole eligible so far.
 Natural15 TRAIN clips enter both BD objectives;6 TRAIN noise clips use clean
 references and best/fixed-rate no-loss guards, never BD. Clean parents audited
@@ -110,8 +110,10 @@ Read-only av1-progress.py writes a compact progress snapshot when invoked.
 
 Two additional endpoint priors were queued from registry/cast semantics,
 not VAL evidence: keyframe_intra_modes2 and intra_min_log2=6/intra_plan1.
-Continuous suggest_float otherwise never reaches these truncated integer
-maxima. Original plan hash/selection policy and100-complete target unchanged;
+The original claim that float sampling cannot reach these values was wrong:
+intra modes use0.5/1.5 thresholds and min_log2 rounds. These remain valid
+explicit engineering trials, not a sampler repair. Original plan hash/selection
+policy and100-complete target unchanged;
 amendment av1-integer-endpoint-priors.json and study metadata document them.
 Total engineering priors15. Supporting25 evaluation module hashes captured
 in av1-study-supporting-code.json, verified unchanged from start0b7dee7.
