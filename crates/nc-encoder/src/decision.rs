@@ -239,6 +239,10 @@ fn refine_codec_subpel(
     };
     let bias_percent = (params.subpel_move_bias * 100.0).round() as u64;
     let mut best = start;
+    // A coordinate step may return to its previous centre. Reuse exact
+    // distortion pairs rather than running motion compensation a second time.
+    // Two legal TRAIN probes: -0.22% P instructions; exact synthetic streams.
+    let mut previous_best = start;
     for step in SUBPEL_STEPS {
         let stage_origin = best.2;
         let old_bias = if stage_origin == Mv::ZERO {
@@ -252,7 +256,11 @@ fn refine_codec_subpel(
                 x: centre.x + dx * step,
                 y: centre.y + dy * step,
             };
-            let (c, d) = cost(mv);
+            let (c, d) = if mv == previous_best.2 {
+                (previous_best.0, previous_best.1)
+            } else {
+                cost(mv)
+            };
             let biased = if svt {
                 if best.2 == start.2 {
                     ((c as u64 * bias_percent) / 100) as f32
@@ -263,6 +271,7 @@ fn refine_codec_subpel(
                 c * old_bias
             };
             if biased < best.0 {
+                previous_best = best;
                 best = (c, d, mv);
             }
         }
@@ -620,7 +629,7 @@ mod tests {
             (value, value)
         });
         assert_eq!(result, (74.0, 74.0, Mv { x: 5, y: 3 }));
-        assert_eq!(calls, 8);
+        assert_eq!(calls, 6);
     }
 
     #[test]
