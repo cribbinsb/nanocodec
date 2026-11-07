@@ -986,3 +986,22 @@ CBR chroma-offset discrimination, not yet launched. Historical round6 already
 rejected delta-16 for a VMAF-NEG loss despite PSNR-YUV improvement (av1.md).
 Any new CBR/V1 check must explicitly examine luma/perceptual cost; a chroma-only
 PSNR gain is not sufficient evidence of a codec improvement.
+
+### Concurrent follow-up ownership (Nov7, 19:40 UTC)
+
+HEVC trial2VAL remains live;6/12curves complete, same controller/finalizer.
+Motion agent prepares the CBR chroma discrimination runner only; historical
+negative-offset VMAF rejection is explicitly part of its provenance.
+Cfl agent reviews a possible exact low32-output AV1 fdct64 specialization:
+current kernels compute64 outputs but consume32; existing static native profile
+attributes6.11%CPU to forward64. First inspect existing assembly for compiler
+DCE; no speed gain claimed and no new heavy build authorized yet.
+
+Cdef agent owns Jetson follow-up. Read-only audit confirmed idle machine/core3
+fixed1728MHz and existing decoder binary, no new build needed. Crucially the
+20source midrate screen already exists under
+`hevc-packed-prezero-agent/broad-midrate`; the older broad-evaluation speed
+summary showing7sources is incomplete, not evidence those20need rerunning.
+Agent directed to reuse prior evidence, identify truly absent resolution/source
+coverage, and check own-decoder gating before any new timing. Historical rows
+remain frozen081, one-round provisional, not current-build parity evidence.
