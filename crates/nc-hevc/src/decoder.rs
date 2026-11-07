@@ -765,3 +765,55 @@ mod external_fixture {
         }
     }
 }
+
+#[cfg(test)]
+mod skipped_transform_regression {
+    use super::*;
+    use crate::HevcBackend;
+    use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+    #[test]
+    fn skipped_region_does_not_alias_first_coded_transform() {
+        // Before the uncoded-TU sentinel this two-frame stream differs in69
+        // luma samples: the first residual TU aliases the preceding skipped CU.
+        let config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 39,
+            intra_period: 300,
+            block_log2: 4,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        };
+        let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+        let mut decoder = Decoder::new();
+        let mut first = Picture::new(64, 64, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = first.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                view.row_mut(y).fill(128);
+            }
+        }
+        decoder.decode(&encoder.encode(&first).data).unwrap();
+        let mut second = encoder.reconstruction().clone();
+        {
+            let mut view = second.plane_mut(PlaneIndex::Y).view_mut();
+            for y in 0..64 {
+                view.row_mut(y)[16..64].fill(152);
+            }
+        }
+        let packet = encoder.encode(&second);
+        let decoded = decoder.decode(&packet.data).unwrap();
+        for plane in PlaneIndex::ALL {
+            for (a, b) in decoded
+                .plane(plane)
+                .view()
+                .rows()
+                .zip(encoder.reconstruction().plane(plane).view().rows())
+            {
+                assert_eq!(a, b);
+            }
+        }
+    }
+}
