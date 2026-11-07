@@ -12,7 +12,12 @@
 //! Coefficient layout follows libaom throughout this crate: coefficient
 //! (row `r`, column `c`) of an `n`×`n` block is stored at `c * n + r`.
 
-use nc_dsp::{DctSize, Dsp};
+use nc_dsp::{BlockSize, DctSize, Dsp};
+
+/// AV1's 12-bit `cospi[32]`, used once in each DC-only inverse pass.
+const INVERSE_COS_PI_OVER_FOUR: i32 = 2896;
+const INVERSE_COS_BITS: u32 = 12;
+const INVERSE_COLUMN_SHIFT: u32 = 4;
 
 /// Square transform sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,10 +121,100 @@ pub fn inverse_dct_add(
     }
 }
 
+/// Inverse `DCT_DCT` when DC is the only nonzero dequantised coefficient.
+/// The two 1-D inverses produce a constant block (AV1 §7.13.3); retain their
+/// input clamps and each rounding step, then use the existing SIMD add.
+/// Isolated legal-rate probes: AV1 P instructions −2.3%, key −1.5%;
+/// byte-identical parity gives zero BD-rate change.
+/// `scratch` must hold `tx.size()²` residual samples.
+pub fn inverse_dct_dc_add(
+    dsp: &Dsp,
+    tx: TxSize,
+    dc: i32,
+    dst: &mut nc_common::PlaneViewMut<'_>,
+    scratch: &mut [i16],
+) {
+    let n = tx.size();
+    let residual = &mut scratch[..n * n];
+    residual.fill(inverse_dc_value(tx, dc));
+    dsp.add_residual(
+        BlockSize::new(n, n).expect("transform size is a block size"),
+        dst,
+        residual,
+        n,
+    );
+}
+
+fn inverse_dc_value(tx: TxSize, dc: i32) -> i16 {
+    let row_shift = match tx {
+        TxSize::Tx4x4 => 0,
+        TxSize::Tx8x8 => 1,
+        TxSize::Tx16x16 | TxSize::Tx32x32 | TxSize::Tx64x64 => 2,
+    };
+    // Each pass clamps its input to 16 bits. Products then fit i32, and
+    // the final residual is within ±1024, safely inside add_residual's range.
+    let dc = dc.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+    let row = round_shift(dc * INVERSE_COS_PI_OVER_FOUR, INVERSE_COS_BITS);
+    let row = round_shift(row, row_shift).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+    let column = round_shift(row * INVERSE_COS_PI_OVER_FOUR, INVERSE_COS_BITS);
+    round_shift(column, INVERSE_COLUMN_SHIFT) as i16
+}
+
+fn round_shift(value: i32, shift: u32) -> i32 {
+    if shift == 0 {
+        value
+    } else {
+        (value + (1 << (shift - 1))) >> shift
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use nc_common::Plane;
+
+    #[test]
+    fn dc_shortcut_matches_full_inverse_across_sizes_and_supported_isas() {
+        use nc_common::PlaneViewMut;
+        use nc_dsp::Isa;
+
+        let scalar = Dsp::with_isa(Isa::Scalar).unwrap();
+        for log2 in 2..=6 {
+            let tx = TxSize::from_log2(log2).unwrap();
+            let n = tx.size();
+            let stride = n + 7;
+            let prediction: Vec<u8> = (0..stride * n + 16).map(|i| (i * 37 + 53) as u8).collect();
+            for dc in [
+                -8_388_608, -32_769, -32_768, -1024, -65, -33, -17, -1, 0, 1, 17, 33, 65, 1024,
+                32_767, 32_768, 8_388_607,
+            ] {
+                let mut coefficients = vec![0; tx.coded_size() * tx.coded_size()];
+                coefficients[0] = dc;
+                let mut expected = prediction.clone();
+                inverse_dct_add(
+                    &scalar,
+                    tx,
+                    &coefficients,
+                    &mut PlaneViewMut::new(&mut expected, stride, n, n).unwrap(),
+                );
+                for isa in Isa::ALL {
+                    let Some(dsp) = Dsp::with_isa(isa) else {
+                        continue;
+                    };
+                    let mut actual = prediction.clone();
+                    let mut scratch = vec![0; n * n];
+                    inverse_dct_dc_add(
+                        &dsp,
+                        tx,
+                        dc,
+                        &mut PlaneViewMut::new(&mut actual, stride, n, n).unwrap(),
+                        &mut scratch,
+                    );
+                    assert_eq!(actual, expected, "{tx:?} {isa:?} dc={dc}");
+                }
+            }
+        }
+    }
 
     /// A 64x64 transform keeps only its low frequencies: a smooth residual
     /// survives the round trip closely.

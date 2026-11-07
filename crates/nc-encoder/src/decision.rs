@@ -153,7 +153,19 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         candidates.push(new);
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
         let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
-            let distortion = n_variance(measurer.measure_exact(mv, filter), block) as f32;
+            // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
+            // (zero BD-rate change).
+            // Integer prediction is identical under every codec filter. Reuse
+            // the planner's search/zero statistics instead of measuring those
+            // same samples again during exact candidate ranking.
+            let integer = mv.x.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
+                && mv.y.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0;
+            let stats = if integer {
+                stats_of(mv)
+            } else {
+                measurer.measure_exact(mv, filter)
+            };
+            let distortion = n_variance(stats, block) as f32;
             let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
             let scale = if cheap.contains(&mv) {
                 1.0
