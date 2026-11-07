@@ -49,6 +49,7 @@ pub(crate) fn check_codec_kernels(
     }
     for _ in 0..iterations {
         check_transforms_64(candidate, reference, rng, report);
+        check_sparse_inverse(candidate, reference, rng, report);
     }
     for _ in 0..iterations {
         check_quantize(candidate, reference, rng, report);
@@ -353,4 +354,42 @@ fn check_quantize(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut 
     record(report, isa, same, || {
         format!("av1_dequantize len={len} {q:?}")
     });
+}
+
+/// Sparse kernels always compare against the unchanged full scalar transform.
+fn check_sparse_inverse(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for side in [32, 64] {
+        for limit in [8, 16, 32] {
+            let mut coefficients = vec![0_i32; 1024];
+            for c in 0..limit {
+                for r in 0..limit {
+                    coefficients[c * 32 + r] = match rng.below(4) {
+                        0 => -32_769,
+                        1 => 32_768,
+                        2 => rng.below(1 << 22) as i32 - (1 << 21),
+                        _ => rng.below(4001) as i32 - 2000,
+                    };
+                }
+            }
+            let (start, stride) = destination(side, side, rng);
+            let mut expected = start.clone();
+            let mut dst =
+                PlaneViewMut::new(&mut expected, stride, side, side).expect("buffer fits");
+            if side == 64 {
+                reference.av1_inverse_dct_add_64(&coefficients, &mut dst);
+            } else {
+                reference.av1_inverse_dct_add(
+                    DctSize::from_side(side).unwrap(),
+                    &coefficients,
+                    &mut dst,
+                );
+            }
+            let mut actual = start;
+            let mut dst = PlaneViewMut::new(&mut actual, stride, side, side).expect("buffer fits");
+            candidate.av1_inverse_dct_add_sparse(side, &coefficients, limit, &mut dst);
+            record(report, candidate.isa(), actual == expected, || {
+                format!("av1_inverse_dct_add_sparse {side} low{limit}")
+            });
+        }
+    }
 }

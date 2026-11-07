@@ -37,7 +37,7 @@ use crate::tables::{
     AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODE_CONTEXT, INTRA_MODES, Partition,
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
-use crate::transform::{TxSize, forward_dct, inverse_dct_add, inverse_dct_dc_add};
+use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_add};
 use nc_dsp::{BlockSize, Dsp};
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
@@ -1008,7 +1008,7 @@ impl Av1Backend {
             inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
         } else {
             self.dsp.av1_dequantize(levels, &quantizer, dequant);
-            inverse_dct_add(&self.dsp, tx, dequant, &mut dst);
+            inverse_dct_add_eob(&self.dsp, tx, dequant, eob, &mut dst);
         }
         let distortion = sse_predicted.map(|sse_predicted| ResidualDistortion {
             sse_predicted,

@@ -121,6 +121,35 @@ pub fn inverse_dct_add(
     }
 }
 
+/// Longest default-scan prefixes confined to low8/16 coefficient squares.
+const LOW8_MAX_EOB: usize = 36;
+const LOW16_MAX_EOB: usize = 136;
+
+/// EOB-bounded inverse: the default32x32 scan first reaches coordinate8
+/// at position36, and coordinate16 at136. Thus the preceding EOB prefixes
+/// fit low8/16 squares (also for64x64's coded32x32). Pinned SVT similarly
+/// dispatches low1/8/16/32 kernels using its EOB-derived coordinate bounds.
+pub fn inverse_dct_add_eob(
+    dsp: &Dsp,
+    tx: TxSize,
+    coeffs: &[i32],
+    eob: usize,
+    dst: &mut nc_common::PlaneViewMut<'_>,
+) {
+    if matches!(tx, TxSize::Tx32x32 | TxSize::Tx64x64) {
+        let limit = if eob <= LOW8_MAX_EOB {
+            8
+        } else if eob <= LOW16_MAX_EOB {
+            16
+        } else {
+            32
+        };
+        dsp.av1_inverse_dct_add_sparse(tx.size(), coeffs, limit, dst);
+    } else {
+        inverse_dct_add(dsp, tx, coeffs, dst);
+    }
+}
+
 /// Inverse `DCT_DCT` when DC is the only nonzero dequantised coefficient.
 /// The two 1-D inverses produce a constant block (AV1 §7.13.3); retain their
 /// input clamps and each rounding step, then use the existing SIMD add.
@@ -172,6 +201,102 @@ fn round_shift(value: i32, shift: u32) -> i32 {
 mod tests {
     use super::*;
     use nc_common::Plane;
+
+    #[test]
+    fn sparse_inverse_matches_full_scalar_at_scan_boundaries_and_extremes() {
+        use nc_common::PlaneViewMut;
+        use nc_dsp::Isa;
+        let scalar = Dsp::with_isa(Isa::Scalar).unwrap();
+        let extremes = [
+            -8_388_608, -32_769, -32_768, -32_767, -1, 0, 1, 32_767, 32_768, 8_388_607,
+        ];
+        for tx in [TxSize::Tx32x32, TxSize::Tx64x64] {
+            let n = tx.size();
+            let stride = n + 7;
+            let prediction: Vec<u8> = (0..stride * n + 16).map(|i| (i * 37 + 53) as u8).collect();
+            let scan = &crate::tables::DEFAULT_SCAN_32X32;
+            for (eob, limit) in [(LOW8_MAX_EOB, 8), (LOW16_MAX_EOB, 16)] {
+                let first_outside = usize::from(scan[eob]);
+                assert!(first_outside / 32 >= limit || first_outside % 32 >= limit);
+            }
+            for eob in [
+                0,
+                1,
+                2,
+                7,
+                8,
+                9,
+                LOW8_MAX_EOB - 1,
+                LOW8_MAX_EOB,
+                LOW8_MAX_EOB + 1,
+                63,
+                64,
+                65,
+                127,
+                128,
+                LOW16_MAX_EOB - 1,
+                LOW16_MAX_EOB,
+                LOW16_MAX_EOB + 1,
+                255,
+                511,
+                1024,
+            ] {
+                let limit = if eob <= LOW8_MAX_EOB {
+                    8
+                } else if eob <= LOW16_MAX_EOB {
+                    16
+                } else {
+                    32
+                };
+                assert!(
+                    scan[..eob]
+                        .iter()
+                        .all(|&p| usize::from(p) / 32 < limit && usize::from(p) % 32 < limit)
+                );
+                for mode in 0..4 {
+                    let mut coefficients = vec![0; 1024];
+                    let mut state = 19_u32;
+                    for (i, &position) in scan[..eob].iter().enumerate() {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let value = match mode {
+                            0 => (state >> 24) as i32 - 127,
+                            1 => extremes[i % extremes.len()],
+                            2 => {
+                                if i + 1 == eob {
+                                    extremes[eob % extremes.len()]
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => (state >> 8) as i32 - 8_388_608,
+                        };
+                        coefficients[usize::from(position)] = value;
+                    }
+                    let mut expected = prediction.clone();
+                    inverse_dct_add(
+                        &scalar,
+                        tx,
+                        &coefficients,
+                        &mut PlaneViewMut::new(&mut expected, stride, n, n).unwrap(),
+                    );
+                    for isa in Isa::ALL {
+                        let Some(dsp) = Dsp::with_isa(isa) else {
+                            continue;
+                        };
+                        let mut actual = prediction.clone();
+                        inverse_dct_add_eob(
+                            &dsp,
+                            tx,
+                            &coefficients,
+                            eob,
+                            &mut PlaneViewMut::new(&mut actual, stride, n, n).unwrap(),
+                        );
+                        assert_eq!(actual, expected, "{tx:?} {isa:?} eob{eob}, mode{mode}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn dc_shortcut_matches_full_inverse_across_sizes_and_supported_isas() {

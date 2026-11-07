@@ -104,10 +104,44 @@ def translate_expr(expr: str, alias: dict[str, str | None]) -> str:
     raise ValueError(f"unsupported expression {expr!r}")
 
 
-def translate(lines: list[str], rust_name: str, size: int) -> str:
+def translate_sparse_expr(expr: str, alias: dict[str, str | None], zeros: set[str]) -> str | None:
+    """Propagate structural zeros, preserving every nonzero stage clamp/rounding."""
+    expr = expr.strip()
+    def ref(name, index):
+        value = lane_ref(name, index, alias)
+        return None if value in zeros else value
+    if m := CLAMP.match(expr):
+        value = translate_sparse_expr(m.group(1), alias, zeros)
+        return None if value is None else f"V::clamp16({value})"
+    if m := HALF_BTF.match(expr):
+        s0,k0,n0,i0,s1,k1,n1,i1 = m.groups()
+        a,b = ref(n0,i0),ref(n1,i1)
+        if a is None and b is None:
+            return None
+        if a is None:
+            return f"{b}.mul_scalar({s1}cospi[{k1}]).round_shift(cos_bit)"
+        if b is None:
+            return f"{a}.mul_scalar({s0}cospi[{k0}]).round_shift(cos_bit)"
+        return f"V::half_btf({s0}cospi[{k0}], {a}, {s1}cospi[{k1}], {b}, cos_bit)"
+    if m := SUM.match(expr):
+        neg,n0,i0,op,n1,i1 = m.groups()
+        a,b = ref(n0,i0),ref(n1,i1)
+        if neg:
+            if op != "+": raise ValueError(expr)
+            a,b,op = b,a,"-"
+        if a is None and b is None: return None
+        if b is None: return a
+        if a is None: return b if op == "+" else f"V::splat(0).sub({b})"
+        return f"{a}.add({b})" if op == "+" else f"{a}.sub({b})"
+    if m := COPY.match(expr): return ref(m.group(1),m.group(2))
+    raise ValueError(f"unsupported sparse expression {expr!r}")
+
+
+def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None = None) -> str:
     alias: dict[str, str | None] = {"bf0": None, "bf1": None}
     body: list[str] = []
     uses_step = False
+    zeros = {f"input[{i}]" for i in range(nonzero or size, size)}
     for line in lines:
         if m := ALIAS.match(line):
             alias[m.group(1)] = m.group(2)
@@ -116,15 +150,25 @@ def translate(lines: list[str], rust_name: str, size: int) -> str:
             target = alias["bf1"]
             if target not in ("output", "step"):
                 raise ValueError(f"{rust_name}: bf1 aliases {target!r}")
+            slot = f"{target}[{m.group(1)}]"
+            rhs = (translate_expr(m.group(2), alias) if nonzero is None else
+                   translate_sparse_expr(m.group(2), alias, zeros))
+            if rhs is None:
+                zeros.add(slot)
+                continue
+            zeros.discard(slot)
             uses_step |= target == "step"
-            rhs = translate_expr(m.group(2), alias)
             uses_step |= "step[" in rhs
             body.append(f"    {target}[{m.group(1)}] = {rhs};")
             continue
         if "stage" in line and "//" in line:
             body.append(f"    // {line.strip().lstrip('/').strip()}")
+    if nonzero is not None:
+        body.extend(f"    output[{i}] = V::splat(0);" for i in range(size) if f"output[{i}]" in zeros)
     head = [
-        f"/// libaom `av1_{rust_name}` on every lane (GENERATED; see module docs).",
+        f"/// libaom `av1_{rust_name.split('_low')[0]}`"
+        + (f" with only the first {nonzero} inputs nonzero" if nonzero else " on every lane")
+        + " (GENERATED; see module docs).",
         "#[inline(always)]",
         f"pub(crate) fn {rust_name}<V: I32Lanes>(",
         f"    input: &[V; {size}],",
@@ -159,6 +203,12 @@ def main() -> None:
         text = (libaom / source).read_text()
         parts.append(translate(function_body(text, c_name), rust_name, size))
         parts.append("")
+    inverse = (libaom / "av1/common/av1_inv_txfm1d.c").read_text()
+    for size, limits in [(32, (8, 16)), (64, (8, 16, 32))]:
+        for limit in limits:
+            parts.append(translate(function_body(inverse, f"av1_idct{size}"),
+                                   f"idct{size}_low{limit}", size, limit))
+            parts.append("")
     out_path.write_text("\n".join(parts))
 
 

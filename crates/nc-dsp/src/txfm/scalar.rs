@@ -10,6 +10,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
         forward_dct_64: forward_64,
         inverse_dct_add_64: inverse_64,
+        inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
         quantize,
         dequantize,
     }
@@ -44,4 +45,14 @@ unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
     for (i, (&level, dq)) in levels.iter().zip(out.iter_mut()).enumerate() {
         *dq = dequantize_one(level, i, q);
     }
+}
+
+unsafe fn inverse_32_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
+    // SAFETY: this table is installed only when its ISA is supported.
+    unsafe { generic::inverse_32_sparse::<i32>(coeffs, dst, stride, limit) }
+}
+
+unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
+    // SAFETY: this table is installed only when its ISA is supported.
+    unsafe { generic::inverse_64_sparse::<i32>(coeffs, dst, stride, limit) }
 }

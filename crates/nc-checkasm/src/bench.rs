@@ -209,6 +209,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
         );
     }
     bench_av1_64(dsp, src, &mut push);
+    bench_av1_sparse(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
     bench_h264(dsp, src, &mut push);
 }
@@ -458,5 +459,44 @@ fn calibrate(f: &mut impl FnMut() -> u32) -> u64 {
             return ((calls as f64 * scale) as u64).max(1);
         }
         calls *= 4;
+    }
+}
+
+fn bench_av1_sparse(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    for side in [32, 64] {
+        for (limit, full_name, sparse_name) in [
+            (8, "av1_inverse_full_low8", "av1_inverse_sparse_low8"),
+            (16, "av1_inverse_full_low16", "av1_inverse_sparse_low16"),
+            (32, "av1_inverse_full_low32", "av1_inverse_sparse_low32"),
+        ] {
+            let mut coeffs = vec![0_i32; 1024];
+            for c in 0..limit {
+                for r in 0..limit {
+                    coeffs[c * 32 + r] = (i32::from(src[c * 64 + r]) - 128) * 16;
+                }
+            }
+            for sparse in [false, true] {
+                let mut recon = vec![128_u8; side * side];
+                push(
+                    if sparse { sparse_name } else { full_name },
+                    BlockSize::new(side, side).unwrap(),
+                    time(|| {
+                        let mut dst = PlaneViewMut::new(&mut recon, side, side, side).unwrap();
+                        if sparse {
+                            dsp.av1_inverse_dct_add_sparse(side, &coeffs, limit, &mut dst);
+                        } else if side == 64 {
+                            dsp.av1_inverse_dct_add_64(&coeffs, &mut dst);
+                        } else {
+                            dsp.av1_inverse_dct_add(
+                                DctSize::from_side(side).unwrap(),
+                                &coeffs,
+                                &mut dst,
+                            );
+                        }
+                        u32::from(recon[0])
+                    }),
+                );
+            }
+        }
     }
 }

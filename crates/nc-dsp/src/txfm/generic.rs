@@ -310,6 +310,85 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i32], dst: &mut [u8], dst
     }
 }
 
+// EOB-derived zero extents select graphs with structural-zero arithmetic
+// removed at generation time. Full inverse kernels remain independent references.
+macro_rules! sparse_inverse {
+    ($name:ident, $n:literal, $coded:literal, $row_shift:literal,
+     $low8:ident, $low16:ident, $full:ident) => {
+        /// Inverse with coefficients confined to a low8/16/32 square.
+        ///
+        /// Coefficients outside `limit` must be zero for numerical equivalence;
+        /// coefficient values do not affect memory safety.
+        ///
+        /// # Safety
+        /// `V`'s ISA must be available and `limit` must be8,16 or32.
+        #[inline(always)]
+        pub(crate) unsafe fn $name<V: I32Lanes>(
+            coeffs: &[i32],
+            dst: &mut [u8],
+            stride: usize,
+            limit: usize,
+        ) {
+            const N: usize = $n;
+            let mut buf = [MaybeUninit::<i32>::uninit(); $coded * N];
+            let mut x = [V::splat(0); N];
+            let mut y = [V::splat(0); N];
+            for r0 in (0..limit).step_by(V::LANES) {
+                for (c, lane) in x[..limit].iter_mut().enumerate() {
+                    *lane = V::load(&coeffs[c * $coded + r0..]).clamp16();
+                }
+                match limit {
+                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                }
+                for lane in &mut y {
+                    *lane = lane.round_shift($row_shift);
+                }
+                store_pass::<V>(&y, r0, N, &mut buf);
+            }
+            // SAFETY: store_pass initialized exactly the first limit complete
+            // rows. The remaining MaybeUninit rows are neither viewed nor read.
+            let rows = {
+                // SAFETY: exactly limit complete rows were initialized above.
+                unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), limit * N) }
+            };
+            for c0 in (0..N).step_by(V::LANES) {
+                for (r, lane) in x[..limit].iter_mut().enumerate() {
+                    *lane = V::load(&rows[r * N + c0..]).clamp16();
+                }
+                match limit {
+                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT),
+                }
+                for (r, lane) in y.iter().enumerate() {
+                    lane.round_shift(INVERSE_COLUMN_SHIFT)
+                        .add_to_u8(&mut dst[r * stride + c0..]);
+                }
+            }
+        }
+    };
+}
+sparse_inverse!(
+    inverse_32_sparse,
+    32,
+    32,
+    2,
+    idct32_low8,
+    idct32_low16,
+    idct32
+);
+sparse_inverse!(
+    inverse_64_sparse,
+    64,
+    32,
+    2,
+    idct64_low8,
+    idct64_low16,
+    idct64_low32
+);
+
 /// AV1 dequantisation (`dequantize_one`, AV1 §7.12.3) of `levels` into
 /// `out`, `V::LANES` AC levels at a time; coefficient 0 (the DC step) and a
 /// ragged tail use the reference.

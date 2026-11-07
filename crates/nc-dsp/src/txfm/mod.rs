@@ -137,6 +137,8 @@ pub(crate) const DEQUANT_MASK: i64 = 0xff_ffff;
 pub(crate) type ForwardDctFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Inverse DCT of `coeffs` (`n^2`), added to `dst` (`n` rows at `stride`).
 pub(crate) type InverseDctAddFn = unsafe fn(coeffs: &[i32], dst: &mut [u8], dst_stride: usize);
+/// Sparse large inverse; only a low8/16/32 coefficient square is nonzero.
+pub(crate) type SparseInverseDctAddFn = unsafe fn(&[i32], &mut [u8], usize, usize);
 /// Quantise in place; returns the number of non-zero levels.
 pub(crate) type QuantizeFn = unsafe fn(coeffs: &mut [i32], q: &Av1Quantizer) -> u32;
 /// Dequantise `levels` into `out` (same length).
@@ -151,6 +153,7 @@ pub(crate) struct TxfmFns {
     /// coefficients: not a [`DctSize`], whose sizes keep every coefficient.
     pub forward_dct_64: ForwardDctFn,
     pub inverse_dct_add_64: InverseDctAddFn,
+    pub inverse_dct_add_sparse: [SparseInverseDctAddFn; 2],
     pub quantize: QuantizeFn,
     pub dequantize: DequantizeFn,
 }
@@ -243,4 +246,46 @@ pub(crate) fn dequantize_one(level: i32, index: usize, q: &Av1Quantizer) -> i32 
     let magnitude = ((product & DEQUANT_MASK) >> q.log_scale) as i32;
     let signed = if level < 0 { -magnitude } else { magnitude };
     signed.clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::{COSPI_12, dct};
+
+    #[test]
+    fn specialized_graphs_equal_full_before_pixel_clipping() {
+        type Inverse<const N: usize> = fn(&[i32; N], &mut [i32; N], &[i32; 64], u32);
+        fn check<const N: usize>(full: Inverse<N>, sparse: Inverse<N>, limit: usize) {
+            let values = [-32_768, -32_767, -1, 0, 1, 32_766, 32_767];
+            for seed in 0..128_u32 {
+                let mut state = seed + 3;
+                let mut input = [0_i32; N];
+                for (i, value) in input[..limit].iter_mut().enumerate() {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *value = match seed % 4 {
+                        0 => values[(i + seed as usize) % values.len()],
+                        1 => {
+                            if i + 1 == limit {
+                                values[seed as usize % values.len()]
+                            } else {
+                                0
+                            }
+                        }
+                        2 => (state >> 16) as i32 - 32_768,
+                        _ => (state >> 24) as i32 - 127,
+                    };
+                }
+                let mut expected = [0x1234; N];
+                let mut actual = [0x5678; N];
+                full(&input, &mut expected, &COSPI_12, 12);
+                sparse(&input, &mut actual, &COSPI_12, 12);
+                assert_eq!(actual, expected, "N{N} low{limit} seed{seed}");
+            }
+        }
+        check(dct::idct32, dct::idct32_low8, 8);
+        check(dct::idct32, dct::idct32_low16, 16);
+        check(dct::idct64, dct::idct64_low8, 8);
+        check(dct::idct64, dct::idct64_low16, 16);
+        check(dct::idct64, dct::idct64_low32, 32);
+    }
 }

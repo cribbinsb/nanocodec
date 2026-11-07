@@ -1304,6 +1304,36 @@ impl Dsp {
         unsafe { (self.txfm.inverse_dct_add_64)(coeffs, dst.data_mut(), stride) }
     }
 
+    /// AV1 large inverse with EOB-proven structural zeros. `side` is32 or64;
+    /// `nonzero_side` is8,16 or32, and coefficients outside that square must
+    /// be zero. This is a semantic promise for matching the full inverse,
+    /// not a memory-safety precondition: all coefficient values remain safe.
+    /// Full inverse methods remain available without this promise.
+    ///
+    /// # Panics
+    /// If sizes or buffers do not satisfy the stated transform dimensions.
+    pub fn av1_inverse_dct_add_sparse(
+        &self,
+        side: usize,
+        coeffs: &[i32],
+        nonzero_side: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(matches!(side, 32 | 64));
+        assert!(matches!(nonzero_side, 8 | 16 | 32));
+        assert!(coeffs.len() >= 1024 && dst.width() >= side && dst.height() >= side);
+        let stride = dst.stride();
+        // SAFETY: ISA checked at table installation; dimensions validated above.
+        unsafe {
+            (self.txfm.inverse_dct_add_sparse[usize::from(side == 64)])(
+                coeffs,
+                dst.data_mut(),
+                stride,
+                nonzero_side,
+            );
+        }
+    }
+
     /// AV1 quantisation of `coeffs` in place (`txfm` module docs); returns
     /// the number of non-zero levels. Coefficient 0 uses the DC step.
     ///
