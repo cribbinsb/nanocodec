@@ -1061,3 +1061,38 @@ promotion. Evidence `work/av1-post-demo-speed/chroma24-r2/result.json`.
 Motion authorized samefixed-24 on remaining4natural R2cases after its HEVC
 unit/lint job, reusing all baseline encodes/PSNR; no scenechange duplication.
 Cfl ARMcompile/lint passed; native correctness/timing pending Jetson slot.
+
+### HEVC default adopted; AV1 chroma RD gain and RC correction
+
+Adopted4afd889: default HEVCprezero scale2. Current native source3de594b,
+SHA665c2775…,150frames,three alternating pairs: body CPU-3.56350% median
+(pair-3.5297/-3.7770/-3.5635),crowd-4.16311%(-4.0704/-4.1631/-4.3669).
+All streams match prior two-standard certificates and fresh own-decoder recon;
+no reconwrite in timing. Existing46HEVC+9CLI tests and strictlint pass. Explicit
+hevc-fast already2 unchanged. Browser5af92e6 rebuiltWASM successfully, nc-web
+unit passes, servedWASMhash equals newdiskmodule; noGPUbrowserrun. Mainmirrored.
+Native result `hevc-packed-prezero-agent/trial2-current-native/results.json`.
+Root native job terminal; cfl now owns Jetson transformcandidate slot.
+
+AV1chroma24 fixed-QP natural5 screen completed20/20points/gates with original
+baseline frozen2be667f…encoder and cached fullframeV1 curves. MeanPSNR-YUV/V1
+BD-10.0560%/-6.1172%, everyclipimproves both. PerPSNR/V1 body-14.297/-3.472,
+crowd-8.200/-4.129,lowlight-6.050/-5.627,pan-10.480/-8.840,static-11.252/-8.518%.
+Evidence `work/av1-post-demo-speed/chroma24-fixedqp/`. Motion next proves
+current-build bytecorrespondence then broadens TRAIN/noise; VAL only after
+TRAIN acceptable. No AV1defaultpromotion yet; historical NEG/luma costs remain.
+
+RC source review found expected keyburst double-penalized by uniform-target
+debt correction. Cfl candidate837fe0b+cbc587e tracks planned periodic-key loan,
+charges extra forcedkeys as realerror, and preserves true signedactualdebt
+instead of clipping it independently of the loan. PhysicalVBV unchanged.
+11targetedtests/strictlint pass incl900frame buffer1ms/keyboost64 case.
+Frozen hostCLI `targets/rc-key-cycle-debt/release/nanocodec`,SHA5eb7bb94…;
+cdef authorized18case savedR2 validation with allgates/rate/physicalbuffer replay,
+AV1five V1scores using cachedbaselines. No RCintegration until measured.
+
+Broadnative coverage now32/32variants/28primarysources. Fournew1080cases have
+all12 own+two-standard/recon gates and2timedrounds. Historicalprimaryrows remain
+older frozen081 diagnostic evidence, not currentgate suiteacceptance. Combined
+report `broad-evaluation/speed-summary.json`; newsubset nearbyrate CPU/SVT
+geomeansAV1default1.462(n3),fast1.136(n3),HEVC1.547(n2); mismatchcasesexcluded.
