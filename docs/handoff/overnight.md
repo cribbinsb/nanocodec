@@ -942,3 +942,23 @@ Machine hard-rebooted19:10; no old controller remains live. NVIDIA kernel errors
 precede GPU lockup; browser automation may have triggered it, not proven.
 No benchmark/parallel workload restarted during recovery. Demo static server
 restarted only, port8765, browser-demo worktree. Saved results survived.
+
+### HEVC scale2-only full TRAIN completion
+
+Trial2 missing10TRAIN expansion completed under a single CPUworker,2CPUquota,
+12GiBmemory/no-swap systemd scope. Reused11candidatecurves andall21baselinecurves;
+only40newpoints encoded/scored. All84candidate streams were subsequently decoded
+by our current Rustdecoder and matched saved encoder/two-reference reconstruction
+hashes (no re-encoding or repeatedquality). Job/scope terminal.
+
+Full15natural mean PSNR/V1 BD-rate vsdefault: -0.01677%/+0.33824%.
+V1 classcostsbody+.3603%,crowd+.5452%,lowlight+.1290%,pan+.1686%,static+.4881%.
+All6noise families included: worstbest/fixedPSNR-.00292/-.00354dB;
+V1-.14599/-.16815points. Parameters: prezero2, SAOrow2, packed16/32off.
+Evidence `hevc-packed-prezero-agent/trial2-fulltrain/{summary,own-decoder-gates}.json`.
+
+Earlier exact-policy native150f two-pair screen in
+`cdef-agent/hevc-prezero-pilot/native-encode-only-timing.json` reports3.40–3.53%
+body and4.03–4.07%crowd CPU savings. Those are older-build measurements, not a
+new timing claim. Next: fixedcandidate heldout12VAL using cachedbaselines, then
+confirm currentnativegain asneeded. No default/preset change yet.
