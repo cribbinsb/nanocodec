@@ -127,13 +127,17 @@ This is a plausible disclosed speed tradeoff, not a quality-preserving change;
 cfl_speed is preparing wider frozen-setting validation with baseline reuse.
 Evidence: hevc-row-narrow-agent/{native/three-pairs.json,quality/}.
 
-Root exact fused HEVC residual/SAD candidate581f4a0 is isolated in worktree
-`overnight-hevc-residual-sad`. Avoids rereading residuals for the existing exact
-zero bound. Host GOP300 instructions-2.625%/-2.396%, identical1/13-frame hashes
-against saved decoder-gated baseline. DSP/HEVC/checkasm tests, three-target lint
-and WASM268600 checks pass. Native controller session7999 owns Jetson next,
-under /work/hevc-residual-sad-root; builds only candidate, tests NEON, then one
-paired screen against frozen081caa7. No quality sweep is needed for exact output.
+Integrated root exact fused HEVC residual/SAD581f4a0 asbb8cfde. Avoids
+rereading residuals for the existing exact zero bound. Host GOP300 instructions
+-2.625%/-2.396%, identical1/13-frame hashes against saved gated baseline.
+Three paired native medians body17.82992→17.69803ms (-0.740%), crowd
+20.64703→20.46762ms (-0.869%); all six pairs positive, byte-exact. DSP/HEVC
+checks, integrated workspace tests, three-target lint, native NEON53720 and
+WASM268600 checkasm cases pass. Motion agent reviewed accumulator bounds and
+all dispatch specializations with no findings. No quality remeasurement needed.
+Evidence hevc-residual-sad/{result.json,three-pairs.json,integrated-workspace.log}.
+Native1159531/session7999 and repeat45101 completed. Root now runs only the
+roundabout broad one-round screen1160077/session7933, saved rates, no calibration.
 
 Broad CPU batch is stopped, preserving checkpoints. Additional traffic720 case
 has five actual rounds: HEVC1.420×, AV1default1.476×, fast1.168× SVT CPU, rates
@@ -157,10 +161,16 @@ four-lock/16GiB limit and pixels;39 scratch/profile/speed tests passed. Earlier
 disk-spilling controller is terminated. Shared RAM allocator removed an avoidable
 large-clip disk fallback; no model/preprocessing identity changed.
 
-AV1 key-intra quantized shortlist a4afd86 is private/default-off. Three first-key
-TRAIN cases improve bytes and SSE, but sequence pilot is mixed so far. Agent
-cdef_quality runs only12 candidate points with one extra worker and reused
-joint-fast V1 baselines; no wider sweep or promotion yet.
+AV1 key-intra quantized shortlist a4afd86 is archived private/default-off.
+First-key byte/SSE gains did not reliably transfer:12-point, three-natural TRAIN
+sequence pilot averages-0.368%PSNR/+0.123%V1 BD. No wider sweep/promotion.
+CDEF agent instead diagnoses HEVC pre-transform L1 threshold scaling on two
+short TRAIN sequences, exact decisions unchanged, before choosing thresholds.
+Motion agent tests exact AV1 entropy-context early saturation using saved
+post-count baselines and two instruction cases; no quality sweep.
+Packed HEVC full-TRAIN continuation session42193 reuses21 baselines and five
+candidate curves; only16 missing candidate curves are encoded, two workers,
+frozen9068368/150f/full-frame V1, BOTH-on setting without retuning.
 Motion confidence variants remain private: their measured quality cost did not
 justify adoption. No TEST use or tuning on the new broad diagnostic set.
 
