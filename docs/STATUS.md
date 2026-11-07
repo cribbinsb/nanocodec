@@ -8,7 +8,13 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
-Latest integration also removes five redundant AV1 coefficient clears when EOB
+Latest AV1 integration a356aa8 reuses the quantizer's nonzero count to avoid
+redundant EOB scans. Three native pairs save1.34% crowd CPU; body is near-neutral
+(-0.19%). Four natural exact stream/reconstruction checks,47 tests and strict
+host/ARM/WASM lint pass. No quality change. Evidence:
+`motion-agent/av1-quant-count/`. These gains are separate from the earlier clears.
+
+The preceding integration removes five redundant AV1 coefficient clears when EOB
 is zero. Output is unchanged. Three paired native fast-preset runs save0.57%
 bodycam CPU; crowd is essentially flat(-0.11%, noisy). Host instruction counts
 fall4.68%/2.04%; these are not native CPU gains.47 AV1 tests and strict

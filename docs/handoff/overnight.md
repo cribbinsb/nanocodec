@@ -111,9 +111,36 @@ body13.45705→13.38099ms (-0.565%); crowd17.82342→17.80302ms (-0.114%, noisy)
 Host instructions fall4.676%/2.040%, not a native CPU claim. Evidence:
 motion-agent/av1-lazy-coeff-clear/{result.json,native/}. Quality unchanged.
 
-Jetson was explicitly released from motion to cfl_speed for packed HEVC9068368.
-One paired fixed-QP native case first; extend only when needed. Broad CPU
-controller1155123 is stopped with all completed checkpoints retained. Native
+Integratedcbeb8c0 asa356aa8: reuse quantizer nonzero count for zero/DC-only EOB.
+47 tests, strict host/ARM/WASM lint and four real stream/reconstruction parity
+cases pass; agent's base matches coordinator Rust/build files, so reuse those
+checks. Three paired native medians: body13.36363→13.33827ms (-0.190%, noisy),
+crowd17.81672→17.57721ms (-1.344%, all pairs positive). Joint host instructions
+-3.139%/-5.894%; default-4.920%/-7.932%. Native confirming pairs reuse saved
+preflight gates/hashes, without historical-load waiting. Evidence:
+motion-agent/av1-quant-count/{result.json,native/three-pairs.json}.
+
+Packed HEVC9068368 remains private: three native pairs confirm body-3.278%,
+crowd-1.699% CPU. Five-curve TRAIN pilot (three natural/two noise) averages
++0.056%PSNR/+0.406%V1 BD; crowd V1+1.435%, worst noise loss0.135 V1 points.
+This is a plausible disclosed speed tradeoff, not a quality-preserving change;
+cfl_speed is preparing wider frozen-setting validation with baseline reuse.
+Evidence: hevc-row-narrow-agent/{native/three-pairs.json,quality/}.
+
+Root exact fused HEVC residual/SAD candidate581f4a0 is isolated in worktree
+`overnight-hevc-residual-sad`. Avoids rereading residuals for the existing exact
+zero bound. Host GOP300 instructions-2.625%/-2.396%, identical1/13-frame hashes
+against saved decoder-gated baseline. DSP/HEVC/checkasm tests, three-target lint
+and WASM268600 checks pass. Native controller session7999 owns Jetson next,
+under /work/hevc-residual-sad-root; builds only candidate, tests NEON, then one
+paired screen against frozen081caa7. No quality sweep is needed for exact output.
+
+Broad CPU batch is stopped, preserving checkpoints. Additional traffic720 case
+has five actual rounds: HEVC1.420×, AV1default1.476×, fast1.168× SVT CPU, rates
+within4.4%. Runner requested one but shared helper enforced minimum5; corrected
+JSON labels explicitly record this, and batch stopped after the completed case.
+Seven sources now represented; report remains partial. Future screening runner
+explicitly overrides the helper minimum and labels results provisional. Native
 benchmark source remains081caa7; do not relabel old times as the latest build.
 
 Duplicate host calibration3046745 and supplementary queue3072833 were stopped
@@ -130,7 +157,10 @@ four-lock/16GiB limit and pixels;39 scratch/profile/speed tests passed. Earlier
 disk-spilling controller is terminated. Shared RAM allocator removed an avoidable
 large-clip disk fallback; no model/preprocessing identity changed.
 
-HEVC packed-row candidate remains private pending native speed/quality evidence.
+AV1 key-intra quantized shortlist a4afd86 is private/default-off. Three first-key
+TRAIN cases improve bytes and SSE, but sequence pilot is mixed so far. Agent
+cdef_quality runs only12 candidate points with one extra worker and reused
+joint-fast V1 baselines; no wider sweep or promotion yet.
 Motion confidence variants remain private: their measured quality cost did not
 justify adoption. No TEST use or tuning on the new broad diagnostic set.
 
