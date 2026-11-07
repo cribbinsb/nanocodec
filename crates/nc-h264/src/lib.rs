@@ -27,6 +27,7 @@
 mod backend;
 mod cabac;
 mod deblock;
+mod decoder;
 mod intra4x4;
 mod macroblock;
 mod mbinfo;
@@ -40,3 +41,4 @@ mod syntax;
 mod tables;
 
 pub use backend::{H264Backend, H264Params};
+pub use decoder::Decoder;

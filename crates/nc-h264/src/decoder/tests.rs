@@ -1,0 +1,194 @@
+use super::*;
+use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+fn config(width: usize, height: usize, qp: u32, params: ParamOverrides) -> EncoderConfig {
+    EncoderConfig {
+        codec: Codec::H264,
+        width,
+        height,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        quantizer: qp,
+        intra_period: 4,
+        block_log2: 4,
+        key_qp_offset: None,
+        params,
+    }
+}
+fn source(width: usize, height: usize, index: usize) -> Picture {
+    let mut p = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = p.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                *v = if index == 0 {
+                    128
+                } else {
+                    ((x * 13 + y * 7 + (x * y) % 71 + index * 3) % 256) as u8
+                };
+            }
+        }
+    }
+    p
+}
+fn equal(a: &Picture, b: &Picture) {
+    assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+    for plane in PlaneIndex::ALL {
+        let (av, bv) = (a.plane(plane).view(), b.plane(plane).view());
+        for y in 0..av.height() {
+            assert_eq!(av.row(y), bv.row(y), "plane{plane:?}row{y}");
+        }
+    }
+}
+#[test]
+fn roundtrip_default_flat_and_textured_frames() {
+    for qp in [0, 14, 32, 51] {
+        let mut enc =
+            Encoder::<crate::H264Backend>::new(config(32, 32, qp, ParamOverrides::default()))
+                .unwrap();
+        let mut dec = Decoder::new();
+        for index in 0..7 {
+            let frame = enc.encode(&source(32, 32, index));
+            let pic = dec
+                .decode(&frame.data)
+                .unwrap_or_else(|e| panic!("qp{qp} frame{index}: {e}"));
+            equal(&pic, enc.reconstruction());
+        }
+    }
+}
+#[test]
+fn roundtrip_cropped_intra4_and_partition_options() {
+    let mut params = ParamOverrides::default();
+    params.set("h264.intra4x4_gate_satd", 0.0);
+    params.set("h264.split_gate_satd", 0.0);
+    let mut enc = Encoder::<crate::H264Backend>::new(config(50, 34, 22, params)).unwrap();
+    let mut dec = Decoder::new();
+    for index in 1..7 {
+        let frame = enc.encode(&source(50, 34, index));
+        let pic = dec
+            .decode(&frame.data)
+            .unwrap_or_else(|e| panic!("frame{index}:{e}"));
+        equal(&pic, enc.reconstruction());
+    }
+}
+#[test]
+fn malformed_packets_return_errors() {
+    let mut dec = Decoder::new();
+    for bytes in [
+        &[][..],
+        &[0, 0, 0, 1][..],
+        &[0, 0, 0, 1, 0xff][..],
+        &[0, 0, 0, 1, 0x65][..],
+    ] {
+        assert!(dec.decode(bytes).is_err());
+    }
+}
+
+#[test]
+fn extreme_dc_and_fast_parameters_roundtrip() {
+    for qp in [0, 51] {
+        let mut params = ParamOverrides::default();
+        params.set("h264.inter_zero_luma_scale", 4.0);
+        params.set("h264.inter_zero_chroma_scale", 4.0);
+        let mut enc = Encoder::<crate::H264Backend>::new(config(32, 32, qp, params)).unwrap();
+        let mut dec = Decoder::new();
+        for value in [0u8, 255, 0, 255, 255] {
+            let mut p = Picture::new(32, 32, 0).unwrap();
+            for plane in PlaneIndex::ALL {
+                let mut view = p.plane_mut(plane).view_mut();
+                for row in 0..view.height() {
+                    view.row_mut(row).fill(value);
+                }
+            }
+            let frame = enc.encode(&p);
+            let decoded = dec.decode(&frame.data).unwrap();
+            equal(&decoded, enc.reconstruction());
+        }
+    }
+}
+
+#[test]
+fn packet_mutations_are_bounded_and_do_not_panic() {
+    let mut enc =
+        Encoder::<crate::H264Backend>::new(config(32, 32, 24, ParamOverrides::default())).unwrap();
+    let original = enc.encode(&source(32, 32, 2)).data;
+    for index in (0..original.len()).step_by((original.len() / 80).max(1)) {
+        let mut corrupt = original.clone();
+        corrupt[index] ^= 0xff;
+        let _ = Decoder::new().decode(&corrupt);
+    }
+    for length in 0..original.len() / 2 {
+        assert!(Decoder::new().decode(&original[..length]).is_err());
+    }
+    // Parameter sets after a picture must never change output dimensions after
+    // reconstruction (even if a subsequent SPS is individually well formed).
+    let mut reordered = original.clone();
+    reordered.extend_from_slice(&original);
+    assert!(Decoder::new().decode(&reordered).is_err());
+}
+
+#[test]
+#[ignore = "requires NC_H264_DECODER_INPUT/OUTPUT retained external gate fixture"]
+fn decode_external_standard_fixture() {
+    use std::io::Write;
+    let input = std::env::var("NC_H264_DECODER_INPUT").unwrap();
+    let output = std::env::var("NC_H264_DECODER_OUTPUT").unwrap();
+    let bytes = std::fs::read(input).unwrap();
+    let mut out = std::fs::File::create(output).unwrap();
+    let mut packet = Vec::new();
+    let mut decoder = Decoder::new();
+    let mut frames = 0;
+    for unit in annex_b_units(&bytes).unwrap() {
+        packet.extend_from_slice(&[0, 0, 0, 1]);
+        packet.extend_from_slice(unit);
+        if matches!(unit[0] & 31, 1 | 5) {
+            let decoded = decoder
+                .decode(&packet)
+                .unwrap_or_else(|e| panic!("frame{frames}: {e}"));
+            for plane in PlaneIndex::ALL {
+                let view = decoded.plane(plane).view();
+                for row in 0..view.height() {
+                    out.write_all(view.row(row)).unwrap();
+                }
+            }
+            packet.clear();
+            frames += 1;
+        }
+    }
+    assert!(frames > 0 && packet.is_empty());
+}
+
+#[test]
+fn independent_cabac_decodes_decisions_bypass_and_termination() {
+    use crate::cabac::CabacEncoder;
+    use nc_common::BitWriter;
+    for kind in [SliceKind::I, SliceKind::P] {
+        for qp in [0, 24, 51] {
+            let mut encoder = CabacEncoder::new(BitWriter::new(), kind, qp);
+            let mut bins = Vec::new();
+            let mut rng = 0x1234_5678u32;
+            for index in 0..4096 {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let context = (rng as usize) % crate::tables::CONTEXT_COUNT;
+                let value = rng & 0x8000_0000 != 0;
+                if index % 5 == 0 {
+                    encoder.encode_bypass(value);
+                    bins.push((None, value));
+                } else {
+                    encoder.encode_decision(context, value);
+                    bins.push((Some(context), value));
+                }
+            }
+            encoder.encode_terminate(true);
+            let bytes = encoder.finish();
+            let mut decoder = cabac::Cabac::new(&bytes, kind, qp).unwrap();
+            for (context, value) in bins {
+                let actual = if let Some(context) = context {
+                    decoder.decision(context)
+                } else {
+                    decoder.bypass()
+                };
+                assert_eq!(actual.unwrap(), value);
+            }
+            assert!(decoder.terminate().unwrap());
+        }
+    }
+}

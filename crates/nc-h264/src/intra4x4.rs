@@ -45,7 +45,7 @@ pub const fn block_index(bx: usize, by: usize) -> usize {
 /// The neighbouring samples of one 4x4 block: `top[i] = p[i, -1]` for
 /// `i = 0..8` (positions 4..8 substituted when the top-right is missing),
 /// `left[j] = p[-1, j]`, `corner = p[-1, -1]`, each with its availability.
-struct Neighbours {
+pub(crate) struct Neighbours {
     top: [i32; 8],
     left: [i32; 4],
     corner: i32,
@@ -58,7 +58,7 @@ impl Neighbours {
     /// Neighbours of the 4x4 block at luma sample `(px, py)`, which is block
     /// `(bx, by)` of its macroblock. `top_right_mb` says whether the
     /// macroblock above-right exists (for the blocks on the top row).
-    fn gather(
+    pub(crate) fn gather(
         recon: &PlaneView<'_>,
         px: usize,
         py: usize,
@@ -116,7 +116,7 @@ impl Neighbours {
 
     /// Whether `mode` can be used (§8.3.1.2: each mode needs the samples it
     /// reads; DC works with none).
-    fn allows(&self, mode: u8) -> bool {
+    pub(crate) fn allows(&self, mode: u8) -> bool {
         match mode {
             VERTICAL | DIAGONAL_DOWN_LEFT | VERTICAL_LEFT => self.has_top,
             HORIZONTAL | HORIZONTAL_UP => self.has_left,
@@ -147,7 +147,7 @@ impl Neighbours {
     ///
     /// The mode is matched once and each mode fills the block with its own
     /// loop; the per-sample formulas are those of the standard.
-    fn predict(&self, mode: u8) -> [u8; 16] {
+    pub(crate) fn predict(&self, mode: u8) -> [u8; 16] {
         let avg3 = |a: i32, b: i32, c: i32| ((a + 2 * b + c + 2) >> 2) as u8;
         let avg2 = |a: i32, b: i32| ((a + b + 1) >> 1) as u8;
         let mut out = [0u8; 16];
