@@ -50,8 +50,19 @@ retries and execution changes are recorded in each study. 59 Python tests plus
   (`native-av1-rd50-presets-run.log`); inspect separate JSONs for speed costs.
   H264 trial 11 improves 6.18% / 11.94%, but native timing stays lower priority.
 
-Root exact-rotation follow-up `0db2abf` is queued/running on the Jetson after
-preset timing (session 95695); do not adopt without native parity and timing.
+Exact equal-weight column rotation `0db2abf` passed native DSP/AV1/HEVC tests,
+strict DSP lint, 263,400 NEON comparisons, and both real-clip decoder gates.
+Five paired native runs versus the preceding narrow-column build reduce AV1
+CPU another 0.636% bodycam / 0.698% crowd, identical streams. Integrated as
+`3bb246a`; evidence `native-forward-rotations-timing.json`. Do not add isolated
+percentages to claim a newly measured cumulative speedup.
+
+Seed early exit is now available in main as `e7777bb`, default disabled;
+measured tradeoffs are documented at the implementation. Host encoder tests,
+workspace lint, and formatting pass; prior host/ARM stream gates retained.
+Root native queue session82342/PID1136914 waits for motion's exact
+PID1136734/native-pretx-queue.py, then tests AV1 walk+seed .05 and HEVC seed .01
+with the frozen seed binary before/after. No overlap with other native jobs.
 Root joint quality session 90504 uses two workers. Agent compact studies and
 motion instruction costs continue in parallel. Keep TEST sealed.
 
