@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import numpy as np
 from pathlib import Path
@@ -148,6 +149,40 @@ class TuningGuards(unittest.TestCase):
             self.assertIn('"best": -0.01', text)
             self.assertIn("class_bd_psnr", text)
             self.assertIn("Validate on VAL", text)
+
+    def test_concurrent_sqlite_acquisition_keeps_unique_ids_and_full_seed_maps(self):
+        seeds = [{"energy": 10 + i, "scale": 0.5 + i / 20, "mode": i % 3}
+                 for i in range(16)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tune, "TUNING_DIR", Path(tmp)):
+            storage = tune.study_storage("queued")
+            with storage.engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("PRAGMA journal_mode").scalar(), "wal")
+                self.assertEqual(connection.exec_driver_sql("PRAGMA busy_timeout").scalar(), 60000)
+            study = tune.serialize_trial_acquisition(tune.optuna.create_study(
+                study_name="queued", storage=storage, directions=["minimize"] * 3))
+            for params in seeds:
+                study.enqueue_trial(params)
+            seen = set()
+            for _ in range(4):
+                barrier = threading.Barrier(4)
+
+                def acquire(_):
+                    barrier.wait()
+                    trial = study.ask()
+                    params = {"energy": trial.suggest_float("energy", 0, 100),
+                              "scale": trial.suggest_float("scale", 0.5, 1.5),
+                              "mode": trial.suggest_categorical("mode", [0, 1, 2])}
+                    return trial, params
+
+                with tune.ThreadPoolExecutor(max_workers=4) as pool:
+                    batch = list(pool.map(acquire, range(4)))
+                self.assertEqual(len({trial.number for trial, _ in batch}), 4)
+                for trial, params in batch:
+                    self.assertNotIn(trial.number, seen)
+                    self.assertEqual(params, seeds[trial.number])
+                    seen.add(trial.number)
+                    study.tell(trial, [0, 0, 1])
+            self.assertEqual(seen, set(range(16)))
 
     def test_noise_metrics_receive_clean_reference(self):
         with tempfile.TemporaryDirectory() as tmp:

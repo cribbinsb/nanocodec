@@ -41,7 +41,9 @@ Held-out discipline (Mark, 2026-11-06), strictly:
     `bodycam_airport` (a VAL clip) and hand-tuning has looked at it. Treat
     VAL as optimistic; TEST stays pristine for that reason.
 
-Mechanics: trials run up to 8 at once (project rule); reconstructions are
+Mechanics: one coordinating process owns each study, with up to 8 trial workers
+(project rule). SQLite uses WAL/60 s contention timeout and serialized trial
+acquisition; measurements remain concurrent. Reconstructions are
 deleted as soon as they are measured; proxy references are cached once under
 the tuning directory; studies live in Optuna SQLite files and resume.
 
@@ -59,6 +61,8 @@ import argparse
 import hashlib
 import json
 import math
+import sqlite3
+import threading
 import subprocess
 import tempfile
 import time
@@ -446,6 +450,34 @@ def storage_of(study: str) -> str:
     return f"sqlite:///{TUNING_DIR / (study + '.sqlite')}"
 
 
+def study_storage(study: str) -> optuna.storages.RDBStorage:
+    """WAL lets reports read during trial writes; wait for brief writer contention."""
+    TUNING_DIR.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(TUNING_DIR / (study + ".sqlite"), timeout=60) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+    return optuna.storages.RDBStorage(storage_of(study),
+                                    engine_kwargs={"connect_args": {"timeout": 60}})
+
+
+def serialize_trial_acquisition(study: optuna.Study) -> optuna.Study:
+    """Acquire queued/new trials atomically within this process's worker pool.
+
+    SQLite ignores SELECT FOR UPDATE. Concurrent queued-trial readers can
+    therefore all claim the same WAITING seed, even with WAL and a timeout.
+    Lock the complete ask operation, including trial creation, not evaluation.
+    Each trial still runs concurrently after it has its own ID and workdir.
+    """
+    lock = threading.RLock()
+    original_ask = study.ask
+
+    def ask(*args, **kwargs):
+        with lock:
+            return original_ask(*args, **kwargs)
+
+    study.ask = ask
+    return study
+
+
 def constraints(trial: optuna.trial.FrozenTrial) -> list[float]:
     """≤ 0 when feasible: class allowances and optional clean-reference noise guards."""
     return trial.user_attrs.get("constraint", [0.0, 0.0])
@@ -562,10 +594,9 @@ def search(args: argparse.Namespace) -> None:
 
     sampler = optuna.samplers.TPESampler(multivariate=True, seed=args.seed,
                                          constraints_func=constraints)
-    study = optuna.create_study(study_name=study_name, storage=storage_of(study_name),
-                                load_if_exists=True,
-                                directions=["minimize", "minimize", "minimize"],
-                                sampler=sampler)
+    study = serialize_trial_acquisition(optuna.create_study(
+        study_name=study_name, storage=study_storage(study_name), load_if_exists=True,
+        directions=["minimize", "minimize", "minimize"], sampler=sampler))
     study.set_user_attr("rate_domain", "source-capped-v1")
     study.set_user_attr("noise_guard", strict_noise_guard)
     study.set_user_attr("noise_report", include_noise)
@@ -659,12 +690,12 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
 
 
 def front(args: argparse.Namespace) -> None:
-    print_front(optuna.load_study(study_name=args.study, storage=storage_of(args.study)),
+    print_front(optuna.load_study(study_name=args.study, storage=study_storage(args.study)),
                 details=getattr(args, "details", False))
 
 
 def write_presets(args: argparse.Namespace) -> None:
-    study = optuna.load_study(study_name=args.study, storage=storage_of(args.study))
+    study = optuna.load_study(study_name=args.study, storage=study_storage(args.study))
     if reason := study.user_attrs.get("retired_reason"):
         raise SystemExit(f"cannot publish presets from retired study: {reason}")
     for spec in args.trials.split(","):
