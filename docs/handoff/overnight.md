@@ -48,22 +48,41 @@ Earlier checkpoint history is available in git; this file records current state.
   preserves output. Integrated source `5154b1c` passes x86/ARM/WASM stream
   checks including CfL. Native CPU +3.660% bodycam/+3.252% crowd, same QP
   (rates change), evidence `native-cdef-5154b1c-timing.json`.
-- Motion source `0d7d9d8`: corrected SVT quarter-pel walk/relative seed bias,
-  fixed noise sigma limit 1.0. Full TRAIN -0.559% PSNR/-1.453% VMAF; all six
-  noise clips unchanged. Instructions +4.39%; held-out + fresh M12 curves
-  running. Root tests exact previous-winner reuse to reduce cost.
-- AV1 mode-cost cache `49d1c61` (private) saves 0.22% instructions, exact
-  15 natural/synthetic stream pairs, 34 tests/lint pass; not yet integrated.
-- H264 frame-weight cache (this commit) saves another 0.39% P instructions,
-  20 tests/lint and 15 exact gated pairs pass; native validation pending.
-- Fresh five-natural-clip all-codec/M12/OpenH264 comparison prepared in
-  `reference-refresh/`; chained after the short root motion-cache cost job.
-  TEST excluded. HEVC versus M12 native speed run also in progress.
-- Fresh native reference timings in `reference-speed.json`: bodycam/crowd
-  nanocodec AV1 22.018/24.896ms versus SVT M12 9.063/13.088ms; H264
-  7.700/12.381ms versus OpenH264 6.742/8.658ms. Five paired 300-frame runs,
-  nearby actual rates, pinned core, standard decoder gates; these precede
-  the new H264 changes. Neither speed target is met.
+- Motion walk integrated (`47535d2`, previous-winner cache `384157c`):
+  full TRAIN -0.559% PSNR/-1.453% VMAF; supported VAL -1.620%/-1.305%,
+  every natural class improves and noise results are identical. Optional
+  `presets/candidates/av1-motion-walk.toml`; host cost +4.39% before the
+  exact cache's -0.22%. Host/ARM/WASM walk+CfL streams match and pass gates.
+- Exact AV1 mode-cost cache `a19eb1c`, HEVC DC inverse `6b3a280`, and
+  frame quantizer cache `6f0dbe2` integrated. Full ARM workspace tests/lint
+  pass. H264 frame-weight cache native parity also passes.
+- HEVC intermediate-column zero bounds (`2873f1a`, `01be5b0`, `fa0c71f`)
+  integrated into coordinator branch; host P instructions cumulatively
+  -9.33% bodycam/-5.87% crowd versus original profile, including DC/cache.
+  Natural/synthetic streams remain exact and decoder-gated. Integrated
+  host/ARM DSP+HEVC tests and ARM workspace lint pass; native timing pending.
+- Separate NEON narrow32 candidate saves native CPU0.800% bodycam/0.784%
+  crowd versus `a19eb1c`, five paired300f, exact streams/gates. Not yet
+  combined with bounded transform path. Evidence: native-hevc-narrow-timing.json.
+- Tunable AV1 pre-transform skip controls integrated as optional/default-off
+  `8102952`; agent explores energy/score/RD thresholds. HEVC column threshold
+  scaling is separately optional/private. At scale2, host P instructions
+  -13.33% bodycam/-7.39% crowd versus exact-bound baseline; quality pending.
+  User explicitly requests approximate heuristics and eventual joint search:
+  optimize measured speed/PSNR/VMAF tradeoffs, not only exact equivalence.
+- Fresh descriptive five-natural-clip150f comparison complete, all clips
+  reliable for both metrics, actual source/2 caps and conformance enforced.
+  Default frozen5154b1c versus SVT M12: AV1 +9.735% PSNR/+2.708% VMAF;
+  HEVC +3.771%/+12.338%. H264 versus OpenH264 -11.363%/-22.072%.
+  Evidence: reference-refresh/report-coverage.json; this is not full VAL.
+- Fresh native reference timings: AV1 bodycam/crowd22.018/24.896ms versus
+  SVT M12 9.063/13.088ms; H2647.700/12.381ms versus OpenH2646.742/8.658ms.
+  HEVC matched-rate bodycam25.841ms versus M12 9.074ms (2.85x); crowd
+  26.672 versus12.999ms (2.05x), preceding new HEVC optimizations.
+  Five paired300f runs, pinned core, standard decoder gates. Neither speed
+  target is met. Actual ARM cycle profile: bodycam forward32 16.61%, SAO
+  statistics10.77%, subpixel variance64+32 11.82%. Native subpixel dot-product
+  prototype is in isolated overnight-subpel-neon; validation running.
 - Root RD stage-model variants failed short screens; no code promoted.
   No broad search or automatic tuning continuation is armed.
 
@@ -84,16 +103,10 @@ must preserve those identities. No controller is armed. Missing fixed noise
 rate coverage caused most ordinary failures; improving bracketing needs a
 new protocol, never extrapolation or weaker quality guards.
 
-## Pending isolated implementations
+## Next work
 
-All based on accepted `0b7dee7`; no success claim until compiled/measured.
-
-- `overnight-av1-rd-model`, `5124bad`: distinct spatial-SSE and partition RD
-  weights using audited SVT core arithmetic; legacy defaults retained.
-- `overnight-cfl-bound`, `6d08331`: exact partial-SSE termination/cached gain.
-- `overnight-cdef`, `b8f1b44`: optional per-superblock CDEF and deferred bits.
-
-After the ARM experiment, validate the RD model and bounded CfL search before
-further broad tuning. Keep conformance, both metrics, class/noise guards,
-legal actual rates and TEST isolation. Fresh full comparisons against SVT M12
-remain outstanding; parity has not been achieved.
+Finish native bound/subpixel measurements, integrate measured winners, and
+refresh the clean shared mirror. Agents own tunable AV1 pre-TX, HEVC bound
+scaling, and cheaper/noise-adaptive CDEF. Initial TRAIN screens establish
+ranges for a joint speed/quality search; retain all tradeoff measurements.
+Use held-out VAL for selected configurations and keep TEST sealed.
