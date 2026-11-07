@@ -1,5 +1,26 @@
 # Handoff: tunable parameters and Pareto tuning
 
+## Update 2026-11-07
+
+Use `docs/handoff/overnight.md` for the current study and job state. H264 v2
+completed100 trials with source-capped scored curves and instruction QPs.
+All three preselected candidates improve natural VAL BD but fail the original
+clean-reference noise guard; no preset/default was promoted. Do not resume
+that completed study under the changed tuner protocol.
+
+New `--noise-guard` searches include all6 TRAIN noise clips. They are scored
+against clean originals and never enter BD-rate. Feasibility requires no
+loss in best measured quality or at baseline-covered pixel-rate-scaled
+200/400kbps, for both PSNR-YUV and VMAF-NEG. Missing candidate coverage is a
+failed trial. Natural class guards remain +3%; feasible trials are filtered
+before Pareto dominance. Clean references and report logic are fingerprinted.
+33 Python tests pass, including clean-reference selection and a trial whose
+noise loss rejects it without changing its natural BD objectives.
+
+The historical registry counts and pilot measurements below are archival;
+use `nanocodec params` for the current registry and source-capped studies for
+quality claims.
+
 ## What exists
 
 - **Registry:** `crates/nc-encoder/src/params.rs` (a `pub mod`, so the exported `param_group!` macro's `$crate::params::…` paths resolve in backend crates).

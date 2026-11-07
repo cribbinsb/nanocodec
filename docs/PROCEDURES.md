@@ -99,12 +99,18 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
 
   ```sh
   cd eval
-  python3 -m nceval.tune search --codec hevc --binary BIN --params a,b,c --trials 100 --workers 8
+  python3 -m nceval.tune search --codec hevc --binary BIN --params a,b,c --trials 100 --workers 8 --noise-guard
   python3 -m nceval.tune front --study NAME
   python3 -m nceval.tune write-presets --codec hevc --study NAME --trials 41:fast,77:better
-  python3 -m nceval.tune validate --codec hevc --binary BIN --preset-files presets/hevc-fast.toml
+  python3 -m nceval sweep --clipset ~/nanocodec-data/clips/main.json --split val --encoders nanocodec-hevc,nanocodec-hevc@candidates/hevc-fast --workers 8
   ```
 
+- New searches should use `--noise-guard`: all six TRAIN synthetic-noise
+  clips use their clean references. The natural clips alone contribute BD-rate;
+  noise must preserve best measured quality and quality at baseline-covered
+  pixel-rate-scaled 200/400 kbps on both metrics. Class guards still apply.
+  Missing candidate coverage rejects the trial. New protocol/build/input
+  identities require a new study; never resume old studies across changes.
 - **Held-out rule (strict):**
   - search on the TRAIN proxy only;
   - choose presets from the Pareto front;
