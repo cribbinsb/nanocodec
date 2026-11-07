@@ -33,8 +33,8 @@ Noise losses are disclosed in the handoff; this is not a no-loss claim.
 Fixed-control supported12 VAL is running before preset adoption.
 
 The fractional joint search(scale1–4,SAOrows2/4,packed16/32) continues toward
-24 total trials. It is transitioning to natural-only screening by draining
-current work and importing completed objectives/anchors into a new identity.
+24 total trials. Natural-only successor hevc-fractional-natural-002 has
+imported six completed trials and the cached anchor, leaving18newtrials.
 Noise curves are deferred to finalists, avoiding six unnecessary curves per
 trial. VMAF/native/fullTRAIN validation remains required; no optimum selected.
 See `docs/handoff/overnight.md` for live identities and evidence paths.

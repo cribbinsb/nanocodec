@@ -703,3 +703,24 @@ natural-onlystudy with cachedanchorprojection and completedobjective/cost/
 naturalconstraint imports+provenance, total24trials includingimports. No reruns
 of completednaturalcurves; noise/V1/fullTRAIN preservedforfinalists. Do not
 launchanothercontroller; cflownsdrain/successor and reportsnewPID/identity.
+
+### Natural-only search successor running
+
+OldPID3245095 drained via main-onlySIGINT:6COMPLETE/0FAIL/0RUNNING,
+alloriginalnoiseartifacts retained. Sole successorPID3326747/session57133,
+`hevc-packed-prezero-agent/fractional-natural-search/`, study
+hevc-fractional-natural-002. Sixobjectives/costs/naturalconstraints recomputed
+exactly and imported with provenance; cachedanchor projected to5naturalclips,
+no encodes repeated.18remaining of24total. FreshTPEseed1 trajectory disclosed;
+report-onlynoisecoveragefailure removedexplicitly. Finalistnoise/V1/fullTRAIN
+stillrequired. Cfl updates comparison orchestration for5candidatecurves versus
+11savedanchorcurves; newfinalists need16missingTRAINcurves, control0 already21.
+Rootverifiedmigration.json and livePID. Do not restart oldstudy.
+
+Root fixed-control VALPID3316276/session11060 remainslive, ~8/12curvecheckpoint
+progress; no partialVAL quality claim. JetsonbroadPID1163335 stillowns core3.
+AV1movebias/base-skip/NEARranking variants archived; panlambda3/4singlepoints
+also regressV1. Motionnowtests decision-neutral fractionalparent64variance
+oracle. CdefconfirmedSVTconstantactualQ128/no segmentation/deltaQ/matrices,
+allreferencealiasespreviouspicture; investigates internal4frameencoder policy
+rather than hiddenquant/referencehierarchy. Production defaults unchanged.
