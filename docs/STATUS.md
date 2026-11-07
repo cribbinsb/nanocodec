@@ -8,6 +8,12 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
+Latest integrated exact kernels reduce AV1 native CPU by **1.72% / 1.43%**
+and HEVC by **0.23% / 0.39%** (bodycam / crowd, paired against v7).
+All outputs match; host, ARM, and WASM checks passed. Detailed evidence and
+larger approximate speed/quality experiments are in the overnight handoff.
+The historical v7 timings below precede these latest improvements.
+
 Current evidence and live jobs: `docs/handoff/overnight.md`. The actual-rate
 cap is enforced throughout evaluation; TEST remains sealed. The user requests
 measured speed/PSNR/VMAF tradeoffs, including approximate early exits and joint
