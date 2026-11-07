@@ -1,5 +1,16 @@
 # Handoff: tunable parameters and Pareto tuning
 
+## Current protocol (supersedes historical instructions below)
+
+See `docs/PROCEDURES.md` and `docs/handoff/overnight.md` for active searches.
+Current acceptance uses full-frame pinned VMAF v1.0.16_3d0h and PSNR-YUV;
+legacy NEG/subsampled curves below remain archival. Natural-only PSNR/MS-SSIM
+screening may defer all-six clean-reference noise and V1 scoring to finalists,
+under its own frozen identity. The user authorizes measured speed/quality
+tradeoffs rather than an unconditional no-loss rule. Current HEVC search costs
+are amortized GOP300 instructions, followed by Jetson timing for finalists.
+Do not restart or delete historical studies using old resume recipes below.
+
 ## Update 2026-11-07
 
 Use `docs/handoff/overnight.md` for the current study and job state. H264 v2

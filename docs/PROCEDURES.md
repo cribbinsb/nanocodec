@@ -53,18 +53,34 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
       --intra-period-seconds 10 --temporal-layers 1 --workers 8
   python3 -m nceval report --clipset ~/nanocodec-data/clips/quick.json \
       --intra-period-seconds 10 --temporal-layers 1 \
-      --anchor openh264-baseline --metric psnr_yuv,vmaf_neg,xpsnr_y
+      --anchor openh264-baseline --metric psnr_yuv,vmaf_v1,xpsnr_y
   ```
 
   - Every stream passes the two-decoder conformance gate before any metric is stored.
   - Results are fingerprinted (encoder binary/flags + clip), so reruns skip what is current.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
-- **Fast check (no harness):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
+- **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).
   - To screen many settings, use `FASTBD_FRAMES=150` (approximate against full-clip anchors), then confirm winners at full length.
   - Also `FASTBD_WORKERS`, `FASTBD_VMAF_SUBSAMPLE`.
-- **Adopt a change only if both PSNR-YUV and VMAF-NEG hold or improve** (per class). Chroma-for-luma trades show up as PSNR-YUV gains with VMAF-NEG losses.
-- **Headline anchors:** openh264-baseline (the target bar), openh264-high, and svtav1-m12 (the primary guide; we aim for parity).
+- **Current quality protocol:** pinned VMAF v1.0.16_3d0h, every frame,
+  aspect-preserving 1080 display geometry and 10-bit preprocessing, with
+  PSNR-YUV. Model/preprocessing/tool fingerprints distinguish these curves
+  from legacy NEG. Do not mix the two, or compare different frame counts as
+  an acceptance test. See `eval/nceval/metrics.py`.
+- **Screen cheaply:** `python3 -m nceval.tune search --metric-profile psnr-ms-ssim` uses native
+  8-bit all-frame MS-SSIM with PSNR in a separate study identity. Use
+  `--keep-streams` to retain gated compressed streams for finalist V1 scoring
+  through `nceval.tune_rescore`; MS-SSIM is not a substitute VMAF result.
+- **Selection follows the user's speed/quality tradeoff:** approximate exits
+  and disclosed per-class/noise losses are allowed. The +3% class constraint
+  remains a useful search filter, not a universal ban on faster presets.
+  Report both quality metrics, actual native speed, and the largest losses;
+  never label an outside-guard candidate a guard pass. Conformance remains
+  mandatory. Freeze candidate selection before held-out VAL.
+- **Headline anchors:** SVT M12 RTC is the quality/speed target for AV1 and
+  HEVC. OpenH264 is the H.264 speed/reference target; openh264-high remains
+  an additional comparison.
 
 ## Measure speed
 
@@ -105,12 +121,18 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   python3 -m nceval sweep --clipset ~/nanocodec-data/clips/main.json --split val --encoders nanocodec-hevc,nanocodec-hevc@candidates/hevc-fast --workers 8
   ```
 
-- New searches should use `--noise-guard`: all six TRAIN synthetic-noise
+- `--noise-guard` is the strict no-loss option: all six TRAIN synthetic-noise
   clips use their clean references. The natural clips alone contribute BD-rate;
   noise must preserve best measured quality and quality at baseline-covered
   pixel-rate-scaled 200/400 kbps on both metrics. Class guards still apply.
   Missing candidate coverage rejects the trial. New protocol/build/input
   identities require a new study; never resume old studies across changes.
+  For the current efficiency-first search, natural-only PSNR/MS-SSIM screening
+  defers all six clean-reference noise curves and full V1 scoring to finalists.
+  The protocol and selection rule must be frozen before launch; do not silently
+  change an active study. `--noise-report` is another explicit option, but still
+  measures noise every trial. Reuse matching cached baselines and retained
+  streams; do not recompute completed curves merely to change a report.
 - **Held-out rule (strict):**
   - search on the TRAIN proxy only;
   - freeze the selection policy before VAL; apply all feasibility guards before
