@@ -71,14 +71,30 @@ Native1176c9b with the adopted variance kernel completed three balanced150f
 rounds: gated CPU−1.4984%body/−.1361%crowd/+1.1855%static versus adaptive0,
 and−.4191%/−.9983%/−.7826% versus unrestricted probes. All9warmups match
 host packet/reconstruction certificates and fresh own decode;27timed hashes
-match. Next is three fixed TRAIN Fast-interaction points, no VAL yet.
+match. Fast interaction is complete: matched-rate PSNR/V1 gains body+.12946dB/
++2.10859points, crowd+.01247/+1.07181, static+.01106/+.14557. Native same1176
+CPU−.7672%body/−1.3620%crowd/+2.1700%static, all18timed hashes and6warmup
+certificates pass. Evidence `work/av1-post-demo-speed/recon-integer-fast/`.
+Full21 TRAIN is prepared but held for the cheap chroma-shortcut interaction;
+no VAL yet.
 Evidence `work/av1-post-demo-speed/recon-integer-gated/screen.json`.
 Cfl's observational forward32/64 diagnostic found many zero/DC-only outputs.
 A centered post-column AC shortcut is being implemented with explicit handling
 of row>0 horizontal DC (also 2D AC). Fixed1.25 is an empirical candidate,
 not an exact bound; default0/off, inter luma and chroma, tests include vertical
-texture and exact rounded DC. Host pilot precedes native timing and adoption.
+texture and exact rounded DC. All-plane1.25 regresses host CPU after fixing a missed inline annotation
+(fbfc277): +3.41%body/+4.25%static, so it is not adopted. Chroma32-only69ab763
+has provisional host one-pair savings4.39%/1.40%, matched-rate V1 costs.2405/
+.2558points and PSNR costs.02681/.00220dB, all decoder gates pass. Native
+same-binary timing/fullDSP tests are active under cfl's exclusive lease.
+If worthwhile, add WASM SIMD128 dispatch before any browser-preset promotion.
 Evidence `ordinary-variance-dotprod/` and `av1-transform-zero-diagnostic/`.
+Root's current HEVC Fast+TU16 two-point pilot exposes body−.4055dB/−1.8683V1
+and crowd−.0952dB/−.3446V1 at matched rates, with all decoder gates. Historical
+TU16 fullTRAIN used VMAF-NEG, not V1. Cdef's Fast seed.05 interaction is nearly
+quality-neutral. After cfl releases Jetson, cdef will compare Fast baseline,
+seed.05 and TU16 in one native timing job using existing binaries/certificates.
+See [hevc.md](hevc.md) for evidence and scope.
 Host experiments remain capped; coordinate exclusive Jetson use.
 
 Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point

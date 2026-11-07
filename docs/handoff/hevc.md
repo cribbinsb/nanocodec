@@ -53,15 +53,35 @@ chroma flags follow the tree. Default CU records keep four inline TUs; only
 optional64-CU/TU16 spills to one allocation.
 
 Native CPU falls20.64%/9.95% on bodycam/crowd, but full21 TRAIN curves cost
-4.886% PSNR BD and improve0.673% VMAF BD overall. Bodycam PSNR class loses
+4.886% PSNR BD and improve0.673% historical VMAF-NEG BD overall. Bodycam PSNR class loses
 14.19%; strict noise no-loss fails. This is an explicit optional tradeoff,
 not a new default or validated preset. TU16+SAOrow2 saves25.67%/15.04% CPU
-with TRAIN +5.035%PSNR/-0.344%VMAF. Per-plane diagnosis precedes VAL.
+with historical TRAIN +5.035%PSNR/-0.344%VMAF-NEG. These are not current V1 results.
 
 33 HEVC tests, strict lint,36 native synthetic decoder/recon gates, and
 real-clip default parity pass. Evidence: external
 `work/overnight/hevc-tu16-agent/train-screen/summary.json` and
 `native-hevc-tu16{-sao,}-timing.json`.
+
+## Current Fast interaction pilots (2026-11-07)
+
+Two fresh 150-frame TRAIN TU16 points use current Fast settings plus
+`hevc.max_transform_log2=4`. Compared with cached current Fast curves at each
+candidate's actual rate (interpolation, no extrapolation): bodyBC1 Q48,
+354.663kbps, PSNR-YUV−.40546dB/VMAF v1−1.86831points; crowd09 Q47,
+429.224kbps, −.09520dB/−.34463points. This is a material bodycam cost, not a
+no-loss improvement. Current TU32 controls match the native reference run's
+certified streams/reconstruction. Both new TU16 streams pass own/ffmpeg/HM
+against reconstruction. Evidence `work/overnight/hevc-tu16-current-pilot/`
+(`run.py`, `results.json`, retained streams). No new BD or VAL claim.
+
+Separately, fixed `decision.codec_subpel_seed_lambdas=.05` on current Fast
+has small point-quality changes: body+.01335dB/−.06653V1, crowd−.00570dB/
+−.01154V1. Default interaction is less neutral: body−.0814dB/−.4204V1,
+crowd−.0419dB/+.0644V1. All four points pass fresh own/ffmpeg/HM/reconstruction
+checks. Evidence `work/overnight/cdef-agent/hevc-seed005-current/`.
+A single same-binary Fast baseline/seed.05/TU16 native comparison is queued,
+reusing both sets of certificates and avoiding duplicate baseline timing.
 
 ## Where things are
 

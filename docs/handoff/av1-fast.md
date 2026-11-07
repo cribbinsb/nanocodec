@@ -51,6 +51,24 @@ External evidence under `/home/mark/nanocodec-data/work/overnight/cdef-agent/`:
 `adaptive-chroma-native-current/summary.json`, and
 `av1-fast-native-720/native-timing.json`.
 
+## Optional gated integer-probe interaction
+
+Fast plus `decision.codec_fullpel_probe=1` and
+`decision.codec_fullpel_probe_min_lambdas=.0094` is a frozen TRAIN candidate;
+these settings are not enabled by the preset. Three150f pilots improve quality
+versus cached current Fast at interpolated equal rates: bodyBC1 Q241
+PSNR+.12946dB/V1+2.10859points, crowd09 Q228+.01247/+1.07181,
+staticcam22 Q229+.01106/+.14557. No extrapolation, BD-rate or VAL claim.
+All new streams pass own and two standard decoders against reconstruction.
+
+Same native1176c9b binary, three paired150f runs per clip: CPU−.7672%body,
+−1.3620%crowd, +2.1700%static. Every pair has the same sign. All six warmups
+match host-certified stream/reconstruction and fresh own decode;18 timed
+packets match. Evidence `work/av1-post-demo-speed/recon-integer-fast/`
+(`screen.json`, `verification.json`, `native/native-timing.json`).
+Full21 TRAIN input grids are prepared but launch waits for a cheap interaction
+with the separate chroma-only transform shortcut, to avoid broad scoring twice.
+
 ## Exact ARM kernel update
 
 Subsequent `b241a80` preserves Fast packets/reconstruction and reduces native
