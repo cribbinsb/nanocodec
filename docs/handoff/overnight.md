@@ -116,9 +116,19 @@ cases/noise remain pending. Keep explicit tradeoffs; do not claim full validatio
   then builds330307e, checks native/host parity, and times only the two frozen
   combined AV1 variants versus accepted v7. `native-av1-joint-run.py/.log`.
   Do not start another native job outside this chain.
-- Root host heavy slot is free after both cost studies completed. Prioritize
-  integrating measured winners and native results, or targeted secondary metrics.
-  Joint compact winners need broader TRAIN/VAL; main defaults remain unchanged.
+- Root host slot now runs fresh SVT M12 supportedVAL references: session69422,
+  `reference-val-v1/`, two workers. Same12 clips,300frames,GOP10s/TL1, identical
+  full-frame V1 protocol as motion's frozen VAL. Separate SQLiteDB is retained
+  for direct reference-gap reports. No VAL tuning or protocol mixing.
+- Both joint AV1 variants now expand to21 TRAIN clips, cdef session20604:
+  reuse21 baseline+12compact curves, measure only30missing candidate curves,
+  prioritizing pan/crowd noise. Frozen manifests and binary unchanged.
+- Exact prediction-SSE reuse a339aed landed. Host unit43, formatting, strict
+  host/ARM/WASM lint, eight60-frame standard/recon checks and before/after
+  stream+recon identity passed. Enabled70 host instructions fall0.035%/0.081%;
+  disabled overhead0.007%/0.010%. This is a small exact cleanup, not a native
+  timing claim. `av1-pretx-sse-reuse/result.json` preserves counts and hashes.
+  Motion agent prepares another exact pre-TX score-bound shortcut separately.
 
 ## Measurement incidents retained
 
