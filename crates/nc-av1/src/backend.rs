@@ -1801,11 +1801,13 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
 pub(crate) mod decoder;
 
 /// Retain the chroma allocation on clean input, without spending it on noise.
-/// Scale2 is a TRAIN pilot: existing sigma traces put five noise families above2,
-/// while natural lowlight is0.22–0.49; natural motion can also cause high spikes.
-/// Reuses frame analysis, with no extra pixel pass. Scale2 TRAIN pilot: bodycam
-/// Antare PSNR/V1 BD -5.24%/-2.43% versus default; worst crowd-high noise is
-/// byte-identical to default0 over150frames. Native CPU cost is unmeasured.
+/// Scale 2 puts five TRAIN noise families above the cutoff; natural lowlight
+/// is 0.22–0.49, though natural motion can also cause high spikes. Reuses frame
+/// analysis without another pixel pass. With base -24, the 15-natural-clip TRAIN
+/// mean PSNR/VMAF-v1 BD-rate is -7.77%/-6.28% versus offset 0. Noise protection
+/// trades some clean-content gain for avoiding chroma allocation to noise.
+/// Native 360p CBR CPU changes are within noise (-0.14% body, +0.09% crowd).
+/// See docs/handoff/av1.md for the scope, reuse proofs and held-out validation.
 fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
     let attenuation = if scale > 0.0 {
         (1.0 - sigma.max(0.0) / scale).clamp(0.0, 1.0)
