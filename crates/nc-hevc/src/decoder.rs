@@ -322,6 +322,10 @@ impl Frame<'_> {
             skip,
             depth: 6 - b.log2_size,
             cu: self.next_cu,
+            // Skipped/root-CBF-zero CUs have no parsed transform tree. Keep
+            // their inferred zero-residual region distinct from coded TU0;
+            // otherwise deblocking can lose bS1 against its first coded neighbour.
+            tu: u32::MAX,
             ..Cell::default()
         };
         self.next_cu += 1;
