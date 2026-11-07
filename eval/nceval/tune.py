@@ -508,6 +508,7 @@ def search(args: argparse.Namespace) -> None:
                                 directions=["minimize", "minimize", "minimize"],
                                 sampler=sampler)
     study.set_user_attr("rate_domain", "source-capped-v1")
+    study.set_user_attr("noise_guard", include_noise)
     if len(study.trials) == 0:
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
@@ -569,9 +570,10 @@ def print_front(study: optuna.Study) -> None:
         return
     done = [t for t in study.trials if t.values is not None]
     feasible = feasible_front(study.trials)
+    noise_note = "; clean-noise no-loss guards" if study.user_attrs.get("noise_guard") else ""
     print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
           f"(train proxy, BD vs default parameters; worst class within "
-          f"+{MAX_CLASS_REGRESSION}% on both metrics):")
+          f"+{MAX_CLASS_REGRESSION}% on both metrics{noise_note}):")
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
         ip300 = t.user_attrs.get("instruction_cost", {}).get("ip300_ratio")
