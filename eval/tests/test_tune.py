@@ -18,6 +18,115 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval import tune
 
 
+class FixedGridMeasurements(unittest.TestCase):
+    def jobs(self, count=4):
+        return [tune.FixedGridJob(SimpleNamespace(name=f"clip{i}", frames=30),
+                                  12 + i, (100 + i, 200 + i)) for i in range(count)]
+
+    def test_parallel_bounds_isolation_and_explicit_requests(self):
+        jobs = self.jobs()
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        active = maximum = 0
+        seen = []
+        def measure(binary, codec, clip, frames, overrides, work, quantizers, **options):
+            nonlocal active, maximum
+            with lock:
+                active += 1
+                maximum = max(maximum, active)
+                seen.append((clip.name, frames, quantizers, work, options))
+            barrier.wait(timeout=5)
+            (work / "same-file").write_text(clip.name)
+            with lock:
+                active -= 1
+            return tune.Curve([100], [40], vmaf_v1=[80], quantizers=[quantizers[0]])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tune, "measure_curve", side_effect=measure):
+            root = Path(tmp)
+            result = tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1, jobs,
+                {}, root, workers=2, own_decoder=Path("/own"))
+            self.assertEqual(list(result), [j.clip.name for j in jobs])
+            self.assertEqual(maximum, 2)
+            self.assertEqual(len({row[3] for row in seen}), 4)
+            for name, frames, quantizers, work, options in seen:
+                job = next(j for j in jobs if j.clip.name == name)
+                self.assertEqual((frames, quantizers), (job.frames, list(job.quantizers)))
+                self.assertEqual(options, dict(fixed_grid=True,
+                    metric_profile=tune.V1_METRIC_PROFILE, keep_streams=True,
+                    own_decoder=Path("/own")))
+                self.assertEqual((work / "same-file").read_text(), name)
+                self.assertEqual(json.loads((work / "curve.json").read_text())["clip"], name)
+
+    def test_failure_propagates_without_starting_remaining_clips(self):
+        started = []
+        other_started = threading.Event()
+        def measure(binary, codec, clip, *args, **kwargs):
+            started.append(clip.name)
+            if clip.name == "clip0":
+                raise RuntimeError("encoder failed")
+            other_started.set()
+            return tune.Curve([100], [40], vmaf_v1=[80], quantizers=[100])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tune, "measure_curve", side_effect=measure):
+            with self.assertRaisesRegex(RuntimeError, "encoder failed"):
+                tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1,
+                    self.jobs(), {}, Path(tmp), workers=1)
+        self.assertEqual(started, ["clip0"])
+
+    def test_invalid_jobs_fail_before_measurement(self):
+        for workers in [0, 9, True, 1.5]:
+            with patch.object(tune, "measure_curve") as measure:
+                with self.assertRaises(ValueError):
+                    tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1,
+                        self.jobs(), {}, Path("/unused"), workers=workers)
+                measure.assert_not_called()
+        for job in [tune.FixedGridJob(SimpleNamespace(name="../escape", frames=30), 10, (100,)),
+                    tune.FixedGridJob(SimpleNamespace(name="x", frames=30), 31, (100,)),
+                    tune.FixedGridJob(SimpleNamespace(name="x", frames=30), 10, (100, 100)),
+                    tune.FixedGridJob(SimpleNamespace(name="x", frames=30), 10, ())]:
+            with self.assertRaises(ValueError):
+                tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1,
+                    [job], {}, Path("/unused"))
+
+    def test_measure_curve_own_mismatch_cannot_reach_quality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.yuv"
+            source.write_bytes(bytes(24))
+            clip = tune.ClipRef("clip", source, 4, 4, 30, 1, "static", 10000)
+            def execute(command):
+                if command[1] == "decode":
+                    Path(command[-1]).write_bytes(bytes([1]) * 24)
+                else:
+                    (root / "clip_q100.yuv").write_bytes(bytes(24))
+            with patch.object(tune, "check_disk"), patch.object(tune, "run", side_effect=execute), \
+                    patch.object(tune, "verify_stream") as standard, \
+                    patch.object(tune, "psnr") as quality:
+                with self.assertRaisesRegex(RuntimeError, "own decoder reconstruction mismatch"):
+                    tune.measure_curve(Path("/encoder"), tune.Codec.AV1, clip, 1, {},
+                        root, [100], fixed_grid=True, own_decoder=Path("/own"))
+                standard.assert_called_once()
+                quality.assert_not_called()
+                self.assertFalse((root / "clip_q100.yuv").exists())
+
+    def test_own_decoder_rejects_corruption_and_short_output_and_cleans_scratch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recon = root / "recon.yuv"
+            recon.write_bytes(b"abcd")
+            clip = SimpleNamespace(name="clip", fmt=SimpleNamespace(frame_size=4))
+            for decoded in [b"abce", b"abc", b"abcdx", b"abcd"]:
+                def decode(command):
+                    Path(command[-1]).write_bytes(decoded)
+                with patch.object(tune, "run", side_effect=decode):
+                    if decoded == b"abcd":
+                        tune.verify_own_decoder(Path("/own"), root / "s.ivf", tune.Codec.AV1,
+                                                clip, 1, recon, root)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "own decoder reconstruction"):
+                            tune.verify_own_decoder(Path("/own"), root / "s.ivf", tune.Codec.AV1,
+                                                    clip, 1, recon, root)
+                self.assertEqual(list(root.glob("own-decode-*")), [])
+
+
 class TuningGuards(unittest.TestCase):
     def test_trimmed_reference_repairs_partial_cache_and_reuses_complete_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

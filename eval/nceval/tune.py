@@ -75,7 +75,7 @@ import threading
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -304,6 +304,22 @@ def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
             raise RuntimeError(f"{clip.name}: conformance failed: {gate.reason}")
 
 
+def verify_own_decoder(binary: Path, stream: Path, codec: Codec, clip: ClipRef,
+                       frames: int, recon: Path, work: Path) -> None:
+    """Require the optional native decoder to reproduce every encoder sample."""
+    with tempfile.TemporaryDirectory(prefix="own-decode-", dir=work) as tmp:
+        decoded = Path(tmp) / "decoded.yuv"
+        run([str(binary), "decode", "--codec", codec.value,
+             "--input", str(stream), "--output", str(decoded)])
+        expected = frames * clip.fmt.frame_size
+        if recon.stat().st_size != expected or decoded.stat().st_size != expected:
+            raise RuntimeError(f"{clip.name}: own decoder reconstruction length mismatch")
+        with recon.open("rb") as encoder, decoded.open("rb") as decoder:
+            while chunk := encoder.read(1024 * 1024):
+                if chunk != decoder.read(len(chunk)):
+                    raise RuntimeError(f"{clip.name}: own decoder reconstruction mismatch")
+
+
 def quantizer_bounds(codec: Codec) -> tuple[int, int]:
     return (40, 255) if codec == Codec.AV1 else (10, 51)
 
@@ -357,7 +373,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   extend_noise_range: bool = False,
                   metric_profile: str = V1_METRIC_PROFILE,
                   keep_streams: bool = False,
-                  fixed_grid: bool = False) -> Curve:
+                  fixed_grid: bool = False,
+                  own_decoder: Path | None = None) -> Curve:
     """Score legal points; optionally extend noise coverage without extrapolation.
 
     Keep every original QP and append only coarser points, so existing point
@@ -366,6 +383,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
 
     fixed_grid measures only the supplied QPs, including single-point jobs:
     no calibration, minimum-size expansion or replacement of over-cap points.
+    own_decoder adds an independent native decode/reconstruction gate before
+    scoring, in addition to the existing two-standard-decoder gate.
     It returns the legal subset (which may be too small for BD-rate), and fails
     if none are legal. Noise-range extension is incompatible with a fixed grid.
     """
@@ -411,6 +430,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         try:
             run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
             verify_stream(stream, codec, clip, frames, recon, work)
+            if own_decoder is not None:
+                verify_own_decoder(own_decoder, stream, codec, clip, frames, recon, work)
             kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             if kbps > clip.max_test_kbps:
                 if not fixed_grid and q < max_q:
@@ -430,6 +451,9 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                 stream.replace(kept)
                 manifest = {
                     **retained_identity,
+                    "own_decoder_sha256": (hashlib.sha256(own_decoder.read_bytes()).hexdigest()
+                                           if own_decoder is not None else None),
+                    "own_decoder_conformance": own_decoder is not None,
                     "overrides": overrides, "clip": clip.name,
                     "frames": frames, "width": clip.width, "height": clip.height,
                     "fps": clip.fps, "intra_period": round(clip.fps * INTRA_PERIOD_SECONDS),
@@ -452,6 +476,105 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         values = getattr(curve, name)
         setattr(curve, name, [values[i] for i in order])
     return curve
+
+
+@dataclass(frozen=True)
+class FixedGridJob:
+    """One clip's explicit frame prefix and immutable quantizer grid."""
+    clip: ClipRef
+    frames: int
+    quantizers: tuple[int, ...]
+
+
+def measure_fixed_grid(binary: Path, codec: Codec, jobs: list[FixedGridJob],
+                       overrides: dict[str, float], work: Path, *, workers: int = 1,
+                       metric_profile: str = V1_METRIC_PROFILE,
+                       keep_streams: bool = True,
+                       own_decoder: Path | None = None) -> dict[str, Curve]:
+    """Measure fixed candidates concurrently, with isolated per-clip directories.
+
+    No calibration, cost probes, or implicit QP extension. Each completed clip
+    checkpoints curve.json beside its retained streams/provenance. The caller
+    owns resume selection; existing files are not assumed to be current. On
+    failure stop submitting clips, cancel pending work, wait for active clips
+    to finish their cleanup, and propagate the original exception. Running
+    subprocesses are not killed. Metric RAM leasing remains globally bounded.
+    """
+    if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 8:
+        raise ValueError("fixed-grid workers must be an integer in 1..8")
+    names = [job.clip.name for job in jobs]
+    if len(names) != len(set(names)):
+        raise ValueError("fixed-grid clip names must be unique")
+    for job in jobs:
+        if (not job.clip.name or job.clip.name in (".", "..")
+                or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+                       for c in job.clip.name)):
+            raise ValueError("fixed-grid clip names must be safe file names")
+        if (isinstance(job.frames, bool) or not isinstance(job.frames, int)
+                or not 1 <= job.frames <= job.clip.frames):
+            raise ValueError(f"{job.clip.name}: invalid fixed-grid frame count")
+        if (not job.quantizers or len(set(job.quantizers)) != len(job.quantizers)
+                or any(isinstance(q, bool) or not isinstance(q, int)
+                       or not 0 <= q <= quantizer_bounds(codec)[1] for q in job.quantizers)):
+            raise ValueError(f"{job.clip.name}: invalid fixed-grid quantizers")
+    quality_metric(metric_profile)
+    overrides = dict(overrides)
+    work.mkdir(parents=True, exist_ok=True)
+
+    def measure(index: int) -> Curve:
+        job = jobs[index]
+        # Index-based paths cannot escape work even for externally supplied names.
+        directory = work / f"clip-{index:04d}"
+        directory.mkdir(exist_ok=True)
+        curve = measure_curve(binary, codec, job.clip, job.frames, dict(overrides),
+                              directory, list(job.quantizers), fixed_grid=True,
+                              metric_profile=metric_profile, keep_streams=keep_streams,
+                              own_decoder=own_decoder)
+        checkpoint = directory / "curve.json"
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                json.dump({"clip": job.clip.name, "frames": job.frames,
+                           "requested_quantizers": list(job.quantizers),
+                           "metric_profile": metric_profile,
+                           "curve": curve_record(curve, metric_profile)}, output, indent=2)
+                output.write("\n")
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            temporary.replace(checkpoint)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return curve
+
+    results = {}
+    iterator = iter(range(len(jobs)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {}
+        try:
+            for index in iterator:
+                pending[pool.submit(measure, index)] = index
+                if len(pending) == workers:
+                    break
+            while pending:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                # Check the entire completed batch before scheduling more work.
+                completed = [(pending[future], future.result()) for future in done]
+                for future in done:
+                    del pending[future]
+                for index, curve in completed:
+                    results[jobs[index].clip.name] = curve
+                for _ in completed:
+                    index = next(iterator, None)
+                    if index is None:
+                        break
+                    pending[pool.submit(measure, index)] = index
+        except BaseException:
+            for future in pending:
+                future.cancel()
+            raise
+    return {name: results[name] for name in names}
 
 
 def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
