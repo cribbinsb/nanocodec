@@ -1,6 +1,8 @@
 """Tuning must not hide unmeasurable clips or reuse anchors after a rebuild."""
 
 import argparse
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -53,7 +55,7 @@ class TuningGuards(unittest.TestCase):
         targets = [call.args[1] for call in interpolate.call_args_list]
         self.assertEqual(targets, [200 * 0.5 ** 0.75] * 2 + [400 * 0.5 ** 0.75] * 2)
 
-    def _check_noise_search(self, strict):
+    def _check_noise_search(self, strict, cost_gop=0):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             binary = root / "nanocodec"
@@ -73,13 +75,13 @@ class TuningGuards(unittest.TestCase):
                                              storage=f"sqlite:///{root / 'study.sqlite'}")
             args = argparse.Namespace(codec="av1", binary=str(binary), params="test.value",
                                       study="noise-test", seed=1, trials=1, workers=1,
-                                      noise_guard=strict, noise_report=True)
+                                      noise_guard=strict, noise_report=True, cost_gop=cost_gop)
             with patch.object(tune, "TUNING_DIR", root), \
                  patch.object(tune, "specs_of", return_value={"test.value": (1, 0, 2)}), \
                  patch.object(tune, "proxy_clips", return_value=clips), \
                  patch.object(tune, "clip_fingerprint", return_value="fingerprint"), \
                  patch.object(tune, "evaluate", side_effect=[tune.Evaluation(base, 1, 1),
-                                                            tune.Evaluation(candidate, 1, 1)]), \
+                                                            tune.Evaluation(candidate, 1, 4)]), \
                  patch.object(tune.optuna, "create_study", return_value=study), \
                  patch.object(tune, "print_front"):
                 tune.search(args)
@@ -87,6 +89,10 @@ class TuningGuards(unittest.TestCase):
             self.assertEqual(trial.state, tune.optuna.trial.TrialState.COMPLETE)
             self.assertAlmostEqual(trial.values[0], 0)
             self.assertAlmostEqual(trial.values[1], 0)
+            self.assertAlmostEqual(trial.values[2], 1.01 if cost_gop == 300 else 1)
+            self.assertEqual(study.user_attrs["cost_gop_period"], cost_gop)
+            self.assertEqual(trial.user_attrs["instruction_cost"]["key_million"], 4)
+            self.assertAlmostEqual(trial.user_attrs["instruction_cost"]["ip300_ratio"], 1.01)
             self.assertEqual(trial.user_attrs["constraint"], [-3, -3, 1, 2] if strict else [-3, -3])
             self.assertEqual(trial.user_attrs["noise_no_loss_constraint"], [1, 2])
             self.assertFalse(trial.user_attrs["noise_no_loss_passed"])
@@ -99,6 +105,30 @@ class TuningGuards(unittest.TestCase):
 
     def test_noise_report_keeps_losses_visible_without_rejecting_pareto_trial(self):
         self._check_noise_search(False)
+
+    def test_gop300_objective_prices_key_cost_while_p_default_is_unchanged(self):
+        self._check_noise_search(False, cost_gop=300)
+        base = tune.InstructionCost(1, 4)
+        self.assertEqual(tune.cpu_objective_cost(base, 0), 1)
+        self.assertEqual(tune.cpu_objective_cost(base, 1), 4)
+        self.assertAlmostEqual(tune.cpu_objective_cost(base, 300), 1.01)
+        with self.assertRaises(ValueError):
+            tune.cpu_objective_cost(base, -1)
+
+    def test_gop_objective_report_uses_correct_label_and_keeps_cost_details(self):
+        trial = SimpleNamespace(number=0, values=[0, 0, 1.01], params={},
+                                state=tune.optuna.trial.TrialState.COMPLETE,
+                                user_attrs={"constraint": [-3, -3], "instruction_cost": {
+                                    "p_million": 1, "key_million": 4, "ip300_ratio": 1.01}})
+        study = SimpleNamespace(study_name="gop", trials=[trial], user_attrs={"cost_gop_period": 300})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tune.print_front(study, details=True)
+        text = output.getvalue()
+        self.assertIn("GOP300-instr x1.010", text)
+        self.assertNotIn("P-instr", text)
+        self.assertIn('"key_million": 4', text)
+        self.assertIn('"p_million": 1', text)
 
     def test_search_space_bounds_and_numeric_categories_are_used(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -138,7 +168,7 @@ class TuningGuards(unittest.TestCase):
             "constraint": [-3, -3], "noise_no_loss_passed": False,
             "class_bd_psnr": {"bodycam": -1},
             "noise_psnr_deltas": {"noise": {"best": -0.01}}})
-        study = SimpleNamespace(trials=[trial], user_attrs={"noise_report": True, "noise_guard": False})
+        study = SimpleNamespace(trials=[trial], user_attrs={"noise_report": True, "noise_guard": False, "cost_gop_period": 300})
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(tune, "REPO_ROOT", Path(tmp)), \
              patch.object(tune.optuna, "load_study", return_value=study):
@@ -148,6 +178,7 @@ class TuningGuards(unittest.TestCase):
             self.assertIn("noise constrained in study: False", text)
             self.assertIn('"best": -0.01', text)
             self.assertIn("class_bd_psnr", text)
+            self.assertIn("GOP300-instr x", text)
             self.assertIn("Validate on VAL", text)
 
     def test_concurrent_sqlite_acquisition_keeps_unique_ids_and_full_seed_maps(self):
@@ -281,6 +312,10 @@ class TuningGuards(unittest.TestCase):
                     tune.search(args)
                 path.write_text(json.dumps({"x": {"choices": [0, 1]}}))
                 args.noise_report = True
+                with self.assertRaisesRegex(SystemExit, "new --study"):
+                    tune.search(args)
+                args.noise_report = False
+                args.cost_gop = 300
                 with self.assertRaisesRegex(SystemExit, "new --study"):
                     tune.search(args)
                 self.assertEqual(evaluate.call_count, 1)

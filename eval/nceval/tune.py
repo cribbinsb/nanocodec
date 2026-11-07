@@ -11,7 +11,8 @@ to the encoder's *default* parameters:
   2. BD-rate on VMAF-NEG (libvmaf, every `VMAF_SUBSAMPLE`-th frame);
   3. instructions per P frame — a deterministic cost (callgrind), not CPU
      time, which on this shared machine varied ×0.68–×1.15 for identical
-     settings.
+     settings. --cost-gop 300 instead optimizes amortized GOP300 instructions,
+     pricing keyframe work; P/key/GOP costs are still recorded.
 
 A trial is *feasible* only if no content class regresses by more than
 `MAX_CLASS_REGRESSION` percent on either metric (Optuna constraint), so a
@@ -430,6 +431,17 @@ def mean(values) -> float:
     return sum(values) / len(values) if values else float("nan")
 
 
+def cpu_objective_label(gop_period: int) -> str:
+    return f"GOP{gop_period}-instr" if gop_period else "P-instr"
+
+
+def cpu_objective_cost(cost: InstructionCost, gop_period: int) -> float:
+    """Zero retains the historical P objective; a positive period prices keys."""
+    if gop_period < 0:
+        raise ValueError("cost GOP period must be zero (P) or a positive integer")
+    return cost.per_frame(gop_period) if gop_period else cost.p
+
+
 # ------------------------------------------------------------------ search
 
 
@@ -545,6 +557,9 @@ def search(args: argparse.Namespace) -> None:
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
     study_name = args.study or f"{codec.value}-{int(time.time())}"
 
+    cost_gop = getattr(args, "cost_gop", 0)
+    if cost_gop < 0:
+        raise SystemExit("--cost-gop must be zero (P) or a positive integer")
     strict_noise_guard = getattr(args, "noise_guard", False)
     include_noise = strict_noise_guard or getattr(args, "noise_report", False)
     clips = proxy_clips(True) if include_noise else proxy_clips()
@@ -564,6 +579,7 @@ def search(args: argparse.Namespace) -> None:
         "noise_guard": strict_noise_guard,
         "include_noise": include_noise,
         "search_space": domains,
+        "cost_gop_period": cost_gop,
         "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
         "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
                              for c in clips if c.clean_reference},
@@ -590,7 +606,9 @@ def search(args: argparse.Namespace) -> None:
         noise_deltas(anchor, anchor, clips, metric)
     base_instructions = data["p_instructions"]
     base_cost = InstructionCost(base_instructions, data["key_instructions"])
-    print(f"defaults: {base_instructions:.1f} M instructions per P frame", flush=True)
+    base_objective_cost = cpu_objective_cost(base_cost, cost_gop)
+    print(f"defaults: {base_instructions:.1f} M instructions per P frame; "
+          f"CPU objective {cpu_objective_label(cost_gop)} {base_objective_cost:.1f} M/frame", flush=True)
 
     sampler = optuna.samplers.TPESampler(multivariate=True, seed=args.seed,
                                          constraints_func=constraints)
@@ -601,6 +619,7 @@ def search(args: argparse.Namespace) -> None:
     study.set_user_attr("noise_guard", strict_noise_guard)
     study.set_user_attr("noise_report", include_noise)
     study.set_user_attr("search_space", domains)
+    study.set_user_attr("cost_gop_period", cost_gop)
     if len(study.trials) == 0 and all(domain_contains(domains[n], specs[n][0]) for n in names):
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
@@ -622,6 +641,10 @@ def search(args: argparse.Namespace) -> None:
             "p_million": cost.p, "key_million": cost.key,
             "ip60_ratio": cost.per_frame(60) / base_cost.per_frame(60),
             "ip300_ratio": cost.per_frame(300) / base_cost.per_frame(300),
+            "ip60_million": cost.per_frame(60),
+            "ip300_million": cost.per_frame(300),
+            "objective_gop_period": cost_gop,
+            "objective_ratio": cpu_objective_cost(cost, cost_gop) / base_objective_cost,
         })
         guards = [max(class_p.values()) - MAX_CLASS_REGRESSION,
                   max(class_v.values()) - MAX_CLASS_REGRESSION]
@@ -636,7 +659,7 @@ def search(args: argparse.Namespace) -> None:
             if strict_noise_guard:
                 guards.extend(noise_constraints)
         trial.set_user_attr("constraint", guards)
-        return mean(bd_p.values()), mean(bd_v.values()), result.p_instructions / base_instructions
+        return mean(bd_p.values()), mean(bd_v.values()), cpu_objective_cost(cost, cost_gop) / base_objective_cost
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     completed = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
@@ -672,19 +695,20 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
     print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
           f"(train proxy, BD vs default parameters; worst class within "
           f"+{MAX_CLASS_REGRESSION}% on both metrics{noise_note}):")
+    cost_gop = study.user_attrs.get("cost_gop_period", 0)
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
         ip300 = t.user_attrs.get("instruction_cost", {}).get("ip300_ratio")
-        whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None else ""
+        whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None and cost_gop != 300 else ""
         print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  VMAF-NEG {t.values[1]:+6.2f}%  "
-              f"P-instr x{t.values[2]:.3f}{whole_gop}  {params}")
+              f"{cpu_objective_label(cost_gop)} x{t.values[2]:.3f}{whole_gop}  {params}")
         if "noise_no_loss_passed" in t.user_attrs:
             status = "PASS" if t.user_attrs["noise_no_loss_passed"] else "FAIL"
             minima = t.user_attrs["noise_no_loss_constraint"]
             print(f"       strict noise no-loss {status}; worst PSNR {-minima[0]:+.6f} dB, "
                   f"VMAF-NEG {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
         if details:
-            for key in ("class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+            for key in ("instruction_cost", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
                 if key in t.user_attrs:
                     print(f"       {key}: {json.dumps(t.user_attrs[key], sort_keys=True)}")
 
@@ -707,10 +731,11 @@ def write_presets(args: argparse.Namespace) -> None:
         lines = [f"# {args.codec} candidate from tuning study {args.study}, trial {number}.",
                  f"# Train proxy vs defaults: " + ", ".join(
                      f"{label} {value:+.2f}{unit}" for label, value, unit in
-                     zip(("PSNR-YUV BD", "VMAF-NEG BD", "instructions x"), trial.values,
+                     zip(("PSNR-YUV BD", "VMAF-NEG BD",
+                          cpu_objective_label(study.user_attrs.get("cost_gop_period", 0)) + " x"), trial.values,
                          ("%", "%", ""))) + ".",
                  "# Validate on VAL (nceval sweep --split val) before adopting."]
-        for key in ("constraint", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+        for key in ("constraint", "instruction_cost", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
             if key in trial.user_attrs:
                 lines.append(f"# {key}: {json.dumps(trial.user_attrs[key], sort_keys=True)}")
         if "noise_no_loss_passed" in trial.user_attrs:
@@ -770,6 +795,8 @@ def main() -> None:
     s.add_argument("--workers", type=int, default=MAX_WORKERS)
     s.add_argument("--study")
     s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--cost-gop", type=int, default=0,
+                   help="CPU objective: 0 keeps historical P instructions; positive period includes amortized key cost")
     s.add_argument("--noise-guard", action="store_true",
                    help="include all TRAIN noise clips with clean-reference no-loss guards")
     s.add_argument("--noise-report", action="store_true",
