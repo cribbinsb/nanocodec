@@ -166,7 +166,7 @@ fn independent_cabac_decodes_decisions_bypass_and_termination() {
             let mut bins = Vec::new();
             let mut rng = 0x1234_5678u32;
             for index in 0..4096 {
-                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let context = (rng as usize) % crate::tables::CONTEXT_COUNT;
                 let value = rng & 0x8000_0000 != 0;
                 if index % 5 == 0 {
