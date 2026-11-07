@@ -472,7 +472,11 @@ impl<'a> FrameDecoder<'a> {
 mod tests {
     use super::*;
     use crate::Av1Backend;
-    use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+    use crate::cdef::CdefParams;
+    use nc_encoder::{
+        BlockDecision, Codec, CodecBackend, Encoder, EncoderConfig, FramePlan, FrameRate,
+        FrameType, ParamOverrides, PredictionMode,
+    };
     fn config(width: usize, height: usize, quantizer: u32, block_log2: u8) -> EncoderConfig {
         EncoderConfig {
             codec: Codec::Av1,
@@ -555,6 +559,61 @@ mod tests {
                 assert_picture(&decoded, encoder.reconstruction());
             }
         }
+    }
+    #[test]
+    fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
+        let mut cfg = config(128, 64, 240, 6);
+        cfg.params.set("av1.cdef_per_superblock", 1.0);
+        let mut encoder = Av1Backend::new(&cfg).unwrap();
+        encoder.begin_frame(&FramePlan {
+            index: 0,
+            frame_type: FrameType::Key,
+            quantizer: 100,
+        });
+        let input = source(128, 64, 0);
+        let mut expected = Picture::new(128, 64, 64).unwrap();
+        for x in [0, 64] {
+            let block = Block {
+                x,
+                y: 0,
+                log2_size: 6,
+            };
+            encoder.begin_superblock(x, 0);
+            encoder.write_partition(&block, false);
+            encoder.encode_block(
+                &block,
+                &BlockDecision {
+                    mode: PredictionMode::IntraDc,
+                },
+                &input,
+                None,
+                &mut expected,
+            );
+        }
+        let filter = CdefParams {
+            damping_minus_3: 2,
+            y_pri: 7,
+            y_sec: 2,
+            uv_pri: 2,
+            uv_sec: 1,
+        };
+        encoder.finish_cdef_indices(filter, &[false, true]);
+        cdef::apply_selected(&mut expected, &encoder.mode_info, filter, &[false, true]);
+        let packet = encoder.end_frame();
+        let frame = headers::packets(&packet)
+            .unwrap()
+            .into_iter()
+            .find(|(kind, _)| *kind == 6)
+            .unwrap()
+            .1;
+        assert!(
+            headers::frame(frame, 128, 64)
+                .unwrap()
+                .0
+                .cdef_alternate
+                .is_some()
+        );
+        assert_picture(&Decoder::new().decode(&packet).unwrap(), &expected);
     }
     #[test]
     fn truncated_packets_fail_without_losing_reference() {
