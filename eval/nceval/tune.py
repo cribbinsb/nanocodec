@@ -18,7 +18,11 @@ A trial is *feasible* only if no content class regresses by more than
 gain on static scenes cannot buy a loss on low light. With --noise-guard,
 all TRAIN noise clips are also constrained to lose no clean-reference quality
 at their best measured point or the baseline-covered fixed report bitrates.
-Noise clips never enter BD-rate objectives.
+Noise clips never enter BD-rate objectives. --noise-report measures the same
+noise deltas and strict no-loss status but does not constrain them; these
+exploratory Pareto candidates must not be presented as strict guard passes.
+--search-space FILE selects bounded numeric or categorical domains without
+changing registered encoder limits; domain contents are part of study identity.
 
 Held-out discipline (Mark, 2026-11-06), strictly:
 
@@ -54,6 +58,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import subprocess
 import tempfile
 import time
@@ -446,6 +451,53 @@ def constraints(trial: optuna.trial.FrozenTrial) -> list[float]:
     return trial.user_attrs.get("constraint", [0.0, 0.0])
 
 
+def search_space_of(names: list[str], specs: dict[str, tuple[float, float, float]],
+                    path: str | None = None) -> dict[str, dict]:
+    """Validated bounded float or numeric categorical domains, in study identity.
+
+    An explicit file must cover exactly the selected names so a misspelling or
+    missing bound cannot silently fall back to a broad registered range.
+    """
+    raw = json.loads(Path(path).read_text()) if path else {
+        n: {"low": specs[n][1], "high": specs[n][2]} for n in names}
+    if not isinstance(raw, dict) or set(raw) != set(names):
+        raise ValueError("search space must cover exactly the selected parameters")
+    domains = {}
+    for name in names:
+        domain = raw[name]
+        if not isinstance(domain, dict):
+            raise ValueError(f"{name}: search domain must be an object")
+        _, registered_low, registered_high = specs[name]
+
+        def valid(value):
+            return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                    and math.isfinite(value) and registered_low <= value <= registered_high)
+
+        if "choices" in domain:
+            choices = domain["choices"]
+            if (set(domain) != {"choices"} or not isinstance(choices, list) or not choices
+                    or any(not valid(v) for v in choices) or len(set(choices)) != len(choices)):
+                raise ValueError(f"{name}: choices must be distinct finite registered values")
+            domains[name] = {"choices": choices}
+        else:
+            low, high, log = domain.get("low"), domain.get("high"), domain.get("log", False)
+            if (set(domain) - {"low", "high", "log"} or not valid(low) or not valid(high)
+                    or low > high or not isinstance(log, bool) or (log and low <= 0)):
+                raise ValueError(f"{name}: invalid bounded float domain")
+            domains[name] = {"low": low, "high": high, "log": log}
+    return domains
+
+
+def suggest_parameters(trial: optuna.Trial, domains: dict[str, dict]) -> dict[str, float]:
+    return {name: (trial.suggest_categorical(name, domain["choices"])
+                   if "choices" in domain else trial.suggest_float(name, **domain))
+            for name, domain in domains.items()}
+
+
+def domain_contains(domain: dict, value: float) -> bool:
+    return value in domain["choices"] if "choices" in domain else domain["low"] <= value <= domain["high"]
+
+
 def search(args: argparse.Namespace) -> None:
     codec = Codec(args.codec)
     binary = Path(args.binary).resolve()
@@ -454,10 +506,15 @@ def search(args: argparse.Namespace) -> None:
     for n in names:
         if n not in specs:
             raise SystemExit(f"unknown parameter {n}")
+    try:
+        domains = search_space_of(names, specs, getattr(args, "search_space", None))
+    except (ValueError, OSError) as error:
+        raise SystemExit(f"invalid search space: {error}") from error
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
     study_name = args.study or f"{codec.value}-{int(time.time())}"
 
-    include_noise = getattr(args, "noise_guard", False)
+    strict_noise_guard = getattr(args, "noise_guard", False)
+    include_noise = strict_noise_guard or getattr(args, "noise_report", False)
     clips = proxy_clips(True) if include_noise else proxy_clips()
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     # A path is not a build identity: rebuilding it must never reuse an old
@@ -472,7 +529,9 @@ def search(args: argparse.Namespace) -> None:
         "rate_domain": hashlib.sha256(Path(__file__).with_name("rate_domain.py").read_bytes()).hexdigest(),
         "rate_targets": hashlib.sha256(Path(__file__).with_name("sweep.py").read_bytes()).hexdigest(),
         "clips": {c.name: clip_fingerprint(c) for c in clips},
-        "noise_guard": include_noise,
+        "noise_guard": strict_noise_guard,
+        "include_noise": include_noise,
+        "search_space": domains,
         "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
         "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
                              for c in clips if c.clean_reference},
@@ -508,12 +567,14 @@ def search(args: argparse.Namespace) -> None:
                                 directions=["minimize", "minimize", "minimize"],
                                 sampler=sampler)
     study.set_user_attr("rate_domain", "source-capped-v1")
-    study.set_user_attr("noise_guard", include_noise)
-    if len(study.trials) == 0:
+    study.set_user_attr("noise_guard", strict_noise_guard)
+    study.set_user_attr("noise_report", include_noise)
+    study.set_user_attr("search_space", domains)
+    if len(study.trials) == 0 and all(domain_contains(domains[n], specs[n][0]) for n in names):
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
     def objective(trial: optuna.Trial) -> tuple[float, float, float]:
-        overrides = {n: trial.suggest_float(n, specs[n][1], specs[n][2]) for n in names}
+        overrides = suggest_parameters(trial, domains)
         result = evaluate(binary, codec, overrides,
                           TUNING_DIR / "work" / f"{study_name}-{trial.number}",
                           {name: c.quantizers for name, c in anchor.items()}, clips=clips)
@@ -534,10 +595,15 @@ def search(args: argparse.Namespace) -> None:
         guards = [max(class_p.values()) - MAX_CLASS_REGRESSION,
                   max(class_v.values()) - MAX_CLASS_REGRESSION]
         if include_noise:
+            noise_constraints = []
             for metric in ("psnr", "vmaf_neg"):
                 deltas = noise_deltas(result.curves, anchor, clips, metric)
                 trial.set_user_attr(f"noise_{metric}_deltas", deltas)
-                guards.append(-min(v for rows in deltas.values() for v in rows.values()))
+                noise_constraints.append(-min(v for rows in deltas.values() for v in rows.values()))
+            trial.set_user_attr("noise_no_loss_constraint", noise_constraints)
+            trial.set_user_attr("noise_no_loss_passed", max(noise_constraints) <= 0)
+            if strict_noise_guard:
+                guards.extend(noise_constraints)
         trial.set_user_attr("constraint", guards)
         return mean(bd_p.values()), mean(bd_v.values()), result.p_instructions / base_instructions
 
@@ -564,13 +630,14 @@ def feasible_front(trials: list[optuna.trial.FrozenTrial]) -> list[optuna.trial.
         for other in feasible)]
 
 
-def print_front(study: optuna.Study) -> None:
+def print_front(study: optuna.Study, details: bool = False) -> None:
     if reason := study.user_attrs.get("retired_reason"):
         print(f"study {study.study_name} is retired: {reason}")
         return
     done = [t for t in study.trials if t.values is not None]
     feasible = feasible_front(study.trials)
-    noise_note = "; clean-noise no-loss guards" if study.user_attrs.get("noise_guard") else ""
+    noise_note = ("; clean-noise no-loss guards" if study.user_attrs.get("noise_guard") else
+                  "; noise measured/reported, not constrained" if study.user_attrs.get("noise_report") else "")
     print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
           f"(train proxy, BD vs default parameters; worst class within "
           f"+{MAX_CLASS_REGRESSION}% on both metrics{noise_note}):")
@@ -580,10 +647,20 @@ def print_front(study: optuna.Study) -> None:
         whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None else ""
         print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  VMAF-NEG {t.values[1]:+6.2f}%  "
               f"P-instr x{t.values[2]:.3f}{whole_gop}  {params}")
+        if "noise_no_loss_passed" in t.user_attrs:
+            status = "PASS" if t.user_attrs["noise_no_loss_passed"] else "FAIL"
+            minima = t.user_attrs["noise_no_loss_constraint"]
+            print(f"       strict noise no-loss {status}; worst PSNR {-minima[0]:+.6f} dB, "
+                  f"VMAF-NEG {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
+        if details:
+            for key in ("class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+                if key in t.user_attrs:
+                    print(f"       {key}: {json.dumps(t.user_attrs[key], sort_keys=True)}")
 
 
 def front(args: argparse.Namespace) -> None:
-    print_front(optuna.load_study(study_name=args.study, storage=storage_of(args.study)))
+    print_front(optuna.load_study(study_name=args.study, storage=storage_of(args.study)),
+                details=getattr(args, "details", False))
 
 
 def write_presets(args: argparse.Namespace) -> None:
@@ -602,6 +679,12 @@ def write_presets(args: argparse.Namespace) -> None:
                      zip(("PSNR-YUV BD", "VMAF-NEG BD", "instructions x"), trial.values,
                          ("%", "%", ""))) + ".",
                  "# Validate on VAL (nceval sweep --split val) before adopting."]
+        for key in ("constraint", "class_bd_psnr", "class_bd_vmaf_neg", "noise_psnr_deltas", "noise_vmaf_neg_deltas"):
+            if key in trial.user_attrs:
+                lines.append(f"# {key}: {json.dumps(trial.user_attrs[key], sort_keys=True)}")
+        if "noise_no_loss_passed" in trial.user_attrs:
+            lines.append(f"# Strict clean-noise no-loss passed: {trial.user_attrs['noise_no_loss_passed']}; "
+                         f"noise constrained in study: {bool(study.user_attrs.get('noise_guard'))}.")
         lines += [f"{k} = {v!r}" for k, v in sorted(trial.params.items())]
         path.write_text("\n".join(lines) + "\n")
         print(f"wrote {path}")
@@ -658,9 +741,13 @@ def main() -> None:
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--noise-guard", action="store_true",
                    help="include all TRAIN noise clips with clean-reference no-loss guards")
+    s.add_argument("--noise-report", action="store_true",
+                   help="measure all TRAIN clean-reference noise deltas without constraining them")
+    s.add_argument("--search-space", help="JSON domains for exactly --params: {low,high,log?} or {choices:[...]}")
     s.set_defaults(func=search)
     f = sub.add_parser("front")
     f.add_argument("--study", required=True)
+    f.add_argument("--details", action="store_true", help="show full class and clean-reference noise deltas")
     f.set_defaults(func=front)
     w = sub.add_parser("write-presets")
     w.add_argument("--codec", required=True)

@@ -51,7 +51,7 @@ class TuningGuards(unittest.TestCase):
         targets = [call.args[1] for call in interpolate.call_args_list]
         self.assertEqual(targets, [200 * 0.5 ** 0.75] * 2 + [400 * 0.5 ** 0.75] * 2)
 
-    def test_noise_loss_is_a_constraint_not_a_bd_objective(self):
+    def _check_noise_search(self, strict):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             binary = root / "nanocodec"
@@ -67,7 +67,8 @@ class TuningGuards(unittest.TestCase):
             candidate = base | {"noise": worse}
             study = tune.optuna.create_study(directions=["minimize"] * 3)
             args = argparse.Namespace(codec="av1", binary=str(binary), params="test.value",
-                                      study="noise-test", seed=1, trials=1, workers=1, noise_guard=True)
+                                      study="noise-test", seed=1, trials=1, workers=1,
+                                      noise_guard=strict, noise_report=True)
             with patch.object(tune, "TUNING_DIR", root), \
                  patch.object(tune, "specs_of", return_value={"test.value": (1, 0, 2)}), \
                  patch.object(tune, "proxy_clips", return_value=clips), \
@@ -81,8 +82,68 @@ class TuningGuards(unittest.TestCase):
             self.assertEqual(trial.state, tune.optuna.trial.TrialState.COMPLETE)
             self.assertAlmostEqual(trial.values[0], 0)
             self.assertAlmostEqual(trial.values[1], 0)
-            self.assertEqual(trial.user_attrs["constraint"], [-3, -3, 1, 2])
-            self.assertEqual(tune.feasible_front(study.trials), [])
+            self.assertEqual(trial.user_attrs["constraint"], [-3, -3, 1, 2] if strict else [-3, -3])
+            self.assertEqual(trial.user_attrs["noise_no_loss_constraint"], [1, 2])
+            self.assertFalse(trial.user_attrs["noise_no_loss_passed"])
+            self.assertIn("noise_psnr_deltas", trial.user_attrs)
+            self.assertIn("noise_vmaf_neg_deltas", trial.user_attrs)
+            self.assertEqual(tune.feasible_front(study.trials), [] if strict else [trial])
+
+    def test_noise_loss_is_a_constraint_not_a_bd_objective(self):
+        self._check_noise_search(True)
+
+    def test_noise_report_keeps_losses_visible_without_rejecting_pareto_trial(self):
+        self._check_noise_search(False)
+
+    def test_search_space_bounds_and_numeric_categories_are_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "space.json"
+            domains = {"lambda": {"low": 0.04, "high": 0.2, "log": True},
+                       "walk": {"choices": [0, 2]}}
+            path.write_text(json.dumps(domains))
+            space = tune.search_space_of(list(domains), {"lambda": (0.135, 0.01, 1),
+                                                         "walk": (0, 0, 2)}, str(path))
+            study = tune.optuna.create_study()
+            for _ in range(8):
+                trial = study.ask()
+                params = tune.suggest_parameters(trial, space)
+                self.assertIn(params["walk"], [0, 2])
+                self.assertTrue(0.04 <= params["lambda"] <= 0.2)
+                self.assertTrue(trial.distributions["lambda"].log)
+                self.assertEqual(trial.distributions["walk"].choices, (0, 2))
+                study.tell(trial, 0)
+
+    def test_search_space_rejects_invalid_or_incomplete_domains(self):
+        invalid = [{}, {"other": {"choices": [1]}}, {"x": {"choices": []}},
+                   {"x": {"choices": [1, 1]}}, {"x": {"choices": [3]}},
+                   {"x": {"choices": [True]}}, {"x": {"choices": [float("nan")]}},
+                   {"x": {"low": 1, "high": 0}}, {"x": {"low": 0, "high": 1, "log": True}},
+                   {"x": {"low": 0, "high": float("inf")}},
+                   {"x": {"low": 0, "high": 1, "extra": 2}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "space.json"
+            for domain in invalid:
+                with self.subTest(domain=domain):
+                    path.write_text(json.dumps(domain))
+                    with self.assertRaises(ValueError):
+                        tune.search_space_of(["x"], {"x": (1, 0, 2)}, str(path))
+
+    def test_exported_report_only_candidate_discloses_noise_losses(self):
+        trial = SimpleNamespace(values=[-1, -2, 0.95], params={"x": 1}, user_attrs={
+            "constraint": [-3, -3], "noise_no_loss_passed": False,
+            "class_bd_psnr": {"bodycam": -1},
+            "noise_psnr_deltas": {"noise": {"best": -0.01}}})
+        study = SimpleNamespace(trials=[trial], user_attrs={"noise_report": True, "noise_guard": False})
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(tune, "REPO_ROOT", Path(tmp)), \
+             patch.object(tune.optuna, "load_study", return_value=study):
+            tune.write_presets(argparse.Namespace(study="exploratory", trials="0:tradeoff", codec="av1"))
+            text = (Path(tmp) / "presets/candidates/av1-tradeoff.toml").read_text()
+            self.assertIn("Strict clean-noise no-loss passed: False", text)
+            self.assertIn("noise constrained in study: False", text)
+            self.assertIn('"best": -0.01', text)
+            self.assertIn("class_bd_psnr", text)
+            self.assertIn("Validate on VAL", text)
 
     def test_noise_metrics_receive_clean_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,6 +215,34 @@ class TuningGuards(unittest.TestCase):
                 self.assertEqual(evaluate.call_count, 1)
                 binary.write_bytes(b'build two')
                 with self.assertRaisesRegex(SystemExit, 'new --study'):
+                    tune.search(args)
+                self.assertEqual(evaluate.call_count, 1)
+
+    def test_search_space_or_noise_policy_change_requires_new_study(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "nanocodec"
+            binary.write_bytes(b"frozen encoder")
+            path = root / "space.json"
+            path.write_text(json.dumps({"x": {"choices": [0, 1]}}))
+            args = argparse.Namespace(codec="av1", binary=str(binary), params="x",
+                                      study="domain-test", seed=1, trials=0, workers=1,
+                                      noise_guard=False, noise_report=False, search_space=str(path))
+            study = MagicMock()
+            study.trials = []
+            with patch.object(tune, "TUNING_DIR", root), \
+                 patch.object(tune, "specs_of", return_value={"x": (0, 0, 2)}), \
+                 patch.object(tune, "proxy_clips", return_value=[]), \
+                 patch.object(tune, "evaluate", return_value=tune.Evaluation({}, 1, 1)) as evaluate, \
+                 patch.object(tune.optuna, "create_study", return_value=study), \
+                 patch.object(tune, "print_front"):
+                tune.search(args)
+                path.write_text(json.dumps({"x": {"choices": [0, 2]}}))
+                with self.assertRaisesRegex(SystemExit, "new --study"):
+                    tune.search(args)
+                path.write_text(json.dumps({"x": {"choices": [0, 1]}}))
+                args.noise_report = True
+                with self.assertRaisesRegex(SystemExit, "new --study"):
                     tune.search(args)
                 self.assertEqual(evaluate.call_count, 1)
 
