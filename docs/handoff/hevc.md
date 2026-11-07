@@ -342,4 +342,4 @@ Evidence under `work/overnight/cdef-agent/`:
 `hevc-fast-controls-native`. Direct VAL versus current Default: PSNR/V1 BD+2.6936%/+2.1726%;
 versus SVT M12 RTC:−4.2517%/−10.6940%. All comparisons reliable. Final audit
 checks70 stream hashes and certificates; .05 is adopted in Fast only.
-Browser module update is pending.
+Browser source4e06a4e is built and served;8 WASM/native/standard cases pass.

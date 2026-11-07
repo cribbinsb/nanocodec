@@ -12,6 +12,25 @@ Shared checkout is a clean mirror, updated with external `mirror.py`.
 Evidence/scripts below are relative to `/home/mark/nanocodec-data/work/overnight/`.
 Earlier checkpoints remain in git; this file describes current work.
 
+## Latest completed integration and active work
+
+Main3677c33 adopts both AV1Fast+.0094 probes and HEVCFast+.05 subpel gate
+after completed TRAIN/VAL (68/70 fresh held-out points). Updated Fast VAL
+versus SVT M12: AV1 PSNR+11.545%/V1−2.377% (airport remains a large loss);
+HEVC−4.252%/−10.694%. Full disclosures are in the codec handoffs.
+Five-class native150f/three-round nearby-rate CPU/SVT geometric means:
+AV1 1.1355×, HEVC1.1580×; all actual rates within10%, certified timed hashes.
+Browser4e06a4e built and served at8765;8 CPU-only WASM/native/own/two-standard
+CQP+CBR checks pass; HTTP assets match. Evidence `fast-presets-browser/`.
+
+Next work: cfl implements empirical quarter-stage refinement gate after a
+decision-neutral TRAIN oracle; motion investigates exact CDEF sampled-row
+search work reduction; cdef compares adopted AV1 TRAIN bodycam stream stats
+to SVT. Native is free after broad CPU and factorial timings; coordinate leases.
+Root's15point TRAIN gate factorial completed in~90s using3worker fixed-grid API.
+More aggressive gates save2.7–5.4% native CPU on two clips with V1 costs;
+keep experimental pending comparison with quarter-stage gate, not a promotion.
+
 ## Current continuation checkpoint
 
 Coordinator `2a1477d` promotes noise-aware chroma defaults−24/scale2 after

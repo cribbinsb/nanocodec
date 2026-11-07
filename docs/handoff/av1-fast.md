@@ -95,7 +95,7 @@ Excluding the previously identified flat homes390 curve, SVT means are
 Evidence `work/av1-post-demo-speed/recon-integer-fast-val/`:
 `summary.json`, `verification.json`, `completion.json`, `audit.py` and68 records.
 The opening section records the previous Fast baseline; this section supersedes
-its headline comparisons. Browser deployment is pending a combined preset build.
+its headline comparisons. Browser source4e06a4e is built/served with both new Fast presets;8 WASM/native/standard cases pass.
 
 ## Exact ARM kernel update
 
@@ -143,3 +143,11 @@ A broader5class nearby-rate native comparison of adopted Fast AV1/HEVC versus
 SVT M12 RTC is prepared by motion agent. Native91d385b CLI build is live;
 HEVC .05preset decision waits for all70 held-out points. Exact HEVC odd-row
 unroll and two-accumulator prototypes were rejected as negligible Fast gains.
+
+The aggressive gate factorial native pilot is complete: same91d385b binary,
+four Latin rounds,32 timed streams and8 certified warmups with fresh own decode.
+Seed.1 saves2.688%body/3.911%crowd CPU; probe.0376 saves1.091%/1.559%; joint
+saves3.325%/5.359%. All paired signs improve, but quality costs above remain.
+Probe-only is weaker than seed.1 on both tested clips. No promotion/full-curve
+expansion yet: compare the independent quarter-stage-gain candidate first.
+Evidence `fast-gates-factorial/native/{summary,results}.json`.
