@@ -1053,7 +1053,11 @@ releases Jetson to cfl for AV1prunedtransform. Not launched yet.
 Motion agent preparing minimal defaultscale2 change and relevant tests in its
 private worktree; promotion waits for currentnative speed confirmation.
 
-HEVC finalizer terminalsuccess automatically started AV1chroma24 job via
-session79660. Active scope `nanocodec-av1-chroma24-r2.scope`, queue.log under
-`work/av1-post-demo-speed/chroma24-r2/`; don't duplicate. Cfl ARMcompile/lint
-passed, native correctness/timing remains pending Jetson slot.
+HEVC finalizer automatically ran AV1chroma24 via session79660, now terminal
+success. Bodycam200CBR payload196.452→196.368kbps; PSNR-YUV+.30240dB,
+Y-.06657dB/U+1.48987/V+1.32877; fullframeV1+.26750points. All decoder/recon
+checks pass, no buffer overruns. This singlecondition does not justify default
+promotion. Evidence `work/av1-post-demo-speed/chroma24-r2/result.json`.
+Motion authorized samefixed-24 on remaining4natural R2cases after its HEVC
+unit/lint job, reusing all baseline encodes/PSNR; no scenechange duplication.
+Cfl ARMcompile/lint passed; native correctness/timing pending Jetson slot.
