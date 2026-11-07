@@ -59,7 +59,7 @@ shown beside the measured packet bitrate. Fixed quantizer remains selectable.
   actual rates195.02–197.50 kbps. All1620 decoded frames match encoder
   reconstruction and both reference decoders. Two AV1 cases (static and the
   scene-change sequence beginning with that static source) each report one startup
-  overrun:16,970.67 bits beyond the100,000-bit buffer. This remains an explicit
+  overrun:3,637.33 bits beyond the100,000-bit peak-drained buffer. This remains an explicit
   limitation, not a strict-buffer pass.
 - Browser UI checks pass: equal default targets, live target change without
   restart, requested keys, fixed/bitrate-mode switching, shutdown and mobile layout.
@@ -95,3 +95,14 @@ round2 certificates survived. Automated browser scripts now disable GPU and GPU
 compositing, but no browser tests were restarted during recovery. Only the local
 static server was restarted at the user's request. Evidence:
 `work/browser-demo/reboot-2026-11-07/`. Do not restart old handles/PIDs after reboot.
+
+### Saved-packet buffer audit
+
+`round2/physical-buffer-audit.json` independently replays every saved CSV packet
+against the configured400kbps peak drain and100,000-bit capacity. All18 cases
+match every reported occupancy and overrun counter. The two AV1 events are the
+same first source frame, at qindex163, with a16,288-byte packet. Their physical
+excess is3,637.33 bits (3.64% of capacity), not16,970.67 bits. The original
+`maximum_interval_excess_bits` report used the200kbps average-target drain;
+that is a separate average-rate envelope and must not be described as peak-buffer
+overflow. No streams or metrics were recomputed for this audit.
