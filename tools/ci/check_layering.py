@@ -30,6 +30,7 @@ LAYERS = {
     "nc-av1": 4,
     "nc-capi": 5,
     "nc-cli": 5,
+    "nc-web": 5,
     "nc-checkasm": 5,
 }
 

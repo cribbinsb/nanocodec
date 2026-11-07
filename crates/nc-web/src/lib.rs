@@ -1,0 +1,234 @@
+//! Browser bindings for independent nanocodec encoders and subset decoders.
+//! The UI transfers RGBA frames to workers; compressed bytes alone cross the
+//! encoder/decoder boundary. No reconstruction-buffer shortcut is used.
+
+#![forbid(unsafe_code)]
+
+mod pixels;
+
+use nc_common::Picture;
+use nc_encoder::{
+    Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
+};
+use wasm_bindgen::prelude::*;
+
+#[derive(Debug)]
+enum EncoderKind {
+    H264(Box<Encoder<nc_h264::H264Backend>>),
+    Hevc(Box<Encoder<nc_hevc::HevcBackend>>),
+    Av1(Box<Encoder<nc_av1::Av1Backend>>),
+}
+
+impl EncoderKind {
+    fn encode(&mut self, source: &Picture) -> EncodedFrame {
+        match self {
+            Self::H264(e) => e.encode(source),
+            Self::Hevc(e) => e.encode(source),
+            Self::Av1(e) => e.encode(source),
+        }
+    }
+}
+
+/// One browser encoder. A separate decoder instance consumes only its packets.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct BrowserEncoder {
+    inner: EncoderKind,
+    source: Picture,
+    key: bool,
+}
+
+fn js_error(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
+    let mut params = ParamOverrides::default();
+    if !fast {
+        return Ok(params);
+    }
+    let text = match codec {
+        Codec::H264 => include_str!("../../../presets/candidates/h264-joint-fast.toml"),
+        Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
+        Codec::Av1 => include_str!("../../../presets/candidates/av1-joint-fast.toml"),
+    };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once('=').ok_or("invalid embedded preset")?;
+        params.set(
+            name.trim(),
+            value.trim().parse::<f32>().map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(params)
+}
+
+#[wasm_bindgen]
+impl BrowserEncoder {
+    /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
+    /// # Errors
+    /// Rejects invalid codecs, configurations, or dimensions above1080p.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        codec: &str,
+        width: usize,
+        height: usize,
+        qp: u32,
+        fps: u32,
+        key_interval: u32,
+        fast: bool,
+    ) -> Result<Self, JsValue> {
+        if width > 1920 || height > 1080 || width < 64 || height < 64 {
+            return Err(js_error("Use dimensions between64x64 and1920x1080"));
+        }
+        if fps == 0 || fps > 60 || key_interval == 0 || key_interval > 600 {
+            return Err(js_error("Invalid frame rate or keyframe interval"));
+        }
+        let codec = match codec {
+            "h264" => Codec::H264,
+            "hevc" => Codec::Hevc,
+            "av1" => Codec::Av1,
+            _ => return Err(js_error("Unknown codec")),
+        };
+        let config = EncoderConfig {
+            codec,
+            width,
+            height,
+            frame_rate: FrameRate { num: fps, den: 1 },
+            quantizer: qp,
+            intra_period: key_interval,
+            block_log2: 4,
+            key_qp_offset: None,
+            params: preset(codec, fast).map_err(js_error)?,
+        };
+        let inner = match codec {
+            Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
+            Codec::Hevc => EncoderKind::Hevc(Box::new(Encoder::new(config).map_err(js_error)?)),
+            Codec::Av1 => EncoderKind::Av1(Box::new(Encoder::new(config).map_err(js_error)?)),
+        };
+        Ok(Self {
+            inner,
+            source: Picture::new(width, height, 64).map_err(js_error)?,
+            key: false,
+        })
+    }
+
+    /// Convert one RGBA frame and encode an independent access unit / AV1 temporal unit.
+    /// # Errors
+    /// Rejects input whose byte count differs from the configured dimensions.
+    pub fn encode(&mut self, rgba: &[u8]) -> Result<Vec<u8>, JsValue> {
+        if rgba.len() != self.source.width() * self.source.height() * 4 {
+            return Err(js_error(
+                "RGBA frame length does not match the configuration",
+            ));
+        }
+        pixels::from_rgba(rgba, &mut self.source);
+        let frame = self.inner.encode(&self.source);
+        self.key = frame.metadata.frame_type == FrameType::Key;
+        Ok(frame.data)
+    }
+
+    /// Whether the last encoded packet is a key frame.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn key(&self) -> bool {
+        self.key
+    }
+}
+
+#[derive(Debug)]
+enum DecoderKind {
+    H264(Box<nc_h264::Decoder>),
+    Hevc(Box<nc_hevc::Decoder>),
+    Av1(Box<nc_av1::Decoder>),
+}
+
+/// An independent subset decoder; no encoder instance or reconstruction is needed.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct BrowserDecoder {
+    inner: DecoderKind,
+    last: Option<Picture>,
+}
+
+#[wasm_bindgen]
+impl BrowserDecoder {
+    /// Create a decoder for per-frame Annex-B or raw AV1 OBU packets.
+    /// # Errors
+    /// Rejects codec names other than h264, hevc and av1.
+    #[wasm_bindgen(constructor)]
+    pub fn new(codec: &str) -> Result<Self, JsValue> {
+        let inner = match codec {
+            "h264" => DecoderKind::H264(Box::default()),
+            "hevc" => DecoderKind::Hevc(Box::default()),
+            "av1" => DecoderKind::Av1(Box::default()),
+            _ => return Err(js_error("Unknown codec")),
+        };
+        Ok(Self { inner, last: None })
+    }
+
+    /// Decode compressed bytes and return RGBA pixels for a browser canvas.
+    /// # Errors
+    /// Rejects oversized packets and malformed or unsupported codec syntax.
+    pub fn decode(&mut self, packet: &[u8]) -> Result<Vec<u8>, JsValue> {
+        if packet.len() > 16 * 1024 * 1024 {
+            return Err(js_error("Packet exceeds the16MiB browser limit"));
+        }
+        let picture = match &mut self.inner {
+            DecoderKind::H264(d) => d.decode(packet),
+            DecoderKind::Hevc(d) => d.decode(packet),
+            DecoderKind::Av1(d) => d.decode(packet),
+        }
+        .map_err(js_error)?;
+        let rgba = pixels::to_rgba(&picture);
+        self.last = Some(picture);
+        Ok(rgba)
+    }
+
+    /// Visible width of the latest decoded frame, or zero before the first frame.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> usize {
+        self.last.as_ref().map_or(0, Picture::width)
+    }
+
+    /// Visible height of the latest decoded frame, or zero before the first frame.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> usize {
+        self.last.as_ref().map_or(0, Picture::height)
+    }
+
+    /// The latest decoded I420 samples, suitable for independent conformance checks.
+    /// # Errors
+    /// Rejects calls made before a frame has been decoded.
+    pub fn decoded_i420(&self) -> Result<Vec<u8>, JsValue> {
+        let picture = self
+            .last
+            .as_ref()
+            .ok_or_else(|| js_error("No decoded frame"))?;
+        let mut bytes = Vec::with_capacity(picture.packed_frame_len());
+        nc_common::yuv::write_frame(&mut bytes, picture).map_err(js_error)?;
+        Ok(bytes)
+    }
+}
+
+#[wasm_bindgen]
+impl BrowserEncoder {
+    /// Per-frame PSNR-YUV against the actual decoder output, using6:1:1 weighting.
+    /// # Errors
+    /// Requires a decoded frame with the encoder's visible dimensions.
+    pub fn quality(&self, decoder: &BrowserDecoder) -> Result<f64, JsValue> {
+        let decoded = decoder
+            .last
+            .as_ref()
+            .ok_or_else(|| js_error("No decoded frame"))?;
+        if (self.source.width(), self.source.height()) != (decoded.width(), decoded.height()) {
+            return Err(js_error("Decoded frame dimensions differ from the source"));
+        }
+        Ok(pixels::psnr(&self.source, decoded))
+    }
+}

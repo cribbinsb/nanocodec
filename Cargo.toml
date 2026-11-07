@@ -12,6 +12,7 @@ members = [
     "crates/nc-h264",
     "crates/nc-hevc",
     "crates/nc-cli",
+    "crates/nc-web",
 ]
 
 [workspace.package]

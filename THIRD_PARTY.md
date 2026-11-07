@@ -174,3 +174,10 @@ The pinned source LICENSE.md states:
 > HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 > OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 > SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## wasm-bindgen — MIT OR Apache-2.0
+
+The `nc-web` browser binding crate uses wasm-bindgen0.2.105 and its generated
+JavaScript/WASM interoperability code. Source and license texts:
+https://github.com/wasm-bindgen/wasm-bindgen/tree/0.2.105
+The encoder and decoder algorithms remain in the nanocodec Rust crates.

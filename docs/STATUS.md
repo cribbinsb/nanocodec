@@ -6,6 +6,21 @@ AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`; the full list of
 next ideas is `docs/IDEAS.md`. Branch:
 `phase0-harness`.
 
+## Rust decoders and browser demo
+
+Independent Rust decoders now handle the syntax emitted by all three encoders,
+natively and in browser WASM. They parse compressed packets and maintain their
+own reference state, reusing normative reconstruction kernels. They are subset
+decoders, not general-purpose decoders for arbitrary external streams.
+
+The static browser demo supports webcam, local video and a built-in scene, with
+two independently configured codec/QP/preset/keyframe pipelines. It displays
+actual decoded pixels, bitrate, encode/decode wall time and PSNR, and downloads
+Annex-B or IVF streams. Native `nanocodec decode` reads those saved streams.
+Build and usage: `web/README.md`, `crates/nc-cli/README.md`. Validation and
+continuation details: `docs/handoff/browser-demo.md`. This completes the initial
+subset-decoder/browser integration milestone, not the encoder performance goals.
+
 ## Overnight continuation
 
 Broad quality evaluation is complete on28 independent sources, with four paired
@@ -255,7 +270,6 @@ historical results; the overnight log records the current continuation.
    - hierarchical-P and temporal layers;
    - LTR, intra refresh, the feedback API;
    - real-time rate control (CBR/VBV, cyclic refresh);
-   - subset decoders and browser WASM integration (WASI CLI builds are now validated);
    - the C API.
 
 ## Harness gotchas

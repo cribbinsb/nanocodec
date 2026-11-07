@@ -1,0 +1,56 @@
+# Browser demo and Rust subset decoders — 2026-11-07
+
+## Delivered
+
+All three codec crates expose `Decoder::new()` / `decode(packet) -> Picture`.
+Parsing, entropy state and references are independent of the encoder. Normative
+inverse transforms, prediction and filtering share existing tested kernels.
+Supported scope is the encoder's current 8-bit, single-slice/tile, forward-predicted
+syntax, including default and fast presets. Arbitrary external streams are not
+supported. Common bounded readers live in `nc-common::decode`.
+
+`nc-web` exports independent encoder/decoder WASM bindings, explicit BT.601
+RGBA/I420 conversion and PSNR. `web/` is a static two-worker comparison app:
+webcam/file/scene, independent codec/QP/preset/GOP, synchronized decoded views,
+original hold, metrics and downloads. One shared frame is in flight; each view
+retains at most 16 MiB of compressed packets. Stops terminate workers and camera
+tracks. Settings restart both codec chains. No external decoder or upload service
+is used. Build with `tools/web/build.sh`; full instructions in `web/README.md`.
+
+Native CLI `decode` streams bounded IVF/Annex-B input to I420. See
+`crates/nc-cli/README.md`. Codec syntax changes must update both encoder and
+decoder tests. Rebuild ignored `web/pkg` after Rust changes.
+
+## Validation
+
+- Workspace tests and strict all-target host lint pass.
+- Decoder agents validated native and WASM reconstruction, inter chains and
+  malformed inputs. H.264 includes frame-number wrap at 16/32; AV1 includes
+  mixed CDEF strengths and 300 previously certified natural frames; HEVC includes
+  all QPs, fast settings and real 720p TRAIN frames.
+- Browser WASM encoded and independently decoded five frames for each codec and
+  default/fast preset. All six resulting streams matched both standard reference
+  decoders exactly. Native CLI decoding of these streams also matches browser
+  I420 exactly.
+- Chromium checks cover live scene, simulated webcam, local WebM, codec QP
+  endpoints, fast presets, downloads, mobile overflow, rapid start/stop, live
+  changes, keyboard original hold, invalid inputs and capture shutdown. No page
+  errors. Container unit tests cover IVF timestamps and Annex-B preservation.
+- Browser timings include pixel conversion and are wall time. They are not
+  native CPU parity measurements. No new encoder performance claim is made.
+
+Evidence root: `/home/mark/nanocodec-data/work/browser-demo/` (workspace-tests.log,
+lint.log, wasm-lint.log, lifecycle.log, wasm-conformance/standard-gates.json and
+Playwright scripts). Agent details: overnight work root `cdef-agent/`,
+`h264-subset-decoder/`, `hevc-decoder-agent/`.
+
+## Running instance and continuation
+
+Local static server: http://localhost:8765, serving browser-demo worktree `web/`.
+Generated module uses wasm-bindgen 0.2.105, SIMD128 and an 8 MiB WASM stack.
+Source checkout: `/home/mark/nanocodec-data/worktrees/browser-demo`.
+
+Remaining encoder parity work is tracked in `overnight.md`; do not treat this
+milestone as parity. Full arbitrary-stream support, sustained decoder fuzzing,
+and optional WebCodecs comparison are separate future work. The live demo uses
+fixed quantizers; target-bitrate rate control remains future encoder work.
