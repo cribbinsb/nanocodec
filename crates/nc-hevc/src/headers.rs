@@ -64,6 +64,8 @@ pub struct StreamInfo {
     pub level_idc: u32,
     /// Initial QP signalled in the PPS (`init_qp_minus26 + 26`).
     pub init_qp: i32,
+    /// Largest luma transform side, log2 (16 or32 samples).
+    pub max_transform_log2: u8,
     /// `pps_cb_qp_offset` and `pps_cr_qp_offset`.
     pub chroma_qp_offset: i32,
     /// `pps_beta_offset_div2` and `pps_tc_offset_div2`.
@@ -137,7 +139,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(LOG2_MIN_CB - 3); // log2_min_luma_coding_block_size_minus3
     w.put_ue(LOG2_CTB - LOG2_MIN_CB); // log2_diff_max_min_luma_coding_block_size
     w.put_ue(LOG2_MIN_TB - 2); // log2_min_luma_transform_block_size_minus2
-    w.put_ue(LOG2_MAX_TB - LOG2_MIN_TB); // log2_diff_max_min_luma_transform_block_size
+    w.put_ue(u32::from(info.max_transform_log2) - LOG2_MIN_TB); // log2_diff_max_min_luma_transform_block_size
     w.put_ue(0); // max_transform_hierarchy_depth_inter
     w.put_ue(0); // max_transform_hierarchy_depth_intra
     w.put_bit(false); // scaling_list_enabled_flag

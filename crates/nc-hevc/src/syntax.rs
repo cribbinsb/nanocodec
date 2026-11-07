@@ -16,7 +16,7 @@ use nc_encoder::{Block, Mv};
 use crate::cabac::CabacWriter;
 use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Grid;
-use crate::headers::{LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, SIGN_DATA_HIDING};
+use crate::headers::{LOG2_CTB, LOG2_MIN_CB, SIGN_DATA_HIDING};
 use crate::mvpred::MAX_MERGE_CANDIDATES;
 use crate::predict::ModeCode;
 use crate::residual::write_residual;
@@ -106,27 +106,61 @@ pub enum CuKind {
     },
 }
 
-/// Most transform units in a CU: a 64x64 CU holds four 32x32 units.
-pub const MAX_TUS: usize = 4;
+/// Most units: a64x64 CU holds sixteen16x16 transforms.
+pub const MAX_TUS: usize = 16;
+/// Default TU32 needs at most four inline entries per CU.
+const INLINE_TUS: usize = 4;
 
-/// The transform units of one CU, in coding order (no heap allocation).
-#[derive(Debug, Clone, Copy, Default)]
+/// Keep the default record footprint small. Only the optional16x16 maximum
+/// with a64x64 CU spills to one contiguous allocation.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+enum TuStorage {
+    Inline([TransformUnit; INLINE_TUS]),
+    Overflow(Box<[TransformUnit; MAX_TUS]>),
+}
+
+/// The transform units of one CU in coding order. Default TU32 stays inline.
+#[derive(Debug)]
 pub struct TransformUnits {
-    units: [TransformUnit; MAX_TUS],
+    storage: TuStorage,
     len: usize,
 }
 
+impl Default for TransformUnits {
+    fn default() -> Self {
+        Self {
+            storage: TuStorage::Inline([TransformUnit::default(); INLINE_TUS]),
+            len: 0,
+        }
+    }
+}
+
 impl TransformUnits {
-    /// Append a unit.
+    /// Append a unit, spilling once only when a fifth unit is needed.
     pub fn push(&mut self, tu: TransformUnit) {
-        self.units[self.len] = tu;
+        assert!(self.len < MAX_TUS, "too many transform units in one CU");
+        if self.len == INLINE_TUS
+            && let TuStorage::Inline(inline) = &self.storage
+        {
+            let mut units = Box::new([TransformUnit::default(); MAX_TUS]);
+            units[..INLINE_TUS].copy_from_slice(inline);
+            self.storage = TuStorage::Overflow(units);
+        }
+        match &mut self.storage {
+            TuStorage::Inline(units) => units[self.len] = tu,
+            TuStorage::Overflow(units) => units[self.len] = tu,
+        }
         self.len += 1;
     }
 
-    /// The units.
+    /// The units, contiguous for both storage forms.
     #[must_use]
     pub fn as_slice(&self) -> &[TransformUnit] {
-        &self.units[..self.len]
+        match &self.storage {
+            TuStorage::Inline(units) => &units[..self.len],
+            TuStorage::Overflow(units) => &units[..self.len],
+        }
     }
 }
 
@@ -319,9 +353,8 @@ fn write_cu(
     }
 }
 
-/// `transform_tree()` (§7.3.8.8) of a CU whose transform units are `tus`:
-/// one unit at depth 0, or four 32x32 units at depth 1 for a 64x64 CU (the
-/// split is implied by the 32x32 maximum).
+/// `transform_tree()` (§7.3.8.8). All splits are implied by the stream's
+/// maximum transform size: depth0,64→32,32→16, or64→32→16.
 fn write_transform_tree(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
@@ -330,35 +363,43 @@ fn write_transform_tree(
     tus: &[TransformUnit],
     intra: bool,
 ) {
+    debug_assert!(!tus.is_empty());
+    debug_assert_eq!(tus.len(), 1 << (2 * (block.log2_size - tus[0].log2)));
+    write_transform_node(w, ctx, tables, tus, intra, 0, (true, true));
+}
+
+/// Chroma flags aggregate each subtree and gate its children's flags.
+/// Leaf luma flags use ctxInc1 only at depth0; deeper leaves use ctxInc0.
+fn write_transform_node(
+    w: &mut CabacWriter,
+    ctx: &mut Contexts,
+    tables: &Tables<'_>,
+    tus: &[TransformUnit],
+    intra: bool,
+    depth: usize,
+    parent_chroma: (bool, bool),
+) {
+    let cb = tus.iter().any(|tu| tu.cb.coded);
+    let cr = tus.iter().any(|tu| tu.cr.coded);
+    if depth == 0 || parent_chroma.0 {
+        w.encode_bin(&mut ctx.cbf_chroma[depth], cb);
+    }
+    if depth == 0 || parent_chroma.1 {
+        w.encode_bin(&mut ctx.cbf_chroma[depth], cr);
+    }
     if let [tu] = tus {
-        // Depth 0; chroma flags are present as log2TrafoSize > 2.
-        w.encode_bin(&mut ctx.cbf_chroma[0], tu.cb.coded);
-        w.encode_bin(&mut ctx.cbf_chroma[0], tu.cr.coded);
-        // cbf_luma is inferred 1 for an inter unit without chroma
-        // (rqt_root_cbf says something is coded).
-        if intra || tu.cb.coded || tu.cr.coded {
-            w.encode_bin(&mut ctx.cbf_luma[1], tu.luma.coded);
+        // Root inter luma is inferred1 when chroma is absent; a split
+        // leaf always signals its luma flag (§7.3.8.10).
+        if intra || depth != 0 || cb || cr {
+            w.encode_bin(&mut ctx.cbf_luma[usize::from(depth == 0)], tu.luma.coded);
         } else {
             debug_assert!(tu.luma.coded);
         }
         write_tu_residuals(w, ctx, tables, tu);
-        return;
-    }
-    debug_assert_eq!(block.log2_size, LOG2_MAX_TB as u8 + 1);
-    let cb = tus.iter().any(|t| t.cb.coded);
-    let cr = tus.iter().any(|t| t.cr.coded);
-    w.encode_bin(&mut ctx.cbf_chroma[0], cb);
-    w.encode_bin(&mut ctx.cbf_chroma[0], cr);
-    for tu in tus {
-        if cb {
-            w.encode_bin(&mut ctx.cbf_chroma[1], tu.cb.coded);
+    } else {
+        for child in tus.chunks_exact(tus.len() / 4) {
+            write_transform_node(w, ctx, tables, child, intra, depth + 1, (cb, cr));
         }
-        if cr {
-            w.encode_bin(&mut ctx.cbf_chroma[1], tu.cr.coded);
-        }
-        // At trafoDepth 1, cbf_luma is always present (ctxInc 0).
-        w.encode_bin(&mut ctx.cbf_luma[0], tu.luma.coded);
-        write_tu_residuals(w, ctx, tables, tu);
     }
 }
 
@@ -431,4 +472,51 @@ fn write_exp_golomb(w: &mut CabacWriter, mut value: u32, mut k: u32) {
     }
     w.encode_bypass(0, 1);
     w.encode_bypass(value, k);
+}
+
+#[cfg(test)]
+mod transform_storage_tests {
+    use super::{INLINE_TUS, MAX_TUS, TransformUnit, TransformUnits, TuStorage};
+
+    #[test]
+    fn default_capacity_stays_inline_and_overflow_is_contiguous() {
+        let mut units = TransformUnits::default();
+        for i in 0..INLINE_TUS {
+            units.push(TransformUnit {
+                x: i,
+                ..TransformUnit::default()
+            });
+        }
+        assert!(matches!(&units.storage, TuStorage::Inline(_)));
+        units.push(TransformUnit {
+            x: INLINE_TUS,
+            ..TransformUnit::default()
+        });
+        assert!(matches!(&units.storage, TuStorage::Overflow(_)));
+        let allocation = units.as_slice().as_ptr();
+        for i in INLINE_TUS + 1..MAX_TUS {
+            units.push(TransformUnit {
+                x: i,
+                ..TransformUnit::default()
+            });
+            assert_eq!(units.as_slice().as_ptr(), allocation);
+        }
+        assert_eq!(units.as_slice().len(), MAX_TUS);
+        assert!(units.as_slice().iter().enumerate().all(|(i, tu)| tu.x == i));
+        // Adding TU16 support must not inline sixteen entries into every CU.
+        assert!(
+            std::mem::size_of::<TransformUnits>()
+                <= INLINE_TUS * std::mem::size_of::<TransformUnit>()
+                    + 3 * std::mem::size_of::<usize>()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "too many transform units")]
+    fn overflow_is_bounded() {
+        let mut units = TransformUnits::default();
+        for _ in 0..=MAX_TUS {
+            units.push(TransformUnit::default());
+        }
+    }
 }

@@ -225,6 +225,8 @@ nc_encoder::param_group! {
     /// HEVC backend heuristics: quantiser dead zones, chroma QP and the
     /// in-loop filters' strength (perceptual vs PSNR trade-offs).
     pub struct HevcParams ("hevc") {
+        max_transform_log2: LOG2_MAX_TB as f32, [4.0, LOG2_MAX_TB as f32],
+            "largest luma transform log2:4 uses16x16,5 uses32x32; smaller trades compression for transform speed",
         chroma_qp_offset: 0.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
@@ -276,6 +278,7 @@ impl CodecBackend for HevcBackend {
             height: config.height,
             level_idc: level_idc(config.width, config.height, fps),
             init_qp: qp,
+            max_transform_log2: params.max_transform_log2.round() as u8,
             chroma_qp_offset: params.chroma_qp_offset.round() as i32,
             deblock_offsets_div2: (
                 params.deblock_beta_offset.round() as i32,
@@ -590,7 +593,7 @@ impl HevcBackend {
         recon: &Picture,
         mpm: [u8; 3],
     ) -> u8 {
-        let log2 = block.log2_size.min(LOG2_MAX_TB as u8);
+        let log2 = block.log2_size.min(self.info.max_transform_log2);
         let n = 1usize << log2;
         let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
         let size = BlockSize::new(n, n).expect("intra blocks are 8..32");
@@ -649,7 +652,7 @@ impl HevcBackend {
         let mpm = self.most_probable_modes(block.x, block.y);
         let mode = self.choose_intra_mode(block, source, recon, mpm);
         let mut tus = TransformUnits::default();
-        for &(x, y, log2) in transform_units(block).as_slice() {
+        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
             let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
                 let (px, py, n) = plane_rect(plane, x, y, log2);
                 let luma = plane == PlaneIndex::Y;
@@ -702,7 +705,7 @@ impl HevcBackend {
             .unwrap_or_else(|| self.predictors(block));
         predict_cu(&self.dsp, block, mv, reference, &mut self.inter_pred);
         let mut tus = TransformUnits::default();
-        for &(x, y, log2) in transform_units(block).as_slice() {
+        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
             let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
                 let (px, py, size) = plane_rect(plane, x, y, log2);
                 // The transform unit's part of the CU prediction.
@@ -901,15 +904,18 @@ impl HevcBackend {
 
 /// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
 /// (z) order.
-fn transform_units(block: &Block) -> TuPositions {
-    let mut out = TuPositions::default();
-    if block.log2_size <= LOG2_MAX_TB as u8 {
-        out.push((block.x, block.y, block.log2_size));
-    } else {
-        for q in block.quadrants() {
-            out.push((q.x, q.y, q.log2_size));
+fn transform_units(block: &Block, max_log2: u8) -> TuPositions {
+    fn append(block: &Block, max_log2: u8, out: &mut TuPositions) {
+        if block.log2_size <= max_log2 {
+            out.push((block.x, block.y, block.log2_size));
+        } else {
+            for child in block.quadrants() {
+                append(&child, max_log2, out);
+            }
         }
     }
+    let mut out = TuPositions::default();
+    append(block, max_log2, &mut out);
     out
 }
 
@@ -1024,6 +1030,89 @@ mod frame_quantization_tests {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod transform_unit_tests {
+    use super::transform_units;
+    use nc_encoder::Block;
+
+    #[test]
+    fn transform_tiles_follow_morton_order_and_cover_each_cu() {
+        for max_log2 in [4, 5] {
+            for log2_size in 3..=6 {
+                let block = Block {
+                    x: 8,
+                    y: 24,
+                    log2_size,
+                };
+                let positions = transform_units(&block, max_log2);
+                let leaf_log2 = log2_size.min(max_log2);
+                let depth = log2_size - leaf_log2;
+                assert_eq!(positions.as_slice().len(), 1 << (2 * depth));
+                for (i, &(x, y, log2)) in positions.as_slice().iter().enumerate() {
+                    let (mut tx, mut ty) = (0, 0);
+                    for bit in 0..depth {
+                        tx |= ((i >> (2 * bit)) & 1) << bit;
+                        ty |= ((i >> (2 * bit + 1)) & 1) << bit;
+                    }
+                    assert_eq!(
+                        (x, y, log2),
+                        (
+                            block.x + (tx << leaf_log2),
+                            block.y + (ty << leaf_log2),
+                            leaf_log2
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn forced_cu_boundary_splits_keep_every_transform_inside_picture() {
+        fn visit(block: Block, width: usize, height: usize, cap: u8, coverage: &mut [u8]) {
+            if block.x >= width || block.y >= height {
+                return;
+            }
+            if !block.is_inside(width, height) {
+                assert!(block.log2_size > 3);
+                for child in block.quadrants() {
+                    visit(child, width, height, cap, coverage);
+                }
+                return;
+            }
+            for &(x, y, log2) in transform_units(&block, cap).as_slice() {
+                let n = 1usize << log2;
+                assert!(x + n <= width && y + n <= height);
+                for row in y..y + n {
+                    for pixel in &mut coverage[row * width + x..row * width + x + n] {
+                        *pixel += 1;
+                    }
+                }
+            }
+        }
+        for (width, height) in [(8, 8), (64, 64), (72, 72), (136, 80), (120, 104)] {
+            for cap in [4, 5] {
+                let mut coverage = vec![0; width * height];
+                for y in (0..height).step_by(64) {
+                    for x in (0..width).step_by(64) {
+                        visit(
+                            Block { x, y, log2_size: 6 },
+                            width,
+                            height,
+                            cap,
+                            &mut coverage,
+                        );
+                    }
+                }
+                assert!(
+                    coverage.iter().all(|&count| count == 1),
+                    "{width}x{height}, cap{cap}"
+                );
             }
         }
     }
