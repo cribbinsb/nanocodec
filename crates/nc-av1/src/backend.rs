@@ -169,7 +169,11 @@ nc_encoder::param_group! {
         cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
             "noise sigma at which local CDEF searches every frame despite its period; 0 disables adaptation",
         cdef_local_strong_luma: 0.0, [0.0, 1.0],
-            "local CDEF high-variance low-noise P-frame search: 1 tests off/15 at the configured cadence, retaining QP-model UV",
+            "local CDEF high-variance low-noise P-frame search: 1 tests off/the configured primary at its cadence, retaining QP-model UV",
+        cdef_local_strong_primary: 15.0, [0.0, 15.0],
+            "primary strength for strong local CDEF trials: lower uses a gentler luma candidate; rounded to an integer",
+        cdef_local_strong_variance_min: 350.0, [0.0, 16384.0],
+            "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
         keyframe_intra_modes: 0.0, [0.0, 2.0],
@@ -557,8 +561,13 @@ impl CodecBackend for Av1Backend {
             let strong = strong_enabled
                 && self.kind == FrameKind::Inter
                 && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
-                && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) >= 350;
-            let candidate = if strong { (15, 0) } else { luma_model };
+                && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) as f32
+                    >= self.params.cdef_local_strong_variance_min;
+            let candidate = if strong {
+                (self.params.cdef_local_strong_primary.round() as u8, 0)
+            } else {
+                luma_model
+            };
             (params.y_pri, params.y_sec) = candidate;
             let must_search = self.cdef_search_this_frame
                 || (strong_enabled && !strong)
