@@ -173,9 +173,13 @@ on non-leaf frames.
 - **The PD0 classifier is not used in rtc** (`use_pd0_classifier = !rtc`).
 - Block cost (`product_coding_loop.c: compute_lpd0_cost_inter`,
   `compute_lpd0_cost_from_variance`):
-  - For up to 3 ME candidates: compute
+  - For up to 3 ME reference candidates: compute
     `variance(src, fullpel_ME_pred on the RECON reference)` with
     `svt_aom_mefn_ptr[bs].vf`.
+    This cap is over reference/direction entries, not three alternative MVs
+    for one reference (`product_coding_loop.c:8261–8328`, pinned commit above).
+    Each block/reference indexes one stored ME vector; active M12 RTC uses
+    one L0 reference and no L1, so the generic cap does not add three vectors.
   - `cost = RDCOST(λ_full, rate(PARTITION_NONE), min(var/area, λ>>10)·area)`.
     The per-pixel distortion is capped at λ/1024, a "noise floor" cap.
 - Split decision (`test_split_partition_pd0`):
