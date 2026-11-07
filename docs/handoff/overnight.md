@@ -962,3 +962,27 @@ Earlier exact-policy native150f two-pair screen in
 body and4.03–4.07%crowd CPU savings. Those are older-build measurements, not a
 new timing claim. Next: fixedcandidate heldout12VAL using cachedbaselines, then
 confirm currentnativegain asneeded. No default/preset change yet.
+
+### Held-out validation and browser controls (Nov7, 19:35 UTC)
+
+Fixed HEVC trial2 held-out validation is live in
+`hevc-packed-prezero-agent/trial2-val`, systemd user scope
+`nanocodec-hevc-trial2-val.scope`, controller PID48340/session52639.
+At this checkpoint3/12curves were complete; no final quality claim yet.
+An exclusive-lock finalizer (PID54397/session22735, `finalize.py`) waits for
+that existing scope to end, requires the success marker and all70points, then
+runs retained-stream own-decoder checks under1CPU/4GiB/no-swap before generating
+`summary.json`. See `finalize.log`, `own-decoder.log`, and `report.log`.
+Do not launch duplicate checks while this finalizer is live.
+
+Browser pause/resume and30second keyframe interval are integrated asddfa18c
+(browser branch8285998). Pause retains references/RC/downloads, freezes file
+playback and scene time, and lets one in-flight frame settle. Scheduling/time
+accounting checks and existing Node tests pass; live server serves new JS.
+No GPU/browser automation was launched after the reboot.
+
+Next AV1 investigation: motion_quality agent is preparing a bounded bodycam
+CBR chroma-offset discrimination, not yet launched. Historical round6 already
+rejected delta-16 for a VMAF-NEG loss despite PSNR-YUV improvement (av1.md).
+Any new CBR/V1 check must explicitly examine luma/perceptual cost; a chroma-only
+PSNR gain is not sufficient evidence of a codec improvement.
