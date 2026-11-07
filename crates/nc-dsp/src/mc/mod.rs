@@ -127,6 +127,7 @@ pub(crate) fn av1_filter(length: usize, frac: usize) -> &'static [i16; TAPS] {
 }
 
 /// `filter` with every tap halved (all regular taps are even).
+#[cfg(target_arch = "aarch64")]
 pub(crate) fn halved(filter: &[i16; TAPS]) -> [i16; TAPS] {
     filter.map(|t| t / 2)
 }
@@ -233,6 +234,19 @@ impl McFns {
             Filter::HevcChroma => &self.hevc_chroma,
             Filter::H264Luma => &self.h264_luma,
             Filter::H264Chroma => &self.h264_chroma,
+        }
+    }
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+    #[test]
+    fn av1_regular_outer_taps_are_zero_for_every_phase() {
+        for table in [&REGULAR_8, &REGULAR_4] {
+            for taps in table {
+                assert_eq!((taps[0], taps[TAPS - 1]), (0, 0));
+            }
         }
     }
 }

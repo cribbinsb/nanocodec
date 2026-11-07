@@ -231,22 +231,40 @@ unsafe fn predict<const W: usize, const AV1: bool>(
         }
         return;
     }
-    let vertical = if AV1 {
-        halved(av1_filter(h, fy))
+    if AV1 {
+        let original = halved(av1_filter(h, fy));
+        let vertical: [i16; 6] = core::array::from_fn(|i| original[i + 1]);
+        // SAFETY: AV1 outer vertical taps are zero; row1 is the first used
+        // row. Horizontal dot products retain their original 8-byte grouping.
+        unsafe { vertical_2d::<W, true, 6>(&src[ss..], ss, dst, ds, h, filter, &vertical) };
     } else {
-        HEVC_LUMA[fy]
-    };
+        // SAFETY: HEVC uses its complete unchanged eight-tap vertical filter.
+        unsafe { vertical_2d::<W, false, 8>(src, ss, dst, ds, h, filter, &HEVC_LUMA[fy]) };
+    }
+}
+
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn vertical_2d<const W: usize, const AV1: bool, const N: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    filter: DotFilter,
+    vertical: &[i16; N],
+) {
+    let step = if W == 4 { 4 } else { 8 };
     for x in (0..W).step_by(step) {
-        let mut window = [vdupq_n_s16(0); 8];
-        for (t, row) in window.iter_mut().enumerate().take(7) {
+        let mut window = [vdupq_n_s16(0); N];
+        for (t, row) in window.iter_mut().enumerate().take(N - 1) {
             // SAFETY: the prologue is inside the validated source window.
             *row = unsafe { filter.row::<W, AV1>(&src[t * ss + x..]) };
         }
         for y in 0..h {
-            // SAFETY: row y+7 is the final required filter row, including h-1.
-            window[7] = unsafe { filter.row::<W, AV1>(&src[(y + 7) * ss + x..]) };
+            // SAFETY: the trimmed/full window contains the final filter row.
+            window[N - 1] = unsafe { filter.row::<W, AV1>(&src[(y + N - 1) * ss + x..]) };
             let (mut lo, mut hi) = (vdupq_n_s32(0), vdupq_n_s32(0));
-            for (&row, &tap) in window.iter().zip(&vertical) {
+            for (&row, &tap) in window.iter().zip(vertical) {
                 lo = vmlal_n_s16(lo, vget_low_s16(row), tap);
                 if W != 4 {
                     hi = vmlal_n_s16(hi, vget_high_s16(row), tap);

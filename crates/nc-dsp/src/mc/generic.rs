@@ -14,7 +14,7 @@
 
 #![allow(clippy::inline_always)]
 
-use super::{TAP_CENTRE, TAPS, av1_filter, halved};
+use super::{TAP_CENTRE, av1_filter};
 use crate::simd::I16Lanes;
 
 /// AV1 prediction of a `w`x`h` block from its window (module contract).
@@ -33,8 +33,10 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
     frac_x: usize,
     frac_y: usize,
 ) {
-    let fx = halved(av1_filter(w, frac_x));
-    let fy = halved(av1_filter(h, frac_y));
+    // Regular AV1 tables have identically zero outer taps. Preserve the
+    // original window origin, but never load/multiply those zero samples.
+    let fx: [i16; 6] = core::array::from_fn(|i| av1_filter(w, frac_x)[i + 1] / 2);
+    let fy: [i16; 6] = core::array::from_fn(|i| av1_filter(h, frac_y)[i + 1] / 2);
     match (frac_x, frac_y) {
         (0, 0) => {
             for r in 0..h {
@@ -44,7 +46,7 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
         }
         (_, 0) => {
             for r in 0..h {
-                let row = &src[(r + TAP_CENTRE) * src_stride..];
+                let row = &src[(r + TAP_CENTRE) * src_stride + 1..];
                 for c0 in (0..w).step_by(V::LANES) {
                     let sum = filter_row::<V>(row, c0, &fx);
                     let first = sum.add(V::splat(2)).sra(2);
@@ -60,7 +62,7 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
                 for c0 in (0..w).step_by(V::LANES) {
                     let mut sum = V::splat(0);
                     for (t, &tap) in fy.iter().enumerate() {
-                        let s = V::load_u8(&src[(r + t) * src_stride + c0 + TAP_CENTRE..]);
+                        let s = V::load_u8(&src[(r + t + 1) * src_stride + c0 + TAP_CENTRE..]);
                         sum = sum.add(s.mul(V::splat(tap)));
                     }
                     sum.add(V::splat(32))
@@ -69,8 +71,8 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
                 }
             }
         }
-        _ => separable_2d::<V, TAPS>(
-            src,
+        _ => separable_2d::<V, 6>(
+            &src[src_stride + 1..],
             src_stride,
             dst,
             dst_stride,
