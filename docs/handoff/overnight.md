@@ -196,13 +196,16 @@ Keep explicit tradeoffs; do not claim full validation.
   `cdef-specialize-native/timing.json`: bodycam +0.194% CPU, crowd -1.324%.
   All preflight/timed hashes agree. Keep private pending prioritization against
   the larger cache improvement and code-size cost; no default speed claim.
-  Native machine released to motion agent for cache timing.
+  Native machine now belongs to HEVC DC-only controller1147792,
+  `/home/mark/nanocodec-data/work/hevc-dc-native-agent/controller.py`, source
+  404901b versus80976c3; joint HEVC settings first, defaults only if worthwhile.
 - Motion cache865aace integrated as80f7103. Four60frame real cases (default
   and joint-fast on body/crowd) have identical stream/reconstruction hashes;
   all fractional winners hit. Joint GOP300 host instructions -4.997%/-2.538%,
   defaults -4.431%/-1.868%. Native joint-fast five pairs: body14.2431→13.6002ms
   (-4.514%), crowd18.3460→18.1931ms (-0.834%); every decoder/recon/hash gate
-  passes. Defaults are still timing under motion controller1146397.
+  passes. Defaults also completed: body18.4507→17.6705ms (-4.228%),
+  crowd21.7075→21.6796ms (-0.129%, tiny); controller1146397 finished.
   `motion-agent/prediction-cache/native/joint-fast-timing.json`.
   Root integrated workspace tests, host/ARM/WASM strict lint and18synthetic
   decoder/recon gates plus frozen stream hashes pass; `cache-integration-summary.json`.
@@ -213,6 +216,24 @@ Keep explicit tradeoffs; do not claim full validation.
   decision-lambda controls, retaining keyframe defaults and disabling walk/seed.
   Seven TRAIN clips, existing default/proxy curves reused; legacy-v0 evidence
   motivates the test but supplies no new V1 claim.
+
+- Root optional chroma-energy guard a7216da is private in
+  `overnight-av1-uv-energy`. It bounds per-plane UV prediction SSE by UV area
+  times squared chroma AC sample step times a tunable scale. Zero keeps legacy
+  unrestricted bypass; positive caps retain energetic residuals without
+  repeating prediction. Full SSE catches uniform colour shifts; variance would
+  not.47 tests, strict host/ARM/WASM lint and30 synthetic decoder/recon gates
+  pass, including guard-off exact parity. No quality/cost claim yet.
+  `av1-uv-energy/selection.json` freezes .25/1/4 on seven TRAIN clips with
+  joint (no preTX70) settings. Session72580 waits for exact root VAL PID2918580
+  and its completion marker, then runs21new curves with2workers, reusing14
+  default/joint curves after two real150frame parity checks. No extra heavy job
+  runs alongside root VAL. Binary is frozen under `av1-uv-energy/bin/`.
+- Root joint HEVC reporter is prepared at `hevc-selector-sao-val/report-only.py`;
+  `after-measurements.py` waits for both root and HEVC-agent completion markers
+  before comparing against the reused baseline and SVT. A metadata addendum
+  clarifies copied scheduling fields: actual root run uses2workers/core0,2,3,4,
+  candidate-only, combined selector+SAO settings; frozen params never changed.
 
 ## Measurement incidents retained
 
