@@ -42,8 +42,13 @@ Earlier checkpoint history is available in git; this file records current state.
   streams, threshold boundary tests/ARM lint/checkasm pass. Evidence:
   `native-av1-quant-zero-timing.json`. Do not add to sparse-kernel gains;
   combined all-codec v7 timing and feature gates are running in `native-v7-run.log`.
-  v7 privateba76c25 also validates optional MDS3 shaving/chroma thresholds;
-  these controls are not integrated until its default/endpoint gates complete.
+  Optional MDS3 shaving/chroma thresholds are now integrated as f6aac7b:
+  full ARM workspace tests/lint/checkasm,36 combined feature cases matching
+  saved host outputs,12 threshold endpoint and6 named-preset gates pass.
+  Defaults8/5 preserve streams. Evidence: `native-v7-controls.json` and
+  `cdef-agent/arm-cdef-parity-v7.json` (stale source banner corrected with raw retained).
+  HEVC TU16 prototype is queued separately after v7, with forced64CU/partial-CTU
+  standard decoder gates before timing (`native-tu16-run.log`).
 - H264 joint first4 COMPLETE: luma1.25 saves2.36% GOP instructions with
   natural PSNR/VMAF BD +0.040%/-0.062%, class guards pass; worst noise
   -0.0083dB/-0.1741VMAF. Both1.5/2.0 save5.25%/8.58% but PSNR BD
