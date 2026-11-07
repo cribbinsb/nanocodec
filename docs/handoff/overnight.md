@@ -755,3 +755,33 @@ classes nowauthorizedwithcacheduniform70baselines; noisevalidation ifuseful.
 Native20source+3staticprofilescompleteandreleased; summary/profilesunder
 hevc-packed-prezero-agent/{broad-midrate,static-profile}/. Allnativebroad results
 areone-round provisional frozen081, NOTnewhevc-fast ormatchedquality.
+
+### Fractional search selection and static gate review
+
+The sole natural-only search PID3326747 was verified live; read-only snapshot
+now has 12 COMPLETE / 2 RUNNING, no failures. Coordinator implemented the frozen
+selection policy in external `hevc-packed-prezero-agent/fractional-natural-search/
+select-shortlist.py`. It reads one SQLite transaction without modifying the
+study, validates the five cached QP grids, finite curves and GOP300 cost, and
+implements guarded Pareto quality/fastest/knee, deterministic ties/diversity,
+control comparison and separate fastest nondominated outside-guard reporting.
+`--final` refuses a nonterminal 24-trial study. Logic checks cover duplicates,
+domination, role selection, zero ranges and live-final refusal. The provisional
+snapshot selects trials 2/1/8 plus control0; this is NOT final selection and must
+not trigger finalist measurements yet. Trial9's scale3.1537 costs +6.252% PSNR
+BD for only -7.706% instructions, versus guarded trial1's -8.695% instructions.
+
+Independent motion-agent review caught an unreachable static shortcut:
+AV1 and HEVC inherit `skip_vector=None`, so the first six exact stream matches
+at threshold0.25/maxMV1 are no evidence of effectiveness. Cfl stopped its owned
+cost controller3350392 and its two workers; audit retained. Fix in private
+`parallel-static-zero` uses the actual first predictor after existing
+`mv_candidates`, avoiding unconditional default-off backend overhead. Require
+backend-level reachability/hit evidence before repeating measurements. Cached
+zero statistics are uncapped exact whole-pel residual variance; no additional
+cache or reconstruction correctness blocker found. Motion reviews the fix.
+
+AV1 preTX70/50 five-natural TRAIN screen completed: mean PSNR BD +1.4083%,
+V1 -0.20855%; V1 by class lowlight -1.286%, body +0.623%, crowd -0.509%,
+pan +0.245%, static -0.115%. Cdef owns six-noise continuation session22965,
+then body/crowd instruction cost. No native test or promotion yet.
