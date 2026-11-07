@@ -8,12 +8,36 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
-HEVC fractional joint search is running: pre-transform scale[1,4], SAO rows2/4,
-packed16/32 toggles,24 initial TPE trials. PSNR/MS-SSIM and instructions screen
-TRAIN candidates; VMAF/native/VAL validation follows. The tested2× value is a
-control, not an optimum. Existing tuner extension78481e6 passes86tests+13subtests;
-compressed streams are retained to rescore shortlisted candidates without encoding
-again. Details and live controller identity are in the overnight handoff.
+Broad quality evaluation is complete on28 independent sources, with four paired
+1080p variants reported separately. All comparisons have reliable overlap;
+726 VMAF points passed decoder gates and source-rate limits. Frozen081caa7 results:
+
+| Encoder vs SVT M12 RTC | PSNR BD-rate | VMAF v1 BD-rate |
+| --- | ---: | ---: |
+| HEVC default | -2.26% | -7.34% |
+| AV1 default | +13.73% | +6.94% |
+| AV1 joint-fast | +18.32% | +6.89% |
+
+These are quality results, not CPU parity. The remaining20-source native CPU
+screen uses the frozen binaries, one timed round, and existing quality-grid QPs
+chosen jointly for nearby rates. Results are provisional; rate mismatches are
+reported. No new calibration grid or repeated quality scoring is needed.
+
+Optional HEVC packed16/32 row transforms and fractional pre-transform zero
+threshold are integrated as1f09abd/c864082; defaults remain off/1. Workspace
+tests, host/ARM/WASM lint, host/WASM checkasm and release build pass. Packed
+NEON tests also pass. The combined control(scale2,packed16+32,SAOrow4) saves
+12.71% bodycam/8.97% crowd native CPU in three pairs. Across21 TRAIN clips,
+15-natural PSNR/VMAF BD-rate costs are+0.81%/+0.84%; all classes below3%.
+Noise losses are disclosed in the handoff; this is not a no-loss claim.
+Fixed-control supported12 VAL is running before preset adoption.
+
+The fractional joint search(scale1–4,SAOrows2/4,packed16/32) continues toward
+24 total trials. It is transitioning to natural-only screening by draining
+current work and importing completed objectives/anchors into a new identity.
+Noise curves are deferred to finalists, avoiding six unnecessary curves per
+trial. VMAF/native/fullTRAIN validation remains required; no optimum selected.
+See `docs/handoff/overnight.md` for live identities and evidence paths.
 
 Latest AV1 integration b19f0d1/bb7439b scans sparse coefficient blocks forward
 using their known nonzero count. Three native pairs save1.79% bodycam and0.92%
@@ -26,7 +50,7 @@ subtraction, removing a second pass without changing output. Three native pairs
 save0.74% bodycam and0.87% crowd CPU, all pairs positive. Host instructions
 fall2.62%/2.40%; independent review, integrated workspace tests, three-target
 lint, native NEON53720 and WASM268600 checkasm cases pass. Evidence:
-`hevc-residual-sad/`. Approximate HEVC row transforms remain under validation.
+`hevc-residual-sad/`. Optional approximate HEVC rows are integrated; preset validation is ongoing.
 
 Earlier AV1 integration a356aa8 reuses the quantizer's nonzero count to avoid
 redundant EOB scans. Three native pairs save1.34% crowd CPU; body is near-neutral
@@ -47,7 +71,7 @@ Prediction reuse saves4.23%/0.13% native default CPU (bodycam/crowd) and
 4.51%/0.83% with the AV1 fast candidate; outputs are identical. Separate CDEF
 measurements save1.32% crowd CPU with0.19% bodycam overhead; do not add gains.
 
-Fresh supported12 VAL comparisons use10 natural clips, up to300frames,
+Earlier supported12 VAL comparisons use10 natural clips, up to300frames,
 GOP10s/TL1, full-frame VMAF v1, source-rate caps and independent decoder gates.
 Negative BD-rate means fewer bits than SVT M12 RTC at equal metric quality.
 
