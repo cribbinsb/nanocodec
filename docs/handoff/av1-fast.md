@@ -228,3 +228,21 @@ Preset parsing tests and formatting pass. Evidence
 Browserfeefca5 now deploys the seed.1 preset. Eight CPU-only WASM/native
 CQP/CBR cases pass own and both standard decoder checks; served HTML/JS/WASM
 match the verified build. Evidence `work/overnight/seed010-browser-integration/`.
+
+## Updated accepted-preset native checkpoint
+
+Source d912cfc (seed .1, retained CDEF buffer, exact ARM HEVC copies) was built
+once on Jetson, SHA c0254f6d57df95de022411d038fab893a354fc5c6862a1096f353567901e34a4.
+Five TRAIN classes,150f, three balanced rounds at core3/1.728GHz: AV1 Fast/SVT
+CPU ratios body1.03825, crowd1.10046, lowlight1.06606, pan1.12971, static1.12048;
+geometric mean1.09045. HEVC mean1.15273. All10 actual-rate ratios are within10%.
+No quality scoring/calibration repeated:15 warmups match cached certificates,
+10 fresh own decodes match recon, and all45 encode-only timed hashes match.
+This is current accepted performance, not the experimental CDEF candidates and
+not matched-quality parity. Evidence `work/av1-post-demo-speed/current-fast-reference-native/`.
+
+A separate existing key-step200 (versus240) two-point TRAIN pilot did not explain
+the remaining quality gap: at candidate actual rate, MEVA PSNR−.0163dB/V1+.0544,
+PP22−.0381dB/−.1497V1. Both150f own/two-standard/recon checks and full-frame V1
+pass. No wider sweep/native timing/preset change: extra key bits alone do not
+produce a useful sequence gain. Evidence `work/av1-post-demo-speed/key200-pilot/`.

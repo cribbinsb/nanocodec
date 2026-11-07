@@ -38,11 +38,19 @@ All70 fresh VAL points conform; TRAIN pan-low noise loses1.181V1 points at
 200kbps, while worst VAL noise loss is.00856points. Direct HEVCFast VAL
 versus SVT M12 RTC: PSNR−4.252%/V1−10.694%; see the HEVC handoff.
 
-Five original TRAIN content classes,150f, three balanced Orin core3 rounds:
-Fast AV1 CPU/SVT geometric mean1.1355×, Fast HEVC1.1580×. All rates are
-within10% of SVT and all timed hashes certified. These are nearby-rate timings,
-not matched-quality or suite parity. Evidence:
-`work/av1-post-demo-speed/adopted-fast-reference-native/{summary,verification}.json`.
+Current accepted source d912cfc, five original TRAIN content classes, 150 frames,
+three balanced Orin core3 rounds: Fast AV1 CPU/SVT geometric mean **1.09045×**,
+Fast HEVC **1.15273×**. All rates are within10% of SVT; 45 timed packet hashes,
+15 warmup certificates and10 fresh own-decoder reconstructions pass. This
+includes seed .1 and the exact CDEF/HEVC copy changes. The older checkpoint
+was1.1355×/1.1580×. These are nearby-rate timings, not matched-quality or
+whole-suite parity. Evidence:
+`work/av1-post-demo-speed/current-fast-reference-native/{summary,verification}.json`.
+
+The experimental HEVC seed .2/ranking-cap1 policy is not adopted: full21 TRAIN
+costs+7.48%PSNR/+8.58%V1 BD for5–8% native CPU savings; MEVA V1 costs25.52%.
+A smaller seed threshold is being screened on the worst TRAIN curves. AV1
+joint UV/luma CDEF remains experimental pending full TRAIN and noise checks.
 
 ## Rust decoders and browser demo
 

@@ -2,6 +2,19 @@
 
 ## Latest checkpoint — 2026-11-07 23:47 UTC
 
+Update at 23:59 UTC: accepted d912cfc native checkpoint complete; AV1 Fast/SVT
+CPU1.09045×, HEVC1.15273× over five original TRAIN classes, three balanced rounds.
+See STATUS.md and current-fast-reference-native for exact rate/gate scope.
+HEVC .2/cap1 full21 is rejected for promotion (+8.58%V1 BD, worst MEVA25.52%);
+cfl now screens .1/cap1 on four worst TRAIN curves. Cdef's six natural joint
+seed.1+UVblend1+strong-luma pilot improves V1 on five, costs .387points on BC1;
+its noise metric used the wrong reference and is quarantined pending clean-only
+rescore from the certified retained packet. Motion holds the full21 joint launch
+until that correction/selection; root released Jetson to cdef for joint natural
+and noise CPU tests. Root key-step200 two-point hypothesis is rejected, no code
+or preset change. No candidate is promoted from these pilot results.
+
+
 Main f0add73 adopts AV1 Fast seed .1 after 90 TRAIN and 68 held-out points.
 Native CPU improves 2.69% body / 3.91% crowd; incremental held-out PSNR/V1
 BD-rate costs 1.018%/1.109%, worst crowd V1 4.035%. Five-class CLI parity
