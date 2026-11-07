@@ -45,6 +45,14 @@ tests/lint pass. Evidence: external `work/overnight/native-integrated-v5-timing.
 +0.339% PSNR/+0.504% VMAF; worst best-noise PSNR -0.033dB VAL/-0.198dB
 TRAIN. This is an explicit speed-quality tradeoff, not a strict no-loss pass.
 
+EOB-dispatched sparse AV1 inverse kernels are integrated: native CPU
+-6.53% bodycam/-2.98% crowd versus the preceding exact build, identical streams.
+Host instructions -0.91%; independent full-scalar comparisons, ARM263400
+checkasm cases and host/WASM stream+reconstruction parity pass. Current
+native default AV1 bodycam/crowd costs19.21/22.78ms per frame at326/932kbps;
+SVT M12 nearby-rate reference remains about9.07/13.0ms. Timing uses full
+preflight decoder/reconstruction gates and exact-byte certificates per timed output.
+
 Optional quality presets now include local CDEF and the source-correct motion
 walk. The walk improves supported VAL by1.62% PSNR/1.31% VMAF, with unchanged
 noise curves but more instructions. Stronger noise-adaptive CDEF improves

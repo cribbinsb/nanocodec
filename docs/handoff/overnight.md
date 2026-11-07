@@ -49,9 +49,15 @@ Earlier checkpoint history is available in git; this file records current state.
 
 - Current AV1 ARM cycle profile is in external `av1-current-native-cycles/`:
   inverse64/32 consume9.50%/8.62% of bodycam CPU. Root private d557d53
-  skips all-zero first-pass coefficient row groups; ARM tests/checkasm/timing
-  queued in `native-next-run.log`, not integrated or claimed faster yet.
-  A separate sparse-inverse specialization investigation follows SAO VAL.
+  skips all-zero first-pass coefficient row groups; native saves1.45%/.37%,
+  but it is superseded by integrated37f24a9 EOB-dispatched sparse kernels:
+  native CPU -6.53%/-2.98%, host GOP instructions -0.91%, exact streams.
+  Full scalar oracle, boundary/extreme tests, ARM263400 checkasm cases,
+  and18 host/WASM stream+recon pairs pass. Evidence:
+  `native-av1-sparse-inverse-timing.json`, `av1-sparse-inverse-native-protocol.json`.
+  Next experiment: transform-domain luma RD rejection before inverse, following
+  pinned SVT product_coding_loop.c5514/6421. Ours currently reconstructs before
+  discarding some residuals. New decision will be optional and empirically tuned.
 - Native balanced H264 same-QP timing saves2.97%/7.83% bodycam/crowd CPU,
   but rates rise303.90→354.64 and845.40→922.79kbps. Five paired300-frame
   gated runs; do not describe these as matched-rate/quality speed gains.
