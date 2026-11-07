@@ -785,7 +785,11 @@ impl HevcBackend {
     }
 
     /// Preserve large chroma transforms for coherent residuals, while
-    /// allowing smaller/faster transforms for diffuse fine detail.
+    /// allowing smaller/faster transforms for diffuse fine detail. This is an
+    /// approximate size decision; reconstruction and syntax remain normative.
+    /// Threshold0.5 saves12.36%/8.07% native CPU (bodycam/crowd). Full21 TRAIN
+    /// BD-rate is +0.104% PSNR/-1.199% VMAF v1; worst fixed-noise losses are
+    /// 0.0941dB/0.2411V1. Keep disabled by default pending held-out validation.
     fn inter_transform_units(&self, block: &Block, source: &Picture) -> TuPositions {
         let base = transform_units(block, self.info.max_transform_log2);
         if self.info.inter_transform_depth == 0 || block.log2_size < 5 {
