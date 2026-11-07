@@ -18,17 +18,19 @@
 //!   costs). It needs SVT's own λ scale to be safe; revisit with the
 //!   rate–distortion λ calibration.
 
-/// Shaving needs at least this many zeros before a trailing ±1.
-const SHAVE_MIN_ZERO_RUN: usize = 8;
-/// Chroma energy skip: SAD over every other row below `5/8` per sample of
-/// the block area (SVT `5 · area_uv / 8`).
-const CHROMA_SKIP_SAD_NUM: u32 = 5;
+/// Chroma sampled-SAD denominator; the tunable numerator defaults to SVT's 5.
 const CHROMA_SKIP_SAD_DEN: u32 = 8;
 
-/// Drop trailing ±1 levels that follow a run of at least 8 zeros in scan
-/// order. Returns the new end of block.
+/// Drop trailing ±1 levels preceded by at least `min_zero_run` zeros in scan
+/// order. Zero also removes contiguous trailing ones, including a lone DC one.
+/// Returns the new end of block.
 #[must_use]
-pub fn shave_trailing_ones(scan: &[u16], levels: &mut [i32], mut eob: usize) -> usize {
+pub fn shave_trailing_ones(
+    scan: &[u16],
+    levels: &mut [i32],
+    mut eob: usize,
+    min_zero_run: usize,
+) -> usize {
     while eob > 0 {
         let last = usize::from(scan[eob - 1]);
         if levels[last].abs() != 1 {
@@ -38,7 +40,7 @@ pub fn shave_trailing_ones(scan: &[u16], levels: &mut [i32], mut eob: usize) -> 
             .iter()
             .rposition(|&p| levels[usize::from(p)] != 0);
         let zeros = previous.map_or(eob - 1, |p| eob - 2 - p);
-        if zeros < SHAVE_MIN_ZERO_RUN {
+        if zeros < min_zero_run {
             break;
         }
         levels[last] = 0;
@@ -49,7 +51,10 @@ pub fn shave_trailing_ones(scan: &[u16], levels: &mut [i32], mut eob: usize) -> 
 
 /// Whether a chroma residual (`n`x`n`, row-major) is too weak to code.
 #[must_use]
-pub fn skip_chroma_residual(residual: &[i16], n: usize) -> bool {
+pub fn skip_chroma_residual(residual: &[i16], n: usize, numerator: u32) -> bool {
+    if numerator == 0 {
+        return false;
+    }
     let sad: u32 = (0..n)
         .step_by(2)
         .map(|r| {
@@ -59,7 +64,7 @@ pub fn skip_chroma_residual(residual: &[i16], n: usize) -> bool {
                 .sum::<u32>()
         })
         .sum();
-    sad * CHROMA_SKIP_SAD_DEN < CHROMA_SKIP_SAD_NUM * (n * n) as u32
+    sad * CHROMA_SKIP_SAD_DEN < numerator * (n * n) as u32
 }
 
 /// Pinned SVT light-PD1 pre-transform score. Neighbour bonuses apply only
@@ -144,15 +149,46 @@ mod tests {
     }
 
     #[test]
+    fn shaving_threshold_has_exact_gap_boundary_and_zero_is_aggressive() {
+        let scan: Vec<u16> = (0..16).collect();
+        let mut levels = vec![0; 16];
+        levels[0] = 5;
+        levels[9] = 1; // Exactly eight zeros between the nonzero coefficients.
+        let mut conservative = levels.clone();
+        assert_eq!(shave_trailing_ones(&scan, &mut conservative, 10, 9), 10);
+        assert_eq!(shave_trailing_ones(&scan, &mut levels, 10, 8), 1);
+        levels[1] = -1;
+        levels[2] = 1;
+        assert_eq!(shave_trailing_ones(&scan, &mut levels, 3, 0), 1);
+        assert_eq!(&levels[..3], &[5, 0, 0]);
+        levels[0] = 1;
+        assert_eq!(shave_trailing_ones(&scan, &mut levels, 1, 0), 0);
+    }
+
+    #[test]
+    fn chroma_threshold_samples_alternate_rows_and_zero_disables() {
+        let mut residual = vec![0i16; 16];
+        residual[0] = 9;
+        residual[4..8].fill(255); // This row is not sampled.
+        assert!(skip_chroma_residual(&residual, 4, 5)); // 9*8 < 5*16.
+        residual[0] = 10;
+        assert!(!skip_chroma_residual(&residual, 4, 5)); // Strict boundary.
+        assert!(skip_chroma_residual(&residual, 4, 6));
+        residual.fill(0);
+        assert!(skip_chroma_residual(&residual, 4, 5));
+        assert!(!skip_chroma_residual(&residual, 4, 0));
+    }
+
+    #[test]
     fn shaving_drops_isolated_trailing_ones() {
         let scan: Vec<u16> = (0..16).collect();
         let mut levels = vec![0i32; 16];
         levels[0] = 5;
         levels[12] = 1;
-        let eob = shave_trailing_ones(&scan, &mut levels, 13);
+        let eob = shave_trailing_ones(&scan, &mut levels, 13, 8);
         assert_eq!((eob, levels[12]), (1, 0));
         // A ±1 close to other levels stays.
         levels[3] = -1;
-        assert_eq!(shave_trailing_ones(&scan, &mut levels, 4), 4);
+        assert_eq!(shave_trailing_ones(&scan, &mut levels, 4, 8), 4);
     }
 }

@@ -117,6 +117,9 @@ pub struct Av1Backend {
     frame_q_idx: u32,
     /// Registered frame-kind rounding, converted once rather than per block.
     rounding_q7: i32,
+    /// Integer MDS3 controls, converted once at encoder creation.
+    shave_min_zero_run: usize,
+    chroma_skip_sad_num: u32,
     /// Registered backend base-frame cadence and this frame's cached flag.
     base_period: u64,
     is_base_frame: bool,
@@ -190,6 +193,10 @@ nc_encoder::param_group! {
             "pre-transform RD threshold: 100*skip_cost < threshold*reference_cost; 0 disables RD signal",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0],
             "conservative low-qindex protection: 1 treats every input as luma-dominant; 0 uses SVT nondominant penalties",
+        shave_min_zero_run: 8.0, [0.0, 32.0],
+            "minimum zeros before shaving a trailing +/-1 coefficient, rounded to an integer: 0 shaves contiguous ones (including DC), higher preserves more coefficients",
+        chroma_skip_sad_num: 5.0, [0.0, 32.0],
+            "inter-chroma sampled-SAD threshold numerator over 8, rounded to an integer: 0 disables skipping, higher skips more transforms",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
@@ -255,6 +262,8 @@ impl CodecBackend for Av1Backend {
             writer: SymbolWriter::new(),
             dsp: Dsp::new(),
             scratch: Scratch::new(),
+            shave_min_zero_run: params.shave_min_zero_run.round() as usize,
+            chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
         })
     }
@@ -974,7 +983,10 @@ impl Av1Backend {
         self.dsp
             .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
         // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
-        if inter && plane != PlaneIndex::Y && mds3::skip_chroma_residual(&scratch.residual, n) {
+        if inter
+            && plane != PlaneIndex::Y
+            && mds3::skip_chroma_residual(&scratch.residual, n, self.chroma_skip_sad_num)
+        {
             levels.fill(0);
             return uncoded;
         }
@@ -988,7 +1000,12 @@ impl Av1Backend {
         self.dsp.av1_quantize(levels, &quantizer);
         let mut eob = end_of_block(tx, levels);
         if inter && eob > 0 {
-            eob = mds3::shave_trailing_ones(coefficient_scan(tx), levels, eob);
+            eob = mds3::shave_trailing_ones(
+                coefficient_scan(tx),
+                levels,
+                eob,
+                self.shave_min_zero_run,
+            );
         }
         if eob == 0 {
             return uncoded;
@@ -1497,9 +1514,28 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
 }
 
 #[cfg(test)]
-mod pre_tx_parameter_tests {
+mod parameter_tests {
     use super::*;
     use nc_encoder::ParamOverrides;
+
+    #[test]
+    fn mds3_threshold_defaults_and_limits_are_registered() {
+        let defaults = Av1Params::default();
+        assert_eq!(defaults.shave_min_zero_run, 8.0);
+        assert_eq!(defaults.chroma_skip_sad_num, 5.0);
+        for name in ["av1.shave_min_zero_run", "av1.chroma_skip_sad_num"] {
+            for value in [0.0, 8.0, 32.0] {
+                let mut overrides = ParamOverrides::default();
+                overrides.set(name, value);
+                assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_ok());
+            }
+            for value in [-1.0, 33.0, f32::NAN, f32::INFINITY] {
+                let mut overrides = ParamOverrides::default();
+                overrides.set(name, value);
+                assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
+            }
+        }
+    }
 
     #[test]
     fn pre_transform_controls_are_optional_and_range_checked() {
