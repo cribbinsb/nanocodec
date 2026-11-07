@@ -51,7 +51,12 @@ Default allocation is now chroma_delta_q−24/noise_scale2. Historical candidate
 presets explicitly retain0/0; explicit `av1.chroma_delta_q=0` restores the old
 allocation. The promotion accepts the airport PSNR tradeoff, supported by all
 natural TRAIN and VAL V1 gains and neutral measured native CPU. Host58 AV1 and
-9 CLI tests plus AV1/CLI/web strict lint pass; release/WASM integration follows.
+9 CLI tests plus AV1/CLI/web strict lint pass. Release default and explicit old
+allocation reproduce the saved certified90frame CBR streams. Rebuilt WASM
+(default and historical fast,12frames each with periodic keys/CBR) matches native
+packets; WASM/native/dav1d/aomdec outputs all match native reconstruction.
+Evidence `work/overnight/chroma-default-integration/`. Browser source `e7bfd05`
+is built and served; HTTP module hash equals the tested local module. No GPU run.
 
 Current corrected-RC native cost is neutral: body CPU−.14318%,crowd+.09253%
 (three paired batches each,36 timed sessions total). Actual rate changes<.03%,

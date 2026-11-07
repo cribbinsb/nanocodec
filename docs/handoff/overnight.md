@@ -7,16 +7,26 @@ Earlier checkpoints remain in git; this file describes current work.
 
 ## Current continuation checkpoint
 
-Coordinator `dc98c11` includes optional noise-aware chroma (defaults unchanged).
-Full original21 adaptive TRAIN is complete: natural15 PSNR/V1 BD−7.7726%/−6.2779%
-versus default, with material noise regressions removed. See [av1.md](av1.md)
-for metric reuse counts, geometry and current native cost (neutral).
+Coordinator `2a1477d` promotes noise-aware chroma defaults−24/scale2 after
+completed original21 TRAIN and supported12 VAL. Natural TRAIN PSNR/V1 BD
+−7.7726%/−6.2779%; VAL−7.1333%/−11.3107%, V1median−7.0937% (flat static
+outlier inflates the mean). Airport PSNR+3.2893% is disclosed. See [av1.md](av1.md)
+for metric reuse counts, conformance, current native cost (neutral), and completed
+CLI/WASM integration. Historical fast preset chroma0/0 is explicitly pinned.
+Browser `e7bfd05` is built/served with the new default and existing pause/30s GOP.
 
-Active: motion owns frozen adaptive12 VAL on cores10,12; cfl owns the private
-static-zero/adaptive12point interaction on4,14; cdef is broadening fast+adaptive
-original21 TRAIN on6,8. Each heavy scope is capped at2CPU/12GiB/no swap.
-Jetson is free after completed current-RC adaptive timing. Do not restart old
-controllers described below; verify a live process before treating them as active.
+Completed fast+adaptive original21 TRAIN: versus olddefault mean PSNR/V1 BD
+−3.6171%/−6.6447%; inherited fast noise tradeoffs remain. Cdef owns its frozen
+12VAL on6,8 (56freshnatural+12effectivezero noise reuses after fast-specific proofs).
+Motion now diagnoses remaining TRAIN bodycam gaps; cfl audits next CPU hotspots.
+Each heavy host scope is capped at2CPU/12GiB/no swap. Jetson is free after
+sample1 static-zero interaction timing: body−.452%,crowd−2.094%,static−2.196%
+CPU for mean PSNR/V1 BD+.890%/+1.123% on3TRAINclips. Private/unpromoted;
+no broader/noise/VAL claim. Sample5 remains rejected for crowd quality loss.
+
+Harness `1a69d10` adds opt-in `fixed_grid=True` to prevent implicit per-point
+QP expansion;44 targeted tests pass. Existing frozen runners are unchanged.
+Do not restart historical controllers below; verify process state first.
 
 Seven reboot-corrupted empty Git objects were reconstructed and restored with
 exact original object hashes; refs and working files were unchanged by repair.
