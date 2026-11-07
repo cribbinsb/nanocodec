@@ -37,6 +37,17 @@ Earlier checkpoint history is available in git; this file records current state.
 
 ## Current work
 
+- Current AV1 ARM cycle profile is in external `av1-current-native-cycles/`:
+  inverse64/32 consume9.50%/8.62% of bodycam CPU. Root private d557d53
+  skips all-zero first-pass coefficient row groups; ARM tests/checkasm/timing
+  queued in `native-next-run.log`, not integrated or claimed faster yet.
+  A separate sparse-inverse specialization investigation follows SAO VAL.
+- Native balanced H264 same-QP timing saves2.97%/7.83% bodycam/crowd CPU,
+  but rates rise303.90→354.64 and845.40→922.79kbps. Five paired300-frame
+  gated runs; do not describe these as matched-rate/quality speed gains.
+  Evidence: `native-h264-balanced-timing.json`. A QP+1 candidate comparison
+  is running to bring rates closer; actual rates will still be reported.
+
 - H264 joint search `h264-joint-skip-v1` is active:64 planned trials,
   15 interacting thresholds,12 explicit seeds,4 workers, all21 TRAIN clips.
   Frozen binary/source d1ae2fd and evaluator46f3375; manifests and logs in
