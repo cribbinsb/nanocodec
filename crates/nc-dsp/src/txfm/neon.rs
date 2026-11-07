@@ -16,7 +16,12 @@ use crate::simd::neon::I32x4;
 /// The NEON transform table (NEON is always present on `AArch64`).
 pub(crate) fn txfm_fns() -> TxfmFns {
     TxfmFns {
-        forward_dct: [forward_4, forward_8, forward_16, forward_32],
+        forward_dct: [
+            forward_4,
+            forward_8,
+            forward_16,
+            super::neon_forward::forward_32,
+        ],
         inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
         forward_dct_64: super::neon_forward::forward_64,
         inverse_dct_add_64: inverse_64,
@@ -42,8 +47,13 @@ macro_rules! neon_sizes {
     )*};
 }
 
-neon_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16;
-            forward_32, inverse_32);
+neon_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16);
+
+#[target_feature(enable = "neon")]
+unsafe fn inverse_32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    // SAFETY: NEON is enabled by this entry point.
+    unsafe { generic::inverse_32::<I32x4>(coeffs, dst, stride) }
+}
 
 #[target_feature(enable = "neon")]
 unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], stride: usize) {

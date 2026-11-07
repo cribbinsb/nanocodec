@@ -248,6 +248,29 @@ pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, ou
     forward_64_rows::<V>(transposed, out);
 }
 
+/// Wide32-point row pass shared with the narrow-column NEON driver.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub(crate) fn forward_32_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
+    const N: usize = 32;
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
+    for r0 in (0..N).step_by(V::LANES) {
+        for (c, lane) in x.iter_mut().enumerate() {
+            *lane = V::load(&transposed[c * N + r0..]);
+        }
+        dct::fdct32(
+            &x,
+            &mut y,
+            cospi(FORWARD_32.cos_bit_row),
+            FORWARD_32.cos_bit_row,
+        );
+        for (k, lane) in y.iter().enumerate() {
+            lane.store(&mut out[k * N + r0..]);
+        }
+    }
+}
+
 /// Row pass shared with the NEON eight-lane low-bit-depth column driver.
 #[inline(always)]
 pub(crate) fn forward_64_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {

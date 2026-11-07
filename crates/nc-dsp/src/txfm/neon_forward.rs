@@ -1,4 +1,4 @@
-//! AV1 64x64 forward transform with eight 16-bit column lanes. The 8-bit
+//! AV1 32x32/64x64 forward transforms with eight 16-bit column lanes. The 8-bit
 //! column input has no initial upshift; libaom's lowbd fdct8x64 uses this
 //! same narrow range. Products widen to 32 bits before rounding. Rows keep
 //! the existing 32-bit graph, because their inputs have greater range.
@@ -10,8 +10,8 @@ use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
     int16x8_t, vaddq_s16, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s16, vget_low_s16,
     vld1q_s16, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vreinterpretq_s16_s64,
-    vreinterpretq_s32_s16, vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16, vst1q_s32, vsubq_s16,
-    vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+    vreinterpretq_s32_s16, vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16, vshlq_n_s16, vst1q_s32,
+    vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
 };
 use core::mem::MaybeUninit;
 
@@ -133,6 +133,40 @@ pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]
     generic::forward_64_rows::<I32x4>(transposed, out);
 }
 
+/// Low-bit-depth32-point columns: shift2, Q12 cosines, mid-shift4.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]) {
+    const N: usize = 32;
+    let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
+    let mut input = [Column::splat(0); N];
+    let mut output = input;
+    for x in (0..N).step_by(8) {
+        for (r, column) in input.iter_mut().enumerate() {
+            let row = &residual[r * stride + x..][..8];
+            // SAFETY: eight valid8-bit residuals, shifted values fit i16.
+            *column = Column(unsafe { vshlq_n_s16::<2>(vld1q_s16(row.as_ptr())) });
+        }
+        dct::fdct32(&input, &mut output, cospi(12), 12);
+        for k in (0..N).step_by(8) {
+            let tile = core::array::from_fn(|i| vrshrq_n_s16::<4>(output[k + i].0));
+            // SAFETY: NEON is enabled and tile contains only registers.
+            let tile = unsafe { transpose(tile) };
+            for (i, row) in tile.into_iter().enumerate() {
+                let dest = &mut buf[(x + i) * N + k..][..8];
+                // SAFETY: both widening stores initialize eight i32 slots.
+                unsafe {
+                    let ptr = dest.as_mut_ptr().cast::<i32>();
+                    vst1q_s32(ptr, vmovl_s16(vget_low_s16(row)));
+                    vst1q_s32(ptr.add(4), vmovl_s16(vget_high_s16(row)));
+                }
+            }
+        }
+    }
+    // SAFETY: tiled stores cover all32x32 inter-pass slots exactly once.
+    let transposed = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), N * N) };
+    generic::forward_32_rows::<I32x4>(transposed, out);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +208,47 @@ mod tests {
             unsafe {
                 forward_64(&residual[1..], stride, &mut actual[1..1025]);
                 generic::forward_64::<i32>(&residual[1..], stride, &mut expected[1..1025]);
+            }
+            assert_eq!(actual, expected, "case {case}");
+        }
+    }
+    #[test]
+    fn lowbd_32_columns_match_scalar_on_extremes_and_unaligned_strides() {
+        let stride = 37;
+        let mut residual = vec![0_i16; stride * 32 + 1];
+        let mut state = 0x84f7_u32;
+        for case in 0..24 {
+            for (i, sample) in residual.iter_mut().enumerate() {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                *sample = match case {
+                    0 => 255,
+                    1 => -255,
+                    2 => {
+                        if i % 2 == 0 {
+                            255
+                        } else {
+                            -255
+                        }
+                    }
+                    3 => {
+                        if i / stride % 2 == 0 {
+                            255
+                        } else {
+                            -255
+                        }
+                    }
+                    _ => (state % 511) as i16 - 255,
+                };
+            }
+            let mut actual = [0x12345; 1026];
+            let mut expected = actual;
+            // SAFETY: AArch64 has NEON, residuals are8-bit differences,
+            // and both buffers include the full32x32 input/output.
+            unsafe {
+                forward_32(&residual[1..], stride, &mut actual[1..1025]);
+                generic::forward_32::<i32>(&residual[1..], stride, &mut expected[1..1025]);
             }
             assert_eq!(actual, expected, "case {case}");
         }
