@@ -83,14 +83,29 @@ Earlier checkpoint history is available in git; this file records current state.
   coverage disclosure; no new preset adopted. Trial5 both1.5+lambda.75:
   +0.719%/-3.621%, -6.734% instructions, static PSNR class+4.047% fails.
   Remaining joint search continues with frozen binary and framework.
-- Native TU16+SAOrow2 is queued after approximate-forward32, with18 synthetic
-  standard/recon gates before five-pair native timing. Reuses the combined
-  prototype binary, no rebuild or overlapping Jetson workload. External
-  `native-tu16-sao-run.py`/`.log`, live root session84470. All18 gates passed;
-  paired timing is running. H264 joint trial7 is queued behind it in
-  `native-h264-joint7-run.py` (session53043), existing v7 binary with frozen
-  full15-parameter candidate file. Both preflight streams are independently
-  decoder/recon checked and every timed output must match its own preflight.
+- Native TU16+SAOrow2 is complete:18 synthetic standard/recon gates and
+  five paired300-frame runs. CPU bodycam22.1789→16.4852ms (-25.67%),
+  crowd24.0439→20.4266ms (-15.04%); rates312.17→303.61/980.79→983.04kbps.
+  Quality pending: the HEVC agent drained its current search without losing
+  in-flight work (13 COMPLETE/3 FAIL), verified real-clip default parity, and
+  is running full21 TRAIN TU16 andTU16+row2 curves. Evidence:
+  `native-hevc-tu16-sao-timing.json`. No prototype adoption yet.
+- H264 joint7 native timing complete: bodycam7.5802→7.0742ms (-6.67%),
+  crowd11.7571→10.4876ms (-10.80%), sameQP rates303.90→351.31 and
+  845.40→917.80kbps; not matchedrate/quality. TRAIN noise best improves both
+  metrics, but available fixed-rate minima are -0.218dB/-3.122VMAF and some
+  points lack coverage. Evidence: `native-h264-joint7-timing.json`.
+- Native queue now AV1 TRAIN trial26 (session21101), then private transform-RD
+  prototype3e2110a (session29266,587fd7e cherry-picked onto8a0f994). The latter
+  runs tests/lint,54 independently gated streams/45 archived hosthash checks,
+  exactdefaultoff timing and optional proxy-full/cdf-wide timing. Host fullskip
+  gains only0.88–2.07% GOP instructions with material clean-noise PSNR losses;
+  ARM measurement determines whether the larger inverse cost makes it worthwhile.
+- 4061a3e adds explicit `--extend-noise-range` for future studies/validation:
+  append gated coarser noise QPs toward scaled200kbps, keep original grid and
+  cost positions, stop at codec maximum, never extrapolate. Range status and
+  protocol flag are recorded; current frozen studies are unchanged. Root
+  validation45 eval tests+13 subtests pass. Use with `--cost-gop 300` nextphase.
 
 - Sampled SAO row2 VAL is complete:144 scored/gated streams, fresh identical-
   binary default baseline. Natural PSNR/VMAF BD +0.339%/+0.504%, all classes
