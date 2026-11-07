@@ -66,8 +66,25 @@ calibrate.py independently prepares full-sequence CPU quantizers at scaled
 It uses existing decoder-gated rate probes, two workers and per-curve checkpoints;
 clip-first scheduling permits native timing before the entire cohort finishes.
 extract.py wraps the existing hash/scene-cut checked extractor with two workers.
-All runners compile; real execution awaits CDEF agent source selection. Root
-currently has no heavy host job. Existing detail-recovery VAL PID3014141 is live.
+First tranche13 source/events,17variants (four720/1080 pairs) extracted and
+scene-cut checked. Includes10–15fps,60fps,portrait,aerial,crowds and lowlight.
+Immutable clipset-first-tranche.json; metadata aerial→drone addendum preserves
+the existing harness schema. Frozen tools/anchors/versions.env was added before
+encoding after a startup dependency check. No pixels or selection changed.
+Root calibration session93717/PID3046745 is live with two workers, class-roundrobin
+order; first bodycam,lowlight,crowd checkpoints completed. Root owns Jetson:
+native session31783/PID1152352 timings live, native build081caa7 SHA
+4ddbadb089a9398a5276393d18fb35de89f99794c45ddb4f3c60e05fc1fcc679.
+Raw first17 transfer complete. Next invocation should upload local native.py
+(wait for quiet once per exclusive batch, not for its own load to decay per case),
+sync new calibration JSONs and resume per-target checkpoints; never overlap jobs.
+First bodycam10fps/~80kbps CPU ratios vsSVT: HEVC1.484,AV1default1.571,
+AV1fast1.292; rates within3%,five rounds/gates. This is one operating point.
+Evidence: broad-evaluation/native-first/,speed-summary.json. report-speed.py
+keeps bitrate and resolution strata separate, weights sources equally and
+excludes>10%rate mismatches from aggregates. All broad results still partial.
+CDEF agent finalizes28source selection; it will extract remaining sources and
+run broad quality after existing recovery VAL. Root retains CPU work.
 
 ## Integrated exact work and reference gap
 
