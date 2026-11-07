@@ -169,3 +169,35 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
 - **Extraction:** `eval/clipset/extract.py`. It enforces the 50%-of-source-bitrate rule and the scene-cut guard; list known cuts to split clips at them.
 - **Inventory:** `~/nanocodec-data/inventory/`.
 - **Synthetic noise:** `eval/clipset/add_noise.py`.
+
+## Parallel fixed-grid candidate validation
+
+Use `nceval.tune.measure_fixed_grid` for a frozen candidate and explicit per-clip
+frame/QP grids; it performs no calibration, instruction probes or QP expansion.
+Each clip runs serially inside its own directory, retaining compressed streams
+and gate/hash provenance by default. Completed curves publish `curve.json`
+atomically with frozen evaluation/build/protocol, codec, overrides, source and
+clean-reference fingerprints, frame/grid and optional own-decoder SHA identity.
+The caller must select an **identity-scoped work directory** and handle resume
+selection explicitly; this API never trusts existing files as cached results.
+
+```python
+from pathlib import Path
+from nceval.tune import FixedGridJob, measure_fixed_grid
+from nceval.codecs import Codec
+
+jobs = [FixedGridJob(clip, frames=150, quantizers=(182, 205, 228, 252))]
+curves = measure_fixed_grid(
+    Path("/frozen/nanocodec"), Codec.AV1, jobs, frozen_overrides,
+    Path("/results/frozen-candidate-protocol-id"), workers=3,
+    own_decoder=Path("/frozen/nanocodec"))
+```
+
+Workers must be 1–8; choose concurrency within the allocated CPU/RAM budget
+(e.g. 3–4 workers under a 4-CPU/16-GiB scope), accounting for decoder and metric
+subprocesses. Set BLAS/OpenMP thread counts to 1 before Python imports and use
+`NC_VMAF_RAM_ROOT=/dev/shm/nanocodec-vmaf-v1` so all workers share guarded RAM
+leases. A failure stops submission and cancels pending work; running clips finish
+cleanup before the original failure propagates. No subprocesses are forcibly
+terminated. The optional own-decoder gate checks full reconstruction length and
+bytes before scoring, in addition to both standard decoders.

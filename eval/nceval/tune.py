@@ -398,6 +398,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                           "clip_fingerprint": clip_fingerprint(clip),
                           "reference_fingerprint": clip_fingerprint(metric_clip)}
                          if keep_streams else {})
+    own_decoder_sha = (hashlib.sha256(own_decoder.read_bytes()).hexdigest()
+                       if keep_streams and own_decoder is not None else None)
     curve = Curve(kbps=[], psnr=[], vmaf_v1=[])
     todo = list(quantizers if quantizers is not None else
                 calibrate_quantizers(binary, codec, clip, frames, overrides, work))
@@ -451,8 +453,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                 stream.replace(kept)
                 manifest = {
                     **retained_identity,
-                    "own_decoder_sha256": (hashlib.sha256(own_decoder.read_bytes()).hexdigest()
-                                           if own_decoder is not None else None),
+                    "own_decoder_sha256": own_decoder_sha,
                     "own_decoder_conformance": own_decoder is not None,
                     "overrides": overrides, "clip": clip.name,
                     "frames": frames, "width": clip.width, "height": clip.height,
@@ -495,7 +496,8 @@ def measure_fixed_grid(binary: Path, codec: Codec, jobs: list[FixedGridJob],
 
     No calibration, cost probes, or implicit QP extension. Each completed clip
     checkpoints curve.json beside its retained streams/provenance. The caller
-    owns resume selection; existing files are not assumed to be current. On
+    owns resume selection and must use an identity-scoped work directory;
+    existing files are not assumed to be current. On
     failure stop submitting clips, cancel pending work, wait for active clips
     to finish their cleanup, and propagate the original exception. Running
     subprocesses are not killed. Metric RAM leasing remains globally bounded.
@@ -519,6 +521,20 @@ def measure_fixed_grid(binary: Path, codec: Codec, jobs: list[FixedGridJob],
             raise ValueError(f"{job.clip.name}: invalid fixed-grid quantizers")
     quality_metric(metric_profile)
     overrides = dict(overrides)
+    identity = evaluation_identity(binary, metric_profile)
+    own_decoder_sha = (hashlib.sha256(own_decoder.read_bytes()).hexdigest()
+                       if own_decoder is not None else None)
+    identities = []
+    for job in jobs:
+        reference = (replace(job.clip, yuv=job.clip.clean_reference)
+                     if job.clip.clean_reference else job.clip)
+        identities.append({"evaluation": identity, "codec": codec.value,
+                           "overrides": overrides,
+                           "clip": clip_fingerprint(job.clip),
+                           "reference": clip_fingerprint(reference),
+                           "frames": job.frames, "quantizers": list(job.quantizers),
+                           "own_decoder_sha256": own_decoder_sha,
+                           "keep_streams": keep_streams})
     work.mkdir(parents=True, exist_ok=True)
 
     def measure(index: int) -> Curve:
@@ -534,7 +550,8 @@ def measure_fixed_grid(binary: Path, codec: Codec, jobs: list[FixedGridJob],
         with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as output:
             temporary = Path(output.name)
             try:
-                json.dump({"clip": job.clip.name, "frames": job.frames,
+                json.dump({"identity": identities[index],
+                           "clip": job.clip.name, "frames": job.frames,
                            "requested_quantizers": list(job.quantizers),
                            "metric_profile": metric_profile,
                            "curve": curve_record(curve, metric_profile)}, output, indent=2)

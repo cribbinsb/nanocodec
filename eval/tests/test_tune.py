@@ -19,8 +19,17 @@ from nceval import tune
 
 
 class FixedGridMeasurements(unittest.TestCase):
+    def setUp(self):
+        identity = patch.object(tune, "evaluation_identity", return_value={"binary": "frozen"})
+        fingerprint = patch.object(tune, "clip_fingerprint",
+            side_effect=lambda clip: str(getattr(clip, "yuv", clip.name)))
+        self.identity = identity.start()
+        fingerprint.start()
+        self.addCleanup(identity.stop)
+        self.addCleanup(fingerprint.stop)
+
     def jobs(self, count=4):
-        return [tune.FixedGridJob(SimpleNamespace(name=f"clip{i}", frames=30),
+        return [tune.FixedGridJob(SimpleNamespace(name=f"clip{i}", frames=30, clean_reference=None),
                                   12 + i, (100 + i, 200 + i)) for i in range(count)]
 
     def test_parallel_bounds_isolation_and_explicit_requests(self):
@@ -42,8 +51,10 @@ class FixedGridMeasurements(unittest.TestCase):
             return tune.Curve([100], [40], vmaf_v1=[80], quantizers=[quantizers[0]])
         with tempfile.TemporaryDirectory() as tmp, patch.object(tune, "measure_curve", side_effect=measure):
             root = Path(tmp)
+            decoder = root / "own"
+            decoder.write_bytes(b"decoder")
             result = tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1, jobs,
-                {}, root, workers=2, own_decoder=Path("/own"))
+                {}, root, workers=2, own_decoder=decoder)
             self.assertEqual(list(result), [j.clip.name for j in jobs])
             self.assertEqual(maximum, 2)
             self.assertEqual(len({row[3] for row in seen}), 4)
@@ -52,9 +63,30 @@ class FixedGridMeasurements(unittest.TestCase):
                 self.assertEqual((frames, quantizers), (job.frames, list(job.quantizers)))
                 self.assertEqual(options, dict(fixed_grid=True,
                     metric_profile=tune.V1_METRIC_PROFILE, keep_streams=True,
-                    own_decoder=Path("/own")))
+                    own_decoder=decoder))
                 self.assertEqual((work / "same-file").read_text(), name)
-                self.assertEqual(json.loads((work / "curve.json").read_text())["clip"], name)
+                checkpoint = json.loads((work / "curve.json").read_text())
+                self.assertEqual(checkpoint["clip"], name)
+                self.assertEqual(checkpoint["identity"], {
+                    "evaluation": {"binary": "frozen"}, "codec": "av1", "overrides": {},
+                    "clip": name, "reference": name, "frames": frames,
+                    "quantizers": quantizers, "keep_streams": True,
+                    "own_decoder_sha256": tune.hashlib.sha256(b"decoder").hexdigest()})
+            self.identity.assert_called_once_with(Path("/encoder"), tune.V1_METRIC_PROFILE)
+
+    def test_checkpoint_distinguishes_input_and_clean_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clip = tune.ClipRef("noise", root / "noisy", 4, 4, 30, 1,
+                                "synthetic_noise", 10000, clean_reference=root / "clean")
+            curve = tune.Curve([100], [40], vmaf_v1=[80], quantizers=[100])
+            with patch.object(tune, "measure_curve", return_value=curve):
+                tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1,
+                    [tune.FixedGridJob(clip, 1, (100,))], {"x": 0.5}, root)
+            identity = json.loads((root / "clip-0000/curve.json").read_text())["identity"]
+            self.assertEqual(identity["clip"], str(root / "noisy"))
+            self.assertEqual(identity["reference"], str(root / "clean"))
+            self.assertEqual(identity["overrides"], {"x": 0.5})
 
     def test_failure_propagates_without_starting_remaining_clips(self):
         started = []
