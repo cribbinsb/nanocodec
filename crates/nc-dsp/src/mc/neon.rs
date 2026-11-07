@@ -1,5 +1,5 @@
 //! NEON prediction kernels: the generic kernels on 8 lanes (4 for 4-wide
-//! blocks). AV1 uses optional dot-product kernels only after runtime
+//! blocks). AV1 and HEVC luma use optional dot-product kernels after runtime
 //! feature detection; the remaining codecs keep the generic NEON kernels.
 //!
 //! Kernel contract: see the `mc` module docs.
@@ -43,6 +43,7 @@ pub(crate) fn mc_fns() -> McFns {
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         functions.av1 = super::neon_dotprod::av1_fns();
+        functions.hevc_luma = super::neon_dotprod::hevc_luma_fns();
     }
     functions
 }

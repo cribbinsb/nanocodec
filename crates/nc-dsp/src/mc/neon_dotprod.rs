@@ -1,9 +1,13 @@
-//! Optional AV1 horizontal filtering with signed NEON dot products.
+//! Optional AV1 and HEVC luma horizontal filtering with signed NEON dot products.
 //!
-//! The regular taps are even: halved taps fit signed bytes and sum to 64.
+//! AV1 regular taps are halved; HEVC taps are used directly. Both fit
+//! signed bytes and sum to 64.
 //! Flipping the source high bit makes bytes signed; adding 8192 to the dot
 //! product restores the unsigned sum exactly. The existing two-stage AV1
-//! rounding and widening vertical pass are retained. No load extends beyond
+//! rounding and widening vertical pass are retained. HEVC uses unrounded
+//! horizontal sums and its six/twelve-bit final shifts. Native five-pair
+//! 300-frame tests save 2.04%/1.51% HEVC CPU on bodycam/crowd with identical
+//! streams; AV1 has no measured regression. No load extends beyond
 //! the documented `w + 7` reference window, including width 4 and final rows.
 //!
 //! Installed only after runtime dot-product detection. Paired Orin timings:
@@ -12,12 +16,12 @@
 use core::arch::aarch64::{
     int8x16_t, int16x8_t, int32x4_t, uint8x16_t, vaddq_s16, vcombine_s16, vcombine_u8, vdup_n_s16,
     vdupq_lane_s32, vdupq_n_s16, vdupq_n_s32, vdupq_n_u8, veorq_u8, vget_high_s16, vget_lane_u32,
-    vget_low_s16, vld1_s8, vld1_u8, vld1q_u8, vmlal_n_s16, vqmovun_s16, vqtbl1q_s8,
+    vget_low_s16, vld1_s8, vld1_u8, vld1q_u8, vmlal_n_s16, vmovn_s32, vqmovun_s16, vqtbl1q_s8,
     vreinterpret_s32_s8, vreinterpret_u32_u8, vreinterpretq_s8_s32, vreinterpretq_s8_u8,
     vrshrn_n_s32, vshrq_n_s16, vst1_u8,
 };
 
-use super::{ConvolveFn, TAP_CENTRE, av1_filter, generic, halved};
+use super::{ConvolveFn, HEVC_LUMA, TAP_CENTRE, av1_filter, generic, halved};
 use crate::simd::neon::{I16x4, I16x8};
 
 /// Rust's signed-dot intrinsic postdates our Rust1.90 minimum. Keep the
@@ -42,11 +46,22 @@ unsafe fn dot(mut sum: int32x4_t, a: int8x16_t, b: int8x16_t) -> int32x4_t {
 /// Kernels requiring both NEON and the optional dot-product extension.
 pub(crate) fn av1_fns() -> [ConvolveFn; 5] {
     [
-        predict::<4>,
-        predict::<8>,
-        predict::<16>,
-        predict::<32>,
-        predict::<64>,
+        predict::<4, true>,
+        predict::<8, true>,
+        predict::<16, true>,
+        predict::<32, true>,
+        predict::<64, true>,
+    ]
+}
+
+/// HEVC's eight-tap luma coefficients also fit signed bytes and sum to 64.
+pub(crate) fn hevc_luma_fns() -> [ConvolveFn; 5] {
+    [
+        predict::<4, false>,
+        predict::<8, false>,
+        predict::<16, false>,
+        predict::<32, false>,
+        predict::<64, false>,
     ]
 }
 
@@ -93,10 +108,12 @@ impl DotFilter {
         }
     }
 
-    /// First-stage `(unsigned halved-tap sum +2)>>2` for four/eight outputs.
+    /// First-stage AV1 `(unsigned halved-tap sum +2)>>2`, or the unrounded
+    /// HEVC sum. HEVC positive coefficient sums are at most 88, so even
+    /// the largest 8-bit result (22440) fits signed 16-bit lanes without saturation.
     #[inline]
     #[target_feature(enable = "neon,dotprod")]
-    unsafe fn row<const W: usize>(self, row: &[u8]) -> int16x8_t {
+    unsafe fn row<const W: usize, const AV1: bool>(self, row: &[u8]) -> int16x8_t {
         let tail = if W == 4 { 3 } else { 7 };
         let row = &row[..tail + 8];
         // SAFETY: both eight-byte loads lie in the checked 11/15-byte window.
@@ -107,14 +124,25 @@ impl DotFilter {
         let initial = vdupq_n_s32(128 * 64);
         // SAFETY: this function enables dotprod, and all inputs are vector registers.
         let lo = unsafe { dot(dot(initial, first, self.lo), middle, self.hi) };
-        let low = vrshrn_n_s32::<2>(lo);
+        let low = if AV1 {
+            vrshrn_n_s32::<2>(lo)
+        } else {
+            vmovn_s32(lo)
+        };
         if W == 4 {
             vcombine_s16(low, vdup_n_s16(0))
         } else {
             let last = vqtbl1q_s8(signed, self.gather8);
             // SAFETY: this function enables dotprod, as for the lower outputs.
             let hi = unsafe { dot(dot(initial, middle, self.lo), last, self.hi) };
-            vcombine_s16(low, vrshrn_n_s32::<2>(hi))
+            vcombine_s16(
+                low,
+                if AV1 {
+                    vrshrn_n_s32::<2>(hi)
+                } else {
+                    vmovn_s32(hi)
+                },
+            )
         }
     }
 }
@@ -133,7 +161,7 @@ unsafe fn store<const W: usize>(value: int16x8_t, dst: &mut [u8]) {
 }
 
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn predict<const W: usize>(
+unsafe fn predict<const W: usize, const AV1: bool>(
     src: &[u8],
     ss: usize,
     dst: &mut [u8],
@@ -145,40 +173,78 @@ unsafe fn predict<const W: usize>(
     if fx == 0 {
         // SAFETY: NEON is enabled, and the caller supplies the module contract.
         unsafe {
-            if W == 4 {
-                generic::av1_convolve::<I16x4>(src, ss, dst, ds, W, h, fx, fy);
+            if AV1 {
+                if W == 4 {
+                    generic::av1_convolve::<I16x4>(src, ss, dst, ds, W, h, fx, fy);
+                } else {
+                    generic::av1_convolve::<I16x8>(src, ss, dst, ds, W, h, fx, fy);
+                }
+            } else if W == 4 {
+                generic::hevc::<I16x4, 8>(
+                    src,
+                    ss,
+                    dst,
+                    ds,
+                    W,
+                    h,
+                    &HEVC_LUMA[fx],
+                    &HEVC_LUMA[fy],
+                    (fx, fy),
+                );
             } else {
-                generic::av1_convolve::<I16x8>(src, ss, dst, ds, W, h, fx, fy);
+                generic::hevc::<I16x8, 8>(
+                    src,
+                    ss,
+                    dst,
+                    ds,
+                    W,
+                    h,
+                    &HEVC_LUMA[fx],
+                    &HEVC_LUMA[fy],
+                    (fx, fy),
+                );
             }
         }
         return;
     }
-    let taps = halved(av1_filter(W, fx));
-    // SAFETY: dotprod is enabled and the halved AV1 taps fit signed bytes.
+    let taps = if AV1 {
+        halved(av1_filter(W, fx))
+    } else {
+        HEVC_LUMA[fx]
+    };
+    // SAFETY: dotprod is enabled and both codecs' selected taps fit signed bytes.
     let filter = unsafe { DotFilter::new::<W>(&taps) };
     let step = if W == 4 { 4 } else { 8 };
     if fy == 0 {
         for y in 0..h {
             for x in (0..W).step_by(step) {
                 // SAFETY: the validated source includes the full 8-tap window.
-                let first = unsafe { filter.row::<W>(&src[(y + TAP_CENTRE) * ss + x..]) };
-                let out = vshrq_n_s16::<4>(vaddq_s16(first, vdupq_n_s16(8)));
+                let first = unsafe { filter.row::<W, AV1>(&src[(y + TAP_CENTRE) * ss + x..]) };
+                let out = if AV1 {
+                    vshrq_n_s16::<4>(vaddq_s16(first, vdupq_n_s16(8)))
+                } else {
+                    vshrq_n_s16::<6>(vaddq_s16(first, vdupq_n_s16(32)))
+                };
                 // SAFETY: four/eight pixels fit this destination row.
                 unsafe { store::<W>(out, &mut dst[y * ds + x..]) };
             }
         }
         return;
     }
-    let vertical = halved(av1_filter(h, fy));
+    let vertical = if AV1 {
+        halved(av1_filter(h, fy))
+    } else {
+        HEVC_LUMA[fy]
+    };
     for x in (0..W).step_by(step) {
         let mut window = [vdupq_n_s16(0); 8];
         for (t, row) in window.iter_mut().enumerate().take(7) {
             // SAFETY: the prologue is inside the validated source window.
-            *row = unsafe { filter.row::<W>(&src[t * ss + x..]) };
+            *row = unsafe { filter.row::<W, AV1>(&src[t * ss + x..]) };
         }
         for y in 0..h {
             // SAFETY: row y+7 is the final required filter row, including h-1.
-            window[7] = unsafe { filter.row::<W>(&src[(y + 7) * ss + x..]) };
+            window[7] = unsafe { filter.row::<W, AV1>(&src[(y + 7) * ss + x..]) };
             let (mut lo, mut hi) = (vdupq_n_s32(0), vdupq_n_s32(0));
             for (&row, &tap) in window.iter().zip(&vertical) {
                 lo = vmlal_n_s16(lo, vget_low_s16(row), tap);
@@ -186,7 +252,11 @@ unsafe fn predict<const W: usize>(
                     hi = vmlal_n_s16(hi, vget_high_s16(row), tap);
                 }
             }
-            let out = vcombine_s16(vrshrn_n_s32::<10>(lo), vrshrn_n_s32::<10>(hi));
+            let out = if AV1 {
+                vcombine_s16(vrshrn_n_s32::<10>(lo), vrshrn_n_s32::<10>(hi))
+            } else {
+                vcombine_s16(vrshrn_n_s32::<12>(lo), vrshrn_n_s32::<12>(hi))
+            };
             // SAFETY: four/eight pixels fit this destination row.
             unsafe { store::<W>(out, &mut dst[y * ds + x..]) };
             window.copy_within(1.., 0);
@@ -204,42 +274,47 @@ mod tests {
             return;
         }
         let scalar = super::super::scalar::mc_fns();
-        for (index, width) in [4, 8, 16, 32, 64].into_iter().enumerate() {
-            for height in [4, 8, 16, 64] {
-                let ss = width + 12;
-                let source_len = (height + 6) * ss + width + 7;
-                let source: Vec<u8> = (0..=source_len)
-                    .map(|i| (i * 17 + (i / ss) * 29) as u8)
-                    .collect();
-                let ds = width + 11;
-                let length = (height - 1) * ds + width;
-                for fx in 0..16 {
-                    for fy in 0..16 {
-                        let mut expected = vec![0xa5; length + 2];
-                        let mut actual = expected.clone();
-                        // SAFETY: feature detection above, exact input/output windows,
-                        // supported sizes and every valid phase; guard bytes excluded.
-                        unsafe {
-                            (scalar.av1[index])(
-                                &source[1..],
-                                ss,
-                                &mut expected[1..=length],
-                                ds,
-                                height,
-                                fx,
-                                fy,
-                            );
-                            (av1_fns()[index])(
-                                &source[1..],
-                                ss,
-                                &mut actual[1..=length],
-                                ds,
-                                height,
-                                fx,
-                                fy,
-                            );
+        for (reference, candidate, phases) in [
+            (scalar.av1, av1_fns(), 16),
+            (scalar.hevc_luma, hevc_luma_fns(), 4),
+        ] {
+            for (index, width) in [4, 8, 16, 32, 64].into_iter().enumerate() {
+                for height in [4, 8, 16, 64] {
+                    let ss = width + 12;
+                    let source_len = (height + 6) * ss + width + 7;
+                    let source: Vec<u8> = (0..=source_len)
+                        .map(|i| (i * 17 + (i / ss) * 29) as u8)
+                        .collect();
+                    let ds = width + 11;
+                    let length = (height - 1) * ds + width;
+                    for fx in 0..phases {
+                        for fy in 0..phases {
+                            let mut expected = vec![0xa5; length + 2];
+                            let mut actual = expected.clone();
+                            // SAFETY: feature detection above, exact input/output windows,
+                            // supported sizes and every valid phase; guard bytes excluded.
+                            unsafe {
+                                (reference[index])(
+                                    &source[1..],
+                                    ss,
+                                    &mut expected[1..=length],
+                                    ds,
+                                    height,
+                                    fx,
+                                    fy,
+                                );
+                                (candidate[index])(
+                                    &source[1..],
+                                    ss,
+                                    &mut actual[1..=length],
+                                    ds,
+                                    height,
+                                    fx,
+                                    fy,
+                                );
+                            }
+                            assert_eq!(actual, expected, "{width}x{height} phase({fx},{fy})");
                         }
-                        assert_eq!(actual, expected, "{width}x{height} phase({fx},{fy})");
                     }
                 }
             }
