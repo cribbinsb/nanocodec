@@ -3,7 +3,12 @@
 # (bodycam/crowd, five paired300-frame runs with decoder/reconstruction gates).
 # Full21 TRAIN: natural PSNR BD +5.117%, full-frame VMAF v1 BD -0.751%.
 # Worst fixed-rate TRAIN noise loss: 0.151 dB PSNR / 1.053 V1 points.
-# Held-out VAL and current-main native timing remain pending.
+# Supported12 held-out VAL: natural PSNR BD +5.199%, VMAF v1 BD +2.229%
+# versus default. Direct SVT gap: +20.910% PSNR / +10.660% VMAF v1.
+# Worst fixed VAL noise: -0.1536 dB PSNR / -0.3649 V1 points.
+# This remains an explicit speed tradeoff, not a quality-preserving default.
+# Integrated exact prediction reuse additionally saves4.51%/0.83% native CPU
+# versus this same preset without caching; current times13.600/18.193 ms/frame.
 # Evidence: external work/overnight/joint-rd-seed-pretx-manifest.json and
 # native-av1-joint-rd-seed-pretx-timing.json. Extra integrated SSE reuse is exact.
 av1.pre_tx_luma_dominant = 1

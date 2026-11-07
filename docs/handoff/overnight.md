@@ -107,7 +107,7 @@ Keep explicit tradeoffs; do not claim full validation.
   speed/quality tradeoff, not a no-loss default. Evidence
   `motion-agent/pretx-v1-val70/summary.json`. Motion agent now prototypes exact
   prediction-pixel/statistics reuse865aace (46AV1+13engine tests and lint pass),
-  now preparing real-clip parity/cost evidence; no additional VAL tuning.
+  real-clip parity/cost complete and cache integrated; no additional VAL tuning.
 - Optional transform-RD controls are integrated (6206bf2,5853850,b1a51f3,
   eac8bcc), disabled by default. Frozen combined settings are available in
   `presets/candidates/av1-joint-fast.toml`; not a validated default.
@@ -147,14 +147,20 @@ Keep explicit tradeoffs; do not claim full validation.
   joint MS-SSIM delta -0.00105, LPIPS -0.00117 (lower LPIPS better);
   adding preTX70 yields -0.00325/+0.00270. Bodycam/crowd lose detail while
   static/lowlight improve LPIPS. These are sampled-frame metrics, not CNN
-  accuracy. Both combined variants now run supported12 VAL, cdef session5113
-  `cdef-agent/joint-v1-val/`, reusing completed baseline curves and fresh SVT
-  reference; fixed selection saved before encodes, no threshold tuning.
+  accuracy. Both combined variants completed supported12 VAL, cdef session5113
+  `cdef-agent/joint-v1-val/`, reusing baseline and fresh SVT reference.
+  All24candidate curves completed;136legalV1points, unchanged baseline digest.
+  Fixed selection saved before encodes, no threshold tuning.
   First joint variant completed all12: natural versus default +4.103%PSNR/
   +1.293%V1, body V1+9.660%; versus SVT +21.292%PSNR/+10.307%V1.
   Noise fixed worst -0.1398dB/-0.3649V1. This is a real held-out quality cost,
   not a balanced-default improvement. `cdef-agent/joint-v1-val/interim-joint/`;
-  preTX variant still running, no VAL-based threshold changes.
+  PreTX joint versus default +5.199%PSNR/+2.229%V1; direct SVT
+  +20.910%PSNR/+10.660%V1. Its body V1 class+3.988%, static+2.445%,
+  lowlight+2.737%, pan+1.239%, crowd-0.974%. Worst fixed noise
+  -0.1536dB/-0.3649V1. Both noise clips cover200/400. `summary-svt.json`
+  records direct reference gaps; no quality-win/default-promotion claim.
+  Cdef agent now runs its previously frozen7TRAIN detail-recovery screen.
 - Root HEVC selector.5+SAO row2/4 compact TRAIN completed, all gates/caps.
   Row2 natural PSNR+1.174%/V1-0.625% versus selector alone+1.345%/-0.270%;
   all sampled noise PSNR improves, worst fixed V1 -0.2054point. Row4 natural
