@@ -1154,6 +1154,19 @@ impl Av1Backend {
         }
         let mut eob = if nonzero == 1 && levels[0] != 0 {
             1
+        } else if nonzero <= 8 {
+            // Sparse AC blocks usually end near the start of the scan. The
+            // quantizer's exact count tells us when every nonzero was found;
+            // dense blocks retain the reverse scan's cheap high-EOB exit.
+            let mut remaining = nonzero;
+            coefficient_scan(tx)
+                .iter()
+                .position(|&pos| {
+                    remaining -= u32::from(levels[usize::from(pos)] != 0);
+                    remaining == 0
+                })
+                .expect("quantizer count matches the coefficient levels")
+                + 1
         } else {
             end_of_block(tx, levels)
         };
