@@ -129,3 +129,21 @@ report and speed.
   noisy; `speed` lists such conditions under its table.
 - openh264 with RC off still varies QP per temporal layer (and per MB with
   AQ on); its "quantizer" is the base QP.
+
+## Tuning rate domain
+
+The tuner calibrates four quantizers per TRAIN clip inside its actual
+`source_kbps / 2` ceiling, using the sweep's scaled operating range and
+encoder bitrate floor. It retains a little ceiling headroom; a trial that
+still overshoots increases that point's QP before scoring it. Rate probes
+also pass both standard decoders, but points above the ceiling never receive
+quality metrics. Reports filter historical database points by the same cap.
+Missing curves or unreliable quality overlap reject the entire trial.
+
+Cost probes use quantizers selected from the legal curves. Old fixed-QP
+instruction helpers remain for reproducing historical profiles; those counts
+must be labelled with their QP rather than presented as operating-rate costs.
+Study anchors fingerprint the binary, rate-selection code, tools, clips and
+source-bitrate metadata. Curve arrays and actual cost QPs are retained per
+trial. New protocols require new study names; the uncapped overnight v1 study
+was retired without adopting a preset. Presets retain full float precision.

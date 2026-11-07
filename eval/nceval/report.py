@@ -54,7 +54,8 @@ def noise_summary(db: ResultsDb, clipset: ClipSet, metric: str, structure: str,
         if clip.content_class not in SEPARATE_CLASSES:
             continue
         for encoder in encoders:
-            points = db.rd_points(encoder, structure, clip.name, platform, metric)
+            points = [(r, q) for r, q in db.rd_points(encoder, structure, clip.name, platform, metric)
+                      if clip.allows_kbps(r)]
             if not points:
                 continue
             best_kbps, best_quality = max(points, key=lambda p: p[1])
@@ -91,8 +92,10 @@ def compute(db: ResultsDb, clipset: ClipSet, anchor: str, metric: str, structure
         for clip in clipset.clips:
             if clip.content_class in SEPARATE_CLASSES:
                 continue  # no BD-rate for these (see module docstring)
-            a = db.rd_points(anchor, structure, clip.name, platform, metric)
-            t = db.rd_points(encoder, structure, clip.name, platform, metric)
+            a = [(r, q) for r, q in db.rd_points(anchor, structure, clip.name, platform, metric)
+                 if clip.allows_kbps(r)]
+            t = [(r, q) for r, q in db.rd_points(encoder, structure, clip.name, platform, metric)
+                 if clip.allows_kbps(r)]
             if len(a) < 4 or len(t) < 4:
                 rows.append(ClipBd(encoder, clip.name, clip.content_class, None,
                                    f"points: anchor {len(a)}, test {len(t)}"))

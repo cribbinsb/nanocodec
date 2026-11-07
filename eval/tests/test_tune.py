@@ -59,6 +59,19 @@ class TuningGuards(unittest.TestCase):
                     tune.search(args)
                 self.assertEqual(evaluate.call_count, 1)
 
+    def test_unreliable_overlap_rejects_trial(self):
+        a = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], [60, 65, 70, 80])
+        t = tune.Curve([100, 200, 400, 800], [39.9, 43, 46, 50], [79.9, 85, 90, 95])
+        for metric in ('psnr', 'vmaf_neg'):
+            with self.assertRaisesRegex(ValueError, 'bad_clip.*overlap'):
+                tune.bd_by_clip({'bad_clip': t}, {'bad_clip': a}, metric)
+
+    def test_retired_study_cannot_write_presets(self):
+        study = SimpleNamespace(user_attrs={'retired_reason': 'outside rate ceiling'})
+        with patch.object(tune.optuna, 'load_study', return_value=study):
+            with self.assertRaisesRegex(SystemExit, 'retired study.*rate ceiling'):
+                tune.write_presets(argparse.Namespace(study='retired'))
+
     def test_legacy_anchor_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

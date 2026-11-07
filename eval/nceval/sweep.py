@@ -32,6 +32,7 @@ import math
 import platform
 import shutil
 import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -204,8 +205,8 @@ class Sweep:
         """
         grid = _coarse_grid(encoder.quantizer_range)
         probe_frames = min(frames, max(1, round(PROBE_SECONDS * clip.fps)))
-        probe = {q: self._encode(encoder, clip, cfg, q, probe_frames,
-                                 work / f"probe-{probe_frames}f")[1] for q in grid}
+        probe = {q: self._rate_probe(encoder, clip, cfg, q, probe_frames,
+                                     work / f"probe-{probe_frames}f") for q in grid}
         if probe_frames == frames:
             return probe
         nominal = nominal_targets(clip)
@@ -214,10 +215,28 @@ class Sweep:
         if rough:
             middle = math.sqrt(rough[0] * rough[-1])
         q_mid = pick_quantizers(probe, [middle], encoder.quantizer_range)[0]
-        full_mid = self._encode(encoder, clip, cfg, q_mid, frames, work)[1]
+        full_mid = self._rate_probe(encoder, clip, cfg, q_mid, frames, work)
         probe_mid = math.exp(np.interp(q_mid, grid, [math.log(probe[q]) for q in grid]))
         scale = full_mid / probe_mid
         return {q: r * scale for q, r in probe.items()}
+
+    def _rate_probe(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
+                    quantizer: int, frames: int, work: Path) -> float:
+        """Rate calibration streams also require both standard decoders."""
+        bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
+        recon = _recon_path(bitstream) if encoder.verify_recon() else None
+        try:
+            with tempfile.TemporaryDirectory(prefix="probe-decode-", dir=work) as tmp:
+                gate = check_stream(bitstream, encoder.codec,
+                                    YuvFormat(clip.width, clip.height), frames,
+                                    Path(tmp), self.paths, recon_yuv=recon)
+                if not gate.passed:
+                    raise RuntimeError(f"rate probe {encoder.name}/{clip.name}/q{quantizer}: "
+                                       f"conformance failed: {gate.reason}")
+            return kbps
+        finally:
+            if recon is not None:
+                recon.unlink(missing_ok=True)
 
     def _encode(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig, quantizer: int,
                 frames: int, work: Path) -> tuple[Path, float]:
@@ -272,6 +291,14 @@ class Sweep:
             print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
             self.db.store(record, {})
             return False
+        if not clip.allows_kbps(kbps):
+            # An estimated target can overshoot. Verify the stream, but do not
+            # score or report quality outside the required operating domain.
+            self.db.store(record, {})
+            gate.decoded_yuv.unlink()
+            print(f"exclude {encoder.name}/{clip.name}/q{quantizer}: "
+                  f"{kbps:.0f} kbps exceeds source cap {clip.max_test_kbps:.0f}")
+            return True
         reference = _first_frames(clip.metric_reference, fmt, frames, work)
         measured = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths)
         gate.decoded_yuv.unlink()  # large; the bitstream is kept and can be re-decoded

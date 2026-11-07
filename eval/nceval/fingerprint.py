@@ -101,7 +101,8 @@ def clip_fingerprint(clip: Clip) -> str:
         f.seek(max(0, size - _CLIP_SAMPLE_BYTES))
         digest.update(f.read(_CLIP_SAMPLE_BYTES))
     return _digest([f"{clip.width}x{clip.height}", f"{clip.fps:g}", str(clip.frames),
-                    str(size), digest.hexdigest()])
+                    str(size), digest.hexdigest(), f"source_kbps={clip.source_kbps!r}",
+                    clip.content_class, clip.split])
 
 
 def curve_fingerprint(encoder_fp: str, clip: Clip) -> str:

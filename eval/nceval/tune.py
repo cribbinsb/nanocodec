@@ -55,18 +55,21 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import optuna
 
 from .bdrate import bd_rate
+from .clips import MAX_FRACTION_OF_SOURCE_BITRATE
 from .codecs import Codec
 from .config import find_tool, load_paths
 from .conformance import check_stream
 from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .metrics import psnr
+from .rate_domain import bounded_quantizers, MIN_POINTS
+from .sweep import nominal_targets, payload_bytes
 from .yuv import YuvFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -85,7 +88,8 @@ PROXY_CLIPS = (
 PROXY_FRAMES = 150
 INTRA_PERIOD_SECONDS = 10
 VMAF_SUBSAMPLE = 3
-# Native quantisers spanning roughly 150-800 kbps at 720p30.
+# Legacy fixed-QP instruction probes, retained for historical scripts only.
+# Search quality and cost QPs are calibrated per clip inside its source cap.
 QUANTIZERS = {Codec.H264: (24, 28, 32, 36), Codec.HEVC: (26, 31, 36, 41),
               Codec.AV1: (100, 140, 180, 220)}
 SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
@@ -106,6 +110,12 @@ class ClipRef:
     fps: float
     frames: int
     content_class: str
+    source_kbps: float
+    split: str = "train"
+
+    @property
+    def max_test_kbps(self) -> float:
+        return self.source_kbps * MAX_FRACTION_OF_SOURCE_BITRATE
 
     @property
     def fmt(self) -> YuvFormat:
@@ -119,7 +129,7 @@ def load_clips(split: str) -> list[ClipRef]:
     data_root = load_paths().data_root
     raw = json.loads((data_root / "clips" / "main.json").read_text())
     return [ClipRef(c["name"], data_root / c["yuv"], c["width"], c["height"], float(c["fps"]),
-                    c["frames"], c["content_class"])
+                    c["frames"], c["content_class"], c["source_kbps"], c["split"])
             for c in raw["clips"] if c["split"] == split]
 
 
@@ -151,7 +161,7 @@ def run(cmd: list[str]) -> None:
 
 def trimmed_reference(clip: ClipRef, frames: int) -> Path:
     """First `frames` frames of a clip, cached under the tuning directory."""
-    path = TUNING_DIR / "refs" / f"{clip.name}_{frames}f.yuv"
+    path = TUNING_DIR / "refs" / f"{clip.name}_{frames}f_{clip_fingerprint(clip)}.yuv"
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
         with clip.yuv.open("rb") as src, path.open("wb") as dst:
@@ -177,6 +187,7 @@ class Curve:
     kbps: list[float]
     psnr: list[float]
     vmaf_neg: list[float]
+    quantizers: list[int] = field(default_factory=list)
 
 
 def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
@@ -188,35 +199,91 @@ def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
             raise RuntimeError(f"{clip.name}: conformance failed: {gate.reason}")
 
 
+def quantizer_bounds(codec: Codec) -> tuple[int, int]:
+    return (40, 255) if codec == Codec.AV1 else (10, 51)
+
+
+def calibrate_quantizers(binary: Path, codec: Codec, clip: ClipRef, frames: int,
+                         overrides: dict[str, float], work: Path) -> list[int]:
+    """Find this clip's usable rate range; every rate probe is decoder-gated."""
+    rates = {}
+    def rate_at(q):
+        if q in rates:
+            return rates[q]
+        check_disk(work)
+        stream = work / f"probe_{clip.name}_{q}{SUFFIX[codec]}"
+        recon = work / f"probe_{clip.name}_{q}.yuv"
+        try:
+            run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
+            verify_stream(stream, codec, clip, frames, recon, work)
+            rates[q] = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
+            return rates[q]
+        finally:
+            recon.unlink(missing_ok=True)
+            stream.unlink(missing_ok=True)
+    targets = nominal_targets(clip)
+    chosen = bounded_quantizers(rate_at, quantizer_bounds(codec),
+                                [targets[i] for i in (0, 2, 3, 5)], clip.max_test_kbps)
+    print(f"calibrated {codec.value}/{clip.name}: cap {clip.max_test_kbps:.0f} kbps, "
+          f"QPs {chosen}", flush=True)
+    return chosen
+
+
 def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
-                  overrides: dict[str, float], work: Path) -> Curve:
-    """Encode `clip` at every quantiser; PSNR-YUV and VMAF-NEG from our recon."""
+                  overrides: dict[str, float], work: Path,
+                  quantizers: list[int] | None = None) -> Curve:
+    """Score four legal points; move overshooting QPs up instead of scoring them."""
     check_disk(work)
     reference = clip.yuv if frames == clip.frames else trimmed_reference(clip, frames)
     curve = Curve([], [], [])
-    for q in QUANTIZERS[codec]:
+    todo = list(quantizers if quantizers is not None else
+                calibrate_quantizers(binary, codec, clip, frames, overrides, work))
+    seen = set()
+    max_q = quantizer_bounds(codec)[1]
+    while todo or len(curve.kbps) < MIN_POINTS:
+        if not todo:
+            if not curve.quantizers:
+                break
+            missing = [q for q in range(min(curve.quantizers), max_q + 1) if q not in seen]
+            if not missing:
+                break
+            todo.append(missing[0])
+        q = todo.pop(0)
+        if q in seen:
+            continue
+        seen.add(q)
         stream = work / f"{clip.name}_q{q}{SUFFIX[codec]}"
         recon = work / f"{clip.name}_q{q}.yuv"
         try:
             run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
             verify_stream(stream, codec, clip, frames, recon, work)
-            curve.kbps.append(stream.stat().st_size * 8 / 1000 / (frames / clip.fps))
+            kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
+            if kbps > clip.max_test_kbps:
+                if q < max_q:
+                    todo.insert(0, q + 1)
+                continue
+            curve.kbps.append(kbps)
             curve.psnr.append(psnr(reference, recon, clip.fmt).summary["psnr_yuv"])
             curve.vmaf_neg.append(vmaf_neg(reference, recon, clip.fmt))
+            curve.quantizers.append(q)
         finally:
             recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)
+    if len(curve.kbps) < MIN_POINTS:
+        raise ValueError(f"{clip.name}: fewer than four scored points below source ceiling")
+    points = sorted(zip(curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_neg))
+    curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_neg = map(list, zip(*points))
     return curve
 
 
 def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
-                 overrides: dict[str, float], work: Path) -> int:
+                 overrides: dict[str, float], work: Path, quantizer: int | None = None) -> int:
     """Instructions executed encoding `frames` frames (callgrind; deterministic)."""
     out = work / f"cg.{clip.name}.{frames}"
     stream = work / f"cost_{clip.name}{SUFFIX[codec]}"
     try:
         run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
-             *encode_command(binary, codec, clip, QUANTIZERS[codec][2], frames, overrides,
+             *encode_command(binary, codec, clip, quantizer if quantizer is not None else QUANTIZERS[codec][2], frames, overrides,
                              stream, None)])
         verify_stream(stream, codec, clip, frames, None, work)
         for line in out.read_text().splitlines():
@@ -240,15 +307,16 @@ class InstructionCost:
 
 
 def instruction_cost(binary: Path, codec: Codec, overrides: dict[str, float],
-                     work: Path) -> InstructionCost:
+                     work: Path, quantizers: dict[str, int] | None = None) -> InstructionCost:
     """Separate I/P costs using the same two gated runs as the P objective."""
     by_name = {c.name: c for c in load_clips("train")}
     per_frame = []
     keys = []
     for name in COST_CLIPS:
         clip = by_name[name]
-        key = instructions(binary, codec, clip, 1, overrides, work)
-        total = instructions(binary, codec, clip, 1 + COST_P_FRAMES, overrides, work)
+        q = quantizers[name] if quantizers else None
+        key = instructions(binary, codec, clip, 1, overrides, work, q)
+        total = instructions(binary, codec, clip, 1 + COST_P_FRAMES, overrides, work, q)
         per_frame.append((total - key) / COST_P_FRAMES / 1e6)
         keys.append(key / 1e6)
     return InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
@@ -268,12 +336,14 @@ class Evaluation:
 
 
 def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
-             work: Path) -> Evaluation:
+             work: Path, quantizers: dict[str, list[int]] | None = None) -> Evaluation:
     work.mkdir(parents=True, exist_ok=True)
     try:
-        curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work)
+        curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work,
+                                       quantizers.get(c.name) if quantizers else None)
                   for c in proxy_clips()}
-        cost = instruction_cost(binary, codec, overrides, work)
+        cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
+        cost = instruction_cost(binary, codec, overrides, work, cost_qs)
         return Evaluation(curves, cost.p, cost.key)
     finally:
         for f in work.iterdir():
@@ -287,7 +357,7 @@ def bd_by_clip(test: dict[str, Curve], anchor: dict[str, Curve],
     for name, a in anchor.items():
         t = test[name]
         r = bd_rate(a.kbps, getattr(a, metric), t.kbps, getattr(t, metric))
-        if r.bd_rate_percent is None:
+        if r.bd_rate_percent is None or not r.reliable:
             # Silently excluding this clip would also weaken its class guard
             # and could promote a trial with an unmeasured regression.
             raise ValueError(f"{name}: cannot compare {metric}: insufficient quality overlap")
@@ -355,6 +425,8 @@ def search(args: argparse.Namespace) -> None:
         "params": names,
         "measurement": measurement_fingerprint(),
         "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "rate_domain": hashlib.sha256(Path(__file__).with_name("rate_domain.py").read_bytes()).hexdigest(),
+        "rate_targets": hashlib.sha256(Path(__file__).with_name("sweep.py").read_bytes()).hexdigest(),
         "clips": {c.name: clip_fingerprint(c) for c in proxy_clips()},
     }
     if anchor_file.is_file():
@@ -370,6 +442,9 @@ def search(args: argparse.Namespace) -> None:
                 "identity": identity}
         anchor_file.write_text(json.dumps(data, indent=1))
     anchor = {k: Curve(**v) for k, v in data["curves"].items()}
+    # Do not launch a study whose own baseline cannot produce valid BD curves.
+    for metric in ("psnr", "vmaf_neg"):
+        bd_by_clip(anchor, anchor, metric)
     base_instructions = data["p_instructions"]
     base_cost = InstructionCost(base_instructions, data["key_instructions"])
     print(f"defaults: {base_instructions:.1f} M instructions per P frame", flush=True)
@@ -380,13 +455,18 @@ def search(args: argparse.Namespace) -> None:
                                 load_if_exists=True,
                                 directions=["minimize", "minimize", "minimize"],
                                 sampler=sampler)
+    study.set_user_attr("rate_domain", "source-capped-v1")
     if len(study.trials) == 0:
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
     def objective(trial: optuna.Trial) -> tuple[float, float, float]:
         overrides = {n: trial.suggest_float(n, specs[n][1], specs[n][2]) for n in names}
         result = evaluate(binary, codec, overrides,
-                          TUNING_DIR / "work" / f"{study_name}-{trial.number}")
+                          TUNING_DIR / "work" / f"{study_name}-{trial.number}",
+                          {name: c.quantizers for name, c in anchor.items()})
+        trial.set_user_attr("curves", {name: c.__dict__ for name, c in result.curves.items()})
+        trial.set_user_attr("cost_quantizers", {
+            name: result.curves[name].quantizers[2] for name in COST_CLIPS})
         bd_p = bd_by_clip(result.curves, anchor, "psnr")
         bd_v = bd_by_clip(result.curves, anchor, "vmaf_neg")
         class_p, class_v = class_means(bd_p), class_means(bd_v)
@@ -412,6 +492,9 @@ def search(args: argparse.Namespace) -> None:
 
 
 def print_front(study: optuna.Study) -> None:
+    if reason := study.user_attrs.get("retired_reason"):
+        print(f"study {study.study_name} is retired: {reason}")
+        return
     done = [t for t in study.trials if t.values is not None]
     feasible = [t for t in study.best_trials if max(constraints(t)) <= 0]
     print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
@@ -431,6 +514,8 @@ def front(args: argparse.Namespace) -> None:
 
 def write_presets(args: argparse.Namespace) -> None:
     study = optuna.load_study(study_name=args.study, storage=storage_of(args.study))
+    if reason := study.user_attrs.get("retired_reason"):
+        raise SystemExit(f"cannot publish presets from retired study: {reason}")
     for spec in args.trials.split(","):
         number, _, name = spec.partition(":")
         trial = study.trials[int(number)]
@@ -443,7 +528,7 @@ def write_presets(args: argparse.Namespace) -> None:
                      zip(("PSNR-YUV BD", "VMAF-NEG BD", "instructions x"), trial.values,
                          ("%", "%", ""))) + ".",
                  "# Validate on VAL (nceval sweep --split val) before adopting."]
-        lines += [f"{k} = {v:.6g}" for k, v in sorted(trial.params.items())]
+        lines += [f"{k} = {v!r}" for k, v in sorted(trial.params.items())]
         path.write_text("\n".join(lines) + "\n")
         print(f"wrote {path}")
 
@@ -470,7 +555,10 @@ def cost(args: argparse.Namespace) -> None:
         work = TUNING_DIR / "work" / f"cost-{name}"
         work.mkdir(parents=True, exist_ok=True)
         try:
-            return name, p_frame_instructions(binary, codec, overrides, work)
+            clips = {c.name: c for c in load_clips("train")}
+            qs = {n: calibrate_quantizers(binary, codec, clips[n], PROXY_FRAMES,
+                                          overrides, work)[2] for n in COST_CLIPS}
+            return name, instruction_cost(binary, codec, overrides, work, qs).p
         finally:
             for f in work.iterdir():
                 f.unlink(missing_ok=True)
