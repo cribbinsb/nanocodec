@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~00:15)
+# Status (updated 2026-11-07 ~01:35)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -25,9 +25,12 @@ These are host instruction probes; updated Jetson wall times are pending.
 Subpel nonzero bias 1.0 improves official AV1/HEVC quality, but costs about
 7%/5% more P-frame instructions. It remains an optional candidate preset;
 quality defaults are unchanged. Richer AV1 keyframe intra prediction is
-validated behind an off-by-default parameter (full quick comparison:
-PSNR −0.2%, VMAF-NEG −1.3%; keyframe cost pending). The 100-trial H.264
-TRAIN search v2 is calibrating legal per-clip QPs on a frozen binary.
+validated behind an off-by-default parameter; its earlier uncapped quick
+quality screen is provisional and needs a capped rerun. The 100-trial H.264
+TRAIN search v2 has completed70 trials on a frozen binary and capped QPs.
+A sequential full VAL and seven isolated exact-speed probes are armed.
+Provisional TRAIN candidates improve both quality metrics with lower cost;
+none has been adopted.
 TEST remains sealed.
 
 ## Decisions so far
@@ -50,7 +53,13 @@ TEST remains sealed.
 - **Jetson single core, SVT M12:** about 10.5 ms/frame at 720p, 20–31 ms at 1080p, 48–74 ms at 5 MP.
 - **openh264-baseline:** about 7.2 ms/frame on the Jetson at 720p; 44.3M instructions/frame on crowd, QP 36 (P frames 41.1M).
 
-## Where each codec stands (quick suite, 10 s IP; official harness unless noted)
+## Historical comparison (quick suite, 10 s IP; official harness unless noted)
+
+The table predates strict actual-rate filtering; retain it for provenance.
+Read-only capped reanalysis gives AV1 +30.0% PSNR / +4.2% VMAF-NEG and HEVC
+−6.4% / +8.1% against SVT M12. Fresh capped sweeps remain the acceptance
+standard; historical broad fixed-QP screens do not establish legal-domain
+quality gains.
 
 | Codec | Compression | Speed |
 |---|---|---|

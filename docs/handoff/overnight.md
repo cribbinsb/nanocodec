@@ -471,3 +471,15 @@ older running/pending descriptions.
 - plot-h264-v2.py writes h264-v2-pareto.png after VAL; optional plotting cannot
   block the exact probes. Figure distinguishes class-feasible TRAIN points,
   actual three-objective Pareto frontier and selected VAL pass/reject results.
+
+### Parity gate preparation (01:35 UTC)
+
+- 70 completed v2 trials, no failures. No source or search-protocol changes.
+- External parity.py now decoder/recon-gates **both** binaries. Natural-clip
+  comparisons use AV1 q254/255 or H264/HEVC50/51 and assert actual payload
+  rate≤source/2. Old parity-only broad fixed QPs were not source-capped.
+- Deterministic 64x64 moving synthetic texture adds q1/128/255 AV1 and
+  q0/26/51 H264/HEVC byte parity without compressed-source restrictions.
+  Full conformance matrices still cover larger sizes and edges before landing.
+  Script syntax checked; queued execution has not begun. Candidate manifests
+  and capped cost quantizers are unchanged.
