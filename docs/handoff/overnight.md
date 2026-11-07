@@ -95,12 +95,21 @@ Earlier checkpoint history is available in git; this file records current state.
   845.40→917.80kbps; not matchedrate/quality. TRAIN noise best improves both
   metrics, but available fixed-rate minima are -0.218dB/-3.122VMAF and some
   points lack coverage. Evidence: `native-h264-joint7-timing.json`.
-- Native queue now AV1 TRAIN trial26 (session21101), then private transform-RD
-  prototype3e2110a (session29266,587fd7e cherry-picked onto8a0f994). The latter
-  runs tests/lint,54 independently gated streams/45 archived hosthash checks,
-  exactdefaultoff timing and optional proxy-full/cdf-wide timing. Host fullskip
-  gains only0.88–2.07% GOP instructions with material clean-noise PSNR losses;
-  ARM measurement determines whether the larger inverse cost makes it worthwhile.
+- AV1 TRAIN trial26 native timing complete: bodycam18.8082→19.6286ms
+  (+4.36%CPU), crowd22.1444→21.3372ms (-3.65%), rates326.41→332.14 /
+  932.38→941.74kbps. Host GOP instruction savings4.14% do not establish an
+  ARM speed win. Evidence: `native-av1-joint26-timing.json`. Its CDEFoff and
+  cadence4/sigma1 variants are queued for native isolation after transform-RD
+  (`native-av1-joint26-isolate-run.py`,session50202); quality not yet measured.
+- Private transform-RD prototype3e2110a (session29266,587fd7e cherry-picked
+  onto8a0f994) passed ARM tests/lint,54 independently gated streams and45
+  archived hosthash comparisons. Exactdefaultoff and optional proxy-full /
+  cdf-wide timings follow. Host fullskip gains only0.88–2.07% GOP instructions
+  with material clean-noise PSNR losses; ARM results determine its value.
+- Early TU16 TRAIN quality is mixed: first two bodycam clips cost~18% PSNR
+  BD/~3.3%VMAF BD; lowlight improves. Full21-clip screen continues. Agent
+  will diagnose per-plane quantization/bit allocation before selecting any
+  compensation, so the25.7% native speed gain is not an adopted preset.
 - 4061a3e adds explicit `--extend-noise-range` for future studies/validation:
   append gated coarser noise QPs toward scaled200kbps, keep original grid and
   cost positions, stop at codec maximum, never extrapolate. Range status and
