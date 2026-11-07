@@ -1005,3 +1005,29 @@ summary showing7sources is incomplete, not evidence those20need rerunning.
 Agent directed to reuse prior evidence, identify truly absent resolution/source
 coverage, and check own-decoder gating before any new timing. Historical rows
 remain frozen081, one-round provisional, not current-build parity evidence.
+
+### Consolidated coverage and queued AV1 check (Nov7, 19:45 UTC)
+
+Broad native report now consolidates existing first/screening/midrate results:
+all28primary sources represented,28/32variants; only4paired1080variants missing.
+No new encoding was needed for this correction. At nominal400/720, matched-rate
+historical CPU/SVT ratios: AV1default1.5943(n21), AV1fast1.2471(n21),
+HEVC1.5556(n18). Rate/cohort strata remain separate; frozen081, mixedroundcounts,
+provisional diagnostic evidence. Historical warmups have two-standard gates but
+no own-decoder certificates or retained streams; not current acceptance.
+Cdef owns isolated capped Jetson decoder build and the missing4variant timing;
+latest available old decoder had the known HEVC skipped-TU sentinel bug, so it
+must not certify HEVC. Preserve frozen081 encoder for cohort correspondence.
+
+AV1 chroma24 CBR runner reviewed and queued sequentially after successful HEVC
+finalizer: `/home/mark/nanocodec-data/work/av1-post-demo-speed/chroma24-r2/`.
+WaiterPID60958/session79660 (`after-hevc.py`, `queue.log`) binds runner hashes,
+requires full HEVC own-gates/report, then runs one candidate90frame encode plus
+both full-frame V1 scores. Baseline stream/PSNR reused; candidate gates include
+both standard decoders and own/recon equality. No default promotion implied.
+Do not launch a duplicate while waiter is live. At checkpoint HEVC7/12complete.
+
+Cfl assembly inspection confirmed discarded AV1 fdct64 output work survives LLVM.
+Private candidate uses codegen const-generic retained-output pruning, preserving
+full scalar oracle. Focused tests authorized under1CPU/4GiB/no-swap/core4;
+HEVC remains2CPU/12GiB/core0,2. No performance claim before native validation.
