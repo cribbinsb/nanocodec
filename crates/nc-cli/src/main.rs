@@ -10,6 +10,8 @@
 //! nanocodec params      # list tunable parameters, defaults, ranges
 //! ```
 //!
+//! `--bitrate kbps` enables realtime rate control; otherwise `--qp` is required.
+//! `--qp` with bitrate is an initial seed, and no longer fixes frame quantizers.
 //! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
 //! `base_q_idx`; H.264, HEVC: QP). `--fps` accepts `30`, `29.97` or `30000/1001`.
 //! AV1 is written as IVF, H.264 and HEVC as raw Annex-B elementary streams.
@@ -25,6 +27,7 @@
 
 mod decode;
 mod params;
+mod rate_control;
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
@@ -34,7 +37,9 @@ use std::process::ExitCode;
 use nc_av1::Av1Backend;
 use nc_av1::ivf::IvfWriter;
 use nc_common::{Picture, yuv};
-use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+use nc_encoder::{
+    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
+};
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 
@@ -58,13 +63,20 @@ struct EncodeArgs {
     intra_period: u32,
     key_qp_offset: Option<i32>,
     params: ParamOverrides,
+    rate_control: Option<RateControlConfig>,
+    rate_log: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W \
-                     --height H --fps F --qp Q --frames N --output out.{ivf,264,hevc} \
-                     [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N] \
-                     [--key-qp-offset D] [--preset NAME] [--params FILE] \
-                     [--param name=value]...\n       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n       nanocodec params";
+const USAGE: &str = concat!(
+    "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H\n",
+    "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc}\n",
+    "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
+    "       [--key-qp-offset D] [--preset NAME] [--params FILE] [--param name=value]...\n",
+    "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
+    "       [--max-qp-step N] [--rate-log frames.csv]\n",
+    "       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n",
+    "       nanocodec params"
+);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -115,6 +127,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             ));
         }
     };
+    let rate_control = rate_control::parse(args)?;
     let block_log2 = match get("--block").as_deref() {
         None => DEFAULT_BLOCK_LOG2,
         Some("8") => 3,
@@ -131,7 +144,17 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         width: number(required(get("--width"), "--width")?, "--width")? as usize,
         height: number(required(get("--height"), "--height")?, "--height")? as usize,
         frame_rate: parse_fps(&required(get("--fps"), "--fps")?)?,
-        quantizer: number(required(get("--qp"), "--qp")?, "--qp")? as u32,
+        quantizer: match get("--qp") {
+            Some(value) => number(value, "--qp")? as u32,
+            None if rate_control.is_some() => {
+                if codec == Codec::Av1 {
+                    180
+                } else {
+                    32
+                }
+            }
+            None => return Err("missing --qp (or specify --bitrate)".into()),
+        },
         frames: number(required(get("--frames"), "--frames")?, "--frames")? as u32,
         block_log2,
         intra_period: match get("--intra-period") {
@@ -142,6 +165,8 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             .map(|v| v.parse().map_err(|_| format!("bad --key-qp-offset {v}")))
             .transpose()?,
         params: params::overrides_from_args(args)?,
+        rate_control,
+        rate_log: get("--rate-log").map(PathBuf::from),
     })
 }
 
@@ -240,6 +265,23 @@ fn run<B: CodecBackend, S: FrameSink>(
     mut sink: S,
 ) -> Result<(), String> {
     let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
+    if let Some(rate_control) = args.rate_control {
+        encoder
+            .set_rate_control(rate_control)
+            .map_err(|error| error.to_string())?;
+    }
+    let mut rate_log = args
+        .rate_log
+        .as_ref()
+        .map(|path| {
+            File::create(path)
+                .map(BufWriter::new)
+                .map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .transpose()?;
+    if let Some(log) = &mut rate_log {
+        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps").map_err(|error|error.to_string())?;
+    }
     let mut input = BufReader::new(
         File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
     );
@@ -256,9 +298,31 @@ fn run<B: CodecBackend, S: FrameSink>(
         }
         let frame = encoder.encode(&source);
         sink.write_frame(&frame.data, index)?;
+        if let Some(log) = &mut rate_log {
+            let stats = encoder
+                .rate_control_stats()
+                .ok_or("rate statistics unavailable")?;
+            writeln!(
+                log,
+                "{index},{:?},{},{},{},{:.6},{},{},{},{}",
+                frame.metadata.frame_type,
+                frame.metadata.quantizer,
+                stats.current_quantizer,
+                frame.data.len(),
+                stats.buffer_fullness,
+                stats.actual_bps,
+                stats.total_bits,
+                stats.buffer_overflows,
+                stats.target_bps
+            )
+            .map_err(|error| error.to_string())?;
+        }
         if let Some(out) = recon_out.as_mut() {
             yuv::write_frame(out, encoder.reconstruction()).map_err(|e| e.to_string())?;
         }
+    }
+    if let Some(log) = &mut rate_log {
+        log.flush().map_err(|error| error.to_string())?;
     }
     sink.finish()
 }

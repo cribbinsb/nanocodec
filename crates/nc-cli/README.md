@@ -10,6 +10,20 @@ nanocodec encode --codec av1 --input input.yuv --width 640 --height 480 \
   --output video.ivf --recon encoder.yuv
 ```
 
+Enable single-pass realtime bitrate control instead of fixed quantization:
+
+```sh
+nanocodec encode --codec av1 --input input.yuv --width 640 --height 480 \
+  --fps 15 --frames 150 --intra-period 30 --bitrate 200 \
+  --buffer-ms 500 --peak-bitrate 400 --output video.ivf --rate-log frames.csv
+```
+
+Bitrate values are decimal kbps. `--qp` is optional in bitrate mode and seeds the controller; omitted seeds are 32 for H.264/HEVC and 180 for AV1. The controller selects each frame's quantizer, budgets keyframes separately and uses completed frame sizes for feedback without future lookahead. `--buffer-ms` sets the modeled VBV duration (default 500 ms); optional `--peak-bitrate` sets a best-effort peak target. These controls do not pad or drop frames, so unreachable targets at a quantizer clamp can still miss their budget.
+
+Optional `--min-qp` and `--max-qp` bound the codec's native quantizer. `--max-qp-step` sets its quantizer smoothing limit. Bounds apply to actual key and P quantizers; bitrate control owns the keyframe budget instead of applying the fixed-QP keyframe boost. `--rate-log` writes per-frame planned/actual quantizer, payload bytes, buffer fullness, running bitrate and overflow count as CSV. Bitrate feedback counts compressed access-unit payload, excluding IVF container headers.
+
+Omitting `--bitrate` preserves fixed-QP encoding and requires `--qp`; other rate-control options require bitrate mode.
+
 Decode with nanocodec's independent Rust subset decoders:
 
 ```sh
