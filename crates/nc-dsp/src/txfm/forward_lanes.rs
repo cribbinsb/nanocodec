@@ -1,0 +1,102 @@
+//! Minimal forward-butterfly operations. Storage width may be narrower than
+//! 32 bits when the caller bounds every stage (8-bit 64-point columns).
+
+#![allow(clippy::inline_always)]
+
+use crate::simd::I32Lanes;
+
+pub(crate) trait ForwardLanes: Copy {
+    fn splat(value: i32) -> Self;
+    fn add(self, other: Self) -> Self;
+    fn sub(self, other: Self) -> Self;
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self;
+}
+
+impl<V: I32Lanes> ForwardLanes for V {
+    #[inline(always)]
+    fn splat(value: i32) -> Self {
+        V::splat(value)
+    }
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        I32Lanes::add(self, other)
+    }
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        I32Lanes::sub(self, other)
+    }
+    #[inline(always)]
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        V::half_btf(w0, a, w1, b, bit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ForwardLanes;
+    use crate::txfm::{cospi, dct};
+
+    #[derive(Clone, Copy)]
+    struct Checked(i16);
+
+    impl ForwardLanes for Checked {
+        fn splat(v: i32) -> Self {
+            Self(v.try_into().unwrap())
+        }
+        fn add(self, rhs: Self) -> Self {
+            Self(self.0.checked_add(rhs.0).unwrap())
+        }
+        fn sub(self, rhs: Self) -> Self {
+            Self(self.0.checked_sub(rhs.0).unwrap())
+        }
+        fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+            let value = (i64::from(w0) * i64::from(a.0)
+                + i64::from(w1) * i64::from(b.0)
+                + (1_i64 << (bit - 1)))
+                >> bit;
+            Self(value.try_into().unwrap())
+        }
+    }
+
+    #[test]
+    fn lowbd_64_columns_fit_narrow_stages_and_match_wide_graph() {
+        let mut rng = 0x42a1_u32;
+        for case in 0..512 {
+            let input = core::array::from_fn(|i| match case {
+                0 => 255,
+                1 => -255,
+                2..=129 => {
+                    if i == (case - 2) / 2 {
+                        if case % 2 == 0 { 255 } else { -255 }
+                    } else {
+                        0
+                    }
+                }
+                130..=193 => {
+                    if (i * (case - 129)) % 64 < 32 {
+                        255
+                    } else {
+                        -255
+                    }
+                }
+                _ => {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    if case % 2 == 0 {
+                        (rng % 511) as i32 - 255
+                    } else if rng & 1 == 0 {
+                        255
+                    } else {
+                        -255
+                    }
+                }
+            });
+            let mut wide = [0_i32; 64];
+            let mut narrow = [Checked(0); 64];
+            dct::fdct64(&input, &mut wide, cospi(13), 13);
+            dct::fdct64(&input.map(Checked::splat), &mut narrow, cospi(13), 13);
+            assert_eq!(wide, narrow.map(|v| i32::from(v.0)), "case {case}");
+        }
+    }
+}

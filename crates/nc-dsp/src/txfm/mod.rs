@@ -45,6 +45,7 @@
 //! read out of bounds; `Dsp` checks lengths up front for clear messages.
 
 pub(crate) mod dct;
+mod forward_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
 #[allow(unsafe_code)]
@@ -57,6 +58,10 @@ pub(crate) mod avx2;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 pub(crate) mod neon;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon_forward;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]

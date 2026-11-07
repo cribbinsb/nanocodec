@@ -245,6 +245,16 @@ pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, ou
         // SAFETY: as stated above.
         unsafe { core::slice::from_raw_parts(elements, N * CODED_64) }
     };
+    forward_64_rows::<V>(transposed, out);
+}
+
+/// Row pass shared with the NEON eight-lane low-bit-depth column driver.
+#[inline(always)]
+pub(crate) fn forward_64_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
+    const N: usize = 64;
+    let cfg = &FORWARD_64;
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
     for r0 in (0..CODED_64).step_by(V::LANES) {
         for (c, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&transposed[c * CODED_64 + r0..]);

@@ -13,7 +13,7 @@ use crate::simd::I32Lanes;
 
 /// libaom `av1_fdct4` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn fdct4<V: I32Lanes>(
+pub(crate) fn fdct4<V: super::forward_lanes::ForwardLanes>(
     input: &[V; 4],
     output: &mut [V; 4],
     cospi: &[i32; 64],
@@ -40,7 +40,7 @@ pub(crate) fn fdct4<V: I32Lanes>(
 
 /// libaom `av1_fdct8` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn fdct8<V: I32Lanes>(
+pub(crate) fn fdct8<V: super::forward_lanes::ForwardLanes>(
     input: &[V; 8],
     output: &mut [V; 8],
     cospi: &[i32; 64],
@@ -97,7 +97,7 @@ pub(crate) fn fdct8<V: I32Lanes>(
 
 /// libaom `av1_fdct16` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn fdct16<V: I32Lanes>(
+pub(crate) fn fdct16<V: super::forward_lanes::ForwardLanes>(
     input: &[V; 16],
     output: &mut [V; 16],
     cospi: &[i32; 64],
@@ -228,7 +228,7 @@ pub(crate) fn fdct16<V: I32Lanes>(
 
 /// libaom `av1_fdct32` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn fdct32<V: I32Lanes>(
+pub(crate) fn fdct32<V: super::forward_lanes::ForwardLanes>(
     input: &[V; 32],
     output: &mut [V; 32],
     cospi: &[i32; 64],
@@ -537,7 +537,7 @@ pub(crate) fn fdct32<V: I32Lanes>(
 
 /// libaom `av1_fdct64` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn fdct64<V: I32Lanes>(
+pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(
     input: &[V; 64],
     output: &mut [V; 64],
     cospi: &[i32; 64],
