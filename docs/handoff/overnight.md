@@ -63,9 +63,12 @@ Earlier checkpoint history is available in git; this file records current state.
   Defaults8/5 preserve streams. Evidence: `native-v7-controls.json` and
   `cdef-agent/arm-cdef-parity-v7.json` (stale source banner corrected with raw retained).
   HEVC TU16 prototype passed36 native standard/reconstruction/default-parity
-  gates and is in paired timing (`native-tu16-run.log`); bodycam CPU
-  22.2155→17.6296ms (-20.64%), bitrate312.17→302.55kbps. Quality pending;
-  do not adopt on speed alone. Approximate forward32 is queued next.
+  gates and completed five-pair timing: bodycam CPU22.2155→17.6296ms
+  (-20.64%), bitrate312.17→302.55kbps; crowd24.0360→21.6446ms
+  (-9.95%), bitrate980.79→982.20kbps. Evidence:
+  `native-hevc-tu16-timing.json`, combined prototype source037a952.
+  Quality pending; do not adopt on speed alone. Approximate forward32 passed
+  all36 native gates and is now in the native timing driver.
 - H264 joint first4 COMPLETE: luma1.25 saves2.36% GOP instructions with
   natural PSNR/VMAF BD +0.040%/-0.062%, class guards pass; worst noise
   -0.0083dB/-0.1741VMAF. Both1.5/2.0 save5.25%/8.58% but PSNR BD
