@@ -159,49 +159,44 @@ pub fn predict_inter(
     }
 }
 
-/// Which parts of an inter macroblock's residual are proven to quantise to
-/// all zeros with 4x4 transforms, decided from SADs alone (no transform):
-/// see [`inter_residual_proven_zero`].
+/// Residual components selected for omission by inter SAD thresholds.
+/// Unit scales retain the original quantizer-derived zero bounds; larger
+/// scales deliberately discard small residuals before transform and partition
+/// search. Decoder reconstruction still uses the signalled zero residual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProvenZero {
+pub struct ResidualSkip {
     /// Every luma 4x4 block.
     pub luma: bool,
-    /// Per luma 8x8 quadrant (bit `b8`, raster): its four 4x4 blocks. Coded
-    /// with the 8x8 transform, a proven quadrant is coded as zero without
-    /// transforming it (as proven-zero luma is, see
-    /// [`inter_residual_proven_zero`]).
+    /// Per luma 8x8 quadrant (bit `b8`, raster): its four 4x4 blocks.
+    /// Selected quadrants omit their residual for either transform size;
+    /// see [`inter_residual_skip`].
     pub luma_quadrants: u8,
     /// Every 4x4 block and the DC block of each chroma component.
     pub chroma: [bool; 2],
 }
 
-impl ProvenZero {
+impl ResidualSkip {
     /// Nothing at all needs coding.
     pub fn all(self) -> bool {
         self.luma && self.chroma[0] && self.chroma[1]
     }
 }
 
-/// Test which parts of the inter residual `source - pred` of the macroblock
-/// at `(x, y)` would quantise to all zeros with 4x4 transforms: luma when
-/// every 4x4 block's SAD is within
-/// [`H264Quantizer::zero_sad_threshold_4x4`], a chroma component when its
-/// 4x4 blocks are within that bound and its 8x8 SAD within the chroma DC
-/// bound. Well-predicted macroblocks (and components) pass and need no
-/// transform, quantisation or reconstruction. With the 8x8 transform the
-/// encoder still codes proven-zero luma as zero: the 4x4 transform would.
-pub fn inter_residual_proven_zero(
+/// Select residual components to omit using cached quantizer-dependent SAD
+/// bounds. Unit scales preserve the original 4x4 zero test; larger configured
+/// scales make an approximate early-skip decision. Luma 8x8 transforms retain
+/// the existing policy of omitting quadrants that pass the 4x4 test.
+pub fn inter_residual_skip(
     dsp: &Dsp,
     source: &Picture,
     pred: &Prediction,
     x: usize,
     y: usize,
     quantizers: &MbQuantizers,
-) -> ProvenZero {
-    let (luma_q, chroma_q) = quantizers.for_kind(ResidualKind::Inter);
+) -> ResidualSkip {
+    let [luma_limit, ac_limit, dc_limit] = quantizers.inter_zero_limits;
     // Luma: every 4x4 SAD of the macroblock in one kernel call; a quadrant
-    // is proven zero when its four 4x4 SADs are within the bound.
-    let luma_limit = luma_q.zero_sad_threshold_4x4();
+    // is selected when its four 4x4 SADs are within the configured bound.
     let src = source
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
@@ -216,10 +211,6 @@ pub fn inter_residual_proven_zero(
     let luma = luma_quadrants == ALL_QUADRANTS;
     // Chroma: each 4x4 SAD within the AC bound and the 8x8 SAD within the
     // DC bound.
-    let (ac_limit, dc_limit) = (
-        chroma_q.zero_sad_threshold_4x4(),
-        chroma_q.zero_sad_threshold_chroma_dc(),
-    );
     let chroma = [0, 1].map(|c| {
         let plane = [PlaneIndex::U, PlaneIndex::V][c];
         let src = source
@@ -231,14 +222,14 @@ pub fn inter_residual_proven_zero(
         let sads = dsp.sad_quads_8x8(&src, &pred);
         sads.iter().all(|&sad| sad <= ac_limit) && sads.iter().sum::<u32>() <= dc_limit
     });
-    ProvenZero {
+    ResidualSkip {
         luma,
         luma_quadrants,
         chroma,
     }
 }
 
-/// Every luma 8x8 quadrant of a [`ProvenZero`].
+/// Every luma 8x8 quadrant of a [`ResidualSkip`].
 pub const ALL_QUADRANTS: u8 = 0b1111;
 
 /// How the residual is coded.
@@ -330,23 +321,32 @@ pub struct MbQuantizers {
     luma: [H264Quantizer; 2],
     chroma: [H264Quantizer; 2],
     elimination: Elimination,
+    inter_zero_limits: [u32; 3],
 }
 
 impl MbQuantizers {
     /// Quantisers for luma QP `qp`, with sparse-residual elimination
     /// thresholds `elimination` and inter rounding `1 / inter_rounding_divisor`.
-    pub fn new(qp: u8, elimination: Elimination, inter_rounding_divisor: u8) -> Self {
+    pub fn new(
+        qp: u8,
+        elimination: Elimination,
+        inter_rounding_divisor: u8,
+        luma_zero_scale: f32,
+        chroma_zero_scale: f32,
+    ) -> Self {
         let qpc = chroma_qp(qp);
+        let luma_inter = H264Quantizer::with_rounding_divisor(qp, inter_rounding_divisor);
+        let chroma_inter = H264Quantizer::with_rounding_divisor(qpc, inter_rounding_divisor);
+        let inter_zero_limits = [
+            (luma_inter.zero_sad_threshold_4x4() as f32 * luma_zero_scale) as u32,
+            (chroma_inter.zero_sad_threshold_4x4() as f32 * chroma_zero_scale) as u32,
+            (chroma_inter.zero_sad_threshold_chroma_dc() as f32 * chroma_zero_scale) as u32,
+        ];
         Self {
-            luma: [
-                H264Quantizer::new(qp, true),
-                H264Quantizer::with_rounding_divisor(qp, inter_rounding_divisor),
-            ],
-            chroma: [
-                H264Quantizer::new(qpc, true),
-                H264Quantizer::with_rounding_divisor(qpc, inter_rounding_divisor),
-            ],
+            luma: [H264Quantizer::new(qp, true), luma_inter],
+            chroma: [H264Quantizer::new(qpc, true), chroma_inter],
             elimination,
+            inter_zero_limits,
         }
     }
 
@@ -372,7 +372,7 @@ pub fn transform_macroblock(
     y: usize,
     kind: ResidualKind,
     quantizers: &MbQuantizers,
-    zero: ProvenZero,
+    zero: ResidualSkip,
     out: &mut Residual,
 ) {
     debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
@@ -393,7 +393,7 @@ pub fn transform_macroblock(
     }
     let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
     let nonzero_8x8 = if kind == ResidualKind::Inter8x8 {
-        // Keep the proven-zero quadrants while dispatching the remaining
+        // Keep the omitted quadrants while dispatching the remaining
         // transforms and quantisation together, once per macroblock.
         dsp.h264_forward_quantize_mb(
             &luma_residual,
@@ -469,8 +469,8 @@ pub fn intra_4x4_residual(
 
 /// Chroma DC and AC levels per component of the macroblock at luma `(x, y)`
 /// (§8.5.11), written into `out` (whose chroma DC must be cleared); returns
-/// `CodedBlockPatternChroma`. Components in `proven_zero` are known to
-/// quantise to zero and are not transformed.
+/// `CodedBlockPatternChroma`. Components selected in `skip_chroma`
+/// omit their residual and are not transformed.
 #[allow(clippy::too_many_arguments)]
 fn transform_chroma(
     dsp: &Dsp,
@@ -479,12 +479,12 @@ fn transform_chroma(
     (x, y): (usize, usize),
     kind: ResidualKind,
     (chroma_q, elimination): (&H264Quantizer, &Elimination),
-    proven_zero: [bool; 2],
+    skip_chroma: [bool; 2],
     out: &mut Residual,
 ) -> u8 {
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         let ac = &mut out.chroma_ac[c];
-        if proven_zero[c] {
+        if skip_chroma[c] {
             // Read (as zeros) if the other component codes AC.
             *ac = [[0; 16]; 4];
             continue;
@@ -879,4 +879,33 @@ pub fn blocks_of_8x8(b8: usize) -> [usize; 4] {
         (y + 1) * 4 + x,
         (y + 1) * 4 + x + 1,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_skip_scales_preserve_every_quantizer_bound() {
+        let elimination = Elimination {
+            luma_8x8: 4,
+            luma_mb: 6,
+            chroma_ac: 4,
+        };
+        for qp in 0..=51 {
+            for divisor in 2..=16 {
+                let cached = MbQuantizers::new(qp, elimination, divisor, 1.0, 1.0);
+                let (luma, chroma) = cached.for_kind(ResidualKind::Inter);
+                let legacy = [
+                    luma.zero_sad_threshold_4x4(),
+                    chroma.zero_sad_threshold_4x4(),
+                    chroma.zero_sad_threshold_chroma_dc(),
+                ];
+                assert_eq!(
+                    cached.inter_zero_limits, legacy,
+                    "QP {qp}, divisor {divisor}"
+                );
+            }
+        }
+    }
 }

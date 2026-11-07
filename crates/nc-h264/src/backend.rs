@@ -22,9 +22,9 @@ use crate::cabac::{CabacEncoder, SliceKind};
 use crate::deblock::deblock_picture;
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
-    Elimination, IntraModes, MbQuantizers, Prediction, ProvenZero, Residual, ResidualKind,
-    inter_residual_proven_zero, intra_4x4_residual, predict_inter, predict_intra,
-    reconstruct_macroblock, transform_macroblock, write_prediction,
+    Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
+    inter_residual_skip, intra_4x4_residual, predict_inter, predict_intra, reconstruct_macroblock,
+    transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mc::McKernels;
@@ -57,6 +57,10 @@ nc_encoder::param_group! {
             "16x8/8x16/8x8 tried only above this 16x16 SATD/sample: higher is faster",
         subpel_skip_variance: 10.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
+        inter_zero_luma_scale: 1.0, [1.0, 4.0],
+            "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
+        inter_zero_chroma_scale: 1.0, [1.0, 4.0],
+            "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
         inter_rounding_divisor: 6.0, [2.0, 16.0],
             "inter quantisation rounding is 1/N of a step (N rounded to integer): lower preserves more texture at greater rate",
         eliminate_luma_8x8: 4.0, [0.0, 10.0],
@@ -208,7 +212,7 @@ impl H264Backend {
 
     /// The motion partitioning and prediction of the inter macroblock at
     /// `(x, y)` whose engine-chosen vector is `mv`, and which parts of its
-    /// residual are proven to quantise to zero.
+    /// residual the configured SAD thresholds permit skipping.
     /// `sub_vectors` are the motion search's 8x8 vectors of the macroblock.
     fn choose_inter(
         &self,
@@ -219,16 +223,16 @@ impl H264Backend {
         sub_vectors: Option<[Mv; 4]>,
         nb: &Neighbours<'_>,
         pred: &mut Prediction,
-    ) -> (MbChoice, ProvenZero) {
+    ) -> (MbChoice, ResidualSkip) {
         let unsplit = MbChoice::Inter {
             partition: MbPartition::P16x16,
             mvs: [mv; 4],
         };
         predict_inter(&self.mc, reference, x, y, &[mv; 4], pred);
-        let zero16 = inter_residual_proven_zero(&self.dsp, source, pred, x, y, &self.quantizers);
+        let zero16 = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         // P_Skip as early as possible (the reference encoder's order): the
-        // skip vector predicting a residual that quantises to nothing cannot
-        // be beaten by splitting, so no partition search.
+        // skip vector passing all residual thresholds needs no partition search.
+        // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
         if zero16.all() && mv == skip_mv(nb) {
             return (unsplit, zero16);
         }
@@ -249,7 +253,7 @@ impl H264Backend {
             return (unsplit, zero16);
         }
         predict_inter(&self.mc, reference, x, y, &mvs, pred);
-        let zero = inter_residual_proven_zero(&self.dsp, source, pred, x, y, &self.quantizers);
+        let zero = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         (MbChoice::Inter { partition, mvs }, zero)
     }
 
@@ -311,6 +315,8 @@ impl CodecBackend for H264Backend {
                 qp,
                 tuning.elimination(),
                 tuning.inter_rounding_divisor.round() as u8,
+                tuning.inter_zero_luma_scale,
+                tuning.inter_zero_chroma_scale,
             ),
             slice: SliceKind::I,
             next_frame_num: 0,
@@ -403,6 +409,8 @@ impl CodecBackend for H264Backend {
             self.qp,
             self.tuning.elimination(),
             self.tuning.inter_rounding_divisor.round() as u8,
+            self.tuning.inter_zero_luma_scale,
+            self.tuning.inter_zero_chroma_scale,
         );
         let header = match plan.frame_type {
             FrameType::Key => {
@@ -449,7 +457,7 @@ impl CodecBackend for H264Backend {
         let index = row * self.params.mb_cols + col;
         let sub_vectors = self.sub_vectors.take();
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        let no_zero = ProvenZero {
+        let no_zero = ResidualSkip {
             luma: false,
             luma_quadrants: 0,
             chroma: [false; 2],
