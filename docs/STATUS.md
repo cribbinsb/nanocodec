@@ -8,7 +8,13 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
-Latest integration includes exact AV1 winning-prediction reuse and CDEF tap
+Latest integration also removes five redundant AV1 coefficient clears when EOB
+is zero. Output is unchanged. Three paired native fast-preset runs save0.57%
+bodycam CPU; crowd is essentially flat(-0.11%, noisy). Host instruction counts
+fall4.68%/2.04%; these are not native CPU gains.47 AV1 tests and strict
+host/ARM/WASM lint pass. Evidence: motion-agent/av1-lazy-coeff-clear/.
+
+Earlier integration includes exact AV1 winning-prediction reuse and CDEF tap
 specialization, HEVC winning-prediction reuse, plus optional transform-RD controls. HEVC now defaults to the validated
 selective-TU threshold0.5 and SAO row step2.
 Prediction reuse saves4.23%/0.13% native default CPU (bodycam/crowd) and
@@ -40,7 +46,8 @@ V1 BD regresses2.341%; high-noise400kbps loses0.246 V1 points. These are
 disclosed tradeoffs, not improvements on every clip. The AV1 timing
 predates CDEF specialization. HEVC cache alone saves1.89%/0.57% in five
 paired runs with identical outputs. Both CPU comparisons cover only two clips;
-a broader source-diverse quality/CPU set is being prepared at the user’s request.
+the expanded28-source/32-variant quality set is running. Broad CPU results
+remain partial and frozen to the earlier081caa7 binary.
 Reference CPU parity remains unmet.
 
 Evidence: external `work/overnight/reference-val-v1/`,
@@ -92,7 +99,8 @@ OpenH2646.74/8.66 and SVT M12 9.07/~13.0, not matched-quality comparisons.
 Full ARM workspace tests/lint/checkasm and combined-feature gates pass.
 Evidence: external `work/overnight/native-integrated-v{5,7}-timing.json`.
 
-`--preset hevc-fast` enables row2 SAO statistics: native CPU -5.86%/-4.93%
+Historical standalone row2 SAO statistics saved native CPU5.86%/4.93%
+(current `hevc-fast` also includes selective TU0.5):
 (bodycam/crowd), with bitrate changes below0.3%. Supported VAL BD-rate costs
 +0.339% PSNR/+0.504% VMAF; worst best-noise PSNR -0.033dB VAL/-0.198dB
 TRAIN. This is an explicit speed-quality tradeoff, not a strict no-loss pass.
