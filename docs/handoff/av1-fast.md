@@ -117,3 +117,26 @@ streams match their certified hashes, and our streams reuse exact prior own/
 standard/reconstruction certificates. These are two nearby-rate points, not
 matched-quality or broad-suite parity. Evidence
 `work/overnight/cdef-agent/av1-current-svt-native/{results,summary}.json`.
+
+## Integration and further TRAIN gate screen
+
+Integrated91d385b host CLI with `--preset av1-fast` reproduces all150-frame
+bodyBC1/crowd09/staticcam22 certified gated streams and reconstructions exactly.
+CLI preset tests pass;35 tuning tests pass after bounded parallel fixed-grid API
+integration. Evidence `work/overnight/av1-gated-preset-integration/verification.json`.
+
+A TRAIN-only2x2 pilot uses adopted .05seed/.0094probe as cached baseline, testing
+.1seed, .0376probe, and both. Five original natural classes,150f, one fixed legal
+QP each;15 fresh points run with3 bounded workers in about90seconds. All own/two
+standard/reconstruction gates pass; hashes/caps/metricprotocol independently
+audited. No baseline encodes or metrics repeated. Mean matched-rate PSNR/V1
+deltas: seed−.01230dB/−.32820points; probe−.01832/−.25535; joint−.04312/−.49801.
+Worst V1 losses: crowd−.85576/−1.02476/−1.68378points. This is interpolation
+inside cached curves, not BD-rate. Candidates remain experimental pending
+native speed; no held-out tuning or promotion. Evidence
+`work/av1-post-demo-speed/fast-gates-factorial/{identity,summary,verification}.json`.
+
+A broader5class nearby-rate native comparison of adopted Fast AV1/HEVC versus
+SVT M12 RTC is prepared by motion agent. Native91d385b CLI build is live;
+HEVC .05preset decision waits for all70 held-out points. Exact HEVC odd-row
+unroll and two-accumulator prototypes were rejected as negligible Fast gains.
