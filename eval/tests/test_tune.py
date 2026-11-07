@@ -42,6 +42,39 @@ class TuningGuards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "noise.*cover 200"):
             tune.noise_deltas({"noise": short}, {"noise": anchor}, [clip], "psnr")
 
+    def test_noise_loss_is_a_constraint_not_a_bd_objective(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "nanocodec"
+            binary.write_bytes(b"encoder")
+            clips = [tune.ClipRef(n, root / n, 1280, 720, 30, 150, "static", 2000)
+                     for n in tune.COST_CLIPS]
+            clips += [tune.ClipRef("noise", root / "noise", 1280, 720, 30, 150,
+                                  "synthetic_noise", 2000, clean_reference=root / "clean")]
+            curve = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], [60, 65, 70, 80], [1, 2, 3, 4])
+            noisy = tune.Curve([100, 200, 400, 800], [37, 36, 35, 34], [70, 69, 68, 67], [1, 2, 3, 4])
+            worse = tune.Curve([100, 200, 400, 800], [36, 35, 34, 33], [68, 67, 66, 65], [1, 2, 3, 4])
+            base = {c.name: curve for c in clips} | {"noise": noisy}
+            candidate = base | {"noise": worse}
+            study = tune.optuna.create_study(directions=["minimize"] * 3)
+            args = argparse.Namespace(codec="av1", binary=str(binary), params="test.value",
+                                      study="noise-test", seed=1, trials=1, workers=1, noise_guard=True)
+            with patch.object(tune, "TUNING_DIR", root), \
+                 patch.object(tune, "specs_of", return_value={"test.value": (1, 0, 2)}), \
+                 patch.object(tune, "proxy_clips", return_value=clips), \
+                 patch.object(tune, "clip_fingerprint", return_value="fingerprint"), \
+                 patch.object(tune, "evaluate", side_effect=[tune.Evaluation(base, 1, 1),
+                                                            tune.Evaluation(candidate, 1, 1)]), \
+                 patch.object(tune.optuna, "create_study", return_value=study), \
+                 patch.object(tune, "print_front"):
+                tune.search(args)
+            trial = study.trials[0]
+            self.assertEqual(trial.state, tune.optuna.trial.TrialState.COMPLETE)
+            self.assertAlmostEqual(trial.values[0], 0)
+            self.assertAlmostEqual(trial.values[1], 0)
+            self.assertEqual(trial.user_attrs["constraint"], [-3, -3, 1, 2])
+            self.assertEqual(tune.feasible_front(study.trials), [])
+
     def test_noise_metrics_receive_clean_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
