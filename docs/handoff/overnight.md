@@ -27,6 +27,35 @@ Jetson native jobs are serialized, core3 at1.728GHz, five alternating300-frame
 pairs. Independently gate each preflight, then certify every timed stream hash.
 Do not add isolated gains into a claimed measured cumulative improvement.
 
+## Current checkpoint: broader evaluation and HEVC defaults
+
+The user requests broader quality and especially CPU coverage from /mldata/video
+(actual singular directory) and /mldata/tracking_original. CDEF agent inventories
+new independent sources using the existing2617-file inventory, excluding existing
+clip/source/duplicate families. Freeze a coverage-based selection before measuring
+encoders; do not select clips by observed wins. Existing TEST remains sealed.
+The two-clip native timings remain narrow evidence, not suite-wide CPU claims.
+
+HEVC defaults promoted to selector0.5 + SAO row2 after completed supported12 VAL:
+vs prior default PSNR BD-0.562%, V1 BD-1.648%; vs SVT-6.421%/-12.253%.
+Bodycam V1 BD+2.341% vs prior default and high-noise400kbps-0.246 V1 points
+are accepted disclosed tradeoffs. Native paired CPU-17.53%/-12.82% body/crowd.
+Historical better/p55/p67/p69/p85 presets explicitly pin old0/1 policy;
+selector-only preset pins row1. Joint-fast remains an explicit newdefault copy.
+Workspace tests, strict host/ARM/WASM lint and release build passed. Twelve
+synthetic cases (QP0/28/51,72x80/128x128,6frames/repeated keys) passed HM/ffmpeg
+reconstruction checks; new defaults match the frozen measured .5/2 binary,
+and explicit0/1 reproduces legacy output. Evidence: hevc-default-gates/ and
+hevc-default-{tests,lint,arm,wasm,build}.log.
+
+AV1 UV energy caps0.25/1/4 completed all7 compact TRAIN curves with exactly
+identical reported quality/rates to unguarded joint. No gain established;
+do not widen this sweep without a cheap decision-hit/threshold diagnostic.
+AV1 detail recovery full21TRAIN V1 BD-1.180%, PSNR+1.392%; native cost vs
+pureproxy+0.955%/+2.715%. Frozen old-cohort VAL already started; let it finish.
+HEVC exact prediction-cache native controller PID1150870 owns Jetson after
+CDEF release, comparing d439d74/f90c91c explicit .5+row2. No second native job.
+
 ## Integrated exact work and reference gap
 
 Accepted default v7 timings (bodycam/crowd ms/frame): H2647.569/11.700,
@@ -34,7 +63,7 @@ HEVC22.207/24.065, AV1 18.806/22.109. Evidence
 `native-integrated-v7-timing.json`, binary SHA
 `15b5fa9e8f0189c49ad43d01de9e22ac1b42cf0f79a020c331ac54779546a4f0`.
 Nearby-rate references: SVT9.07/~13.0, OpenH2646.74/8.66; not matched-quality
-comparisons. Reference parity is not achieved. Fresh HEVC default supported12 VAL now
+comparisons. Reference parity is not achieved. Prior HEVC default supported12 VAL
 beats SVT on10-natural aggregate quality: PSNR BD-6.395%, V1 BD-11.442%,
 XPSNR-14.342%; bodycam V1 class remains+5.385%. All10natural clips reliable.
 `hevc-select-tu-agent/val-050/baseline-vs-svt.json`; different cohort/model

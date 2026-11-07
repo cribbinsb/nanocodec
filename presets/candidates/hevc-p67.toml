@@ -9,3 +9,7 @@ planner.distortion_cap_per_lambda = 0.0715669
 planner.high_8x8_cost_variance = 16776.5
 planner.lambda_scale = 6.72475
 planner.split_rate_factor = 3.6596
+
+# Preserve the transform/filter policy used for this historical measurement.
+hevc.tu16_chroma_concentration = 0
+hevc.sao_stats_row_step = 1

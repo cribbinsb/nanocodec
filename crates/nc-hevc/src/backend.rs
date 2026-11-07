@@ -232,7 +232,7 @@ nc_encoder::param_group! {
         // -0.673% VMAF. Bodycam PSNR class +14.19%; keep TU32 default.
         max_transform_log2: LOG2_MAX_TB as f32, [4.0, LOG2_MAX_TB as f32],
             "largest luma transform log2:4 uses16x16,5 uses32x32; smaller trades compression for transform speed",
-        tu16_chroma_concentration: 0.0, [0.0, 1.0],
+        tu16_chroma_concentration: 0.5, [0.0, 1.0],
             "optional inter TU16 when chroma low-frequency energy fraction is below threshold;0 disables",
         chroma_qp_offset: 0.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
@@ -244,7 +244,7 @@ nc_encoder::param_group! {
             "luma SAO edge offset on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO edge offset on (1) or off (0)",
-        sao_stats_row_step: 1.0, [1.0, 4.0],
+        sao_stats_row_step: 2.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
@@ -789,7 +789,10 @@ impl HevcBackend {
     /// approximate size decision; reconstruction and syntax remain normative.
     /// Threshold0.5 saves12.36%/8.07% native CPU (bodycam/crowd). Full21 TRAIN
     /// BD-rate is +0.104% PSNR/-1.199% VMAF v1; worst fixed-noise losses are
-    /// 0.0941dB/0.2411V1. Keep disabled by default pending held-out validation.
+    /// 0.0941dB/0.2411V1. Together with SAO row2, supported VAL improves
+    /// 0.562% PSNR/1.648% VMAF v1 and native CPU falls17.53%/12.82%;
+    /// one high-noise400kbps point loses0.246V1. This measured combination
+    /// is the default; both controls remain tunable.
     fn inter_transform_units(&self, block: &Block, source: &Picture) -> TuPositions {
         let base = transform_units(block, self.info.max_transform_log2);
         if self.info.inter_transform_depth == 0 || block.log2_size < 5 {
