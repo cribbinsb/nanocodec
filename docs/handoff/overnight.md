@@ -853,3 +853,31 @@ separate diagnostics; never mix CPU and IR in ranking. Estimated saving2–5minu
 Cfl owns stopping only its controller3369389/workers, preserving live scratch until
 terminal, resuming quality-only from checkpoints and taking the free Jetson lease.
 The separate24-trial HEVC study continues unchanged.
+
+### Return to performance after Rust decoder/browser milestone
+
+Integrated through26fa92d: three independent native/WASM subset decoders, native
+streaming decode CLI and browser comparison demo. Details and validation in
+`browser-demo.md`. This changes no encoder performance policy.
+
+HEVC fractional natural search is terminal:24COMPLETE/0FAIL. Reviewed final
+selector recomputed all evidence without rejection; shortlist2(quality),1(fastest),
+23(knee), plus cachedcontrol0. Search means PSNR/MS-SSIM BD and instruction ratios:
+trial2 -0.1851%/-0.1021%/0.95910; trial1 +1.3353%/+0.3050%/0.91305;
+trial23 +0.7708%/-0.1431%/0.95012. These are natural search-cohort screens,
+not fullTRAIN/VAL or native CPU gains. Outside-guard trial21 is explicitly
+diagnostic: +12.0897%/+3.3999%/0.87301.
+
+Launched retained-stream VMAF v1 rescore at18:33UTC, controllerPID3435447,
+execsession11132, two workers fixedcores0,2 and3,4. Authoritative directory:
+`hevc-packed-prezero-agent/fractional-natural-search/shortlist-v1/`; controller
+`rescore-finalists.py`, log`rescore-finalists.log`. First bodycam points scored.
+No encoder calls; shared reference cache precreated serially. Do not edit
+`overnight/eval` or merge atomic-trim d4e4a3b while this frozen evaluator runs.
+Next: compare V1 shortlist versus cachedcontrol, then expand only worthwhile
+survivors to missing TRAIN/noise and native CPU validation.
+
+Cfl resumes AV1 static fractional finalist selection from completed pilot on
+cores6,8; motion investigates a separate AV1 speed opportunity from profiling
+on10,12. Cdef reviews cadence interaction/atomic-trim readiness without heavy
+measurement. All own private worktrees; no duplicate broad sweep authorized.
