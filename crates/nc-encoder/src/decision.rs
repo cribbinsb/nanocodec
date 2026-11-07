@@ -143,7 +143,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             (distortion, distortion)
         };
         let start = distortion_of(search_mv);
-        let new = refine_codec_subpel((start.0, start.1, search_mv), params, &mut distortion_of).2;
+        let new = refine_codec_seed(
+            (start.0, start.1, search_mv),
+            lambda,
+            (block.size() * block.size()) as f32,
+            params,
+            &mut distortion_of,
+        )
+        .2;
         candidates.push(new);
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
         let (inter_cost, inter_distortion, inter_mv) = rank(candidates, |mv| {
@@ -212,6 +219,27 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         inter_distortion,
         inter_mv,
     )
+}
+
+/// Optional approximation, not a literal SVT threshold. Pinned SVT light-PD1
+/// omits subpel for small/intra-bordered blocks (`product_coding_loop.c:2721`);
+/// its VLPD0 variance model (:8241) compares residual variance/sample to lambda.
+/// Here a cached ME seed below a tunable noise floor bypasses only refinement:
+/// codec-filter ranking and intra/skip decisions still run normally.
+fn refine_codec_seed(
+    start: (f32, f32, Mv),
+    lambda: f32,
+    area: f32,
+    params: &DecisionParams,
+    cost: impl FnMut(Mv) -> (f32, f32),
+) -> (f32, f32, Mv) {
+    if params.codec_subpel_seed_lambdas > 0.0
+        && start.1 < params.codec_subpel_seed_lambdas * lambda * area
+    {
+        start
+    } else {
+        refine_codec_subpel(start, params, cost)
+    }
 }
 
 /// SVT's quarter-pel loop walks around the updated winner, rather than
@@ -585,6 +613,31 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn codec_seed_gate_preserves_disabled_and_threshold_boundary_search() {
+        let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
+        let start = (64.0, 64.0, Mv::ZERO);
+        let mut calls = 0;
+        refine_codec_seed(start, 1.0, 64.0, &params, |_| {
+            calls += 1;
+            (100.0, 100.0)
+        });
+        assert!(calls > 0);
+        params.codec_subpel_seed_lambdas = 2.0;
+        let kept = refine_codec_seed(start, 1.0, 64.0, &params, |_| {
+            panic!("seed should bypass search")
+        });
+        assert_eq!(kept, start);
+        params.codec_subpel_seed_lambdas = 1.0;
+        calls = 0;
+        refine_codec_seed(start, 1.0, 64.0, &params, |_| {
+            calls += 1;
+            (100.0, 100.0)
+        });
+        assert!(calls > 0);
+        refine_codec_seed(start, 0.0, 64.0, &params, |_| (100.0, 100.0));
     }
 
     #[test]
