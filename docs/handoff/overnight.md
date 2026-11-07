@@ -45,8 +45,13 @@ Earlier checkpoint history is available in git; this file records current state.
 - Native balanced H264 same-QP timing saves2.97%/7.83% bodycam/crowd CPU,
   but rates rise303.90→354.64 and845.40→922.79kbps. Five paired300-frame
   gated runs; do not describe these as matched-rate/quality speed gains.
-  Evidence: `native-h264-balanced-timing.json`. A QP+1 candidate comparison
-  is running to bring rates closer; actual rates will still be reported.
+  Evidence: `native-h264-balanced-timing.json`. The QP+1 candidate comparison
+  is complete: bodycam7.587→7.200ms (-5.10%) at303.90→320.29kbps;
+  crowd11.763→10.629ms (-9.64%) at845.40→792.84kbps. These are nearby-rate,
+  not matched-quality comparisons. Evidence: `native-h264-balanced-near-rate.json`.
+  Bodycam is now about1.068x measured OpenH264 CPU (6.742ms at318.84kbps).
+  Private AV1 zero-row experiment includes deterministic sparse-group checks
+  in6a344d8; source/archive manifest `av1-inverse-zero-protocol.json`.
 
 - H264 joint search `h264-joint-skip-v1` is active:64 planned trials,
   15 interacting thresholds,12 explicit seeds,4 workers, all21 TRAIN clips.
