@@ -80,10 +80,22 @@ at restart. Runner now supports SIGUSR1 to drain active curves safely.
 
 Private joint-code build `5d7c828` in `overnight-av1-joint-rd-seed` combines
 current accepted kernels/seed control with optional transform-RD proxy knobs.
-Host DSP/encoder/AV1 tests and workspace lint passed; release build and combined
-portable gates are next. Defaults remain unchanged; no combined speed/quality
+Host DSP/encoder/AV1 tests, workspace lint, release build, formatting, and
+18 combined candidate + 6 baseline portable decoder/recon gates passed. Defaults remain unchanged; no combined speed/quality
 claim yet. External validator `validate-joint-rd-seed.py` exercises Q100/190/255,
 flat/textured input, disabled parity and combined .01/.05 seed+walk+proxy.
+`joint-rd-seed-manifest.json` freezes the combination and binary hash; cdef
+agent will measure its interactions after the current full proxy study.
+ARM/WASM workspace lint is running as session1860.
+
+Isolated pre-TX score70 completed native timing on accepted v7: bodycam
+18.74082 -> 16.66658 ms/frame (-11.07% CPU), crowd22.13109 ->20.07825
+(-9.28%). Full-frame compact V1 confirms mean -0.598% BD-rate; PSNR +3.017%,
+with tiny negative high-noise V1 differences (worst -0.0188 points).
+Score50 saves 11.14% / 14.14% CPU but has a larger PSNR tradeoff.
+Motion agent is expanding frozen70 to the 21-clip TRAIN proxy set and reusing
+matching completed baseline curves. Root native walk+seed timing has started;
+HEVC seed .01 follows, then HEVC agent owns selective TU .5/1 native timing.
 
 
 `av1-seed-walk-v1/` completed all 24 curves, no errors. Four-natural means
