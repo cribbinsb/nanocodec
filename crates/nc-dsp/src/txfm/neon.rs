@@ -5,9 +5,9 @@
 
 use core::arch::aarch64::{
     vabsq_s32, vaddq_u32, vaddvq_u32, vceqzq_s32, vcombine_u32, vdupq_n_s32, vdupq_n_s64,
-    vdupq_n_u32, veorq_s32, vget_low_u32, vld1q_s32, vminq_u32, vmovn_u64, vmull_high_u32,
-    vmull_u32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32, vshlq_u64, vshrq_n_s32,
-    vshrq_n_u32, vst1q_s32, vsubq_s32,
+    vdupq_n_u32, veorq_s32, vget_low_u32, vld1q_s32, vmaxvq_u32, vminq_u32, vmovn_u64,
+    vmull_high_u32, vmull_u32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32, vshlq_u64,
+    vshrq_n_s32, vshrq_n_u32, vst1q_s32, vsubq_s32,
 };
 
 use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
@@ -73,6 +73,14 @@ unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
             vshlq_u32(vreinterpretq_u32_s32(vabsq_s32(c)), input_shift),
             offset,
         );
+        // A vector below one quantizer divisor produces four zero levels.
+        // Avoid both widening reciprocal products and nonzero counting;
+        // the scalar reference still defines the exact threshold and rounding.
+        if vmaxvq_u32(numerator) < divisor {
+            // SAFETY: `chunk` holds four writable values.
+            unsafe { vst1q_s32(chunk.as_mut_ptr(), vdupq_n_s32(0)) };
+            continue;
+        }
         let low = vshlq_u64(
             vmull_u32(vget_low_u32(numerator), vget_low_u32(multiplier)),
             result_shift,
@@ -118,4 +126,42 @@ unsafe fn inverse_32_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit
 unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
     // SAFETY: this table is installed only when its ISA is supported.
     unsafe { generic::inverse_64_sparse::<I32x4>(coeffs, dst, stride, limit) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_vector_threshold_matches_scalar_on_both_sides() {
+        for ac_step in [5, 7, 11, 129, 255, 1828] {
+            for rounding_q7 in [0, 64, 127] {
+                for log_scale in [0, 1, 2] {
+                    let q = Av1Quantizer {
+                        dc_step: 4,
+                        ac_step,
+                        rounding_q7,
+                        log_scale,
+                        max_level: 8191,
+                    };
+                    let (offset, divisor) = quant_terms(&q, ac_step);
+                    let bound = ((divisor - offset - 1) >> (7 + log_scale)) as i32;
+                    let input = [9, bound, -bound, 0, bound, bound + 1, -bound - 1, 1, 0];
+                    let expected: Vec<_> = input
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &v)| quantize_one(v, i, &q))
+                        .collect();
+                    let mut actual = input;
+                    // SAFETY: NEON is mandatory on AArch64; all buffers are valid.
+                    let nonzero = unsafe { quantize(&mut actual, &q) };
+                    assert_eq!(actual.as_slice(), expected, "{q:?}");
+                    assert_eq!(
+                        nonzero as usize,
+                        expected.iter().filter(|&&v| v != 0).count()
+                    );
+                }
+            }
+        }
+    }
 }
