@@ -124,6 +124,7 @@ pub fn choose_luma(
     params: CdefParams,
     candidate: (u8, u8),
     row_step: usize,
+    storage: &mut CdefSource,
 ) -> LumaSearch {
     if candidate == (0, 0) {
         return LumaSearch {
@@ -137,7 +138,7 @@ pub fn choose_luma(
     let unfiltered = recon.plane(PlaneIndex::Y).view();
     let (width, height) = (unfiltered.width(), unfiltered.height());
     let units = Units::of(&dsp, &unfiltered, skips, candidate.0 != 0);
-    let mut input = CdefSource::new();
+    let input = &mut *storage;
     input.fill_from(&unfiltered);
     let mut filtered = Vec::with_capacity(width * height);
     for row in unfiltered.rows() {
@@ -150,7 +151,7 @@ pub fn choose_luma(
     };
     let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
         .expect("a buffer of the plane's size");
-    filter_plane(&dsp, &input, &mut out, &units.list, trial, PlaneIndex::Y);
+    filter_plane(&dsp, input, &mut out, &units.list, trial, PlaneIndex::Y);
     let sse = |plane: &PlaneView<'_>| -> u64 {
         (0..height)
             .step_by(row_step)
@@ -187,6 +188,7 @@ pub fn choose_superblocks(
     skips: &ModeInfoGrid,
     params: CdefParams,
     row_step: usize,
+    storage: &mut CdefSource,
 ) -> Vec<bool> {
     let dsp = Dsp::new();
     let unfiltered = recon.plane(PlaneIndex::Y).view();
@@ -201,7 +203,7 @@ pub fn choose_superblocks(
     if units.list.is_empty() {
         return vec![false; sb_cols * height.div_ceil(FILTER_BLOCK_SIZE)];
     }
-    let mut input = CdefSource::new();
+    let input = &mut *storage;
     input.fill_from(&unfiltered);
     let mut filtered = Vec::with_capacity(width * height);
     for row in unfiltered.rows() {
@@ -209,7 +211,7 @@ pub fn choose_superblocks(
     }
     let mut trial =
         PlaneViewMut::new(&mut filtered, width, width, height).expect("a luma-sized buffer");
-    filter_plane(&dsp, &input, &mut trial, &units.list, params, PlaneIndex::Y);
+    filter_plane(&dsp, input, &mut trial, &units.list, params, PlaneIndex::Y);
     let selected = local_luma_choices(
         &source.plane(PlaneIndex::Y).view(),
         &unfiltered,
@@ -222,8 +224,9 @@ pub fn choose_superblocks(
     if !params.chroma_off() {
         for plane in [PlaneIndex::U, PlaneIndex::V] {
             let mut out = recon.plane_mut(plane).view_mut();
+            let input = &mut *storage;
             input.fill_from(&out.as_view());
-            filter_plane(&dsp, &input, &mut out, &units.list, params, plane);
+            filter_plane(&dsp, input, &mut out, &units.list, params, plane);
         }
     }
     let mut out = recon.plane_mut(PlaneIndex::Y).view_mut();
@@ -247,6 +250,16 @@ pub fn apply_selected(
     params: CdefParams,
     selected: &[bool],
 ) {
+    apply_selected_with_source(recon, skips, params, selected, &mut CdefSource::new());
+}
+
+pub fn apply_selected_with_source(
+    recon: &mut Picture,
+    skips: &ModeInfoGrid,
+    params: CdefParams,
+    selected: &[bool],
+    storage: &mut CdefSource,
+) {
     let dsp = Dsp::new();
     let luma = recon.plane(PlaneIndex::Y).view();
     let columns = luma.width().div_ceil(FILTER_BLOCK_SIZE);
@@ -257,16 +270,16 @@ pub fn apply_selected(
         .copied()
         .filter(|unit| selected[unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE])
         .collect();
-    let mut input = CdefSource::new();
     for plane in PlaneIndex::ALL {
         let mut out = recon.plane_mut(plane).view_mut();
+        let input = &mut *storage;
         input.fill_from(&out.as_view());
         let list = if plane == PlaneIndex::Y {
             &luma_units
         } else {
             &units.list
         };
-        filter_plane(&dsp, &input, &mut out, list, params, plane);
+        filter_plane(&dsp, input, &mut out, list, params, plane);
     }
 }
 
@@ -312,6 +325,16 @@ pub fn apply(
     params: CdefParams,
     search: Option<&LumaSearch>,
 ) {
+    apply_with_source(recon, skips, params, search, &mut CdefSource::new());
+}
+
+pub fn apply_with_source(
+    recon: &mut Picture,
+    skips: &ModeInfoGrid,
+    params: CdefParams,
+    search: Option<&LumaSearch>,
+    storage: &mut CdefSource,
+) {
     if params.luma_off() && params.chroma_off() {
         return;
     }
@@ -335,7 +358,6 @@ pub fn apply(
     let filtered_luma = search
         .filter(|s| s.strength == (params.y_pri, params.y_sec))
         .and_then(|s| s.filtered.as_deref());
-    let mut input = CdefSource::new();
     for plane in PlaneIndex::ALL {
         let off = if plane == PlaneIndex::Y {
             params.luma_off()
@@ -353,8 +375,9 @@ pub fn apply(
             );
             continue;
         }
+        let input = &mut *storage;
         input.fill_from(&out.as_view());
-        filter_plane(&dsp, &input, &mut out, &units.list, params, plane);
+        filter_plane(&dsp, input, &mut out, &units.list, params, plane);
     }
 }
 
@@ -521,6 +544,102 @@ mod tests {
     use super::*;
     use crate::modeinfo::ModeInfo;
     use nc_common::BitWriter;
+
+    fn choose_fresh(
+        source: &Picture,
+        recon: &mut Picture,
+        skips: &ModeInfoGrid,
+        params: CdefParams,
+        row_step: usize,
+    ) -> Vec<bool> {
+        choose_superblocks(
+            source,
+            recon,
+            skips,
+            params,
+            row_step,
+            &mut CdefSource::new(),
+        )
+    }
+
+    fn same_pixels(a: &Picture, b: &Picture) {
+        for plane in PlaneIndex::ALL {
+            assert!(
+                a.plane(plane)
+                    .view()
+                    .rows()
+                    .zip(b.plane(plane).view().rows())
+                    .all(|(left, right)| left == right)
+            );
+        }
+    }
+
+    #[test]
+    fn reusable_workspace_matches_fresh_inputs_across_frames_sizes_and_modes() {
+        let mut reused = CdefSource::new();
+        for (frame, (width, height)) in [(72, 72), (72, 72), (128, 64), (8, 8), (64, 128), (72, 72)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut recon = Picture::new(width, height, 0).unwrap();
+            for plane in PlaneIndex::ALL {
+                let mut view = recon.plane_mut(plane).view_mut();
+                for y in 0..view.height() {
+                    for (x, value) in view.row_mut(y).iter_mut().enumerate() {
+                        *value = (x * 17 + y * 31 + frame * 47 + plane as usize * 59) as u8;
+                    }
+                }
+            }
+            let mut source = recon.clone();
+            for value in source.plane_mut(PlaneIndex::Y).view_mut().row_mut(0) {
+                *value = value.wrapping_add(7);
+            }
+            let grid = ModeInfoGrid::new(width / 4, height / 4);
+            let params = CdefParams {
+                damping_minus_3: 2,
+                y_pri: 5,
+                y_sec: 1,
+                uv_pri: 3,
+                uv_sec: 2,
+            };
+            let mut actual = recon.clone();
+            let mut expected = recon.clone();
+            apply_with_source(&mut actual, &grid, params, None, &mut reused);
+            apply(&mut expected, &grid, params, None);
+            same_pixels(&actual, &expected);
+            assert_eq!((reused.width(), reused.height()), (width / 2, height / 2));
+            let found = choose_luma(&source, &recon, &grid, params, (5, 1), 4, &mut reused);
+            let fresh = choose_luma(
+                &source,
+                &recon,
+                &grid,
+                params,
+                (5, 1),
+                4,
+                &mut CdefSource::new(),
+            );
+            assert_eq!(found.strength, fresh.strength);
+            assert_eq!(found.filtered, fresh.filtered);
+            let mut actual = recon.clone();
+            let mut expected = recon.clone();
+            let selected = choose_superblocks(&source, &mut actual, &grid, params, 3, &mut reused);
+            let selected_fresh = choose_superblocks(
+                &source,
+                &mut expected,
+                &grid,
+                params,
+                3,
+                &mut CdefSource::new(),
+            );
+            assert_eq!(selected, selected_fresh);
+            same_pixels(&actual, &expected);
+            let mut actual = recon.clone();
+            let mut expected = recon.clone();
+            apply_selected_with_source(&mut actual, &grid, params, &selected, &mut reused);
+            apply_selected(&mut expected, &grid, params, &selected);
+            same_pixels(&actual, &expected);
+        }
+    }
 
     fn hierarchical_variance_oracle(luma: &PlaneView<'_>) -> u32 {
         let mut total = 0_u64;
@@ -745,19 +864,10 @@ mod tests {
                 }
             }
             let mut actual = recon.clone();
-            let selected = choose_superblocks(&source, &mut actual, &grid, params, row_step);
+            let selected = choose_fresh(&source, &mut actual, &grid, params, row_step);
             let mut cached = recon.clone();
             apply_selected(&mut cached, &grid, params, &selected);
-            for plane in PlaneIndex::ALL {
-                assert!(
-                    cached
-                        .plane(plane)
-                        .view()
-                        .rows()
-                        .zip(actual.plane(plane).view().rows())
-                        .all(|(a, b)| a == b)
-                );
-            }
+            same_pixels(&cached, &actual);
             assert!(selected.iter().any(|&choice| choice));
             assert!(selected.iter().any(|&choice| !choice));
             let columns = width.div_ceil(FILTER_BLOCK_SIZE);
@@ -787,7 +897,7 @@ mod tests {
             }
             let mut all_skipped = recon.clone();
             assert!(
-                choose_superblocks(&source, &mut all_skipped, &skipped, params, row_step)
+                choose_fresh(&source, &mut all_skipped, &skipped, params, row_step)
                     .iter()
                     .all(|&v| !v)
             );

@@ -160,14 +160,21 @@ impl CdefSource {
         Self::default()
     }
 
-    /// Copy `plane` in, padded. Every element is written (padding
-    /// included), so the buffer is reused without clearing it first.
+    /// Copy `plane` in, padded. Every active sample and border is rewritten.
+    /// Initialized storage beyond this plane stays allocated for later reuse
+    /// and is excluded from the slice exposed to filter kernels.
     pub fn fill_from(&mut self, plane: &nc_common::PlaneView<'_>) {
         let (width, height) = (plane.width(), plane.height());
         let stride = width + 2 * CDEF_PADDING;
         let rows = height + 2 * CDEF_PADDING;
-        self.data.resize(stride * rows, CDEF_UNAVAILABLE);
-        let (top, rest) = self.data.split_at_mut(CDEF_PADDING * stride);
+        let active_len = stride * rows;
+        if self.data.len() < active_len {
+            self.data.resize(active_len, CDEF_UNAVAILABLE);
+        }
+        // Retain initialized tail storage when switching Y -> UV -> Y. Only
+        // the active rectangle belongs to this plane and needs rewriting.
+        let active = &mut self.data[..active_len];
+        let (top, rest) = active.split_at_mut(CDEF_PADDING * stride);
         top.fill(CDEF_UNAVAILABLE);
         let (body, bottom) = rest.split_at_mut(height * stride);
         bottom.fill(CDEF_UNAVAILABLE);
@@ -206,7 +213,9 @@ impl CdefSource {
     }
 
     pub(crate) fn data(&self) -> &[i16] {
-        &self.data
+        // Keep the kernel slice contract unchanged even when backing storage
+        // belongs to an earlier, larger plane.
+        &self.data[..self.stride * (self.height + 2 * CDEF_PADDING)]
     }
 
     pub(crate) fn stride(&self) -> usize {
@@ -216,5 +225,58 @@ impl CdefSource {
     /// Index of the sample at (`x`, `y`).
     pub(crate) fn index(&self, x: usize, y: usize) -> usize {
         (y + CDEF_PADDING) * self.stride + x + CDEF_PADDING
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nc_common::PlaneView;
+
+    #[test]
+    fn grow_only_source_rewrites_active_samples_and_every_border() {
+        let mut source = CdefSource::new();
+        let mut largest = 0;
+        let mut pointer = core::ptr::null();
+        for (frame, (width, height)) in [
+            (64, 64),
+            (32, 32),
+            (64, 64),
+            (8, 8),
+            (128, 96),
+            (16, 96),
+            (64, 64),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pixels: Vec<u8> = (0..width * height)
+                .map(|i| (i * 31 + frame * 47) as u8)
+                .collect();
+            let view = PlaneView::new(&pixels, width, width, height).unwrap();
+            let active_len = (width + 4) * (height + 4);
+            let grew = active_len > largest;
+            source.fill_from(&view);
+            if !grew {
+                assert_eq!(source.data.as_ptr(), pointer);
+            }
+            pointer = source.data.as_ptr();
+            largest = largest.max(active_len);
+            assert_eq!(source.data.len(), largest);
+            assert_eq!(source.data().len(), active_len);
+            let mut fresh = CdefSource::new();
+            fresh.fill_from(&view);
+            assert_eq!(source.data(), fresh.data());
+            for y in 0..height + 4 {
+                for x in 0..width + 4 {
+                    let expected = if (2..width + 2).contains(&x) && (2..height + 2).contains(&y) {
+                        i16::from(pixels[(y - 2) * width + x - 2])
+                    } else {
+                        CDEF_UNAVAILABLE
+                    };
+                    assert_eq!(source.data()[y * source.stride + x], expected);
+                }
+            }
+        }
     }
 }

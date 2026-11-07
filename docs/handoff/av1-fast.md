@@ -171,3 +171,23 @@ less syntax. Full21 was prepared but never launched; no preset/public knob
 promoted. Continue causal ME/prediction/skip analysis rather than a cap sweep.
 Evidence `work/overnight/cdef-agent/av1-bodycam-diagnosis/` and
 `av1-mode-rate-native/`. Private optional source and frozen point data retained.
+
+## Exact retained CDEF input buffer
+
+Encoder now retains one padded CdefSource across frames. Backing storage grows
+only; every active sample/border is rewritten and kernels see only the active
+plane slice, so Y/UV switches avoid allocation and redundant tail initialization.
+One buffer retains1.86MB at720p versus the initial three-buffer prototype2.80MB.
+Stateless decoder entrypoints still create a temporary source. No filter decisions,
+thresholds or arithmetic change.
+
+Measured in two steps: prototype89e1aad versus91d385b native3paired150f Fast
+runs saves.394%body/.663%crowd/1.062%static CPU (all9pairs faster). Final41bd11b
+one-buffer version versus89 saves another median.364%/.500%/.139%;2/9pairs
+have tiny regressions, so do not overstate that step's precision. No direct
+combined percentage is claimed. Five-class750frame packets/reconstructions
+match cached own/two-standard certificates, with fresh own decode. Native
+checks certify all warmup and timed streams.59AV1tests, DSP tests, strict host/
+ARM/WASM SIMD128 all-target lint pass; native grow/shrink/border test passes.
+Evidence `work/av1-post-demo-speed/cdef-{sampled-search,grow-only}/verification.json`.
+Browser rebuild pending this exact allocation update.

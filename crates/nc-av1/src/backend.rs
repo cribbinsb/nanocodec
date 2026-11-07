@@ -38,7 +38,7 @@ use crate::tables::{
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_add};
-use nc_dsp::{BlockSize, Dsp};
+use nc_dsp::{BlockSize, CdefSource, Dsp};
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
@@ -139,6 +139,8 @@ pub struct Av1Backend {
     pre_tx_score_this_frame: f32,
     /// CDEF strengths of the frame being coded.
     cdef: CdefParams,
+    /// Padded input retained across planes; every fill rewrites samples and borders.
+    cdef_input: CdefSource,
     /// A second strength and its deferred per-filter-block syntax slots.
     cdef_alternate: Option<CdefParams>,
     cdef_slots: Vec<Option<LiteralSlot>>,
@@ -282,6 +284,7 @@ impl CodecBackend for Av1Backend {
             is_base_frame: true,
             pre_tx_score_this_frame: params.pre_tx_skip_score,
             cdef: CdefParams::default(),
+            cdef_input: CdefSource::default(),
             cdef_alternate: None,
             cdef_slots: vec![None; config.width.div_ceil(64) * config.height.div_ceil(64)],
             cdef_per_sb_active: false,
@@ -682,9 +685,16 @@ impl CodecBackend for Av1Backend {
                     &self.mode_info,
                     params,
                     self.params.cdef_search_row_step.round() as usize,
+                    &mut self.cdef_input,
                 )
             } else {
-                cdef::apply_selected(recon, &self.mode_info, params, &self.cdef_cached_selection);
+                cdef::apply_selected_with_source(
+                    recon,
+                    &self.mode_info,
+                    params,
+                    &self.cdef_cached_selection,
+                    &mut self.cdef_input,
+                );
                 self.cdef_cached_selection.clone()
             };
             self.cdef_cached_selection.clone_from(&selected);
@@ -700,12 +710,19 @@ impl CodecBackend for Av1Backend {
                 params,
                 luma_model,
                 self.params.cdef_search_row_step.round() as usize,
+                &mut self.cdef_input,
             );
             self.cdef_luma = found.strength;
             (params.y_pri, params.y_sec) = found.strength;
             search = Some(found);
         }
-        cdef::apply(recon, &self.mode_info, params, search.as_ref());
+        cdef::apply_with_source(
+            recon,
+            &self.mode_info,
+            params,
+            search.as_ref(),
+            &mut self.cdef_input,
+        );
         self.cdef = params;
     }
 
