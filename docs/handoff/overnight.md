@@ -173,6 +173,30 @@ Keep explicit tradeoffs; do not claim full validation.
   default +0.014%/+0.008%. All streams/recon identical.
   `av1-pretx-score-bound/`; deferred as a tiny gain, not native-timed.
 
+## Current exact prototypes
+
+- Root CDEF active-tap specialization4ee4b3c in private
+  `overnight-cdef-specialize`: ARM assembly had runtime clipping masks and tap
+  branches inside each row. Constant primary/secondary cases remove those.
+  AVX2/NEON/WASM each263600 scalar comparisons pass; host/ARM strict lint pass.
+  Native block8 text grows10776→23204bytes; end-to-end gain is not assumed.
+  Paired native timing session3415/controller
+  `/home/mark/nanocodec-data/work/cdef-specialize-root/controller.py` compares
+  frozen330307e with only this kernel patch, both using full joint-fast params;
+  every preflight must be byte-identical and decoder/reconstruction gated.
+  `cdef-specialize-native/`. Main remains unchanged pending measured benefit.
+  Motion agent owns next native slot after this exact controller exits.
+- Motion cache865aace first bodycamQ100 real result:60frame standard/recon
+  parity passes for default and joint-fast. Joint GOP300 host instructions
+  -4.997%, default -4.431%; no native speed claim yet. Counters show all
+  fractional winners hit, eliminating249initial+3.78restore predictions/P
+  for joint-fast, with289candidate cache copies/P. Crowd checks are running.
+- Cdef agent prepared a TRAIN-only detail-recovery combination for after its
+  fixed VAL job: pure transform proxy plus prior trial15 RD50/localCDEF/
+  decision-lambda controls, retaining keyframe defaults and disabling walk/seed.
+  Seven TRAIN clips, existing default/proxy curves reused; legacy-v0 evidence
+  motivates the test but supplies no new V1 claim.
+
 ## Measurement incidents retained
 
 Root cost launcher `queue.py` shadowed stdlib queue and recursively launched448
