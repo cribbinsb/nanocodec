@@ -123,7 +123,9 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
     C: Line,
 {
     // SAFETY: forwarded driver contract; no coefficient bound requested.
-    unsafe { rows_then_columns_bounded::<V, E, R, C, N>(input, stride, first, second, out, None) };
+    unsafe {
+        rows_then_columns_bounded::<V, E, R, C, N>(input, stride, first, second, out, None, false)
+    };
 }
 
 /// As `rows_then_columns`, optionally proving all coefficients quantize to
@@ -136,6 +138,7 @@ unsafe fn rows_then_columns_bounded<V, E, R, C, const N: usize>(
     second: Pass,
     out: &mut [i32],
     zero_limit: Option<u32>,
+    approximate_rows: bool,
 ) -> bool
 where
     V: I32Lanes,
@@ -163,13 +166,31 @@ where
         for (j, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&t[j * N + r0..]);
         }
-        R::apply(&x, &mut y);
-        first.apply(&mut y);
+        if approximate_rows {
+            staged_hevc_rows(&x, &mut y, first);
+        } else {
+            R::apply(&x, &mut y);
+            first.apply(&mut y);
+        }
         // Row r0 + i's outputs become row r0 + i of `m`.
         store_pass::<V>(&y, r0, N, &mut m);
     }
     // SAFETY: rows r0..r0 + LANES of `m` were written for every r0.
     let m = unsafe { written(&m, N * N) };
+    // SAFETY: every row of m was initialized above; ISA contract forwarded.
+    unsafe { columns_bounded::<V, C, N>(m, second, out, zero_limit) }
+}
+
+#[inline(always)]
+unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
+    m: &[i32],
+    second: Pass,
+    out: &mut [i32],
+    zero_limit: Option<u32>,
+) -> bool {
+    let lanes = V::LANES;
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
     if let Some(limit) = zero_limit {
         // Every HEVC DCT matrix entry has magnitude <= 90 (verified against the matrix in tests).
         // A column dot product has magnitude <= 90 * sum(abs(column)). The
@@ -226,6 +247,49 @@ where
         }
     }
     true
+}
+
+/// Approximate the row pass while retaining the subsequent HEVC column
+/// zero certificate and exact columns. AV1's staged basis has a common
+/// HEVC factor64*sqrt(2), approximated by181/2 within0.011%. Scaling inputs
+/// by4 before the staged graph reduces its intermediate rounding noise.
+#[inline(always)]
+fn staged_hevc_rows<V: I32Lanes, const N: usize>(x: &[V; N], y: &mut [V; N], pass: Pass) {
+    use crate::txfm::{cospi, dct};
+    const INPUT_SHIFT: u32 = 2;
+    let mut dc = V::splat(0);
+    let mut scaled = [V::splat(0); N];
+    for (source, target) in x.iter().zip(&mut scaled) {
+        dc = dc.add(*source);
+        *target = source.shl(INPUT_SHIFT);
+    }
+    match N {
+        16 => dct::fdct16::<V>(
+            scaled.as_slice().try_into().unwrap(),
+            y.as_mut_slice().try_into().unwrap(),
+            cospi(12),
+            12,
+        ),
+        32 => dct::fdct32::<V>(
+            scaled.as_slice().try_into().unwrap(),
+            y.as_mut_slice().try_into().unwrap(),
+            cospi(12),
+            12,
+        ),
+        _ => unreachable!("staged HEVC rows require16 or32"),
+    }
+    for value in y.iter_mut() {
+        *value = value
+            .mul_scalar(181)
+            .round_shift(pass.shift + 1 + INPUT_SHIFT);
+    }
+    // Exact row DC keeps the complete horizontal-DC coefficient column exact.
+    y[0] = dc.mul_scalar(64).round_shift(pass.shift);
+    if pass.clamp {
+        for value in y {
+            *value = value.clamp16();
+        }
+    }
 }
 
 /// 2-D transform, columns first (HEVC inverse): `input` is row-major
@@ -428,6 +492,7 @@ pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, 
     stride: usize,
     zero_limit: u32,
     out: &mut [i32],
+    approximate_rows: bool,
 ) -> bool {
     let (first, second) = hevc_forward_passes(LOG2);
     // SAFETY: forwarded contract, using the HEVC DCT matrices and shifts.
@@ -439,8 +504,30 @@ pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, 
             second,
             out,
             Some(zero_limit),
+            approximate_rows,
         )
     }
+}
+
+/// Packed staged rows, followed by the same scalar-width exact column path.
+/// # Safety
+/// NEON must be available; residual and output slices cover the N-square block.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2: u32>(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+) -> bool {
+    let mut m = [MaybeUninit::<i32>::uninit(); MAX_AREA];
+    // SAFETY: checked caller slices; this function shares the NEON contract.
+    unsafe { crate::txfm::neon_forward::hevc_rows::<N>(residual, stride, &mut m[..N * N]) };
+    // SAFETY: packed rows initialized the complete N-square intermediate.
+    let m = unsafe { written(&m, N * N) };
+    let (_, second) = hevc_forward_passes(LOG2);
+    // SAFETY: initialized block, supported ISA and checked output.
+    unsafe { columns_bounded::<crate::simd::neon::I32x4, T, N>(m, second, out, Some(zero_limit)) }
 }
 
 /// HM's forward shifts for a `2^log2` transform (8-bit video).
@@ -1060,9 +1147,9 @@ macro_rules! codec_txfm_kernels {
     };
     (@bounded [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $log2:literal) => {
         $(#[$attr])*
-        unsafe fn $name(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32]) -> bool {
+        unsafe fn $name(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32], approximate_rows: bool) -> bool {
             // SAFETY: see module docs.
-            unsafe { g::hevc_forward_bounded::<$lanes, $transform, $n, $log2>(residual, stride, zero_limit, out) }
+            unsafe { g::hevc_forward_bounded::<$lanes, $transform, $n, $log2>(residual, stride, zero_limit, out, approximate_rows) }
         }
     };
     (@hevc [$(#[$attr:meta])*]

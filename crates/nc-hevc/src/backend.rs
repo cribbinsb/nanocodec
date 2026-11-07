@@ -194,6 +194,8 @@ pub struct HevcBackend {
     lambda_scale: f32,
     frame_quantization: FrameQuantization,
     column_zero_scale: f32,
+    fast_forward16: bool,
+    fast_forward32: bool,
     tu16_chroma_concentration_q16: u32,
     /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
     shave_gap: usize,
@@ -267,6 +269,10 @@ nc_encoder::param_group! {
             "multiple of HM's λ for mode decisions and SAO: lower codes more residual (fewer skips)",
         column_zero_scale: 1.0, [1.0, 4.0],
             "intermediate-column zero bound multiplier: higher skips more residual detail for speed;1 is exact",
+        fast_forward16: 0.0, [0.0, 1.0],
+            "encoder-only staged16-point row approximation retaining column zero bound",
+        fast_forward32: 0.0, [0.0, 1.0],
+            "encoder-only staged32-point row approximation retaining column zero bound",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         key_qp_offset_delta: 0.0, [-6.0, 6.0],
@@ -344,6 +350,8 @@ impl CodecBackend for HevcBackend {
             rounding,
             frame_quantization,
             column_zero_scale: params.column_zero_scale,
+            fast_forward16: params.fast_forward16 >= 0.5,
+            fast_forward32: params.fast_forward32 >= 0.5,
             tu16_chroma_concentration_q16: (params.tu16_chroma_concentration * 65536.0).round()
                 as u32,
             shave_gap: params.shave_gap.round() as usize,
@@ -908,6 +916,26 @@ impl HevcBackend {
         energy * 65536 < squared_error * 64 * u64::from(self.tu16_chroma_concentration_q16)
     }
 
+    fn forward_residual(
+        &self,
+        transform: HevcTransform,
+        residual: &[i16],
+        limit: u32,
+        out: &mut [i32],
+    ) -> bool {
+        let n = transform.side();
+        if (n == 16 && self.fast_forward16) || (n == 32 && self.fast_forward32) {
+            self.dsp
+                .hevc_forward_approx_rows_unless_zero(transform, residual, n, limit, out)
+        } else if n >= 16 {
+            self.dsp
+                .hevc_forward_unless_zero(transform, residual, n, limit, out)
+        } else {
+            self.dsp.hevc_forward(transform, residual, n, out);
+            true
+        }
+    }
+
     /// Transform, quantise and reconstruct one plane of a transform block
     /// whose prediction is `pred` (samples, row stride). Scratch is reused;
     /// a coded block's levels are appended to the picture's level store for
@@ -961,19 +989,12 @@ impl HevcBackend {
             // A second exact bound after the row pass skips column work
             // and quantisation on proven-zero blocks. Including the bound,
             // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
-            let transformed = if n >= 16 {
-                self.dsp.hevc_forward_unless_zero(
-                    transform,
-                    residual,
-                    n,
-                    quantization.column_zero_limit,
-                    &mut coeffs[..n * n],
-                )
-            } else {
-                self.dsp
-                    .hevc_forward(transform, residual, n, &mut coeffs[..n * n]);
-                true
-            };
+            let transformed = self.forward_residual(
+                transform,
+                residual,
+                quantization.column_zero_limit,
+                &mut coeffs[..n * n],
+            );
             if transformed {
                 nonzero = self
                     .dsp

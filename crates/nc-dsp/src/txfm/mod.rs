@@ -61,7 +61,7 @@ pub(crate) mod neon;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
-mod neon_forward;
+pub(crate) mod neon_forward;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]

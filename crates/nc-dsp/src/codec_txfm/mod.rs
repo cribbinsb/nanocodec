@@ -454,7 +454,7 @@ pub(crate) const DST4: [[i32; 4]; 4] = [
 /// coefficients (`n^2`).
 pub(crate) type HevcForwardFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Forward DCT, returning false if every coefficient provably quantizes to zero.
-pub(crate) type HevcForwardBoundedFn = unsafe fn(&[i16], usize, u32, &mut [i32]) -> bool;
+pub(crate) type HevcForwardBoundedFn = unsafe fn(&[i16], usize, u32, &mut [i32], bool) -> bool;
 /// Inverse HEVC transform: row-major coefficients to row-major residual.
 pub(crate) type HevcInverseFn = unsafe fn(coeffs: &[i32], out: &mut [i32]);
 /// Forward H.264 4x4 transform of `out.len()` blocks, `blocks_wide` per row

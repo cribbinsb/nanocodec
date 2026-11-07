@@ -1,7 +1,6 @@
-//! AV1 32x32/64x64 forward transforms with eight 16-bit column lanes. The 8-bit
-//! column input has no initial upshift; libaom's lowbd fdct8x64 uses this
-//! same narrow range. Products widen to 32 bits before rounding. Rows keep
-//! the existing 32-bit graph, because their inputs have greater range.
+//! Shared eight-lane narrow forward butterflies for AV1 columns and optional
+//! HEVC rows. Per-size input shifts keep all graph stages within i16;
+//! multiplication widens before rounding. AV1 later rows use32-bit lanes.
 
 #![allow(clippy::inline_always)]
 
@@ -9,10 +8,10 @@ use super::{cospi, dct, forward_lanes::ForwardLanes, generic};
 use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
     int16x8_t, vaddq_s16, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_high_s16, vget_low_s16,
-    vld1q_s16, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vqrdmulhq_n_s16,
+    vld1q_s16, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vmulq_n_s32, vqrdmulhq_n_s16,
     vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16,
-    vshlq_n_s16, vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32,
-    vtrn2q_s64,
+    vrshrq_n_s32, vshlq_n_s16, vst1q_s16, vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64,
+    vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
 };
 use core::mem::MaybeUninit;
 
@@ -108,6 +107,79 @@ unsafe fn transpose(rows: [int16x8_t; 8]) -> [int16x8_t; 8] {
         vtrn2q_s64(b[3], b[7]),
     ]
     .map(|row| vreinterpretq_s16_s64(row))
+}
+
+/// Approximate HEVC row transforms in eight parallel 16-bit lanes.
+/// # Safety
+/// NEON is enabled; N is16/32, slices cover the block, residuals are8-bit differences.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn hevc_rows<const N: usize>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [MaybeUninit<i32>],
+) {
+    assert!(matches!(N, 16 | 32));
+    let mut input = [Column::splat(0); N];
+    let mut output = input;
+    for r0 in (0..N).step_by(8) {
+        for c0 in (0..N).step_by(8) {
+            let rows = core::array::from_fn(|i| {
+                let row = &residual[(r0 + i) * stride + c0..][..8];
+                // SAFETY: checked eight-sample slice.
+                unsafe { vld1q_s16(row.as_ptr()) }
+            });
+            // SAFETY: NEON is enabled; transpose only uses registers.
+            let tile = unsafe { transpose(rows) };
+            for (i, row) in tile.into_iter().enumerate() {
+                input[c0 + i] = Column(vshlq_n_s16::<2>(row));
+            }
+        }
+        let mut dc = Column::splat(0);
+        for value in &input {
+            dc = dc.add(*value);
+        }
+        match N {
+            16 => dct::fdct16::<Column>(
+                input.as_slice().try_into().unwrap(),
+                output.as_mut_slice().try_into().unwrap(),
+                cospi(12),
+                12,
+            ),
+            32 => dct::fdct32::<Column>(
+                input.as_slice().try_into().unwrap(),
+                output.as_mut_slice().try_into().unwrap(),
+                cospi(12),
+                12,
+            ),
+            _ => unreachable!(),
+        }
+        for k in (0..N).step_by(8) {
+            // SAFETY: complete register tile and enabled NEON.
+            let tile = unsafe { transpose(core::array::from_fn(|i| output[k + i].0)) };
+            for (i, row) in tile.into_iter().enumerate() {
+                let low = vmulq_n_s32(vmovl_s16(vget_low_s16(row)), 181);
+                let high = vmulq_n_s32(vmovl_s16(vget_high_s16(row)), 181);
+                let (low, high) = if N == 16 {
+                    (vrshrq_n_s32::<6>(low), vrshrq_n_s32::<6>(high))
+                } else {
+                    (vrshrq_n_s32::<7>(low), vrshrq_n_s32::<7>(high))
+                };
+                let dest = &mut out[(r0 + i) * N + k..][..8];
+                // SAFETY: two stores initialize all eight output coefficients.
+                unsafe {
+                    let ptr = dest.as_mut_ptr().cast::<i32>();
+                    vst1q_s32(ptr, low);
+                    vst1q_s32(ptr.add(4), high);
+                }
+            }
+        }
+        let mut dc_lanes = [0_i16; 8];
+        // SAFETY: eight valid slots; lane sums fit i16 for8-bit inputs scaled4.
+        unsafe { vst1q_s16(dc_lanes.as_mut_ptr(), dc.0) };
+        for (i, value) in dc_lanes.into_iter().enumerate() {
+            out[(r0 + i) * N].write(i32::from(value) << (5 - N.ilog2()));
+        }
+    }
 }
 
 #[target_feature(enable = "neon")]

@@ -107,49 +107,68 @@ mod tests {
         }
     }
     #[test]
-    fn lowbd_32_columns_fit_narrow_stages_and_match_wide_graph() {
+    fn lowbd_16_32_graphs_fit_narrow_stages_and_match_wide() {
         let mut rng = 0x42a1_u32;
-        for case in 0..512 {
-            let input: [i32; 32] = core::array::from_fn(|i| match case {
-                0 => 255,
-                1 => -255,
-                2..=65 => {
-                    if i == (case - 2) / 2 {
-                        if case % 2 == 0 { 255 } else { -255 }
-                    } else {
-                        0
+        for n in [16usize, 32] {
+            for case in 0..512 {
+                let input: [i32; 32] = core::array::from_fn(|i| {
+                    if i >= n {
+                        return 0;
                     }
-                }
-                66..=97 => {
-                    if (i * (case - 65)) % 32 < 16 {
-                        255
-                    } else {
-                        -255
+                    match case {
+                        0 => 255,
+                        1 => -255,
+                        2..=65 => {
+                            if i == (case - 2) / 2 {
+                                if case % 2 == 0 { 255 } else { -255 }
+                            } else {
+                                0
+                            }
+                        }
+                        66..=97 => {
+                            if (i * (case - 65)) % n < n / 2 {
+                                255
+                            } else {
+                                -255
+                            }
+                        }
+                        _ => {
+                            rng ^= rng << 13;
+                            rng ^= rng >> 17;
+                            rng ^= rng << 5;
+                            if case % 2 == 0 {
+                                (rng % 511) as i32 - 255
+                            } else if rng & 1 == 0 {
+                                255
+                            } else {
+                                -255
+                            }
+                        }
                     }
+                });
+                let mut wide = [0_i32; 32];
+                let mut narrow = [Checked(0); 32];
+                let wide_input = input.map(|v| v * 4);
+                let narrow_input = input.map(|v| Checked::splat(v * 4));
+                if n == 16 {
+                    dct::fdct16(
+                        &wide_input[..16].try_into().unwrap(),
+                        (&mut wide[..16]).try_into().unwrap(),
+                        cospi(12),
+                        12,
+                    );
+                    dct::fdct16(
+                        &narrow_input[..16].try_into().unwrap(),
+                        (&mut narrow[..16]).try_into().unwrap(),
+                        cospi(12),
+                        12,
+                    );
+                } else {
+                    dct::fdct32(&wide_input, &mut wide, cospi(12), 12);
+                    dct::fdct32(&narrow_input, &mut narrow, cospi(12), 12);
                 }
-                _ => {
-                    rng ^= rng << 13;
-                    rng ^= rng >> 17;
-                    rng ^= rng << 5;
-                    if case % 2 == 0 {
-                        (rng % 511) as i32 - 255
-                    } else if rng & 1 == 0 {
-                        255
-                    } else {
-                        -255
-                    }
-                }
-            });
-            let mut wide = [0_i32; 32];
-            let mut narrow = [Checked(0); 32];
-            dct::fdct32(&input.map(|v| v * 4), &mut wide, cospi(12), 12);
-            dct::fdct32(
-                &input.map(|v| Checked::splat(v * 4)),
-                &mut narrow,
-                cospi(12),
-                12,
-            );
-            assert_eq!(wide, narrow.map(|v| i32::from(v.0)), "case {case}");
+                assert_eq!(wide, narrow.map(|v| i32::from(v.0)), "n={n}, case={case}");
+            }
         }
     }
 }

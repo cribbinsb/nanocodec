@@ -1467,7 +1467,33 @@ impl Dsp {
         // SAFETY: supported ISA, slices checked above.
         unsafe {
             (self.codec_txfm.hevc_forward_bounded[usize::from(transform.log2() - 2)])(
-                residual, stride, zero_limit, out,
+                residual, stride, zero_limit, out, false,
+            )
+        }
+    }
+
+    /// Encoder-only staged rows followed by the usual proven-zero certificate
+    /// and exact HEVC columns. True writes approximate raw coefficients with
+    /// an exact horizontal-DC column; false leaves output untouched.
+    ///
+    /// # Panics
+    /// If the transform is not DCT16/32 or slices do not cover the block.
+    pub fn hevc_forward_approx_rows_unless_zero(
+        &self,
+        transform: HevcTransform,
+        residual: &[i16],
+        stride: usize,
+        zero_limit: u32,
+        out: &mut [i32],
+    ) -> bool {
+        let n = transform.side();
+        assert!(matches!(n, 16 | 32), "staged rows require DCT16/32");
+        check_square_i16(n, residual.len(), stride);
+        check_coeffs(n, out.len());
+        // SAFETY: supported ISA and checked slices; only16/32-point DCTs.
+        unsafe {
+            (self.codec_txfm.hevc_forward_bounded[usize::from(transform.log2() - 2)])(
+                residual, stride, zero_limit, out, true,
             )
         }
     }
