@@ -6,7 +6,101 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 04:28 UTC
+## Current state at 2026-11-07 05:05 UTC
+
+This section is authoritative; later checkpoints/job lists are historical.
+User requests continuous autonomous optimization without questions/stopping.
+Primary worktree is overnight; shared phase0-harness is mirrored only by clean
+CAS fast-forward. No subagents. One heavy job total, at most8 workers; wait
+before new heavy work when load>24. TEST remains sealed. Quality defaults
+unchanged; experimental candidate files are not built-in/default promotion.
+
+### Accepted source and evidence
+
+- **77ed9b7 exact speed batch landed:** planner statistics reuse, safe split
+  cost bounds, AV1 DC-only inverse, omitted unused RD stats. Same-path legal-QP
+  host P instructions AV1−5.80%, HEVC−2.31%, H264 unchanged beyond earlier
+  accepted speed changes. Full host/ARM/WASM lint/tests/checkasm, extended
+  byte parity, full decoder CI and native/WASM CLI gates pass.
+- Cumulative quiet Jetson timings at77ed9b7 versus starting2e1d875:
+  CPU geomean H264−1.934%, HEVC−1.889%, AV1−6.491% across bodycam/crowd;
+  five alternating runs/core3/fixed1.728GHz/300frames, legal actual bitrates,
+  all streams exact before/after and decoder/recon gated. Extra NEWMV bound
+  rejected because native AV1+0.333% slower. Evidence native-final-summary.json,
+  native-free-final.json, combined-plain-checks.json, selected-speed-commit.json.
+- **0b7dee7 optional AV1 tools landed:** keyframe CfL off by default, and
+  key-step/rounding knobs with exact old defaults.17 enabled cases match bytes
+  on x86/ARM/WASM, standard recon checks pass, aom-inspect proves CfL used.
+  Source/Rust/binary mapping accepted-cfl-commit.json/cfl-all-isa-summary.json.
+  Host GOP300 overhead0.125% disabled,2.136% full CfL enabled; GOP60+9.79%.
+  Native timing percentages above predate this optional feature code.
+- Python harness fixes/noise guards landed;34 tests pass. Actual-rate caps,
+  feasibility-before-Pareto, every speed output gated outside timing, legal
+  speed QPs, clean-reference TRAIN noise constraints and official sublinear
+  fixed-rate scaling. H264 v2 completed100 trials; all3 selections improve
+  natural VAL but fail original noise guard. No promotion; old v1 retired.
+- Saved-stream actual AV1 P headers112bits vsSVT120–152: the larger inspection
+  residual is not demonstrated removable header syntax. Investigate entropy/
+  symbol accounting instead. See analysis/av1-vs-svt.md and header artifacts.
+
+### The only active heavy job
+
+**Host session44601, PID750005**, run-av1-study.py, logav1-study.log.
+Study **av1-noise-20261107-v1** targets100 completed trials,8 workers,13 fixed
+engineering priors. Anchor COMPLETE:21 curves/84 scored points, all legal
+actual rates and finite metrics. Trial status at05:05:8 RUNNING,5 WAITING.
+Natural15 TRAIN clips enter both BD objectives;6 TRAIN noise clips use clean
+references and best/fixed-rate no-loss guards, never BD. Clean parents audited
+as TRAIN, with matching geometry/fps/length/source bitrate. No VAL/TEST used.
+
+Frozen binary **targets/overnight-av1-noise-v1/release/nanocodec**, SHA
+**a808217df6f35d826c87f5cebf945510113b85b76d430c31856f75ffaa95609f**.
+Never rebuild/overwrite it, nor original overnight-search binary e9ddcc56….
+**Do not edit primary evaluation/measurement modules during this study.**
+Protocol hash297159fc…; plan SHA4eb0889d…; complete identities and clip names
+in av1-study-run-identity.json and av1-train-study-plan.json. SQLite/anchor
+under tuning/. Anchor-rate and clean-parent audits saved under work/overnight/.
+All previous native/speed/CfL validation/cost jobs ended; no armed post job.
+
+### Selection and next actions
+
+1. Monitor current study; if completed count<100 after failures, inspect terminal
+   evidence and resume same frozen protocol to fill remaining completed trials.
+   Do not restart live jobs solely due observation timeout.
+2. Run prepared select-av1.py only after100 complete/no live/waiting trials.
+   It verifies full legal curves/noise/class guards, applies frozen policy to
+   ALL feasible trials, and writes experimental balanced/quality/fast TOMLs.
+   Selection uses key/P costs amortised at GOP300 (caps1.005/1.05 for balanced/
+   quality), also reports GOP60. No selection from VAL evidence.
+3. Full supported VAL scope is predeclared in av1-val-protocol.json and
+   av1-supported-val.json:12 clips (10 natural,2 noise). The master VAL clip
+   crowd_mot20_06 is1884 wide; current AV1 requires dimensions divisible by8.
+   This intrinsic exclusion is explicit and prior to results; report it and
+   the single remaining crowd sample. Require complete/reliable both-metric
+   BD, all classes≤3%, global BD≤0 and all clean-noise deltas≥0. Never TEST.
+4. After selection/VAL, validate isolated exact ARM optimization first, then
+   CDEF quality work. No other heavy build/benchmark while study runs.
+
+### Isolated prototypes (NOT validated or merged)
+
+- **overnight-neon-dot**, privatec90ab4c, base0b7dee7. Runtime-gated AV1 NEON
+  signed-dot horizontal filtering, safe exact11/15-byte loads, old rounding/
+  widening vertical pass. Orin reports asimddp. Python algebra640 cases/all16
+  phases matches direct convolution; compiled Rust/checkasm/conformance/timing
+  NOT run. Rust5120 phase/size/minimal-unaligned-window cases prepared. Source
+  formatted only. Manifestneon-dot-prototype-manifest.json/mathneon-dot-math.json.
+- **overnight-cdef**, private92211f8, base0b7dee7.385LOC deferred frozen
+  entropy intervals and late literals, optional luma off/model per64x64
+  post-reconstruction SSE; modeled UV shared. Default0. Exact syntax placement
+  checked against pinned libaom read_cdef and engine filter-before-end order.
+  Unit/property cases written, NOT run. Onlyformat/parse passes. Manifest
+  cdef-prototype-manifest.json retains precommit patch identity and commit map.
+
+Do not infer success from these prototypes. Required next gates include strict
+lint, unit tests, default-disabled overhead, all ISA exactness, full standard
+conformance and meaningful performance/quality measurements before landing.
+
+## Superseded status checkpoints (04:28–04:59)
 
 - Continuous autonomous optimization remains active. Quality defaults unchanged;
   TEST sealed. Main mirror last7dc2a0f; primary branch now includes Python
