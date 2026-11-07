@@ -51,7 +51,18 @@ Last updated 2026-11-06 late (round 6 in progress), on top of `10b177a`.
 - **Entropy:** adaptive CDFs (`cdf.rs`, commit `c60b990`) with frame-end update. `primary_ref_frame` = LAST on inter frames; key frames start from the default tables.
 - **Key frames:** quantiser step × 0.24 (SVT fixed-QP rule).
 
-## Round 6 (in progress) — state for whoever picks this up
+## Round 6 — historical handoff and current disposition
+
+The original branch commit `d0dd165` was integrated as `e23eaa5`; their
+stable patch IDs are identical. The old statements below saying the code is
+not landed are historical, not current. Subsequent tests, lint, decoder gates
+and default-byte comparisons cover the integrated code. The full experiment
+programme is not complete: defaults remain neutral, optional richer key modes
+and CfL are implemented, and the corrected SVT subpel walk is under held-out
+validation. The original absolute-zero interpretation of SVT's subpel bias
+was incorrect; see the current source audit and `docs/handoff/overnight.md`.
+
+### Original round-6 notes (2026-11-06)
 
 **Settings under test** (all registered params whose defaults keep the old behaviour,
 bit-exact; conformant with them on: dav1d + aomdec for AV1, HM + ffmpeg for HEVC):

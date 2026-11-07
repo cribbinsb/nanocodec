@@ -26,7 +26,8 @@ Several agents edit the engine: the AV1 agent (this note's original author), the
 ## Findings
 
 - **2026-11-06 late (AV1 agent, round 6, in progress; details in `av1.md` "Round 6"):**
-  new engine params (code on branch `av1-round6-wip`, not yet landed; defaults intended to be
+  new engine params (historical note: subsequently integrated as `e23eaa5` from
+  `av1-round6-wip`; defaults intended to be
   bit-exact with the old behaviour, still to verify):
   - `decision.subpel_move_bias_nonzero` (1.1): sub-pel margin when not moving off zero.
     SVT applies its 110% only around (0,0). 1.0 wins the AV1 screen (−3.0 PSNR-YUV, −0.8
