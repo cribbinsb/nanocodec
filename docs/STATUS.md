@@ -27,14 +27,15 @@ independently decoder-gated. This is a descriptive quick comparison, not full VA
 Frozen5154b1c defaults; later exact speed changes preserve these streams.
 Evidence: external `work/overnight/reference-refresh/report-coverage.json`.
 
-Native Jetson speed still misses the reference targets. Before the newest
-HEVC work, matched-rate bodycam/crowd CPU was2.85x/2.05x SVT M12. Integrated
-transform bounds save a measured3.21%/2.55% versus the preceding optimized
-build. The new dot-product subpixel kernel independently saves HEVC5.91%/5.66%
-and AV1 7.02%/6.28%, five paired300-frame runs, identical streams. A combined
-all-codec timing run is active; do not multiply independent measurements into
-an asserted total. H.264 previously required1.14x/1.43x OpenH264 CPU before
-its latest caches and subpixel kernel. Full ARM workspace tests/lint pass.
+Native Jetson combined default timing is complete: five alternating300-frame
+runs per clip, pinned1.728GHz core, identical streams and decoder gates. Versus
+04e61f2, bodycam/crowd CPU reductions are H.2640.64%/3.23%,
+HEVC12.50%/8.87%, and AV1 6.36%/5.31%. These are directly measured totals,
+not compounded isolated gains. Current CPU ms/frame are H.2647.59/11.75,
+HEVC22.70/24.35, AV1 20.66/23.58. Reference targets remain unmet;
+nearby-rate reference timings are OpenH2646.74/8.66 and SVT M12 9.07/~13.0.
+These reference points are not matched-quality comparisons. Full ARM workspace
+tests/lint pass. Evidence: external `work/overnight/native-integrated-v5-timing.json`.
 
 Optional quality presets now include local CDEF and the source-correct motion
 walk. The walk improves supported VAL by1.62% PSNR/1.31% VMAF, with unchanged
@@ -45,7 +46,7 @@ local CDEF preset remains better validated; the stronger setting is not promoted
 It preserves the prior local CDEF noise curves, including the disclosed
 -0.0099dB TRAIN exception. No default quality change is claimed.
 
-Tunable AV1 pre-transform skipping, HEVC column thresholds and sampled SAO
+Tunable H.264 residual skipping, AV1 pre-transform skipping, HEVC column thresholds and sampled SAO
 are integrated, with original behavior as defaults. Joint32-trial AV1 and
 HEVC studies are active on15 natural+6 noise TRAIN clips. Noise-report mode
 retains explicit losses alongside the original strict guard status; it does
