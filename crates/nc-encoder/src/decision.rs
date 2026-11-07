@@ -46,6 +46,8 @@ use crate::partition_plan::LeafStats;
 /// The fixed-stage search: half-sample then quarter-sample crosses, in
 /// quarter-sample units.
 const SUBPEL_STEPS: [i16; 2] = [2, 1];
+/// Integer-probe order matches the decision-neutral omitted-candidate oracle.
+const INTEGER_PROBE_CROSS: [(i16, i16); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const CROSS: [(i16, i16); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
@@ -83,7 +85,7 @@ pub(crate) struct Choice {
 /// residual statistics the partition planner already measured for this
 /// block (at `search_mv` and the zero vector), if any. `skip_vector` is
 /// the codec's skip-mode vector ([`CodecBackend::skip_vector`]), if any.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
@@ -137,6 +139,9 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             (distortion, distortion)
         };
         let start = distortion_of(search_mv);
+        let integer = (params.codec_fullpel_probe >= 0.5)
+            .then(|| best_integer_neighbor(search_mv, start.0, block, stats_of))
+            .flatten();
         let new = refine_codec_seed(
             (start.0, start.1, search_mv),
             lambda,
@@ -146,6 +151,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         )
         .2;
         candidates.push(new);
+        if let Some((mv, _)) = integer {
+            candidates.push(mv);
+        }
+        // The optional probe already measured this integer predictor exactly.
+        let stats_of = |mv| match integer {
+            Some((key, stats)) if mv == key => stats,
+            _ => stats_of(mv),
+        };
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
         let (inter_cost, inter_distortion, inter_mv) = if B::CACHE_EXACT_LUMA {
             rank_cached_exact(
@@ -242,6 +255,33 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 /// BD-rate changed +1.24% AV1/-0.09% HEVC; PSNR +1.00%/+0.92%.
 /// The default stays disabled: this trades motion accuracy for speed.
 /// Evidence: docs/handoff/overnight.md and its frozen seed-study paths.
+/// The source ME seed can miss an integer predictor on the coded reference.
+/// A decision-neutral13f TRAIN oracle found omitted integer winners on11.53%
+/// of Antare area (0.986% summed inter-RD potential, not a bitrate gain).
+/// Keep the original candidate pool/refinement and try only one extra survivor.
+fn best_integer_neighbor(
+    start: Mv,
+    start_distortion: f32,
+    block: &Block,
+    mut stats_of: impl FnMut(Mv) -> Variance,
+) -> Option<(Mv, Variance)> {
+    let mut best = None;
+    let mut distortion = start_distortion;
+    for (dx, dy) in INTEGER_PROBE_CROSS {
+        let mv = Mv {
+            x: start.x.saturating_add(dx * MV_UNITS_PER_SAMPLE as i16),
+            y: start.y.saturating_add(dy * MV_UNITS_PER_SAMPLE as i16),
+        };
+        let stats = stats_of(mv);
+        let candidate = n_variance(stats, block) as f32;
+        if candidate < distortion {
+            distortion = candidate;
+            best = Some((mv, stats));
+        }
+    }
+    best
+}
+
 fn refine_codec_seed(
     start: (f32, f32, Mv),
     lambda: f32,
@@ -686,6 +726,56 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn integer_probe_keeps_strict_ties_and_returns_measured_statistics() {
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 4,
+        };
+        let mut calls = Vec::new();
+        let best = best_integer_neighbor(Mv::ZERO, 100.0, &block, |mv| {
+            calls.push(mv);
+            Variance {
+                sum: 0,
+                sse: if mv.x == MV_UNITS_PER_SAMPLE as i16 {
+                    50
+                } else {
+                    100
+                },
+            }
+        });
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            best,
+            Some((
+                Mv {
+                    x: MV_UNITS_PER_SAMPLE as i16,
+                    y: 0
+                },
+                Variance { sum: 0, sse: 50 }
+            ))
+        );
+        assert!(
+            best_integer_neighbor(Mv::ZERO, 100.0, &block, |_| Variance { sum: 0, sse: 100 })
+                .is_none()
+        );
+        let defaults = DecisionParams::default();
+        assert_eq!(defaults.codec_fullpel_probe, 0.0);
+        for (value, valid) in [
+            (0.0, true),
+            (1.0, true),
+            (-0.1, false),
+            (1.1, false),
+            (f32::NAN, false),
+            (f32::INFINITY, false),
+        ] {
+            let mut params = crate::ParamOverrides::default();
+            params.set("decision.codec_fullpel_probe", value);
+            assert_eq!(params.validate(&[DecisionParams::SPECS]).is_ok(), valid);
+        }
     }
 
     #[test]
