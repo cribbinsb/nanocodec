@@ -102,6 +102,43 @@ User requires checking necessity and a cheaper equivalent before every new work
 item. Reuse existing evidence/artifacts; quick fixed-QP paired timing precedes
 larger validation. No duplicate calibration/quality sweeps for exact changes.
 
+Latest steering: user asks why the HEVC threshold is not fractional/search-tuned.
+It already accepts floats; coarse1/1.5/2/3 probes only established viability.
+Do not freeze2 as an optimum. Sole continuous joint study is now LIVE:
+`hevc-packed-prezero-agent/fractional-search/`, PID3245095/session74196,
+`hevc-fractional-screen-001`,24 initial TPE trials/two workers on18–23.
+Domain: pre-transform scale float[1,4], SAO rows{2,4}, packed16/32 each{0,1};
+TU.5 and post-column scale1 fixed. First queued fractional control is2.25.
+Frozen combined75bab7a binary SHA9ffc40799c549a061c7003d344a63054aec2206efc4a8038c3b41b8f4c97fc84.
+Root supervises the EXISTING controller; no second launch was made. Its anchor
+runs two clips concurrently, then two trial workers. Reuse frozen legal QP grids,
+150frames/GOP10s, five natural TRAIN classes plus all six clean-reference noises.
+PSNR/native raw MS-SSIM/GOP300 instructions are explicitly SCREENING objectives,
+not VMAF/native CPU. Retain compressed streams and hash manifests for later
+full-frame pinned V1 rescoring of a diverse shortlist, then native and fixed VAL.
+No default-anchor duplicate. No preset/default promotion from surrogate scores.
+
+Tuner extension9eaae88 integrated as78481e6;86tests+13subtests and real MS-SSIM
+smoke pass. New profile/subset/grid/checkpoint/retained-stream options preserve
+V1 defaults and separate identities/labels. Root reviewed cache clean-reference,
+metric/tool/source identity. CDEF agent prepares retained-stream V1 rescoring;
+never change the live frozen harness. Runtime metadata's copied historical
+'resume/native-bool-fix' wording was corrected by addendum: this is a FIRST
+launch, with no such incident. Active files and measurements were not changed.
+
+Prezero2 corrected encode-only native evidence: two alternating150f TRAIN pairs,
+body17.89297→17.27311ms(-3.464%), crowd21.62727→20.75059ms(-4.054%). Earlier
+encode+recon samples are labelled separately and EXCLUDED from those numbers.
+Scale3's two-point quality check loses1.121/.785V1points for4.99%/1.71% lower
+rate; not a matched-rate result and not grounds to exclude fractional[3,4].
+Cfl owns next combined native control (packed both/prezero2/SAO4), no optimized
+setting claim, one pair first. No native source/measurement overlap permitted.
+
+AV1 near_count1 remains optional/private: three native pairs save0.968% body,
+3.778% crowd, all pairs positive; compact TRAIN PSNR BD+0.558%, V1+1.607%,
+worst fixed noise V1-0.0366. Same binary, no build, no repeated preflight gates.
+Defaults unchanged. Evidence motion-agent/av1-near-count/. Native slot released.
+
 Integrated46680e1 as9c84742: remove five AV1 uncoded coefficient clears.
 EOB-zero consumers ignore levels, and next forward overwrites its coded area.
 47 AV1 tests, host/ARM/WASM strict lint and four natural byte/recon parity cases

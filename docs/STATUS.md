@@ -8,6 +8,13 @@ next ideas is `docs/IDEAS.md`. Branch:
 
 ## Overnight continuation
 
+HEVC fractional joint search is running: pre-transform scale[1,4], SAO rows2/4,
+packed16/32 toggles,24 initial TPE trials. PSNR/MS-SSIM and instructions screen
+TRAIN candidates; VMAF/native/VAL validation follows. The tested2× value is a
+control, not an optimum. Existing tuner extension78481e6 passes86tests+13subtests;
+compressed streams are retained to rescore shortlisted candidates without encoding
+again. Details and live controller identity are in the overnight handoff.
+
 Latest AV1 integration b19f0d1/bb7439b scans sparse coefficient blocks forward
 using their known nonzero count. Three native pairs save1.79% bodycam and0.92%
 crowd CPU, all pairs positive and byte-identical.47 integrated AV1 tests and
