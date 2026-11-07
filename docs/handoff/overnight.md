@@ -133,6 +133,34 @@ then legal-rate TRAIN screens and measured key/P costs. Default CfL is off;
 no quality/default promotion without all noise/class and held-out guards.
 Prepared AV1 plan remains unlaunched until feature validation succeeds.
 
+### CfL feature gates complete; cost probe active (04:37 UTC)
+
+Prototype source20a2216 fixes strict lint and encapsulates CfL eligibility;
+all workspace tests, host/AArch64/WASM lint, default byte parity (all3 codecs),
+full decoder CI, host/NEON checkasm and17 enabled cases PASS. The17 cases
+are byte-identical across x86/ARM/WASM, each standard-decoder/recon gated.
+Independent aom-inspect confirms first correlated case selects CfL on all
+1500 MI cells of both keyframes (counts1500,0,1500,0), not merely enabled
+but unused. Results cfl-checks.json, cfl-smoke.json, cfl-all-isa-summary.json,
+arm-cfl-* logs and native-cfl-config.json. Source hashes and native archive
+20a22169 are frozen. Full-CfL validation67475, inspection-smoke60790 and
+native-CfL52689 ended0; old4468 stopped at lint and is superseded.
+
+ONE heavy job now host63175: cfl-cost.py, logcfl-cost.log. Same executable
+path and cost scratch for accepted, prototype-off, prototype-CfL, accepted
+repeat; AV1 calibrated cost QPs228/241. It measures P/key separately and
+GOP60/300 to expose key-only search cost. Do not start another heavy job.
+First accepted result exactly matches prior same-path cost86.7750M P and
+139.8763M key. Next decide whether disabled-path overhead is acceptable and
+whether enabled feature earns full TRAIN search. No quality gains claimed.
+
+Prepared AV1 100-trial plan and13 priors are still unlaunched. After cost:
+land only gated optional tool/parameter code (defaults byte-identical), preserve
+committed-to-tested Rust hash mapping, freeze a dedicated search binary and
+run21 TRAIN clips including6 clean-reference noise constraints. Selection
+uses GOP300 cost, both natural BD objectives, class and noise guards; VAL only
+after selection. No TEST inputs. Main mirror latest8822ead before this note.
+
 ## Validated so far
 
 - Cherry-picked `av1-round6-wip` (`d0dd165`) onto `2e1d875`, as `e23eaa5`.

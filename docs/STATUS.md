@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07 ~04:30)
+# Status (updated 2026-11-07 ~04:37)
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -41,8 +41,10 @@ guard. They remain experimental candidate files; no preset is promoted.
 The tuner now supports clean-reference TRAIN noise constraints;34 Python
 tests pass. The larger AV1 "header/unaccounted" inspection residual is not
 a demonstrated header-size problem: saved-stream trace inspection finds
-112-bit P headers vs SVT120–152. CfL/quantization prototype validation and
-TRAIN-only joint search are next; see the handoff for job provenance.
+112-bit P headers vs SVT120–152. CfL/quantization prototype now passes host/ARM/WASM tests and conformance,
+with identical enabled-case streams across all three ISAs and unchanged
+default output. Disabled overhead/key-search cost is being measured before
+landing the optional tools and starting TRAIN-only joint search; see the handoff.
 TEST remains sealed.
 
 ## Decisions so far
