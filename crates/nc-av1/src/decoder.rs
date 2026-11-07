@@ -651,3 +651,72 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod rate_control_header_tests {
+    use super::*;
+    use crate::Av1Backend;
+    use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig};
+    #[test]
+    fn actual_frame_headers_honor_rc_bounds_and_restore_fixed_key_boost() {
+        let config = EncoderConfig {
+            codec: Codec::Av1,
+            width: 16,
+            height: 16,
+            frame_rate: FrameRate { num: 15, den: 1 },
+            quantizer: 180,
+            intra_period: 30,
+            block_log2: 4,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        };
+        let mut encoder = Encoder::<Av1Backend>::new(config).unwrap();
+        let mut decoder = crate::Decoder::new();
+        let mut source = Picture::new(16, 16, 0).unwrap();
+        for plane in nc_common::PlaneIndex::ALL {
+            let mut view = source.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for (x, s) in view.row_mut(y).iter_mut().enumerate() {
+                    *s = ((x * 13 + y * 7 + plane as usize * 31) % 256) as u8;
+                }
+            }
+        }
+        for (index, q) in [100, 140, 80].into_iter().enumerate() {
+            let mut rc = RateControlConfig::new(200_000);
+            rc.min_quantizer = Some(q);
+            rc.max_quantizer = Some(q);
+            encoder.set_rate_control(rc).unwrap();
+            if index == 2 {
+                encoder.request_keyframe();
+            }
+            let packet = encoder.encode(&source);
+            let units = super::headers::packets(&packet.data).unwrap();
+            let payload = units.iter().find(|(kind, _)| *kind == 6).unwrap().1;
+            let (header, _) = super::headers::frame(payload, 16, 16).unwrap();
+            assert_eq!(header.base_q_idx, q);
+            assert_eq!(packet.metadata.quantizer, q);
+            assert_eq!(encoder.rate_control_stats().unwrap().current_quantizer, q);
+            assert_eq!(header.kind == FrameKind::Key, index != 1);
+            let decoded = decoder.decode(&packet.data).unwrap();
+            for plane in nc_common::PlaneIndex::ALL {
+                assert!(
+                    decoded
+                        .plane(plane)
+                        .view()
+                        .rows()
+                        .zip(encoder.reconstruction().plane(plane).view().rows())
+                        .all(|(a, b)| a == b)
+                );
+            }
+        }
+        encoder.disable_rate_control();
+        encoder.request_keyframe();
+        let packet = encoder.encode(&source);
+        let units = super::headers::packets(&packet.data).unwrap();
+        let payload = units.iter().find(|(kind, _)| *kind == 6).unwrap().1;
+        let (header, _) = super::headers::frame(payload, 16, 16).unwrap();
+        assert_eq!(header.base_q_idx, super::super::scaled_qindex(180, 0.24));
+        assert_eq!(packet.metadata.quantizer, 180);
+        assert!(encoder.rate_control_stats().is_none());
+    }
+}
