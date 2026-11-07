@@ -62,7 +62,12 @@ def structure_for_metric(tag: str, metric: str) -> str:
 
 def vmaf_v1_protocol(paths: Paths, subsample: int = 1) -> dict:
     model = paths.anchors / VMAF_V1_MODEL
-    return {"metric": "vmaf_v1", "model": "v1.0.16_3d0h",
+    ffmpeg = find_tool("ffmpeg", paths).resolve()
+    version = subprocess.run([str(ffmpeg), "-version"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, check=True).stdout.strip()
+    return {"preprocessing_ffmpeg": {
+                "binary_sha256": hashlib.sha256(ffmpeg.read_bytes()).hexdigest(),
+                "version_build_libraries": version}, "metric": "vmaf_v1", "model": "v1.0.16_3d0h",
             "model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
             "preprocessing_revision": VMAF_V1_PREPROCESS_REVISION,
             "display": "aspect-preserving1080-height-landscape/1080-width-portrait;nearest-even420",

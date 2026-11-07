@@ -184,3 +184,18 @@ def test_v1_display_buffers_respect_free_space_floor_before_subprocess(tmp_path)
         else:
             assert False, 'display conversion must not consume reserved free space'
     run.assert_not_called()
+
+
+def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path):
+    paths, _ = model_paths(tmp_path)
+    tool = tmp_path / "ffmpeg"
+    tool.write_bytes(b"binary-one")
+    with patch.object(metrics, "find_tool", return_value=tool), \
+         patch.object(metrics.subprocess, "run", return_value=SimpleNamespace(stdout="build and libs one")):
+        first = metrics.vmaf_v1_protocol(paths)
+        tool.write_bytes(b"binary-two")
+        assert metrics.vmaf_v1_protocol(paths) != first
+        second = metrics.vmaf_v1_protocol(paths)
+    with patch.object(metrics, "find_tool", return_value=tool), \
+         patch.object(metrics.subprocess, "run", return_value=SimpleNamespace(stdout="build and libs two")):
+        assert metrics.vmaf_v1_protocol(paths) != second
