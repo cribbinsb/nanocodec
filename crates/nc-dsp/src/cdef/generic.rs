@@ -191,6 +191,8 @@ pub(crate) unsafe fn filter_any_dir<V: I16FilterLanes, const ROWS: usize, const 
 ) {
     // Select active taps once per block. Const cases eliminate per-tap
     // clipping masks and inner-loop branches visible in the ARM profile.
+    // Five paired native joint-fast runs: crowd CPU -1.324%, bodycam +0.194%;
+    // output is identical. The specialized NEON block8 grows10.5KiB to22.7KiB.
     // The arithmetic and clipping rules are unchanged; zero strengths are
     // still accepted by checkasm even though callers normally omit them.
     // SAFETY: each case forwards the caller's slice and SIMD contracts.

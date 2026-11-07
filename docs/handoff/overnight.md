@@ -190,8 +190,7 @@ Keep explicit tradeoffs; do not claim full validation.
 
 ## Current exact prototypes
 
-- Root CDEF active-tap specialization4ee4b3c in private
-  `overnight-cdef-specialize`: ARM assembly had runtime clipping masks and tap
+- Root CDEF active-tap specialization4ee4b3c integrated as0a2edcc: ARM assembly had runtime clipping masks and tap
   branches inside each row. Constant primary/secondary cases remove those.
   AVX2/NEON/WASM each263600 scalar comparisons pass; host/ARM strict lint pass.
   Native block8 text grows10776→23204bytes; end-to-end gain is not assumed.
@@ -200,8 +199,11 @@ Keep explicit tradeoffs; do not claim full validation.
   frozen330307e with only this kernel patch, both using full joint-fast params;
   every preflight must be byte-identical and decoder/reconstruction gated.
   `cdef-specialize-native/timing.json`: bodycam +0.194% CPU, crowd -1.324%.
-  All preflight/timed hashes agree. Keep private pending prioritization against
-  the larger cache improvement and code-size cost; no default speed claim.
+  All preflight/timed hashes agree. Root integrated workspace tests, strict
+  host/ARM/WASM lint, formatting, and18synthetic decoder/recon/hash gates pass;
+  `cdef-integration-summary.json`. All three SIMD backends separately pass
+  263600 scalar comparisons. Host/WASM CPU benefit is not yet measured.
+  These timings predate the cache; do not add isolated gains.
   Native machine now belongs to HEVC DC-only controller1147792,
   `/home/mark/nanocodec-data/work/hevc-dc-native-agent/controller.py`, source
   404901b versus80976c3; joint HEVC settings first, defaults only if worthwhile.

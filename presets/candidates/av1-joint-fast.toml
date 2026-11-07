@@ -8,7 +8,7 @@
 # Worst fixed VAL noise: -0.1536 dB PSNR / -0.3649 V1 points.
 # This remains an explicit speed tradeoff, not a quality-preserving default.
 # Integrated exact prediction reuse additionally saves4.51%/0.83% native CPU
-# versus this same preset without caching; current times13.600/18.193 ms/frame.
+# versus this same preset without caching; cache-build times13.600/18.193 ms/frame, before CDEF specialization.
 # Evidence: external work/overnight/joint-rd-seed-pretx-manifest.json and
 # native-av1-joint-rd-seed-pretx-timing.json. Extra integrated SSE reuse is exact.
 av1.pre_tx_luma_dominant = 1
