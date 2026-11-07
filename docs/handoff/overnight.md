@@ -95,9 +95,12 @@ Keep explicit tradeoffs; do not claim full validation.
 
 ## Active jobs and next decisions
 
-- Motion agent: unchanged pre-TX70 now undergoing12-supported-clip held-out
-  VAL, fresh300-frame full-frame V1 baselines. No threshold tuning on VAL.
-  Exact prediction-SSE reuse has landed; prediction-pixel reuse is in progress.
+- Fixed pre-TX70 supported12 VAL completed: ten natural clips V1 BD+0.498%,
+  PSNR+3.095%, XPSNR-Y+15.340% versus baseline. All V1 classes within+3%;
+  noise fixed V1 deltas nonnegative, worst best PSNR -0.0094dB. This is a
+  speed/quality tradeoff, not a no-loss default. Evidence
+  `motion-agent/pretx-v1-val70/summary.json`. Motion agent now prototypes exact
+  prediction-pixel/statistics reuse; no additional VAL tuning.
 - Optional transform-RD controls are integrated (6206bf2,5853850,b1a51f3,
   eac8bcc), disabled by default. Frozen combined settings are available in
   `presets/candidates/av1-joint-fast.toml`; not a validated default.
@@ -125,10 +128,25 @@ Keep explicit tradeoffs; do not claim full validation.
   `current-av1-mc-callers/` adds a gated DWARF caller profile. Motion agent
   prototypes reuse of exact winning prediction pixels/statistics; HEVC agent
   investigates certifying DC-only transforms without another spatial scan.
-- Root host slot now runs fresh SVT M12 supportedVAL references: session69422,
-  `reference-val-v1/`, two workers. Same12 clips,300frames,GOP10s/TL1, identical
-  full-frame V1 protocol as motion's frozen VAL. Separate SQLiteDB is retained
-  for direct reference-gap reports. No VAL tuning or protocol mixing.
+- Fresh SVT M12 supported12 VAL reference completed with identical full-frame
+  V1 protocol, GOP10s/TL1 and source frame limits. Ten natural clips reliably
+  compare: baseline/preTX70 versus SVT V1 BD+8.021%/+7.763%, PSNR
+  +16.537%/+19.070%. `reference-val-v1/summary.json`, reports and comparison
+  SQLite retain snapshots of both measurement DBs. XPSNR has only nine reliable
+  clips; do not present it as full-cohort. Both drivers had a summary-only
+  SweepSummary serialization error after saved measurements; report-only
+  recovery did not re-encode. Root driver now serializes outcome.counts.
+- Secondary four-TRAIN matched400kbps screen completed48points/all gates:
+  joint MS-SSIM delta -0.00105, LPIPS -0.00117 (lower LPIPS better);
+  adding preTX70 yields -0.00325/+0.00270. Bodycam/crowd lose detail while
+  static/lowlight improve LPIPS. These are sampled-frame metrics, not CNN
+  accuracy. Cdef agent is freezing both combined variants for supported12 VAL,
+  reusing completed baseline curves and fresh SVT reference; no threshold tuning.
+- Root now screens HEVC selector.5 with SAO row2/4 on compact five TRAIN clips,
+  reusing verified same-binary baseline/selector curves; only ten new curves,
+  two workers. `hevc-selector-sao-joint/`, host session92529. Native session52513
+  serially measures the same two settings versus default, five paired300f runs.
+  Native is reserved until this controller completes.
 - Exact prediction-SSE reuse a339aed landed. Host unit43, formatting, strict
   host/ARM/WASM lint, eight60-frame standard/recon checks and before/after
   stream+recon identity passed. Enabled70 host instructions fall0.035%/0.081%;
@@ -136,8 +154,9 @@ Keep explicit tradeoffs; do not claim full validation.
   timing claim. `av1-pretx-sse-reuse/result.json` preserves counts and hashes.
   Exact pre-TX score-bound shortcut391d558 is validated privately asf6845b0:
   44 unit tests, host/ARM/WASM lint,32 synthetic before/after parity pairs pass.
-  Frozen cost/natural parity queued session63309 after root reference PID2802387;
-  `av1-pretx-score-bound/`. Not landed until cost is measured.
+  Cost/natural parity completed: enabled70 instructions -0.083%/-0.078%,
+  default +0.014%/+0.008%. All streams/recon identical.
+  `av1-pretx-score-bound/`; deferred as a tiny gain, not native-timed.
 
 ## Measurement incidents retained
 
