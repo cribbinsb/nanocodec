@@ -671,3 +671,35 @@ then measuresonepoint and atomicallyextends the curve's plannedQPs to4.
 Do not duplicate. MainbroadPID3118579 lastverifiedlive at125/128curves.
 After both finish regenerate report; check remaining metric overlap before
 claiming fullcohortmeans. Cfl also audits other gaps without newmeasurement.
+
+### Integrated HEVC controls; full TRAIN and active validation
+
+Packed9068368 integratedas1f09abd; prezeroec9e6d4 asc864082. Overlapping
+backend conflict resolved to already-tested combined75bab7a; entireHEVC/DSP/
+encoder/analysis subtrees diffexactlyempty vs75. Defaults unchanged:packedoff,
+prezero1. Root workspace tests, strict host/ARM/WASMlint, host+WASMcheckasm,
+layering and release ALLPASS; `hevc-packed-prezero-agent/integration/`.
+PackedNEON3targetedunit tests reused from `hevc-row-narrow-agent/targeted-neon-unit.log`.
+Accepted hostbinary copiedtointegration/nanocodec withSHA/source inbinary.json;
+root target no longer contains archivedDCexperiment.
+
+Control21TRAIN expansion completed withONLY10newcandidatecurves:15natural
+PSNRBD+0.80685%,V1+0.83654%; worstclassPSNRstatic+2.1656%,V1lowlight+1.2524;
+worstindividualV1+2.5072%. Allnoise coverage/losses unchangedfromcompactrun.
+`control-fulltrain/summary.json`. Fixedcontrol12VAL nowrunning session11060,
+`control-val/run.py`,70previouslegalQPpoints, existingcompatiblebaseline reused,
+no searchselection/thresholdtuningfromVAL. Parameters frozenbeforeheldout.
+
+Native broadmidrate controllerPID1163335/session93031 ownsJetson core3,
+20remainingprimarysources,1actualroundprovisional, no perf/rebuild/calibration.
+JointgridQPselection minimizesrate spread; mismatches disclosed/excludedfrom
+matchedrateaggregation. First3warmupgates/timedhashes/roundcounts checked.
+`hevc-packed-prezero-agent/broad-midrate/plan.json`; coordinatorcflsupervises.
+
+Efficiencycorrection: currentsearchnoise-report costs6extra curves/trial without
+noiseobjective/strictlossguard (coveragecouldstillfailtrial). Cfl authorized to
+snapshot andSIGINT ONLYmainPID3245095, draininginflighttrials4/5; then NEW
+natural-onlystudy with cachedanchorprojection and completedobjective/cost/
+naturalconstraint imports+provenance, total24trials includingimports. No reruns
+of completednaturalcurves; noise/V1/fullTRAIN preservedforfinalists. Do not
+launchanothercontroller; cflownsdrain/successor and reportsnewPID/identity.
