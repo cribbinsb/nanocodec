@@ -21,6 +21,17 @@ Build and usage: `web/README.md`, `crates/nc-cli/README.md`. Validation and
 continuation details: `docs/handoff/browser-demo.md`. This completes the initial
 subset-decoder/browser integration milestone, not the encoder performance goals.
 
+## Realtime bitrate control
+
+The shared engine now supports frame-level target-bitrate control for all three
+codecs: current-frame complexity, separate key/inter rate models, packet-size
+feedback, a peak-rate buffer, actual-QP bounds and inter-frame QP smoothing.
+Targets can change without restarting references; keyframes can be requested.
+Fixed-QP mode remains byte-identical. The CLI exposes bitrate/buffer/peak/QP
+controls and per-frame logs; the browser defaults both panels to 500 kbps.
+This is one-pass control without filler, dropped frames or re-encoding. Buffer
+and unattainable-target events are reported. See `docs/handoff/rate-control.md`.
+
 ## Overnight continuation
 
 Broad quality evaluation is complete on28 independent sources, with four paired
@@ -53,11 +64,11 @@ fixed-rate VMAF0.271points. These are explicit tradeoffs, not a3%class-guard
 pass. Default encoding is unchanged. Compiled preset/default streams and
 reconstructions match their prior two-decoder certificates on two150-frame clips.
 
-The fractional joint search(scale1–4,SAOrows2/4,packed16/32) continues toward
-24 total trials. Natural-only successor hevc-fractional-natural-002 has
-imported six completed trials and the cached anchor, leaving18newtrials.
-Noise curves are deferred to finalists, avoiding six unnecessary curves per
-trial. VMAF/native/fullTRAIN validation remains required; no optimum selected.
+The fractional joint search (scale1–4, SAO rows2/4, packed16/32) completed
+24 trials. Finalists2/1/23 have natural5 VMAF BD-rate costs +0.061%/+1.429%/
++0.955%, versus the adopted control's +0.702%. The aggressive diagnostic21
+costs +11.987%. No new preset was selected; broader validation of worthwhile
+survivors is deferred while realtime bitrate control is completed.
 See `docs/handoff/overnight.md` for live identities and evidence paths.
 
 Latest AV1 integration b19f0d1/bb7439b scans sparse coefficient blocks forward
@@ -269,7 +280,7 @@ historical results; the overnight log records the current continuation.
 6. Not started:
    - hierarchical-P and temporal layers;
    - LTR, intra refresh, the feedback API;
-   - real-time rate control (CBR/VBV, cyclic refresh);
+   - row-level rate correction, spatial/temporal AQ and cyclic refresh;
    - the C API.
 
 ## Harness gotchas

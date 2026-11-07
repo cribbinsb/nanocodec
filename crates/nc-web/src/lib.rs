@@ -9,6 +9,7 @@ mod pixels;
 use nc_common::Picture;
 use nc_encoder::{
     Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
+    RateControlConfig, RateControlError, RateControlStats,
 };
 use wasm_bindgen::prelude::*;
 
@@ -20,6 +21,38 @@ enum EncoderKind {
 }
 
 impl EncoderKind {
+    fn set_rate_control(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
+        match self {
+            Self::H264(e) => e.set_rate_control(config),
+            Self::Hevc(e) => e.set_rate_control(config),
+            Self::Av1(e) => e.set_rate_control(config),
+        }
+    }
+
+    fn request_keyframe(&mut self) {
+        match self {
+            Self::H264(e) => e.request_keyframe(),
+            Self::Hevc(e) => e.request_keyframe(),
+            Self::Av1(e) => e.request_keyframe(),
+        }
+    }
+
+    fn disable_rate_control(&mut self) {
+        match self {
+            Self::H264(e) => e.disable_rate_control(),
+            Self::Hevc(e) => e.disable_rate_control(),
+            Self::Av1(e) => e.disable_rate_control(),
+        }
+    }
+
+    fn rate_control_stats(&self) -> Option<RateControlStats> {
+        match self {
+            Self::H264(e) => e.rate_control_stats(),
+            Self::Hevc(e) => e.rate_control_stats(),
+            Self::Av1(e) => e.rate_control_stats(),
+        }
+    }
+
     fn encode(&mut self, source: &Picture) -> EncodedFrame {
         match self {
             Self::H264(e) => e.encode(source),
@@ -36,6 +69,7 @@ pub struct BrowserEncoder {
     inner: EncoderKind,
     source: Picture,
     key: bool,
+    quantizer: u32,
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -113,6 +147,7 @@ impl BrowserEncoder {
             inner,
             source: Picture::new(width, height, 64).map_err(js_error)?,
             key: false,
+            quantizer: qp,
         })
     }
 
@@ -128,7 +163,58 @@ impl BrowserEncoder {
         pixels::from_rgba(rgba, &mut self.source);
         let frame = self.inner.encode(&self.source);
         self.key = frame.metadata.frame_type == FrameType::Key;
+        self.quantizer = frame.metadata.quantizer;
         Ok(frame.data)
+    }
+
+    /// Enable or update realtime bitrate control without restarting references.
+    /// # Errors
+    /// Rejects invalid targets, peak rates or buffer durations.
+    pub fn set_rate_control(
+        &mut self,
+        target_kbps: u32,
+        peak_kbps: u32,
+        buffer_ms: u32,
+    ) -> Result<(), JsValue> {
+        let mut config = RateControlConfig::new(u64::from(target_kbps) * 1000);
+        config.peak_bps = Some(u64::from(peak_kbps) * 1000);
+        config.buffer_ms = buffer_ms;
+        self.inner.set_rate_control(config).map_err(js_error)
+    }
+
+    /// Request a keyframe on the next input, preserving rate-control history.
+    pub fn request_keyframe(&mut self) {
+        self.inner.request_keyframe();
+    }
+
+    /// Return to the fixed quantizer supplied at construction.
+    pub fn disable_rate_control(&mut self) {
+        self.inner.disable_rate_control();
+    }
+
+    /// Quantizer reported for the latest frame, in the codec's native scale.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn quantizer(&self) -> u32 {
+        self.quantizer
+    }
+
+    /// Fraction of the configured bitrate buffer currently occupied.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn buffer_fullness(&self) -> f64 {
+        self.inner
+            .rate_control_stats()
+            .map_or(0.0, |stats| stats.buffer_fullness)
+    }
+
+    /// Number of frames that exceeded the modeled bitrate buffer capacity.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn buffer_overflows(&self) -> u32 {
+        self.inner.rate_control_stats().map_or(0, |stats| {
+            u32::try_from(stats.buffer_overflows).unwrap_or(u32::MAX)
+        })
     }
 
     /// Whether the last encoded packet is a key frame.

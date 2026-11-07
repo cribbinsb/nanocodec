@@ -6,17 +6,29 @@ export class Panel {
     this.element.innerHTML = `
       <div class="version-top"><span class="version-letter">${letter}</span><h2>Version ${letter}</h2><select class="codec-picker" aria-label="Version ${letter} codec"><option value="h264">H.264</option><option value="hevc">HEVC</option><option value="av1">AV1</option></select></div>
       <div class="viewport"><canvas aria-label="Version ${letter} decoded output"></canvas><div class="empty-overlay"><div class="empty-symbol">◉</div><strong>Your decoded video appears here</strong><span>Choose a source and start comparing</span></div><span class="frame-badge">WASM DECODER · READY</span></div>
-      <div class="options"><div class="quality-option"><label class="quality-label" for="qp-${letter}">Compression / quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div><label class="compact-control">Encoder preset<select class="preset"><option value="default">Default</option><option value="fast">Fast · quality tradeoff</option></select></label><label class="compact-control">Keyframe interval<select class="gop"><option value="1">1 second</option><option value="2" selected>2 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label></div>
+      <div class="options"><label class="compact-control">Rate mode<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="rate-options"><label class="compact-control">Target (kbps)<input class="target-rate" type="number" required min="10" max="100000" step="10" value="500"></label><label class="compact-control">Peak (kbps)<input class="peak-rate" type="number" required min="10" max="100000" step="10" value="1000"></label><label class="compact-control">Buffer<select class="buffer-ms"><option value="250">250 ms</option><option value="500">500 ms</option><option value="1000" selected>1 second</option><option value="2000">2 seconds</option></select></label></div><div class="quality-option" hidden><label class="quality-label" for="qp-${letter}">Compression / quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div><label class="compact-control">Encoder preset<select class="preset"><option value="default">Default</option><option value="fast">Fast · quality tradeoff</option></select></label><label class="compact-control">Keyframe interval<select class="gop"><option value="1">1 second</option><option value="2" selected>2 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label></div>
       <div class="metrics"><div class="metric"><span>Bitrate</span><p><b data-metric="bitrate">—</b><small>kbps</small></p></div><div class="metric"><span>Encode</span><p><b data-metric="encode">—</b><small>ms</small></p></div><div class="metric"><span>Decode</span><p><b data-metric="decode">—</b><small>ms</small></p></div><div class="metric"><span>PSNR-YUV</span><p><b data-metric="psnr">—</b><small>dB</small></p></div></div>
-      <div class="history"><div class="history-label"><span>FRAME SIZE · LAST 90 FRAMES</span><span class="history-max">—</span></div><canvas width="540" height="42" aria-label="Recent compressed frame sizes"></canvas></div>
+      <p class="rate-status" aria-live="off">Target 500 kbps · waiting for frames</p><div class="history"><div class="history-label"><span>FRAME SIZE · LAST 90 FRAMES</span><span class="history-max">—</span></div><canvas width="540" height="42" aria-label="Recent compressed frame sizes"></canvas></div>
       <div class="version-bottom"><span class="frame-count">No frames encoded</span><button class="download" disabled>Download stream ↓</button></div>`;
     container.append(this.element);
     this.element.querySelector(".options").before(this.element.querySelector(".metrics"));
     this.codec = this.element.querySelector('.codec-picker'); this.codec.value = codec;
-    this.qp = this.element.querySelector('input'); this.preset = this.element.querySelector('.preset');
+    this.qp = this.element.querySelector('input[type=range]'); this.preset = this.element.querySelector('.preset');
     this.gop = this.element.querySelector('.gop'); this.canvas = this.element.querySelector('.viewport canvas');
     this.context = this.canvas.getContext('2d'); this.badge = this.element.querySelector('.frame-badge');
     this.chart = this.element.querySelector('.history canvas'); this.downloadButton = this.element.querySelector('.download');
+    this.rateMode = this.element.querySelector('.rate-mode');
+    this.targetRate = this.element.querySelector('.target-rate');
+    this.peakRate = this.element.querySelector('.peak-rate');
+    this.bufferMs = this.element.querySelector('.buffer-ms');
+    for (const control of [this.rateMode, this.targetRate, this.peakRate, this.bufferMs]) control.addEventListener('change', () => {
+      const invalid = [this.targetRate, this.peakRate].find(input => !input.checkValidity());
+      if (invalid) { invalid.reportValidity(); return; }
+      if (+this.peakRate.value < +this.targetRate.value) this.peakRate.value = this.targetRate.value;
+      this.element.querySelector('.rate-options').hidden = this.rateMode.value !== 'cbr';
+      this.element.querySelector('.quality-option').hidden = this.rateMode.value === 'cbr';
+      changed('rate');
+    });
     this.updateCodec();
     this.codec.addEventListener('change', () => { this.updateCodec(); changed(); });
     this.qp.addEventListener('input', () => this.updateLabel());
@@ -29,9 +41,10 @@ export class Panel {
     this.qp.value = this.codec.value === 'av1' ? '180' : '32'; this.updateLabel();
   }
   updateLabel() { this.element.querySelector('output').textContent = `${this.codec.value === 'av1' ? 'qindex' : 'QP'} ${this.qp.value}`; }
-  config(width, height, fps) { return { codec: this.codec.value, width, height, fps, qp: +this.qp.value, fast: this.preset.value === 'fast', keyInterval: +this.gop.value * fps }; }
+  config(width, height, fps) { return { codec: this.codec.value, width, height, fps, qp: +this.qp.value, fast: this.preset.value === 'fast', keyInterval: +this.gop.value * fps, rateMode: this.rateMode.value, targetKbps: +this.targetRate.value, peakKbps: +this.peakRate.value, bufferMs: +this.bufferMs.value }; }
   reset(config) {
     this.current = config; this.frames = []; this.history = []; this.bytes = 0; this.full = false; this.count = 0;
+    this.element.querySelector('.rate-status').textContent = config.rateMode === 'cbr' ? `Target ${config.targetKbps} kbps · waiting for frames` : 'Fixed quantizer';
     this.latest = null; this.element.classList.remove('error'); this.downloadButton.disabled = true;
     this.canvas.width = config.width; this.canvas.height = config.height;
     this.element.querySelector('.empty-overlay').hidden = false;
@@ -57,6 +70,9 @@ export class Panel {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value.toFixed(key === 'bitrate' ? 0 : 1);
     }
     this.element.querySelector('.frame-count').textContent = `${this.count} frames · ${(this.bytes / 1024).toFixed(0)} KiB saved${this.full ? ' · buffer full' : ''}`;
+    this.element.querySelector('.rate-status').textContent = this.current.rateMode === 'cbr'
+      ? `Target ${this.current.targetKbps} kbps · ${this.current.codec === 'av1' ? 'qindex' : 'QP'} ${result.quantizer} · buffer ${(result.bufferFullness * 100).toFixed(0)}%${result.bufferOverflows ? ` · ${result.bufferOverflows} buffer overruns` : ''}`
+      : `Fixed ${this.current.codec === 'av1' ? 'qindex' : 'QP'} ${this.current.qp}`;
     this.drawHistory();
   }
   drawHistory() {

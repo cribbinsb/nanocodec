@@ -11,7 +11,7 @@ supported. Common bounded readers live in `nc-common::decode`.
 
 `nc-web` exports independent encoder/decoder WASM bindings, explicit BT.601
 RGBA/I420 conversion and PSNR. `web/` is a static two-worker comparison app:
-webcam/file/scene, independent codec/QP/preset/GOP, synchronized decoded views,
+webcam/file/scene, independent codec/bitrate-or-QP/preset/GOP, synchronized decoded views,
 original hold, metrics and downloads. One shared frame is in flight; each view
 retains at most 16 MiB of compressed packets. Stops terminate workers and camera
 tracks. Settings restart both codec chains. No external decoder or upload service
@@ -52,5 +52,5 @@ Source checkout: `/home/mark/nanocodec-data/worktrees/browser-demo`.
 
 Remaining encoder parity work is tracked in `overnight.md`; do not treat this
 milestone as parity. Full arbitrary-stream support, sustained decoder fuzzing,
-and optional WebCodecs comparison are separate future work. The live demo uses
-fixed quantizers; target-bitrate rate control remains future encoder work.
+and optional WebCodecs comparison are separate future work. Realtime bitrate control is now integrated; see `rate-control.md` for controller
+behavior, live updates and validation. Fixed quantizer remains available.

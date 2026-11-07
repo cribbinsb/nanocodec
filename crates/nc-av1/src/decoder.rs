@@ -568,7 +568,7 @@ mod tests {
         encoder.begin_frame(&FramePlan {
             index: 0,
             frame_type: FrameType::Key,
-            quantizer: 100,
+            quantizer: cfg.quantizer,
         });
         let input = source(128, 64, 0);
         let mut expected = Picture::new(128, 64, 64).unwrap();

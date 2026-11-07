@@ -26,12 +26,23 @@ are needed: each worker has its own ordinary WASM memory.
 - **Two versions:** choose H.264, HEVC or AV1 independently. Both workers get
   byte-identical RGBA source frames. Their displays advance together only after
   both decoders finish; there is never an unbounded frame queue.
-- **Compression / quality:** native fixed QP (0–51 for H.264/HEVC,1–255 AV1
+- **Target bitrate (default):** both versions start at 500 kbps, with a 1000 kbps
+  peak rate and a one-second buffer. Compare equal targets after startup has
+  settled; measured bitrate remains visible. The shared Rust controller chooses
+  each frame's actual quantizer, including keyframes, from current-frame analysis
+  and packet feedback. Buffer overruns are reported rather than hidden.
+- **Live rate changes:** target, peak, buffer and rate-mode changes apply at the
+  next frame without restarting references or clearing the download. The rolling
+  measurement window restarts so it reflects the new setting.
+- **Request keyframes:** refreshes both versions on their next input frame while
+  retaining rate-control history.
+- **Fixed quantizer:** native fixed QP (0–51 for H.264/HEVC,1–255 AV1
   qindex). Lower values usually preserve more detail at a larger bitrate.
-  QP numbers are not comparable between codecs. This is not target-bitrate mode.
+  QP numbers are not comparable between codecs. Lower QP generally means more data.
 - **Fast:** uses the checked-in `candidates/h264-joint-fast`, `hevc-fast`, or
   `candidates/av1-joint-fast` preset. These are explicit speed/quality tradeoffs.
-- **Live changes:** changing a setting restarts both pipelines on a keyframe and
+- **Other live changes:** codec, quantizer, preset, GOP, resolution and fps changes
+  restart both pipelines on a keyframe and
   clears statistics/download buffers. Video files continue from their current
   playback position; the test scene restarts its deterministic animation.
 - **Hold to view original:** pointer or Space/Enter reveals the shared source
@@ -45,6 +56,15 @@ are needed: each worker has its own ordinary WASM memory.
   timestamp gaps that can occur when processing cannot keep up.
 
 ## Measurements
+
+The bitrate controller is one-pass and does not add filler bytes, drop frames or
+re-encode a frame. Peak rate is a buffer-based burst allowance, not a limit on
+each individual packet or a network packet pacer. Scene changes, restrictive QP
+bounds or an unattainably low target can overrun that allowance; the displayed
+counter makes this visible. Very simple content may undershoot the target even
+at maximum quality. Native callers can set QP limits and smoothing through
+`RateControlConfig`; the CLI exposes these controls too.
+
 
 Numbers summarize the last90 compared frames (or all available frames).
 Bitrate is mean compressed bytes/frame × target fps, not network throughput.

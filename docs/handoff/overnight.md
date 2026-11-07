@@ -911,3 +911,34 @@ future runner sync to Jetson must include this repair.
 
 Atomictrim d4e4a3b independentlyreviewed ready after retainedV1workersdrain.
 Do not mix old cachewriters with atomicpublish workers or mutate frozen evaluator.
+
+### Realtime rate control and completed performance work
+
+User priority shifted to fair bitrate comparison in the browser. Shared native/WASM
+rate control, CLI controls/logging, live browser targets and requested keyframes
+are integrated; details and limitations in `rate-control.md`. All18 native200kbps
+cases produce195.02–197.50kbps and pass own/two-reference decoder checks. TwoAV1
+startup-buffer overruns remain disclosed. Browser live500→250kbps test averages
+371–373kbps against375kbps, with all540 decoded frames reference-exact. Workspace
+tests, host strictlint, UI lifecycle/mobile checks and fixed-QP parity pass.
+
+Exact AV1 six-tap-support optimization integrated64ae405: hostinstructions
+-1.893%body/-2.158%crowd; three ARM paired medians CPU-0.8604%/-1.4086%.
+Body has one negative pair, crowd all positive; do not quote firstpair3% as final.
+All-target lint/checkasm and identical streams/reconstruction pass. Evidence:
+`av1-post-demo-speed/native/three-pairs.json`. Atomic trimmed-reference cache
+publication integrated767122c after old scorer workers finished;26tests pass.
+
+HEVC retained V1 finalist scoring completed, no encoding repeated: natural5
+trial2 PSNR/V1 BD-0.1851%/+0.0605%; trial1+1.3353%/+1.4292%;
+trial23+0.7708%/+0.9546%; aggressive21+12.0897%/+11.9868%.
+Existing control0+0.5733%/+0.7025%. No new preset promoted. Trial2 is the
+near-neutral quality/default-speed candidate to consider for broader validation.
+AV1 static sample5 paired3TRAIN curves completed: PSNR/V1 BD+2.3906%/+2.1406%,
+with crowd+5.2549%/+5.7345%; native savings remain one-pair provisional.
+No promotion; retain evidence, avoid repeating completed points.
+
+Machine hard-rebooted19:10; no old controller remains live. NVIDIA kernel errors
+precede GPU lockup; browser automation may have triggered it, not proven.
+No benchmark/parallel workload restarted during recovery. Demo static server
+restarted only, port8765, browser-demo worktree. Saved results survived.

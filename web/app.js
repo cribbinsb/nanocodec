@@ -8,6 +8,7 @@ const preview = $('#source-preview').getContext('2d');
 let kind = 'scene', file = null, fileUrl = null, loadedFile = null, camera = null;
 let running = false, preparing = false, generation = 0, workers = [], timer = 0, restartTimer = 0;
 let frameId = 0, results = [null, null], original = null, showOriginal = false, delivered = 0, started = 0;
+let pendingRateChange = false;
 let settings, nextDeadline = 0, firstDeliveredAt = 0;
 const workerTimeouts = new Set();
 const panels = [new Panel('A', 'h264', $('#versions'), settingsChanged), new Panel('B', 'av1', $('#versions'), settingsChanged)];
@@ -18,6 +19,7 @@ function stop(keepSource = false) {
   for (const timeout of workerTimeouts) clearTimeout(timeout); workerTimeouts.clear();
   for (const worker of workers) worker.terminate(); workers = [];
   running = false; preparing = false; results = [null, null];
+  $("#keyframe").disabled = true;
   document.body.classList.remove('running'); startButton.innerHTML = 'Start comparison <span aria-hidden="true">↗</span>';
   $('#runtime-label').textContent = 'WASM encode + decode';
   if (!keepSource) {
@@ -30,7 +32,8 @@ function fail(error) {
   const detail = error instanceof Error ? error.message : String(error);
   message(detail); $('#session-stats').textContent = 'Comparison stopped';
 }
-function settingsChanged() {
+function settingsChanged(change) {
+  if (change === 'rate' && running) { pendingRateChange = true; return; }
   if (!running && !preparing) { resetViews(); $("#session-stats").textContent = "Settings changed · start a new comparison"; return; }
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => { stop(true); start(); }, 200);
@@ -111,6 +114,8 @@ async function start() {
     if (token !== generation) return;
     await Promise.all(panels.map((p, i) => initWorker(p, i, token)));
     if (token !== generation) return;
+    pendingRateChange = false;
+    $("#keyframe").disabled = false;
     running = true; preparing = false; delivered = 0; firstDeliveredAt = 0; frameId = 0; started = performance.now(); nextDeadline = started;
     document.body.classList.add('running'); startButton.textContent = 'Stop comparison'; $('#runtime-label').textContent = 'Encoding + decoding live';
     scheduleFrame(token);
@@ -139,6 +144,13 @@ function captureFrame(token) {
   original = capture.getImageData(0, 0, width, height);
   preview.drawImage(surface, 0, 0, 160, 90);
   const timestamp = kind === 'file' ? video.currentTime * 1000 : now - started;
+  if (pendingRateChange) {
+    panels.forEach((panel, i) => {
+      panel.current = panel.config(width, height, fps); panel.history = [];
+      workers[i].postMessage({ type: 'rate', config: panel.current });
+    });
+    pendingRateChange = false;
+  }
   results = [null, null]; ++frameId;
   for (const worker of workers) {
     const rgba = original.data.slice().buffer;
@@ -166,6 +178,7 @@ function sourceChanged(next) {
 for (const button of document.querySelectorAll('[data-source]')) button.addEventListener('click', () => { sourceChanged(button.dataset.source); if (kind === 'file') $('#file').click(); });
 $('#file').addEventListener('change', event => { const selected = event.target.files[0]; if (selected) { file = selected; sourceChanged('file'); } });
 for (const control of [$('#resolution'), $('#fps')]) control.addEventListener('change', settingsChanged);
+$('#keyframe').addEventListener('click', () => { if (running) for (const worker of workers) worker.postMessage({ type: 'keyframe' }); });
 startButton.addEventListener('click', () => { if (running || preparing) stop(); else start(); });
 const originalButton = $('#original');
 function toggleOriginal(value) {

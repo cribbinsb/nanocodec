@@ -7,7 +7,7 @@ The codecs share analysis and DSP kernels and build natively or for WebAssembly.
 
 Use a webcam, a local video, or the built-in motion scene. Two independent
 encoder/decoder workers process the same source frames. Each version has its
-own codec, fixed quantizer, speed preset and keyframe interval. The page shows
+own codec, bitrate target or fixed quantizer, speed preset and keyframe interval. The page shows
 actual decoded pixels, bitrate, encode/decode timing and PSNR-YUV, and downloads
 real compressed streams. Camera and video data stay in the browser.
 
@@ -34,6 +34,15 @@ for controls, timing interpretation and development checks.
 ```sh
 cargo build --release
 cargo test --workspace
+```
+
+The command-line encoder reads raw I420. Realtime rate control uses packet-size
+feedback, current-frame complexity and a configurable buffer, with no lookahead:
+
+```sh
+nanocodec encode --codec av1 --input input.yuv --width 640 --height 360 \
+  --fps 15 --frames 150 --bitrate 500 --peak-bitrate 1000 --buffer-ms 1000 \
+  --output video.ivf
 ```
 
 The command-line encoder reads raw I420. The native decoder writes raw I420:
