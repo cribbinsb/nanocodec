@@ -22,6 +22,11 @@ at their best measured point or the baseline-covered fixed report bitrates.
 Noise clips never enter BD-rate objectives. --noise-report measures the same
 noise deltas and strict no-loss status but does not constrain them; these
 exploratory Pareto candidates must not be presented as strict guard passes.
+--metric-profile psnr-ms-ssim is a separate screening-only objective: native
+8-bit raw [0,1] MS-SSIM replaces VMAF, which is not computed or inferred.
+--keep-streams preserves gated compressed streams and hashes for later V1
+shortlist scoring; raw reconstructions are removed. Completed screening
+curves checkpoint before instruction cost, so a cost failure loses no curves.
 --search-space FILE selects bounded numeric or categorical domains without
 changing registered encoder limits; domain contents are part of study identity.
 --extend-noise-range appends gated coarser noise QPs when needed to reach the
@@ -108,6 +113,8 @@ INTRA_PERIOD_SECONDS = 10
 VMAF_SUBSAMPLE = 1
 LEGACY_VMAF_SUBSAMPLE = 3
 PRIMARY_VMAF_METRIC = "vmaf_v1"
+V1_METRIC_PROFILE = "v1"
+SCREEN_METRIC_PROFILE = "psnr-ms-ssim"
 # Legacy fixed-QP instruction probes, retained for historical scripts only.
 # Search quality and cost QPs are calibrated per clip inside its source cap.
 QUANTIZERS = {Codec.H264: (24, 28, 32, 36), Codec.HEVC: (26, 31, 36, 41),
@@ -231,13 +238,43 @@ class Curve:
     vmaf_neg: list[float] = field(default_factory=list)  # Legacy only; never relabelled.
     quantizers: list[int] = field(default_factory=list)
     vmaf_v1: list[float] = field(default_factory=list)
+    ms_ssim: list[float] = field(default_factory=list)
 
 
-def curve_record(curve: Curve) -> dict:
-    if len(curve.vmaf_v1) != len(curve.kbps):
-        raise ValueError("new study curve requires explicit vmaf_v1 scores; legacy values cannot be reused")
+def quality_metric(metric_profile: str) -> str:
+    if metric_profile == V1_METRIC_PROFILE:
+        return PRIMARY_VMAF_METRIC
+    if metric_profile == SCREEN_METRIC_PROFILE:
+        return "ms_ssim"
+    raise ValueError(f"unknown tuning metric profile {metric_profile!r}")
+
+
+def selected_train_clips(names: str | None, include_noise: bool) -> list[ClipRef]:
+    if not names:
+        return proxy_clips(include_noise)
+    available = {c.name: c for c in load_clips("train")}
+    requested = names.split(",")
+    if len(set(requested)) != len(requested) or any(n not in available for n in requested):
+        raise ValueError("TRAIN subset must name distinct existing TRAIN clips")
+    clips = [available[n] for n in requested]
+    if {c.content_class for c in clips if not c.clean_reference} != {
+            "bodycam", "crowd", "lowlight", "pan", "static"}:
+        raise ValueError("TRAIN subset must represent all five natural content classes")
+    if not set(COST_CLIPS) <= set(requested):
+        raise ValueError("TRAIN subset must include both instruction-cost clips")
+    if include_noise:
+        # Keep all noise families, avoiding static-only screening blind spots.
+        clips += [c for c in available.values()
+                  if c.clean_reference and c.name not in requested]
+    return clips
+
+
+def curve_record(curve: Curve, metric_profile: str = V1_METRIC_PROFILE) -> dict:
+    metric = quality_metric(metric_profile)
+    if len(getattr(curve, metric)) != len(curve.kbps):
+        raise ValueError(f"new study curve requires explicit {metric} scores; legacy or other metric values cannot be reused")
     return {"kbps": curve.kbps, "psnr": curve.psnr, "quantizers": curve.quantizers,
-            "vmaf_v1": curve.vmaf_v1}
+            metric: getattr(curve, metric)}
 
 
 def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
@@ -299,7 +336,9 @@ def noise_range_status(curve: Curve, clip: ClipRef, codec: Codec) -> str:
 def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   overrides: dict[str, float], work: Path,
                   quantizers: list[int] | None = None,
-                  extend_noise_range: bool = False) -> Curve:
+                  extend_noise_range: bool = False,
+                  metric_profile: str = V1_METRIC_PROFILE,
+                  keep_streams: bool = False) -> Curve:
     """Score legal points; optionally extend noise coverage without extrapolation.
 
     Keep every original QP and append only coarser points, so existing point
@@ -307,8 +346,13 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     reach the codec maximum; overshooting rates still receive no quality score.
     """
     check_disk(work)
+    metric = quality_metric(metric_profile)
     metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
     reference = metric_clip.yuv if frames == clip.frames else trimmed_reference(metric_clip, frames)
+    retained_identity = ({"binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                          "clip_fingerprint": clip_fingerprint(clip),
+                          "reference_fingerprint": clip_fingerprint(metric_clip)}
+                         if keep_streams else {})
     curve = Curve(kbps=[], psnr=[], vmaf_v1=[])
     todo = list(quantizers if quantizers is not None else
                 calibrate_quantizers(binary, codec, clip, frames, overrides, work))
@@ -348,28 +392,65 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                 continue
             curve.kbps.append(kbps)
             curve.psnr.append(psnr(reference, recon, clip.fmt).summary["psnr_yuv"])
-            curve.vmaf_v1.append(vmaf_v1(reference, recon, clip.fmt))
+            score = (metric_api.ms_ssim(reference, recon, clip.fmt, load_paths()).summary["ms_ssim"]
+                     if metric_profile == SCREEN_METRIC_PROFILE
+                     else vmaf_v1(reference, recon, clip.fmt))
+            getattr(curve, metric).append(float(score))
             curve.quantizers.append(q)
+            if keep_streams:
+                retained = work / "retained"
+                retained.mkdir(exist_ok=True)
+                kept = retained / stream.name
+                stream.replace(kept)
+                manifest = {
+                    **retained_identity,
+                    "overrides": overrides, "clip": clip.name,
+                    "frames": frames, "width": clip.width, "height": clip.height,
+                    "fps": clip.fps, "intra_period": round(clip.fps * INTRA_PERIOD_SECONDS),
+                    "quantizer": q, "kbps": kbps, "source_cap_kbps": clip.max_test_kbps,
+                    "metric_profile": metric_profile, "psnr_yuv": curve.psnr[-1],
+                    metric: float(score), "conformance": "two decoders and encoder reconstruction passed",
+                    "stream_sha256": hashlib.sha256(kept.read_bytes()).hexdigest(),
+                    "recon_sha256": hashlib.sha256(recon.read_bytes()).hexdigest(),
+                }
+                kept.with_suffix(kept.suffix + ".json").write_text(json.dumps(manifest, indent=2) + "\n")
         finally:
             recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)
     if len(curve.kbps) < MIN_POINTS:
         raise ValueError(f"{clip.name}: fewer than four scored points below source ceiling")
-    points = sorted(zip(curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_v1))
-    curve.quantizers, curve.kbps, curve.psnr, curve.vmaf_v1 = map(list, zip(*points))
+    order = sorted(range(len(curve.quantizers)), key=curve.quantizers.__getitem__)
+    for name in ("quantizers", "kbps", "psnr", metric):
+        values = getattr(curve, name)
+        setattr(curve, name, [values[i] for i in order])
     return curve
 
 
 def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
-                 overrides: dict[str, float], work: Path, quantizer: int | None = None) -> int:
+                 overrides: dict[str, float], work: Path, quantizer: int | None = None,
+                 enforce_rate_cap: bool = False) -> int:
     """Instructions executed encoding `frames` frames (callgrind; deterministic)."""
     out = work / f"cg.{clip.name}.{frames}"
     stream = work / f"cost_{clip.name}{SUFFIX[codec]}"
+    recon = work / f"cost_{clip.name}_{frames}.recon.yuv"
+    q = quantizer if quantizer is not None else QUANTIZERS[codec][2]
+    certificate = None
     try:
+        if enforce_rate_cap:
+            run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
+            verify_stream(stream, codec, clip, frames, recon, work)
+            rate = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
+            # A single key is an amortized cost component, not an RD point.
+            if frames > 1 and rate > clip.max_test_kbps:
+                raise ValueError(f"{clip.name}: cost probe exceeds source cap; increase --cost-p-frames")
+            certificate = hashlib.sha256(stream.read_bytes()).hexdigest()
         run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
              *encode_command(binary, codec, clip, quantizer if quantizer is not None else QUANTIZERS[codec][2], frames, overrides,
                              stream, None)])
-        verify_stream(stream, codec, clip, frames, None, work)
+        if certificate is None:
+            verify_stream(stream, codec, clip, frames, None, work)
+        elif hashlib.sha256(stream.read_bytes()).hexdigest() != certificate:
+            raise ValueError("profiled stream differs from independently gated reconstruction certificate")
         for line in out.read_text().splitlines():
             if line.startswith(("summary:", "totals:")):
                 return int(line.split()[1])
@@ -377,6 +458,7 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     finally:
         out.unlink(missing_ok=True)
         stream.unlink(missing_ok=True)
+        recon.unlink(missing_ok=True)
 
 
 @dataclass
@@ -391,17 +473,23 @@ class InstructionCost:
 
 
 def instruction_cost(binary: Path, codec: Codec, overrides: dict[str, float],
-                     work: Path, quantizers: dict[str, int] | None = None) -> InstructionCost:
+                     work: Path, quantizers: dict[str, int] | None = None,
+                     p_frames: int | None = None) -> InstructionCost:
     """Separate I/P costs using the same two gated runs as the P objective."""
+    strict_cost = p_frames is not None
+    p_frames = COST_P_FRAMES if p_frames is None else p_frames
+    if p_frames < 1:
+        raise ValueError("cost P-frame count must be positive")
     by_name = {c.name: c for c in load_clips("train")}
     per_frame = []
     keys = []
     for name in COST_CLIPS:
         clip = by_name[name]
         q = quantizers[name] if quantizers else None
-        key = instructions(binary, codec, clip, 1, overrides, work, q)
-        total = instructions(binary, codec, clip, 1 + COST_P_FRAMES, overrides, work, q)
-        per_frame.append((total - key) / COST_P_FRAMES / 1e6)
+        options = {"enforce_rate_cap": True} if strict_cost else {}
+        key = instructions(binary, codec, clip, 1, overrides, work, q, **options)
+        total = instructions(binary, codec, clip, 1 + p_frames, overrides, work, q, **options)
+        per_frame.append((total - key) / p_frames / 1e6)
         keys.append(key / 1e6)
     return InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
 
@@ -419,23 +507,89 @@ class Evaluation:
     key_instructions: float = 0.0
 
 
+def evaluation_identity(binary: Path, metric_profile: str) -> dict:
+    """Compute once per evaluation, shared by its per-curve checkpoints."""
+    return {"binary": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            "measurement": measurement_fingerprint(),
+            "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "metric_implementation": hashlib.sha256(Path(metric_api.__file__).read_bytes()).hexdigest(),
+            "metric_profile": metric_profile,
+            "secondary_representation": ("raw[0,1]; native yuv420p8; every frame"
+                                         if metric_profile == SCREEN_METRIC_PROFILE else "VMAF v1"),
+            "ms_ssim_binary": (hashlib.sha256(find_tool("vmaf", load_paths()).read_bytes()).hexdigest()
+                               if metric_profile == SCREEN_METRIC_PROFILE else None)}
+
+
+def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
+                       overrides: dict[str, float], work: Path,
+                       quantizers: list[int] | None = None, *,
+                       extend_noise_range: bool = False,
+                       metric_profile: str = V1_METRIC_PROFILE,
+                       keep_streams: bool = False,
+                       identity: dict | None = None) -> Curve:
+    """Existing curve measurement with an atomic, independently reusable checkpoint.
+
+    An anchor adapter may call this helper in parallel for distinct clips.
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    checkpoints = work / "curve-checkpoints"
+    checkpoints.mkdir(exist_ok=True)
+    checkpoint = checkpoints / f"{clip.name}.json"
+    reference = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
+    key = {"evaluation": identity or evaluation_identity(binary, metric_profile),
+           "clip": clip_fingerprint(clip), "reference": clip_fingerprint(reference),
+           "overrides": overrides, "frames": PROXY_FRAMES, "quantizers": quantizers,
+           "metric_profile": metric_profile, "keep_streams": keep_streams,
+           "extend_noise_range": extend_noise_range}
+    if checkpoint.exists():
+        cached = json.loads(checkpoint.read_text())
+        if cached["identity"] != key:
+            raise ValueError("curve checkpoint identity changed")
+        curve = Curve(**cached["curve"])
+        curve_record(curve, metric_profile)
+        return curve
+    curve = measure_curve(binary, codec, clip, PROXY_FRAMES, overrides, work, quantizers,
+                          extend_noise_range=extend_noise_range,
+                          metric_profile=metric_profile, keep_streams=keep_streams)
+    pending = checkpoint.with_suffix(".pending")
+    pending.write_text(json.dumps({"identity": key,
+        "curve": curve_record(curve, metric_profile)}, indent=2) + "\n")
+    pending.replace(checkpoint)
+    return curve
+
+
 def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              work: Path, quantizers: dict[str, list[int]] | None = None,
              clips: list[ClipRef] | None = None,
-             extend_noise_range: bool = False) -> Evaluation:
+             extend_noise_range: bool = False,
+             metric_profile: str = V1_METRIC_PROFILE,
+             keep_streams: bool = False,
+             cost_p_frames: int | None = None) -> Evaluation:
     work.mkdir(parents=True, exist_ok=True)
     try:
-        curves = {c.name: measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work,
-                                       quantizers.get(c.name) if quantizers else None,
-                                       extend_noise_range=extend_noise_range)
-                  for c in (clips if clips is not None else proxy_clips())}
+        curves = {}
+        identity = (evaluation_identity(binary, metric_profile)
+                    if metric_profile != V1_METRIC_PROFILE or keep_streams else None)
+        for c in (clips if clips is not None else proxy_clips()):
+            qs = quantizers.get(c.name) if quantizers else None
+            if identity is None:
+                curves[c.name] = measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work,
+                                              qs, extend_noise_range=extend_noise_range)
+            else:
+                curves[c.name] = checkpointed_curve(binary, codec, c, overrides, work, qs,
+                    extend_noise_range=extend_noise_range, metric_profile=metric_profile,
+                    keep_streams=keep_streams, identity=identity)
         cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
-        cost = instruction_cost(binary, codec, overrides, work, cost_qs)
+        cost = (instruction_cost(binary, codec, overrides, work, cost_qs)
+                if cost_p_frames is None else
+                instruction_cost(binary, codec, overrides, work, cost_qs, p_frames=cost_p_frames))
         return Evaluation(curves, cost.p, cost.key)
     finally:
         for f in work.iterdir():
-            f.unlink(missing_ok=True)
-        work.rmdir()
+            if f.is_file():
+                f.unlink(missing_ok=True)
+        if not any(work.iterdir()):
+            work.rmdir()
 
 
 def bd_by_clip(test: dict[str, Curve], anchor: dict[str, Curve],
@@ -628,7 +782,29 @@ def search(args: argparse.Namespace) -> None:
     strict_noise_guard = getattr(args, "noise_guard", False)
     include_noise = strict_noise_guard or getattr(args, "noise_report", False)
     extend_noise_range = getattr(args, "extend_noise_range", False)
-    clips = proxy_clips(True) if include_noise else proxy_clips()
+    metric_profile = getattr(args, "metric_profile", V1_METRIC_PROFILE)
+    secondary_metric = quality_metric(metric_profile)
+    keep_streams = getattr(args, "keep_streams", False)
+    subset = getattr(args, "train_clips", None)
+    clips = (selected_train_clips(subset, include_noise) if subset
+             else proxy_clips(True) if include_noise else proxy_clips())
+    cost_p_frames = getattr(args, "cost_p_frames", COST_P_FRAMES)
+    if cost_p_frames < 1:
+        raise SystemExit("--cost-p-frames must be positive")
+    grid_path = getattr(args, "quantizer_grid", None)
+    grid = json.loads(Path(grid_path).read_text()) if grid_path else None
+    if grid is not None:
+        low, high = quantizer_bounds(codec)
+        if not isinstance(grid, dict) or any(c.name not in grid or not isinstance(grid[c.name], list)
+                or len(grid[c.name]) < MIN_POINTS or len(set(grid[c.name])) != len(grid[c.name])
+                or any(not isinstance(q, int) or isinstance(q, bool) or not low <= q <= high for q in grid[c.name])
+                for c in clips):
+            raise SystemExit("quantizer grid must supply at least four distinct legal integer QPs for every selected clip")
+        grid = {c.name: grid[c.name] for c in clips}
+    evaluation_options = ({"metric_profile": metric_profile, "keep_streams": keep_streams}
+                          if metric_profile != V1_METRIC_PROFILE or keep_streams else {})
+    if cost_p_frames != COST_P_FRAMES:
+        evaluation_options["cost_p_frames"] = cost_p_frames
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     # A path is not a build identity: rebuilding it must never reuse an old
     # anchor or mix old trials with new ones. Include the measurement protocol
@@ -638,7 +814,16 @@ def search(args: argparse.Namespace) -> None:
         "codec": codec.value,
         "params": names,
         "measurement": measurement_fingerprint(),
-        "vmaf_metric": PRIMARY_VMAF_METRIC,
+        "vmaf_metric": PRIMARY_VMAF_METRIC if metric_profile == V1_METRIC_PROFILE else None,
+        "metric_profile": metric_profile,
+        "secondary_metric": secondary_metric,
+        "ms_ssim_binary_sha256": (hashlib.sha256(find_tool("vmaf", load_paths()).read_bytes()).hexdigest()
+                                  if metric_profile == SCREEN_METRIC_PROFILE else None),
+        "secondary_representation": ("raw[0,1]; native geometry yuv420p8; every frame"
+                                     if metric_profile == SCREEN_METRIC_PROFILE else "pinned VMAF v1"),
+        "cost_p_frames": cost_p_frames,
+        "quantizer_grid": grid,
+        "keep_streams": keep_streams,
         "vmaf_protocol": metric_api.vmaf_v1_protocol(load_paths(), VMAF_SUBSAMPLE),
         "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "rate_domain": hashlib.sha256(Path(__file__).with_name("rate_domain.py").read_bytes()).hexdigest(),
@@ -660,8 +845,8 @@ def search(args: argparse.Namespace) -> None:
                              "use a new --study name")
     else:
         base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor",
-                        clips=clips, extend_noise_range=extend_noise_range)
-        data = {"curves": {k: curve_record(v) for k, v in base.curves.items()},
+                        clips=clips, quantizers=grid, extend_noise_range=extend_noise_range, **evaluation_options)
+        data = {"curves": {k: curve_record(v, metric_profile) for k, v in base.curves.items()},
                 "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
                 "key_instructions": base.key_instructions,
                 "identity": identity}
@@ -670,7 +855,7 @@ def search(args: argparse.Namespace) -> None:
     natural_anchor = {c.name: anchor[c.name] for c in clips
                       if c.content_class != "synthetic_noise"}
     # Do not launch a study whose own baseline cannot produce valid BD curves.
-    for metric in ("psnr", PRIMARY_VMAF_METRIC):
+    for metric in ("psnr", secondary_metric):
         bd_by_clip(natural_anchor, natural_anchor, metric)
         noise_deltas(anchor, anchor, clips, metric)
     base_instructions = data["p_instructions"]
@@ -685,23 +870,31 @@ def search(args: argparse.Namespace) -> None:
         study_name=study_name, storage=study_storage(study_name), load_if_exists=True,
         directions=["minimize", "minimize", "minimize"], sampler=sampler))
     study.set_user_attr("rate_domain", "source-capped-v1")
-    study.set_user_attr("vmaf_metric", PRIMARY_VMAF_METRIC)
+    study.set_user_attr("metric_profile", metric_profile)
+    study.set_user_attr("secondary_metric", secondary_metric)
+    study.set_user_attr("vmaf_metric", PRIMARY_VMAF_METRIC if metric_profile == V1_METRIC_PROFILE else None)
     study.set_user_attr("vmaf_protocol", identity["vmaf_protocol"])
     study.set_user_attr("noise_guard", strict_noise_guard)
     study.set_user_attr("noise_report", include_noise)
     study.set_user_attr("search_space", domains)
     study.set_user_attr("cost_gop_period", cost_gop)
     study.set_user_attr("extend_noise_range", extend_noise_range)
-    if len(study.trials) == 0 and all(domain_contains(domains[n], specs[n][0]) for n in names):
+    if (metric_profile == V1_METRIC_PROFILE and len(study.trials) == 0
+            and all(domain_contains(domains[n], specs[n][0]) for n in names)):
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
 
     def objective(trial: optuna.Trial) -> tuple[float, float, float]:
         overrides = suggest_parameters(trial, domains)
-        result = evaluate(binary, codec, overrides,
-                          TUNING_DIR / "work" / f"{study_name}-{trial.number}",
-                          {name: c.quantizers for name, c in anchor.items()}, clips=clips,
-                          extend_noise_range=extend_noise_range)
-        trial.set_user_attr("curves", {name: curve_record(c) for name, c in result.curves.items()})
+        if (metric_profile == SCREEN_METRIC_PROFILE
+                and all(overrides[n] == specs[n][0] for n in names)):
+            result = Evaluation(anchor, base_cost.p, base_cost.key)
+            trial.set_user_attr("anchor_reused", str(anchor_file))
+        else:
+            result = evaluate(binary, codec, overrides,
+                              TUNING_DIR / "work" / f"{study_name}-{trial.number}",
+                              {name: c.quantizers for name, c in anchor.items()}, clips=clips,
+                              extend_noise_range=extend_noise_range, **evaluation_options)
+        trial.set_user_attr("curves", {name: curve_record(c, metric_profile) for name, c in result.curves.items()})
         if include_noise:
             trial.set_user_attr("noise_range_status", {
                 c.name: noise_range_status(result.curves[c.name], c, codec)
@@ -709,10 +902,10 @@ def search(args: argparse.Namespace) -> None:
         trial.set_user_attr("cost_quantizers", {
             name: result.curves[name].quantizers[2] for name in COST_CLIPS})
         bd_p = bd_by_clip(result.curves, natural_anchor, "psnr")
-        bd_v = bd_by_clip(result.curves, natural_anchor, PRIMARY_VMAF_METRIC)
+        bd_v = bd_by_clip(result.curves, natural_anchor, secondary_metric)
         class_p, class_v = class_means(bd_p), class_means(bd_v)
         trial.set_user_attr("class_bd_psnr", class_p)
-        trial.set_user_attr("class_bd_vmaf_v1", class_v)
+        trial.set_user_attr(f"class_bd_{secondary_metric}", class_v)
         cost = InstructionCost(result.p_instructions, result.key_instructions)
         trial.set_user_attr("instruction_cost", {
             "p_million": cost.p, "key_million": cost.key,
@@ -727,7 +920,7 @@ def search(args: argparse.Namespace) -> None:
                   max(class_v.values()) - MAX_CLASS_REGRESSION]
         if include_noise:
             noise_constraints = []
-            for metric in ("psnr", PRIMARY_VMAF_METRIC):
+            for metric in ("psnr", secondary_metric):
                 deltas = noise_deltas(result.curves, anchor, clips, metric)
                 trial.set_user_attr(f"noise_{metric}_deltas", deltas)
                 noise_constraints.append(-min(v for rows in deltas.values() for v in rows.values()))
@@ -773,18 +966,20 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
           f"(train proxy, BD vs default parameters; worst class within "
           f"+{MAX_CLASS_REGRESSION}% on both metrics{noise_note}):")
     cost_gop = study.user_attrs.get("cost_gop_period", 0)
-    metric = study_vmaf_metric(study)
+    metric = ("ms_ssim" if study.user_attrs.get("metric_profile") == SCREEN_METRIC_PROFILE
+              else study_vmaf_metric(study))
+    label = "MS-SSIM (screen only)" if metric == "ms_ssim" else vmaf_label(metric)
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
         ip300 = t.user_attrs.get("instruction_cost", {}).get("ip300_ratio")
         whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None and cost_gop != 300 else ""
-        print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  {vmaf_label(metric)} {t.values[1]:+6.2f}%  "
+        print(f"  #{t.number:3d}  PSNR {t.values[0]:+6.2f}%  {label} {t.values[1]:+6.2f}%  "
               f"{cpu_objective_label(cost_gop)} x{t.values[2]:.3f}{whole_gop}  {params}")
         if "noise_no_loss_passed" in t.user_attrs:
             status = "PASS" if t.user_attrs["noise_no_loss_passed"] else "FAIL"
             minima = t.user_attrs["noise_no_loss_constraint"]
             print(f"       strict noise no-loss {status}; worst PSNR {-minima[0]:+.6f} dB, "
-                  f"{vmaf_label(metric)} {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
+                  f"{label} {-minima[1]:+.6f} (report-only candidates are not guard-passed presets)")
         if details:
             for key in ("instruction_cost", "noise_range_status", "class_bd_psnr", f"class_bd_{metric}", "noise_psnr_deltas", f"noise_{metric}_deltas"):
                 if key in t.user_attrs:
@@ -800,6 +995,8 @@ def write_presets(args: argparse.Namespace) -> None:
     study = optuna.load_study(study_name=args.study, storage=study_storage(args.study))
     if reason := study.user_attrs.get("retired_reason"):
         raise SystemExit(f"cannot publish presets from retired study: {reason}")
+    if study.user_attrs.get("metric_profile") == SCREEN_METRIC_PROFILE:
+        raise SystemExit("screen-only study: rescore a frozen shortlist with VMAF v1 before exporting presets")
     metric = study_vmaf_metric(study)
     for spec in args.trials.split(","):
         number, _, name = spec.partition(":")
@@ -882,6 +1079,13 @@ def main() -> None:
                    help="append gated coarser noise points toward scaled200kbps, stopping at codec max QP")
     s.add_argument("--noise-report", action="store_true",
                    help="measure all TRAIN clean-reference noise deltas without constraining them")
+    s.add_argument("--metric-profile", choices=[V1_METRIC_PROFILE, SCREEN_METRIC_PROFILE],
+                   default=V1_METRIC_PROFILE, help="V1 by default; PSNR/MS-SSIM is a distinct screening-only profile")
+    s.add_argument("--train-clips", help="comma-separated natural TRAIN subset covering all five classes and both cost clips; noise report adds all TRAIN noise families")
+    s.add_argument("--quantizer-grid", help="JSON {clip:[QP,...]} frozen legal baseline grids; no recalibration")
+    s.add_argument("--cost-p-frames", type=int, default=COST_P_FRAMES,
+                   help="P frames in the separate I/P instruction probe;48 means49 total frames")
+    s.add_argument("--keep-streams", action="store_true", help="retain gated compressed streams and hash manifests for shortlist rescoring, never raw reconstructions")
     s.add_argument("--search-space", help="JSON domains for exactly --params: {low,high,log?} or {choices:[...]}")
     s.set_defaults(func=search)
     f = sub.add_parser("front")
