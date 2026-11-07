@@ -6,7 +6,7 @@ Validated commits are landed on the clean main mirror using CAS update-ref
 and read-tree; experiments remain in isolated worktrees. Logs and scripts:
 `/home/mark/nanocodec-data/work/overnight/`.
 
-## Current state at 2026-11-07 00:15 UTC
+## Current state at 2026-11-07 00:55 UTC
 
 - **Source-cap repair committed:** 215271b on overnight-cap, cherry-picked
   as **7014bb6** on primary. 22 Python tests, real all-codec capped calibration,
@@ -14,8 +14,9 @@ and read-tree; experiments remain in isolated worktrees. Logs and scripts:
   Python only; accepted encoder code through91e3f57 remains unchanged.
 - **Active heavy job:** session **15660**, PID **3719052**,
   work/overnight/tune-h264-v2.sh. Study **h264-overnight-20261107-v2**;
-  100 trials,8 workers, same frozen targets/overnight-search binary. Currently
-  calibrating its baseline; log tune-h264-v2.log. Eight parameter vectors
+  100 trials,8 workers, same frozen targets/overnight-search binary. Baseline
+  calibrated (49.3M P instructions); 24 trials completed at latest poll.
+  Log tune-h264-v2.log. Eight parameter vectors
   enqueued as engineering priors, not old quality evidence; marker
   h264-v2-priors.json. Every trial will be remeasured inside source caps.
 - **Freeze primary eval/nceval/tune.py, rate_domain.py, sweep.py and the search
@@ -25,14 +26,18 @@ and read-tree; experiments remain in isolated worktrees. Logs and scripts:
   fixed QPs scored above source ceilings. Earlier TRAIN BD numbers and broad
   fastbd quality screens are provisional; no v1 preset/default was adopted.
   Retired studies can no longer publish presets through the new CLI.
-- Old waiters51796/75940 are dead. v2 continuation scripts are being prepared;
-  do not restart old post-h264.py/post-exact.py (they refer to retired v1).
+- **v2 continuation session48965 is armed:** post-h264-v2.py waits the study,
+  resumes unchanged protocol toward100 completed trials if needed, checks all
+  recorded rates, runs full VAL then seven exact probes. Do not start another
+  heavy job after the search exits. Old waiters51796/75940 are dead; do not
+  restart old post-h264.py/post-exact.py (retired v1).
 - Pure byte-identical speed proofs remain valid for their stated historical
   QP probes. Repeat costs at calibrated legal operating QPs before final speed
   claims/native comparison. Encoder defaults remain unchanged.
 - Uncompiled exact worktrees: overnight-zero, overnight-residual,
-  overnight-stats, overnight-bound, overnight-reuse. Sources held fixed;
-  bench-exact.py must use calibrated cost QPs. Optional overnight-cfl is
+  overnight-stats, overnight-bound, overnight-reuse, overnight-new-bound and
+  overnight-zero-transform. Sources frozen in exact-candidates-manifest.json;
+  bench-exact.py now uses calibrated cost QPs. Optional overnight-cfl is
   separate/uncompiled/default-off. No source candidate landed yet.
 - Next: capped TRAIN search → selected full VAL → exact probes/required
   checks/commits → native free-speed wall comparison → CfL/AV1 iterations.
@@ -423,3 +428,22 @@ older running/pending descriptions.
 - 6eb7f76 adds missing SVT-AV1 attribution, retaining the exact BSD-3-Clause-
   Clear notice verified from the pinned Jetson source commit. No encoder
   change. Source guide's generic BSD wording should be read with that notice.
+
+### Final probe preparation (00:55 UTC)
+
+- Seventh candidate overnight-zero-transform (basecd011f5): exact SSE==0
+  proves all residual/transform coefficients zero, so skip AV1 DCT/quant
+  for that plane and clear levels. Uncompiled/unmeasured. zero-transform.patch.
+- All seven exact candidates now have source HEAD/diff SHA manifests. Runner
+  asserts them before each build. new-bound manifest intentionally refreshed
+  once for a comment-only spec citation correction. Hold all sources fixed.
+- Official approved AV1 PDF verified CfL prediction §7.11.5 and alpha syntax
+  §5.11.45; corrected prototype citations. Mandatory inter/ref/NEW syntax is
+  §5.11.23–5.11.26. New-bound still needs unit/build/parity/cost validation.
+- Future AV1 tuning: near_count currently truncates floats, so continuous
+  suggest_float rarely samples exact maximum3 (which enables NEW-only bound).
+  Keep it fixed3 initially or use discrete engineering priors; do not silently
+  change semantics in the exact candidate.
+- Read-only capped baseline report regenerated: AV1 vs SVT +30.0% PSNR /
+  +4.2% VMAF-NEG; HEVC −6.4/+8.1. Log capped-baseline-report.log. This is a
+  domain correction, not an encoder quality improvement.
