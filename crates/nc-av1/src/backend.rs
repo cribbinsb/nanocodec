@@ -64,6 +64,9 @@ const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
 /// `angle_delta_y = 0` is symbol 3 of the seven-symbol alphabet (−3..=3).
 const ZERO_ANGLE_SYMBOL: usize = 3;
 const ANGLE_DELTA_SYMBOLS: usize = 7;
+/// Selects equivalent forward/reverse EOB scans for sparse coefficient blocks.
+/// This TRAIN-derived speed cutoff changes scan work, never encoding decisions.
+const SPARSE_EOB_MAX_NONZERO: u32 = 8;
 
 /// How an inter block's vector is signalled (AV1 `YMode` of inter blocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1154,7 +1157,7 @@ impl Av1Backend {
         }
         let mut eob = if nonzero == 1 && levels[0] != 0 {
             1
-        } else if nonzero <= 8 {
+        } else if nonzero <= SPARSE_EOB_MAX_NONZERO {
             // Sparse AC blocks usually end near the start of the scan. The
             // quantizer's exact count tells us when every nonzero was found;
             // dense blocks retain the reverse scan's cheap high-EOB exit.
