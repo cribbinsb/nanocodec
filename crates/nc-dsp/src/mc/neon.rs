@@ -1,5 +1,6 @@
 //! NEON prediction kernels: the generic kernels on 8 lanes (4 for 4-wide
-//! blocks).
+//! blocks). AV1 uses optional dot-product kernels only after runtime
+//! feature detection; the remaining codecs keep the generic NEON kernels.
 //!
 //! Kernel contract: see the `mc` module docs.
 
@@ -9,7 +10,7 @@ use crate::simd::neon::{I16x4, I16x8};
 
 /// The NEON prediction table (NEON is always present on `AArch64`).
 pub(crate) fn mc_fns() -> McFns {
-    McFns {
+    let mut functions = McFns {
         av1: [av1_w4, av1_w8, av1_w16, av1_w32, av1_w64],
         hevc_luma: [
             hevc_luma_w4,
@@ -39,7 +40,11 @@ pub(crate) fn mc_fns() -> McFns {
             h264_chroma_w32,
             h264_chroma_w64,
         ],
+    };
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        functions.av1 = super::neon_dotprod::av1_fns();
     }
+    functions
 }
 
 /// Defines the five prediction kernels of one width on one lane type.

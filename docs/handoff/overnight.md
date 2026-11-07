@@ -6,6 +6,11 @@ Earlier checkpoint history is available in git; this file records current state.
 
 ## Accepted results
 
+- New ARM dot-product MC: **0.79% bodycam /0.44% crowd less AV1 CPU**
+  versus accepted CfL source, five paired runs, identical streams. Native
+  tests/lint/262200 checkasm and stream parity pass. Evidence:
+  `neon-dot-timing.json`, `accepted-neon-dot.json`.
+
 - `77ed9b7`: planner statistics reuse, safe split bounds, AV1 DC-only inverse,
   and removal of unused reconstruction statistics. Cumulative native Jetson
   CPU reductions versus starting `2e1d875`: H264 **1.934%**, HEVC **1.889%**,
@@ -26,18 +31,10 @@ Earlier checkpoint history is available in git; this file records current state.
 
 ## Current job
 
-**Host session84785**, `validate-neon-dot.py`, log
-`neon-dot-validation-driver.log`. Source `overnight-neon-dot` at `c90ab4c`;
-owned target `targets/overnight-neon-dot`. Host fmt/tests/lint/build/default
-byte parity and enabled CfL checks passed; standard conformance is running.
-Remaining: cross-target lint/checks, native dotprod tests and parity, then
-quiet pinned-core timing. Do not claim a speed gain before measurement.
-
-Frozen ARM package/config/driver are staged at Jetson
-`/home/mark/nanocodec-data/work/overnight-neon-dot-native/`.
-Source archive `native-neon-dot-c90ab4c5.tar.gz`; identities in
-`native-neon-dot-config.json`. No native build launched yet. Only one heavy
-job total, at most8 workers; do not overlap it with host validation.
+Focused RD-model unit tests/build in `overnight-av1-rd-model`, owned target
+`targets/overnight-av1-rd-model`. Next: `screen-rd.py`, a four-clip TRAIN screen
+of four explicit variants. No broad search or automatic continuation is armed.
+The native dot-product validation and paired timings are complete.
 
 ## Stopped tuning study
 
@@ -60,7 +57,6 @@ new protocol, never extrapolation or weaker quality guards.
 
 All based on accepted `0b7dee7`; no success claim until compiled/measured.
 
-- `overnight-neon-dot`, `c90ab4c`: runtime-gated signed dot-product AV1 MC.
 - `overnight-av1-rd-model`, `5124bad`: distinct spatial-SSE and partition RD
   weights using audited SVT core arithmetic; legacy defaults retained.
 - `overnight-cfl-bound`, `6d08331`: exact partial-SSE termination/cached gain.
