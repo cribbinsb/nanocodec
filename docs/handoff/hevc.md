@@ -86,8 +86,14 @@ body CPU and8.7295%crowd; all pairs improve, rates change−.031%/−.094%.
 TU16 saves11.6265%/4.7873%, rates+2.273%/−.0209%. All six warmups match
 host-certified packets/reconstruction and fresh own decode;18 timed packet
 hashes match. Evidence `work/overnight/cdef-agent/hevc-fast-controls-native/`.
-Fast+seed.05 is the stronger balanced candidate; full21 TRAIN is authorized
-at the existing Fast QP grids before VAL/preset promotion. TU16 remains an
+Fast+seed.05 full21 TRAIN is complete:84legal/gated points (83fresh+1pilot
+reuse), all15 natural comparisons reliable. Mean PSNR/V1 BD cost+.8356%/
++1.0111%; V1 class costs+.5781% to+1.4695%, worst MEVAclip+3.9384%.
+Worst fixed noise loss is.04031dB PSNR and1.18087V1points (pan-low200);
+best-quality noise has no material loss. The CPU gain supports evaluating this
+disclosed tradeoff on held-out data. Unchanged.05 is authorized for70 fresh VAL
+points at cached Fast grids/lengths; no parameter retuning or preset promotion.
+Evidence `work/overnight/cdef-agent/hevc-fast-seed005-train21/completion.json`. TU16 remains an
 explicit optional speed/quality tradeoff, especially costly on bodycam.
 
 ## Where things are

@@ -67,9 +67,23 @@ match host-certified stream/reconstruction and fresh own decode;18 timed
 packets match. Evidence `work/av1-post-demo-speed/recon-integer-fast/`
 (`screen.json`, `verification.json`, `native/native-timing.json`).
 The chroma-only transform shortcut was rejected after neutral native timing.
-Full21 TRAIN Fast+.0094 now runs90 fixed points (3 pilot reuses,87 fresh),
-including all six noise families, before VAL or preset promotion. Evidence
-`work/av1-post-demo-speed/recon-integer-fast-fulltrain/`.
+Full21 TRAIN Fast+.0094 is complete:90 legal/gated points (3 pilot reuses,
+87 fresh), including all six noise families. Natural mean PSNR/V1 BD improves
+1.7001%/1.9482% versus current Fast; all five class means improve both metrics.
+Individual V1 regressions: lowlightPP+1.2790%, citynight+.2293%, staticOTW+.1859%;
+PSNR only regresses on staticOTW+.1108%. Worst noise best/fixed PSNR losses
+.05745/.05716dB; V1 losses.23342/.27149points. These are disclosed tradeoffs.
+Direct TRAIN versus adopted Default: PSNR+2.6480%, V1−2.4187%.
+Evidence `work/av1-post-demo-speed/recon-integer-fast-fulltrain/`
+(`summary.json`, `verification.json`).
+
+Root independently verified all90 stream hashes, identities, caps and decoder
+certificates, plus all150 per-frame V1 scores for87 fresh points. The unchanged
+candidate is selected for12-clip held-out validation:68 fresh points, exactly
+cached Fast grids and300/240/250-frame lengths, no calibration or retuning.
+Root PID181108/session65970, cores0,2 CPU2/12GiB/no swap. Evidence
+`work/av1-post-demo-speed/recon-integer-fast-val/` (identity, train-review,
+run.py, run.log, per-point records). No preset promotion yet.
 
 ## Exact ARM kernel update
 

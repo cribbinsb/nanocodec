@@ -222,6 +222,10 @@ mod row_range_probe {
     use crate::txfm::{cospi, dct};
 
     const SCALE: i128 = 1 << 40;
+    // Each graph node is a linear combination of the inputs plus rounding
+    // error. Its magnitude is bounded by input L1 * largest coefficient,
+    // plus that error. Outward-rounded Q40 intervals enclose coefficients;
+    // inherited limits also retain constraints from every ancestor/pre-add.
     #[derive(Clone, Copy)]
     struct Gain {
         lo: [i128; 64],

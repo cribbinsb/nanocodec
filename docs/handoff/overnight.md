@@ -75,10 +75,16 @@ match. Fast interaction is complete: matched-rate PSNR/V1 gains body+.12946dB/
 +2.10859points, crowd+.01247/+1.07181, static+.01106/+.14557. Native same1176
 CPU−.7672%body/−1.3620%crowd/+2.1700%static, all18timed hashes and6warmup
 certificates pass. Evidence `work/av1-post-demo-speed/recon-integer-fast/`.
-Full21 TRAIN Fast+.0094 is now running:90 fixed points,3 pilot reuses and
-87 fresh points, original15natural+6clean-reference noise. The chroma shortcut
-was rejected, so there is no combined variant. Evidence
-`work/av1-post-demo-speed/recon-integer-fast-fulltrain/`; no VAL yet.
+Full21 TRAIN Fast+.0094 is complete:90 legal/gated points,3 pilot reuses and
+87 fresh points. Mean PSNR/V1 BD−1.7001%/−1.9482% versus Fast; all5classmeans
+improve both. Worst naturalV1 regression+1.2790%; worstnoise best/fixedV1
+−.23342/−.27149points, PSNR−.05745/−.05716dB. Root independently audited all
+point hashes/identities/caps/gates and87 fresh all-frame score arrays.
+Unchanged candidate is now on12-clip held-out VAL,68freshpoints: PID181108,
+session65970, root0,2 CPU2/12GiB. Evidence `recon-integer-fast-fulltrain/`
+and `recon-integer-fast-val/` under `work/av1-post-demo-speed/`. No promotion.
+Motion now investigates a separate TRAIN-only refinement-seed experiment;
+it must not alter frozen candidates or inspect held-out outcomes.
 Evidence `work/av1-post-demo-speed/recon-integer-gated/screen.json`.
 Cfl's observational forward32/64 diagnostic found many zero/DC-only outputs.
 A centered post-column AC shortcut is being implemented with explicit handling
@@ -91,7 +97,13 @@ has provisional host one-pair savings4.39%/1.40%, matched-rate V1 costs.2405/
 same-binary timing is complete: body−.1385%/static−.1154% CPU, mixed pair
 signs, effectively neutral. This does not justify the quality cost;69ab763 is
 rejected and remains private. Native43DSP tests and all timed/gated hashes pass.
-No WASM/preset promotion; cfl next examines direct narrow forward-row throughput.
+No WASM/preset promotion for that rejected shortcut.
+Integrated0c261f7 instead installs exact guarded eight-lane NEON AV1 rows,
+without an encoder setting/API. Frozen91 paired Fast CPU−.869%body/−.744%crowd/
+−1.619%static, all9pairs faster with identical packets/reconstruction. Production
+native43DSP tests and strict host/ARM/WASM checks pass. The stateless interval
+proof and fused L1 guard preserve wide fallback. See [dsp.md](dsp.md), evidence
+`av1-narrow-rows/`. Production cleanup was not separately retimed.
 Evidence `ordinary-variance-dotprod/` and `av1-transform-zero-diagnostic/`.
 Root's current HEVC Fast+TU16 two-point pilot exposes body−.4055dB/−1.8683V1
 and crowd−.0952dB/−.3446V1 at matched rates, with all decoder gates. Historical
@@ -99,8 +111,15 @@ TU16 fullTRAIN used VMAF-NEG, not V1. Cdef's Fast seed.05 interaction is nearly
 quality-neutral. Same-binary native timing is complete: Fast+seed.05 saves6.9407%body/
 8.7295%crowd CPU; Fast+TU16 saves11.6265%/4.7873%. All6warmups match host
 stream/reconstruction certificates plus fresh own;18 timed hashes match.
-Fast+seed.05 is selected for full21TRAIN at the existing frozen grids, with
-class/noise tradeoffs reported before VAL or promotion.
+Fast+seed.05 full21TRAIN is running at84fixedpoints (1pilot reuse/83fresh),
+PID170554/session32597, cdef6,8 CPU2/12GiB. All15natural curves complete:
+PSNR+.8356%/V1+1.0111% BD cost versus Fast, everyV1classmean between+.5781%
+and+1.4695%; worstclipMEVA+3.9384%. All84points now complete,83fresh+1exactreuse, no errors/cap violations.
+Worst fixed noise PSNR−.04031dB/V1−1.18087points (pan-low200 V1); best-quality
+noise has no material loss. This is a disclosed speed/quality tradeoff, not a
+no-loss pass. Unchanged.05 held-out VAL is live with70freshpoints:
+PID186022/session65354, cdef6,8 CPU2/12GiB,
+`cdef-agent/hevc-fast-seed005-val12/`. No promotion yet. Evidence `cdef-agent/hevc-fast-seed005-train21/`.
 See [hevc.md](hevc.md) for evidence and scope.
 Host experiments remain capped; coordinate exclusive Jetson use.
 

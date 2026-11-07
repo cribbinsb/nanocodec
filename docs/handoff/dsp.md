@@ -1,5 +1,32 @@
 # Handoff: nc-dsp (SIMD kernels) and loop filters
 
+## Adopted guarded eight-lane AV1 rows (2026-11-07)
+
+Integrated `0c261f7` (clean source `fe6d3c1`) installs exact guarded NEON
+forward32/64 rows directly in normal DSP dispatch. There is no new encoder
+setting or public DSP API. The compact i16 interpass buffer and eight-lane row
+graph retain a wide fallback when input L1 exceeds32000. The guard is fused
+with required row loads. A stateless outward-rounded Q40 interval test proves
+all butterfly and equal-weight pre-add stages fit i16 at that safety limit;
+the measured safe minima are32762/32754 for32/64. This is not a quality heuristic.
+
+Frozen prototype91bba7f, same-binary off/on, three paired150f AV1 Fast runs on
+Jetson core3 fixed1.728GHz: CPU−.86892%bodyBC1,−.74432%crowd09,−1.61853%static22.
+All nine pairs improve, with identical rate, packets and reconstruction. Six
+warmups match prior standard-decoder certificates plus fresh native own decode;
+all18 timed packets match. No quality metrics were repeated for exact output.
+Full-transform microbench gains are7.85–13.35% on tested32/64 amplitudes;
+those are not whole-encoder savings. The production cleanup was not retimed.
+
+Final production native suite43passed/3ignored; the new kernel benchmark ran
+separately. Actual DSP dispatch equals the measured prototype and full scalar
+on dense fallback, low-energy, unaligned and stride cases. Host35DSP tests,
+strict host/ARM/WASM SIMD128 all-target DSP lint pass. Evidence
+`work/overnight/av1-narrow-rows/` (`results.json`, `native-manifest.json`,
+`kernel-summary.json`, `production-dsp-tests.log`, `wasm-check.log`).
+The source91 measurement binary remains frozen; production contains no
+prototype parameter/API. x86 and WASM arithmetic are unchanged.
+
 ## Adopted whole-pel NEON dot-product variance (2026-11-07)
 
 Integrated `b241a80` (agent source `94c3975`) dispatches widths 16/32/64 to
