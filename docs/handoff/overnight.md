@@ -573,3 +573,28 @@ format-only focused4tests+6subtests pass, no repeated real metric smoke.
 Completed broad lowlight class5 (frozen081caa7) shows AV1+23.235%PSNR/
 +10.291%V1 vsSVT; jointfast+30.243/+12.507. Cdef investigates existing TRAIN
 lowlight statistics for a structural cause; broad clips remain diagnostic.
+
+### Active exact HEVC DC reconstruction experiment
+
+Root private worktree `overnight-hevc-dc-recon` atop9f1d25d now dequantizes
+only DC and adds its constant inverse directly, avoiding full-block dequant/fill.
+No performance claim/integration yet. Existing one/13frame gated cost records
+in `hevc-residual-sad` provide reusable exact baseline; new DSP boundary test
+checks single-coefficient scalar-tail rounding/clipping against vector output.
+Build controllerPID3280182/session52936 waits for rootV1 PID3268428 to finish,
+then fmt/tests/hostlint/release with2workers, rootcores, own existing root target.
+Logs `hevc-dc-recon/`. Do not duplicate build or overwrite its candidate binary.
+Next: candidate-only exact stream/recon+instruction screen versus saved baseline,
+then native only if useful. V1 baseline currently29/44points; live, no error.
+
+Motion integer-tail policya1f4b90 reviewed but private. Natural4V1BDvsnear3:
+body-0.297,crowd+0.534,lowlight+1.741,static+3.735%; static exceeds current3%
+class guard. Instructions-1.844/-2.702%body/crowd. Noise pending; do not promote.
+Agent next estimates cheap ranking of NEARs before adding optional policy.
+Cdef saved TRAIN lowlight matched-size statistics show coefficientbits+16.5%,
+NEWarea11.56vs22.12%, and73.9% of32frameSSEgap in different-MV regions.
+Agent assigned bounded exact-filter NEW refinement diagnosis/experiment,
+coordinated separately from motion NEAR policy; no broad-cohort tuning.
+Broad externalreport now requires terminal planned curves (matching snapshot
+QP fingerprints) before completed-cohort headlines, rather than fourpoints
+alone. Fresh snapshot111/128curves,644V1points,zeroerrors,24capexclusions.
