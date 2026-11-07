@@ -90,7 +90,13 @@ means-.204%PSNR/-.276%V1; all three regressions below3%. At.5 means+1.345%/
 threshold/clip. Native .5 saves12.36%/8.07% CPU; 1.0 saves18.48%/8.74%. Compact .25 noise
 losses are modest. Full21 .25 TRAIN: natural -0.357%PSNR/-0.872%V1,
 worst fixed noise -0.0567dB/-0.2726V1. Native .25 saves1.25%/4.52%.
-Full21 .5 TRAIN is running, reusing verified baseline/compact curves.
+Full21 .5 TRAIN completed: natural +0.104%PSNR/-1.199%V1; bodycam
++3.424%PSNR/+1.864%V1. All six noise best scores improve; worst fixed
+noise -0.0941dB/-0.2411V1. Selector source integrated as298d373, default off.
+Workspace tests, strict host/ARM/WASM+SIMD128 lint, formatting and nine
+representative mixed-TU Q0/28/51 decoder/reconstruction/hash gates pass;
+`hevc-select-integration/summary.json`. HEVC agent starts frozen.5 supported12
+VAL with a fresh matching HEVC baseline; no tuning on VAL.
 Keep explicit tradeoffs; do not claim full validation.
 
 ## Active jobs and next decisions
@@ -142,11 +148,15 @@ Keep explicit tradeoffs; do not claim full validation.
   static/lowlight improve LPIPS. These are sampled-frame metrics, not CNN
   accuracy. Cdef agent is freezing both combined variants for supported12 VAL,
   reusing completed baseline curves and fresh SVT reference; no threshold tuning.
-- Root now screens HEVC selector.5 with SAO row2/4 on compact five TRAIN clips,
-  reusing verified same-binary baseline/selector curves; only ten new curves,
-  two workers. `hevc-selector-sao-joint/`, host session92529. Native session52513
-  serially measures the same two settings versus default, five paired300f runs.
-  Native is reserved until this controller completes.
+- Root HEVC selector.5+SAO row2/4 compact TRAIN completed, all gates/caps.
+  Row2 natural PSNR+1.174%/V1-0.625% versus selector alone+1.345%/-0.270%;
+  all sampled noise PSNR improves, worst fixed V1 -0.2054point. Row4 natural
+  +1.941%/+0.292%; noise improves but natural quality is worse than row2.
+  Native row2 completed:22.184→18.296ms bodycam (-17.525%),23.934→20.866ms
+  crowd (-12.820%), five pairs/standard gates/timed hash checks.
+  `hevc-selector-sao-joint/timing-row2.json`. Row4 native session52513 remains
+  reserved until completion. Root selected fixed row2 for full21 TRAIN:
+  session48617, `hevc-selector-sao-fulltrain/`, only16new curves, two workers.
 - Exact prediction-SSE reuse a339aed landed. Host unit43, formatting, strict
   host/ARM/WASM lint, eight60-frame standard/recon checks and before/after
   stream+recon identity passed. Enabled70 host instructions fall0.035%/0.081%;
