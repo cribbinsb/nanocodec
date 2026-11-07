@@ -1762,6 +1762,9 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
     [sum as u16, 0]
 }
 
+#[path = "decoder.rs"]
+pub(crate) mod decoder;
+
 #[cfg(test)]
 mod parameter_tests {
     use super::*;

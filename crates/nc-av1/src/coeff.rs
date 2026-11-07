@@ -502,6 +502,9 @@ fn write_golomb<W: SymbolSink>(w: &mut W, value: u32) {
     w.write_literal(x, length);
 }
 
+#[path = "decoder_coeff.rs"]
+mod decoder;
+
 #[cfg(test)]
 mod tests {
     use super::*;

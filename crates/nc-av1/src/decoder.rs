@@ -1,0 +1,594 @@
+//! Safe subset AV1 decoder. Compressed syntax is parsed independently; only
+//! normative prediction, inverse transform and filtering kernels are shared.
+use super::{
+    Av1Mv, Block, BlockMode, CdfContext, Dsp, FrameHeader, FrameKind, HORZ_ALIKE,
+    INTRA_MODE_CONTEXT, INTRA_MODES, IntraEdges, IntraMode, ModeInfo, ModeInfoGrid, MvStack,
+    Picture, PlaneIndex, PlaneType, QuantSteps, SINGLE_REF_SYMBOLS_FOR_LAST, TxSize, TxbContext,
+    UV_CFL_PRED, UV_DC_PRED, VERT_ALIKE, cdef, coeff_cdf_q_ctx, dc_value, entropy_context,
+    find_mv_stack, gather, inter, intra_inter_context, inverse_dct_add_eob, single_ref_context,
+    size_group, skip_context, uv_mode_alphabet,
+};
+use crate::decoder_range::SymbolReader;
+use nc_common::decode::DecodeError;
+#[path = "decoder_headers.rs"]
+mod headers;
+
+/// Stateful decoder for nc-av1's shown 8-bit 4:2:0 single-tile packets.
+/// Each packet is one raw OBU temporal unit, as returned by the encoder.
+#[derive(Debug)]
+pub struct Decoder {
+    dimensions: Option<(usize, usize)>,
+    reference: Option<Picture>,
+    saved_cdfs: Option<CdfContext>,
+    dsp: Dsp,
+}
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Decoder {
+    /// Start without sequence information or reference pictures.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            dimensions: None,
+            reference: None,
+            saved_cdfs: None,
+            dsp: Dsp::new(),
+        }
+    }
+    /// Decode one encoded frame. Unsupported tools and invalid/truncated data
+    /// return errors; a failed packet never replaces the previous reference.
+    ///
+    /// # Errors
+    /// Returns [`DecodeError`] for malformed, truncated or unsupported syntax,
+    /// missing references, or dimensions beyond the supported allocation limit.
+    pub fn decode(&mut self, packet: &[u8]) -> Result<Picture, DecodeError> {
+        if packet.len() > 256 * 1024 * 1024 {
+            return Err(DecodeError::Unsupported("AV1 packet size limit"));
+        }
+        let mut dimensions = self.dimensions;
+        let mut frame = None;
+        for (kind, payload) in headers::packets(packet)? {
+            match kind {
+                1 => {
+                    if frame.is_some() {
+                        return Err(DecodeError::Malformed("sequence after AV1 frame"));
+                    }
+                    dimensions = Some(headers::sequence(payload)?);
+                }
+                2 if payload.is_empty() => {}
+                6 => {
+                    if frame.replace(payload).is_some() {
+                        return Err(DecodeError::Unsupported("multiple AV1 frames per packet"));
+                    }
+                }
+                _ => return Err(DecodeError::Unsupported("AV1 OBU type")),
+            }
+        }
+        let (width, height) =
+            dimensions.ok_or(DecodeError::Malformed("AV1 frame before sequence"))?;
+        let (header, tile) = headers::frame(frame.ok_or(DecodeError::Truncated)?, width, height)?;
+        let cdfs = if header.kind == FrameKind::Key {
+            CdfContext::new(coeff_cdf_q_ctx(header.base_q_idx))
+        } else {
+            if self.dimensions != dimensions || self.reference.is_none() {
+                return Err(DecodeError::Malformed(
+                    "AV1 inter frame without matching reference",
+                ));
+            }
+            self.saved_cdfs
+                .clone()
+                .ok_or(DecodeError::Malformed("AV1 missing reference CDFs"))?
+        };
+        let mut state = FrameDecoder::new(header, cdfs, &self.dsp, self.reference.as_ref())?;
+        let mut reader = SymbolReader::new(tile)?;
+        state.tiles(&mut reader)?;
+        if let Some(alternate) = header.cdef_alternate {
+            cdef::apply_selected(
+                &mut state.recon,
+                &state.mode_info,
+                alternate,
+                &state.cdef_selection,
+            );
+        } else {
+            cdef::apply(&mut state.recon, &state.mode_info, header.cdef, None);
+        }
+        state.recon.extend_borders();
+        let FrameDecoder { recon, cdfs, .. } = state;
+        self.saved_cdfs = Some(cdfs.saved());
+        self.dimensions = dimensions;
+        self.reference = Some(recon.clone());
+        Ok(recon)
+    }
+}
+
+struct FrameDecoder<'a> {
+    header: FrameHeader,
+    cdfs: CdfContext,
+    mode_info: ModeInfoGrid,
+    above: [Vec<u8>; 3],
+    left: [Vec<u8>; 3],
+    recon: Picture,
+    reference: Option<&'a Picture>,
+    dsp: &'a Dsp,
+    cdef_selection: Vec<bool>,
+    cdef_seen: Vec<bool>,
+}
+impl<'a> FrameDecoder<'a> {
+    fn new(
+        header: FrameHeader,
+        cdfs: CdfContext,
+        dsp: &'a Dsp,
+        reference: Option<&'a Picture>,
+    ) -> Result<Self, DecodeError> {
+        let (w, h) = (header.width, header.height);
+        let units = w / 4;
+        Ok(Self {
+            header,
+            cdfs,
+            mode_info: ModeInfoGrid::new(w / 4, h / 4),
+            above: [vec![0; units], vec![0; units / 2], vec![0; units / 2]],
+            left: [vec![0; 16], vec![0; 8], vec![0; 8]],
+            recon: Picture::new(w, h, 64)?,
+            reference,
+            dsp,
+            cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
+            cdef_seen: vec![false; w.div_ceil(64) * h.div_ceil(64)],
+        })
+    }
+    fn neighbours(&self, b: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
+        let (x, y) = (b.x / 4, b.y / 4);
+        (
+            (y > 0).then(|| *self.mode_info.at(y - 1, x)),
+            (x > 0).then(|| *self.mode_info.at(y, x - 1)),
+        )
+    }
+    fn tiles(&mut self, r: &mut SymbolReader<'_>) -> Result<(), DecodeError> {
+        for y in (0..self.header.height).step_by(64) {
+            for left in &mut self.left {
+                left.fill(0);
+            }
+            for x in (0..self.header.width).step_by(64) {
+                self.partition(r, Block { x, y, log2_size: 6 })?;
+            }
+        }
+        Ok(())
+    }
+    fn partition(&mut self, r: &mut SymbolReader<'_>, b: Block) -> Result<(), DecodeError> {
+        if b.x >= self.header.width || b.y >= self.header.height {
+            return Ok(());
+        }
+        let size = b.size();
+        let half = size / 2;
+        let rows = b.y + half < self.header.height;
+        let cols = b.x + half < self.header.width;
+        let symbol = if rows && cols {
+            let (a, l) = self.neighbours(&b);
+            let smi = b.log2_size - 2;
+            let ctx = usize::from(b.log2_size - 3) * 4
+                + usize::from(l.is_some_and(|v| v.size_log2_mi < smi)) * 2
+                + usize::from(a.is_some_and(|v| v.size_log2_mi < smi));
+            r.symbol(
+                &mut self.cdfs.partition[ctx],
+                if b.log2_size == 3 { 4 } else { 10 },
+            )?
+        } else if !rows && !cols {
+            3
+        } else {
+            let (a, l) = self.neighbours(&b);
+            let smi = b.log2_size - 2;
+            let ctx = usize::from(b.log2_size - 3) * 4
+                + usize::from(l.is_some_and(|v| v.size_log2_mi < smi)) * 2
+                + usize::from(a.is_some_and(|v| v.size_log2_mi < smi));
+            let cdf = gather(
+                &self.cdfs.partition[ctx].icdf,
+                if rows { &HORZ_ALIKE } else { &VERT_ALIKE },
+            );
+            if r.fixed(&cdf, 2)? == 1 {
+                3
+            } else if rows {
+                2
+            } else {
+                1
+            }
+        };
+        match symbol {
+            0 => {
+                if b.x + size > self.header.width || b.y + size > self.header.height {
+                    return Err(DecodeError::Malformed("AV1 block outside frame"));
+                }
+                self.block(r, b)
+            }
+            3 if b.log2_size > 3 => {
+                for (dy, dx) in [(0, 0), (0, half), (half, 0), (half, half)] {
+                    self.partition(
+                        r,
+                        Block {
+                            x: b.x + dx,
+                            y: b.y + dy,
+                            log2_size: b.log2_size - 1,
+                        },
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Err(DecodeError::Unsupported("AV1 nonsquare or sub8 partition")),
+        }
+    }
+    fn block(&mut self, reader: &mut SymbolReader<'_>, block: Block) -> Result<(), DecodeError> {
+        let (above, left) = self.neighbours(&block);
+        let skip = reader.boolean(&mut self.cdfs.skip[skip_context(above, left)])?;
+        let ci = block.y / 64 * self.header.width.div_ceil(64) + block.x / 64;
+        if !skip && self.header.cdef_alternate.is_some() && !self.cdef_seen[ci] {
+            self.cdef_selection[ci] = reader.literal(1)? != 0;
+            self.cdef_seen[ci] = true;
+        }
+        let inter = self.header.kind == FrameKind::Inter
+            && reader.boolean(&mut self.cdfs.intra_inter[intra_inter_context(above, left)])?;
+        let mut info = ModeInfo {
+            size_log2_mi: block.log2_size - 2,
+            skip,
+            ..ModeInfo::default()
+        };
+        let mut mode = IntraMode::Dc;
+        let mut alpha = None;
+        if inter {
+            for p in SINGLE_REF_SYMBOLS_FOR_LAST {
+                if reader.boolean(&mut self.cdfs.single_ref[single_ref_context(above, left)][p])? {
+                    return Err(DecodeError::Unsupported("AV1 reference other than LAST"));
+                }
+            }
+            let stack = find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size);
+            let (mv, kind) = self.inter_mode(reader, &stack)?;
+            info.mv = mv;
+            info.mode = kind;
+        } else {
+            let symbol = if self.header.kind == FrameKind::Key {
+                let ctx = |v: Option<ModeInfo>| {
+                    v.map_or(0, |v| {
+                        usize::from(INTRA_MODE_CONTEXT[usize::from(v.intra_mode)])
+                    })
+                };
+                reader.symbol(&mut self.cdfs.kf_y_mode[ctx(above)][ctx(left)], INTRA_MODES)?
+            } else {
+                reader.symbol(&mut self.cdfs.y_mode[size_group(&block)], INTRA_MODES)?
+            };
+            mode = match symbol {
+                0 => IntraMode::Dc,
+                1 => IntraMode::Vertical,
+                2 => IntraMode::Horizontal,
+                9 => IntraMode::Smooth,
+                10 => IntraMode::SmoothVertical,
+                11 => IntraMode::SmoothHorizontal,
+                12 => IntraMode::Paeth,
+                _ => return Err(DecodeError::Unsupported("AV1 directional intra mode")),
+            };
+            if let Some(ctx) = mode.angle_context()
+                && reader.symbol(&mut self.cdfs.angle_delta[ctx], 7)? != 3
+            {
+                return Err(DecodeError::Unsupported("AV1 nonzero angle delta"));
+            }
+            let (allowed, symbols) = uv_mode_alphabet(&block);
+            let uv = reader.symbol(&mut self.cdfs.uv_mode[allowed][symbol], symbols)?;
+            if uv == UV_CFL_PRED {
+                alpha = Some(self.cfl_alpha(reader)?);
+            } else if uv != UV_DC_PRED {
+                return Err(DecodeError::Unsupported("AV1 chroma intra mode"));
+            }
+            info.intra_mode = symbol as u8;
+        }
+        for plane in PlaneIndex::ALL {
+            self.plane(reader, &block, plane, &info, mode, alpha, skip)?;
+        }
+        self.mode_info.fill(block.y / 4, block.x / 4, info);
+        Ok(())
+    }
+    fn inter_mode(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        stack: &MvStack,
+    ) -> Result<(Av1Mv, BlockMode), DecodeError> {
+        if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()])? {
+            if stack.count > 1 && r.boolean(&mut self.cdfs.drl[stack.drl_context(0)])? {
+                return Err(DecodeError::Unsupported("AV1 NEWMV predictor index"));
+            }
+            return Ok((self.cdfs.mv.read(r, stack.vector(0))?, BlockMode::New));
+        }
+        if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()])? {
+            return Ok((Av1Mv::ZERO, BlockMode::Global));
+        }
+        if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()])? {
+            return Ok((stack.vector(0), BlockMode::Nearest));
+        }
+        let mut index = 1;
+        for idx in 1..=2 {
+            if stack.count > idx + 1 {
+                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(idx)])? {
+                    break;
+                }
+                index += 1;
+            }
+        }
+        Ok((stack.vector(index), BlockMode::Near))
+    }
+    fn cfl_alpha(&mut self, r: &mut SymbolReader<'_>) -> Result<[i8; 2], DecodeError> {
+        let joint = r.symbol(&mut self.cdfs.cfl_sign, 8)? + 1;
+        let signs = [joint / 3, joint % 3];
+        let mut alpha = [0; 2];
+        for p in 0..2 {
+            if signs[p] != 0 {
+                let ctx = signs[p] * 3 + signs[1 - p] - 3;
+                let magnitude = r.symbol(&mut self.cdfs.cfl_alpha[ctx], 16)? as i8 + 1;
+                alpha[p] = if signs[p] == 1 { -magnitude } else { magnitude };
+            }
+        }
+        Ok(alpha)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn plane(
+        &mut self,
+        reader: &mut SymbolReader<'_>,
+        block: &Block,
+        plane: PlaneIndex,
+        info: &ModeInfo,
+        mode: IntraMode,
+        alpha: Option<[i8; 2]>,
+        skip: bool,
+    ) -> Result<(), DecodeError> {
+        let plane_index = plane as usize;
+        let shift = usize::from(plane_index > 0);
+        let side = block.size() >> shift;
+        let (x, y) = (block.x >> shift, block.y >> shift);
+        if info.is_inter() {
+            let reference = self
+                .reference
+                .ok_or(DecodeError::Malformed("AV1 missing reference"))?;
+            let mut dst = self
+                .recon
+                .plane_mut(plane)
+                .region_mut(x as isize, y as isize, side, side)
+                .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
+            inter::predict(
+                self.dsp,
+                reference.plane(plane),
+                x,
+                y,
+                side,
+                info.mv,
+                shift != 0,
+                &mut dst,
+            );
+        } else if plane_index > 0 && alpha.is_some() {
+            self.predict_cfl(block, plane, alpha.unwrap()[plane_index - 1])?;
+        } else {
+            let mode = if plane_index == 0 {
+                mode
+            } else {
+                IntraMode::Dc
+            };
+            let edges = IntraEdges::new(self.recon.plane(plane), x, y, side);
+            let mut dst = self
+                .recon
+                .plane_mut(plane)
+                .region_mut(x as isize, y as isize, side, side)
+                .ok_or(DecodeError::Malformed("AV1 intra rectangle"))?;
+            edges.predict(mode, &mut dst);
+        }
+        let tx = TxSize::from_log2(block.log2_size - shift as u8)
+            .ok_or(DecodeError::Unsupported("AV1 transform size"))?;
+        let units = side / 4;
+        let x4 = x / 4;
+        let y4 = (y / 4) % (16 >> shift);
+        let mut levels = [0i32; 1024];
+        let area = tx.coded_size() * tx.coded_size();
+        let eob = if skip {
+            0
+        } else {
+            let pt = if plane_index == 0 {
+                PlaneType::Luma
+            } else {
+                PlaneType::Chroma
+            };
+            let ctx = TxbContext::derive(
+                pt,
+                true,
+                &self.above[plane_index][x4..x4 + units],
+                &self.left[plane_index][y4..y4 + units],
+            );
+            self.cdfs.coeff.read(
+                reader,
+                tx,
+                pt,
+                info.is_inter(),
+                mode.symbol(),
+                ctx,
+                &mut levels[..area],
+            )?
+        };
+        let context = entropy_context(tx, &levels, eob);
+        self.above[plane_index][x4..x4 + units].fill(context);
+        self.left[plane_index][y4..y4 + units].fill(context);
+        if eob > 0 {
+            let qindex = if plane_index == 0 {
+                self.header.base_q_idx
+            } else {
+                (self.header.base_q_idx as i32 + self.header.chroma_delta_q).clamp(0, 255) as u32
+            };
+            let quant = QuantSteps::for_qindex(qindex).quantizer(tx, 0);
+            let mut dequant = [0i32; 1024];
+            self.dsp
+                .av1_dequantize(&levels[..area], &quant, &mut dequant[..area]);
+            let mut dst = self
+                .recon
+                .plane_mut(plane)
+                .region_mut(x as isize, y as isize, side, side)
+                .ok_or(DecodeError::Malformed("AV1 inverse rectangle"))?;
+            inverse_dct_add_eob(self.dsp, tx, &dequant[..area], eob, &mut dst);
+        }
+        Ok(())
+    }
+    fn predict_cfl(&mut self, b: &Block, plane: PlaneIndex, alpha: i8) -> Result<(), DecodeError> {
+        if b.size() > 32 {
+            return Err(DecodeError::Unsupported("AV1 CfL block size"));
+        }
+        let n = b.size() / 2;
+        let (x, y) = (b.x / 2, b.y / 2);
+        let dc = dc_value(self.recon.plane(plane), x, y, n, y > 0, x > 0);
+        let mut ac = [0i16; 256];
+        let luma = self.recon.plane(PlaneIndex::Y).view();
+        for row in 0..n {
+            for col in 0..n {
+                let xx = b.x + 2 * col;
+                let yy = b.y + 2 * row;
+                ac[row * n + col] = 2
+                    * (i16::from(luma.row(yy)[xx])
+                        + i16::from(luma.row(yy)[xx + 1])
+                        + i16::from(luma.row(yy + 1)[xx])
+                        + i16::from(luma.row(yy + 1)[xx + 1]));
+            }
+        }
+        let mean = (ac[..n * n].iter().map(|&v| i32::from(v)).sum::<i32>() + (n * n / 2) as i32)
+            / (n * n) as i32;
+        let mut dst = self
+            .recon
+            .plane_mut(plane)
+            .region_mut(x as isize, y as isize, n, n)
+            .ok_or(DecodeError::Malformed("AV1 CfL rectangle"))?;
+        for row in 0..n {
+            for col in 0..n {
+                let value = (i32::from(ac[row * n + col]) - mean) * i32::from(alpha);
+                let scaled = (value.abs() + 32) >> 6;
+                dst.row_mut(row)[col] =
+                    (i32::from(dc) + if value < 0 { -scaled } else { scaled }).clamp(0, 255) as u8;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Av1Backend;
+    use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides};
+    fn config(width: usize, height: usize, quantizer: u32, block_log2: u8) -> EncoderConfig {
+        EncoderConfig {
+            codec: Codec::Av1,
+            width,
+            height,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer,
+            intra_period: 3,
+            block_log2,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        }
+    }
+    fn source(width: usize, height: usize, frame: usize) -> Picture {
+        let mut p = Picture::new(width, height, 64).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut v = p.plane_mut(plane).view_mut();
+            for y in 0..v.height() {
+                for x in 0..v.width() {
+                    v.row_mut(y)[x] =
+                        ((x * 13 + y * 7 + (x ^ y) * 3 + frame * 11 + plane as usize * 29) % 251)
+                            as u8;
+                }
+            }
+        }
+        p.extend_borders();
+        p
+    }
+    fn assert_picture(a: &Picture, b: &Picture) {
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        for plane in PlaneIndex::ALL {
+            let a = a.plane(plane).view();
+            let b = b.plane(plane).view();
+            for y in 0..a.height() {
+                assert_eq!(a.row(y), b.row(y), "plane={plane:?} row={y}");
+            }
+        }
+    }
+    #[test]
+    fn optional_intra_cfl_local_cdef_and_fast_controls_roundtrip() {
+        for variant in 0..4 {
+            let mut cfg = config(128, 72, 190, 5);
+            cfg.params.set("av1.keyframe_intra_modes", 2.0);
+            cfg.params.set("av1.keyframe_cfl", 1.0);
+            cfg.params.set(
+                "av1.chroma_delta_q",
+                if variant % 2 == 0 { -12.0 } else { 11.0 },
+            );
+            cfg.params.set("av1.cdef_per_superblock", 1.0);
+            if variant >= 2 {
+                cfg.params.set("av1.pre_tx_skip", 1.0);
+                cfg.params.set("av1.pre_tx_skip_score", 70.0);
+                cfg.params.set("av1.transform_rd_skip", 2.0);
+                cfg.params.set("av1.transform_rd_skip_chroma", 1.0);
+            }
+            let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..6 {
+                let mut input = source(128, 72, frame);
+                if variant % 2 == 0 {
+                    for plane in [PlaneIndex::U, PlaneIndex::V] {
+                        let y = input.plane(PlaneIndex::Y).view();
+                        let mut chroma = Vec::new();
+                        for r in 0..36 {
+                            for c in 0..64 {
+                                chroma.push(y.row(2 * r)[2 * c]);
+                            }
+                        }
+                        let mut p = input.plane_mut(plane).view_mut();
+                        for r in 0..36 {
+                            p.row_mut(r).copy_from_slice(&chroma[r * 64..(r + 1) * 64]);
+                        }
+                    }
+                    input.extend_borders();
+                }
+                let packet = encoder.encode(&input);
+                let decoded = decoder
+                    .decode(&packet.data)
+                    .unwrap_or_else(|e| panic!("variant{variant} frame{frame}: {e}"));
+                assert_picture(&decoded, encoder.reconstruction());
+            }
+        }
+    }
+    #[test]
+    fn truncated_packets_fail_without_losing_reference() {
+        let mut encoder = Encoder::<Av1Backend>::new(config(32, 24, 190, 4)).unwrap();
+        let key = encoder.encode(&source(32, 24, 0));
+        let inter = encoder.encode(&source(32, 24, 1));
+        let mut decoder = Decoder::new();
+        decoder.decode(&key.data).unwrap();
+        for n in 0..inter.data.len() {
+            assert!(decoder.decode(&inter.data[..n]).is_err(), "prefix {n}");
+        }
+        assert_picture(
+            &decoder.decode(&inter.data).unwrap(),
+            encoder.reconstruction(),
+        );
+        for index in (0..key.data.len()).step_by((key.data.len() / 64).max(1)) {
+            let mut corrupt = key.data.clone();
+            corrupt[index] ^= 0xff;
+            let _ = Decoder::new().decode(&corrupt);
+        }
+        assert!(Decoder::new().decode(&inter.data).is_err());
+    }
+    #[test]
+    fn independent_decoder_matches_key_inter_and_key_refresh() {
+        for (w, h, q, block) in [(64, 64, 100, 5), (128, 72, 190, 6), (32, 24, 240, 3)] {
+            let mut encoder = Encoder::<Av1Backend>::new(config(w, h, q, block)).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..5 {
+                let packet = encoder.encode(&source(w, h, frame));
+                let decoded = decoder
+                    .decode(&packet.data)
+                    .unwrap_or_else(|e| panic!("{w}x{h} q{q} frame{frame}: {e}"));
+                assert_picture(&decoded, encoder.reconstruction());
+            }
+        }
+    }
+}

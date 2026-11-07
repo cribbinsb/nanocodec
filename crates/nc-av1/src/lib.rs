@@ -32,6 +32,7 @@ mod cdef;
 mod cdf;
 mod cfl;
 mod coeff;
+mod decoder_range;
 mod inter;
 pub mod ivf;
 mod mds3;
@@ -46,3 +47,4 @@ mod tables;
 mod transform;
 
 pub use backend::Av1Backend;
+pub use backend::decoder::Decoder;

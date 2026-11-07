@@ -226,6 +226,9 @@ impl ComponentCdfs {
     }
 }
 
+#[path = "decoder_mv.rs"]
+mod decoder;
+
 #[cfg(test)]
 mod tests {
     use super::*;
