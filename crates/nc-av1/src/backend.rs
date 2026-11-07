@@ -1146,8 +1146,17 @@ impl Av1Backend {
             self.chroma_steps
         };
         let quantizer = steps.quantizer(tx, self.rounding_q7);
-        self.dsp.av1_quantize(levels, &quantizer);
-        let mut eob = end_of_block(tx, levels);
+        // Quantization already counts every nonzero level. Avoid walking the
+        // diagonal scan again for all-zero and DC-only coefficient blocks.
+        let nonzero = self.dsp.av1_quantize(levels, &quantizer);
+        if nonzero == 0 {
+            return uncoded;
+        }
+        let mut eob = if nonzero == 1 && levels[0] != 0 {
+            1
+        } else {
+            end_of_block(tx, levels)
+        };
         if inter && eob > 0 {
             eob = mds3::shave_trailing_ones(
                 coefficient_scan(tx),
