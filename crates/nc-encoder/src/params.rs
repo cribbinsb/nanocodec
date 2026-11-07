@@ -216,7 +216,7 @@ param_group! {
         intra_plan: 0.0, [0.0, 1.0],
             "key frames: 1 plans the partition by source variance (VLPD0-style), 0 codes the configured fixed block size",
         intra_bias: 1000.0, [800.0, 1400.0],
-            "key-frame parent bias (‰): higher keeps larger intra blocks (fewer mode/partition bits, coarser DC prediction)",
+            "key-frame parent cost multiplier (‰): higher favours smaller intra blocks, spending more work and partition bits for finer prediction",
         intra_min_log2: 3.0, [3.0, 6.0],
             "smallest planned key-frame block (log2): higher is faster and cheaper to signal, but predicts detail worse",
     }

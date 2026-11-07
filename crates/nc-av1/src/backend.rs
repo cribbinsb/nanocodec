@@ -23,6 +23,7 @@ use nc_encoder::{
 
 use crate::cdef::{self, CdefParams};
 use crate::cdf::{CdfContext, symbol_bits};
+use crate::cfl::ChromaFromLuma;
 use crate::coeff::{PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context};
 use crate::inter;
 use crate::mds3;
@@ -41,6 +42,8 @@ use nc_dsp::{BlockSize, Dsp};
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
+/// Chroma-from-luma mode in the `CfL`-enabled UV alphabet.
+const UV_CFL_PRED: usize = 13;
 /// Smallest leaf block. 4:2:0 chroma of an 8x8 block is 4x4, the smallest
 /// AV1 transform; smaller luma blocks would need chroma merged across blocks.
 const MIN_BLOCK_LOG2: u8 = 3;
@@ -60,10 +63,9 @@ const MAX_NEAR_INDEX: usize = 3;
 /// sample units. Provisional: to be tuned with the rate–distortion loop.
 const LAMBDA_PER_STEP_SQUARED: f32 = 0.135;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
-/// Key frames are coded with the quantiser step scaled by this (SVT-AV1
-/// fixed-QP mode, `cqp_qindex_calc`: `q · (1 − 0.76)` for key frames), so the
-/// picture every following inter frame predicts from starts out good.
-const KEY_FRAME_STEP_SCALE: f64 = 0.24;
+/// Per-mille representation keeps the default key-step scale exactly equal
+/// to the original f64 0.24 when converting the registered f32 parameter.
+const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
 /// `angle_delta_y = 0` is symbol 3 of the seven-symbol alphabet (−3..=3).
 const ZERO_ANGLE_SYMBOL: usize = 3;
 const ANGLE_DELTA_SYMBOLS: usize = 7;
@@ -115,6 +117,8 @@ pub struct Av1Backend {
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
     frame_q_idx: u32,
+    /// Registered frame-kind rounding, converted once rather than per block.
+    rounding_q7: i32,
     /// Index of the frame being coded.
     frame_index: u64,
     /// CDEF strengths of the frame being coded.
@@ -135,10 +139,19 @@ pub struct Av1Backend {
 nc_encoder::param_group! {
     /// AV1 backend heuristics (`drop_unprofitable_luma_residual`).
     pub struct Av1Params ("av1") {
+        /// SVT CQP `cqp_qindex_calc` boosts key references by q · (1 − 0.76).
+        keyframe_step_permille: 240.0, [100.0, 500.0],
+            "key-frame AC step in per mille of the inter step (SVT 240): lower spends more on the reference key frame",
+        keyframe_rounding_q7: 48.0, [16.0, 64.0],
+            "key-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
+        inter_rounding_q7: 48.0, [16.0, 64.0],
+            "P-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
+        keyframe_cfl: 0.0, [0.0, 1.0],
+            "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
         keyframe_intra_modes: 0.0, [0.0, 2.0],
             "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
         intra_rate_scale: 1.0, [0.25, 4.0],
-            "intra mode-bit cost relative to SATD: higher favours cheaper prediction modes",
+            "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
         residual_rd_max_mv: 8.0, [0.0, 64.0],
             "luma residual RD check only where |vector| ≤ this (1/8 samples): higher checks more blocks",
         skip_bias_pct: 60.0, [40.0, 100.0],
@@ -168,6 +181,7 @@ impl CodecBackend for Av1Backend {
         if !(MIN_BLOCK_LOG2..=MAX_BLOCK_LOG2).contains(&config.block_log2) {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
+        let params = Av1Params::from_overrides(&config.params);
         let mi_cols = config.width >> MI_LOG2;
         let mi_rows = config.height >> MI_LOG2;
         let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
@@ -180,6 +194,7 @@ impl CodecBackend for Av1Backend {
             last_frame_cdfs: None,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
+            rounding_q7: params.keyframe_rounding_q7.round() as i32,
             frame_index: 0,
             cdef: CdefParams::default(),
             cdef_luma: (0, 0),
@@ -193,7 +208,7 @@ impl CodecBackend for Av1Backend {
             writer: SymbolWriter::new(),
             dsp: Dsp::new(),
             scratch: Scratch::new(),
-            params: Av1Params::from_overrides(&config.params),
+            params,
         })
     }
 
@@ -287,10 +302,18 @@ impl CodecBackend for Av1Backend {
             FrameType::Inter => FrameKind::Inter,
         };
         self.frame_q_idx = match self.kind {
-            FrameKind::Key => scaled_qindex(self.base_q_idx, KEY_FRAME_STEP_SCALE),
+            FrameKind::Key => scaled_qindex(
+                self.base_q_idx,
+                f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR,
+            ),
             FrameKind::Inter => self.base_q_idx,
         };
         self.frame_index = plan.index;
+        self.rounding_q7 = match self.kind {
+            FrameKind::Key => self.params.keyframe_rounding_q7,
+            FrameKind::Inter => self.params.inter_rounding_q7,
+        }
+        .round() as i32;
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
@@ -355,8 +378,19 @@ impl CodecBackend for Av1Backend {
             None => Prediction::Intra(intra_mode),
             Some((mv, reference)) => Prediction::Inter { reference, mv },
         };
-        let mut residuals = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
-            .map(|p| self.code_plane(block, p, &prediction, source, recon));
+        // CfL depends on reconstructed luma, so choose it after coding Y.
+        let luma = self.code_plane(block, PlaneIndex::Y, &prediction, source, recon);
+        let cfl = self.choose_key_cfl(block, intra_mode, source, recon);
+        let chroma_prediction = cfl.as_ref().map_or_else(
+            || match inter {
+                None => Prediction::Intra(intra_mode),
+                Some((mv, reference)) => Prediction::Inter { reference, mv },
+            },
+            Prediction::ChromaFromLuma,
+        );
+        let u = self.code_plane(block, PlaneIndex::U, &chroma_prediction, source, recon);
+        let v = self.code_plane(block, PlaneIndex::V, &chroma_prediction, source, recon);
+        let mut residuals = [luma, u, v];
         self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
         let skip = residuals.iter().all(|r| r.eob == 0);
 
@@ -370,7 +404,9 @@ impl CodecBackend for Av1Backend {
             ..ModeInfo::default()
         };
         match (self.kind, inter) {
-            (FrameKind::Key, _) => self.write_key_frame_intra_modes(block, intra_mode),
+            (FrameKind::Key, _) => {
+                self.write_key_frame_intra_modes(block, intra_mode, cfl.as_ref());
+            }
             (FrameKind::Inter, None) => {
                 self.writer.write_bool(
                     false,
@@ -489,6 +525,7 @@ impl CodecBackend for Av1Backend {
 /// How one plane of a block is predicted.
 enum Prediction<'a> {
     Intra(IntraMode),
+    ChromaFromLuma(&'a ChromaFromLuma),
     Inter { reference: &'a Picture, mv: Av1Mv },
 }
 
@@ -577,6 +614,39 @@ impl Av1Backend {
         (context(above), context(left))
     }
 
+    /// Prediction-SSE search with syntax pricing before either chroma transform.
+    /// Restrict this optional tool to key frames until its amortised CPU and
+    /// both quality metrics have been measured.
+    #[inline]
+    fn choose_key_cfl(
+        &self,
+        block: &Block,
+        mode: IntraMode,
+        source: &Picture,
+        recon: &Picture,
+    ) -> Option<ChromaFromLuma> {
+        if self.kind != FrameKind::Key || self.params.keyframe_cfl < 0.5 || block.log2_size > 5 {
+            return None;
+        }
+        let cfl = ChromaFromLuma::search(block, source, recon);
+        if cfl.alpha == [0, 0] {
+            return None;
+        }
+        let uv = &self.cdfs.uv_mode[CFL_ALLOWED][mode.symbol()];
+        let mut bits =
+            uv.bits(UV_CFL_PRED) - uv.bits(UV_DC_PRED) + self.cdfs.cfl_sign.bits(cfl.joint_sign());
+        let mut improvement = 0i64;
+        for (p, &alpha) in cfl.alpha.iter().enumerate() {
+            improvement +=
+                cfl.sse(source, block, p, 0) as i64 - cfl.sse(source, block, p, alpha) as i64;
+            if alpha != 0 {
+                bits += self.cdfs.cfl_alpha[cfl.alpha_context(p)]
+                    .bits(usize::from(alpha.unsigned_abs() - 1));
+            }
+        }
+        (improvement as f32 > self.lambda() * self.params.intra_rate_scale * bits).then_some(cfl)
+    }
+
     /// A small SATD + mode-rate search on key frames only; transform and
     /// reconstruction still run once for the selected mode.
     fn choose_key_intra_mode(
@@ -658,6 +728,14 @@ impl Av1Backend {
                     edges.predict(mode, &mut dst);
                 }
             }
+            Prediction::ChromaFromLuma(cfl) => {
+                assert_ne!(plane, PlaneIndex::Y);
+                let mut dst = recon
+                    .plane_mut(plane)
+                    .region_mut(x as isize, y as isize, n, n)
+                    .expect("block inside reconstruction");
+                cfl.predict(plane as usize - 1, &mut dst);
+            }
             Prediction::Inter { reference, mv } => {
                 let mut dst = recon
                     .plane_mut(plane)
@@ -729,7 +807,7 @@ impl Av1Backend {
         } else {
             self.chroma_steps
         };
-        let quantizer = steps.quantizer(tx);
+        let quantizer = steps.quantizer(tx, self.rounding_q7);
         self.dsp.av1_quantize(levels, &quantizer);
         let mut eob = end_of_block(tx, levels);
         if inter && eob > 0 {
@@ -831,9 +909,14 @@ impl Av1Backend {
         }
     }
 
-    /// `intra_frame_y_mode`, any directional angle delta, and DC chroma
-    /// prediction for a key-frame block (AV1 §5.11).
-    fn write_key_frame_intra_modes(&mut self, block: &Block, mode: IntraMode) {
+    /// Key-frame luma mode, directional angle delta and chroma mode, followed
+    /// by `CfL` slopes when selected (AV1 §5.11).
+    fn write_key_frame_intra_modes(
+        &mut self,
+        block: &Block,
+        mode: IntraMode,
+        cfl: Option<&ChromaFromLuma>,
+    ) {
         let (above, left) = self.key_mode_context(block);
         self.writer.write_symbol(
             mode.symbol(),
@@ -847,12 +930,29 @@ impl Av1Backend {
                 ANGLE_DELTA_SYMBOLS,
             );
         }
-        let (cfl, nsyms) = uv_mode_alphabet(block);
+        let (allowed, nsyms) = uv_mode_alphabet(block);
         self.writer.write_symbol(
-            UV_DC_PRED,
-            &mut self.cdfs.uv_mode[cfl][mode.symbol()],
+            if cfl.is_some() {
+                UV_CFL_PRED
+            } else {
+                UV_DC_PRED
+            },
+            &mut self.cdfs.uv_mode[allowed][mode.symbol()],
             nsyms,
         );
+        if let Some(cfl) = cfl {
+            self.writer
+                .write_symbol(cfl.joint_sign(), &mut self.cdfs.cfl_sign, 8);
+            for (p, &alpha) in cfl.alpha.iter().enumerate() {
+                if alpha != 0 {
+                    self.writer.write_symbol(
+                        usize::from(alpha.unsigned_abs() - 1),
+                        &mut self.cdfs.cfl_alpha[cfl.alpha_context(p)],
+                        16,
+                    );
+                }
+            }
+        }
     }
 
     /// `y_mode` and `uv_mode` of a DC intra block in an inter frame

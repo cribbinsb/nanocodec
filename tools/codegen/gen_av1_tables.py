@@ -23,6 +23,7 @@ from pathlib import Path
 
 # Constants used in the declarations we extract (libaom enums.h/entropy.h).
 CONSTANTS = {
+    "CFL_JOINT_SIGNS": 8, "CFL_ALPHA_CONTEXTS": 6, "CFL_ALPHABET_SIZE": 16,
     "DIRECTIONAL_MODES": 8, "MAX_ANGLE_DELTA": 3, "KF_MODE_CONTEXTS": 5, "INTRA_MODES": 13, "CFL_ALLOWED_TYPES": 2, "UV_INTRA_MODES": 14,
     "PARTITION_CONTEXTS": 20, "EXT_PARTITION_TYPES": 10, "EXT_TX_SETS_INTRA": 3,
     "EXT_TX_SIZES": 4, "TX_TYPES": 16, "SKIP_CONTEXTS": 3, "TOKEN_CDF_Q_CTXS": 4,
@@ -36,6 +37,8 @@ CONSTANTS = {
 
 # (C name, source file, Rust name). CDF tables.
 CDF_TABLES = [
+    ("default_cfl_sign_cdf", "av1/common/entropymode.c", "CFL_SIGN_CDF"),
+    ("default_cfl_alpha_cdf", "av1/common/entropymode.c", "CFL_ALPHA_CDF"),
     ("default_kf_y_mode_cdf", "av1/common/entropymode.c", "KF_Y_MODE_CDF"),
     ("default_angle_delta_cdf", "av1/common/entropymode.c", "ANGLE_DELTA_CDF"),
     ("default_uv_mode_cdf", "av1/common/entropymode.c", "UV_MODE_CDF"),

@@ -15,8 +15,9 @@
 use crate::coeff::CoeffCdfs;
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
-    ANGLE_DELTA_CDF, DRL_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF,
-    SINGLE_REF_CDF, SKIP_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF,
+    NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, UV_MODE_CDF, Y_MODE_CDF,
+    ZEROMV_CDF,
 };
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
@@ -185,6 +186,10 @@ pub struct CdfContext {
     pub y_mode: [Cdf<13>; 4],
     /// `uv_mode`, by `CfL` allowed and luma mode.
     pub uv_mode: [[Cdf<14>; 13]; 2],
+    /// `CfL` joint sign.
+    pub cfl_sign: Cdf<8>,
+    /// Nonzero `CfL` slope magnitudes, conditioned on both signs.
+    pub cfl_alpha: [Cdf<16>; 6],
     /// `is_inter`, by neighbour context.
     pub intra_inter: [Cdf<2>; 4],
     /// `single_ref_p1` .. `single_ref_p6`, by neighbour context.
@@ -215,6 +220,8 @@ impl CdfContext {
             angle_delta: ANGLE_DELTA_CDF.cdfs(),
             y_mode: Y_MODE_CDF.cdfs(),
             uv_mode: UV_MODE_CDF.cdfs(),
+            cfl_sign: Cdf::new(CFL_SIGN_CDF),
+            cfl_alpha: CFL_ALPHA_CDF.cdfs(),
             intra_inter: INTRA_INTER_CDF.cdfs(),
             single_ref: SINGLE_REF_CDF.cdfs(),
             new_mv: NEWMV_CDF.cdfs(),
@@ -247,6 +254,8 @@ impl ResetCounters for CdfContext {
         self.angle_delta.reset_counters();
         self.y_mode.reset_counters();
         self.uv_mode.reset_counters();
+        self.cfl_sign.reset_counters();
+        self.cfl_alpha.reset_counters();
         self.intra_inter.reset_counters();
         self.single_ref.reset_counters();
         self.new_mv.reset_counters();

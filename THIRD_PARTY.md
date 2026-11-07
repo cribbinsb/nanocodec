@@ -18,6 +18,8 @@ Used in `crates/nc-av1`:
   approximation (`av1_cost_symbol`).
 - `src/mvcoding.rs`: motion-vector difference coding and default CDFs.
 - `src/coeff.rs`: coefficient coding and context derivation.
+- `src/cfl.rs`: chroma-from-luma subsampling and signed rounding from
+  `av1/common/cfl.c` and `cfl.h`.
 - `src/backend.rs`: partition syntax including edge handling.
 - `src/predict.rs`: intra prediction formulas, edge extension and smooth
   weights from `aom_dsp/intrapred.c`, `intrapred_common.h` and
