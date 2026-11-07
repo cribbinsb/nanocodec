@@ -825,3 +825,31 @@ The HEVC shortlist selector independently reviewed:22checks including malformed
 metadata; recomputed objectives/constraints/costs and protocol identities all
 match16COMPLETE trials, no discrepancies. Selection remains provisional until
 24terminal; no V1 finalist measurement launched prematurely.
+
+### Cadence interaction and cheaper static-gate screening
+
+Full21 TRAIN cadence comparison against uniform preTX70 completed:15natural
+mean PSNR BD+2.42878%, V1-0.223949%. This is still an isolated cadence comparison,
+not joint-fast. Root therefore checked the actual combined joint-fast preset
+with nonbase50: same-binary GOP300 host instructions improve1.57297% bodycam
+and2.02599% crowd at legal Q241/Q228,1I/48P. All cost streams passed two decoders
+and reconstruction comparison before encode-only hash certification. Evidence:
+`cadence-joint-check/cost.json`. Cdef session59589 measures only the two matching
+150-frame quality points, reusing certified joint-fast baseline metrics. No VAL.
+
+Root prepared `fractional-natural-search/rescore-finalists.py`: requires24terminal
+trials, uses the reviewed frozen shortlist, reuses control0/anchor V1, resolves
+imported trials to original retained work, and binds checkpoints to selected
+parameters/cohorts before scoring. One worker cores0,2; no encoder calls.
+Separately score the fastest nondominated outside-guard setting as a diagnostic
+under v1-diagnostic-policy.json; never relabel it a guarded selection. Not launched
+yet; PID3326747 was verified live at36minutes.
+
+Cfl's six-setting-per-codec static-gate pilot measured sample0 and all baselines.
+Root authorized switching remaining cost work to a NEW native CPU identity:
+all12settings use the same150-frame one-pair Jetson screening protocol, followed
+by three pairs for finalists. Preserve completed PSNR/MS points and host IR as
+separate diagnostics; never mix CPU and IR in ranking. Estimated saving2–5minutes.
+Cfl owns stopping only its controller3369389/workers, preserving live scratch until
+terminal, resuming quality-only from checkpoints and taking the free Jetson lease.
+The separate24-trial HEVC study continues unchanged.
