@@ -192,3 +192,41 @@ fn independent_cabac_decodes_decisions_bypass_and_termination() {
         }
     }
 }
+
+#[test]
+fn continuous_gop300_reference_chain_crosses_two_frame_num_wraps() {
+    for fast in [false, true] {
+        let mut params = ParamOverrides::default();
+        if fast {
+            params.set("h264.inter_zero_luma_scale", 4.0);
+            params.set("h264.inter_zero_chroma_scale", 4.0);
+        }
+        let mut settings = config(64, 48, 28, params);
+        settings.intra_period = 300;
+        let mut encoder = Encoder::<crate::H264Backend>::new(settings).unwrap();
+        let mut decoder = Decoder::new();
+        for frame in 0..40 {
+            let mut moving = Picture::new(64, 48, 0).unwrap();
+            for plane in PlaneIndex::ALL {
+                let mut view = moving.plane_mut(plane).view_mut();
+                let (width, height) = (view.width(), view.height());
+                for row in 0..height {
+                    for (col, value) in view.row_mut(row).iter_mut().enumerate() {
+                        *value = ((((col + frame) % width) * 13 + ((row + 2 * frame) % height) * 7)
+                            % 256) as u8;
+                    }
+                }
+            }
+            let packet = encoder.encode(&moving);
+            // No key-frame reset hides a broken reference chain at frames16/32.
+            assert_eq!(
+                packet.metadata.frame_type == nc_encoder::FrameType::Key,
+                frame == 0
+            );
+            let decoded = decoder
+                .decode(&packet.data)
+                .unwrap_or_else(|error| panic!("fast={fast}, frame={frame}: {error}"));
+            equal(&decoded, encoder.reconstruction());
+        }
+    }
+}
