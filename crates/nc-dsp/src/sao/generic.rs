@@ -73,7 +73,7 @@ pub(crate) unsafe fn stats<V: I16FilterLanes>(
     };
     let mut out = SaoStats::default();
     let span = (rect.x0, rect.x1);
-    for y in rect.y0..rect.y1 {
+    for y in (rect.y0..rect.y1).step_by(rect.row_step) {
         let cur = row(rec, rec_stride, y, span, 0);
         let nb_a = row(rec, rec_stride, y, span, off_a);
         let nb_b = row(rec, rec_stride, y, span, off_b);

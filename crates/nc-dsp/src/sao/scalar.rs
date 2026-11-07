@@ -66,7 +66,7 @@ fn stats_kernel(
     rect: Rect,
 ) -> SaoStats {
     let mut out = SaoStats::default();
-    for y in rect.y0..rect.y1 {
+    for y in (rect.y0..rect.y1).step_by(rect.row_step) {
         stats_row(
             src,
             src_stride,

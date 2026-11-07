@@ -865,6 +865,67 @@ impl Dsp {
         }
     }
 
+    /// Estimate SAO statistics from one row per group, weighted by group size.
+    /// Neighbours retain their original row positions, so vertical and diagonal
+    /// edge classification is unchanged. A step of1 processes every sample.
+    ///
+    /// # Panics
+    /// As [`Self::sao_edge_stats`], or if `row_step` is outside 1..=4.
+    #[must_use]
+    pub fn sao_edge_stats_sampled(
+        &self,
+        class: u8,
+        src: &PlaneView<'_>,
+        rec: &PlaneView<'_>,
+        bounds: (usize, usize, usize, usize),
+        row_step: usize,
+    ) -> SaoStats {
+        assert!((1..=4).contains(&row_step));
+        assert!(src.width() == rec.width() && src.height() == rec.height());
+        let mut rect = sao_rect(class, rec.width(), rec.height(), bounds);
+        rect.row_step = row_step;
+        let end = rect.y1;
+        let remainder = (end - rect.y0) % row_step;
+        rect.y1 -= remainder;
+        let offs = sao_offsets(class, rec.stride());
+        // SAFETY: the CPU table matches this machine and sao_rect validated
+        // every neighbour. Sampling visits a subset of that checked rectangle.
+        let mut out = unsafe {
+            (self.sao.stats)(
+                src.data(),
+                src.stride(),
+                rec.data(),
+                rec.stride(),
+                offs,
+                rect,
+            )
+        };
+        for c in 0..4 {
+            out.sum[c] *= row_step as i64;
+            out.count[c] *= row_step as i64;
+        }
+        if remainder != 0 {
+            rect.y0 = rect.y1;
+            rect.y1 = rect.y0 + 1;
+            // SAFETY: this final sampled row is inside the same checked window.
+            let last = unsafe {
+                (self.sao.stats)(
+                    src.data(),
+                    src.stride(),
+                    rec.data(),
+                    rec.stride(),
+                    offs,
+                    rect,
+                )
+            };
+            for c in 0..4 {
+                out.sum[c] += last.sum[c] * remainder as i64;
+                out.count[c] += last.count[c] * remainder as i64;
+            }
+        }
+        out
+    }
+
     /// Apply HEVC SAO edge offsets of class `class` (0..=3) to the samples
     /// `x0..x1` x `y0..y1`: classify from `input` (the deblocked plane) and
     /// write `clamp(sample + offsets[category - 1])` to `out`. Both views are
@@ -1743,6 +1804,7 @@ fn sao_rect(
         y0,
         x1: x1.max(x0),
         y1: y1.max(y0),
+        row_step: 1,
     }
 }
 

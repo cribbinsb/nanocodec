@@ -143,29 +143,11 @@ fn stats(
 ) -> ClassStats {
     let rec = deblocked.view();
     let rect = class_rect(class, (rec.width(), rec.height()), (cx, cy, ctb));
-    let source = source.view();
-    if row_step == 1 {
-        let s = dsp.sao_edge_stats(class as u8, &source, &rec, rect);
-        return ClassStats {
-            sum: s.sum,
-            count: s.count,
-        };
+    let s = dsp.sao_edge_stats_sampled(class as u8, &source.view(), &rec, rect, row_step);
+    ClassStats {
+        sum: s.sum,
+        count: s.count,
     }
-    // Approximate the statistics from one row per group, preserving actual
-    // adjacent-row edge classification. Weight the final partial group by
-    // its size so the estimated distortion retains the same RD units.
-    // This only changes encoder decisions; signalled offsets remain normative.
-    let (x0, y0, x1, y1) = rect;
-    let mut out = ClassStats::default();
-    for y in (y0..y1).step_by(row_step) {
-        let s = dsp.sao_edge_stats(class as u8, &source, &rec, (x0, y, x1, y + 1));
-        let weight = row_step.min(y1 - y) as i64;
-        for c in 0..CATEGORIES {
-            out.sum[c] += s.sum[c] * weight;
-            out.count[c] += s.count[c] * weight;
-        }
-    }
-    out
 }
 
 /// Approximate bits of explicit edge-offset parameters for one component

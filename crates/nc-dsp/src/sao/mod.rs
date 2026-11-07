@@ -57,6 +57,8 @@ pub(crate) struct Rect {
     pub y0: usize,
     pub x1: usize,
     pub y1: usize,
+    /// Row increment for statistics; application always processes every row.
+    pub row_step: usize,
 }
 
 /// Statistics kernel: `rec` and `src` are whole planes; the neighbours of the
@@ -98,5 +100,45 @@ pub(crate) fn category(edge: i32) -> Option<usize> {
         1 => Some(2),
         2 => Some(3),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Dsp, Isa};
+    use nc_common::PlaneView;
+
+    #[test]
+    fn sampled_rows_match_weighted_scalar_rows() {
+        let scalar = Dsp::with_isa(Isa::Scalar).unwrap();
+        let best = Dsp::new();
+        let w = 67;
+        let h = 69;
+        let source: Vec<u8> = (0..w * h).map(|i| ((i * 73 + 19) % 256) as u8).collect();
+        let rec: Vec<u8> = (0..w * h)
+            .map(|i| ((i * 41 + i / 13) % 256) as u8)
+            .collect();
+        let src = PlaneView::new(&source, w, w, h).unwrap();
+        let rec = PlaneView::new(&rec, w, w, h).unwrap();
+        for class in 0..4 {
+            for step in 1..=4 {
+                for end in [1, 2, 3, 4, 5, 33, 68] {
+                    let mut want = super::SaoStats::default();
+                    for y in (1..end).step_by(step) {
+                        let row = scalar.sao_edge_stats(class, &src, &rec, (1, y, 66, y + 1));
+                        let weight = step.min(end - y) as i64;
+                        for c in 0..4 {
+                            want.sum[c] += row.sum[c] * weight;
+                            want.count[c] += row.count[c] * weight;
+                        }
+                    }
+                    for dsp in [&scalar, &best] {
+                        let got =
+                            dsp.sao_edge_stats_sampled(class, &src, &rec, (1, 1, 66, end), step);
+                        assert_eq!(got, want, "class{class} step{step} end{end}");
+                    }
+                }
+            }
+        }
     }
 }
