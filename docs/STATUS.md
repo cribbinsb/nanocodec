@@ -57,15 +57,19 @@ native pairs faster); three-point V1 costs are .304 / .355 / .617 points.
 Full21 TRAIN costs +1.52% PSNR / +1.16% V1 BD on average; worst crowd027
 costs +7.98% V1, and crowd-low noise loses2.48V1 points at200kbps. All84 points
 are legal and gated. Direct candidate TRAIN versus SVT retains −9.97% V1 BD.
-Two further native classes precede held-out validation; the control remains
-private and default off.
+Five native clips now save1.2–5.8% CPU (mean clip median3.08%, all15 pairs
+faster). Fixed.03 held-out validation is running; the control remains private
+and default off.
 
 The AV1 joint UV/luma CDEF candidate is **not selected for promotion**.
 TRAIN PSNR/V1 BD improves .356% / 3.525%, but held-out PSNR worsens 11.525%
 while V1 improves 1.857%. A static clip has substantial accumulating chroma
 error and sampled LPIPS worsens 18.06% despite nearly unchanged V1. The
-accepted preset and demo remain unchanged. A fixed four-variant, 300-frame
-TRAIN experiment isolates the UV model from the stronger luma filtering.
+accepted preset and demo remain unchanged. The fixed four-variant,300-frame
+TRAIN experiment isolates the UV model as the main chroma-PSNR problem there.
+Strong luma with legacy UV completes full21 TRAIN:−1.53%PSNR/−.95%V1 BD;
+body V1+ .97%, worst fixed noise−.61points. Native moderate-QP static costs
+1.79% more CPU; body/pan timing is pending before further validation.
 
 ## Rust decoders and browser demo
 

@@ -328,3 +328,18 @@ Both warmups match factorial host packet/recon certificates and fresh own decode
 all six timed packet hashes match. Existing986 native binary reused, no build or
 quality scoring. This case does not preserve the high-QP joint CPU gains.
 Evidence `work/overnight/cdef-agent/strong-only-homes432-native/`.
+
+
+Strong-only full21 TRAIN completed:90 fresh150-frame encodes;45 complete
+packet+recon matches reuse certified joint metrics/gates,45 fresh gates/scores,
+zero excluded points. Root audited every packet/frame/rate/clean-reference and
+original reused certificate. Mean PSNR/V1 BD versus seed.1:−1.5262%/−.9512%.
+V1 body class+ .9723%; crowd−1.2875%, lowlight−1.8375%, pan−.8385%,
+static−1.7648%. Worst fixed noise V1−.61333points, best−.50388; worst fixed/best
+PSNR−.03378/−.04655dB. Direct TRAIN versus SVT−.8134%PSNR/−2.6109%V1.
+MEVA still costs21.399% V1 versus SVT: cached UV1-vs-strongUV0 comparison on
+MEVA improves V1 BD9.704% at almost unchanged bitrate and PSNR. Thus UV
+modeling has content-dependent benefits; this is not a uniform UV-off fix.
+Evidence `work/av1-post-demo-speed/cdef-strong-only-seed010-train21/`.
+A disclosed follow-up68-point VAL plan is prepared but awaits body/pan native
+results. Prior joint VAL informed UV removal; future validation is not untouched.

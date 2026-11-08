@@ -419,3 +419,19 @@ PSNR−.5033%/V1−9.9714% (medians−4.4648%/−9.8216%), all15 reliable.
 Evidence `hevc-early-merge-pilot/fulltrain21/{root-verification,reference-report}.json`.
 Two missing native classes (body/pan) are running before fixed.03 held-out
 validation. No new threshold selection or preset promotion yet.
+
+
+Additional native classes: body CPU−1.192%, pan−3.085%, all six pairs faster.
+Across the five measured clips, mean of clip median savings is3.0777%; all15
+pairs improve. These are same-QP timings, not matched-quality parity. Fixed.03
+VAL now runs the unchanged12-clip/70-point baseline grid at240/250/300frames.
+The integrated source reproduces all three150-frame pilot streams/recons exactly
+with fresh own decoding (`hevc-early-merge-integration/parity.json`).
+
+Independent TRAIN threshold bracket (.01/.1, body49/MEVA47/crowd02744) completes
+six fresh gated points without changing the frozen.03 VAL study. At .1,
+matched-rate V1 loses1.411/1.841/6.745points; crowd PSNR loses.957dB. At .01,
+V1 differences+.439/−.368/+.243; crowd PSNR−.074dB. These are individual points,
+not BD-rate. No CPU result for these thresholds yet. Evidence
+`work/overnight/hevc-early-merge-threshold-screen/`. Existing .03 validation
+continues; do not select from held-out outcomes or silently substitute thresholds.
