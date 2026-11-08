@@ -89,6 +89,45 @@ pub(crate) fn predict_intra(
     );
 }
 
+/// SSE between `source` and the intra prediction of one transform block
+/// from `recon`'s current edges (mode decision; writes nothing).
+pub(crate) fn intra_prediction_sse(
+    recon: &Picture,
+    source: &Picture,
+    block: &TxBlock,
+    mode: IntraMode,
+    top: bool,
+    left: bool,
+) -> u64 {
+    let side = block.tx.side();
+    let mut prediction = [0u8; 32 * 32];
+    let edges = Edges {
+        top: top || block.offset_y > 0,
+        left: left || block.offset_x > 0,
+    };
+    intra_pred::predict(
+        &recon.plane(block.plane).view(),
+        block.x,
+        block.y,
+        side,
+        mode,
+        edges,
+        &mut prediction,
+    );
+    let src = source.plane(block.plane).view();
+    prediction[..side * side]
+        .chunks_exact(side)
+        .enumerate()
+        .map(|(dy, row)| {
+            src.row(block.y + dy)[block.x..block.x + side]
+                .iter()
+                .zip(row)
+                .map(|(&s, &p)| u64::from(s.abs_diff(p)).pow(2))
+                .sum::<u64>()
+        })
+        .sum()
+}
+
 /// Inter prediction of every plane of a block into `recon`.
 pub(crate) fn predict_inter(
     recon: &mut Picture,

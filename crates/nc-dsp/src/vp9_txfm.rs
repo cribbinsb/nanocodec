@@ -1,14 +1,16 @@
-//! VP9 scalar 8/16/32-point DCT adapters over the existing AV1 butterfly graphs.
-//!
-//! Only cosine precision, pass scaling and inverse wrapping differ here.
+//! VP9 scalar 8/16/32-point transforms: the DCT on the existing AV1
+//! butterfly graphs (only cosine precision, pass scaling and inverse
+//! wrapping differ), and the 8/16-point ADST generated from libvpx (`adst`).
 //! Checked against libvpx v1.16.0 forward/inverse C (BSD-3-Clause) by nc-vp9's
 //! independent golden vectors. AV1 retains its clamp policy and SIMD dispatch.
 use crate::txfm::{dct, inverse_lanes::InverseLanes};
 
+mod adst;
+
 /// VP9 `cospi_k_64` (`vpx_dsp/txfm_common.h`), the 14-bit cosines of
 /// k*pi/64. The shared graphs index cos(j*pi/128), hence doubled indices;
 /// the 8/16/32-point graphs read only even indices.
-const VP9_COSPI_64: [i32; 32] = [
+pub(crate) const VP9_COSPI_64: [i32; 32] = [
     16384, 16364, 16305, 16207, 16069, 15893, 15679, 15426, 15137, 14811, 14449, 14053, 13623,
     13160, 12665, 12140, 11585, 11003, 10394, 9760, 9102, 8423, 7723, 7005, 6270, 5520, 4756, 3981,
     3196, 2404, 1606, 804,
@@ -51,57 +53,135 @@ impl InverseLanes for Wrapped {
     }
 }
 
-/// Forward graph of one size: columns then rows, `pre` multiplies the input
-/// for precision and `post` maps the output to VP9's coefficient scale.
-macro_rules! forward_dct {
-    ($name:ident, $graph:path, $n:literal, $pre:literal, $post:expr) => {
-        fn $name(input: &[i16], output: &mut [i32]) {
-            const N: usize = $n;
-            let mut columns = [0; N * N];
-            for x in 0..N {
-                let line: [i32; N] = std::array::from_fn(|y| i32::from(input[y * N + x]) * $pre);
-                let mut transformed = [0; N];
-                $graph(&line, &mut transformed, &COSINE, COS_BIT);
-                for y in 0..N {
-                    columns[y * N + x] = transformed[y];
-                }
-            }
-            for y in 0..N {
-                let line: [i32; N] = std::array::from_fn(|x| columns[y * N + x]);
-                let mut transformed = [0; N];
-                $graph(&line, &mut transformed, &COSINE, COS_BIT);
-                for x in 0..N {
-                    output[y * N + x] = $post(transformed[x]);
-                }
-            }
-        }
-    };
+/// The 1-D transform of one pass of a VP9 hybrid transform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vp9Pass {
+    /// The DCT.
+    Dct,
+    /// The ADST (8- and 16-point; the 4-point ADST lives in nc-vp9).
+    Adst,
 }
 
-/// Inverse graph of one size: rows then columns with VP9's 16-bit stage
-/// wrap, then the normative final rounding shift.
-macro_rules! inverse_dct {
-    ($name:ident, $graph:path, $n:literal, $shift:literal) => {
-        fn $name(input: &[i32], output: &mut [i32]) {
-            const N: usize = $n;
-            let mut rows = [Wrapped(0); N * N];
-            for y in 0..N {
-                let line: [Wrapped; N] =
-                    std::array::from_fn(|x| Wrapped(i32::from(input[y * N + x] as i16)));
-                let mut transformed = [Wrapped(0); N];
-                $graph(&line, &mut transformed, &COSINE, COS_BIT);
-                rows[y * N..(y + 1) * N].copy_from_slice(&transformed);
-            }
-            for x in 0..N {
-                let line: [Wrapped; N] = std::array::from_fn(|y| rows[y * N + x]);
-                let mut transformed = [Wrapped(0); N];
-                $graph(&line, &mut transformed, &COSINE, COS_BIT);
-                for y in 0..N {
-                    output[y * N + x] = (transformed[y].0 + (1 << ($shift - 1))) >> $shift;
-                }
-            }
+/// One 1-D forward pass of `N` points (full precision).
+fn forward_line<const N: usize>(pass: Vp9Pass, line: &[i32; N]) -> [i32; N] {
+    let mut out = [0; N];
+    match (pass, N) {
+        (Vp9Pass::Dct, 8) => dct::fdct8(
+            line.first_chunk().unwrap(),
+            out.first_chunk_mut().unwrap(),
+            &COSINE,
+            COS_BIT,
+        ),
+        (Vp9Pass::Dct, 16) => dct::fdct16(
+            line.first_chunk().unwrap(),
+            out.first_chunk_mut().unwrap(),
+            &COSINE,
+            COS_BIT,
+        ),
+        (Vp9Pass::Dct, 32) => dct::fdct32(
+            line.first_chunk().unwrap(),
+            out.first_chunk_mut().unwrap(),
+            &COSINE,
+            COS_BIT,
+        ),
+        (Vp9Pass::Adst, 8) => {
+            adst::fadst8(line.first_chunk().unwrap(), out.first_chunk_mut().unwrap());
         }
-    };
+        (Vp9Pass::Adst, 16) => {
+            adst::fadst16(line.first_chunk().unwrap(), out.first_chunk_mut().unwrap());
+        }
+        _ => unreachable!("VP9 has no {N}-point {pass:?} here"),
+    }
+    out
+}
+
+/// One 1-D inverse pass of `N` points with VP9's 16-bit stage wrap.
+fn inverse_line<const N: usize>(pass: Vp9Pass, line: &[i32; N]) -> [i32; N] {
+    let mut out = [0; N];
+    match pass {
+        Vp9Pass::Dct => {
+            let wrapped: [Wrapped; N] = std::array::from_fn(|i| Wrapped(line[i]));
+            let mut result = [Wrapped(0); N];
+            match N {
+                8 => dct::idct8(
+                    wrapped.first_chunk().unwrap(),
+                    result.first_chunk_mut().unwrap(),
+                    &COSINE,
+                    COS_BIT,
+                ),
+                16 => dct::idct16(
+                    wrapped.first_chunk().unwrap(),
+                    result.first_chunk_mut().unwrap(),
+                    &COSINE,
+                    COS_BIT,
+                ),
+                32 => dct::idct32(
+                    wrapped.first_chunk().unwrap(),
+                    result.first_chunk_mut().unwrap(),
+                    &COSINE,
+                    COS_BIT,
+                ),
+                _ => unreachable!("VP9 has no {N}-point DCT here"),
+            }
+            out = std::array::from_fn(|i| result[i].0);
+        }
+        Vp9Pass::Adst => match N {
+            8 => adst::iadst8(line.first_chunk().unwrap(), out.first_chunk_mut().unwrap()),
+            16 => adst::iadst16(line.first_chunk().unwrap(), out.first_chunk_mut().unwrap()),
+            _ => unreachable!("VP9 has no {N}-point ADST"),
+        },
+    }
+    out
+}
+
+/// Forward transform: columns of the input times `PRE`, then rows; `post`
+/// maps the result to VP9's coefficient scale.
+fn forward<const N: usize>(
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i16],
+    output: &mut [i32],
+    post: impl Fn(i32) -> i32,
+) {
+    /// Input gain for precision; every pass gains sqrt(N/2).
+    const PRE: i32 = 4;
+    let mut temp = [[0i32; N]; N];
+    for x in 0..N {
+        let line: [i32; N] = std::array::from_fn(|y| i32::from(input[y * N + x]) * PRE);
+        let transformed = forward_line(columns, &line);
+        for y in 0..N {
+            temp[y][x] = transformed[y];
+        }
+    }
+    for (y, row) in temp.iter().enumerate() {
+        let transformed = forward_line(rows, row);
+        for x in 0..N {
+            output[y * N + x] = post(transformed[x]);
+        }
+    }
+}
+
+/// Inverse transform: rows (inputs wrapped to 16 bits) then columns, then
+/// the normative rounding shift.
+fn inverse<const N: usize>(
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    output: &mut [i32],
+    shift: u32,
+) {
+    let mut temp = [[0i32; N]; N];
+    for (y, row) in temp.iter_mut().enumerate() {
+        let line: [i32; N] = std::array::from_fn(|x| i32::from(input[y * N + x] as i16));
+        *row = inverse_line(rows, &line);
+    }
+    for x in 0..N {
+        let line: [i32; N] = std::array::from_fn(|y| temp[y][x]);
+        let transformed = inverse_line(columns, &line);
+        for y in 0..N {
+            output[y * N + x] = (transformed[y] + (1 << (shift - 1))) >> shift;
+        }
+    }
 }
 
 /// Divide by `d`, rounding half away from zero (encoder-side scaling only).
@@ -113,60 +193,72 @@ const fn divide_round(value: i32, d: i32) -> i32 {
     }
 }
 
-// The graphs gain sqrt(N/2) per pass. VP9 coefficients are 8x the orthonormal
-// DCT up to 16x16 and 4x for 32x32 (whose dequantizer halves).
-// VP9 truncates the final 8x8 divide toward zero, not arithmetic shift.
-forward_dct!(forward8, dct::fdct8, 8, 4, |v: i32| v / 2);
-forward_dct!(forward16, dct::fdct16, 16, 4, |v: i32| divide_round(v, 4));
-forward_dct!(forward32, dct::fdct32, 32, 4, |v: i32| divide_round(v, 16));
-inverse_dct!(inverse8, dct::idct8, 8, 5);
-inverse_dct!(inverse16, dct::idct16, 16, 6);
-inverse_dct!(inverse32, dct::idct32, 32, 6);
-
-/// VP9 forward DCT of an `N`x`N` raster residual, `N = 1 << log2` in 8..=32,
-/// returning raster coefficients at VP9's scale. Encoder-side only: any
-/// accurate DCT at this scale is a valid encoder choice.
+/// VP9 forward transform of an `N`x`N` raster residual (`N = 1 << log2` in
+/// 8..=32; 32 is DCT only), returning raster coefficients at VP9's scale:
+/// 8x the orthonormal transform up to 16x16, 4x for 32x32. Encoder-side
+/// only: any accurate transform at this scale is a valid encoder choice.
 ///
 /// # Panics
 ///
-/// If `log2` is outside 3..=5 or a slice is shorter than `N * N`.
-pub fn vp9_forward_dct(log2: u8, input: &[i16], output: &mut [i32]) {
+/// If `log2` is outside 3..=5, a 32-point ADST is asked for, or a slice is
+/// shorter than `N * N`.
+pub fn vp9_forward_transform(
+    log2: u8,
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i16],
+    output: &mut [i32],
+) {
     match log2 {
-        3 => forward8(input, output),
-        4 => forward16(input, output),
-        5 => forward32(input, output),
-        _ => panic!("VP9 DCT size 1 << {log2} outside 8..=32"),
+        // VP9 truncates the final 8x8 divide toward zero, not arithmetic shift.
+        3 => forward::<8>(columns, rows, input, output, |v| v / 2),
+        4 => forward::<16>(columns, rows, input, output, |v| divide_round(v, 4)),
+        5 => forward::<32>(columns, rows, input, output, |v| divide_round(v, 16)),
+        _ => panic!("VP9 transform size 1 << {log2} outside 8..=32"),
     }
 }
 
-/// VP9 inverse DCT of `N`x`N` dequantized raster coefficients (`N = 1 << log2`
-/// in 8..=32), returning residuals before addition and clipping, with VP9's
-/// normative arithmetic (`vpx_idctNxN_*_add_c`).
+/// VP9 inverse transform of `N`x`N` dequantized raster coefficients
+/// (`N = 1 << log2` in 8..=32), returning residuals before addition and
+/// clipping, with VP9's normative arithmetic (`vp9_ihtNxN_add_c`,
+/// `vpx_idct32x32_1024_add_c`).
 ///
 /// # Panics
 ///
-/// If `log2` is outside 3..=5 or a slice is shorter than `N * N`.
-pub fn vp9_inverse_dct(log2: u8, input: &[i32], output: &mut [i32]) {
+/// As [`vp9_forward_transform`].
+pub fn vp9_inverse_transform(
+    log2: u8,
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    output: &mut [i32],
+) {
     match log2 {
-        3 => inverse8(input, output),
-        4 => inverse16(input, output),
-        5 => inverse32(input, output),
-        _ => panic!("VP9 DCT size 1 << {log2} outside 8..=32"),
+        3 => inverse::<8>(columns, rows, input, output, 5),
+        4 => inverse::<16>(columns, rows, input, output, 6),
+        5 => inverse::<32>(columns, rows, input, output, 6),
+        _ => panic!("VP9 transform size 1 << {log2} outside 8..=32"),
     }
 }
 
-/// VP9 8×8 forward DCT (see [`vp9_forward_dct`]).
+/// VP9 8×8 forward DCT (see [`vp9_forward_transform`]).
 #[must_use]
 pub fn vp9_forward_dct8(input: &[i16; 64]) -> [i32; 64] {
     let mut output = [0; 64];
-    forward8(input, &mut output);
+    vp9_forward_transform(3, Vp9Pass::Dct, Vp9Pass::Dct, input, &mut output);
     output
 }
 
-/// VP9 8×8 inverse DCT of 16-bit coefficients (see [`vp9_inverse_dct`]).
+/// VP9 8×8 inverse DCT of 16-bit coefficients (see [`vp9_inverse_transform`]).
 #[must_use]
 pub fn vp9_inverse_dct8(input: &[i16; 64]) -> [i32; 64] {
     let mut output = [0; 64];
-    inverse8(&input.map(i32::from), &mut output);
+    vp9_inverse_transform(
+        3,
+        Vp9Pass::Dct,
+        Vp9Pass::Dct,
+        &input.map(i32::from),
+        &mut output,
+    );
     output
 }

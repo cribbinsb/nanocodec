@@ -8,6 +8,7 @@
 //! - per frame: the loop-filter level (sometimes zero);
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
 //!   zero difference), whichever denote the engine's vector;
+//! - intra blocks: any coded luma and chroma mode (DC, V, H, TM);
 //! - every block: its residual dropped (`skip`) by chance.
 //!
 //! Real encodes never construct [`RandomSyntax`].
@@ -16,7 +17,7 @@ use nc_encoder::DebugRng;
 
 use crate::loopfilter::MAX_LEVEL;
 use crate::mvref::MvRefs;
-use crate::types::{InterMode, Mv};
+use crate::types::{InterMode, IntraMode, Mv};
 
 /// Chance (in 1/256) of a frame's filter level being zero.
 const ZERO_LEVEL_CHANCE: u64 = 64;
@@ -56,6 +57,15 @@ impl RandomSyntax {
             }
         }
         modes[self.rng.below(modes.len() as u64) as usize]
+    }
+
+    /// Any of `modes` for luma and for chroma.
+    pub(crate) fn intra_modes(&mut self, modes: &[IntraMode]) -> (IntraMode, IntraMode) {
+        let len = modes.len() as u64;
+        (
+            modes[self.rng.below(len) as usize],
+            modes[self.rng.below(len) as usize],
+        )
     }
 
     /// Whether to drop the block's whole residual.

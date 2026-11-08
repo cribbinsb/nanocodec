@@ -33,6 +33,10 @@ use crate::types::{
 };
 use crate::{loopfilter, motion};
 
+/// Intra modes the encoder chooses from (the directional ones need
+/// above-right edges and are not coded).
+const CODED_INTRA_MODES: [IntraMode; 4] =
+    [IntraMode::Dc, IntraMode::V, IntraMode::H, IntraMode::Tm];
 /// Lowest and highest `base_q_idx`.
 const QINDEX_MAX: u32 = 255;
 /// VP9 vectors are in 1/8 samples, the engine's in 1/4.
@@ -417,19 +421,22 @@ impl CodecBackend for Vp9Backend {
                 Some((mode, mv, refs))
             }
         };
-        let intra_mode = inter.is_none().then_some(IntraMode::Dc);
+        let intra_modes = inter.is_none().then(|| match &mut self.random {
+            Some(random) => random.intra_modes(&CODED_INTRA_MODES),
+            None => self.choose_intra_modes(block, tx, source, recon),
+        });
         let drop_residual = self
             .random
             .as_mut()
             .is_some_and(RandomSyntax::drop_residual);
-        self.code_residuals(block, tx, intra_mode, drop_residual, source, recon);
+        self.code_residuals(block, tx, intra_modes, drop_residual, source, recon);
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
 
         let info = ModeInfo {
             size_log2: block.log2_size,
             inter: inter.map(|(mode, mv, _)| (mode, mv)),
-            y_mode: IntraMode::Dc,
-            uv_mode: IntraMode::Dc,
+            y_mode: intra_modes.map_or(IntraMode::Dc, |(y, _)| y),
+            uv_mode: intra_modes.map_or(IntraMode::Dc, |(_, uv)| uv),
             skip,
             tx_size: tx,
         };
@@ -567,6 +574,55 @@ impl Vp9Backend {
         );
     }
 
+    /// Luma and chroma modes of an intra block: of DC, V, H and TM, the one
+    /// whose prediction of the plane's first transform block has the least
+    /// SSE plus lambda-weighted mode bits (chroma conditioned on luma).
+    fn choose_intra_modes(
+        &self,
+        block: &Block,
+        tx: TxSize,
+        source: &Picture,
+        recon: &Picture,
+    ) -> (IntraMode, IntraMode) {
+        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        let lambda = self.lambda();
+        let pick = |plane: PlaneIndex, plane_tx: TxSize, probs: &[u8; 9]| {
+            let first = recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx)
+                .next()
+                .expect("a block has transform blocks");
+            CODED_INTRA_MODES
+                .into_iter()
+                .map(|mode| {
+                    let sse =
+                        recon::intra_prediction_sse(recon, source, &first, mode, row > 0, col > 0);
+                    let bits = tree::cost(tree::INTRA_MODE, probs, mode as usize);
+                    (sse as f32 + lambda * bits, mode)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map_or(IntraMode::Dc, |(_, mode)| mode)
+        };
+        let (y_probs, uv_probs) = if self.header.key {
+            let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
+            (
+                tables::KF_Y_MODE[above as usize][left as usize],
+                tables::KF_UV_MODE,
+            )
+        } else {
+            (
+                self.context.y_mode[size_group(block.log2_size)],
+                self.context.uv_mode,
+            )
+        };
+        let uv_tx = if self.lossless {
+            tx
+        } else {
+            uv_tx_size(block.log2_size, tx)
+        };
+        let y = pick(PlaneIndex::Y, tx, &y_probs);
+        let uv = pick(PlaneIndex::U, uv_tx, &uv_probs[y as usize]);
+        (y, uv)
+    }
+
     /// Transform, quantize and reconstruct every transform block of the
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
@@ -575,7 +631,7 @@ impl Vp9Backend {
         &mut self,
         block: &Block,
         tx: TxSize,
-        intra: Option<IntraMode>,
+        intra: Option<(IntraMode, IntraMode)>,
         drop_residual: bool,
         source: &Picture,
         recon: &mut Picture,
@@ -596,10 +652,11 @@ impl Vp9Backend {
                 uv_tx_size(block.log2_size, tx)
             };
             for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
-                if let Some(mode) = intra {
+                let mode = intra.map(|(y, uv)| if plane == PlaneIndex::Y { y } else { uv });
+                if let Some(mode) = mode {
                     recon::predict_intra(recon, &tx_block, mode, top, left);
                 }
-                let ty = recon::tx_type(plane, intra, plane_tx, self.lossless);
+                let ty = recon::tx_type(plane, mode, plane_tx, self.lossless);
                 let area = plane_tx.area();
                 let side = plane_tx.side();
                 let mut residual = [0i16; MAX_TX_AREA];

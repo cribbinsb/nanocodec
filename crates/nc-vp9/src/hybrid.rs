@@ -92,10 +92,10 @@ fn inverse_adst(input: [i32; 4]) -> [i32; 4] {
 }
 
 impl Transform {
-    fn columns_adst(self) -> bool {
+    pub(crate) fn columns_adst(self) -> bool {
         matches!(self, Self::AdstDct | Self::AdstAdst)
     }
-    fn rows_adst(self) -> bool {
+    pub(crate) fn rows_adst(self) -> bool {
         matches!(self, Self::DctAdst | Self::AdstAdst)
     }
 }

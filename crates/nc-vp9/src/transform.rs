@@ -99,6 +99,19 @@ impl Rounding {
     }
 }
 
+/// The column and row passes of an 8x8 or larger transform (32x32 is DCT
+/// only: `get_tx_type` never gives it an ADST).
+fn passes(ty: TxType) -> (nc_dsp::Vp9Pass, nc_dsp::Vp9Pass) {
+    let pass = |adst: bool| {
+        if adst {
+            nc_dsp::Vp9Pass::Adst
+        } else {
+            nc_dsp::Vp9Pass::Dct
+        }
+    };
+    (pass(ty.columns_adst()), pass(ty.rows_adst()))
+}
+
 /// Forward transform of a raster residual (`tx.area()` samples).
 pub(crate) fn forward(tx: TxSize, ty: TxType, lossless: bool, residual: &[i16], out: &mut [i32]) {
     let area = tx.area();
@@ -112,9 +125,14 @@ pub(crate) fn forward(tx: TxSize, ty: TxType, lossless: bool, residual: &[i16], 
         out[..16].copy_from_slice(&coefficients);
         return;
     }
-    // Larger ADST transforms come with the directional intra modes.
-    debug_assert_eq!(ty, TxType::DctDct, "only 4x4 ADST is implemented");
-    nc_dsp::vp9_forward_dct(tx.log2(), &residual[..area], &mut out[..area]);
+    let (columns, rows) = passes(ty);
+    nc_dsp::vp9_forward_transform(
+        tx.log2(),
+        columns,
+        rows,
+        &residual[..area],
+        &mut out[..area],
+    );
 }
 
 /// Quantize raster coefficients into `levels`; returns whether any is
@@ -179,8 +197,14 @@ pub(crate) fn inverse(
         residual[..16].copy_from_slice(&hybrid::inverse(&input, ty));
         return;
     }
-    debug_assert_eq!(ty, TxType::DctDct, "only 4x4 ADST is implemented");
-    nc_dsp::vp9_inverse_dct(tx.log2(), &dequantized[..area], &mut residual[..area]);
+    let (columns, rows) = passes(ty);
+    nc_dsp::vp9_inverse_transform(
+        tx.log2(),
+        columns,
+        rows,
+        &dequantized[..area],
+        &mut residual[..area],
+    );
 }
 
 #[cfg(test)]
