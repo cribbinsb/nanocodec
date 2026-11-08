@@ -955,7 +955,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &mut self.backend,
                 random,
                 node,
-                &mut self.mv_candidates,
+                self.decision_scratch.candidates_mut(),
                 refresh,
             );
             self.window = window;

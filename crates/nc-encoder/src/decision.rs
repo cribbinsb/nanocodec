@@ -88,6 +88,13 @@ pub(crate) struct DecisionScratch {
     prediction: RefCell<Vec<u8>>,
 }
 
+impl DecisionScratch {
+    /// The candidate list alone, for decisions that make no measurements.
+    pub(crate) fn candidates_mut(&mut self) -> &mut Vec<Mv> {
+        &mut self.candidates
+    }
+}
+
 /// Choose the mode of an inter-frame block: rank the zero vector, the
 /// vectors the codec signals cheaply and the whole-sample motion search
 /// result by residual variance + λ · bits, refine only the winner to
