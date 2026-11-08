@@ -392,6 +392,9 @@ nc_encoder::param_group! {
 
 impl CodecBackend for HevcBackend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
+    /// `begin_frame` derives the picture from its plan; the collocated
+    /// motion and the slots' POCs are committed in `commit_frame`.
+    const RECODE: bool = true;
 
     /// Shared decision values for HEVC:
     /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra
@@ -661,12 +664,6 @@ impl CodecBackend for HevcBackend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
-        // The previous picture's motion becomes the collocated motion of
-        // the slots it refreshed; the grid is then reused for this picture.
-        let previous = self.references;
-        let previous_distance = previous.reference.distance as i32;
-        self.motion
-            .save(&mut self.grid, previous_distance, previous.refresh);
         self.references = plan.references;
         self.frame_index = plan.index;
         self.cached_luma = None;
@@ -843,11 +840,6 @@ impl CodecBackend for HevcBackend {
                 }
             }
         };
-        for (slot, poc) in self.slot_poc.iter_mut().enumerate() {
-            if self.references.refresh.contains(slot) {
-                *poc = self.poc;
-            }
-        }
         let temporal_id = self.references.position.layer;
         let mut rbsp = header.into_bytes();
         rbsp.extend_from_slice(&data.into_bytes());
@@ -860,6 +852,19 @@ impl CodecBackend for HevcBackend {
         }
         nal::write_nal_unit(&nal_header(nal_type, temporal_id), &rbsp, &mut unit);
         unit
+    }
+
+    fn commit_frame(&mut self) {
+        // The picture's motion becomes the collocated motion of the slots
+        // it refreshed (the grid is reset for the next picture).
+        let distance = self.references.reference.distance as i32;
+        self.motion
+            .save(&mut self.grid, distance, self.references.refresh);
+        for (slot, poc) in self.slot_poc.iter_mut().enumerate() {
+            if self.references.refresh.contains(slot) {
+                *poc = self.poc;
+            }
+        }
     }
 }
 

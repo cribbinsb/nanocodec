@@ -966,6 +966,83 @@ mod tests {
         picture
     }
 
+    /// Packets and reconstructions of `frames` moving frames, under rate
+    /// control at `bitrate` (bits/s, 200 ms buffer) if given, with a
+    /// requested key at frame 9.
+    fn coded_sequence(
+        settings: EncoderConfig,
+        bitrate: Option<u64>,
+        frames: usize,
+    ) -> (
+        Vec<Vec<u8>>,
+        Vec<Picture>,
+        Option<nc_encoder::RateControlStats>,
+    ) {
+        let (width, height) = (settings.width, settings.height);
+        let mut encoder = Encoder::<HevcBackend>::new(settings).unwrap();
+        if let Some(bps) = bitrate {
+            let mut rate = nc_encoder::RateControlConfig::new(bps);
+            rate.buffer_ms = 200;
+            encoder.set_rate_control(rate).unwrap();
+        }
+        let (mut packets, mut recons) = (Vec::new(), Vec::new());
+        for frame in 0..frames {
+            if frame == 9 {
+                encoder.request_keyframe();
+            }
+            packets.push(encoder.encode(&moving(width, height, frame)).data);
+            recons.push(encoder.reconstruction().clone());
+        }
+        (packets, recons, encoder.rate_control_stats())
+    }
+
+    /// The recode contract (`CodecBackend::RECODE`): coding every frame
+    /// twice (`debug.recode_identity`) leaves the stream and the
+    /// reconstruction unchanged, across keys, a requested key, layers, the
+    /// long-term reference and rate control.
+    #[test]
+    fn recoding_every_frame_changes_nothing() {
+        let cases: [(u8, f32, Option<u64>); 4] = [
+            (1, 0., None),
+            (3, 0., None),
+            (1, 4., Some(150_000)),
+            (2, 0., Some(150_000)),
+        ];
+        for (layers, ltr_interval, bitrate) in cases {
+            let coded = |identity: f32| {
+                let mut settings = super::browser_tests::config(64, 64, 30, false);
+                settings.params.set("debug.recode_identity", identity);
+                settings.params.set("ltr.interval", ltr_interval);
+                settings.intra_period = 7;
+                settings.temporal_layers = layers;
+                coded_sequence(settings, bitrate, 16)
+            };
+            let (once, once_recon, _) = coded(0.);
+            let (twice, twice_recon, _) = coded(1.);
+            assert_eq!(
+                once, twice,
+                "layers {layers} ltr {ltr_interval} rate {bitrate:?}"
+            );
+            for (a, b) in once_recon.iter().zip(&twice_recon) {
+                compare(a, b);
+            }
+        }
+    }
+
+    /// `rate.recode_overflow`: frames that would overflow a small buffer
+    /// are coded again, coarser, and still decode to the reconstruction.
+    #[test]
+    fn overflowing_frames_are_recoded_and_decode_exactly() {
+        let mut settings = super::browser_tests::config(64, 64, 30, false);
+        settings.params.set("rate.recode_overflow", 1.);
+        let (packets, recons, stats) = coded_sequence(settings, Some(20_000), 16);
+        assert!(stats.unwrap().recoded_frames > 0);
+        let mut decoder = Decoder::new();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            compare(&decoder.decode(packet).unwrap(), recon);
+        }
+    }
+
     #[test]
     fn layered_streams_and_their_sub_layers_decode_exactly() {
         for layers in [2u8, 3] {
