@@ -55,6 +55,9 @@ const COEFF_MIN: i32 = -32768;
 const COEFF_MAX: i32 = 32767;
 /// Largest residual magnitude: the difference of two 8-bit samples.
 const RESIDUAL_LIMIT: i32 = 255;
+/// Levels per chunk of the sparse quantization and dequantization passes
+/// (the 4×4 coded area: every coded area is whole chunks).
+const LEVEL_CHUNK: usize = 16;
 /// Scratch capacities, one per transform area (4×4 to 64×64).
 const SCRATCH_CLASSES: [usize; 5] = [16, 64, 256, 1024, 4096];
 const WHT_AREA: usize = 16;
@@ -228,13 +231,23 @@ pub fn quantize(
     levels[0] = LevelQuantizer::new(size, qindex, rounding.dc_q7).level(coefficients[0]);
     let quantizer = LevelQuantizer::new(size, qindex, rounding.ac_q7);
     let (ac, ac_levels) = (&coefficients[1..area], &mut levels[1..area]);
-    // One vectorized pass settles the common all-zero AC.
-    let largest = ac.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
-    if largest < quantizer.zero_below {
-        ac_levels.fill(0);
-        return;
+    // AC chunks below the zero bound (most of a low-rate transform) are
+    // settled by one vectorized comparison each.
+    let (chunks, tail) = ac.as_chunks::<LEVEL_CHUNK>();
+    let (level_chunks, level_tail) = ac_levels.as_chunks_mut::<LEVEL_CHUNK>();
+    for (levels, values) in level_chunks.iter_mut().zip(chunks) {
+        let nonzero = values.iter().fold(false, |any, c| {
+            any | (c.unsigned_abs() >= quantizer.zero_below)
+        });
+        if nonzero {
+            for (level, &value) in levels.iter_mut().zip(values) {
+                *level = quantizer.level(value);
+            }
+        } else {
+            levels.fill(0);
+        }
     }
-    for (level, &value) in ac_levels.iter_mut().zip(ac) {
+    for (level, &value) in level_tail.iter_mut().zip(tail) {
         *level = quantizer.level(value);
     }
 }
@@ -346,12 +359,24 @@ pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> 
     }
     let step = quantizer_step_q3(qindex).unsigned_abs();
     let shift = dequant_shift(size);
-    for (coefficient, &value) in out[..area].iter_mut().zip(levels) {
-        // Only the low 24 bits of the product survive the mask, so a
-        // wrapping 32-bit product is exact (and vectorizes, unlike 64 bits).
-        let product = value.unsigned_abs().wrapping_mul(step) & DEQUANT_MASK;
-        let magnitude = (((product + 4) >> QUANT_BITS) >> shift) as i32;
-        *coefficient = (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX);
+    // Sparse levels: all-zero chunks dequantize to zero without arithmetic.
+    for (coefficients, levels) in out[..area]
+        .as_chunks_mut::<LEVEL_CHUNK>()
+        .0
+        .iter_mut()
+        .zip(levels.as_chunks::<LEVEL_CHUNK>().0)
+    {
+        if levels.iter().fold(0, |bits, &c| bits | c) == 0 {
+            coefficients.fill(0);
+            continue;
+        }
+        for (coefficient, &value) in coefficients.iter_mut().zip(levels) {
+            // Only the low 24 bits of the product survive the mask, so a
+            // wrapping 32-bit product is exact (and vectorizes, unlike 64 bits).
+            let product = value.unsigned_abs().wrapping_mul(step) & DEQUANT_MASK;
+            let magnitude = (((product + 4) >> QUANT_BITS) >> shift) as i32;
+            *coefficient = (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX);
+        }
     }
     Ok(())
 }
