@@ -1190,11 +1190,7 @@ impl Av1Backend {
         };
         let quantizer = steps.quantizer(tx, self.rounding_q7);
         let nonzero = self.dsp.av1_quantize(levels, &quantizer);
-        let eob = if nonzero == 0 {
-            0
-        } else {
-            end_of_block(tx, levels)
-        };
+        let eob = quantized_eob(tx, levels, nonzero);
         let plane_type = if plane == PlaneIndex::Y {
             PlaneType::Luma
         } else {
@@ -1205,12 +1201,16 @@ impl Av1Backend {
             .cdfs
             .coeff
             .cost(tx, plane_type, false, intra_mode, ctx, levels, eob);
+        // A DC-only block needs only its first coefficient: the others
+        // dequantise to zero and add nothing to the gain.
+        let dequant_area = if eob == 1 { 1 } else { coded_area };
         let gain = if eob == 0 {
             0.0
         } else {
-            let dequant = &mut scratch.dequant[..coded_area];
-            self.dsp.av1_dequantize(levels, &quantizer, dequant);
-            crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
+            let dequant = &mut scratch.dequant[..dequant_area];
+            self.dsp
+                .av1_dequantize(&levels[..dequant_area], &quantizer, dequant);
+            crate::transform::coefficient_gain(&self.dsp, tx, &original[..dequant_area], dequant)
         };
         (sse as f64 - gain).max(0.0) as f32 + self.lambda() * bits
     }
@@ -1519,24 +1519,7 @@ impl Av1Backend {
         if nonzero == 0 {
             return uncoded;
         }
-        let mut eob = if nonzero == 1 && levels[0] != 0 {
-            1
-        } else if nonzero <= SPARSE_EOB_MAX_NONZERO {
-            // Sparse AC blocks usually end near the start of the scan. The
-            // quantizer's exact count tells us when every nonzero was found;
-            // dense blocks retain the reverse scan's cheap high-EOB exit.
-            let mut remaining = nonzero;
-            coefficient_scan(tx)
-                .iter()
-                .position(|&pos| {
-                    remaining -= u32::from(levels[usize::from(pos)] != 0);
-                    remaining == 0
-                })
-                .expect("quantizer count matches the coefficient levels")
-                + 1
-        } else {
-            end_of_block(tx, levels)
-        };
+        let mut eob = quantized_eob(tx, levels, nonzero);
         if inter && eob > 0 {
             eob = mds3::shave_trailing_ones(
                 coefficient_scan(tx),
@@ -1934,6 +1917,30 @@ enum PartitionSymbol {
     Binary([u16; 2]),
     /// Nothing coded: the split is implied by the frame edge.
     Implied,
+}
+
+/// End of block of freshly quantised `levels` holding `nonzero` nonzero
+/// values. Sparse AC blocks usually end near the start of the scan: the
+/// quantizer's exact count tells us when every nonzero was found; dense
+/// blocks keep the reverse scan's cheap high-EOB exit.
+fn quantized_eob(tx: TxSize, levels: &[i32], nonzero: u32) -> usize {
+    if nonzero == 0 {
+        0
+    } else if nonzero == 1 && levels[0] != 0 {
+        1
+    } else if nonzero <= SPARSE_EOB_MAX_NONZERO {
+        let mut remaining = nonzero;
+        coefficient_scan(tx)
+            .iter()
+            .position(|&pos| {
+                remaining -= u32::from(levels[usize::from(pos)] != 0);
+                remaining == 0
+            })
+            .expect("quantizer count matches the coefficient levels")
+            + 1
+    } else {
+        end_of_block(tx, levels)
+    }
 }
 
 /// The `base_q_idx` whose AC quantiser step is closest to, without going
