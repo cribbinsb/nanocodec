@@ -93,8 +93,10 @@ pub struct Encoder<B: CodecBackend> {
     references: Option<ReferencePool>,
     /// The reference/GOP manager.
     structure: TemporalStructure,
-    /// Per-layer quantizer offsets of a layered structure.
+    /// Per-layer quantizer offsets of a layered structure: fixed QP.
     ladder: LayerLadder,
+    /// The same for rate control (`layers.cbr_*`).
+    rate_control_ladder: LayerLadder,
     /// Present only when the coded size exceeds the visible size: the source
     /// padded to the coded size, and the visible part of the reconstruction.
     padding: Option<Padding>,
@@ -206,10 +208,9 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             None
         };
-        let ladder = LayerLadder::new(
-            LayerParams::from_overrides(&config.params),
-            config.temporal_layers,
-        );
+        let layer_params = LayerParams::from_overrides(&config.params);
+        let ladder = layer_params.fixed_ladder(config.temporal_layers);
+        let rate_control_ladder = layer_params.rate_control_ladder(config.temporal_layers);
         let timeline = Timeline::new(config.frame_rate);
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         let encoder = Self {
@@ -220,6 +221,7 @@ impl<B: CodecBackend> Encoder<B> {
             references: Some(references),
             structure,
             ladder,
+            rate_control_ladder,
             padding,
             analyzer,
             input,
@@ -295,7 +297,7 @@ impl<B: CodecBackend> Encoder<B> {
                 steps,
                 self.config.width * self.config.height,
                 &RateParams::from_overrides(&self.config.params),
-                self.ladder,
+                self.rate_control_ladder,
             )?);
         }
         self.backend.set_rate_control_enabled(true);

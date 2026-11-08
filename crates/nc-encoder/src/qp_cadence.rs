@@ -17,7 +17,7 @@
 //! positions are leaf frames and the rest are middle frames.
 
 use crate::layer::LayerPosition;
-use crate::params::{LayerParams, RateParams};
+use crate::params::RateParams;
 use crate::structure::MAX_TEMPORAL_LAYERS;
 
 /// QP units per octave of quantizer step (H.264 §8.5.12.1: step doubles every 6 QP).
@@ -138,11 +138,13 @@ pub(crate) struct LayerLadder {
 }
 
 impl LayerLadder {
-    pub fn new(params: LayerParams, layers: u8) -> Self {
+    /// The ladder of T0 and T1 step ratios `base` and `middle` (to the top
+    /// layer's step) for a structure of `layers` layers.
+    pub fn new((base, middle): (f32, f32), layers: u8) -> Self {
         let ratios = match layers {
             1 => [1.0, 1.0, 1.0],
-            2 => [params.base_step_ratio, 1.0, 1.0],
-            _ => [params.base_step_ratio, params.middle_step_ratio, 1.0],
+            2 => [base, 1.0, 1.0],
+            _ => [base, middle, 1.0],
         };
         Self {
             offsets: ratios
@@ -223,7 +225,7 @@ mod tests {
 
     #[test]
     fn svt_layer_ladder_in_qp_units() {
-        let three = LayerLadder::new(LayerParams::default(), 3);
+        let three = LayerLadder::new((0.4, 0.7), 3);
         let at = |layer| LayerPosition {
             layer,
             layers: 3,

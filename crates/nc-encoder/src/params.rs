@@ -296,17 +296,26 @@ param_group! {
 param_group! {
     /// Per-layer fixed-QP ladder of hierarchical-P structures
     /// (`structure.rs`; only read when `temporal_layers` > 1 and rate
-    /// control is off; rate control applies the same offsets around its
-    /// level). Expressed as quantizer-step ratios to the top layer's step so
-    /// one setting serves every codec. T0 keeps the configured quantizer and
-    /// upper layers are coarser (`qp_cadence.rs::LayerLadder`). Defaults are
-    /// SVT-AV1's layered CQP ladder (`docs/reference/svt-av1-m12-rtc.md` §6:
-    /// TL0 x0.40, TL1 x0.70 of the top layer).
+    /// control is off; rate control applies its own `cbr_*` ladder around
+    /// its level). Expressed as quantizer-step
+    /// ratios to the top layer's step so one setting serves every codec. T0
+    /// keeps the configured quantizer and upper layers are coarser
+    /// (`qp_cadence.rs::LayerLadder`). The starting point was SVT-AV1's
+    /// layered CQP ladder (`docs/reference/svt-av1-m12-rtc.md` §6: TL0
+    /// x0.40, TL1 x0.70 of the top layer); fixed QP and rate control are
+    /// tuned separately since they prefer different T0 boosts.
     pub struct LayerParams ("layers") {
-        base_step_ratio: 0.40, [0.1, 1.0],
-            "T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
+        // Fixed-QP screen (4 TRAIN clips x 60 frames, adaptive 3 layers) vs
+        // SVT's 0.40: 0.5 gives H.264 -0.75% PSNR / -1.55% VMAF, HEVC -0.10%
+        // / -0.81%, AV1 +0.00% / -0.94%; 0.3 is worse in all three codecs.
+        base_step_ratio: 0.50, [0.1, 1.0],
+            "fixed QP: T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
         middle_step_ratio: 0.70, [0.1, 1.0],
-            "T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
+            "fixed QP: T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
+        cbr_base_step_ratio: 0.40, [0.1, 1.0],
+            "rate control: T0 step fraction of the top layer's around the controller's level (CBR prefers more T0 boost than fixed QP)",
+        cbr_middle_step_ratio: 0.70, [0.1, 1.0],
+            "rate control: T1 step fraction of the top layer's in 3-layer structures",
         // VAL-150 (staged, full gate) vs flat: H.264 -11.5% PSNR / -9.0%
         // VMAF, HEVC -6.9% / -10.9%, AV1 -5.3% / -2.2%
         // (docs/handoff/hierarchical-p.md); only read with --temporal-layers > 1.
@@ -322,6 +331,21 @@ param_group! {
 }
 
 impl LayerParams {
+    /// The fixed-QP ladder for `layers` temporal layers.
+    #[must_use]
+    pub(crate) fn fixed_ladder(&self, layers: u8) -> crate::qp_cadence::LayerLadder {
+        crate::qp_cadence::LayerLadder::new((self.base_step_ratio, self.middle_step_ratio), layers)
+    }
+
+    /// The rate-control ladder for `layers` temporal layers.
+    #[must_use]
+    pub(crate) fn rate_control_ladder(&self, layers: u8) -> crate::qp_cadence::LayerLadder {
+        crate::qp_cadence::LayerLadder::new(
+            (self.cbr_base_step_ratio, self.cbr_middle_step_ratio),
+            layers,
+        )
+    }
+
     /// The adaptive structure rule, if enabled.
     #[must_use]
     pub fn adaptive_rule(&self) -> Option<crate::structure::AdaptiveRule> {

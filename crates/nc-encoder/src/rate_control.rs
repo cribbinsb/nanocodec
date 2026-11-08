@@ -744,7 +744,7 @@ mod tests {
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::from_overrides(&params),
-            LayerLadder::new(crate::LayerParams::default(), 1),
+            crate::LayerParams::default().rate_control_ladder(1),
         )
         .unwrap()
     }
@@ -978,7 +978,7 @@ mod tests {
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::from_overrides(&params),
-            LayerLadder::new(crate::LayerParams::default(), 1),
+            crate::LayerParams::default().rate_control_ladder(1),
         )
         .unwrap();
         r.last_inter_quantizer = Some(30);
@@ -1056,7 +1056,7 @@ mod tests {
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::default(),
-            LayerLadder::new(crate::LayerParams::default(), 1),
+            crate::LayerParams::default().rate_control_ladder(1),
         )
         .unwrap();
         assert!((r.gop_key_boost / r.settings.config.keyframe_boost - 2.5).abs() < 1e-9);
@@ -1076,7 +1076,7 @@ mod tests {
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::default(),
-            LayerLadder::new(crate::LayerParams::default(), 1),
+            crate::LayerParams::default().rate_control_ladder(1),
         )
         .unwrap();
         for i in 0..5 {
@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     fn layered_structure_gives_base_frames_finer_quantizers() {
         let mut r = controller(3_000_000);
-        r.ladder = LayerLadder::new(crate::LayerParams::default(), 3);
+        r.ladder = crate::LayerParams::default().rate_control_ladder(3);
         let structure = LayerPosition {
             layer: 0,
             layers: 3,
