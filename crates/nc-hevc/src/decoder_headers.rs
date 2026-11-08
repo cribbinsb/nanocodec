@@ -265,7 +265,16 @@ fn vui(r: &mut BitReader<'_>) -> Result<ColourInfo, DecodeError> {
     flag(r, false, "VUI field sequence")?;
     flag(r, false, "VUI frame/field info")?;
     flag(r, false, "VUI display window")?;
-    flag(r, false, "VUI timing")?;
+    if r.read_bit()? {
+        // vui_timing_info (§E.2.1): informative only.
+        if r.read_bits(32)? == 0 || r.read_bits(32)? == 0 {
+            return Err(DecodeError::Malformed("VUI timing zero tick"));
+        }
+        if r.read_bit()? {
+            r.read_ue()?; // vui_num_ticks_poc_diff_one_minus1
+        }
+        flag(r, false, "VUI HRD parameters")?;
+    }
     flag(r, false, "VUI bitstream restriction")?;
     Ok(colour)
 }

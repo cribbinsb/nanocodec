@@ -6,7 +6,7 @@
 
 use nc_common::BitWriter;
 use nc_common::colour::write_video_signal_type;
-use nc_encoder::{ColourInfo, FrameRate};
+use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 use crate::references::PictureReferences;
 use crate::tables::LEVELS;
@@ -60,8 +60,8 @@ pub struct StreamParams {
     /// `gaps_in_frame_num_value_allowed_flag`: set for three-layer streams
     /// so that their T0 layer alone is a conforming stream (`references.rs`).
     pub frame_num_gaps: bool,
-    /// Colour signalling written in the VUI (nothing by default).
-    pub colour: ColourInfo,
+    /// Colour and timing signalling written in the VUI.
+    pub signal: StreamSignal,
 }
 
 impl StreamParams {
@@ -78,7 +78,7 @@ impl StreamParams {
             level_idc: level_for(mb_cols, mb_rows, frame_rate),
             max_num_ref_frames: 1,
             frame_num_gaps: false,
-            colour: ColourInfo::default(),
+            signal: StreamSignal::default(),
         }
     }
 
@@ -93,10 +93,10 @@ impl StreamParams {
         }
     }
 
-    /// These parameters with `colour` signalled in the VUI.
+    /// These parameters with `signal` written in the VUI.
     #[must_use]
-    pub fn with_colour(self, colour: ColourInfo) -> Self {
-        Self { colour, ..self }
+    pub fn with_signal(self, signal: StreamSignal) -> Self {
+        Self { signal, ..self }
     }
 
     /// Number of macroblocks in a picture.
@@ -167,16 +167,19 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
     let (frame_rate, max_num_ref_frames) = (p.frame_rate, p.max_num_ref_frames);
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
-    w.put_bit(p.colour.is_signalled()); // video_signal_type_present_flag
-    if p.colour.is_signalled() {
-        write_video_signal_type(w, p.colour);
+    let colour = p.signal.colour;
+    w.put_bit(colour.is_signalled()); // video_signal_type_present_flag
+    if colour.is_signalled() {
+        write_video_signal_type(w, colour);
     }
     w.put_bit(false); // chroma_loc_info_present_flag
     w.put_bit(true); // timing_info_present_flag
     // A frame lasts two ticks (§E.2.1: frame rate = time_scale / (2 * num_units_in_tick)).
     w.put_bits(frame_rate.den, 32); // num_units_in_tick
     w.put_bits(frame_rate.num * 2, 32); // time_scale
-    w.put_bit(true); // fixed_frame_rate_flag
+    // Variable-rate camera input has no fixed picture interval; the nominal
+    // rate then only defines the clock tick.
+    w.put_bit(p.signal.timing != TimingSignal::Variable); // fixed_frame_rate_flag
     w.put_bit(false); // nal_hrd_parameters_present_flag
     w.put_bit(false); // vcl_hrd_parameters_present_flag
     w.put_bit(false); // pic_struct_present_flag

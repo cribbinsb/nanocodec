@@ -668,7 +668,7 @@ impl CodecBackend for H264Backend {
                 config.temporal_layers,
                 reference_slots(config.temporal_layers),
             )
-            .with_colour(config.colour);
+            .with_signal(config.signal);
         let dsp = Dsp::new();
         Ok(Self {
             tuning,
@@ -1007,7 +1007,7 @@ mod weight_tests {
                     block_log2: MB_LOG2,
                     key_qp_offset: None,
                     temporal_layers: 1,
-                    colour: nc_encoder::ColourInfo::default(),
+                    signal: nc_encoder::StreamSignal::default(),
                     params,
                 };
                 let mut backend = H264Backend::new(&config).unwrap();

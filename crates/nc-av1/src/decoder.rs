@@ -581,7 +581,7 @@ mod tests {
             block_log2,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         }
     }
@@ -615,7 +615,7 @@ mod tests {
             },
         ] {
             let mut cfg = config(64, 64, 120, 4);
-            cfg.colour = colour;
+            cfg.signal.colour = colour;
             let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
             let mut decoder = Decoder::new();
             for frame in 0..3 {
@@ -910,7 +910,7 @@ mod rate_control_header_tests {
             block_log2: 4,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         };
         let mut encoder = Encoder::<Av1Backend>::new(config).unwrap();

@@ -32,6 +32,7 @@ mod framing;
 mod input;
 mod params;
 mod rate_control;
+mod timestamps;
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
@@ -44,8 +45,8 @@ use nc_common::yuv;
 
 use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
-    Codec, CodecBackend, ColourInfo, Encoder, EncoderConfig, FrameRate, ParamOverrides,
-    RateControlConfig,
+    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, MICROS_PER_SECOND, ParamOverrides,
+    RateControlConfig, StreamSignal, TimingSignal,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -71,10 +72,13 @@ struct EncodeArgs {
     intra_period: u32,
     key_qp_offset: Option<i32>,
     temporal_layers: u8,
-    colour: ColourInfo,
+    signal: StreamSignal,
     params: ParamOverrides,
     rate_control: Option<RateControlConfig>,
     rate_log: Option<PathBuf>,
+    /// Input frame times (`--timestamps`), microseconds.
+    timestamps: Option<Vec<i64>>,
+    timestamps_out: Option<PathBuf>,
 }
 
 const USAGE: &str = concat!(
@@ -84,6 +88,8 @@ const USAGE: &str = concat!(
     "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
+    "       [--timestamps in.txt] [--timestamps-out out.txt]\n",
+    "       [--timing nominal|constant|variable]\n",
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv]\n",
@@ -152,6 +158,12 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         }
     };
     let rate_control = rate_control::parse(args)?;
+    let timestamps = get("--timestamps")
+        .map(|path| {
+            let file = File::open(&path).map_err(|e| format!("{path}: {e}"))?;
+            timestamps::read(BufReader::new(file)).map_err(|e| format!("{path}: {e}"))
+        })
+        .transpose()?;
     let block_log2 = match get("--block").as_deref() {
         None => DEFAULT_BLOCK_LOG2,
         Some("8") => 3,
@@ -194,11 +206,29 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             None => 1,
             Some(v) => number(v, "--temporal-layers")? as u8,
         },
-        colour: colour::parse(get)?,
+        signal: StreamSignal {
+            colour: colour::parse(get)?,
+            timing: parse_timing(get("--timing").as_deref(), timestamps.is_some())?,
+        },
         params: params::overrides_from_args(args)?,
         rate_control,
         rate_log: get("--rate-log").map(PathBuf::from),
+        timestamps,
+        timestamps_out: get("--timestamps-out").map(PathBuf::from),
     })
+}
+
+/// `--timing`; without it, timestamped input is signalled as variable-rate.
+fn parse_timing(text: Option<&str>, timestamped: bool) -> Result<TimingSignal, String> {
+    match text {
+        None if timestamped => Ok(TimingSignal::Variable),
+        None | Some("nominal") => Ok(TimingSignal::Nominal),
+        Some("constant") => Ok(TimingSignal::Constant),
+        Some("variable") => Ok(TimingSignal::Variable),
+        Some(other) => Err(format!(
+            "bad --timing {other} (nominal, constant, variable)"
+        )),
+    }
 }
 
 /// `30`, `29.97` (NTSC rates map to /1001) or an explicit `num/den`.
@@ -235,7 +265,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         block_log2: args.block_log2,
         key_qp_offset: args.key_qp_offset,
         temporal_layers: args.temporal_layers,
-        colour: args.colour,
+        signal: args.signal,
         params: args.params.clone(),
     };
     let output = BufWriter::new(
@@ -245,12 +275,19 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         Codec::Av1 => {
             let dims =
                 |d: usize| u16::try_from(d).map_err(|_| "dimension too large for IVF".to_string());
+            // Timestamped input keeps its exact times: a microsecond time
+            // base. Otherwise one tick per nominal frame.
+            let (base_den, base_num) = if args.timestamps.is_some() {
+                (MICROS_PER_SECOND as u32, 1)
+            } else {
+                (args.frame_rate.num, args.frame_rate.den)
+            };
             let ivf = IvfWriter::new(
                 output,
                 dims(args.width)?,
                 dims(args.height)?,
-                args.frame_rate.num,
-                args.frame_rate.den,
+                base_den,
+                base_num,
                 args.frames,
             )
             .map_err(|e| e.to_string())?;
@@ -263,14 +300,14 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
 
 /// Where coded frames go: a container or a raw elementary stream.
 trait FrameSink {
-    fn write_frame(&mut self, data: &[u8], index: u32) -> Result<(), String>;
+    /// Append a frame presented at `pts` time-base ticks.
+    fn write_frame(&mut self, data: &[u8], pts: u64) -> Result<(), String>;
     fn finish(self) -> Result<(), String>;
 }
 
 impl<W: Write> FrameSink for IvfWriter<W> {
-    fn write_frame(&mut self, data: &[u8], index: u32) -> Result<(), String> {
-        // Timestamps count time-base ticks (den/num seconds): one per frame.
-        IvfWriter::write_frame(self, data, u64::from(index)).map_err(|e| e.to_string())
+    fn write_frame(&mut self, data: &[u8], pts: u64) -> Result<(), String> {
+        IvfWriter::write_frame(self, data, pts).map_err(|e| e.to_string())
     }
 
     fn finish(self) -> Result<(), String> {
@@ -282,7 +319,7 @@ impl<W: Write> FrameSink for IvfWriter<W> {
 struct AnnexB<W: Write>(W);
 
 impl<W: Write> FrameSink for AnnexB<W> {
-    fn write_frame(&mut self, data: &[u8], _index: u32) -> Result<(), String> {
+    fn write_frame(&mut self, data: &[u8], _pts: u64) -> Result<(), String> {
         self.0.write_all(data).map_err(|e| e.to_string())
     }
 
@@ -323,6 +360,15 @@ fn run<B: CodecBackend, S: FrameSink>(
         args.width,
         args.height,
     );
+    let mut timestamps_out = args
+        .timestamps_out
+        .as_ref()
+        .map(|path| {
+            File::create(path)
+                .and_then(|f| timestamps::Writer::new(BufWriter::new(f)))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?;
     let mut recon_out = match &args.recon {
         Some(path) => Some(BufWriter::new(
             File::create(path).map_err(|e| format!("{}: {e}", path.display()))?,
@@ -330,10 +376,28 @@ fn run<B: CodecBackend, S: FrameSink>(
         None => None,
     };
     for index in 0..args.frames {
-        let Some(frame) = input.encode_next(&mut encoder)? else {
+        let timestamp = match &args.timestamps {
+            Some(times) => Some(*times.get(index as usize).ok_or_else(|| {
+                format!(
+                    "--timestamps lists {} frames, fewer than --frames",
+                    times.len()
+                )
+            })?),
+            None => None,
+        };
+        let Some(frame) = input.encode_next(&mut encoder, timestamp)? else {
             return Err(format!("input ended after {index} frames"));
         };
-        sink.write_frame(&frame.data, index)?;
+        // IVF ticks: microseconds since the first frame, or the frame index.
+        let pts = match (&args.timestamps, timestamp) {
+            (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
+            _ => u64::from(index),
+        };
+        sink.write_frame(&frame.data, pts)?;
+        if let Some(out) = timestamps_out.as_mut() {
+            out.write(frame.metadata.timestamp_us)
+                .map_err(|e| e.to_string())?;
+        }
         if let Some(log) = &mut rate_log {
             let stats = encoder
                 .rate_control_stats()
@@ -359,6 +423,9 @@ fn run<B: CodecBackend, S: FrameSink>(
     }
     if let Some(log) = &mut rate_log {
         log.flush().map_err(|error| error.to_string())?;
+    }
+    if let Some(out) = timestamps_out {
+        out.finish().map_err(|e| e.to_string())?;
     }
     sink.finish()
 }

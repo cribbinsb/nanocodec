@@ -44,9 +44,10 @@ mod qp_cadence;
 mod rate_control;
 mod references;
 mod structure;
+mod timeline;
 
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
-pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
+pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use layer::LayerPosition;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -58,5 +59,6 @@ pub use params::{
 };
 pub use partition::Block;
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
+pub use timeline::MICROS_PER_SECOND;
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats};

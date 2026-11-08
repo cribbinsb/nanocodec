@@ -1429,7 +1429,8 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         ),
         sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         temporal_layers: config.temporal_layers,
-        colour: config.colour,
+        signal: config.signal,
+        frame_rate: config.frame_rate,
     }
 }
 
@@ -1655,7 +1656,7 @@ mod mixed_transform_tests {
             block_log2: 6,
             key_qp_offset: Some(0),
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params,
         };
         let mut backend = HevcBackend::new(&config).unwrap();
@@ -1748,7 +1749,7 @@ mod exact_prediction_cache_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         })
         .unwrap()
@@ -1890,7 +1891,7 @@ mod early_merge_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         })
         .unwrap();

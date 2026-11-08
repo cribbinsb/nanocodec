@@ -19,6 +19,15 @@ and code exactly the same stream as the equivalent I420 input.
 colour description and sample range (H.264/HEVC VUI, AV1 `color_config`);
 without them nothing is signalled. They do not change the coded pictures.
 
+`--timestamps in.txt` gives each input frame its capture time (mkvmerge
+"timestamp format v2": a header line, then milliseconds per frame); rate
+control then budgets every frame for its real interval, so variable frame
+rates and dropped camera frames keep the target bitrate in time. AV1 IVF
+packets carry those times (microsecond time base); `--timestamps-out out.txt`
+writes the coded frames' times in the same format for muxing H.264/HEVC
+(`mkvmerge --timestamps 0:out.txt`). `--timing nominal|constant|variable`
+chooses the header timing info (timestamped input defaults to variable).
+
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
 the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).

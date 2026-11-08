@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Conformance of the opt-in deployment features (docs/handoff/realuse.md):
-# colour signalling (H.264/HEVC VUI, AV1 color_config).
+# colour signalling (H.264/HEVC VUI, AV1 color_config) and frame timing
+# (VUI / timing_info, camera timestamps with variable frame rate).
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
-# HM + ffmpeg, aomdec + dav1d + ffmpeg) and with our own decoder, and
-# ffprobe must report the signalled colour description.
+# HM + ffmpeg, aomdec + dav1d + ffmpeg) and with our own decoder; ffprobe
+# must report the signalled colour description, and AV1 IVF packets must
+# carry the input timestamps.
 #
 # Needs the pinned decoders from tools/anchors/build_anchors.sh and a release
 # build of nanocodec (cargo build --release -p nc-cli).
@@ -19,7 +21,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 # 202x98 is not a block multiple in any codec, so cropping is exercised too.
-W=202 H=98 FRAMES=6 PERIOD=3
+W=202 H=98 FRAMES=12 PERIOD=6
 
 # Colour settings: nanocodec flags | expected ffprobe "range,primaries,transfer,space".
 COLOUR_CASES=(
@@ -29,7 +31,23 @@ COLOUR_CASES=(
   "--range full|pc,unknown,unknown,unknown"
 )
 
+# Timing settings (flags; files are relative to $WORK). The timestamps
+# simulate a 30 fps camera that drops two frames in every ten.
+TIMING_CASES=(
+  "--timing constant"
+  "--timing variable"
+  "--timestamps $WORK/ts.txt --bitrate 300"
+)
+
 md5() { md5sum <"$1" | cut -d' ' -f1; }
+
+{
+  echo "# timestamp format v2"
+  for ((i = 0, t = 0; i < FRAMES; i++)); do
+    echo "$((t / 1000)).$(printf '%03d' $((t % 1000)))"
+    t=$((t + (i % 10 == 9 ? 100000 : 33333)))
+  done
+} >"$WORK/ts.txt"
 
 ffmpeg -v error -y -f lavfi \
   -i "testsrc2=s=${W}x${H}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
@@ -37,49 +55,78 @@ ffmpeg -v error -y -f lavfi \
 
 # Decode $2 (codec $1) with every standard decoder into $WORK/<decoder>.yuv
 # and print the decoder names. ffmpeg writes its native pixel format, so a
-# full-range stream is not range-converted.
+# full-range stream is not range-converted, and passes frames through
+# without duplicating any to fill timestamp gaps.
 standard_decode() {
   local codec=$1 stream=$2
   case $codec in
     h264)
       (cd "$WORK" && "$ANCHORS/ldecod" -i "$stream" -o "$WORK/jm.yuv" >/dev/null)
-      ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -f rawvideo "$WORK/ffmpeg.yuv"
+      ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo jm ffmpeg ;;
     hevc)
       "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm.yuv" -d 8 >/dev/null
-      ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -f rawvideo "$WORK/ffmpeg.yuv"
+      ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo hm ffmpeg ;;
     av1)
       "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
       "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
-      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo "$WORK/ffmpeg.yuv"
+      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo aomdec dav1d ffmpeg ;;
   esac
 }
 
+# Where the stream of codec $1 is written.
+stream_path() {
+  case $1 in h264) echo "$WORK/out.264" ;; hevc) echo "$WORK/out.hevc" ;; av1) echo "$WORK/out.ivf" ;; esac
+}
+
+# Encode with "$@" as extra flags, then check every decoder against the
+# reconstruction; prints the status (PASS or FAIL(decoder)).
+encode_and_check() {
+  local codec=$1
+  shift
+  local q stream
+  case $codec in h264) q=30 ;; hevc) q=32 ;; av1) q=120 ;; esac
+  stream=$(stream_path "$codec")
+  "$NANOCODEC" encode --codec "$codec" --input "$WORK/src.yuv" --width "$W" --height "$H" \
+    --fps 30 --qp "$q" --frames "$FRAMES" --intra-period "$PERIOD" "$@" \
+    --output "$stream" --recon "$WORK/recon.yuv"
+  local want status=PASS
+  want=$(md5 "$WORK/recon.yuv")
+  for dec in $(standard_decode "$codec" "$stream"); do
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+  done
+  "$NANOCODEC" decode --codec "$codec" --input "$stream" --output "$WORK/own.yuv"
+  [[ $(md5 "$WORK/own.yuv") == "$want" ]] || status="FAIL(own)"
+  echo "$status"
+}
+
 failures=0
 for codec in h264 hevc av1; do
-  case $codec in h264) q=30 ext=264 ;; hevc) q=32 ext=hevc ;; av1) q=120 ext=ivf ;; esac
+  stream=$(stream_path "$codec")
   for entry in "${COLOUR_CASES[@]}"; do
     flags=${entry%%|*} expected=${entry##*|}
-    stream=$WORK/out.$ext recon=$WORK/recon.yuv
     # shellcheck disable=SC2086 # flags are intentionally word-split
-    "$NANOCODEC" encode --codec "$codec" --input "$WORK/src.yuv" --width "$W" --height "$H" \
-      --fps 30 --qp "$q" --frames "$FRAMES" --intra-period "$PERIOD" $flags \
-      --output "$stream" --recon "$recon"
-    want=$(md5 "$recon")
-    status=PASS
-    for dec in $(standard_decode "$codec" "$stream"); do
-      [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
-    done
-    "$NANOCODEC" decode --codec "$codec" --input "$stream" --output "$WORK/own.yuv"
-    [[ $(md5 "$WORK/own.yuv") == "$want" ]] || status="FAIL(own)"
+    status=$(encode_and_check "$codec" $flags)
     got=$(ffprobe -v error -select_streams v:0 \
       -show_entries stream=color_range,color_primaries,color_transfer,color_space \
       -of csv=p=0 "$stream" | head -1)
-    [[ $got == "$expected" ]] || status="FAIL(ffprobe $got)"
+    [[ $status != PASS || $got == "$expected" ]] || status="FAIL(ffprobe $got)"
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-36s %-40s %s\n' "$codec" "$flags" "$got" "$status"
+  done
+  for flags in "${TIMING_CASES[@]}"; do
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(encode_and_check "$codec" $flags)
+    if [[ $status == PASS && $codec == av1 && $flags == *--timestamps* ]]; then
+      # IVF packet times (microsecond time base) must equal the input file's.
+      got=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 \
+        "$stream" | awk '{printf "%.3f\n", $1 * 1000}')
+      [[ $got == "$(tail -n +2 "$WORK/ts.txt")" ]] || status="FAIL(ivf timestamps)"
+    fi
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-77s %s\n' "$codec" "${flags//$WORK\//}" "$status"
   done
 done
 

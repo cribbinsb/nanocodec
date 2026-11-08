@@ -134,8 +134,10 @@ pub struct Av1Backend {
     references: FrameReferences,
     /// Temporal layers of the stream (1: flat, no OBU extension headers).
     temporal_layers: u8,
-    /// Colour signalling written in the sequence header's `color_config()`.
-    colour: nc_common::ColourInfo,
+    /// Colour and timing signalling written in the sequence header.
+    signal: nc_encoder::StreamSignal,
+    /// Nominal frame rate (the sequence header's timing clock).
+    frame_rate: nc_encoder::FrameRate,
     /// The configured `base_q_idx` (inter frames).
     quantizer_mode: QuantizerMode,
     base_q_idx: u32,
@@ -336,7 +338,8 @@ impl CodecBackend for Av1Backend {
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
             temporal_layers: config.temporal_layers,
-            colour: config.colour,
+            signal: config.signal,
+            frame_rate: config.frame_rate,
             quantizer_mode: QuantizerMode::Fixed,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
@@ -805,7 +808,13 @@ impl CodecBackend for Av1Backend {
                 &mut unit,
                 ObuType::SequenceHeader,
                 None,
-                &sequence_header(self.width, self.height, self.temporal_layers, self.colour),
+                &sequence_header(
+                    self.width,
+                    self.height,
+                    self.temporal_layers,
+                    self.signal,
+                    self.frame_rate,
+                ),
             );
         }
         let temporal_id = (self.temporal_layers > 1).then_some(refs.position.layer);
@@ -2304,7 +2313,7 @@ mod parameter_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         })
         .unwrap()

@@ -72,7 +72,10 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
     expect(&mut r, 3, 0)?; // Main profile.
     expect(&mut r, 1, 0)?; // still_picture
     expect(&mut r, 1, 0)?; // reduced_still_picture_header
-    expect(&mut r, 1, 0)?; // timing_info_present_flag
+    if r.read_bit()? {
+        timing_info(&mut r)?;
+        expect(&mut r, 1, 0)?; // decoder_model_info_present_flag
+    }
     expect(&mut r, 1, 0)?; // initial_display_delay_present_flag
     // One operating point per temporal layer count kept (§5.5.1).
     let operating_points = r.read_bits(5)? + 1;
@@ -131,6 +134,18 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
         temporal_layers,
         colour,
     })
+}
+/// Skip `timing_info()` (AV1 §5.5.3): informative only.
+fn timing_info(r: &mut BitReader<'_>) -> Result<(), DecodeError> {
+    let num_units_in_display_tick = r.read_bits(32)?;
+    let time_scale = r.read_bits(32)?;
+    if num_units_in_display_tick == 0 || time_scale == 0 {
+        return Err(DecodeError::Malformed("AV1 timing_info zero tick"));
+    }
+    if r.read_bit()? {
+        r.read_uvlc()?; // num_ticks_per_picture_minus_1
+    }
+    Ok(())
 }
 fn expect(r: &mut BitReader<'_>, bits: u32, value: u32) -> Result<(), DecodeError> {
     if r.read_bits(bits)? == value {

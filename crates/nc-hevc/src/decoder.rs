@@ -654,7 +654,7 @@ mod tests {
                     block_log2: 6,
                     key_qp_offset: None,
                     temporal_layers: 1,
-                    colour: nc_encoder::ColourInfo::default(),
+                    signal: nc_encoder::StreamSignal::default(),
                     params: ParamOverrides::default(),
                 };
                 let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
@@ -704,7 +704,10 @@ mod tests {
                 block_log2: 6,
                 key_qp_offset: None,
                 temporal_layers: 1,
-                colour,
+                signal: nc_encoder::StreamSignal {
+                    colour,
+                    ..Default::default()
+                },
                 params: ParamOverrides::default(),
             };
             let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
@@ -749,7 +752,7 @@ mod tests {
                 block_log2: 6,
                 key_qp_offset: None,
                 temporal_layers: layers,
-                colour: nc_encoder::ColourInfo::default(),
+                signal: nc_encoder::StreamSignal::default(),
                 params: ParamOverrides::default(),
             };
             let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
@@ -807,7 +810,7 @@ mod browser_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: if fast {
                 fast_parameters()
             } else {
@@ -961,7 +964,7 @@ mod skipped_transform_regression {
             block_log2: 4,
             key_qp_offset: None,
             temporal_layers: 1,
-            colour: nc_encoder::ColourInfo::default(),
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         };
         let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();

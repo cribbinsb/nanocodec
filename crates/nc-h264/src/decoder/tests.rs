@@ -11,7 +11,7 @@ fn config(width: usize, height: usize, qp: u32, params: ParamOverrides) -> Encod
         block_log2: 4,
         key_qp_offset: None,
         temporal_layers: 1,
-        colour: nc_encoder::ColourInfo::default(),
+        signal: nc_encoder::StreamSignal::default(),
         params,
     }
 }
@@ -386,7 +386,7 @@ fn colour_signalling_reaches_the_decoder() {
         },
     ] {
         let mut cfg = config(32, 32, 30, ParamOverrides::default());
-        cfg.colour = colour;
+        cfg.signal.colour = colour;
         let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
         let mut dec = Decoder::new();
         for index in 0..3 {
@@ -400,7 +400,7 @@ fn colour_signalling_reaches_the_decoder() {
 fn identity_matrix_is_rejected_for_420_output() {
     use nc_encoder::{ColourDescription, ColourInfo, ConfigError};
     let mut cfg = config(32, 32, 30, ParamOverrides::default());
-    cfg.colour = ColourInfo {
+    cfg.signal.colour = ColourInfo {
         description: Some(ColourDescription {
             matrix: nc_common::colour::matrix::IDENTITY,
             ..ColourDescription::BT709

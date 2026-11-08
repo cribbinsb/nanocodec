@@ -59,16 +59,21 @@ impl<R: Read> FrameReader<R> {
         }
     }
 
-    /// Read the next frame and encode it, or `None` at the end of the input.
+    /// Read the next frame and encode it (captured at `timestamp_us`, if
+    /// known), or `None` at the end of the input.
     pub fn encode_next<B: CodecBackend>(
         &mut self,
         encoder: &mut Encoder<B>,
+        timestamp_us: Option<i64>,
     ) -> Result<Option<EncodedFrame>, String> {
         if self.format == InputFormat::I420 {
             // Read straight into the encoder's source buffer: no extra copy.
             let read = yuv::read_frame(&mut self.input, encoder.source_mut())
                 .map_err(|e| e.to_string())?;
-            return Ok(read.then(|| encoder.encode_written()));
+            return Ok(read.then(|| match timestamp_us {
+                Some(t) => encoder.encode_written_at(t),
+                None => encoder.encode_written(),
+            }));
         }
         match self.input.read_exact(&mut self.packed) {
             Ok(()) => {}

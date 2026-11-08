@@ -26,6 +26,32 @@ pub struct FrameRate {
     pub den: u32,
 }
 
+/// How the sequence headers describe frame timing (H.264 VUI §E.1.1, HEVC
+/// VUI §E.2.1, AV1 `timing_info()` §5.5.3). Timing never affects decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimingSignal {
+    /// The historical headers: H.264 signals `frame_rate` as a fixed rate,
+    /// HEVC and AV1 carry no timing.
+    #[default]
+    Nominal,
+    /// `frame_rate` is signalled as a constant rate in all three codecs.
+    Constant,
+    /// Frames arrive at a variable rate (camera timestamps, dropped frames):
+    /// `frame_rate` is signalled as the clock tick, without a constant
+    /// picture interval.
+    Variable,
+}
+
+/// Informative signalling written to the sequence headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StreamSignal {
+    /// Colour description and range (H.264/HEVC VUI, AV1 `color_config`);
+    /// the default signals nothing.
+    pub colour: ColourInfo,
+    /// Frame timing.
+    pub timing: TimingSignal,
+}
+
 /// Everything the encoder needs to know about the stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncoderConfig {
@@ -56,10 +82,10 @@ pub struct EncoderConfig {
     /// quantiser scale; `None` lets the backend choose. An experiment knob
     /// (backends that do not use it ignore it).
     pub key_qp_offset: Option<i32>,
-    /// Colour signalling written to the sequence headers (H.264/HEVC VUI,
-    /// AV1 `color_config`). The default signals nothing and keeps streams
-    /// byte-identical to an encoder without colour support.
-    pub colour: ColourInfo,
+    /// Informative stream signalling (colour, timing) for players; it never
+    /// changes the coded pictures. The default keeps streams byte-identical
+    /// to an encoder without these options.
+    pub signal: StreamSignal,
     /// Heuristic parameters set away from their defaults (see
     /// `nc_encoder::engine_specs` and `nanocodec params`).
     pub params: ParamOverrides,

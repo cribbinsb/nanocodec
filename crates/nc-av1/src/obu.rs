@@ -16,7 +16,8 @@
 //! droppable top layer).
 
 use nc_common::colour::write_code_points;
-use nc_common::{BitWriter, ColourInfo, leb128};
+use nc_common::{BitWriter, leb128};
+use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 use crate::cdef::CdefParams;
 
@@ -82,13 +83,20 @@ pub fn sequence_header(
     width: usize,
     height: usize,
     temporal_layers: u8,
-    colour: ColourInfo,
+    signal: StreamSignal,
+    frame_rate: FrameRate,
 ) -> Vec<u8> {
+    let colour = signal.colour;
     let mut w = BitWriter::new();
     w.put_bits(0, 3); // seq_profile: Main (8/10-bit 4:2:0)
     w.put_bit(false); // still_picture
     w.put_bit(false); // reduced_still_picture_header
-    w.put_bit(false); // timing_info_present_flag
+    let timing = signal.timing != TimingSignal::Nominal;
+    w.put_bit(timing); // timing_info_present_flag
+    if timing {
+        write_timing_info(&mut w, signal.timing, frame_rate);
+        w.put_bit(false); // decoder_model_info_present_flag
+    }
     w.put_bit(false); // initial_display_delay_present_flag
     let operating_points = temporal_layers.max(1);
     w.put_bits(u32::from(operating_points - 1), 5); // operating_points_cnt_minus_1
@@ -133,6 +141,18 @@ pub fn sequence_header(
     w.put_bit(false); // film_grain_params_present
     w.trailing_bits();
     w.into_bytes()
+}
+
+/// `timing_info()` (AV1 §5.5.3): one display tick per nominal frame; a
+/// constant-rate stream also promises one tick per picture.
+fn write_timing_info(w: &mut BitWriter, timing: TimingSignal, frame_rate: FrameRate) {
+    w.put_bits(frame_rate.den, 32); // num_units_in_display_tick
+    w.put_bits(frame_rate.num, 32); // time_scale
+    let equal = timing == TimingSignal::Constant;
+    w.put_bit(equal); // equal_picture_interval
+    if equal {
+        w.put_uvlc(0); // num_ticks_per_picture_minus_1
+    }
 }
 
 /// Number of bits needed to represent `value` (at least 1).

@@ -14,6 +14,7 @@
 use nc_common::colour::write_video_signal_type;
 use nc_common::decode::{DecodeError, annex_b_units};
 use nc_common::{BitWriter, ColourInfo};
+use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 /// NAL unit types used (HEVC Table 7-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +131,11 @@ pub struct StreamInfo {
     pub sao: (bool, bool),
     /// Temporal sub-layers (1 for a flat chain).
     pub temporal_layers: u8,
-    /// Colour signalling; when set, the SPS carries a VUI for it.
-    pub colour: ColourInfo,
+    /// Colour and timing signalling; when either is set, the SPS carries a
+    /// VUI for it.
+    pub signal: StreamSignal,
+    /// Nominal frame rate (the VUI timing clock).
+    pub frame_rate: FrameRate,
 }
 
 impl StreamInfo {
@@ -252,28 +256,51 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // strong_intra_smoothing_enabled_flag
     // Without colour signalling there is no VUI at all, which keeps
     // default streams unchanged.
-    w.put_bit(info.colour.is_signalled()); // vui_parameters_present_flag
-    if info.colour.is_signalled() {
-        write_vui(&mut w, info.colour);
+    let vui = info.signal.colour.is_signalled() || info.signal.timing != TimingSignal::Nominal;
+    w.put_bit(vui); // vui_parameters_present_flag
+    if vui {
+        write_vui(&mut w, info.signal, info.frame_rate);
     }
     w.put_bit(false); // sps_extension_present_flag
     w.trailing_bits();
     w.into_bytes()
 }
 
-/// `vui_parameters()` (HEVC §E.2.1) carrying only the video signal type.
-fn write_vui(w: &mut BitWriter, colour: ColourInfo) {
+/// `vui_parameters()` (HEVC §E.2.1) carrying the video signal type and
+/// timing, each when configured.
+fn write_vui(w: &mut BitWriter, signal: StreamSignal, frame_rate: FrameRate) {
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
-    w.put_bit(true); // video_signal_type_present_flag
-    write_video_signal_type(w, colour);
+    write_signal_type(w, signal.colour);
     w.put_bit(false); // chroma_loc_info_present_flag
     w.put_bit(false); // neutral_chroma_indication_flag
     w.put_bit(false); // field_seq_flag
     w.put_bit(false); // frame_field_info_present_flag
     w.put_bit(false); // default_display_window_flag
-    w.put_bit(false); // vui_timing_info_present_flag
+    let timing = signal.timing != TimingSignal::Nominal;
+    w.put_bit(timing); // vui_timing_info_present_flag
+    if timing {
+        // One clock tick per nominal picture.
+        w.put_bits(frame_rate.den, 32); // vui_num_units_in_tick
+        w.put_bits(frame_rate.num, 32); // vui_time_scale
+        // POC counts frames (no reordering), so at a constant rate it is
+        // proportional to output time, one tick per POC step.
+        let proportional = signal.timing == TimingSignal::Constant;
+        w.put_bit(proportional); // vui_poc_proportional_to_timing_flag
+        if proportional {
+            w.put_ue(0); // vui_num_ticks_poc_diff_one_minus1
+        }
+        w.put_bit(false); // vui_hrd_parameters_present_flag
+    }
     w.put_bit(false); // bitstream_restriction_flag
+}
+
+/// `video_signal_type_present_flag` and, when set, the video signal type.
+fn write_signal_type(w: &mut BitWriter, colour: ColourInfo) {
+    w.put_bit(colour.is_signalled()); // video_signal_type_present_flag
+    if colour.is_signalled() {
+        write_video_signal_type(w, colour);
+    }
 }
 
 /// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). The deblocking filter is on

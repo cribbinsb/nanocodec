@@ -80,7 +80,7 @@ cargo build --release                      # or with CARGO_TARGET_DIR=...
 tools/ci/check.sh                          # fmt, clippy -D warnings (x86/aarch64/wasm32), tests, checkasm, layering
 tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomdec/dav1d/ffmpeg
 tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating point, all decoders
-tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, ...), all decoders + ours
+tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, timing/VFR), all decoders + ours
 ```
 
 Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;

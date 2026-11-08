@@ -39,10 +39,40 @@ reconstruction).
 - CLI `--colour bt709|bt601|bt601-625|P,T,M`, `--range full|limited`.
   ffprobe reports the signalled values (checked in the conformance script).
 
+## Timestamps and variable frame rate (landed)
+
+- `Encoder::encode_at` / `encode_raw_at` / `encode_written_at` take the
+  capture time in microseconds; `FrameMetadata::timestamp_us` carries it
+  to the packet (untimed frames: previous + one nominal duration, from 0).
+- Rate control budgets each frame for the time since the previous frame
+  (`RateController::set_frame_interval`: per-frame `frame_fps` replaces
+  `fps` in the uniform budget, peak allowance and buffer drain; the
+  measured bitrate is bits / elapsed time). Intervals are clamped to
+  [1 ms, 1 s] (`timeline.rs`): repeated/backward stamps never mean zero
+  time, and a capture stall banks at most one second. Untimed frames use
+  the nominal arithmetic exactly (byte-identical CBR streams).
+- Measured (crowd 720p, 90 frames, 600 kbps, `--fps 30`): timestamps at
+  15 fps code 612/611/619 kbps (H.264/HEVC/AV1) over the real 6 s, i.e.
+  twice the bytes of the nominal run; a camera dropping two frames in ten
+  codes 618/621/630 kbps over its 3.5 s.
+- Signalling: `StreamSignal::timing` (`TimingSignal`): `Nominal` (default,
+  historical headers: H.264 fixed-rate VUI timing, nothing in HEVC/AV1),
+  `Constant` (HEVC VUI timing with POC proportional to time, AV1
+  `timing_info` with equal picture interval), `Variable` (H.264
+  `fixed_frame_rate_flag` 0; HEVC/AV1 timing without a constant interval).
+  Our decoders accept all of these.
+- `EncoderConfig::signal: StreamSignal { colour, timing }` groups the
+  informative header options (one config field instead of one per option).
+- CLI: `--timestamps FILE` / `--timestamps-out FILE` in mkvmerge "timestamp
+  format v2" (ms per frame; mkvmerge muxes the VFR stream with it),
+  `--timing nominal|constant|variable` (timestamped input defaults to
+  variable). AV1 IVF switches to a microsecond time base and carries the
+  input times as packet pts; Annex-B has no timestamps, use the v2 file.
+- Gotcha: ffmpeg decodes a VFR stream as CFR unless `-fps_mode
+  passthrough` (it duplicates frames into timestamp gaps).
+
 ## Next (priority order)
 
-3. Timestamps and VFR: per-frame PTS through the API to packets/containers;
-   rate control budgets on the real frame interval.
 4. Encoder-side frame dropping (rate-control option, default off).
 5. Scene-change keyframes.
 6. Intra refresh + LTR/feedback (design note to the coordinator first).

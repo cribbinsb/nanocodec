@@ -31,6 +31,7 @@ use crate::rate_control::{
 };
 use crate::references::ReferencePool;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
+use crate::timeline::Timeline;
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -49,6 +50,9 @@ pub struct FrameMetadata {
     /// Temporal layer (0 = base). Frames of the top layer of a layered
     /// structure are never referenced, so transports may drop them.
     pub temporal_layer: u8,
+    /// Capture time in microseconds: as given to an `encode_*_at` method,
+    /// otherwise one nominal frame duration after the previous frame.
+    pub timestamp_us: i64,
     /// Requested frame quantizer in the codec's native scale. Fixed-QP keys
     /// may apply a backend quality boost; under rate control this is actual QP.
     pub quantizer: u32,
@@ -92,6 +96,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
+    /// Frame timestamps and the intervals rate control budgets.
+    timeline: Timeline,
     /// Index of the most recent key frame: the origin of the QP cadence.
     last_key_index: u64,
     /// Quantizer step of every native quantizer, for step-domain QP offsets.
@@ -193,6 +199,7 @@ impl<B: CodecBackend> Encoder<B> {
             LayerParams::from_overrides(&config.params),
             config.temporal_layers,
         );
+        let timeline = Timeline::new(config.frame_rate);
         Ok(Self {
             config,
             backend,
@@ -206,6 +213,7 @@ impl<B: CodecBackend> Encoder<B> {
             input,
             dsp: Dsp::new(),
             next_index: 0,
+            timeline,
             last_key_index: 0,
             quantizer_steps,
             cadence,
@@ -378,14 +386,27 @@ impl<B: CodecBackend> Encoder<B> {
         (decision_params, planner_params)
     }
 
-    /// Encode one frame. `source` must match the configured dimensions.
+    /// Encode one frame, timed one nominal frame after the previous one.
+    /// `source` must match the configured dimensions.
     pub fn encode(&mut self, source: &Picture) -> EncodedFrame {
+        self.encode_picture(source, None)
+    }
+
+    /// [`Encoder::encode`] for a frame captured at `timestamp_us`
+    /// (microseconds, any origin). Rate control budgets the frame for the
+    /// time since the previous frame, so variable-rate input and dropped
+    /// camera frames keep the bitrate in time.
+    pub fn encode_at(&mut self, source: &Picture, timestamp_us: i64) -> EncodedFrame {
+        self.encode_picture(source, Some(timestamp_us))
+    }
+
+    fn encode_picture(&mut self, source: &Picture, timestamp_us: Option<i64>) -> EncodedFrame {
         assert_eq!(
             (source.width(), source.height()),
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
-        self.encode_frame(Some(source))
+        self.encode_frame(Some(source), timestamp_us)
     }
 
     /// The picture the next source frame can be written into (its visible
@@ -409,22 +430,55 @@ impl<B: CodecBackend> Encoder<B> {
     /// [`nc_common::Error::InvalidDimensions`] if the frame's planes do not
     /// have the configured size; nothing is encoded then.
     pub fn encode_raw(&mut self, frame: &RawFrame<'_>) -> Result<EncodedFrame, nc_common::Error> {
+        self.encode_raw_timed(frame, None)
+    }
+
+    /// [`Encoder::encode_raw`] for a frame captured at `timestamp_us` (see
+    /// [`Encoder::encode_at`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::encode_raw`].
+    pub fn encode_raw_at(
+        &mut self,
+        frame: &RawFrame<'_>,
+        timestamp_us: i64,
+    ) -> Result<EncodedFrame, nc_common::Error> {
+        self.encode_raw_timed(frame, Some(timestamp_us))
+    }
+
+    fn encode_raw_timed(
+        &mut self,
+        frame: &RawFrame<'_>,
+        timestamp_us: Option<i64>,
+    ) -> Result<EncodedFrame, nc_common::Error> {
         frame.check(self.config.width, self.config.height)?;
         let dsp = self.dsp;
         write_raw(&dsp, frame, self.source_mut());
-        Ok(self.encode_written())
+        Ok(self.encode_frame(None, timestamp_us))
     }
 
     /// Encode the frame written into [`Encoder::source_mut`].
     pub fn encode_written(&mut self) -> EncodedFrame {
-        self.encode_frame(None)
+        self.encode_frame(None, None)
     }
 
-    /// Encode `input`, or the frame written into [`Encoder::source_mut`].
+    /// [`Encoder::encode_written`] for a frame captured at `timestamp_us`
+    /// (see [`Encoder::encode_at`]).
+    pub fn encode_written_at(&mut self, timestamp_us: i64) -> EncodedFrame {
+        self.encode_frame(None, Some(timestamp_us))
+    }
+
+    /// Encode `input`, or the frame written into [`Encoder::source_mut`],
+    /// captured at `timestamp_us` if known.
     #[allow(clippy::too_many_lines)]
-    fn encode_frame(&mut self, input: Option<&Picture>) -> EncodedFrame {
+    fn encode_frame(&mut self, input: Option<&Picture>, timestamp_us: Option<i64>) -> EncodedFrame {
         let index = self.next_index;
         self.next_index += 1;
+        let time = self.timeline.next(timestamp_us);
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.set_frame_interval(time.interval);
+        }
         let frame_type = self.frame_type(index);
         if frame_type == FrameType::Key {
             self.last_key_index = index;
@@ -556,6 +610,7 @@ impl<B: CodecBackend> Encoder<B> {
                 index: plan.index,
                 frame_type: plan.frame_type,
                 temporal_layer: references.position.layer,
+                timestamp_us: time.timestamp_us,
                 quantizer: plan.quantizer,
             },
         }
@@ -736,7 +791,7 @@ fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
         Err(ConfigError::IntraPeriod)
     } else if !(1..=MAX_TEMPORAL_LAYERS).contains(&config.temporal_layers) {
         Err(ConfigError::TemporalLayers(config.temporal_layers))
-    } else if !config.colour.is_valid_for_420() {
+    } else if !config.signal.colour.is_valid_for_420() {
         Err(ConfigError::Colour)
     } else {
         Ok(())

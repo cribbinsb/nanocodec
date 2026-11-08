@@ -201,7 +201,15 @@ const MODEL_CLASSES: usize = INTER_MODEL + CadenceRole::COUNT;
 pub(crate) struct RateController {
     settings: Settings,
     codec: Codec,
+    /// Nominal frame rate.
     fps: f64,
+    /// Rate of the frame being coded: `fps`, or the inverse of its real
+    /// capture interval ([`RateController::set_frame_interval`]). Budgets
+    /// and buffer drain follow it, so variable-rate input and dropped
+    /// camera frames are budgeted by time, not by frame count.
+    frame_fps: f64,
+    /// Seconds of input coded so far (for the measured bitrate).
+    elapsed: f64,
     period: u32,
     steps: Vec<f64>,
     pixels: f64,
@@ -264,6 +272,8 @@ impl RateController {
             settings: s,
             codec,
             fps: f64::from(rate.num) / f64::from(rate.den),
+            frame_fps: f64::from(rate.num) / f64::from(rate.den),
+            elapsed: 0.,
             period,
             steps,
             pixels: pixels as f64,
@@ -345,7 +355,7 @@ impl RateController {
             .unwrap_or(self.settings.max)
     }
     fn uniform_budget(&self) -> f64 {
-        self.settings.config.target_bps as f64 / self.fps
+        self.settings.config.target_bps as f64 / self.frame_fps
     }
     fn inter_budget(&self) -> f64 {
         let frames = f64::from(self.period.max(1));
@@ -358,7 +368,7 @@ impl RateController {
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
         let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
         (scheduled * correction)
-            .min(s.peak / self.fps + (s.capacity - self.occupancy))
+            .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
             .max(1.)
     }
     /// Model slot of a frame: one for keys; one per temporal-layer role in
@@ -435,7 +445,8 @@ impl RateController {
         };
         let strength = static_strength(self.key_level_static_scaling, self.last_static_fraction);
         let level_step = self.steps[level as usize] * step_ratio(-self.key_level_offset * strength);
-        let allowance = self.settings.peak / self.fps + (self.settings.capacity - self.occupancy);
+        let allowance =
+            self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy);
         let allowance_step = self.model[KEY_MODEL].map_or(0., |m| {
             (m * hint / allowance).powf(1. / self.settings.config.rate_exponent)
         });
@@ -521,10 +532,17 @@ impl RateController {
         self.last_index = index;
         self.last_key = key;
         self.last_budget = budget;
-        self.last_peak = self.settings.peak / self.fps + (self.settings.capacity - self.occupancy);
+        self.last_peak =
+            self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy);
         self.last_predicted =
             self.model[slot].map_or(budget, |m| m * h / self.steps[q as usize].powf(exponent));
         q
+    }
+    /// Time the next frame covers: the seconds since the previous frame's
+    /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
+    /// exactly that of a controller without timestamps).
+    pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
+        self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
     }
     pub fn feedback(&mut self, bits: u64) {
         let class = self.current_slot;
@@ -555,7 +573,7 @@ impl RateController {
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
-        self.occupancy += bits as f64 - self.settings.peak / self.fps;
+        self.occupancy += bits as f64 - self.settings.peak / self.frame_fps;
         if self.occupancy > self.settings.capacity {
             self.stats.buffer_overflows += 1;
         }
@@ -574,7 +592,8 @@ impl RateController {
         self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
         self.stats.current_quantizer = self.current;
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);
-        self.stats.actual_bps = self.stats.total_bits as f64 * self.fps / self.stats.frames as f64;
+        self.elapsed += 1. / self.frame_fps;
+        self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
         self.stats.max_frame_bits = self.stats.max_frame_bits.max(bits);
     }
     pub const fn stats(&self) -> RateControlStats {
@@ -902,5 +921,21 @@ mod tests {
         };
         assert!(mean(0) < mean(1) && mean(1) < mean(2), "{last:?}");
         assert!(r.model[INTER_MODEL + CadenceRole::Middle.index()].is_some());
+    }
+
+    #[test]
+    fn frame_intervals_budget_by_time() {
+        let mut r = controller(300_000);
+        let nominal = r.uniform_budget();
+        assert!((nominal - 10_000.).abs() < 1e-9);
+        // A frame covering two nominal intervals (half rate, or one dropped
+        // camera frame) gets twice the budget and drains twice the buffer.
+        r.set_frame_interval(Some(2. / 30.));
+        assert!((r.uniform_budget() - 2. * nominal).abs() < 1e-6);
+        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.feedback(20_000);
+        assert!((r.stats().actual_bps - 300_000.).abs() < 1e-6);
+        r.set_frame_interval(None);
+        assert_eq!(r.uniform_budget().to_bits(), nominal.to_bits());
     }
 }
