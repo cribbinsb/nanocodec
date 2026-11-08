@@ -194,7 +194,10 @@ nc_encoder::param_group! {
         /// Optional empirical cap, without another filter pass or palette entry.
         /// TRAIN model primaries homes432/PP22/MEVA/body/pan are1/2/4/5/5;
         /// scale3 retains measured body/pan15 while limiting lower-QP filtering.
-        /// Quality/CPU effects need measurement;0 preserves fixed-primary policy.
+        /// Fixed TRAIN scale3 vs15: homes432300f LPIPS -8.86%, V1 +0.116
+        /// at +2.48% rate; PP22/MEVA V1 -0.225/-0.276 at +1.95/+0.78% rate.
+        /// Body241/pan238 packets/recons unchanged. Single-QP, not BD.
+        /// No extra filtering passes;0 preserves the fixed-primary policy.
         cdef_local_strong_model_scale: 0.0, [0.0, 16.0],
             "cap strong primary by rounded modeled primary times this scale: 0 retains configured fixed primary; secondary stays0",
         cdef_local_strong_variance_min: 350.0, [0.0, 16384.0],
