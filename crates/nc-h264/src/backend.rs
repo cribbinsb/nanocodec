@@ -80,6 +80,14 @@ nc_encoder::param_group! {
             "1 also refines quadrants whose best vector is the (already refined) 16x16 one; 0 skips them: faster",
         subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
+        /// A fixed variance gate skips refinement on the same blocks at every
+        /// QP, but at fine quantisers (small λ) the residual a sub-sample
+        /// vector removes is worth far more bits: on grainy high-rate crowd
+        /// content (crowd_pp22_027, QP 25) the fixed gate costs ~16% rate at
+        /// equal PSNR. Positive values cap the gate at this multiple of λ
+        /// per sample, so refinement widens at high rates only.
+        subpel_skip_lambda: 0.0, [0.0, 1.0],
+            "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
             "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
@@ -557,7 +565,12 @@ impl CodecBackend for H264Backend {
     /// below 10 per sample gains H.264 nothing measurable on the quick clips
     /// and costs 6 M instructions/frame.
     fn subpel_skip_variance(&self) -> f32 {
-        self.tuning.subpel_skip_variance
+        let fixed = self.tuning.subpel_skip_variance;
+        if self.tuning.subpel_skip_lambda > 0.0 {
+            fixed.min(self.tuning.subpel_skip_lambda * self.rd_lambda)
+        } else {
+            fixed
+        }
     }
 
     fn lambda(&self) -> f32 {
