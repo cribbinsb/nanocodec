@@ -49,8 +49,8 @@ for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
         die "the candidate reverts upstream work (listed above): not landed"
 
     printf '== checks on %s (CARGO_TARGET_DIR=%s)\n' "${tested:0:9}" "$CARGO_TARGET_DIR"
-    nice -n 19 "$root/tools/ci/check.sh" --quick || die "checks failed on ${tested:0:9}: not landed"
-    (cd "$root/eval" && nice -n 19 python3 -m pytest -q tests) ||
+    "$root/tools/ci/check.sh" --quick || die "checks failed on ${tested:0:9}: not landed"
+    (cd "$root/eval" && python3 -m pytest -q tests) ||
         die "eval tests failed on ${tested:0:9}: not landed"
 
     if [[ "$(git rev-parse "$target")" != "$base" ]]; then
