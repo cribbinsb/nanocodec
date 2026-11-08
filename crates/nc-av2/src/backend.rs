@@ -24,7 +24,7 @@ nc_encoder::param_group! {
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
-        max_leaf_log2: 4.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 16x16 measured best, larger leaves lose at high rates until the planner is tuned for AV2",
+        max_leaf_log2: 5.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 32x32 vs 16x16 on the 720p proxy-4 with 8-tap, CDEF and the deadzone: -11.78% PSNR / -9.51% VMAF BD",
     }
 }
 
