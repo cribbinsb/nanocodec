@@ -7,6 +7,7 @@ Only original pinned headers are compiled, in a temporary directory. No YUV.
 import argparse
 import ast
 import itertools
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -23,10 +24,12 @@ def specs():
     for name, dims, expr in old:
         if name == 'SIGN':
             result.append(('sign', [2, 3], 2, 'av2_default_dc_sign_cdfs[q][a][0][b]', True))
-        elif name.startswith('INTER_TX'):
-            result.append((name.lower(), [3], 2, expr, False))
+        elif name == 'INTER_TX':
+            result.append((name.lower(), dims[:-1], dims[-1], expr, False))
         else:
-            expr = expr.replace('[a]', '[q]').replace('[b]', '[a]')
+            # The first fixed-table axis is the quantizer category, selected
+            # at construction: rename its index to q and shift the others.
+            expr = re.sub(r'\[([a-d])\]', lambda m: '[' + ('q' if m[1] == 'a' else chr(ord(m[1]) - 1)) + ']', expr)
             result.append((name.lower(), dims[1:-1], dims[-1], expr, True))
     additions = [
         ('split', [16], 2, 'default_do_split_cdf[0][a]'),
@@ -135,7 +138,7 @@ def main():
              '#[derive(Clone, Copy)] struct Initial<const N: usize> { inverse: [u16; N], rates: [u8; 3] }',
              'impl<const N: usize> Initial<N> { fn build(self) -> Cdf<N> {',
              'Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults") } }',
-             '/// Probability models for 8x8 coding leaves with TX4/TX8 transforms.',
+             '/// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).',
              '/// Axes are named in field documentation; there is no pointer/value deduplication.',
              '#[derive(Debug, Clone, PartialEq, Eq)] pub struct TileCdfs {']
     for name, dims, n, expr, _ in groups:

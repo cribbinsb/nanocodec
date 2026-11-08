@@ -18,36 +18,38 @@ impl<const N: usize> Initial<N> {
         Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults")
     }
 }
-/// Probability models for 8x8 coding leaves with TX4/TX8 transforms.
+/// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).
 /// Axes are named in field documentation; there is no pointer/value deduplication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileCdfs {
-    /// AVM `av2_default_txb_skip_cdfs[q][1][0][a]` (q selected at construction; a/b are array axes).
-    pub inter_skip: [Cdf<2>; 10],
-    /// AVM `default_inter_ext_tx_cdf[3][a][0]` (q selected at construction; a/b are array axes).
-    pub inter_tx: [Cdf<2>; 3],
-    /// AVM `av2_default_txb_skip_cdfs[q][0][0][a]` (q selected at construction; a/b are array axes).
-    pub skip: [Cdf<2>; 10],
+    /// AVM `av2_default_txb_skip_cdfs[q][a][b][c]` (q selected at construction; a/b are array axes).
+    pub skip: [[[Cdf<2>; 10]; 5]; 2],
     /// AVM `av2_default_v_txb_skip_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub v_skip: [Cdf<2>; 12],
     /// AVM `av2_default_eob_multi16_cdfs[q][a]` (q selected at construction; a/b are array axes).
-    pub eob: [Cdf<5>; 3],
+    pub eob16: [Cdf<5>; 3],
+    /// AVM `av2_default_eob_multi64_cdfs[q][a]` (q selected at construction; a/b are array axes).
+    pub eob64: [Cdf<7>; 3],
+    /// AVM `av2_default_eob_multi256_cdfs[q][a]` (q selected at construction; a/b are array axes).
+    pub eob256: [Cdf<8>; 3],
+    /// AVM `av2_default_eob_multi1024_cdfs[q][a]` (q selected at construction; a/b are array axes).
+    pub eob1024: [Cdf<8>; 3],
     /// AVM `av2_default_eob_extra_cdfs[q]` (q selected at construction; a/b are array axes).
     pub extra: Cdf<2>,
     /// AVM `av2_default_dc_sign_cdfs[q][a][0][b]` (q selected at construction; a/b are array axes).
     pub sign: [[Cdf<2>; 3]; 2],
-    /// AVM `av2_default_coeff_base_eob_multi_cdfs[q][0][a]` (q selected at construction; a/b are array axes).
-    pub base_eob: [Cdf<3>; 4],
-    /// AVM `av2_default_coeff_base_lf_eob_multi_cdfs[q][0][a]` (q selected at construction; a/b are array axes).
-    pub base_lf_eob: [Cdf<5>; 4],
+    /// AVM `av2_default_coeff_base_eob_multi_cdfs[q][a][b]` (q selected at construction; a/b are array axes).
+    pub base_eob: [[Cdf<3>; 4]; 5],
+    /// AVM `av2_default_coeff_base_lf_eob_multi_cdfs[q][a][b]` (q selected at construction; a/b are array axes).
+    pub base_lf_eob: [[Cdf<5>; 4]; 5],
     /// AVM `av2_default_coeff_base_eob_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub uv_base_eob: [Cdf<3>; 4],
     /// AVM `av2_default_coeff_base_lf_eob_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub uv_base_lf_eob: [Cdf<5>; 4],
-    /// AVM `av2_default_coeff_base_multi_cdfs[q][0][a][0]` (q selected at construction; a/b are array axes).
-    pub base: [Cdf<4>; 20],
-    /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][0][a][0]` (q selected at construction; a/b are array axes).
-    pub base_lf: [Cdf<6>; 33],
+    /// AVM `av2_default_coeff_base_multi_cdfs[q][a][b][0]` (q selected at construction; a/b are array axes).
+    pub base: [[Cdf<4>; 20]; 5],
+    /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][a][b][0]` (q selected at construction; a/b are array axes).
+    pub base_lf: [[Cdf<6>; 33]; 5],
     /// AVM `av2_default_coeff_base_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub uv_base: [Cdf<4>; 12],
     /// AVM `av2_default_coeff_base_lf_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
@@ -58,22 +60,8 @@ pub struct TileCdfs {
     pub br_lf: [Cdf<4>; 14],
     /// AVM `av2_default_coeff_lps_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub uv_br: [Cdf<4>; 4],
-    /// AVM `av2_default_txb_skip_cdfs[q][1][1][a]` (q selected at construction; a/b are array axes).
-    pub inter_skip8: [Cdf<2>; 10],
-    /// AVM `av2_default_txb_skip_cdfs[q][0][1][a]` (q selected at construction; a/b are array axes).
-    pub skip8: [Cdf<2>; 10],
-    /// AVM `av2_default_eob_multi64_cdfs[q][a]` (q selected at construction; a/b are array axes).
-    pub eob8: [Cdf<7>; 3],
-    /// AVM `default_inter_ext_tx_cdf[3][a][1]` (q selected at construction; a/b are array axes).
-    pub inter_tx8: [Cdf<2>; 3],
-    /// AVM `av2_default_coeff_base_eob_multi_cdfs[q][1][a]` (q selected at construction; a/b are array axes).
-    pub base_eob8: [Cdf<3>; 4],
-    /// AVM `av2_default_coeff_base_lf_eob_multi_cdfs[q][1][a]` (q selected at construction; a/b are array axes).
-    pub base_lf_eob8: [Cdf<5>; 4],
-    /// AVM `av2_default_coeff_base_multi_cdfs[q][1][a][0]` (q selected at construction; a/b are array axes).
-    pub base8: [Cdf<4>; 20],
-    /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][1][a][0]` (q selected at construction; a/b are array axes).
-    pub base_lf8: [Cdf<6>; 33],
+    /// AVM `default_inter_ext_tx_cdf[3][a][b]` (q selected at construction; a/b are array axes).
+    pub inter_tx: [[Cdf<2>; 4]; 3],
     /// AVM `default_do_split_cdf[0][a]` (q selected at construction; a/b are array axes).
     pub split: [Cdf<2>; 16],
     /// AVM `default_rect_type_cdf[0][a]` (q selected at construction; a/b are array axes).
@@ -135,32 +123,26 @@ impl TileCdfs {
             3
         };
         Self {
-            inter_skip: defaults::INTER_SKIP[q].map(Initial::build),
-            inter_tx: defaults::INTER_TX.map(Initial::build),
-            skip: defaults::SKIP[q].map(Initial::build),
+            skip: defaults::SKIP[q].map(|value| value.map(|value| value.map(Initial::build))),
             v_skip: defaults::V_SKIP[q].map(Initial::build),
-            eob: defaults::EOB[q].map(Initial::build),
+            eob16: defaults::EOB16[q].map(Initial::build),
+            eob64: defaults::EOB64[q].map(Initial::build),
+            eob256: defaults::EOB256[q].map(Initial::build),
+            eob1024: defaults::EOB1024[q].map(Initial::build),
             extra: defaults::EXTRA[q].build(),
             sign: defaults::SIGN[q].map(|value| value.map(Initial::build)),
-            base_eob: defaults::BASE_EOB[q].map(Initial::build),
-            base_lf_eob: defaults::BASE_LF_EOB[q].map(Initial::build),
+            base_eob: defaults::BASE_EOB[q].map(|value| value.map(Initial::build)),
+            base_lf_eob: defaults::BASE_LF_EOB[q].map(|value| value.map(Initial::build)),
             uv_base_eob: defaults::UV_BASE_EOB[q].map(Initial::build),
             uv_base_lf_eob: defaults::UV_BASE_LF_EOB[q].map(Initial::build),
-            base: defaults::BASE[q].map(Initial::build),
-            base_lf: defaults::BASE_LF[q].map(Initial::build),
+            base: defaults::BASE[q].map(|value| value.map(Initial::build)),
+            base_lf: defaults::BASE_LF[q].map(|value| value.map(Initial::build)),
             uv_base: defaults::UV_BASE[q].map(Initial::build),
             uv_base_lf: defaults::UV_BASE_LF[q].map(Initial::build),
             br: defaults::BR[q].map(Initial::build),
             br_lf: defaults::BR_LF[q].map(Initial::build),
             uv_br: defaults::UV_BR[q].map(Initial::build),
-            inter_skip8: defaults::INTER_SKIP8[q].map(Initial::build),
-            skip8: defaults::SKIP8[q].map(Initial::build),
-            eob8: defaults::EOB8[q].map(Initial::build),
-            inter_tx8: defaults::INTER_TX8.map(Initial::build),
-            base_eob8: defaults::BASE_EOB8[q].map(Initial::build),
-            base_lf_eob8: defaults::BASE_LF_EOB8[q].map(Initial::build),
-            base8: defaults::BASE8[q].map(Initial::build),
-            base_lf8: defaults::BASE_LF8[q].map(Initial::build),
+            inter_tx: defaults::INTER_TX.map(|value| value.map(Initial::build)),
             split: defaults::SPLIT.map(Initial::build),
             rect: defaults::RECT.map(Initial::build),
             mode_set: defaults::MODE_SET.build(),
@@ -207,19 +189,26 @@ mod tests {
             let mut models = TileCdfs::new(q);
             let snapshot = models.clone();
             let mut hash = 14_695_981_039_346_656_037;
-            for v0 in &mut models.inter_skip {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.inter_tx {
-                trace(v0, &mut hash);
-            }
             for v0 in &mut models.skip {
-                trace(v0, &mut hash);
+                for v1 in v0 {
+                    for v2 in v1 {
+                        trace(v2, &mut hash);
+                    }
+                }
             }
             for v0 in &mut models.v_skip {
                 trace(v0, &mut hash);
             }
-            for v0 in &mut models.eob {
+            for v0 in &mut models.eob16 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.eob64 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.eob256 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.eob1024 {
                 trace(v0, &mut hash);
             }
             trace(&mut models.extra, &mut hash);
@@ -229,10 +218,14 @@ mod tests {
                 }
             }
             for v0 in &mut models.base_eob {
-                trace(v0, &mut hash);
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
             }
             for v0 in &mut models.base_lf_eob {
-                trace(v0, &mut hash);
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
             }
             for v0 in &mut models.uv_base_eob {
                 trace(v0, &mut hash);
@@ -241,10 +234,14 @@ mod tests {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.base {
-                trace(v0, &mut hash);
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
             }
             for v0 in &mut models.base_lf {
-                trace(v0, &mut hash);
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
             }
             for v0 in &mut models.uv_base {
                 trace(v0, &mut hash);
@@ -261,29 +258,10 @@ mod tests {
             for v0 in &mut models.uv_br {
                 trace(v0, &mut hash);
             }
-            for v0 in &mut models.inter_skip8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.skip8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.eob8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.inter_tx8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.base_eob8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.base_lf_eob8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.base8 {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.base_lf8 {
-                trace(v0, &mut hash);
+            for v0 in &mut models.inter_tx {
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
             }
             for v0 in &mut models.split {
                 trace(v0, &mut hash);

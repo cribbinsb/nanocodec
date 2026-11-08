@@ -5,6 +5,7 @@
 //! predictor search selects DC/H/V/Paeth without speculative transforms.
 //! Loop filters and frame CDF adaptation remain disabled.
 use crate::{coeff, entropy, frame_header, intra_modes, obu, partition, sequence, transform};
+use coeff::TxSize;
 use intra_modes::Mode;
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
@@ -17,6 +18,9 @@ pub struct EncodedFrame {
     /// Planar 8-bit 4:2:0 reconstructed pixels.
     pub reconstruction: Picture,
 }
+/// Side of a coding block in luma and chroma samples, as base-two logarithms.
+const LUMA_BLOCK_LOG2: u32 = 3;
+const CHROMA_BLOCK_LOG2: u32 = 2;
 struct Plane {
     above: Vec<u8>,
     left: Vec<u8>,
@@ -58,64 +62,51 @@ impl Tile {
         })
     }
 
-    pub(crate) fn context(&self, p: usize, x: usize, y: usize, u_nonzero: bool) -> coeff::Context {
+    /// Entropy contexts above and left of a transform; zero outside the picture.
+    fn edges(&self, p: usize, x: usize, y: usize, tx: TxSize) -> ([u8; 2], [u8; 2]) {
         let plane = &self.planes[p];
-        let above = if y == 0 { 0 } else { plane.above[x / 4] };
-        let left = if x == 0 { 0 } else { plane.left[y / 4] };
-        let signs = [0i8, -1, 1];
-        let sum = signs[usize::from(above >> 3)] + signs[usize::from(left >> 3)];
-        let skip = if p == 0 {
-            ((above & 7).min(4) + (left & 7).min(4) + 3) >> 1
-        } else {
-            u8::from(above != 0)
-                + u8::from(left != 0)
-                + if p == 1 { 6 } else { 6 * u8::from(u_nonzero) }
-        };
-        coeff::Context {
-            is_inter: false,
-            plane: p as u8,
-            skip,
-            dc_sign: match sum.cmp(&0) {
-                std::cmp::Ordering::Less => 1,
-                std::cmp::Ordering::Greater => 2,
-                std::cmp::Ordering::Equal => 0,
-            },
+        let units = tx.units();
+        let (mut above, mut left) = ([0; 2], [0; 2]);
+        if y > 0 {
+            above[..units].copy_from_slice(&plane.above[x / 4..x / 4 + units]);
         }
+        if x > 0 {
+            left[..units].copy_from_slice(&plane.left[y / 4..y / 4 + units]);
+        }
+        (above, left)
     }
-    pub(crate) fn context8(&self, x: usize, y: usize) -> coeff::Context {
-        let plane = &self.planes[0];
-        let signs = [0i8, -1, 1];
-        let mut sum = 0;
-        for i in 0..2 {
-            if y > 0 {
-                sum += signs[usize::from(plane.above[x / 4 + i] >> 3)];
-            }
-            if x > 0 {
-                sum += signs[usize::from(plane.left[y / 4 + i] >> 3)];
-            }
-        }
-        coeff::Context {
-            is_inter: false,
-            plane: 0,
-            skip: 0,
-            dc_sign: match sum.cmp(&0) {
-                std::cmp::Ordering::Less => 1,
-                std::cmp::Ordering::Greater => 2,
-                std::cmp::Ordering::Equal => 0,
-            },
-        }
+    /// Contexts of a TX4 in plane `p`: luma TX4s split an 8×8 block, chroma
+    /// TX4s cover their whole 4×4 block.
+    pub(crate) fn context(
+        &self,
+        p: usize,
+        x: usize,
+        y: usize,
+        u_nonzero: bool,
+    ) -> Result<coeff::Context> {
+        let (above, left) = self.edges(p, x, y, TxSize::Tx4);
+        let block_log2 = if p == 0 {
+            LUMA_BLOCK_LOG2
+        } else {
+            CHROMA_BLOCK_LOG2
+        };
+        coeff::Context::derive(
+            p as u8,
+            block_log2,
+            TxSize::Tx4,
+            false,
+            &above,
+            &left,
+            u_nonzero,
+        )
+    }
+    /// Contexts of the TX8 covering a whole 8×8 luma block.
+    pub(crate) fn context8(&self, x: usize, y: usize) -> Result<coeff::Context> {
+        let (above, left) = self.edges(0, x, y, TxSize::Tx8);
+        coeff::Context::derive(0, LUMA_BLOCK_LOG2, TxSize::Tx8, false, &above, &left, false)
     }
     pub(crate) fn update_context8(&mut self, x: usize, y: usize, coefficients: &[i32; 64]) {
-        let context = coefficients
-            .iter()
-            .map(|c| c.unsigned_abs())
-            .sum::<u32>()
-            .min(7) as u8
-            + match coefficients[0].cmp(&0) {
-                std::cmp::Ordering::Less => 8,
-                std::cmp::Ordering::Greater => 16,
-                std::cmp::Ordering::Equal => 0,
-            };
+        let context = coeff::entropy_context(coefficients);
         self.planes[0].above[x / 4..x / 4 + 2].fill(context);
         self.planes[0].left[y / 4..y / 4 + 2].fill(context);
     }
@@ -164,16 +155,7 @@ impl Tile {
         y: usize,
         coefficients: &[i32; 16],
     ) {
-        let context = coefficients
-            .iter()
-            .map(|c| c.unsigned_abs())
-            .sum::<u32>()
-            .min(7) as u8
-            + match coefficients[0].cmp(&0) {
-                std::cmp::Ordering::Less => 8,
-                std::cmp::Ordering::Greater => 16,
-                std::cmp::Ordering::Equal => 0,
-            };
+        let context = coeff::entropy_context(coefficients);
         let plane = &mut self.planes[p];
         plane.above[x / 4] = context;
         plane.left[y / 4] = context;
@@ -335,7 +317,13 @@ pub fn encode_keyframe_with_options(
             let residual =
                 std::array::from_fn(|i| i32::from(view.row(y + i / 8)[x + i % 8]) - prediction[i]);
             let coefficients = transform::quantize8(&residual, qindex)?;
-            coeff::write8(writer, &coefficients, qindex, picture.context8(x, y))?;
+            coeff::write(
+                writer,
+                &coefficients,
+                TxSize::Tx8,
+                picture.context8(x, y)?,
+                qindex,
+            )?;
             picture.reconstruct8(x, y, &prediction, &coefficients)?;
         }
         let mut u_nonzero = false;
@@ -353,8 +341,9 @@ pub fn encode_keyframe_with_options(
             coeff::write(
                 writer,
                 &coefficients,
+                TxSize::Tx4,
+                picture.context(p, x, y, u_nonzero)?,
                 qindex,
-                picture.context(p, x, y, u_nonzero),
             )?;
             if p == 1 {
                 u_nonzero = coefficients.iter().any(|&c| c != 0);
@@ -478,7 +467,9 @@ pub fn decode_keyframe(mut packet: &[u8]) -> Result<Picture> {
                             y,
                             luma,
                         );
-                        let coefficients = coeff::read8(reader, qindex, picture.context8(x, y))?;
+                        let mut coefficients = [0; 64];
+                        let context = picture.context8(x, y)?;
+                        coeff::read(reader, &mut coefficients, TxSize::Tx8, context, qindex)?;
                         picture.reconstruct8(x, y, &prediction, &coefficients)?;
                     }
                     let mut u_nonzero = false;
@@ -489,8 +480,9 @@ pub fn decode_keyframe(mut packet: &[u8]) -> Result<Picture> {
                             y,
                             if p == 0 { luma } else { chroma },
                         );
-                        let coefficients =
-                            coeff::read(reader, qindex, picture.context(p, x, y, u_nonzero))?;
+                        let mut coefficients = [0; 16];
+                        let context = picture.context(p, x, y, u_nonzero)?;
+                        coeff::read(reader, &mut coefficients, TxSize::Tx4, context, qindex)?;
                         if p == 1 {
                             u_nonzero = coefficients.iter().any(|&c| c != 0);
                         }

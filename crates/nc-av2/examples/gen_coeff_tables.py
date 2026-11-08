@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract fixed-CDF 4x4 AV2 tables from pinned permissively licensed AVM.
+"""Extract fixed-CDF AV2 coefficient tables (TX4..TX64, all planes) from pinned permissively licensed AVM.
 
 Usage: gen_coeff_tables.py SOURCE BUILD > crates/nc-av2/src/coeff_tables.rs
 Only reads original headers; the temporary compiled extractor is not shipped.
@@ -12,33 +12,29 @@ import tempfile
 source, build = map(pathlib.Path, sys.argv[1:])
 revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
 assert revision == '966a7d7cd6fcf60360caf5dc413b2aeeb65e144d', revision
+# (name, dims, expression): dims start with the four quantizer categories
+# except for INTER_TX; letters a, b, c, d index the dims in order.
 specs = [
- ('INTER_SKIP', [4,10,2], 'av2_default_txb_skip_cdfs[a][1][0][b]'),
- ('INTER_TX', [3,2], 'default_inter_ext_tx_cdf[3][a][0]'),
- ('SKIP', [4,10,2], 'av2_default_txb_skip_cdfs[a][0][0][b]'),
+ ('SKIP', [4,2,5,10,2], 'av2_default_txb_skip_cdfs[a][b][c][d]'),
  ('V_SKIP', [4,12,2], 'av2_default_v_txb_skip_cdfs[a][b]'),
- ('EOB', [4,3,5], 'av2_default_eob_multi16_cdfs[a][b]'),
+ ('EOB16', [4,3,5], 'av2_default_eob_multi16_cdfs[a][b]'),
+ ('EOB64', [4,3,7], 'av2_default_eob_multi64_cdfs[a][b]'),
+ ('EOB256', [4,3,8], 'av2_default_eob_multi256_cdfs[a][b]'),
+ ('EOB1024', [4,3,8], 'av2_default_eob_multi1024_cdfs[a][b]'),
  ('EXTRA', [4,2], 'av2_default_eob_extra_cdfs[a]'),
  ('SIGN', [4,3,2], 'av2_default_dc_sign_cdfs[a][0][0][b]'),
- ('BASE_EOB', [4,4,3], 'av2_default_coeff_base_eob_multi_cdfs[a][0][b]'),
- ('BASE_LF_EOB', [4,4,5], 'av2_default_coeff_base_lf_eob_multi_cdfs[a][0][b]'),
+ ('BASE_EOB', [4,5,4,3], 'av2_default_coeff_base_eob_multi_cdfs[a][b][c]'),
+ ('BASE_LF_EOB', [4,5,4,5], 'av2_default_coeff_base_lf_eob_multi_cdfs[a][b][c]'),
  ('UV_BASE_EOB', [4,4,3], 'av2_default_coeff_base_eob_multi_uv_cdfs[a][b]'),
  ('UV_BASE_LF_EOB', [4,4,5], 'av2_default_coeff_base_lf_eob_multi_uv_cdfs[a][b]'),
- ('BASE', [4,20,4], 'av2_default_coeff_base_multi_cdfs[a][0][b][0]'),
- ('BASE_LF', [4,33,6], 'av2_default_coeff_base_lf_multi_cdfs[a][0][b][0]'),
+ ('BASE', [4,5,20,4], 'av2_default_coeff_base_multi_cdfs[a][b][c][0]'),
+ ('BASE_LF', [4,5,33,6], 'av2_default_coeff_base_lf_multi_cdfs[a][b][c][0]'),
  ('UV_BASE', [4,12,4], 'av2_default_coeff_base_multi_uv_cdfs[a][b]'),
  ('UV_BASE_LF', [4,12,6], 'av2_default_coeff_base_lf_multi_uv_cdfs[a][b]'),
  ('BR', [4,7,4], 'av2_default_coeff_lps_multi_cdfs[a][b]'),
  ('BR_LF', [4,14,4], 'av2_default_coeff_lps_lf_multi_cdfs[a][b]'),
  ('UV_BR', [4,4,4], 'av2_default_coeff_lps_multi_uv_cdfs[a][b]'),
- ('INTER_SKIP8', [4,10,2], 'av2_default_txb_skip_cdfs[a][1][1][b]'),
- ('SKIP8', [4,10,2], 'av2_default_txb_skip_cdfs[a][0][1][b]'),
- ('EOB8', [4,3,7], 'av2_default_eob_multi64_cdfs[a][b]'),
- ('INTER_TX8', [3,2], 'default_inter_ext_tx_cdf[3][a][1]'),
- ('BASE_EOB8', [4,4,3], 'av2_default_coeff_base_eob_multi_cdfs[a][1][b]'),
- ('BASE_LF_EOB8', [4,4,5], 'av2_default_coeff_base_lf_eob_multi_cdfs[a][1][b]'),
- ('BASE8', [4,20,4], 'av2_default_coeff_base_multi_cdfs[a][1][b][0]'),
- ('BASE_LF8', [4,33,6], 'av2_default_coeff_base_lf_multi_cdfs[a][1][b][0]'),
+ ('INTER_TX', [3,4,2], 'default_inter_ext_tx_cdf[3][a][b]'),
 ]
 lines=['#include <stdio.h>', '#include "av2/common/av2_common_int.h"', '#include "av2/common/entropy_inits_coeffs.h"', '#include "av2/common/entropy_inits_modes.h"','int main(void) {']
 for name, dims, expression in specs:

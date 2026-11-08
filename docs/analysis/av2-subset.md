@@ -251,6 +251,29 @@ extremes. The TX8 48-keyframe and 125-picture I/P suites match AVM and dav2d,
 including partial superblocks, adaptive probabilities and quarter-pel motion.
 Malformed TX8 packet checks also verify that an error preserves the prior reference.
 
+## Coefficient syntax for every square transform
+
+`coeff::write` / `coeff::read` code any square transform, TX4 to TX64, in all
+planes and for intra and inter blocks (`coeff::TxSize`; TX64 codes its top-left
+32×32, laid out with stride 32 as in AVM). Contexts come from
+`coeff::Context::derive` (AVM `get_txb_ctx`) and each block leaves
+`coeff::entropy_context` in the above/left arrays. Luma base and skip models
+are per size, chroma base/low-range models are shared, EOB uses the 16/64/256/1024
+families with the capped-symbol overflow bits from TX16, inter luma TX4..TX32
+signals DCT in the DCT/IDTX set and TX64 is DCT-only. Lossless stays TX4-only;
+chroma stops at TX32 (AVM `av2_get_tx_size`).
+
+The V all-zero context is `get_txb_ctx`'s base (+3 when the chroma block is
+larger than its transform) plus 6 when the preceding U block had coefficients
+(`xd->eob_u_flag`, added in `av2_read_sig_txtype`). With chroma transforms equal
+to chroma blocks the +3 never applies, so existing streams are unchanged
+(byte-identical packets before and after the generalisation).
+
+`tools/codegen/check_av2_coeff.py` is the original-C oracle: it derives every
+context of `examples/coeff_vectors.rs` with AVM `get_txb_ctx` and decodes our
+tiles (all sizes, planes, both prediction kinds, every quantizer category,
+fixed and adaptive CDFs) with AVM `av2_read_sig_txtype` / `av2_read_coeffs_txb`.
+
 The shared default now prices a no-residual candidate (`av2.residual_skip_rd=1`)
 and screens low-energy prediction before transform/entropy trials
 (`av2.pre_tx_skip_energy=30`). This is empirical, lossy-only screening, with

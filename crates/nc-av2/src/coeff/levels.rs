@@ -1,0 +1,326 @@
+//! Scan orders, coefficient regions and level-dependent contexts inside one
+//! transform block, for the 2D (DCT/WHT) transform class.
+//!
+//! Reimplements AVM v1.0.0 `av2/common/scan.c` default scans and the
+//! `txb_common.h` helpers `get_lf_limits`, `get_lower_levels_ctx_eob`,
+//! `get_lower_levels_ctx_2d`, `get_lower_levels_ctx_lf_2d` (and chroma
+//! variants), `get_br_ctx_2d`, `get_br_lf_ctx_2d`, `get_br_ctx_2d_chroma`
+//! and `get_lp2tx_ctx`. Neighbours outside the block read as zero, like
+//! AVM's padded level buffers.
+use super::{PLANE_V, PLANE_Y, TxSize};
+
+/// Largest low-range increment: one four-symbol model (AVM `COEFF_BASE_RANGE`).
+pub(super) const MAX_LOW_RANGE: u32 = 3;
+/// Base levels before the low range starts (AVM `NUM_BASE_LEVELS`,
+/// `LF_NUM_BASE_LEVELS`).
+const BASE_LEVELS: u32 = 2;
+const LOW_FREQUENCY_BASE_LEVELS: u32 = 4;
+/// Diagonal (row + column) limits of the low-frequency region
+/// (AVM `LF_2D_LIM`, `LF_2D_LIM_UV`).
+const LUMA_LOW_FREQUENCY_DIAGONALS: usize = 4;
+const CHROMA_LOW_FREQUENCY_DIAGONALS: usize = 1;
+/// Neighbour levels are clipped before summing: to five in the
+/// low-frequency region, three elsewhere, five for low-range contexts
+/// (AVM `clip_max5`, `clip_max3`, `MAX_VAL_BR_CTX`).
+const LOW_FREQUENCY_CLIP: u32 = 5;
+const DEFAULT_CLIP: u32 = 3;
+const LOW_RANGE_CLIP: u32 = 5;
+/// Right, below, below-right, two right, two below, as (row, column) steps.
+const NEIGHBOURS: [(usize, usize); 5] = [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0)];
+/// Template sizes: luma base contexts use all five neighbours, chroma base
+/// and every low-range context the first three.
+const LUMA_TEMPLATE: usize = 5;
+const SMALL_TEMPLATE: usize = 3;
+/// Luma low-frequency base contexts: DC 0..=8, the two first-diagonal
+/// positions 9..=15, the rest 16..=20.
+const LF_DC_MAX: usize = 8;
+const LF_NEAR_DIAGONALS: usize = 2;
+const LF_NEAR_MAX: usize = 6;
+const LF_NEAR_OFFSET: usize = 9;
+const LF_FAR_MAX: usize = 4;
+const LF_FAR_OFFSET: usize = 16;
+/// Luma default base contexts: magnitude 0..=4 plus a band offset of 0, 5
+/// or 10 at diagonals below 6, below 8, and beyond.
+const DEFAULT_MAX: usize = 4;
+const DEFAULT_BANDS: [(usize, usize); 2] = [(6, 0), (8, 5)];
+const DEFAULT_LAST_BAND_OFFSET: usize = 10;
+/// Chroma base contexts: magnitude 0..=3, V offset by four.
+const CHROMA_MAX: usize = 3;
+const CHROMA_V_OFFSET: usize = 4;
+/// Low-range contexts: magnitude 0..=6 (0..=3 for chroma); luma
+/// low-frequency AC positions use the second group of seven.
+const LOW_RANGE_MAX: usize = 6;
+const CHROMA_LOW_RANGE_MAX: usize = 3;
+const LOW_FREQUENCY_AC_LOW_RANGE_OFFSET: usize = 7;
+/// Transform-type EOB contexts: default, end near DC, end near the far corner
+/// (AVM `get_lp2tx_ctx` with `lim = 2`).
+const TX_TYPE_EOB_DEFAULT: usize = 0;
+const TX_TYPE_EOB_NEAR_DC: usize = 1;
+const TX_TYPE_EOB_FAR: usize = 2;
+const TX_TYPE_EOB_LIMIT: usize = 2;
+
+const SCAN4: [u16; 16] = diagonal_scan(TxSize::Tx4);
+const SCAN8: [u16; 64] = diagonal_scan(TxSize::Tx8);
+const SCAN16: [u16; 256] = diagonal_scan(TxSize::Tx16);
+const SCAN32: [u16; 1024] = diagonal_scan(TxSize::Tx32);
+
+/// AVM `default_scan_NxN`: anti-diagonals from the DC outwards, each walked
+/// from its bottom-left end to its top-right end. Raster positions.
+const fn diagonal_scan<const N: usize>(tx: TxSize) -> [u16; N] {
+    let width = tx.coded_width();
+    let mut scan = [0; N];
+    let mut index = 0;
+    let mut diagonal = 0;
+    while diagonal < 2 * width - 1 {
+        let mut row = if diagonal < width {
+            diagonal
+        } else {
+            width - 1
+        };
+        loop {
+            let col = diagonal - row;
+            if col >= width {
+                break;
+            }
+            scan[index] = (row * width + col) as u16;
+            index += 1;
+            if row == 0 {
+                break;
+            }
+            row -= 1;
+        }
+        diagonal += 1;
+    }
+    scan
+}
+
+/// Scan order of a transform's coded region.
+pub(super) fn scan(tx: TxSize) -> &'static [u16] {
+    match tx {
+        TxSize::Tx4 => &SCAN4,
+        TxSize::Tx8 => &SCAN8,
+        TxSize::Tx16 => &SCAN16,
+        TxSize::Tx32 | TxSize::Tx64 => &SCAN32,
+    }
+}
+
+/// The coding region of a coefficient, which picks its models and limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Region {
+    /// Luma, row + column below four.
+    LumaLow,
+    /// Luma elsewhere.
+    LumaDefault,
+    /// Chroma DC.
+    ChromaLow,
+    /// Chroma elsewhere.
+    ChromaDefault,
+}
+
+impl Region {
+    /// Region of raster position `pos` (AVM `get_lf_limits`, 2D class).
+    pub(super) fn of(pos: usize, tx: TxSize, plane: u8) -> Self {
+        let diagonal = diagonal(pos, tx);
+        match (plane == PLANE_Y, diagonal) {
+            (true, d) if d < LUMA_LOW_FREQUENCY_DIAGONALS => Self::LumaLow,
+            (true, _) => Self::LumaDefault,
+            (false, d) if d < CHROMA_LOW_FREQUENCY_DIAGONALS => Self::ChromaLow,
+            (false, _) => Self::ChromaDefault,
+        }
+    }
+
+    /// Levels coded by the base symbol before the low range takes over.
+    pub(super) fn base_levels(self) -> u32 {
+        match self {
+            Self::LumaLow | Self::ChromaLow => LOW_FREQUENCY_BASE_LEVELS,
+            Self::LumaDefault | Self::ChromaDefault => BASE_LEVELS,
+        }
+    }
+
+    /// Chroma DC has no low-range symbol: its base symbol saturates directly.
+    pub(super) fn has_low_range(self) -> bool {
+        self != Self::ChromaLow
+    }
+
+    /// Largest level carried by base and low-range symbols; a coefficient at
+    /// this level continues with a high-range remainder (AVM `read_high_range`).
+    pub(super) fn saturation(self) -> u32 {
+        self.base_levels()
+            + 1
+            + if self.has_low_range() {
+                MAX_LOW_RANGE
+            } else {
+                0
+            }
+    }
+}
+
+fn diagonal(pos: usize, tx: TxSize) -> usize {
+    let log2 = tx.coded_log2();
+    (pos >> log2) + (pos & ((1 << log2) - 1))
+}
+
+/// Base context of the last coefficient (AVM `get_lower_levels_ctx_eob`):
+/// by its scan index relative to an eighth and a quarter of the block.
+pub(super) fn last_base_context(index: usize, tx: TxSize) -> usize {
+    let area = tx.coded_len();
+    if index == 0 {
+        0
+    } else if index <= area / 8 {
+        1
+    } else if index <= area / 4 {
+        2
+    } else {
+        3
+    }
+}
+
+/// Inter transform-type context from the last position's diagonal.
+pub(super) fn tx_type_eob_context(eob: usize, tx: TxSize) -> usize {
+    let diagonal = diagonal(eob - 1, tx);
+    let max_diagonal = 2 * tx.coded_width() - 2;
+    if diagonal < TX_TYPE_EOB_LIMIT {
+        TX_TYPE_EOB_NEAR_DC
+    } else if diagonal > max_diagonal - TX_TYPE_EOB_LIMIT {
+        TX_TYPE_EOB_FAR
+    } else {
+        TX_TYPE_EOB_DEFAULT
+    }
+}
+
+/// Base plus low-range levels of the coefficients coded so far (later in scan
+/// order), saturated as in the decoder; zero elsewhere.
+pub(super) struct LevelMap {
+    tx: TxSize,
+    levels: [u8; TxSize::Tx64.coded_len()],
+}
+
+impl LevelMap {
+    pub(super) fn new(tx: TxSize) -> Self {
+        Self {
+            tx,
+            levels: [0; TxSize::Tx64.coded_len()],
+        }
+    }
+
+    /// Record a coded level (at most [`Region::saturation`], so it fits a byte).
+    pub(super) fn set(&mut self, pos: usize, level: u32) {
+        self.levels[pos] = level.min(u32::from(u8::MAX)) as u8;
+    }
+
+    pub(super) fn get(&self, pos: usize) -> u32 {
+        u32::from(self.levels[pos])
+    }
+
+    /// Half the clipped neighbour sum, rounded up.
+    fn magnitude(&self, pos: usize, template: usize, clip: u32) -> usize {
+        let log2 = self.tx.coded_log2();
+        let width = 1 << log2;
+        let (row, col) = (pos >> log2, pos & (width - 1));
+        let sum: u32 = NEIGHBOURS[..template]
+            .iter()
+            .filter(|&&(dy, dx)| row + dy < width && col + dx < width)
+            .map(|&(dy, dx)| self.get(((row + dy) << log2) + col + dx).min(clip))
+            .sum();
+        sum.div_ceil(2) as usize
+    }
+
+    /// Base-symbol context of a coefficient other than the last one.
+    pub(super) fn base_context(&self, pos: usize, plane: u8) -> usize {
+        let region = Region::of(pos, self.tx, plane);
+        match region {
+            Region::ChromaLow | Region::ChromaDefault => {
+                let clip = if region == Region::ChromaLow {
+                    LOW_FREQUENCY_CLIP
+                } else {
+                    DEFAULT_CLIP
+                };
+                self.magnitude(pos, SMALL_TEMPLATE, clip).min(CHROMA_MAX)
+                    + usize::from(plane == PLANE_V) * CHROMA_V_OFFSET
+            }
+            Region::LumaLow => {
+                let magnitude = self.magnitude(pos, LUMA_TEMPLATE, LOW_FREQUENCY_CLIP);
+                if pos == 0 {
+                    magnitude.min(LF_DC_MAX)
+                } else if diagonal(pos, self.tx) < LF_NEAR_DIAGONALS {
+                    magnitude.min(LF_NEAR_MAX) + LF_NEAR_OFFSET
+                } else {
+                    magnitude.min(LF_FAR_MAX) + LF_FAR_OFFSET
+                }
+            }
+            Region::LumaDefault => {
+                let magnitude = self
+                    .magnitude(pos, LUMA_TEMPLATE, DEFAULT_CLIP)
+                    .min(DEFAULT_MAX);
+                let diagonal = diagonal(pos, self.tx);
+                magnitude
+                    + DEFAULT_BANDS
+                        .iter()
+                        .find(|&&(limit, _)| diagonal < limit)
+                        .map_or(DEFAULT_LAST_BAND_OFFSET, |&(_, offset)| offset)
+            }
+        }
+    }
+
+    /// Low-range context. For the last coefficient every neighbour is still
+    /// zero, which reproduces AVM's fixed `get_br_ctx_lf_eob` / zero contexts.
+    pub(super) fn low_range_context(&self, pos: usize, region: Region) -> usize {
+        let magnitude = self.magnitude(pos, SMALL_TEMPLATE, LOW_RANGE_CLIP);
+        match region {
+            Region::LumaLow if pos != 0 => {
+                magnitude.min(LOW_RANGE_MAX) + LOW_FREQUENCY_AC_LOW_RANGE_OFFSET
+            }
+            Region::LumaLow | Region::LumaDefault => magnitude.min(LOW_RANGE_MAX),
+            Region::ChromaLow | Region::ChromaDefault => magnitude.min(CHROMA_LOW_RANGE_MAX),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_visit_every_position_once_in_diagonal_order() {
+        assert_eq!(
+            SCAN4,
+            [0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15]
+        );
+        for tx in TxSize::ALL {
+            let scan = scan(tx);
+            let mut seen = vec![false; tx.coded_len()];
+            for pair in scan.windows(2) {
+                let (a, b) = (usize::from(pair[0]), usize::from(pair[1]));
+                assert!(diagonal(a, tx) <= diagonal(b, tx));
+            }
+            for &pos in scan {
+                assert!(!std::mem::replace(&mut seen[usize::from(pos)], true));
+            }
+            assert!(seen.into_iter().all(|s| s));
+        }
+    }
+
+    #[test]
+    fn region_saturation_matches_avm_high_range_starts() {
+        assert_eq!(Region::LumaLow.saturation(), 8);
+        assert_eq!(Region::ChromaLow.saturation(), 5);
+        assert_eq!(Region::LumaDefault.saturation(), 6);
+        assert_eq!(Region::ChromaDefault.saturation(), 6);
+        assert_eq!(Region::of(3, TxSize::Tx16, 0), Region::LumaLow);
+        assert_eq!(Region::of(16 * 2 + 2, TxSize::Tx16, 0), Region::LumaDefault);
+        assert_eq!(Region::of(1, TxSize::Tx8, 2), Region::ChromaDefault);
+    }
+
+    #[test]
+    fn last_and_tx_type_contexts_scale_with_size() {
+        assert_eq!(last_base_context(128, TxSize::Tx32), 1);
+        assert_eq!(last_base_context(129, TxSize::Tx32), 2);
+        assert_eq!(last_base_context(257, TxSize::Tx64), 3);
+        assert_eq!(tx_type_eob_context(1, TxSize::Tx16), TX_TYPE_EOB_NEAR_DC);
+        assert_eq!(tx_type_eob_context(256, TxSize::Tx16), TX_TYPE_EOB_FAR);
+        assert_eq!(
+            tx_type_eob_context(16 * 5 + 1, TxSize::Tx16),
+            TX_TYPE_EOB_DEFAULT
+        );
+    }
+}

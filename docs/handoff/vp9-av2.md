@@ -383,6 +383,12 @@ NC_ANCHORS="$HOME/nanocodec-data/anchors/vp9-av2" \
 python3 tools/codegen/check_av2_intra_modes.py \
   --source "$HOME/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0" \
   --build "$HOME/nanocodec-data/anchors/vp9-av2/build/avm-v1.0.0"
+# Coefficient syntax TX4..TX64 (contexts + AVM decode of our tiles):
+nice -n19 cargo build -j2 -p nc-av2 --example coeff_vectors
+python3 tools/codegen/check_av2_coeff.py \
+  --source "$HOME/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0" \
+  --build "$HOME/nanocodec-data/anchors/vp9-av2/build/avm-v1.0.0" \
+  --vectors "$CARGO_TARGET_DIR/debug/examples/coeff_vectors"
 ```
 
 Real picture tests use `nceval.point`/`gate_stream`, streamed hashes and shared CPU

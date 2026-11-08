@@ -93,7 +93,7 @@ fn measure(
         coeff::write(
             &mut writer,
             &levels,
-            q,
+            coeff::TxSize::Tx4,
             coeff::Context {
                 is_inter: true,
                 plane: p as u8,
@@ -106,6 +106,7 @@ fn measure(
                 },
                 dc_sign: 0,
             },
+            q,
         )
         .unwrap();
         if p == 1 {

@@ -10,6 +10,7 @@ use crate::{
     search::{Search, SearchParams},
     transform,
 };
+use coeff::TxSize;
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
@@ -370,9 +371,15 @@ fn write_block(
     }
     if prepared.tx8 {
         if !prepared.skip {
-            let mut context = tile.context8(position.0, position.1);
+            let mut context = tile.context8(position.0, position.1)?;
             context.is_inter = true;
-            coeff::write8(writer, &prepared.coefficients8, qindex, context)?;
+            coeff::write(
+                writer,
+                &prepared.coefficients8,
+                TxSize::Tx8,
+                context,
+                qindex,
+            )?;
         }
         tile.update_context8(position.0, position.1, &prepared.coefficients8);
     }
@@ -384,9 +391,9 @@ fn write_block(
     {
         let coefficients = &prepared.coefficients[index];
         if !prepared.skip {
-            let mut context = tile.context(plane, x, y, u_nonzero);
+            let mut context = tile.context(plane, x, y, u_nonzero)?;
             context.is_inter = true;
-            coeff::write(writer, coefficients, qindex, context)?;
+            coeff::write(writer, coefficients, TxSize::Tx4, context, qindex)?;
         }
         if plane == 1 {
             u_nonzero = coefficients.iter().any(|&c| c != 0);
@@ -563,9 +570,10 @@ pub(crate) fn decode_tile_with_adaptation(
             }
         }
         if tx8 {
-            let mut context = tile.context8(x, y);
+            let mut context = tile.context8(x, y)?;
             context.is_inter = true;
-            let coefficients = coeff::read8(reader, qindex, context)?;
+            let mut coefficients = [0; 64];
+            coeff::read(reader, &mut coefficients, TxSize::Tx8, context, qindex)?;
             tile.reconstruct8(
                 x,
                 y,
@@ -578,13 +586,12 @@ pub(crate) fn decode_tile_with_adaptation(
             .into_iter()
             .skip(if tx8 { 4 } else { 0 })
         {
-            let mut context = tile.context(plane, bx, by, u_nonzero);
+            let mut context = tile.context(plane, bx, by, u_nonzero)?;
             context.is_inter = true;
-            let coefficients = if skip {
-                [0; 16]
-            } else {
-                coeff::read(reader, qindex, context)?
-            };
+            let mut coefficients = [0; 16];
+            if !skip {
+                coeff::read(reader, &mut coefficients, TxSize::Tx4, context, qindex)?;
+            }
             if plane == 1 {
                 u_nonzero = coefficients.iter().any(|&c| c != 0);
             }

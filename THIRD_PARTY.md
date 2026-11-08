@@ -275,13 +275,16 @@ Additional native AV2 modules reference the same pinned release:
 - `src/entropy.rs`: range normalization/termination, AV2 probability scaling,
   true bypass coding and trained-rate CDF updates from
   `avm_dsp/{entenc.c,entdec.c,entcode.c,prob.h}`, independently structured in Rust.
-- `src/coeff.rs`, `src/coeff_tables.rs`, `src/dc_tile.rs` and
-  `examples/gray_keyframe.rs`: coefficient contexts, low/high-range coding and
-  selected default probabilities from
-  `av2/common/entropy_inits_{modes,coeffs}.h`, `av2/common/txb_common.h`,
-  `av2/common/hr_coding.c`, `av2/encoder/encodetxb.c` and
+- `src/coeff.rs` (with `src/coeff/`), `src/tx_size.rs`, `src/coeff_tables.rs`,
+  `src/dc_tile.rs` and `examples/gray_keyframe.rs`: TX4..TX64 coefficient
+  contexts and scans, low/high-range coding and selected default probabilities
+  from `av2/common/entropy_inits_{modes,coeffs}.h`, `av2/common/txb_common.h`,
+  `av2/common/scan.c`, `av2/common/hr_coding.c`, `av2/encoder/encodetxb.c` and
   `av2/decoder/decodetxb.c`. `examples/gen_coeff_tables.py` reproducibly extracts
-  the fixed-CDF 4×4 subset from pinned original headers.
+  the fixed-CDF coefficient subset from pinned original headers.
+  `tools/codegen/check_av2_coeff.py` links the pinned AVM library into a
+  temporary test program (contexts and decoding of `examples/coeff_vectors.rs`
+  output); nothing from it is shipped.
 - `examples/sequence_oracle.c`, `examples/entropy_oracle.c` and the sequence
   oracle Python driver call/compile original reference routines solely for
   differential tests. Golden sequence/entropy outputs in `tests/data` are
