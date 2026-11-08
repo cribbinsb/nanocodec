@@ -51,6 +51,60 @@ handheld_mot17_11), 150 frames.
   alone (`--max-qp-step 2`) lowers flicker 0.32 → 0.23 dB but costs +1.8%
   PSNR BD: the oscillation acts as an accidental base-frame cadence.
 
+### Gated baseline (protocol run, 2026-11-08, base 679530a-equivalent controller)
+
+Achieved-rate BD-rate (PSNR-YUV / VMAF v1 / worst-1% PSNR), unreachable
+points excluded. Report: `work/ratecontrol/cbr/f150-ip300/report.json`.
+
+| Comparison | PSNR | VMAF | worst-1% |
+|---|---:|---:|---:|
+| AV1 CBR vs own CQP | +32.2% | +17.2% | +38.5% |
+| H.264 CBR vs own CQP | +10.8% | +7.0% | +23.1% |
+| HEVC CBR vs own CQP | +9.9% | +6.1% | +20.0% |
+| AV1 CBR vs SVT M12 rtc CBR | +1.2% | −1.7% | −10.8% |
+| H.264 CBR vs openh264 CBR | −8.8% | −20.5% | −18.0% |
+
+Per clip, the cost against our own CQP is on lowlight (AV1 +112% PSNR) and
+static; pan and handheld are within ±4%. Mean |rate error| at reachable
+points: ours 1.6–3.0%, SVT 1.0%. VMAF flicker: ours 1.2–1.5, SVT 1.7.
+openh264's extra overshoot above its floor comes from its rate-control IDR
+(49.6 KB vs 6.3 KB at QP 51 on pan); its P frames sit at the QP-51 floor.
+
+Long-GOP arm (long TRAIN clips, 1200 frames, one key): no drift or QP
+creep. The first key is the worst frame (static chirla H.264: QP 45 against
+a P level of about 31). A one-shot startup-refresh P frame was screened and
+rejected (H.264 0, AV1 −1.2% but static +2%); the patch is kept at
+`work/ratecontrol/startup-refresh.patch`.
+
+### First key and static refinement (screen, vs keycad)
+
+The first key lands on its budget (chirla H.264 81 kbit against 78), so a
+recode would not trigger; the problem is its share. On static content the
+following P frames cost about 40 bytes each.
+- `first_key_boost_scale` 1.75: static −5/−7%, lowlight −5/−11% (H.264/AV1),
+  lowlight worst-1% −35%, motion clips +0.2…+2.5%. At 2.5 the motion clips
+  lose +2…+3%. Not adopted, because of the motion trade-off.
+- Skip heuristics off globally (AV1 skip bias/shave/chroma skip; H.264
+  static skip): static −3%/0%, lowlight +1%/0%. The shortcuts are not why
+  static areas stay poor; the RD/zero-residual choice at frame QP is.
+- Targeted static refinement v1 (engine coded-quality map, recon == reference
+  means inherited, `BlockDecision::refine`; H.264 honoured it by dropping
+  zero tests and coefficient elimination; frame QP): fires on about 10% of
+  cells per frame but is neutral (GOP 300 −0.1%, single key +0.2%; motion 0)
+  and slightly worse on long chirla. At frame QP the refinement buys little
+  while its bits raise every other block's QP. It needs a per-block QP finer
+  than the frame (H.264 `mb_qp_delta`, HEVC `cu_qp_delta`, AV1 `delta_q`,
+  none written today) to be worth it. The patch is kept at
+  `work/ratecontrol/static-refinement-v1.patch`; it was not landed.
+
+### Throughput note
+
+A gated point took about 11 min under machine-wide disk saturation: about
+1.6 GB is written per 150-frame point (recon, two decoder YUVs, a 933 MB
+VMAF display copy). The eval-throughput agent is moving the pipeline to
+streaming. Until then, run gated arms only for final candidates, at 2
+workers.
+
 ### Controller structure added
 
 - `select(is_key, index, hint, LayerPosition)`: the hierarchical-P interface
@@ -78,6 +132,11 @@ handheld_mot17_11), 150 frames.
 | key_level_offset 6, GOP 60 | −6.3% | – | −9.4% | pan/handheld +1.3% |
 | max-qp-step 2 | +1.8% | – | – | flicker down |
 | model scene reset off | +0.3% | – | – | neutral |
+| key6 static-scaled, GOP 60 | −6.1% | – | −7.6% | motion ≈ 0 |
+| key6s + cadence scaled, GOP 60 | −7.4% | −6.0% | −8.6% | the frozen candidate |
+| key6s + cadence scaled, GOP 300 | −4.2% | −5.1% | −4.8% | |
+| key6s + cadence scaled, long GOP 1200 f | −3.6% | −8.9% | −3.9% | 3 long TRAIN clips |
+| + startup refresh, GOP 300 | −4.2% | – | −6.0% | rejected (mixed) |
 
 ## Original controller — 2026-11-07
 

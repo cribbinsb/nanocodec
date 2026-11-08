@@ -118,6 +118,18 @@ controls and per-frame logs; the browser defaults both panels to 500 kbps.
 This is one-pass control without filler, dropped frames or re-encoding. Buffer
 and unattainable-target events are reported. See `docs/handoff/rate-control.md`.
 
+2026-11-08 rate-control agent: `nceval.cbr` scores CBR as achieved-rate BD
+(PSNR-YUV, VMAF v1, worst-1%), with rate error, strict-CBR overruns and
+flicker. Gated baseline CBR vs own CQP: AV1 +32%/+17%, H.264 +11%/+7%, HEVC
++10%/+6% (PSNR/VMAF), almost entirely on static/lowlight, where the
+fixed-budget key is coarser than the following P frames. AV1 CBR vs SVT M12
+rtc CBR: +1.2%/−1.7%. Landed, default off and byte-identical: QP cadence,
+key-level floor (`rate.key_level_offset`), first-key scale, and the
+`LayerPosition` rate-control interface. Screened candidate (key6 + static-scaled
+4-frame cadence) vs base CBR, PSNR BD: GOP 60 −7.4/−6.0/−8.6%, GOP 300
+−4.2/−5.1/−4.8%, single-key 1200 frames −3.6/−8.9/−3.9% (H.264/HEVC/AV1).
+Gated VMAF confirmation is pending (eval throughput).
+
 ## Noise-aware AV1 chroma allocation
 
 AV1 now defaults to a −24 chroma qindex offset that fades to zero at analyzed
