@@ -15,17 +15,22 @@ def paths(tmp_path) -> Paths:
     return Paths(tmp_path / "data", tmp_path / "anchors", tmp_path / "bin", tmp_path / "work")
 
 
-def test_latest_jetson_record_per_codec_and_preset(tmp_path):
+def test_latest_jetson_batch_per_codec_and_preset(tmp_path):
     p = paths(tmp_path)
     log = scoreboard.jetson_file(p)
     log.parent.mkdir(parents=True)
+    record = lambda codec, preset, ratio, sha: json.dumps(
+        {"date": "2026-11-08", "codec": codec, "preset": preset, "ratio": ratio,
+         "binary_sha256": sha, "anchor": "svtav1-m12-rtc"})
     log.write_text("\n".join([
-        json.dumps({"date": "2026-11-07", "codec": "av1", "preset": "Fast", "ratio": 1.4}),
-        json.dumps({"date": "2026-11-08", "codec": "av1", "preset": "fast", "ratio": 1.2}),
+        record("hevc", "hevc-fast", 2.0, "old"),
+        record("hevc", "hevc-fast", 1.0, "new"), record("hevc", "Fast", 4.0, "new"),
         "not json",
-        json.dumps({"date": "2026-11-08", "codec": "h264", "preset": "default", "ratio": 0.9})]))
+        record("h264", "default", 0.9, "x")]))
     latest = scoreboard.latest_jetson(p)
-    assert latest[("av1", "fast")]["ratio"] == 1.2 and latest[("h264", "default")]["ratio"] == 0.9
+    assert latest[("hevc", "fast")]["ratio"] == 2.0  # geometric mean of the new batch only
+    assert latest[("hevc", "fast")]["clips"] == 2
+    assert latest[("h264", "default")]["ratio"] == 0.9
 
 
 def test_instruction_counts_are_cached_by_binary_and_params(tmp_path):
@@ -49,10 +54,10 @@ def test_page_and_status_section(tmp_path):
              "clips": {"a": {"PSNR": -3.0, "VMAF": -2.0}, "b": {"PSNR": 2.0, "VMAF": 4.0}}}
     tables = {scoreboard.ROWS[0]: entry}
     costs = {scoreboard.ROWS[0]: tune.InstructionCost(10.0, 50.0)}
-    jetson = {("h264", "default"): {"ratio": 1.1, "date": "2026-11-08"}}
+    jetson = {("h264", "default"): {"ratio": 1.1, "clips": 4, "date": "2026-11-08"}}
     page = scoreboard.render(tables, costs, jetson, ["crowd", "static"], "2026-11-08 18:00")
     assert "| h264 | Default | openh264-baseline | -1.0% | -1.0% | -3.0% / -3.0% |" in page
-    assert "10.0 / 50.0 | 1.10x (2026-11-08) | b +3.0% |" in page
+    assert "10.0 / 50.0 | 1.10x (4 clips, 2026-11-08) | b +3.0% |" in page
     status = tmp_path / "STATUS.md"
     status.write_text("# Status\n\nintro\n")
     scoreboard.rewrite_status(status, page)

@@ -29,6 +29,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import platform
 import tempfile
 from dataclasses import dataclass
@@ -69,21 +70,41 @@ def jetson_file(paths: Paths) -> Path:
     return paths.data_root / "results" / "jetson-timing.jsonl"
 
 
+def preset_key(codec: str, preset: str) -> str:
+    """'hevc-fast', 'Fast', 'fast' -> 'fast'; the timing agents name presets freely."""
+    preset = preset.lower()
+    return preset.removeprefix(f"{codec}-") if preset != codec else "default"
+
+
 def latest_jetson(paths: Paths) -> dict[tuple[str, str], dict]:
-    """The newest Jetson record per (codec, preset)."""
-    latest: dict[tuple[str, str], dict] = {}
+    """Per (codec, preset): the latest batch of per-clip Jetson ratios, summarised.
+
+    The log is append-only; the latest batch is every record sharing the last
+    record's binary hash (or date, if it has none). Its ratio is the geometric
+    mean over that batch's clips.
+    """
+    records: dict[tuple[str, str], list[dict]] = {}
     try:
         lines = jetson_file(paths).read_text().splitlines()
     except FileNotFoundError:
-        return latest
+        return {}
     for line in lines:
         try:
             record = json.loads(line)
-            key = (record["codec"], record["preset"].lower())
-        except (ValueError, KeyError, AttributeError):
+            key = (record["codec"], preset_key(record["codec"], record["preset"]))
+            float(record["ratio"])
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        if key not in latest or record.get("date", "") >= latest[key].get("date", ""):
-            latest[key] = record
+        records.setdefault(key, []).append(record)
+    latest = {}
+    for key, entries in records.items():
+        last = entries[-1]
+        batch_id = lambda r: r.get("binary_sha256") or r.get("date")
+        batch = [r for r in entries if batch_id(r) == batch_id(last)]
+        ratios = [float(r["ratio"]) for r in batch]
+        latest[key] = {"ratio": math.exp(sum(math.log(x) for x in ratios) / len(ratios)),
+                       "clips": len(batch), "date": last.get("date", "?"),
+                       "anchor": last.get("anchor", "?")}
     return latest
 
 
@@ -190,11 +211,12 @@ def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: st
             f"{pct(psnr.overall if psnr else None)} | {pct(vmaf.overall if vmaf else None)} | "
             + " | ".join(per_class) + " | "
             + (f"{cost.p:.1f} / {cost.key:.1f}" if cost else "n/a") + " | "
-            + (f"{record['ratio']:.2f}x ({record.get('date', '?')})" if record else "n/a")
+            + (f"{record['ratio']:.2f}x ({record['clips']} clips, {record['date']})"
+               if record else "n/a")
             + f" | {worst_clip(entry)} |")
     lines += ["", "BD-rate is vs the anchor (negative = fewer bits); per-class cells are "
               "PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on "
-              f"{', '.join(tune.COST_CLIPS)}. Jetson: latest entry of the timing log."]
+              f"{', '.join(tune.COST_CLIPS)}. Jetson: geometric mean of the latest batch of per-clip native-time ratios in the timing log."]
     return "\n".join(lines)
 
 
