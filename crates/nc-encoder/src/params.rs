@@ -403,6 +403,15 @@ param_group! {
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],
             "variance AQ: QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks",
+        max_quality_qp: 0.0, [0.0, 51.0],
+            "rate control quality ceiling: finest quantizer step of any frame, as the H.264 QP of the same pixel-domain step (0 = none): higher stops spending bits sooner on easy content",
+        // CBR 240 f single key, PSNR-YUV / VMAF v1 BD vs 0 (lower rate at
+        // the same quality wins; the target is a ceiling): static/lowlight
+        // set H.264 -5.3/-2.8%, HEVC -16.1/-11.9%, AV1 -11.1/-7.1%
+        // (static_otw_homes390 -31..-46%, worst-1% -19..-27%); TRAIN staged
+        // proxy-6 neutral (+0.1..-0.6%; moving clips never engage it).
+        min_refinement_gain: 0.1, [0.0, 1.0],
+            "rate control quality ceiling: luma PSNR (dB) per finer QP below which inter frames stop getting finer, measured online over the cadence (0 = off): higher underspends sooner on content whose quality has stopped improving",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
         // Fixed-QP TRAIN, staged proxy-6 (150 f) vs 0, PSNR-YUV / VMAF v1 BD:

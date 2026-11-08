@@ -332,7 +332,18 @@ def add_loan_adjusted_rate(result: dict, loan_bits: int, fps: float) -> None:
 
 
 def reachable(point: dict) -> bool:
-    return point.get("rate_error", 0.0) <= UNREACHABLE_RATE_ERROR
+    return overshoot(point) <= UNREACHABLE_RATE_ERROR
+
+
+def overshoot(point: dict) -> float:
+    """How far a CBR point went over its target (0 when under).
+
+    The target bitrate is a ceiling, not a rate to hit (Mark, 2026-11-08):
+    the encoder may underspend when bits stop buying quality, so only
+    overshoot is an error. Our points exclude the by-design key loan.
+    """
+    error = point.get("loan_adjusted_rate_error", point.get("rate_error", 0.0))
+    return max(0.0, error)
 
 
 def metric_components(spec: StreamSpec) -> list:
@@ -566,8 +577,9 @@ def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict,
                              if name == f.name and not reachable(v))
         behaviour[f.name] = {
             "unreachable": unreachable,
-            "mean_abs_rate_error": mean([abs(r["rate_error"]) for r in rows]),
-            "max_rate_error": max((r["rate_error"] for r in rows), default=None),
+            "mean_overshoot": mean([overshoot(r) for r in rows]),
+            "max_overshoot": max((overshoot(r) for r in rows), default=None),
+            "mean_rate_error": mean([r["rate_error"] for r in rows]),
             "overruns": sum(r["overruns"] for r in rows),
             "max_fullness": max((r["max_fullness"] for r in rows), default=None),
             "max_window_ratio": max((r["max_window_ratio"] for r in rows), default=None),
@@ -598,12 +610,13 @@ def print_report(report: dict) -> None:
               " ".join(f"{fmt(c['mean'][m]):>15}" for m in METRICS))
         for clip, row in c["per_clip"].items():
             print(f"   {clip:54} " + " ".join(f"{fmt(row[m]):>15}" for m in METRICS))
-    print(f"\n{'family':28} {'|err|':>7} {'maxerr':>7} {'overrun':>7} {'maxfull':>7} "
+    print(f"\n{'family':28} {'over':>7} {'maxover':>7} {'rate':>7} {'overrun':>7} {'maxfull':>7} "
           f"{'win/tgt':>7} {'flkPSNR':>7} {'flkVMAF':>7} {'cqpFlk':>7}")
     for name, b in report["behaviour"].items():
         def num(key: str, spec: str) -> str:
             return format(b[key], spec) if b[key] is not None else "    n/a"
-        print(f"{name:28} {num('mean_abs_rate_error', '7.3f')} {num('max_rate_error', '+7.3f')} "
+        print(f"{name:28} {num('mean_overshoot', '7.3f')} {num('max_overshoot', '7.3f')} "
+              f"{num('mean_rate_error', '+7.3f')} "
               f"{b['overruns']:7d} {num('max_fullness', '7.2f')} "
               f"{num('max_window_ratio', '7.2f')} {num('flicker_psnr_y', '7.3f')} "
               f"{num('flicker_vmaf_v1', '7.3f')} {num('cqp_flicker_psnr_y', '7.3f')}")

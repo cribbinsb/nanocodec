@@ -207,6 +207,15 @@ Fixed QP now uses the same 4-frame QP cadence by default
 maps a QP to a bitrate (demo presets, QP grids calibrated before this change)
 sees more bits; `rate.cadence_fixed_qp=0` restores the old flat behaviour.
 
+CBR targets are now ceilings (Mark: "we don't want to waste bits encoding
+noise"). `rate.min_refinement_gain` 0.1 (default on) measures online whether
+finer inter frames still buy luma PSNR (regression over the QP cadence) and
+stops refining when they do not; the underspend is banked for at most one
+buffer. Static/lowlight CBR set BD (PSNR/VMAF): H.264 −5.3/−2.8%, HEVC
+−16.1/−11.9%, AV1 −11.1/−7.1% (homes390 −31..−46%); TRAIN neutral. Only
+overshoot is a rate error (`nceval.cbr` `over` columns). `rate.max_quality_qp`
+(absolute finest step, H.264-QP equivalent) exists, default off pending a screen.
+
 ## Noise-aware AV1 chroma allocation
 
 AV1 now defaults to a −24 chroma qindex offset that fades to zero at analyzed

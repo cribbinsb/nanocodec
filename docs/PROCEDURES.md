@@ -102,6 +102,14 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
 
 ## Measure compression (BD-rate)
 
+- **Bitrate targets are ceilings, not rates to hit** (Mark, 2026-11-08: "a
+  max quality is appropriate, we don't want to waste bits encoding noise").
+  Rate control may underspend when bits stop buying quality. Only overshoot
+  is a rate error, and our encoder's overshoot excludes the by-design key loan
+  (`loan_adjusted_rate_error`). CBR comparisons are achieved-rate BD, so a
+  lower rate at the same quality counts as a win (`nceval.cbr`, its
+  `over`/`maxover` columns). Buffer/VBV overruns are still errors.
+
 - **Harness:** run from `eval/`.
 
   ```sh
@@ -267,6 +275,11 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
     class-balanced parts as needed to fit, and always writes `--json`, with
     `"status": "refused"` or `"error"` and the reason if it stops);
   - J > 0: reject at proxy-6.
+- Targeted features (a mechanism that engages only on one kind of content, e.g. the
+  CBR refinement-gain cap on static/noisy scenes; coordinator, 2026-11-08): adopt on
+  TRAIN-neutral (staged screen within noise, no class over +1% on either metric) plus a
+  clear win on the targeted set (named clips, all codecs it affects); VAL and a long-GOP
+  check follow, as above.
 - Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
   --rtc; no content class worse than about +3% on either metric.
 - VP9 and AV2 bars (Mark, 2026-11-08): AV2 no worse than our own AV1 (BD <= 0 vs

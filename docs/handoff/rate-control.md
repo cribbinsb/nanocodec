@@ -150,6 +150,31 @@ measurement fingerprint. Variance AQ (strength 1) loses on both metrics
 - Intra refresh under CBR: the refresh column costs about 17% of each
   frame's bits. That is a structural gap, not a budgeting bug.
 
+### Quality ceiling: targets are ceilings (2026-11-08)
+
+Policy (Mark): the CBR target is a ceiling; bits that stop buying quality are
+not spent. Implemented:
+- `refinement_gain.rs`: luma MSE of each inter frame (8x8 `dsp.variance`, only
+  when on) and a 32-frame regression of PSNR on QP units; the QP cadence gives
+  the spread. Below `rate.min_refinement_gain` dB per finer QP (default 0.1),
+  `RateController::hold_exhausted_refinement` stops the level getting finer and
+  climbs 1 QP every 8 frames; the hold ends when the gain returns.
+- Capped frames' underspend is banked only to the correction's full response
+  (one buffer); no catch-up burst.
+- `quality_cap.rs`: `rate.max_quality_qp` (absolute floor, default off) and
+  `residual_sigma` (zero-vector-block temporal noise, `residual_sigma` column of
+  `--rate-log`, diagnostic only).
+- `nceval.cbr`: only overshoot counts (`over`, `maxover`).
+Results (CBR 240 f single key, PSNR-YUV/VMAF BD, g=0.1): static set H.264
+−5.3/−2.8%, HEVC −16.1/−11.9%, AV1 −11.1/−7.1%; TRAIN proxy-6 neutral.
+Rejected on the way: inter frames >= key + K (K=6: homes390 −61% but cam22
++2.5/+8.8% H.264); a step floor k·sigma (the analyzer's sensor sigma is ~0 on
+homes390; a still-block sigma needs k≈30-50, i.e. 25 sigma, and caps
+pp22_004, whose VMAF still climbs 70 -> 86 with bits). Smooth release (floor
+descending 1 QP/8 frames) climbs homes390 to QP 51: needs instant release on
+motion onset, a climb bound and a per-frame VMAF trend before it can be
+considered (patch `work/ratecontrol/quality-cap-smooth-wip.patch`).
+
 ### L3 vs flat CBR on static content (diagnosis, static_cam22 AV1 240 f single key)
 
 PSNR-Y BD, negative means L3 is better:

@@ -10,6 +10,8 @@ use crate::qp_cadence::{
     CadenceRole, LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, static_strength,
     step_ratio,
 };
+use crate::quality_cap::max_quality_step;
+use crate::refinement_gain::RefinementGain;
 use crate::{Codec, FrameRate};
 use std::fmt;
 
@@ -109,6 +111,9 @@ pub struct RateControlStats {
     /// on a stream shorter than the repayment horizon can tell the planned
     /// key burst from a real overshoot.
     pub key_loan_bits: f64,
+    /// Smoothed temporal residual noise (luma samples) that sets the noise
+    /// floor of the quality cap (`quality_cap.rs`).
+    pub residual_sigma: f64,
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -181,6 +186,9 @@ pub(crate) struct Complexity {
     /// offset in QP units (`RateController::effective_block_offset`); 0 when
     /// every block is coded at the frame quantizer.
     pub block_qp_offset: f64,
+    /// The frame's temporal residual noise (`quality_cap::residual_sigma`),
+    /// or `None` without motion analysis (first frame).
+    pub residual_sigma: Option<f64>,
 }
 impl Complexity {
     pub fn from_preanalysis(pre: Option<&nc_analysis::preanalysis::PreAnalysis>) -> Self {
@@ -190,6 +198,7 @@ impl Complexity {
                 temporal: 1.,
                 static_fraction: 0.,
                 block_qp_offset: 0.,
+                residual_sigma: None,
             },
             |pre| {
                 pre.blocks.cells().iter().fold(
@@ -198,6 +207,7 @@ impl Complexity {
                         temporal: 0.,
                         static_fraction: f64::from(pre.static_fraction),
                         block_qp_offset: 0.,
+                        residual_sigma: None,
                     },
                     |mut sum, b| {
                         sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
@@ -214,6 +224,14 @@ impl Complexity {
         if n.is_finite() { n.max(1.) } else { 1. }
     }
 }
+/// Inter frames between one-quantizer climbs while refinement is
+/// exhausted: a quarter of the gain window, so the slope can respond to
+/// each climb before the next.
+const CAP_STEP_FRAMES: u32 = 8;
+/// Weight of a frame's residual noise in its running estimate (as the
+/// analyzer smooths its sensor-noise estimate): keys, which have no motion
+/// analysis of their own, keep the estimate of the frames before them.
+const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
 /// Model slot of key frames; inter roles follow at `INTER_MODEL + role`.
 const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
@@ -238,6 +256,14 @@ pub(crate) struct RateController {
     current: u32,
     /// Inter-frame *level* quantizer (before cadence offsets): what smoothing limits.
     last_inter_quantizer: Option<u32>,
+    /// Absolute quality ceiling (`rate.max_quality_qp`).
+    max_quality_step: f64,
+    /// Whether the quality cap raised the current frame's quantizer.
+    quality_capped: bool,
+    /// Whether finer inter frames still buy quality (`rate.min_refinement_gain`).
+    refinement: RefinementGain,
+    /// Consecutive inter frames held by `hold_exhausted_refinement`.
+    cap_frames: u32,
     seed: u32,
     /// Complexity hint of each model slot's last update (scene detection).
     model_hint: [f64; MODEL_CLASSES],
@@ -317,6 +343,10 @@ impl RateController {
             pixels: pixels as f64,
             current: q,
             last_inter_quantizer: None,
+            max_quality_step: max_quality_step(params, codec),
+            quality_capped: false,
+            refinement: RefinementGain::new(f64::from(params.min_refinement_gain)),
+            cap_frames: 0,
             seed: q,
             model: [None; MODEL_CLASSES],
             model_hint: [1.; MODEL_CLASSES],
@@ -356,6 +386,7 @@ impl RateController {
                 target_unreachable_frames: 0,
                 dropped_frames: 0,
                 key_loan_bits: 0.,
+                residual_sigma: 0.,
             },
         })
     }
@@ -541,6 +572,55 @@ impl RateController {
         budget_step.min(level_step).max(allowance_step)
     }
 
+    /// While finer inter frames no longer buy quality
+    /// (`RefinementGain::exhausted`), keep the inter level from getting
+    /// finer than the previous one and coarsen it by one quantizer every
+    /// `CAP_STEP_FRAMES` frames; the hold ends as soon as the measured gain
+    /// returns. Returns the level and whether the hold raised it.
+    fn hold_exhausted_refinement(&mut self, key: bool, level: u32) -> (u32, bool) {
+        if key {
+            self.refinement.reset();
+            self.cap_frames = 0;
+            return (level, false);
+        }
+        let Some(previous) = self
+            .last_inter_quantizer
+            .filter(|_| self.refinement.exhausted())
+        else {
+            self.cap_frames = 0;
+            return (level, false);
+        };
+        self.cap_frames += 1;
+        let climb = u32::from(self.cap_frames.is_multiple_of(CAP_STEP_FRAMES));
+        let held = (previous + climb).min(self.settings.max);
+        (level.max(held), held > level)
+    }
+
+    /// Whether the encoder should report each inter frame's luma distortion
+    /// (`observe_distortion`).
+    pub fn wants_distortion(&self) -> bool {
+        self.refinement.enabled() && !self.last_key
+    }
+
+    /// The luma mean squared error of the frame just coded, for the
+    /// refinement-gain measure of the quality cap.
+    pub fn observe_distortion(&mut self, mse: f64) {
+        if !self.last_key {
+            let qp_units = QP_UNITS_PER_OCTAVE * self.steps[self.current as usize].log2();
+            self.refinement.observe(qp_units, mse);
+        }
+    }
+
+    /// Finest quantizer the quality cap allows the next frame
+    /// (`quality_cap.rs`).
+    fn quality_floor(&self) -> u32 {
+        if self.max_quality_step > 0. {
+            self.quantizer_for(self.max_quality_step)
+        } else {
+            self.settings.min
+        }
+    }
+
     /// Step for a frame with no observed model of its kind: a bits/pixel
     /// guess at the seed quantizer, scaled by spatial activity.
     fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
@@ -607,6 +687,13 @@ impl RateController {
             goal
         }
         .clamp(self.settings.min, self.settings.max);
+        if let Some(sigma) = hint.residual_sigma {
+            self.stats.residual_sigma +=
+                RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
+        }
+        let floor = self.quality_floor();
+        let level = level.max(floor);
+        let (level, held) = self.hold_exhausted_refinement(key, level);
         let q = if key || (layer.is_flat() && self.cadence.is_flat()) {
             level
         } else if !layer.is_flat() {
@@ -617,6 +704,8 @@ impl RateController {
             let step = self.steps[level as usize] * step_ratio(self.cadence.offset(role, strength));
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
+        self.quality_capped = q < floor || goal < floor || held;
+        let q = q.max(floor);
         if !key {
             self.last_inter_quantizer = Some(level);
             self.last_static_fraction = hint.static_fraction;
@@ -766,6 +855,14 @@ impl RateController {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
         self.frames_since_key = self.frames_since_key.saturating_add(1);
+        if self.quality_capped {
+            // The target is a ceiling: bits a capped frame left unspent are
+            // banked only up to the correction's full response (one buffer
+            // below the half-full level), never for a later burst.
+            let credit_limit =
+                self.settings.capacity / 2. + self.scheduled_key_debt - self.settings.capacity;
+            self.fullness = self.fullness.max(credit_limit);
+        }
         self.occupancy += bits as f64 - self.settings.peak / self.frame_fps;
         if self.occupancy > self.settings.capacity {
             self.stats.buffer_overflows += 1;
@@ -803,8 +900,15 @@ mod tests {
     /// A controller whose first key gets the normal key budget, so the
     /// key-loan tests see one boost (`rate.first_key_boost_scale` 1).
     fn controller(target: u64) -> RateController {
+        controller_with(target, &[])
+    }
+    /// `controller` with extra parameter overrides.
+    fn controller_with(target: u64, overrides: &[(&str, f32)]) -> RateController {
         let mut params = crate::ParamOverrides::default();
         params.set("rate.first_key_boost_scale", 1.);
+        for &(name, value) in overrides {
+            params.set(name, value);
+        }
         RateController::new(
             RateControlConfig::new(target),
             Codec::Hevc,
@@ -823,6 +927,7 @@ mod tests {
         temporal: 460_800.,
         static_fraction: 0.,
         block_qp_offset: 0.,
+        residual_sigma: None,
     };
     #[test]
     fn tiny_buffer_large_key_loan_does_not_invent_credit() {
@@ -1253,5 +1358,50 @@ mod tests {
             0,
             "the peak bucket never filled"
         );
+    }
+
+    #[test]
+    fn exhausted_refinement_stops_the_level_getting_finer() {
+        let mut r = controller_with(300_000, &[("rate.min_refinement_gain", 0.1)]);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.feedback(20_000);
+        let mut previous = None;
+        for i in 1..120 {
+            r.select(false, i, HINT, LayerPosition::FLAT);
+            // Nearly free inter frames whose quality never changes.
+            r.feedback(50);
+            r.observe_distortion(10.);
+            let level = r.last_inter_quantizer;
+            if r.refinement.exhausted() {
+                assert!(level >= previous, "frame {i}: {level:?} < {previous:?}");
+            }
+            previous = level;
+        }
+        assert!(r.refinement.exhausted());
+    }
+
+    #[test]
+    fn capped_underspend_is_banked_for_at_most_one_buffer() {
+        let mut r = controller_with(300_000, &[("rate.max_quality_qp", 30.)]);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.feedback(20_000);
+        for i in 1..300 {
+            r.select(false, i, HINT, LayerPosition::FLAT);
+            r.feedback(50);
+        }
+        let limit = r.settings.capacity / 2. + r.scheduled_key_debt - r.settings.capacity;
+        assert!(r.fullness >= limit - 1e-6, "{} < {limit}", r.fullness);
+    }
+
+    #[test]
+    fn no_frame_is_finer_than_the_max_quality_qp() {
+        // HEVC steps: H.264 QP 24 is quantizer 24 here.
+        let mut r = controller_with(3_000_000, &[("rate.max_quality_qp", 24.)]);
+        assert!(r.select(true, 0, HINT, LayerPosition::FLAT) >= 24);
+        r.feedback(1_000);
+        for i in 1..30 {
+            assert!(r.select(false, i, HINT, LayerPosition::FLAT) >= 24);
+            r.feedback(100);
+        }
     }
 }

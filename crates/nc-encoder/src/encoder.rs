@@ -32,11 +32,13 @@ use crate::partition_plan::{LeafStats, Partition, Planner};
 use crate::qp_cadence::{
     LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, step_ratio,
 };
+use crate::quality_cap::residual_sigma;
 use crate::random_decisions::{DebugRng, RandomDecisions};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
 use crate::references::ReferencePool;
+use crate::refinement_gain::luma_mse;
 use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
@@ -359,10 +361,12 @@ impl<B: CodecBackend> Encoder<B> {
         frame_type: FrameType,
         references: FrameReferences,
         pre: Option<&PreAnalysis>,
+        residual_sigma: Option<f64>,
     ) -> FramePlan {
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
+            hint.residual_sigma = residual_sigma;
             if let Some(aq) = self.aq.as_ref() {
                 hint.block_qp_offset = controller.effective_block_offset(aq.cells());
             }
@@ -685,7 +689,13 @@ impl<B: CodecBackend> Encoder<B> {
             aq.plan(&analysis.pre);
         }
         self.block_offsets.clear();
-        let plan = self.frame_plan(index, frame_type, references, analysis.map(|a| &a.pre));
+        let plan = self.frame_plan(
+            index,
+            frame_type,
+            references,
+            analysis.map(|a| &a.pre),
+            motion.and_then(|m| residual_sigma(&m.fine)),
+        );
         self.frame_quantizer = plan.quantizer;
 
         // The coded source: the input itself, or a padded copy of it.
@@ -794,6 +804,16 @@ impl<B: CodecBackend> Encoder<B> {
                 controller.set_realised_block_offset(realised);
             }
             controller.feedback((data.len() as u64).saturating_mul(8));
+            if controller.wants_distortion() {
+                let (width, height) = (self.coded_width, self.coded_height);
+                controller.observe_distortion(luma_mse(
+                    &self.dsp,
+                    coded_source,
+                    recon,
+                    width,
+                    height,
+                ));
+            }
         }
         self.analyzer = analyzer;
         self.input = own_input;
