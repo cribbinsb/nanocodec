@@ -24,7 +24,7 @@ use crate::mvref::{self, MvRefs};
 use crate::probs::{CoefUpdates, Counts, FrameContext};
 use crate::recon::{self, TxBlock};
 use crate::recorder::{self, TileRecorder};
-use crate::segmentation::{self, SegmentFeatures, Segmentation};
+use crate::segmentation::{self, SegmentFeatures, SegmentMap, Segmentation};
 use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
 use crate::transform::{self, Rounding, TxSize};
@@ -78,8 +78,9 @@ const MAX_FILTER_DELTA: i8 = 63;
 const SEGMENT_SPLIT_NODE: usize = 3;
 /// A segment-tree node probability that always codes 0 (never sent).
 const MAX_TREE_PROB: u8 = 255;
-/// Segment-0 share assumed before any segmented frame.
-const INITIAL_SEGMENT0_SHARE: f32 = 0.5;
+/// Probability (/256) of a coded 0 that a segment statistic without
+/// counts assumes (an even split).
+const EVEN_PROB: u8 = 128;
 
 nc_encoder::param_group! {
     pub(crate) struct Vp9Params ("vp9") {
@@ -148,11 +149,12 @@ pub struct Vp9Backend {
     width: usize,
     height: usize,
     params: Vp9Params,
-    /// 8x8 units coded in segments 0 and 1 this frame (the next frame's
-    /// segment-tree probability).
-    segment_counts: [u32; 2],
-    /// Share of units in segment 0 in the last segmented frame.
-    segment0_share: f32,
+    /// Segment-id statistics of this frame, and the split probability the
+    /// last segmented frame's statistics give the next one.
+    segment_stats: SegmentStats,
+    segment_split_prob: u8,
+    /// Segment ids of the last segmented frame (`last_frame_seg_map`).
+    segment_map: SegmentMap,
     quantizer_mode: QuantizerMode,
     header: FrameHeader,
     lossless: bool,
@@ -242,8 +244,9 @@ impl CodecBackend for Vp9Backend {
             width: config.width,
             height: config.height,
             params: Vp9Params::from_overrides(&config.params),
-            segment_counts: [0; 2],
-            segment0_share: INITIAL_SEGMENT0_SHARE,
+            segment_stats: SegmentStats::default(),
+            segment_split_prob: EVEN_PROB,
+            segment_map: SegmentMap::cleared(mi_cols, mi_rows),
             quantizer_mode: QuantizerMode::Fixed,
             header: FrameHeader {
                 key: true,
@@ -526,7 +529,10 @@ impl CodecBackend for Vp9Backend {
         }
         self.mode_costs = ModeCosts::new(&self.context);
         self.header.segmentation = self.plan_segmentation(segment_state);
-        self.segment_counts = [0; 2];
+        if key {
+            self.segment_map = SegmentMap::cleared(self.grid.cols, self.grid.rows);
+        }
+        self.segment_stats = SegmentStats::default();
         self.counts = Counts::default();
     }
 
@@ -623,7 +629,8 @@ impl CodecBackend for Vp9Backend {
             self.drop_unprofitable_residual(block, source, recon);
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
-        let segment_id = self.segment_of(inter.is_some() && skip);
+        let (segment_id, segment_predicted) =
+            self.segment_of(row, col, block.log2_size, inter.is_some() && skip);
         let info = ModeInfo {
             size_log2: block.log2_size,
             inter: inter.map(|(mode, mv, _)| (mode, mv)),
@@ -638,6 +645,7 @@ impl CodecBackend for Vp9Backend {
                 tx
             },
             segment_id,
+            segment_predicted,
         };
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs)| refs));
         if skip {
@@ -663,9 +671,9 @@ impl CodecBackend for Vp9Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         let key = self.header.key;
-        let [in_zero, in_one] = self.segment_counts;
-        if in_zero + in_one > 0 {
-            self.segment0_share = in_zero as f32 / (in_zero + in_one) as f32;
+        if self.header.segmentation.enabled {
+            self.segment_map.update(&self.grid);
+            self.segment_split_prob = self.segment_stats.split_prob();
         }
         // Forward updates of this frame's coefficient models, chosen on
         // its counts; the tile is written with them.
@@ -746,12 +754,18 @@ impl Vp9Backend {
     fn write_mode_info(&mut self, row: usize, col: usize, info: &ModeInfo, refs: Option<MvRefs>) {
         let segmentation = &self.header.segmentation;
         if segmentation.enabled {
-            tree::write(
-                &mut self.writer,
-                segmentation::SEGMENT_TREE,
-                &segmentation.tree_probs,
-                usize::from(info.segment_id),
-            );
+            if let Some(pred_probs) = segmentation.temporal {
+                let ctx = segmentation::prediction_context(&self.grid, row, col);
+                self.writer.write(info.segment_predicted, pred_probs[ctx]);
+            }
+            if !info.segment_predicted {
+                tree::write(
+                    &mut self.writer,
+                    segmentation::SEGMENT_TREE,
+                    &segmentation.tree_probs,
+                    usize::from(info.segment_id),
+                );
+            }
         }
         let fc = &self.context;
         let counts = &mut self.counts;
@@ -1049,8 +1063,8 @@ impl Vp9Backend {
     /// bands. Off by default: `crowd_pp22_051` q226 gains VMAF 54.3 -> 56.5
     /// (cambi 0.90 -> 0.58), but the explicit segment map (redundant with
     /// the skip flag) costs +12% bytes there and +20% on `bodycam_airport`;
-    /// without the map the same filtering change costs only +2%. Temporal
-    /// segment-map prediction could recover it.
+    /// without the map the same filtering change costs only +2%, and
+    /// temporal map prediction costs more still.
     fn plan_segmentation(&mut self, state: SegmentFeatures) -> Segmentation {
         if let Some(random) = &mut self.random {
             return random.segmentation(state, self.header.key);
@@ -1067,28 +1081,37 @@ impl Vp9Backend {
         features.filter[SKIP_SEGMENT] = Some(-(MAX_FILTER_DELTA));
         let mut tree_probs = [MAX_TREE_PROB; segmentation::TREE_PROBS];
         // Node 3 splits segments 0 and 1 (all other nodes always take 0).
-        tree_probs[SEGMENT_SPLIT_NODE] =
-            (self.segment0_share * 256.0).round().clamp(1.0, 255.0) as u8;
+        tree_probs[SEGMENT_SPLIT_NODE] = self.segment_split_prob;
         Segmentation {
             enabled: true,
             tree_probs,
+            // Skip patterns change too much between frames for predicted
+            // ids to pay: crowd 107.7k -> 112.0k bytes, airport 42.2k ->
+            // 45.8k with temporal_update (150 frames).
+            temporal: None,
             update_data: features != state,
             features,
         }
     }
 
     /// The segment of a block (skipped inter blocks to the filter-off
-    /// segment), counted for the next frame's tree probability.
-    fn segment_of(&mut self, skipped_inter: bool) -> u8 {
-        if !self.header.segmentation.enabled {
-            return 0;
+    /// segment) and whether it is coded as predicted from the last map;
+    /// counted for the next frame's probabilities.
+    fn segment_of(&mut self, row: usize, col: usize, log2: u8, skipped_inter: bool) -> (u8, bool) {
+        let segmentation = self.header.segmentation;
+        if !segmentation.enabled {
+            return (0, false);
         }
-        if let Some(random) = &mut self.random {
-            return random.segment_id();
+        let id = match &mut self.random {
+            Some(random) => random.segment_id(),
+            None => u8::from(skipped_inter),
+        };
+        let predicted = segmentation.temporal.is_some()
+            && id == self.segment_map.predicted(row, col, 1 << (log2 - MI_LOG2));
+        if !predicted && id <= 1 {
+            self.segment_stats.explicit[usize::from(id)] += 1;
         }
-        let id = usize::from(skipped_inter);
-        self.segment_counts[id] += 1;
-        id as u8
+        (id, predicted)
     }
 
     /// The transform size of an inter block: from the largest down by up to
@@ -1433,6 +1456,28 @@ fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture) {
         for dy in 0..n {
             view.row_mut(y + dy)[x..x + n].copy_from_slice(&packed[offset..offset + n]);
             offset += n;
+        }
+    }
+}
+
+/// Explicit segment ids 0/1 (the ones `vp9.skip_filter_off` uses) coded
+/// in one frame.
+#[derive(Debug, Default)]
+struct SegmentStats {
+    explicit: [u32; 2],
+}
+
+impl SegmentStats {
+    /// The segment-tree split probability (of id 0) for the next segmented
+    /// frame: an even split without counts, kept inside 1..=255.
+    fn split_prob(&self) -> u8 {
+        let [zeros, ones] = self.explicit;
+        if zeros + ones == 0 {
+            EVEN_PROB
+        } else {
+            (256.0 * zeros as f32 / (zeros + ones) as f32)
+                .round()
+                .clamp(1.0, 255.0) as u8
         }
     }
 }

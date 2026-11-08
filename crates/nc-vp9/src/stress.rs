@@ -19,7 +19,9 @@ use nc_encoder::DebugRng;
 
 use crate::loopfilter::MAX_LEVEL;
 use crate::mvref::MvRefs;
-use crate::segmentation::{MAX_SEGMENTS, SegmentFeatures, Segmentation, TREE_PROBS};
+use crate::segmentation::{
+    MAX_SEGMENTS, PREDICTION_PROBS, SegmentFeatures, Segmentation, TREE_PROBS,
+};
 use crate::types::{InterMode, IntraMode, Mv};
 
 /// Chance (in 1/256) of a frame's filter level being zero.
@@ -83,6 +85,13 @@ impl RandomSyntax {
         for prob in &mut tree_probs {
             *prob = 1 + self.rng.below(255) as u8;
         }
+        let temporal = self.rng.chance(SEGMENTATION_CHANCE).then(|| {
+            let mut probs = [0; PREDICTION_PROBS];
+            for prob in &mut probs {
+                *prob = 1 + self.rng.below(255) as u8;
+            }
+            probs
+        });
         let update_data = self.rng.chance(SEGMENTATION_CHANCE);
         let mut features = state;
         if update_data {
@@ -98,6 +107,7 @@ impl RandomSyntax {
         Segmentation {
             enabled: true,
             tree_probs,
+            temporal,
             update_data,
             features,
         }

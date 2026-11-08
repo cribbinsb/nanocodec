@@ -16,7 +16,7 @@ use crate::header::FrameHeader;
 use crate::inter_pred::BlockPosition;
 use crate::probs::{Counts, FrameContext};
 use crate::recon::{self, TxBlock};
-use crate::segmentation::{self, SegmentFeatures};
+use crate::segmentation::{self, SegmentFeatures, SegmentMap};
 use crate::tables;
 use crate::transform::TxSize;
 use crate::tree;
@@ -41,6 +41,8 @@ pub struct Decoder {
     previous: Option<(ModeInfoGrid, bool)>,
     /// Segment features after the last decoded frame.
     segment_features: SegmentFeatures,
+    /// Segment ids of the last segmented frame.
+    segment_map: SegmentMap,
     dsp: nc_dsp::Dsp,
 }
 
@@ -97,11 +99,18 @@ impl Decoder {
             .filter(|(_, key)| !header.key && !key)
             .map(|(grid, _)| grid);
         let after_key = !header.key && self.previous.as_ref().is_some_and(|(_, key)| *key);
+        // `vp9_setup_past_independence` clears the last segment map.
+        let cleared = SegmentMap::cleared(header.width >> MI_LOG2, header.height >> MI_LOG2);
+        let segment_map = if header.key {
+            &cleared
+        } else {
+            &self.segment_map
+        };
         let mut frame = FrameDecoder::new(
             &header,
             reference,
             &frame_context,
-            previous,
+            (previous, segment_map),
             &self.dsp,
             tile,
         )?;
@@ -122,6 +131,12 @@ impl Decoder {
                 .active_filter_levels(header.filter_level),
         );
         self.segment_features = header.segmentation.features;
+        if header.key {
+            self.segment_map = cleared;
+        }
+        if header.segmentation.enabled {
+            self.segment_map.update(&grid);
+        }
         self.context = context.adapted(&counts, !header.key, after_key, !header.lossless());
         self.previous = Some((grid, header.key));
         for (slot, picture) in self.slots.iter_mut().enumerate() {
@@ -139,6 +154,8 @@ struct FrameDecoder<'a> {
     reference: Option<&'a Picture>,
     context: &'a FrameContext,
     previous: Option<&'a ModeInfoGrid>,
+    /// The last segment map (`last_frame_seg_map`).
+    segment_map: &'a SegmentMap,
     dsp: &'a nc_dsp::Dsp,
     counts: Counts,
     reader: BoolReader<'a>,
@@ -154,7 +171,7 @@ impl<'a> FrameDecoder<'a> {
         header: &'a FrameHeader,
         reference: Option<&'a Picture>,
         context: &'a FrameContext,
-        previous: Option<&'a ModeInfoGrid>,
+        (previous, segment_map): (Option<&'a ModeInfoGrid>, &'a SegmentMap),
         dsp: &'a nc_dsp::Dsp,
         tile: &'a [u8],
     ) -> Result<Self> {
@@ -164,6 +181,7 @@ impl<'a> FrameDecoder<'a> {
             reference,
             context,
             previous,
+            segment_map,
             dsp,
             counts: Counts::default(),
             reader: BoolReader::new(tile)?,
@@ -235,18 +253,27 @@ impl<'a> FrameDecoder<'a> {
         }
     }
 
-    /// `read_intra_segment_id` / `read_inter_segment_id` with an explicit
-    /// map: the id if the frame codes them, else 0.
-    fn read_segment_id(&mut self) -> Result<u8> {
+    /// `read_intra_segment_id` / `read_inter_segment_id` (map updated
+    /// every enabled frame): the id and whether it was predicted from the
+    /// last map; 0 when the frame codes no ids.
+    fn read_segment_id(&mut self, row: usize, col: usize, log2: u8) -> Result<(u8, bool)> {
         let segmentation = &self.header.segmentation;
         if !segmentation.enabled {
-            return Ok(0);
+            return Ok((0, false));
         }
-        Ok(tree::read(
+        if let Some(pred_probs) = segmentation.temporal {
+            let ctx = segmentation::prediction_context(&self.grid, row, col);
+            if self.reader.read(pred_probs[ctx])? {
+                let units = 1 << (log2 - MI_LOG2);
+                return Ok((self.segment_map.predicted(row, col, units), true));
+            }
+        }
+        let id = tree::read(
             &mut self.reader,
             segmentation::SEGMENT_TREE,
             &segmentation.tree_probs,
-        )? as u8)
+        )?;
+        Ok((id as u8, false))
     }
 
     /// A coded transform size no larger than `max` (`read_selected_tx_size`).
@@ -274,7 +301,7 @@ impl<'a> FrameDecoder<'a> {
             cols: self.grid.cols,
         };
         let fc = self.context;
-        let segment_id = self.read_segment_id()?;
+        let (segment_id, segment_predicted) = self.read_segment_id(row, col, log2)?;
         let skip_ctx = contexts::skip(&self.grid, row, col);
         let skip = self.reader.read(fc.skip[skip_ctx])?;
         self.counts.skip[skip_ctx][usize::from(skip)] += 1;
@@ -292,6 +319,7 @@ impl<'a> FrameDecoder<'a> {
             skip,
             tx_size: tx,
             segment_id,
+            segment_predicted,
         };
         let is_inter = !self.header.key && {
             let ctx = contexts::intra_inter(&self.grid, row, col);

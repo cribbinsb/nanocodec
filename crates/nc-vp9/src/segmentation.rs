@@ -3,10 +3,11 @@
 //! `vp9_decodeframe.c` `setup_segmentation`, BSD-3-Clause, see
 //! `THIRD_PARTY.md`) and the per-block segment id.
 //!
-//! Supported: an explicit segment map every enabled frame (`update_map`
-//! = 1, no temporal prediction) and the per-segment loop-filter level
-//! (`SEG_LVL_ALT_LF`, absolute or a delta from the frame level). The
-//! segment features persist across frames until a key frame resets them.
+//! Supported: a segment map coded every enabled frame (`update_map` = 1),
+//! each id either explicit or predicted from the last segmented frame's
+//! map (`temporal_update`), and the per-segment loop-filter level
+//! (`SEG_LVL_ALT_LF`, absolute or a delta from the frame level). Features
+//! and the last map persist across frames until a key frame resets them.
 
 use nc_common::BitWriter;
 use nc_common::decode::{BitReader, DecodeError, Result};
@@ -18,6 +19,9 @@ pub(crate) const TREE_PROBS: usize = MAX_SEGMENTS - 1;
 /// `vp9_segment_tree`: a balanced tree over the eight ids.
 pub(crate) const SEGMENT_TREE: &crate::tree::Tree =
     &[2, 4, 6, 8, 10, 12, 0, -1, -2, -3, -4, -5, -6, -7];
+/// `PREDICTION_PROBS`: probabilities of the "predicted" flag by context
+/// (how many of the above and left blocks were predicted).
+pub(crate) const PREDICTION_PROBS: usize = 3;
 /// A tree probability left at `MAX_PROB` is not sent.
 const MAX_PROB: u8 = 255;
 const PROB_BITS: u32 = 8;
@@ -58,6 +62,9 @@ pub(crate) struct Segmentation {
     pub enabled: bool,
     /// Segment-id tree probabilities of this frame's map.
     pub tree_probs: [u8; TREE_PROBS],
+    /// `temporal_update`: ids may be predicted from the last map, with
+    /// these flag probabilities.
+    pub temporal: Option<[u8; PREDICTION_PROBS]>,
     /// Whether this frame sends `features` (otherwise they carry over).
     pub update_data: bool,
     /// The features in force after this header.
@@ -70,6 +77,7 @@ impl Segmentation {
         Self {
             enabled: false,
             tree_probs: [MAX_PROB; TREE_PROBS],
+            temporal: None,
             update_data: false,
             features,
         }
@@ -87,12 +95,12 @@ impl Segmentation {
         }
         bits.put_bit(true); // update_map
         for &prob in &self.tree_probs {
-            bits.put_bit(prob != MAX_PROB);
-            if prob != MAX_PROB {
-                bits.put_bits(u32::from(prob), PROB_BITS);
-            }
+            write_prob(bits, prob);
         }
-        bits.put_bit(false); // temporal_update
+        bits.put_bit(self.temporal.is_some());
+        for &prob in self.temporal.iter().flatten() {
+            write_prob(bits, prob);
+        }
         bits.put_bit(self.update_data);
         if !self.update_data {
             return;
@@ -121,13 +129,17 @@ impl Segmentation {
         }
         let mut tree_probs = [MAX_PROB; TREE_PROBS];
         for prob in &mut tree_probs {
-            if bits.read_bit()? {
-                *prob = bits.read_bits(PROB_BITS)? as u8;
+            *prob = read_prob(bits)?;
+        }
+        let temporal = if bits.read_bit()? {
+            let mut probs = [MAX_PROB; PREDICTION_PROBS];
+            for prob in &mut probs {
+                *prob = read_prob(bits)?;
             }
-        }
-        if bits.read_bit()? {
-            return Err(DecodeError::Unsupported("VP9 temporal segment map"));
-        }
+            Some(probs)
+        } else {
+            None
+        };
         let update_data = bits.read_bit()?;
         let mut features = state;
         if update_data {
@@ -156,10 +168,81 @@ impl Segmentation {
         Ok(Self {
             enabled: true,
             tree_probs,
+            temporal,
             update_data,
             features,
         })
     }
+}
+
+/// A header probability: a flag, then 8 bits unless it is `MAX_PROB`.
+fn write_prob(bits: &mut BitWriter, prob: u8) {
+    bits.put_bit(prob != MAX_PROB);
+    if prob != MAX_PROB {
+        bits.put_bits(u32::from(prob), PROB_BITS);
+    }
+}
+
+fn read_prob(bits: &mut BitReader<'_>) -> Result<u8> {
+    Ok(if bits.read_bit()? {
+        bits.read_bits(PROB_BITS)? as u8
+    } else {
+        MAX_PROB
+    })
+}
+
+/// The segment ids of the last segmented frame, one per 8x8 unit
+/// (libvpx `last_frame_seg_map`): zero after a key frame, replaced by each
+/// frame that enables segmentation.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SegmentMap {
+    cols: usize,
+    ids: Vec<u8>,
+}
+
+impl SegmentMap {
+    /// All zero, for a frame of `cols` x `rows` units.
+    pub(crate) fn cleared(cols: usize, rows: usize) -> Self {
+        Self {
+            cols,
+            ids: vec![0; cols * rows],
+        }
+    }
+
+    /// `dec_get_segment_id`: the smallest id under the block's units that
+    /// lie inside the frame.
+    pub(crate) fn predicted(&self, row: usize, col: usize, units: usize) -> u8 {
+        let rows = self.ids.len() / self.cols.max(1);
+        (row..(row + units).min(rows))
+            .flat_map(|r| {
+                let start = r * self.cols + col;
+                self.ids[start..start + units.min(self.cols.saturating_sub(col))].iter()
+            })
+            .copied()
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Take the ids of a segmented frame.
+    pub(crate) fn update(&mut self, grid: &crate::types::ModeInfoGrid) {
+        self.cols = grid.cols;
+        self.ids.clear();
+        self.ids.extend(
+            (0..grid.rows).flat_map(|r| (0..grid.cols).map(move |c| grid.at(r, c).segment_id)),
+        );
+    }
+}
+
+/// `vp9_get_pred_context_seg_id`: predicted flags of the above and left
+/// blocks.
+pub(crate) fn prediction_context(
+    grid: &crate::types::ModeInfoGrid,
+    row: usize,
+    col: usize,
+) -> usize {
+    let above = row > 0 && grid.at(row - 1, col).segment_predicted;
+    let left = col > 0 && grid.at(row, col - 1).segment_predicted;
+    usize::from(above) + usize::from(left)
 }
 
 #[cfg(test)]
@@ -176,6 +259,7 @@ mod tests {
             let segmentation = Segmentation {
                 enabled: true,
                 tree_probs: [255, 3, 128, 255, 1, 255, 77],
+                temporal: update_data.then_some([9, 255, 200]),
                 update_data,
                 features,
             };

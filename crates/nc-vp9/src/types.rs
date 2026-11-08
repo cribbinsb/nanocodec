@@ -136,6 +136,8 @@ pub(crate) struct ModeInfo {
     pub tx_size: TxSize,
     /// Segment id (0 unless the frame enables segmentation).
     pub segment_id: u8,
+    /// `seg_id_predicted`: the id was taken from the last segment map.
+    pub segment_predicted: bool,
 }
 
 impl Default for ModeInfo {
@@ -148,6 +150,7 @@ impl Default for ModeInfo {
             skip: false,
             tx_size: TxSize::Tx4,
             segment_id: 0,
+            segment_predicted: false,
         }
     }
 }
