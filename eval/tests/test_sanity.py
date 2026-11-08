@@ -296,3 +296,31 @@ def test_cbr_uses_loan_adjusted_error_when_present(tmp_path):
     flags = check_cbr(tmp_path, 0.15)
     assert [f.subject for f in flags] == ["CBR ours/clip target 350 kbps"]
     assert flags[0].evidence["raw_rate_error"] > 0.4
+
+
+def test_stress_matrix_seeds_cover_every_combination():
+    from nceval.codecs import Codec
+    from nceval.stress_matrix import combinations, features_for
+    for codec in (Codec.H264, Codec.HEVC, Codec.AV1):
+        combos = combinations(codec)
+        seen = {features_for(codec, seed) for seed in range(1, len(combos) + 1)}
+        assert seen == set(combos)
+    assert any(f.loop_filter for f in combinations(Codec.AV1))
+    assert not any(f.loop_filter for f in combinations(Codec.H264))
+
+
+def test_stress_case_flags_and_lost_frame():
+    from nceval.codecs import Codec
+    from nceval.stress_matrix import FRAMES, StressCase, combinations, features_for
+    for seed in range(1, len(combinations(Codec.AV1)) + 1):
+        case = StressCase(Codec.AV1, 200, 120, 30.0, seed)
+        flags = case.encoder_flags()
+        assert ("--qp" in flags) != ("--bitrate" in flags)
+        structure = features_for(Codec.AV1, seed).structure
+        if structure == "ltr-loss":
+            assert case.coded_frames == FRAMES - 1 and 0 < case.lost_frame < FRAMES - 1
+            assert "--simulate-loss" in flags
+        else:
+            assert case.coded_frames == FRAMES and "--simulate-loss" not in flags
+        assert ("--temporal-layers" in flags) == structure.startswith("layers")
+        assert ("--intra-refresh" in flags) == structure.startswith("refresh")

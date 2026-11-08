@@ -1,0 +1,117 @@
+"""The feature matrix of the syntax-coverage stress test (tools/ci/syntax_stress.py).
+
+Random decisions (`debug.random_decisions`) cover block-level syntax; the
+real-use features change frame-level syntax and reference handling, so every
+combination has to be decoded by the standard decoders too:
+
+  structure   flat, 2 layers, 3 layers adaptive, 3 layers fixed,
+              long-term reference with a reported loss (the lost frame is left
+              out of the stream, the encoder recovers from the LTR),
+              intra refresh at periods 7 and 4 (no periodic key frames)
+  rate        fixed QP or CBR at a low or a high bitrate
+  loop filter AV1 only: av1.loop_filter 0 or 1
+
+The structures are mutually exclusive in the encoder (LTR and intra refresh
+are flat-only, and exclude each other). Seed n takes combination
+`(n * STRIDE) mod count`, a stride coprime with the count, so any `count`
+consecutive seeds cover every combination exactly once and a short run
+(--quick) still spreads over the matrix.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import product
+from math import gcd
+
+from .codecs import Codec
+
+FRAMES = 12
+INTRA_PERIOD = 8  # a second key frame inside the clip (flat and layered structures)
+LTR_INTERVAL = 3
+# Frames whose loss the LTR case may report: not the first frame, a key frame
+# or the last frame (whose loss would leave nothing to recover).
+LOSS_CANDIDATES = (2, 3, 4, 5, 6, 7, 9, 10)
+STRUCTURES = ("flat", "layers2", "layers3", "layers3-fixed", "ltr-loss", "refresh7", "refresh4")
+# CBR bitrates in bits per pixel per frame: starved (rate control at its QP
+# ceiling) and generous (near its floor).
+CBR_BITS_PER_PIXEL = (None, 0.04, 0.4)
+LOOP_FILTER = {Codec.AV1: (0, 1)}
+QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.AV1: (40, 230)}
+STRIDE = 37
+
+
+@dataclass(frozen=True)
+class Features:
+    structure: str
+    cbr_bits_per_pixel: float | None
+    loop_filter: int
+
+    def label(self) -> str:
+        rate = "cqp" if self.cbr_bits_per_pixel is None else f"cbr{self.cbr_bits_per_pixel:g}"
+        return f"{self.structure}-{rate}" + ("-lf" if self.loop_filter else "")
+
+
+def combinations(codec: Codec) -> list[Features]:
+    return [Features(s, r, lf) for s, r, lf in
+            product(STRUCTURES, CBR_BITS_PER_PIXEL, LOOP_FILTER.get(codec, (0,)))]
+
+
+def features_for(codec: Codec, seed: int) -> Features:
+    combos = combinations(codec)
+    stride = STRIDE if gcd(STRIDE, len(combos)) == 1 else 1
+    return combos[(seed * stride) % len(combos)]
+
+
+@dataclass(frozen=True)
+class StressCase:
+    codec: Codec
+    width: int
+    height: int
+    fps: float
+    seed: int
+
+    @property
+    def features(self) -> Features:
+        return features_for(self.codec, self.seed)
+
+    @property
+    def quantizer(self) -> int:
+        lo, hi = QUANTIZERS[self.codec]
+        return lo + (self.seed * 7919) % (hi - lo + 1)
+
+    @property
+    def lost_frame(self) -> int | None:
+        if self.features.structure != "ltr-loss":
+            return None
+        return LOSS_CANDIDATES[self.seed % len(LOSS_CANDIDATES)]
+
+    @property
+    def coded_frames(self) -> int:
+        """Frames in the stream and the reconstruction (a lost one is left out)."""
+        return FRAMES - (self.lost_frame is not None)
+
+    @property
+    def name(self) -> str:
+        return (f"{self.codec.value}-{self.width}x{self.height}-seed{self.seed}-"
+                f"q{self.quantizer}-{self.features.label()}")
+
+    def encoder_flags(self) -> list[str]:
+        """Command-line flags for the case's features (after the common ones)."""
+        f = self.features
+        flags = ["--param", f"debug.random_decisions={self.seed}"]
+        if f.structure.startswith("layers"):
+            flags += ["--temporal-layers", f.structure[len("layers")]]
+            flags += ["--param", f"layers.adaptive={0 if f.structure.endswith('fixed') else 1}"]
+        elif f.structure == "ltr-loss":
+            flags += ["--ltr-interval", str(LTR_INTERVAL), "--simulate-loss", str(self.lost_frame)]
+        elif f.structure.startswith("refresh"):
+            flags += ["--intra-refresh", f.structure[len("refresh"):]]
+        if f.cbr_bits_per_pixel is not None:
+            kbps = f.cbr_bits_per_pixel * self.width * self.height * self.fps / 1000
+            flags += ["--bitrate", f"{max(1, round(kbps))}"]
+        else:
+            flags += ["--qp", str(self.quantizer)]
+        if f.loop_filter:
+            flags += ["--param", "av1.loop_filter=1"]
+        return flags

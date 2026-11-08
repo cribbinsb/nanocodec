@@ -281,12 +281,18 @@ decoders.
   their own syntax choices (vector signalling, transform sizes/splits, skip,
   loop-filter parameters) in `CodecBackend::enable_random_decisions`; each
   codec owner adds those. At 0 (the default) nothing changes, byte for byte.
-- `tools/ci/syntax_stress.py --quick` (4 seeds × 3 sizes × 3 codecs, about
-  1 min; part of the full `tools/ci/check.sh`) and
-  `tools/ci/syntax_stress.py --seeds 1-500` (the nightly sweep). The sizes
-  include non-multiples of 16/64. Every stream must match the reconstruction
-  by per-frame hash in both standard decoders and our own. A failure keeps
-  the stream under `$NC_WORK/syntax-stress/` and prints the reproducing command.
+- Every seed also takes one combination of the real-use features
+  (`eval/nceval/stress_matrix.py`): structure (flat, 2 layers, 3 layers
+  adaptive, 3 layers fixed, LTR with a reported loss, intra refresh at
+  periods 7 and 4), rate (fixed QP, CBR starved or generous) and, for AV1,
+  `av1.loop_filter` 0/1. That is 21 combinations (42 for AV1); any that many
+  consecutive seeds cover all of them at every size (128x96, 136x104,
+  200x120, 1884x64), 12 frames each.
+- `tools/ci/syntax_stress.py --quick` (16 seeds, 192 streams, under a minute;
+  part of the full `tools/ci/check.sh`) and `tools/ci/syntax_stress.py --seeds
+  1-500` (the nightly sweep). Every stream must match the reconstruction by
+  per-frame hash in both standard decoders and our own. A failure keeps the
+  stream under `$NC_WORK/syntax-stress/` and prints the reproducing command.
 - Validation: with 5afca23 reverted, `--quick --codecs av1` fails 12/12
   streams (aomdec "corrupt frame", dav1d invalid data). Normal encodes never
   showed the bug.

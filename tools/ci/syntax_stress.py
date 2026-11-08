@@ -7,17 +7,20 @@ encoder and decoder share prediction code, so a bug on a rarely chosen path
 and passes our own checks. This test encodes small clips with
 `debug.random_decisions=<seed>` (random partitions down to the minimum
 block, intra/inter mix, cheap/random/far/sub-sample vectors, block QP
-offsets) and requires every stream to decode bit-exactly, by per-frame
+offsets) combined with the real-use features of nceval.stress_matrix
+(temporal layers, LTR with a reported loss, intra refresh, CBR, AV1 loop
+filter), and requires every stream to decode bit-exactly, by per-frame
 hash, with both standard decoders and our own decoder, matching the
 encoder's reconstruction:
 
     H.264  JM + ffmpeg     HEVC  HM + ffmpeg     AV1  aomdec + dav1d (ffmpeg)
 
-Clip sizes include ones that are not multiples of 16 or 64 (picture-edge
-and padding paths). Each (codec, size, seed) uses a seed-derived quantizer
-and a short intra period, so key and inter frames both occur.
+Clip sizes include ones that are not multiples of 16 or 64, and a 1884-wide
+strip (picture-edge and padding paths). Seed n picks one feature
+combination per codec (nceval.stress_matrix); a run over as many seeds as
+there are combinations covers every one of them at every size.
 
-    tools/ci/syntax_stress.py --quick            # CI: a few seeds per codec
+    tools/ci/syntax_stress.py --quick            # CI: 16 seeds, about a minute
     tools/ci/syntax_stress.py --seeds 1-500      # nightly sweep
 
 The encoder binary comes from NC_NANOCODEC_BIN (default target/release).
@@ -42,38 +45,33 @@ from nceval.config import Paths, find_tool, load_paths  # noqa: E402
 from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
+from nceval.stress_matrix import FRAMES, INTRA_PERIOD, StressCase  # noqa: E402
 from nceval.yuv import YuvFormat  # noqa: E402
 
-# Source for the stress clips: a crowd scene, so motion search and the
-# codecs' predicted vectors see real motion; every third frame for more.
-SOURCE_CLIP = "clips/main/crowd_mot17_09.yuv"
-SOURCE_SIZE = (1280, 720)
-SOURCE_STEP = 3
-CROP_ORIGIN = (400, 300)
-CROP_DRIFT = (8, 4)  # per output frame: a slow pan on top of the scene motion
-FRAMES = 8
-INTRA_PERIOD = 5  # a second key frame inside the clip
-SIZES = ((128, 96), (136, 104), (200, 120))
-QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.AV1: (40, 230)}
-QUICK_SEEDS = range(1, 5)
+QUICK_SEEDS = range(1, 17)
 MAX_WORKERS = 8
+SOURCE_STEP = 3  # every third source frame: more motion per coded frame
+CROP_DRIFT = (8, 4)  # per output frame: a slow pan on top of the scene motion
 
 
 @dataclass(frozen=True)
-class Case:
-    codec: Codec
+class StressSize:
+    """A crop of a crowd scene (real motion for search and predicted vectors)."""
     width: int
     height: int
-    seed: int
+    source: str
+    source_size: tuple[int, int]
+    fps: float
+    origin: tuple[int, int]
 
-    @property
-    def quantizer(self) -> int:
-        lo, hi = QUANTIZERS[self.codec]
-        return lo + (self.seed * 7919) % (hi - lo + 1)
 
-    @property
-    def name(self) -> str:
-        return f"{self.codec.value}-{self.width}x{self.height}-seed{self.seed}-q{self.quantizer}"
+SIZES = (
+    StressSize(128, 96, "clips/main/crowd_mot17_09.yuv", (1280, 720), 30.0, (400, 300)),
+    StressSize(136, 104, "clips/main/crowd_mot17_09.yuv", (1280, 720), 30.0, (400, 300)),
+    StressSize(200, 120, "clips/main/crowd_mot17_09.yuv", (1280, 720), 30.0, (400, 300)),
+    # Full width of a 1884x720 clip: not a multiple of 8, 16 or 64.
+    StressSize(1884, 64, "clips/main/crowd_mot20_06.yuv", (1884, 720), 25.0, (0, 300)),
+)
 
 
 @dataclass
@@ -84,49 +82,49 @@ class Outcome:
     repro: str = ""
 
 
-def stress_clip(width: int, height: int, paths: Paths, directory: Path) -> Path:
-    """A small crop of the source clip (cached; about 0.2 MB)."""
-    path = directory / f"stress_{width}x{height}_{FRAMES}f.yuv"
+def stress_clip(size: StressSize, paths: Paths, directory: Path) -> Path:
+    """The crop as a small YUV file (cached; at most a few MB)."""
+    path = directory / f"stress_{size.width}x{size.height}_{FRAMES}f.yuv"
     if path.is_file():
         return path
-    sw, sh = SOURCE_SIZE
+    sw, sh = size.source_size
     luma, frame = sw * sh, sw * sh * 3 // 2
+    drift_x = CROP_DRIFT[0] if size.width + CROP_DRIFT[0] * FRAMES <= sw - size.origin[0] else 0
     out = bytearray()
-    with (paths.data_root / SOURCE_CLIP).open("rb") as src:
+    with (paths.data_root / size.source).open("rb") as src:
         for i in range(FRAMES):
             src.seek(i * SOURCE_STEP * frame)
             data = src.read(frame)
-            x0, y0 = CROP_ORIGIN[0] + CROP_DRIFT[0] * i, CROP_ORIGIN[1] + CROP_DRIFT[1] * i
-            for r in range(height):
+            x0, y0 = size.origin[0] + drift_x * i, size.origin[1] + CROP_DRIFT[1] * i
+            for r in range(size.height):
                 start = (y0 + r) * sw + x0
-                out += data[start:start + width]
+                out += data[start:start + size.width]
             for plane in (luma, luma + luma // 4):
-                for r in range(height // 2):
+                for r in range(size.height // 2):
                     start = plane + (y0 // 2 + r) * (sw // 2) + x0 // 2
-                    out += data[start:start + width // 2]
+                    out += data[start:start + size.width // 2]
     temporary = path.with_suffix(".partial")
     temporary.write_bytes(bytes(out))
     temporary.replace(path)
     return path
 
 
-def encode_command(binary: Path, case: Case, clip: Path, stream: Path):
+def encode_command(binary: Path, case: StressCase, clip: Path, stream: Path):
     def command(recon: str) -> list[str]:
         return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
-                "--width", str(case.width), "--height", str(case.height), "--fps", "30",
-                "--qp", str(case.quantizer), "--frames", str(FRAMES),
-                "--intra-period", str(INTRA_PERIOD),
-                "--param", f"debug.random_decisions={case.seed}",
+                "--width", str(case.width), "--height", str(case.height),
+                "--fps", f"{case.fps:g}", "--frames", str(FRAMES),
+                "--intra-period", str(INTRA_PERIOD), *case.encoder_flags(),
                 "--output", str(stream), "--recon", recon]
     return command
 
 
-def run_case(case: Case, clip: Path, binary: Path, paths: Paths, work: Path) -> Outcome:
+def run_case(case: StressCase, clip: Path, binary: Path, paths: Paths, work: Path) -> Outcome:
     stream = work / f"{case.name}{case.codec.bitstream_suffix}"
     command = encode_command(binary, case, clip, stream)
     repro = " ".join(command("recon.yuv"))
-    spec = StreamSpec(reference=clip, fmt=YuvFormat(case.width, case.height), frames=FRAMES,
-                      fps=30.0, paths=None)
+    spec = StreamSpec(reference=clip, fmt=YuvFormat(case.width, case.height),
+                      frames=case.coded_frames, fps=case.fps, paths=None)
     try:
         result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary)
     except ProcessFailed as err:
@@ -158,10 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     work = paths.work / "syntax-stress"
     work.mkdir(parents=True, exist_ok=True)
     seeds = QUICK_SEEDS if args.quick else parse_seeds(args.seeds)
-    cases = [Case(Codec(c), w, h, s) for c in args.codecs.split(",") for (w, h) in SIZES
-             for s in seeds]
     # Clips are made before the workers start, so no two write the same file.
-    clips = {(w, h): stress_clip(w, h, paths, work) for (w, h) in SIZES}
+    clips = {(s.width, s.height): stress_clip(s, paths, work) for s in SIZES}
+    cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed)
+             for c in args.codecs.split(",") for s in SIZES for seed in seeds]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         outcomes = list(pool.map(
             lambda case: run_case(case, clips[case.width, case.height], binary, paths, work),
