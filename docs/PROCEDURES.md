@@ -279,8 +279,14 @@ decoders.
   the codec minimum, intra blocks in inter frames, cheap/random/far/sub-sample
   vectors, random H.264 sub-block motion and QP offsets. Backends randomise
   their own syntax choices (vector signalling, transform sizes/splits, skip,
-  loop-filter parameters) in `CodecBackend::enable_random_decisions`; each
-  codec owner adds those. At 0 (the default) nothing changes, byte for byte.
+  loop-filter parameters) in `CodecBackend::enable_random_decisions`, each in
+  its own debug module. H.264 (`nc-h264/src/backend/stress.rs`):
+  `cabac_init_idc`, deblocking idc and alpha/beta offsets per slice;
+  `I_16x16`/`I_NxN` with every allowed luma and chroma mode; random inter
+  partitions and partition vectors, 4x4/8x8 transform, dropped residual and
+  skippable macroblocks coded as `P_L0_16x16`. (Sub-8x8 sub-macroblock types
+  and `Intra_8x8` are outside the H.264 subset.) At 0 (the default) nothing
+  changes, byte for byte.
 - Every seed also takes one combination of the real-use features
   (`eval/nceval/stress_matrix.py`): structure (flat, 2 layers, 3 layers
   adaptive, 3 layers fixed, LTR with a reported loss, intra refresh at

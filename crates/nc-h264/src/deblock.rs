@@ -6,8 +6,9 @@
 //! then the same for each chroma plane (two edges each way for 4:2:0). Each
 //! edge is filtered in 4-sample segments with a boundary strength `bS`
 //! derived per segment (§8.7.2.1). The picture's own left and top edges are
-//! not filtered; filter offsets are zero (`slice_alpha_c0_offset_div2` and
-//! `slice_beta_offset_div2` are 0).
+//! not filtered. The slice header's [`DeblockControl`] can switch the filter
+//! off or move its thresholds (`FilterOffsetA`/`FilterOffsetB`, §8.7.2.2);
+//! normal encodes use [`DeblockControl::DEFAULT`] (on, zero offsets).
 //!
 //! The boundary strengths are derived here; the sample filtering of each
 //! edge (§8.7.2.3, §8.7.2.4) is `nc_dsp::Dsp::h264_deblock_luma_edge` /
@@ -25,6 +26,47 @@ use crate::tables::{DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0, chroma_qp};
 /// samples"); the same threshold applies horizontally.
 const MV_DIFF_STRENGTH_THRESHOLD: i32 = 4;
 
+/// `disable_deblocking_filter_idc` values (§7.4.3).
+pub const DEBLOCK_IDC_ON: u8 = 0;
+/// The filter is off for the slice.
+pub const DEBLOCK_IDC_OFF: u8 = 1;
+/// On, except across slice edges (with one slice per picture: everywhere).
+pub const DEBLOCK_IDC_NO_SLICE_EDGES: u8 = 2;
+/// Range of `slice_alpha_c0_offset_div2` and `slice_beta_offset_div2`:
+/// -6..=6 (§7.4.3).
+pub const DEBLOCK_OFFSET_DIV2_MAX: i8 = 6;
+
+/// The slice header's deblocking control (§7.3.3, §7.4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeblockControl {
+    /// `disable_deblocking_filter_idc`.
+    pub disable_idc: u8,
+    /// `slice_alpha_c0_offset_div2` (`FilterOffsetA / 2`).
+    pub alpha_offset_div2: i8,
+    /// `slice_beta_offset_div2` (`FilterOffsetB / 2`).
+    pub beta_offset_div2: i8,
+}
+
+impl DeblockControl {
+    /// Filter on everywhere with zero offsets.
+    pub const DEFAULT: Self = Self {
+        disable_idc: DEBLOCK_IDC_ON,
+        alpha_offset_div2: 0,
+        beta_offset_div2: 0,
+    };
+
+    /// Whether the slice is filtered at all. With one slice per picture,
+    /// idc 2 filters exactly the edges idc 0 does.
+    pub fn filters(self) -> bool {
+        self.disable_idc != DEBLOCK_IDC_OFF
+    }
+
+    /// Whether the offsets are coded: not when the filter is off (§7.3.3).
+    pub fn offsets_coded(self) -> bool {
+        self.filters()
+    }
+}
+
 /// Which way an edge runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
@@ -36,13 +78,18 @@ enum Direction {
 
 /// Deblock `recon` (coded size, `mb_cols` x `mb_rows` macroblocks) using
 /// the per-macroblock state `mbs`, including each macroblock's `QP_Y`.
-/// `chroma_offset` is the PPS `chroma_qp_index_offset` (§8.7.2.2: `QPc` of each side).
+/// `chroma_offset` is the PPS `chroma_qp_index_offset` (§8.7.2.2: `QPc` of
+/// each side); `control` the slice header's deblocking control.
 pub fn deblock_picture(
     recon: &mut Picture,
     mbs: &[Option<MbInfo>],
     mb_cols: usize,
     chroma_offset: i8,
+    control: DeblockControl,
 ) {
+    if !control.filters() {
+        return;
+    }
     let dsp = Dsp::new();
     // Boundary strengths of every macroblock first (`None`: all zero), then
     // each plane filtered in one pass with one view. Planes do not interact,
@@ -68,7 +115,7 @@ pub fn deblock_picture(
                     continue;
                 }
                 let qp = edge_qps(mbs, mb_cols, index, dir, edge);
-                let luma = Thresholds::at(average_qp(qp));
+                let luma = Thresholds::at(average_qp(qp), control);
                 filter_luma_edge(&dsp, &mut view, (col, row), dir, edge, edge_bs, luma);
             }
         }
@@ -91,10 +138,10 @@ pub fn deblock_picture(
                     let edge_bs = bs[d][2 * chroma_edge];
                     // Each side's QPc, then averaged (§8.7.2.2, chromaEdgeFlag 1).
                     let (p, q) = edge_qps(mbs, mb_cols, index, dir, 2 * chroma_edge);
-                    let chroma = Thresholds::at(average_qp((
-                        chroma_qp(p, chroma_offset),
-                        chroma_qp(q, chroma_offset),
-                    )));
+                    let chroma = Thresholds::at(
+                        average_qp((chroma_qp(p, chroma_offset), chroma_qp(q, chroma_offset))),
+                        control,
+                    );
                     filter_chroma_edge(
                         &dsp,
                         &mut view,
@@ -264,14 +311,21 @@ struct Thresholds {
     index_a: usize,
 }
 
+/// Largest `indexA` / `indexB` (§8.7.2.2, eqs. 8-461 and 8-462).
+const MAX_THRESHOLD_INDEX: i32 = 51;
+
 impl Thresholds {
-    fn at(qp: u8) -> Self {
-        // indexA/B = Clip3(0, 51, qPav + 0): the filter offsets are zero.
-        let index = usize::from(qp.min(51));
+    fn at(qp: u8, control: DeblockControl) -> Self {
+        // indexA = Clip3(0, 51, qPav + FilterOffsetA), indexB likewise with
+        // FilterOffsetB; each offset is twice its `_div2` syntax element.
+        let index = |offset_div2: i8| {
+            (i32::from(qp) + 2 * i32::from(offset_div2)).clamp(0, MAX_THRESHOLD_INDEX) as usize
+        };
+        let index_a = index(control.alpha_offset_div2);
         Self {
-            alpha: DEBLOCK_ALPHA[index],
-            beta: DEBLOCK_BETA[index],
-            index_a: index,
+            alpha: DEBLOCK_ALPHA[index_a],
+            beta: DEBLOCK_BETA[index(control.beta_offset_div2)],
+            index_a,
         }
     }
 
@@ -338,4 +392,27 @@ fn filter_chroma_edge(
         t.tc0s(bs),
         (t.alpha, t.beta),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_move_and_clip_the_threshold_indices() {
+        let control = |alpha_offset_div2, beta_offset_div2| DeblockControl {
+            alpha_offset_div2,
+            beta_offset_div2,
+            ..DeblockControl::DEFAULT
+        };
+        // indexA = Clip3(0, 51, qPav + 2 * alpha_div2), indexB likewise (§8.7.2.2).
+        let t = Thresholds::at(30, control(3, -2));
+        assert_eq!(t.index_a, 36);
+        assert_eq!(t.alpha, DEBLOCK_ALPHA[36]);
+        assert_eq!(t.beta, DEBLOCK_BETA[26]);
+        let high = Thresholds::at(48, control(6, 6));
+        assert_eq!((high.index_a, high.beta), (51, DEBLOCK_BETA[51]));
+        let low = Thresholds::at(4, control(-6, -6));
+        assert_eq!((low.index_a, low.beta), (0, DEBLOCK_BETA[0]));
+    }
 }

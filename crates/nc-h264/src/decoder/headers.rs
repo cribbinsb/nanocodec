@@ -5,7 +5,8 @@ use nc_common::colour::read_video_signal_type;
 use super::bits::Bits;
 use super::dpb::{Marking, Mmco, Modification};
 use super::{DecodeError, Result};
-use crate::cabac::SliceKind;
+use crate::cabac::{CABAC_INIT_IDC_COUNT, SliceKind};
+use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DEBLOCK_OFFSET_DIV2_MAX, DeblockControl};
 /// `max_num_ref_frames` the emitted structures use (flat/L1T2: 1, L1T3 and
 /// long-term reference: 2).
 const MAX_REFERENCE_FRAMES: u32 = 2;
@@ -30,6 +31,10 @@ pub(super) struct SliceHeader {
     pub modifications: Vec<Modification>,
     /// `dec_ref_pic_marking()` of a reference picture (§7.3.3.3).
     pub marking: Marking,
+    /// `cabac_init_idc` (0 for I slices, where it is absent).
+    pub cabac_init_idc: u8,
+    /// Deblocking control (§7.3.3).
+    pub deblock: DeblockControl,
 }
 /// Most modification commands accepted per slice (one list entry is active).
 const MAX_MODIFICATIONS: usize = 4;
@@ -168,6 +173,7 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
     let frame_num = b.bits(4)?;
     let mut modifications = Vec::new();
     let mut marking = Marking::SlidingWindow;
+    let mut cabac_init_idc = 0;
     if idr {
         b.ue()?;
         if b.bit()? {
@@ -186,16 +192,16 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
         if reference && b.bit()? {
             marking = Marking::Adaptive(memory_management_operations(&mut b)?);
         }
-        b.expect(0)?;
+        cabac_init_idc = b.ue()?;
+        if cabac_init_idc >= u32::from(CABAC_INIT_IDC_COUNT) {
+            return Err(DecodeError::Malformed("cabac_init_idc"));
+        }
     }
     let qp = 26i64 + i64::from(b.se()?);
     if !(0..=51).contains(&qp) {
         return Err(DecodeError::Malformed("slice QP"));
     }
-    b.expect(0)?;
-    if b.se()? != 0 || b.se()? != 0 {
-        return Err(DecodeError::Unsupported("deblock offsets"));
-    }
+    let deblock = deblocking_control(&mut b)?;
     b.align_cabac()?;
     let header = SliceHeader {
         kind,
@@ -203,8 +209,34 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
         frame_num,
         modifications,
         marking,
+        cabac_init_idc: cabac_init_idc as u8,
+        deblock,
     };
     Ok((header, &data[b.position() / 8..]))
+}
+/// `disable_deblocking_filter_idc` and, unless it switches the filter off,
+/// the two filter offsets (§7.3.3, ranges §7.4.3).
+fn deblocking_control(b: &mut Bits<'_>) -> Result<DeblockControl> {
+    let disable_idc = b.ue()?;
+    if disable_idc > u32::from(DEBLOCK_IDC_NO_SLICE_EDGES) {
+        return Err(DecodeError::Malformed("disable_deblocking_filter_idc"));
+    }
+    let mut control = DeblockControl {
+        disable_idc: disable_idc as u8,
+        ..DeblockControl::DEFAULT
+    };
+    if control.offsets_coded() {
+        let mut offset = || -> Result<i8> {
+            let value = b.se()?;
+            if value.unsigned_abs() > DEBLOCK_OFFSET_DIV2_MAX.unsigned_abs().into() {
+                return Err(DecodeError::Malformed("deblocking filter offset"));
+            }
+            Ok(value as i8)
+        };
+        control.alpha_offset_div2 = offset()?;
+        control.beta_offset_div2 = offset()?;
+    }
+    Ok(control)
 }
 /// The `ref_pic_list_modification()` loop of list 0 (§7.3.3.1), after its flag.
 fn list_modifications(b: &mut Bits<'_>) -> Result<Vec<Modification>> {

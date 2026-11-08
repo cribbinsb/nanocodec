@@ -154,7 +154,7 @@ impl Decoder {
         if reference.is_some_and(|r| r.width() != sps.cols * 16 || r.height() != sps.rows * 16) {
             return Err(DecodeError::Malformed("missing compatible reference"));
         }
-        let mut c = cabac::Cabac::new(payload, kind, qp)?;
+        let mut c = cabac::Cabac::new(payload, kind, slice.cabac_init_idc, qp)?;
         let mut recon = Picture::new(sps.cols * 16, sps.rows * 16, 64)?;
         let mut mbs = vec![None; sps.cols * sps.rows];
         // Dequantisation only: the elimination and rounding settings do not matter.
@@ -183,7 +183,7 @@ impl Decoder {
                 return Err(DecodeError::Malformed("slice macroblock count"));
             }
         }
-        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols, chroma_offset);
+        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols, chroma_offset, slice.deblock);
         Ok(recon)
     }
     #[allow(clippy::too_many_arguments)]

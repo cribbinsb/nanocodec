@@ -19,7 +19,7 @@ pub(super) struct Cabac<'a> {
     maximum_level: u32,
 }
 impl<'a> Cabac<'a> {
-    pub fn new(data: &'a [u8], kind: SliceKind, qp: u8) -> Result<Self> {
+    pub fn new(data: &'a [u8], kind: SliceKind, cabac_init_idc: u8, qp: u8) -> Result<Self> {
         let mut bits = Bits::new(data);
         let offset = bits.bits(9)?;
         if offset >= 510 {
@@ -30,7 +30,7 @@ impl<'a> Cabac<'a> {
             mps: false,
         }; CONTEXT_COUNT];
         for (ctx, mn) in contexts.iter_mut().zip(CABAC_INIT_MN.iter()) {
-            let (m, n) = mn[usize::from(kind == SliceKind::P)];
+            let (m, n) = mn[kind.init_column(cabac_init_idc)];
             let pre = (((i32::from(m) * i32::from(qp)) >> 4) + i32::from(n)).clamp(1, 126);
             *ctx = if pre <= 63 {
                 Context {

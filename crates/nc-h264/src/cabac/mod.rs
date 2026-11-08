@@ -21,21 +21,27 @@ mod reference;
 #[cfg(test)]
 mod tests;
 
-/// Which `(m, n)` column of [`CABAC_INIT_MN`] initialises the contexts
-/// (H.264 §9.3.1.1): I slices have their own; P slices use `cabac_init_idc`.
+/// Number of `cabac_init_idc` values (§7.4.3: 0..=2), each selecting one
+/// of the P-slice context initialisation tables.
+pub const CABAC_INIT_IDC_COUNT: u8 = 3;
+
+/// The slice type, as far as CABAC cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliceKind {
     /// I slice.
     I,
-    /// P slice with `cabac_init_idc = 0`.
+    /// P slice.
     P,
 }
 
 impl SliceKind {
-    const fn init_column(self) -> usize {
+    /// Which `(m, n)` column of [`CABAC_INIT_MN`] initialises the contexts
+    /// (H.264 §9.3.1.1): I slices have their own; P slices use the table
+    /// `cabac_init_idc` selects (ignored for I slices, where it is absent).
+    pub(crate) const fn init_column(self, cabac_init_idc: u8) -> usize {
         match self {
             Self::I => 0,
-            Self::P => 1,
+            Self::P => 1 + cabac_init_idc as usize,
         }
     }
 }
@@ -99,15 +105,15 @@ pub struct CabacEncoder {
 impl CabacEncoder {
     /// Start a slice: `out` holds the slice header and must be byte aligned
     /// (after `cabac_alignment_one_bit`s, H.264 §7.3.4). Contexts are
-    /// initialised for a `kind` slice at `slice_qp`.
-    pub fn new(out: BitWriter, kind: SliceKind, slice_qp: u8) -> Self {
+    /// initialised for a `kind` slice with `cabac_init_idc` at `slice_qp`.
+    pub fn new(out: BitWriter, kind: SliceKind, cabac_init_idc: u8, slice_qp: u8) -> Self {
         assert!(
             out.is_byte_aligned(),
             "CABAC slice data must start byte aligned"
         );
         let mut contexts = [Context::default(); CONTEXT_COUNT];
         for (ctx, mn) in contexts.iter_mut().zip(CABAC_INIT_MN.iter()) {
-            let (m, n) = mn[kind.init_column()];
+            let (m, n) = mn[kind.init_column(cabac_init_idc)];
             *ctx = Context::init(m, n, slice_qp);
         }
         // §9.3.1.2: initialisation of the arithmetic encoding engine.

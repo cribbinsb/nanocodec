@@ -19,7 +19,7 @@ use nc_encoder::{
 };
 
 use crate::cabac::{CabacEncoder, SliceKind};
-use crate::deblock::deblock_picture;
+use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
     Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
@@ -37,6 +37,9 @@ use crate::params::{
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::syntax::{CodedMb, write_macroblock};
+
+mod stress;
+use stress::RandomSyntax;
 
 /// Macroblock size.
 const MB_LOG2: u8 = 4;
@@ -209,6 +212,13 @@ pub struct H264Backend {
     tuning: H264Params,
     /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
     refresh: Option<RefreshWindow>,
+    /// The current slice's `cabac_init_idc` and deblocking control (0 and
+    /// the default except in the syntax stress test).
+    cabac_init_idc: u8,
+    deblock: DeblockControl,
+    /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
+    /// random syntax choices replace the backend's own.
+    random: Option<RandomSyntax>,
 }
 
 /// The cached predicted vectors of macroblock `index` (`(col, row)`). The
@@ -445,7 +455,9 @@ impl H264Backend {
                         pred,
                         x,
                         y,
-                        inter_residual_kind(zero),
+                        self.random
+                            .as_ref()
+                            .map_or_else(|| inter_residual_kind(zero), RandomSyntax::inter_kind),
                         &self.quantizers,
                         zero,
                         residual,
@@ -478,6 +490,15 @@ impl H264Backend {
         }
         let mut pred = Prediction::ZERO;
         let (choice, zero) = match decision.mode {
+            mode if self.random.is_some() => self.random_choice(
+                block,
+                mode,
+                source,
+                reference,
+                recon,
+                sub_vectors,
+                &mut pred,
+            ),
             PredictionMode::IntraDc => {
                 let choice = self.choose_intra(source, recon, (col, row), &mut pred);
                 (choice, ResidualSkip::NONE)
@@ -509,7 +530,8 @@ impl H264Backend {
             MbChoice::Inter { partition, mvs }
                 if partition == MbPartition::P16x16
                     && mvs[0] == self.skip_mv_of(block)
-                    && residual.is_empty() =>
+                    && residual.is_empty()
+                    && !self.random.as_ref().is_some_and(RandomSyntax::keeps_coded) =>
             {
                 CodedMb::Skip(mvs[0])
             }
@@ -747,6 +769,9 @@ impl CodecBackend for H264Backend {
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
             exact_luma: Cell::new(None),
+            cabac_init_idc: 0,
+            deblock: DeblockControl::DEFAULT,
+            random: None,
         })
     }
 
@@ -769,6 +794,10 @@ impl CodecBackend for H264Backend {
 
     fn supports_inter(&self) -> bool {
         true
+    }
+
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.random = Some(RandomSyntax::new(rng));
     }
 
     fn supports_temporal_layers(&self) -> bool {
@@ -923,6 +952,10 @@ impl CodecBackend for H264Backend {
         self.qp_tracker = QpTracker::new(self.qp);
         let refs = self.references.next(plan);
         self.nal_ref_idc = refs.nal_ref_idc;
+        if let Some(random) = self.random.as_mut() {
+            self.cabac_init_idc = random.cabac_init_idc();
+            self.deblock = random.deblock_control();
+        }
         let header = match plan.frame_type {
             FrameType::Key => {
                 write_nal_unit(
@@ -935,18 +968,23 @@ impl CodecBackend for H264Backend {
                     &picture_parameter_set(self.tuning.chroma_qp_offset()),
                     &mut self.access_unit,
                 );
-                let header = idr_slice_header(self.idr_pic_id, refs.marking, self.qp);
+                let header = idr_slice_header(self.idr_pic_id, refs.marking, self.qp, self.deblock);
                 self.idr_pic_id ^= 1;
                 self.slice = SliceKind::I;
                 header
             }
             FrameType::Inter => {
-                let header = p_slice_header(&refs, self.qp);
+                let header = p_slice_header(&refs, self.qp, self.cabac_init_idc, self.deblock);
                 self.slice = SliceKind::P;
                 header
             }
         };
-        self.cabac = Some(CabacEncoder::new(header, self.slice, self.qp));
+        self.cabac = Some(CabacEncoder::new(
+            header,
+            self.slice,
+            self.cabac_init_idc,
+            self.qp,
+        ));
         self.mbs.fill(None);
     }
 
@@ -978,6 +1016,7 @@ impl CodecBackend for H264Backend {
             &self.mbs,
             self.params.mb_cols,
             self.tuning.chroma_qp_offset(),
+            self.deblock,
         );
     }
 

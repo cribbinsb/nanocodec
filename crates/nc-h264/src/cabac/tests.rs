@@ -39,7 +39,7 @@ fn byte_engine_matches_the_spec_engine() {
         };
         let qp = (rng.next() % 52) as u8;
         let prefix = header(&mut rng);
-        let mut fast = CabacEncoder::new(prefix.clone(), kind, qp);
+        let mut fast = CabacEncoder::new(prefix.clone(), kind, 0, qp);
         let mut spec = SpecEncoder::new(prefix, kind, qp);
         // Skewed bins (mostly MPS-like runs) exercise long renormalisation
         // runs, carries and outstanding bytes; a few contexts are hot.
@@ -88,7 +88,7 @@ fn context_init_matches_spec_examples() {
 
 #[test]
 fn terminated_slice_ends_with_stop_bit() {
-    let mut enc = CabacEncoder::new(BitWriter::new(), SliceKind::I, 26);
+    let mut enc = CabacEncoder::new(BitWriter::new(), SliceKind::I, 0, 26);
     for i in 0..100 {
         enc.encode_decision(60, i % 7 == 0);
         enc.encode_bypass(i % 3 == 0);

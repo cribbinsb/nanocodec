@@ -24,6 +24,8 @@ pub const VERTICAL_RIGHT: u8 = 5;
 pub const HORIZONTAL_DOWN: u8 = 6;
 pub const VERTICAL_LEFT: u8 = 7;
 pub const HORIZONTAL_UP: u8 = 8;
+/// Number of `Intra4x4PredMode` values.
+pub const MODE_COUNT: u8 = 9;
 
 /// Signalling bits of a mode: `prev_intra4x4_pred_mode_flag` alone when it
 /// equals the predicted mode, plus the 3-bit `rem_intra4x4_pred_mode`
@@ -249,6 +251,9 @@ pub struct Intra4x4Result {
     pub cost: f32,
 }
 
+/// A block's chosen mode, its prediction and its cost.
+pub(crate) type ModeChoice = (u8, [u8; 16], f32);
+
 /// Code the luma of the macroblock at `(x, y)` as `Intra_4x4`, writing its
 /// reconstruction into `recon`. `predicted_mode(bx, by, modes)` returns
 /// `predIntra4x4PredMode` of block `(bx, by)` given the modes chosen so far
@@ -262,6 +267,31 @@ pub fn code_intra_4x4(
     quantizer: &H264Quantizer,
     lambda: f32,
     predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
+) -> Intra4x4Result {
+    code_intra_4x4_with(
+        dsp,
+        source,
+        recon,
+        (x, y),
+        top_right_mb,
+        quantizer,
+        predicted_mode,
+        |src, neighbours, predicted| best_mode(dsp, src, neighbours, predicted, lambda),
+    )
+}
+
+/// [`code_intra_4x4`] with each block's mode chosen by `choose_mode(source
+/// block, neighbours, predicted mode)`, which must return a mode the
+/// neighbours allow.
+pub(crate) fn code_intra_4x4_with(
+    dsp: &Dsp,
+    source: &Picture,
+    recon: &mut Picture,
+    (x, y): (usize, usize),
+    top_right_mb: bool,
+    quantizer: &H264Quantizer,
+    predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
+    mut choose_mode: impl FnMut(&PlaneView<'_>, &Neighbours, u8) -> ModeChoice,
 ) -> Intra4x4Result {
     let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
     let mut modes = [DC; 16];
@@ -283,42 +313,7 @@ pub fn code_intra_4x4(
             top_right_mb,
         );
         let predicted = predicted_mode(bx, by, &modes);
-
-        let evaluate = |m: u8| {
-            let pred = neighbours.predict(m);
-            let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
-            let bits = if m == predicted {
-                PREDICTED_MODE_BITS
-            } else {
-                OTHER_MODE_BITS
-            };
-            (
-                m,
-                pred,
-                dsp.satd(block4, &src, &view) as f32 + lambda * bits,
-            )
-        };
-        let better = |a: (u8, [u8; 16], f32), b: (u8, [u8; 16], f32)| if b.2 < a.2 { b } else { a };
-        // Shortlist: the three basic modes and the predicted one, then only
-        // the diagonal modes next to the best basic direction.
-        let mut best = evaluate(DC);
-        for m in [VERTICAL, HORIZONTAL, predicted] {
-            if m != DC && neighbours.allows(m) {
-                best = better(best, evaluate(m));
-            }
-        }
-        let refinements: &[u8] = match best.0 {
-            VERTICAL => &[VERTICAL_LEFT, VERTICAL_RIGHT],
-            HORIZONTAL => &[HORIZONTAL_UP, HORIZONTAL_DOWN],
-            DC => &[DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT],
-            _ => &[],
-        };
-        for &m in refinements {
-            if m != predicted && neighbours.allows(m) {
-                best = better(best, evaluate(m));
-            }
-        }
-        let (mode, pred, mode_cost) = best;
+        let (mode, pred, mode_cost) = choose_mode(&src, &neighbours, predicted);
         modes[by * 4 + bx] = mode;
         cost += mode_cost;
 
@@ -350,6 +345,49 @@ pub fn code_intra_4x4(
         levels,
         cost,
     }
+}
+
+/// The mode of one block with the lowest SATD plus `lambda` times its bits,
+/// from the shortlist in the module comment.
+fn best_mode(
+    dsp: &Dsp,
+    src: &PlaneView<'_>,
+    neighbours: &Neighbours,
+    predicted: u8,
+    lambda: f32,
+) -> ModeChoice {
+    let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
+    let evaluate = |m: u8| {
+        let pred = neighbours.predict(m);
+        let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
+        let bits = if m == predicted {
+            PREDICTED_MODE_BITS
+        } else {
+            OTHER_MODE_BITS
+        };
+        (m, pred, dsp.satd(block4, src, &view) as f32 + lambda * bits)
+    };
+    let better = |a: ModeChoice, b: ModeChoice| if b.2 < a.2 { b } else { a };
+    // Shortlist: the three basic modes and the predicted one, then only
+    // the diagonal modes next to the best basic direction.
+    let mut best = evaluate(DC);
+    for m in [VERTICAL, HORIZONTAL, predicted] {
+        if m != DC && neighbours.allows(m) {
+            best = better(best, evaluate(m));
+        }
+    }
+    let refinements: &[u8] = match best.0 {
+        VERTICAL => &[VERTICAL_LEFT, VERTICAL_RIGHT],
+        HORIZONTAL => &[HORIZONTAL_UP, HORIZONTAL_DOWN],
+        DC => &[DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT],
+        _ => &[],
+    };
+    for &m in refinements {
+        if m != predicted && neighbours.allows(m) {
+            best = better(best, evaluate(m));
+        }
+    }
+    best
 }
 
 #[cfg(test)]

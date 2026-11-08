@@ -178,9 +178,15 @@ fn decode_external_standard_fixture() {
 fn independent_cabac_decodes_decisions_bypass_and_termination() {
     use crate::cabac::CabacEncoder;
     use nc_common::BitWriter;
-    for kind in [SliceKind::I, SliceKind::P] {
+    let kinds = [
+        (SliceKind::I, 0),
+        (SliceKind::P, 0),
+        (SliceKind::P, 1),
+        (SliceKind::P, 2),
+    ];
+    for (kind, init_idc) in kinds {
         for qp in [0, 24, 51] {
-            let mut encoder = CabacEncoder::new(BitWriter::new(), kind, qp);
+            let mut encoder = CabacEncoder::new(BitWriter::new(), kind, init_idc, qp);
             let mut bins = Vec::new();
             let mut rng = 0x1234_5678u32;
             for index in 0..4096 {
@@ -197,7 +203,7 @@ fn independent_cabac_decodes_decisions_bypass_and_termination() {
             }
             encoder.encode_terminate(true);
             let bytes = encoder.finish();
-            let mut decoder = cabac::Cabac::new(&bytes, kind, qp).unwrap();
+            let mut decoder = cabac::Cabac::new(&bytes, kind, init_idc, qp).unwrap();
             for (context, value) in bins {
                 let actual = if let Some(context) = context {
                     decoder.decision(context)

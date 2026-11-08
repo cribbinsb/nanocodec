@@ -29,7 +29,7 @@ impl SpecEncoder {
         );
         let mut contexts = [Context::default(); CONTEXT_COUNT];
         for (ctx, mn) in contexts.iter_mut().zip(CABAC_INIT_MN.iter()) {
-            let (m, n) = mn[kind.init_column()];
+            let (m, n) = mn[kind.init_column(0)];
             *ctx = Context::init(m, n, slice_qp);
         }
         // §9.3.1.2: initialisation of the arithmetic encoding engine.

@@ -8,6 +8,7 @@ use nc_common::BitWriter;
 use nc_common::colour::write_video_signal_type;
 use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
+use crate::deblock::DeblockControl;
 use crate::references::{LONG_TERM_FRAME_IDX, ListModification, Marking, PictureReferences};
 use crate::tables::LEVELS;
 
@@ -29,9 +30,6 @@ const PIC_INIT_QP: i32 = 26;
 const SLICE_TYPE_I_ALL: u32 = 7;
 /// `slice_type` 5: P, and all slices of the picture are P (Table 7-6).
 const SLICE_TYPE_P_ALL: u32 = 5;
-/// `disable_deblocking_filter_idc` 0: the loop filter runs on every edge,
-/// including across slice boundaries (§8.7), with zero alpha/beta offsets.
-const DEBLOCKING_ON: u32 = 0;
 /// `modification_of_pic_nums_idc` 0: subtract from the predicted picture
 /// number (Table 7-7).
 const MODIFICATION_SUBTRACT: u32 = 0;
@@ -248,7 +246,12 @@ pub fn picture_parameter_set(chroma_qp_offset: i8) -> Vec<u8> {
 /// followed by `cabac_alignment_one_bit`s (§7.3.4). The returned writer is
 /// byte aligned, ready for CABAC slice data. A [`Marking::LongTerm`] IDR
 /// picture becomes the long-term reference.
-pub fn idr_slice_header(idr_pic_id: u32, marking: Marking, slice_qp: u8) -> BitWriter {
+pub fn idr_slice_header(
+    idr_pic_id: u32,
+    marking: Marking,
+    slice_qp: u8,
+    deblock: DeblockControl,
+) -> BitWriter {
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
     w.put_ue(SLICE_TYPE_I_ALL);
@@ -259,7 +262,7 @@ pub fn idr_slice_header(idr_pic_id: u32, marking: Marking, slice_qp: u8) -> BitW
     w.put_bit(false); // no_output_of_prior_pics_flag
     w.put_bit(matches!(marking, Marking::LongTerm { .. })); // long_term_reference_flag
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
-    write_deblocking_control(&mut w);
+    write_deblocking_control(&mut w, deblock);
     align_for_cabac(&mut w);
     w
 }
@@ -267,8 +270,14 @@ pub fn idr_slice_header(idr_pic_id: u32, marking: Marking, slice_qp: u8) -> BitW
 /// `slice_header()` of the single P slice of a picture with one active
 /// reference (the PPS default), moved to index 0 by a list modification if
 /// needed (see `references.rs`); sliding-window marking for reference
-/// pictures unless they become long-term, `cabac_init_idc` 0.
-pub fn p_slice_header(refs: &PictureReferences, slice_qp: u8) -> BitWriter {
+/// pictures unless they become long-term; the given `cabac_init_idc` and
+/// deblocking control.
+pub fn p_slice_header(
+    refs: &PictureReferences,
+    slice_qp: u8,
+    cabac_init_idc: u8,
+    deblock: DeblockControl,
+) -> BitWriter {
     debug_assert!(refs.frame_num < MAX_FRAME_NUM);
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
@@ -295,9 +304,9 @@ pub fn p_slice_header(refs: &PictureReferences, slice_qp: u8) -> BitWriter {
     if refs.is_reference() {
         write_adaptive_marking(&mut w, refs.marking);
     }
-    w.put_ue(0); // cabac_init_idc
+    w.put_ue(u32::from(cabac_init_idc));
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
-    write_deblocking_control(&mut w);
+    write_deblocking_control(&mut w, deblock);
     align_for_cabac(&mut w);
     w
 }
@@ -323,10 +332,12 @@ fn write_adaptive_marking(w: &mut BitWriter, marking: Marking) {
 
 /// Deblocking control of the slice header (present because the PPS sets
 /// `deblocking_filter_control_present_flag`).
-fn write_deblocking_control(w: &mut BitWriter) {
-    w.put_ue(DEBLOCKING_ON); // disable_deblocking_filter_idc
-    w.put_se(0); // slice_alpha_c0_offset_div2
-    w.put_se(0); // slice_beta_offset_div2
+fn write_deblocking_control(w: &mut BitWriter, deblock: DeblockControl) {
+    w.put_ue(u32::from(deblock.disable_idc));
+    if deblock.offsets_coded() {
+        w.put_se(i32::from(deblock.alpha_offset_div2));
+        w.put_se(i32::from(deblock.beta_offset_div2));
+    }
 }
 
 fn align_for_cabac(w: &mut BitWriter) {
