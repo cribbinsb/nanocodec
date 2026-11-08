@@ -91,8 +91,16 @@ nc_encoder::param_group! {
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
-        /// libaom's bilinear sub-pixel variance.
-        exact_ranking: 0.0, [0.0, 1.0],
+        /// libaom's bilinear sub-pixel variance, which mis-ranks fractional
+        /// vectors on grainy and clean content alike.
+        /// With `decision.codec_subpel_seed_lambdas` 0.1 (`DEFAULT_PARAMS`),
+        /// 150-frame capped screen of 5 TRAIN clips: −9.7% PSNR-YUV / −6.5%
+        /// VMAF v1 BD (lowlight_pp22_004 −21.1/−14.7, crowd_mot17_09
+        /// −1.8/−0.3) for +7.3% crowd, +2.8% static, +1.9% bodycam P-frame
+        /// instructions at QP37. The bilinear path's `subpel_skip_variance`,
+        /// `subpel_skip_lambda` and `decision.skip_no_refine_lambdas` apply
+        /// only when this is 0.
+        exact_ranking: 1.0, [0.0, 1.0],
             "1 ranks inter candidates on exact 6-tap predictions (engine light-PD1 flow): slower, decides on the coded prediction",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
             "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
@@ -630,6 +638,13 @@ impl CodecBackend for H264Backend {
         // in docs/handoff/h264.md.
         ("analysis.window_half_width", 3.0),
         ("analysis.mixed_motion", 0.0),
+        // With `h264.exact_ranking` (default 1): skip refining the search
+        // vector when its whole-sample residual variance is under 0.1·λ
+        // per sample, where refinement rarely changes the coded result.
+        // Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at
+        // QP37) but keeps only about two thirds of the BD gain (150-frame
+        // screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
+        ("decision.codec_subpel_seed_lambdas", 0.1),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
