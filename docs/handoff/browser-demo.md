@@ -1,6 +1,15 @@
 # Browser demo and Rust subset decoders — 2026-11-07
 
-Latest deployment: browser sourcefeefca5 includes adopted AV1 Fast gated
+Latest deployment (2026-11-08): browser source `7137694` (tree equals accepted
+main `a4d3aca`), adding the AV1 Fast modeled strong-luma CDEF cap (scale 3) to
+the previous `20cdd65` build. Eight CPU-only Node WASM cases (AV1/HEVC ×
+Default/Fast × CQP/CBR) match native packets; own and both standard decoders
+match reconstruction. HTTP HTML/JS/WASM bytes equal the verified build (new
+WASM `aeae42f3…`); Pause and 30 s keyframe options remain. No GPU/browser
+automation. Previous pkg backed up. Evidence:
+`work/overnight/av1-cap3-browser/{identity,verified,served}.json`.
+
+Previous deployment: browser sourcefeefca5 includes adopted AV1 Fast gated
 integer probes (.0094), AV1 seed gate(.1), and HEVC seed gate(.05), corresponding to
 mainf0add73, including exact CDEF buffer reuse. Served at http://localhost:8765/. Eight CPU-only Node WASM cases
 (AV1/HEVC × Default/Fast × CQP/CBR,12 moving64×64frames, GOP4) match native
