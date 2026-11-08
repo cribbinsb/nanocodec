@@ -101,11 +101,13 @@ pub fn write_typed(
     kind: Kind,
 ) -> Result<()> {
     validate(tx, ctx, qindex, coefficients.len())?;
-    // A maximum, not `any`: the loop has no early exit and vectorizes.
-    let largest = coefficients
+    // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
+    // one magnitude does; unlike `any` or a 32-bit maximum, it vectorizes
+    // on baseline x86-64.
+    let bits = coefficients
         .iter()
-        .fold(0, |largest, c| c.unsigned_abs().max(largest));
-    if largest > MAX_LEVEL {
+        .fold(0, |bits, c| bits | c.unsigned_abs());
+    if bits > MAX_LEVEL {
         return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
     }
     let source = Source {

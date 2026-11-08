@@ -122,14 +122,15 @@ pub(super) fn end_of_block(coefficients: &[i32], tx: TxSize) -> usize {
         TxSize::Tx16 => &INVERSE_SCAN16,
         TxSize::Tx32 | TxSize::Tx64 => &INVERSE_SCAN32,
     };
-    // 16-bit lanes (scan positions are below 1024) keep the loop vectorized.
+    // Signed 16-bit lanes (scan positions are below 1024): the baseline
+    // x86-64 SIMD has a signed 16-bit maximum, so the loop vectorizes.
     let end = coefficients
         .iter()
         .zip(inverse)
-        .fold(0u16, |end, (&c, &index)| {
-            end.max(if c == 0 { 0 } else { index + 1 })
+        .fold(0i16, |end, (&c, &index)| {
+            end.max(if c == 0 { 0 } else { index as i16 + 1 })
         });
-    usize::from(end)
+    end as usize
 }
 
 /// Scan order of a transform's coded region.

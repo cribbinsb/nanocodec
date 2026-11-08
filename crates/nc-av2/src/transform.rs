@@ -336,9 +336,10 @@ pub fn quantize_residual(
 pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> Result<()> {
     let area = size.coded_len();
     let levels = &levels[..area];
-    // A maximum rather than `any`: no early exit, so the check vectorizes.
-    let largest = levels.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
-    if largest > MAX_LEVEL.unsigned_abs() {
+    // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
+    // one magnitude does (and vectorizes, unlike `any`).
+    let bits = levels.iter().fold(0, |bits, c| bits | c.unsigned_abs());
+    if bits > MAX_LEVEL.unsigned_abs() {
         return Err(DecodeError::Malformed(
             "AV2 coefficient exceeds 20-bit level range",
         ));
