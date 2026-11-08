@@ -14,6 +14,7 @@ use crate::coeff::{self, Model, PlaneType};
 use crate::contexts::{self, EntropyContexts};
 use crate::header::FrameHeader;
 use crate::inter_pred::BlockPosition;
+use crate::probs::{Counts, FrameContext};
 use crate::recon::{self, TxBlock};
 use crate::tables;
 use crate::transform::{Steps, TxSize};
@@ -29,10 +30,14 @@ const SLOTS: usize = 8;
 /// Largest vector component (`MV_UPP`, exclusive), 1/8 samples.
 const MV_LIMIT: i32 = 1 << 14;
 
-/// Stateful decoder: eight reference slots, refreshed as each frame says.
+/// Stateful decoder: eight reference slots refreshed as each frame says,
+/// the adapted probability context and the previous frame's mode info.
 #[derive(Debug, Default)]
 pub struct Decoder {
     slots: [Option<Picture>; SLOTS],
+    context: FrameContext,
+    /// The previous frame's mode info and whether it was a key frame.
+    previous: Option<(ModeInfoGrid, bool)>,
 }
 
 impl Decoder {
@@ -71,12 +76,30 @@ impl Decoder {
                     .ok_or(DecodeError::Malformed("VP9 missing reference"))?,
             )
         };
-        let mut frame = FrameDecoder::new(&header, reference, tile)?;
+        let default_context = FrameContext::default();
+        let context = if header.key {
+            &default_context
+        } else {
+            &self.context
+        };
+        // `use_prev_frame_mvs`: an inter frame after an inter frame.
+        let previous = self
+            .previous
+            .as_ref()
+            .filter(|(_, key)| !header.key && !key)
+            .map(|(grid, _)| grid);
+        let after_key = !header.key && self.previous.as_ref().is_some_and(|(_, key)| *key);
+        let mut frame = FrameDecoder::new(&header, reference, context, previous, tile)?;
         frame.decode_tile()?;
         let FrameDecoder {
-            mut recon, grid, ..
+            mut recon,
+            grid,
+            counts,
+            ..
         } = frame;
         loopfilter::apply(&mut recon, &grid, header.filter_level);
+        self.context = context.adapted(&counts, !header.key, after_key);
+        self.previous = Some((grid, header.key));
         for (slot, picture) in self.slots.iter_mut().enumerate() {
             if header.refresh & (1 << slot) != 0 {
                 *picture = Some(recon.clone());
@@ -90,6 +113,9 @@ impl Decoder {
 struct FrameDecoder<'a> {
     header: &'a FrameHeader,
     reference: Option<&'a Picture>,
+    context: &'a FrameContext,
+    previous: Option<&'a ModeInfoGrid>,
+    counts: Counts,
     reader: BoolReader<'a>,
     recon: Picture,
     grid: ModeInfoGrid,
@@ -102,12 +128,17 @@ impl<'a> FrameDecoder<'a> {
     fn new(
         header: &'a FrameHeader,
         reference: Option<&'a Picture>,
+        context: &'a FrameContext,
+        previous: Option<&'a ModeInfoGrid>,
         tile: &'a [u8],
     ) -> Result<Self> {
         let (cols, rows) = (header.width >> MI_LOG2, header.height >> MI_LOG2);
         Ok(Self {
             header,
             reference,
+            context,
+            previous,
+            counts: Counts::default(),
             reader: BoolReader::new(tile)?,
             recon: Picture::new(header.width, header.height, 0)?,
             grid: ModeInfoGrid::new(cols, rows),
@@ -140,7 +171,7 @@ impl<'a> FrameDecoder<'a> {
         let probs = if self.header.key {
             &tables::KF_PARTITION[ctx]
         } else {
-            &tables::PARTITION[ctx]
+            &self.context.partition[ctx]
         };
         let has_rows = row + half < self.grid.rows;
         let has_cols = col + half < self.grid.cols;
@@ -156,6 +187,9 @@ impl<'a> FrameDecoder<'a> {
             }
             (false, false) => tree::PARTITION_SPLIT,
         };
+        if let Some(count) = self.counts.partition[ctx].get_mut(partition) {
+            *count += 1;
+        }
         match partition {
             tree::PARTITION_NONE => {
                 self.decode_block(row, col, log2)?;
@@ -182,9 +216,10 @@ impl<'a> FrameDecoder<'a> {
             rows: self.grid.rows,
             cols: self.grid.cols,
         };
-        let skip = self
-            .reader
-            .read(tables::SKIP[contexts::skip(&self.grid, row, col)])?;
+        let fc = self.context;
+        let skip_ctx = contexts::skip(&self.grid, row, col);
+        let skip = self.reader.read(fc.skip[skip_ctx])?;
+        self.counts.skip[skip_ctx][usize::from(skip)] += 1;
         let lossless = self.header.lossless();
         let tx = if lossless {
             TxSize::Tx4
@@ -199,29 +234,31 @@ impl<'a> FrameDecoder<'a> {
             skip,
             tx_size: tx,
         };
-        let is_inter = !self.header.key
-            && self
-                .reader
-                .read(tables::INTRA_INTER[contexts::intra_inter(&self.grid, row, col)])?;
+        let is_inter = !self.header.key && {
+            let ctx = contexts::intra_inter(&self.grid, row, col);
+            let inter = self.reader.read(fc.intra_inter[ctx])?;
+            self.counts.intra_inter[ctx][usize::from(inter)] += 1;
+            inter
+        };
         if is_inter {
-            if self
-                .reader
-                .read(tables::SINGLE_REF[contexts::single_ref_p1(&self.grid, row, col)][0])?
-            {
+            let reference = contexts::single_ref_p1(&self.grid, row, col);
+            if self.reader.read(fc.single_ref[reference][0])? {
                 return Err(DecodeError::Unsupported("VP9 reference other than LAST"));
             }
-            let refs = mvref::find(&self.grid, &position, log2);
+            self.counts.single_ref[reference][0][0] += 1;
+            let refs = mvref::find(&self.grid, self.previous, &position, log2);
             let mode = InterMode::from_index(tree::read(
                 &mut self.reader,
                 tree::INTER_MODE,
-                &tables::INTER_MODE[refs.mode_context],
+                &fc.inter_mode[refs.mode_context],
             )?);
+            self.counts.inter_mode[refs.mode_context][mode as usize] += 1;
             let mv = match mode {
                 InterMode::Zero => Mv::ZERO,
                 InterMode::Nearest => refs.nearest,
                 InterMode::Near => refs.near,
                 InterMode::New => {
-                    let (dr, dc) = motion::decode(&mut self.reader)?;
+                    let (dr, dc) = motion::decode(&mut self.reader, fc, &mut self.counts)?;
                     Mv {
                         row: refs.nearest.row + dr,
                         col: refs.nearest.col + dc,
@@ -237,15 +274,20 @@ impl<'a> FrameDecoder<'a> {
                 let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
                 &tables::KF_Y_MODE[above as usize][left as usize]
             } else {
-                &tables::Y_MODE[size_group(log2)]
+                &fc.y_mode[size_group(log2)]
             };
             info.y_mode = read_intra_mode(&mut self.reader, y_probs)?;
             let uv_probs = if self.header.key {
                 &tables::KF_UV_MODE[info.y_mode as usize]
             } else {
-                &tables::UV_MODE[info.y_mode as usize]
+                &fc.uv_mode[info.y_mode as usize]
             };
             info.uv_mode = read_intra_mode(&mut self.reader, uv_probs)?;
+            // Key-frame modes use fixed tables and are not counted.
+            if !self.header.key {
+                self.counts.y_mode[size_group(log2)][info.y_mode as usize] += 1;
+                self.counts.uv_mode[info.y_mode as usize][info.uv_mode as usize] += 1;
+            }
         }
         if skip {
             self.contexts
@@ -315,7 +357,8 @@ impl<'a> FrameDecoder<'a> {
             },
             inter,
         };
-        let eob = coeff::read(&mut self.reader, &mut self.levels, model, ctx)?;
+        let mut coder = coeff::Coder::new(model, self.context, &mut self.counts);
+        let eob = coeff::read(&mut self.reader, &mut self.levels, model, &mut coder, ctx)?;
         self.contexts
             .set_coefficient(block.plane, ux, uy, block.tx, eob > 0);
         if eob > 0 {

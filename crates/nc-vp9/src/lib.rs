@@ -23,6 +23,7 @@ mod intra_pred;
 mod loopfilter;
 mod motion;
 mod mvref;
+mod probs;
 mod recon;
 mod stress;
 mod tables;

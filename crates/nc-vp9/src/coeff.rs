@@ -9,7 +9,8 @@
 use nc_common::decode::{DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
-use crate::tables;
+use crate::probs::{BandCounts, Counts, EOB_MODEL_TOKEN, FrameContext};
+use crate::tables::{self, BandProbs};
 use crate::transform::{TxSize, TxType};
 
 /// Largest magnitude the 8-bit `CATEGORY6` token can carry.
@@ -128,10 +129,24 @@ pub(crate) struct Model {
     pub inter: bool,
 }
 
-impl Model {
-    fn probs(self, band: usize, ctx: usize) -> &'static [u8; 3] {
-        &tables::COEFFICIENTS[self.tx as usize][self.plane as usize][usize::from(self.inter)][band]
-            [ctx]
+/// The frame's band/context probabilities for one model, and its counts.
+pub(crate) struct Coder<'a> {
+    pub probs: &'a BandProbs,
+    pub counts: &'a mut BandCounts,
+}
+
+impl<'a> Coder<'a> {
+    /// The model's probabilities and counts within the frame's.
+    pub(crate) fn new(model: Model, context: &'a FrameContext, counts: &'a mut Counts) -> Self {
+        let (t, p, r) = (
+            model.tx as usize,
+            model.plane as usize,
+            usize::from(model.inter),
+        );
+        Self {
+            probs: &context.coef[t][p][r],
+            counts: &mut counts.coef[t][p][r],
+        }
     }
 }
 
@@ -182,6 +197,7 @@ pub(crate) fn write(
     writer: &mut BoolWriter,
     levels: &[i32],
     model: Model,
+    coder: &mut Coder<'_>,
     initial: usize,
 ) -> usize {
     let order = scan_order(model.tx, model.ty);
@@ -193,19 +209,24 @@ pub(crate) fn write(
     let mut cache = [0u8; 1024];
     let mut needs_eob = true;
     for (c, &position) in order.scan.iter().enumerate() {
-        let probs = model.probs(
+        let (b, ctx) = (
             band(model.tx, c),
             context(&cache, c, initial, order.neighbors),
         );
+        let probs = &coder.probs[b][ctx];
+        let counts = &mut coder.counts[b][ctx];
         if needs_eob {
+            counts.eob_branch += 1;
             writer.write(c < eob, probs[0]);
             if c == eob {
+                counts.tokens[EOB_MODEL_TOKEN] += 1;
                 break;
             }
         }
         let value = levels[usize::from(position)];
         let magnitude = value.abs();
         debug_assert!(magnitude <= MAX_LEVEL);
+        counts.tokens[magnitude.min(2) as usize] += 1;
         writer.write(magnitude != 0, probs[1]);
         needs_eob = magnitude != 0;
         if magnitude != 0 {
@@ -226,6 +247,7 @@ pub(crate) fn read(
     reader: &mut BoolReader<'_>,
     levels: &mut [i32],
     model: Model,
+    coder: &mut Coder<'_>,
     initial: usize,
 ) -> Result<usize> {
     let order = scan_order(model.tx, model.ty);
@@ -234,17 +256,25 @@ pub(crate) fn read(
     let mut needs_eob = true;
     let mut eob = 0;
     for (c, &position) in order.scan.iter().enumerate() {
-        let probs = model.probs(
+        let (b, ctx) = (
             band(model.tx, c),
             context(&cache, c, initial, order.neighbors),
         );
-        if needs_eob && !reader.read(probs[0])? {
-            break;
+        let probs = &coder.probs[b][ctx];
+        let counts = &mut coder.counts[b][ctx];
+        if needs_eob {
+            counts.eob_branch += 1;
+            if !reader.read(probs[0])? {
+                counts.tokens[EOB_MODEL_TOKEN] += 1;
+                break;
+            }
         }
         needs_eob = reader.read(probs[1])?;
         eob = c + 1;
         if needs_eob {
-            let magnitude = if reader.read(probs[2])? {
+            let more = reader.read(probs[2])?;
+            counts.tokens[1 + usize::from(more)] += 1;
+            let magnitude = if more {
                 read_magnitude(reader, probs[2])?
             } else {
                 1
@@ -258,6 +288,8 @@ pub(crate) fn read(
                 magnitude
             };
             cache[usize::from(position)] = energy(magnitude);
+        } else {
+            counts.tokens[0] += 1;
         }
     }
     Ok(eob)
@@ -288,16 +320,22 @@ mod tests {
                     ];
                     for initial in 0..3 {
                         let mut writer = BoolWriter::new();
+                        let (context, mut counts) = (FrameContext::default(), Counts::default());
                         let eobs: Vec<usize> = cases
                             .iter()
-                            .map(|l| write(&mut writer, l, model, initial))
+                            .map(|l| {
+                                let mut coder = Coder::new(model, &context, &mut counts);
+                                write(&mut writer, l, model, &mut coder, initial)
+                            })
                             .collect();
                         let packet = writer.finish();
                         let mut reader = BoolReader::new(&packet).unwrap();
                         for (levels, eob) in cases.iter().zip(eobs) {
                             let mut decoded = vec![0; area];
+                            let mut coder = Coder::new(model, &context, &mut counts);
                             assert_eq!(
-                                read(&mut reader, &mut decoded, model, initial).unwrap(),
+                                read(&mut reader, &mut decoded, model, &mut coder, initial)
+                                    .unwrap(),
                                 eob
                             );
                             assert_eq!(&decoded, levels);

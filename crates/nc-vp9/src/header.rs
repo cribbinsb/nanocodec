@@ -4,9 +4,9 @@
 //! `read_uncompressed_header` / `read_compressed_header` (BSD-3-Clause; see
 //! `THIRD_PARTY.md`).
 //!
-//! Subset: 8-bit 4:2:0 BT.601 studio range, error-resilient frames (no
-//! probability adaptation or previous-frame vectors), one interpolation
-//! filter per frame, one reference (all three logical references name one slot),
+//! Subset: 8-bit 4:2:0 BT.601 studio range, backward probability
+//! adaptation into frame context 0 (not error resilient: previous-frame
+//! vectors enter the reference lists), one interpolation filter per frame, one reference (all three logical references name one slot),
 //! one tile, no segmentation, no loop-filter deltas, and a compressed
 //! header without probability updates. The parser rejects anything else.
 
@@ -74,13 +74,14 @@ impl FrameHeader {
         bits.put_bit(false); // show_existing_frame
         bits.put_bit(!self.key); // frame_type
         bits.put_bit(true); // show_frame
-        bits.put_bit(true); // error_resilient_mode
+        bits.put_bit(false); // error_resilient_mode
         if self.key {
             bits.put_bits(SYNC_CODE, 24);
             bits.put_bits(COLOR_SPACE_BT601, 3);
             bits.put_bit(false); // studio range
             write_size(&mut bits, self.width, self.height);
         } else {
+            bits.put_bits(0, 2); // reset_frame_context: none
             bits.put_bits(u32::from(self.refresh), 8);
             for _ in 0..REFS_PER_FRAME {
                 bits.put_bits(u32::from(self.reference_slot), 3);
@@ -92,6 +93,8 @@ impl FrameHeader {
             bits.put_bit(false); // not switchable
             bits.put_bits(FILTER_LITERAL, 2);
         }
+        bits.put_bit(true); // refresh_frame_context: adapt
+        bits.put_bit(false); // frame_parallel_decoding_mode: off
         bits.put_bits(0, 2); // frame_context_idx
         bits.put_bits(u32::from(self.filter_level), 6);
         bits.put_bits(0, 3); // sharpness
@@ -123,7 +126,7 @@ impl FrameHeader {
         expect(!bits.read_bit()?, "VP9 show-existing frame")?;
         let key = !bits.read_bit()?;
         expect(bits.read_bit()?, "VP9 hidden frame")?;
-        expect(bits.read_bit()?, "VP9 non-error-resilient frame")?;
+        expect(!bits.read_bit()?, "VP9 error-resilient frame")?;
         let (width, height, refresh, reference_slot) = if key {
             expect(bits.read_bits(24)? == SYNC_CODE, "VP9 sync code")?;
             expect(bits.read_bits(3)? == COLOR_SPACE_BT601, "VP9 colour space")?;
@@ -131,6 +134,7 @@ impl FrameHeader {
             let (width, height) = read_size(&mut bits)?;
             (width, height, ALL_SLOTS, 0)
         } else {
+            expect(bits.read_bits(2)? == 0, "VP9 frame context reset")?;
             let refresh = bits.read_bits(8)? as u8;
             let slot = bits.read_bits(3)? as u8;
             expect(!bits.read_bit()?, "VP9 sign bias")?;
@@ -153,6 +157,8 @@ impl FrameHeader {
             )?;
             (width, height, refresh, slot)
         };
+        expect(bits.read_bit()?, "VP9 frame without context refresh")?;
+        expect(!bits.read_bit()?, "VP9 parallel decoding mode")?;
         expect(bits.read_bits(2)? == 0, "VP9 frame context")?;
         let filter_level = bits.read_bits(6)? as u8;
         expect(bits.read_bits(3)? == 0, "VP9 sharpness")?;

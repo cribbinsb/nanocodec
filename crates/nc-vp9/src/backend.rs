@@ -21,6 +21,7 @@ use crate::contexts::{self, EntropyContexts};
 use crate::header::{ALL_SLOTS, FrameHeader, MAX_DIMENSION};
 use crate::inter_pred::BlockPosition;
 use crate::mvref::{self, MvRefs};
+use crate::probs::{Counts, FrameContext};
 use crate::recon::{self, TxBlock};
 use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
@@ -94,6 +95,14 @@ pub struct Vp9Backend {
     lossless: bool,
     steps: Steps,
     grid: ModeInfoGrid,
+    /// The previous frame's mode info, for its co-located vectors.
+    previous: Option<ModeInfoGrid>,
+    /// Whether the previous frame was a key frame.
+    last_key: bool,
+    /// Probabilities of the current frame (adapted after each frame).
+    context: FrameContext,
+    /// Symbols coded in the current frame.
+    counts: Counts,
     contexts: EntropyContexts,
     writer: BoolWriter,
     /// Reference vectors of the block being decided, cached per position.
@@ -179,6 +188,10 @@ impl CodecBackend for Vp9Backend {
             lossless: qindex == 0,
             steps: Steps::new(qindex, 0, 0),
             grid: ModeInfoGrid::new(mi_cols, mi_rows),
+            previous: None,
+            last_key: true,
+            context: FrameContext::default(),
+            counts: Counts::default(),
             contexts: EntropyContexts::new(mi_cols),
             writer: BoolWriter::new(),
             refs: None,
@@ -242,7 +255,7 @@ impl CodecBackend for Vp9Backend {
         } else {
             tree::PARTITION_NONE
         };
-        tree::cost(tree::PARTITION, probs, symbol)
+        tree::cost(tree::PARTITION, &probs, symbol)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<EngineMv>) {
@@ -257,18 +270,19 @@ impl CodecBackend for Vp9Backend {
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let intra_inter = tables::INTRA_INTER[contexts::intra_inter(&self.grid, row, col)];
+        let fc = &self.context;
+        let intra_inter = fc.intra_inter[contexts::intra_inter(&self.grid, row, col)];
         match *mode {
             PredictionMode::IntraDc => {
                 tree::bit_cost(false, intra_inter)
                     + tree::cost(
                         tree::INTRA_MODE,
-                        &tables::Y_MODE[size_group(block.log2_size)],
+                        &fc.y_mode[size_group(block.log2_size)],
                         IntraMode::Dc as usize,
                     )
                     + tree::cost(
                         tree::INTRA_MODE,
-                        &tables::UV_MODE[IntraMode::Dc as usize],
+                        &fc.uv_mode[IntraMode::Dc as usize],
                         IntraMode::Dc as usize,
                     )
             }
@@ -277,14 +291,20 @@ impl CodecBackend for Vp9Backend {
                     .refs
                     .filter(|(key, _)| *key == (row, col, block.log2_size))
                     .map_or_else(
-                        || mvref::find(&self.grid, &self.position(block), block.log2_size),
+                        || {
+                            mvref::find(
+                                &self.grid,
+                                self.previous_vectors(),
+                                &self.position(block),
+                                block.log2_size,
+                            )
+                        },
                         |(_, r)| r,
                     );
-                let reference =
-                    tables::SINGLE_REF[contexts::single_ref_p1(&self.grid, row, col)][0];
+                let reference = fc.single_ref[contexts::single_ref_p1(&self.grid, row, col)][0];
                 tree::bit_cost(true, intra_inter)
                     + tree::bit_cost(false, reference)
-                    + cheapest_inter_mode(&refs, to_vp9_mv(mv)).1
+                    + cheapest_inter_mode(fc, &refs, to_vp9_mv(mv)).1
             }
         }
     }
@@ -322,6 +342,11 @@ impl CodecBackend for Vp9Backend {
         self.contexts.reset_frame();
         self.writer = BoolWriter::new();
         self.refs = None;
+        if key {
+            // Key frames reset every context (`vp9_setup_past_independence`).
+            self.context = FrameContext::default();
+        }
+        self.counts = Counts::default();
     }
 
     fn begin_superblock(&mut self, x: usize, _y: usize) {
@@ -341,15 +366,14 @@ impl CodecBackend for Vp9Backend {
         };
         let has_rows = row + half < self.grid.rows;
         let has_cols = col + half < self.grid.cols;
+        let symbol = if split {
+            tree::PARTITION_SPLIT
+        } else {
+            tree::PARTITION_NONE
+        };
+        self.counts.partition[self.contexts.partition(row, col, node.log2_size)][symbol] += 1;
         match (has_rows, has_cols) {
-            (true, true) => {
-                let symbol = if split {
-                    tree::PARTITION_SPLIT
-                } else {
-                    tree::PARTITION_NONE
-                };
-                tree::write(&mut self.writer, tree::PARTITION, probs, symbol);
-            }
+            (true, true) => tree::write(&mut self.writer, tree::PARTITION, &probs, symbol),
             // The other halves are outside the frame: SPLIT versus HORZ/VERT.
             (false, true) => self.writer.write(split, probs[1]),
             (true, false) => self.writer.write(split, probs[2]),
@@ -382,7 +406,7 @@ impl CodecBackend for Vp9Backend {
                 let mv = to_vp9_mv(mv);
                 let mode = match &mut self.random {
                     Some(random) => random.inter_mode(&refs, mv),
-                    None => cheapest_inter_mode(&refs, mv).0,
+                    None => cheapest_inter_mode(&self.context, &refs, mv).0,
                 };
                 recon::predict_inter(
                     recon,
@@ -424,6 +448,12 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
+        let key = self.header.key;
+        self.context = self
+            .context
+            .adapted(&self.counts, !key, !key && self.last_key);
+        self.last_key = key;
+        self.previous = Some(self.grid.clone());
         let tile = std::mem::take(&mut self.writer).finish();
         let compressed = self.header.write_compressed();
         let mut packet = self.header.write(compressed.len());
@@ -452,17 +482,30 @@ impl Vp9Backend {
         {
             return refs;
         }
-        let refs = mvref::find(&self.grid, &self.position(block), block.log2_size);
+        let refs = mvref::find(
+            &self.grid,
+            self.previous_vectors(),
+            &self.position(block),
+            block.log2_size,
+        );
         self.refs = Some((key, refs));
         refs
     }
 
-    fn partition_probs(&self, row: usize, col: usize, log2: u8) -> &'static [u8; 3] {
+    /// The previous frame's mode info when this frame may read its
+    /// vectors (`use_prev_frame_mvs`: an inter frame after an inter frame).
+    fn previous_vectors(&self) -> Option<&ModeInfoGrid> {
+        self.previous
+            .as_ref()
+            .filter(|_| !self.header.key && !self.last_key)
+    }
+
+    fn partition_probs(&self, row: usize, col: usize, log2: u8) -> [u8; 3] {
         let ctx = self.contexts.partition(row, col, log2);
         if self.header.key {
-            &tables::KF_PARTITION[ctx]
+            tables::KF_PARTITION[ctx]
         } else {
-            &tables::PARTITION[ctx]
+            self.context.partition[ctx]
         }
     }
 
@@ -470,8 +513,11 @@ impl Vp9Backend {
     /// frames): skip, then intra modes or the inter reference, mode and
     /// vector difference.
     fn write_mode_info(&mut self, row: usize, col: usize, info: &ModeInfo, refs: Option<MvRefs>) {
+        let fc = &self.context;
+        let counts = &mut self.counts;
         let skip_ctx = contexts::skip(&self.grid, row, col);
-        self.writer.write(info.skip, tables::SKIP[skip_ctx]);
+        self.writer.write(info.skip, fc.skip[skip_ctx]);
+        counts.skip[skip_ctx][usize::from(info.skip)] += 1;
         let (y_probs, uv_probs) = if self.header.key {
             let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
             (
@@ -481,30 +527,31 @@ impl Vp9Backend {
         } else {
             let intra_inter = contexts::intra_inter(&self.grid, row, col);
             self.writer
-                .write(info.is_inter(), tables::INTRA_INTER[intra_inter]);
+                .write(info.is_inter(), fc.intra_inter[intra_inter]);
+            counts.intra_inter[intra_inter][usize::from(info.is_inter())] += 1;
             if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
                 let reference = contexts::single_ref_p1(&self.grid, row, col);
-                self.writer.write(false, tables::SINGLE_REF[reference][0]); // LAST_FRAME
+                self.writer.write(false, fc.single_ref[reference][0]); // LAST_FRAME
+                counts.single_ref[reference][0][0] += 1;
+                let mode_probs = &fc.inter_mode[refs.mode_context];
                 tree::write(
                     &mut self.writer,
                     tree::INTER_MODE,
-                    &tables::INTER_MODE[refs.mode_context],
+                    mode_probs,
                     mode as usize,
                 );
+                counts.inter_mode[refs.mode_context][mode as usize] += 1;
                 if mode == InterMode::New {
-                    motion::encode(
-                        &mut self.writer,
-                        mv.row - refs.nearest.row,
-                        mv.col - refs.nearest.col,
-                    )
-                    .expect("engine vectors are within the coded range");
+                    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+                    motion::encode(&mut self.writer, dr, dc, fc, counts)
+                        .expect("engine vectors are within the coded range");
                 }
                 return;
             }
-            (
-                &tables::Y_MODE[size_group(info.size_log2)],
-                &tables::UV_MODE[info.y_mode as usize],
-            )
+            let group = size_group(info.size_log2);
+            counts.y_mode[group][info.y_mode as usize] += 1;
+            counts.uv_mode[info.y_mode as usize][info.uv_mode as usize] += 1;
+            (&fc.y_mode[group], &fc.uv_mode[info.y_mode as usize])
         };
         tree::write(
             &mut self.writer,
@@ -610,7 +657,8 @@ impl Vp9Backend {
             };
             let levels =
                 &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
-            let eob = coeff::write(&mut self.writer, levels, model, ctx);
+            let mut coder = coeff::Coder::new(model, &self.context, &mut self.counts);
+            let eob = coeff::write(&mut self.writer, levels, model, &mut coder, ctx);
             self.contexts
                 .set_coefficient(b.plane, ux, uy, b.tx, eob > 0);
         }
@@ -644,13 +692,17 @@ fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
 
 /// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
 /// vector difference for NEWMV).
-fn cheapest_inter_mode(refs: &MvRefs, mv: Mv) -> (InterMode, f32) {
-    let probs = &tables::INTER_MODE[refs.mode_context];
+fn cheapest_inter_mode(context: &FrameContext, refs: &MvRefs, mv: Mv) -> (InterMode, f32) {
+    let probs = &context.inter_mode[refs.mode_context];
     let mode_cost = |mode: InterMode| tree::cost(tree::INTER_MODE, probs, mode as usize);
     let mut best = (
         InterMode::New,
         mode_cost(InterMode::New)
-            + motion::cost(mv.row - refs.nearest.row, mv.col - refs.nearest.col),
+            + motion::cost(
+                mv.row - refs.nearest.row,
+                mv.col - refs.nearest.col,
+                context,
+            ),
     );
     for (mode, vector) in [
         (InterMode::Zero, Mv::ZERO),

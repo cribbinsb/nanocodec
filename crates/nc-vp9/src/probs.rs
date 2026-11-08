@@ -1,0 +1,336 @@
+//! VP9 frame probability contexts, symbol counts and backward adaptation
+//! (VP9 §8.4.2-8.4.4; libvpx `vp9_entropy.c` `vp9_adapt_coef_probs`,
+//! `vp9_entropymode.c` `vp9_adapt_mode_probs`, `vp9_entropymv.c`
+//! `vp9_adapt_mv_probs` and `vpx_dsp/prob.h`; BSD-3-Clause, see
+//! `THIRD_PARTY.md`).
+//!
+//! Every inter-frame probability the encoder and decoder read comes from a
+//! [`FrameContext`]. After each frame both sides merge the frame's symbol
+//! [`Counts`] into the context the frame started from; the next frame
+//! starts from the result. Key frames reset to the defaults (and code their
+//! modes and partitions with the fixed key-frame tables).
+
+use crate::tables::{self, BandProbs};
+use crate::tree::{self, Tree};
+
+/// Saturating count and largest update factor of coefficient adaptation
+/// (`COEF_COUNT_SAT`, `COEF_MAX_UPDATE_FACTOR`; the frame after a key frame
+/// adapts faster: `COEF_MAX_UPDATE_FACTOR_AFTER_KEY`).
+const COEF_COUNT_SAT: u32 = 24;
+const COEF_MAX_UPDATE_FACTOR: u32 = 112;
+const COEF_MAX_UPDATE_FACTOR_AFTER_KEY: u32 = 128;
+/// `count_to_update_factor` of mode and vector adaptation
+/// (`MODE_MV_MAX_UPDATE_FACTOR` 128 * count / `MODE_MV_COUNT_SAT` 20).
+const MODE_MV_UPDATE_FACTOR: [u32; 21] = [
+    0, 6, 12, 19, 25, 32, 38, 44, 51, 57, 64, 70, 76, 83, 89, 96, 102, 108, 115, 121, 128,
+];
+const MODE_MV_COUNT_SAT: u32 = 20;
+
+/// `vp9_mv_joint_tree`: ZERO, column only, row only, both.
+pub(crate) const MV_JOINT: &Tree = &[0, 2, -1, 4, -2, -3];
+/// `vp9_mv_class_tree`: classes 0..10.
+pub(crate) const MV_CLASS: &Tree = &[
+    0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
+];
+/// `vp9_mv_class0_tree`.
+pub(crate) const MV_CLASS0: &Tree = &[0, -1];
+/// `vp9_mv_fp_tree`: fractional positions 0..3.
+pub(crate) const MV_FP: &Tree = &[0, 2, -1, 4, -2, -3];
+
+/// Integer-offset bits of the largest vector class (`MV_OFFSET_BITS`).
+pub(crate) const MV_OFFSET_BITS: usize = 10;
+
+/// Probabilities of one vector component (`nmv_component`, without the
+/// high-precision bits this subset never codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MvComponentProbs {
+    pub sign: u8,
+    pub classes: [u8; 10],
+    pub class0: [u8; 1],
+    pub bits: [u8; MV_OFFSET_BITS],
+    pub class0_fp: [[u8; 3]; 2],
+    pub fp: [u8; 3],
+}
+
+/// Every adaptive probability of an inter frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FrameContext {
+    pub coef: [[[BandProbs; 2]; 2]; 4],
+    pub skip: [u8; 3],
+    pub intra_inter: [u8; 4],
+    pub single_ref: [[u8; 2]; 5],
+    pub inter_mode: [[u8; 3]; 7],
+    pub y_mode: [[u8; 9]; 4],
+    pub uv_mode: [[u8; 9]; 10],
+    pub partition: [[u8; 3]; 16],
+    pub mv_joints: [u8; 3],
+    pub mv: [MvComponentProbs; 2],
+}
+
+impl Default for FrameContext {
+    /// The default context (`vp9_setup_past_independence`).
+    fn default() -> Self {
+        let component = |classes: [u8; 10], class0: u8| MvComponentProbs {
+            sign: 128,
+            classes,
+            class0: [class0],
+            bits: [136, 140, 148, 160, 176, 192, 224, 234, 234, 240],
+            class0_fp: [[128, 128, 64], [96, 112, 64]],
+            fp: [64, 96, 64],
+        };
+        Self {
+            coef: tables::COEFFICIENTS,
+            skip: tables::SKIP,
+            intra_inter: tables::INTRA_INTER,
+            single_ref: tables::SINGLE_REF,
+            inter_mode: tables::INTER_MODE,
+            y_mode: tables::Y_MODE,
+            uv_mode: tables::UV_MODE,
+            partition: tables::PARTITION,
+            mv_joints: [32, 64, 96],
+            mv: [
+                component([224, 144, 192, 168, 192, 176, 192, 198, 198, 245], 216),
+                component([216, 128, 176, 160, 176, 176, 192, 198, 198, 208], 208),
+            ],
+        }
+    }
+}
+
+/// Counts of one vector component's symbols.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MvComponentCounts {
+    pub sign: [u32; 2],
+    pub classes: [u32; 11],
+    pub class0: [u32; 2],
+    pub bits: [[u32; 2]; MV_OFFSET_BITS],
+    pub class0_fp: [[u32; 4]; 2],
+    pub fp: [u32; 4],
+}
+
+/// Coefficient token counts of one band/context: ZERO, ONE, TWO+ and
+/// end-of-block (`EOB_MODEL_TOKEN`), plus how often the end-of-block
+/// branch was coded.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TokenCounts {
+    pub tokens: [u32; 4],
+    pub eob_branch: u32,
+}
+
+/// Token counts of one transform size, plane type and reference type:
+/// `[band][context]`.
+pub(crate) type BandCounts = [[TokenCounts; 6]; 6];
+
+/// Index of the end-of-block count in [`TokenCounts::tokens`].
+pub(crate) const EOB_MODEL_TOKEN: usize = 3;
+
+/// The symbols coded in one frame.
+#[derive(Debug, Clone)]
+pub(crate) struct Counts {
+    pub coef: Box<[[[BandCounts; 2]; 2]; 4]>,
+    pub skip: [[u32; 2]; 3],
+    pub intra_inter: [[u32; 2]; 4],
+    pub single_ref: [[[u32; 2]; 2]; 5],
+    pub inter_mode: [[u32; 4]; 7],
+    pub y_mode: [[u32; 10]; 4],
+    pub uv_mode: [[u32; 10]; 10],
+    pub partition: [[u32; 4]; 16],
+    pub mv_joints: [u32; 4],
+    pub mv: [MvComponentCounts; 2],
+}
+
+impl Default for Counts {
+    fn default() -> Self {
+        Self {
+            coef: Box::new([[[[[TokenCounts::default(); 6]; 6]; 2]; 2]; 4]),
+            skip: [[0; 2]; 3],
+            intra_inter: [[0; 2]; 4],
+            single_ref: [[[0; 2]; 2]; 5],
+            inter_mode: [[0; 4]; 7],
+            y_mode: [[0; 10]; 4],
+            uv_mode: [[0; 10]; 10],
+            partition: [[0; 4]; 16],
+            mv_joints: [0; 4],
+            mv: [MvComponentCounts::default(); 2],
+        }
+    }
+}
+
+/// `get_prob`: probability of zero from counts, clipped to 1..=255.
+fn probability(zeros: u32, total: u32) -> u32 {
+    let p = (u64::from(zeros) * 256 + u64::from(total >> 1)) / u64::from(total);
+    p.clamp(1, 255) as u32
+}
+
+/// `weighted_prob`.
+fn weighted(pre: u8, prob: u32, factor: u32) -> u8 {
+    ((u32::from(pre) * (256 - factor) + prob * factor + 128) >> 8) as u8
+}
+
+/// `merge_probs` (coefficient adaptation).
+fn merge_coef(pre: u8, [zeros, ones]: [u32; 2], update_factor: u32) -> u8 {
+    let total = zeros + ones;
+    let prob = if total == 0 {
+        128
+    } else {
+        probability(zeros, total)
+    };
+    let factor = update_factor * total.min(COEF_COUNT_SAT) / COEF_COUNT_SAT;
+    weighted(pre, prob, factor)
+}
+
+/// `mode_mv_merge_probs`.
+fn merge_mode(pre: u8, [zeros, ones]: [u32; 2]) -> u8 {
+    let total = zeros + ones;
+    if total == 0 {
+        return pre;
+    }
+    let factor = MODE_MV_UPDATE_FACTOR[total.min(MODE_MV_COUNT_SAT) as usize];
+    weighted(pre, probability(zeros, total), factor)
+}
+
+/// `vpx_tree_merge_probs`: merge every node of `tree` from leaf counts.
+fn merge_tree(tree: &Tree, pre: &[u8], counts: &[u32], probs: &mut [u8]) {
+    fn node(tree: &Tree, index: usize, pre: &[u8], counts: &[u32], probs: &mut [u8]) -> u32 {
+        let mut side = |entry: i8| {
+            if entry <= 0 {
+                counts[(-entry) as usize]
+            } else {
+                node(tree, entry as usize, pre, counts, probs)
+            }
+        };
+        let left = side(tree[index]);
+        let right = side(tree[index + 1]);
+        probs[index >> 1] = merge_mode(pre[index >> 1], [left, right]);
+        left + right
+    }
+    node(tree, 0, pre, counts, probs);
+}
+
+impl FrameContext {
+    /// The context after coding a frame that started from `self` with
+    /// `counts`: coefficients always, modes and vectors after inter frames
+    /// (`vp9_adapt_coef_probs`, `vp9_adapt_mode_probs`, `vp9_adapt_mv_probs`).
+    /// `after_key` marks the first frame after a key frame.
+    pub(crate) fn adapted(&self, counts: &Counts, inter: bool, after_key: bool) -> Self {
+        let mut next = self.clone();
+        let factor = if after_key {
+            COEF_MAX_UPDATE_FACTOR_AFTER_KEY
+        } else {
+            COEF_MAX_UPDATE_FACTOR
+        };
+        for (t, tx) in counts.coef.iter().enumerate() {
+            for (p, plane) in tx.iter().enumerate() {
+                for (r, reference) in plane.iter().enumerate() {
+                    for (b, band) in reference.iter().enumerate() {
+                        let contexts = if b == 0 { 3 } else { 6 };
+                        for (c, count) in band.iter().enumerate().take(contexts) {
+                            let [n0, n1, n2, neob] = count.tokens;
+                            let branches =
+                                [[neob, count.eob_branch - neob], [n0, n1 + n2], [n1, n2]];
+                            let pre = &self.coef[t][p][r][b][c];
+                            for (node, branch) in branches.into_iter().enumerate() {
+                                next.coef[t][p][r][b][c][node] =
+                                    merge_coef(pre[node], branch, factor);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !inter {
+            return next;
+        }
+        for i in 0..4 {
+            next.intra_inter[i] = merge_mode(self.intra_inter[i], counts.intra_inter[i]);
+        }
+        for i in 0..5 {
+            for j in 0..2 {
+                next.single_ref[i][j] = merge_mode(self.single_ref[i][j], counts.single_ref[i][j]);
+            }
+        }
+        for i in 0..7 {
+            merge_tree(
+                tree::INTER_MODE,
+                &self.inter_mode[i],
+                &counts.inter_mode[i],
+                &mut next.inter_mode[i],
+            );
+        }
+        for i in 0..4 {
+            merge_tree(
+                tree::INTRA_MODE,
+                &self.y_mode[i],
+                &counts.y_mode[i],
+                &mut next.y_mode[i],
+            );
+        }
+        for i in 0..10 {
+            merge_tree(
+                tree::INTRA_MODE,
+                &self.uv_mode[i],
+                &counts.uv_mode[i],
+                &mut next.uv_mode[i],
+            );
+        }
+        for i in 0..16 {
+            merge_tree(
+                tree::PARTITION,
+                &self.partition[i],
+                &counts.partition[i],
+                &mut next.partition[i],
+            );
+        }
+        for i in 0..3 {
+            next.skip[i] = merge_mode(self.skip[i], counts.skip[i]);
+        }
+        merge_tree(
+            MV_JOINT,
+            &self.mv_joints,
+            &counts.mv_joints,
+            &mut next.mv_joints,
+        );
+        for (i, c) in counts.mv.iter().enumerate() {
+            let (pre, comp) = (&self.mv[i], &mut next.mv[i]);
+            comp.sign = merge_mode(pre.sign, c.sign);
+            merge_tree(MV_CLASS, &pre.classes, &c.classes, &mut comp.classes);
+            merge_tree(MV_CLASS0, &pre.class0, &c.class0, &mut comp.class0);
+            for j in 0..MV_OFFSET_BITS {
+                comp.bits[j] = merge_mode(pre.bits[j], c.bits[j]);
+            }
+            for j in 0..2 {
+                merge_tree(
+                    MV_FP,
+                    &pre.class0_fp[j],
+                    &c.class0_fp[j],
+                    &mut comp.class0_fp[j],
+                );
+            }
+            merge_tree(MV_FP, &pre.fp, &c.fp, &mut comp.fp);
+        }
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merging_follows_the_reference_arithmetic() {
+        // No counts: unchanged. Saturated counts move by the full factor.
+        assert_eq!(merge_mode(200, [0, 0]), 200);
+        assert_eq!(merge_mode(128, [40, 0]), weighted(128, 255, 128));
+        assert_eq!(merge_coef(100, [0, 0], 112), 100);
+        assert_eq!(merge_coef(100, [12, 12], 112), weighted(100, 128, 112));
+        assert_eq!(merge_coef(100, [6, 6], 112), weighted(100, 128, 56));
+    }
+
+    #[test]
+    fn tree_merge_counts_every_leaf_once() {
+        let mut probs = [0u8; 3];
+        merge_tree(tree::PARTITION, &[128; 3], &[20, 0, 0, 20], &mut probs);
+        // Node 0 splits NONE (20) from the rest (20): stays near 128.
+        assert_eq!(probs[0], weighted(128, 128, 128));
+        assert_eq!(probs[2], weighted(128, 1, 128));
+    }
+}

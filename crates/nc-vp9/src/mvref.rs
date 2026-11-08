@@ -2,9 +2,10 @@
 //! context (VP9 §6.4.22 / §9.3; libvpx `vp9_mvref_common.c`
 //! `find_mv_refs_idx` and `vp9_decodemv.c`, BSD-3-Clause, see `THIRD_PARTY.md`).
 //!
-//! Streams are error resilient (no previous-frame vectors) and use one
-//! reference frame (`LAST_FRAME`) with no compound prediction, so the
-//! sign-bias and second-reference branches never apply. High-precision
+//! Streams use one reference frame (`LAST_FRAME`) with no compound
+//! prediction, so the sign-bias and second-reference branches never apply.
+//! The previous frame's vector at the block's position joins the list after
+//! the spatial neighbours when the frame allows it (`use_prev_frame_mvs`). High-precision
 //! vectors are off: candidates are lowered to even eighths.
 
 use crate::inter_pred::BlockPosition;
@@ -40,7 +41,15 @@ fn lower_precision(mv: Mv) -> Mv {
 }
 
 /// Reference vectors of the block at `position` (size `size_log2`).
-pub(crate) fn find(grid: &ModeInfoGrid, position: &BlockPosition, size_log2: u8) -> MvRefs {
+/// `previous` is the previous frame's mode info when `use_prev_frame_mvs`
+/// holds (not error resilient, same size, previous frame shown and not a
+/// key frame).
+pub(crate) fn find(
+    grid: &ModeInfoGrid,
+    previous: Option<&ModeInfoGrid>,
+    position: &BlockPosition,
+    size_log2: u8,
+) -> MvRefs {
     let (row, col) = (position.row, position.col);
     let blocks = &MV_REF_BLOCKS[block_size_index(size_log2)];
     let candidates = || {
@@ -54,11 +63,12 @@ pub(crate) fn find(grid: &ModeInfoGrid, position: &BlockPosition, size_log2: u8)
         .flatten()
         .map(ModeInfo::mode_counter)
         .sum();
-    // Every inter neighbour uses LAST_FRAME, so the first pass collects
-    // their vectors; with one reference the different-reference pass and
-    // the previous-frame passes add nothing.
+    // Every inter block uses LAST_FRAME, so the spatial pass and then the
+    // previous frame's co-located block supply the list; with one reference
+    // the different-reference passes add nothing.
+    let co_located = previous.map(|p| p.at(row, col));
     let mut list: Vec<Mv> = Vec::with_capacity(2);
-    for info in candidates().flatten() {
+    for info in candidates().flatten().chain(co_located) {
         if let Some((_, mv)) = info.inter
             && list.first() != Some(&mv)
         {
