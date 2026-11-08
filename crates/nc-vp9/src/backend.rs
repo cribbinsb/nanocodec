@@ -70,6 +70,8 @@ nc_encoder::param_group! {
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
+        intra_tx_depth: 2.0, [0.0, 3.0],
+            "intra blocks try this many smaller transforms below the largest",
         inter_tx_depth: 2.0, [0.0, 3.0],
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
         residual_rd: 1.0, [0.0, 1.0],
@@ -550,6 +552,8 @@ impl CodecBackend for Vp9Backend {
         let tx = if inter.is_some() && !drop_residual {
             self.save_prediction(block, recon);
             self.code_inter_residuals(block, tx, source, recon)
+        } else if let (Some(modes), false) = (intra_modes, drop_residual) {
+            self.code_intra_residuals(block, tx, modes, source, recon)
         } else {
             if inter.is_some() {
                 self.save_prediction(block, recon);
@@ -808,7 +812,7 @@ impl Vp9Backend {
         let lambda = self.lambda();
         let (coded_sse, skipped_sse) = self.block_sse(block, source, recon);
         let coded =
-            coded_sse as f32 + lambda * (self.token_bits() + tree::bit_cost(false, skip_prob));
+            coded_sse as f32 + lambda * (self.token_bits(true) + tree::bit_cost(false, skip_prob));
         let skipped = skipped_sse as f32 + lambda * tree::bit_cost(true, skip_prob);
         if skipped <= coded {
             self.restore_prediction(block, recon);
@@ -820,7 +824,7 @@ impl Vp9Backend {
 
     /// Estimated token bits of the coded transform blocks (current
     /// probabilities and contexts; inter models).
-    fn token_bits(&self) -> f32 {
+    fn token_bits(&self, inter: bool) -> f32 {
         self.scratch
             .coded
             .iter()
@@ -835,9 +839,10 @@ impl Vp9Backend {
                     } else {
                         PlaneType::Uv
                     },
-                    inter: true,
+                    inter,
                 };
-                let probs = &self.context.coef[b.tx as usize][model.plane as usize][1];
+                let probs =
+                    &self.context.coef[b.tx as usize][model.plane as usize][usize::from(inter)];
                 let ctx = self.contexts.coefficient(b.plane, b.x >> 2, b.y >> 2, b.tx);
                 let levels =
                     &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
@@ -903,7 +908,7 @@ impl Vp9Backend {
         }
         let lambda = self.lambda();
         let cost = |backend: &Self, recon: &Picture| {
-            backend.block_sse(block, source, recon).0 as f32 + lambda * backend.token_bits()
+            backend.block_sse(block, source, recon).0 as f32 + lambda * backend.token_bits(true)
         };
         let (mut best, mut best_cost) = (max, cost(self, recon));
         let mut last = max;
@@ -922,6 +927,45 @@ impl Vp9Backend {
         if last != best {
             self.restore_prediction(block, recon);
             self.code_residuals(block, best, None, false, source, recon);
+        }
+        best
+    }
+
+    /// The transform size of an intra block: from the largest down by up to
+    /// `vp9.intra_tx_depth` sizes while each is cheaper (SSE + lambda *
+    /// token bits; intra prediction follows the transform blocks, so every
+    /// trial rewrites the whole block); leaves the block coded with it.
+    fn code_intra_residuals(
+        &mut self,
+        block: &Block,
+        max: TxSize,
+        modes: (IntraMode, IntraMode),
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> TxSize {
+        self.code_residuals(block, max, Some(modes), false, source, recon);
+        let depth = self.params.intra_tx_depth.round() as u8;
+        if self.lossless || depth == 0 {
+            return max;
+        }
+        let lambda = self.lambda();
+        let cost = |backend: &Self, recon: &Picture| {
+            reconstruction_sse(block, source, recon) as f32 + lambda * backend.token_bits(false)
+        };
+        let (mut best, mut best_cost, mut last) = (max, cost(self, recon), max);
+        let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
+        for log2 in (smallest..max.log2()).rev() {
+            let candidate = TxSize::from_log2(log2);
+            self.code_residuals(block, candidate, Some(modes), false, source, recon);
+            last = candidate;
+            let candidate_cost = cost(self, recon);
+            if candidate_cost >= best_cost {
+                break;
+            }
+            (best, best_cost) = (candidate, candidate_cost);
+        }
+        if last != best {
+            self.code_residuals(block, best, Some(modes), false, source, recon);
         }
         best
     }
@@ -1041,6 +1085,27 @@ impl Vp9Backend {
                 .set_coefficient(b.plane, ux, uy, b.tx, eob > 0);
         }
     }
+}
+
+/// SSE of the block's reconstruction against the source, all planes.
+fn reconstruction_sse(block: &Block, source: &Picture, recon: &Picture) -> u64 {
+    PlaneIndex::ALL
+        .into_iter()
+        .map(|plane| {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+            let (src, rec) = (source.plane(plane).view(), recon.plane(plane).view());
+            (0..n)
+                .map(|dy| {
+                    src.row(y + dy)[x..x + n]
+                        .iter()
+                        .zip(&rec.row(y + dy)[x..x + n])
+                        .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                        .sum::<u64>()
+                })
+                .sum::<u64>()
+        })
+        .sum()
 }
 
 /// Write a block's transform size (`TX_MODE_SELECT`, VP9 §6.4.6 / libvpx
