@@ -1,0 +1,205 @@
+# Hierarchical P and temporal layers — handoff
+
+Last updated 2026-11-08 (hier-p agent). Worktree
+`~/nanocodec-data/worktrees/hier-p`, build dir `~/nanocodec-data/targets/hier-p`,
+work dir `~/nanocodec-data/work/hier-p`.
+
+## Why
+
+Real deployments want hierarchical-P structures for seeking and trick play:
+a decoder (or a relay) plays only T0, or T0+T1, without re-encoding.
+Rate control must handle these structures as part of its normal test matrix.
+
+## What exists
+
+`EncoderConfig::temporal_layers` (CLI `--temporal-layers 1|2|3`) selects the
+structure; 1 is the flat IPP chain, byte-identical to before.
+
+```text
+flat  T0 <- T0 <- T0 ...                         slot 0
+L1T2  pos0 T0 -> prev T0 (d=2), refresh slot 0   pos1 T1 -> pos0 (d=1), non-reference
+L1T3  pos0 T0 -> prev T0 (d=4), refresh slot 0   pos1 T2 -> slot 0 (d=1), non-reference
+      pos2 T1 -> slot 0 (d=2), refresh slot 1    pos3 T2 -> slot 1 (d=1), non-reference
+```
+
+One reference per frame, so coding order is display order. T0 references only
+T0, and top-layer frames are droppable. Keys (periodic or requested) refresh
+every slot and restart the pattern.
+
+### Engine (`nc-encoder`, `nc-analysis`)
+
+- `structure.rs`: the ref/GOP manager. `TemporalStructure::next` gives each
+  frame `FrameReferences`: `LayerPosition`, reference slot and distance, and
+  refresh mask. It travels in `FramePlan::references`;
+  `FrameMetadata::temporal_layer` reports it.
+- `references.rs`: recon pool with a slot → picture map (no copies; flat =
+  the old current/previous swap).
+- `nc-analysis/link.rs` + `Analyzer::with_reference_slots/analyze_linked`:
+  - source and pyramid kept per slot;
+  - motion and pre-analysis run against the reference's source;
+  - temporal seeds (last HME, 32x32/16x16 fields, global motion) rescaled by
+    the distance ratio;
+  - the noise estimate is updated only on distance-1 frames.
+- Per-layer QP ladder: `layers.base_step_ratio` 0.40 and
+  `layers.middle_step_ratio` 0.70 (SVT layered CQP), as step ratios. They
+  become QP-unit offsets (`qp_cadence.rs::LayerLadder`) applied through the
+  backend's step table. Keys keep the configured QP; backends apply their key
+  boost.
+- Rate control (`rate_control.rs`) receives the real `LayerPosition`:
+  - model slot per layer role: T0 = Base, T1 of three = Middle, top = Leaf;
+  - the ladder offsets enter the per-cycle level solve and the final QP.
+- `decision.base_lambda_scale` cadence: base = T0 when layered.
+
+### Signalling (all strictly standard)
+
+- **H.264** (`nc-h264/references.rs`):
+  - `nal_ref_idc`: T0 = 2 (as flat P), T1 = 1, top = 0 (no
+    `dec_ref_pic_marking`). IDR and parameter sets use 3.
+  - `frame_num` = PrevRefFrameNum + 1.
+  - Sliding window with `max_num_ref_frames` = slots (L1T2 1, L1T3 2).
+  - One `ref_pic_list_modification` (abs_diff_pic_num) on L1T3 T0 frames.
+  - L1T3 sets `gaps_in_frame_num_value_allowed_flag`, so T0-only extraction is
+    legal. Exactly one non-existing frame is inferred per mini-GOP, and it
+    never evicts the referenced T0. JM and ffmpeg confirm this; no
+    long-term/MMCO is needed.
+- **HEVC** (`headers.rs`, `collocated.rs`):
+  - TemporalId = layer, VPS/SPS sub-layers, temporal nesting.
+  - One SPS st_ref_pic_set per position. L1T3 position 3 keeps its T0 at −3
+    as not used by the current picture.
+  - `short_term_ref_pic_set_idx` = position; TRAIL_N for the top layer.
+  - TMVP stays on: collocated motion per slot, POC-distance scaling
+    (§8.5.3.2.8) in encoder and decoder.
+- **AV1** (`obu.rs`):
+  - `ref_frame_idx[*]` = reference slot, with per-slot CDFs.
+  - `refresh_frame_flags` = refresh mask (0 for the top layer).
+  - Frame OBUs carry an `obu_extension_header` with `temporal_id`.
+  - The sequence header lists one operating point per layer count kept
+    (op 0 = all).
+
+### Decoders (native and WASM share the crates)
+
+- H.264: `decoder/dpb.rs` handles short-term DPB, gap filling, sliding window
+  and list modification.
+- HEVC: `decoder_dpb.rs` handles POC derivation, RPS application and the DPB
+  with grid + motion distance.
+- AV1: eight slots of `Rc<SavedFrame>` (picture + CDFs); parses extensions
+  and operating points.
+
+### Trick play / extraction
+
+`nanocodec extract --codec C --temporal-layers N --max-layer M --input in --output out`
+keeps layers ≤ M:
+
+- H.264 by `nal_ref_idc`;
+- HEVC by TemporalId (§10);
+- AV1 by `temporal_id`; IVF timestamps are kept.
+
+`tools/ci/temporal_layers_conformance.sh [codecs]` encodes a scrolling noisy
+pattern and checks every operating point bit-exact against the encoder recon
+of the kept frames. Shapes:
+
+- ip 11 and 6 cut mini-GOPs;
+- a cropped size;
+- ip300 × 45 frames crosses H.264 `frame_num` wraps;
+- 64x64 × 262 crosses the HEVC POC LSB wrap.
+
+Decoders checked:
+
+- own decoder;
+- JM + ffmpeg;
+- HM + ffmpeg, and HM `-t M` on the full stream;
+- aomdec + dav1d + ffmpeg, and dav1d/aomdec `--oppoint` on the full stream.
+
+All pass. ffmpeg needs `-fps_mode passthrough` on extracted IVF, otherwise it
+duplicates frames into timestamp gaps. The unit tests
+`layered_*_decode_exactly` in each codec also cover requested keys mid-GOP.
+
+## Measurements
+
+Status: **partial**. The screen was stopped at the coordinator's request
+(no new measurement runs until the streaming point engine lands), so only
+these numbers exist. Flat stays the default: no layered structure has won on
+any measured clip.
+
+**Gated BD-rate vs flat** (H.264):
+
+- 150 frames, ip300, harness `measure_curve` with per-structure calibration
+  under the 50%-of-source cap;
+- every point passed two standard decoders and our decoder, bit-exact with
+  the encoder reconstruction;
+- default ladder, T0-anchored;
+- curves in `work/hier-p/bd/r2/`, script `work/hier-p/bd/run.py`;
+  `partial.py` prints the table.
+
+| Clip | L1T2 PSNR-YUV | L1T2 VMAF v1 | L1T3 PSNR-YUV | L1T3 VMAF v1 |
+|---|---:|---:|---:|---:|
+| handheld_mot17_11 | +3.68% | +5.54% | +9.68% | +11.99% |
+| crowd_mot17_09 | +1.75% | +6.33% | +4.72% | +11.17% |
+
+Positive means layered needs more bits. HEVC, AV1 and the static, low-light
+and pan clips are unmeasured. bodycam_bc1 has no 2x legal rate span under its
+710 kbps cap at 150 frames even flat, so the clip set uses handheld_mot17_11.
+
+**Ungated ladder screen** (PSNR-Y only, single encodes, H.264 crowd, 60
+frames, QP 32–44; a direction check, not a result):
+
+| Structure | Ladder | BD-rate vs flat |
+|---|---|---:|
+| L1T2 | 0.40 | +9.7% |
+| L1T2 | 0.60 | +7.4% |
+| L1T2 | 0.80 | +9.2% |
+| L1T2 | 1.0 (none) | +14.7% |
+| L1T3 | 0.40 / 0.70 | +16.2% |
+| L1T3 | 0.60 / 0.80 | +14.4% |
+| L1T3 | 0.80 / 0.90 | +16.8% |
+
+The cascade recovers part of the structural loss, but not all of it. The
+longer reference distance itself is expensive on moving content: on crowd at
+QP 36 without a ladder, L1T2 T0 frames (d=2) cost 1.3–1.5x a flat P frame and
+T1 frames about the same. Static content (chirla) is neutral.
+
+**CPU** (callgrind instructions per frame):
+
+- setup: 32 frames, ip300, same QP (H.264/HEVC 32, AV1 160);
+- `work/hier-p/cg/cg1.txt` with the ladder, `cg2.txt` without.
+
+| Clip / codec | Flat | L1T2 | L1T3 |
+|---|---:|---:|---:|
+| crowd H.264 | 65.2M | 76.2M | 74.2M |
+| crowd HEVC | 127.7M | 148.4M | 143.5M |
+| crowd AV1 | 112.4M | 133.4M | 123.9M |
+| bodycam_airport H.264 | 27.0M | 30.3M | 28.3M |
+| bodycam_airport HEVC | 60.6M | 72.1M | 69.3M |
+| bodycam_airport AV1 | 46.5M | 49.5M | 48.3M |
+
+At the same QP the T0-anchored ladder was not yet applied in this run (the
+top was anchored), so layered streams were finer and larger. Without a ladder
+(structure cost only) the overhead is +3.7..9% instructions with +12..20%
+bytes, mostly from coding more residual. Compare at matched rate before
+drawing CPU conclusions.
+
+**To finish:** rerun the 5-clip x 3-codec screen through the streaming point
+engine. Clips: handheld_mot17_11, crowd_mot17_09, lowlight_pp22_004,
+pan_jaad_0117, static_meva_hospital. Include ladder 0.6 as a variant. A win
+is most plausible on static/low-motion content, where the T0 cost is small.
+
+## Next steps
+
+- Rate control: the controller is layer-aware, but untested on layered CBR
+  in the nceval CBR matrix; add `--temporal-layers 2/3` cases there (RC agent).
+- The nceval nanocodec adapter accepts `CodingStructure.temporal_layers`
+  2/3, so sweeps can compare against SVT `--hierarchical-levels` and
+  openh264 temporal layers.
+- Tuning: the ladder ratios are registered params (`layers.*`), so the
+  joint tuner can search them per codec.
+- The motion search window (±64 x ±16 at quarter-res HME + seeds) does not
+  scale with distance. On fast motion, T0 at d=4 relies on seeds.
+
+## Gotchas
+
+- `CodecBackend::supports_temporal_layers` gates layered configs. A new
+  backend must map `FramePlan::references` before opting in.
+- HEVC `REFERENCE_SETS` must match `structure.rs`. A debug assertion in the
+  HEVC backend checks the used delta against the slot POCs.
+- The H.264 layer convention (`nal_ref_idc` 2/1/0) is informative only (all
+  non-zero values mean "reference"). `access_unit_layer` relies on it.

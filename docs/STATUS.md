@@ -5,6 +5,15 @@ checkpoints are preserved. Start with [next-agent handover](handoff/next-agent.m
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 
+**2026-11-08 (hierarchical P):** `--temporal-layers 2|3` codes dyadic
+L1T2/L1T3 hierarchical-P in all three codecs and decoders (native + WASM):
+H.264 nal_ref_idc/sliding window, HEVC TemporalId sub-layers + RPS, AV1
+temporal-layer OBUs + operating points. `nanocodec extract --max-layer M`
+gives trick-play sub-streams; every operating point is bit-exact in our
+decoder and JM/HM/ffmpeg/aomdec/dav1d (`tools/ci/temporal_layers_conformance.sh`).
+Rate control is layer-aware. Flat stays the default: partial H.264 BD on
+moving content costs +2–10% PSNR / +6–12% VMAF. See the hierarchical-P handoff.
+
 **2026-11-08 (HEVC speed):** exact HEVC savings (deblocking strengths,
 residual bookkeeping) cut host instructions 5.9% on low-light city / 4.7% on
 crowd with identical streams (now −7.4%/−6.6% with a second exact batch,
@@ -398,7 +407,6 @@ historical results; the overnight log records the current continuation.
 4. HEVC speed: predict all-zero TUs; SAO cost.
 5. Official sweep on the full main set. Run the TEST split at the parity milestone.
 6. Not started:
-   - hierarchical-P and temporal layers;
    - LTR, intra refresh, the feedback API;
    - row-level rate correction, spatial/temporal AQ and cyclic refresh;
    - the C API.
