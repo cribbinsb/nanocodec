@@ -183,13 +183,6 @@ impl ResidualSkip {
         chroma: [false; 2],
     };
 
-    /// Everything proven zero: nothing to code.
-    pub const ALL: Self = Self {
-        luma: true,
-        luma_quadrants: ALL_QUADRANTS,
-        chroma: [true; 2],
-    };
-
     /// Nothing at all needs coding.
     pub fn all(self) -> bool {
         self.luma && self.chroma[0] && self.chroma[1]

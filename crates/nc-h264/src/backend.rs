@@ -358,6 +358,19 @@ impl H264Backend {
         }
     }
 
+    /// Writes macroblock `(col, row)` as `coded` (see [`write_coded`]).
+    fn write_coded(&mut self, coded: &CodedMb<'_>, pos: (usize, usize)) {
+        write_coded(
+            self.cabac.as_mut().expect("encode_block outside a frame"),
+            self.slice,
+            coded,
+            &mut self.mbs,
+            &self.params,
+            pos,
+        );
+        self.predicted.set(None);
+    }
+
     /// The skip and 16x16 predicted vectors of `block`. The engine asks for
     /// them once per candidate vector (about five times per macroblock), so
     /// they are computed once per macroblock and cached; the cache hit is
@@ -627,24 +640,21 @@ impl CodecBackend for H264Backend {
         debug_assert_eq!(block.log2_size, MB_LOG2);
         let (x, y) = (block.x, block.y);
         let (col, row) = Self::mb_index(block);
-        let index = row * self.params.mb_cols + col;
         let sub_vectors = self.sub_vectors.take();
-        let static_hit = self.static_skip.take() == Some((col, row));
+        if self.static_skip.take() == Some((col, row))
+            && let PredictionMode::Inter(mv) = decision.mode
+        {
+            // Accepted by `try_static_skip`, which already wrote the
+            // reconstruction: P_Skip (§7.4.4) with nothing else to do.
+            self.write_coded(&CodedMb::Skip(mv), (col, row));
+            return;
+        }
         let mut pred = Prediction::ZERO;
         let (choice, zero) = match decision.mode {
             PredictionMode::IntraDc => {
                 let choice = self.choose_intra(source, recon, (col, row), &mut pred);
                 (choice, ResidualSkip::NONE)
             }
-            // Accepted by `try_static_skip`, which already wrote the
-            // reconstruction: P_Skip with nothing to code.
-            PredictionMode::Inter(mv) if static_hit => (
-                MbChoice::Inter {
-                    partition: MbPartition::P16x16,
-                    mvs: [mv; 4],
-                },
-                ResidualSkip::ALL,
-            ),
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 let predicted = self.predicted_vectors(block); // still cached
@@ -685,21 +695,20 @@ impl CodecBackend for H264Backend {
         // Nothing coded: the prediction is the reconstruction. (Intra_4x4
         // luma was reconstructed block by block and `pred` holds the
         // Intra_16x16 prediction, so this only applies to inter.)
-        if static_hit {
-            // Reconstructed by `try_static_skip`.
-        } else if residual.kind.is_inter() && residual.is_empty() {
+        if residual.kind.is_inter() && residual.is_empty() {
             write_prediction(recon, &pred, x, y);
         } else {
             reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
         }
 
-        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        let cabac = self.cabac.as_mut().expect("encode_block outside a frame");
-        let info = write_macroblock(cabac, self.slice, &coded, &nb);
-        // end_of_slice_flag (§7.3.4): the single slice ends after the last
-        // macroblock of the picture.
-        cabac.encode_terminate(index + 1 == self.params.mb_count());
-        self.mbs[index] = Some(info);
+        write_coded(
+            self.cabac.as_mut().expect("encode_block outside a frame"),
+            self.slice,
+            &coded,
+            &mut self.mbs,
+            &self.params,
+            (col, row),
+        );
         self.predicted.set(None);
     }
 
@@ -717,6 +726,25 @@ impl CodecBackend for H264Backend {
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }
+}
+
+/// Writes the syntax of macroblock `(col, row)` as `coded` and records its
+/// state for its neighbours and the loop filter.
+fn write_coded(
+    cabac: &mut CabacEncoder,
+    slice: SliceKind,
+    coded: &CodedMb<'_>,
+    mbs: &mut [Option<MbInfo>],
+    params: &StreamParams,
+    (col, row): (usize, usize),
+) {
+    let index = row * params.mb_cols + col;
+    let nb = Neighbours::of(mbs, params.mb_cols, col, row);
+    let info = write_macroblock(cabac, slice, coded, &nb);
+    // end_of_slice_flag (§7.3.4): the single slice ends after the last
+    // macroblock of the picture.
+    cabac.encode_terminate(index + 1 == params.mb_count());
+    mbs[index] = Some(info);
 }
 
 /// The residual kind of a coded inter macroblock. Coded inter luma always
