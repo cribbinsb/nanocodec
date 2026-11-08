@@ -327,14 +327,65 @@ def legacy_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
     return NativeVmafMetric(spec, "vmaf_legacy", arguments, parse)
 
 
-def ms_ssim_metric(spec: StreamSpec) -> NativeVmafMetric:
-    """Native-geometry 8-bit libvmaf float MS-SSIM, raw [0,1] scores."""
+def ms_ssim_metric(spec: StreamSpec, subsample: int = 1) -> NativeVmafMetric:
+    """Native-geometry 8-bit libvmaf float MS-SSIM, raw [0,1] scores.
+
+    With `subsample` > 1 only every n-th frame is scored and only the sequence
+    mean is returned (no per-frame rows: they would not line up with PSNR's).
+    """
+    if subsample < 1:
+        raise ValueError("MS-SSIM subsample must be positive")
+
     def parse(report: dict) -> Measurement:
         frames = sorted(report["frames"], key=lambda f: f["frameNum"])
-        return Measurement({"ms_ssim": float(report["pooled_metrics"]["float_ms_ssim"]["mean"])},
-                           [{"ms_ssim": float(f["metrics"]["float_ms_ssim"])} for f in frames])
+        summary = {"ms_ssim": float(report["pooled_metrics"]["float_ms_ssim"]["mean"])}
+        if subsample > 1:
+            return Measurement(summary)
+        return Measurement(summary, [{"ms_ssim": float(f["metrics"]["float_ms_ssim"])}
+                                     for f in frames])
+    sampling = ["--subsample", str(subsample)] if subsample > 1 else []
     return NativeVmafMetric(spec, "ms_ssim", ["--no_prediction", "--feature", "float_ms_ssim",
-                                              "--threads", str(VMAF_THREADS)], parse)
+                                              "--threads", str(VMAF_THREADS), *sampling], parse)
+
+
+# The real-use metric set (nceval.realuse, J_real in docs/PROCEDURES.md).
+# Float MS-SSIM costs ~5x a VMAF v1 pass per frame (60 720p frames: 8.5 vs
+# 2.3 CPU-s), so it scores every REAL_MS_SSIM_SUBSAMPLE-th frame: it enters
+# J_real only as a sequence mean, never per frame.
+REAL_MS_SSIM_SUBSAMPLE = 4
+VMAF_NEG_MODEL = Path("share/vmaf/model/vmaf_v0.6.1neg.json")
+REAL_METRICS_REVISION = 1
+
+
+def real_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
+    """VMAF v1 (native, as VmafV1Metric) and VMAF v0.6.1 NEG in one libvmaf pass.
+
+    NEG ("no enhancement gain") caps the VIF/ADM gains that sharpening or
+    contrast boosts earn under plain VMAF, so it cannot be gamed that way.
+    Both are returned per frame (worst-1% and flicker need every frame).
+    """
+    v1, neg = spec.paths.anchors / VMAF_V1_MODEL, spec.paths.anchors / VMAF_NEG_MODEL
+    for model in (v1, neg):
+        if not model.is_file():
+            raise FileNotFoundError(f"pinned VMAF model missing: {model}")
+    fmt = spec.fmt
+    arguments = ["--model", f"path={v1}:name=vmaf_v1:cambi.enc_width={fmt.width}"
+                            f":cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
+                 "--model", f"path={neg}:name=vmaf_neg", "--threads", str(VMAF_THREADS)]
+
+    def parse(report: dict) -> Measurement:
+        pooled = report["pooled_metrics"]
+        frames = sorted(report["frames"], key=lambda f: f["frameNum"])
+        names = ("vmaf_v1", "vmaf_neg")
+        return Measurement({n: float(pooled[n]["mean"]) for n in names},
+                           [{n: float(f["metrics"][n]) for n in names} for f in frames])
+    return NativeVmafMetric(spec, "vmaf_real", arguments, parse)
+
+
+def real_metrics(spec: StreamSpec) -> list[MetricComponent]:
+    """PSNR (per plane, per frame), VMAF v1 + NEG (per frame), subsampled MS-SSIM."""
+    return [PsnrMetric(spec), real_vmaf_metric(spec),
+            ms_ssim_metric(spec, REAL_MS_SSIM_SUBSAMPLE)]
 
 
 def default_xpsnr(profile: str) -> bool:
