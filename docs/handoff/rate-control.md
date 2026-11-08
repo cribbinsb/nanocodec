@@ -98,6 +98,34 @@ a spurious −35…−47% VMAF; `cbr.py` now keys scored points on the
 measurement fingerprint. Variance AQ (strength 1) loses on both metrics
 (PSNR +7.0%, VMAF +13.0%) and is rejected.
 
+### After keycad (2026-11-08 afternoon)
+
+- keycad VAL (CBR, full gate, 5 VAL clips, 4 targets): H.264 −1.05% / −1.18%
+  (PSNR/VMAF, confirms), HEVC −1.33% / +0.31% (neutral; kept), AV1
+  +0.94% / −0.02% (neutral). lowlight_bdd_00ce95b0 is the one consistent
+  VAL loser (HEVC VMAF +2.1%, AV1 PSNR +4.6%).
+- Overshoot on static content fixed (a17aad0, `rate.scene_hint_ratio`): a
+  large prediction miss restarted the rate model on every alternating static
+  frame (QP banging between step limits; homes390 +16..+23% over target).
+  A restart now also needs a 1.5x hint change. homes390 600 kbps H.264
+  +11.1% → +1.9%. Staged screen quality-neutral (|BD| ≤ 0.5%).
+- Drift refinement on block QP, trigger = no coded residual
+  (`coded_residual`) and error above its activity class's level: staged
+  proxy-4 WORSE (H.264 PSNR +7.0%, VMAF +8.5%). london_bus's late decline
+  is content, not refinement-fixable drift; quarter-pel refiltering needs a
+  vector-decision fix. Patches: `work/ratecontrol/refinement-patches/`.
+- Noise-faded boosts (`boost_noise_sigma` 3 on key floor + cadence): neutral
+  to worse on six TRAIN lowlight/static clips (H.264 +0.21% / +0.15%, AV1
+  +0.22% / +0.31%; noisiest clip lowlight_pp22_004 +1.0..+1.5%). Rejected;
+  patch `work/ratecontrol/noise-fade.patch`. The lowlight_bdd VAL loss is
+  therefore not explained by noise alone.
+- Block-QP conclusion: both levers (variance AQ, drift refinement) lose on
+  H.264 under CBR, so block QP is not ported to HEVC/AV1. H.264
+  `mb_qp_delta` stays landed, default off, exact.
+- `cbr.py`: streamed points, gate policy, metric-protocol cache key,
+  `--staged`, `--targets`, `--baseline-param`, `--no-cqp`. All runs sized
+  under 30 min.
+
 ### First key and static refinement (screen, vs keycad)
 
 The first key lands on its budget (chirla H.264 81 kbit against 78), so a
