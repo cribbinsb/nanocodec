@@ -180,6 +180,13 @@ rate error (`loan_adjusted_rate_error`). Variance AQ and drift refinement
 were rejected. L3 vs flat CBR on static content is a tie, because flat CBR
 already carries the QP cadence. Details: docs/handoff/rate-control.md.
 
+Fixed QP now uses the same 4-frame QP cadence by default
+(`rate.cadence_fixed_qp` 1): full-length single-key BD (PSNR/VMAF) H.264
+−4.3/−3.9%, HEVC −5.2/−5.7%, AV1 −3.4/−3.7%. **QP-to-rate shift:** a given
+`--qp` now spends 2–12% more bits (base frames are finer), so anything that
+maps a QP to a bitrate (demo presets, QP grids calibrated before this change)
+sees more bits; `rate.cadence_fixed_qp=0` restores the old flat behaviour.
+
 ## Noise-aware AV1 chroma allocation
 
 AV1 now defaults to a −24 chroma qindex offset that fades to zero at analyzed
