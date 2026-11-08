@@ -11,7 +11,7 @@ pub(crate) fn cdef_fns() -> CdefFns {
         block8,
         block4,
         // Until 8-bit kernels exist: the 16-bit kernel on a window.
-        block8_interior,
+        block8_interior: super::simd128_interior::block::<8>,
         block4_interior,
     }
 }
@@ -46,31 +46,6 @@ unsafe fn block4(
 ) {
     // SAFETY: SIMD128 is enabled for this function (dispatch contract).
     unsafe { generic::filter_any_dir::<I16x8, 2, 8>(src, stride, origin, args, dst, dst_stride) }
-}
-
-#[target_feature(enable = "simd128")]
-unsafe fn block8_interior(
-    src: &[u8],
-    stride: usize,
-    origin: usize,
-    args: &CdefArgs,
-    dst: &mut [u8],
-    dst_stride: usize,
-) {
-    let window = interior_window(src, stride, origin, 8);
-    let side = 8 + 2 * CDEF_PADDING;
-    // SAFETY: the ISA is enabled for this function (dispatch contract); the
-    // window holds the block and its margin.
-    unsafe {
-        generic::filter_any_dir::<I16x8, 1, 12>(
-            &window[..side * side],
-            side,
-            CDEF_PADDING * side + CDEF_PADDING,
-            args,
-            dst,
-            dst_stride,
-        );
-    }
 }
 
 #[target_feature(enable = "simd128")]
