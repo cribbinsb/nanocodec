@@ -195,3 +195,20 @@ per-clip quantizers. Six RD streams reuse byte-identical verified baseline gates
 The optimized binary used here predates the allocation-only inline checkpoint
 change; pixel/bitstream behavior is the same, but CPU evidence must identify the
 exact binary separately. No BD-rate or reference-parity claim follows.
+
+### Coupled screening ablation
+
+A single in-domain pan q208 point isolates the screening policy. Disabling
+`early_sse_per_lambda` alone remains byte-identical to baseline. Adding
+`av2.search_lambda_scale=0.135` produces 28,088 payload bytes instead of 29,463
+(−4.67%), at YUV PSNR 25.2454 rather than 25.2749 dB (−0.0295 dB). The complete
+native/AVM/dav2d gate passes, and 421.32 kbps remains below the source-rate cap.
+This confirms the screening motion-rate scale prevented useful finalists at
+coarse quantizers; it does not establish a universally optimal replacement.
+
+The new screening scale is independently tunable over 0.001–4, with its old
+behavior retained as default 1.0. Motion remains disabled by default. Results:
+`~/nanocodec-data/results/av2-adaptive-rd-lambda0135-20261108/quality.json`.
+The low-level `encode_inter_motion` helper explicitly retains fixed CDFs, like
+`encode_inter`, so native motion diagnostics compare the same entropy policy;
+shared backend and stateful stream defaults use adaptive CDFs.

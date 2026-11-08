@@ -28,7 +28,7 @@ and ten bits despite “10” in its C enum name.
 | Screen content | Video forces screen tools off. **Single pictures infer selectable screen tools**, so a frame must still signal `allow_screen_content_tools=0`; intra-block-copy permission is separately signalled in frame syntax. |
 | Transforms | FSC, intra identity extension, secondary intra/inter transforms, inter DDT, cross-component transforms, TCQ and parity hiding off. Reduced transform partitions on; chroma DCT restriction on. This does not remove required transform selection syntax. |
 | Quantization | Equal AC/DC steps; zero base UV AC delta (coded as 23 relative to −23); no per-frame delta-Q component flags and no separate U/V deltas. |
-| Entropy | Video disables sequence average-CDF; **single pictures infer average-CDF enabled with type 1**. Per-frame adaptation defaults off; an explicit runtime option enables trained tile-local updates. AV2's native baseline entropy coder is implemented; its CDF tables are not AV1 aliases. |
+| Entropy | Video disables sequence average-CDF; **single pictures infer average-CDF enabled with type 1**. Frame flags support fixed or trained tile-local updates; the shared encoder and stateful stream now default to trained adaptation. AV2's native baseline entropy coder is implemented; its CDF tables are not AV1 aliases. |
 | Filters | CDEF, GDF, restoration and CCSO off. Video disables CDEF-on-skipped-transform; single pictures infer adaptive. Deblocking parameter width is two bits. Actual deblocking permission remains a frame-level choice. |
 | Other | No sequence tile config, segmentation data, film grain or sequence extension. One tile is selected by frame syntax. |
 
@@ -45,7 +45,7 @@ byte-aligned header prefix for one `OBU_CLOSED_LOOP_KEY` (type 4) tile group:
 - First tile group, no multi-frame header, explicit sequence ID.
 - Immediate output in video, no frame-size override; dimensions equal sequence
   maximum. Closed-loop keys infer refresh of every slot for the single layer.
-- Screen tools and intra block copy off; CDF adaptation defaults off and can be enabled per frame.
+- Screen tools and intra block copy off; primitive fixed-model vectors disable adaptation, while shared encoding enables it by default.
 - Uniform one-tile layout, at most 4096 pixels wide and 2304 64×64 superblocks
   in area, conservatively satisfying minimum tile limits at every level.
 - Eight-bit qindex; no segmentation, quantizer matrices or delta-Q.
@@ -200,10 +200,11 @@ Next milestones:
 4. Benchmark broad real clips against pinned AVM, reporting speed/quality without
    treating this restricted starting point as performance parity.
 
-## Optional tile-local CDF adaptation
+## Tile-local CDF adaptation (shared default)
 
-`av2.cdf_adaptation=1` enables final-AVM trained updates independently of motion
-search. Headers signal the policy per frame; each tile starts fresh models at the
+`av2.cdf_adaptation=1` selects final-AVM trained updates independently of motion
+search and is the shared encoder default. Set it to zero for fixed-CDF comparisons;
+low-level fixed-picture helpers retain their explicit fixed-model behavior. Headers signal the policy per frame; each tile starts fresh models at the
 frame quantizer category. Cross-frame CDF inheritance remains disabled. Every
 reachable partition, intra/inter mode, transform, MV and coefficient model has
 explicit identity; equal initial probabilities do not alias unrelated models.
@@ -227,3 +228,10 @@ floor of 945.69 kbps at qindex 255, above all three source-rate caps. Consequent
 fixed-CDF q96/160 real-clip results are explicitly out-of-domain diagnostics.
 Adaptive in-domain quantizer bracketing and quality evaluation are separate from
 that invalid-rate screening; see `av2-motion-rd.md` for the recorded limitations.
+
+The default promotion is supported by bounded instruction counts at q208:
+adaptation adds 2.38% P-picture instructions on static and 3.52% on pan while
+preserving pixels exactly. These are deterministic callgrind instruction counts,
+not wall-clock speed claims. Motion remains off by default: its initial in-domain
+screening settings produced identical streams with additional CPU cost. See the
+coupled screening ablation in `av2-motion-rd.md` for the next tunable improvement.

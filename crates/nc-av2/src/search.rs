@@ -5,6 +5,7 @@ use nc_dsp::{BlockSize, Dsp};
 
 nc_encoder::param_group! {
     pub(crate) struct SearchParams ("av2") {
+        search_lambda_scale: 1.0, [0.001,4.0], "normalized-step squared multiplier for motion candidate screening",
         early_sse_per_lambda: 0.125, [0.0,8.0], "per-pixel SSE threshold relative to motion lambda",
         diamond_passes: 2.0, [0.0,8.0], "integer diamond refinements after zero and spatial candidates",
         cdf_adaptation: 1.0, [0.0,1.0], "enable tile-local trained CDF updates",
@@ -17,6 +18,7 @@ nc_encoder::param_group! {
 pub(crate) struct Search {
     dsp: Dsp,
     lambda: i64,
+    base_lambda: i64,
     early_sse: u32,
     passes: usize,
     subpel_steps: usize,
@@ -28,6 +30,7 @@ impl Search {
         let mut result = Self {
             dsp: Dsp::new(),
             lambda,
+            base_lambda: lambda,
             early_sse: 0,
             passes: 0,
             subpel_steps: 0,
@@ -36,6 +39,8 @@ impl Search {
         result
     }
     pub(crate) fn set_params(&mut self, params: SearchParams) {
+        self.lambda =
+            (self.base_lambda as f64 * f64::from(params.search_lambda_scale)).max(1.0) as i64;
         self.early_sse =
             (self.lambda as f64 * 64.0 * f64::from(params.early_sse_per_lambda)) as u32;
         self.passes = params.diamond_passes.round() as usize;

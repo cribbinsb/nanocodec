@@ -408,7 +408,10 @@ pub fn encode_inter_motion(
         reference,
         qindex,
         order_hint,
-        SearchParams::default(),
+        SearchParams {
+            cdf_adaptation: 0.0,
+            ..Default::default()
+        },
     )
 }
 pub(crate) fn encode_inter_with_params(
