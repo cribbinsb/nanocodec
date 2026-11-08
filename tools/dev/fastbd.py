@@ -6,7 +6,8 @@ gate, including a bit-exact comparison with that reconstruction.
 Both PSNR-YUV and VMAF-NEG come from the same encodes (one run, two tables).
 Cost knobs (environment): FASTBD_FRAMES caps frames per clip (default: whole
 clip; 150 keeps P frames dominant at 10 s IP), FASTBD_WORKERS (default 6),
-FASTBD_VMAF_SUBSAMPLE scores every Nth frame for VMAF (default 3).
+FASTBD_VMAF_SUBSAMPLE scores every Nth frame for VMAF (default 3), FASTBD_QPS
+overrides the quantiser grid.
 FASTBD_JSON saves the measured points for later comparison. ANCHOR may be
 that JSON file to compare two builds over matching clip lengths instead
 of comparing shortened encodes against full-clip database anchors.
@@ -40,7 +41,10 @@ QUANTIZERS = {"h264": [22, 26, 30, 34, 38, 42, 46, 50], "hevc": [22, 26, 30, 34,
               "av1": [40, 65, 90, 115, 140, 165, 190, 215, 240, 255]}
 clips = {c["name"]: c for c in json.load(open("/home/mark/nanocodec-data/clips/quick.json"))["clips"]}
 names = ["static_chirla_s000c3", "crowd_mot17_09", "pan_jaad_0117", "bodycam_airport", "lowlight_pp22_004"]
-qps = QUANTIZERS[codec]
+# FASTBD_QPS="40,42,..." overrides the grid, e.g. to keep four legal points
+# under a low source bitrate cap.
+qps = ([int(q) for q in os.environ["FASTBD_QPS"].split(",")] if os.environ.get("FASTBD_QPS")
+       else QUANTIZERS[codec])
 FRAMES = int(os.environ.get("FASTBD_FRAMES", "0"))
 WORKERS = int(os.environ.get("FASTBD_WORKERS", "6"))
 VMAF_SUBSAMPLE = int(os.environ.get("FASTBD_VMAF_SUBSAMPLE", "3"))
