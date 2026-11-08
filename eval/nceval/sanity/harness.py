@@ -29,6 +29,8 @@ MIN_LEGAL_POINTS = 3
 # rate-quality information.
 VMAF_SATURATED = 98.0
 MIN_PSNR_SPAN_DB = 0.5
+# Our encoder families in nceval.cbr results (the rest are anchors).
+OUR_ENCODER_PREFIX = "nanocodec"
 # CBR rate misses beyond this multiple of the limit are CRITICAL.
 CRITICAL_CBR_MULTIPLE = 3.0
 # An intra period / frame count no adapter would choose by itself, to see that
@@ -117,6 +119,18 @@ class CbrPoint:
         return self.kbps / self.target_kbps - 1.0
 
     @property
+    def ours(self) -> bool:
+        return self.family.startswith(OUR_ENCODER_PREFIX)
+
+    @property
+    def error_magnitude(self) -> float:
+        """How far the point is off target. For our encoder the target is a
+        ceiling (docs/PROCEDURES.md, "Measure compression"): deliberate
+        underspend where bits stop buying quality is not an error, only
+        overshoot is. Anchors are judged on both sides."""
+        return max(0.0, self.miss) if self.ours else abs(self.miss)
+
+    @property
     def miss(self) -> float:
         """The loan-adjusted error where known (a planned key burst being
         repaid is not an overshoot), else the raw one (anchors)."""
@@ -168,7 +182,7 @@ def check_cbr(root: Path, limit: float) -> list[Flag]:
                      "no CBR results found, so CBR rate accuracy is unchecked")]
     flags = []
     for point in latest_cbr_points(root):
-        if abs(point.miss) <= limit:
+        if point.error_magnitude <= limit:
             continue
         floor = max_qp_floor(point)
         below_floor = floor is not None and floor[1] > point.target_kbps * (1 + limit)
@@ -179,7 +193,7 @@ def check_cbr(root: Path, limit: float) -> list[Flag]:
             cause = (f"target below the codec's floor: fixed QP {floor[0]} already gives "
                      f"{floor[1]:.0f} kbps; the benchmark should not use this target")
         else:
-            severity = (Severity.CRITICAL if abs(point.miss) > CRITICAL_CBR_MULTIPLE * limit
+            severity = (Severity.CRITICAL if point.error_magnitude > CRITICAL_CBR_MULTIPLE * limit
                         else Severity.HIGH)
             cause = ("rate controller misses a reachable target (misconfigured min/max QP "
                      "or rate model)" if floor else

@@ -325,3 +325,11 @@ def test_stress_case_flags_and_lost_frame():
         assert ("--temporal-layers" in flags) == structure.startswith("layers")
         assert ("--rate-change" in flags) == (features_for(Codec.AV1, seed).rate == "cbr-step")
         assert ("--intra-refresh" in flags) == structure.startswith("refresh")
+
+
+def test_cbr_targets_are_ceilings_for_our_encoder(tmp_path):
+    _cbr(tmp_path / "f150" / "clip" / "nanocodec-av1", "cbr400-a.json", "nanocodec-av1", 400, 70)
+    _cbr(tmp_path / "f150" / "clip" / "svtav1-m12", "cbr400-a.json", "svtav1-m12", 400, 200)
+    _cbr(tmp_path / "f150" / "clip" / "nanocodec-h264", "cbr400-a.json", "nanocodec-h264", 400, 480)
+    subjects = {f.subject for f in check_cbr(tmp_path, 0.15)}
+    assert subjects == {"CBR svtav1-m12/clip target 400 kbps", "CBR nanocodec-h264/clip target 400 kbps"}
