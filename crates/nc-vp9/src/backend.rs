@@ -121,6 +121,11 @@ struct Scratch {
     coefficients: Vec<i32>,
     /// The current inter block's prediction, all planes packed.
     prediction: Vec<u8>,
+    /// The best transform-size trial so far: its reconstruction (packed
+    /// like `prediction`), levels and transform blocks.
+    best_recon: Vec<u8>,
+    best_levels: Vec<i32>,
+    best_coded: Vec<CodedTx>,
 }
 
 /// VP9 encoder backend.
@@ -241,6 +246,9 @@ impl CodecBackend for Vp9Backend {
                 residual: vec![0; MAX_TX_AREA],
                 coefficients: vec![0; MAX_TX_AREA],
                 prediction: vec![0; MAX_BLOCK_SAMPLES],
+                best_recon: vec![0; MAX_BLOCK_SAMPLES],
+                best_levels: vec![0; MAX_TX_BLOCKS * 16],
+                best_coded: Vec::with_capacity(MAX_TX_BLOCKS),
             },
             random: None,
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
@@ -830,17 +838,27 @@ impl Vp9Backend {
     /// Keep the block's inter prediction (all planes) for
     /// [`Vp9Backend::drop_unprofitable_residual`].
     fn save_prediction(&mut self, block: &Block, recon: &Picture) {
-        let mut offset = 0;
-        for plane in PlaneIndex::ALL {
-            let ss = usize::from(plane != PlaneIndex::Y);
-            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-            let view = recon.plane(plane).view();
-            for dy in 0..n {
-                self.scratch.prediction[offset..offset + n]
-                    .copy_from_slice(&view.row(y + dy)[x..x + n]);
-                offset += n;
-            }
-        }
+        copy_block_out(block, recon, &mut self.scratch.prediction);
+    }
+
+    /// Keep the coded state of the current transform-size trial (its
+    /// reconstruction, levels and transform blocks) as the best so far.
+    fn save_best_trial(&mut self, block: &Block, recon: &Picture) {
+        let scratch = &mut self.scratch;
+        copy_block_out(block, recon, &mut scratch.best_recon);
+        let used = block.size() * block.size() * 3 / 2;
+        scratch.best_levels[..used].copy_from_slice(&scratch.levels[..used]);
+        scratch.best_coded.clone_from(&scratch.coded);
+    }
+
+    /// Return to the trial kept by [`Self::save_best_trial`] without coding
+    /// it again.
+    fn restore_best_trial(&mut self, block: &Block, recon: &mut Picture) {
+        let scratch = &mut self.scratch;
+        copy_block_in(block, &scratch.best_recon, recon);
+        let used = block.size() * block.size() * 3 / 2;
+        scratch.levels[..used].copy_from_slice(&scratch.best_levels[..used]);
+        scratch.coded.clone_from(&scratch.best_coded);
     }
 
     /// Residual RD for an inter block: when the prediction alone costs no
@@ -948,17 +966,7 @@ impl Vp9Backend {
 
     /// Put the saved inter prediction back into `recon`.
     fn restore_prediction(&self, block: &Block, recon: &mut Picture) {
-        let mut offset = 0;
-        for plane in PlaneIndex::ALL {
-            let ss = usize::from(plane != PlaneIndex::Y);
-            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-            let mut view = recon.plane_mut(plane).view_mut();
-            for dy in 0..n {
-                view.row_mut(y + dy)[x..x + n]
-                    .copy_from_slice(&self.scratch.prediction[offset..offset + n]);
-                offset += n;
-            }
-        }
+        copy_block_in(block, &self.scratch.prediction, recon);
     }
 
     /// The transform size of an inter block: from the largest down by up to
@@ -990,6 +998,9 @@ impl Vp9Backend {
         let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
         for log2 in (smallest..max.log2()).rev() {
             let candidate = TxSize::from_log2(log2);
+            if last == best {
+                self.save_best_trial(block, recon);
+            }
             self.restore_prediction(block, recon);
             self.code_residuals(block, candidate, None, false, source, recon);
             last = candidate;
@@ -1000,8 +1011,7 @@ impl Vp9Backend {
             (best, best_cost) = (candidate, candidate_cost);
         }
         if last != best {
-            self.restore_prediction(block, recon);
-            self.code_residuals(block, best, None, false, source, recon);
+            self.restore_best_trial(block, recon);
         }
         best
     }
@@ -1032,6 +1042,9 @@ impl Vp9Backend {
         let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
         for log2 in (smallest..max.log2()).rev() {
             let candidate = TxSize::from_log2(log2);
+            if last == best {
+                self.save_best_trial(block, recon);
+            }
             self.code_residuals(block, candidate, Some(modes), false, source, recon);
             last = candidate;
             let candidate_cost = cost(self, recon);
@@ -1041,7 +1054,7 @@ impl Vp9Backend {
             (best, best_cost) = (candidate, candidate_cost);
         }
         if last != best {
-            self.code_residuals(block, best, Some(modes), false, source, recon);
+            self.restore_best_trial(block, recon);
         }
         best
     }
@@ -1266,5 +1279,34 @@ fn to_engine_mv(mv: Mv) -> EngineMv {
     EngineMv {
         x: (mv.col / MV_PER_ENGINE_MV) as i16,
         y: (mv.row / MV_PER_ENGINE_MV) as i16,
+    }
+}
+
+/// Copy the block's samples of every plane out of `picture`, packed plane
+/// after plane.
+fn copy_block_out(block: &Block, picture: &Picture, packed: &mut [u8]) {
+    let mut offset = 0;
+    for plane in PlaneIndex::ALL {
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+        let view = picture.plane(plane).view();
+        for dy in 0..n {
+            packed[offset..offset + n].copy_from_slice(&view.row(y + dy)[x..x + n]);
+            offset += n;
+        }
+    }
+}
+
+/// Write samples packed by [`copy_block_out`] back into `picture`.
+fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture) {
+    let mut offset = 0;
+    for plane in PlaneIndex::ALL {
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+        let mut view = picture.plane_mut(plane).view_mut();
+        for dy in 0..n {
+            view.row_mut(y + dy)[x..x + n].copy_from_slice(&packed[offset..offset + n]);
+            offset += n;
+        }
     }
 }
