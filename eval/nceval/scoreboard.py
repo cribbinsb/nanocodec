@@ -101,14 +101,19 @@ def preset_key(codec: str, preset: str) -> str:
     return preset.removeprefix(f"{codec}-") if preset != codec else "default"
 
 
-def latest_jetson(paths: Paths) -> dict[tuple[str, str], dict]:
-    """Per (codec, preset): the latest batch of per-clip Jetson ratios, summarised.
+def anchor_key(anchor: str) -> str:
+    """'svtav1-m12-rtc' -> 'svtav1-m12': the timing log names anchors freely."""
+    return anchor.removesuffix("-rtc")
+
+
+def latest_jetson(paths: Paths) -> dict[tuple[str, str, str], dict]:
+    """Per (codec, preset, anchor): the latest batch of per-clip Jetson ratios, summarised.
 
     The log is append-only; the latest batch is every record sharing the last
     record's binary hash (or date, if it has none). Its ratio is the geometric
     mean over that batch's clips.
     """
-    records: dict[tuple[str, str], list[dict]] = {}
+    records: dict[tuple[str, str, str], list[dict]] = {}
     try:
         lines = jetson_file(paths).read_text().splitlines()
     except FileNotFoundError:
@@ -116,7 +121,8 @@ def latest_jetson(paths: Paths) -> dict[tuple[str, str], dict]:
     for line in lines:
         try:
             record = json.loads(line)
-            key = (record["codec"], preset_key(record["codec"], record["preset"]))
+            key = (record["codec"], preset_key(record["codec"], record["preset"]),
+                   anchor_key(record.get("anchor", "")))
             float(record["ratio"])
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
@@ -371,14 +377,21 @@ def _cost_clips(paths: Paths) -> list:
     return [by_name[name] for name in tune.COST_CLIPS]
 
 
-def render_context(context: dict, anchor_costs: dict) -> str:
+def render_context(context: dict, anchor_costs: dict, jetson: dict | None = None) -> str:
     pct = lambda v: "n/a" if v is None else f"{v:+.1f}%"
-    lines = ["", "### Context: vs x264 / x265 (PSNR / VMAF BD, VAL-150; not the bars)", "",
+    jetson = jetson or {}
+
+    def timing(row: Row, anchor: str) -> str:
+        record = jetson.get((row.codec.value, row.preset.lower(), anchor))
+        return f"; Jetson {record['ratio']:.2f}x" if record else ""
+    lines = ["", "### Context: vs x264 / x265 (PSNR / VMAF BD, VAL-150, and our/their Jetson "
+             "CPU time where measured; not the bars)", "",
              "| Codec | Preset | " + " | ".join(CONTEXT_ANCHORS) + " |",
              "|" + "---|" * (2 + len(CONTEXT_ANCHORS))]
     for row, cells in context.items():
         lines.append(f"| {row.codec.value} | {row.preset} | " + " | ".join(
-            f"{pct(cells[a]['PSNR'])} / {pct(cells[a]['VMAF'])}" for a in CONTEXT_ANCHORS) + " |")
+            f"{pct(cells[a]['PSNR'])} / {pct(cells[a]['VMAF'])}{timing(row, a)}"
+            for a in CONTEXT_ANCHORS) + " |")
     lines += ["", "| Anchor | P / key instr. (M) |", "|---|---|"]
     lines += [f"| {name} | {cost.p:.1f} / {cost.key:.1f} |" for name, cost in anchor_costs.items()]
     return "\n".join(lines)
@@ -409,7 +422,7 @@ def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: st
         per_class = [f"{pct(psnr.by_class.get(c) if psnr else None)} / "
                      f"{pct(vmaf.by_class.get(c) if vmaf else None)}" for c in classes]
         cost = costs.get(row)
-        record = jetson.get((row.codec.value, row.preset.lower()))
+        record = jetson.get((row.codec.value, row.preset.lower(), anchor_key(row.anchor)))
         lines.append(
             f"| {row.codec.value} | {row.preset} | {row.anchor} | "
             f"{pct(psnr.overall if psnr else None)} | {pct(vmaf.overall if vmaf else None)} | "
@@ -458,12 +471,13 @@ def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
              if row.encoder not in (pending or {})}
     classes = sorted({c.content_class for c in clips.clips})
     when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    page = render(tables, costs, latest_jetson(paths), classes, when, pending)
+    jetson = latest_jetson(paths)
+    page = render(tables, costs, jetson, classes, when, pending)
     anchors = list(dict.fromkeys([r.anchor for r in ROWS if r.anchor not in
                                   {x.encoder for x in ROWS}] + list(CONTEXT_ANCHORS)))
     anchor_costs = {name: anchor_instruction_cost(name, paths) for name in anchors} \
         if measure_rows else {}
-    page += "\n" + render_context(context_tables(db, clips), anchor_costs)
+    page += "\n" + render_context(context_tables(db, clips), anchor_costs, jetson)
     out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page + "\n")

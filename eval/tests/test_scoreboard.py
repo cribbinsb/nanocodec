@@ -28,9 +28,9 @@ def test_latest_jetson_batch_per_codec_and_preset(tmp_path):
         "not json",
         record("h264", "default", 0.9, "x")]))
     latest = scoreboard.latest_jetson(p)
-    assert latest[("hevc", "fast")]["ratio"] == 2.0  # geometric mean of the new batch only
-    assert latest[("hevc", "fast")]["clips"] == 2
-    assert latest[("h264", "default")]["ratio"] == 0.9
+    assert latest[("hevc", "fast", "svtav1-m12")]["ratio"] == 2.0  # the new batch only
+    assert latest[("hevc", "fast", "svtav1-m12")]["clips"] == 2
+    assert latest[("h264", "default", "svtav1-m12")]["ratio"] == 0.9
 
 
 def test_instruction_counts_are_cached_by_binary_and_params(tmp_path):
@@ -57,7 +57,7 @@ def test_page_and_status_section(tmp_path):
              "clips": {"a": {"PSNR": -3.0, "VMAF": -2.0}, "b": {"PSNR": 2.0, "VMAF": 4.0}}}
     tables = {scoreboard.ROWS[0]: entry}
     costs = {scoreboard.ROWS[0]: scoreboard.Cost(tune.InstructionCost(10.0, 50.0), True)}
-    jetson = {("h264", "default"): {"ratio": 1.1, "clips": 4, "date": "2026-11-08"}}
+    jetson = {("h264", "default", "openh264-baseline"): {"ratio": 1.1, "clips": 4, "date": "2026-11-08"}}
     page = scoreboard.render(tables, costs, jetson, ["crowd", "static"], "2026-11-08 18:00")
     pending = scoreboard.render({scoreboard.ROWS[-1]: entry}, {}, {}, ["crowd", "static"], "x",
                                 {scoreboard.ROWS[-1].encoder: "being rebuilt"})
@@ -102,6 +102,8 @@ def test_unchanged_canonical_probe_rekeys_curves_instead_of_encoding(tmp_path):
 
 def test_context_table_and_anchor_costs_render():
     context = {scoreboard.ROWS[0]: {a: {"PSNR": -5.0, "VMAF": 2.5} for a in scoreboard.CONTEXT_ANCHORS}}
-    text = scoreboard.render_context(context, {"x264-veryfast": tune.InstructionCost(30.0, 90.0)})
-    assert "| h264 | Default | -5.0% / +2.5% | -5.0% / +2.5% |" in text
+    jetson = {("h264", "default", "x264-ultrafast"): {"ratio": 1.4}}
+    text = scoreboard.render_context(context, {"x264-veryfast": tune.InstructionCost(30.0, 90.0)},
+                                     jetson)
+    assert "| h264 | Default | -5.0% / +2.5%; Jetson 1.40x | -5.0% / +2.5% |" in text
     assert "| x264-veryfast | 30.0 / 90.0 |" in text
