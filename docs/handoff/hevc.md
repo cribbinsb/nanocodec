@@ -3,6 +3,29 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## HEVC speed agent (2026-11-08, worktree `hevc-speed`)
+
+Goal: HEVC Fast ≤1.0× SVT M12 RTC CPU (native15: geomean 1.117×, worst
+`lowlight_city_night` 1.36×). Work dir `~/nanocodec-data/work/hevc-speed`
+(`exact.sh` checks stream/recon hashes against the certified native15 points
+plus own decode).
+
+**Host callgrind profile** (hevc-fast, 150f, M instructions/frame incl. key
+frame; SVT M12 RTC at the native15 QPs): city Q42 ours 54.1 vs SVT 28.3,
+crowd09 Q47 62.6 vs 41.9. Within each encoder the city/crowd instruction ratio
+matches the native time ratio (SVT 0.68/0.68, ours 0.86/0.88), so instructions
+are a usable proxy. City breakdown: code_residual 17.1 (8.1k TU-plane calls per
+frame; 80% of P area ends skip, ~7.5% coded), choose_inter_mode 9.0 (Measurer
+5.4), prediction 3.6, planner 2.6, filters 8.3 (deblock 3.9, SAO decide 3.3,
+apply 1.1; SVT runs no deblocking, CDEF 3.6), analysis 6.6 (SVT ME+PA 3.1),
+entropy 2.8 (SVT 2.3).
+
+**Exact savings landed:** per-cell deblocking strengths with a table tC and a
+whole-direction skip; inlined `Plane::view`; bounded shave zeroing; fixed-width
+zero-TU copies on all targets. City 8.109G → 7.632G (−5.9%), crowd 9.391G →
+8.950G (−4.7%) host instructions; streams/recons identical (`4584eff`). Part of
+the x86 gain (zero-TU copies) was already present on AArch64.
+
 ## Current speed work (2026-11-08)
 
 Accepted Fast now has a five-class native CPU/SVT geometric mean of 1.15273,

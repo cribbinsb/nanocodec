@@ -5,6 +5,10 @@ checkpoints are preserved. Start with [next-agent handover](handoff/next-agent.m
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 
+**2026-11-08 (HEVC speed):** exact HEVC savings (deblocking strengths,
+residual bookkeeping) cut host instructions 5.9% on low-light city / 4.7% on
+crowd with identical streams; profile vs SVT and next levers in the HEVC handoff.
+
 **2026-11-08:** AV1 Fast adds the modeled strong-luma CDEF cap (scale 3): TRAIN
 −0.71%/−0.45% PSNR/V1 vs previous Fast; follow-up VAL +0.17%/−1.00%; vs SVT
 VAL +12.85%/−1.68% (was +12.60%/−0.69%). OTW390 PSNR +7.5% disclosed. See the
