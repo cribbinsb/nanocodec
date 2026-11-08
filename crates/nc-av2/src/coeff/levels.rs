@@ -122,12 +122,14 @@ pub(super) fn end_of_block(coefficients: &[i32], tx: TxSize) -> usize {
         TxSize::Tx16 => &INVERSE_SCAN16,
         TxSize::Tx32 | TxSize::Tx64 => &INVERSE_SCAN32,
     };
-    coefficients
+    // 16-bit lanes (scan positions are below 1024) keep the loop vectorized.
+    let end = coefficients
         .iter()
         .zip(inverse)
-        .map(|(&c, &index)| if c == 0 { 0 } else { usize::from(index) + 1 })
-        .max()
-        .unwrap_or(0)
+        .fold(0u16, |end, (&c, &index)| {
+            end.max(if c == 0 { 0 } else { index + 1 })
+        });
+    usize::from(end)
 }
 
 /// Scan order of a transform's coded region.

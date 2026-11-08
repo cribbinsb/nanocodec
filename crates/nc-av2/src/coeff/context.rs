@@ -138,10 +138,12 @@ fn luma_skip(above: &[u8], left: &[u8]) -> u8 {
 /// its level sum capped at seven, plus the sign of its DC coefficient.
 #[must_use]
 pub fn entropy_context(coefficients: &[i32]) -> u8 {
-    let sum = coefficients
-        .iter()
-        .fold(0u32, |sum, c| sum.saturating_add(c.unsigned_abs()));
-    let level = sum.min(u32::from(LEVEL_MASK)) as u8;
+    // Clipping each magnitude first gives the same capped sum (any term at
+    // the cap already caps it) without saturating adds, so the loop
+    // vectorizes and cannot overflow.
+    let cap = u32::from(LEVEL_MASK);
+    let sum: u32 = coefficients.iter().map(|c| c.unsigned_abs().min(cap)).sum();
+    let level = sum.min(cap) as u8;
     let sign = match coefficients.first().map_or(0, |dc| dc.signum()) {
         -1 => DC_NEGATIVE,
         1 => DC_POSITIVE,

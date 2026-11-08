@@ -69,8 +69,10 @@ pub fn write(
 ) -> Result<()> {
     validate(tx, ctx, qindex, coefficients.len())?;
     // A maximum, not `any`: the loop has no early exit and vectorizes.
-    let largest = coefficients.iter().map(|c| c.unsigned_abs()).max();
-    if largest.is_some_and(|magnitude| magnitude > MAX_LEVEL) {
+    let largest = coefficients
+        .iter()
+        .fold(0, |largest, c| c.unsigned_abs().max(largest));
+    if largest > MAX_LEVEL {
         return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
     }
     let eob = levels::end_of_block(coefficients, tx);

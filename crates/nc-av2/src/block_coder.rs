@@ -134,7 +134,10 @@ impl Coded {
     }
 
     fn is_zero(&self) -> bool {
-        self.levels.iter().flatten().all(|&c| c == 0)
+        // OR folds rather than `all`: no early exit, so they vectorize.
+        self.levels
+            .iter()
+            .all(|levels| levels.iter().fold(0, |bits, &c| bits | c) == 0)
     }
 
     fn tx_levels(&self, layout: Layout, plane: usize, index: usize) -> &[i32] {
@@ -195,7 +198,7 @@ impl Quantizer {
             (self.qindex, self.rounding_q7),
             levels,
         )?;
-        if levels.iter().all(|&c| c == 0) {
+        if levels.iter().fold(0, |bits, &c| bits | c) == 0 {
             reconstructed.copy_from_slice(predicted);
             return Ok(());
         }
@@ -729,7 +732,8 @@ impl BlockCoder {
                 coeff::write(&mut self.writer, levels, tx, context, self.qindex)?;
                 self.state.update_coeff_context(plane, position, tx, levels);
                 if plane == 1 {
-                    u_coded = levels.iter().any(|&c| c != 0);
+                    // An OR over the block, not `any`: no early exit, so it vectorizes.
+                    u_coded = levels.iter().fold(0, |bits, &c| bits | c) != 0;
                 }
             }
         }
