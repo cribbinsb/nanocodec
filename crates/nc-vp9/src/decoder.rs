@@ -79,7 +79,10 @@ impl Decoder {
             )
         };
         let default_context = FrameContext::default();
-        let context = if header.key {
+        // Key and error-resilient frames start from the default
+        // probabilities (`vp9_setup_past_independence`).
+        let past_independent = header.key || header.error_resilient;
+        let context = if past_independent {
             &default_context
         } else {
             &self.context
@@ -92,7 +95,7 @@ impl Decoder {
         let previous = self
             .previous
             .as_ref()
-            .filter(|(_, key)| !header.key && !key)
+            .filter(|(_, key)| !past_independent && !key)
             .map(|(grid, _)| grid);
         let after_key = !header.key && self.previous.as_ref().is_some_and(|(_, key)| *key);
         // `vp9_setup_past_independence` clears the last segment map.
@@ -100,7 +103,7 @@ impl Decoder {
             header.width.div_ceil(MI_SIZE),
             header.height.div_ceil(MI_SIZE),
         );
-        let segment_map = if header.key {
+        let segment_map = if past_independent {
             &cleared
         } else {
             &self.segment_map
@@ -130,13 +133,19 @@ impl Decoder {
                 .active_filter_levels(header.filter_level),
         );
         self.segment_features = header.segmentation.features;
-        if header.key {
+        if past_independent {
             self.segment_map = cleared;
         }
         if header.segmentation.enabled {
             self.segment_map.update(&grid);
         }
-        self.context = context.adapted(&counts, !header.key, after_key, !header.lossless());
+        // Error-resilient frames do not adapt (`refresh_frame_context` 0)
+        // and leave every context at the default.
+        self.context = if header.error_resilient {
+            FrameContext::default()
+        } else {
+            context.adapted(&counts, !header.key, after_key, !header.lossless())
+        };
         self.previous = Some((grid, header.key));
         let visible = (header.width, header.height);
         for (slot, entry) in self.slots.iter_mut().enumerate() {
@@ -321,8 +330,8 @@ impl<'a> FrameDecoder<'a> {
     /// The block's interpolation filter: coded when the frame is
     /// switchable (`read_switchable_interp_filter`), else the frame's.
     fn read_filter(&mut self, row: usize, col: usize) -> Result<nc_dsp::Vp9Filter> {
-        if !self.header.switchable {
-            return Ok(self.header.interp_filter);
+        if let Some(filter) = self.header.interp_filter {
+            return Ok(filter);
         }
         let ctx = contexts::switchable_interp(&self.grid, row, col);
         let symbol = tree::read(
@@ -364,7 +373,7 @@ impl<'a> FrameDecoder<'a> {
             tx_size: tx,
             segment_id,
             segment_predicted,
-            filter: self.header.interp_filter,
+            filter: nc_dsp::Vp9Filter::Regular,
         };
         let is_inter = !self.header.key && {
             let ctx = contexts::intra_inter(&self.grid, row, col);

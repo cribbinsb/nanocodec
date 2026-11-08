@@ -278,13 +278,13 @@ impl CodecBackend for Vp9Backend {
             quantizer_mode: QuantizerMode::Fixed,
             header: FrameHeader {
                 key: true,
+                error_resilient: false,
                 width: config.width,
                 height: config.height,
                 reference_slot: 0,
                 refresh: ALL_SLOTS,
                 filter_level: 0,
-                interp_filter: nc_dsp::Vp9Filter::Regular,
-                switchable: false,
+                interp_filter: Some(nc_dsp::Vp9Filter::Regular),
                 allow_hp: false,
                 base_q_idx: qindex,
                 segmentation: Segmentation::disabled(SegmentFeatures::default()),
@@ -323,6 +323,16 @@ impl CodecBackend for Vp9Backend {
 
     fn min_block_log2(&self) -> u8 {
         MIN_BLOCK_LOG2
+    }
+
+    /// Temporal layers and LTR recovery reference frames other than the
+    /// previous one; those frames are error resilient (`begin_frame`).
+    fn supports_temporal_layers(&self) -> bool {
+        true
+    }
+
+    fn supports_long_term_reference(&self) -> bool {
+        true
     }
 
     fn supports_inter(&self) -> bool {
@@ -548,13 +558,21 @@ impl CodecBackend for Vp9Backend {
                 .copied(),
         };
         // Segment features in the decoder before this frame.
-        let segment_state = if key {
+        // Frames that must decode without what came just before them (a
+        // reference further back: LTR recovery; droppable temporal layers)
+        // are error resilient: default probabilities, no previous-frame
+        // vectors, no adaptation.
+        let error_resilient = !key
+            && (plan.references.position.layers > 1 || plan.references.reference.distance != 1);
+        let past_independent = key || error_resilient;
+        let segment_state = if past_independent {
             SegmentFeatures::default()
         } else {
             self.header.segmentation.features
         };
         self.header = FrameHeader {
             key,
+            error_resilient,
             width: self.width,
             height: self.height,
             reference_slot: plan.references.reference.slot as u8,
@@ -563,8 +581,7 @@ impl CodecBackend for Vp9Backend {
             } else {
                 plan.references.refresh.0
             },
-            interp_filter: frame_filter.unwrap_or(nc_dsp::Vp9Filter::Regular),
-            switchable: frame_filter.is_none(),
+            interp_filter: frame_filter,
             allow_hp: !key
                 && match &mut self.random {
                     Some(random) => random.allow_hp(),
@@ -587,13 +604,13 @@ impl CodecBackend for Vp9Backend {
         self.contexts.reset_frame();
         self.writer = TileRecorder::default();
         self.refs = None;
-        if key {
-            // Key frames reset every context (`vp9_setup_past_independence`).
+        if past_independent {
+            // `vp9_setup_past_independence` resets every context.
             self.context = FrameContext::default();
         }
         self.mode_costs = ModeCosts::new(&self.context);
         self.header.segmentation = self.plan_segmentation(segment_state);
-        if key {
+        if past_independent {
             self.segment_map = SegmentMap::cleared(self.grid.cols, self.grid.rows);
         }
         self.segment_stats = SegmentStats::default();
@@ -757,10 +774,13 @@ impl CodecBackend for Vp9Backend {
         };
         let compressed = self.header.write_compressed(&self.context.coef, &updates);
         let tile = std::mem::take(&mut self.writer).finish(&recorder::slot_probs(&updates.coef));
-        // Backward adaptation starts from the context before the updates.
-        self.context =
-            self.context
-                .adapted(&self.counts, !key, !key && self.last_key, !self.lossless);
+        // Backward adaptation starts from the context before the updates;
+        // error-resilient frames do not adapt and leave the default.
+        if !self.header.error_resilient {
+            self.context =
+                self.context
+                    .adapted(&self.counts, !key, !key && self.last_key, !self.lossless);
+        }
         self.last_key = key;
         self.previous = Some(self.grid.clone());
         let mut packet = self.header.write(compressed.len());
@@ -807,7 +827,7 @@ impl Vp9Backend {
     fn previous_vectors(&self) -> Option<&ModeInfoGrid> {
         self.previous
             .as_ref()
-            .filter(|_| !self.header.key && !self.last_key)
+            .filter(|_| !self.header.key && !self.header.error_resilient && !self.last_key)
     }
 
     fn partition_probs(&self, row: usize, col: usize, log2: u8) -> [u8; 3] {
@@ -886,7 +906,7 @@ impl Vp9Backend {
                     mode as usize,
                 );
                 counts.inter_mode[refs.mode_context][mode as usize] += 1;
-                if self.header.switchable {
+                if self.header.interp_filter.is_none() {
                     let ctx = contexts::switchable_interp(&self.grid, row, col);
                     let symbol = contexts::filter_symbol(info.filter);
                     tree::write(
@@ -1000,8 +1020,8 @@ impl Vp9Backend {
         position: &BlockPosition,
         mv: Mv,
     ) -> nc_dsp::Vp9Filter {
-        if !self.header.switchable {
-            return self.header.interp_filter;
+        if let Some(filter) = self.header.interp_filter {
+            return filter;
         }
         if let Some(random) = &mut self.random {
             return random.block_filter();

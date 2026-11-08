@@ -16,7 +16,8 @@ combination has to be decoded by the standard decoders too:
               the high to the low bitrate mid-clip (--rate-change)
   loop filter AV1 only: av1.loop_filter 0 or 1
 
-VP9 runs the flat structure only (every rate mode; fixed QP from 0, lossless, to 255).
+VP9 runs every structure but intra refresh (every rate mode; fixed QP from
+0, lossless, to 255).
 
 The structures are mutually exclusive in the encoder (intra refresh is
 flat-only and excludes LTR). Seed n takes combination
@@ -53,8 +54,9 @@ RATES = ("cqp", "cbr-low", "cbr-high", "cbr-step")
 RATE_STEP_FRAME = FRAMES // 2
 LOOP_FILTER = {Codec.AV1: (0, 1)}
 QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
-# VP9 codes flat structures only so far (no layers, LTR or intra refresh).
-CODEC_STRUCTURES = {Codec.VP9: ("flat",)}
+# VP9 codes no intra refresh yet (layers and LTR recovery use
+# error-resilient frames).
+CODEC_STRUCTURES = {Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh"))}
 STRIDE = 37
 
 
