@@ -106,7 +106,8 @@ class Family:
     cqp: bool = True
 
     def command(self, clip: Clip, frames: int, intra: int, out: Path, recon: Path | None,
-                *, kbps: int | None = None, qp: int | None = None) -> list[str]:
+                *, kbps: int | None = None, qp: int | None = None,
+                layers: int = 1) -> list[str]:
         num, den = fps_fraction(clip.fps)
         common = {"w": str(clip.width), "h": str(clip.height), "n": str(frames)}
         if self.own:
@@ -115,7 +116,8 @@ class Family:
             cmd = [str(self.tool), "encode", "--codec", self.codec.value, "--input",
                    str(clip.yuv), "--width", common["w"], "--height", common["h"],
                    "--fps", f"{num}/{den}", "--frames", common["n"], "--intra-period",
-                   str(intra), "--output", str(out), *mode, *self.extra]
+                   str(intra), "--temporal-layers", str(layers), "--output", str(out), *mode,
+                   *self.extra]
             return cmd + (["--recon", str(recon)] if recon else [])
         if self.codec is Codec.AV1:
             # Fixed QP mirrors the svtav1-m12 sweep adapter (AQ off); CBR keeps
@@ -125,7 +127,8 @@ class Family:
                     "--buf-optimal-sz", str(SVT_BUFFER_LEVEL_MS)] if kbps else \
                 ["--rc", "0", "--aq-mode", "0", "--qp", str(qp)]
             return [str(self.tool), "--rtc", "1", "--preset", "12", "--pred-struct", "1",
-                    "--hierarchical-levels", "0", *mode, "--keyint", str(intra), "--scd", "0",
+                    "--hierarchical-levels", str(layers - 1), *mode, "--keyint", str(intra),
+                    "--scd", "0",
                     "--lp", "1", "--fps-num", str(num), "--fps-denom", str(den),
                     "-w", common["w"], "-h", common["h"], "-n", common["n"],
                     "-i", str(clip.yuv), "-b", str(out)]
@@ -135,7 +138,7 @@ class Family:
         return [str(self.tool), "--input", str(clip.yuv), "--output", str(out),
                 "--width", common["w"], "--height", common["h"], "--fps", f"{clip.fps:g}",
                 "--frames", common["n"], "--usage", "camera-realtime", "--complexity", "medium",
-                "--cabac", "0", *mode, "--intra-period", str(intra), "--temporal-layers", "1",
+                "--cabac", "0", *mode, "--intra-period", str(intra), "--temporal-layers", str(layers),
                 "--adaptive-quant", "0", "--scene-change", "0", "--background-detection", "1",
                 "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
 
@@ -166,6 +169,8 @@ class Bench:
     frames: int
     intra: int
     work: Path
+    #: Temporal layers (1 flat; 2/3 dyadic hierarchical P; SVT --hierarchical-levels n-1).
+    layers: int = 1
     tool_hashes: dict[Path, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)  # shared caches
     #: The metric protocol's fingerprint (nceval.fingerprint), part of every
@@ -188,6 +193,8 @@ class Bench:
         """
         parts = [self.tool_hash(family), family.extra, clip.name, clip.yuv.stat().st_size,
                  self.frames, self.intra, label, BUFFER_MS, SVT_BUFFER_LEVEL_MS]
+        if self.layers != 1:  # flat points keep their existing identities
+            parts.append(f"layers={self.layers}")
         if scored:
             parts.append(self.measurement)
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
@@ -199,7 +206,7 @@ class Bench:
 
     def command(self, point: Point, out: Path, recon: str | None) -> list[str]:
         return point.family.command(point.clip, self.frames, self.intra, out, recon,
-                                    kbps=point.kbps, qp=point.qp)
+                                    kbps=point.kbps, qp=point.qp, layers=self.layers)
 
     def encode(self, point: Point, out: Path) -> None:
         """Encode without a reconstruction (rate probes and anchors)."""
@@ -410,8 +417,9 @@ def measure_all(bench: Bench, fams: list[Family], clips: list[Clip], workers: in
 
 def run(args: argparse.Namespace) -> dict:
     paths = load_paths()
-    work = paths.work / WORK_SUBDIR / f"f{args.frames}-ip{args.intra_period}"
-    bench = Bench(paths, args.frames, args.intra_period, work)
+    layers = f"-L{args.temporal_layers}" if args.temporal_layers != 1 else ""
+    work = paths.work / WORK_SUBDIR / f"f{args.frames}-ip{args.intra_period}{layers}"
+    bench = Bench(paths, args.frames, args.intra_period, work, args.temporal_layers)
     clipset = load_clipset(paths.clips / "main.json", paths.data_root)
     by_name = {c.name: c for c in clipset.clips}
     fams = families(args, paths)
@@ -580,6 +588,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--targets", default=",".join(map(str, REFERENCE_TARGETS_KBPS)),
                         help="720p30 reference targets in kbps, scaled per clip")
     parser.add_argument("--intra-period", type=int, default=DEFAULT_INTRA_PERIOD)
+    parser.add_argument("--temporal-layers", type=int, choices=(1, 2, 3), default=1,
+                        help="dyadic hierarchical-P layers (SVT: --hierarchical-levels n-1)")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--param", action="append", default=[], help="name=value for nanocodec")
     parser.add_argument("--preset", help="nanocodec --preset NAME")
