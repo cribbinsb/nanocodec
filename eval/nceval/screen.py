@@ -7,8 +7,9 @@ loop, gates, caching and BD code. This is the one runner:
         [--anchor-binary BIN0] [--anchor-param ...] [--clips train|val|a,b,c] \\
         [--no-staged] [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
 
-Staged (the default for `--clips train`): the 15-clip TRAIN-proxy BD-rate is
-estimated hierarchically, stopping as soon as the answer is clear:
+Staged (the default for `--clips train` and `--clips val`): the BD-rate over
+the whole set is estimated hierarchically, stopping as soon as the answer is
+clear. TRAIN (screens, sample gate by default):
 
     stage    clips  QPs per clip      sigma of the estimate of the 15-clip BD
     proxy-4  4      3 (outer)         2.3 %
@@ -25,6 +26,11 @@ sigma is the leave-one-study-out RMSE of the subset mean against the
 outer three of four QPs costs nothing measurable on the 4-clip set (RMSE
 1.39 vs 1.35 % in-sample). Stages are nested, and every point is cached, so
 moving to the next stage only encodes what is new.
+
+VAL-150 (confirmation, full gate by default: both standard decoders on every
+point, all of which enter the verdict): val-proxy-5 (one clip per class, outer
+3 QPs, provisional sigma 2.3 %) -> all natural VAL clips (outer 3 QPs, exact).
+Full-length VAL sweeps are for milestones only.
 
 Points: each (binary, params, clip, frames, QP, gate) point is encoded once
 through the streamed engine (tune.encode_point: our own decoder on every
@@ -56,6 +62,7 @@ from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
 from .fingerprint import measurement_fingerprint
+from .budget import check as check_budget, point_cpu_seconds
 from .gatepolicy import GatePolicy, file_sha256
 from .sweep import payload_bytes
 
@@ -66,6 +73,7 @@ OUTER_THREE = (0, 1, 3)  # of four QPs in ascending order: drop the third
 ALL_FOUR = (0, 1, 2, 3)
 PROXY_4 = ("crowd_mot20_02", "crowd_pp22_027", "pan_jaad_0117", "static_cam22")
 PROXY_6 = PROXY_4 + ("bodycam_antare_0815", "pan_jaad_0223")
+CALIBRATION_PROBES = 8  # typical gated probe encodes to calibrate one anchor grid
 
 
 @dataclass(frozen=True)
@@ -79,6 +87,14 @@ class Stage:
 STAGES = (Stage("proxy-4", PROXY_4, OUTER_THREE, 2.3),
           Stage("proxy-6", PROXY_6, ALL_FOUR, 1.0),
           Stage("train", None, ALL_FOUR, 0.0))
+# VAL confirmation (VAL-150): one clip per content class, then all natural VAL
+# clips, outer three QPs throughout. No history covers VAL yet, so the proxy's
+# sigma is PROVISIONAL, borrowed from the 4-clip TRAIN proxy; re-derive it once
+# staged VAL results have accumulated in the cache.
+VAL_PROXY = ("static_otw_homes390", "pan_bdd_00cef86b", "crowd_pp22_051", "bodycam_airport",
+             "lowlight_pp22_049")
+VAL_STAGES = (Stage("val-proxy-5", VAL_PROXY, OUTER_THREE, 2.3),
+              Stage("val", None, OUTER_THREE, 0.0))
 
 
 @dataclass(frozen=True)
@@ -267,6 +283,18 @@ def summarise(rows: dict) -> dict:
     return summary
 
 
+def worst_case_cpu(clips: list[tune.ClipRef], plan, runner: "Screen",
+                   fixed: tuple[int, ...] | None) -> float:
+    """CPU-seconds if every stage runs and nothing is cached (grids included)."""
+    cpu = 0.0
+    for clip in clips:
+        stages = [s for s in plan or () if s.clips is None or clip.name in s.clips]
+        qps = (len(fixed) if fixed else max((len(s.qp_indices) for s in stages), default=4))
+        point = point_cpu_seconds(clip.width, clip.height, runner.frames_of(clip))
+        cpu += 2 * qps * point + (0 if fixed else CALIBRATION_PROBES * point)
+    return cpu
+
+
 def screen(args: argparse.Namespace) -> dict:
     codec = Codec(args.codec)
     test = Side(Path(args.binary).resolve(), parse_params(args.param))
@@ -275,13 +303,18 @@ def screen(args: argparse.Namespace) -> dict:
     if (test.binary, test.overrides) == (anchor.binary, anchor.overrides):
         raise SystemExit("candidate and anchor are identical")
     fixed = tuple(int(q) for q in args.qps.split(",")) if args.qps else None
-    runner = Screen(codec, anchor, test, args.frames, fixed, GatePolicy(args.gate), args.workers)
+    gate = GatePolicy(args.gate or (GatePolicy.FULL.value if args.clips == "val"
+                                    else GatePolicy.SAMPLE.value))
+    runner = Screen(codec, anchor, test, args.frames, fixed, gate, args.workers)
     clips = select_clips(args.clips)
-    staged = args.staged and args.clips == "train"
+    plan = {"train": STAGES, "val": VAL_STAGES}.get(args.clips) if args.staged else None
+    check_budget(f"screen of {len(clips)} clips", worst_case_cpu(clips, plan, runner, fixed),
+                 "--clips with fewer clips, --frames 60, --qps with fewer QPs, or staged mode",
+                 args.over_budget)
     stages = []
-    for stage in (STAGES if staged else (Stage("all", None, ALL_FOUR, 0.0),)):
+    for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
         chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
-        rows = runner.run(chosen, stage.qp_indices if staged else None)
+        rows = runner.run(chosen, stage.qp_indices if plan else None)
         summary = summarise(rows)
         decision = decide({m: summary[m]["mean"] for m in METRICS}, stage.sigma)
         stages.append({"stage": stage.name, "sigma": stage.sigma, "decision": decision,
@@ -291,8 +324,8 @@ def screen(args: argparse.Namespace) -> dict:
             break
     return {"codec": codec.value, "binary": str(test.binary), "params": test.overrides,
             "anchor_binary": str(anchor.binary), "anchor_params": anchor.overrides,
-            "clips": args.clips, "frames": args.frames, "gate": args.gate,
-            "staged": staged, "decision": stages[-1]["decision"], "stages": stages}
+            "clips": args.clips, "frames": args.frames, "gate": gate.value,
+            "staged": plan is not None, "decision": stages[-1]["decision"], "stages": stages}
 
 
 def format_stage(stage: dict) -> str:
@@ -303,14 +336,14 @@ def format_stage(stage: dict) -> str:
         m = row["matched"]
         paired = (f"{m['bits_pct']:+6.2f}% {m['d_psnr']:+.3f} {m['d_vmaf_v1']:+.3f}"
                   if m else "n/a")
-        lines.append(f"{name:26s} {row['class']:9s} {pct(row['psnr']):>8s} "
+        lines.append(f"{name:26s} {row['class'][:9]:9s} {pct(row['psnr']):>8s} "
                      f"{pct(row['vmaf_v1']):>8s}  {paired}")
     summary = stage["summary"]
     lines.append("mean: " + ", ".join(f"{m} {pct(summary[m]['mean'])}" for m in METRICS))
     margin = MARGIN_SIGMAS * stage["sigma"]
     lines.append(f"decision: {stage['decision'].upper()}"
                  + (f" (margin {margin:.1f}% = {MARGIN_SIGMAS:g} sigma)" if margin else
-                    " (full TRAIN proxy)"))
+                    " (the whole set)"))
     return "\n".join(lines)
 
 
@@ -325,11 +358,14 @@ def main() -> None:
     p.add_argument("--clips", default="train",
                    help="train (class-balanced proxy), val, or comma-separated TRAIN/VAL names")
     p.add_argument("--no-staged", dest="staged", action="store_false",
-                   help="measure every clip at once instead of the staged TRAIN screen")
+                   help="measure every clip at once instead of the staged TRAIN/VAL screen")
     p.add_argument("--frames", default=str(tune.PROXY_FRAMES), help="frames per clip, or 'full'")
     p.add_argument("--qps", help="fixed quantizer grid (default: 4 QPs calibrated per clip)")
-    p.add_argument("--gate", choices=[g.value for g in GatePolicy], default=GatePolicy.SAMPLE.value)
+    p.add_argument("--gate", choices=[g.value for g in GatePolicy],
+                   help="default: full for --clips val (confirmation), sample otherwise")
     p.add_argument("--workers", type=int, default=MAX_WORKERS)
+    p.add_argument("--over-budget", action="store_true",
+                   help="run even if estimated over the 30-min limit (logged)")
     p.add_argument("--json", help="also write the result here")
     args = p.parse_args()
     result = screen(args)

@@ -55,6 +55,7 @@ from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, prof
 from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
 from .slots import cpu_slots, low_priority
+from .budget import check as check_budget, point_cpu_seconds
 from .yuv import YuvFormat
 
 # Target bitrates at the primary operating point (720p30), log-spaced.
@@ -113,6 +114,8 @@ class SweepConfig:
     # Standard decoders on every point (adoption, reporting) or a sample
     # with our own decoder on every point (nceval.gatepolicy).
     gate: GatePolicy = GatePolicy.FULL
+    # Run even if estimated over the wall-time limit (nceval.budget; logged).
+    over_budget: bool = False
 
     @property
     def xpsnr(self) -> bool:
@@ -173,12 +176,31 @@ class Sweep:
         jobs = [(enc, clip) for enc in encoders for clip in clips
                 if enc.supports_temporal_layers(cfg.temporal_layers)]
         check_disk(self.paths.work)  # fail fast, before any work starts
+        self._check_budget(jobs, cfg)
         summary = SweepSummary()
         with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
             for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg),
                                     jobs):
                 summary.count(outcome)
         return summary
+
+    def _check_budget(self, jobs: list, cfg: SweepConfig) -> None:
+        """Price the curves that are not current: rate probes, calibration, points."""
+        cpu = 0.0
+        for encoder, clip in jobs:
+            frames = min(clip.frames, cfg.max_frames or clip.frames)
+            if self.db.curve_is_current(encoder.name, cfg.structure_tag, clip.name, frames,
+                                        self.platform, self.fingerprint(encoder, cfg, clip),
+                                        failures_count_as_current=not cfg.retry_failed):
+                continue
+            probe_frames = min(frames, round(PROBE_SECONDS * clip.fps))
+            probes = len(_coarse_grid(encoder.quantizer_range))
+            cpu += (probes * point_cpu_seconds(clip.width, clip.height, probe_frames)
+                    + (1 + cfg.points_per_curve) * point_cpu_seconds(clip.width, clip.height,
+                                                                     frames))
+        check_budget(f"sweep of {len(jobs)} curves", cpu,
+                     "fewer clips or encoders, --max-frames 150, or nceval.screen / "
+                     "nceval remeasure instead of a sweep", cfg.over_budget)
 
     def _run_curve_safely(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
         """One broken curve (e.g. an encoder crash) must not stop the whole sweep."""

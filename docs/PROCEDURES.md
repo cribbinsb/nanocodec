@@ -123,6 +123,11 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   --clipset FILE --split val --encoders ... --source DB:STRUCTURE [--source ...]`
   rescores anchors' kept bitstreams (no encode) and re-encodes our encoders on each
   clip's stored QP grid (no rate probes), in the current profile's namespace.
+- **Budget:** `nceval.screen`, `nceval sweep` (and so sanity/reference) and
+  `nceval remeasure` estimate wall time before starting (points × measured
+  per-point cost ÷ this process's slots; `eval/nceval/budget.py`) and refuse runs
+  over 30 min with suggested cuts. `--over-budget` forces one and is logged in
+  `~/nanocodec-data/run/over-budget.log`.
 - **A/B screens: use the shared runner, never a private point loop**
   (`eval/nceval/screen.py`):
 
@@ -144,7 +149,9 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   decision with its margin. QP grids are calibrated once per (anchor, clip,
   frames) to four legal points; every point is cached in
   `~/nanocodec-data/screen-cache`, so stages, reruns and other candidates
-  against the same anchor only encode what is new. Screens decide what to try;
+  against the same anchor only encode what is new. `--clips val` is the VAL-150
+  confirmation: val-proxy-5 (one clip per class; provisional sigma 2.3 %) → all
+  natural VAL clips, 150 frames, outer 3 QPs, full gate. Screens decide what to try;
   adoption numbers come from `nceval sweep --gate full` on VAL.
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).
@@ -216,8 +223,10 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
 - dCPU: single-core instruction change (%), host callgrind, confirmed on the Jetson.
 - Adopt when J < 0, i.e. at least 0.6% bits saved per 1% CPU added.
 - Land fast: once a gated TRAIN screen (both metrics, 150 frames, >= 6 clips) gives J < 0 with
-  no class worse than about +3%, land it as the default immediately. VAL (full gate) and one
-  long-GOP run follow as confirmation; revert at once if either fails.
+  no class worse than about +3%, land it as the default immediately. Confirmation follows:
+  VAL-150 staged (`python3 -m nceval.screen --clips val ...`: 150 frames, outer 3 QPs, full
+  gate) plus one long-GOP clip; revert at once if either fails. Full-length VAL sweeps are
+  milestone-only.
 - Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
   --rtc; no content class worse than about +3% on either metric.
 - Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick

@@ -54,7 +54,7 @@ def run(tmp_path, factor, **changes):
     fake = FakeEncoder(factor)
     args = dict(codec="h264", binary=str(binary), param=["decision.lambda_scale=1.2"],
                 anchor_binary=None, anchor_param=[], clips="train", staged=True,
-                frames="150", qps=None, gate="sample", workers=2, json=None)
+                frames="150", qps=None, gate="sample", workers=2, json=None, over_budget=False)
     args.update(changes)
     with patch.object(tune, "encode_point", side_effect=fake.encode), \
          patch.object(screen, "payload_bytes", side_effect=fake.payload):
@@ -114,3 +114,32 @@ def test_decision_rule():
     assert screen.decide({"psnr": -9.0, "vmaf_v1": 4.7}, 2.3) == "worse"
     assert screen.decide({"psnr": None, "vmaf_v1": -9.0}, 2.3) == "ambiguous"
     assert screen.decide({"psnr": 0.0, "vmaf_v1": 0.0}, 0.0) == "neutral"
+
+
+VAL_NAMES = ("static_otw_homes390", "static_cam29", "static_london_bus", "pan_bdd_00cef86b",
+             "pan_jaad_0101", "crowd_pp22_051", "crowd_mot20_06", "bodycam_airport",
+             "handheld_mot17_10", "lowlight_pp22_049", "lowlight_bdd_00ce95b0")
+
+
+@pytest.fixture
+def val_world(world):
+    tmp_path, _ = world
+    clips = [tune.ClipRef(n, tmp_path / f"{n}.yuv", 16, 16, 30, 300, "static", 1e6, "val")
+             for n in VAL_NAMES]
+    noise = tune.ClipRef("static_london_bus_noise_low", tmp_path / "n.yuv", 16, 16, 30, 300,
+                         "synthetic_noise", 1e6, "val", tmp_path / "static_london_bus.yuv")
+    with patch.object(tune, "load_clips", return_value=clips + [noise]):
+        yield tmp_path
+
+
+def test_val_150_is_staged_full_gated_outer_three(val_world):
+    result, fake = run(val_world, 0.8, clips="val", gate=None)
+    assert result["gate"] == "full" and [s["stage"] for s in result["stages"]] == ["val-proxy-5"]
+    assert len(fake.calls) == 5 * 3 * 2 and all(standard for *_, standard in fake.calls)
+    result, fake = run(val_world, 0.995, clips="val", gate=None,
+                       param=["decision.lambda_scale=1.1"])
+    assert [s["stage"] for s in result["stages"]] == ["val-proxy-5", "val"]
+    anchor_calls = [c for c in fake.calls if not c[2]]
+    assert len(fake.calls) == 11 * 3 + 6 * 3  # new candidate everywhere; anchor only new clips
+    assert len(anchor_calls) == 6 * 3
+    assert len(result["stages"][-1]["per_clip"]) == 11  # noise clips are not VAL-150

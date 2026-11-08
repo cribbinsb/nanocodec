@@ -34,6 +34,7 @@ from pathlib import Path
 from .clips import Clip
 from .encoders.base import EncoderAdapter
 from .gatepolicy import combination_key, standard_decoders_needed
+from .budget import check as check_budget, point_cpu_seconds
 from .sweep import Sweep, SweepConfig, payload_bytes
 
 
@@ -84,6 +85,18 @@ class Remeasure:
             passed = self._rescore(encoder, clip, source, points, fingerprint)
         return f"done {encoder.name}/{clip.name}: {len(points)} points" + (
             "" if passed else " (CONFORMANCE FAILURES)")
+
+    def check_budget(self, jobs: list, force: bool) -> None:
+        """Price the stored points: rescoring for anchors, full points for ours."""
+        cpu = 0.0
+        for encoder, clip in jobs:
+            found = stored_points(self.sources, encoder.name, clip.name)
+            if found:
+                for _, frames, _ in found[1]:
+                    cpu += point_cpu_seconds(clip.width, clip.height, frames,
+                                             rescore=not encoder.verify_recon())
+        check_budget(f"remeasure of {len(jobs)} curves", cpu,
+                     "fewer clips or encoders, or split the run", force)
 
     def _rescore(self, encoder: EncoderAdapter, clip: Clip, source: Source, points: list,
                  fingerprint: str) -> bool:

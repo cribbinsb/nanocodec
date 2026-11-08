@@ -81,6 +81,7 @@ def _cmd_remeasure(args) -> int:
                for database, _, structure in (s.rpartition(":") for s in args.source)]
     runner = Remeasure(Sweep(paths, db, _harness_commit()), cfg, sources)
     jobs = [(e, c) for e in _encoders(args.encoders) for c in clipset.clips]
+    runner.check_budget(jobs, args.over_budget)
     with ThreadPoolExecutor(args.workers) as pool:
         for line in pool.map(lambda job: runner.curve(*job), jobs):
             print(line, flush=True)
@@ -144,6 +145,7 @@ def _setup(args):
                       workers=getattr(args, "workers", 1),
                       retry_failed=getattr(args, "retry_failed", False),
                       gate=GatePolicy(getattr(args, "gate", GatePolicy.FULL.value)),
+                      over_budget=getattr(args, "over_budget", False),
                       measurement_profile=_profile(args))
     return paths, db, clipset, cfg
 
@@ -229,6 +231,8 @@ def _parser() -> argparse.ArgumentParser:
     sweep.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.FULL.value,
                        help="standard decoders on every point (full, default: adoption and "
                             "reporting) or sampled with our own decoder on every point")
+    sweep.add_argument("--over-budget", action="store_true",
+                       help="run even if estimated over the 30-min limit (logged)")
     sweep.add_argument("--retry-failed", action="store_true",
                        help="re-measure curves that failed conformance (after an "
                             "environment failure such as a full disk)")
@@ -242,6 +246,8 @@ def _parser() -> argparse.ArgumentParser:
     rem.add_argument("--source", action="append", required=True,
                      help="DB:STRUCTURE holding the stored curves, searched in order")
     rem.add_argument("--workers", type=int, default=2)
+    rem.add_argument("--over-budget", action="store_true",
+                     help="run even if estimated over the 30-min limit (logged)")
     rem.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.SAMPLE.value,
                      help="for our re-encoded points (anchors' kept streams always get both "
                           "standard decoders)")
