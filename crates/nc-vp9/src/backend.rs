@@ -67,7 +67,7 @@ nc_encoder::param_group! {
             "mode-decision lambda per squared sample-domain AC step (AV1's value)",
         keyframe_step_permille: 240.0, [100.0, 1000.0],
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
-        chroma_delta_q: 0.0, [-15.0, 15.0],
+        chroma_delta_q: -8.0, [-15.0, 15.0],
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",

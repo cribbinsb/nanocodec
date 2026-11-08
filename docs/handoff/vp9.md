@@ -43,7 +43,7 @@ sizes, skipped when the largest codes nothing; intra: down two sizes);
 inter residual dropped when skipping costs less; deadzone quantization
 (1/3 intra and inter chroma, 1/6 inter luma). Parameters (all registered):
 `vp9.lambda_per_step_squared` 0.135, `vp9.keyframe_step_permille` 240,
-`vp9.chroma_delta_q` 0, `vp9.chroma_intra_deadzone` 1,
+`vp9.chroma_delta_q` -8, `vp9.chroma_intra_deadzone` 1,
 `vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
 `vp9.intra_tx_depth` 2, `vp9.coef_updates` 1.
 
@@ -92,13 +92,14 @@ Later steps, on crowd 360p (30 frames) unless noted:
 | inter chroma intra deadzone | +1.0% bytes, +0.65 dB chroma |
 | forward coefficient updates | -0.1% (-0.3% with a key every 5) |
 | key-frame planning | -6% key bytes, +0.1-0.36 dB |
-| chroma_delta_q -8 (proxy-4 TRAIN, before the deadzone) | -1.6% PSNR-YUV, -1.5% VMAF BD |
+| chroma_delta_q -8 (proxy-6 TRAIN screen, BETTER) | -1.7% PSNR-YUV, -1.0% VMAF BD |
 
 Demo scene at 300 kb/s, VP9 vs HEVC at equal bytes: PSNR-Y 38.25 vs
 38.28 dB, U/V 46.4/45.8 vs 47.5/46.9. Spot checks at 720p (lowlight,
 bodycam) put VP9 luma at or above HEVC and chroma 0.3-0.6 dB either side.
-The first 5-clip VAL comparison (before TX select) was +42% PSNR / +45%
-VMAF BD vs HEVC; a fresh one is pending.
+5-clip VAL vs HEVC (150 frames, 2d53651, chroma_delta_q 0): +9.7% PSNR-YUV,
++32.5% VMAF BD (bodycam +22/+35, crowd +23/+79, lowlight +15/+35, pan
++19/+26, static -31/-12); before TX select it was +42% / +45%.
 
 CPU (callgrind, 8 frames 720p crowd at qindex 200): 6.13G -> 2.85G after
 buffer reuse, in-place MC, exact quantizer shortcuts and the AV1 SIMD
@@ -111,8 +112,8 @@ transform searches.
 
 1. Switch to the dispatched nc-dsp kernels when the SIMD versions land
    (`vp9_filter_edge`, `vp9_convolve`, `vp9_inverse_transform`).
-2. Choose `vp9.chroma_delta_q` (and revisit the chroma deadzone) by
-   screen; tune lambda and the filter-level scale.
+2. Confirm `vp9.chroma_delta_q` (-15 vs -8; revisit the chroma deadzone);
+   tune lambda and the filter-level scale; find the crowd VMAF gap.
 3. Cheaper transform search (model-based ranking instead of full coding).
 4. Directional intra modes (above-right edge rules), 1/8-pel vectors,
    switchable filters.
