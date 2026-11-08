@@ -104,7 +104,10 @@ nc_encoder::param_group! {
             "1 ranks inter candidates on exact 6-tap predictions (engine light-PD1 flow): slower, decides on the coded prediction",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
             "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
-        chroma_qp_offset: 0.0, [-12.0, 12.0],
+        // Default -3: staged TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
+        // -2.56% / -2.17% vs 0 (antare V1 +0.92%, others better); host
+        // instructions +1.15% (crowd09 QP36): J = -1.68.
+        chroma_qp_offset: -3.0, [-12.0, 12.0],
             "PPS chroma_qp_index_offset (both components): negative spends more bits on chroma",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
