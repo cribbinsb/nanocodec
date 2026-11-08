@@ -20,10 +20,7 @@
 
 use std::cell::RefCell;
 
-#[cfg(target_arch = "aarch64")]
-use nc_common::PlaneViewMut;
-
-use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, nal};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
@@ -1174,17 +1171,12 @@ impl HevcBackend {
                 }
             }
         } else {
-            #[cfg(target_arch = "aarch64")]
             match n {
                 4 => copy_prediction::<4>(&mut out, x, y, pred, pred_stride),
                 8 => copy_prediction::<8>(&mut out, x, y, pred, pred_stride),
                 16 => copy_prediction::<16>(&mut out, x, y, pred, pred_stride),
                 32 => copy_prediction::<32>(&mut out, x, y, pred, pred_stride),
                 _ => unreachable!("transform sizes 4..32"),
-            }
-            #[cfg(not(target_arch = "aarch64"))]
-            for row in 0..n {
-                out.row_mut(y + row)[x..x + n].copy_from_slice(pred_row(row));
             }
         }
         let start = if coded {
@@ -1221,9 +1213,8 @@ impl HevcBackend {
 /// dynamic memcpy call per row. This only changes all-zero TU reconstruction;
 /// prediction samples and the surrounding plane padding remain unchanged.
 /// Three native150f pairs save0.76% body/0.98% crowd/0.70% lowlight CPU with
-/// exact packets/reconstruction (docs/handoff/hevc.md). Limit specialization
-/// to the measured architecture; the larger function is not yet priced elsewhere.
-#[cfg(target_arch = "aarch64")]
+/// exact packets/reconstruction (docs/handoff/hevc.md). On x86 the per-row
+/// memcpy call measured ~35 instructions per row (callgrind, `lowlight_city_night`).
 #[inline]
 fn copy_prediction<const N: usize>(
     out: &mut PlaneViewMut<'_>,

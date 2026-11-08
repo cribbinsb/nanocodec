@@ -104,6 +104,7 @@ pub fn shave_isolated_ones(levels: &mut [i32], scan: &Scan, min_gap: usize) -> b
     let Some(mut last) = nonzero.next() else {
         return false;
     };
+    let block_last = last;
     // `last` is dropped while it is an isolated ±1; the first level kept
     // ends the block. The first non-zero level of the block is always kept.
     let mut keep = last;
@@ -115,7 +116,8 @@ pub fn shave_isolated_ones(levels: &mut [i32], scan: &Scan, min_gap: usize) -> b
             break;
         }
     }
-    for &p in &positions[keep + 1..] {
+    // Levels after the block's last non-zero one are already zero.
+    for &p in &positions[keep + 1..=block_last] {
         levels[p] = 0;
     }
     true
