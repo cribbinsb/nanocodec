@@ -8,6 +8,11 @@
 //! `i16`. Each node also inherits the limits of its ancestors and of the
 //! equal-weight pre-adds that the 16-bit `half_btf` computes first, so the
 //! limit of the outputs covers the whole graph.
+//!
+//! The same intervals also bound a node by the largest input magnitude times
+//! the sum of its coefficient magnitudes, plus the error. That gives an
+//! amplitude limit: the largest input magnitude for which the graph fits
+//! `i16` with no guard at all (16-point columns of 8-bit residuals).
 
 use super::forward_lanes::ForwardLanes;
 use super::inverse_lanes::InverseLanes;
@@ -22,7 +27,10 @@ struct Gain {
     lo: [i128; MAX_INPUTS],
     hi: [i128; MAX_INPUTS],
     error: i128,
+    /// Largest input L1 norm for which this node and its ancestors fit.
     limit: i128,
+    /// Largest input magnitude for which this node and its ancestors fit.
+    amplitude_limit: i128,
 }
 
 impl Gain {
@@ -40,21 +48,26 @@ impl Gain {
             hi: [0; MAX_INPUTS],
             error: 0,
             limit: i128::from(i16::MAX),
+            amplitude_limit: i128::from(i16::MAX),
         }
     }
 
-    fn record(mut self) -> Self {
-        let gain = self
+    /// Largest coefficient magnitude and the sum of coefficient magnitudes.
+    fn gains(&self) -> (i128, i128) {
+        let magnitudes = self
             .lo
             .iter()
             .zip(self.hi)
-            .map(|(&lo, hi)| lo.abs().max(hi.abs()))
-            .max()
-            .unwrap();
+            .map(|(&lo, hi)| lo.abs().max(hi.abs()));
+        (magnitudes.clone().max().unwrap(), magnitudes.sum())
+    }
+
+    fn record(mut self) -> Self {
+        let (gain, sum) = self.gains();
+        let headroom = i128::from(i16::MAX) * SCALE - self.error;
         if gain > 0 {
-            self.limit = self
-                .limit
-                .min((i128::from(i16::MAX) * SCALE - self.error) / gain);
+            self.limit = self.limit.min(headroom / gain);
+            self.amplitude_limit = self.amplitude_limit.min(headroom / sum);
         }
         self
     }
@@ -82,6 +95,7 @@ impl Gain {
             hi: core::array::from_fn(|i| endpoint(i, true)),
             error: -(-error).div_euclid(divisor) + if bit > 0 { SCALE / 2 } else { 0 },
             limit: a.limit.min(b.limit),
+            amplitude_limit: a.amplitude_limit.min(b.amplitude_limit),
         }
         .record()
     }
@@ -89,13 +103,12 @@ impl Gain {
     /// `half_btf` as the 16-bit lanes compute it: equal-magnitude weights
     /// (below `2^bit`) add or subtract first, so that sum must fit too.
     fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
-        let preadd_limit = if (w0 == w1 || w0 == -w1) && w0.abs() < (1 << bit) {
-            Self::combine(a, 1, b, if w0 == w1 { 1 } else { -1 }, 0).limit
-        } else {
-            i128::from(i16::MAX)
-        };
         let mut result = Self::combine(a, i128::from(w0), b, i128::from(w1), bit);
-        result.limit = result.limit.min(preadd_limit);
+        if (w0 == w1 || w0 == -w1) && w0.abs() < (1 << bit) {
+            let preadd = Self::combine(a, 1, b, if w0 == w1 { 1 } else { -1 }, 0);
+            result.limit = result.limit.min(preadd.limit);
+            result.amplitude_limit = result.amplitude_limit.min(preadd.amplitude_limit);
+        }
         result
     }
 }
@@ -152,12 +165,13 @@ fn with_large_stack(probe: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
-/// The L1 limit of a graph's outputs, with inputs `0..nonzero` live.
+/// The L1 and amplitude limits of a graph's outputs, with inputs
+/// `0..nonzero` live.
 #[allow(clippy::large_stack_arrays)]
-fn output_limit<const N: usize>(
+fn output_limits<const N: usize>(
     graph: impl Fn(&[Gain; N], &mut [Gain; N]),
     nonzero: usize,
-) -> i128 {
+) -> (i128, i128) {
     let input: [Gain; N] = core::array::from_fn(|i| {
         if i < nonzero {
             Gain::input(i)
@@ -167,12 +181,24 @@ fn output_limit<const N: usize>(
     });
     let mut output = [Gain::zero(); N];
     graph(&input, &mut output);
-    output.iter().map(|v| v.limit).min().unwrap()
+    (
+        output.iter().map(|v| v.limit).min().unwrap(),
+        output.iter().map(|v| v.amplitude_limit).min().unwrap(),
+    )
+}
+
+/// The L1 limit of a graph's outputs, with inputs `0..nonzero` live.
+fn output_limit<const N: usize>(
+    graph: impl Fn(&[Gain; N], &mut [Gain; N]),
+    nonzero: usize,
+) -> i128 {
+    output_limits(graph, nonzero).0
 }
 
 #[test]
 fn forward_row_graphs_fit_i16_for_l1_at_most_the_row_limit() {
     with_large_stack(|| {
+        let limit16 = output_limit::<16>(|x, y| dct::fdct16(x, y, cospi(12), 12), 16);
         let limit32 = output_limit::<32>(|x, y| dct::fdct32(x, y, cospi(12), 12), 32);
         // Only the 32 retained outputs of the 64-point row are computed.
         let limit64 = output_limit::<64>(
@@ -184,9 +210,9 @@ fn forward_row_graphs_fit_i16_for_l1_at_most_the_row_limit() {
             },
             64,
         );
-        println!("ROW_L1_LIMIT N32 {limit32} N64 {limit64}");
+        println!("ROW_L1_LIMIT N16 {limit16} N32 {limit32} N64 {limit64}");
         let required = i128::from(super::forward_lanes::NARROW_ROW_L1_LIMIT);
-        assert!(limit32 >= required && limit64 >= required);
+        assert!(limit16 >= required && limit32 >= required && limit64 >= required);
     });
 }
 
@@ -231,5 +257,19 @@ fn inverse_graphs_fit_i16_for_l1_at_most_the_inverse_limit() {
                 "{name}: every node and equal-weight pre-add must fit"
             );
         }
+    });
+}
+
+/// 16-point forward columns need no guard: 8-bit residuals shifted by 2
+/// keep every node in `i16`. (Their rows do need one: the row graph only
+/// fits for row inputs up to about 2047, while column outputs reach about
+/// 2886, so rows use the L1 guard checked above.)
+#[test]
+fn forward_16_columns_fit_i16_for_8bit_residuals() {
+    use super::forward_lanes::FORWARD_16_COLUMN_INPUT_MAX;
+    with_large_stack(|| {
+        let (_, limit) = output_limits::<16>(|x, y| dct::fdct16(x, y, cospi(13), 13), 16);
+        println!("FORWARD16 column amplitude limit {limit}");
+        assert!(limit >= FORWARD_16_COLUMN_INPUT_MAX);
     });
 }

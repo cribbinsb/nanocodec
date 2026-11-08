@@ -21,7 +21,29 @@ exceeds the guard: they measure the fallback, about 3–8% slower than before.
 Real encodes never fall back: AV1 Default city/crowd/bodycam 150f at
 q195/228/229 ran 100% of 104K–187K batches narrow (temporary counter, not
 committed). Streams and reconstructions are byte-identical on the Jetson
-(3 clips × 150f) and the PC (4 points).
+(3 clips × 150f) and the PC (4 points). AV1 Default encode on the Jetson,
+3 rounds: CPU −1.51% city, −1.61% crowd, −2.05% bodycam.
+
+Gotcha: the blanket `InverseLanes` forwards for `I32Lanes` are plain
+`#[inline]` on purpose. With `inline(always)`, debug builds give each
+wrapper level its own stack slots at every butterfly site (the scalar
+64-point frame grew from 12 to 45 KiB), and an nc-av1 debug test that
+already needs just under 2 MiB of stack overflowed.
+
+## Adopted NEON forward 16x16 on 16-bit lanes, cheaper 32/64 rounding (2026-11-08)
+
+`neon_forward.rs` now drives 16x16 as well as 32x32 and 64x64 through one
+16-bit driver (`forward_narrow_rows::<N>`; the per-size shifts and cosine
+bits are matched on `N`). The 16-point columns need no guard: 8-bit
+residuals shifted by 2 fit every node (amplitude limit 2047 ≥ 1020, an L∞
+bound added to `range_probe`). The 16-point rows use the existing 32000 L1
+row guard (proved limit 32765). `half_btf` rounds with one immediate
+`vrshrn` per half at cos bits 10/12/13, and the row guard sums in
+saturating u16. All exact; streams are identical on the Jetson.
+
+Jetson bench: forward 16x16 562 → 403 ns, 32x32 2286 → 2186–2200,
+64x64 7076 → 6843–6871. AV1 Default encode, 3 rounds (32/64 change only):
+CPU −2.10% city, −1.70% crowd, −1.52% bodycam.
 
 ## Adopted guarded eight-lane AV1 rows (2026-11-07)
 

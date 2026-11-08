@@ -11,6 +11,11 @@ use crate::simd::I32Lanes;
 #[cfg(any(target_arch = "aarch64", test))]
 pub(super) const NARROW_ROW_L1_LIMIT: i32 = 32000;
 
+/// Largest 16-point forward column input: an 8-bit residual (`|r| <= 255`)
+/// after libaom's input shift of 2.
+#[cfg(test)]
+pub(super) const FORWARD_16_COLUMN_INPUT_MAX: i128 = 255 << 2;
+
 pub(crate) trait ForwardLanes: Copy {
     fn splat(value: i32) -> Self;
     fn add(self, other: Self) -> Self;
