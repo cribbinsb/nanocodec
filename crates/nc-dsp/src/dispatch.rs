@@ -48,6 +48,7 @@ pub struct Dsp {
     deblock: DeblockFns,
     convert: ConvertFns,
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
+    vp9_inverse: crate::vp9_inverse::Kernel,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
 }
 
@@ -162,6 +163,7 @@ impl Dsp {
             convert,
             vp9_filter: crate::vp9_loop_filter::kernel(isa),
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
+            vp9_inverse: crate::vp9_inverse::kernel(isa),
         })
     }
 
@@ -200,6 +202,35 @@ impl Dsp {
         // SAFETY: construction checked the ISA; the checks above cover every tap.
         unsafe {
             (self.vp9_filter)(data, edge, step, along, lines, width, limits);
+        }
+    }
+
+    /// VP9 inverse DCT/ADST with normative i16 stage wrapping. Inputs and
+    /// outputs are packed raster blocks; `log2` is 3..=5, with DCT only at 5.
+    /// The free `vp9_inverse_transform` function remains the scalar oracle.
+    ///
+    /// # Panics
+    /// If the size/pass combination is invalid or either slice is too short.
+    pub fn vp9_inverse_transform(
+        &self,
+        log2: u8,
+        columns: crate::Vp9Pass,
+        rows: crate::Vp9Pass,
+        input: &[i32],
+        output: &mut [i32],
+    ) {
+        assert!((3..=5).contains(&log2), "VP9 transform size outside 8..=32");
+        assert!(
+            log2 != 5 || (columns == crate::Vp9Pass::Dct && rows == crate::Vp9Pass::Dct),
+            "VP9 32-point ADST is unsupported"
+        );
+        let samples = 1_usize << (2 * log2);
+        let input = &input[..samples];
+        let output = &mut output[..samples];
+        // SAFETY: the table matches the checked CPU ISA; both slices cover
+        // the validated transform and every stage uses its specified wrap.
+        unsafe {
+            (self.vp9_inverse)(log2, columns, rows, input, output);
         }
     }
 
