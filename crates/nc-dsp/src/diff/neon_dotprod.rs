@@ -7,7 +7,7 @@
 use super::Variance;
 use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, vabdq_u8, vaddvq_u32, vcombine_u8, vdup_n_u8, vdupq_n_u8, vdupq_n_u32,
-    vget_high_u8, vget_low_u8, vld1q_u8, vmlal_u8, vmull_u8, vrhaddq_u8, vrshrn_n_u16,
+    vget_high_u8, vget_low_u8, vhaddq_u8, vld1q_u8, vmlal_u8, vmull_u8, vrhaddq_u8, vrshrn_n_u16,
 };
 
 #[inline]
@@ -28,8 +28,16 @@ unsafe fn dot(mut sum: uint32x4_t, a: uint8x16_t, b: uint8x16_t) -> uint32x4_t {
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn blend(a: uint8x16_t, b: uint8x16_t, offset: usize) -> uint8x16_t {
-    if offset == 4 {
-        return vrhaddq_u8(a, b);
+    // The quarter positions the encoders use (offsets 2, 4, 6 of 8) are
+    // exact byte averages: with t = (a + b) >> 1, (6a + 2b + 4) >> 3 =
+    // (a + t + 1) >> 1 and (2a + 6b + 4) >> 3 = (b + t + 1) >> 1 (checked
+    // over all byte pairs; the dropped half of t never changes the result).
+    // Jetson 16x16 per call: offset (2, 6) 142 -> 54 ns, (2, 0) 72 -> 37 ns.
+    match offset {
+        2 => return vrhaddq_u8(a, vhaddq_u8(a, b)),
+        4 => return vrhaddq_u8(a, b),
+        6 => return vrhaddq_u8(b, vhaddq_u8(a, b)),
+        _ => {}
     }
     // Divide the bilinear coefficients by16: (a*(8-k)+b*k+4)>>3.
     // The largest unrounded sum is2040, so unsigned16 cannot overflow.
@@ -78,6 +86,9 @@ pub(super) unsafe fn subpel<const W: usize>(
     // shifted horizontal taps and the extra bottom row. ISA is enabled here.
     unsafe {
         match (xo, yo) {
+            // Whole-sample: no filter at all (it ran the multiply blend at
+            // offset 0, 72 ns instead of 27).
+            (0, 0) => block::<W, false, false>(rf, ref_stride, xo, yo, src, src_stride, h),
             (_, 0) => block::<W, true, false>(rf, ref_stride, xo, yo, src, src_stride, h),
             (0, _) => block::<W, false, true>(rf, ref_stride, xo, yo, src, src_stride, h),
             _ => block::<W, true, true>(rf, ref_stride, xo, yo, src, src_stride, h),
