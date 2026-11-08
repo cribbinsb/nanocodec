@@ -1,35 +1,35 @@
 # VP9 / AV2 implementation branch
 
 Updated 2026-11-08. Branch **`feature/vp9-av2`**, isolated worktree
-`/home/mark/nanocodec-data/worktrees/vp9-av2`, rebased onto main **`4cad91d`**.
-All feature work in progress was restored after the rebase. The current framework
+`/home/mark/nanocodec-data/worktrees/vp9-av2`, rebased onto main **`0f9c7d7`**.
+The basic v1 implementation and acceptance checks are complete. The current framework
 includes streamed measurements, the machine-wide FIFO CPU-slot queue, native-geometry
 VMAF v1 and streamed CBR. Other agents continue work in the main checkout.
 See the [v1 contract](../analysis/vp9-av2-v1.md),
 [initial plan](../analysis/initial-av2-vp9-plan.md) and
 [AV2 subset details](../analysis/av2-subset.md).
 
-Validated implementation checkpoint: `e561e10`. Subsequent motion RD work is
+Earlier forward-video implementation checkpoint: `3193e81` (rebased hash). Subsequent motion RD work is
 tracked in [the diagnostic](../analysis/av2-motion-rd.md); entropy exploration
 and model-state prerequisites are in
 [the paper/source audit](../analysis/av2-entropy-exploration.md).
 
-Both codecs now have native Rust picture encoders and matching emitted-subset
-decoders. **Neither has demonstrated speed or BD-rate parity with a reference.**
-VP9 product integration has earlier CLI/WASM evidence; AV2 shared forward backend
-and stateful CLI decoder now also pass CQP/CBR picture gates. Final browser/WASM
-integration checks remain. This is not yet a
-claim that every requirement of the v1 contract is complete.
+Both codecs have native Rust picture encoders and matching emitted-subset
+decoders, CLI/WASM/demo integration, realtime rate control and independent
+reconstruction checks. **These are experimental v1 implementations, not
+competitive replacements for the reference encoders.** Initial quality curves
+and CPU measurements below quantify the substantial remaining gaps.
 
 ## VP9: native forward video and realtime integration
 
 Implemented tools:
 
-- Profile 0, 8-bit 4:2:0, one tile, one temporal layer, fixed 8×8 coding blocks;
+- Profile 0, 8-bit 4:2:0, one tile, one temporal layer, 8×8 intra and adaptive 8×8/16×16 inter coding blocks;
   dimensions divisible by 8 and at most 4096 per axis.
 - DC, vertical, horizontal and true-motion intra prediction, spatial mode
   contexts, 4×4 DCT/ADST hybrid transforms and corresponding scans.
-- Lossless WHT at qindex 0; lossy inter **8×8 luma DCT**, with 4×4 chroma.
+- Lossless WHT at qindex 0; lossy inter **8×8 DCT**. Chroma uses 8×8
+  transforms for 16×16 coding blocks, otherwise 4×4.
   Keyframes retain 4×4 transforms. Quantizer range is 0..255.
 - LAST reference, NEARESTMV/ZEROMV/NEWMV, quarter-pel luma and corresponding chroma
   bilinear compensation, coefficient residuals and skip syntax. Effective skip
@@ -37,7 +37,7 @@ Implemented tools:
   blocks now emit explicit skip, and vectors matching the nearest predictor
   use its cheaper mode; selected quantized coefficients are cached and reused.
 - Normative scalar deblocking before reference storage, including TX8 edge
-  scheduling. Initial strength qindex/8 is still untuned.
+  scheduling for mixed coding sizes, skip-aware internal edges and TX8 chroma. Initial strength qindex/8 is still untuned.
 - Candidate-first motion search: zero/spatial candidates, bounded diamond steps,
   empirical quantizer-relative exits, then an exhaustive fallback. A failed fast
   path restores the original exhaustive traversal and tie handling.
@@ -46,15 +46,19 @@ Implemented tools:
   once per block for both skip checking and residual coding.
 - Search controls registered as `vp9.exhaustive_search`,
   `vp9.early_sse_per_lambda` and `vp9.diamond_passes`; the threshold is fractional
-  and intended for joint empirical tuning.
+  and intended for joint empirical tuning. `vp9.merge16_sse_per_lambda`
+  (default 0.5, zero disables) screens 16×16 blocks using zero/nearest predictor
+  error through shared DSP kernels; failed screens retain the 8×8 search path.
 - Shared GOP/reference/realtime rate control through `Vp9Backend`. Its picture
   pipeline bypasses shared block analysis whose decisions it would not use.
 - CLI `--codec vp9`, VP90 IVF encode/decode, CQP and CBR; evaluator adapter
   `nanocodec-vp9`; WASM encoder/own decoder and demo selection/download.
-  Unsupported geometry, layers and unrelated parameter overrides are rejected.
+  Unsupported geometry, layers and unknown parameter overrides are rejected.
+  Shared rate/analysis/scene settings are accepted; `scene.detect=1` enables the
+  shared scene detector without adding analysis cost when it is disabled.
 
 The decoder accepts the emitted subset, including legacy TX4 inter streams; it
-is not a general VP9 decoder. Larger partitions, broader transform/mode decisions,
+is not a general VP9 decoder. Partitions above 16×16, broader transform/mode decisions,
 stronger rate modelling and broader real-content tuning remain performance work.
 
 ## AV2: native intra and forward video
@@ -68,7 +72,8 @@ wrapper. Implemented tools:
 - DC, vertical, horizontal and Paeth intra selection, actual neighbor-dependent
   mode ordering/contexts and chroma syntax. Shared AV1 predictors were moved
   unchanged into `nc-dsp`; AV2 smooth is excluded because its formula differs.
-- Four raster 4×4 luma transforms and one 4×4 transform per chroma plane. Native
+- Four raster 4×4 luma transforms, or default 8×8 lossy luma DCT (`av2.tx8=1`; zero selects TX4),
+  and one 4×4 transform per chroma plane. Native
   lossy DCT, reversible lossless WHT, AC/DC quantization and full coefficient
   coding, including EOB, magnitude extensions, Rice high ranges and signs.
 - Reduced intra transform set 2 infers DCT independent of the chosen intra mode;
@@ -85,16 +90,28 @@ wrapper. Implemented tools:
   `av2.cdf_adaptation=0` available for comparisons. In-loop filters and optional
   advanced tools are disabled explicitly.
 
-**Motion remains opt-in** through `av2.motion_search=1` or
-`stream::Encoder::with_motion()`. Residual-aware finalist selection is now
-implemented, but the tested in-domain search settings produced identical streams
-to zero-motion while adding instructions. The screening parameters need tuning.
-Historically, the simple
-luma-SSE search proxy increased bytes on the synthetic stress sequence: at
-128×136 the coarse-motion stream was 196,945 bytes, subpixel motion 240,728,
-and subpixel plus new intra selection 241,116. These are conformance fixtures,
-not RD curves or general quality comparisons. Zero-motion forward coding remains
-the default until motion selection has useful rate/distortion evidence.
+**Motion remains selectable** through `av2.motion_search=1` or
+`stream::Encoder::with_motion()`. Its calibrated screening settings are
+lambda scale 0.135, early SSE/lambda 0.025 and one subpixel step. Motion improves
+pan compression but adds roughly 80% P-picture instructions in the short probe,
+so the shared default uses zero-motion forward prediction. Residual-skip RD and
+pre-transform energy screening are enabled (`av2.residual_skip_rd=1`,
+`av2.pre_tx_skip_energy=30`). These are measured heuristics, not exact shortcuts.
+
+TX8 is now the default lossy luma transform. With the actual default motion/skip
+settings, three 16-frame, source-cap-compliant pairs gave:
+
+| Clip / qindex | TX4 → TX8 payload bytes | PSNR-YUV change |
+| --- | ---: | ---: |
+| held-out bodycam / 160 | 4,461 → 4,543 | +1.528 dB |
+| static Chirla / 144 | 15,248 → 15,433 | −0.081 dB |
+| JAAD pan / 208 | 13,015 → 12,885 | +1.017 dB |
+
+All six streams passed native/AVM/dav2d reconstruction checks. Equal-clip mean
+quality change is +0.821 dB, with +0.68% geometric-mean bytes. This small
+same-quantizer study supports a useful default despite the static regression;
+it is not BD-rate, a broad quality result or reference parity. Full artifacts:
+`~/nanocodec-data/results/av2-tx8-default-rd-20261108`.
 
 CLI, AV02 IVF, evaluator and WASM dispatch are wired. The demo now offers AV2
 and AV02 download; four browser framing tests pass. Actual compiled SIMD WASM
@@ -102,18 +119,37 @@ passes the nine-frame AV2 smoke (I/P, lossless pixels, realtime controls, forced
 keys, geometry checks and corrupt-packet recovery). The existing VP9 WASM smoke
 also passes on this rebuilt module. The shared forward backend and stateful root
 decoder pass the CLI gate below, including periodic keys and rate feedback.
-Live camera/manual visual assessment remains separate from these Node WASM tests.
+Sustained execution and real Chromium synthetic-webcam coverage are described below.
 
 ## Evidence
 
-The completed native codec gates below predate the latest main rebase; the new
-AV2 CLI gate was run afterward. After rebasing onto `4cad91d`, the targeted Rust
-suites passed **128 tests**, and the
-Python suites passed **51 tests**. Full combined-tree `tools/ci/check.sh` now
-passes: host tests and strict Clippy, host SIMD checkasm, layering, WASM SIMD
-Clippy/build/runtime checkasm, and ARM cross-target Clippy. ARM remains a compile
-check, not an ARM runtime or timing result. Actual AV2 and VP9 browser WASM
-smokes and four JavaScript framing tests also pass.
+Current implementation commits `b7f24fd` (VP9), `f8ccbe4` (AV2) and
+`c242a43` (shared scene/rate integration), on the
+`0f9c7d7` main rebase, pass full `tools/ci/check.sh`: **427 Rust tests**, host
+strict Clippy, **272,200 cases each** for host AVX2 and WASM SIMD128, layering,
+WASM Clippy/build/runtime, and ARM cross-target Clippy. Separate native ARM
+runtime and timing evidence is recorded below. Python evaluation tests passed **172 tests
+and 22 subtests**; the portable binary-hash change also passed eight targeted tests.
+
+Final native CLI SHA256:
+`633f261cb4325bd9feb2bd82511fc19c03b0ca06e8acd6bd91ad757acbbeb229`.
+Quantitative baseline CLI SHA256:
+`1047cb7493eaaf9c55e761ce2038fd9281bd0f995279b866b885333f5e578689`;
+scene-disabled streams remain byte-identical after the optional scene integration.
+Final actual browser WASM SHA256:
+`d326023ba38286241c4cea9052ebbdbbd72f19cd6ee7f7ed1a1388ff2cfe4623`.
+Logs: `~/nanocodec-data/work/vp9-wasm-validation/scene-full-ci.log`,
+`scene-sustained-wasm.log`, `scene-browser-product.log` and sibling notes.
+The validated generated package is installed only in this feature worktree's
+ignored `web/pkg`; the main checkout/demo service was not changed.
+
+Actual WASM checks cover ten VP9 frames, nine AV2 frames, and four native
+TX8/CBR AV2 packets decoded through WASM to matching reconstruction. New CLI
+checks cover identical I420/YV12/NV12 output, microsecond VFR timestamps and
+sidecars, and dropped-frame resumption (VP9 8/24, AV2 13/24 inputs coded in the
+forced-drop fixtures). All streams pass independent decoder gates. Explicit
+unsupported colour/range overrides are rejected. Node validates compiled WASM
+and bindings; sustained execution and Chromium product checks are described below.
 
 ### Latest native picture gates
 
@@ -126,8 +162,8 @@ smokes and four JavaScript framing tests also pass.
 - **AV2 intra: 48 frames**, four geometries, six quantizers, flat/textured Y/U/V,
   with DC/H/V/Paeth selection. Own reconstruction, AVM and dav2d all agree.
 - **AV2 combined intra/forward: 125 frames**, five geometries including 128×136,
-  five quantizers and five-frame sequences, with new intra modes and quarter-pel
-  NEWMV, residual-aware finalists and adaptive CDFs. Own reconstruction, AVM
+  five quantizers and five-frame sequences, repeated with TX8, new intra modes,
+  quarter-pel NEWMV, residual-aware finalists and adaptive CDFs. Own reconstruction, AVM
   and dav2d all agree. The earlier default
   zero-motion forward path passed its 100-frame gate.
 - VP9 focused search comparison: 360 translated flat/ramp/noise cases used
@@ -147,9 +183,10 @@ smokes and four JavaScript framing tests also pass.
   Bounded instruction probes show +2.38%/+3.52% P-frame instructions on static/pan
   at q208, with identical fixed/adaptive reconstruction. See
   [entropy evidence](../analysis/av2-entropy-exploration.md).
-- AV2 motion screening needs joint tuning: disabling its early exit alone had
-  no effect at pan q208; also reducing `av2.search_lambda_scale` to 0.135 cut
-  bytes 4.67% with −0.0295 dB PSNR-YUV. One point is insufficient for adoption.
+- Early AV2 motion ablation found that disabling the early exit alone had
+  no effect at pan q208; reducing `av2.search_lambda_scale` to 0.135 cut bytes
+  4.67% with −0.0295 dB PSNR-YUV. Subsequent residual-skip, held-out and CPU
+  evidence for the adopted settings is in [motion measurements](../analysis/av2-motion-rd.md).
 - AV2 literal bypass coding now batches up to 16 bits exactly. Original-C bytes
   agree, but fewer normalization calls are not an end-to-end speed claim.
 
@@ -168,7 +205,13 @@ smokes and four JavaScript framing tests also pass.
   prediction matches 25,992 original-AVM convolution fixtures. Intra mode syntax
   matches 800 C cases, pixels match 640 fixtures, and 768 original transform-type
   cases confirm inferred intra DCT without extra symbols.
-- VP9 final focused checks passed 29 unit plus four integration tests, DSP tests,
+- VP9 mixed8/16 update passes 33 unit plus four integration tests, the full
+  640-frame matrix, 48 mixed-size original-C filter hashes and strict Clippy.
+  A bounded q240 screen reduces static bytes by 41.87% with +0.4701 dB YUV PSNR
+  (luma −0.0078 dB; both variants in domain); pan bytes fall 10.18% with
+  +0.8513 dB YUV, but both pan rates exceed the source cap. No speed or BD-rate
+  claim. See [VP9 diagnosis](../analysis/vp9-initial-efficiency.md).
+- Earlier VP9 focused checks passed 29 unit plus four integration tests, DSP tests,
   strict clippy and host AVX2 checkasm (268,600 cases). AV2 native checks passed
   36 unit plus two malformed-input tests before the rebase. Shared prediction
   extraction preserved the AV1 implementation and its four tests byte-for-byte.
@@ -183,28 +226,119 @@ encoder reconstruction, AVM and dav2d. CBR selected quantizers from 20 through
 bytes respectively; these are functional fixtures, not quality comparisons.
 The gate uses a one-slot batch and retains no raw files or test artifacts.
 
-### Earlier product evidence to retain, then refresh
+### Sustained browser, realtime and ARM validation
 
-VP9 CLI CQP/CBR: two six-frame 72×40 streams, key interval 3, all three decoders
-agree. Actual VP9 WASM: four-frame roundtrip, lossless/inter equality, forced key,
-live RC enable/disable and 30-second GOP; invalid 320×180 geometry rejected
-readably. Demo container tests passed. These checks preceded the latest native
-kernel/search work and rebase and should be rerun for the final product checkpoint.
+The actual compiled WASM package passes 9,600 encode/decode pairs: four
+interleaved encoder/decoder instances match isolated replay byte-for-byte,
+including decoded pixels and chosen quantizers. The sequence covers CBR
+changes, forced keys, the 900-frame periodic GOP, malformed packets and instance
+recreation. Linear memory stayed at 9,961,472 bytes after warm-up. A real
+Chromium test on a synthetic webcam checks both codec workers, pause/resume,
+live bitrate changes, key requests, 30-second GOP configuration, resolution
+changes and VP90/AV02 downloads. Physical-camera capture and human visual
+assessment are separate from this automated browser evidence.
 
-A full workspace CI pass was recorded on the earlier `2871958` base: host tests
-and clippy, host/WASM checkasm, layering, WASM and ARM clippy. ARM was only
-cross-compiled/linted. That historical pass does not cover all current changes.
+Four 90-frame, fully gated CBR camera points, 1000 ms buffer, no frame drops:
 
-## Next work
+| Codec | static, 250 kb/s target | bodycam, 100 kb/s target |
+| --- | ---: | ---: |
+| VP9 | 264.829 kb/s (+5.93%) | 105.292 kb/s (+5.29%) |
+| AV2 | 259.989 kb/s (+4.00%) | 103.347 kb/s (+3.35%) |
 
-1. Retain CLI and actual WASM smoke gates for both codecs; perform a manual
-   live-camera demo check when evaluating visual behavior.
-2. Keep the passing full CI and product gates current as tools are expanded.
-   This is a feature milestone, not completion of every item in the v1 contract.
-3. Improve AV2 motion decisions using rate/distortion evidence before changing
-   the default. Expand useful transform/partition choices and legal filters.
-4. Measure broader real-content speed/quality curves against pinned references.
-   No reference-parity, BD-rate or wall-clock speed result is established here.
+All are inside the source-rate caps. Strict buffer replay sees seven overrun
+frames for static VP9 (maximum 114.1% fullness); other points have none. The
+controller itself records one overflow for that VP9 point. Worst one-second
+rate/target ratios are respectively 1.523/1.357 for VP9 and 1.448/1.243 for AV2.
+This is measured control behavior, not a claim of perfect CBR calibration.
+
+Native Jetson validation passes **153 affected tests** (one ignored), and
+**272,200 NEON checkasm cases**. Final source files live only in the isolated
+`~/nanocodec-data/work/vp9-av2-v1/src` copy. Warm-up plus five core-2 runs,
+source held in anonymous memory, produced these median whole-CLI times:
+
+| Static fixture | Encode ms/frame | Decode ms/frame |
+| --- | ---: | ---: |
+| VP9, 48 frames, q155 | 10.392 | 6.017 |
+| AV2, 16 frames, q144 | 8.604 | 3.555 |
+
+Every timed compressed stream matches the independently gated x86 stream;
+ARM reconstruction matches its own decoder. Governor was `schedutil`, sampled
+frequency 1.728 GHz, load approximately 0.75 across six cores. These are different
+quality/frame-count configurations, include CLI overhead, and have no ARM
+reference-encoder ratio. No raw disk files or shared remote service changes were
+needed. Evidence: `results/vp9-av2-v1-arm-speed.json`,
+`results/vp9-av2-cbr-controls-20261108/`, and
+`work/vp9-wasm-validation/{sustained-wasm,browser-product}.json` under the data root.
+
+## Initial quality and CPU baseline
+
+Frozen default-output binary `1047cb7…` (full SHA above), quick360 clips, 640×360,
+30 fps, one layer, ten-second GOP, four scored points per curve. VP9 uses
+48-frame prefixes; AV2 uses 16. Metrics are native-geometry VMAF v1 and PSNR-YUV.
+Every scored stream passes both independent decoders and stays at or below 50%
+of its source bitrate. These short prefixes are an initial baseline, not a
+production-quality ranking or a broad speed claim.
+
+| Native / reference | Clip | PSNR-YUV BD-rate | VMAF v1 BD-rate |
+| --- | --- | ---: | ---: |
+| VP9 / libvpx realtime speed 8 | static Chirla | +106.73% | +74.71% |
+| VP9 / libvpx realtime speed 8 | held-out bodycam | insufficient overlap | +102.00% |
+| VP9 / libvpx realtime speed 8 | lowlight | +338.74% | +229.59% |
+| AV2 / final AVM low-delay speed 9 | static Chirla | +155.88% | +103.19% |
+
+Positive means more bitrate at equal metric. VP9 bodycam PSNR has only 48.2%
+overlap and is excluded rather than presented as reliable. VP9 crowd has a
+486 kb/s estimated floor above its 375 kb/s cap; pan's 551–594 kb/s usable span
+is too narrow for the harness. Increasing the merge threshold from 0.5 to 2
+failed to recover these curves and was rejected. AV2 has four legal native
+points on all five clips; only static has an AVM reference curve. Its reference
+used q128–255 to avoid lossless probing, not a claim that AVM lacks lower qindices.
+
+The additional 16-frame comparison against this branch's frozen AV1/HEVC and
+SVT M12 RTC supplies 24 legal static/bodycam points. On static, AV2 VMAF BD-rate
+is **+23.83% versus frozen native AV1** and **+25.04% versus SVT M12 RTC**,
+with 66.3% and 72.5% overlap respectively. Other comparisons lack sufficient
+overlap (HEVC static VMAF is 49.4%) and are withheld. Crowd has insufficient
+legal rate span for those baselines at this short length. The native AV1/HEVC
+baseline is `0f9c7d7` plus this branch's shared changes, **not the evolving main
+branch's latest performance**. Details and exact points:
+`results/vp9-av2-cross-codec-20261108/REPORT.md` under the data root.
+
+A source-cap-compliant, approximately PSNR-matched static 48-frame CPU probe:
+
+| Encoder | PSNR-YUV | kb/s | instructions/frame |
+| --- | ---: | ---: | ---: |
+| Native VP9 q155 | 36.154 | 286.485 | 92.074 million |
+| libvpx realtime speed 8, CQ35 | 36.215 | 163.605 | 15.173 million |
+
+Native VP9 costs **6.07× the instructions** and 1.75× the bitrate at this point.
+AV2's native-only static q144/16-frame point costs 59.262 million instructions
+per frame at 231.495 kb/s and 33.923 dB. Decoder-only CLI costs are 57.146 million
+instructions/frame for the VP9 point and 29.485 million for AV2. These include
+startup/container/output work and are not wall-clock timings or matched-VMAF
+comparisons. AVM's small Callgrind probe exceeded its 570-second bound; no AVM
+instruction ratio is claimed. The earlier 64×64 startup-heavy comparison is not
+representative and is superseded by these camera-size measurements.
+
+An experiment retaining VP9's diamond result instead of exhaustive fallback
+produced identical streams on all four tested pairs and only −0.005% instructions
+on static. It did not explain the CPU gap; the unused switch was removed.
+
+Evidence: `~/nanocodec-data/results/vp9-av2-v1-curves.sqlite`,
+`vp9-av2-v1-curves-bd.json`, `vp9-matched-quality-instructions-20261108/`,
+`vp9-av2-decoder-instructions-20261108/`, `vp9-merge2-final-20261108/`, and
+`vp9-fallback-20261108/`. The evaluator now fingerprints actual reference and
+decoder binaries, reads gated AV02 frame statistics without FFmpeg AV2 support,
+and reuses full-length rate probes for final points.
+
+## Remaining performance work
+
+The basic toolset and product path are distinct from competitiveness. Priorities
+are VP9's coefficient/filter/transform cost and low-rate floor, larger AV2
+partitions and optional filters, stronger quantization/rate decisions, and wider
+content/long-GOP evaluation. The failed search-fallback experiment rules out one
+hypothesis on the measured static point; it is not a complete profile. Retain
+all conformance, browser and resource tests as these paths change.
 
 ## References and reproduction
 
@@ -220,11 +354,12 @@ example name. No corpus copies or retained source/reconstruction/decoded YUV are
 needed for these gates.
 
 - libvpx v1.16.0 source `1024874c5919305883187e2953de8fcb4c3d7fa6` supplies
-  primitive C oracles. Completed picture gates used installed **libvpx 1.14.1**,
-  not a claimed 1.16 binary; FFmpeg explicitly used its independent native VP9 decoder.
+  primitive C oracles. Earlier picture gates used installed **libvpx 1.14.1**;
+  the pinned **1.16.0** encoder and decoder are now built in the private prefix
+  for refreshed gates and comparisons. FFmpeg uses its independent native VP9 decoder.
 - AVM v1.0.0 source `966a7d7cd6fcf60360caf5dc413b2aeeb65e144d`,
   BSD-3-Clause-Clear plus separate AOM patent terms. Its decoder is built and
-  used in the full AV2 picture gates; encoder benchmarking remains separate work.
+  used in the full AV2 picture gates and the initial low-delay quality comparison.
 - Independent dav2d `237229ebfefd4eb8e0e25ad9636803bb93bae0c6`, BSD-2-Clause,
   validates the emitted AV2 subsets alongside AVM. Its README has stale draft
   language; compatibility evidence comes from the actual final-syntax gates.

@@ -102,14 +102,28 @@ fast presets, downloads and mobile layout. Browser-produced default/fast
 packets for all three codecs were decoded by both independent standard decoders
 and compared byte-for-byte with browser-WASM decoded I420 output.
 
-## Experimental VP9
+## Initial VP9 and AV2
 
-VP9 uses native Rust picture coding and subset decoding, with the shared GOP and
-rate controller. Its initial fixed 8×8 pipeline owns motion search, so shared
-analysis is bypassed; rate control starts from its bootstrap model and learns
-from packet feedback. Quality/speed and bitrate calibration are not yet release
-claims. The browser supports the same 30-second GOP and live bitrate controls.
+Both use native Rust encoders and independent emitted-subset decoders, with
+shared GOP planning and realtime bitrate controls. VP9 uses 8×8/16×16 inter
+blocks and TX8; AV2 uses 8×8 prediction blocks, TX8 luma, adaptive probabilities
+and residual skipping. Geometry must be divisible by eight, and one temporal
+layer is supported. These are experimental implementations with measured
+compression/CPU gaps; see the [handoff](../docs/handoff/vp9-av2.md).
 
-After building WASM, `node web/tests/vp9-wasm-smoke.mjs` checks actual WASM encode,
-inter decoding, lossless pixels, keyframe requests and rate-mode changes. Ordinary
-container tests remain `node --test web/tests/*.test.js`.
+After rebuilding the actual WASM module:
+
+```sh
+node web/tests/vp9-wasm-smoke.mjs
+node web/tests/av2-wasm-smoke.mjs
+node web/tests/sustained-wasm.mjs
+python3 web/tests/browser-product-smoke.py
+```
+
+The last command requires Python Playwright and its Chromium installation
+(`python3 -m pip install playwright`, then `python3 -m playwright install chromium`).
+It starts an isolated local server/browser with a synthetic webcam and checks
+both codec workers, pause/resume, live CBR changes, key requests and downloads.
+The sustained test checks 9,600 encode/decode pairs for instance isolation and
+memory stability. Neither test accesses a physical webcam or modifies another
+demo server.

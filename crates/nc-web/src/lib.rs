@@ -269,7 +269,7 @@ pub struct BrowserDecoder {
 impl BrowserDecoder {
     /// Create a decoder for per-frame Annex-B or raw AV1 OBU packets.
     /// # Errors
-    /// Rejects codec names other than h264, hevc, av1 and vp9.
+    /// Rejects codec names other than h264, hevc, av1, vp9 and av2.
     #[wasm_bindgen(constructor)]
     pub fn new(codec: &str) -> Result<Self, JsValue> {
         let inner = match codec {

@@ -5,7 +5,7 @@ build, measure, profile, and the multi-agent rules), `docs/handoff/` (per-area
 notes). Keep them current: they are how work is handed over.
 
 Extreme-speed, low-latency video encoder for a constrained subset of
-H.264 / HEVC / AV1, plus a matching subset decoder. Live camera content,
+H.264 / HEVC / AV1, with initial VP9 / AV2 support, plus matching subset decoders. Live camera content,
 low bitrate, forward prediction only. Full design: `DESIGN_NOTES.md`.
 
 ## Code quality is a hard requirement
@@ -30,7 +30,7 @@ crates/
   nc-analysis/    pyramid, motion estimation, pre-analysis, AQ
   nc-encoder/     shared engine: mode decision, rate control, ref/GOP manager,
                   the `CodecBackend` trait
-  nc-h264/ nc-hevc/ nc-av1/   one backend each: syntax, entropy, transforms,
+  nc-h264/ nc-hevc/ nc-av1/ nc-vp9/ nc-av2/   one backend each: syntax, entropy, transforms,
                   loop filters, and that codec's subset decoder
   nc-capi/        C ABI (staticlib/cdylib + generated header) for embedding
   nc-cli/         command-line encoder/decoder
@@ -88,7 +88,9 @@ tools/  eval/  docs/
 - Bitstreams are strictly standard-conformant: no custom syntax, ever (scope
   and testability). Our WASM decoder is the primary browser decode path and
   only needs to handle our own subset; WebCodecs is an optional extra.
-- Codecs: H.264, HEVC and AV1 only. EVC was considered and rejected.
+- Codecs: H.264, HEVC and AV1, plus initial VP9 and AV2 on `feature/vp9-av2`.
+  See `docs/handoff/vp9-av2.md` for their narrower supported subset. EVC was
+  considered and rejected.
 
 ## Working in parallel (multiple agents)
 

@@ -65,24 +65,24 @@ Current evidence and exact remaining work live in
 User-requested research input (8 November 2026):
 [Transform and Entropy Coding in AV2, Nalci et al., January 2026](https://arxiv.org/html/2601.02712v1).
 Use this paper to inform tool selection and experiments, rather than assuming
-AV2 gains require expensive mode searches. The abstract, introduction and
-entropy overview have been reviewed; the detailed tool descriptions and
-per-tool results still need a full review before drawing quantitative conclusions.
+AV2 gains require expensive mode searches. The detailed tool descriptions (§III-A–O), results (§IV-A–C) and Appendix A
+have now been reviewed in the [entropy audit](av2-entropy-exploration.md).
+That audit distinguishes published contributions from our measured results.
 Check proposed syntax against our pinned final AVM v1.0.0: this paper predates
 the final release.
 
 Prioritize improvements to the basic coding path that can reduce bitrate without
 expanding prediction or transform search substantially:
 
-- Probability Adaptation Rate Adjustment (PARA, section III-I): investigate
-  enabling picture-level CDF adaptation using the implemented native machinery.
-  The initial picture subset disables adaptation, so coder support alone does
-  not establish that this gain is being used.
+- Probability Adaptation Rate Adjustment (PARA, section III-I):
+  per-tile CDF adaptation with trained rates is now enabled by default and
+  independently picture-validated. Cross-frame context inheritance remains
+  disabled. See the entropy audit for the measured cost and bitrate floor.
 - Adaptive Transform Coding (ATC, III-J) and adaptive truncated Rice coding
   (III-K): audit which coefficient contexts, scanning rules and magnitude coding
   improvements our baseline already uses, then identify missing opportunities.
-- True bypass coding: already present in the native entropy coder; investigate
-  efficient multi-bit processing. Hardware throughput figures are not evidence
+- True bypass coding: exact multi-bit batching is now implemented and
+  checked against original-C bytes. Hardware throughput figures are not evidence
   of an equivalent software speedup.
 - Consult the remaining transform, quantization and coefficient tools, and
   section IV's per-tool gain estimates, to rank subsequent experiments. Do not
@@ -95,3 +95,28 @@ variants with prediction and transform decisions held fixed to isolate entropy
 effects; then measure end-to-end bitrate/quality and CPU on broad, held-out
 content. Run the standard independent-decoder gates. Published gains motivate
 experiments, but are neither additive nor measurements of nanocodec.
+
+## v1 acceptance evidence
+
+Both native I/P implementations, emitted-subset decoders, CLI and browser paths
+are implemented. See the [handoff](../handoff/vp9-av2.md) for exact commits,
+binaries, controls, benchmark bounds and reproduction commands.
+
+- Normative primitives and complete streams pass independent decoder checks;
+  TX4/TX8, mixed VP9 block sizes, lossless extremes and malformed-input recovery
+  are covered.
+- Shared CQP/CBR, target updates, forced/periodic keys, optional scene detection,
+  input layouts, VFR timestamps and dropped-frame resumption are integrated.
+- Actual WASM tests cover 9,600 encode/decode pairs, simultaneous instance
+  isolation, memory stability and real Chromium synthetic-webcam product flows.
+- Host CI, actual WASM SIMD, native ARM tests and NEON checkasm pass. Quiet
+  Jetson runs report encode/decode time; busy-host measurements use instructions.
+- Initial fully gated, source-cap-compliant quality comparisons against libvpx,
+  AVM and the frozen AV1/HEVC/SVT baselines are recorded. Missing rate ranges and
+  insufficient overlap are explicit. These prototypes do not meet reference
+  compression/CPU parity; performance remains experimental as permitted by M5.
+
+The automated browser source is synthetic; physical-camera visual assessment
+and broader long-session/long-GOP performance remain further product evaluation.
+No general-purpose decoder, high-bit-depth, multilayer or reference-parity claim
+is implied by this basic v1 release.
