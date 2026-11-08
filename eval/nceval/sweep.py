@@ -185,12 +185,20 @@ class Sweep:
                 if enc.supports_temporal_layers(cfg.temporal_layers)]
         check_disk(self.paths.work)  # fail fast, before any work starts
         summary = SweepSummary()
-        for part in self._budget_parts(jobs, cfg):
-            with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
-                for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg),
-                                        part):
-                    summary.count(outcome)
+        self._run_jobs(jobs, cfg, summary)
         return summary
+
+    def _run_jobs(self, jobs: list, cfg: SweepConfig, summary: "SweepSummary") -> None:
+        """Run jobs that fit the budget; split the rest, re-pricing each part as it starts."""
+        parts = self._budget_parts(jobs, cfg)
+        if len(parts) > 1:
+            for index, part in enumerate(parts, 1):
+                print(f"sweep part {index}/{len(parts)} ({len(part)} curves)", flush=True)
+                self._run_jobs(part, cfg, summary)
+            return
+        with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
+            for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg), jobs):
+                summary.count(outcome)
 
     def _curve_cpu(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> float:
         """CPU-seconds to (re)measure one curve: rate probes, calibration, points; 0 if current."""
@@ -205,10 +213,11 @@ class Sweep:
                 + (1 + cfg.points_per_curve) * point_cpu_seconds(clip.width, clip.height, frames))
 
     def _budget_parts(self, jobs: list, cfg: SweepConfig) -> list[list]:
-        """The jobs as parts that each fit the wall-time limit, each priced.
+        """The jobs as one priced part, or split into balanced parts to price later.
 
         A sweep over the limit runs as the fewest class-balanced parts that
-        each fill <= BUDGET_PART_FILL of it, one after another, instead of being
+        each fill <= BUDGET_PART_FILL of it, one after another, each re-priced
+        when it starts (and split again if slots dropped), instead of being
         refused; only a single curve that cannot fit is refused.
         """
         cuts = ("fewer clips or encoders, --max-frames 150, or nceval.screen / "
@@ -221,11 +230,7 @@ class Sweep:
             return [jobs]
         count = min(len(jobs), math.ceil(minutes / (MAX_MINUTES * BUDGET_PART_FILL)))
         ordered = sorted(jobs, key=lambda j: (j[1].content_class, j[1].name, j[0].name))
-        parts = [ordered[i::count] for i in range(count) if ordered[i::count]]
-        for index, part in enumerate(parts, 1):
-            check_budget(f"sweep part {index}/{len(parts)} ({len(part)} curves)",
-                         sum(costs[id(job)] for job in part), cuts, cfg.over_budget)
-        return parts
+        return [ordered[i::count] for i in range(count) if ordered[i::count]]
 
     def _run_curve_safely(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
         """One broken curve (e.g. an encoder crash) must not stop the whole sweep."""

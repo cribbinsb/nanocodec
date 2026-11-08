@@ -40,10 +40,13 @@ def test_instruction_counts_are_cached_by_binary_and_params(tmp_path):
     row = scoreboard.ROWS[2]  # HEVC Fast: a preset with overrides
     with patch.object(scoreboard, "find_tool", return_value=binary), \
          patch.object(tune, "instruction_cost", return_value=tune.InstructionCost(12.5, 80.0)) as cost:
-        assert scoreboard.instruction_cost(row, p).p == 12.5
-        assert scoreboard.instruction_cost(row, p).key == 80.0
+        assert scoreboard.instruction_cost(row, p).instructions.p == 12.5
+        assert scoreboard.instruction_cost(row, p).instructions.key == 80.0
         assert cost.call_count == 1
         binary.write_bytes(b"build two")
+        older = scoreboard.instruction_cost(row, p, measure_new=False)
+        assert cost.call_count == 1 and not older.current  # --no-measure: older count, marked
+        assert older.instructions.p == 12.5
         scoreboard.instruction_cost(row, p)
         assert cost.call_count == 2  # a new binary is measured again
 
@@ -53,9 +56,12 @@ def test_page_and_status_section(tmp_path):
     entry = {"metrics": {"PSNR": summary, "VMAF": summary},
              "clips": {"a": {"PSNR": -3.0, "VMAF": -2.0}, "b": {"PSNR": 2.0, "VMAF": 4.0}}}
     tables = {scoreboard.ROWS[0]: entry}
-    costs = {scoreboard.ROWS[0]: tune.InstructionCost(10.0, 50.0)}
+    costs = {scoreboard.ROWS[0]: scoreboard.Cost(tune.InstructionCost(10.0, 50.0), True)}
     jetson = {("h264", "default"): {"ratio": 1.1, "clips": 4, "date": "2026-11-08"}}
     page = scoreboard.render(tables, costs, jetson, ["crowd", "static"], "2026-11-08 18:00")
+    pending = scoreboard.render({scoreboard.ROWS[-1]: entry}, {}, {}, ["crowd", "static"], "x",
+                                {scoreboard.ROWS[-1].encoder: "being rebuilt"})
+    assert "| av2 | Default | nanocodec-av1 | pending: being rebuilt |" in pending
     assert "| h264 | Default | openh264-baseline | -1.0% | -1.0% | -3.0% / -3.0% |" in page
     assert "10.0 / 50.0 | 1.10x (4 clips, 2026-11-08) | b +3.0% |" in page
     status = tmp_path / "STATUS.md"

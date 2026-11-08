@@ -400,9 +400,11 @@ def run_stage(runner: "Screen", stage: Stage, chosen: list[tune.ClipRef], staged
         count = min(len(chosen), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
         rows = {}
         for index, part in enumerate(balanced_parts(chosen, count), 1):
-            check_budget(f"screen stage {stage.name} part {index}/{count} ({len(part)} clips)",
-                         worst_case_cpu(part, (stage,), runner, fixed), cuts, over_budget)
-            rows.update(runner.run(part, qps, stage.frames))
+            print(f"screen stage {stage.name}: part {index}/{count} ({len(part)} clips)",
+                  flush=True)
+            # Re-priced when it starts: if free slots dropped meanwhile, the
+            # part splits again rather than being refused.
+            rows.update(run_stage(runner, stage, part, staged, fixed, over_budget))
         return rows
     check_budget(f"screen stage {stage.name} ({len(chosen)} clips)", cost, cuts, over_budget)
     return runner.run(chosen, qps, stage.frames)
