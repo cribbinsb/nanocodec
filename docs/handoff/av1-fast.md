@@ -327,3 +327,36 @@ at3, PP22 at6, MEVA at12, without extra filter passes/bits/buffers. Default0
 inherits current uncapped behavior. Pilot uses TRAIN homes300f/PP22/MEVA and
 exact body/pan parity; no threshold chosen from VAL. Design evidence:
 `work/overnight/cdef-agent/strong-model-cap-design/audit.json`.
+
+## Adopted modeled strong-luma CDEF cap (scale 3) — 2026-11-08
+
+`presets/av1-fast.toml` now adds per-superblock CDEF with a strong luma primary
+(15) capped at 3× the modeled primary (`av1.cdef_local_strong_model_scale=3`,
+implementation a410a6a, adopted 7c06321). Default is unchanged (scale 0).
+
+| Comparison | PSNR-YUV BD | VMAF-v1 BD |
+|---|---|---|
+| TRAIN natural15 vs previous Fast | −0.711% | −0.454% |
+| TRAIN vs SVT M12 (previous Fast) | +0.057% (+0.658%) | −2.039% (−1.710%) |
+| Follow-up VAL natural10 vs previous Fast | +0.165% | −1.000% |
+| Follow-up VAL vs SVT M12 (previous Fast) | +12.849% (+12.600%) | −1.683% (−0.690%) |
+
+- Disclosure: VAL is follow-up, not untouched (prior strong-only and joint VAL
+  informed the direction); scale 3 was chosen from TRAIN and frozen before VAL.
+- Worst VAL clips: OTW390 PSNR +7.49% (V1 −9.71%; fixed strong15 was +23.8%),
+  lowlight_bdd_00ce95b0 +2.78%/+3.22%. Class PSNR: crowd −2.4, pan −2.2,
+  bodycam +0.2, lowlight +1.3, static +1.75.
+- Noise (clean references): every VAL best/200k/400k delta improves on both
+  metrics (London high noise V1 +2.4–3.5 points). TRAIN: statics gain
+  0.2–0.35 dB/0.6–1.2 V1; pan_jaad_0147 noise loses up to 0.05 dB/0.6 V1.
+- One VAL point excluded over the source cap (London noise-low Q145), retained.
+- CPU: body/pan packets equal fixed strong15 (native −5.6%/−4.0% vs previous
+  Fast); other classes not re-timed. No new native measurement.
+- Gates: TRAIN 90 pts (35 fresh, 53 hash reuse, 2 pilot) and VAL 68 pts
+  (37 fresh, 30 hash reuse, 1 excluded) independently audited
+  (`root-verification.json`). Integrated build reproduces frozen cap3 packets;
+  default/HEVC/H.264 byte parity vs c426507; full CI incl. ARM/WASM clippy and
+  checkasm; 8 WASM/native/standard CQP+CBR browser cases pass.
+- Evidence: `work/av1-post-demo-speed/cdef-model-cap3-seed010-{train21,val12}/`
+  (`summary.json`, `coordinator-audit.json`, `root-verification.json`,
+  `integration-byte-checks.json`), browser `work/overnight/av1-cap3-browser/`.

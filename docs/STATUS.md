@@ -5,6 +5,11 @@ checkpoints are preserved. Start with [next-agent handover](handoff/next-agent.m
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 
+**2026-11-08:** AV1 Fast adds the modeled strong-luma CDEF cap (scale 3): TRAIN
+−0.71%/−0.45% PSNR/V1 vs previous Fast; follow-up VAL +0.17%/−1.00%; vs SVT
+VAL +12.85%/−1.68% (was +12.60%/−0.69%). OTW390 PSNR +7.5% disclosed. See the
+AV1 Fast handoff.
+
 AV1 Fast now uses the .1 subpel seed gate alongside .0094 gated integer probes.
 The seed update saves2.69%body/3.91%crowd CPU in four native rounds; incremental
 held-out PSNR/V1 BD+1.018%/+1.109%, worst crowd V1+4.035%. All68 fresh VAL
