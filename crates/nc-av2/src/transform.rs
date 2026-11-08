@@ -123,13 +123,32 @@ pub fn forward(
                     "AV2 transform requires an 8-bit residual",
                 ))?;
         }
-        if is_lossless(size, qindex)? {
-            coefficients[..WHT_AREA].copy_from_slice(&wht_forward(wht_block(residual)));
-        } else {
-            dsp.av2_forward(kernel_size(size), samples, size.width(), coefficients);
-        }
-        Ok(())
+        forward_samples(dsp, size, samples, qindex, coefficients)
     })
+}
+
+/// [`forward`] of a residual already known to be a difference of two 8-bit
+/// samples (as `Dsp::residual` produces), without the range check.
+///
+/// # Errors
+/// Rejects lossless coding above 4×4.
+///
+/// # Panics
+/// As [`forward`].
+fn forward_samples(
+    dsp: &Dsp,
+    size: TxSize,
+    residual: &[i16],
+    qindex: u8,
+    coefficients: &mut [i32],
+) -> Result<()> {
+    if is_lossless(size, qindex)? {
+        let block: [i32; WHT_AREA] = std::array::from_fn(|i| i32::from(residual[i]));
+        coefficients[..WHT_AREA].copy_from_slice(&wht_forward(&block));
+    } else {
+        dsp.av2_forward(kernel_size(size), residual, size.width(), coefficients);
+    }
+    Ok(())
 }
 
 /// Run `body` on `len` zeroed stack values, clearing only the smallest
@@ -169,16 +188,46 @@ pub fn quantize(
     (qindex, rounding_q7): (u8, i32),
     levels: &mut [i32],
 ) {
-    debug_assert!((0..ROUNDING_Q7_ONE).contains(&rounding_q7));
-    let step = i64::from(quantizer_step_q3(qindex));
-    let divisor = step * i64::from(ROUNDING_Q7_ONE);
-    let offset = step * i64::from(rounding_q7);
-    let shift = QUANT_BITS + dequant_shift(size);
+    let quantizer = LevelQuantizer::new(size, qindex, rounding_q7);
     let area = size.coded_len();
     for (level, &value) in levels[..area].iter_mut().zip(&coefficients[..area]) {
-        let scaled = (i64::from(value.unsigned_abs()) << shift) * i64::from(ROUNDING_Q7_ONE);
-        let magnitude = (scaled + offset) / divisor;
-        *level = magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum();
+        *level = quantizer.level(value);
+    }
+}
+
+/// [`quantize`]'s scaling for one transform size and quantizer.
+#[derive(Debug, Clone, Copy)]
+struct LevelQuantizer {
+    shift: u32,
+    divisor: i64,
+    offset: i64,
+    /// Scaled magnitudes below this quantize to zero: the exact condition
+    /// `scaled + offset < divisor`, tested without a division (most
+    /// coefficients of a low-rate residual are zero).
+    zero_below: i64,
+}
+
+impl LevelQuantizer {
+    fn new(size: TxSize, qindex: u8, rounding_q7: i32) -> Self {
+        debug_assert!((0..ROUNDING_Q7_ONE).contains(&rounding_q7));
+        let step = i64::from(quantizer_step_q3(qindex));
+        let divisor = step * i64::from(ROUNDING_Q7_ONE);
+        let offset = step * i64::from(rounding_q7);
+        Self {
+            shift: QUANT_BITS + dequant_shift(size),
+            divisor,
+            offset,
+            zero_below: divisor - offset,
+        }
+    }
+
+    fn level(self, value: i32) -> i32 {
+        let scaled = (i64::from(value.unsigned_abs()) << self.shift) * i64::from(ROUNDING_Q7_ONE);
+        if scaled < self.zero_below {
+            return 0;
+        }
+        let magnitude = (scaled + self.offset) / self.divisor;
+        magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum()
     }
 }
 
@@ -201,6 +250,31 @@ pub fn quantize_residual(
         quantize(size, coefficients, (qindex, rounding_q7), levels);
         Ok(())
     })
+}
+
+/// [`quantize_residual`] of a residual already known to be a difference of
+/// two 8-bit samples (as `Dsp::residual` produces): the coefficients are
+/// transformed into `levels` and quantized in place, with no scratch.
+///
+/// # Errors
+/// Rejects lossless coding above 4×4.
+///
+/// # Panics
+/// If `residual` holds fewer than `side²` or `levels` fewer than
+/// `size.coded_len()` values.
+pub fn quantize_samples(
+    dsp: &Dsp,
+    size: TxSize,
+    residual: &[i16],
+    (qindex, rounding_q7): (u8, i32),
+    levels: &mut [i32],
+) -> Result<()> {
+    forward_samples(dsp, size, residual, qindex, levels)?;
+    let quantizer = LevelQuantizer::new(size, qindex, rounding_q7);
+    for level in &mut levels[..size.coded_len()] {
+        *level = quantizer.level(*level);
+    }
+    Ok(())
 }
 
 /// Apply AV2's no-TCQ, no-matrix dequantization to coded levels.

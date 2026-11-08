@@ -146,7 +146,7 @@ struct Quantizer {
     dsp: Dsp,
     qindex: u8,
     rounding_q7: i32,
-    residual: Vec<i32>,
+    residual: Vec<i16>,
     inverse: Vec<i32>,
 }
 
@@ -175,22 +175,17 @@ impl Quantizer {
         let (picture, plane, (x, y)) = source;
         let side = tx.width();
         let area = side * side;
-        let view = picture.plane(plane).view();
+        let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
+        let source = picture
+            .plane(plane)
+            .view()
+            .sub_view(x, y, side, side)
+            .expect("transforms lie inside the picture");
+        let prediction = PlaneView::new(predicted, side, side, side).expect("square prediction");
         let residual = &mut self.residual[..area];
-        for (row, (difference, prediction)) in residual
-            .chunks_exact_mut(side)
-            .zip(predicted.chunks_exact(side))
-            .enumerate()
-        {
-            for ((d, &s), &p) in difference
-                .iter_mut()
-                .zip(&view.row(y + row)[x..x + side])
-                .zip(prediction)
-            {
-                *d = i32::from(s) - i32::from(p);
-            }
-        }
-        transform::quantize_residual(
+        self.dsp
+            .residual(block, &source, &prediction, residual, side);
+        transform::quantize_samples(
             &self.dsp,
             tx,
             residual,
