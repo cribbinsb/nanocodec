@@ -307,11 +307,12 @@ nc_encoder::param_group! {
 impl CodecBackend for Av1Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
 
-    /// With the DC-aware intra test, trying intra on every inter block
-    /// (gate 0) adds to its gain: TRAIN 150f PSNR-YUV/VMAF v1 BD vs the
-    /// test alone HEVC Fast -1.6%/-0.5% (+1.5% instructions), AV1 Fast
-    /// -2.7%/-0.4% (+0.1%). See docs/handoff/hevc.md.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_gate_variance", 0.0)];
+    /// The DC-aware intra test stays off for AV1: on VAL-150 (full gate) it
+    /// loses VMAF v1 although PSNR gains. With every block also trying intra
+    /// (gate 0): PSNR-YUV -8.20%, VMAF v1 +6.06% on val-proxy-5 (airport
+    /// +24.5% V1); with the default gate: -0.92% / +0.26% on all 11 natural
+    /// clips. H.264 and HEVC keep it (see docs/handoff/hevc.md).
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_test_dc", 0.0)];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {

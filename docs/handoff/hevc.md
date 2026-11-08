@@ -23,7 +23,13 @@ statistics (no re-measure on the exact path). HEVC/AV1 also default
 streamed engine, PSNR/V1 BD vs off): H.264 −5.96/−3.07% (+4.6% instr), HEVC
 Fast −5.46/−3.67% (+2.2%), AV1 Fast −4.68/−0.92% (−0.4%); antare HEVC
 −20.4/−12.3%. Whole single-key clips hold (results in
-`work/hevc-outliers/{dcscreen,longgop}/`). VAL not yet run.
+`work/hevc-outliers/{dcscreen,longgop}/`).
+
+VAL-150 (nceval.screen, natural VAL, full gate; `work/hevc-outliers/val150/`):
+H.264 BETTER −6.07/−3.69% (no clip loses); HEVC Fast BETTER −3.76/−0.84%
+(V1 losses lowlight_bdd_00ce95b0 +2.05%, homes390 +0.61%, airport +0.57%).
+AV1 WORSE on V1 in both arms (dc+gate0 val-proxy-5 −8.20/+6.06%, airport
++24.5% V1; dc alone −0.92/+0.26%), so AV1 defaults the test off.
 
 ## HEVC speed agent (2026-11-08, worktree `hevc-speed`)
 

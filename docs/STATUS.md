@@ -33,10 +33,10 @@ all three codecs (L1T2 7–8% / 5–7%); on moving H.264 clips layered costs
 +2–10% PSNR / +6–12% VMAF. Flat stays the default pending low-motion and VAL
 runs. See the hierarchical-P handoff.
 
-**2026-11-08 (engine):** DC-aware intra test on by default (all codecs; HEVC/AV1
-also try intra on every inter block): TRAIN 150f PSNR/V1 BD H.264 −6.0/−3.1%,
-HEVC Fast −5.5/−3.7%, AV1 Fast −4.7/−0.9%; fixes the antare outlier. See the
-HEVC handoff.
+**2026-11-08 (engine):** DC-aware intra test on by default for H.264 and HEVC
+(HEVC also tries intra on every inter block); fixes the antare outlier. VAL-150
+PSNR/V1 BD: H.264 −6.07/−3.69%, HEVC Fast −3.76/−0.84%. AV1 lost V1 on VAL and
+keeps it off. See the HEVC handoff.
 
 **2026-11-08 (HEVC speed):** exact HEVC savings (deblocking strengths,
 residual bookkeeping) cut host instructions 5.9% on low-light city / 4.7% on
