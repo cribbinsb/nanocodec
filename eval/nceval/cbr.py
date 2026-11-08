@@ -31,6 +31,7 @@ judged against the baseline build's (cached) CBR and fixed-QP curves.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -204,9 +205,11 @@ class Bench:
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 
-    def command(self, point: Point, out: Path, recon: str | None) -> list[str]:
-        return point.family.command(point.clip, self.frames, self.intra, out, recon,
-                                    kbps=point.kbps, qp=point.qp, layers=self.layers)
+    def command(self, point: Point, out: Path, recon: str | None,
+                rate_log: Path | None = None) -> list[str]:
+        cmd = point.family.command(point.clip, self.frames, self.intra, out, recon,
+                                   kbps=point.kbps, qp=point.qp, layers=self.layers)
+        return cmd + (["--rate-log", str(rate_log)] if rate_log else [])
 
     def encode(self, point: Point, out: Path) -> None:
         """Encode without a reconstruction (rate probes and anchors)."""
@@ -256,9 +259,12 @@ class Bench:
         fmt = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
         stream = result_path.with_suffix(SUFFIX[family.codec])
+        # Our CBR encodes log the key loan still outstanding at the end.
+        rate_log = result_path.with_suffix(".rate.csv") if family.own and point.kbps else None
         try:
             if family.own:
-                outcome = run_point(lambda recon: self.command(point, stream, recon), stream,
+                outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log),
+                                    stream,
                                     family.codec, spec, self.paths, metric_components(spec),
                                     own_decoder=family.tool, standard=point.standard)
                 gate, measured = outcome.gate, outcome.measurement
@@ -273,12 +279,17 @@ class Bench:
                 raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
                                    f"{point.label}: {gate.reason}")
             sizes = [f.bytes * 8 for f in probe_frames(stream, self.paths)]
+            loan_bits = final_key_loan_bits(rate_log) if rate_log else None
         finally:
             stream.unlink(missing_ok=True)
+            if rate_log:
+                rate_log.unlink(missing_ok=True)
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
                            measured.summary["psnr_yuv"], measured.per_frame,
                            measured.summary["vmaf_v1"],
                            [f["vmaf_v1"] for f in measured.per_frame])
+        if loan_bits is not None:
+            add_loan_adjusted_rate(result, loan_bits, point.clip.fps)
         result["gate_level"] = gate.level
         write_atomic(result_path, json.dumps(result, indent=1))
         return result
@@ -295,6 +306,29 @@ def write_atomic(path: Path, text: str) -> None:
     partial = path.with_suffix(".tmp")
     partial.write_text(text)
     partial.rename(path)
+
+
+def final_key_loan_bits(rate_log: Path) -> int:
+    """The key loan still outstanding after the last frame (nanocodec --rate-log)."""
+    with rate_log.open(newline="") as log:
+        rows = list(csv.DictReader(log))
+    if not rows:
+        raise RuntimeError(f"{rate_log}: empty rate log")
+    return int(rows[-1]["key_loan_bits"])
+
+
+def add_loan_adjusted_rate(result: dict, loan_bits: int, fps: float) -> None:
+    """Rate error with the outstanding key loan excluded.
+
+    By design our controller lends a key frame's excess bits and repays them
+    over `rate.key_repay_seconds`; a run shorter than that ends with part of
+    the loan unpaid, which reads as overshoot in the raw rate error. Same
+    sign convention as `rate_error`; anything left over is a real overshoot.
+    """
+    frames = len(result["frame_bits"])
+    repaid_kbps = (sum(result["frame_bits"]) - loan_bits) * fps / frames / 1000.0
+    result.update(key_loan_bits=loan_bits,
+                  loan_adjusted_rate_error=repaid_kbps / result["target_kbps"] - 1.0)
 
 
 def reachable(point: dict) -> bool:
