@@ -170,6 +170,7 @@ class Reference:
                    f"--encoders {','.join(e.name for e in encoders)} "
                    f"--quantizers {_format_quantizers(quantizers)} "
                    f"--intra-period-seconds {cfg.intra_period_seconds:g} "
+                   + ("--single-keyframe " if cfg.single_keyframe else "") +
                    f"--temporal-layers {cfg.temporal_layers} "
                    f"--core {remote['core']} --runs {spec['runs']} --json")
             results = [speed.SpeedResult(**r) for r in json.loads(_ssh(remote, cmd))]
@@ -406,8 +407,12 @@ def _parse_suite(raw: dict, workers: int) -> Suite:
 
 
 def _parse_structure(raw: dict, workers: int) -> SweepConfig:
-    return SweepConfig(intra_period_seconds=float(raw["intra_period_seconds"]),
+    """One structure entry; {"single_keyframe": true} is the long-GOP set (no period)."""
+    single = bool(raw.get("single_keyframe", False))
+    return SweepConfig(intra_period_seconds=float(raw.get("intra_period_seconds", 0) if single
+                                                  else raw["intra_period_seconds"]),
                        temporal_layers=int(raw["temporal_layers"]), workers=workers,
+                       single_keyframe=single,
                        measurement_profile=raw.get("measurement_profile", "vmaf-v1"))
 
 

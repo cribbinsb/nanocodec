@@ -113,6 +113,10 @@
         {
           "intra_period_seconds": 10,
           "temporal_layers": 3
+        },
+        {
+          "single_keyframe": true,
+          "temporal_layers": 1
         }
       ],
       "report_splits": [

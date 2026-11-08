@@ -11,6 +11,7 @@ The individual steps are also available for ad-hoc work:
     python3 -m nceval sweep  --clipset FILE --encoders a,b --intra-period-seconds 10
     python3 -m nceval report --clipset FILE --anchor openh264-baseline --metric psnr_yuv
     python3 -m nceval speed  --clipset FILE --clip NAME --encoders a,b
+    python3 -m nceval sanity [--only measure|checks]   (docs/PROCEDURES.md)
 
 See eval/README.md for the full workflow.
 """
@@ -27,9 +28,9 @@ from pathlib import Path
 from . import report, speed
 from .clips import ClipSet, load_clipset
 from .config import load_paths
-from .encoders.nanocodec import nanocodec_with_preset
-from .encoders import ENCODERS, EncoderAdapter
+from .encoders import ENCODERS, EncoderAdapter, resolve_encoder
 from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
+from .sanity.config import DEFAULT_CONFIG as SANITY_CONFIG
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
 from .metrics import V1_PROFILE, LEGACY_PROFILE
@@ -54,6 +55,11 @@ def _cmd_reference(args) -> int:
         raise SystemExit(f"unknown step(s) {unknown}; steps are {', '.join(STEPS)}")
     runner.run(steps, args.platform_remote, args.force_speed)
     return 0
+
+
+def _cmd_sanity(args) -> int:
+    from .sanity.runner import run_sanity
+    return run_sanity(args, _harness_commit())
 
 
 def _cmd_sweep(args) -> int:
@@ -116,6 +122,7 @@ def _setup(args):
                           clips=tuple(c for c in clipset.clips if c.split in splits))
     cfg = SweepConfig(intra_period_seconds=args.intra_period_seconds,
                       temporal_layers=args.temporal_layers, max_frames=args.max_frames,
+                      single_keyframe=args.single_keyframe,
                       workers=getattr(args, "workers", 1),
                       retry_failed=getattr(args, "retry_failed", False),
                       measurement_profile=LEGACY_PROFILE if getattr(args, "legacy_metrics", False)
@@ -126,7 +133,7 @@ def _setup(args):
 
 def _encoders(names: str) -> list[EncoderAdapter]:
     # `nanocodec-<codec>@<preset>` is our encoder with presets/<preset>.toml.
-    resolved = {n: ENCODERS.get(n) or nanocodec_with_preset(n) for n in names.split(",")}
+    resolved = {n: resolve_encoder(n) for n in names.split(",")}
     unknown = [n for n, e in resolved.items() if e is None]
     if unknown:
         raise SystemExit(f"unknown encoder(s) {unknown}; known: {', '.join(ENCODERS)} "
@@ -178,6 +185,8 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument("--clipset", required=True, help="clip set JSON (eval/clipset)")
         sp.add_argument("--intra-period-seconds", type=float, default=10.0,
                         help="time between IDRs (converted to frames per clip)")
+        sp.add_argument("--single-keyframe", action="store_true",
+                        help="one key frame for the whole clip (long GOP); overrides the period")
         sp.add_argument("--temporal-layers", type=int, default=1, choices=(1, 2, 3))
         sp.add_argument("--max-frames", type=int, help="encode at most this many frames")
         sp.add_argument("--split", help="comma-separated splits (train,val,test)")
@@ -213,6 +222,14 @@ def _parser() -> argparse.ArgumentParser:
     spd.add_argument("--quantizers", help="explicit 'enc=q:kbps,...' instead of the database")
     spd.add_argument("--json", action="store_true", help="print results as JSON, store nothing")
     spd.set_defaults(handler=_cmd_speed)
+    san = sub.add_parser("sanity", help="automatic sanity report (ordering, outliers, tools, "
+                                         "decay, harness)")
+    san.add_argument("--config", default=str(SANITY_CONFIG))
+    san.add_argument("--only", help="comma-separated subset of: measure,checks")
+    san.add_argument("--sets", help="restrict to these measured sets (config 'sets')")
+    san.add_argument("--workers", type=int, default=4)
+    san.add_argument("--out", help="report directory (default $NC_DATA_ROOT/reports)")
+    san.set_defaults(handler=_cmd_sanity)
     return p
 
 

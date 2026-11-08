@@ -113,7 +113,13 @@ All commands run from `eval/`.
 
 The coding structure (`--intra-period-seconds`, `--temporal-layers`, `--max-frames`)
 identifies a result set (`ip10s-tl1` etc.); use the same values for sweep,
-report and speed.
+report and speed. `--single-keyframe` codes one key frame for the whole clip
+(`ip1key-tl1`, the long-GOP set that exposes errors accumulating over long
+P-frame chains).
+
+7. **Sanity report** (before adoption decisions; docs/PROCEDURES.md):
+   `python3 -m nceval sanity [--only measure|checks]`, configured by
+   `eval/configs/sanity.json`.
 
 ## Rules the harness enforces
 

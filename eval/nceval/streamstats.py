@@ -94,7 +94,7 @@ def ivf_frame_sizes(path: Path) -> list[int]:
     return sizes
 
 
-def inspect_frames(stream: Path) -> Iterator[dict]:
+def inspect_frames(stream: Path, flags: tuple[str, ...] = INSPECT_FLAGS) -> Iterator[dict]:
     """Yield libaom's per-frame inspection objects one at a time.
 
     The tool prints one JSON array; at 720p each frame is several MB, so the
@@ -102,7 +102,7 @@ def inspect_frames(stream: Path) -> Iterator[dict]:
     whole.
     """
     tool = find_tool("aom-inspect", load_paths())
-    with subprocess.Popen([str(tool), str(stream), *INSPECT_FLAGS],
+    with subprocess.Popen([str(tool), str(stream), *flags],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           text=True) as proc:
         assert proc.stdout is not None

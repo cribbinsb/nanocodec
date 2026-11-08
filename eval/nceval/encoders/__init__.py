@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .anchors import X264, X265, Kvazaar, LibaomRealtime, SvtAv1
 from .base import CodingStructure, EncodeJob, EncoderAdapter
-from .nanocodec import nanocodec_encoders
+from .nanocodec import nanocodec_encoders, nanocodec_with_preset
 from .openh264 import openh264_anchors
 
 
@@ -28,4 +28,11 @@ def _build_registry() -> dict[str, EncoderAdapter]:
 ANCHORS: dict[str, EncoderAdapter] = _build_registry()
 ENCODERS: dict[str, EncoderAdapter] = {**ANCHORS, **{e.name: e for e in nanocodec_encoders()}}
 
-__all__ = ["ANCHORS", "ENCODERS", "CodingStructure", "EncodeJob", "EncoderAdapter"]
+
+
+def resolve_encoder(name: str) -> EncoderAdapter | None:
+    """A registered encoder, or `nanocodec-<codec>@<preset>` (presets/<preset>.toml)."""
+    return ENCODERS.get(name) or nanocodec_with_preset(name)
+
+
+__all__ = ["ANCHORS", "ENCODERS", "resolve_encoder", "CodingStructure", "EncodeJob", "EncoderAdapter"]

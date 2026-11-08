@@ -280,6 +280,24 @@ class ResultsDb:
             "SELECT quantizer, kbps FROM encodes WHERE encoder=? AND structure=? AND clip=? "
             "AND platform=? AND conformance='pass'", (encoder, structure, clip, platform))]
 
+    def curve_encodes(self, encoder: str, structure: str, clip: str,
+                      platform: str) -> list[tuple[int, int, int, float, str, str]]:
+        """(id, quantizer, frames, kbps, conformance, reason) of every encode of a curve."""
+        return self._query(
+            "SELECT id, quantizer, frames, kbps, conformance, conformance_reason FROM encodes "
+            "WHERE encoder=? AND structure=? AND clip=? AND platform=? ORDER BY kbps",
+            (encoder, structure, clip, platform))
+
+    def encode_metrics(self, encode_id: int) -> dict[str, float]:
+        return {name: float(value) for name, value in self._query(
+            "SELECT name, value FROM metrics WHERE encode_id=?", (encode_id,))}
+
+    def frame_rows(self, encode_id: int) -> list[tuple]:
+        """(frame, bytes, frame_type, psnr_y, vmaf_v1) per coded frame, in order."""
+        return self._query(
+            "SELECT frame, bytes, frame_type, psnr_y, vmaf_v1 FROM frames WHERE encode_id=? "
+            "ORDER BY frame", (encode_id,))
+
     def _query(self, sql: str, params: tuple = ()) -> list[tuple]:
         with self.lock:
             return self.conn.execute(sql, params).fetchall()

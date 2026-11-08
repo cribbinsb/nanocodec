@@ -68,6 +68,12 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   and their actual-rate/decoder certificates are kept under `excluded/`, without
   quality scores; legal scored points stay under `retained/`. Count requested,
   excluded and scored points separately. Do not change runners mid-experiment.
+- **Rate probing (changed 2026-11-08):** the sweep probes each encoder's
+  quantizer range on a coarse grid of step 6, capped at about 8 intervals, so
+  AV1 qindex (40–255) uses step 27 (9 probes instead of 37). H.264/HEVC/SVT
+  grids are unchanged. The sampling (grid step, `points_per_curve`) is part of
+  the curve fingerprint whenever it differs from the original, so AV1 curves
+  measured with the old grid are re-measured, never mixed with new ones.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).
@@ -91,6 +97,46 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
 - **Headline anchors:** SVT M12 RTC is the quality/speed target for AV1 and
   HEVC. OpenH264 is the H.264 speed/reference target; openh264-high remains
   an additional comparison.
+
+## Sanity report (run before every adoption decision)
+
+Relative checks (a change vs our own previous default, averaged over clips)
+let large bugs live for weeks: a CDEF gate that switched strong filtering
+off on held-out content (+115% vs SVT on one clip, "disclosed"), an openh264
+CBR harness missing its rate by 100–270%, a fixed-threshold H.264 skip gate,
+broken AV1 64×64 intra transforms. The sanity report checks absolute
+expectations instead.
+
+```sh
+cd eval
+NC_NANOCODEC_BIN=<frozen build dir> NC_WORK=~/nanocodec-data/work/<you>/sanity \
+NC_RESULTS_DB=~/nanocodec-data/work/<you>/sanity.sqlite \
+systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 nice -n 10 \
+    python3 -m nceval sanity [--sets short,long-gop] [--only measure|checks] --workers 3
+```
+
+- Configuration: `eval/configs/sanity.json` (clips, encoders, thresholds).
+  `measure` is an ordinary fingerprinted sweep, so only missing curves are
+  encoded; `checks` reads the database and the kept bitstreams and writes
+  `$NC_DATA_ROOT/reports/sanity-<date>.{md,json}`, flags sorted by severity.
+- Checks: codec ordering per clip and rate half (AV1 ≤ HEVC ≤ H.264 at matched
+  PSNR-YUV and VMAF v1, 5% tolerance); per-clip outliers vs SVT M12 RTC / openh264
+  (> +15% on either metric); tool activity of our streams vs the reference's
+  (skip, intra, CDEF/SAO/deblock, block/tx sizes, sub-pel phases); per-frame
+  Y-PSNR decay over P chains (< −0.02 dB/frame sustained, not shown by the
+  reference); harness self-checks (CBR rate misses > 15%, degenerate curves,
+  anchor command lines vs documentation, clip sets without a source bitrate).
+- **When:** before any adoption decision and after every milestone. Use a
+  private `NC_WORK`/`NC_RESULTS_DB` so another agent's sweep never replaces the
+  streams you are checking.
+- **Flags are bugs to root-cause.** Never report a flagged outlier as a
+  "disclosed" loss without a diagnosed cause.
+- **Long GOPs are mandatory for inter/loop-filter/rate-control changes.** Every
+  adoption decision for a change that affects inter coding, loop filters or
+  rate control includes at least one long-GOP run: one key frame for the whole
+  clip (`--single-keyframe`, structure tag `ip1key-tl1`; the `long-gop` sanity
+  set and the `long` reference suite run it by default), so errors that
+  accumulate over long P-frame chains are seen.
 
 ## Measure speed
 

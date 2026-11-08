@@ -28,6 +28,7 @@ measurement, which is done separately on a pinned core (nceval.speed).
 
 from __future__ import annotations
 
+import hashlib
 import math
 import platform
 import shutil
@@ -58,6 +59,10 @@ REFERENCE_TARGETS_KBPS = (150, 210, 300, 420, 590, 800)
 # thumb for natural video and only has to put targets in the right region.
 PIXEL_RATE_EXPONENT = 0.75
 COARSE_GRID_STEP = 6
+# Wide quantizer ranges (AV1 qindex 40-255) are probed at about this many
+# intervals instead of every COARSE_GRID_STEP: qindex steps are ~4x finer than
+# QP steps, and log-rate is smooth enough to interpolate across the gap.
+COARSE_GRID_INTERVALS = 8
 MIN_TARGETS_PER_CURVE = 4  # BD-rate needs at least 4 points
 # A curve must span at least this rate ratio to be worth measuring.
 MIN_RATE_SPAN = 2.0
@@ -69,6 +74,10 @@ ENCODE_TIMEOUT_SECONDS = 3600
 PROBE_SECONDS = 2.0
 IVF_FILE_HEADER_BYTES = 32
 IVF_FRAME_HEADER_BYTES = 12
+# Structure tag of a one-key-frame-per-clip ("long GOP") result set, and the
+# intra period its fingerprint template uses (any value longer than a clip).
+SINGLE_KEYFRAME_TAG = "1key"
+SINGLE_KEYFRAME_TEMPLATE_FRAMES = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -77,9 +86,13 @@ class SweepConfig:
 
     The intra period is given in seconds, because clips have different frame
     rates (24/25/30); each clip gets the nearest whole number of frames.
+    `single_keyframe` instead codes one key frame for the whole clip (intra
+    period = clip length), so errors accumulating over long P-frame chains
+    show up; intra_period_seconds is then ignored.
     """
     intra_period_seconds: float
     temporal_layers: int = 1
+    single_keyframe: bool = False
     max_frames: int | None = None  # None: whole clip
     workers: int = 8
     # Re-measure curves that previously failed conformance. Off by default (an
@@ -87,17 +100,28 @@ class SweepConfig:
     # failure such as a full disk truncating a decode.
     retry_failed: bool = False
     measurement_profile: str = V1_PROFILE
+    # Scored points per curve; fewer than the nominal targets keeps the same
+    # rate span with wider spacing (a cheaper sanity run). BD-rate needs 4.
+    points_per_curve: int = len(REFERENCE_TARGETS_KBPS)
 
     @property
     def structure_tag(self) -> str:
-        return structure_for_profile(f"ip{self.intra_period_seconds:g}s-tl{self.temporal_layers}",
+        period = SINGLE_KEYFRAME_TAG if self.single_keyframe else f"{self.intra_period_seconds:g}s"
+        return structure_for_profile(f"ip{period}-tl{self.temporal_layers}",
                                      self.measurement_profile)
+
+    def template_structure(self) -> CodingStructure:
+        """The structure of a 30 fps clip, used where no clip is at hand (fingerprints)."""
+        frames = (SINGLE_KEYFRAME_TEMPLATE_FRAMES if self.single_keyframe
+                  else round(self.intra_period_seconds * 30))
+        return CodingStructure(intra_period_frames=frames, temporal_layers=self.temporal_layers)
 
     def structure_for(self, clip: Clip) -> CodingStructure:
         # Round up to whole temporal GOPs (2^(layers-1) frames), so every intra
         # period holds complete hierarchical-P groups (kvazaar requires it).
         span = 2 ** (self.temporal_layers - 1)
-        frames = max(1, round(self.intra_period_seconds * clip.fps))
+        frames = (clip.frames if self.single_keyframe
+                  else max(1, round(self.intra_period_seconds * clip.fps)))
         return CodingStructure(intra_period_frames=math.ceil(frames / span) * span,
                                temporal_layers=self.temporal_layers)
 
@@ -155,9 +179,12 @@ class Sweep:
         """Identity of one curve: encoder configuration + measurement chain + clip."""
         # The template structure uses a 30 fps clip; the per-clip frame count
         # follows from the (fingerprinted) code, not from the template.
-        template = CodingStructure(intra_period_frames=round(cfg.intra_period_seconds * 30),
-                                   temporal_layers=cfg.temporal_layers)
-        return curve_fingerprint(encoder_fingerprint(encoder, template, self.paths, cfg.measurement_profile), clip)
+        encoder_fp = encoder_fingerprint(encoder, cfg.template_structure(), self.paths,
+                                         cfg.measurement_profile)
+        sampling = sampling_identity(encoder.quantizer_range, cfg.points_per_curve)
+        if sampling:
+            encoder_fp = hashlib.sha256(f"{encoder_fp}\n{sampling}".encode()).hexdigest()[:16]
+        return curve_fingerprint(encoder_fp, clip)
 
     def _run_curve(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
         frames = min(clip.frames, cfg.max_frames or clip.frames)
@@ -177,6 +204,9 @@ class Sweep:
                   f"{min(rates.values()):.0f} kbps leaves no usable range under the "
                   f"50% cap ({clip.max_test_kbps:.0f} kbps)")
             return "skipped"
+        if len(targets) > cfg.points_per_curve:
+            targets = [float(t) for t in np.geomspace(targets[0], targets[-1],
+                                                      cfg.points_per_curve)]
         quantizers = pick_quantizers(rates, targets, encoder.quantizer_range)
         if len(quantizers) < MIN_TARGETS_PER_CURVE:
             print(f"warning {encoder.name}/{clip.name}: only {len(quantizers)} distinct "
@@ -366,9 +396,31 @@ def pick_quantizers(rates: dict[int, float], targets: list[float],
     return sorted(chosen)
 
 
+def sampling_identity(quantizer_range: tuple[int, int], points_per_curve: int) -> str:
+    """How a curve's quantizers are chosen, if not the original way ("" otherwise).
+
+    Part of the curve fingerprint, so curves sampled differently (a coarser
+    probe grid, fewer points) are never mixed with older cached ones, while
+    curves sampled as before keep their fingerprints.
+    """
+    parts = []
+    step = _coarse_step(quantizer_range)
+    if step != COARSE_GRID_STEP:
+        parts.append(f"coarse-grid-step={step}")
+    if points_per_curve != len(REFERENCE_TARGETS_KBPS):
+        parts.append(f"points={points_per_curve}")
+    return ",".join(parts)
+
+
+def _coarse_step(quantizer_range: tuple[int, int]) -> int:
+    lo, hi = quantizer_range
+    return max(COARSE_GRID_STEP, math.ceil((hi - lo) / COARSE_GRID_INTERVALS))
+
+
 def _coarse_grid(quantizer_range: tuple[int, int]) -> list[int]:
     lo, hi = quantizer_range
-    grid = list(range(lo, hi + 1, COARSE_GRID_STEP))
+    step = _coarse_step(quantizer_range)
+    grid = list(range(lo, hi + 1, step))
     if grid[-1] != hi:
         grid.append(hi)
     return grid
