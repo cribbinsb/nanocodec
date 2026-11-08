@@ -45,8 +45,12 @@ from pathlib import Path
 from . import jreal, tune
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
-from .cbr import (DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families, clip_targets,
+from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
+                  clip_targets, write_atomic,
                   curve_points, reachable)
+from .cbr_stats import replay_buffer
+from .framepipe import ProcessFailed
+from .framestats import probe_frames
 from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
@@ -89,6 +93,10 @@ class Runner:
         #: Targets the encoder overshot by more than cbr.UNREACHABLE_RATE_ERROR
         #: (a rate floor, e.g. openh264 RC on fast pans), per family.
         self.unreachable: dict[str, set[str]] = {}
+        #: Points our encoder refused to code (it exited non-zero, e.g. VP9 on
+        #: a width that is not a multiple of 8), per family: listed on the
+        #: board, never silently dropped. Conformance failures still stop the run.
+        self.refused: dict[str, set[str]] = {}
 
     def bench(self, frames: int) -> Bench:
         if frames not in self._benches:
@@ -128,14 +136,29 @@ class Runner:
         check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
                      "fewer --clips, --frames 60, or the staged screen", self.over_budget)
         with ThreadPoolExecutor(self.workers) as pool:
-            results = list(pool.map(lambda job: job[0].measure(job[1]), jobs))
+            results = list(pool.map(self._measure_one, jobs))
         curves = {(f.name, c.name): [] for f in families for c in clips}
         for (_, point), result in zip(jobs, results):
+            if result is None:
+                continue
             curves[(point.family.name, point.clip.name)].append(point_terms(result))
             if not reachable(result):
                 self.unreachable.setdefault(point.family.name, set()).add(
                     f"{point.clip.name}@{point.kbps}")
         return curves
+
+
+    def _measure_one(self, job: tuple[Bench, Point]) -> dict | None:
+        bench, point = job
+        try:
+            return bench.measure(point)
+        except ProcessFailed as refusal:
+            if not point.family.own:
+                raise
+            reason = str(refusal).splitlines()[0][:120]
+            self.refused.setdefault(point.family.name, set()).add(
+                f"{point.clip.name}@{point.kbps}: {reason}")
+            return None
 
 
 def point_terms(result: dict) -> dict:
@@ -343,7 +366,9 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
               "binary": str(args.binary), "frames": args.frames, "ladder_kbps": LADDER_KBPS,
               "date": datetime.datetime.now().isoformat(timespec="minutes"), "anchors": {},
               "unreachable": {f.name: sorted(runner.unreachable.get(f.name, ()))
-                              for f in (ours, bar, *context)}}
+                              for f in (ours, bar, *context)},
+              "refused": {f.name: sorted(runner.refused.get(f.name, ()))
+                          for f in (ours, bar, *context) if runner.refused.get(f.name)}}
     for anchor in (bar, *context):
         per_clip = compare(curves, anchor.name, ours.name, clips)
         summary = jreal.summarise(per_clip)
@@ -442,13 +467,85 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
                           + (f" ({note})" if note else "")
                           for k, t, v, note in cmp["weaknesses"]) or "none"
         missing = sorted({m for t in ("quality", "quality_low") for m in cmp["summary"][t]["missing"]})
+        refused = "; ".join(f"{name} refused {', '.join(points)}"
+                            for name, points in record.get("refused", {}).items())
         lines.append(f"- {record['codec']} {record['preset']}: {worst}"
-                     + (f" (no J for: {', '.join(missing)})" if missing else ""))
+                     + (f" (no J for: {', '.join(missing)})" if missing else "")
+                     + (f" ENCODER REFUSED: {refused}" if refused else ""))
     name = f"realboard-{clipset}-" if clipset else "realboard-"
     page = paths.data_root / "reports" / f"{name}{now:%Y-%m-%d-%H%M}.md"
     page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text("\n".join(lines) + "\n")
     return page
+
+
+# --- the buffer-compliance check (encode only) -----------------------------------------
+
+#: An encode-only point (no gate, no metrics) costs about this fraction of a
+#: scored real-use point.
+ENCODE_ONLY_FRACTION = 0.3
+
+
+def buffer_replay(bench: Bench, point: Point) -> dict:
+    """Overrun frames and peak fullness of one CBR point on the strict leaky bucket.
+
+    Uses the scored real-use point when the board already measured it;
+    otherwise encodes only (no gate, no metrics), caches the replay by the
+    point's unscored identity and deletes the bitstream.
+    """
+    if bench.cached(point):
+        result = json.loads(bench.result_path(point).read_text())
+        return {k: result[k] for k in ("kbps", "overruns", "max_fullness")}
+    identity = bench.identity(point.family, point.clip, point.label, scored=False)
+    cache = bench.point_dir(point.family, point.clip) / f"buffer-{point.label}-{identity}.json"
+    if cache.is_file():
+        return json.loads(cache.read_text())
+    stream = cache.with_suffix(point.family.codec.bitstream_suffix)
+    try:
+        bench.encode(point, stream)
+        sizes = [f.bytes * 8 for f in probe_frames(stream, bench.paths)]
+    finally:
+        stream.unlink(missing_ok=True)
+    replay = replay_buffer(sizes, point.kbps * 1000.0, point.clip.fps, BUFFER_MS)
+    result = {"kbps": bench.rate_kbps_from_sizes(point, sizes), "overruns": replay.overruns,
+              "max_fullness": replay.max_fullness}
+    write_atomic(cache, json.dumps(result))
+    return result
+
+
+def compliance_check(args: argparse.Namespace) -> dict:
+    """Buffer compliance of our encoders at the lowest ladder rungs, every VAL clip.
+
+    The question it answers fast: are the remaining overruns the rate floor
+    (an encoder that cannot get down to the target) or controller bursts?
+    """
+    paths = load_paths()
+    runner = Runner(paths, GatePolicy.SAMPLE, args.workers, args.over_budget)
+    clips = natural_val(paths)
+    bench = runner.bench(args.frames)
+    label = "@" + args.label if args.label else ""
+    families = [Family(f"nanocodec-{c}{label}", Codec(c), Path(args.binary).resolve(),
+                       param_args(args.param), own=True, cqp=False)
+                for c in args.codecs.split(",")]
+    points = [Point(f, clip, kbps=t) for f in families for clip in clips
+              for t in clip_targets(clip, LADDER_KBPS)[:args.rungs]]
+    cost = sum(point_cpu_seconds(p.clip.width, p.clip.height, bench.frames)
+               * REAL_COST_FACTOR * ENCODE_ONLY_FRACTION for p in points if not bench.cached(p))
+    check_budget(f"compliance check ({len(points)} encodes)", cost, "fewer --codecs or --rungs",
+                 args.over_budget)
+    with ThreadPoolExecutor(runner.workers) as pool:
+        results = list(pool.map(lambda p: buffer_replay(bench, p), points))
+    report: dict = {}
+    for point, result in zip(points, results):
+        row = report.setdefault(point.family.name, {"overrun_frames": 0, "noncompliant": []})
+        row["overrun_frames"] += result["overruns"]
+        if jreal.noncompliant(result):
+            row["noncompliant"].append(f"{point.clip.name}@{point.kbps}:"
+                                       f"{result['max_fullness']:.1f}x")
+    for name, row in report.items():
+        print(f"{name:32s} overrun frames {row['overrun_frames']:5d}  non-compliant "
+              f"{len(row['noncompliant'])}: {' '.join(row['noncompliant'])}")
+    return report
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -467,6 +564,15 @@ def main(argv: list[str] | None = None) -> None:
                    help="preset files for the rows (a frozen build: its own commit's presets/)")
     b.add_argument("--clipset", help="clip set JSON to board instead of VAL natural (use a private NC_WORK)")
     sub.add_parser("render", help="rewrite the page from the stored rows")
+    c = sub.add_parser("compliance", help="encode-only buffer check at the lowest rungs")
+    c.add_argument("--binary", default=None)
+    c.add_argument("--codecs", default="h264,hevc,av1")
+    c.add_argument("--param", action="append", default=[], help="name=value for nanocodec")
+    c.add_argument("--label", help="names this parameter set in the cache and output")
+    c.add_argument("--rungs", type=int, default=2, help="lowest ladder rungs to check")
+    c.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
+    c.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    c.add_argument("--over-budget", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "render":
         print(render_board(load_paths()))
@@ -474,7 +580,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.binary is None:
         args.binary = str(find_tool("nanocodec", load_paths()))
     try:
-        board(args)
+        board(args) if args.command == "board" else compliance_check(args)
     except OverBudget as refusal:
         print(refusal, file=sys.stderr)
         raise

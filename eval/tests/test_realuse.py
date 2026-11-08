@@ -164,3 +164,17 @@ def test_board_row_compares_with_bar_and_context_and_renders_a_page(world):
     text = page.read_text()
     assert "x264-veryfast (context)" in text and "Biggest weaknesses" in text
     assert "d_flicker_psnr_y" in text and "non-compliant points (ours / anchor)" in text
+
+
+def test_an_encoder_refusal_is_recorded_not_fatal(world):
+    from nceval.framepipe import ProcessFailed
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.9})
+
+    def refuse(bench, point):
+        if point.clip.name == "crowd_mot20_02" and "candidate" in point.family.name:
+            raise ProcessFailed("encode failed (1): dimensions must be multiples of 8")
+        return fake(bench, point)
+    result = run(world, refuse, clips="pan_jaad_0117,crowd_mot20_02", staged=False)
+    rows = result["stages"][-1]["per_clip"]
+    assert rows["crowd_mot20_02"]["points"][1] == 0 and rows["crowd_mot20_02"]["quality"] is None
+    assert rows["pan_jaad_0117"]["quality"] == pytest.approx(-10.0, abs=0.5)
