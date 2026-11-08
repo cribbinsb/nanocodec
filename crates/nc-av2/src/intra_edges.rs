@@ -18,6 +18,7 @@ use crate::block_state::BlockState;
 use crate::intra_modes::Mode;
 use crate::partition::SUPERBLOCK;
 use nc_common::Plane;
+use nc_dsp::Dsp;
 use nc_dsp::intra_prediction::av2::{Av2IntraEdges, Av2Predictor};
 
 /// Mode-information unit: availability is decided per 4×4 luma samples.
@@ -129,12 +130,13 @@ impl Needs {
 
 /// Predict `target` with `mode` from the reconstruction `recon` (the
 /// target's plane) into the `side`×`side` raster `output`; `state` says
-/// which blocks are already coded.
+/// which blocks are already coded; `dsp` runs the pixel kernels.
 pub(crate) fn predict(
     recon: &Plane,
     state: &BlockState,
     target: IntraTarget,
     mode: Mode,
+    dsp: &Dsp,
     edges: &mut Av2IntraEdges,
     output: &mut [u8],
 ) {
@@ -236,7 +238,7 @@ pub(crate) fn predict(
             luma: target.plane == 0,
         },
     };
-    edges.predict(predictor, side, output);
+    dsp.av2_intra_predict(edges, predictor, side, output);
 }
 
 /// Available above-right samples of `target` (AVM `has_top_right`), zero

@@ -329,6 +329,7 @@ impl TileDecoder<'_> {
                             &self.state,
                             target,
                             if plane == 0 { luma } else { chroma },
+                            &self.dsp,
                             &mut self.edges,
                             predicted,
                         );

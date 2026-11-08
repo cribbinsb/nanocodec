@@ -50,6 +50,7 @@ pub struct Dsp {
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
     vp9_inverse: crate::vp9_inverse::Kernel,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
+    av2_intra: crate::av2_intra::Av2IntraFns,
 }
 
 impl Default for Dsp {
@@ -164,7 +165,27 @@ impl Dsp {
             vp9_filter: crate::vp9_loop_filter::kernel(isa),
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
+            av2_intra: crate::av2_intra::dispatch_fns(isa),
         })
+    }
+
+    /// AV2 intra prediction of a `side`×`side` raster `dst` from `edges`,
+    /// as [`Av2IntraEdges::predict`] but with this ISA's run and smooth
+    /// kernels.
+    ///
+    /// # Panics
+    ///
+    /// As [`Av2IntraEdges::predict`].
+    ///
+    /// [`Av2IntraEdges::predict`]: crate::intra_prediction::av2::Av2IntraEdges::predict
+    pub fn av2_intra_predict(
+        &self,
+        edges: &mut crate::intra_prediction::av2::Av2IntraEdges,
+        predictor: crate::intra_prediction::av2::Av2Predictor,
+        side: usize,
+        dst: &mut [u8],
+    ) {
+        edges.predict_with(&self.av2_intra, predictor, side, dst);
     }
 
     /// VP9 deblocking with the same arguments as [`crate::vp9_filter_edge`].

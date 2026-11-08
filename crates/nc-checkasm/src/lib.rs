@@ -19,6 +19,7 @@ mod bench_rows;
 mod bench_vp9_filter;
 mod bench_vp9_mc;
 pub mod check;
+mod check_av2_intra;
 mod check_cdef_interior;
 mod check_codec;
 mod check_codec_txfm;

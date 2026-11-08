@@ -700,6 +700,7 @@ impl BlockCoder {
             &self.state,
             target,
             mode,
+            &self.quantizer.dsp,
             &mut self.edges,
             predicted,
         );
@@ -786,6 +787,7 @@ impl BlockCoder {
                 &self.state,
                 target,
                 mode,
+                &self.quantizer.dsp,
                 &mut self.edges,
                 predicted,
             );

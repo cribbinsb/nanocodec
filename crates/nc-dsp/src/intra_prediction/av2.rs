@@ -31,15 +31,15 @@ const POSITION_BITS: u32 = 6;
 /// Mask of the fractional part of a directional position.
 const POSITION_FRACTION: i32 = (1 << POSITION_BITS) - 1;
 /// Rounding bits of the 2-tap directional interpolation (weights sum to 32).
-const TWO_TAP_BITS: u32 = 5;
+pub(crate) const TWO_TAP_BITS: u32 = 5;
 /// Rounding bits of the 4-tap directional interpolation
 /// (`POWER_DR_INTERP_FILTER`).
-const FOUR_TAP_BITS: u32 = 7;
+pub(crate) const FOUR_TAP_BITS: u32 = 7;
 /// Largest smooth blend weight (`BLEND_WEIGHT_MAX`); the blend divides by twice it.
-const BLEND_WEIGHT_MAX: i32 = 32;
+pub(crate) const BLEND_WEIGHT_MAX: i32 = 32;
 /// log2 of twice [`BLEND_WEIGHT_MAX`]: the blend's rounding shift and the
 /// cap on the weight's halving count.
-const BLEND_SHIFT: u32 = 6;
+pub(crate) const BLEND_SHIFT: u32 = 6;
 /// Angle of pure vertical prediction (degrees).
 const VERTICAL_ANGLE: u16 = 90;
 /// Angle of pure horizontal prediction (degrees).
@@ -59,7 +59,7 @@ const DERIVATIVE: [i32; 90] = [
 ];
 
 /// 4-tap interpolation filters by 1/32 position (`av2_dr_interp_filter`).
-const FOUR_TAP: [[i32; 4]; 32] = [
+pub(crate) const FOUR_TAP: [[i32; 4]; 32] = [
     [0, 128, 0, 0],
     [-2, 127, 4, -1],
     [-3, 125, 8, -2],
@@ -163,10 +163,12 @@ impl Av2IntraEdges {
         self.left[ORIGIN - 1] = value;
     }
 
+    #[cfg(test)]
     fn above_at(&self, index: i32) -> i32 {
         i32::from(self.above[(ORIGIN as i32 + index) as usize])
     }
 
+    #[cfg(test)]
     fn left_at(&self, index: i32) -> i32 {
         i32::from(self.left[(ORIGIN as i32 + index) as usize])
     }
@@ -179,15 +181,42 @@ impl Av2IntraEdges {
     /// If `dst` is not `side * side` samples, `side` is not 4..64, or a
     /// directional angle is outside (0, 270).
     pub fn predict(&mut self, predictor: Av2Predictor, side: usize, dst: &mut [u8]) {
+        self.predict_with(&ScalarKernels, predictor, side, dst);
+    }
+
+    /// [`Self::predict`] with the run and smooth kernels of `kernels`
+    /// (`Dsp::av2_intra_predict` passes its ISA's table).
+    pub(crate) fn predict_with(
+        &mut self,
+        kernels: &impl Av2IntraKernels,
+        predictor: Av2Predictor,
+        side: usize,
+        dst: &mut [u8],
+    ) {
         assert!(side.is_power_of_two() && (4..=AV2_INTRA_MAX_SIDE).contains(&side));
         assert_eq!(dst.len(), side * side);
+        let smooth = |edges: &Self, kind: SmoothKind, dst: &mut [u8]| {
+            kernels.smooth(&edges.smooth_edges(side, kind), dst);
+        };
         match predictor {
             Av2Predictor::Dc { above, left } => dst.fill(self.dc(side, above, left)),
-            Av2Predictor::Smooth => self.smooth(side, dst, true, true),
-            Av2Predictor::SmoothVertical => self.smooth(side, dst, true, false),
-            Av2Predictor::SmoothHorizontal => self.smooth(side, dst, false, true),
+            Av2Predictor::Smooth => smooth(self, SmoothKind::Both, dst),
+            Av2Predictor::SmoothVertical => smooth(self, SmoothKind::Vertical, dst),
+            Av2Predictor::SmoothHorizontal => smooth(self, SmoothKind::Horizontal, dst),
             Av2Predictor::Paeth => self.paeth(side, dst),
-            Av2Predictor::Directional { angle, luma } => self.directional(angle, luma, side, dst),
+            Av2Predictor::Directional { angle, luma } => {
+                self.directional(kernels, angle, luma, side, dst);
+            }
+        }
+    }
+
+    /// The edges the smooth predictors read: `side + 1` samples each, the
+    /// last being the above-right (`right`) and below-left (`below`) sample.
+    fn smooth_edges(&self, side: usize, kind: SmoothKind) -> SmoothEdges<'_> {
+        SmoothEdges {
+            above: &self.above[ORIGIN..=ORIGIN + side],
+            left: &self.left[ORIGIN..=ORIGIN + side],
+            kind,
         }
     }
 
@@ -218,49 +247,14 @@ impl Av2IntraEdges {
         }
     }
 
-    /// AV2 smooth (`vertical` and/or `horizontal` ramps; both average).
-    fn smooth(&self, side: usize, dst: &mut [u8], vertical: bool, horizontal: bool) {
-        let n = side as i32;
-        let log2 = side.trailing_zeros();
-        let below = self.left_at(n);
-        let right = self.above_at(n);
-        // The weight halves every `2^scale / 2` samples: slower for larger blocks.
-        let scale = (2 * (log2 - 2) + 2) >> 2;
-        let mut weights = [0; AV2_INTRA_MAX_SIDE];
-        let mut tops = [0; AV2_INTRA_MAX_SIDE];
-        for (i, (weight, top)) in weights[..side]
-            .iter_mut()
-            .zip(&mut tops[..side])
-            .enumerate()
-        {
-            *weight = BLEND_WEIGHT_MAX >> (((i as i32) << 1) >> scale).min(BLEND_SHIFT as i32);
-            *top = i32::from(self.above[ORIGIN + i]);
-        }
-        let (weights, tops) = (&weights[..side], &tops[..side]);
-        for (r, row) in dst.chunks_exact_mut(side).enumerate() {
-            let left = i32::from(self.left[ORIGIN + r]);
-            let (row_weight, row_distance) = (weights[r], n - 1 - r as i32);
-            for (c, ((pixel, &top), &column_weight)) in
-                row.iter_mut().zip(tops).zip(weights).enumerate()
-            {
-                let column = || {
-                    let ramp = below + round_shift((top - below) * row_distance, log2);
-                    ramp + round_shift((top - ramp) * row_weight, BLEND_SHIFT)
-                };
-                let line = || {
-                    let ramp = right + round_shift((left - right) * (n - 1 - c as i32), log2);
-                    ramp + round_shift((left - ramp) * column_weight, BLEND_SHIFT)
-                };
-                *pixel = match (vertical, horizontal) {
-                    (true, true) => round_shift(column() + line(), 1),
-                    (true, false) => column(),
-                    _ => line(),
-                } as u8;
-            }
-        }
-    }
-
-    fn directional(&mut self, angle: u16, luma: bool, side: usize, dst: &mut [u8]) {
+    fn directional(
+        &mut self,
+        kernels: &impl Av2IntraKernels,
+        angle: u16,
+        luma: bool,
+        side: usize,
+        dst: &mut [u8],
+    ) {
         assert!(angle > 0 && angle < MAX_ANGLE);
         match angle {
             VERTICAL_ANGLE => {
@@ -280,7 +274,7 @@ impl Av2IntraEdges {
                     self.above[last + 1] = self.above[last];
                     self.above[last + 2] = self.above[last];
                 }
-                self.zone1(dx, luma, side, dst);
+                self.zone1(kernels, dx, luma, side, dst);
             }
             _ if angle < HORIZONTAL_ANGLE => {
                 let dx = DERIVATIVE[usize::from(HORIZONTAL_ANGLE - angle)];
@@ -291,7 +285,7 @@ impl Av2IntraEdges {
                     self.above[ORIGIN + side] = self.above[ORIGIN + side - 1];
                     self.left[ORIGIN + side] = self.left[ORIGIN + side - 1];
                 }
-                self.zone2(dx, dy, luma, side, dst);
+                self.zone2(kernels, dx, dy, luma, side, dst);
             }
             _ => {
                 let dy = DERIVATIVE[usize::from(MAX_ANGLE - angle)];
@@ -300,13 +294,20 @@ impl Av2IntraEdges {
                     self.left[last + 1] = self.left[last];
                     self.left[last + 2] = self.left[last];
                 }
-                self.zone3(dy, luma, side, dst);
+                self.zone3(kernels, dy, luma, side, dst);
             }
         }
     }
 
     /// Zone 1 (0 < angle < 90): from the above row only.
-    fn zone1(&self, dx: i32, luma: bool, side: usize, dst: &mut [u8]) {
+    fn zone1(
+        &self,
+        kernels: &impl Av2IntraKernels,
+        dx: i32,
+        luma: bool,
+        side: usize,
+        dst: &mut [u8],
+    ) {
         let max_base = 2 * side as i32 - 1;
         let last = self.above[ORIGIN + max_base as usize];
         let mut x = dx;
@@ -316,6 +317,7 @@ impl Av2IntraEdges {
             // The 4-tap filter reads one position further than the 2-tap.
             let valid = (max_base - base + i32::from(luma)).clamp(0, side as i32) as usize;
             interpolate_run(
+                kernels,
                 &self.above,
                 ORIGIN + base as usize,
                 shift,
@@ -330,32 +332,67 @@ impl Av2IntraEdges {
     /// Zone 2 (90 < angle < 180): above row where the ray lands on it,
     /// otherwise the left column. Along a row the above positions advance
     /// one sample per column at a fixed fraction, so they form one run.
-    fn zone2(&self, dx: i32, dy: i32, luma: bool, side: usize, dst: &mut [u8]) {
+    #[allow(clippy::too_many_arguments)] // the ray steps of both edges
+    fn zone2(
+        &self,
+        kernels: &impl Av2IntraKernels,
+        dx: i32,
+        dy: i32,
+        luma: bool,
+        side: usize,
+        dst: &mut [u8],
+    ) {
         const MIN_BASE: i32 = -1;
-        for (r, row) in dst.chunks_exact_mut(side).enumerate() {
-            let r = r as i32;
-            let x = -(r + 1) * dx;
-            let base = x >> POSITION_BITS;
-            let first_above = (MIN_BASE - base).clamp(0, side as i32) as usize;
-            for (c, pixel) in row[..first_above].iter_mut().enumerate() {
-                let y = (r << POSITION_BITS) - (c as i32 + 1) * dy;
-                let base_y = y >> POSITION_BITS;
-                debug_assert!(base_y >= MIN_BASE);
-                let shift = (y & POSITION_FRACTION) >> 1;
-                let start = (ORIGIN as i32 + base_y) as usize;
-                interpolate_run(&self.left, start, shift, luma, std::slice::from_mut(pixel));
+        // Row r takes the above row from column `first_above[r]` on; that
+        // column only moves right going down, so each column's left part
+        // is the rows from some r0 down, one run of the left column at the
+        // column's fixed fraction.
+        let mut first_above = [0; AV2_INTRA_MAX_SIDE];
+        for (r, first) in first_above[..side].iter_mut().enumerate() {
+            let base = (-(r as i32 + 1) * dx) >> POSITION_BITS;
+            *first = (MIN_BASE - base).clamp(0, side as i32) as usize;
+        }
+        let mut column = [0; AV2_INTRA_MAX_SIDE];
+        let mut top = 0;
+        for c in 0..side {
+            while top < side && first_above[top] <= c {
+                top += 1;
             }
-            if first_above < side {
-                let start = (ORIGIN as i32 + base + first_above as i32) as usize;
+            if top == side {
+                break;
+            }
+            let y = -(c as i32 + 1) * dy;
+            let base = (top as i32) + (y >> POSITION_BITS);
+            debug_assert!(base >= MIN_BASE);
+            let shift = (y & POSITION_FRACTION) >> 1;
+            let run = &mut column[..side - top];
+            let start = (ORIGIN as i32 + base) as usize;
+            interpolate_run(kernels, &self.left, start, shift, luma, run);
+            for (row, &value) in dst.chunks_exact_mut(side).skip(top).zip(&*run) {
+                row[c] = value;
+            }
+        }
+        for (r, row) in dst.chunks_exact_mut(side).enumerate() {
+            let first = first_above[r];
+            if first < side {
+                let x = -(r as i32 + 1) * dx;
+                let start = (ORIGIN as i32 + (x >> POSITION_BITS) + first as i32) as usize;
                 let shift = (x & POSITION_FRACTION) >> 1;
-                interpolate_run(&self.above, start, shift, luma, &mut row[first_above..]);
+                interpolate_run(kernels, &self.above, start, shift, luma, &mut row[first..]);
             }
         }
     }
 
     /// Zone 3 (180 < angle < 270): from the left column only, one column
     /// at a time.
-    fn zone3(&self, dy: i32, luma: bool, side: usize, dst: &mut [u8]) {
+    fn zone3(
+        &self,
+        kernels: &impl Av2IntraKernels,
+        dy: i32,
+        luma: bool,
+        side: usize,
+        dst: &mut [u8],
+    ) {
         let max_base = 2 * side as i32 - 1;
         let last = self.left[ORIGIN + max_base as usize];
         let mut column = [0; AV2_INTRA_MAX_SIDE];
@@ -365,6 +402,7 @@ impl Av2IntraEdges {
             let shift = (y & POSITION_FRACTION) >> 1;
             let valid = (max_base - base + i32::from(luma)).clamp(0, side as i32) as usize;
             interpolate_run(
+                kernels,
                 &self.left,
                 ORIGIN + base as usize,
                 shift,
@@ -383,25 +421,140 @@ impl Av2IntraEdges {
 /// Interpolate `out.len()` consecutive positions of `edge` starting at
 /// index `start`, all at `shift`/32 past their sample: the 4-tap filter
 /// over indices −1..=2 (luma), or the 2-tap over 0..=1 (chroma).
-fn interpolate_run(edge: &[u8], start: usize, shift: i32, luma: bool, out: &mut [u8]) {
+fn interpolate_run(
+    kernels: &impl Av2IntraKernels,
+    edge: &[u8],
+    start: usize,
+    shift: i32,
+    luma: bool,
+    out: &mut [u8],
+) {
     if out.is_empty() {
         return;
     }
+    let shift = shift as usize;
     if luma {
-        let taps = &FOUR_TAP[shift as usize];
-        let window = &edge[start - 1..start + out.len() + 2];
-        for (pixel, samples) in out.iter_mut().zip(window.windows(4)) {
-            let value = taps[0] * i32::from(samples[0])
-                + taps[1] * i32::from(samples[1])
-                + taps[2] * i32::from(samples[2])
-                + taps[3] * i32::from(samples[3]);
-            *pixel = round_shift(value, FOUR_TAP_BITS).clamp(0, i32::from(u8::MAX)) as u8;
-        }
+        kernels.run4(&edge[start - 1..start + out.len() + 2], shift, out);
     } else {
-        let window = &edge[start..=start + out.len()];
-        for (pixel, pair) in out.iter_mut().zip(window.windows(2)) {
-            let value = i32::from(pair[0]) * (32 - shift) + i32::from(pair[1]) * shift;
-            *pixel = round_shift(value, TWO_TAP_BITS) as u8;
+        kernels.run2(&edge[start..=start + out.len()], shift, out);
+    }
+}
+
+/// Which ramps a smooth predictor blends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SmoothKind {
+    /// Both, averaged (`SMOOTH_PRED`).
+    Both,
+    /// Down the columns (`SMOOTH_V_PRED`).
+    Vertical,
+    /// Along the rows (`SMOOTH_H_PRED`).
+    Horizontal,
+}
+
+/// The edges of one smooth prediction: `above` and `left` hold `side + 1`
+/// samples, the last being the above-right and below-left sample.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SmoothEdges<'a> {
+    pub above: &'a [u8],
+    pub left: &'a [u8],
+    pub kind: SmoothKind,
+}
+
+impl SmoothEdges<'_> {
+    /// The block side.
+    pub(crate) fn side(&self) -> usize {
+        self.above.len() - 1
+    }
+}
+
+/// The kernels [`Av2IntraEdges::predict_with`] calls: the scalar reference
+/// ([`ScalarKernels`]) or an ISA's table (`av2_intra::Av2IntraFns`).
+pub(crate) trait Av2IntraKernels {
+    /// 4-tap run: `window` is `out.len() + 3` samples, from one before the
+    /// first position; `shift` is the fraction in 1/32 (below 32).
+    fn run4(&self, window: &[u8], shift: usize, out: &mut [u8]);
+    /// 2-tap run: `window` is `out.len() + 1` samples from the first position.
+    fn run2(&self, window: &[u8], shift: usize, out: &mut [u8]);
+    /// Smooth prediction of the `side`×`side` raster `dst`.
+    fn smooth(&self, edges: &SmoothEdges<'_>, dst: &mut [u8]);
+}
+
+/// The scalar reference kernels.
+pub(crate) struct ScalarKernels;
+
+impl Av2IntraKernels for ScalarKernels {
+    fn run4(&self, window: &[u8], shift: usize, out: &mut [u8]) {
+        run4(window, shift, out);
+    }
+
+    fn run2(&self, window: &[u8], shift: usize, out: &mut [u8]) {
+        run2(window, shift, out);
+    }
+
+    fn smooth(&self, edges: &SmoothEdges<'_>, dst: &mut [u8]) {
+        smooth(edges, dst);
+    }
+}
+
+/// Scalar 4-tap run (see [`Av2IntraKernels::run4`]): each output is the
+/// filter at `shift` over four consecutive window samples, clipped to 8 bits.
+pub(crate) fn run4(window: &[u8], shift: usize, out: &mut [u8]) {
+    let taps = &FOUR_TAP[shift];
+    for (pixel, samples) in out.iter_mut().zip(window.windows(4)) {
+        let value = taps[0] * i32::from(samples[0])
+            + taps[1] * i32::from(samples[1])
+            + taps[2] * i32::from(samples[2])
+            + taps[3] * i32::from(samples[3]);
+        *pixel = round_shift(value, FOUR_TAP_BITS).clamp(0, i32::from(u8::MAX)) as u8;
+    }
+}
+
+/// Scalar 2-tap run (see [`Av2IntraKernels::run2`]).
+pub(crate) fn run2(window: &[u8], shift: usize, out: &mut [u8]) {
+    let shift = shift as i32;
+    for (pixel, pair) in out.iter_mut().zip(window.windows(2)) {
+        let value = i32::from(pair[0]) * (32 - shift) + i32::from(pair[1]) * shift;
+        *pixel = round_shift(value, TWO_TAP_BITS) as u8;
+    }
+}
+
+/// The smooth blend weight at `distance` from the edge, for a block of
+/// side `2^log2`: it halves every `2^scale / 2` samples, slower for larger
+/// blocks.
+pub(crate) fn smooth_weight(distance: usize, log2: u32) -> i32 {
+    let scale = (2 * (log2 - 2) + 2) >> 2;
+    BLEND_WEIGHT_MAX >> ((distance << 1) >> scale).min(BLEND_SHIFT as usize)
+}
+
+/// Scalar AV2 smooth (`highbd_smooth*_predictor`): each ramp runs from the
+/// far corner sample to the edge sample, then blends towards the edge sample
+/// by a weight that halves with distance; `Both` averages the two.
+pub(crate) fn smooth(edges: &SmoothEdges<'_>, dst: &mut [u8]) {
+    let side = edges.side();
+    let n = side as i32;
+    let log2 = side.trailing_zeros();
+    let below = i32::from(edges.left[side]);
+    let right = i32::from(edges.above[side]);
+    let mut weights = [0; AV2_INTRA_MAX_SIDE];
+    for (distance, weight) in weights[..side].iter_mut().enumerate() {
+        *weight = smooth_weight(distance, log2);
+    }
+    let weights = &weights[..side];
+    // A ramp from `end` (distance n − 1) to the edge sample `edge`, blended
+    // towards `edge` by the weight of `distance`.
+    let blend = |edge: i32, end: i32, distance: usize| {
+        let ramp = end + round_shift((edge - end) * (n - 1 - distance as i32), log2);
+        ramp + round_shift((edge - ramp) * weights[distance], BLEND_SHIFT)
+    };
+    for (r, (row, &left)) in dst.chunks_exact_mut(side).zip(edges.left).enumerate() {
+        let left = i32::from(left);
+        for (c, (pixel, &top)) in row.iter_mut().zip(edges.above).enumerate() {
+            let top = i32::from(top);
+            *pixel = match edges.kind {
+                SmoothKind::Both => round_shift(blend(top, below, r) + blend(left, right, c), 1),
+                SmoothKind::Vertical => blend(top, below, r),
+                SmoothKind::Horizontal => blend(left, right, c),
+            } as u8;
         }
     }
 }

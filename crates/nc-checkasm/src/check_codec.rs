@@ -61,6 +61,7 @@ pub(crate) fn check_codec_kernels(
         check_quantize(candidate, reference, rng, report);
     }
     crate::check_codec_txfm::check_codec_txfm(candidate, reference, iterations, rng, report);
+    crate::check_av2_intra::check_av2_intra(candidate, reference, iterations, rng, report);
 }
 
 /// Count a case; on mismatch, describe it (lazily: most cases pass).
