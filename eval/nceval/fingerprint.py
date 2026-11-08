@@ -26,6 +26,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .clips import Clip
+from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .metrics import (DISPLAY_METRICS_REVISION, DISPLAY_PROFILE, LEGACY_METRICS_REVISION,
@@ -38,7 +39,7 @@ OPENH264_HARNESS_SOURCE = REPO_ROOT / "tools" / "openh264-harness" / "openh264_h
 # versions.env tool key per adapter-name prefix.
 _TOOL_KEYS = {
     "openh264": "OPENH264", "x264": "X264", "x265": "X265", "kvazaar": "KVAZAAR",
-    "svtav1": "SVTAV1", "aom": "LIBAOM",
+    "svtav1": "SVTAV1", "aom": "LIBAOM", "vpx": "LIBVPX", "avm": "AVM",
 }
 # Adapters named "nanocodec-*" run our own binary (crates/nc-cli).
 NANOCODEC_PREFIX = "nanocodec"
@@ -96,10 +97,33 @@ def encoder_fingerprint(adapter: EncoderAdapter, structure: CodingStructure,
     lo, _ = adapter.quantizer_range
     dummy = EncodeJob(clip=_DUMMY_CLIP, quantizer=lo, structure=structure, frames=300,
                       bitstream=Path("/out" + adapter.codec.bitstream_suffix))
-    parts.append(" ".join(Path(a).name if a.startswith("/") else a
-                          for a in adapter.command(dummy, paths)))
+    command = adapter.command(dummy, paths)
+    # These newly added references can coexist with an older system install.
+    # Include the actual executable, not just the intended source pin.
+    if prefix in ("vpx", "avm"):
+        parts.append(f"encoder-binary={binary_digest(Path(command[0]))}")
+    companions = {Codec.VP9: ("vpxdec", "ffmpeg"), Codec.AV2: ("avmdec", "dav2d")}
+    for decoder in companions.get(adapter.codec, ()):
+        parts.append(f"{decoder}={binary_digest(find_tool(decoder, paths))}")
+    parts.append(" ".join(Path(a).name if a.startswith("/") else a for a in command))
     parts.append(measurement_fingerprint(measurement_profile, paths))
     return _digest(parts)
+
+
+def binary_digest(path: Path) -> str:
+    """Cache executable identity while still noticing an in-place rebuild."""
+    path = path.resolve()
+    stat = path.stat()
+    return _binary_digest(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+@lru_cache(maxsize=128)
+def _binary_digest(path: Path, size: int, mtime_ns: int, ctime_ns: int) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 # Bytes hashed from each end of a clip: enough to tell different clips apart
