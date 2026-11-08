@@ -259,3 +259,11 @@ def test_file_api_streams_through_the_same_components(tmp_path):
     short.write_bytes(frames(1))
     with pytest.raises(ValueError, match="frame counts differ"):
         metrics.psnr(reference, short, FMT)
+
+
+def test_harness_subprocesses_run_at_lowest_priority():
+    with framepipe.ProcessSet() as processes:
+        child = processes.spawn([sys.executable, "-c", "import os; print(os.nice(0))"],
+                                "probe", log_stdout=True)
+        processes.wait_all(10)
+        assert processes.stderr_text(child).strip() == str(slots.NICENESS)

@@ -34,9 +34,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-DEFAULT_SLOTS = 24  # of 32 hardware threads: headroom for builds and Mark's work
+DEFAULT_SLOTS = 16  # of 32 hardware threads: Mark's desktop and builds stay responsive
+# Every harness subprocess runs at the lowest CPU priority, whatever the
+# caller's niceness, so interactive work always wins (`low_priority`).
+NICENESS = 19
 MIN_AVAILABLE_BYTES = 4 << 30
 POLL_SECONDS = (0.02, 0.2)  # randomised back-off between attempts
+
+
+def low_priority(cmd: list[str]) -> list[str]:
+    """`cmd` run at NICENESS via nice(1) (adds to the caller's niceness, capped at 19)."""
+    return ["nice", "-n", str(NICENESS), *cmd]
 
 
 def slot_count() -> int:

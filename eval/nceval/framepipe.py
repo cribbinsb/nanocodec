@@ -30,6 +30,7 @@ from typing import BinaryIO, Protocol
 
 import numpy as np
 
+from .slots import low_priority
 from .yuv import YuvFormat
 
 PSNR_CAP_DB = 100.0
@@ -282,7 +283,7 @@ class ProcessSet:
         """Start `cmd`; `log_stdout` sends its stdout to the stderr log too."""
         stderr = tempfile.TemporaryFile()
         try:
-            process = subprocess.Popen(cmd, stdin=stdin, stdout=stderr if log_stdout else stdout,
+            process = subprocess.Popen(low_priority(cmd), stdin=stdin, stdout=stderr if log_stdout else stdout,
                                        stderr=stderr, pass_fds=pass_fds, cwd=cwd, env=env)
         except BaseException:
             stderr.close()

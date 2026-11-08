@@ -52,7 +52,7 @@ from .framepipe import Md5Sink
 from .metrics import MetricSession, StreamSpec, V1_PROFILE, profile_metrics, structure_for_profile
 from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
-from .slots import cpu_slots
+from .slots import cpu_slots, low_priority
 from .yuv import YuvFormat
 
 # Target bitrates at the primary operating point (720p30), log-spaced.
@@ -455,8 +455,8 @@ def _coarse_grid(quantizer_range: tuple[int, int]) -> list[int]:
 
 
 def _run(cmd: list[str], label: str) -> None:
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          timeout=ENCODE_TIMEOUT_SECONDS)
+    proc = subprocess.run(low_priority(cmd), stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=ENCODE_TIMEOUT_SECONDS)
     if proc.returncode != 0:
         tail = " | ".join((proc.stderr or proc.stdout).strip().splitlines()[-3:])
         raise RuntimeError(f"encode {label} failed ({proc.returncode}): {tail}")
