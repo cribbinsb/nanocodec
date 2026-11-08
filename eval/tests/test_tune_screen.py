@@ -91,7 +91,7 @@ class ScreeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             w=Path(t);c=tune.ClipRef('one',w/'source',256,256,30,150,'static',2000)
             encode=FakeEncodePoint()
-            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'file_sha256',return_value='binary'),patch.object(tune,'run') as callgrind,patch.object(tune,'payload_bytes',return_value=1000000):
+            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'file_sha256',return_value='binary'),patch.object(tune,'run') as callgrind,patch.object(tune,'probe_frames',return_value=[SimpleNamespace(bytes=10**6)]*49):
                 with self.assertRaisesRegex(ValueError,'source cap'):
                     tune.instructions(w/'encoder',tune.Codec.HEVC,c,49,{},w,40,enforce_rate_cap=True)
                 self.assertEqual(len(encode.calls),1);callgrind.assert_not_called()
@@ -100,6 +100,15 @@ class ScreeningTests(unittest.TestCase):
                 self.assertEqual([x.args[3] for x in calls.call_args_list],[49])
                 self.assertTrue(all(x.kwargs['enforce_rate_cap'] for x in calls.call_args_list))
                 self.assertAlmostEqual(cost.p,.0001)
+
+    def test_cost_probe_cap_ignores_the_amortized_key_frame(self):
+        with tempfile.TemporaryDirectory() as t:
+            w=Path(t);c=tune.ClipRef('one',w/'source',256,256,30,150,'static',2000)
+            sizes=[SimpleNamespace(bytes=10**6)]+[SimpleNamespace(bytes=1000)]*6
+            with patch.object(tune,'encode_point',side_effect=FakeEncodePoint()),patch.object(tune,'probe_frames',return_value=sizes),\
+                 patch.object(tune,'run'),patch.object(tune,'_callgrind_total',return_value=5):
+                (w/'cost_one.hevc').write_bytes(b'x')
+                self.assertEqual(tune.instructions(w/'encoder',tune.Codec.HEVC,c,7,{},w,40,enforce_rate_cap=True),5)
 
     def test_screen_front_uses_ms_ssim_label_and_cannot_export(self):
         trial=SimpleNamespace(number=0,values=[-1,-2,.9],params={},state=tune.optuna.trial.TrialState.COMPLETE,user_attrs={'constraint':[0,0]})

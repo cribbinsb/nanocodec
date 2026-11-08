@@ -95,6 +95,7 @@ from .config import find_tool, load_paths
 from .conformance import gate_stream
 from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
+from .framestats import probe_frames
 from .gatepolicy import GatePolicy, combination_key, file_sha256, standard_decoders_needed
 from . import ladder, surrogate
 from . import metrics as metric_api
@@ -654,10 +655,14 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     try:
         if enforce_rate_cap:
             encode_point(binary, codec, clip, q, frames, overrides, stream)
-            rate = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
-            # A single key is an amortized cost component, not an RD point.
-            if frames > 1 and rate > clip.max_test_kbps:
-                raise ValueError(f"{clip.name}: cost probe exceeds source cap; increase --cost-p-frames")
+            # The key frame is an amortized cost component, not an RD point:
+            # over a short probe it would dominate the rate (1 key + 6 P frames
+            # exceeded bodycam_bc1's cap at the curve's own QP), so the cap
+            # applies to the P frames' rate, as it does on a 10 s GOP curve.
+            sizes = [f.bytes for f in probe_frames(stream, load_paths())]
+            rate = sum(sizes[1:]) * 8 / 1000 / ((frames - 1) / clip.fps) if frames > 1 else 0.0
+            if rate > clip.max_test_kbps:
+                raise ValueError(f"{clip.name}: cost probe P frames exceed the source cap")
             certificate = hashlib.sha256(stream.read_bytes()).hexdigest()
         dump = [f"--dump-after={FRAME_SYMBOL}"] if per_frame else []
         run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", *dump,
