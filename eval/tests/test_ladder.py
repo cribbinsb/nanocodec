@@ -128,3 +128,26 @@ class LadderSearch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnchorResume(unittest.TestCase):
+    def test_checkpointed_parallel_anchor_resumes_without_remeasuring(self):
+        measured = []
+
+        def measure_curve(binary, codec, clip, frames, overrides, work, qs, **_):
+            measured.append(clip.name)
+            return tune.Curve([100.0, 200.0, 400.0, 800.0], [30.0, 33.0, 36.0, 39.0],
+                              quantizers=[40, 35, 30, 25], vmaf_v1=[50.0, 60.0, 70.0, 80.0])
+        clips = [SimpleNamespace(name=c.name, content_class=c.content_class,
+                                 clean_reference=None, yuv=c.name) for c in CLIPS]
+        cost = tune.InstructionCost(1.0, 10.0)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(tune, "measure_curve", side_effect=measure_curve), \
+                patch.object(tune, "evaluation_identity", return_value={"binary": "b"}), \
+                patch.object(tune, "clip_fingerprint", side_effect=lambda c: c.name):
+            work = Path(tmp) / "anchor"
+            for _ in range(2):
+                result = tune.evaluate(Path("bin"), tune.Codec.AV1, {}, work, clips=clips,
+                                       cost=cost, clip_workers=4, checkpoint=True)
+                self.assertEqual(sorted(result.curves), sorted(c.name for c in clips))
+        self.assertEqual(sorted(measured), sorted(c.name for c in clips))

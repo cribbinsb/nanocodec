@@ -779,29 +779,36 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              gate: GatePolicy = GatePolicy.SAMPLE,
              frames: int = PROXY_FRAMES,
              fixed_grid: bool = False,
-             cost: InstructionCost | None = None) -> Evaluation:
+             cost: InstructionCost | None = None,
+             clip_workers: int = 1,
+             checkpoint: bool = False) -> Evaluation:
     """Curves on `clips` (`frames` each: lower is a cheaper, coarser fidelity) and the cost.
 
     `fixed_grid` measures exactly the given quantizers (a ladder rung's
     subset); a known `cost` (an earlier rung measured it: it does not depend
-    on the curves' frames) is not measured again.
+    on the curves' frames) is not measured again. `clip_workers` measures
+    clips concurrently and `checkpoint` keeps each finished curve, so a
+    study's anchor (one evaluation, otherwise serial) fits a 30-minute slice
+    and resumes where a slice stopped.
     """
     work.mkdir(parents=True, exist_ok=True)
     try:
-        curves = {}
         identity = (evaluation_identity(binary, metric_profile)
-                    if metric_profile != V1_METRIC_PROFILE or keep_streams else None)
-        for c in (clips if clips is not None else proxy_clips()):
+                    if checkpoint or metric_profile != V1_METRIC_PROFILE or keep_streams else None)
+
+        def curve_of(c: ClipRef) -> Curve:
             qs = quantizers.get(c.name) if quantizers else None
             if identity is None:
-                curves[c.name] = measure_curve(binary, codec, c, frames, overrides, work,
-                                              qs, extend_noise_range=extend_noise_range, gate=gate,
-                                              fixed_grid=fixed_grid)
-            else:
-                curves[c.name] = checkpointed_curve(binary, codec, c, overrides, work, qs,
-                    extend_noise_range=extend_noise_range, metric_profile=metric_profile,
-                    keep_streams=keep_streams, identity=identity, gate=gate, frames=frames,
-                    fixed_grid=fixed_grid)
+                return measure_curve(binary, codec, c, frames, overrides, work,
+                                     qs, extend_noise_range=extend_noise_range, gate=gate,
+                                     fixed_grid=fixed_grid)
+            return checkpointed_curve(binary, codec, c, overrides, work, qs,
+                extend_noise_range=extend_noise_range, metric_profile=metric_profile,
+                keep_streams=keep_streams, identity=identity, gate=gate, frames=frames,
+                fixed_grid=fixed_grid)
+        selected = clips if clips is not None else proxy_clips()
+        with ThreadPoolExecutor(max(1, min(clip_workers, MAX_WORKERS))) as pool:
+            curves = dict(zip((c.name for c in selected), pool.map(curve_of, selected)))
         if cost is None:
             cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
             cost = (instruction_cost(binary, codec, overrides, work, cost_qs)
@@ -1160,7 +1167,8 @@ def search(args: argparse.Namespace) -> None:
                              "use a new --study name")
     else:
         base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor",
-                        clips=clips, quantizers=grid, extend_noise_range=extend_noise_range, **evaluation_options)
+                        clips=clips, quantizers=grid, extend_noise_range=extend_noise_range,
+                        clip_workers=args.workers, checkpoint=True, **evaluation_options)
         data = {"curves": {k: curve_record(v, metric_profile) for k, v in base.curves.items()},
                 "p_instructions": base.p_instructions, "binary": str(binary), "params": names,
                 "key_instructions": base.key_instructions,
@@ -1178,7 +1186,7 @@ def search(args: argparse.Namespace) -> None:
                             rung_quantizers(anchor, rung), clips=clips, frames=rung.frames,
                             fixed_grid=True, cost=InstructionCost(data["p_instructions"],
                                                                   data["key_instructions"]),
-                            **rung_options)
+                            clip_workers=args.workers, checkpoint=True, **rung_options)
             stored[rung.label] = {k: curve_record(v, metric_profile) for k, v in base.curves.items()}
             anchor_file.write_text(json.dumps(data, indent=1))
         rung_anchors[rung.label] = {k: Curve(**v) for k, v in stored[rung.label].items()}
@@ -1252,8 +1260,13 @@ def search(args: argparse.Namespace) -> None:
                     return twin
             if final:
                 return result
-            values, guards = rung_objectives(result.curves, rung_anchors[rung.label], cost,
-                                             len(rung.qp_indices))
+            try:
+                values, guards = rung_objectives(result.curves, rung_anchors[rung.label], cost,
+                                                 len(rung.qp_indices))
+            except ValueError:
+                # A rung curve lost a point to the source cap (rates differ at
+                # fewer frames) or its overlap: no cheap verdict, climb on.
+                continue
             reached[rung.label] = list(values)
             trial.set_user_attr(ladder.RUNG_VALUES_ATTR, reached)
             finished = [t.user_attrs[ladder.RUNG_VALUES_ATTR][rung.label]
