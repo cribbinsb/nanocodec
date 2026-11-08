@@ -23,7 +23,7 @@ nc_encoder::param_group! {
         cdef: 1.0, [0.0, 1.0], "apply CDEF with strengths from the quantiser model, each kept where a sampled error check favours it (1), or leave it off (0)",
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
-        interp_filter: 0.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1); with CDEF and the deadzone, regular is +-0.15 dB vs bilinear (crowd/pan CBR)",
+        interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
         max_leaf_log2: 4.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 16x16 measured best, larger leaves lose at high rates until the planner is tuned for AV2",
     }
 }
