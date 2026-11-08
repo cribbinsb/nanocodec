@@ -23,10 +23,11 @@ use std::cell::RefCell;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
+    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, reference_slots,
 };
 
+use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
 use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
@@ -189,8 +190,13 @@ pub struct HevcBackend {
     /// Per-CTB SAO classes of the last SAO search frame, for reuse.
     sao_classes: Vec<(Option<u8>, Option<u8>)>,
     grid: Grid,
-    /// The previous picture's grid: the collocated motion for TMVP.
-    col_grid: Grid,
+    /// Each reference slot's motion: the collocated motion for TMVP.
+    motion: MotionStore,
+    /// The current picture's place in the temporal structure.
+    references: FrameReferences,
+    /// POC of the picture each reference slot holds (checks the SPS
+    /// reference picture sets against the engine's structure).
+    slot_poc: [u32; MAX_REFERENCE_SLOTS],
     next_cu: u32,
     next_tu: u32,
     current: Option<Predictors>,
@@ -354,6 +360,7 @@ impl CodecBackend for HevcBackend {
                 params.deblock_tc_offset.round() as i32,
             ),
             sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
+            temporal_layers: config.temporal_layers,
         };
         let rounding = (
             params.intra_rounding.round() as i32,
@@ -379,7 +386,13 @@ impl CodecBackend for HevcBackend {
             sao: None,
             sao_classes: Vec::new(),
             grid: Grid::new(config.width, config.height),
-            col_grid: Grid::new(config.width, config.height),
+            motion: MotionStore::new(
+                config.width,
+                config.height,
+                reference_slots(config.temporal_layers),
+            ),
+            references: FrameReferences::FLAT,
+            slot_poc: [0; MAX_REFERENCE_SLOTS],
             next_cu: 0,
             next_tu: 0,
             current: None,
@@ -426,6 +439,10 @@ impl CodecBackend for HevcBackend {
     }
 
     fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn supports_temporal_layers(&self) -> bool {
         true
     }
 
@@ -546,6 +563,13 @@ impl CodecBackend for HevcBackend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        // The previous picture's motion becomes the collocated motion of
+        // the slots it refreshed; the grid is then reused for this picture.
+        let previous = self.references;
+        let previous_distance = previous.reference.distance as i32;
+        self.motion
+            .save(&mut self.grid, previous_distance, previous.refresh);
+        self.references = plan.references;
         self.frame_index = plan.index;
         self.cached_luma = None;
         match plan.frame_type {
@@ -577,9 +601,6 @@ impl CodecBackend for HevcBackend {
         self.items.clear();
         self.level_store.get_mut().clear();
         self.sao = None;
-        // The previous picture (the only reference) is the collocated
-        // picture of the next one.
-        std::mem::swap(&mut self.grid, &mut self.col_grid);
         self.grid.reset();
         self.next_cu = 0;
         self.next_tu = 0;
@@ -671,20 +692,43 @@ impl CodecBackend for HevcBackend {
             }
             SliceKind::Predicted => {
                 let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
-                p_slice_header(&mut header, lsb, qp_delta, self.info.sao);
-                NalType::TrailR
+                let sets = self.info.reference_sets();
+                let position = usize::from(self.references.position.position);
+                debug_assert_eq!(
+                    sets[position][0].0,
+                    self.poc - self.slot_poc[self.references.reference.slot],
+                    "SPS reference set disagrees with the engine's structure"
+                );
+                p_slice_header(
+                    &mut header,
+                    lsb,
+                    (position, sets.len()),
+                    qp_delta,
+                    self.info.sao,
+                );
+                if self.references.position.is_top_layer() {
+                    NalType::TrailN
+                } else {
+                    NalType::TrailR
+                }
             }
         };
+        for (slot, poc) in self.slot_poc.iter_mut().enumerate() {
+            if self.references.refresh.contains(slot) {
+                *poc = self.poc;
+            }
+        }
+        let temporal_id = self.references.position.layer;
         let mut rbsp = header.into_bytes();
         rbsp.extend_from_slice(&data.into_bytes());
 
         let mut unit = Vec::with_capacity(rbsp.len() + 128);
         if self.slice == SliceKind::Intra {
-            nal::write_nal_unit(&nal_header(NalType::Vps), &vps(&self.info), &mut unit);
-            nal::write_nal_unit(&nal_header(NalType::Sps), &sps(&self.info), &mut unit);
-            nal::write_nal_unit(&nal_header(NalType::Pps), &pps(&self.info), &mut unit);
+            nal::write_nal_unit(&nal_header(NalType::Vps, 0), &vps(&self.info), &mut unit);
+            nal::write_nal_unit(&nal_header(NalType::Sps, 0), &sps(&self.info), &mut unit);
+            nal::write_nal_unit(&nal_header(NalType::Pps, 0), &pps(&self.info), &mut unit);
         }
-        nal::write_nal_unit(&nal_header(nal_type), &rbsp, &mut unit);
+        nal::write_nal_unit(&nal_header(nal_type, temporal_id), &rbsp, &mut unit);
         unit
     }
 }
@@ -692,12 +736,16 @@ impl CodecBackend for HevcBackend {
 impl HevcBackend {
     fn predictors(&self, block: &Block) -> Predictors {
         let size = block.size();
+        let reference = self.references.reference;
+        let collocated = self
+            .motion
+            .collocated(reference.slot, reference.distance as i32);
         Predictors {
             x: block.x,
             y: block.y,
             log2: block.log2_size,
-            merge: merge_candidates(&self.grid, Some(&self.col_grid), block.x, block.y, size),
-            amvp: amvp_candidates(&self.grid, Some(&self.col_grid), block.x, block.y, size),
+            merge: merge_candidates(&self.grid, Some(&collocated), block.x, block.y, size),
+            amvp: amvp_candidates(&self.grid, Some(&collocated), block.x, block.y, size),
         }
     }
 

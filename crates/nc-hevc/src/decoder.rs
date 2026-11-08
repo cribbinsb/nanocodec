@@ -1,8 +1,11 @@
-//! Independent decoder for nanocodec's bounded HEVC Main-profile packet subset.
+//! Independent decoder for nanocodec's bounded HEVC Main-profile packet subset,
+//! including temporal sub-layers and streams with upper sub-layers removed.
 use crate::{
+    collocated::Collocated,
     contexts::{Contexts, SliceKind},
     deblock,
     decoder_cabac::Reader,
+    decoder_dpb::Dpb,
     decoder_headers as headers, decoder_residual,
     grid::{Cell, Grid},
     inter, mvpred, predict, quant, sao,
@@ -14,12 +17,19 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{Block, Mv};
 
+/// NAL unit types decoded (HEVC Table 7-1).
+const NAL_TRAIL_N: u8 = 0;
+const NAL_TRAIL_R: u8 = 1;
+const NAL_IDR_W_RADL: u8 = 19;
+const NAL_VPS: u8 = 32;
+const NAL_SPS: u8 = 33;
+const NAL_PPS: u8 = 34;
+
 /// Stateful single-reference decoder. Each packet contains one Annex-B access unit.
 pub struct Decoder {
     sequence: Option<headers::Sequence>,
     parameters: Option<headers::Parameters>,
-    reference: Option<Picture>,
-    collocated: Option<Grid>,
+    dpb: Dpb,
     dsp: Dsp,
 }
 impl std::fmt::Debug for Decoder {
@@ -27,7 +37,7 @@ impl std::fmt::Debug for Decoder {
         f.debug_struct("Decoder")
             .field("sequence", &self.sequence)
             .field("parameters", &self.parameters)
-            .field("has_reference", &self.reference.is_some())
+            .field("dpb", &self.dpb)
             .finish_non_exhaustive()
     }
 }
@@ -43,8 +53,7 @@ impl Decoder {
         Self {
             sequence: None,
             parameters: None,
-            reference: None,
-            collocated: None,
+            dpb: Dpb::default(),
             dsp: Dsp::new(),
         }
     }
@@ -60,49 +69,91 @@ impl Decoder {
             if nal.len() < 2 {
                 return Err(DecodeError::Truncated);
             }
-            if nal[0] & 0x81 != 0 || nal[1] != 1 {
+            if nal[0] & 0x81 != 0 || nal[1] == 0 || nal[1] > 7 {
                 return Err(DecodeError::Unsupported("NAL layer or temporal id"));
             }
             let kind = (nal[0] >> 1) & 63;
+            let temporal_id = u32::from(nal[1] - 1);
             let rbsp = unescape_rbsp(&nal[2..])?;
+            if temporal_id != 0 && !matches!(kind, NAL_TRAIL_N | NAL_TRAIL_R) {
+                return Err(DecodeError::Malformed(
+                    "parameter set or IDR above sub-layer 0",
+                ));
+            }
             match kind {
-                32 => headers::vps(&rbsp)?,
-                33 => sequence = Some(headers::sequence(&rbsp)?),
-                34 => parameters = Some(headers::parameters(&rbsp)?),
-                1 | 19 => {
+                NAL_VPS => headers::vps(&rbsp)?,
+                NAL_SPS => sequence = Some(headers::sequence(&rbsp)?),
+                NAL_PPS => parameters = Some(headers::parameters(&rbsp)?),
+                NAL_TRAIL_N | NAL_TRAIL_R | NAL_IDR_W_RADL => {
                     if picture.is_some() {
                         return Err(DecodeError::Unsupported("multiple pictures in packet"));
                     }
                     let sequence = sequence.ok_or(DecodeError::Malformed("missing SPS"))?;
                     let parameters = parameters.ok_or(DecodeError::Malformed("missing PPS"))?;
-                    let slice = headers::slice(&rbsp, kind == 19, parameters)?;
-                    if kind == 1
-                        && self.reference.as_ref().is_none_or(|p| {
-                            p.width() != sequence.width || p.height() != sequence.height
-                        })
-                    {
-                        return Err(DecodeError::Malformed("missing matching reference picture"));
+                    if temporal_id >= sequence.sub_layers {
+                        return Err(DecodeError::Malformed(
+                            "temporal id above the SPS sub-layers",
+                        ));
                     }
-                    let (mut recon, grid) = decode_picture(
-                        sequence,
-                        parameters,
-                        &slice,
-                        self.reference.as_ref(),
-                        self.collocated.as_ref(),
-                        &self.dsp,
-                    )?;
-                    recon.extend_borders();
-                    picture = Some((recon, grid));
+                    let idr = kind == NAL_IDR_W_RADL;
+                    let slice = headers::slice(&rbsp, idr, parameters, &sequence)?;
+                    // TRAIL_N is a sub-layer non-reference picture; only
+                    // TemporalId 0 reference pictures anchor POC (§8.3.1).
+                    let tid0 = temporal_id == 0 && kind != NAL_TRAIL_N;
+                    picture = Some(self.decode_slice(sequence, parameters, &slice, idr, tid0)?);
                 }
                 _ => return Err(DecodeError::Unsupported("NAL type")),
             }
         }
-        let (recon, grid) = picture.ok_or(DecodeError::Malformed("packet has no picture"))?;
+        let recon = picture.ok_or(DecodeError::Malformed("packet has no picture"))?;
         self.sequence = sequence;
         self.parameters = parameters;
-        self.reference = Some(recon.clone());
-        self.collocated = Some(grid);
         Ok(recon)
+    }
+
+    /// Decode one picture: POC, reference picture set, reconstruction, and
+    /// keeping it for later pictures.
+    fn decode_slice(
+        &mut self,
+        sequence: headers::Sequence,
+        parameters: headers::Parameters,
+        slice: &headers::Slice<'_>,
+        idr: bool,
+        tid0: bool,
+    ) -> Result<Picture, DecodeError> {
+        let poc = self.dpb.picture_order_count(idr, slice.poc_lsb);
+        let (decoded, motion_distance) = if idr {
+            (
+                decode_picture(sequence, parameters, slice, None, None, &self.dsp)?,
+                1,
+            )
+        } else {
+            let set = sequence
+                .reference_set(slice.reference_set)
+                .ok_or(DecodeError::Malformed("reference set index"))?;
+            let reference = self.dpb.apply_set(poc, set.entries())?;
+            if reference.picture.width() != sequence.width
+                || reference.picture.height() != sequence.height
+            {
+                return Err(DecodeError::Malformed("missing matching reference picture"));
+            }
+            let distance = reference.collocated.cur_distance;
+            let decoded = decode_picture(
+                sequence,
+                parameters,
+                slice,
+                Some(reference.picture),
+                Some(reference.collocated),
+                &self.dsp,
+            )?;
+            (decoded, distance)
+        };
+        let (mut recon, grid) = decoded;
+        recon.extend_borders();
+        let output = recon.clone();
+        self.dpb
+            .store(poc, slice.poc_lsb, (recon, grid), motion_distance, tid0);
+        Ok(output)
     }
 }
 struct Frame<'a> {
@@ -111,7 +162,7 @@ struct Frame<'a> {
     kind: SliceKind,
     qp: i32,
     grid: Grid,
-    col: Option<&'a Grid>,
+    col: Option<Collocated<'a>>,
     reference: Option<&'a Picture>,
     recon: Picture,
     dsp: &'a Dsp,
@@ -119,13 +170,13 @@ struct Frame<'a> {
     next_cu: u32,
     next_tu: u32,
 }
-fn decode_picture(
+fn decode_picture<'a>(
     seq: headers::Sequence,
     pps: headers::Parameters,
     slice: &headers::Slice<'_>,
-    reference: Option<&Picture>,
-    col: Option<&Grid>,
-    dsp: &Dsp,
+    reference: Option<&'a Picture>,
+    col: Option<Collocated<'a>>,
+    dsp: &'a Dsp,
 ) -> Result<(Picture, Grid), DecodeError> {
     let mut f = Frame {
         seq,
@@ -343,7 +394,7 @@ impl Frame<'_> {
             };
             cell.mv = if merge {
                 let index = usize::from(r.bin(&mut ctx.merge_idx)?);
-                mvpred::merge_candidates(&self.grid, self.col, b.x, b.y, b.size())[index]
+                mvpred::merge_candidates(&self.grid, self.col.as_ref(), b.x, b.y, b.size())[index]
             } else {
                 let mut nonzero = [false; 2];
                 for n in &mut nonzero {
@@ -373,7 +424,9 @@ impl Frame<'_> {
                     }
                 }
                 let index = usize::from(r.bin(&mut ctx.mvp_flag)?);
-                let pred = mvpred::amvp_candidates(&self.grid, self.col, b.x, b.y, b.size())[index];
+                let pred =
+                    mvpred::amvp_candidates(&self.grid, self.col.as_ref(), b.x, b.y, b.size())
+                        [index];
                 residual = r.bin(&mut ctx.rqt_root_cbf)?;
                 Mv {
                     x: i16::try_from(i32::from(pred.x) + delta[0])
@@ -602,6 +655,65 @@ mod tests {
                         .decode(&packet.data)
                         .unwrap_or_else(|e| panic!("{width}x{height} qp{qp} frame{frame}: {e}"));
                     compare(&decoded, encoder.reconstruction());
+                }
+            }
+        }
+    }
+
+    fn moving(width: usize, height: usize, frame: usize) -> Picture {
+        let mut picture = Picture::new(width, height, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = picture.plane_mut(plane).view_mut();
+            let (plane_width, plane_height) = (view.width(), view.height());
+            for row in 0..plane_height {
+                for (col, sample) in view.row_mut(row).iter_mut().enumerate() {
+                    let x = (col + 3 * frame) % plane_width;
+                    let y = (row + frame) % plane_height;
+                    *sample = ((x * 13 + y * 7 + (x * y) % 5) % 256) as u8;
+                }
+            }
+        }
+        picture
+    }
+
+    #[test]
+    fn layered_streams_and_their_sub_layers_decode_exactly() {
+        for layers in [2u8, 3] {
+            let config = EncoderConfig {
+                codec: Codec::Hevc,
+                width: 128,
+                height: 64,
+                frame_rate: FrameRate { num: 30, den: 1 },
+                quantizer: 30,
+                intra_period: 11,
+                block_log2: 6,
+                key_qp_offset: None,
+                temporal_layers: layers,
+                params: ParamOverrides::default(),
+            };
+            let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+            let mut packets = Vec::new();
+            for frame in 0..30 {
+                if frame == 17 {
+                    encoder.request_keyframe();
+                }
+                let packet = encoder.encode(&moving(128, 64, frame));
+                let layer = crate::access_unit_layer(&packet.data).unwrap();
+                assert_eq!(layer, packet.metadata.temporal_layer);
+                packets.push((packet, encoder.reconstruction().clone()));
+            }
+            for max_layer in (0..layers).rev() {
+                let mut decoder = Decoder::new();
+                for (packet, recon) in &packets {
+                    if packet.metadata.temporal_layer <= max_layer {
+                        let decoded = decoder.decode(&packet.data).unwrap_or_else(|e| {
+                            panic!(
+                                "L{layers} max {max_layer} frame {}: {e}",
+                                packet.metadata.index
+                            )
+                        });
+                        compare(&decoded, recon);
+                    }
                 }
             }
         }

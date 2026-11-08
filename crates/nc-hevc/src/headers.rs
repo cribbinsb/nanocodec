@@ -1,16 +1,24 @@
 //! NAL unit headers and parameter sets (HEVC §7.3.1–7.3.3, §7.3.6.1).
 //!
-//! The stream uses one VPS, SPS and PPS, all with id 0 and resent before
+//! The stream uses one VPS, SPS and PPS, all with id 0, and resent before
 //! every IDR picture with identical content, so a decoder (or a CMAF
 //! segmenter) can start at any IDR. Between IDRs every picture is a P
-//! picture predicted from the previous one: the SPS carries a single
-//! short-term reference picture set, "the picture with POC − 1".
+//! picture predicted from one earlier picture. A flat chain's SPS carries a
+//! single short-term reference picture set, "the picture with POC − 1".
+//! Hierarchical-P structures (`nc_encoder` `structure.rs`) are temporal
+//! sub-layers: one sub-layer per temporal layer (`TemporalId`), one SPS
+//! reference picture set per mini-GOP position, and `TRAIL_N` top-layer
+//! pictures, so sub-bitstream extraction by `TemporalId` (§10) leaves a
+//! conforming stream.
 
 use nc_common::BitWriter;
+use nc_common::decode::{DecodeError, annex_b_units};
 
 /// NAL unit types used (HEVC Table 7-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NalType {
+    /// Coded slice segment of a trailing, sub-layer non-reference picture.
+    TrailN = 0,
     /// Coded slice segment of a trailing, reference picture.
     TrailR = 1,
     /// Coded slice segment of an IDR picture without leading pictures.
@@ -23,13 +31,51 @@ pub enum NalType {
     Pps = 34,
 }
 
-/// `nal_unit_header()` (HEVC §7.3.1.2): layer 0, temporal id 0.
+/// `nal_unit_header()` (HEVC §7.3.1.2): layer 0, `temporal_id`.
 #[must_use]
-pub fn nal_header(nal_type: NalType) -> [u8; 2] {
+pub fn nal_header(nal_type: NalType, temporal_id: u8) -> [u8; 2] {
     // forbidden_zero_bit (0) | nal_unit_type (6) | nuh_layer_id (6, = 0)
-    // | nuh_temporal_id_plus1 (3, = 1).
-    [(nal_type as u8) << 1, 1]
+    // | nuh_temporal_id_plus1 (3).
+    [(nal_type as u8) << 1, temporal_id + 1]
 }
+
+/// The temporal layer of an emitted access unit: its slice's `TemporalId`
+/// (`nuh_temporal_id_plus1 − 1`), what sub-bitstream extraction (§10)
+/// compares against the highest sub-layer it keeps.
+///
+/// # Errors
+///
+/// Malformed Annex B framing, or an access unit without a slice.
+pub fn access_unit_layer(access_unit: &[u8]) -> Result<u8, DecodeError> {
+    annex_b_units(access_unit)?
+        .into_iter()
+        .filter(|unit| unit.len() >= 2 && (unit[0] >> 1) < FIRST_NON_VCL_TYPE)
+        .map(|unit| unit[1].saturating_sub(1))
+        .next()
+        .ok_or(DecodeError::Malformed("access unit without a slice"))
+}
+
+/// The first non-VCL NAL unit type (Table 7-1): smaller types are slices.
+const FIRST_NON_VCL_TYPE: u8 = 32;
+
+/// One short-term reference picture set (§7.3.7): the POC distances back to
+/// each picture kept, and whether the current picture uses it.
+pub type ReferenceSet = &'static [(u32, bool)];
+
+/// The SPS reference picture sets of each structure (indexed by
+/// `temporal_layers - 1`), one per mini-GOP position: the reference
+/// (used), plus any picture a later position still needs (not used). L1T3
+/// position 3 keeps its T0 three pictures back for the next T0.
+pub const REFERENCE_SETS: [&[ReferenceSet]; 3] = [
+    &[&[(1, true)]],
+    &[&[(2, true)], &[(1, true)]],
+    &[
+        &[(4, true)],
+        &[(1, true)],
+        &[(2, true)],
+        &[(1, true), (3, false)],
+    ],
+];
 
 /// Coding geometry signalled in the SPS.
 pub const LOG2_MIN_CB: u32 = 3;
@@ -75,10 +121,28 @@ pub struct StreamInfo {
     /// SAO is applied to luma, chroma (`slice_sao_luma_flag`,
     /// `slice_sao_chroma_flag`).
     pub sao: (bool, bool),
+    /// Temporal sub-layers (1 for a flat chain).
+    pub temporal_layers: u8,
 }
 
-/// `profile_tier_level(1, 0)` for Main profile, Main tier (HEVC §7.3.3).
-fn profile_tier_level(w: &mut BitWriter, level_idc: u32) {
+impl StreamInfo {
+    /// The reference picture sets of this stream's structure.
+    #[must_use]
+    pub fn reference_sets(&self) -> &'static [ReferenceSet] {
+        REFERENCE_SETS[usize::from(self.temporal_layers - 1)]
+    }
+
+    /// Pictures the DPB must hold: the largest reference set plus the
+    /// current picture.
+    fn dpb_pictures(&self) -> u32 {
+        let largest = self.reference_sets().iter().map(|set| set.len()).max();
+        largest.unwrap_or(0) as u32 + 1
+    }
+}
+
+/// `profile_tier_level(1, max_sub_layers_minus1)` for Main profile, Main
+/// tier (HEVC §7.3.3); sub-layers signal no profile or level of their own.
+fn profile_tier_level(w: &mut BitWriter, level_idc: u32, max_sub_layers_minus1: u32) {
     w.put_bits(0, 2); // general_profile_space
     w.put_bit(false); // general_tier_flag: Main tier
     w.put_bits(PROFILE_MAIN, 5);
@@ -93,6 +157,15 @@ fn profile_tier_level(w: &mut BitWriter, level_idc: u32) {
     w.put_bits(0, 11); //   ... (last 11)
     w.put_bit(false); // general_inbld_flag / reserved
     w.put_bits(level_idc, 8);
+    for _ in 0..max_sub_layers_minus1 {
+        w.put_bit(false); // sub_layer_profile_present_flag
+        w.put_bit(false); // sub_layer_level_present_flag
+    }
+    if max_sub_layers_minus1 > 0 {
+        for _ in max_sub_layers_minus1..8 {
+            w.put_bits(0, 2); // reserved_zero_2bits
+        }
+    }
 }
 
 /// `video_parameter_set_rbsp()` (HEVC §7.3.2.1).
@@ -102,12 +175,15 @@ pub fn vps(info: &StreamInfo) -> Vec<u8> {
     w.put_bits(0, 4); // vps_video_parameter_set_id
     w.put_bits(0b11, 2); // vps_base_layer_internal_flag, vps_base_layer_available_flag
     w.put_bits(0, 6); // vps_max_layers_minus1
-    w.put_bits(0, 3); // vps_max_sub_layers_minus1
+    let sub_layers_minus1 = u32::from(info.temporal_layers - 1);
+    w.put_bits(sub_layers_minus1, 3); // vps_max_sub_layers_minus1
+    // Every picture references only lower or equal sub-layers that no
+    // lower-sub-layer picture has superseded, so nesting holds (§7.4.3.1).
     w.put_bit(true); // vps_temporal_id_nesting_flag
     w.put_bits(0xffff, 16); // vps_reserved_0xffff_16bits
-    profile_tier_level(&mut w, info.level_idc);
+    profile_tier_level(&mut w, info.level_idc, sub_layers_minus1);
     w.put_bit(true); // vps_sub_layer_ordering_info_present_flag
-    write_dpb_sizes(&mut w);
+    write_dpb_sizes(&mut w, info);
     w.put_bits(0, 6); // vps_max_layer_id
     w.put_ue(0); // vps_num_layer_sets_minus1
     w.put_bit(false); // vps_timing_info_present_flag
@@ -123,9 +199,10 @@ pub fn vps(info: &StreamInfo) -> Vec<u8> {
 pub fn sps(info: &StreamInfo) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bits(0, 4); // sps_video_parameter_set_id
-    w.put_bits(0, 3); // sps_max_sub_layers_minus1
+    let sub_layers_minus1 = u32::from(info.temporal_layers - 1);
+    w.put_bits(sub_layers_minus1, 3); // sps_max_sub_layers_minus1
     w.put_bit(true); // sps_temporal_id_nesting_flag
-    profile_tier_level(&mut w, info.level_idc);
+    profile_tier_level(&mut w, info.level_idc, sub_layers_minus1);
     w.put_ue(0); // sps_seq_parameter_set_id
     w.put_ue(1); // chroma_format_idc: 4:2:0
     w.put_ue(info.width as u32); // pic_width_in_luma_samples
@@ -137,7 +214,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(0); // bit_depth_chroma_minus8
     w.put_ue(LOG2_MAX_POC_LSB_MINUS4);
     w.put_bit(true); // sps_sub_layer_ordering_info_present_flag
-    write_dpb_sizes(&mut w);
+    write_dpb_sizes(&mut w, info);
     w.put_ue(LOG2_MIN_CB - 3); // log2_min_luma_coding_block_size_minus3
     w.put_ue(LOG2_CTB - LOG2_MIN_CB); // log2_diff_max_min_luma_coding_block_size
     w.put_ue(LOG2_MIN_TB - 2); // log2_min_luma_transform_block_size_minus2
@@ -148,12 +225,11 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // amp_enabled_flag
     w.put_bit(true); // sample_adaptive_offset_enabled_flag
     w.put_bit(false); // pcm_enabled_flag
-    w.put_ue(1); // num_short_term_ref_pic_sets
-    // st_ref_pic_set(0) (§7.3.7): one negative picture, POC − 1, used.
-    w.put_ue(1); // num_negative_pics
-    w.put_ue(0); // num_positive_pics
-    w.put_ue(0); // delta_poc_s0_minus1[0]
-    w.put_bit(true); // used_by_curr_pic_s0_flag[0]
+    let sets = info.reference_sets();
+    w.put_ue(sets.len() as u32); // num_short_term_ref_pic_sets
+    for (index, set) in sets.iter().enumerate() {
+        write_reference_set(&mut w, index, set);
+    }
     w.put_bit(false); // long_term_ref_pics_present_flag
     w.put_bit(true); // sps_temporal_mvp_enabled_flag
     w.put_bit(false); // strong_intra_smoothing_enabled_flag
@@ -218,17 +294,44 @@ pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32, sao: (bool, bool)) {
     w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
 }
 
+/// `st_ref_pic_set(index)` (§7.3.7): negative pictures only, explicit.
+fn write_reference_set(w: &mut BitWriter, index: usize, set: ReferenceSet) {
+    if index != 0 {
+        w.put_bit(false); // inter_ref_pic_set_prediction_flag
+    }
+    w.put_ue(set.len() as u32); // num_negative_pics
+    w.put_ue(0); // num_positive_pics
+    let mut previous = 0;
+    for &(distance, used) in set {
+        w.put_ue(distance - previous - 1); // delta_poc_s0_minus1
+        w.put_bit(used); // used_by_curr_pic_s0_flag
+        previous = distance;
+    }
+}
+
+/// Bits of `short_term_ref_pic_set_idx`: `Ceil(Log2(num_short_term_ref_pic_sets))`.
+#[must_use]
+pub fn reference_set_index_bits(sets: usize) -> u32 {
+    sets.next_power_of_two().trailing_zeros()
+}
+
 /// `slice_segment_header()` of the single P slice of a trailing picture
-/// with POC LSBs `poc_lsb`, predicted from the previous picture through
-/// the SPS reference picture set.
-pub fn p_slice_header(w: &mut BitWriter, poc_lsb: u32, qp_delta: i32, sao: (bool, bool)) {
+/// with POC LSBs `poc_lsb`, predicted through SPS reference picture set
+/// `rps_index` of `rps_count`.
+pub fn p_slice_header(
+    w: &mut BitWriter,
+    poc_lsb: u32,
+    (rps_index, rps_count): (usize, usize),
+    qp_delta: i32,
+    sao: (bool, bool),
+) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_P); // slice_type
     w.put_bits(poc_lsb, POC_LSB_BITS); // slice_pic_order_cnt_lsb
-    // short_term_ref_pic_set_sps_flag; with a single set in the SPS,
-    // short_term_ref_pic_set_idx takes no bits.
-    w.put_bit(true);
+    w.put_bit(true); // short_term_ref_pic_set_sps_flag
+    // short_term_ref_pic_set_idx (no bits with a single set).
+    w.put_bits(rps_index as u32, reference_set_index_bits(rps_count));
     // slice_temporal_mvp_enabled_flag. The collocated picture is the one
     // reference (collocated_ref_idx is inferred 0 and not coded).
     w.put_bit(true);
@@ -245,12 +348,15 @@ const SLICE_TYPE_P: u32 = 1;
 /// `slice_type` value of an I slice (HEVC Table 7-7).
 const SLICE_TYPE_I: u32 = 2;
 
-/// DPB sizing for one sub-layer: the current picture and its one
-/// reference, no reordering.
-fn write_dpb_sizes(w: &mut BitWriter) {
-    w.put_ue(1); // max_dec_pic_buffering_minus1
-    w.put_ue(0); // max_num_reorder_pics
-    w.put_ue(0); // max_latency_increase_plus1
+/// DPB sizing of every sub-layer: the current picture and the largest
+/// reference set (all sub-layers alike: an upper bound for each), no
+/// reordering.
+fn write_dpb_sizes(w: &mut BitWriter, info: &StreamInfo) {
+    for _ in 0..info.temporal_layers {
+        w.put_ue(info.dpb_pictures() - 1); // max_dec_pic_buffering_minus1
+        w.put_ue(0); // max_num_reorder_pics
+        w.put_ue(0); // max_latency_increase_plus1
+    }
 }
 
 /// The lowest level whose picture-size and sample-rate limits hold
@@ -299,7 +405,15 @@ mod tests {
 
     #[test]
     fn nal_header_bytes() {
-        assert_eq!(nal_header(NalType::Vps), [0x40, 0x01]);
-        assert_eq!(nal_header(NalType::IdrWRadl), [0x26, 0x01]);
+        assert_eq!(nal_header(NalType::Vps, 0), [0x40, 0x01]);
+        assert_eq!(nal_header(NalType::IdrWRadl, 0), [0x26, 0x01]);
+        assert_eq!(nal_header(NalType::TrailN, 2), [0x00, 0x03]);
+    }
+
+    #[test]
+    fn reference_set_index_widths() {
+        assert_eq!(reference_set_index_bits(1), 0);
+        assert_eq!(reference_set_index_bits(2), 1);
+        assert_eq!(reference_set_index_bits(4), 2);
     }
 }

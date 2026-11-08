@@ -121,7 +121,7 @@ pub(crate) fn read_annex_b<R: BufRead>(
                     return Err("truncated HEVC NAL header".into());
                 }
                 match (nal[0] >> 1) & 63 {
-                    1 | 19 => true,
+                    0 | 1 | 19 => true,
                     32..=34 => false,
                     _ => return Err("unsupported HEVC NAL type outside emitted subset".into()),
                 }

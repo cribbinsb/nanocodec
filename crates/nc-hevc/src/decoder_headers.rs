@@ -1,6 +1,29 @@
-//! Parse the independently signalled HEVC Main 8-bit single-reference subset.
+//! Parse the independently signalled HEVC Main 8-bit single-reference subset,
+//! including temporal sub-layers and per-position reference picture sets.
 use crate::contexts::SliceKind;
+use crate::decoder_dpb::SetEntry;
 use nc_common::decode::{BitReader, DecodeError};
+
+/// Most temporal sub-layers emitted (hierarchical P with three layers).
+pub(super) const MAX_SUB_LAYERS: u32 = 3;
+/// Most SPS reference picture sets emitted (one per L1T3 position).
+const MAX_REFERENCE_SETS: usize = 4;
+/// Most pictures in one emitted reference picture set.
+const MAX_SET_PICTURES: usize = 2;
+/// Largest DPB the emitted structures need (`max_dec_pic_buffering_minus1`).
+const MAX_DPB_MINUS1: u32 = 2;
+
+/// One short-term reference picture set (negative pictures only).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ReferenceSet {
+    entries: [SetEntry; MAX_SET_PICTURES],
+    len: usize,
+}
+impl ReferenceSet {
+    pub fn entries(&self) -> &[SetEntry] {
+        &self.entries[..self.len]
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sequence {
@@ -8,6 +31,16 @@ pub(super) struct Sequence {
     pub height: usize,
     pub max_tu: u8,
     pub inter_depth: u8,
+    /// `sps_max_sub_layers_minus1 + 1`.
+    pub sub_layers: u32,
+    reference_sets: [ReferenceSet; MAX_REFERENCE_SETS],
+    reference_set_count: usize,
+}
+impl Sequence {
+    /// The SPS reference picture set `index`.
+    pub fn reference_set(&self, index: usize) -> Option<&ReferenceSet> {
+        self.reference_sets[..self.reference_set_count].get(index)
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Parameters {
@@ -19,6 +52,10 @@ pub(super) struct Parameters {
 }
 pub(super) struct Slice<'a> {
     pub kind: SliceKind,
+    /// `slice_pic_order_cnt_lsb` (0 for IDR pictures).
+    pub poc_lsb: u32,
+    /// `short_term_ref_pic_set_idx` (0 for IDR pictures).
+    pub reference_set: usize,
     pub qp: i32,
     pub sao: (bool, bool),
     pub data: &'a [u8],
@@ -37,26 +74,80 @@ fn ue(r: &mut BitReader<'_>, expected: u32, field: &'static str) -> Result<(), D
     let value = r.read_ue()?;
     eq(value, expected, field)
 }
-fn profile(r: &mut BitReader<'_>) -> Result<(), DecodeError> {
+/// `profile_tier_level(1, sub_layers_minus1)` (§7.3.3) without sub-layer
+/// profiles or levels.
+fn profile(r: &mut BitReader<'_>, sub_layers_minus1: u32) -> Result<(), DecodeError> {
     eq(r.read_bits(2)?, 0, "profile space")?;
     flag(r, false, "high tier")?;
     eq(r.read_bits(5)?, 1, "Main profile")?;
     r.skip_bits(88)?;
+    for _ in 0..sub_layers_minus1 {
+        flag(r, false, "sub-layer profile")?;
+        flag(r, false, "sub-layer level")?;
+    }
+    if sub_layers_minus1 > 0 {
+        for _ in sub_layers_minus1..8 {
+            eq(r.read_bits(2)?, 0, "profile reserved bits")?;
+        }
+    }
     Ok(())
+}
+/// The sub-layer count (`max_sub_layers_minus1`, 3 bits) and nesting flag.
+fn sub_layers_minus1(r: &mut BitReader<'_>) -> Result<u32, DecodeError> {
+    let minus1 = r.read_bits(3)?;
+    if minus1 >= MAX_SUB_LAYERS {
+        return Err(DecodeError::Unsupported("temporal sub-layer count"));
+    }
+    flag(r, true, "temporal nesting")?;
+    Ok(minus1)
+}
+/// Per-sub-layer DPB sizes: no reordering, at most the emitted DPB.
+fn dpb_sizes(r: &mut BitReader<'_>, sub_layers_minus1: u32) -> Result<(), DecodeError> {
+    flag(r, true, "sublayer ordering")?;
+    for _ in 0..=sub_layers_minus1 {
+        if r.read_ue()? > MAX_DPB_MINUS1 {
+            return Err(DecodeError::Unsupported("DPB size"));
+        }
+        ue(r, 0, "picture reordering")?;
+        ue(r, 0, "latency")?;
+    }
+    Ok(())
+}
+/// `st_ref_pic_set(index)` (§7.3.7) without inter-set prediction.
+fn reference_set(r: &mut BitReader<'_>, index: usize) -> Result<ReferenceSet, DecodeError> {
+    if index != 0 {
+        flag(r, false, "reference set prediction")?;
+    }
+    let len = r.read_ue()? as usize;
+    if len == 0 || len > MAX_SET_PICTURES {
+        return Err(DecodeError::Unsupported("reference set size"));
+    }
+    ue(r, 0, "positive references")?;
+    let mut set = ReferenceSet {
+        len,
+        ..ReferenceSet::default()
+    };
+    let mut distance = 0u32;
+    for entry in &mut set.entries[..len] {
+        let delta = r.read_ue()?;
+        distance = distance
+            .checked_add(delta)
+            .and_then(|d| d.checked_add(1))
+            .filter(|&d| d < 128)
+            .ok_or(DecodeError::Unsupported("reference distance"))?;
+        *entry = (distance, r.read_bit()?);
+    }
+    Ok(set)
 }
 pub(super) fn vps(bytes: &[u8]) -> Result<(), DecodeError> {
     let mut r = BitReader::new(bytes);
     eq(r.read_bits(4)?, 0, "VPS id")?;
     eq(r.read_bits(2)?, 3, "base layer flags")?;
     eq(r.read_bits(6)?, 0, "multiple layers")?;
-    eq(r.read_bits(3)?, 0, "VPS sublayers")?;
-    flag(&mut r, true, "temporal nesting")?;
+    let sub_layers_minus1 = sub_layers_minus1(&mut r)?;
     eq(r.read_bits(16)?, 65535, "VPS reserved bits")?;
-    profile(&mut r)?;
-    flag(&mut r, true, "VPS ordering")?;
-    ue(&mut r, 1, "DPB size")?;
-    ue(&mut r, 0, "picture reordering")?;
-    ue(&mut r, 0, "latency")?;
+    profile(&mut r, sub_layers_minus1)?;
+    dpb_sizes(&mut r, sub_layers_minus1)?;
     eq(r.read_bits(6)?, 0, "maximum layer")?;
     ue(&mut r, 0, "layer sets")?;
     flag(&mut r, false, "VPS timing")?;
@@ -70,9 +161,8 @@ pub(super) fn vps(bytes: &[u8]) -> Result<(), DecodeError> {
 pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     let mut r = BitReader::new(bytes);
     eq(r.read_bits(4)?, 0, "VPS id")?;
-    eq(r.read_bits(3)?, 0, "SPS sublayers")?;
-    flag(&mut r, true, "temporal nesting")?;
-    profile(&mut r)?;
+    let sub_layers_minus1 = sub_layers_minus1(&mut r)?;
+    profile(&mut r, sub_layers_minus1)?;
     ue(&mut r, 0, "SPS id")?;
     ue(&mut r, 1, "chroma format")?;
     let width = r.read_ue()? as usize;
@@ -91,10 +181,7 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     ue(&mut r, 0, "luma bitdepth")?;
     ue(&mut r, 0, "chroma bitdepth")?;
     ue(&mut r, 4, "POC width")?;
-    flag(&mut r, true, "sublayer ordering")?;
-    ue(&mut r, 1, "DPB size")?;
-    ue(&mut r, 0, "picture reordering")?;
-    ue(&mut r, 0, "latency")?;
+    dpb_sizes(&mut r, sub_layers_minus1)?;
     ue(&mut r, 0, "minimum CU")?;
     ue(&mut r, 3, "CTU size")?;
     ue(&mut r, 0, "minimum TU")?;
@@ -114,11 +201,14 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     flag(&mut r, false, "asymmetric partitions")?;
     flag(&mut r, true, "SAO support")?;
     flag(&mut r, false, "PCM")?;
-    ue(&mut r, 1, "reference sets")?;
-    ue(&mut r, 1, "negative references")?;
-    ue(&mut r, 0, "positive references")?;
-    ue(&mut r, 0, "reference delta POC")?;
-    flag(&mut r, true, "reference used")?;
+    let reference_set_count = r.read_ue()? as usize;
+    if reference_set_count == 0 || reference_set_count > MAX_REFERENCE_SETS {
+        return Err(DecodeError::Unsupported("reference set count"));
+    }
+    let mut reference_sets = [ReferenceSet::default(); MAX_REFERENCE_SETS];
+    for (index, set) in reference_sets[..reference_set_count].iter_mut().enumerate() {
+        *set = reference_set(&mut r, index)?;
+    }
     flag(&mut r, false, "long term references")?;
     flag(&mut r, true, "temporal MVP")?;
     flag(&mut r, false, "strong smoothing")?;
@@ -133,6 +223,9 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
         height,
         max_tu: max_tu as u8,
         inter_depth: inter_depth as u8,
+        sub_layers: sub_layers_minus1 + 1,
+        reference_sets,
+        reference_set_count,
     })
 }
 pub(super) fn parameters(bytes: &[u8]) -> Result<Parameters, DecodeError> {
@@ -196,7 +289,12 @@ pub(super) fn parameters(bytes: &[u8]) -> Result<Parameters, DecodeError> {
         sign_hiding,
     })
 }
-pub(super) fn slice(bytes: &[u8], idr: bool, params: Parameters) -> Result<Slice<'_>, DecodeError> {
+pub(super) fn slice<'a>(
+    bytes: &'a [u8],
+    idr: bool,
+    params: Parameters,
+    seq: &Sequence,
+) -> Result<Slice<'a>, DecodeError> {
     let mut r = BitReader::new(bytes);
     flag(&mut r, true, "multiple slices")?;
     if idr {
@@ -205,9 +303,15 @@ pub(super) fn slice(bytes: &[u8], idr: bool, params: Parameters) -> Result<Slice
     ue(&mut r, 0, "slice PPS")?;
     let expected = if idr { 2 } else { 1 };
     ue(&mut r, expected, "slice type")?;
+    let (mut poc_lsb, mut reference_set) = (0, 0);
     if !idr {
-        r.read_bits(8)?;
+        poc_lsb = r.read_bits(8)?;
         flag(&mut r, true, "reference set")?;
+        let bits = seq.reference_set_count.next_power_of_two().trailing_zeros();
+        reference_set = r.read_bits(bits)? as usize;
+        if reference_set >= seq.reference_set_count {
+            return Err(DecodeError::Malformed("reference set index"));
+        }
         flag(&mut r, true, "temporal MVP flag")?;
     }
     let sao = (r.read_bit()?, r.read_bit()?);
@@ -234,6 +338,8 @@ pub(super) fn slice(bytes: &[u8], idr: bool, params: Parameters) -> Result<Slice
         } else {
             SliceKind::Predicted
         },
+        poc_lsb,
+        reference_set,
         qp,
         sao,
         data,

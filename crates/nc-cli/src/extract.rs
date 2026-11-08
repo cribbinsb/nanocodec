@@ -3,7 +3,8 @@
 //! stream and drop the rest, without re-encoding (`DESIGN_NOTES.md` §6.1).
 //!
 //! The kept stream is itself conforming: H.264 drops by `nal_ref_idc`
-//! (`nc_h264::access_unit_layer`).
+//! (`nc_h264::access_unit_layer`), HEVC by `TemporalId` (sub-bitstream
+//! extraction, HEVC §10).
 
 use std::fs;
 use std::io::Cursor;
@@ -70,9 +71,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String> {
     match codec {
         Codec::H264 => nc_h264::access_unit_layer(unit, temporal_layers),
-        Codec::Hevc | Codec::Av1 => {
-            return Err("extraction not supported for this codec yet".into());
-        }
+        Codec::Hevc => nc_hevc::access_unit_layer(unit),
+        Codec::Av1 => return Err("extraction not supported for this codec yet".into()),
     }
     .map_err(|e| e.to_string())
 }

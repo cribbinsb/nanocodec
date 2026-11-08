@@ -1,17 +1,18 @@
-//! Motion vector prediction for P slices with one reference picture (the
-//! previous picture, which is also the collocated picture): the merge
-//! candidate list (HEVC §8.5.3.2.2–8.5.3.2.5) and the AMVP predictor list
-//! (§8.5.3.2.6–8.5.3.2.7) of a 2Nx2N prediction unit, with temporal (TMVP)
-//! candidates from the previous picture's motion (§8.5.3.2.8).
+//! Motion vector prediction for P slices with one reference picture (which
+//! is also the collocated picture): the merge candidate list (HEVC
+//! §8.5.3.2.2–8.5.3.2.5) and the AMVP predictor list (§8.5.3.2.6–8.5.3.2.7)
+//! of a 2Nx2N prediction unit, with temporal (TMVP) candidates from the
+//! reference picture's motion (§8.5.3.2.8).
 //!
 //! With a single reference, every available inter neighbour uses the same
 //! reference picture: no AMVP scaling is ever needed, and two candidates
 //! have the same motion exactly when their vectors are equal. Temporal
-//! vectors need no scaling either: the collocated picture's blocks point
-//! one picture back, as does the current picture.
+//! vectors are scaled by POC distance when the collocated picture's own
+//! reference is at a different distance (`collocated.rs`).
 
 use nc_encoder::Mv;
 
+use crate::collocated::Collocated;
 use crate::grid::Grid;
 use crate::headers::LOG2_CTB;
 
@@ -59,11 +60,17 @@ impl Spatial {
 /// the picture and in the same CTB row), otherwise at its centre. `None`
 /// if that block is intra or there is no collocated picture.
 #[must_use]
-pub fn temporal_candidate(col: Option<&Grid>, x: usize, y: usize, size: usize) -> Option<Mv> {
-    let col = col?;
+pub fn temporal_candidate(
+    collocated: Option<&Collocated<'_>>,
+    x: usize,
+    y: usize,
+    size: usize,
+) -> Option<Mv> {
+    let collocated = collocated?;
+    let col = collocated.grid;
     let at = |cx: usize, cy: usize| {
         let cell = col.at((cx >> COL_LOG2) << COL_LOG2, (cy >> COL_LOG2) << COL_LOG2);
-        (!cell.intra).then_some(cell.mv)
+        (!cell.intra).then(|| collocated.scale(cell.mv))
     };
     let (br_x, br_y) = (x + size, y + size);
     let same_ctb_row = (y >> LOG2_CTB) == (br_y >> LOG2_CTB);
@@ -80,7 +87,7 @@ pub fn temporal_candidate(col: Option<&Grid>, x: usize, y: usize, size: usize) -
 #[must_use]
 pub fn merge_candidates(
     grid: &Grid,
-    col: Option<&Grid>,
+    col: Option<&Collocated<'_>>,
     x: usize,
     y: usize,
     size: usize,
@@ -124,7 +131,7 @@ pub fn merge_candidates(
 #[must_use]
 pub fn amvp_candidates(
     grid: &Grid,
-    col: Option<&Grid>,
+    col: Option<&Collocated<'_>>,
     x: usize,
     y: usize,
     size: usize,

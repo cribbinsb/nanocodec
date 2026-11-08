@@ -9,7 +9,8 @@
 # --max-layer M`, must decode bit-exactly to the encoder's reconstruction of
 # the kept frames in nanocodec's own decoder and in every standard decoder:
 # JM and ffmpeg (H.264), HM and ffmpeg (HEVC), aomdec, dav1d and ffmpeg
-# (AV1).
+# (AV1). Decoders that can select the operating point themselves (HM -t)
+# must also produce the same frames from the full stream.
 #
 # Usage: tools/ci/temporal_layers_conformance.sh [codec ...]   (default: all
 # codecs with layered support). Needs the pinned decoders from
@@ -24,13 +25,14 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 CODECS=("$@")
-((${#CODECS[@]})) || CODECS=(h264)
+((${#CODECS[@]})) || CODECS=(h264 hevc)
 
 # width height frames intra_period
 SHAPES=(
   "352 288 23 11"
   "200 120 13 6"
-  "128 96 45 300"     # long GOP: frame_num and POC wrap
+  "128 96 45 300"     # long GOP: H.264 frame_num wraps
+  "64 64 262 300"     # HEVC POC LSB wrap (256)
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -87,6 +89,18 @@ decode_all() {
   esac
 }
 
+# Decoders that select operating point $3 (of $4 layers) from the FULL
+# stream $2 themselves; prints the names of the outputs written.
+decode_operating_point() {
+  local codec=$1 stream=$2 max=$3 layers=$4
+  case $codec in
+    hevc)
+      "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm_t.yuv" -d 8 -t "$max" >/dev/null
+      echo hm_t
+      ;;
+  esac
+}
+
 failures=0
 for codec in "${CODECS[@]}"; do
   case $codec in h264) q=30 ext=264 ;; hevc) q=30 ext=hevc ;; av1) q=120 ext=ivf ;; esac
@@ -107,7 +121,8 @@ for codec in "${CODECS[@]}"; do
         expected "$recon" "$w" "$h" "$frames" "$period" "$layers" "$max" "$WORK/want.yuv"
         want=$(md5 "$WORK/want.yuv")
         status=PASS
-        for dec in $(decode_all "$codec" "$sub"); do
+        for dec in $(decode_all "$codec" "$sub") \
+          $(decode_operating_point "$codec" "$stream" "$max" "$layers"); do
           [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
         done
         [[ $status == PASS ]] || failures=$((failures + 1))
