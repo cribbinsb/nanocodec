@@ -41,6 +41,18 @@ pub(super) struct Dpb {
 }
 
 impl Dpb {
+    /// Test hook: overwrite every reference picture with `value`, as a
+    /// decoder that lost a frame would hold wrong references (intra-refresh
+    /// recovery tests).
+    #[cfg(test)]
+    pub(super) fn corrupt_pictures(&mut self, value: u8) {
+        for picture in self.frames.iter_mut().filter_map(|f| f.picture.as_mut()) {
+            for plane in nc_common::PlaneIndex::ALL {
+                picture.plane_mut(plane).view_mut().fill(value);
+            }
+            picture.extend_borders();
+        }
+    }
     /// Start a coded video sequence at an IDR picture (§8.2.5.1: every
     /// reference picture is marked unused).
     pub fn start_idr(&mut self, max_frames: usize, gaps_allowed: bool) {

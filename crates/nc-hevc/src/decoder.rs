@@ -47,6 +47,12 @@ impl Default for Decoder {
     }
 }
 impl Decoder {
+    /// Test hook: overwrite every reference picture with `value`, as a
+    /// decoder that lost a frame would hold wrong references.
+    #[cfg(test)]
+    pub(crate) fn corrupt_references(&mut self, value: u8) {
+        self.dpb.corrupt_pictures(value);
+    }
     /// Construct an empty decoder; the first packet must carry parameter sets and an IDR.
     #[must_use]
     pub fn new() -> Self {
@@ -148,7 +154,7 @@ impl Decoder {
                 parameters,
                 slice,
                 Some(reference.picture),
-                Some(reference.collocated),
+                slice.temporal_mvp.then_some(reference.collocated),
                 &self.dsp,
             )?;
             (decoded, distance)
@@ -760,6 +766,76 @@ mod tests {
             }
             assert!(dropped > 0, "{layers} layers: nothing dropped");
         }
+    }
+
+    /// A non-repeating texture panning left by 20 samples per frame: motion
+    /// vectors point right, towards intra refresh's dirty region.
+    fn panning(width: usize, height: usize, frame: usize) -> Picture {
+        let mut p = Picture::new(width, height, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = p.plane_mut(plane).view_mut();
+            let shift = if plane == PlaneIndex::Y { 20 } else { 10 };
+            for y in 0..view.height() {
+                for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                    let gx = x + shift * frame;
+                    *v = ((gx * gx * 7 + y * y * 3 + gx * y + plane as usize * 50) % 251) as u8;
+                }
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn intra_refresh_recovers_from_wrong_references() {
+        const PERIOD: u32 = 3;
+        let config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 256,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 30,
+            intra_period: 4,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params: ParamOverrides::default(),
+        };
+        let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+        encoder
+            .set_intra_refresh(Some(nc_encoder::IntraRefresh { period: PERIOD }))
+            .unwrap();
+        let mut dec = Decoder::new();
+        let corrupt_after = 5;
+        let mut mismatched = false;
+        for index in 0..20u64 {
+            let frame = encoder.encode(&panning(256, 64, index as usize));
+            assert_eq!(
+                frame.metadata.frame_type == nc_encoder::FrameType::Key,
+                index == 0
+            );
+            let pic = dec.decode(&frame.data).unwrap();
+            if index == corrupt_after {
+                dec.corrupt_references(0);
+            }
+            let exact = PlaneIndex::ALL.iter().all(|&p| {
+                let (a, b) = (
+                    pic.plane(p).view(),
+                    encoder.reconstruction().plane(p).view(),
+                );
+                (0..a.height()).all(|y| a.row(y) == b.row(y))
+            });
+            // Recovery takes at most two sweeps: one to start a new one,
+            // one to complete it.
+            if index > corrupt_after + 2 * u64::from(PERIOD) {
+                assert!(exact, "frame {index} not recovered");
+            } else if index > corrupt_after {
+                mismatched |= !exact;
+            } else {
+                assert!(exact, "frame {index}");
+            }
+        }
+        assert!(mismatched, "the corruption had no effect");
     }
 
     fn moving(width: usize, height: usize, frame: usize) -> Picture {

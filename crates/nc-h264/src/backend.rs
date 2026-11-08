@@ -15,7 +15,7 @@ use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode, reference_slots,
+    PredictionMode, RefreshWindow, reference_slots,
 };
 
 use crate::cabac::{CabacEncoder, SliceKind};
@@ -202,6 +202,8 @@ pub struct H264Backend {
     exact_luma: Cell<Option<ExactLuma>>,
     /// Tunable heuristics.
     tuning: H264Params,
+    /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
+    refresh: Option<RefreshWindow>,
 }
 
 /// The cached predicted vectors of macroblock `index` (`(col, row)`). The
@@ -281,7 +283,18 @@ impl H264Backend {
         // smooth macroblock gains nothing from per-4x4 directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
-        if (modes.luma_satd as f32) < self.tuning.intra4x4_gate_satd * 256.0 {
+        // Intra_4x4 may read the macroblock above-right (§8.3.1.2), which
+        // is dirty on intra refresh's dirty edge; Intra_16x16 never does.
+        let block = Block {
+            x,
+            y,
+            log2_size: MB_LOG2,
+        };
+        let refresh_edge = self
+            .refresh
+            .as_ref()
+            .is_some_and(|w| w.on_dirty_edge(&block));
+        if refresh_edge || (modes.luma_satd as f32) < self.tuning.intra4x4_gate_satd * 256.0 {
             return MbChoice::Intra16x16(modes);
         }
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
@@ -363,12 +376,24 @@ impl H264Backend {
                 refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
             },
         );
-        if partition == MbPartition::P16x16 {
+        if partition == MbPartition::P16x16 || !self.refresh_allows_quadrants(x, &mvs) {
             return (unsplit, zero16);
         }
         predict_inter(&self.mc, reference, x, y, &mvs, pred);
         let zero = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         (MbChoice::Inter { partition, mvs }, zero)
+    }
+
+    /// Whether intra refresh allows each 8x8 quadrant's vector of the
+    /// macroblock at column `x` (partition refinement may move a vector the
+    /// engine checked; the unsplit vector always passed).
+    fn refresh_allows_quadrants(&self, x: usize, mvs: &[Mv; 4]) -> bool {
+        const QUADRANT: usize = MB_SIZE / 2;
+        self.refresh.as_ref().is_none_or(|w| {
+            mvs.iter()
+                .enumerate()
+                .all(|(i, &mv)| w.allows_area(x + (i % 2) * QUADRANT, QUADRANT, mv))
+        })
     }
 
     /// Transforms and quantises the residual of the chosen macroblock mode
@@ -672,6 +697,7 @@ impl CodecBackend for H264Backend {
         let dsp = Dsp::new();
         Ok(Self {
             tuning,
+            refresh: None,
             mc: McKernels::new(&dsp),
             dsp,
             mbs: vec![None; params.mb_count()],
@@ -851,6 +877,10 @@ impl CodecBackend for H264Backend {
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control_enabled = enabled;
+    }
+
+    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
+        self.refresh = window.cloned();
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {

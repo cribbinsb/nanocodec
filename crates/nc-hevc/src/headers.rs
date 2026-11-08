@@ -388,6 +388,7 @@ pub fn p_slice_header(
     (rps_index, rps_count): (usize, usize),
     qp_delta: i32,
     sao: (bool, bool),
+    temporal_mvp: bool,
 ) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_ue(0); // slice_pic_parameter_set_id
@@ -398,7 +399,7 @@ pub fn p_slice_header(
     w.put_bits(rps_index as u32, reference_set_index_bits(rps_count));
     // slice_temporal_mvp_enabled_flag. The collocated picture is the one
     // reference (collocated_ref_idx is inferred 0 and not coded).
-    w.put_bit(true);
+    w.put_bit(temporal_mvp);
     w.put_bit(sao.0); // slice_sao_luma_flag
     w.put_bit(sao.1); // slice_sao_chroma_flag
     w.put_bit(false); // num_ref_idx_active_override_flag (one reference)

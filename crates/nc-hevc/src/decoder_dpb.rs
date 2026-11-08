@@ -45,6 +45,18 @@ pub(super) struct Dpb {
 }
 
 impl Dpb {
+    /// Test hook: overwrite every reference picture with `value`, as a
+    /// decoder that lost a frame would hold wrong references (intra-refresh
+    /// recovery tests).
+    #[cfg(test)]
+    pub(super) fn corrupt_pictures(&mut self, value: u8) {
+        for stored in &mut self.pictures {
+            for plane in nc_common::PlaneIndex::ALL {
+                stored.picture.plane_mut(plane).view_mut().fill(value);
+            }
+            stored.picture.extend_borders();
+        }
+    }
     /// The POC of a picture with `poc_lsb` (§8.3.1); an IDR picture resets
     /// the buffer and has POC 0.
     pub fn picture_order_count(&mut self, idr: bool, poc_lsb: u32) -> i32 {

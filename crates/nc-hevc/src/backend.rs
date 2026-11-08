@@ -24,7 +24,7 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, reference_slots,
+    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow, reference_slots,
 };
 
 use crate::collocated::MotionStore;
@@ -193,6 +193,8 @@ pub struct HevcBackend {
     /// Frame index of the most recent IDR picture (POC origin).
     key_index: u64,
     frame_index: u64,
+    /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
+    refresh: Option<RefreshWindow>,
     scans: Scans,
     /// Context states used for rate estimates during decisions (the slice's
     /// initial states; the real coding pass starts from these too).
@@ -382,6 +384,7 @@ impl CodecBackend for HevcBackend {
             poc: 0,
             key_index: 0,
             frame_index: 0,
+            refresh: None,
             scans: Scans::new(),
             contexts: Contexts::for_slice(SliceKind::Intra, qp),
             items: Vec::new(),
@@ -564,6 +567,10 @@ impl CodecBackend for HevcBackend {
         self.rate_control_enabled = enabled;
     }
 
+    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
+        self.refresh = window.cloned();
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         // The previous picture's motion becomes the collocated motion of
         // the slots it refreshed; the grid is then reused for this picture.
@@ -708,6 +715,7 @@ impl CodecBackend for HevcBackend {
                     (index, sets.len()),
                     qp_delta,
                     self.info.sao,
+                    self.temporal_mvp(),
                 );
                 if self.references.position.is_top_layer() {
                     NalType::TrailN
@@ -762,13 +770,22 @@ impl HevcBackend {
         let collocated = self
             .motion
             .collocated(reference.slot, reference.distance as i32);
+        let collocated = self.temporal_mvp().then_some(&collocated);
         Predictors {
             x: block.x,
             y: block.y,
             log2: block.log2_size,
-            merge: merge_candidates(&self.grid, Some(&collocated), block.x, block.y, size),
-            amvp: amvp_candidates(&self.grid, Some(&collocated), block.x, block.y, size),
+            merge: merge_candidates(&self.grid, collocated, block.x, block.y, size),
+            amvp: amvp_candidates(&self.grid, collocated, block.x, block.y, size),
         }
+    }
+
+    /// Whether this picture uses temporal motion vector prediction (TMVP,
+    /// §8.5.3.2.8). Not under intra refresh: after a loss the decoder's
+    /// collocated motion differs from the encoder's, so a merge index would
+    /// select a different vector and the clean region would not recover.
+    fn temporal_mvp(&self) -> bool {
+        self.refresh.is_none()
     }
 
     /// The luma modes of the left and above neighbours, as the candidate
@@ -811,6 +828,16 @@ impl HevcBackend {
         recon: &Picture,
         mpm: [u8; 3],
     ) -> u8 {
+        // Planar and angular prediction (and reference smoothing) read the
+        // above-right samples, dirty on intra refresh's dirty edge; DC
+        // reads only the left and above ones (§8.4.4.2.5).
+        if self
+            .refresh
+            .as_ref()
+            .is_some_and(|w| w.on_dirty_edge(block))
+        {
+            return predict::DC;
+        }
         let log2 = block.log2_size.min(self.info.max_transform_log2);
         let n = 1usize << log2;
         let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);

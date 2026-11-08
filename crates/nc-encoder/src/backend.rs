@@ -33,7 +33,13 @@ use nc_common::Picture;
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
 use crate::partition::Block;
+use crate::refresh::RefreshWindow;
 use crate::structure::FrameReferences;
+
+/// [`CodecBackend::loop_filter_reach`] of codecs whose filters modify at
+/// most 3 samples across an edge (H.264, HEVC deblocking; SAO reads one
+/// more), with margin.
+pub const DEFAULT_LOOP_FILTER_REACH: usize = 8;
 
 /// Kind of frame being coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +120,24 @@ pub trait CodecBackend {
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError>
     where
         Self: Sized;
+
+    /// Luma samples this codec's in-loop filters (deblocking, SAO, CDEF) can
+    /// carry a sample's influence across an edge: intra refresh keeps clean
+    /// predictions that far from the dirty region (`refresh.rs`).
+    fn loop_filter_reach(&self) -> usize {
+        DEFAULT_LOOP_FILTER_REACH
+    }
+
+    /// The intra-refresh window of the next frame, or `None` (the default:
+    /// no refresh, or a key frame), before [`CodecBackend::begin_frame`].
+    /// Backends that choose vectors or intra modes themselves keep them
+    /// inside its rules (`refresh.rs`): no above-right samples for intra
+    /// blocks on the dirty edge, clean-block vectors allowed by
+    /// [`RefreshWindow::allows_area`], and no motion predicted from the
+    /// reference's motion field.
+    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
+        let _ = window;
+    }
 
     /// Supply the existing analyzer's running sensor-noise estimate once per frame.
     /// Backends that do not use noise adaptation keep the default no-op.

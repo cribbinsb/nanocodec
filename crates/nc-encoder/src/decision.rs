@@ -25,6 +25,7 @@ use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
+use crate::refresh::RefreshWindow;
 
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
 // notes below explain their hand-tuned defaults.
@@ -96,6 +97,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     candidates: &mut Vec<Mv>,
     skip_vector: Option<Mv>,
     params: &DecisionParams,
+    refresh: Option<&RefreshWindow>,
 ) -> Choice {
     candidates.clear();
     candidates.push(Mv::ZERO);
@@ -113,6 +115,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             None
         };
         if mv.is_full_pel()
+            && refresh.is_none_or(|w| w.allows(block, mv))
             && cached.is_some_and(|stats| backend.prefer_cached_inter(block, mv, stats, lambda))
         {
             return Choice {
@@ -120,11 +123,12 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             };
         }
     }
-    let measurer = Measurer::new(dsp, source, reference, block);
+    let measurer = Measurer::new(dsp, source, reference, block).with_refresh(refresh);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
     let stats_of = |mv: Mv| match planned {
+        _ if !measurer.allows(mv) => FORBIDDEN_STATS,
         Some(p) if mv == search_mv => p.search,
         Some(p) if mv == Mv::ZERO => p.zero,
         _ => measurer.measure(mv),
@@ -468,7 +472,7 @@ fn rank_cached_exact<B: CodecBackend>(
             }
             (cost, distortion, stats)
         };
-        if mv.is_full_pel() {
+        if mv.is_full_pel() || !measurer.allows(mv) {
             consider(stats_of(mv), None)
         } else {
             measurer
@@ -617,7 +621,18 @@ pub(crate) struct Measurer<'a> {
     origin: (isize, isize),
     block: Block,
     size: BlockSize,
+    /// Intra refresh: vectors this window forbids measure as
+    /// [`FORBIDDEN_STATS`], so no ranking ever picks them.
+    refresh: Option<&'a RefreshWindow>,
 }
+
+/// Statistics of a vector intra refresh forbids: a larger distortion than
+/// any real block has (`4096 * 255^2 < u32::MAX`), while the zero vector,
+/// always allowed for clean blocks, keeps every ranking finite.
+const FORBIDDEN_STATS: Variance = Variance {
+    sse: u32::MAX,
+    sum: 0,
+};
 
 impl<'a> Measurer<'a> {
     pub(crate) fn new(
@@ -642,12 +657,28 @@ impl<'a> Measurer<'a> {
             ),
             block: *block,
             size: BlockSize::new(n, n).expect("square engine block size"),
+            refresh: None,
         }
+    }
+
+    /// This measurer with the vectors `refresh` forbids for the block made
+    /// unattractive ([`FORBIDDEN_STATS`]).
+    pub(crate) fn with_refresh(mut self, refresh: Option<&'a RefreshWindow>) -> Self {
+        self.refresh = refresh;
+        self
+    }
+
+    /// Whether intra refresh allows predicting the block from `mv`.
+    pub(crate) fn allows(&self, mv: Mv) -> bool {
+        self.refresh.is_none_or(|w| w.allows(&self.block, mv))
     }
 
     /// Residual statistics of the block predicted at `mv` with the codec's
     /// own luma interpolation `filter` (the prediction the codec will code).
     pub(crate) fn measure_exact(&self, mv: Mv, filter: Filter) -> Variance {
+        if !self.allows(mv) {
+            return FORBIDDEN_STATS;
+        }
         if mv.x.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
             && mv.y.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
         {
@@ -718,6 +749,9 @@ impl<'a> Measurer<'a> {
 
     /// Residual statistics of the block at `mv`.
     pub(crate) fn measure(&self, mv: Mv) -> Variance {
+        if !self.allows(mv) {
+            return FORBIDDEN_STATS;
+        }
         let n = self.block.size();
         let (dx, dy) = mv.full_pel();
         let units = MV_UNITS_PER_SAMPLE;
@@ -1111,6 +1145,7 @@ mod tests {
             &mut Vec::new(),
             None,
             &params,
+            None,
         );
         assert_eq!(choice.mode, PredictionMode::Inter(Mv { x: -1, y: 0 }));
         let (mv, pixels, stats) = backend.saved.unwrap();

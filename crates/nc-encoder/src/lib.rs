@@ -44,11 +44,14 @@ mod partition_plan;
 mod qp_cadence;
 mod rate_control;
 mod references;
+mod refresh;
 mod scene;
 mod structure;
 mod timeline;
 
-pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
+pub use backend::{
+    BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FramePlan, FrameType, PredictionMode,
+};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use layer::LayerPosition;
@@ -57,9 +60,10 @@ pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, DecisionParams, LayerParams, ParamError, ParamOverrides, ParamSpec,
-    PlannerParams, RateParams, SceneParams, engine_specs,
+    PlannerParams, RateParams, RefreshParams, SceneParams, engine_specs,
 };
 pub use partition::Block;
+pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use timeline::MICROS_PER_SECOND;
 

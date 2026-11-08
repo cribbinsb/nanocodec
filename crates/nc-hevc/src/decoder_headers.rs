@@ -64,6 +64,8 @@ pub(super) struct Slice<'a> {
     pub reference_set: usize,
     pub qp: i32,
     pub sao: (bool, bool),
+    /// `slice_temporal_mvp_enabled_flag` (false for IDR pictures).
+    pub temporal_mvp: bool,
     pub data: &'a [u8],
 }
 fn eq(actual: u32, expected: u32, field: &'static str) -> Result<(), DecodeError> {
@@ -353,7 +355,7 @@ pub(super) fn slice<'a>(
     ue(&mut r, 0, "slice PPS")?;
     let expected = if idr { 2 } else { 1 };
     ue(&mut r, expected, "slice type")?;
-    let (mut poc_lsb, mut reference_set) = (0, 0);
+    let (mut poc_lsb, mut reference_set, mut temporal_mvp) = (0, 0, false);
     if !idr {
         poc_lsb = r.read_bits(8)?;
         flag(&mut r, true, "reference set")?;
@@ -362,7 +364,7 @@ pub(super) fn slice<'a>(
         if reference_set >= seq.reference_set_count {
             return Err(DecodeError::Malformed("reference set index"));
         }
-        flag(&mut r, true, "temporal MVP flag")?;
+        temporal_mvp = r.read_bit()?;
     }
     let sao = (r.read_bit()?, r.read_bit()?);
     if !idr {
@@ -392,6 +394,7 @@ pub(super) fn slice<'a>(
         reference_set,
         qp,
         sao,
+        temporal_mvp,
         data,
     })
 }

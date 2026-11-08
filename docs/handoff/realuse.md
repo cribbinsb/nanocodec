@@ -130,7 +130,54 @@ reconstruction).
 - Conformance: a synthetic cut (scrolling pattern → colour bars) gets its
   key exactly at the cut, flat and L1T3, all decoders bit-exact.
 
+## Intra refresh (landed; design approved by the coordinator)
+
+- `Encoder::set_intra_refresh(Some(IntraRefresh { period }))`, param
+  `refresh.period` (0 = off), CLI `--intra-refresh N`. Replaces periodic
+  keys (only the first frame, requests and scene cuts are keys; rate
+  control gets `set_key_period(u32::MAX)`). Flat structures only
+  (`ConfigError::IntraRefresh` with temporal layers).
+- `refresh.rs`: each inter frame codes an intra range sweeping left to
+  right, `ceil(superblock columns / period)` superblocks per frame. It
+  starts `loop_filter_reach + 8` samples (aligned to 8) before the previous
+  range's end, so the zero vector is always legal for clean blocks.
+  Clean blocks (left of the range) must keep their whole prediction
+  footprint (8 samples of interpolation reach unless the vector is whole-
+  sample in luma and chroma) left of `previous end − loop_filter_reach`.
+  `loop_filter_reach`: 8 (H.264, HEVC: deblocking 3 + SAO 1, margin), 16
+  (AV1: deblocking 6 + CDEF's 8x8 direction and taps ≈ 11).
+- Engine: forbidden vectors measure as `FORBIDDEN_STATS` (u32::MAX SSE) in
+  `Measurer`, so every ranking path avoids them; static skips need an
+  allowed skip vector; H.264 sub-block search vectors are filtered; nodes
+  across the clean edge split; leaves overlapping the range are intra.
+  Backends (`CodecBackend::set_refresh`): H.264 drops Intra_4x4 on the dirty
+  edge (above-right MB) and refined sub-partition vectors that leave the
+  clean area; HEVC codes DC on the dirty edge (planar/angular read
+  above-right) and turns TMVP off (`slice_temporal_mvp_enabled_flag` 0:
+  after a loss the decoder's collocated motion differs, so merge indices
+  would select other vectors; our decoder now honours the flag); AV1 inter
+  intra is DC only already, and ref-MV projection is off.
+- Tests: in each codec crate, `intra_refresh_recovers_from_wrong_references`
+  overwrites the decoder's references after frame 5 (test-only hook) and
+  requires bit-exact output again after two sweeps, on a texture panning
+  20 px/frame towards the dirty region. Negative control: with the vector
+  constraint disabled all three fail. Conformance: `--intra-refresh` at
+  fixed QP and CBR, all decoders bit-exact.
+- Price (staged CBR screen, proxy-4 TRAIN, 150 frames, refresh period 30
+  vs an IDR every 30 frames, same rate controller; report
+  `work/ratecontrol/cbr/f150-ip30/report-refresh30-proxy-4.json`): BD-rate
+  PSNR-YUV/VMAF v1 H.264 +30.6%/+27.9%, HEVC +30.7%/+41.4%, AV1
+  +42.2%/+43.1%; static_cam22 is worst (H.264 +61%). In exchange the
+  peak buffer fullness halves (H.264 1.22 → 0.70, AV1 1.35 → 0.63) and
+  overruns go to 0 (H.264 15, AV1 37 with IDRs). The cost is mostly the
+  intra column's quality: inter-frame intra is DC-only in AV1 (and the
+  column is coded at the P-frame quantizer, without the key's QP boost or
+  mode search), so static content re-codes its background poorly every
+  sweep. Next steps: key-frame mode search and a QP boost for the column,
+  and static/skip-friendly columns; measure each with the same screen.
+
 ## Next (priority order)
 
-6. Intra refresh + LTR/feedback (design note to the coordinator first).
-7. C API (nc-capi).
+6b. LTR + feedback (AV1 → HEVC → H.264; flat only; never drop an LTR
+    candidate).
+7. C API (nc-capi), wrapping refresh.

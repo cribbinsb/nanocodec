@@ -89,7 +89,7 @@ const USAGE: &str = concat!(
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
     "       [--timestamps in.txt] [--timestamps-out out.txt]\n",
-    "       [--timing nominal|constant|variable]\n",
+    "       [--timing nominal|constant|variable] [--intra-refresh frames]\n",
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
@@ -210,7 +210,14 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             colour: colour::parse(get)?,
             timing: parse_timing(get("--timing").as_deref(), timestamps.is_some())?,
         },
-        params: params::overrides_from_args(args)?,
+        params: {
+            let mut params = params::overrides_from_args(args)?;
+            // `--intra-refresh N` is `--param refresh.period=N`.
+            if let Some(period) = get("--intra-refresh") {
+                params.set("refresh.period", number(period, "--intra-refresh")? as f32);
+            }
+            params
+        },
         rate_control,
         rate_log: get("--rate-log").map(PathBuf::from),
         timestamps,

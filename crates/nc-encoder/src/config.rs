@@ -127,6 +127,8 @@ pub enum ConfigError {
     /// The colour description cannot describe 4:2:0 output (identity
     /// matrix).
     Colour,
+    /// Intra refresh cannot be used with these settings.
+    IntraRefresh(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -150,6 +152,7 @@ impl fmt::Display for ConfigError {
             Self::IntraPeriod => write!(f, "intra period must be at least 1"),
             Self::TemporalLayers(n) => write!(f, "{n} temporal layers are not supported"),
             Self::Param(e) => write!(f, "{e}"),
+            Self::IntraRefresh(why) => write!(f, "intra refresh: {why}"),
             Self::Colour => write!(
                 f,
                 "the identity colour matrix needs 4:4:4 (output is 4:2:0)"

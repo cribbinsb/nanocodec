@@ -47,6 +47,12 @@ impl Default for Decoder {
     }
 }
 impl Decoder {
+    /// Test hook: overwrite every reference picture with `value`, as a
+    /// decoder that lost a frame would hold wrong references.
+    #[cfg(test)]
+    pub(crate) fn corrupt_references(&mut self, value: u8) {
+        self.dpb.corrupt_pictures(value);
+    }
     /// Create an empty decoder. The first packet must include SPS/PPS and IDR.
     #[must_use]
     pub fn new() -> Self {

@@ -2,8 +2,8 @@
 # Conformance of the opt-in deployment features (docs/handoff/realuse.md):
 # colour signalling (H.264/HEVC VUI, AV1 color_config), frame timing
 # (VUI / timing_info, camera timestamps with variable frame rate),
-# encoder-side frame dropping at an unreachable target, and scene-cut key
-# frames.
+# encoder-side frame dropping at an unreachable target, scene-cut key
+# frames, and intra refresh.
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
@@ -56,6 +56,13 @@ CUT_AT=14
 SCENE_CASES=(
   "--param scene.detect=1 --bitrate 400"
   "--param scene.detect=1 --bitrate 400 --temporal-layers 3"
+)
+
+# Intra refresh instead of periodic keys, at fixed QP and under rate
+# control (recovery itself is tested in each decoder's unit tests).
+REFRESH_CASES=(
+  "--intra-refresh 4"
+  "--intra-refresh 3 --bitrate 300"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -160,6 +167,12 @@ for codec in h264 hevc av1; do
     [[ $status != PASS || $dropped -gt 0 ]] || status="FAIL(nothing dropped)"
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s %2d dropped %s\n' "$codec" "$flags" "$dropped" "$status"
+  done
+  for flags in "${REFRESH_CASES[@]}"; do
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(encode_and_check "$codec" $flags)
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
   done
   for flags in "${SCENE_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split

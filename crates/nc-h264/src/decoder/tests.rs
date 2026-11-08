@@ -412,3 +412,59 @@ fn identity_matrix_is_rejected_for_420_output() {
         Some(ConfigError::Colour)
     );
 }
+/// Frames after which a decoder with corrupted references must match the
+/// encoder again: one sweep to start a new one, one to complete it.
+/// A non-repeating texture panning left by 20 samples per frame: motion
+/// vectors point right, towards intra refresh's dirty region.
+fn panning(width: usize, height: usize, frame: usize) -> Picture {
+    let mut p = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = p.plane_mut(plane).view_mut();
+        let shift = if plane == PlaneIndex::Y { 20 } else { 10 };
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                let gx = x + shift * frame;
+                *v = ((gx * gx * 7 + y * y * 3 + gx * y + plane as usize * 50) % 251) as u8;
+            }
+        }
+    }
+    p
+}
+const RECOVERY_SWEEPS: u64 = 2;
+#[test]
+fn intra_refresh_recovers_from_wrong_references() {
+    let (width, height, period) = (160, 64, 4);
+    let mut enc =
+        Encoder::<crate::H264Backend>::new(config(width, height, 26, ParamOverrides::default()))
+            .unwrap();
+    enc.set_intra_refresh(Some(nc_encoder::IntraRefresh { period }))
+        .unwrap();
+    let mut dec = Decoder::new();
+    let corrupt_after = 5;
+    let mut mismatched = false;
+    for index in 0..20u64 {
+        let frame = enc.encode(&panning(width, height, index as usize));
+        assert_eq!(
+            frame.metadata.frame_type == nc_encoder::FrameType::Key,
+            index == 0,
+            "refresh replaces periodic keys"
+        );
+        let pic = dec.decode(&frame.data).unwrap();
+        if index == corrupt_after {
+            dec.corrupt_references(0);
+        }
+        let exact = (0..3).all(|p| {
+            let p = nc_common::PlaneIndex::ALL[p];
+            let (a, b) = (pic.plane(p).view(), enc.reconstruction().plane(p).view());
+            (0..a.height()).all(|y| a.row(y) == b.row(y))
+        });
+        if index > corrupt_after + RECOVERY_SWEEPS * u64::from(period) {
+            assert!(exact, "frame {index} not recovered");
+        } else if index > corrupt_after {
+            mismatched |= !exact;
+        } else {
+            assert!(exact, "frame {index}");
+        }
+    }
+    assert!(mismatched, "the corruption had no effect");
+}

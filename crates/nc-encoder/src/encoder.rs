@@ -21,16 +21,19 @@ use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::mv::Mv;
 use crate::params::{
-    AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, SceneParams,
-    engine_specs,
+    AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, RefreshParams,
+    SceneParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
-use crate::partition_plan::{Partition, Planner};
+use crate::partition_plan::{LeafStats, Partition, Planner};
 use crate::qp_cadence::{LayerLadder, QpCadence, nearest_quantizer, step_ratio};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
 use crate::references::ReferencePool;
+use crate::refresh::{
+    IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
+};
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
@@ -119,6 +122,10 @@ pub struct Encoder<B: CodecBackend> {
     /// Quantizer of the frame being coded (block offsets are relative to it).
     frame_quantizer: u32,
     force_keyframe: bool,
+    /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
+    refresh: Option<RefreshSweep>,
+    /// The refresh window of the frame being coded.
+    window: Option<RefreshWindow>,
     /// Scene-cut detection (`scene.detect`), when enabled.
     scene: Option<SceneDetector>,
     /// Scratch list of candidate vectors, reused for every inter block.
@@ -159,12 +166,7 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return Err(ConfigError::TemporalLayers(config.temporal_layers));
         }
-        let structure = match LayerParams::from_overrides(&config.params).adaptive_rule() {
-            Some(rule) if config.temporal_layers > 1 => {
-                TemporalStructure::adaptive(config.temporal_layers, rule)
-            }
-            _ => TemporalStructure::new(config.temporal_layers),
-        };
+        let structure = temporal_structure(&config);
         let multiple = 1usize << backend.min_block_log2();
         let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
         check_dimensions(&config, (coded_width, coded_height), multiple)?;
@@ -215,7 +217,7 @@ impl<B: CodecBackend> Encoder<B> {
         );
         let timeline = Timeline::new(config.frame_rate);
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
-        Ok(Self {
+        let encoder = Self {
             config,
             backend,
             coded_width,
@@ -237,12 +239,26 @@ impl<B: CodecBackend> Encoder<B> {
             aq,
             frame_quantizer: 0,
             force_keyframe: false,
+            refresh: None,
+            window: None,
             scene,
             mv_candidates: Vec::with_capacity(8),
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
-        })
+        };
+        encoder.with_parameter_refresh()
+    }
+
+    /// This encoder with the intra refresh `refresh.period` asks for.
+    fn with_parameter_refresh(mut self) -> Result<Self, ConfigError> {
+        let period = RefreshParams::from_overrides(&self.config.params)
+            .period
+            .round() as u32;
+        if period > 0 {
+            self.set_intra_refresh(Some(IntraRefresh { period }))?;
+        }
+        Ok(self)
     }
 
     /// The configuration in use.
@@ -278,7 +294,7 @@ impl<B: CodecBackend> Encoder<B> {
                 config,
                 self.config.codec,
                 self.config.frame_rate,
-                self.config.intra_period,
+                u32::try_from(self.key_period()).unwrap_or(u32::MAX),
                 self.config.quantizer,
                 steps,
                 self.config.width * self.config.height,
@@ -362,14 +378,66 @@ impl<B: CodecBackend> Encoder<B> {
     /// request, or always if the backend has no inter frames.
     fn frame_type(&mut self, index: u64) -> FrameType {
         let forced = std::mem::take(&mut self.force_keyframe);
-        if !forced
-            && self.backend.supports_inter()
-            && !index.is_multiple_of(u64::from(self.config.intra_period))
-        {
+        if !forced && self.backend.supports_inter() && !self.periodic_key(index) {
             FrameType::Inter
         } else {
             FrameType::Key
         }
+    }
+
+    /// Whether frame `index` is a scheduled key frame: every `intra_period`
+    /// frames, or only the first while intra refresh replaces periodic keys.
+    fn periodic_key(&self, index: u64) -> bool {
+        index.is_multiple_of(self.key_period())
+    }
+
+    /// Frames between scheduled key frames (effectively never with intra
+    /// refresh, whose sweeps replace them).
+    fn key_period(&self) -> u64 {
+        if self.refresh.is_some() {
+            u64::MAX
+        } else {
+            u64::from(self.config.intra_period)
+        }
+    }
+
+    /// Enable intra refresh (`refresh.rs`) instead of periodic key frames, or
+    /// disable it (`None`); takes effect at the next frame. Flat structures
+    /// only for now.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::IntraRefresh`] with temporal layers, without inter
+    /// frames, or for a period below [`MIN_REFRESH_PERIOD`].
+    pub fn set_intra_refresh(&mut self, refresh: Option<IntraRefresh>) -> Result<(), ConfigError> {
+        if let Some(settings) = refresh {
+            if self.config.temporal_layers > 1 {
+                return Err(ConfigError::IntraRefresh("not yet with temporal layers"));
+            }
+            if !self.backend.supports_inter() {
+                return Err(ConfigError::IntraRefresh(
+                    "the backend codes no inter frames",
+                ));
+            }
+            if settings.period < MIN_REFRESH_PERIOD {
+                return Err(ConfigError::IntraRefresh("period below 2 frames"));
+            }
+        }
+        if refresh != self.refresh.as_ref().map(RefreshSweep::settings) {
+            self.refresh = refresh.map(|settings| {
+                RefreshSweep::new(
+                    settings,
+                    self.coded_width,
+                    1 << self.backend.superblock_log2(),
+                    self.backend.loop_filter_reach(),
+                )
+            });
+        }
+        let period = u32::try_from(self.key_period()).unwrap_or(u32::MAX);
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.set_key_period(period);
+        }
+        Ok(())
     }
 
     /// The decision and planner parameters as adjusted for one frame.
@@ -570,6 +638,15 @@ impl<B: CodecBackend> Encoder<B> {
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        self.window = match (self.refresh.as_mut(), frame_type) {
+            (Some(sweep), FrameType::Inter) => Some(sweep.next_window()),
+            (Some(sweep), FrameType::Key) => {
+                sweep.restart();
+                None
+            }
+            (None, _) => None,
+        };
+        self.backend.set_refresh(self.window.as_ref());
         self.backend.begin_frame(&plan);
         let mut pool = self
             .references
@@ -679,9 +756,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// [`RateControlConfig::frame_drop`]). Key frames, periodic or
     /// requested, are never dropped, nor are frames other frames reference.
     fn drop_due(&self, index: u64) -> bool {
-        let inter = self.backend.supports_inter()
-            && !self.force_keyframe
-            && !index.is_multiple_of(u64::from(self.config.intra_period));
+        let inter =
+            self.backend.supports_inter() && !self.force_keyframe && !self.periodic_key(index);
         let protected = self.structure.protected_after_next();
         inter
             && self.structure.next_is_droppable()
@@ -722,6 +798,112 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// How `node` is partitioned. A node across the intra-refresh
+    /// clean/intra boundary splits where it can, so its clean part is not
+    /// coded intra as well.
+    fn children<'p>(
+        &self,
+        node: &Block,
+        plan: Option<&'p Partition>,
+        inter: bool,
+    ) -> NodeSplit<'p> {
+        let straddles = inter
+            && node.log2_size > self.backend.min_block_log2()
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|w| w.straddles_clean_edge(node));
+        let split = match plan {
+            Some(Partition::Split(children)) => return NodeSplit::Split(Some(children)),
+            Some(Partition::Leaf(_)) => straddles,
+            None => {
+                straddles
+                    || should_split(
+                        node,
+                        self.config.block_log2,
+                        self.backend.min_block_log2(),
+                        self.coded_width,
+                        self.coded_height,
+                    )
+            }
+        };
+        if split {
+            NodeSplit::Split(None)
+        } else {
+            NodeSplit::Leaf
+        }
+    }
+
+    /// The mode of inter-frame leaf `node`, or `None` when the backend
+    /// accepted it as a static skip and has already coded it. `clean`: the
+    /// node is in the intra-refresh clean region, whose vectors the window
+    /// constrains.
+    fn decide_inter_leaf(
+        &mut self,
+        node: &Block,
+        planned: Option<&LeafStats>,
+        frame: &FrameInputs<'_>,
+        pictures: FramePictures<'_>,
+        clean: bool,
+    ) -> Option<PredictionMode> {
+        let FramePictures {
+            source,
+            reference,
+            recon,
+        } = pictures;
+        let window = self.window.take();
+        let refresh = window.as_ref().filter(|_| clean);
+        let skip_allowed = refresh.is_none_or(|w| {
+            self.backend
+                .skip_vector(node)
+                .is_some_and(|mv| w.allows(node, mv))
+        });
+        let mode = if skip_allowed
+            && frame.pre.is_some_and(|pre| is_static(pre, node))
+            && self.backend.try_static_skip(node, source, reference, recon)
+        {
+            let skip = self
+                .backend
+                .skip_vector(node)
+                .expect("a backend accepting static skips has a skip vector");
+            self.backend.encode_block(
+                node,
+                &BlockDecision::new(PredictionMode::Inter(skip)),
+                source,
+                Some(reference),
+                recon,
+            );
+            None
+        } else {
+            let skip_vector = self.backend.skip_vector(node);
+            let search_mv = search_vector(frame.motion, node);
+            let choice = choose_inter_mode(
+                &self.dsp,
+                &mut self.backend,
+                node,
+                source,
+                reference,
+                search_mv,
+                planned,
+                &mut self.mv_candidates,
+                skip_vector,
+                &self.frame_decision_params,
+                refresh,
+            );
+            if node.log2_size > SUB_BLOCK_LOG2 {
+                let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
+                let count = sub_block_vectors(frame.motion, node, &mut vectors);
+                if let Some(window) = refresh {
+                    forbid_sub_block_vectors(window, node, &mut vectors[..count]);
+                }
+                self.backend.sub_block_motion(node, &vectors[..count]);
+            }
+            Some(choice.mode)
+        };
+        self.window = window;
+        mode
+    }
+
     /// Depth-first partition walk of one node, following `plan` where there
     /// is one (inter frames) and the fixed configured size otherwise. `inter`
     /// is `Some` on inter frames.
@@ -741,24 +923,14 @@ impl<B: CodecBackend> Encoder<B> {
         if node.x >= width || node.y >= height {
             return; // entirely outside the frame: no syntax in any codec
         }
-        let children = match plan {
-            Some(Partition::Split(children)) => Some(Some(children)),
-            Some(Partition::Leaf(_)) => None,
-            None => should_split(
-                &node,
-                self.config.block_log2,
-                self.backend.min_block_log2(),
-                width,
-                height,
-            )
-            .then_some(None),
-        };
-        self.backend.write_partition(&node, children.is_some());
+        let children = self.children(&node, plan, inter.is_some());
+        self.backend
+            .write_partition(&node, matches!(children, NodeSplit::Split(_)));
         let planned = match plan {
             Some(Partition::Leaf(stats)) => stats.as_ref(),
             _ => None,
         };
-        if let Some(child_plans) = children {
+        if let NodeSplit::Split(child_plans) = children {
             for (i, child) in node.quadrants().into_iter().enumerate() {
                 let pictures = FramePictures {
                     source,
@@ -769,47 +941,24 @@ impl<B: CodecBackend> Encoder<B> {
             }
             return;
         }
+        let region = self
+            .window
+            .as_ref()
+            .map_or(RefreshRegion::Dirty, |w| w.region(&node));
         let (mode, reference) = match inter {
             None => (PredictionMode::IntraDc, None),
+            Some(_) if region == RefreshRegion::Intra => (PredictionMode::IntraDc, Some(reference)),
             Some(frame) => {
-                if frame.pre.is_some_and(|pre| is_static(pre, &node))
-                    && self
-                        .backend
-                        .try_static_skip(&node, source, reference, recon)
-                {
-                    let skip = self
-                        .backend
-                        .skip_vector(&node)
-                        .expect("a backend accepting static skips has a skip vector");
-                    self.backend.encode_block(
-                        &node,
-                        &BlockDecision::new(PredictionMode::Inter(skip)),
-                        source,
-                        Some(reference),
-                        recon,
-                    );
-                    return;
-                }
-                let skip_vector = self.backend.skip_vector(&node);
-                let search_mv = search_vector(frame.motion, &node);
-                let choice = choose_inter_mode(
-                    &self.dsp,
-                    &mut self.backend,
-                    &node,
+                let pictures = FramePictures {
                     source,
                     reference,
-                    search_mv,
-                    planned,
-                    &mut self.mv_candidates,
-                    skip_vector,
-                    &self.frame_decision_params,
-                );
-                if node.log2_size > SUB_BLOCK_LOG2 {
-                    let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
-                    let count = sub_block_vectors(frame.motion, &node, &mut vectors);
-                    self.backend.sub_block_motion(&node, &vectors[..count]);
+                    recon: &mut *recon,
+                };
+                let clean = region == RefreshRegion::Clean;
+                match self.decide_inter_leaf(&node, planned, frame, pictures, clean) {
+                    Some(mode) => (mode, Some(reference)),
+                    None => return,
                 }
-                (choice.mode, Some(reference))
             }
         };
         let qp_offset = self.aq.as_ref().map_or(0, |aq| {
@@ -853,6 +1002,26 @@ fn sub_block_vectors(motion: Option<&MotionAnalysis>, block: &Block, out: &mut [
         }
     }
     per_side * per_side
+}
+
+/// A partition-walk node's fate.
+enum NodeSplit<'p> {
+    /// Coded as one leaf block.
+    Leaf,
+    /// Split into four quadrants, following these plans if any.
+    Split(Option<&'p [Partition; 4]>),
+}
+
+/// Replace the sub-block vectors of clean `block` that intra refresh
+/// forbids with zero (always allowed for a clean block).
+fn forbid_sub_block_vectors(window: &RefreshWindow, block: &Block, vectors: &mut [Mv]) {
+    let side = 1usize << SUB_BLOCK_LOG2;
+    let per_row = block.size() >> SUB_BLOCK_LOG2;
+    for (i, mv) in vectors.iter_mut().enumerate() {
+        if !window.allows_area(block.x + (i % per_row) * side, side, *mv) {
+            *mv = Mv::ZERO;
+        }
+    }
 }
 
 /// The pictures one frame's partition walk reads and writes.
@@ -915,6 +1084,16 @@ fn motion_signal(motion: &MotionAnalysis, distance: u32, width: usize) -> Motion
     MotionSignal {
         camera_motion: (translation + zoom_at_edge) / distance.max(1) as f32,
         compensable: (distance == 1).then(|| motion.compensable_share()),
+    }
+}
+
+/// The reference structure `config` asks for: fixed or adaptive layers.
+fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
+    match LayerParams::from_overrides(&config.params).adaptive_rule() {
+        Some(rule) if config.temporal_layers > 1 => {
+            TemporalStructure::adaptive(config.temporal_layers, rule)
+        }
+        _ => TemporalStructure::new(config.temporal_layers),
     }
 }
 

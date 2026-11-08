@@ -591,6 +591,12 @@ impl RateController {
             self.model[slot].map_or(budget, |m| m * h / self.steps[q as usize].powf(exponent));
         q
     }
+    /// Frames between scheduled key frames from now on (`u32::MAX`: none,
+    /// as with intra refresh), for the key budget's amortization.
+    pub fn set_key_period(&mut self, period: u32) {
+        self.period = period;
+    }
+
     /// Time the next frame covers: the seconds since the previous frame's
     /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
     /// exactly that of a controller without timestamps).

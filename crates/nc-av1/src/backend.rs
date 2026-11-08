@@ -42,6 +42,9 @@ use nc_dsp::{BlockSize, CdefSource, Dsp};
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
+/// Luma samples AV1 in-loop filtering spreads a sample's influence (see
+/// `CodecBackend::loop_filter_reach` below).
+const AV1_LOOP_FILTER_REACH: usize = 16;
 /// Chroma-from-luma mode in the `CfL`-enabled UV alphabet.
 const UV_CFL_PRED: usize = 13;
 /// Smallest leaf block. 4:2:0 chroma of an 8x8 block is 4x4, the smallest
@@ -381,6 +384,14 @@ impl CodecBackend for Av1Backend {
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
         })
+    }
+
+    /// Deblocking modifies up to 6 samples (13-tap filter, AV1 §7.14.6.4);
+    /// CDEF then picks each 8x8 block's direction from all its samples and
+    /// reads 2 more beyond it (§7.15.2), so influence spreads about 11
+    /// samples; 16 with margin.
+    fn loop_filter_reach(&self) -> usize {
+        AV1_LOOP_FILTER_REACH
     }
 
     fn superblock_log2(&self) -> u8 {

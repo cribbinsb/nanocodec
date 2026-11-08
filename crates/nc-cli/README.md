@@ -28,6 +28,10 @@ writes the coded frames' times in the same format for muxing H.264/HEVC
 (`mkvmerge --timestamps 0:out.txt`). `--timing nominal|constant|variable`
 chooses the header timing info (timestamped input defaults to variable).
 
+`--intra-refresh N` replaces periodic key frames by an intra column sweeping
+across the picture every N frames (flat structures): a decoder that lost a
+frame recovers within two sweeps, without a key frame burst.
+
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
 the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).

@@ -45,6 +45,22 @@ impl Default for Decoder {
     }
 }
 impl Decoder {
+    /// Test hook: overwrite every reference picture with `value`, as a
+    /// decoder that lost a frame would hold wrong references.
+    #[cfg(test)]
+    pub(crate) fn corrupt_references(&mut self, value: u8) {
+        for slot in self.slots.iter_mut().flatten() {
+            let mut picture = slot.picture.clone();
+            for plane in PlaneIndex::ALL {
+                picture.plane_mut(plane).view_mut().fill(value);
+            }
+            picture.extend_borders();
+            *slot = Rc::new(SavedFrame {
+                picture,
+                cdfs: slot.cdfs.clone(),
+            });
+        }
+    }
     /// Start without sequence information or reference pictures.
     #[must_use]
     pub fn new() -> Self {
@@ -627,6 +643,44 @@ mod tests {
             }
             assert_eq!(decoder.colour(), Some(colour));
         }
+    }
+    #[test]
+    fn intra_refresh_recovers_from_wrong_references() {
+        const PERIOD: u32 = 3;
+        let mut cfg = config(256, 64, 120, 4);
+        cfg.intra_period = 4;
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        encoder
+            .set_intra_refresh(Some(nc_encoder::IntraRefresh { period: PERIOD }))
+            .unwrap();
+        let mut dec = Decoder::new();
+        let corrupt_after = 5;
+        let mut mismatched = false;
+        for index in 0..20u64 {
+            let frame = encoder.encode(&source(256, 64, index as usize + 1));
+            assert_eq!(frame.metadata.frame_type == FrameType::Key, index == 0);
+            let pic = dec.decode(&frame.data).unwrap();
+            if index == corrupt_after {
+                dec.corrupt_references(0);
+            }
+            let exact = PlaneIndex::ALL.iter().all(|&p| {
+                let (a, b) = (
+                    pic.plane(p).view(),
+                    encoder.reconstruction().plane(p).view(),
+                );
+                (0..a.height()).all(|y| a.row(y) == b.row(y))
+            });
+            // Recovery takes at most two sweeps: one to start a new one,
+            // one to complete it.
+            if index > corrupt_after + 2 * u64::from(PERIOD) {
+                assert!(exact, "frame {index} not recovered");
+            } else if index > corrupt_after {
+                mismatched |= !exact;
+            } else {
+                assert!(exact, "frame {index}");
+            }
+        }
+        assert!(mismatched, "the corruption had no effect");
     }
     fn assert_picture(a: &Picture, b: &Picture) {
         assert_eq!((a.width(), a.height()), (b.width(), b.height()));

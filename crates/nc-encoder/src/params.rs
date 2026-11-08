@@ -385,6 +385,16 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Intra refresh (`refresh.rs`) from the parameter registry, so presets
+    /// and the evaluation harness can select it; `Encoder::set_intra_refresh`
+    /// changes it at run time.
+    pub struct RefreshParams ("refresh") {
+        period: 0.0, [0.0, 600.0],
+            "frames per intra-refresh sweep instead of periodic key frames (0 = off): higher spreads the refresh thinner but recovers from loss later",
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
@@ -395,6 +405,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         RateParams::SPECS,
         LayerParams::SPECS,
         SceneParams::SPECS,
+        RefreshParams::SPECS,
     ]
 }
 
