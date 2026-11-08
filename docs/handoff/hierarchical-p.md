@@ -128,13 +128,16 @@ any measured clip.
 - every point passed two standard decoders and our decoder, bit-exact with
   the encoder reconstruction;
 - default ladder, T0-anchored;
-- curves in `work/hier-p/bd/r2/`, script `work/hier-p/bd/run.py`;
+- curves in `work/hier-p/bd/r3/` (r2 for the first run; identical
+  numbers), script `work/hier-p/bd/run.py` (variants L2/L3/L2-l06/L3-l06);
   `partial.py` prints the table.
 
 | Clip | L1T2 PSNR-YUV | L1T2 VMAF v1 | L1T3 PSNR-YUV | L1T3 VMAF v1 |
 |---|---:|---:|---:|---:|
 | handheld_mot17_11 | +3.68% | +5.54% | +9.68% | +11.99% |
 | crowd_mot17_09 | +1.75% | +6.33% | +4.72% | +11.17% |
+| handheld, ladder 0.6 (/0.8) | +2.99% | +3.61% | +10.15% | +11.86% |
+| crowd, ladder 0.6/0.8 | — | — | +7.82% | +13.45% |
 
 Positive means layered needs more bits. HEVC, AV1 and the static, low-light
 and pan clips are unmeasured. bodycam_bc1 has no 2x legal rate span under its
@@ -156,7 +159,11 @@ frames, QP 32–44; a direction check, not a result):
 The cascade recovers part of the structural loss, but not all of it. The
 longer reference distance itself is expensive on moving content: on crowd at
 QP 36 without a ladder, L1T2 T0 frames (d=2) cost 1.3–1.5x a flat P frame and
-T1 frames about the same. Static content (chirla) is neutral.
+T1 frames about the same. Static content (chirla) is neutral. The cost is intrinsic to the content, not
+an encoder defect. T0 frames of L1T2 (ladder off, QP 36, 48 crowd frames)
+cost the same as a flat encode of every second source frame (83/88/80/91/101
+vs 84/89/80/91/103 hundred-byte units), and L1T3 T0 frames match a flat
+encode of every fourth frame (114/117/142/138 vs 115/120/143/142).
 
 **CPU** (callgrind instructions per frame):
 
@@ -178,8 +185,9 @@ top was anchored), so layered streams were finer and larger. Without a ladder
 bytes, mostly from coding more residual. Compare at matched rate before
 drawing CPU conclusions.
 
-**To finish:** rerun the 5-clip x 3-codec screen through the streaming point
-engine. Clips: handheld_mot17_11, crowd_mot17_09, lowlight_pp22_004,
+**To finish:** the 5-clip x 3-codec screen was paused again at the
+coordinator's request (finished curves stay cached in `r3/`; `run.py`
+resumes). Restart it on native VMAF when allowed. Clips: handheld_mot17_11, crowd_mot17_09, lowlight_pp22_004,
 pan_jaad_0117, static_meva_hospital. Include ladder 0.6 as a variant. A win
 is most plausible on static/low-motion content, where the T0 cost is small.
 
