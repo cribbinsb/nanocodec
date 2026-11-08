@@ -197,8 +197,35 @@ reconstruction).
   I420 input, fixed QP and CBR, all codecs (plus an ffmpeg decode).
 - Feedback functions (acknowledge / report_loss) arrive with B.
 
+## Long-term reference + loss feedback (B; AV1 landed)
+
+- Param `ltr.interval` (0 = off), CLI `--ltr-interval N`; API
+  `Encoder::acknowledge(index)` / `report_loss(index)` (coded-frame
+  indices), C API `nc_encoder_acknowledge` / `nc_encoder_report_loss` and
+  `nc_encoder_config.ltr_interval`. Without LTR, `report_loss` requests a
+  key frame (all codecs).
+- `ltr.rs`: slot 1 beside the flat chain's slot 0. Every `interval` frames
+  (and at keys) the frame is also stored in slot 1, unless the previous
+  mark is still unacknowledged (one slot: re-marking would discard the only
+  frame the receiver might hold). After a loss the next frame predicts from
+  slot 1 if its frame is acknowledged and older than the loss (recovery
+  frame, refreshes slot 0 only); otherwise a key frame. Marked frames are
+  never dropped. Flat structures only; not with intra refresh.
+- Backends opt in with `CodecBackend::supports_long_term_reference`: AV1
+  (slots map to `ref_frame_idx` / `refresh_frame_flags`). HEVC needs
+  slice-level RPS keeping the LTR picture, H.264 MMCO/long-term marking
+  plus list modification (both in our decoders too) — not done yet.
+- Tests: AV1 decoder test drops frame 9, reports it, and decodes every
+  later frame bit-exactly (recovery frame is inter); C API session test;
+  conformance: `--simulate-loss 9` (CLI: acknowledge every frame, report
+  frame 9 lost, leave it out of stream and recon) decodes bit-exactly in
+  every decoder — key recovery in all codecs, LTR recovery (inter) in AV1
+  with dav1d/aomdec/ffmpeg.
+
 ## Next (priority order)
 
-6b. LTR + feedback (AV1 → HEVC → H.264; flat only; never drop an LTR
-    candidate).
-7. C API (nc-capi), wrapping refresh.
+- B for HEVC (slice RPS) and H.264 (MMCO + long-term refs + list
+  modification), each with decoder support and the same tests.
+- Refresh cost (coordinator): column QP boost (H.264 mb_qp_delta; HEVC/AV1
+  frame/column level), longer period / wider columns; screen each like the
+  refresh30 screen. AV1 P-intra mode search comes from the partitions agent.

@@ -398,6 +398,15 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Long-term reference with receiver feedback (`ltr.rs`); flat
+    /// structures, codecs that support it.
+    pub struct LtrParams ("ltr") {
+        interval: 0.0, [0.0, 600.0],
+            "frames between long-term reference marks (0 = off): lower keeps a more recent recovery point, at more marks awaiting acknowledgement",
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
@@ -409,6 +418,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         LayerParams::SPECS,
         SceneParams::SPECS,
         RefreshParams::SPECS,
+        LtrParams::SPECS,
     ]
 }
 

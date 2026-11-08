@@ -414,6 +414,12 @@ impl CodecBackend for Av1Backend {
         true
     }
 
+    /// Every reference names a slot (`ref_frame_idx`) and every frame its
+    /// `refresh_frame_flags`, so the long-term slot needs nothing new.
+    fn supports_long_term_reference(&self) -> bool {
+        true
+    }
+
     // Exact candidate ranking already produced these pixels and statistics.
     // Retaining the improving winner avoids filtering it again for initial
     // prediction and residual rejection; the one-reference frame contract

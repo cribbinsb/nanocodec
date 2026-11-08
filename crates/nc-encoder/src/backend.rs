@@ -128,6 +128,13 @@ pub trait CodecBackend {
         DEFAULT_LOOP_FILTER_REACH
     }
 
+    /// Whether this backend codes an inter frame predicted from any
+    /// reference slot and refreshing any set of slots, as the long-term
+    /// reference needs (`ltr.rs`: slot 1 beside a flat chain's slot 0).
+    fn supports_long_term_reference(&self) -> bool {
+        false
+    }
+
     /// The intra-refresh window of the next frame, or `None` (the default:
     /// no refresh, or a key frame), before [`CodecBackend::begin_frame`].
     /// Backends that choose vectors or intra modes themselves keep them

@@ -3,7 +3,8 @@
 # colour signalling (H.264/HEVC VUI, AV1 color_config), frame timing
 # (VUI / timing_info, camera timestamps with variable frame rate),
 # encoder-side frame dropping at an unreachable target, scene-cut key
-# frames, and intra refresh.
+# frames, intra refresh, and loss recovery (key frame, or long-term
+# reference where the codec supports it).
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
@@ -63,6 +64,15 @@ SCENE_CASES=(
 REFRESH_CASES=(
   "--intra-refresh 4"
   "--intra-refresh 3 --bitrate 300"
+)
+
+# Loss recovery: frame LOST is reported lost and left out of the stream and
+# the reconstruction; every decoder must decode the rest exactly. With a
+# long-term reference the recovery frame is an inter frame.
+LOST=9
+LOSS_CASES=(
+  "all|--simulate-loss $LOST --bitrate 300|Key"
+  "av1|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -173,6 +183,16 @@ for codec in h264 hevc av1; do
     status=$(encode_and_check "$codec" $flags)
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
+  done
+  for entry in "${LOSS_CASES[@]}"; do
+    IFS='|' read -r codecs flags recovery <<<"$entry"
+    [[ $codecs == all || $codecs == "$codec" ]] || continue
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
+    got=$(awk -F, -v f=$((LOST + 1)) '$1 == f { print $2 }' "$WORK/rate.csv")
+    [[ $status != PASS || $got == "$recovery" ]] || status="FAIL(recovery frame $got)"
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-65s %-5s %s\n' "$codec" "$flags" "$got" "$status"
   done
   for flags in "${SCENE_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split

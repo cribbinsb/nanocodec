@@ -19,10 +19,11 @@ use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
+use crate::ltr::{LONG_TERM_SLOT, LongTermReference, LtrAction};
 use crate::mv::Mv;
 use crate::params::{
-    AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, RefreshParams,
-    SceneParams, engine_specs,
+    AnalysisParams, DecisionParams, LayerParams, LtrParams, PlannerParams, RateParams,
+    RefreshParams, SceneParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
@@ -122,6 +123,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Quantizer of the frame being coded (block offsets are relative to it).
     frame_quantizer: u32,
     force_keyframe: bool,
+    /// Long-term reference with feedback (`ltr.interval`), when enabled.
+    ltr: Option<LongTermReference>,
     /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
     refresh: Option<RefreshSweep>,
     /// The refresh window of the frame being coded.
@@ -180,21 +183,13 @@ impl<B: CodecBackend> Encoder<B> {
             height: config.height,
             multiple,
         };
-        let references = ReferencePool::new(
-            coded_width,
-            coded_height,
-            RECON_BORDER,
-            structure.slot_count(),
-        )
-        .map_err(bad_dims)?;
-        let padding = if (coded_width, coded_height) == (config.width, config.height) {
-            None
-        } else {
-            Some(Padding {
-                source: Picture::new(coded_width, coded_height, 0).map_err(bad_dims)?,
-                visible_recon: Picture::new(config.width, config.height, 0).map_err(bad_dims)?,
-            })
-        };
+        let ltr = long_term_reference(&config, &backend)?;
+        // The long-term reference needs a second slot in a flat chain.
+        let slots = structure
+            .slot_count()
+            .max(if ltr.is_some() { LONG_TERM_SLOT + 1 } else { 1 });
+        let (references, padding) =
+            frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
         let quantizer_steps = (0..=max_quantizer(config.codec))
             .map(|q| backend.rate_control_quantizer_step(q))
             .collect();
@@ -204,7 +199,7 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let analyzer = backend
             .supports_inter()
-            .then(|| source_analyzer(&config, structure.slot_count()))
+            .then(|| source_analyzer(&config, slots))
             .flatten();
         let input = if analyzer.is_none() {
             Some(Picture::new(config.width, config.height, 0).map_err(bad_dims)?)
@@ -239,6 +234,7 @@ impl<B: CodecBackend> Encoder<B> {
             aq,
             frame_quantizer: 0,
             force_keyframe: false,
+            ltr,
             refresh: None,
             window: None,
             scene,
@@ -419,6 +415,9 @@ impl<B: CodecBackend> Encoder<B> {
                     "the backend codes no inter frames",
                 ));
             }
+            if self.ltr.is_some() {
+                return Err(ConfigError::IntraRefresh("not with a long-term reference"));
+            }
             if settings.period < MIN_REFRESH_PERIOD {
                 return Err(ConfigError::IntraRefresh("period below 2 frames"));
             }
@@ -566,8 +565,12 @@ impl<B: CodecBackend> Encoder<B> {
             return self.drop_frame(index, time);
         }
         self.next_index += 1;
-        let scheduled = self.frame_type(index);
-        let planned = self.structure.peek(index, scheduled == FrameType::Key);
+        let (scheduled, ltr_action) = self.ltr_plan(index);
+        let planned = self.with_ltr(
+            ltr_action,
+            index,
+            self.structure.peek(index, scheduled == FrameType::Key),
+        );
         // Analysis runs on every frame (key frames included) so that the
         // next frame always has its reference's source to search against.
         // The analyzer is moved out of `self` for the frame so its results
@@ -591,7 +594,13 @@ impl<B: CodecBackend> Encoder<B> {
                 scene.reset();
             }
         }
-        let references = self.structure.next(index, frame_type == FrameType::Key);
+        let key = frame_type == FrameType::Key;
+        let references = self.structure.next(index, key);
+        let ltr_action = if key { LtrAction::None } else { ltr_action };
+        let references = self.with_ltr(ltr_action, index, references);
+        if let Some(ltr) = self.ltr.as_mut() {
+            ltr.coded(index, key, ltr_action);
+        }
         if let (true, Some(a)) = (cut, analyzer.as_mut()) {
             a.refresh_current(references.refresh);
         }
@@ -752,12 +761,60 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Frame `index`'s scheduled type and what the long-term reference
+    /// policy does to it (`ltr.rs`): a loss without a usable LTR forces a
+    /// key frame.
+    fn ltr_plan(&mut self, index: u64) -> (FrameType, LtrAction) {
+        let scheduled = self.frame_type(index);
+        match (self.ltr.as_ref(), scheduled) {
+            (Some(ltr), FrameType::Inter) => match ltr.action(index) {
+                LtrAction::Key => (FrameType::Key, LtrAction::None),
+                action => (FrameType::Inter, action),
+            },
+            _ => (scheduled, LtrAction::None),
+        }
+    }
+
+    /// `references` changed by the LTR policy's `action` for frame `index`.
+    fn with_ltr(
+        &self,
+        action: LtrAction,
+        index: u64,
+        references: FrameReferences,
+    ) -> FrameReferences {
+        match self.ltr.as_ref() {
+            Some(ltr) => ltr.apply(action, index, references),
+            None => references,
+        }
+    }
+
+    /// The receiver decoded frame `index` (`FrameMetadata::index`): with a
+    /// long-term reference (`ltr.interval`), a marked frame becomes the
+    /// one recovery can predict from. Ignored otherwise.
+    pub fn acknowledge(&mut self, index: u64) {
+        if let Some(ltr) = self.ltr.as_mut() {
+            ltr.acknowledge(index);
+        }
+    }
+
+    /// The receiver is missing frame `index`: the next frame predicts from
+    /// the acknowledged long-term reference, or is a key frame when there is
+    /// none (or LTR is off).
+    pub fn report_loss(&mut self, index: u64) {
+        match self.ltr.as_mut() {
+            Some(ltr) => ltr.report_loss(index),
+            None => self.request_keyframe(),
+        }
+    }
+
     /// Whether rate control drops the next frame (see
     /// [`RateControlConfig::frame_drop`]). Key frames, periodic or
     /// requested, are never dropped, nor are frames other frames reference.
     fn drop_due(&self, index: u64) -> bool {
-        let inter =
-            self.backend.supports_inter() && !self.force_keyframe && !self.periodic_key(index);
+        let inter = self.backend.supports_inter()
+            && !self.force_keyframe
+            && !self.periodic_key(index)
+            && !self.ltr.as_ref().is_some_and(|l| l.protects(index));
         let protected = self.structure.protected_after_next();
         inter
             && self.structure.next_is_droppable()
@@ -1085,6 +1142,52 @@ fn motion_signal(motion: &MotionAnalysis, distance: u32, width: usize) -> Motion
         camera_motion: (translation + zoom_at_edge) / distance.max(1) as f32,
         compensable: (distance == 1).then(|| motion.compensable_share()),
     }
+}
+
+/// The reconstruction pool (`slots` reference slots) and, when the coded
+/// size exceeds the visible one, the padding buffers.
+fn frame_buffers(
+    config: &EncoderConfig,
+    (coded_width, coded_height): (usize, usize),
+    slots: usize,
+) -> nc_common::Result<(ReferencePool, Option<Padding>)> {
+    let references = ReferencePool::new(coded_width, coded_height, RECON_BORDER, slots)?;
+    let padding = if (coded_width, coded_height) == (config.width, config.height) {
+        None
+    } else {
+        Some(Padding {
+            source: Picture::new(coded_width, coded_height, 0)?,
+            visible_recon: Picture::new(config.width, config.height, 0)?,
+        })
+    };
+    Ok((references, padding))
+}
+
+/// The long-term reference `ltr.interval` asks for, if the configuration
+/// and backend allow it (flat structures, backends that can reference any
+/// slot).
+fn long_term_reference<B: CodecBackend>(
+    config: &EncoderConfig,
+    backend: &B,
+) -> Result<Option<LongTermReference>, ConfigError> {
+    let interval = LtrParams::from_overrides(&config.params).interval.round() as u32;
+    if interval == 0 {
+        return Ok(None);
+    }
+    if config.temporal_layers > 1 {
+        return Err(ConfigError::LongTermReference(
+            "not yet with temporal layers",
+        ));
+    }
+    if !backend.supports_long_term_reference() {
+        return Err(ConfigError::LongTermReference(
+            "not supported by this codec yet",
+        ));
+    }
+    if RefreshParams::from_overrides(&config.params).period > 0.0 {
+        return Err(ConfigError::LongTermReference("not with intra refresh"));
+    }
+    Ok(Some(LongTermReference::new(interval)))
 }
 
 /// The reference structure `config` asks for: fixed or adaptive layers.

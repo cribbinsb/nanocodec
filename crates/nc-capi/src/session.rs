@@ -36,6 +36,8 @@ pub struct SessionConfig {
     pub temporal_layers: u8,
     /// Frames per intra-refresh sweep; 0 = periodic keys.
     pub intra_refresh_period: u32,
+    /// Frames between long-term reference marks; 0 = no LTR.
+    pub ltr_interval: u32,
     /// Target bitrate in kbps; 0 = fixed quantizer.
     pub target_kbps: u32,
     /// Peak bitrate in kbps; 0 = the controller's default (twice the target).
@@ -63,6 +65,7 @@ impl SessionConfig {
             intra_period: 300,
             temporal_layers: 1,
             intra_refresh_period: 0,
+            ltr_interval: 0,
             target_kbps: 0,
             peak_kbps: 0,
             buffer_ms: 0,
@@ -182,6 +185,9 @@ impl Session {
         if config.intra_refresh_period > 0 {
             params.set("refresh.period", config.intra_refresh_period as f32);
         }
+        if config.ltr_interval > 0 {
+            params.set("ltr.interval", config.ltr_interval as f32);
+        }
         let engine = EncoderConfig {
             codec: config.codec,
             width: config.width,
@@ -274,6 +280,17 @@ impl Session {
         Ok(())
     }
 
+    /// The receiver decoded coded frame `index`.
+    pub fn acknowledge(&mut self, index: u64) {
+        dispatch!(&mut self.encoder, e => e.acknowledge(index));
+    }
+
+    /// The receiver is missing coded frame `index`: the next frame recovers
+    /// from the acknowledged long-term reference, or is a key frame.
+    pub fn report_loss(&mut self, index: u64) {
+        dispatch!(&mut self.encoder, e => e.report_loss(index));
+    }
+
     /// Enable (period ≥ 2), change or disable (0) intra refresh.
     ///
     /// # Errors
@@ -318,5 +335,28 @@ mod tests {
             let key = session.encode(&raw, None).unwrap();
             assert_eq!(key.metadata.frame_type, nc_encoder::FrameType::Key);
         }
+    }
+
+    #[test]
+    fn loss_feedback_recovers_from_the_long_term_reference() {
+        let (w, h) = (64, 48);
+        let frame = vec![77u8; w * h * 3 / 2];
+        let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+        let mut config = SessionConfig::new(Codec::Av1, w, h);
+        config.ltr_interval = 2;
+        let mut session = Session::new(&config).unwrap();
+        for index in 0..4 {
+            session.encode(&raw, None).unwrap();
+            session.acknowledge(index);
+        }
+        session.report_loss(4);
+        let recovery = session.encode(&raw, None).unwrap();
+        assert_eq!(recovery.metadata.frame_type, nc_encoder::FrameType::Inter);
+        session.report_loss(5);
+        session.acknowledge(4);
+        // Losing the recovery frame too: the acknowledged LTR (frame 2,
+        // marked every second frame) still recovers.
+        let again = session.encode(&raw, None).unwrap();
+        assert_eq!(again.metadata.frame_type, nc_encoder::FrameType::Inter);
     }
 }

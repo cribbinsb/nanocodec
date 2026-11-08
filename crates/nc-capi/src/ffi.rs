@@ -93,6 +93,8 @@ pub struct NcEncoderConfig {
     pub temporal_layers: u32,
     /// Frames per intra-refresh sweep; 0 = periodic key frames.
     pub intra_refresh_period: u32,
+    /// Frames between long-term reference marks; 0 = none (AV1 so far).
+    pub ltr_interval: u32,
     /// Target bitrate in kbps; 0 = fixed quantizer.
     pub target_kbps: u32,
     /// Peak bitrate in kbps; 0 = twice the target.
@@ -189,6 +191,7 @@ pub unsafe extern "C" fn nc_encoder_config_default(
         intra_period: defaults.intra_period,
         temporal_layers: u32::from(defaults.temporal_layers),
         intra_refresh_period: 0,
+        ltr_interval: 0,
         target_kbps: 0,
         peak_kbps: 0,
         buffer_ms: 0,
@@ -354,6 +357,41 @@ pub unsafe extern "C" fn nc_encoder_request_keyframe(encoder: *mut NcEncoder) ->
     })
 }
 
+/// Receiver feedback: coded frame `index` (`nc_packet.index`) was decoded.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_acknowledge(encoder: *mut NcEncoder, index: u64) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| {
+        encoder.0.acknowledge(index);
+        NcStatus::Ok
+    })
+}
+
+/// Receiver feedback: coded frame `index` was lost. The next frame predicts
+/// from the acknowledged long-term reference, or is a key frame.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_report_loss(encoder: *mut NcEncoder, index: u64) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| {
+        encoder.0.report_loss(index);
+        NcStatus::Ok
+    })
+}
+
 /// Change the target bitrate (and peak; 0 = twice the target) from the
 /// next frame on, without restarting; also switches a fixed-quantizer
 /// encoder to rate control.
@@ -431,6 +469,7 @@ fn session_config(config: &NcEncoderConfig, params: &[NcParam]) -> Option<Sessio
         intra_period: config.intra_period,
         temporal_layers: u8::try_from(config.temporal_layers).ok()?,
         intra_refresh_period: config.intra_refresh_period,
+        ltr_interval: config.ltr_interval,
         target_kbps: config.target_kbps,
         peak_kbps: config.peak_kbps,
         buffer_ms: config.buffer_ms,

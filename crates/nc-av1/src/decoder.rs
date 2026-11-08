@@ -682,6 +682,27 @@ mod tests {
         }
         assert!(mismatched, "the corruption had no effect");
     }
+    #[test]
+    fn long_term_reference_recovers_a_lost_frame() {
+        let mut cfg = config(128, 64, 120, 4);
+        cfg.intra_period = 1000;
+        cfg.params.set("ltr.interval", 4.0);
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        let lost = 9;
+        for index in 0..16u64 {
+            let packet = encoder.encode(&source(128, 64, index as usize + 1));
+            assert_eq!(packet.metadata.frame_type == FrameType::Key, index == 0);
+            if index == lost {
+                // The receiver never sees this frame and says so.
+                encoder.report_loss(index);
+                continue;
+            }
+            let decoded = decoder.decode(&packet.data).unwrap();
+            assert_picture(&decoded, encoder.reconstruction());
+            encoder.acknowledge(index);
+        }
+    }
     fn assert_picture(a: &Picture, b: &Picture) {
         assert_eq!((a.width(), a.height()), (b.width(), b.height()));
         for plane in PlaneIndex::ALL {

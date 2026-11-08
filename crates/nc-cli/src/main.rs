@@ -45,8 +45,8 @@ use nc_common::yuv;
 
 use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
-    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, MICROS_PER_SECOND, ParamOverrides,
-    RateControlConfig, StreamSignal, TimingSignal,
+    Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, MICROS_PER_SECOND,
+    ParamOverrides, RateControlConfig, RateControlStats, StreamSignal, TimingSignal,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -79,6 +79,10 @@ struct EncodeArgs {
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
     timestamps_out: Option<PathBuf>,
+    /// Loss simulation (`--simulate-loss N`): every coded frame is
+    /// acknowledged at once, except frame N, which is reported lost and left
+    /// out of every output.
+    simulate_loss: Option<u64>,
 }
 
 const USAGE: &str = concat!(
@@ -90,6 +94,7 @@ const USAGE: &str = concat!(
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
     "       [--timestamps in.txt] [--timestamps-out out.txt]\n",
     "       [--timing nominal|constant|variable] [--intra-refresh frames]\n",
+    "       [--ltr-interval frames] [--simulate-loss frame]\n",
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
@@ -216,12 +221,19 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             if let Some(period) = get("--intra-refresh") {
                 params.set("refresh.period", number(period, "--intra-refresh")? as f32);
             }
+            // `--ltr-interval N` is `--param ltr.interval=N`.
+            if let Some(interval) = get("--ltr-interval") {
+                params.set("ltr.interval", number(interval, "--ltr-interval")? as f32);
+            }
             params
         },
         rate_control,
         rate_log: get("--rate-log").map(PathBuf::from),
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
+        simulate_loss: get("--simulate-loss")
+            .map(|v| number(v, "--simulate-loss"))
+            .transpose()?,
     })
 }
 
@@ -303,6 +315,33 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         Codec::Hevc => run::<HevcBackend, _>(args, config, AnnexB(output)),
         Codec::H264 => run::<H264Backend, _>(args, config, AnnexB(output)),
     }
+}
+
+/// One `--rate-log` row: the frame's type (or `Dropped`), quantizers, size
+/// and the controller's buffer and rate statistics.
+fn write_rate_row(
+    log: &mut impl Write,
+    index: u32,
+    frame: &EncodedFrame,
+    stats: &RateControlStats,
+) -> std::io::Result<()> {
+    let kind = if frame.metadata.dropped {
+        "Dropped".to_string()
+    } else {
+        format!("{:?}", frame.metadata.frame_type)
+    };
+    writeln!(
+        log,
+        "{index},{kind},{},{},{},{:.6},{},{},{},{}",
+        frame.metadata.quantizer,
+        stats.current_quantizer,
+        frame.data.len(),
+        stats.buffer_fullness,
+        stats.actual_bps,
+        stats.total_bits,
+        stats.buffer_overflows,
+        stats.target_bps
+    )
 }
 
 /// Where coded frames go: a container or a raw elementary stream.
@@ -400,8 +439,15 @@ fn run<B: CodecBackend, S: FrameSink>(
             (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
             _ => u64::from(index),
         };
-        // A dropped frame (--frame-drop) leaves nothing in any output.
-        let coded = !frame.metadata.dropped;
+        // A dropped frame (--frame-drop) and a simulated loss leave nothing
+        // in any output.
+        let lost = args.simulate_loss == Some(frame.metadata.index) && !frame.metadata.dropped;
+        if lost {
+            encoder.report_loss(frame.metadata.index);
+        } else if args.simulate_loss.is_some() {
+            encoder.acknowledge(frame.metadata.index);
+        }
+        let coded = !frame.metadata.dropped && !lost;
         if coded {
             sink.write_frame(&frame.data, pts)?;
         }
@@ -413,24 +459,7 @@ fn run<B: CodecBackend, S: FrameSink>(
             let stats = encoder
                 .rate_control_stats()
                 .ok_or("rate statistics unavailable")?;
-            writeln!(
-                log,
-                "{index},{},{},{},{},{:.6},{},{},{},{}",
-                if coded {
-                    format!("{:?}", frame.metadata.frame_type)
-                } else {
-                    "Dropped".to_string()
-                },
-                frame.metadata.quantizer,
-                stats.current_quantizer,
-                frame.data.len(),
-                stats.buffer_fullness,
-                stats.actual_bps,
-                stats.total_bits,
-                stats.buffer_overflows,
-                stats.target_bps
-            )
-            .map_err(|error| error.to_string())?;
+            write_rate_row(log, index, &frame, &stats).map_err(|error| error.to_string())?;
         }
         if let (true, Some(out)) = (coded, recon_out.as_mut()) {
             yuv::write_frame(out, encoder.reconstruction()).map_err(|e| e.to_string())?;

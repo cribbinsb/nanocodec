@@ -36,6 +36,7 @@ mod encoder;
 mod input;
 mod key_plan;
 mod layer;
+mod ltr;
 mod mv;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;
@@ -59,7 +60,7 @@ pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
-    AnalysisParams, DecisionParams, LayerParams, ParamError, ParamOverrides, ParamSpec,
+    AnalysisParams, DecisionParams, LayerParams, LtrParams, ParamError, ParamOverrides, ParamSpec,
     PlannerParams, RateParams, RefreshParams, SceneParams, engine_specs,
 };
 pub use partition::Block;

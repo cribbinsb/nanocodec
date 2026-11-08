@@ -129,6 +129,8 @@ pub enum ConfigError {
     Colour,
     /// Intra refresh cannot be used with these settings.
     IntraRefresh(&'static str),
+    /// A long-term reference cannot be used with these settings.
+    LongTermReference(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -153,6 +155,7 @@ impl fmt::Display for ConfigError {
             Self::TemporalLayers(n) => write!(f, "{n} temporal layers are not supported"),
             Self::Param(e) => write!(f, "{e}"),
             Self::IntraRefresh(why) => write!(f, "intra refresh: {why}"),
+            Self::LongTermReference(why) => write!(f, "long-term reference: {why}"),
             Self::Colour => write!(
                 f,
                 "the identity colour matrix needs 4:4:4 (output is 4:2:0)"

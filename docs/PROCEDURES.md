@@ -81,7 +81,7 @@ tools/ci/check.sh                          # fmt, clippy -D warnings (x86/aarch6
 tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomdec/dav1d/ffmpeg
 tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating point, all decoders
 tools/ci/capi_check.sh                     # C API: example built against the header reproduces the CLI's streams
-tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, timing/VFR, frame drop, scene cuts, intra refresh), all decoders + ours
+tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, timing/VFR, frame drop, scene cuts, intra refresh, loss recovery), all decoders + ours
 ```
 
 Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
