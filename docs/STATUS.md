@@ -23,7 +23,7 @@ The pinned full-frame V1 TRAIN reference set is now complete:15 natural sources,
 | --- | ---: | ---: | ---: | ---: |
 | AV1 Default | −2.60% | −0.15% | +10.58% | −4.03% |
 | AV1 Fast (seed .1) | +0.66% | −1.71% | +12.60% | −0.69% |
-| HEVC Fast | −1.96% | −11.04% | −4.25% | −10.69% |
+| HEVC Fast (early merge .03) | −0.50% | −9.97% | −3.36% | −10.60% |
 
 Negative means less bitrate at equal metric. Held-out covers10 natural sources;
 noise families are reported separately. Mean values conceal large individual
@@ -38,7 +38,8 @@ All70 fresh VAL points conform; TRAIN pan-low noise loses1.181V1 points at
 200kbps, while worst VAL noise loss is.00856points. Direct HEVCFast VAL
 versus SVT M12 RTC: PSNR−4.252%/V1−10.694%; see the HEVC handoff.
 
-Current accepted source d912cfc, five original TRAIN content classes, 150 frames,
+The last combined reference checkpoint (d912cfc, before HEVC early merge),
+five original TRAIN content classes,150 frames,
 three balanced Orin core3 rounds: Fast AV1 CPU/SVT geometric mean **1.09045×**,
 Fast HEVC **1.15273×**. All rates are within10% of SVT; 45 timed packet hashes,
 15 warmup certificates and10 fresh own-decoder reconstructions pass. This
@@ -58,8 +59,9 @@ Full21 TRAIN costs +1.52% PSNR / +1.16% V1 BD on average; worst crowd027
 costs +7.98% V1, and crowd-low noise loses2.48V1 points at200kbps. All84 points
 are legal and gated. Direct candidate TRAIN versus SVT retains −9.97% V1 BD.
 Five native clips now save1.2–5.8% CPU (mean clip median3.08%, all15 pairs
-faster). Fixed.03 held-out validation is running; the control remains private
-and default off.
+faster). Fixed.03 held-out validation completed70 legal/gated points: PSNR/V1 BD
++.771%/+.011%, no held-out noise loss. Adopted in HEVC Fast as ddb8305;
+Default remains off. The CPU-only browser update is being checked.
 
 The AV1 joint UV/luma CDEF candidate is **not selected for promotion**.
 TRAIN PSNR/V1 BD improves .356% / 3.525%, but held-out PSNR worsens 11.525%
@@ -69,7 +71,9 @@ accepted preset and demo remain unchanged. The fixed four-variant,300-frame
 TRAIN experiment isolates the UV model as the main chroma-PSNR problem there.
 Strong luma with legacy UV completes full21 TRAIN:−1.53%PSNR/−.95%V1 BD;
 body V1+ .97%, worst fixed noise−.61points. Native moderate-QP static costs
-1.79% more CPU; body/pan timing is pending before further validation.
+1.79% more CPU; body/pan save5.63%/4.02%. Follow-up VAL completed67 legal
+points plus one over-cap exclusion: PSNR+.967%/V1−.233%. The remaining
+OTW390 quality tradeoff is being checked with the same fixed LPIPS diagnostic.
 
 ## Rust decoders and browser demo
 

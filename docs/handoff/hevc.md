@@ -435,3 +435,38 @@ V1 differences+.439/−.368/+.243; crowd PSNR−.074dB. These are individual poi
 not BD-rate. No CPU result for these thresholds yet. Evidence
 `work/overnight/hevc-early-merge-threshold-screen/`. Existing .03 validation
 continues; do not select from held-out outcomes or silently substitute thresholds.
+
+
+## Early merge .03 adopted in Fast — 2026-11-08
+
+Accepted source ddb8305 (source e4fdc93, measured-comment cleanup a6cf39a).
+Held-out12 completed70 requested/70 legal points, no exclusions: natural10 mean
+PSNR/V1 BD+.77107%/+.01146% versus prior Fast, all reliable. Worst V1
+OTW390+1.42787%, crowd051+.90199%, PP22lowlight049+.65974%; worst PSNR
+BDDlowlight+2.32369%. Both held-out noise families retain coverage and have no
+negative best/fixed PSNR or V1 deltas. TRAIN crowd/noise losses above remain
+part of the disclosed tradeoff. Native all15 pairs improve; mean clip median
+CPU saving3.0777%. This is selected for Fast; Default stays off.
+
+Direct candidate held-out versus SVT: PSNR−3.3638%/V1−10.5956%, medians
+−4.8804%/−10.0383%. TRAIN direct−.5033%/−9.9714%. These use the frozen
+certified curves without re-encoding or rescoring. Independent70-point audit:
+`hevc-early-merge-pilot/val12/{root-verification,reference-report}.json`.
+Actual integrated `--preset hevc-fast` reproduces all three150-frame pilot
+packets/recons exactly, plus fresh own decoding. CLI parameter tests, formatting
+and release build pass; code previously passed76 unit tests and strict
+host/ARM/WASM lint. `hevc-early-merge-integration/preset-parity.json`.
+Browser update is underway separately; no residual/fractional experiments land.
+
+Lower integer .01 native pilot saves .630% body,1.411% MEVA,2.969% crowd027;
+all nine pairs faster and six warmups/18 timed hashes pass. It remains a separate
+TRAIN option with only point quality evidence, not the selected preset.
+`hevc-early-merge-pilot/native-lower001-prepared/results.json`.
+
+Private source0d3a757 separates motion threshold from residual confidence using
+`early_merge_residual_scale` default1. Fixed mode.03, residual scale0 or1/3 does
+not fix crowd027 (matched-rate V1 about−2.15, PSNR−.445dB, nearly original.03).
+Thus early MV choice dominates that loss. Body V1 improves+.744/+ .446 versus
++.221 at scale1; MEVA−.127 versus−.355. Three scale1 streams/recons are exactly
+prior certified.03; three focused tests/strict host lint pass. No native result,
+full curves or promotion. Evidence `work/overnight/hevc-early-merge-residual/`.
