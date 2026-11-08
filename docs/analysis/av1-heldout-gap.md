@@ -165,9 +165,28 @@ only on flat areas unless forced to.
 
 Callgrind cost: +2.3% to +5.9%.
 
-**Still pending**, stopped on the coordinator's instruction until the streaming
-point engine lands:
-- follow-up VAL;
+**Follow-up VAL** (10 natural clips, full length, streamed engine, BD vs the
+certified Default VAL curves):
+
+| Clip | PSNR | VMAF v1 |
+|---|---|---|
+| bodycam_airport | −47.8% | −15.1% |
+| lowlight_pp22_049 | −14.3% | −6.5% |
+| crowd_pp22_051 | −6.0% | −3.7% |
+| pan_bdd_00cef86b | −5.3% | −1.9% |
+| static_cam29 | −4.3% | −3.4% |
+| static_london_bus | −3.6% | −5.6% |
+| handheld_mot17_10 | −2.4% | +0.1% |
+| pan_jaad_0101 | −1.6% | +0.9% |
+| lowlight_bdd_00ce95b0 | −1.4% | +1.6% |
+| static_otw_homes390 | +12.8% | −10.4% |
+| **mean** | **−7.39%** | **−4.38%** |
+
+- Noise clips improve at matched rate: +0.2–0.6 dB PSNR, +0.8–2.9 VMAF.
+- Against SVT the VAL mean is now −3.0% / −8.6%; it was +10.6% / −4.0%.
+- Default adopted.
+
+**Still pending:**
 - the Fast-preset arm (cap3, gate 300 vs 0);
 - long single-keyframe chains.
 

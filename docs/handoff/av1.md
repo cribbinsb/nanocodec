@@ -1,5 +1,43 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## CDEF default change (2026-11-08)
+
+Strong per-64x64 luma CDEF is now the default:
+- `av1.cdef_per_superblock=1`
+- `av1.cdef_local_strong_luma=1`
+- `av1.cdef_local_strong_variance_min=0`
+
+**Cause.** P-frame CDEF had been nearly off at high quality, and coding noise
+accumulated over P frames. bodycam_airport and static content lost about
+0.5 dB/frame; SVT M12 drifts the same way with `--enable-cdef 0`. The old 350
+variance gate excluded exactly that clean content.
+
+**Results** (BD vs the previous Default, PSNR-YUV / VMAF v1):
+
+| Run | PSNR | VMAF v1 | Notes |
+|---|---|---|---|
+| 6-clip TRAIN screen | −3.52% | −2.43% | worst clip bodycam_bc1 +0.5 / +1.1 |
+| Follow-up VAL, 10 natural clips, full length | −7.39% | −4.38% | details below |
+
+VAL details:
+- bodycam_airport improves most: −47.8% / −15.1%.
+- static_otw_homes390 is the worst clip: PSNR +12.8%, though VMAF −10.4%.
+- Noise clips improve at matched rate: +0.2–0.6 dB PSNR, +0.8–2.9 VMAF.
+- VAL vs SVT M12 is now −3.0% / −8.6%, previously +10.6% / −4.0%.
+
+Both runs used the metrics protocol before METRICS_REVISION 5 (VMAF at the 1080p
+display geometry) for both anchor and candidate. Callgrind cost: +2.3% to +5.9%.
+
+**Evidence:** `docs/analysis/av1-heldout-gap.md` §6; `work/av1-heldout/land/`.
+
+**Not yet checked:**
+- The Fast preset keeps its cap3 gate of 300 until its arm (gate 0) finishes.
+- Long single-keyframe chains are still running.
+
+**Remaining gap and next work:**
+- Against SVT on bodycam_airport at matched quality we still need +28% rate: key frame about 45%, P frames about 55%.
+- Next here: CDEF strength selection. SVT M12 searches more on low-variance P frames (level 7: secondary pass and UV search), and on key frames (level 5: primaries 0/7/15).
+
 ## Current continuation state (2026-11-07 evening)
 
 Use [overnight.md](overnight.md) for live process ownership and frozen evidence.
