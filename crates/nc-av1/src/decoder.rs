@@ -513,10 +513,8 @@ impl<'a> FrameDecoder<'a> {
         stack: &MvStack,
     ) -> Result<(Av1Mv, BlockMode), DecodeError> {
         if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()])? {
-            if stack.count > 1 && r.boolean(&mut self.cdfs.drl[stack.drl_context(0)])? {
-                return Err(DecodeError::Unsupported("AV1 NEWMV predictor index"));
-            }
-            return Ok((self.cdfs.mv.read(r, stack.vector(0))?, BlockMode::New));
+            let index = self.drl_index(r, stack, 0)?;
+            return Ok((self.cdfs.mv.read(r, stack.vector(index))?, BlockMode::New));
         }
         if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()])? {
             return Ok((Av1Mv::ZERO, BlockMode::Global));
@@ -524,16 +522,27 @@ impl<'a> FrameDecoder<'a> {
         if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()])? {
             return Ok((stack.vector(0), BlockMode::Nearest));
         }
-        let mut index = 1;
-        for idx in 1..=2 {
-            if stack.count > idx + 1 {
-                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(idx)])? {
+        let index = self.drl_index(r, stack, 1)?;
+        Ok((stack.vector(index), BlockMode::Near))
+    }
+    /// `RefMvIdx` from the `drl_mode` run starting at list position `first`
+    /// (0 for `NEWMV`, 1 for `NEARMV`; AV1 §5.11.23 `read_drl_mode`).
+    fn drl_index(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        stack: &MvStack,
+        first: usize,
+    ) -> Result<usize, DecodeError> {
+        let mut index = first;
+        for position in first..first + 2 {
+            if stack.count > position + 1 {
+                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(position)])? {
                     break;
                 }
-                index += 1;
+                index = position + 1;
             }
         }
-        Ok((stack.vector(index), BlockMode::Near))
+        Ok(index)
     }
     fn cfl_alpha(&mut self, r: &mut SymbolReader<'_>) -> Result<[i8; 2], DecodeError> {
         let joint = r.symbol(&mut self.cdfs.cfl_sign, 8)? + 1;

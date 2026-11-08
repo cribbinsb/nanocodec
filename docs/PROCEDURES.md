@@ -302,7 +302,14 @@ decoders.
   (either `mvp_idx`); residual dropped per plane and TU (cu_skip /
   `rqt_root_cbf` 0). The stress parameter sets widen the transform depths and
   enable deblocking overrides. (No `cu_qp_delta`, `cabac_init_flag`, AMP or
-  NxN in the HEVC subset.) At 0 (the default) nothing changes, byte for byte.
+  NxN in the HEVC subset.) AV1 (`nc-av1/src/backend/stress.rs`): per frame
+  chroma `delta_q`, deblocking levels and sharpness (with
+  `av1.loop_filter=1`), CDEF damping/strengths and per-superblock `cdef_idx`;
+  any supported intra luma mode on key and inter frames, `CfL` with random
+  slopes; NEAREST/NEAR/GLOBAL/NEWMV (NEWMV from any reachable `RefMvIdx`) for
+  the engine's vector; random inter transform trees (`TX_MODE_SELECT` in
+  every inter frame); residual dropped per plane (`skip`). (No block
+  `delta_q`, angle deltas or other chroma modes in the AV1 subset.) At 0 (the default) nothing changes, byte for byte.
 - Every seed also takes one combination of the real-use features
   (`eval/nceval/stress_matrix.py`): structure (flat, 2 layers, 3 layers
   adaptive, 3 layers fixed, LTR with a reported loss, intra refresh at

@@ -44,6 +44,9 @@ use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_
 use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{BlockSize, CdefSource, Dsp};
 
+mod stress;
+use stress::RandomSyntax;
+
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
 /// Luma samples AV1 in-loop filtering spreads a sample's influence (see
@@ -87,9 +90,55 @@ enum InterMode {
     Near(usize),
     /// The global (zero) vector.
     Global,
-    /// A coded difference from list position 0.
-    New,
+    /// A coded difference from list position 0, 1 or 2 (`RefMvIdx`: the
+    /// `drl_mode` run). The encoder's own choice always predicts from 0.
+    New(usize),
 }
+
+impl InterMode {
+    /// The mode as recorded for later blocks.
+    fn block_mode(self) -> BlockMode {
+        match self {
+            Self::Nearest => BlockMode::Nearest,
+            Self::Near(_) => BlockMode::Near,
+            Self::Global => BlockMode::Global,
+            Self::New(_) => BlockMode::New,
+        }
+    }
+
+    /// Whether this is `NEWMV`.
+    fn is_new(self) -> bool {
+        matches!(self, Self::New(_))
+    }
+
+    /// The list position the mode names or predicts from, and the first
+    /// `drl_mode` position: `NEWMV` codes the run from 0, `NEARMV` from 1
+    /// (AV1 §5.11.23 `read_drl_mode`). `None` for modes without `drl_mode`.
+    fn drl(self) -> Option<(usize, usize)> {
+        match self {
+            Self::New(index) => Some((index, 0)),
+            Self::Near(index) => Some((index, 1)),
+            Self::Nearest | Self::Global => None,
+        }
+    }
+}
+
+/// The `drl_mode` symbols coding list position `index` for a mode whose run
+/// starts at `first` (AV1 §5.11.23): one symbol per position the stack can
+/// still move past, until the run stops at `index`. Each item is the
+/// position (for the context) and the symbol.
+fn drl_symbols(
+    stack: &MvStack,
+    (index, first): (usize, usize),
+) -> impl Iterator<Item = (usize, bool)> {
+    (first..first + DRL_SYMBOLS)
+        .filter(move |&position| stack.count > position + 1)
+        .take_while(move |&position| position <= index)
+        .map(move |position| (position, index > position))
+}
+
+/// Most `drl_mode` symbols of one block.
+const DRL_SYMBOLS: usize = 2;
 
 /// Coefficient entropy contexts (AV1 `AboveLevelContext` / `AboveDcContext`,
 /// stored combined as in libaom), per plane, one byte per 4x4 unit.
@@ -197,6 +246,9 @@ pub struct Av1Backend {
     tx_mode: TxMode,
     /// Transform-size contexts of the coded neighbours.
     txfm: TxfmContexts,
+    /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
+    /// random syntax choices replace the backend's own.
+    random: Option<RandomSyntax>,
 }
 
 nc_encoder::param_group! {
@@ -430,6 +482,7 @@ impl CodecBackend for Av1Backend {
             loop_filter: LoopFilterParams::OFF,
             tx_mode: TxMode::Largest,
             txfm: TxfmContexts::new(2 * config.width.div_ceil(8)),
+            random: None,
         })
     }
 
@@ -463,6 +516,10 @@ impl CodecBackend for Av1Backend {
 
     /// Every reference names a slot (`ref_frame_idx`) and every frame its
     /// `refresh_frame_flags`, so the long-term slot needs nothing new.
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.random = Some(RandomSyntax::new(rng));
+    }
+
     fn supports_long_term_reference(&self) -> bool {
         true
     }
@@ -663,13 +720,12 @@ impl CodecBackend for Av1Backend {
                 self.key_step_scale(),
             );
         }
+        if let Some(random) = self.random.as_mut() {
+            self.frame_chroma_delta_q = random.chroma_delta_q();
+        }
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
         self.loop_filter = self.frame_loop_filter();
-        self.tx_mode = if self.kind == FrameKind::Inter && self.params.inter_tx_split >= 0.5 {
-            TxMode::Select
-        } else {
-            TxMode::Largest
-        };
+        self.tx_mode = self.frame_tx_mode();
         self.txfm.start_frame();
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
@@ -688,9 +744,11 @@ impl CodecBackend for Av1Backend {
             self.kind == FrameKind::Key,
         )
         .0;
-        self.cdef_per_sb_active = self.params.cdef_per_superblock >= 0.5
-            && (model != (0, 0)
-                || (self.params.cdef_local_strong_luma >= 0.5 && self.kind == FrameKind::Inter));
+        self.cdef_per_sb_active = self.random.is_some()
+            || (self.params.cdef_per_superblock >= 0.5
+                && (model != (0, 0)
+                    || (self.params.cdef_local_strong_luma >= 0.5
+                        && self.kind == FrameKind::Inter)));
         self.cdef_alternate = None;
         self.cdef_slots.fill(None);
         self.writer = if self.cdef_per_sb_active {
@@ -742,10 +800,10 @@ impl CodecBackend for Av1Backend {
                 Some((to_av1_mv(mv), reference))
             }
         };
-        let intra_mode = if inter.is_none() && self.kind == FrameKind::Key {
-            self.choose_key_intra_mode(block, source, recon)
-        } else {
+        let intra_mode = if inter.is_some() {
             IntraMode::Dc
+        } else {
+            self.choose_intra_mode(block, source, recon)
         };
         let prediction = match inter {
             None => Prediction::Intra(intra_mode),
@@ -754,7 +812,7 @@ impl CodecBackend for Av1Backend {
         // CfL depends on reconstructed luma, so choose it after coding Y.
         let (luma, tx_split, luma_leaves) =
             self.code_luma(block, &prediction, inter.is_some(), source, recon);
-        let cfl = self.choose_key_cfl(block, intra_mode, source, recon);
+        let cfl = self.choose_cfl(block, intra_mode, inter.is_none(), source, recon);
         let chroma_prediction = cfl.as_ref().map_or_else(
             || match inter {
                 None => Prediction::Intra(intra_mode),
@@ -767,6 +825,13 @@ impl CodecBackend for Av1Backend {
         let mut residuals = [luma, u, v];
         if !tx_split.split {
             self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
+        }
+        if self.random.is_some() {
+            let predictions = [&prediction, &chroma_prediction, &chroma_prediction];
+            // Luma stays when chroma is CfL (predicted from it) or when it
+            // is a transform tree (each leaf has its own residual).
+            let keep_luma = cfl.is_some() || tx_split.split;
+            self.random_residual_drops(block, predictions, &mut residuals, keep_luma, recon);
         }
         let skip = residuals.iter().all(|r| r.eob == 0);
 
@@ -790,7 +855,7 @@ impl CodecBackend for Av1Backend {
                     false,
                     &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
                 );
-                self.write_intra_modes(block);
+                self.write_intra_modes(block, intra_mode, cfl.as_ref());
             }
             (FrameKind::Inter, Some((mv, _))) => {
                 self.writer.write_bool(
@@ -799,14 +864,10 @@ impl CodecBackend for Av1Backend {
                 );
                 self.write_ref_frame(above, left);
                 let stack = self.stack_for(block);
-                let mode = self.write_inter_mode(&stack, mv);
+                let mode = self.choose_inter_mode(&stack, mv);
+                self.write_inter_mode(&stack, mv, mode);
                 info.mv = mv;
-                info.mode = match mode {
-                    InterMode::Nearest => BlockMode::Nearest,
-                    InterMode::Near(_) => BlockMode::Near,
-                    InterMode::Global => BlockMode::Global,
-                    InterMode::New => BlockMode::New,
-                };
+                info.mode = mode.block_mode();
             }
         }
 
@@ -835,7 +896,11 @@ impl CodecBackend for Av1Backend {
             self.width,
             self.height,
         );
-        self.apply_cdef(source, recon);
+        if self.random.is_some() {
+            self.random_cdef(recon);
+        } else {
+            self.apply_cdef(source, recon);
+        }
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
         if (recon.width(), recon.height()) != (self.width, self.height) {
@@ -1051,10 +1116,15 @@ impl Av1Backend {
     }
 
     /// This frame's deblocking levels: off, or libaom's pick-from-Q level
-    /// for every plane and direction (`av1.loop_filter`).
-    fn frame_loop_filter(&self) -> LoopFilterParams {
+    /// for every plane and direction (`av1.loop_filter`). The syntax stress
+    /// test picks random levels where the filter is on, so
+    /// `av1.loop_filter = 0` keeps testing streams without it.
+    fn frame_loop_filter(&mut self) -> LoopFilterParams {
         if self.params.loop_filter < 0.5 {
             return LoopFilterParams::OFF;
+        }
+        if let Some(random) = self.random.as_mut() {
+            return random.loop_filter();
         }
         let ac_q = i32::from(AC_QLOOKUP[self.frame_q_idx as usize]);
         let fitted = loopfilter::level_from_q(ac_q, self.kind == FrameKind::Key);
@@ -1062,6 +1132,17 @@ impl Av1Backend {
         LoopFilterParams {
             level: [level.clamp(0.0, f32::from(loopfilter::MAX_LOOP_FILTER)) as u8; 4],
             sharpness: self.params.loop_filter_sharpness.round() as u8,
+        }
+    }
+
+    /// This frame's `TxMode`: inter frames signal transform sizes with
+    /// `av1.inter_tx_split`, and always in the syntax stress test.
+    fn frame_tx_mode(&self) -> TxMode {
+        let select = self.params.inter_tx_split >= 0.5 || self.random.is_some();
+        if self.kind == FrameKind::Inter && select {
+            TxMode::Select
+        } else {
+            TxMode::Largest
         }
     }
 
@@ -1457,6 +1538,9 @@ impl Av1Backend {
         if self.tx_mode != TxMode::Select || block.log2_size < MIN_TX_SPLIT_LOG2 {
             return TxSplit::NONE;
         }
+        if let Some(random) = self.random.as_mut() {
+            return random.tx_split();
+        }
         let n = block.size();
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
         let size = BlockSize::new(n, n).expect("square AV1 block size");
@@ -1724,6 +1808,47 @@ impl Av1Backend {
     /// Restrict this optional tool to key frames until its amortised CPU and
     /// both quality metrics have been measured.
     #[inline]
+    /// The luma mode of an intra block: the key-frame search, DC in inter
+    /// frames, or a random one in the syntax stress test.
+    fn choose_intra_mode(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> IntraMode {
+        match self.random.as_mut() {
+            Some(random) => random.intra_mode(),
+            None if self.kind == FrameKind::Key => self.choose_key_intra_mode(block, source, recon),
+            None => IntraMode::Dc,
+        }
+    }
+
+    /// `CfL` for a block whose luma is reconstructed: key-frame intra blocks
+    /// where it pays, or random slopes in the syntax stress test.
+    fn choose_cfl(
+        &mut self,
+        block: &Block,
+        mode: IntraMode,
+        intra: bool,
+        source: &Picture,
+        recon: &Picture,
+    ) -> Option<ChromaFromLuma> {
+        if self.random.is_some() {
+            self.random_cfl(block, intra, source, recon)
+        } else {
+            self.choose_key_cfl(block, mode, source, recon)
+        }
+    }
+
+    /// How an inter block signals `mv`: the cheapest mode, or a random legal
+    /// one in the syntax stress test.
+    fn choose_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv) -> InterMode {
+        match self.random.as_mut() {
+            Some(random) => random.inter_mode(stack, mv),
+            None => inter_mode_for(stack, mv),
+        }
+    }
+
     fn choose_key_cfl(
         &self,
         block: &Block,
@@ -2259,7 +2384,7 @@ impl Av1Backend {
     }
 
     /// Key-frame luma mode, directional angle delta and chroma mode, followed
-    /// by `CfL` slopes when selected (AV1 §5.11).
+    /// by `CfL` slopes when selected (AV1 §5.11.7 `intra_frame_mode_info`).
     fn write_key_frame_intra_modes(
         &mut self,
         block: &Block,
@@ -2272,6 +2397,29 @@ impl Av1Backend {
             &mut self.cdfs.kf_y_mode[above][left],
             INTRA_MODES,
         );
+        self.write_angle_and_uv_modes(block, mode, cfl);
+    }
+
+    /// `y_mode` and the chroma mode of an intra block in an inter frame
+    /// (AV1 §5.11.22 `intra_block_mode_info`). The encoder's own choice is DC
+    /// for both.
+    fn write_intra_modes(&mut self, block: &Block, mode: IntraMode, cfl: Option<&ChromaFromLuma>) {
+        self.writer.write_symbol(
+            mode.symbol(),
+            &mut self.cdfs.y_mode[size_group(block)],
+            INTRA_MODES,
+        );
+        self.write_angle_and_uv_modes(block, mode, cfl);
+    }
+
+    /// A zero `angle_delta_y` for directional luma modes, `uv_mode` (DC, or
+    /// `CfL` with its slopes; chroma angles are never coded for these).
+    fn write_angle_and_uv_modes(
+        &mut self,
+        block: &Block,
+        mode: IntraMode,
+        cfl: Option<&ChromaFromLuma>,
+    ) {
         if let Some(ctx) = mode.angle_context() {
             self.writer.write_symbol(
                 ZERO_ANGLE_SYMBOL,
@@ -2304,19 +2452,6 @@ impl Av1Backend {
         }
     }
 
-    /// `y_mode` and `uv_mode` of a DC intra block in an inter frame
-    /// (AV1 §5.11.22 `intra_block_mode_info`).
-    fn write_intra_modes(&mut self, block: &Block) {
-        self.writer.write_symbol(
-            DC_PRED,
-            &mut self.cdfs.y_mode[size_group(block)],
-            INTRA_MODES,
-        );
-        let (cfl, nsyms) = uv_mode_alphabet(block);
-        self.writer
-            .write_symbol(UV_DC_PRED, &mut self.cdfs.uv_mode[cfl][DC_PRED], nsyms);
-    }
-
     /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
     /// `single_ref_p1 = 0`, `single_ref_p3 = 0`, `single_ref_p4 = 0`).
     fn write_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
@@ -2327,16 +2462,12 @@ impl Av1Backend {
         }
     }
 
-    /// The inter mode, `drl_mode` and vector difference for vector `mv`
-    /// (AV1 §5.11.23 `inter_block_mode_info`); returns the mode used.
-    fn write_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv) -> InterMode {
-        let mode = inter_mode_for(stack, mv);
+    /// The inter mode `mode`, `drl_mode` and vector difference for vector
+    /// `mv` (AV1 §5.11.23 `inter_block_mode_info`).
+    fn write_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv, mode: InterMode) {
         let (w, cdfs) = (&mut self.writer, &mut self.cdfs);
-        w.write_bool(
-            mode != InterMode::New,
-            &mut cdfs.new_mv[stack.new_mv_context()],
-        );
-        if mode != InterMode::New {
+        w.write_bool(!mode.is_new(), &mut cdfs.new_mv[stack.new_mv_context()]);
+        if !mode.is_new() {
             w.write_bool(
                 mode != InterMode::Global,
                 &mut cdfs.zero_mv[stack.zero_mv_context()],
@@ -2348,28 +2479,16 @@ impl Av1Backend {
                 );
             }
         }
-        // drl_mode (AV1 §5.11.25): NEWMV always predicts from RefMvIdx 0, so
-        // its one possible drl_mode is 0; NEARMV codes the run up to its index.
-        match mode {
-            InterMode::New if stack.count > 1 => {
-                w.write_bool(false, &mut cdfs.drl[stack.drl_context(0)]);
-            }
-            InterMode::Near(index) => {
-                for idx in 1..=2 {
-                    if stack.count > idx + 1 {
-                        w.write_bool(index > idx, &mut cdfs.drl[stack.drl_context(idx)]);
-                        if index == idx {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ => {}
+        for (position, symbol) in mode
+            .drl()
+            .into_iter()
+            .flat_map(|drl| drl_symbols(stack, drl))
+        {
+            w.write_bool(symbol, &mut cdfs.drl[stack.drl_context(position)]);
         }
-        if mode == InterMode::New {
-            cdfs.mv.write(w, mv, stack.vector(0));
+        if let InterMode::New(index) = mode {
+            cdfs.mv.write(w, mv, stack.vector(index));
         }
-        mode
     }
 
     /// Position (in 4x4 units of the plane) and side length of a block's
@@ -2513,41 +2632,32 @@ fn inter_mode_for(stack: &MvStack, mv: Av1Mv) -> InterMode {
     } else if mv == Av1Mv::ZERO {
         InterMode::Global
     } else {
-        InterMode::New
+        InterMode::New(0)
     }
 }
 
 /// Bits of the inter mode, `drl_mode` and vector difference for `mv`.
 fn inter_mode_bits(cdfs: &CdfContext, stack: &MvStack, mv: Av1Mv) -> f32 {
     let mode = inter_mode_for(stack, mv);
-    let mut bits = cdfs.new_mv[stack.new_mv_context()].bits(usize::from(mode != InterMode::New));
-    if mode != InterMode::New {
+    let mut bits = cdfs.new_mv[stack.new_mv_context()].bits(usize::from(!mode.is_new()));
+    if !mode.is_new() {
         bits += cdfs.zero_mv[stack.zero_mv_context()].bits(usize::from(mode != InterMode::Global));
         if mode != InterMode::Global {
             bits +=
                 cdfs.ref_mv[stack.ref_mv_context()].bits(usize::from(mode != InterMode::Nearest));
         }
     }
-    match mode {
-        InterMode::New => {
-            if stack.count > 1 {
-                bits += cdfs.drl[stack.drl_context(0)].bits(0);
-            }
-            bits + cdfs.mv.bits(mv, stack.vector(0))
-        }
-        InterMode::Near(index) => {
-            for idx in 1..=2 {
-                if stack.count > idx + 1 {
-                    bits += cdfs.drl[stack.drl_context(idx)].bits(usize::from(index > idx));
-                    if index == idx {
-                        break;
-                    }
-                }
-            }
-            bits
-        }
-        _ => bits,
+    for (position, symbol) in mode
+        .drl()
+        .into_iter()
+        .flat_map(|drl| drl_symbols(stack, drl))
+    {
+        bits += cdfs.drl[stack.drl_context(position)].bits(usize::from(symbol));
     }
+    if let InterMode::New(index) = mode {
+        bits += cdfs.mv.bits(mv, stack.vector(index));
+    }
+    bits
 }
 
 /// Bits of the `LAST_FRAME` reference choice.
