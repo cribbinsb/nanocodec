@@ -41,6 +41,12 @@ pub(crate) fn mc_fns() -> McFns {
             h264_chroma_w64,
         ],
     };
+    // H.264 luma at widths 16..64: byte-vector six-tap (`neon_h264`).
+    functions.h264_luma[2..].copy_from_slice(&[
+        super::neon_h264::h264_luma::<16>,
+        super::neon_h264::h264_luma::<32>,
+        super::neon_h264::h264_luma::<64>,
+    ]);
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         functions.av1 = super::neon_dotprod::av1_fns();
         functions.hevc_luma = super::neon_dotprod::hevc_luma_fns();

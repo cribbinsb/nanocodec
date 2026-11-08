@@ -266,7 +266,7 @@ fn half_unclipped<V: I16Lanes>(sum: V) -> V {
 /// [`crate::Dsp::predict`] guarantees this; the assertion makes a broken
 /// caller panic instead of reading out of bounds.
 #[inline(always)]
-fn check_h264_window(
+pub(crate) fn check_h264_window(
     src: &[u8],
     src_stride: usize,
     dst: &[u8],
