@@ -47,7 +47,11 @@ try {
     }
     const packet = lossy.encode(rgba);
     assert.equal(lossy.key, frame === 0 || frame === 3);
-    assert.equal(lossy.quantizer, 160);
+    // Key frames report the configured qindex; P frames follow the engine's
+    // fixed-QP cadence (rate.cadence_fixed_qp), whose offsets stay well within
+    // half an octave of quantizer step (about 32 qindex here).
+    if (lossy.key) assert.equal(lossy.quantizer, 160);
+    else assert.ok(Math.abs(lossy.quantizer - 160) <= 32, `P-frame qindex ${lossy.quantizer}`);
     assert.equal(lossyDecoder.decode(packet).length, rgba.length);
     assert.equal(lossyDecoder.decoded_i420().length, 64 * 64 * 3 / 2);
     assert.ok(Number.isFinite(lossy.quality(lossyDecoder)));
