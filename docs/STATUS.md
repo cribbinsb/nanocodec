@@ -54,7 +54,11 @@ bias pilot is also unselected. HEVC now tests a cached-inter early exit that
 avoids motion ranking and transform work after checking all three planes.
 Fixed .03 saves 1.52% / 3.83% / 5.76% CPU on PP22 / MEVA / crowd (all nine
 native pairs faster); three-point V1 costs are .304 / .355 / .617 points.
-Four-QP TRAIN curves are next; the control remains private and default off.
+Full21 TRAIN costs +1.52% PSNR / +1.16% V1 BD on average; worst crowd027
+costs +7.98% V1, and crowd-low noise loses2.48V1 points at200kbps. All84 points
+are legal and gated. Direct candidate TRAIN versus SVT retains −9.97% V1 BD.
+Two further native classes precede held-out validation; the control remains
+private and default off.
 
 The AV1 joint UV/luma CDEF candidate is **not selected for promotion**.
 TRAIN PSNR/V1 BD improves .356% / 3.525%, but held-out PSNR worsens 11.525%

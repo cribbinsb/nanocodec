@@ -309,3 +309,22 @@ Next fixed full21 TRAIN candidate retains legacy UV and the same strong-luma
 controls; no new threshold search. Its 150-frame curves do not reuse300-frame
 metrics. Held-out outcomes already informed this direction and must remain
 explicitly disclosed on subsequent validation.
+
+
+A fixed six-frame LPIPS check of the same300-frame TRAIN factorial is more
+mixed than its chroma PSNR: baseline .01662218; UV-only .01661435 (−.047%);
+strong-only .01757437 (+.00095219, +5.728%); joint .01784160 (+7.336%).
+Strong-only/joint use3.54/3.57% fewer bits, so this is not matched-rate LPIPS.
+The UV model explains accumulating chroma PSNR loss here, but cannot alone
+explain the joint spatial LPIPS loss. Fixed frames0,1,59,119,199,299, CPU
+AlexNet calibratedv0.1, native-resolution BT709 limited-I420 to full RGB;
+all decoded hashes match certified reconstructions. No encodes or V1 repeats.
+Evidence `work/av1-post-demo-speed/otw432-long-cdef-lpips/`.
+
+
+Strong-only legacy-UV Q126/300f homes432 native: median CPU+1.785% (individual
+pairs−.301/+1.785/+2.079%), 10.0627→10.2424ms/frame, bitrate−3.542%.
+Both warmups match factorial host packet/recon certificates and fresh own decode;
+all six timed packet hashes match. Existing986 native binary reused, no build or
+quality scoring. This case does not preserve the high-QP joint CPU gains.
+Evidence `work/overnight/cdef-agent/strong-only-homes432-native/`.

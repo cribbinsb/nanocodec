@@ -399,3 +399,23 @@ The three four-QP curves completed: incremental PSNR/V1 BD means+.5760%/
 All six comparisons reliable (minimum overlap99.258%). Nine fresh points plus
 three exact pilot reuses; no noise/VAL yet. Fixed .03 now proceeds to full21 TRAIN,
 reusing these12points and reporting source-cap exclusions separately.
+
+
+Private integration bb7f3d5 applies the control and comment cleanup onto72552ce;
+no preset change. Formatting,28 encoder tests and48 HEVC tests pass (one
+pre-existing ignored test), plus strict all-target host/ARM/WASM SIMD128 lint.
+Evidence `work/overnight/hevc-early-merge-integration/checks.json`.
+
+
+Full21 TRAIN completed:84 requested/84 legal scored/0 excluded,12 exact pilot
+reuses and72 fresh points. Root independently verified packet hashes, source and
+clean fingerprints, parameters, metric protocol and decoder certificates.
+Natural15 mean incremental PSNR/V1 BD+1.5246%/+1.1609%, all comparisons reliable.
+Worst crowd class+4.2733%/+3.8607%; worst clip crowd027+9.8850%/+7.9755%.
+Noise worst fixed−.32576dB/−2.47581V1 at crowd-low200kbps; worst best V1−.07514,
+all baseline-covered fixed rates retain candidate coverage. These are disclosed
+tradeoffs, not a noise-guard pass. Direct candidate TRAIN versus SVT:
+PSNR−.5033%/V1−9.9714% (medians−4.4648%/−9.8216%), all15 reliable.
+Evidence `hevc-early-merge-pilot/fulltrain21/{root-verification,reference-report}.json`.
+Two missing native classes (body/pan) are running before fixed.03 held-out
+validation. No new threshold selection or preset promotion yet.
