@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS encodes (
     kbps REAL NOT NULL,
     conformance TEXT NOT NULL CHECK (conformance IN ('pass', 'fail')),
     conformance_reason TEXT NOT NULL DEFAULT '',
+    gate_level TEXT NOT NULL DEFAULT '',
     platform TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     harness_commit TEXT NOT NULL,
@@ -121,6 +122,7 @@ class EncodeRecord:
     platform: str
     fingerprint: str
     harness_commit: str
+    gate_level: str = ""  # nceval.gatepolicy.GateLevel of a passed stream
 
 
 class ResultsDb:
@@ -139,15 +141,21 @@ class ResultsDb:
         self.lock = threading.Lock()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._add_column("encodes", "gate_level", "TEXT NOT NULL DEFAULT ''")
         for column in ("vmaf_v1", "ms_ssim"):
-            columns = {row[1] for row in self.conn.execute("PRAGMA table_info(frames)")}
-            if column not in columns:
-                try:
-                    self.conn.execute(f"ALTER TABLE frames ADD COLUMN {column} REAL")
-                except sqlite3.OperationalError:
-                    if column not in {row[1] for row in self.conn.execute("PRAGMA table_info(frames)")}:
-                        raise
+            self._add_column("frames", column, "REAL")
         self.conn.commit()
+
+    def _add_column(self, table: str, column: str, declaration: str) -> None:
+        """Migrate an older database; tolerate a concurrent migration."""
+        columns = lambda: {row[1] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+        if column in columns():
+            return
+        try:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        except sqlite3.OperationalError:
+            if column not in columns():
+                raise
 
     # --- encodes -----------------------------------------------------------
 
@@ -164,11 +172,12 @@ class ResultsDb:
                  record.frames, record.platform))
             cur = self.conn.execute(
                 "INSERT INTO encodes (encoder, structure, clip, quantizer, frames, bytes, kbps, "
-                "conformance, conformance_reason, platform, fingerprint, harness_commit, "
-                "created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "conformance, conformance_reason, gate_level, platform, fingerprint, "
+                "harness_commit, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (record.encoder, record.structure, record.clip, record.quantizer, record.frames,
                  record.bytes, record.kbps, "pass" if record.passed else "fail", record.reason,
-                 record.platform, record.fingerprint, record.harness_commit, time.time()))
+                 record.gate_level, record.platform, record.fingerprint, record.harness_commit,
+                 time.time()))
             self.conn.executemany(
                 "INSERT INTO metrics (encode_id, name, value) VALUES (?,?,?)",
                 [(cur.lastrowid, name, value) for name, value in metrics.items()])
@@ -240,6 +249,16 @@ class ResultsDb:
             "SELECT encoder, structure, clip, quantizer, conformance_reason FROM encodes "
             "WHERE conformance='fail' ORDER BY encoder, structure, clip, quantizer")
         return [r for r in rows if clips is None or r[2] in clips]
+
+    def gate_levels(self, clips: list[str] | None = None) -> dict[str, dict[str, int]]:
+        """Passed encodes per encoder and gate level ('' = before levels were recorded)."""
+        rows = self._query("SELECT encoder, clip, gate_level FROM encodes WHERE conformance='pass'")
+        levels: dict[str, dict[str, int]] = {}
+        for encoder, clip, level in rows:
+            if clips is None or clip in clips:
+                counts = levels.setdefault(encoder, {})
+                counts[level] = counts.get(level, 0) + 1
+        return levels
 
     # --- speed -------------------------------------------------------------
 

@@ -97,6 +97,8 @@ def record(structure):
 def test_old_database_keeps_legacy_values_and_migrates_per_frame_v1_fields(tmp_path):
     path = tmp_path / 'results.sqlite'
     old_schema = SCHEMA.replace(', vmaf_v1 REAL, ms_ssim REAL', '')
+    old_schema = old_schema.replace("    gate_level TEXT NOT NULL DEFAULT '',\n", '')
+    assert 'gate_level' not in old_schema
     with sqlite3.connect(path) as conn:
         conn.executescript(old_schema)
     db = ResultsDb(path)

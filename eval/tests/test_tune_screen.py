@@ -40,7 +40,7 @@ class ScreeningTests(unittest.TestCase):
             w=Path(t);binary=w/'encoder';binary.write_bytes(b'encoder')
             c=tune.ClipRef('one',w/'source.yuv',256,256,30,2,'static',2000)
             encode=FakeEncodePoint(stream_bytes=lambda q:b'compressed')
-            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'payload_bytes',return_value=100),patch.object(tune,'clip_fingerprint',return_value='source'),patch.object(tune,'check_disk'):
+            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'file_sha256',return_value='binary'),patch.object(tune,'payload_bytes',return_value=100),patch.object(tune,'clip_fingerprint',return_value='source'),patch.object(tune,'check_disk'):
                 curve=tune.measure_curve(binary,tune.Codec.HEVC,c,2,{},w,[4,3,2,1],metric_profile=tune.SCREEN_METRIC_PROFILE,keep_streams=True)
             spec=tune.StreamSpec(c.yuv,c.fmt,2,30,SimpleNamespace(anchors=w))
             for call in encode.calls:
@@ -91,7 +91,7 @@ class ScreeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             w=Path(t);c=tune.ClipRef('one',w/'source',256,256,30,150,'static',2000)
             encode=FakeEncodePoint()
-            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'run') as callgrind,patch.object(tune,'payload_bytes',return_value=1000000):
+            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'file_sha256',return_value='binary'),patch.object(tune,'run') as callgrind,patch.object(tune,'payload_bytes',return_value=1000000):
                 with self.assertRaisesRegex(ValueError,'source cap'):
                     tune.instructions(w/'encoder',tune.Codec.HEVC,c,49,{},w,40,enforce_rate_cap=True)
                 self.assertEqual(len(encode.calls),1);callgrind.assert_not_called()

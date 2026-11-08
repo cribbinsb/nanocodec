@@ -42,13 +42,14 @@ import numpy as np
 
 from .clips import Clip
 from .codecs import Codec
-from .conformance import DECODERS, gate_stream
+from .conformance import DECODERS, GateResult, gate_stream
 from .diskguard import DiskBudgetExceeded, check_disk
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
 from .framestats import probe_frames
 from .framepipe import Md5Sink
+from .gatepolicy import GatePolicy, combination_key, standard_decoders_needed
 from .metrics import MetricSession, StreamSpec, V1_PROFILE, profile_metrics, structure_for_profile
 from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
@@ -108,6 +109,9 @@ class SweepConfig:
     points_per_curve: int = len(REFERENCE_TARGETS_KBPS)
     # XPSNR is optional for runs that only need PSNR-YUV and VMAF (sanity).
     include_xpsnr: bool = True
+    # Standard decoders on every point (adoption, reporting) or a sample
+    # with our own decoder on every point (nceval.gatepolicy).
+    gate: GatePolicy = GatePolicy.FULL
 
     @property
     def structure_tag(self) -> str:
@@ -219,8 +223,11 @@ class Sweep:
                   f"quantisers for {len(targets)} targets")
         self.db.clear_curve(encoder.name, cfg.structure_tag, clip.name, frames, self.platform)
         try:
-            passed = all([self._measure_point(encoder, clip, cfg, q, frames, work, fingerprint)
-                          for q in quantizers])
+            combination = combination_key(fingerprint, {}, clip.name)
+            passed = all([self._measure_point(
+                encoder, clip, cfg, q, frames, work, fingerprint,
+                standard_decoders_needed(cfg.gate, combination, index, len(quantizers)))
+                for index, q in enumerate(quantizers)])
         finally:
             # Older harness versions left YUV temporaries here; points now stream.
             for temporary in [*work.rglob("*.recon.yuv"), *work.glob("reference_*f.yuv")]:
@@ -261,8 +268,8 @@ class Sweep:
                     quantizer: int, frames: int, work: Path) -> float:
         """Rate calibration streams also require both standard decoders."""
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
-        gate = gate_stream(bitstream, encoder.codec, YuvFormat(clip.width, clip.height), frames,
-                           self.paths, expected_md5s=_recon_md5s(encoder, bitstream))
+        gate = self._gate(encoder, bitstream, YuvFormat(clip.width, clip.height), frames,
+                          cfg.gate is GatePolicy.FULL)
         if not gate.passed:
             raise RuntimeError(f"rate probe {encoder.name}/{clip.name}/q{quantizer}: "
                                f"conformance failed: {gate.reason}")
@@ -304,12 +311,21 @@ class Sweep:
         kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
         return bitstream, kbps
 
+    def _gate(self, encoder: EncoderAdapter, bitstream: Path, fmt: YuvFormat, frames: int,
+              standard: bool, **options) -> GateResult:
+        """The gate; without our own decoder (anchors) both standard decoders always run."""
+        own = encoder.own_decoder(self.paths)
+        return gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
+                           expected_md5s=_recon_md5s(encoder, bitstream), own_decoder=own,
+                           standard=standard or own is None, **options)
+
     def _measure_point(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
-                       quantizer: int, frames: int, work: Path, fingerprint: str) -> bool:
+                       quantizer: int, frames: int, work: Path, fingerprint: str,
+                       standard: bool = True) -> bool:
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
         try:
             return self._check_and_measure(encoder, clip, cfg, quantizer, frames, work,
-                                           fingerprint, bitstream, kbps)
+                                           fingerprint, bitstream, kbps, standard)
         finally:
             # Only the bitstream stays on disk; the reconstruction hashes are
             # needed by the gate only, so a re-measure re-encodes.
@@ -317,7 +333,7 @@ class Sweep:
 
     def _check_and_measure(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                            quantizer: int, frames: int, work: Path, fingerprint: str,
-                           bitstream: Path, kbps: float) -> bool:
+                           bitstream: Path, kbps: float, standard: bool = True) -> bool:
         fmt = YuvFormat(clip.width, clip.height)
         record = EncodeRecord(
             encoder=encoder.name, structure=cfg.structure_tag, clip=clip.name,
@@ -325,13 +341,12 @@ class Sweep:
             bytes=payload_bytes(bitstream, encoder.codec, frames), kbps=kbps,
             passed=False, reason="", platform=self.platform,
             fingerprint=fingerprint, harness_commit=self.harness_commit)
-        expected = _recon_md5s(encoder, bitstream)
         if not clip.allows_kbps(kbps):
             # An estimated target can overshoot. Verify the stream, but do not
             # score or report quality outside the required operating domain.
-            gate = gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
-                               expected_md5s=expected)
-            record = replace(record, passed=gate.passed, reason=gate.reason)
+            gate = self._gate(encoder, bitstream, fmt, frames, standard)
+            record = replace(record, passed=gate.passed, reason=gate.reason,
+                             gate_level=gate.level)
             self.db.store(record, {})
             if not gate.passed:
                 print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
@@ -345,13 +360,14 @@ class Sweep:
         spec = StreamSpec(clip.metric_reference, fmt, frames, clip.fps, self.paths)
         components = profile_metrics(spec, cfg.measurement_profile,
                                      include_xpsnr=cfg.include_xpsnr)
-        slots = len(DECODERS[encoder.codec]) + sum(c.cpu_threads for c in components)
-        # Slots first: an idle metric pipeline waiting for slots would hold memory.
+        # Standard decoders + our own + the metrics. Slots first: an idle
+        # metric pipeline waiting for slots would hold memory.
+        slots = len(DECODERS[encoder.codec]) + 1 + sum(c.cpu_threads for c in components)
         with cpu_slots(slots), MetricSession(spec, components) as session:
-            gate = gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
-                               expected_md5s=expected, extra_sinks=session.sinks,
-                               hold_slots=False)
-            record = replace(record, passed=gate.passed, reason=gate.reason)
+            gate = self._gate(encoder, bitstream, fmt, frames, standard,
+                              extra_sinks=session.sinks, hold_slots=False)
+            record = replace(record, passed=gate.passed, reason=gate.reason,
+                             gate_level=gate.level)
             if not gate.passed:
                 print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
                 self.db.store(record, {})

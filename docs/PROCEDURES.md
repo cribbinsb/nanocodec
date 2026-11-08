@@ -37,6 +37,19 @@ and the handoff note for its area in `docs/handoff/`.
   fly; the reference is read straight from the clip prefix. A point leaves only its
   bitstream. Never write decoded/recon/display YUV files or per-point reference
   copies in new runners; use `nceval.point.run_point` (or `tune.encode_point`).
+- **Gate level** (`eval/nceval/gatepolicy.py`): `--gate full` (default for
+  `nceval sweep`, VAL, presets, anything reported or adopted) decodes every stream
+  with both standard decoders and our own; `--gate sample` (default for
+  `nceval.tune search` and fastbd, `FASTBD_GATE`) has our own decoder hash-check
+  every point against the reconstruction and runs the standard decoders on the first
+  point of each curve plus one rotating quantizer per (binary, params, clip). A new
+  parameter set is a new combination, so syntax-changing params are always
+  standard-decoded. Retained streams (`--keep-streams`) are always full. Any stream
+  whose exact bytes already passed both standard decoders is served from
+  `~/nanocodec-data/run/verified` (keyed by stream SHA-256, codec, geometry and the
+  decoder binaries) as `cached-verified`. Each result records its level (DB column
+  `encodes.gate_level`, curve `gate_levels`, manifest `gate_level`, fastbd JSON);
+  `nceval report` prints the counts. Never report or adopt numbers from a sample run.
 - **Processes:** stop only your own processes, by PID. Never `pkill -f <pattern>`: it kills other agents' runs (and your own shell).
 - **Timing:** only on a quiet machine. Check `uptime` and others' encoder processes first; otherwise use callgrind instruction counts.
 - **Disk:**
@@ -73,7 +86,8 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
       --anchor openh264-baseline --metric psnr_yuv,vmaf_v1,xpsnr_y
   ```
 
-  - Every stream passes the two-decoder conformance gate before any metric is stored.
+  - Every stream passes the conformance gate (full, cached-verified, or own-decoder in
+    sampled screens) before any metric is stored.
   - Results are fingerprinted (encoder binary/flags + clip), so reruns skip what is current.
 - **Fixed experimental QP grids:** when calling `tune.measure_curve` for a
   prescribed grid or a single point, pass `fixed_grid=True` with explicit

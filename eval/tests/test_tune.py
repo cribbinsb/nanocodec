@@ -132,6 +132,7 @@ class FixedGridMeasurements(unittest.TestCase):
                 stream.write_bytes(b"stream")
                 return failed
             with patch.object(tune, "check_disk"), patch.object(tune, "load_paths"), \
+                    patch.object(tune, "file_sha256", return_value="binary"), \
                     patch.object(tune, "run_point", side_effect=point) as run_point:
                 with self.assertRaisesRegex(RuntimeError, "conformance failed.*differ"):
                     tune.measure_curve(Path("/encoder"), tune.Codec.AV1, clip, 1, {},
@@ -422,12 +423,36 @@ class TuningGuards(unittest.TestCase):
                 q = int(stream.stem.rsplit("_q", 1)[1])
                 return rates[q] * 125  # 30 frames / 30 fps = one second.
 
-            with patch.object(tune, "check_disk"), patch.object(tune, "encode_point", side_effect=encode), \
+            with patch.object(tune, "check_disk"), patch.object(tune, "encode_point", side_effect=encode), patch.object(tune, "file_sha256", return_value="binary"), \
                  patch.object(tune, "payload_bytes", side_effect=size):
                 curve = tune.measure_curve(Path("/binary"), codec, clip, 30, {}, root, qs,
                                            extend_noise_range=extend, fixed_grid=fixed_grid)
             # Every encoded point is gated; only legal ones are scored into the curve.
             return curve, clip, encode.quantizers, len(encode.calls), len(curve.kbps)
+
+    def test_sample_gate_standard_decodes_first_and_one_rotating_point(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clip = tune.ClipRef("clip", root / "input", 16, 16, 30, 30, "static", 2000)
+            (root / "bin").write_bytes(b"encoder")
+            for policy, keep, expected in [(tune.GatePolicy.SAMPLE, False, 2),
+                                           (tune.GatePolicy.FULL, False, 6),
+                                           (tune.GatePolicy.SAMPLE, True, 6)]:
+                encode = FakeEncodePoint()
+                with patch.object(tune, "check_disk"), patch.object(tune, "encode_point", side_effect=encode), \
+                     patch.object(tune, "file_sha256", return_value="binary"), \
+                     patch.object(tune, "clip_fingerprint", return_value="clip"), \
+                     patch.object(tune, "payload_bytes", return_value=100):
+                    curve = tune.measure_curve(root / "bin", tune.Codec.H264, clip, 30, {}, root,
+                                               [20, 24, 28, 32, 36, 40], fixed_grid=True,
+                                               gate=policy, keep_streams=keep)
+                standard = [c["standard"] for c in encode.calls]
+                self.assertEqual(sum(standard), expected)
+                self.assertTrue(standard[0])
+                self.assertTrue(all(c["own_decoder"] == root / "bin" for c in encode.calls))
+                self.assertEqual(curve.gate_levels,
+                                 ["full" if s else "own-decoder" for s in standard])
+                self.assertEqual(tune.curve_record(curve)["gate_levels"], curve.gate_levels)
 
     def test_fixed_grid_does_not_expand_single_point(self):
         curve, _, seen, gated, scored = self._mock_noise_measurement(
@@ -461,7 +486,7 @@ class TuningGuards(unittest.TestCase):
 
             with patch.object(tune, "check_disk"), \
                  patch.object(tune, "clip_fingerprint", return_value="input fingerprint"), \
-                 patch.object(tune, "encode_point", side_effect=encode), \
+                 patch.object(tune, "encode_point", side_effect=encode), patch.object(tune, "file_sha256", return_value="binary"), \
                  patch.object(tune, "payload_bytes", side_effect=payload):
                 curve = tune.measure_curve(binary, tune.Codec.AV1, clip, 30, {}, root,
                                            [180, 220], fixed_grid=True, keep_streams=True,

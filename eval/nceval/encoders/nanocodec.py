@@ -41,6 +41,9 @@ class Nanocodec(EncoderAdapter):
     def verify_recon(self) -> bool:
         return True
 
+    def own_decoder(self, paths: Paths) -> Path:
+        return find_tool("nanocodec", paths)
+
     def command(self, job: EncodeJob, paths: Paths) -> list[str]:
         clip, (num, den) = job.clip, fps_fraction(job.clip.fps)
         cmd = [str(find_tool("nanocodec", paths)), "encode", "--codec", self.codec.value,

@@ -22,13 +22,14 @@ class FakeEncodePoint:
         self.calls: list[dict] = []
 
     def __call__(self, binary, codec, clip, quantizer, frames, overrides, stream: Path,
-                 metrics=None, own_decoder=None) -> PointResult:
+                 metrics=None, own_decoder=None, standard=True) -> PointResult:
         self.calls.append({"quantizer": quantizer, "metrics": metrics,
-                           "own_decoder": own_decoder, "clip": clip})
+                           "own_decoder": own_decoder, "clip": clip, "standard": standard})
         stream.write_bytes(self.stream_bytes(quantizer))
         measurement = (Measurement({"psnr_yuv": self.psnr(quantizer), "vmaf_v1": self.vmaf_v1,
                                     "ms_ssim": self.ms_ssim}) if metrics else None)
-        return PointResult(GateResult(True), f"recon-{quantizer}", measurement)
+        level = "full" if standard else "own-decoder"
+        return PointResult(GateResult(True, level=level), f"recon-{quantizer}", measurement)
 
     @property
     def quantizers(self) -> list[int]:

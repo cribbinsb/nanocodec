@@ -9,7 +9,9 @@ Both PSNR-YUV and VMAF-NEG come from the same encodes (one run, two tables).
 Cost knobs (environment): FASTBD_FRAMES caps frames per clip (default: whole
 clip; 150 keeps P frames dominant at 10 s IP), FASTBD_WORKERS (default 6),
 FASTBD_VMAF_SUBSAMPLE scores every Nth frame for VMAF (default 3), FASTBD_QPS
-overrides the quantiser grid.
+overrides the quantiser grid, FASTBD_GATE=full|sample (default sample) how many
+points get the standard decoders; our own decoder (BINARY) checks every point
+(nceval.gatepolicy). Each point records its gate level.
 FASTBD_JSON saves the measured points for later comparison. ANCHOR may be
 that JSON file to compare two builds over matching clip lengths instead
 of comparing shortened encodes against full-clip database anchors.
@@ -31,6 +33,7 @@ from nceval.clips import load_clipset
 from nceval.fingerprint import clip_fingerprint, measurement_fingerprint
 from nceval.sweep import payload_bytes
 from nceval.metrics import Measurement, NativeVmafMetric, PsnrMetric, StreamSpec
+from nceval.gatepolicy import GatePolicy, combination_key, file_sha256, standard_decoders_needed
 from nceval.point import run_point
 from nceval.yuv import YuvFormat
 
@@ -50,6 +53,7 @@ qps = ([int(q) for q in os.environ["FASTBD_QPS"].split(",")] if os.environ.get("
 FRAMES = int(os.environ.get("FASTBD_FRAMES", "0"))
 WORKERS = int(os.environ.get("FASTBD_WORKERS", "6"))
 VMAF_SUBSAMPLE = int(os.environ.get("FASTBD_VMAF_SUBSAMPLE", "3"))
+GATE = GatePolicy(os.environ.get("FASTBD_GATE", GatePolicy.SAMPLE.value))
 PATHS = load_paths()
 if not 1 <= WORKERS <= 8:
     raise ValueError("FASTBD_WORKERS must be between 1 and 8")
@@ -97,9 +101,12 @@ def run(args):
         "--frames", str(frames), "--intra-period", str(ip), "--output", str(out),
         "--recon", recon, *param_args]
     spec = StreamSpec(Path(yuv), YuvFormat(c["width"], c["height"]), frames, c["fps"], PATHS)
+    combination = combination_key(file_sha256(Path(binary)), dict(settings), name)
+    standard = standard_decoders_needed(GATE, combination, qps.index(qp), len(qps))
     try:
         point = run_point(command, out, Codec(codec), spec, PATHS,
-                          [PsnrMetric(spec), vmaf_neg_metric(spec)], env=env)
+                          [PsnrMetric(spec), vmaf_neg_metric(spec)],
+                          own_decoder=Path(binary), env=env, standard=standard)
         if not point.gate.passed:
             raise RuntimeError(f"{name} qp={qp}: conformance failed: {point.gate.reason}")
         kbps = payload_bytes(out, Codec(codec), frames) * 8 / 1000 / (frames / c["fps"])
@@ -108,16 +115,20 @@ def run(args):
     if not clip_specs[name].allows_kbps(kbps):
         return None  # Rate probes are gated, but never scored above the source cap.
     summary = point.measurement.summary
-    return name, kbps, {"psnr_yuv": summary["psnr_yuv"], "vmaf_neg": summary["vmaf_neg"]}
+    return name, kbps, {"psnr_yuv": summary["psnr_yuv"], "vmaf_neg": summary["vmaf_neg"],
+                        "gate_level": point.gate.level}
 
 
 with ThreadPoolExecutor(WORKERS) as ex:
     res = [point for point in ex.map(run, [(n, q) for n in names for q in qps])
            if point is not None]
 tmp.rmdir()
+levels = [q["gate_level"] for _, _, q in res]
+print(f"gate ({GATE.value}): " + ", ".join(f"{level} {levels.count(level)}"
+                                           for level in sorted(set(levels))))
 if os.environ.get("FASTBD_JSON"):
     Path(os.environ["FASTBD_JSON"]).write_text(json.dumps({
-        "codec": codec, "frames": FRAMES, "vmaf_subsample": VMAF_SUBSAMPLE,
+        "codec": codec, "frames": FRAMES, "vmaf_subsample": VMAF_SUBSAMPLE, "gate": GATE.value,
         "binary": binary, "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         "settings": settings, "points": res, "identity": identity,
     }, indent=2))

@@ -33,6 +33,7 @@ from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
 from .sanity.config import DEFAULT_CONFIG as SANITY_CONFIG
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
+from .gatepolicy import GatePolicy
 from .metrics import V1_PROFILE, LEGACY_PROFILE
 
 PRIMARY_METRICS = ("psnr_yuv", "vmaf_v1", "xpsnr_y")
@@ -79,6 +80,7 @@ def _cmd_report(args) -> int:
         print(report.format_report(rows, args.anchor, metric, args.per_clip))
         print()
     print(report.format_failures(db, [c.name for c in clipset.clips]))
+    print(report.format_gate_levels(db, [c.name for c in clipset.clips]))
     return 0
 
 
@@ -125,6 +127,7 @@ def _setup(args):
                       single_keyframe=args.single_keyframe,
                       workers=getattr(args, "workers", 1),
                       retry_failed=getattr(args, "retry_failed", False),
+                      gate=GatePolicy(getattr(args, "gate", GatePolicy.FULL.value)),
                       measurement_profile=LEGACY_PROFILE if getattr(args, "legacy_metrics", False)
                       or any(m in ("vmaf_neg", "vmaf") for m in getattr(args, "metric", "").split(","))
                       else V1_PROFILE)
@@ -197,6 +200,9 @@ def _parser() -> argparse.ArgumentParser:
     common(sweep)
     sweep.add_argument("--encoders", required=True, help="comma-separated anchor names")
     sweep.add_argument("--workers", type=int, default=8)
+    sweep.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.FULL.value,
+                       help="standard decoders on every point (full, default: adoption and "
+                            "reporting) or sampled with our own decoder on every point")
     sweep.add_argument("--retry-failed", action="store_true",
                        help="re-measure curves that failed conformance (after an "
                             "environment failure such as a full disk)")

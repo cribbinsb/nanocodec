@@ -143,7 +143,8 @@ def cpu_slots(count: int = 1) -> Iterator[None]:
     """Hold `count` machine-wide CPU slots while inside.
 
     The request is capped at this process's share (`owner_share`). `count` 0
-    holds nothing. Acquire before starting the processes the slots are for.
+    (a gate served entirely from the verified-stream cache) holds nothing.
+    Acquire before starting the processes the slots are for.
     """
     if count < 0:
         raise ValueError("slot count must not be negative")

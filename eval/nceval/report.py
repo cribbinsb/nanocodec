@@ -174,6 +174,15 @@ def format_report(rows: list[ClipBd], anchor: str, metric: str, per_clip: bool) 
     return "\n".join(lines)
 
 
+def format_gate_levels(db: ResultsDb, clips: list[str] | None = None) -> str:
+    """How strongly each encoder's passed streams were checked (nceval.gatepolicy)."""
+    lines = ["Conformance gate levels:"]
+    for encoder, counts in sorted(db.gate_levels(clips).items()):
+        lines.append(f"  {encoder}: " + ", ".join(
+            f"{level or 'unrecorded'} {count}" for level, count in sorted(counts.items())))
+    return "\n".join(lines)
+
+
 def format_failures(db: ResultsDb, clips: list[str] | None = None) -> str:
     failures = db.failures(clips)
     if not failures:

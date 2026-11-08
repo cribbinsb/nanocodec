@@ -46,7 +46,7 @@ def test_tuning_retries_overshoot_without_scoring_it(tmp_path):
     clip = tune.ClipRef('c', Path('/raw'), 16, 16, 1, 4, 'static', 200)
     rates = {40: 120, 41: 90, 42: 80, 43: 70, 45: 50}
     encode = FakeEncodePoint(stream_bytes=lambda q: bytes(rates[q] * 500), psnr=float)
-    with patch.object(tune, 'encode_point', side_effect=encode), \
+    with patch.object(tune, 'encode_point', side_effect=encode), patch.object(tune, 'file_sha256', return_value='binary'), \
          patch.object(tune, 'check_disk'):
         curve = tune.measure_curve(Path('/bin'), tune.Codec.H264, clip, 4, {},
                                    tmp_path, [40, 41, 43, 45])
@@ -76,8 +76,9 @@ def test_sweep_overshoot_is_gated_but_has_no_quality_metrics(tmp_path):
     stream = tmp_path / 'q.264'
     stream.write_bytes(bytes(100))
     db = MagicMock()
-    encoder = SimpleNamespace(name='test', codec=Codec.H264, verify_recon=lambda: True)
-    with patch('nceval.sweep.gate_stream', return_value=GateResult(True)) as verify, \
+    encoder = SimpleNamespace(name='test', codec=Codec.H264, verify_recon=lambda: True,
+                              own_decoder=lambda paths: None)
+    with patch('nceval.sweep.gate_stream', return_value=GateResult(True, level='full')) as verify, \
          patch('nceval.sweep._recon_md5s', return_value=['md5']), \
          patch('nceval.sweep.MetricSession') as metrics:
         result = Sweep(SimpleNamespace(), db, 'commit')._check_and_measure(
@@ -88,6 +89,7 @@ def test_sweep_overshoot_is_gated_but_has_no_quality_metrics(tmp_path):
     metrics.assert_not_called()
     assert db.store.call_args.args[1] == {}
     assert db.store.call_args.args[0].passed
+    assert db.store.call_args.args[0].gate_level == 'full'
 
 
 def test_tuning_reference_cache_uses_complete_clip_identity(tmp_path):
@@ -100,3 +102,15 @@ def test_tuning_reference_cache_uses_complete_clip_identity(tmp_path):
         ref = tune.trimmed_reference(clip, 1)
     assert ref.read_bytes() == bytes([23]) * 384
     assert tune.clip_fingerprint(clip) in ref.name
+
+
+def test_gate_level_is_stored_and_reported(tmp_path):
+    from nceval.report import format_gate_levels
+    from nceval.results import EncodeRecord, ResultsDb
+    db = ResultsDb(tmp_path / 'r.sqlite')
+    for q, level in [(20, 'full'), (24, 'own-decoder'), (28, 'own-decoder')]:
+        db.store(EncodeRecord('enc', 's', 'clip', q, 1, 10, 100, True, '', 'p', 'fp', 'c',
+                              gate_level=level), {})
+    assert db.gate_levels() == {'enc': {'full': 1, 'own-decoder': 2}}
+    assert 'enc: full 1, own-decoder 2' in format_gate_levels(db)
+    db.conn.close()

@@ -108,6 +108,9 @@ class FakeDecoder(conformance._Decoder):
         super().__init__(name)
         object.__setattr__(self, "data", data)
 
+    def binary(self, paths):
+        return Path(sys.executable)
+
     def command(self, bitstream, out_yuv, codec, paths):
         return [sys.executable, "-c", WRITE_FILE, str(self.data), str(out_yuv)]
 
@@ -130,10 +133,12 @@ def md5s(data: bytes):
 @pytest.fixture(autouse=True)
 def private_slots(tmp_path, monkeypatch):
     monkeypatch.setenv("NC_SLOT_DIR", str(tmp_path / "slots"))
+    monkeypatch.setenv("NC_VERIFIED_DIR", str(tmp_path / "verified"))
     monkeypatch.setenv("NC_CPU_SLOTS", "8")
 
 
-def gate(tmp_path, first, second, **kwargs):
+def gate(tmp_path, first, second, stream=b"stream", **kwargs):
+    (tmp_path / "s.264").write_bytes(stream)
     with fake_decoders(tmp_path, first, second):
         return conformance.gate_stream(tmp_path / "s.264", Codec.H264, FMT, 2, None, **kwargs)
 
@@ -176,17 +181,18 @@ def test_run_point_scores_the_reconstruction_and_writes_only_the_bitstream(tmp_p
     work = tmp_path / "work"
     work.mkdir()
     stream = work / "s.264"
-    encoder = (f"import sys; open(sys.argv[1],'wb').write(b'bits'); "
+    encoder = (f"import sys; open(sys.argv[1],'w').write(sys.argv[3]); "
                f"open(sys.argv[2],'wb').write(open({str(recon_data)!r},'rb').read())")
-    command = lambda recon: [sys.executable, "-c", encoder, str(stream), recon]
+    command = lambda recon: [sys.executable, "-c", encoder, str(stream), recon, "bits"]
     spec = metrics.StreamSpec(reference, FMT, 2, 30, None)
     with fake_decoders(tmp_path, frames(1, 3), frames(1, 3)):
         result = point.run_point(command, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
     assert result.gate.passed
     assert result.measurement.summary["psnr_y"] == pytest.approx((100 + 10 * np.log10(255 ** 2)) / 2)
     assert list(work.iterdir()) == [stream]
+    other = lambda recon: command(recon)[:-1] + ["other bits"]  # not in the verified cache
     with fake_decoders(tmp_path, frames(1, 3), frames(1, 4)):
-        failed = point.run_point(command, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
+        failed = point.run_point(other, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
     assert not failed.gate.passed and failed.measurement is None
 
 
@@ -316,3 +322,52 @@ def test_run_point_takes_slots_before_starting_metric_processes(tmp_path, monkey
     with patch.object(point, "gate_stream"), patch.object(point, "encode_streamed", return_value=0):
         point.run_point(lambda recon: [], tmp_path / "s", Codec.H264, spec, None, [Recorder()])
     assert order == ["slots 3", "metrics started"]
+
+
+def test_verified_stream_skips_standard_decoders_but_still_checks_the_recon(tmp_path):
+    good = md5s(frames(1, 2))
+    assert gate(tmp_path, frames(1, 2), frames(1, 2), expected_md5s=good).level == "full"
+    # Same stream bytes: broken "decoders" are not run any more.
+    cached = gate(tmp_path, b"", b"", expected_md5s=good)
+    assert cached.passed and cached.level == "cached-verified"
+    wrong = gate(tmp_path, b"", b"", expected_md5s=md5s(frames(1, 3)))
+    assert not wrong.passed and "reconstruction differs" in wrong.reason
+    fresh = gate(tmp_path, b"", b"", stream=b"other stream", expected_md5s=good)
+    assert not fresh.passed  # a different stream is decoded again
+
+
+def test_failed_gate_is_not_cached(tmp_path):
+    gate(tmp_path, frames(1, 2), frames(1, 3))
+    assert gate(tmp_path, frames(1, 2), frames(1, 2)).level == "full"
+
+
+def own_decoder_writing(tmp_path, data: bytes) -> Path:
+    own = tmp_path / "own-decoder"
+    own.write_text(f"#!{sys.executable}\nimport sys\n"
+                   f"open(sys.argv[sys.argv.index('--output') + 1], 'wb').write({data!r})\n")
+    own.chmod(0o755)
+    return own
+
+
+def test_sampled_gate_uses_only_our_decoder_and_the_recon(tmp_path):
+    own = own_decoder_writing(tmp_path, frames(1, 2))
+    result = gate(tmp_path, b"", b"", own_decoder=own, standard=False,
+                  expected_md5s=md5s(frames(1, 2)))
+    assert result.passed and result.level == "own-decoder"
+    mismatch = gate(tmp_path, b"", b"", own_decoder=own, standard=False,
+                    expected_md5s=md5s(frames(1, 4)))
+    assert not mismatch.passed
+    with pytest.raises(ValueError, match="needs our own decoder"):
+        gate(tmp_path, b"", b"", standard=False)
+
+
+def test_sample_policy_picks_first_and_one_rotating_point():
+    from nceval.gatepolicy import GatePolicy, standard_decoders_needed
+    for key in ("a", "b", "c"):
+        chosen = [i for i in range(6) if standard_decoders_needed(GatePolicy.SAMPLE, key, i, 6)]
+        assert chosen[0] == 0 and len(chosen) == 2
+    rotations = {next(i for i in range(1, 6)
+                      if standard_decoders_needed(GatePolicy.SAMPLE, str(k), i, 6))
+                 for k in range(40)}
+    assert len(rotations) > 1
+    assert all(standard_decoders_needed(GatePolicy.FULL, "a", i, 6) for i in range(6))

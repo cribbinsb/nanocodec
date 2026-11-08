@@ -59,6 +59,10 @@ class EncoderAdapter(ABC):
     def supports_recon(self) -> bool:
         return False
 
+    def own_decoder(self, paths: Paths) -> Path | None:
+        """Our native decoder for this encoder's streams (sample gate), if any."""
+        return None
+
     def verify_recon(self) -> bool:
         """Whether the conformance gate also checks the encoder's own
         reconstruction against the decoders (always for nanocodec)."""

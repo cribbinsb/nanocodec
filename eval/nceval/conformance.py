@@ -32,6 +32,7 @@ from pathlib import Path
 from .codecs import Codec
 from .config import Paths, find_tool
 from .slots import cpu_slots
+from .gatepolicy import GateLevel, VerifiedStreams, file_sha256
 from .framepipe import FileSink, FrameSink, FrameStreamError, Md5Sink, PipeOutput, ProcessSet
 from .yuv import YuvFormat, first_mismatch, frame_md5s
 
@@ -48,21 +49,29 @@ class GateResult:
     reason: str = ""
     decoded_yuv: Path | None = None  # a verified decode, for metrics
     frame_md5s: list[str] = field(default_factory=list)
+    level: str = ""  # GateLevel of a passed gate (nceval.gatepolicy)
 
 
 @dataclass(frozen=True)
 class _Decoder:
     name: str
 
+    tool = ""  # the executable, located with find_tool
+
+    def binary(self, paths: Paths) -> Path:
+        return find_tool(self.tool, paths)
+
     def command(self, bitstream: Path, out_yuv: Path, codec: Codec, paths: Paths) -> list[str]:
         raise NotImplementedError
 
 
 class _Ffmpeg(_Decoder):
+    tool = "ffmpeg"
+
     def command(self, bitstream, out_yuv, codec, paths):
         demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf"}[codec]
         decoder = ["-c:v", "libdav1d"] if codec is Codec.AV1 else []
-        return [str(find_tool("ffmpeg", paths)), "-nostdin", "-v", "error", "-xerror",
+        return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
                 "-err_detect", "explode", "-filter_threads", "1",
                 "-threads", str(FFMPEG_DECODE_THREADS), "-f", demuxer, *decoder, "-i", str(bitstream),
                 "-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p",
@@ -70,19 +79,25 @@ class _Ffmpeg(_Decoder):
 
 
 class _Jm(_Decoder):
+    tool = "ldecod"
+
     def command(self, bitstream, out_yuv, codec, paths):
-        return [str(find_tool("ldecod", paths)), "-i", str(bitstream), "-o", str(out_yuv)]
+        return [str(self.binary(paths)), "-i", str(bitstream), "-o", str(out_yuv)]
 
 
 class _Hm(_Decoder):
+    tool = "TAppDecoder"
+
     def command(self, bitstream, out_yuv, codec, paths):
-        return [str(find_tool("TAppDecoder", paths)), "-b", str(bitstream),
+        return [str(self.binary(paths)), "-b", str(bitstream),
                 "-o", str(out_yuv), "-d", "8"]
 
 
 class _Aomdec(_Decoder):
+    tool = "aomdec"
+
     def command(self, bitstream, out_yuv, codec, paths):
-        return [str(find_tool("aomdec", paths)), "--rawvideo", "--i420",
+        return [str(self.binary(paths)), "--rawvideo", "--i420",
                 "-o", str(out_yuv), str(bitstream)]
 
 
@@ -100,47 +115,72 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
                 paths: Paths, *, expected_md5s: list[str] | None = None,
                 own_decoder: Path | None = None,
                 extra_sinks: list[FrameSink] = (), extra_threads: int = 0,
-                hold_slots: bool = True) -> GateResult:
-    """Decode `bitstream` with both standard decoders and compare everything.
+                standard: bool = True, hold_slots: bool = True) -> GateResult:
+    """Decode `bitstream` and compare every decode's per-frame hashes.
 
     Every decoder writes into a pipe that is hashed frame by frame; no
     decoded YUV is written. `expected_md5s` are the encoder reconstruction's
     per-frame MD5s; `own_decoder` adds our native decoder to the comparison.
-    `extra_sinks` (e.g. a MetricSession's) also receive the first standard
-    decoder's frames; they must be discarded if the gate fails. The check
-    holds one CPU slot per decoder plus `extra_threads` (the sinks' weight);
+    `standard=False` (the sample policy, nceval.gatepolicy) skips the two
+    standard decoders and requires `own_decoder`. A stream that already
+    passed both standard decoders is not decoded by them again: its cached
+    hashes take their place (level `cached-verified`).
+    `extra_sinks` (e.g. a MetricSession's) receive the frames of the first
+    standard decoder, which then always runs; they must be discarded if the
+    gate fails. The check holds one CPU slot per decoder plus `extra_threads`.
     `hold_slots=False` when the caller already holds them (it must acquire
     them before starting the sinks' processes).
     """
+    if not standard and own_decoder is None:
+        raise ValueError("a gate without standard decoders needs our own decoder")
+    cache = VerifiedStreams(_decoder_identity(codec, paths))
+    stream_sha = file_sha256(bitstream)
+    cached = cache.lookup(stream_sha, codec.value, fmt.width, fmt.height, expected_frames)
+    run_standard = cached is None and standard
+    level = (GateLevel.FULL if run_standard else
+             GateLevel.CACHED if cached is not None else GateLevel.OWN_DECODER)
+
     decoders: list[tuple[str, object, list[FrameSink]]] = []
     hashes: dict[str, Md5Sink] = {}
     for index, decoder in enumerate(DECODERS[codec]):
-        hashes[decoder.name] = Md5Sink()
-        sinks = [hashes[decoder.name], *(extra_sinks if index == 0 else ())]
-        decoders.append((decoder.name, decoder, sinks))
+        if run_standard or (index == 0 and extra_sinks):
+            hashes[decoder.name] = Md5Sink()
+            sinks = [hashes[decoder.name], *(extra_sinks if index == 0 else ())]
+            decoders.append((decoder.name, decoder, sinks))
     if own_decoder is not None:
         hashes[OWN_DECODER_NAME] = Md5Sink()
         decoders.append((OWN_DECODER_NAME, own_decoder, [hashes[OWN_DECODER_NAME]]))
 
     errors = _run_decoders(bitstream, codec, fmt, paths, decoders,
                            len(decoders) + extra_threads if hold_slots else 0)
-    for name, md5s in ((n, h.digests) for n, h in hashes.items()):
+    decoded = {name: sink.digests for name, sink in hashes.items()}
+    for name, md5s in decoded.items():
         if errors.get(name):
             return GateResult(False, f"{name}: {errors[name]}")
         if len(md5s) != expected_frames:
             return GateResult(False, f"{name}: decoded {len(md5s)} frames, "
                                      f"expected {expected_frames}")
-    (first_name, first), *others = hashes.items()
-    for name, sink in others:
-        mismatch = first_mismatch(first.digests, sink.digests)
+    if cached is not None:
+        decoded = {"verified-cache": cached, **decoded}
+    (first_name, first), *others = decoded.items()
+    for name, md5s in others:
+        mismatch = first_mismatch(first, md5s)
         if mismatch is not None:
             return GateResult(False, f"{first_name} and {name} differ at frame {mismatch}")
     if expected_md5s is not None:
-        mismatch = first_mismatch(first.digests, expected_md5s)
+        mismatch = first_mismatch(first, expected_md5s)
         if mismatch is not None:
             return GateResult(False, f"encoder reconstruction differs from decoders "
                                      f"at frame {mismatch}")
-    return GateResult(True, frame_md5s=first.digests)
+    if run_standard:
+        cache.store(stream_sha, codec.value, fmt.width, fmt.height, first)
+    return GateResult(True, frame_md5s=first, level=level.value)
+
+
+def _decoder_identity(codec: Codec, paths: Paths) -> str:
+    """The standard decoder binaries' hashes: a new build invalidates the cache."""
+    return ",".join(f"{decoder.name}={file_sha256(decoder.binary(paths))}"
+                    for decoder in DECODERS[codec])
 
 
 def _run_decoders(bitstream: Path, codec: Codec, fmt: YuvFormat, paths: Paths,
