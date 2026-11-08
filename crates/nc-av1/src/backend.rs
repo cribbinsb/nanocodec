@@ -913,6 +913,18 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// The luma CDEF candidate tested against off: on key frames
+    /// `cdef_key_primary` when set (SVT level 5 tries stronger primaries on
+    /// I frames), otherwise the QP model's strength.
+    fn key_luma_candidate(&self, model: (u8, u8)) -> (u8, u8) {
+        let primary = self.params.cdef_key_primary.round() as u8;
+        if self.kind == FrameKind::Key && primary > 0 {
+            (primary, model.1)
+        } else {
+            model
+        }
+    }
+
     /// Choose and apply this frame's CDEF strengths (the in-loop filter).
     fn apply_cdef(&mut self, source: &Picture, recon: &mut Picture) {
         let q = AC_QLOOKUP[self.frame_q_idx as usize];
@@ -943,7 +955,7 @@ impl Av1Backend {
                     self.params.cdef_local_strong_secondary.round() as u8,
                 )
             } else {
-                luma_model
+                self.key_luma_candidate(luma_model)
             };
             (params.y_pri, params.y_sec) = candidate;
             let must_search = self.cdef_search_this_frame
@@ -977,12 +989,7 @@ impl Av1Backend {
         }
         let mut search = None;
         if self.kind == FrameKind::Key || self.is_base_frame {
-            let key_primary = self.params.cdef_key_primary.round() as u8;
-            let candidate = if self.kind == FrameKind::Key && key_primary > 0 {
-                (key_primary, luma_model.1)
-            } else {
-                luma_model
-            };
+            let candidate = self.key_luma_candidate(luma_model);
             let found = cdef::choose_luma(
                 source,
                 recon,
