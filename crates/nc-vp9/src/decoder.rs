@@ -35,7 +35,8 @@ const MV_LIMIT: i32 = 1 << 14;
 /// the adapted probability context and the previous frame's mode info.
 #[derive(Debug, Default)]
 pub struct Decoder {
-    slots: [Option<Picture>; SLOTS],
+    /// Each slot's reconstruction (whole 8x8 units) and visible size.
+    slots: [Option<(Picture, (usize, usize))>; SLOTS],
     context: FrameContext,
     /// The previous frame's mode info and whether it was a key frame.
     previous: Option<(ModeInfoGrid, bool)>,
@@ -61,25 +62,20 @@ impl Decoder {
     /// Truncated or malformed data, syntax outside the emitted subset, or
     /// an inter frame without its reference.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
-        let slot_size = |slot: u8| {
-            self.slots[usize::from(slot)]
-                .as_ref()
-                .map(|p| (p.width(), p.height()))
-        };
+        let slot_size = |slot: u8| self.slots[usize::from(slot)].as_ref().map(|s| s.1);
         let (header, compressed, tile) =
             FrameHeader::parse(packet, slot_size, self.segment_features)?;
-        if !header.width.is_multiple_of(MI_SIZE) || !header.height.is_multiple_of(MI_SIZE) {
-            return Err(DecodeError::Unsupported(
-                "VP9 dimensions not a multiple of 8",
-            ));
+        if !header.width.is_multiple_of(2) || !header.height.is_multiple_of(2) {
+            return Err(DecodeError::Unsupported("VP9 odd frame dimensions"));
         }
         let reference = if header.key {
             None
         } else {
             Some(
-                self.slots[usize::from(header.reference_slot)]
+                &self.slots[usize::from(header.reference_slot)]
                     .as_ref()
-                    .ok_or(DecodeError::Malformed("VP9 missing reference"))?,
+                    .ok_or(DecodeError::Malformed("VP9 missing reference"))?
+                    .0,
             )
         };
         let default_context = FrameContext::default();
@@ -100,7 +96,10 @@ impl Decoder {
             .map(|(grid, _)| grid);
         let after_key = !header.key && self.previous.as_ref().is_some_and(|(_, key)| *key);
         // `vp9_setup_past_independence` clears the last segment map.
-        let cleared = SegmentMap::cleared(header.width >> MI_LOG2, header.height >> MI_LOG2);
+        let cleared = SegmentMap::cleared(
+            header.width.div_ceil(MI_SIZE),
+            header.height.div_ceil(MI_SIZE),
+        );
         let segment_map = if header.key {
             &cleared
         } else {
@@ -139,13 +138,33 @@ impl Decoder {
         }
         self.context = context.adapted(&counts, !header.key, after_key, !header.lossless());
         self.previous = Some((grid, header.key));
-        for (slot, picture) in self.slots.iter_mut().enumerate() {
+        let visible = (header.width, header.height);
+        for (slot, entry) in self.slots.iter_mut().enumerate() {
             if header.refresh & (1 << slot) != 0 {
-                *picture = Some(recon.clone());
+                *entry = Some((recon.clone(), visible));
             }
         }
-        Ok(recon)
+        visible_part(&recon, visible)
     }
+}
+
+/// The visible `width` x `height` part of a reconstruction that covers
+/// whole 8x8 units (the picture a VP9 decoder outputs).
+fn visible_part(recon: &Picture, (width, height): (usize, usize)) -> Result<Picture> {
+    if (recon.width(), recon.height()) == (width, height) {
+        return Ok(recon.clone());
+    }
+    let mut picture = Picture::new(width, height, 0)?;
+    for plane in PlaneIndex::ALL {
+        let source = recon.plane(plane).view();
+        let target = picture.plane_mut(plane);
+        let (w, h) = (target.width(), target.height());
+        let mut view = target.view_mut();
+        for y in 0..h {
+            view.row_mut(y)[..w].copy_from_slice(&source.row(y)[..w]);
+        }
+    }
+    Ok(picture)
 }
 
 /// Decoding state of one frame.
@@ -175,7 +194,11 @@ impl<'a> FrameDecoder<'a> {
         dsp: &'a nc_dsp::Dsp,
         tile: &'a [u8],
     ) -> Result<Self> {
-        let (cols, rows) = (header.width >> MI_LOG2, header.height >> MI_LOG2);
+        // `mi_cols`/`mi_rows`: the frame decodes in whole 8x8 units.
+        let (cols, rows) = (
+            header.width.div_ceil(MI_SIZE),
+            header.height.div_ceil(MI_SIZE),
+        );
         Ok(Self {
             header,
             reference,
@@ -185,7 +208,7 @@ impl<'a> FrameDecoder<'a> {
             dsp,
             counts: Counts::default(),
             reader: BoolReader::new(tile)?,
-            recon: Picture::new(header.width, header.height, 0)?,
+            recon: Picture::new(cols * MI_SIZE, rows * MI_SIZE, 0)?,
             grid: ModeInfoGrid::new(cols, rows),
             contexts: EntropyContexts::new(cols),
             levels: [0; 32 * 32],
@@ -299,6 +322,8 @@ impl<'a> FrameDecoder<'a> {
             size: 1 << (log2 - MI_LOG2),
             rows: self.grid.rows,
             cols: self.grid.cols,
+            width: self.header.width,
+            height: self.header.height,
         };
         let fc = self.context;
         let (segment_id, segment_predicted) = self.read_segment_id(row, col, log2)?;

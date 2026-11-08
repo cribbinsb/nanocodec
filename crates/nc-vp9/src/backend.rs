@@ -189,7 +189,11 @@ impl std::fmt::Debug for Vp9Backend {
     }
 }
 
-/// The 8-aligned coded size (`MiCols * 8`).
+/// Visible sizes are any 4:2:0 size (the engine requires even ones).
+const VISIBLE_MULTIPLE: usize = 1;
+
+/// The 8-aligned coded size (`MiCols * 8`): the frame header carries the
+/// visible size and the decoder walks whole 8x8 units.
 fn coded_size(width: usize, height: usize) -> (usize, usize) {
     (
         width.next_multiple_of(MI_SIZE),
@@ -213,13 +217,11 @@ impl CodecBackend for Vp9Backend {
             || config.height == 0
             || config.width > MAX_DIMENSION
             || config.height > MAX_DIMENSION
-            || !config.width.is_multiple_of(MI_SIZE)
-            || !config.height.is_multiple_of(MI_SIZE)
         {
             return Err(ConfigError::Dimensions {
                 width: config.width,
                 height: config.height,
-                multiple: MI_SIZE,
+                multiple: VISIBLE_MULTIPLE,
             });
         }
         if config.quantizer > QINDEX_MAX {
@@ -710,6 +712,8 @@ impl Vp9Backend {
             size: block.size() >> MI_LOG2,
             rows: self.grid.rows,
             cols: self.grid.cols,
+            width: self.width,
+            height: self.height,
         }
     }
 

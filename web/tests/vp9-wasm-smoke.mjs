@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 import init, { BrowserEncoder, BrowserDecoder } from '../pkg/nc_web.js';
 
 await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
-assert.throws(() => new BrowserEncoder('vp9', 320, 180, 0, 30, 900, false), /multiples of 8/);
+// Any even size codes (180 is not a multiple of 8); odd sizes do not.
+new BrowserEncoder('vp9', 322, 180, 0, 30, 900, false).free();
+assert.throws(() => new BrowserEncoder('vp9', 321, 180, 0, 30, 900, false), /multiples of/);
 const encoder = new BrowserEncoder('vp9', 64, 64, 0, 30, 900, false);
 const decoder = new BrowserDecoder('vp9');
 try {

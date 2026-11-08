@@ -60,7 +60,8 @@ fn assert_round_trip(
 
 #[test]
 fn reconstruction_matches_across_geometry_and_quantizers() {
-    for (width, height) in [(8, 8), (72, 40), (128, 72), (200, 136)] {
+    // 74x42 and 18x10 are not whole 8x8 units: the decoder crops.
+    for (width, height) in [(8, 8), (72, 40), (74, 42), (18, 10), (128, 72), (200, 136)] {
         for quantizer in [1, 60, 140, 255] {
             let mut encoder = Encoder::<Vp9Backend>::new(config(width, height, quantizer)).unwrap();
             let mut decoder = Decoder::new();
@@ -110,7 +111,7 @@ fn forced_keys_and_rate_control_round_trip() {
 
 #[test]
 fn rejects_unsupported_configurations_and_malformed_packets() {
-    let mut odd = config(72, 42, 100);
+    let mut odd = config(72, 41, 100);
     assert!(Encoder::<Vp9Backend>::new(odd.clone()).is_err());
     odd.height = 40;
     odd.params.set("vp9.unknown_tool", 1.0);

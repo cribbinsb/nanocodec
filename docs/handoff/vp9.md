@@ -27,8 +27,9 @@ the backend writes VP9 syntax.
 | Stress | `stress.rs` | `debug.random_decisions`: filter level, inter-mode representation, intra modes, residual drop |
 | Tables | `tables.rs` | generated: `tools/codegen/gen_vp9_tables.py` |
 
-Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, dimensions that
-are multiples of 8 up to 4096, one tile, not error resilient (backward
+Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, any even size
+up to 4096 (the header carries it; decoding walks whole 8x8 units, inter
+prediction replicates the visible edge, the output is cropped), one tile, not error resilient (backward
 adaptation into context 0, previous-frame vectors), forward coefficient
 updates (nodes 0/1), 64x64 superblocks with NONE/SPLIT partitions to 8x8,
 `TX_MODE_SELECT` (4x4 WHT when lossless), all ten intra modes in key and inter
@@ -81,7 +82,7 @@ Staged TRAIN screens (proxy-4, 60 frames; candidate vs previous step):
 Demo scene with both: 38.5 dB PSNR-Y (HEVC 39.2). Stress hooks
 (`stress.rs`, `debug.random_decisions`): random filter level, inter-mode
 representation, residual drop; `tools/ci/syntax_stress.py --codecs vp9`
-(multiple-of-8 sizes, flat structure) passes.
+(flat structure, including 1884-wide) passes.
 
 Later steps, on crowd 360p (30 frames) unless noted:
 

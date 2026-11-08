@@ -14,7 +14,7 @@ hash, with both standard decoders and our own decoder, matching the
 encoder's reconstruction:
 
     H.264  JM + ffmpeg     HEVC  HM + ffmpeg     AV1  aomdec + dav1d (ffmpeg)
-    VP9    vpxdec + ffmpeg (multiple-of-8 sizes, flat structure)
+    VP9    vpxdec + ffmpeg (flat structure)
 
 Clip sizes include ones that are not multiples of 16 or 64, and a 1884-wide
 strip (picture-edge and padding paths). Seed n picks one feature
@@ -84,8 +84,8 @@ class Outcome:
     repro: str = ""
 
 
-# VP9 codes dimensions that are multiples of 8 only so far.
-SIZE_MULTIPLE = {Codec.VP9: 8}
+# Every codec codes any even size.
+SIZE_MULTIPLE: dict[Codec, int] = {}
 
 
 def codes_size(codec: Codec, size: StressSize) -> bool:

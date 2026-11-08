@@ -4,7 +4,8 @@
 //!
 //! The vector is first clamped so that the block stays within a margin of
 //! the frame (`clamp_mv_to_umv_border_sb`); the reference is read with edge
-//! replication. Interpolation is the frame's filter ([`FILTER`]).
+//! replication beyond the visible frame size (which need not be a
+//! multiple of 8; the planes cover whole 8x8 units). Interpolation is the frame's filter ([`FILTER`]).
 
 use nc_common::{Picture, PlaneIndex};
 
@@ -30,6 +31,10 @@ pub(crate) struct BlockPosition {
     /// Frame size in 8x8 units.
     pub rows: usize,
     pub cols: usize,
+    /// Visible frame size in luma samples (`frame_width`, `frame_height`):
+    /// reference samples beyond it replicate its edge.
+    pub width: usize,
+    pub height: usize,
 }
 
 impl BlockPosition {
@@ -79,7 +84,10 @@ pub(crate) fn predict(
     // The window, with samples beyond the plane replicating its edges.
     let plane = reference.plane(plane);
     let view = plane.view();
-    let (width, height) = (plane.width() as i32, plane.height() as i32);
+    // The reference as VP9 decoders read it: the visible picture with its
+    // edges replicated (libvpx extends borders from the crop size).
+    let visible = |size: usize| ((size + subsampling as usize) >> subsampling) as i32;
+    let (width, height) = (visible(position.width), visible(position.height));
     let before = nc_dsp::VP9_TAPS_BEFORE as i32;
     let span = side + nc_dsp::VP9_TAPS - 1;
     let (left, top) = (ix - before, iy - before);
