@@ -1,6 +1,6 @@
 # Handoff notes
 
-One file per work area (av1.md, hevc.md, h264.md, dsp.md, neon.md, analysis.md, eval.md).
+One file per work area (av1.md, hevc.md, h264.md, dsp.md, analysis.md, eval.md).
 Each agent updates its file before stopping: current state, measured numbers,
 next steps, gotchas, and where its worktree/build dir is.
 

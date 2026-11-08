@@ -1,17 +1,17 @@
 //! NEON SAO: byte-wide edge classification for statistics, generic application.
 //!
-//! Statistics run on 16 byte lanes for rows of 32 or more samples whose
-//! width is a multiple of 16 (luma and chroma of full CTBs), accumulating
-//! masked source and reconstruction bytes pairwise into 16-bit lanes. Other
-//! shapes use the generic 8-lane kernel. See docs/handoff/dsp.md.
-
-#![allow(clippy::inline_always)]
+//! On Orin, full64 rows are about11% faster than the8-lane kernel. Chroma and
+//! partial rows retain the old path: a blanket16-lane replacement regressed
+//! encoder time. Three paired150-frame HEVC runs with identical streams save
+//! 0.47% CPU on bodycam; crowd is neutral (-0.04%). See docs/handoff/dsp.md.
 
 use super::{Rect, SaoFns, SaoStats, generic};
 use crate::simd::neon::I16x8;
 use core::arch::aarch64::{
-    uint8x16_t, uint16x8_t, vaddlvq_u8, vaddlvq_u16, vaddq_u8, vandq_u8, vceqq_u8, vcgtq_u8,
-    vcltq_u8, vdupq_n_u8, vdupq_n_u16, vld1q_u8, vpadalq_u8, vsubq_u8,
+    int16x8_t, uint8x16_t, vaddlvq_s16, vaddlvq_u8, vaddq_s16, vaddq_u8, vandq_s16, vceqq_u8,
+    vcgtq_u8, vcltq_u8, vdupq_n_s16, vdupq_n_u8, vget_low_u8, vld1q_u8, vmovl_high_s8, vmovl_s8,
+    vreinterpret_s8_u8, vreinterpretq_s8_u8, vreinterpretq_s16_u16, vsubl_high_u8, vsubl_u8,
+    vsubq_u8,
 };
 
 /// The NEON table.
@@ -30,137 +30,93 @@ unsafe fn stats(
     offs: (isize, isize),
     rect: Rect,
 ) -> SaoStats {
-    // Orin core 3, `compare_byte_stats_with_generic_kernel`: the pairwise
-    // byte path takes 0.61-0.67x the 8-lane kernel's time on 32- and 64-wide
-    // rows at row steps 1/2/4. Narrower rows are unmeasured, and rows whose
-    // width is not a multiple of 16 keep the 8-lane kernel.
-    const MIN_BYTE_STATS_WIDTH: usize = 32;
+    // Each signed difference is at most255. Flush after128 vectors so the
+    // 16-bit difference lanes cannot overflow; byte counts are at most128.
+    const FLUSH: usize = 128;
+    // Native Orin measurements: full64 rows gain about11%;32-wide chroma
+    // and partial31/63 rows regress. Preserve the8-lane path for those shapes.
+    const MIN_BYTE_STATS_WIDTH: usize = 64;
     let width = rect.x1 - rect.x0;
-    if width < MIN_BYTE_STATS_WIDTH || !width.is_multiple_of(BYTES) {
+    if width < MIN_BYTE_STATS_WIDTH || !width.is_multiple_of(16) {
         // SAFETY: same checked rectangle and NEON dispatch contract.
         return unsafe { generic::stats::<I16x8>(src, src_stride, rec, rec_stride, offs, rect) };
     }
-    // SAFETY: as above.
-    unsafe { byte_stats(src, src_stride, rec, rec_stride, offs, rect) }
-}
-
-/// Samples per byte vector.
-const BYTES: usize = 16;
-/// Edge categories with statistics, as the wrapped byte value of the edge
-/// sum (`-2, -1, 1, 2`); category 0 (flat) needs none.
-const EDGE_CATEGORIES: [u8; 4] = [254, 255, 1, 2];
-/// Steps between reductions. Each step adds two bytes (at most 510) to a
-/// 16-bit pairwise lane, so 128 steps stay below `u16::MAX` (65280), and a
-/// byte count lane reaches at most 128.
-const FLUSH: usize = 128;
-
-/// Per-category sums and counts, reduced every [`FLUSH`] steps.
-struct ByteAccumulators {
-    source: [uint16x8_t; 4],
-    reconstruction: [uint16x8_t; 4],
-    count: [uint8x16_t; 4],
-}
-
-impl ByteAccumulators {
-    #[inline(always)]
-    fn new() -> Self {
-        // SAFETY: NEON kernels only.
-        unsafe {
-            Self {
-                source: [vdupq_n_u16(0); 4],
-                reconstruction: [vdupq_n_u16(0); 4],
-                count: [vdupq_n_u8(0); 4],
+    // SAFETY: dispatch enables NEON. Every load takes an explicitly checked
+    // 16-byte slice; neighbour ranges follow the checked SAO rectangle contract.
+    unsafe {
+        let mut sums = [[vdupq_n_s16(0); 2]; 4];
+        let mut counts = [vdupq_n_u8(0); 4];
+        let mut steps = 0;
+        let mut out = SaoStats::default();
+        for y in (rect.y0..rect.y1).step_by(rect.row_step) {
+            let base = y * rec_stride + rect.x0;
+            let a = base
+                .checked_add_signed(offs.0)
+                .expect("SAO neighbour inside plane");
+            let b = base
+                .checked_add_signed(offs.1)
+                .expect("SAO neighbour inside plane");
+            let center = &rec[base..base + width];
+            let left = &rec[a..a + width];
+            let right = &rec[b..b + width];
+            let source_base = y * src_stride + rect.x0;
+            let source = &src[source_base..source_base + width];
+            let mut x = 0;
+            while x + 16 <= width {
+                let c = vld1q_u8(center[x..x + 16].as_ptr());
+                let a = vld1q_u8(left[x..x + 16].as_ptr());
+                let b = vld1q_u8(right[x..x + 16].as_ptr());
+                let src = vld1q_u8(source[x..x + 16].as_ptr());
+                // Comparison masks are0/255. Subtracting modulo256 represents
+                // sign(c-neighbour) as0,1,255; adding gives signed edges-2..2.
+                let edge = vaddq_u8(
+                    vsubq_u8(vcltq_u8(c, a), vcgtq_u8(c, a)),
+                    vsubq_u8(vcltq_u8(c, b), vcgtq_u8(c, b)),
+                );
+                let lo = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(src), vget_low_u8(c)));
+                let hi = vreinterpretq_s16_u16(vsubl_high_u8(src, c));
+                for (k, value) in [254, 255, 1, 2].into_iter().enumerate() {
+                    let mask = vceqq_u8(edge, vdupq_n_u8(value));
+                    // Signed widening preserves each all-ones mask as-1.
+                    let lo_mask = vmovl_s8(vreinterpret_s8_u8(vget_low_u8(mask)));
+                    let hi_mask = vmovl_high_s8(vreinterpretq_s8_u8(mask));
+                    sums[k][0] = vaddq_s16(sums[k][0], vandq_s16(lo, lo_mask));
+                    sums[k][1] = vaddq_s16(sums[k][1], vandq_s16(hi, hi_mask));
+                    counts[k] = vsubq_u8(counts[k], mask);
+                }
+                steps += 1;
+                if steps == FLUSH {
+                    flush(&mut sums, &mut counts, &mut out);
+                    steps = 0;
+                }
+                x += 16;
             }
-        }
-    }
-
-    /// `sum(source - reconstruction)` per category is accumulated as two
-    /// unsigned pairwise byte sums, which costs two masks and two pairwise
-    /// adds instead of widening, masking and adding signed differences.
-    #[inline(always)]
-    fn add(&mut self, edge: uint8x16_t, source: uint8x16_t, center: uint8x16_t) {
-        // SAFETY: NEON kernels only.
-        unsafe {
-            for (k, value) in EDGE_CATEGORIES.into_iter().enumerate() {
-                let mask = vceqq_u8(edge, vdupq_n_u8(value));
-                self.source[k] = vpadalq_u8(self.source[k], vandq_u8(source, mask));
-                self.reconstruction[k] = vpadalq_u8(self.reconstruction[k], vandq_u8(center, mask));
-                // All-ones masks are -1 modulo 256: subtracting counts.
-                self.count[k] = vsubq_u8(self.count[k], mask);
-            }
-        }
-    }
-
-    /// Reduce into `out` and restart.
-    #[inline(always)]
-    fn flush(&mut self, out: &mut SaoStats) {
-        // SAFETY: NEON kernels only.
-        unsafe {
-            for k in 0..4 {
-                out.sum[k] += i64::from(vaddlvq_u16(self.source[k]))
-                    - i64::from(vaddlvq_u16(self.reconstruction[k]));
-                out.count[k] += i64::from(vaddlvq_u8(self.count[k]));
-            }
-        }
-        *self = Self::new();
-    }
-}
-
-/// Edge statistics on 16 byte lanes for rows whose width is a multiple of
-/// 16; edge classes and sums equal the scalar reference.
-#[target_feature(enable = "neon")]
-unsafe fn byte_stats(
-    src: &[u8],
-    src_stride: usize,
-    rec: &[u8],
-    rec_stride: usize,
-    offs: (isize, isize),
-    rect: Rect,
-) -> SaoStats {
-    let width = rect.x1 - rect.x0;
-    debug_assert!(width.is_multiple_of(BYTES));
-    let mut acc = ByteAccumulators::new();
-    let mut steps = 0;
-    let mut out = SaoStats::default();
-    for y in (rect.y0..rect.y1).step_by(rect.row_step) {
-        let base = y * rec_stride + rect.x0;
-        let a = base
-            .checked_add_signed(offs.0)
-            .expect("SAO neighbour inside plane");
-        let b = base
-            .checked_add_signed(offs.1)
-            .expect("SAO neighbour inside plane");
-        let center = &rec[base..base + width];
-        let left = &rec[a..a + width];
-        let right = &rec[b..b + width];
-        let source_base = y * src_stride + rect.x0;
-        let source = &src[source_base..source_base + width];
-        for x in (0..width).step_by(BYTES) {
-            // SAFETY: every load takes an explicitly checked 16-byte slice.
-            let (c, a, b, s) = unsafe {
-                (
-                    vld1q_u8(center[x..x + BYTES].as_ptr()),
-                    vld1q_u8(left[x..x + BYTES].as_ptr()),
-                    vld1q_u8(right[x..x + BYTES].as_ptr()),
-                    vld1q_u8(source[x..x + BYTES].as_ptr()),
-                )
-            };
-            // Comparison masks are 0/255. Subtracting modulo 256 represents
-            // sign(c - neighbour) as 0, 1, 255; adding gives edges -2..2.
-            let edge = vaddq_u8(
-                vsubq_u8(vcltq_u8(c, a), vcgtq_u8(c, a)),
-                vsubq_u8(vcltq_u8(c, b), vcgtq_u8(c, b)),
+            super::scalar::stats_row(
+                src,
+                src_stride,
+                rec,
+                rec_stride,
+                offs,
+                y,
+                (rect.x0 + x, rect.x1),
+                &mut out,
             );
-            acc.add(edge, s, c);
-            steps += 1;
-            if steps == FLUSH {
-                acc.flush(&mut out);
-                steps = 0;
-            }
         }
+        flush(&mut sums, &mut counts, &mut out);
+        out
     }
-    acc.flush(&mut out);
-    out
+}
+
+/// Reduce only after bounded accumulation, keeping horizontal reductions out
+/// of the pixel loop. Widening reductions also cover extreme differences.
+#[target_feature(enable = "neon")]
+unsafe fn flush(sums: &mut [[int16x8_t; 2]; 4], counts: &mut [uint8x16_t; 4], out: &mut SaoStats) {
+    for k in 0..4 {
+        out.sum[k] += i64::from(vaddlvq_s16(sums[k][0])) + i64::from(vaddlvq_s16(sums[k][1]));
+        out.count[k] += i64::from(vaddlvq_u8(counts[k]));
+        sums[k] = [vdupq_n_s16(0); 2];
+        counts[k] = vdupq_n_u8(0);
+    }
 }
 
 #[target_feature(enable = "neon")]
@@ -246,7 +202,7 @@ mod tests {
         let rec: Vec<u8> = (0..stride * 68)
             .map(|i| ((i * 73 + i / 7) % 256) as u8)
             .collect();
-        for width in [32, 64] {
+        for width in [31, 32, 63, 64] {
             for step in [1, 2, 4] {
                 for off in [1, stride, stride + 1, stride - 1] {
                     let rect = Rect {
@@ -273,7 +229,7 @@ mod tests {
                                         rect,
                                     )
                                 } else {
-                                    byte_stats(
+                                    stats(
                                         black_box(&src),
                                         stride,
                                         black_box(&rec),

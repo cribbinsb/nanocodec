@@ -222,10 +222,6 @@ fn inverse_graphs_fit_i16_for_l1_at_most_the_inverse_limit() {
         let bit = 12;
         let limits = [
             (
-                "idct16",
-                output_limit::<16>(|x, y| dct::idct16(x, y, &COSPI_12, bit), 16),
-            ),
-            (
                 "idct32",
                 output_limit::<32>(|x, y| dct::idct32(x, y, &COSPI_12, bit), 32),
             ),

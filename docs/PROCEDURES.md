@@ -151,9 +151,7 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   `nceval remeasure` estimate wall time before starting (points × measured
   per-point cost ÷ the slots available now: a fair share among the processes holding
   or queued for slots, capped by idle cores; `eval/nceval/budget.py`) and refuse runs
-  over 30 min with suggested cuts (sweeps and screens first split themselves into
-  class-balanced parts that fit; only a single curve/clip that cannot fit is refused).
-  `--over-budget` forces one and is logged in
+  over 30 min with suggested cuts. `--over-budget` forces one and is logged in
   `~/nanocodec-data/run/over-budget.log`.
 - **A/B screens: use the shared runner, never a private point loop**
   (`eval/nceval/screen.py`):
@@ -260,7 +258,7 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
 - Staged decision rule (`nceval.screen` stages):
   - proxy-6 gives J <= -1: land at proxy-6; full TRAIN, run as two halves, is the confirmation;
   - -1 < J < 0: run full TRAIN as two halves of 15 minutes or less each and decide on those
-    (`nceval.screen` splits any over-budget stage, proxy or whole set, into as many
+    (`nceval.screen` splits any over-budget whole-set stage, TRAIN or VAL, into as many
     class-balanced parts as needed to fit, and always writes `--json`, with
     `"status": "refused"` or `"error"` and the reason if it stops);
   - J > 0: reject at proxy-6.
@@ -302,14 +300,7 @@ decoders.
   (either `mvp_idx`); residual dropped per plane and TU (cu_skip /
   `rqt_root_cbf` 0). The stress parameter sets widen the transform depths and
   enable deblocking overrides. (No `cu_qp_delta`, `cabac_init_flag`, AMP or
-  NxN in the HEVC subset.) AV1 (`nc-av1/src/backend/stress.rs`): per frame
-  chroma `delta_q`, deblocking levels and sharpness (with
-  `av1.loop_filter=1`), CDEF damping/strengths and per-superblock `cdef_idx`;
-  any supported intra luma mode on key and inter frames, `CfL` with random
-  slopes; NEAREST/NEAR/GLOBAL/NEWMV (NEWMV from any reachable `RefMvIdx`) for
-  the engine's vector; random inter transform trees (`TX_MODE_SELECT` in
-  every inter frame); residual dropped per plane (`skip`). (No block
-  `delta_q`, angle deltas or other chroma modes in the AV1 subset.) At 0 (the default) nothing changes, byte for byte.
+  NxN in the HEVC subset.) At 0 (the default) nothing changes, byte for byte.
 - Every seed also takes one combination of the real-use features
   (`eval/nceval/stress_matrix.py`): structure (flat, 2 layers, 3 layers
   adaptive, 3 layers fixed, LTR with a reported loss, intra refresh at

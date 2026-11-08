@@ -231,15 +231,10 @@ fn block_side(info: &ModeInfo, ss: usize) -> usize {
     (info.size_mi() << MI_LOG2) >> ss
 }
 
-/// Transform side in plane samples: the cell's luma transform (the block,
-/// or a leaf of its inter transform tree), and for 4:2:0 chroma half the
-/// block (`get_max_uv_txsize`), never below 4.
+/// Transform side in plane samples: the whole block (luma), half of it
+/// (4:2:0 chroma, `get_max_uv_txsize`), never below 4.
 fn transform_side(info: &ModeInfo, ss: usize) -> usize {
-    if ss == 0 {
-        1 << info.tx_log2
-    } else {
-        block_side(info, ss).max(EDGE_STEP)
-    }
+    block_side(info, ss).max(EDGE_STEP)
 }
 
 /// Filter length from the smaller transform side across the edge

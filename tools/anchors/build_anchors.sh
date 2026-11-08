@@ -24,7 +24,7 @@
 #   bin/aom-inspect: per-block modes/MVs/tx/qindex/skip and per-symbol bit
 #   accounting for any AV1 stream (eval/nceval/streamstats.py). Kept separate
 #   so the normal libaom library and tools stay a plain release build.
-#   Opt-in tools: libvpx avm dav2d (not built by the default all-tools invocation).
+#   Opt-in tools: libvpx avm (not built by the default all-tools invocation).
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail

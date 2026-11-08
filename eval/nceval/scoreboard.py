@@ -125,50 +125,24 @@ def latest_jetson(paths: Paths) -> dict[tuple[str, str], dict]:
     return latest
 
 
-@dataclass(frozen=True)
-class Cost:
-    instructions: tune.InstructionCost
-    current: bool  # False: the latest count from an older binary (--no-measure)
-
-
-def _cached_cost(directory: Path, codec: str, overrides: list) -> tune.InstructionCost | None:
-    """The newest cached count for this codec and preset, whatever the binary."""
-    best = None
-    for path in directory.glob("*.json") if directory.is_dir() else ():
-        record = json.loads(path.read_text())
-        _, params, record_codec, *_ = json.loads(record["identity"])
-        if record_codec == codec and params == json.loads(json.dumps(overrides)):
-            if best is None or path.stat().st_mtime > best[0]:
-                best = (path.stat().st_mtime, record)
-    return tune.InstructionCost(best[1]["p"], best[1]["key"]) if best else None
-
-
-def instruction_cost(row: Row, paths: Paths, measure_new: bool = True) -> Cost | None:
-    """Callgrind P/key instructions, cached by (binary hash, params, codec).
-
-    Without `measure_new` nothing is run: an uncached binary shows the newest
-    count of an older binary, marked as such, or nothing.
-    """
+def instruction_cost(row: Row, paths: Paths) -> tune.InstructionCost:
+    """Callgrind P/key instructions, cached by (binary hash, params, codec)."""
     adapter = resolve_encoder(row.encoder)
     binary = find_tool("nanocodec", paths)
-    overrides = sorted(dict(getattr(adapter, "overrides", {})).items())
-    identity = json.dumps([file_sha256(binary), overrides, row.codec.value,
+    overrides = dict(getattr(adapter, "overrides", {}))
+    identity = json.dumps([file_sha256(binary), sorted(overrides.items()), row.codec.value,
                            tune.COST_CLIPS, tune.COST_P_FRAMES])
-    directory = paths.data_root / "screen-cache" / "instructions"
-    path = directory / f"{hashlib.sha256(identity.encode()).hexdigest()[:24]}.json"
+    path = (paths.data_root / "screen-cache" / "instructions" /
+            f"{hashlib.sha256(identity.encode()).hexdigest()[:24]}.json")
     if path.is_file():
         record = json.loads(path.read_text())
-        return Cost(tune.InstructionCost(record["p"], record["key"]), True)
-    if not measure_new:
-        older = _cached_cost(directory, row.codec.value, overrides)
-        return Cost(older, False) if older else None
-    overrides = dict(overrides)
+        return tune.InstructionCost(record["p"], record["key"])
     paths.work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nc-scoreboard-", dir=paths.work) as work:
         cost = tune.instruction_cost(binary, row.codec, overrides, Path(work))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
-    return Cost(cost, True)
+    return cost
 
 
 def canonical_signature(row: Row, clips: ClipSet, cfg: SweepConfig, paths: Paths) -> str:
@@ -305,18 +279,13 @@ def worst_clip(entry: dict) -> str:
     return f"{clip} {scored[clip]:+.1f}%"
 
 
-def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: str,
-           pending: dict[str, str] | None = None) -> str:
+def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: str) -> str:
     pct = lambda v: "n/a" if v is None else f"{v:+.1f}%"
     lines = [f"## Scoreboard ({when}; VAL-150, native VMAF v1, full gate)", "",
              "| Codec | Preset | Anchor | PSNR | VMAF | " + " | ".join(classes) +
              " | P / key instr. (M) | Jetson ratio | Worst clip |",
              "|" + "---|" * (8 + len(classes))]
     for row, entry in tables.items():
-        if pending and row.encoder in pending:
-            lines.append(f"| {row.codec.value} | {row.preset} | {row.anchor} | pending: "
-                         f"{pending[row.encoder]} |" + " |" * (5 + len(classes)))
-            continue
         psnr, vmaf = entry["metrics"]["PSNR"], entry["metrics"]["VMAF"]
         per_class = [f"{pct(psnr.by_class.get(c) if psnr else None)} / "
                      f"{pct(vmaf.by_class.get(c) if vmaf else None)}" for c in classes]
@@ -326,8 +295,7 @@ def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: st
             f"| {row.codec.value} | {row.preset} | {row.anchor} | "
             f"{pct(psnr.overall if psnr else None)} | {pct(vmaf.overall if vmaf else None)} | "
             + " | ".join(per_class) + " | "
-            + (f"{cost.instructions.p:.1f} / {cost.instructions.key:.1f}"
-               + ("" if cost.current else " (older binary)") if cost else "n/a") + " | "
+            + (f"{cost.p:.1f} / {cost.key:.1f}" if cost else "n/a") + " | "
             + (f"{record['ratio']:.2f}x ({record['clips']} clips, {record['date']})"
                if record else "n/a")
             + f" | {worst_clip(entry)} |")
@@ -350,27 +318,19 @@ def rewrite_status(status: Path, section: str) -> None:
 
 
 def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
-        over_budget: bool = False, only: list[str] | None = None, measure_rows: bool = True,
-        pending: dict[str, str] | None = None) -> Path:
-    """Measure (all rows, or only these encoder names) and write the page.
-
-    `measure_rows` False writes the page from what is stored (no encodes, no
-    callgrind); `pending` rows (encoder -> note) show the note instead of numbers.
-    """
+        over_budget: bool = False, only: list[str] | None = None) -> Path:
+    """Measure (all rows, or only these encoder names) and write the page."""
     clips = val_150(paths)
-    unknown = (set(only or ()) | set(pending or ())) - {r.encoder for r in ROWS}
+    unknown = set(only or ()) - {r.encoder for r in ROWS}
     if unknown:
         raise SystemExit(f"unknown scoreboard rows: {', '.join(sorted(unknown))}")
-    active = tuple(r for r in ROWS if (not only or r.encoder in only)
-                   and r.encoder not in (pending or {}))
-    if measure_rows:
-        measure(paths, db, clips, commit, over_budget, active)
+    measure(paths, db, clips, commit, over_budget,
+            tuple(r for r in ROWS if not only or r.encoder in only))
     tables = bd_tables(db, clips)
-    costs = {row: instruction_cost(row, paths, measure_rows) for row in ROWS
-             if row.encoder not in (pending or {})}
+    costs = {row: instruction_cost(row, paths) for row in ROWS}
     classes = sorted({c.content_class for c in clips.clips})
     when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    page = render(tables, costs, latest_jetson(paths), classes, when, pending)
+    page = render(tables, costs, latest_jetson(paths), classes, when)
     out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page + "\n")

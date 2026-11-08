@@ -309,10 +309,10 @@ nc_encoder::param_group! {
             "largest luma transform log2:4 uses16x16,5 uses32x32; smaller trades compression for transform speed",
         tu16_chroma_concentration: 0.5, [0.0, 1.0],
             "optional inter TU16 when chroma low-frequency energy fraction is below threshold;0 disables",
-        // Default -6. Staged TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD: -3 vs
-        // 0 -4.97% / -4.87% (VAL-150 -3.88% / -7.24%, long-GOP -1.80% /
-        // -1.49%); -6 vs -3 -3.25% / -2.45%. Each step ~+0.3% instructions.
-        chroma_qp_offset: -6.0, [-12.0, 12.0],
+        // Default -3: staged TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
+        // -4.97% / -4.87% vs 0, every clip better; ~+0.3% instructions. Fast
+        // uses -6 (see presets/hevc-fast.toml).
+        chroma_qp_offset: -3.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
@@ -322,9 +322,7 @@ nc_encoder::param_group! {
             "luma SAO edge offset on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO edge offset on (1) or off (0)",
-        // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
-        // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
-        sao_stats_row_step: 4.0, [1.0, 4.0],
+        sao_stats_row_step: 2.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
@@ -336,11 +334,9 @@ nc_encoder::param_group! {
             "multiple of HM's λ for mode decisions and SAO: lower codes more residual (fewer skips)",
         column_zero_scale: 1.0, [1.0, 4.0],
             "intermediate-column zero bound multiplier: higher skips more residual detail for speed;1 is exact",
-        // Default 1 for both (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF
-        // v1 BD -0.20% / -0.11% vs 0 for -0.9% instructions: J = -0.7.
-        fast_forward16: 1.0, [0.0, 1.0],
+        fast_forward16: 0.0, [0.0, 1.0],
             "encoder-only staged16-point row approximation retaining column zero bound",
-        fast_forward32: 1.0, [0.0, 1.0],
+        fast_forward32: 0.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
@@ -363,20 +359,11 @@ nc_encoder::param_group! {
 impl CodecBackend for HevcBackend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
 
-    /// Shared decision values for HEVC:
-    /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra
-    ///   on every inter block adds to its gain (TRAIN 150f PSNR-YUV/VMAF v1
-    ///   BD vs the test alone -1.6%/-0.5%, +1.5% instructions).
-    /// - `codec_subpel_seed_lambdas` 0.05 (as HEVC Fast): skips NEW sub-pel
-    ///   refinement when the seed residual is already small. On Default,
-    ///   full TRAIN 150f +0.87%/+0.97% BD for -6.7% instructions (crowd09
-    ///   Q47 / city Q42): J = -3.1.
-    ///
-    /// See docs/handoff/hevc.md.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        ("decision.intra_gate_variance", 0.0),
-        ("decision.codec_subpel_seed_lambdas", 0.05),
-    ];
+    /// With the DC-aware intra test, trying intra on every inter block
+    /// (gate 0) adds to its gain: TRAIN 150f PSNR-YUV/VMAF v1 BD vs the
+    /// test alone HEVC Fast -1.6%/-0.5% (+1.5% instructions), AV1 Fast
+    /// -2.7%/-0.4% (+0.1%). See docs/handoff/hevc.md.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_gate_variance", 0.0)];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QP_MIN..=QP_MAX).contains(&config.quantizer) {

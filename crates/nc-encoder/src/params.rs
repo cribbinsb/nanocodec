@@ -405,14 +405,8 @@ param_group! {
             "variance AQ: QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
-        // Fixed-QP TRAIN, staged proxy-6 (150 f) vs 0, PSNR-YUV / VMAF v1 BD:
-        // H.264 -2.9% / -2.4%, HEVC -3.7% / -3.7%, AV1 -2.5% / -2.8%; full
-        // length single key (4 clips, 240-300 f): H.264 -4.3% / -3.9%, HEVC
-        // -5.2% / -5.7%, AV1 -3.4% / -3.7%; every clip gains in every codec.
-        // The base frames' finer step raises the rate of a given --qp by
-        // 2-12% at matched QP.
-        cadence_fixed_qp: 1.0, [0.0, 1.0],
-            "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence then only shapes rate control)",
+        cadence_fixed_qp: 0.0, [0.0, 1.0],
+            "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence is a rate-control policy)",
     }
 }
 

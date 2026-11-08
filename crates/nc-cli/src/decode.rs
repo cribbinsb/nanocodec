@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use nc_common::{Picture, decode::DecodeError, yuv};
 use nc_encoder::Codec;
 
-use crate::framing::{ivf_fourcc, read_annex_b, read_ivf};
+use crate::framing::{read_annex_b, read_ivf};
 
 #[derive(Debug)]
 struct DecodeArgs {
@@ -105,7 +105,14 @@ fn decode_stream<R: BufRead, W: Write>(
     let mut decoder = Decoder::new(codec);
     let count = match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => read_ivf(input, |header, frame| {
-            if ivf_fourcc(codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
+            let expected = if codec == Codec::Vp9 {
+                b"VP90"
+            } else if codec == Codec::Av2 {
+                b"AV02"
+            } else {
+                b"AV01"
+            };
+            if &header.bytes[8..12] != expected {
                 return Err("IVF codec identifier disagrees with --codec".into());
             }
             let picture = decoder.decode(frame.packet)?;
@@ -148,7 +155,7 @@ mod tests {
         }
     }
     fn ivf_header() -> Vec<u8> {
-        crate::framing::IvfWriter::new(Vec::new(), Codec::Av1, 64, 48, 30000, 1001, 0)
+        nc_av1::ivf::IvfWriter::new(Vec::new(), 64, 48, 30000, 1001, 0)
             .unwrap()
             .finish()
             .unwrap()

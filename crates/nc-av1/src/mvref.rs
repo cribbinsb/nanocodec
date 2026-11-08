@@ -472,7 +472,6 @@ mod tests {
                 BlockMode::Nearest
             },
             mv: Av1Mv { row, col },
-            tx_log2: size_log2_mi + MI_LOG2 as u8,
         }
     }
 

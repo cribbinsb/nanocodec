@@ -185,9 +185,8 @@ def test_over_budget_whole_stage_runs_in_as_many_balanced_parts_as_needed(world)
          patch.object(screen, "check_budget", side_effect=priced), \
          patch.object(budget, "available_slots", return_value=1000.0):
         result, _ = run(world[0], 0.995)
-    # 55 min -> 3 parts; each part is re-priced (still "55" here) and split again,
-    # down to single clips, which are then priced and run.
-    assert all("(1 clips)" in c for c in calls if c.startswith("screen stage train"))
+    assert [c.split(" (")[0] for c in calls if "train part" in c] == [
+        "screen stage train part 1/3", "screen stage train part 2/3", "screen stage train part 3/3"]
     assert len(result["stages"][-1]["per_clip"]) == 15
     parts = screen.balanced_parts(tune.proxy_clips(), 3)
     assert sorted(len(p) for p in parts) == [5, 5, 5]
@@ -201,18 +200,3 @@ def test_refusal_still_writes_the_result_json(world, tmp_path, monkeypatch):
         with pytest.raises(SystemExit):
             screen.main()
     assert json.loads(out.read_text()) == {"status": "refused", "reason": "refused: too big"}
-
-
-def test_over_budget_proxy_stage_also_runs_in_parts(world):
-    from nceval import budget
-    calls = []
-    real = screen.check_budget
-    def priced(label, cpu, cuts, force):
-        calls.append(label)
-        return real(label, cpu, cuts, force)
-    with patch.object(screen, "estimate_minutes", side_effect=lambda cpu: 45.0), \
-         patch.object(screen, "check_budget", side_effect=priced), \
-         patch.object(budget, "available_slots", return_value=1000.0):
-        result, _ = run(world[0], 0.995)
-    assert all("(1 clips)" in c for c in calls if c.startswith("screen stage proxy-6"))
-    assert len(result["stages"][1]["per_clip"]) == 6

@@ -55,7 +55,7 @@ from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, prof
 from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
 from .slots import cpu_slots, low_priority
-from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
+from .budget import check as check_budget, point_cpu_seconds
 from .yuv import YuvFormat
 
 # Target bitrates at the primary operating point (720p30), log-spaced.
@@ -150,9 +150,6 @@ def nominal_targets(clip: Clip) -> list[float]:
     return [t * scale for t in REFERENCE_TARGETS_KBPS]
 
 
-# A sweep split for the wall-time limit fills each part to at most this
-# fraction of it: the estimate moves with contention while a part runs.
-BUDGET_PART_FILL = 0.8
 # Top target at 90% of the source cap: leaves room for small parameter-induced
 # rate changes and keeps the nearest QP from landing just over the cap.
 CAP_HEADROOM = 0.9
@@ -184,53 +181,31 @@ class Sweep:
         jobs = [(enc, clip) for enc in encoders for clip in clips
                 if enc.supports_temporal_layers(cfg.temporal_layers)]
         check_disk(self.paths.work)  # fail fast, before any work starts
+        self._check_budget(jobs, cfg)
         summary = SweepSummary()
-        self._run_jobs(jobs, cfg, summary)
+        with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
+            for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg),
+                                    jobs):
+                summary.count(outcome)
         return summary
 
-    def _run_jobs(self, jobs: list, cfg: SweepConfig, summary: "SweepSummary") -> None:
-        """Run jobs that fit the budget; split the rest, re-pricing each part as it starts."""
-        parts = self._budget_parts(jobs, cfg)
-        if len(parts) > 1:
-            for index, part in enumerate(parts, 1):
-                print(f"sweep part {index}/{len(parts)} ({len(part)} curves)", flush=True)
-                self._run_jobs(part, cfg, summary)
-            return
-        with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
-            for outcome in pool.map(lambda job: self._run_curve_safely(job[0], job[1], cfg), jobs):
-                summary.count(outcome)
-
-    def _curve_cpu(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> float:
-        """CPU-seconds to (re)measure one curve: rate probes, calibration, points; 0 if current."""
-        frames = min(clip.frames, cfg.max_frames or clip.frames)
-        if self.db.curve_is_current(encoder.name, cfg.structure_tag, clip.name, frames,
-                                    self.platform, self.fingerprint(encoder, cfg, clip),
-                                    failures_count_as_current=not cfg.retry_failed):
-            return 0.0
-        probe_frames = min(frames, round(PROBE_SECONDS * clip.fps))
-        probes = len(_coarse_grid(encoder.quantizer_range))
-        return (probes * point_cpu_seconds(clip.width, clip.height, probe_frames)
-                + (1 + cfg.points_per_curve) * point_cpu_seconds(clip.width, clip.height, frames))
-
-    def _budget_parts(self, jobs: list, cfg: SweepConfig) -> list[list]:
-        """The jobs as one priced part, or split into balanced parts to price later.
-
-        A sweep over the limit runs as the fewest class-balanced parts that
-        each fill <= BUDGET_PART_FILL of it, one after another, each re-priced
-        when it starts (and split again if slots dropped), instead of being
-        refused; only a single curve that cannot fit is refused.
-        """
-        cuts = ("fewer clips or encoders, --max-frames 150, or nceval.screen / "
-                "nceval remeasure instead of a sweep")
-        costs = {id(job): self._curve_cpu(job[0], job[1], cfg) for job in jobs}
-        total = sum(costs.values())
-        minutes = estimate_minutes(total)
-        if len(jobs) <= 1 or minutes <= MAX_MINUTES:
-            check_budget(f"sweep of {len(jobs)} curves", total, cuts, cfg.over_budget)
-            return [jobs]
-        count = min(len(jobs), math.ceil(minutes / (MAX_MINUTES * BUDGET_PART_FILL)))
-        ordered = sorted(jobs, key=lambda j: (j[1].content_class, j[1].name, j[0].name))
-        return [ordered[i::count] for i in range(count) if ordered[i::count]]
+    def _check_budget(self, jobs: list, cfg: SweepConfig) -> None:
+        """Price the curves that are not current: rate probes, calibration, points."""
+        cpu = 0.0
+        for encoder, clip in jobs:
+            frames = min(clip.frames, cfg.max_frames or clip.frames)
+            if self.db.curve_is_current(encoder.name, cfg.structure_tag, clip.name, frames,
+                                        self.platform, self.fingerprint(encoder, cfg, clip),
+                                        failures_count_as_current=not cfg.retry_failed):
+                continue
+            probe_frames = min(frames, round(PROBE_SECONDS * clip.fps))
+            probes = len(_coarse_grid(encoder.quantizer_range))
+            cpu += (probes * point_cpu_seconds(clip.width, clip.height, probe_frames)
+                    + (1 + cfg.points_per_curve) * point_cpu_seconds(clip.width, clip.height,
+                                                                     frames))
+        check_budget(f"sweep of {len(jobs)} curves", cpu,
+                     "fewer clips or encoders, --max-frames 150, or nceval.screen / "
+                     "nceval remeasure instead of a sweep", cfg.over_budget)
 
     def _run_curve_safely(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig) -> str:
         """One broken curve (e.g. an encoder crash) must not stop the whole sweep."""

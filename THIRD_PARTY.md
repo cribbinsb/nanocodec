@@ -180,6 +180,20 @@ The pinned source LICENSE.md states:
 > OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 > SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## Thor — BSD-2-Clause
+
+Copyright (c) 2015, Cisco Systems. All rights reserved.
+Source: https://github.com/cisco/thor.
+
+Ideas only, reimplemented (no code copied):
+- `crates/nc-encoder/src/zero_residual.rs`: the early-skip principle of
+  `enc/encode_block.c` (`check_early_skip_sub_block`,
+  `check_early_skip_transform_coeff`): judge each sub-block's residual
+  against a fraction of the first quantiser level, with low frequencies
+  taken from sub-block averages. The same module also follows libaom's
+  `predict_skip_txfm` (`av1/encoder/tx_search.c`), quantiser-relative
+  skip prediction.
+
 ## dav1d — BSD-2-Clause
 
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.

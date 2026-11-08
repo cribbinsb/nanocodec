@@ -1,5 +1,56 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Pre-transform skip on Default; zero-residual detector (2026-11-08, av1-ratecost agent)
+
+**Landed.** Default runs the light-PD1 luma pre-transform skip (`pre_tx_skip`
+1, score 70, energy 15, RD 50; 3147aec), and its RD signal is the shared
+zero-residual test (`pre_tx_skip_model` 1, `pre_tx_texture_scale` 8). Fast
+keeps SVT's 70/30/100 with the fixed RD guess (`pre_tx_skip_model = 0`).
+
+| Step (proxy-6, 150f, vs previous) | PSNR-YUV BD | V1 BD | worst clip | P-frame instr |
+|---|---|---|---|---|
+| skip on, SVT gates 70/30/100 | +3.11% | +0.87% | antare +10.26% | −8.4% |
+| skip on, 70/15/50 (landed) | +0.82% | +0.86% | antare +2.10% | −5.5% |
+| + zero-residual test, scale 8 (landed) | +0.54% | +0.61% | antare +2.69% | −3.8% |
+
+Why antare lost: clean video (noise sigma ~0.02); the skipped blocks were
+low-energy texture (SSE 8–31 per sample at q205, crowd 16–74), mostly
+triggered by the RD signal, whose coded alternative is a fixed guess
+(distortion 1 per sample, 11.7 bits). Noise sigma does not separate the
+clips (pan/static are 0–0.015 too). `pre_tx_skip_score` lower skips *more*.
+Antare-only screens (PSNR/V1): rd50 +3.9/+0.15, rd25 +4.4/+1.1, e15
++7.0/+1.6, score 100 +6.5/+1.2, rd50+e15 +2.1/+0.34; detector scale 4/8/16
++0.90/+2.69/+3.45 for −0.8/−3.8/−6.3% CPU (scale 1 costs +1.3% CPU).
+
+**Detector** (`nc-encoder/src/zero_residual.rs`, codec-agnostic): in
+orthonormal-DCT units (AV1 coefficients are 8x orthonormal once `dqDenom`
+is applied; test `forward_dct_is_eight_times_orthonormal_after_dq_denominator`)
+a residual is negligible when the exact block DC (`sum / n`), the
+mean-removed energy of every 8x8 sub-block and the energy of the sub-block
+means all stay below the zero limits `(1 − rounding/128) · step / 8`
+(texture energies times `texture_scale`). One 8x8 variance call per
+sub-block, no transform. Offered to H.264/HEVC static-skip paths next.
+
+**How other encoders skip before the transform** (sources in
+`~/nanocodec-data/tools/ref`):
+- Thor (BSD-2, `enc/encode_block.c`): `check_early_skip_block` loops over
+  sub-blocks up to 32x32; `check_early_skip_sub_block` transforms 2x2
+  averages and `check_early_skip_transform_coeff` requires every coefficient
+  below `early_skip_thr` (configs 0.3/0.8/1.0) x the first quantiser level
+  `2^(21 − log2 N + qp/6) / gquant_table[qp%6]`, so it scales with QP
+  exactly; chroma uses column sums (`calc_cbp`). Local and
+  quantiser-relative: the model for our sub-block test.
+- libaom (BSD-2, `av1/encoder/tx_search.c` `predict_skip_txfm`): MSE gate
+  `(dc_q/8)^2/8` per pixel, then a real transform with every coefficient
+  below `skip_pred_threshold[bsize]` x DC/AC step (Q7).
+- SVT-AV1 (BSD-3-Clear, `product_coding_loop.c` light-PD1 tx-skip score,
+  levels in `enc_mode_config.c` `set_lpd1_tx_skip_decision_ctrls`): energy
+  `dist_energy_th`, neighbour skip/NEAREST bonuses and an RD check with a
+  fixed coded-cost model; our `pre_tx_skip` is its port.
+- openh264 (BSD-2, `svc_base_layer_md.cpp` `WelsMdPSkipEnc`): skip when the
+  skip SAD is at most the neighbours' median skip SAD or the co-located one;
+  relative to context, not to the quantiser.
+
 ## Motion: sub-pel move margin (2026-11-08)
 
 **Finding.** Our P-frame vectors cluster on integer and half positions.

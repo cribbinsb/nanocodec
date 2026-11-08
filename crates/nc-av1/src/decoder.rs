@@ -12,7 +12,6 @@ use super::{
 };
 use crate::decoder_range::SymbolReader;
 use crate::loopfilter;
-use crate::txsize::{self, TX_4X4_LOG2, TxSplit, TxfmContexts};
 use nc_common::decode::DecodeError;
 use std::rc::Rc;
 #[path = "decoder_headers.rs"]
@@ -236,8 +235,6 @@ struct FrameDecoder<'a> {
     dsp: &'a Dsp,
     cdef_selection: Vec<bool>,
     cdef_seen: Vec<bool>,
-    /// Transform-size contexts (frames with `TX_MODE_SELECT`).
-    txfm: TxfmContexts,
 }
 impl<'a> FrameDecoder<'a> {
     fn new(
@@ -259,7 +256,6 @@ impl<'a> FrameDecoder<'a> {
             dsp,
             cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             cdef_seen: vec![false; w.div_ceil(64) * h.div_ceil(64)],
-            txfm: TxfmContexts::new(w / 4),
         })
     }
     fn neighbours(&self, b: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
@@ -274,7 +270,6 @@ impl<'a> FrameDecoder<'a> {
             for left in &mut self.left {
                 left.fill(0);
             }
-            self.txfm.start_sb_row();
             for x in (0..self.header.width).step_by(64) {
                 self.partition(r, Block { x, y, log2_size: 6 })?;
             }
@@ -355,7 +350,6 @@ impl<'a> FrameDecoder<'a> {
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size - 2,
             skip,
-            tx_log2: block.log2_size,
             ..ModeInfo::default()
         };
         let mut mode = IntraMode::Dc;
@@ -405,107 +399,11 @@ impl<'a> FrameDecoder<'a> {
             }
             info.intra_mode = symbol as u8;
         }
-        let split = if self.header.tx_mode_select {
-            self.tx_size(reader, &block, inter, skip, above, left)?
-        } else {
-            TxSplit::NONE
-        };
-        let leaves = split.leaves(block.log2_size);
         for plane in PlaneIndex::ALL {
-            let plane_leaves = if plane == PlaneIndex::Y {
-                &leaves[..]
-            } else {
-                &[(0, 0, block.log2_size)][..]
-            };
-            self.plane(
-                reader,
-                &block,
-                plane,
-                &info,
-                mode,
-                alpha,
-                skip,
-                plane_leaves,
-            )?;
+            self.plane(reader, &block, plane, &info, mode, alpha, skip)?;
         }
         self.mode_info.fill(block.y / 4, block.x / 4, info);
-        for &(dx, dy, tx_log2) in &leaves {
-            if tx_log2 != block.log2_size {
-                let leaf = ModeInfo { tx_log2, ..info };
-                self.mode_info.fill_square(
-                    (block.y + dy) / 4,
-                    (block.x + dx) / 4,
-                    1 << (tx_log2 - 2),
-                    leaf,
-                );
-            }
-        }
         Ok(())
-    }
-    /// Transform-size syntax of a block in a `TX_MODE_SELECT` frame (AV1
-    /// §5.11.15–17), updating the transform-size contexts.
-    fn tx_size(
-        &mut self,
-        reader: &mut SymbolReader<'_>,
-        block: &Block,
-        inter: bool,
-        skip: bool,
-        above: Option<ModeInfo>,
-        left: Option<ModeInfo>,
-    ) -> Result<TxSplit, DecodeError> {
-        let (mi_col, mi_row) = (block.x / 4, block.y / 4);
-        let side_mi = block.size() / 4;
-        let side = block.size() as u8;
-        if inter && skip {
-            self.txfm.fill(mi_col, mi_row, side_mi, side);
-            return Ok(TxSplit::NONE);
-        }
-        if !inter {
-            let category = txsize::tx_size_category(block.log2_size);
-            let ctx =
-                txsize::tx_size_context(&self.txfm, above, left, mi_col, mi_row, block.log2_size);
-            let depth = reader.symbol(
-                &mut self.cdfs.tx_depth[category][ctx],
-                txsize::tx_depth_symbols(block.log2_size),
-            )?;
-            if depth != 0 {
-                return Err(DecodeError::Unsupported("AV1 intra transform depth"));
-            }
-            self.txfm.fill(mi_col, mi_row, side_mi, side);
-            return Ok(TxSplit::NONE);
-        }
-        let ctx =
-            txsize::split_context(&self.txfm, mi_col, mi_row, block.log2_size, block.log2_size);
-        let mut split = TxSplit::NONE;
-        split.split = reader.boolean(&mut self.cdfs.txfm_split[ctx])?;
-        if !split.split {
-            self.txfm.fill(mi_col, mi_row, side_mi, side);
-            return Ok(split);
-        }
-        let half = block.log2_size - 1;
-        let half_mi = side_mi / 2;
-        if half == TX_4X4_LOG2 {
-            // An 8x8 block split into 4x4 transforms.
-            self.txfm.fill(mi_col, mi_row, side_mi, 1 << half);
-            return Ok(split);
-        }
-        for i in 0..4 {
-            let (col, row) = (mi_col + (i % 2) * half_mi, mi_row + (i / 2) * half_mi);
-            if TxSplit::flag_coded(1, half) {
-                let ctx = txsize::split_context(&self.txfm, col, row, block.log2_size, half);
-                split.quadrants[i] = reader.boolean(&mut self.cdfs.txfm_split[ctx])?;
-            }
-            if split.quadrants[i] {
-                let quarter_mi = half_mi / 2;
-                for j in 0..4 {
-                    let (c, r) = (col + (j % 2) * quarter_mi, row + (j / 2) * quarter_mi);
-                    self.txfm.fill(c, r, quarter_mi.max(1), 1 << (half - 1));
-                }
-            } else {
-                self.txfm.fill(col, row, half_mi, 1 << half);
-            }
-        }
-        Ok(split)
     }
     fn inter_mode(
         &mut self,
@@ -513,8 +411,10 @@ impl<'a> FrameDecoder<'a> {
         stack: &MvStack,
     ) -> Result<(Av1Mv, BlockMode), DecodeError> {
         if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()])? {
-            let index = self.drl_index(r, stack, 0)?;
-            return Ok((self.cdfs.mv.read(r, stack.vector(index))?, BlockMode::New));
+            if stack.count > 1 && r.boolean(&mut self.cdfs.drl[stack.drl_context(0)])? {
+                return Err(DecodeError::Unsupported("AV1 NEWMV predictor index"));
+            }
+            return Ok((self.cdfs.mv.read(r, stack.vector(0))?, BlockMode::New));
         }
         if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()])? {
             return Ok((Av1Mv::ZERO, BlockMode::Global));
@@ -522,27 +422,16 @@ impl<'a> FrameDecoder<'a> {
         if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()])? {
             return Ok((stack.vector(0), BlockMode::Nearest));
         }
-        let index = self.drl_index(r, stack, 1)?;
-        Ok((stack.vector(index), BlockMode::Near))
-    }
-    /// `RefMvIdx` from the `drl_mode` run starting at list position `first`
-    /// (0 for `NEWMV`, 1 for `NEARMV`; AV1 §5.11.23 `read_drl_mode`).
-    fn drl_index(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        stack: &MvStack,
-        first: usize,
-    ) -> Result<usize, DecodeError> {
-        let mut index = first;
-        for position in first..first + 2 {
-            if stack.count > position + 1 {
-                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(position)])? {
+        let mut index = 1;
+        for idx in 1..=2 {
+            if stack.count > idx + 1 {
+                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(idx)])? {
                     break;
                 }
-                index = position + 1;
+                index += 1;
             }
         }
-        Ok(index)
+        Ok((stack.vector(index), BlockMode::Near))
     }
     fn cfl_alpha(&mut self, r: &mut SymbolReader<'_>) -> Result<[i8; 2], DecodeError> {
         let joint = r.symbol(&mut self.cdfs.cfl_sign, 8)? + 1;
@@ -567,7 +456,6 @@ impl<'a> FrameDecoder<'a> {
         mode: IntraMode,
         alpha: Option<[i8; 2]>,
         skip: bool,
-        leaves: &[(usize, usize, u8)],
     ) -> Result<(), DecodeError> {
         let plane_index = plane as usize;
         let shift = usize::from(plane_index > 0);
@@ -608,41 +496,8 @@ impl<'a> FrameDecoder<'a> {
                 .ok_or(DecodeError::Malformed("AV1 intra rectangle"))?;
             edges.predict(mode, &mut dst);
         }
-        for &(dx, dy, tx_log2) in leaves {
-            let tx = TxSize::from_log2(tx_log2 - shift as u8)
-                .ok_or(DecodeError::Unsupported("AV1 transform size"))?;
-            let fills_block = tx_log2 == block.log2_size;
-            let (tx_x, tx_y) = (x + (dx >> shift), y + (dy >> shift));
-            self.transform_block(
-                reader,
-                plane,
-                info,
-                mode,
-                skip,
-                tx,
-                fills_block,
-                (tx_x, tx_y),
-            )?;
-        }
-        Ok(())
-    }
-    /// One transform block of `plane` at plane sample (`x`, `y`): its
-    /// coefficients (with the neighbour contexts) and inverse transform.
-    #[allow(clippy::too_many_arguments)]
-    fn transform_block(
-        &mut self,
-        reader: &mut SymbolReader<'_>,
-        plane: PlaneIndex,
-        info: &ModeInfo,
-        mode: IntraMode,
-        skip: bool,
-        tx: TxSize,
-        fills_block: bool,
-        (x, y): (usize, usize),
-    ) -> Result<(), DecodeError> {
-        let plane_index = plane as usize;
-        let shift = usize::from(plane_index > 0);
-        let side = tx.size();
+        let tx = TxSize::from_log2(block.log2_size - shift as u8)
+            .ok_or(DecodeError::Unsupported("AV1 transform size"))?;
         let units = side / 4;
         let x4 = x / 4;
         let y4 = (y / 4) % (16 >> shift);
@@ -658,7 +513,7 @@ impl<'a> FrameDecoder<'a> {
             };
             let ctx = TxbContext::derive(
                 pt,
-                fills_block,
+                true,
                 &self.above[plane_index][x4..x4 + units],
                 &self.left[plane_index][y4..y4 + units],
             );

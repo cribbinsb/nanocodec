@@ -93,10 +93,8 @@ def _cmd_remeasure(args) -> int:
 def _cmd_scoreboard(args) -> int:
     paths = load_paths()
     status = None if args.no_status else Path(args.status)
-    pending = dict(item.split("=", 1) for item in args.pending)
     out = scoreboard.run(paths, ResultsDb(paths.results_db), _harness_commit(), status,
-                         args.over_budget, args.rows.split(",") if args.rows else None,
-                         not args.no_measure, pending)
+                         args.over_budget, args.rows.split(",") if args.rows else None)
     print(f"written {out}" + ("" if status is None else f"; status section in {status}"))
     return 0
 
@@ -270,10 +268,6 @@ def _parser() -> argparse.ArgumentParser:
     board.add_argument("--status", default=str(Path(__file__).resolve().parents[2] / "docs" / "STATUS.md"),
                        help="status file whose scoreboard section is rewritten")
     board.add_argument("--no-status", action="store_true", help="only write the dated page")
-    board.add_argument("--no-measure", action="store_true",
-                       help="write the page from stored results only (no encodes, no callgrind)")
-    board.add_argument("--pending", action="append", default=[], metavar="ENCODER=NOTE",
-                       help="show NOTE instead of numbers for this row (e.g. a codec being rebuilt)")
     board.add_argument("--rows", help="measure only these rows (encoder names, e.g. "
                                       "nanocodec-av1); the page still shows every row")
     board.add_argument("--over-budget", action="store_true",

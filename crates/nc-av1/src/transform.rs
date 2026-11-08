@@ -212,6 +212,28 @@ mod tests {
     use super::*;
     use nc_common::Plane;
 
+    /// The backend's zero-residual limits assume coefficients are 8 times
+    /// orthonormal once `dqDenom` is applied: a constant residual `r` has
+    /// orthonormal DC `r · n`.
+    #[test]
+    fn forward_dct_is_eight_times_orthonormal_after_dq_denominator() {
+        let dsp = Dsp::new();
+        for log2 in 2..=6 {
+            let tx = TxSize::from_log2(log2).unwrap();
+            let n = tx.size();
+            let r = 5_i16;
+            let residual = vec![r; n * n];
+            let mut out = vec![0; tx.coded_size() * tx.coded_size()];
+            forward_dct(&dsp, tx, &residual, n, &mut out);
+            let scaled = out[0] << tx.dequant_shift();
+            let expected = 8 * i32::from(r) * n as i32;
+            assert!(
+                (scaled - expected).abs() <= expected / 64,
+                "{n}: {scaled} vs {expected}"
+            );
+        }
+    }
+
     #[test]
     fn coefficient_gain_uses_spatial_scale_and_keeps_uncoded_energy() {
         let dsp = Dsp::new();

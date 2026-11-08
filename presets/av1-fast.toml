@@ -50,6 +50,9 @@
 # and fast-adaptive-val12/report-final.json. Historical candidates stay0/0.
 av1.pre_tx_luma_dominant = 1
 av1.pre_tx_skip = 1
+# SVT's fixed coded-cost guess in the RD signal (Default uses the
+# zero-residual test since 2026-11-08; not screened on Fast).
+av1.pre_tx_skip_model = 0
 av1.pre_tx_skip_energy = 30
 av1.pre_tx_skip_rd = 100
 av1.pre_tx_skip_score = 70

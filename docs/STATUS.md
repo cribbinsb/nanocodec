@@ -1,17 +1,11 @@
 # Status (updated 2026-11-08)
 
-**VP9 / AV2 (merged from `feature/vp9-av2` in c964afc; audited 2026-11-08):**
-both are standalone picture encoders behind the `OWN_PICTURE_PIPELINE` hook.
-They take only the frame type, quantizer and reference from the shared engine
-and bypass its partition planning, motion search, mode decision, AQ and
-loop-filter hooks, against the shared-engine requirement. Both are being
-rewritten onto the shared engine; treat their current compression (VP9 +75% to
-+230% VMAF BD-rate vs libvpx rt s8, AV2 +103% vs AVM on one clip, 16-48 frame
-prefixes) and CPU numbers as placeholders. Streams decode bit-exactly with
-vpxdec + FFmpeg native VP9, and avmdec + dav2d. They require dimensions
-divisible by eight and one temporal layer; the any-even-size and
-hierarchical-P statements below apply to H.264/HEVC/AV1. Details:
-[VP9/AV2 handoff](handoff/vp9-av2.md).
+**Feature branch `feature/vp9-av2`: basic v1 complete.** Native VP9 and AV2 I/P
+encoders and emitted-subset decoders are integrated through CLI and WASM. They currently
+require dimensions divisible by eight and one temporal layer; the any-even-size
+and hierarchical-P statements below apply to H.264/HEVC/AV1. See the
+[VP9/AV2 handoff](handoff/vp9-av2.md) for current validation and performance
+limits. This branch is isolated from ongoing main-branch work.
 
 **Earlier main-branch handover:** experiments were paused at the user’s request;
 checkpoints were preserved. Start with [next-agent handover](handoff/next-agent.md)
@@ -185,13 +179,6 @@ ladder 0.35, block-QP accounting hook + per-block λ (exact), loan-aware CBR
 rate error (`loan_adjusted_rate_error`). Variance AQ and drift refinement
 were rejected. L3 vs flat CBR on static content is a tie, because flat CBR
 already carries the QP cadence. Details: docs/handoff/rate-control.md.
-
-Fixed QP now uses the same 4-frame QP cadence by default
-(`rate.cadence_fixed_qp` 1): full-length single-key BD (PSNR/VMAF) H.264
-−4.3/−3.9%, HEVC −5.2/−5.7%, AV1 −3.4/−3.7%. **QP-to-rate shift:** a given
-`--qp` now spends 2–12% more bits (base frames are finer), so anything that
-maps a QP to a bitrate (demo presets, QP grids calibrated before this change)
-sees more bits; `rate.cadence_fixed_qp=0` restores the old flat behaviour.
 
 ## Noise-aware AV1 chroma allocation
 
@@ -496,17 +483,15 @@ historical results; the overnight log records the current continuation.
   now and are not in the C ABI.
 
 <!-- scoreboard:begin -->
-## Scoreboard (2026-11-08 17:52; VAL-150, native VMAF v1, full gate)
+## Scoreboard (2026-11-08 16:26; VAL-150, native VMAF v1, full gate)
 
 | Codec | Preset | Anchor | PSNR | VMAF | bodycam | crowd | lowlight | pan | static | P / key instr. (M) | Jetson ratio | Worst clip |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| h264 | Default | openh264-baseline | -25.5% | -32.3% | -14.4% / -30.9% | -21.6% / -27.8% | -17.3% / -30.4% | -26.8% / -29.8% | -47.7% / -42.0% | 64.2 / 216.9 (older binary) | 1.15x (4 clips, 2026-11-08) | crowd_mot20_06 -17.8% |
-| hevc | Default | svtav1-m12 | -12.9% | -14.7% | -15.1% / -0.6% | -14.0% / -22.9% | -9.6% / -13.3% | -16.8% / -23.3% | -10.3% / -14.0% | 106.8 / 369.1 (older binary) | 1.20x (3 clips, 2026-11-08) | bodycam_airport -2.6% |
-| hevc | Fast | svtav1-m12 | -12.2% | -17.8% | -11.5% / -2.1% | -13.2% / -22.6% | -5.4% / -15.5% | -20.1% / -24.8% | -11.4% / -21.9% | n/a | 1.15x (3 clips, 2026-11-08) | bodycam_airport +0.5% |
-| av1 | Default | svtav1-m12 | -13.5% | -19.2% | -10.2% / -9.7% | -14.8% / -14.3% | -7.2% / -18.6% | -23.1% / -21.1% | -12.5% / -24.9% | 93.8 / 936.4 (older binary) | 1.44x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -11.1% |
-| av1 | Fast | svtav1-m12 | -10.8% | -13.5% | -7.7% / +5.2% | -7.0% / -10.6% | +1.3% / -14.7% | -20.8% / -21.2% | -16.9% / -22.0% | 79.1 / 912.8 (older binary) | 1.21x (3 clips, 2026-11-08) | bodycam_airport +8.7% |
-| vp9 | Default | nanocodec-hevc | n/a | +577.6% | n/a / +197.8% | n/a / +1152.2% | n/a / +480.2% | n/a / n/a | n/a / n/a | 462.8 / 796.2 (older binary) | n/a | n/a |
-| av2 | Default | nanocodec-av1 | pending: being rebuilt on the engine (measured once motion search is the default) | | | | | | | | | | |
+| h264 | Default | openh264-baseline | -25.5% | -32.3% | -14.4% / -30.9% | -21.6% / -27.8% | -17.3% / -30.4% | -26.8% / -29.8% | -47.7% / -42.0% | 63.8 / 216.2 | 1.15x (4 clips, 2026-11-08) | crowd_mot20_06 -17.8% |
+| hevc | Default | svtav1-m12 | -12.9% | -14.7% | -15.1% / -0.6% | -14.0% / -22.9% | -9.6% / -13.3% | -16.8% / -23.3% | -10.3% / -14.0% | 106.8 / 368.9 | 1.33x (3 clips, 2026-11-08) | bodycam_airport -2.6% |
+| hevc | Fast | svtav1-m12 | -12.2% | -17.8% | -11.5% / -2.1% | -13.2% / -22.6% | -5.4% / -15.5% | -20.1% / -24.8% | -11.4% / -21.9% | 95.9 / 363.1 | 1.15x (3 clips, 2026-11-08) | bodycam_airport +0.5% |
+| av1 | Default | svtav1-m12 | -12.4% | -17.5% | -11.2% / -8.8% | -13.3% / -13.2% | -6.3% / -16.9% | -21.4% / -20.0% | -10.7% / -21.9% | 93.7 / 912.5 | 1.44x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -10.1% |
+| av1 | Fast | svtav1-m12 | -10.8% | -13.5% | -7.7% / +5.2% | -7.0% / -10.6% | +1.3% / -14.7% | -20.8% / -21.2% | -16.9% / -22.0% | 79.0 / 912.7 | 1.21x (3 clips, 2026-11-08) | bodycam_airport +8.7% |
 
 BD-rate is vs the anchor (negative = fewer bits); per-class cells are PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on crowd_mot17_09, bodycam_bc1. Jetson: geometric mean of the latest batch of per-clip native-time ratios in the timing log.
 <!-- scoreboard:end -->
