@@ -246,6 +246,11 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
   VAL-150 staged (`python3 -m nceval.screen --clips val ...`: 150 frames, outer 3 QPs, full
   gate) plus one long-GOP clip; revert at once if either fails. Full-length VAL sweeps are
   milestone-only.
+- Staged decision rule (`nceval.screen` stages):
+  - proxy-6 gives J <= -1: land at proxy-6; full TRAIN, run as two halves, is the confirmation;
+  - -1 < J < 0: run full TRAIN as two halves of 15 minutes or less each and decide on those
+    (`nceval.screen` splits an over-budget full-TRAIN stage into class-balanced halves itself);
+  - J > 0: reject at proxy-6.
 - Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
   --rtc; no content class worse than about +3% on either metric.
 - Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick

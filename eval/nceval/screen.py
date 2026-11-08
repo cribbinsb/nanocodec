@@ -62,7 +62,7 @@ from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
 from .fingerprint import measurement_fingerprint
-from .budget import check as check_budget, point_cpu_seconds
+from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
 from .gatepolicy import GatePolicy, file_sha256
 from .sweep import payload_bytes
 
@@ -369,6 +369,36 @@ def worst_case_cpu(clips: list[tune.ClipRef], plan, runner: "Screen",
     return cpu  # nested stages share points, so this over-counts slightly
 
 
+def halves(clips: list[tune.ClipRef]) -> tuple[list[tune.ClipRef], list[tune.ClipRef]]:
+    """Two class-balanced halves (alternating within each class)."""
+    ordered = sorted(clips, key=lambda c: (c.content_class, c.name))
+    return ordered[0::2], ordered[1::2]
+
+
+def run_stage(runner: "Screen", stage: Stage, chosen: list[tune.ClipRef], staged: bool,
+              fixed: tuple[int, ...] | None, over_budget: bool) -> dict:
+    """Price the stage, then run it; a whole-set stage over budget runs as two halves.
+
+    Each stage is priced before it runs, so a clear early stage never pays for
+    the later ones (cached points make the price an upper bound). A full-set
+    stage that does not fit runs as two class-balanced halves, each priced and
+    run on its own (PROCEDURES: halves of 15 minutes or less), instead of
+    being refused.
+    """
+    qps = stage.qp_indices if staged else None
+    cuts = "--clips with fewer clips, --frames 60, --qps with fewer QPs, or staged mode"
+    cost = worst_case_cpu(chosen, (stage,), runner, fixed)
+    if stage.clips is None and len(chosen) > 1 and estimate_minutes(cost) > MAX_MINUTES:
+        rows = {}
+        for index, half in enumerate(halves(chosen), 1):
+            check_budget(f"screen stage {stage.name} half {index} ({len(half)} clips)",
+                         worst_case_cpu(half, (stage,), runner, fixed), cuts, over_budget)
+            rows.update(runner.run(half, qps, stage.frames))
+        return rows
+    check_budget(f"screen stage {stage.name} ({len(chosen)} clips)", cost, cuts, over_budget)
+    return runner.run(chosen, qps, stage.frames)
+
+
 def screen(args: argparse.Namespace) -> dict:
     codec = Codec(args.codec)
     test = Side(Path(args.binary).resolve(), parse_params(args.param))
@@ -388,13 +418,7 @@ def screen(args: argparse.Namespace) -> dict:
     stages = []
     for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
         chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
-        # Each stage is priced before it runs: a clear early stage never pays
-        # for the later ones (cached points make this an upper bound).
-        check_budget(f"screen stage {stage.name} ({len(chosen)} clips)",
-                     worst_case_cpu(chosen, (stage,), runner, fixed),
-                     "--clips with fewer clips, --frames 60, --qps with fewer QPs, "
-                     "or staged mode", args.over_budget)
-        rows = runner.run(chosen, stage.qp_indices if plan else None, stage.frames)
+        rows = run_stage(runner, stage, chosen, plan is not None, fixed, args.over_budget)
         summary = summarise(rows)
         decision = decide({m: summary[m]["mean"] for m in METRICS}, stage.sigma)
         stages.append({"stage": stage.name, "sigma": stage.sigma, "frames": stage.frames,

@@ -172,3 +172,20 @@ def test_all_stages_runs_past_a_clear_decision_and_records_history(world):
     assert [s["stage"] for s in result["stages"]] == ["proxy-4", "proxy-6", "train"]
     entry = json.loads(screen.history_path().read_text().splitlines()[-1])
     assert set(entry["stages"]) == {"proxy-4", "proxy-6", "train"}
+
+
+def test_over_budget_full_stage_runs_as_two_balanced_halves(world):
+    from nceval import budget
+    calls = []
+    real = screen.check_budget
+    def priced(label, cpu, cuts, force):
+        calls.append(label)
+        return real(label, cpu, cuts, force)
+    with patch.object(screen, "estimate_minutes", side_effect=lambda cpu: 40.0), \
+         patch.object(screen, "check_budget", side_effect=priced), \
+         patch.object(budget, "available_slots", return_value=1000.0):
+        result, _ = run(world[0], 0.995)
+    assert any("train half 1" in c for c in calls) and any("train half 2" in c for c in calls)
+    assert len(result["stages"][-1]["per_clip"]) == 15
+    first, second = screen.halves(tune.proxy_clips())
+    assert {len(first), len(second)} == {7, 8}
