@@ -115,7 +115,7 @@ struct Settings {
 impl Settings {
     fn new(config: RateControlConfig, codec: Codec) -> Result<Self, RateControlError> {
         let (lo, hi, step) = match codec {
-            Codec::Av1 => (1, 255, 20),
+            Codec::Av1 | Codec::Vp9 => (1, 255, 20),
             _ => (0, 51, 4),
         };
         let min = config.min_quantizer.unwrap_or(lo);
@@ -477,11 +477,13 @@ impl RateController {
     fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
         let exponent = self.settings.config.rate_exponent;
         let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
-        let bpp = self
-            .settings
-            .config
-            .initial_bits_per_pixel
-            .unwrap_or(if self.codec == Codec::Av1 { 0.03 } else { 0.08 });
+        let bpp = self.settings.config.initial_bits_per_pixel.unwrap_or(
+            if matches!(self.codec, Codec::Av1 | Codec::Vp9) {
+                0.03
+            } else {
+                0.08
+            },
+        );
         let reference_bits = self.pixels
             * bpp
             * activity

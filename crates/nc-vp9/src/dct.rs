@@ -19,7 +19,7 @@ fn wrap(value: i32) -> i32 {
     i32::from(value as i16)
 }
 
-fn forward_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
+pub(crate) fn forward_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
     let (sum0, sum1, diff0, diff1) = (a + d, b + c, b - c, a - d);
     [
         round((sum0 + sum1) * COS16),
@@ -29,7 +29,7 @@ fn forward_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
     ]
 }
 
-fn inverse_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
+pub(crate) fn inverse_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
     let even0 = wrap(round((a + c) * COS16));
     let even1 = wrap(round((a - c) * COS16));
     let odd0 = wrap(round(b * COS24 - d * COS8));

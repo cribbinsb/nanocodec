@@ -1,7 +1,9 @@
 # Initial VP9 and AV2 support: implementation plan
 
 8 November 2026. Repository baseline: `40c910c`.
-Status: **planned; no new codec implementation or benchmark result claimed**.
+Status: **implementation underway**; see [v1 scope](vp9-av2-v1.md) and
+[current implementation evidence](../handoff/vp9-av2.md). No benchmark result
+is implied by a completed syntax or conformance milestone.
 Companion: [codec expansion assessment](codec-expansion-vp9-vvc-av2.md).
 
 ## Intended result and order

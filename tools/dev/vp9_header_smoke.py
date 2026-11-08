@@ -2,10 +2,12 @@
 """Check native VP9 header re-emission against libvpx and FFmpeg-native decoding.
 
 Build `cargo build -p nc-vp9 --example rewrite_keyframe` first and supply its
-path with --rewriter. No results are added to the quality DB. Raw source is an anonymous memory file; decodes are hashed pipes.
+path with --rewriter. No results are added to the quality DB. Raw source is a pipe; decodes are hashed pipes.
 Only compressed scratch is written, and it is deleted on exit. This is correctness, not a speed benchmark.
 """
 from pathlib import Path
+from contextlib import contextmanager
+import threading
 import argparse
 import os
 import struct
@@ -18,10 +20,28 @@ from nceval.clips import Clip
 from nceval.codecs import Codec
 from nceval.config import load_paths
 from nceval.conformance import gate_stream
-from nceval.slots import cpu_slots
+from nceval.slots import cpu_slots, low_priority
 from nceval.encoders.anchors import LibvpxRealtime
 from nceval.encoders.base import CodingStructure, EncodeJob
 from nceval.yuv import YuvFormat
+
+
+@contextmanager
+def source_pipe(data):
+    read_fd, write_fd = os.pipe()
+    def feed():
+        try:
+            with os.fdopen(write_fd, "wb") as output:
+                output.write(data)
+        except BrokenPipeError:
+            pass  # encode failure is reported from the child status
+    feeder = threading.Thread(target=feed, daemon=True)
+    feeder.start()
+    try:
+        with os.fdopen(read_fd, "rb") as source:
+            yield source
+    finally:
+        feeder.join()
 
 
 def run(rewriter: Path, width: int, height: int, quantizer: int):
@@ -34,19 +54,17 @@ def run(rewriter: Path, width: int, height: int, quantizer: int):
             source.extend(bytes([100 + frame]) * (width * height // 4))
             source.extend(bytes([155 - frame]) * (width * height // 4))
         paths = load_paths()
-        with os.fdopen(os.memfd_create("nc-vp9-source"), "w+b") as raw:
-            raw.write(source)
-            raw.seek(0)
+        with source_pipe(source) as raw:
             clip = Clip("synthetic", Path(f"/dev/fd/{raw.fileno()}"), width, height, 30, 5,
                         0, "synthetic", "train")
             job = EncodeJob(clip, quantizer, CodingStructure(3), 5, root / "original.ivf")
             with cpu_slots(1):
-                proc = subprocess.run(LibvpxRealtime(8).command(job, paths),
+                proc = subprocess.run(low_priority(LibvpxRealtime(8).command(job, paths)),
                                       capture_output=True, text=True, pass_fds=(raw.fileno(),))
             if proc.returncode:
                 raise RuntimeError(proc.stderr)
         fmt = YuvFormat(width, height)
-        original = gate_stream(job.bitstream, Codec.VP9, fmt, 5, paths)
+        original = gate_stream(job.bitstream, Codec.VP9, fmt, 5, paths, serial=True)
         if not original.passed:
             raise RuntimeError(original.reason)
         data = job.bitstream.read_bytes()
@@ -59,7 +77,7 @@ def run(rewriter: Path, width: int, height: int, quantizer: int):
             if not packet[0] & 4:  # Profile 0, no show-existing: keyframe bit
                 (root / "in.vp9").write_bytes(packet)
                 with cpu_slots(1):
-                    proc = subprocess.run([str(rewriter), str(root / "in.vp9"), str(root / "out.vp9")],
+                    proc = subprocess.run(low_priority([str(rewriter), str(root / "in.vp9"), str(root / "out.vp9")]),
                                           capture_output=True, text=True)
                 if proc.returncode:
                     raise RuntimeError(proc.stderr)
@@ -72,7 +90,7 @@ def run(rewriter: Path, width: int, height: int, quantizer: int):
         output = root / "rewritten.ivf"
         output.write_bytes(rewritten)
         gate = gate_stream(output, Codec.VP9, fmt, 5, paths,
-                           expected_md5s=original.frame_md5s)
+                           expected_md5s=original.frame_md5s, serial=True)
         if not gate.passed:
             raise RuntimeError(gate.reason)
         print(f"PASS {width}x{height} q={quantizer}: {count} native headers, five frames exact")

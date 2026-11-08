@@ -6,7 +6,8 @@
 use nc_common::decode::{DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
-use crate::tables::{BANDS, CATEGORY6, COEFFICIENTS, NEIGHBORS, PARETO, SCAN};
+use crate::tables;
+use crate::tables::{BANDS, CATEGORY6, COEFFICIENTS, INTER_COEFFICIENTS, NEIGHBORS, PARETO, SCAN};
 
 // Leaves represent 2, 3, 4, and categories 1..6, respectively.
 const TAIL_TREE: [[i8; 2]; 8] = [
@@ -54,11 +55,11 @@ fn energy(magnitude: i32) -> u8 {
     }
 }
 
-fn context(cache: &[u8; 16], index: usize, initial: usize) -> usize {
+fn context(cache: &[u8; 16], index: usize, initial: usize, neighbors: &[usize; 34]) -> usize {
     if index == 0 {
         initial
     } else {
-        usize::from((1 + cache[NEIGHBORS[2 * index]] + cache[NEIGHBORS[2 * index + 1]]) >> 1)
+        usize::from((1 + cache[neighbors[2 * index]] + cache[neighbors[2 * index + 1]]) >> 1)
     }
 }
 
@@ -103,6 +104,14 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
     Ok(BASE[token] + offset)
 }
 
+fn scan_order(kind: usize) -> (&'static [usize; 16], &'static [usize; 34]) {
+    match kind {
+        1 => (&tables::ROW_SCAN, &tables::ROW_NEIGHBORS),
+        2 => (&tables::COL_SCAN, &tables::COL_NEIGHBORS),
+        _ => (&SCAN, &NEIGHBORS),
+    }
+}
+
 /// Write quantized raster-order coefficients; return whether any are nonzero.
 /// The caller supplies plane type (0 Y, 1 UV) and neighboring nonzero count (0..2).
 pub(crate) fn encode(
@@ -110,18 +119,26 @@ pub(crate) fn encode(
     coefficients: &[i32; 16],
     plane: usize,
     initial: usize,
+    inter: bool,
+    scan_type: usize,
 ) -> Result<bool> {
     if coefficients.iter().any(|&c| !(-16450..=16450).contains(&c)) {
         return Err(DecodeError::Malformed("VP9 coefficient exceeds category 6"));
     }
-    let eob = SCAN
+    let (scan, neighbors) = scan_order(scan_type);
+    let eob = scan
         .iter()
         .rposition(|&i| coefficients[i] != 0)
         .map_or(0, |i| i + 1);
     let mut cache = [0; 16];
     let mut needs_eob = true;
-    for (c, &position) in SCAN.iter().enumerate() {
-        let probs = COEFFICIENTS[plane][BANDS[c]][context(&cache, c, initial)];
+    for (c, &position) in scan.iter().enumerate() {
+        let model = if inter {
+            &INTER_COEFFICIENTS
+        } else {
+            &COEFFICIENTS
+        };
+        let probs = model[plane][BANDS[c]][context(&cache, c, initial, neighbors)];
         if needs_eob {
             writer.write(c < eob, probs[0]);
             if c == eob {
@@ -149,13 +166,21 @@ pub(crate) fn decode(
     reader: &mut BoolReader<'_>,
     plane: usize,
     initial: usize,
+    inter: bool,
+    scan_type: usize,
 ) -> Result<([i32; 16], bool)> {
+    let (scan, neighbors) = scan_order(scan_type);
     let mut coefficients = [0; 16];
     let mut cache = [0; 16];
     let mut needs_eob = true;
     let mut coded = false;
-    for (c, &position) in SCAN.iter().enumerate() {
-        let probs = COEFFICIENTS[plane][BANDS[c]][context(&cache, c, initial)];
+    for (c, &position) in scan.iter().enumerate() {
+        let model = if inter {
+            &INTER_COEFFICIENTS
+        } else {
+            &COEFFICIENTS
+        };
+        let probs = model[plane][BANDS[c]][context(&cache, c, initial, neighbors)];
         if needs_eob && !reader.read(probs[0])? {
             break;
         }
@@ -196,10 +221,11 @@ mod tests {
                             coefficients[0] = -magnitude;
                         }
                         let mut writer = BoolWriter::new();
-                        let nonzero = encode(&mut writer, &coefficients, plane, initial).unwrap();
+                        let nonzero =
+                            encode(&mut writer, &coefficients, plane, initial, false, 0).unwrap();
                         let packet = writer.finish();
                         let mut reader = BoolReader::new(&packet).unwrap();
-                        let decoded = decode(&mut reader, plane, initial).unwrap();
+                        let decoded = decode(&mut reader, plane, initial, false, 0).unwrap();
                         assert_eq!(decoded, (coefficients, nonzero));
                     }
                 }

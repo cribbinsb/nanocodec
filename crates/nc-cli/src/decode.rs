@@ -29,6 +29,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
             "--codec" if codec.is_none() => {
                 codec = Some(match value.as_str() {
                     "av1" => Codec::Av1,
+                    "vp9" => Codec::Vp9,
                     "h264" => Codec::H264,
                     "hevc" => Codec::Hevc,
                     _ => return Err(format!("unsupported decode codec '{value}'")),
@@ -68,6 +69,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 
 enum Decoder {
     Av1(Box<nc_av1::Decoder>),
+    Vp9(Box<nc_vp9::stream::Decoder>),
     H264(Box<nc_h264::Decoder>),
     Hevc(Box<nc_hevc::Decoder>),
 }
@@ -75,6 +77,7 @@ impl Decoder {
     fn new(codec: Codec) -> Self {
         match codec {
             Codec::Av1 => Self::Av1(Box::default()),
+            Codec::Vp9 => Self::Vp9(Box::default()),
             Codec::H264 => Self::H264(Box::default()),
             Codec::Hevc => Self::Hevc(Box::default()),
         }
@@ -82,6 +85,7 @@ impl Decoder {
     fn decode(&mut self, packet: &[u8]) -> Result<Picture, String> {
         let result = match self {
             Self::Av1(decoder) => decoder.decode(packet),
+            Self::Vp9(decoder) => decoder.decode(packet),
             Self::H264(decoder) => decoder.decode(packet),
             Self::Hevc(decoder) => decoder.decode(packet),
         };
@@ -96,7 +100,15 @@ fn decode_stream<R: BufRead, W: Write>(
 ) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
     let count = match codec {
-        Codec::Av1 => read_ivf(input, |header, frame| {
+        Codec::Av1 | Codec::Vp9 => read_ivf(input, |header, frame| {
+            let expected = if codec == Codec::Vp9 {
+                b"VP90"
+            } else {
+                b"AV01"
+            };
+            if &header.bytes[8..12] != expected {
+                return Err("IVF codec identifier disagrees with --codec".into());
+            }
             let picture = decoder.decode(frame.packet)?;
             if picture.width() != header.width || picture.height() != header.height {
                 return Err("IVF frame dimensions disagree with container".into());
@@ -184,5 +196,30 @@ mod tests {
                 assert!(decode_stream(codec, &mut Cursor::new(input), &mut Vec::new()).is_err());
             }
         }
+    }
+    #[test]
+    fn native_vp9_ivf_dispatch_roundtrip_and_fourcc_mismatch() {
+        let picture = Picture::new(16, 16, 0).unwrap();
+        let mut encoder = nc_vp9::stream::Encoder::new();
+        let mut ivf =
+            crate::framing::IvfWriter::new(Vec::new(), Codec::Vp9, 16, 16, 30, 1, 3).unwrap();
+        let mut expected = Vec::new();
+        for index in 0..3 {
+            let frame = encoder.encode(&picture, 0, false).unwrap();
+            ivf.write_frame(&frame.packet, index).unwrap();
+            yuv::write_frame(&mut expected, &frame.reconstruction).unwrap();
+        }
+        let stream = ivf.finish().unwrap();
+        let mut output = Vec::new();
+        assert_eq!(
+            decode_stream(Codec::Vp9, &mut Cursor::new(&stream), &mut output).unwrap(),
+            3
+        );
+        assert_eq!(output, expected);
+        assert!(
+            decode_stream(Codec::Av1, &mut Cursor::new(&stream), &mut Vec::new())
+                .unwrap_err()
+                .contains("identifier")
+        );
     }
 }

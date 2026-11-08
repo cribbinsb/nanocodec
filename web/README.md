@@ -23,7 +23,7 @@ are needed: each worker has its own ordinary WASM memory.
 
 - **Test scene / Webcam / Video file:** the file must be playable by the browser.
   The input is fitted into the selected resolution with letterboxing.
-- **Two versions:** choose H.264, HEVC or AV1 independently. Both workers get
+- **Two versions:** choose H.264, HEVC, AV1 or experimental VP9 independently. Both workers get
   byte-identical RGBA source frames. Their displays advance together only after
   both decoders finish; there is never an unbounded frame queue.
 - **Target bitrate (default):** both versions start at 500 kbps, with a 1000 kbps
@@ -43,10 +43,11 @@ are needed: each worker has its own ordinary WASM memory.
 - **Request keyframes:** refreshes both versions on their next input frame while
   retaining rate-control history.
 - **Fixed quantizer:** native fixed QP (0–51 for H.264/HEVC,1–255 AV1
-  qindex). Lower values usually preserve more detail at a larger bitrate.
+  qindex; 0–255 VP9 qindex, where 0 is lossless). Lower values usually preserve more detail at a larger bitrate.
   QP numbers are not comparable between codecs. Lower QP generally means more data.
 - **Fast:** uses the checked-in `candidates/h264-joint-fast`, `hevc-fast`, or
-  `av1-fast` preset. These are explicit speed/quality tradeoffs.
+  `av1-fast` preset. These are explicit speed/quality tradeoffs. VP9 currently
+  has one scalar preset, so its preset control is disabled.
 - **Other live changes:** codec, quantizer, preset, GOP, resolution and fps changes
   restart both pipelines on a keyframe and
   clears statistics/download buffers. Video files continue from their current
@@ -55,7 +56,7 @@ are needed: each worker has its own ordinary WASM memory.
   in both views. Release returns to independently decoded pixels.
 - **Stop:** ends both workers and releases camera tracks. Switching away from
   the tab also stops capture; press Start to resume.
-- **Download:** AV1 is IVF with captured media timestamps; H.264/HEVC are Annex-B
+- **Download:** AV1 and VP9 are IVF with captured media timestamps; H.264/HEVC are Annex-B
   elementary streams. Each view retains at most16MiB of complete packets from
   the beginning of the current run. When full, playback continues and the saved
   prefix remains downloadable. Elementary streams do not carry the capture
@@ -100,3 +101,15 @@ the test scene, simulated webcam, local video, all codec quantizer endpoints,
 fast presets, downloads and mobile layout. Browser-produced default/fast
 packets for all three codecs were decoded by both independent standard decoders
 and compared byte-for-byte with browser-WASM decoded I420 output.
+
+## Experimental VP9
+
+VP9 uses native Rust picture coding and subset decoding, with the shared GOP and
+rate controller. Its initial fixed 8×8 pipeline owns motion search, so shared
+analysis is bypassed; rate control starts from its bootstrap model and learns
+from packet feedback. Quality/speed and bitrate calibration are not yet release
+claims. The browser supports the same 30-second GOP and live bitrate controls.
+
+After building WASM, `node web/tests/vp9-wasm-smoke.mjs` checks actual WASM encode,
+inter decoding, lossless pixels, keyframe requests and rate-mode changes. Ordinary
+container tests remain `node --test web/tests/*.test.js`.

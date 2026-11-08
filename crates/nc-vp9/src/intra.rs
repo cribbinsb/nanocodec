@@ -9,7 +9,7 @@ use nc_common::{Picture, PlaneIndex};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
 use crate::header::{KeyframeHeader, parse_keyframe, write_keyframe};
-use crate::{coeff, dct, lossless, tables};
+use crate::{coeff, dct, hybrid, lossless, motion, prediction, search, tables};
 
 /// A native coded frame and the exact encoder reconstruction.
 #[derive(Debug)]
@@ -20,7 +20,7 @@ pub struct EncodedFrame {
     pub reconstruction: Picture,
 }
 
-fn dimensions(width: usize, height: usize) -> Result<()> {
+pub(crate) fn dimensions(width: usize, height: usize) -> Result<()> {
     if width == 0
         || height == 0
         || width > 4096
@@ -68,7 +68,7 @@ pub fn encode_keyframe(source: &Picture, qindex: u8) -> Result<EncodedFrame> {
         refresh_context: false,
         parallel_decoding: true,
         context_index: 0,
-        filter_level: 0,
+        filter_level: qindex / 8,
         sharpness: 0,
         filter_deltas_enabled: false,
         filter_deltas: [1, 0, -1, -1, 0, 0],
@@ -83,6 +83,7 @@ pub fn encode_keyframe(source: &Picture, qindex: u8) -> Result<EncodedFrame> {
         qindex,
     )?;
     tile.process()?;
+    crate::filter::apply(&mut tile.reconstruction, header.filter_level, 0, &[])?;
     let Syntax::Write(writer) = tile.syntax else {
         unreachable!()
     };
@@ -112,9 +113,12 @@ pub fn decode_keyframe(packet: &[u8]) -> Result<Picture> {
     let frame = parse_keyframe(packet)?;
     let h = frame.header;
     dimensions(h.width as usize, h.height as usize)?;
-    if h.quantizer_deltas != [0; 3] || h.filter_level != 0 {
+    if h.quantizer_deltas != [0; 3]
+        || h.filter_deltas_enabled
+        || (h.quantizer == 0 && h.filter_level != 0)
+    {
         return Err(DecodeError::Unsupported(
-            "VP9 decoder currently requires unfiltered frames without quantizer deltas",
+            "VP9 decoder requires no quantizer/filter deltas and no lossless filtering",
         ));
     }
     let mut compressed = BoolReader::new(frame.compressed_header)?;
@@ -141,16 +145,42 @@ pub fn decode_keyframe(packet: &[u8]) -> Result<Picture> {
         h.quantizer,
     )?;
     tile.process()?;
+    crate::filter::apply(&mut tile.reconstruction, h.filter_level, h.sharpness, &[])?;
     Ok(tile.reconstruction)
 }
 
 /// Shared structural traversal; decoding checks rather than assumes the subset.
-enum Syntax<'a> {
+pub(crate) enum Syntax<'a> {
     Write(BoolWriter),
     Read(BoolReader<'a>),
 }
 
 impl Syntax<'_> {
+    fn bit(&mut self, value: bool, probability: u8) -> Result<bool> {
+        match self {
+            Self::Write(writer) => {
+                writer.write(value, probability);
+                Ok(value)
+            }
+            Self::Read(reader) => reader.read(probability),
+        }
+    }
+
+    fn intra_mode(&mut self, selected: usize, probs: &[u8; 9]) -> Result<usize> {
+        if !self.bit(selected != 0, probs[0])? {
+            return Ok(0);
+        }
+        if !self.bit(selected != 9, probs[1])? {
+            return Ok(9);
+        }
+        if !self.bit(selected != 1, probs[2])? {
+            return Ok(1);
+        }
+        self.fixed(false, probs[3])?;
+        self.fixed(false, probs[4])?;
+        Ok(2)
+    }
+
     fn fixed(&mut self, expected: bool, probability: u8) -> Result<()> {
         match self {
             Self::Write(writer) => writer.write(expected, probability),
@@ -166,11 +196,20 @@ impl Syntax<'_> {
     }
 }
 
-struct Tile<'a> {
-    syntax: Syntax<'a>,
+pub(crate) struct Tile<'a> {
+    pub(crate) syntax: Syntax<'a>,
     source: Option<&'a Picture>,
-    reconstruction: Picture,
+    reference: Option<&'a Picture>,
+    pub(crate) reconstruction: Picture,
     qindex: u8,
+    vectors: Vec<(i32, i32)>,
+    new_motion: Vec<bool>,
+    intra_modes: Vec<usize>,
+    current_modes: [usize; 2],
+    pub(crate) skipped: Vec<bool>,
+    block_nonzero: bool,
+    current_skip: bool,
+    current_motion: (i32, i32),
     partition_above: Vec<u8>,
     partition_left: Vec<u8>,
     nonzero_above: [Vec<bool>; 3],
@@ -178,7 +217,7 @@ struct Tile<'a> {
 }
 
 impl<'a> Tile<'a> {
-    fn new(
+    pub(crate) fn new(
         width: usize,
         height: usize,
         syntax: Syntax<'a>,
@@ -188,7 +227,16 @@ impl<'a> Tile<'a> {
         Ok(Self {
             syntax,
             source,
+            reference: None,
             qindex,
+            vectors: vec![(0, 0); width / 8 * (height / 8)],
+            new_motion: vec![false; width / 8 * (height / 8)],
+            intra_modes: vec![0; width / 8 * (height / 8)],
+            current_modes: [0; 2],
+            skipped: vec![false; width / 8 * (height / 8)],
+            block_nonzero: false,
+            current_skip: false,
+            current_motion: (0, 0),
             reconstruction: Picture::new(width, height, 0)?,
             partition_above: vec![0; width / 8],
             partition_left: vec![0; height / 8],
@@ -197,7 +245,11 @@ impl<'a> Tile<'a> {
         })
     }
 
-    fn process(&mut self) -> Result<()> {
+    pub(crate) fn set_reference(&mut self, reference: &'a Picture) {
+        self.reference = Some(reference);
+    }
+
+    pub(crate) fn process(&mut self) -> Result<()> {
         for y in (0..self.reconstruction.height()).step_by(64) {
             for x in (0..self.reconstruction.width()).step_by(64) {
                 self.partition(x, y, 64)?;
@@ -214,7 +266,11 @@ impl<'a> Tile<'a> {
         let ctx = level * 4
             + usize::from((self.partition_above[x / 8] >> level) & 1)
             + 2 * usize::from((self.partition_left[y / 8] >> level) & 1);
-        let probabilities = tables::PARTITION[ctx];
+        let probabilities = if self.reference.is_some() {
+            tables::INTER_PARTITION[ctx]
+        } else {
+            tables::PARTITION[ctx]
+        };
         let half = size / 2;
         let rows = y + half < self.reconstruction.height();
         let cols = x + half < self.reconstruction.width();
@@ -245,9 +301,75 @@ impl<'a> Tile<'a> {
     }
 
     fn block(&mut self, x: usize, y: usize) -> Result<()> {
-        self.syntax.fixed(false, 192)?; // all blocks carry coefficient syntax: skip context 0
-        self.syntax.fixed(false, tables::Y_DC)?; // neighboring modes are also DC
-        self.syntax.fixed(false, tables::UV_DC)?;
+        let stride = self.reconstruction.width() / 8;
+        let index = y / 8 * stride + x / 8;
+        let context = usize::from(y != 0 && self.skipped[index - stride])
+            + usize::from(x != 0 && self.skipped[index - 1]);
+        let above = (y != 0).then(|| index - stride);
+        let left = (x != 0).then(|| index - 1);
+        let predictor = above.or(left).map_or((0, 0), |i| self.vectors[i]);
+        // Normative nearest-reference clamp (VP9 MV_BORDER = 16 pixels).
+        let predictor = (
+            predictor.0.clamp(
+                -(y as i32) * 8 - 128,
+                (self.reconstruction.height() - y - 8) as i32 * 8 + 128,
+            ),
+            predictor.1.clamp(
+                -(x as i32) * 8 - 128,
+                (self.reconstruction.width() - x - 8) as i32 * 8 + 128,
+            ),
+        );
+        let selected = if let (Some(source), Some(reference)) = (self.source, self.reference) {
+            search::search(source, reference, x, y, predictor, self.qindex)?
+        } else {
+            (0, 0)
+        };
+        let skip = self.exact_prediction(x, y, selected)?;
+        self.current_skip = self.syntax.bit(skip, [192, 128, 64][context])?;
+        self.block_nonzero = false;
+        if self.reference.is_some() {
+            self.syntax.fixed(true, 9)?;
+            self.syntax
+                .fixed(false, if x == 0 && y == 0 { 142 } else { 238 })?;
+            let counter: usize = [above, left]
+                .into_iter()
+                .flatten()
+                .map(|i| if self.new_motion[i] { 1 } else { 3 })
+                .sum();
+            let context = [2, 3, 4, 1, 3, 0, 0][counter];
+            self.inter_motion(index, predictor, selected, context)?;
+        } else {
+            let above_mode = above.map_or(0, |i| self.intra_modes[i]);
+            let left_mode = left.map_or(0, |i| self.intra_modes[i]);
+            let selected = self.source.map_or(0, |source| {
+                prediction::choose(
+                    source,
+                    &self.reconstruction,
+                    PlaneIndex::Y,
+                    x,
+                    y,
+                    8,
+                    self.qindex,
+                )
+            });
+            let luma = self
+                .syntax
+                .intra_mode(selected, &tables::Y_MODES[above_mode][left_mode])?;
+            self.intra_modes[index] = luma;
+            let selected = self.source.map_or(0, |source| {
+                prediction::choose(
+                    source,
+                    &self.reconstruction,
+                    PlaneIndex::U,
+                    x / 2,
+                    y / 2,
+                    4,
+                    self.qindex,
+                )
+            });
+            let chroma = self.syntax.intra_mode(selected, &tables::UV_MODES[luma])?;
+            self.current_modes = [luma, chroma];
+        }
         for plane in PlaneIndex::ALL {
             let size = if plane == PlaneIndex::Y { 8 } else { 4 };
             let px = if plane == PlaneIndex::Y { x } else { x / 2 };
@@ -258,29 +380,164 @@ impl<'a> Tile<'a> {
                 }
             }
         }
+        // VP9 marks residual-free inter blocks skipped after reconstruction;
+        // this effective flag also enters the next block's skip context.
+        self.skipped[index] =
+            self.current_skip || (self.reference.is_some() && !self.block_nonzero);
         Ok(())
     }
 
+    fn inter_motion(
+        &mut self,
+        index: usize,
+        predictor: (i32, i32),
+        selected: (i32, i32),
+        context: usize,
+    ) -> Result<()> {
+        let new = self
+            .syntax
+            .bit(selected != (0, 0), tables::INTER_MODES[context][0])?;
+        self.current_motion = if new {
+            self.syntax.fixed(true, tables::INTER_MODES[context][1])?;
+            self.syntax.fixed(true, tables::INTER_MODES[context][2])?;
+            match &mut self.syntax {
+                Syntax::Write(writer) => {
+                    motion::encode(writer, selected.0 - predictor.0, selected.1 - predictor.1)?;
+                    selected
+                }
+                Syntax::Read(reader) => {
+                    let difference = motion::decode(reader)?;
+                    (predictor.0 + difference.0, predictor.1 + difference.1)
+                }
+            }
+        } else {
+            (0, 0)
+        };
+        if self.current_motion.0.abs() > 512 || self.current_motion.1.abs() > 512 {
+            return Err(DecodeError::Unsupported("VP9 motion outside emitted range"));
+        }
+        self.vectors[index] = self.current_motion;
+        self.new_motion[index] = new;
+        Ok(())
+    }
+
+    fn exact_prediction(&self, x: usize, y: usize, mv: (i32, i32)) -> Result<bool> {
+        let (Some(source), Some(reference)) = (self.source, self.reference) else {
+            return Ok(false);
+        };
+        for plane in PlaneIndex::ALL {
+            let sub = usize::from(plane != PlaneIndex::Y);
+            let size = 8 >> sub;
+            let mut prediction = [0; 64];
+            motion::predict_bilinear(
+                reference.plane(plane),
+                (x >> sub) as i32,
+                (y >> sub) as i32,
+                mv.0,
+                mv.1,
+                sub as u8,
+                size,
+                size,
+                &mut prediction,
+            )?;
+            let view = source.plane(plane).view();
+            for row in 0..size {
+                if view.row((y >> sub) + row)[(x >> sub)..(x >> sub) + size]
+                    != prediction[row * size..(row + 1) * size]
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn prediction(&self, plane: PlaneIndex, x: usize, y: usize) -> Result<[i32; 16]> {
+        Ok(if let Some(reference) = self.reference {
+            let mut samples = [0; 16];
+            motion::predict_bilinear(
+                reference.plane(plane),
+                x as i32,
+                y as i32,
+                self.current_motion.0,
+                self.current_motion.1,
+                u8::from(plane != PlaneIndex::Y),
+                4,
+                4,
+                &mut samples,
+            )?;
+            samples.map(i32::from)
+        } else {
+            let samples = prediction::predict(
+                &self.reconstruction,
+                plane,
+                x,
+                y,
+                4,
+                self.current_modes[usize::from(plane != PlaneIndex::Y)],
+            );
+            std::array::from_fn(|i| samples[i])
+        })
+    }
+
     fn transform(&mut self, plane: PlaneIndex, x: usize, y: usize) -> Result<()> {
-        let prediction = dc_prediction(&self.reconstruction, plane, x, y);
+        let prediction = self.prediction(plane, x, y)?;
+        let transform = if self.reference.is_none() && plane == PlaneIndex::Y {
+            match self.current_modes[0] {
+                1 => hybrid::Transform::AdstDct,
+                2 => hybrid::Transform::DctAdst,
+                9 => hybrid::Transform::AdstAdst,
+                _ => hybrid::Transform::DctDct,
+            }
+        } else {
+            hybrid::Transform::DctDct
+        };
+        let scan = if self.qindex == 0 {
+            0
+        } else {
+            match transform {
+                hybrid::Transform::AdstDct => 1,
+                hybrid::Transform::DctAdst => 2,
+                _ => 0,
+            }
+        };
         let p = plane as usize;
         let context =
             usize::from(self.nonzero_above[p][x / 4]) + usize::from(self.nonzero_left[p][y / 4]);
-        let (coefficients, nonzero) = match &mut self.syntax {
-            Syntax::Write(writer) => {
-                let source = self.source.expect("encoder source").plane(plane).view();
-                let residual = std::array::from_fn(|i| {
-                    i32::from(source.row(y + i / 4)[x + i % 4]) - prediction
-                });
-                let coefficients = if self.qindex == 0 {
-                    lossless::forward(&residual)
-                } else {
-                    dct::quantize(&residual, self.qindex)
-                };
-                let nonzero = coeff::encode(writer, &coefficients, usize::from(p != 0), context)?;
-                (coefficients, nonzero)
+        let (coefficients, nonzero) = if self.current_skip {
+            ([0; 16], false)
+        } else {
+            match &mut self.syntax {
+                Syntax::Write(writer) => {
+                    let source = self.source.expect("encoder source").plane(plane).view();
+                    let residual = std::array::from_fn(|i| {
+                        i32::from(source.row(y + i / 4)[x + i % 4]) - prediction[i]
+                    });
+                    let coefficients = if self.qindex == 0 {
+                        lossless::forward(&residual)
+                    } else if transform == hybrid::Transform::DctDct {
+                        dct::quantize(&residual, self.qindex)
+                    } else {
+                        hybrid::quantize(&residual, self.qindex, transform)
+                    };
+                    let nonzero = coeff::encode(
+                        writer,
+                        &coefficients,
+                        usize::from(p != 0),
+                        context,
+                        self.reference.is_some(),
+                        scan,
+                    )?;
+                    (coefficients, nonzero)
+                }
+                Syntax::Read(reader) => coeff::decode(
+                    reader,
+                    usize::from(p != 0),
+                    context,
+                    self.reference.is_some(),
+                    scan,
+                )?,
             }
-            Syntax::Read(reader) => coeff::decode(reader, usize::from(p != 0), context)?,
         };
         // Own 8-bit 4x4 encodes cannot exceed this conservative bound.
         // Reject hostile coefficient amplitudes before inverse-transform math.
@@ -291,41 +548,21 @@ impl<'a> Tile<'a> {
         }
         let residual = if self.qindex == 0 {
             lossless::inverse(&coefficients)
-        } else {
+        } else if transform == hybrid::Transform::DctDct {
             dct::reconstruct(&coefficients, self.qindex)?
+        } else {
+            hybrid::reconstruct(&coefficients, self.qindex, transform)?
         };
         let mut output = self.reconstruction.plane_mut(plane).view_mut();
         for dy in 0..4 {
             for dx in 0..4 {
                 output.row_mut(y + dy)[x + dx] =
-                    (prediction + residual[dy * 4 + dx]).clamp(0, 255) as u8;
+                    (prediction[dy * 4 + dx] + residual[dy * 4 + dx]).clamp(0, 255) as u8;
             }
         }
+        self.block_nonzero |= nonzero;
         self.nonzero_above[p][x / 4] = nonzero;
         self.nonzero_left[p][y / 4] = nonzero;
         Ok(())
-    }
-}
-
-fn dc_prediction(picture: &Picture, plane: PlaneIndex, x: usize, y: usize) -> i32 {
-    let view = picture.plane(plane).view();
-    let mut total = 0;
-    let mut count = 0;
-    if y != 0 {
-        for dx in 0..4 {
-            total += i32::from(view.row(y - 1)[x + dx]);
-        }
-        count += 4;
-    }
-    if x != 0 {
-        for dy in 0..4 {
-            total += i32::from(view.row(y + dy)[x - 1]);
-        }
-        count += 4;
-    }
-    if count == 0 {
-        128
-    } else {
-        (total + count / 2) / count
     }
 }

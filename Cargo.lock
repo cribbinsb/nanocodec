@@ -55,6 +55,7 @@ dependencies = [
  "nc-encoder",
  "nc-h264",
  "nc-hevc",
+ "nc-vp9",
 ]
 
 [[package]]
@@ -100,6 +101,7 @@ name = "nc-vp9"
 version = "0.1.0"
 dependencies = [
  "nc-common",
+ "nc-encoder",
 ]
 
 [[package]]
@@ -111,6 +113,7 @@ dependencies = [
  "nc-encoder",
  "nc-h264",
  "nc-hevc",
+ "nc-vp9",
  "wasm-bindgen",
 ]
 

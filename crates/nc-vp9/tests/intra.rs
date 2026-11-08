@@ -58,3 +58,30 @@ fn corrupt_packets_return_errors_or_bounded_pictures_without_panicking() {
         }
     }
 }
+
+#[test]
+fn forward_sequences_reset_references_and_preserve_lossless_pixels() {
+    use nc_vp9::stream::{Decoder, Encoder};
+    for (width, height) in [(8, 8), (72, 40), (128, 72)] {
+        for qindex in [0, 100, 255] {
+            let mut encoder = Encoder::new();
+            let mut decoder = Decoder::new();
+            for frame in 0..8 {
+                let mut input = source(width, height);
+                input
+                    .plane_mut(nc_common::PlaneIndex::Y)
+                    .view_mut()
+                    .row_mut(0)[0] = frame * 30;
+                let encoded = encoder.encode(&input, qindex, frame == 5).unwrap();
+                assert_eq!(encoded.packet[0] & 4 == 0, frame == 0 || frame == 5);
+                let decoded = decoder.decode(&encoded.packet).unwrap();
+                assert_eq!(bytes(&decoded), bytes(&encoded.reconstruction));
+                if qindex == 0 {
+                    assert_eq!(bytes(&decoded), bytes(&input));
+                }
+                // A failed input must not discard the current reference.
+                assert!(decoder.decode(&[]).is_err());
+            }
+        }
+    }
+}

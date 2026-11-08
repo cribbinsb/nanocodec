@@ -76,6 +76,7 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
         Codec::H264 => nc_h264::access_unit_layer(unit, temporal_layers),
         Codec::Hevc => nc_hevc::access_unit_layer(unit),
         Codec::Av1 => nc_av1::temporal_unit_layer(unit),
+        Codec::Vp9 => return Err("VP9 temporal layer extraction is not supported".into()),
     }
     .map_err(|e| e.to_string())
 }
@@ -86,9 +87,13 @@ fn extract(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
         Ok(layer_of(args.codec, unit, args.temporal_layers)? <= args.max_layer)
     };
     match args.codec {
+        Codec::Vp9 => return Err("VP9 temporal layer extraction is not supported".into()),
         Codec::Av1 => {
             let mut kept = 0u32;
             read_ivf(&mut Cursor::new(input), |header, frame| {
+                if &header.bytes[8..12] != b"AV01" {
+                    return Err("AV1 extraction requires AV01 IVF".into());
+                }
                 if output.is_empty() {
                     output.extend_from_slice(&header.bytes);
                 }

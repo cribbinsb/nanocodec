@@ -1,0 +1,34 @@
+// Run after tools/web/build.sh: exercises the actual browser WASM module in Node.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import init, { BrowserEncoder, BrowserDecoder } from '../pkg/nc_web.js';
+
+await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
+assert.throws(() => new BrowserEncoder('vp9', 320, 180, 0, 30, 900, false), /multiples of 8/);
+const encoder = new BrowserEncoder('vp9', 64, 64, 0, 30, 900, false);
+const decoder = new BrowserDecoder('vp9');
+try {
+  for (let frame = 0; frame < 4; frame++) {
+    if (frame === 2) { encoder.set_rate_control(100, 200, 1000); encoder.request_keyframe(); }
+    if (frame === 3) encoder.disable_rate_control();
+    const rgba = new Uint8Array(64 * 64 * 4);
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+      const i = (y * 64 + x) * 4, gray = (x * 3 + y * 2 + frame * 4) & 255;
+      rgba.set([gray, gray, gray, 255], i);
+    }
+    const packet = encoder.encode(rgba);
+    assert.equal(encoder.key, frame === 0 || frame === 2);
+    const output = decoder.decode(packet);
+    assert.equal(output.length, rgba.length);
+    assert.equal(decoder.width, 64); assert.equal(decoder.height, 64);
+    assert.equal(decoder.decoded_i420().length, 64 * 64 * 3 / 2);
+    if (frame !== 2) {
+      assert.equal(encoder.quantizer, 0);
+      assert.equal(encoder.quality(decoder), 100);
+    } else {
+      assert.ok(encoder.quantizer >= 1 && encoder.quantizer <= 255);
+      assert.ok(Number.isFinite(encoder.quality(decoder)));
+    }
+  }
+  console.log('PASS VP9 WASM: lossless inter, forced keyframe, rate-control enable/disable, 30-second GOP');
+} finally { encoder.free(); decoder.free(); }
