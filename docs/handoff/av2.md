@@ -268,6 +268,55 @@ avmdec, dav2d and our decoder.
   `OWN_PICTURE_PIPELINE` hook (with the VP9 agent), plus a CI check that no
   backend bypasses the block path.
 
+## CPU (branch `av2-cpu`, 2026-11-08)
+
+Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key
+frame. Measured with callgrind on crowd_mot17_09 at 720p, `--qp 180
+--intra-period 300`. The key cost is the 1-frame run; the P cost is
+(10-frame run − key) / 9. The CLI default intra period was 1 until
+729213a, so always pass `--intra-period` when profiling.
+
+| State | Key (M) | P (M) |
+|---|---:|---:|
+| 4f9f766 (before CPU work) | 1404 | 536 |
+| batch 1 landed (25eaa54, after av2-intra raised the key cost) | 1936 | 322 |
+| batch 2 (with the intra helper's 2e451d5) | see commits | see commits |
+
+All cuts are byte-identical. Each one is gated by md5 of 8 streams (crowd
+360p q60/120/200, CBR 300, random seeds 1/2, 642x362, 720p q180), with
+recon, our decoder, avmdec and dav2d agreeing. Intra-kernel cuts also
+check 11 all-intra streams.
+
+- **Landed (batch 1):**
+  - residual from `Dsp::residual`, transform into the level buffer and
+    quantize in place;
+  - block SSE through `Dsp::variance`;
+  - no clearing of buffers that are overwritten anyway;
+  - inter chroma coded once per block for all luma layouts;
+  - end of block from one raster pass (inverse-scan table);
+  - AV2 DCT levels over constant odd matrices (`odd_matrix::<H>`).
+    The old code indexed `DCT_BASIS` with a runtime level, which cost
+    ~41K instructions per forward TX32.
+- **Batch 2:**
+  - quantize zero test on the magnitude; dequantize in wrapping u32
+    (only the low 24 bits survive the mask);
+  - early-exit-free folds for every per-transform summary, so they
+    vectorize.
+
+Where the cost is (batch 2):
+- **Key:** AV2 intra prediction is ~0.5G per 720p key frame
+  (`intra_edges::predict`, `edge_ray`, `smooth`), mostly from the SATD
+  mode ranking (`prediction_satd`). The scalar kernels in
+  `nc-dsp/src/intra_prediction/av2.rs` have no SIMD and no dispatch
+  table yet. That is the next large exact cut.
+- **P:**
+  - deblock `filter_picture` ~38M/P: scalar per 4-line segment; the
+    ramp application dominates. It needs a batched SIMD kernel.
+  - coefficient trial writes: each coded block is arithmetic-coded for
+    the skip trial, each layout trial and the final write.
+  - the forward TX32/16 kernels.
+  - engine motion search and analysis ~25M/P.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.
