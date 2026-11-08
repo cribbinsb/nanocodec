@@ -519,17 +519,38 @@ historical results; the overnight log records the current continuation.
   now and are not in the C ABI.
 
 <!-- scoreboard:begin -->
-## Scoreboard (2026-11-08 17:52; VAL-150, native VMAF v1, full gate)
+## Scoreboard (2026-11-08 19:41; VAL-150, native VMAF v1, full gate)
 
 | Codec | Preset | Anchor | PSNR | VMAF | bodycam | crowd | lowlight | pan | static | P / key instr. (M) | Jetson ratio | Worst clip |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | h264 | Default | openh264-baseline | -25.5% | -32.3% | -14.4% / -30.9% | -21.6% / -27.8% | -17.3% / -30.4% | -26.8% / -29.8% | -47.7% / -42.0% | 64.2 / 216.9 (older binary) | 1.15x (4 clips, 2026-11-08) | crowd_mot20_06 -17.8% |
-| hevc | Default | svtav1-m12 | -12.9% | -14.7% | -15.1% / -0.6% | -14.0% / -22.9% | -9.6% / -13.3% | -16.8% / -23.3% | -10.3% / -14.0% | 106.8 / 369.1 (older binary) | 1.20x (3 clips, 2026-11-08) | bodycam_airport -2.6% |
-| hevc | Fast | svtav1-m12 | -12.2% | -17.8% | -11.5% / -2.1% | -13.2% / -22.6% | -5.4% / -15.5% | -20.1% / -24.8% | -11.4% / -21.9% | n/a | 1.15x (3 clips, 2026-11-08) | bodycam_airport +0.5% |
+| hevc | Default | svtav1-m12 | -13.3% | -17.9% | -14.4% / -8.9% | -14.3% / -23.6% | -13.2% / -17.2% | -18.3% / -23.6% | -8.6% / -16.9% | 106.8 / 369.1 (older binary) | 1.20x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -6.4% |
+| hevc | Fast | svtav1-m12 | -12.2% | -17.8% | -11.5% / -2.1% | -13.2% / -22.6% | -5.4% / -15.5% | -20.1% / -24.8% | -11.4% / -21.9% | 96.0 / 363.0 (older binary) | 1.15x (3 clips, 2026-11-08) | bodycam_airport +0.5% |
 | av1 | Default | svtav1-m12 | -13.5% | -19.2% | -10.2% / -9.7% | -14.8% / -14.3% | -7.2% / -18.6% | -23.1% / -21.1% | -12.5% / -24.9% | 93.8 / 936.4 (older binary) | 1.44x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -11.1% |
-| av1 | Fast | svtav1-m12 | -10.8% | -13.5% | -7.7% / +5.2% | -7.0% / -10.6% | +1.3% / -14.7% | -20.8% / -21.2% | -16.9% / -22.0% | 79.1 / 912.8 (older binary) | 1.21x (3 clips, 2026-11-08) | bodycam_airport +8.7% |
-| vp9 | Default | nanocodec-hevc | n/a | +577.6% | n/a / +197.8% | n/a / +1152.2% | n/a / +480.2% | n/a / n/a | n/a / n/a | 462.8 / 796.2 (older binary) | n/a | n/a |
+| av1 | Fast | svtav1-m12 | -10.8% | -13.5% | -7.7% / +5.2% | -7.0% / -10.6% | +1.3% / -14.7% | -20.8% / -21.2% | -16.9% / -22.0% | n/a | 1.21x (3 clips, 2026-11-08) | bodycam_airport +8.7% |
+| vp9 | Default | nanocodec-hevc | +41.9% | +134.1% | +125.9% / +10.1% | +40.2% / +107.3% | +43.3% / +321.7% | +27.1% / +36.2% | -26.8% / +7.5% | 462.8 / 796.2 (older binary) | n/a | crowd_pp22_051 +73.8% |
 | av2 | Default | nanocodec-av1 | pending: being rebuilt on the engine (measured once motion search is the default) | | | | | | | | | | |
 
 BD-rate is vs the anchor (negative = fewer bits); per-class cells are PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on crowd_mot17_09, bodycam_bc1. Jetson: geometric mean of the latest batch of per-clip native-time ratios in the timing log.
+
+### Context: vs x264 / x265 (PSNR / VMAF BD, VAL-150, and our/their Jetson CPU time where measured; not the bars)
+
+| Codec | Preset | x264-ultrafast | x264-veryfast | x265-ultrafast | x265-superfast |
+|---|---|---|---|---|---|
+| h264 | Default | -45.3% / -33.8%; Jetson 1.89x | -9.4% / -11.5%; Jetson 0.83x | +32.8% / +34.9% | +46.3% / +37.7% |
+| hevc | Default | -64.6% / -52.8% | -35.9% / -39.2% | -17.4% / -12.8%; Jetson 0.28x | -7.0% / -7.8%; Jetson 0.20x |
+| hevc | Fast | -61.5% / -53.8% | -34.2% / -38.1% | -14.5% / -13.2%; Jetson 0.26x | -4.7% / -6.8%; Jetson 0.19x |
+| av1 | Default | -61.0% / -54.0% | -37.5% / -39.8% | -18.7% / -11.1% | -6.9% / -11.0% |
+| av1 | Fast | -64.7% / -54.4% | -36.5% / -37.4% | -12.9% / -8.8% | -2.7% / -3.1% |
+| vp9 | Default | +52.5% / -6.6% | +46.1% / +38.3% | +10.0% / +162.5% | +4.3% / +116.4% |
+| av2 | Default | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
+
+| Anchor | P / key instr. (M) |
+|---|---|
+| openh264-baseline | 52.3 / 108.0 |
+| svtav1-m12 | 60.9 / 340.6 |
+| x264-ultrafast | 19.3 / 45.2 |
+| x264-veryfast | 67.0 / 100.6 |
+| x265-ultrafast | 258.8 / 755.7 |
+| x265-superfast | 405.3 / 2650.1 |
 <!-- scoreboard:end -->
