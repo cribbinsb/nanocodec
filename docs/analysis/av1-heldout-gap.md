@@ -209,6 +209,8 @@ Staged screens with `nceval.screen`, BD vs the default at the time, PSNR-YUV/VMA
 | chroma strength search, primary 8 | cut | | | — |
 | frame-level CDEF on every block, SVT level 9 style, staged TRAIN | WORSE (proxy-6) | +2.50% | +1.47% | — |
 | same, static set (meva, homes432, cam22, PP22 low light) | WORSE | +11.2% | +8.1% | — |
+| key-frame luma primary 7 | flat after two stages | +0.01% | +0.01% | option removed |
+| key-frame luma primary 15 | AMBIGUOUS at proxy-4 | −0.46% | −0.25% | option removed |
 
 Notes:
 - **Secondary 2:** the default now applies a secondary strength of 2 to the strong per-superblock luma candidate.

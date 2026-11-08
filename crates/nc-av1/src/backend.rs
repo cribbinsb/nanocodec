@@ -243,9 +243,6 @@ nc_encoder::param_group! {
         /// high quality; 0 keeps the QP model.
         cdef_uv_search_primary: 0.0, [0.0, 15.0],
             "on searched per-superblock CDEF frames, choose chroma among off, the QP model and this primary by sampled U+V error: 0 keeps the QP model; rounded",
-        /// SVT level 5 tries primaries 0/7/15 on I frames; 0 keeps the QP model.
-        cdef_key_primary: 0.0, [0.0, 15.0],
-            "key-frame luma CDEF candidate primary, tested against off by sampled error: 0 keeps the QP-model candidate; rounded to an integer",
         /// 0 by default: the former 350 gate excluded clean, low-variance
         /// content (bodycam_airport), exactly where the drift is worst.
         cdef_local_strong_variance_min: 0.0, [0.0, 16384.0],
@@ -944,18 +941,6 @@ impl Av1Backend {
         )
     }
 
-    /// The luma CDEF candidate tested against off: on key frames
-    /// `cdef_key_primary` when set (SVT level 5 tries stronger primaries on
-    /// I frames), otherwise the QP model's strength.
-    fn key_luma_candidate(&self, model: (u8, u8)) -> (u8, u8) {
-        let primary = self.params.cdef_key_primary.round() as u8;
-        if self.kind == FrameKind::Key && primary > 0 {
-            (primary, model.1)
-        } else {
-            model
-        }
-    }
-
     /// Choose and apply this frame's CDEF strengths (the in-loop filter).
     fn apply_cdef(&mut self, source: &Picture, recon: &mut Picture) {
         let q = AC_QLOOKUP[self.frame_q_idx as usize];
@@ -979,7 +964,7 @@ impl Av1Backend {
             let candidate = if strong {
                 self.strong_luma_candidate(luma_model)
             } else {
-                self.key_luma_candidate(luma_model)
+                luma_model
             };
             (params.y_pri, params.y_sec) = candidate;
             let must_search = self.cdef_search_this_frame
@@ -1013,7 +998,7 @@ impl Av1Backend {
         }
         let mut search = None;
         if self.kind == FrameKind::Key || self.is_base_frame {
-            let candidate = self.key_luma_candidate(luma_model);
+            let candidate = luma_model;
             let found = cdef::choose_luma(
                 source,
                 recon,
