@@ -8,7 +8,7 @@ use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
-use crate::header::{KeyframeHeader, parse_keyframe, write_keyframe};
+use crate::header::{parse_keyframe, write_keyframe, KeyframeHeader};
 use crate::{coeff, dct, hybrid, lossless, motion, prediction, search, tables};
 
 /// A native coded frame and the exact encoder reconstruction.
@@ -202,7 +202,11 @@ pub(crate) struct Tile<'a> {
     reference: Option<&'a Picture>,
     search: search::Search,
     inter_tx8: bool,
+    #[cfg(test)]
+    diagnostic_skips: Option<Vec<bool>>,
     inter_prediction: [[u8; 64]; 3],
+    inter_coefficients8: [i32; 64],
+    inter_coefficients4: [[i32; 16]; 6],
     pub(crate) reconstruction: Picture,
     qindex: u8,
     vectors: Vec<(i32, i32)>,
@@ -233,7 +237,11 @@ impl<'a> Tile<'a> {
             reference: None,
             search: search::Search::new(qindex),
             inter_tx8: false,
+            #[cfg(test)]
+            diagnostic_skips: None,
             inter_prediction: [[0; 64]; 3],
+            inter_coefficients8: [0; 64],
+            inter_coefficients4: [[0; 16]; 6],
             qindex,
             vectors: vec![(0, 0); width / 8 * (height / 8)],
             new_motion: vec![false; width / 8 * (height / 8)],
@@ -341,7 +349,15 @@ impl<'a> Tile<'a> {
         if self.source.is_some() && self.reference.is_some() {
             self.cache_inter_prediction(x, y, selected)?;
         }
-        let skip = self.exact_prediction(x, y);
+        let skip = self.exact_prediction(x, y)
+            || (self.source.is_some()
+                && self.reference.is_some()
+                && self.prepare_inter_coefficients(x, y));
+        #[cfg(test)]
+        let skip = self
+            .diagnostic_skips
+            .as_ref()
+            .map_or(skip, |flags| flags[index]);
         self.current_skip = self.syntax.bit(skip, [192, 128, 64][context])?;
         self.block_nonzero = false;
         if self.reference.is_some() {
@@ -485,6 +501,50 @@ impl<'a> Tile<'a> {
         true
     }
 
+    fn coefficient_index(plane: PlaneIndex, x: usize, y: usize) -> usize {
+        if plane == PlaneIndex::Y {
+            (y % 8 / 4) * 2 + x % 8 / 4
+        } else {
+            3 + plane as usize
+        }
+    }
+
+    /// Quantize once before emitting skip syntax; reuse coefficients for coding.
+    fn prepare_inter_coefficients(&mut self, x: usize, y: usize) -> bool {
+        let source = self.source.expect("encoder source");
+        let mut all_zero = true;
+        for plane in PlaneIndex::ALL {
+            let view = source.plane(plane).view();
+            if plane == PlaneIndex::Y && self.inter_tx8 {
+                let residual = std::array::from_fn(|i| {
+                    i32::from(view.row(y + i / 8)[x + i % 8])
+                        - i32::from(self.inter_prediction[0][i])
+                });
+                self.inter_coefficients8 = crate::dct8::quantize(&residual, self.qindex);
+                all_zero &= self.inter_coefficients8.iter().all(|&c| c == 0);
+                continue;
+            }
+            let sub = usize::from(plane != PlaneIndex::Y);
+            for dy in (0..8 >> sub).step_by(4) {
+                for dx in (0..8 >> sub).step_by(4) {
+                    let (bx, by) = ((x >> sub) + dx, (y >> sub) + dy);
+                    let prediction = self.prediction(plane, bx, by);
+                    let residual = std::array::from_fn(|i| {
+                        i32::from(view.row(by + i / 4)[bx + i % 4]) - prediction[i]
+                    });
+                    let coefficients = if self.qindex == 0 {
+                        lossless::forward(&residual)
+                    } else {
+                        dct::quantize(&residual, self.qindex)
+                    };
+                    all_zero &= coefficients.iter().all(|&c| c == 0);
+                    self.inter_coefficients4[Self::coefficient_index(plane, bx, by)] = coefficients;
+                }
+            }
+        }
+        all_zero
+    }
+
     fn transform8(&mut self, x: usize, y: usize) -> Result<()> {
         let samples = self.inter_prediction[0];
         let context = usize::from(self.nonzero_above[0][x / 4..x / 4 + 2].iter().any(|&v| v))
@@ -494,22 +554,18 @@ impl<'a> Tile<'a> {
         } else {
             match &mut self.syntax {
                 Syntax::Write(writer) => {
-                    let source = self
-                        .source
-                        .expect("encoder source")
-                        .plane(PlaneIndex::Y)
-                        .view();
-                    let residual = std::array::from_fn(|i| {
-                        i32::from(source.row(y + i / 8)[x + i % 8]) - i32::from(samples[i])
-                    });
-                    let coefficients = crate::dct8::quantize(&residual, self.qindex);
+                    let coefficients = self.inter_coefficients8;
                     let nonzero = coeff::encode(writer, &coefficients, 0, context, true, 0)?;
                     (coefficients, nonzero)
                 }
                 Syntax::Read(reader) => coeff::decode(reader, 0, context, true, 0)?,
             }
         };
-        let residual = crate::dct8::reconstruct(&coefficients, self.qindex)?;
+        let residual = if nonzero {
+            crate::dct8::reconstruct(&coefficients, self.qindex)?
+        } else {
+            [0; 64]
+        };
         let mut output = self.reconstruction.plane_mut(PlaneIndex::Y).view_mut();
         for row in 0..8 {
             for col in 0..8 {
@@ -573,16 +629,20 @@ impl<'a> Tile<'a> {
         } else {
             match &mut self.syntax {
                 Syntax::Write(writer) => {
-                    let source = self.source.expect("encoder source").plane(plane).view();
-                    let residual = std::array::from_fn(|i| {
-                        i32::from(source.row(y + i / 4)[x + i % 4]) - prediction[i]
-                    });
-                    let coefficients = if self.qindex == 0 {
-                        lossless::forward(&residual)
-                    } else if transform == hybrid::Transform::DctDct {
-                        dct::quantize(&residual, self.qindex)
+                    let coefficients = if self.reference.is_some() {
+                        self.inter_coefficients4[Self::coefficient_index(plane, x, y)]
                     } else {
-                        hybrid::quantize(&residual, self.qindex, transform)
+                        let source = self.source.expect("encoder source").plane(plane).view();
+                        let residual = std::array::from_fn(|i| {
+                            i32::from(source.row(y + i / 4)[x + i % 4]) - prediction[i]
+                        });
+                        if self.qindex == 0 {
+                            lossless::forward(&residual)
+                        } else if transform == hybrid::Transform::DctDct {
+                            dct::quantize(&residual, self.qindex)
+                        } else {
+                            hybrid::quantize(&residual, self.qindex, transform)
+                        }
                     };
                     let nonzero = coeff::encode(
                         writer,
@@ -610,7 +670,9 @@ impl<'a> Tile<'a> {
                 "VP9 coefficient amplitude outside initial subset",
             ));
         }
-        let residual = if self.qindex == 0 {
+        let residual = if !nonzero {
+            [0; 16]
+        } else if self.qindex == 0 {
             lossless::inverse(&coefficients)
         } else if transform == hybrid::Transform::DctDct {
             dct::reconstruct(&coefficients, self.qindex)?
@@ -630,3 +692,7 @@ impl<'a> Tile<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "diagnostics.rs"]
+mod diagnostics;
