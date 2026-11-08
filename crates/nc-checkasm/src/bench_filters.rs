@@ -39,6 +39,25 @@ pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, Block
             }),
         );
     }
+    for side in [4, 8] {
+        let size = BlockSize::new(side, side).expect("block");
+        for (name, strengths) in [
+            ("cdef_filter_u8", (8, 2)),
+            ("cdef_filter_u8_pri", (15, 0)),
+            ("cdef_filter_u8_sec", (0, 4)),
+        ] {
+            let mut output = input;
+            push(
+                name,
+                size,
+                time(|| {
+                    let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                    dsp.cdef_filter_interior(side, &src, EDGE, strengths, 3, 4, &mut dst);
+                    u32::from(output[EDGE.1 * SIDE + EDGE.0])
+                }),
+            );
+        }
+    }
     let frame = BlockSize::new(SIDE, SIDE).expect("block");
     push(
         "sao_edge_stats",
