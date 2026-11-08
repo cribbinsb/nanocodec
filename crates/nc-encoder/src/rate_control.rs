@@ -103,6 +103,12 @@ pub struct RateControlStats {
     pub target_unreachable_frames: u64,
     /// Input frames skipped by [`RateControlConfig::frame_drop`] (not in `frames`).
     pub dropped_frames: u64,
+    /// Bits of the last periodic key's planned loan not yet repaid by the
+    /// following inter frames: `actual_bps` minus this over the elapsed
+    /// time is the rate the controller is converging to, so a rate check
+    /// on a stream shorter than the repayment horizon can tell the planned
+    /// key burst from a real overshoot.
+    pub key_loan_bits: f64,
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -349,6 +355,7 @@ impl RateController {
                 peak_overflows: 0,
                 target_unreachable_frames: 0,
                 dropped_frames: 0,
+                key_loan_bits: 0.,
             },
         })
     }
@@ -691,6 +698,7 @@ impl RateController {
         self.target_occupancy = (self.target_occupancy - uniform).max(0.);
         self.elapsed += 1. / self.frame_fps;
         self.stats.dropped_frames += 1;
+        self.stats.key_loan_bits = self.scheduled_key_debt;
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);
         self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
     }
@@ -762,6 +770,7 @@ impl RateController {
         self.elapsed += 1. / self.frame_fps;
         self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
         self.stats.max_frame_bits = self.stats.max_frame_bits.max(bits);
+        self.stats.key_loan_bits = self.scheduled_key_debt;
     }
     pub const fn stats(&self) -> RateControlStats {
         self.stats

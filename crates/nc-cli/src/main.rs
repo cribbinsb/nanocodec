@@ -332,7 +332,7 @@ fn write_rate_row(
     };
     writeln!(
         log,
-        "{index},{kind},{},{},{},{:.6},{},{},{},{}",
+        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0}",
         frame.metadata.quantizer,
         stats.current_quantizer,
         frame.data.len(),
@@ -340,7 +340,8 @@ fn write_rate_row(
         stats.actual_bps,
         stats.total_bits,
         stats.buffer_overflows,
-        stats.target_bps
+        stats.target_bps,
+        stats.key_loan_bits
     )
 }
 
@@ -396,7 +397,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     if let Some(log) = &mut rate_log {
-        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps").map_err(|error|error.to_string())?;
+        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits").map_err(|error|error.to_string())?;
     }
     let mut input = FrameReader::new(
         BufReader::new(
