@@ -29,7 +29,8 @@
 //! The subset has no sub-PU edges (`enable_lf_sub_pu` off), no lossless
 //! segments (a lossless frame has no deblocking syntax) and one tile.
 
-use super::{DeblockParams, FilterChannel, thresholds};
+use super::thresholds::ThresholdTable;
+use super::{DeblockParams, FilterChannel};
 use crate::tx_size::TxSize;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp};
@@ -139,14 +140,8 @@ pub(crate) fn filter_picture(
         for vertical in [true, false] {
             let channel = FilterChannel::of(plane, vertical);
             if let Some(delta) = params.delta(channel) {
-                filter_direction(
-                    picture,
-                    grid,
-                    plane,
-                    vertical,
-                    i32::from(delta) * DELTA_SCALE,
-                    dsp,
-                );
+                let thresholds = ThresholdTable::new(i32::from(delta) * DELTA_SCALE);
+                filter_direction(picture, grid, plane, vertical, &thresholds, dsp);
             }
         }
     }
@@ -158,7 +153,7 @@ fn filter_direction(
     grid: &EdgeGrid,
     plane: PlaneIndex,
     vertical: bool,
-    qindex_offset: i32,
+    thresholds: &ThresholdTable,
     dsp: &Dsp,
 ) {
     let shift = usize::from(plane != PlaneIndex::Y);
@@ -203,7 +198,7 @@ fn filter_direction(
                     luma: plane == PlaneIndex::Y,
                     superblock_row: !vertical && (across << shift) % SUPERBLOCK_ROW == 0,
                 },
-                qindex_offset,
+                thresholds,
             ) else {
                 continue;
             };
@@ -230,17 +225,10 @@ fn edge_filter(
     current: PlaneBlock,
     previous: PlaneBlock,
     position: EdgePosition,
-    qindex_offset: i32,
+    thresholds: &ThresholdTable,
 ) -> Option<Av2EdgeFilter> {
-    let thresholds = |block: BlockEdges| {
-        let qindex = i32::from(block.qindex) + qindex_offset;
-        (
-            thresholds::q_threshold(qindex),
-            thresholds::side_threshold(qindex),
-        )
-    };
-    let (current_q, current_side) = thresholds(current.block);
-    let (previous_q, previous_side) = thresholds(previous.block);
+    let (current_q, current_side) = thresholds.get(current.block.qindex);
+    let (previous_q, previous_side) = thresholds.get(previous.block.qindex);
     let enabled = (current_q != 0 && current_side != 0) || (previous_q != 0 && previous_side != 0);
     let block_edge = position.coordinate == current.origin;
     if !enabled || (current.block.skipped_inter && !block_edge) {

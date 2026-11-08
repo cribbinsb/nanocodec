@@ -65,7 +65,36 @@ avmdec, dav2d and our decoder.
   - intra restricted to DC/Paeth at 16×16, whose mode index does not depend on
     the large-block derived-mode list.
 - **I2:** TX16/32/64 (branch `av2-tx`, helper), 32×32 and 64×64 leaves.
-- **I3:** AVM deblocking (normative, encoder recon and our decoder).
+- **I3 (branch `av2-deblock`):** AVM deblocking, normative, in the encoder
+  reconstruction and our decoder.
+  - Pieces: `nc-dsp/src/deblock/av2.rs` (scalar per-segment kernel:
+    `filt_choice_highbd` + `filt_generic_asym_highbd`, `Dsp::av2_deblock_edge`);
+    `nc-av2/src/deblock.rs` (header syntax `DeblockParams`, encoder choice),
+    `deblock/thresholds.rs` (`df_quant/side_from_qindex`), `deblock/edges.rs`
+    (`EdgeGrid` per 4×4 + `filter_picture`).
+  - Encoder: AVM `LPF_PICK_FROM_Q` (all four channels on, zero offsets), off
+    where thresholds vanish (qindex < 89) and on lossless frames;
+    `av2.deblock=0` disables it.
+  - Gates: recon, our decoder, avmdec and dav2d md5-identical on q0 (recon ==
+    source), 1/60/100/120/180/200/230/255, CBR 300/1500 kb/s,
+    `debug.random_decisions` 1..7, `av2.tx8=0`, and 8×8/16×16/72×40/128×136/
+    640×360/1280×720.
+  - Proxy-4 screen vs 22e0315 (60 frames, sample gate): PSNR −9.39%, VMAF
+    −4.34% (crowd_mot20 −12.0/−7.1, crowd_pp22 −8.4/−3.7, pan −8.9/−3.0,
+    static −8.2/−3.6). BETTER.
+  - Callgrind (crowd_mot17_09 360p, q180, 10 frames, CLI encode, which also
+    decodes to verify): 275.0M → 293.5M instructions/frame (+6.7%);
+    `filter_picture` is 21M/frame of that (encoder + verify decoder).
+  - Larger blocks: record each block with `block_coder::block_edges` (or a
+    `BlockEdges` with the block's real luma/chroma `TxSize`; a skipped inter
+    block records its largest transform). `edges.rs` already implements the
+    14/18-tap luma, 6/8/10-tap chroma, superblock-row asymmetric lengths and
+    border clipping, but only TX4/TX8 luma and TX4 chroma have been checked
+    against AVM so far: the first 16×16+ stream must pass the three-decoder
+    gate. Non-square or HORZ5/VERT5 transform partitions need per-transform
+    origins in the grid.
+  - Next: SIMD kernel (batch segments; needs a checkasm test), and a
+    per-frame offset search (`delta` −2..1 per channel, SSE on a subsample).
 - **I4:** CDEF.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular

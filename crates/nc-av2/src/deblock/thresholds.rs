@@ -63,6 +63,32 @@ pub fn side_threshold(qindex: i32) -> u16 {
     ((i32::from(SIDE_TABLE[index]) + SIDE_ROUND).max(0) >> SIDE_SHIFT) as u16
 }
 
+/// Both thresholds of every block qindex for one channel's offset,
+/// computed once per picture and channel.
+#[derive(Debug, Clone)]
+pub struct ThresholdTable {
+    entries: [(u16, u16); 256],
+}
+
+impl ThresholdTable {
+    /// The table for a channel whose qindex offset is `offset`.
+    #[must_use]
+    pub fn new(offset: i32) -> Self {
+        Self {
+            entries: std::array::from_fn(|qindex| {
+                let qindex = qindex as i32 + offset;
+                (q_threshold(qindex), side_threshold(qindex))
+            }),
+        }
+    }
+
+    /// `(quantizer, side)` thresholds of a block at `qindex`.
+    #[must_use]
+    pub fn get(&self, qindex: u8) -> (u16, u16) {
+        self.entries[usize::from(qindex)]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
