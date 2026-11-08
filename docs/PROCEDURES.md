@@ -16,6 +16,12 @@ and the handoff note for its area in `docs/handoff/`.
 | Jetson | `ssh mark@192.168.1.35`; repo copy `/home/mark/nanocodec-tools/src/nanocodec`; same data layout. Always `cd` explicitly; never disturb other processes (port 8077 service). |
 | Rust | `~/.cargo/bin` on both machines (not on PATH by default) |
 
+## Time budget (hard rule)
+
+No run in this project may take more than 30 minutes of wall time; aim for under 10.
+Size every screen, VAL and sweep to fit: staged proxies, 150 frames, outer QPs, cached
+anchors. If a run would exceed the budget, cut its scope or split it; never just wait.
+
 ## Rules for agents working in parallel
 
 - **Builds:** use your own `CARGO_TARGET_DIR=~/nanocodec-data/targets/<area>`, and point the harness at it with `NC_NANOCODEC_BIN=.../release`. Never measure the shared `target/release`.
