@@ -307,7 +307,10 @@ param_group! {
             "T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
         middle_step_ratio: 0.70, [0.1, 1.0],
             "T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
-        adaptive: 0.0, [0.0, 1.0],
+        // VAL-150 (staged, full gate) vs flat: H.264 -11.5% PSNR / -9.0%
+        // VMAF, HEVC -6.9% / -10.9%, AV1 -5.3% / -2.2%
+        // (docs/handoff/hierarchical-p.md); only read with --temporal-layers > 1.
+        adaptive: 1.0, [0.0, 1.0],
             "1 chooses flat or the full --temporal-layers pattern per mini-GOP from camera and scene motion (switching at T0 frames); 0 keeps the configured structure",
         adaptive_max_camera_motion: 2.0, [0.0, 16.0],
             "adaptive: largest camera motion (luma samples/frame) still layered: higher layers more moving-camera content",

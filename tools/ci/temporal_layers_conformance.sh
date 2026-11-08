@@ -126,7 +126,7 @@ for codec in "${CODECS[@]}"; do
       [[ $shape == adaptive* ]] && mode=adaptive shape=${shape#adaptive }
       read -r w h frames period <<<"$shape"
       src=$WORK/src.yuv stream=$WORK/full.$ext recon=$WORK/recon.yuv
-      extra=()
+      extra=(--param layers.adaptive=0)
       if [[ $mode == adaptive ]]; then
         still_then_pan "$w" "$h" "$frames" "$src"
         extra=(--param layers.adaptive=1)

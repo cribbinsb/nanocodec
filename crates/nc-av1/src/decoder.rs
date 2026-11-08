@@ -738,6 +738,8 @@ mod tests {
             let mut settings = config(128, 64, 120, 4);
             settings.intra_period = 11;
             settings.temporal_layers = layers;
+            // The fixed patterns (adaptive structure choice off).
+            settings.params.set("layers.adaptive", 0.0);
             let mut encoder = Encoder::<Av1Backend>::new(settings).unwrap();
             let mut packets = Vec::new();
             for frame in 0..30 {

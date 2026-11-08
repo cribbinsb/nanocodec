@@ -241,17 +241,49 @@ resumes). Restart it on native VMAF when allowed. Clips: handheld_mot17_11, crow
 pan_jaad_0117, static_meva_hospital. Include ladder 0.6 as a variant. A win
 is most plausible on static/low-motion content, where the T0 cost is small.
 
-## Adaptive structure (`layers.adaptive`, off by default)
+## Adaptive structure (`layers.adaptive`, on whenever `--temporal-layers` > 1)
 
-With `--temporal-layers N --param layers.adaptive=1`, each mini-GOP is flat
+**VAL-150 confirmation** (nceval.screen `--clips val`, staged, full gate,
+binary 54cbb3c with hysteresis; adaptive 3-layer vs flat; `val2.log`):
+
+| Codec | Stage | PSNR-YUV | VMAF v1 | Decision |
+|---|---|---:|---:|---|
+| H.264 | val-proxy-5 | −11.46% | −8.97% | better |
+| HEVC | val-proxy-5 | −6.88% | −10.86% | better |
+| AV1 | val (11 clips) | −5.30% | −2.15% | better |
+
+- **Moving clips** stay flat: ±0.1%.
+- **Losses:**
+  - bodycam_airport: HEVC PSNR +12.7% (VMAF −12.5%); AV1 +8.7% / +5.7%.
+  - static_cam29: AV1 +3.1% / +2.7%.
+- **Why airport loses:** the scene changes in ways motion cannot compensate,
+  such as people appearing or new content. Its compensable share (0.19) and
+  camera motion (0.05) therefore look still, but the change still grows with
+  distance: L1T3 T0 frames cost about 1.7x a flat P frame at QP 34 with the
+  ladder off. The current signals cannot see this. The next refinement is to
+  measure that growth directly: compare the best-match cost of T0 frames
+  (distance 2 or 4) with distance-1 frames, which a layered mini-GOP already
+  analyses, and fall back to flat when it grows.
+
+Since VAL confirmed, `layers.adaptive` defaults to 1. This applies only
+when `--temporal-layers` > 1; plain flat remains the overall default.
+Whether layering becomes the overall default is Mark's call, after the
+rate-control agent fixes layered CBR. `layers.adaptive=0` gives the fixed
+patterns.
+
+### Design
+
+With `--temporal-layers N` (adaptive is the default), each mini-GOP is flat
 or the full N-layer pattern (`structure.rs::TemporalStructure::adaptive`),
 switching only at T0 frames.
 
-- **Decision:** layered while the running averages (weight 0.25 per frame) of
-  camera motion and compensable share stay at or under the thresholds:
-  - `layers.adaptive_max_camera_motion` = 1.0 px/frame, measured as global
+- **Decision:** layered while the running averages (weight 0.1 per frame) of
+  camera motion and compensable share stay at or under the thresholds.
+  Entering layering from flat needs both under `layers.adaptive_enter_ratio`
+  (0.9) of them (hysteresis). The thresholds:
+  - `layers.adaptive_max_camera_motion` = 2.0 px/frame, measured as global
     translation plus zoom at the picture edge, per frame of distance;
-  - `layers.adaptive_max_compensable` = 0.7, from
+  - `layers.adaptive_max_compensable` = 0.68, from
     `MotionAnalysis::compensable_share`: Σ(zz SAD − best 8x8 SAD) / Σ zz SAD,
     on distance-1 frames only. It is near 0 for still scenes, even noisy
     ones, and approaches 1 for motion.

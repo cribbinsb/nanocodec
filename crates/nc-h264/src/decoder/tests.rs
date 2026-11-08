@@ -252,7 +252,10 @@ fn moving(width: usize, height: usize, frame: usize) -> Picture {
 #[test]
 fn layered_streams_and_their_lower_layers_decode_exactly() {
     for layers in [2u8, 3] {
-        let mut settings = config(64, 48, 30, ParamOverrides::default());
+        // The fixed patterns (adaptive structure choice off).
+        let mut params = ParamOverrides::default();
+        params.set("layers.adaptive", 0.0);
+        let mut settings = config(64, 48, 30, params);
         settings.intra_period = 11; // keys interrupt mini-GOPs mid-way
         settings.temporal_layers = layers;
         let mut encoder = Encoder::<crate::H264Backend>::new(settings).unwrap();

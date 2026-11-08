@@ -32,8 +32,11 @@ decoder and JM/HM/ffmpeg/aomdec/dav1d (`tools/ci/temporal_layers_conformance.sh`
 Rate control is layer-aware. Content-dependent: on 4 static TRAIN clips
 (nceval.screen, native VMAF) L1T3 saves 10.5–11.0% PSNR / 7.2–9.7% VMAF in
 all three codecs (L1T2 7–8% / 5–7%); on moving H.264 clips layered costs
-+2–10% PSNR / +6–12% VMAF. Flat stays the default pending low-motion and VAL
-runs. See the hierarchical-P handoff.
++2–10% PSNR / +6–12% VMAF. With `--temporal-layers 2|3` the structure is now
+adaptive per mini-GOP (layered on still/low-motion scenes, flat on camera or
+heavy motion); VAL-150 vs flat: H.264 −11.5%/−9.0%, HEVC −6.9%/−10.9%, AV1
+−5.3%/−2.2% PSNR/VMAF. Flat (one layer) stays the overall default pending
+layered CBR. See the hierarchical-P handoff.
 
 **2026-11-08 (engine):** DC-aware intra test on by default for H.264 and HEVC
 (HEVC also tries intra on every inter block); fixes the antare outlier. VAL-150

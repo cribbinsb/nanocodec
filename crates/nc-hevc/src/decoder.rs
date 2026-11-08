@@ -909,7 +909,12 @@ mod tests {
                 key_qp_offset: None,
                 temporal_layers: layers,
                 signal: nc_encoder::StreamSignal::default(),
-                params: ParamOverrides::default(),
+                // The fixed patterns (adaptive structure choice off).
+                params: {
+                    let mut params = ParamOverrides::default();
+                    params.set("layers.adaptive", 0.0);
+                    params
+                },
             };
             let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
             let mut packets = Vec::new();
