@@ -57,8 +57,13 @@ nc_encoder::param_group! {
     pub struct H264Params ("h264") {
         /// Key frames are the reference every later frame predicts from
         /// (directly or through skips), so their quality is paid for once and
-        /// inherited many times. Rounded to whole QP steps.
-        keyframe_qp_offset: 10.969_134, [0.0, 12.0],
+        /// inherited many times. Rounded to whole QP steps. The tuned 10.97
+        /// left a key pulse 7.5 dB above steady state decaying over about 12
+        /// frames; 6 (fixed QP, 4 clips x 4 QPs, 240 f single key):
+        /// PSNR-YUV / VMAF BD -0.24% / -0.68%, worst-1% PSNR (key excluded)
+        /// -1.5%, key pulse 7.5 -> 4.4 dB, frame-to-frame flicker unchanged
+        /// (150 f: -0.7% / -1.2%). Rate control sizes keys itself.
+        keyframe_qp_offset: 6.0, [0.0, 12.0],
             "key frames this many QP steps finer than inter frames: higher spends more on key frames",
         intra4x4_gate_satd: 24.314_306, [0.0, 64.0],
             "Intra_4x4 tried only above this Intra_16x16 SATD/sample: higher is faster",
