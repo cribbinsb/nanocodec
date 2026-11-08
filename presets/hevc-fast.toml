@@ -1,4 +1,5 @@
-# Chroma QP offset -6. -3 vs 0: TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
+# Chroma QP offset -9. -9 vs -6: TRAIN proxy-6 -1.62% / -0.45% (antare
+# +2.45% / +2.75% disclosed), ~+0.3% instructions, J = -0.9. -3 vs 0: TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
 # -4.84% / -4.71% (VAL-150 -4.50% / -5.03%, long-GOP -1.25% / -3.30%;
 # bodycam_airport PSNR +5.05% disclosed). -6 vs -3: -2.82% / -2.00%
 # (antare +0.69% / +1.46%); each step costs ~+0.3% instructions, J < 0.
@@ -34,4 +35,4 @@ hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
 decision.codec_subpel_seed_lambdas = 0.05
 hevc.early_merge_lambdas = 0.03
-hevc.chroma_qp_offset = -6
+hevc.chroma_qp_offset = -9
