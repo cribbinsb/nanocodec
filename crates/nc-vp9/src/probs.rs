@@ -50,6 +50,9 @@ pub(crate) struct MvComponentProbs {
     pub bits: [u8; MV_OFFSET_BITS],
     pub class0_fp: [[u8; 3]; 2],
     pub fp: [u8; 3],
+    /// High-precision (1/8) bit of class 0 and of the other classes.
+    pub class0_hp: u8,
+    pub hp: u8,
 }
 
 /// Every adaptive probability of an inter frame.
@@ -89,6 +92,8 @@ impl Default for FrameContext {
             bits: [136, 140, 148, 160, 176, 192, 224, 234, 234, 240],
             class0_fp: [[128, 128, 64], [96, 112, 64]],
             fp: [64, 96, 64],
+            class0_hp: 160,
+            hp: 128,
         };
         Self {
             coef: tables::COEFFICIENTS,
@@ -122,6 +127,8 @@ pub(crate) struct MvComponentCounts {
     pub bits: [[u32; 2]; MV_OFFSET_BITS],
     pub class0_fp: [[u32; 4]; 2],
     pub fp: [u32; 4],
+    pub class0_hp: [u32; 2],
+    pub hp: [u32; 2],
 }
 
 /// Coefficient token counts of one band/context: ZERO, ONE, TWO+ and
@@ -158,6 +165,9 @@ pub(crate) struct Counts {
     pub mv_joints: [u32; 4],
     pub mv: [MvComponentCounts; 2],
     pub switchable_interp: [[u32; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
+    /// Whether the frame allowed high-precision vectors: their bit
+    /// probabilities adapt only then (`vp9_adapt_mv_probs(allow_hp)`).
+    pub high_precision: bool,
 }
 
 impl Counts {
@@ -196,6 +206,7 @@ impl Default for Counts {
             mv_joints: [0; 4],
             mv: [MvComponentCounts::default(); 2],
             switchable_interp: [[0; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
+            high_precision: false,
         }
     }
 }
@@ -410,6 +421,10 @@ impl FrameContext {
                 );
             }
             merge_tree(MV_FP, &pre.fp, &c.fp, &mut comp.fp);
+            if counts.high_precision {
+                comp.class0_hp = merge_mode(pre.class0_hp, c.class0_hp);
+                comp.hp = merge_mode(pre.hp, c.hp);
+            }
         }
     }
 }

@@ -71,6 +71,8 @@ pub(crate) struct FrameHeader {
     /// unless `switchable` lets each block code its own.
     pub interp_filter: nc_dsp::Vp9Filter,
     pub switchable: bool,
+    /// `allow_high_precision_mv` (inter frames).
+    pub allow_hp: bool,
     pub base_q_idx: u8,
     /// `segmentation_params`.
     pub segmentation: Segmentation,
@@ -118,7 +120,7 @@ impl FrameHeader {
             }
             bits.put_bit(true); // size from the LAST reference
             bits.put_bit(false); // render size equals frame size
-            bits.put_bit(false); // allow_high_precision_mv
+            bits.put_bit(self.allow_hp);
             bits.put_bit(self.switchable);
             if !self.switchable {
                 let literal = FILTER_LITERALS
@@ -171,7 +173,7 @@ impl FrameHeader {
         let key = !bits.read_bit()?;
         expect(bits.read_bit()?, "VP9 hidden frame")?;
         expect(!bits.read_bit()?, "VP9 error-resilient frame")?;
-        let (width, height, refresh, reference_slot, interp_filter, switchable) = if key {
+        let (width, height, refresh, reference_slot, interp_filter, switchable, allow_hp) = if key {
             expect(bits.read_bits(24)? == SYNC_CODE, "VP9 sync code")?;
             expect(bits.read_bits(3)? == COLOR_SPACE_BT601, "VP9 colour space")?;
             expect(!bits.read_bit()?, "VP9 full range")?;
@@ -182,6 +184,7 @@ impl FrameHeader {
                 ALL_SLOTS,
                 0,
                 nc_dsp::Vp9Filter::Regular,
+                false,
                 false,
             )
         } else {
@@ -200,9 +203,9 @@ impl FrameHeader {
             let (width, height) = slot_size(slot)
                 .ok_or(DecodeError::Malformed("VP9 inter frame before key frame"))?;
             expect(!bits.read_bit()?, "VP9 render size")?;
-            expect(!bits.read_bit()?, "VP9 high-precision vectors")?;
+            let allow_hp = bits.read_bit()?;
             let (filter, switchable) = read_filter(&mut bits)?;
-            (width, height, refresh, slot, filter, switchable)
+            (width, height, refresh, slot, filter, switchable, allow_hp)
         };
         expect(bits.read_bit()?, "VP9 frame without context refresh")?;
         expect(!bits.read_bit()?, "VP9 parallel decoding mode")?;
@@ -256,6 +259,7 @@ impl FrameHeader {
             filter_level,
             interp_filter,
             switchable,
+            allow_hp,
             base_q_idx,
             segmentation,
             chroma_delta_q,
@@ -430,6 +434,7 @@ mod tests {
                         nc_dsp::Vp9Filter::Sharp
                     },
                     switchable: false,
+                    allow_hp: !key,
                     base_q_idx: 99,
                     segmentation: Segmentation::disabled(SegmentFeatures::default()),
                     chroma_delta_q: if key { -7 } else { 3 },

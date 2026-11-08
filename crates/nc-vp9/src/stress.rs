@@ -9,7 +9,8 @@
 //!   interpolation filter (fixed, or switchable with a random filter per
 //!   inter block);
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
-//!   zero difference), whichever denote the engine's vector;
+//!   zero difference), whichever denote the engine's vector, moved by a
+//!   random 1/8 step when the frame allows high precision;
 //! - intra blocks: any coded luma and chroma mode (DC, V, H, TM);
 //! - every block: its residual dropped (`skip`) by chance;
 //! - inter frames: segmentation on by chance, with random tree
@@ -31,6 +32,8 @@ const ZERO_LEVEL_CHANCE: u64 = 64;
 /// Chance (in 1/256) of an inter frame enabling segmentation, of it
 /// sending new features, and of a segment having filter data.
 const SEGMENTATION_CHANCE: u64 = 128;
+/// Chance (in 1/256) of an inter frame allowing 1/8-sample vectors.
+const HIGH_PRECISION_CHANCE: u64 = 128;
 /// Chance (in 1/256) of a block's residual being dropped.
 const DROP_RESIDUAL_CHANCE: u64 = 40;
 
@@ -64,6 +67,20 @@ impl RandomSyntax {
             Some(nc_dsp::Vp9Filter::Bilinear),
             None,
         ][self.rng.below(5) as usize]
+    }
+
+    /// Whether the frame allows 1/8-sample vectors.
+    pub(crate) fn allow_hp(&mut self) -> bool {
+        self.rng.chance(HIGH_PRECISION_CHANCE)
+    }
+
+    /// `mv` moved by a random 1/8 step on each axis.
+    pub(crate) fn high_precision_vector(&mut self, mv: Mv) -> Mv {
+        let step = |rng: &mut DebugRng| rng.below(3) as i32 - 1;
+        Mv {
+            row: mv.row + step(&mut self.rng),
+            col: mv.col + step(&mut self.rng),
+        }
     }
 
     /// Any switchable filter for a block.

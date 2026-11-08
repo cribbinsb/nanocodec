@@ -206,7 +206,10 @@ impl<'a> FrameDecoder<'a> {
             previous,
             segment_map,
             dsp,
-            counts: Counts::default(),
+            counts: Counts {
+                high_precision: header.allow_hp,
+                ..Counts::default()
+            },
             reader: BoolReader::new(tile)?,
             recon: Picture::new(cols * MI_SIZE, rows * MI_SIZE, 0)?,
             grid: ModeInfoGrid::new(cols, rows),
@@ -379,7 +382,8 @@ impl<'a> FrameDecoder<'a> {
                 return Err(DecodeError::Unsupported("VP9 reference other than LAST"));
             }
             self.counts.single_ref[reference][0][0] += 1;
-            let refs = mvref::find(&self.grid, self.previous, &position, log2);
+            let allow_hp = self.header.allow_hp;
+            let refs = mvref::find(&self.grid, self.previous, &position, log2, allow_hp);
             let mode = InterMode::from_index(tree::read(
                 &mut self.reader,
                 tree::INTER_MODE,
@@ -392,7 +396,8 @@ impl<'a> FrameDecoder<'a> {
                 InterMode::Nearest => refs.nearest,
                 InterMode::Near => refs.near,
                 InterMode::New => {
-                    let (dr, dc) = motion::decode(&mut self.reader, fc, &mut self.counts)?;
+                    let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
+                    let (dr, dc) = motion::decode(&mut self.reader, fc, &mut self.counts, usehp)?;
                     Mv {
                         row: refs.nearest.row + dr,
                         col: refs.nearest.col + dc,

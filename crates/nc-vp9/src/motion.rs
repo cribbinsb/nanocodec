@@ -3,8 +3,9 @@
 //! `vp9_decodemv.c` `read_mv_component`, `vp9_entropymv.c` `vp9_inc_mv`;
 //! BSD-3-Clause, see `THIRD_PARTY.md`).
 //!
-//! Differences are in eighth samples with high precision off: components
-//! are even and the inferred lowest magnitude bit is 1.
+//! Differences are in eighth samples. The lowest magnitude bit is coded
+//! when the frame allows high precision and the reference vector is small
+//! (`use_mv_hp`), else inferred as 1 (even components).
 
 use nc_common::decode::{DecodeError, Result};
 
@@ -18,6 +19,9 @@ use crate::tree::{self, Tree};
 
 /// Largest NEWMV difference component the coded classes reach.
 pub(crate) const MAX_DIFFERENCE: i32 = 16_382;
+/// `kMvRefThresh`: reference components below 8 samples (1/8 units)
+/// allow 1/8 differences.
+const HIGH_PRECISION_LIMIT: i32 = 64;
 /// Integer offset bits of class 0 (`CLASS0_BITS`).
 const CLASS0_BITS: usize = 1;
 
@@ -27,6 +31,8 @@ struct Component {
     class: usize,
     integer: usize,
     fraction: usize,
+    /// The 1/8 bit of `magnitude - 1`.
+    high: usize,
 }
 
 impl Component {
@@ -39,12 +45,13 @@ impl Component {
             class,
             integer: offset >> 3,
             fraction: (offset >> 1) & 3,
+            high: offset & 1,
         }
     }
 
     fn value(&self) -> i32 {
         let base = if self.class == 0 { 0 } else { 8 << self.class };
-        let magnitude = (base + (self.integer << 3) + (self.fraction << 1) + 2) as i32;
+        let magnitude = (base + (self.integer << 3) + (self.fraction << 1) + self.high + 1) as i32;
         if self.negative { -magnitude } else { magnitude }
     }
 
@@ -84,7 +91,7 @@ fn joint(row: i32, col: i32) -> usize {
     usize::from(col != 0) + 2 * usize::from(row != 0)
 }
 
-fn emit_component(sink: &mut impl Sink, value: i32, probs: &MvComponentProbs) {
+fn emit_component(sink: &mut impl Sink, value: i32, probs: &MvComponentProbs, usehp: bool) {
     let c = Component::of(value);
     sink.bit(c.negative, probs.sign);
     sink.symbol(MV_CLASS, &probs.classes, c.class);
@@ -97,18 +104,26 @@ fn emit_component(sink: &mut impl Sink, value: i32, probs: &MvComponentProbs) {
         }
         sink.symbol(MV_FP, &probs.fp, c.fraction);
     }
+    if usehp {
+        let prob = if c.class == 0 {
+            probs.class0_hp
+        } else {
+            probs.hp
+        };
+        sink.bit(c.high != 0, prob);
+    }
 }
 
-fn emit(sink: &mut impl Sink, row: i32, col: i32, context: &FrameContext) {
+fn emit(sink: &mut impl Sink, row: i32, col: i32, context: &FrameContext, usehp: bool) {
     sink.symbol(MV_JOINT, &context.mv_joints, joint(row, col));
     for (axis, value) in [row, col].into_iter().enumerate() {
         if value != 0 {
-            emit_component(sink, value, &context.mv[axis]);
+            emit_component(sink, value, &context.mv[axis], usehp);
         }
     }
 }
 
-/// `vp9_inc_mv` (high-precision counts are never adapted here).
+/// `vp9_inc_mv`: the 1/8 bit is counted whether or not it was coded.
 fn count(row: i32, col: i32, counts: &mut Counts) {
     counts.mv_joints[joint(row, col)] += 1;
     for (axis, value) in [row, col].into_iter().enumerate() {
@@ -122,25 +137,32 @@ fn count(row: i32, col: i32, counts: &mut Counts) {
         if c.class == 0 {
             comp.class0[c.integer] += 1;
             comp.class0_fp[c.integer][c.fraction] += 1;
+            comp.class0_hp[c.high] += 1;
         } else {
             for i in 0..c.bits() {
                 comp.bits[i][(c.integer >> i) & 1] += 1;
             }
             comp.fp[c.fraction] += 1;
+            comp.hp[c.high] += 1;
         }
     }
 }
 
-fn check(row: i32, col: i32) -> Result<()> {
+fn check(row: i32, col: i32, usehp: bool) -> Result<()> {
     if [row, col]
         .iter()
-        .any(|v| v & 1 != 0 || !(-MAX_DIFFERENCE..=MAX_DIFFERENCE).contains(v))
+        .any(|v| (!usehp && v & 1 != 0) || !(-MAX_DIFFERENCE..=MAX_DIFFERENCE).contains(v))
     {
         return Err(DecodeError::Unsupported(
-            "VP9 motion difference requires bounded quarter-sample units",
+            "VP9 motion difference outside the coded range or precision",
         ));
     }
     Ok(())
+}
+
+/// `use_mv_hp`: 1/8 precision applies near a small reference vector.
+pub(crate) fn uses_high_precision(reference: crate::types::Mv) -> bool {
+    reference.row.abs() < HIGH_PRECISION_LIMIT && reference.col.abs() < HIGH_PRECISION_LIMIT
 }
 
 /// Encode and count a NEWMV difference in eighth samples.
@@ -153,21 +175,27 @@ pub(crate) fn encode(
     col: i32,
     context: &FrameContext,
     counts: &mut Counts,
+    usehp: bool,
 ) -> Result<()> {
-    check(row, col)?;
-    emit(writer, row, col, context);
+    check(row, col, usehp)?;
+    emit(writer, row, col, context, usehp);
     count(row, col, counts);
     Ok(())
 }
 
-/// Estimated bits of a NEWMV difference (even components, coded range).
-pub(crate) fn cost(row: i32, col: i32, context: &FrameContext) -> f32 {
+/// Estimated bits of a NEWMV difference (coded range; odd components only
+/// with `usehp`).
+pub(crate) fn cost(row: i32, col: i32, context: &FrameContext, usehp: bool) -> f32 {
     let mut cost = Cost(0.0);
-    emit(&mut cost, row, col, context);
+    emit(&mut cost, row, col, context, usehp);
     cost.0
 }
 
-fn read_component(reader: &mut BoolReader<'_>, probs: &MvComponentProbs) -> Result<i32> {
+fn read_component(
+    reader: &mut BoolReader<'_>,
+    probs: &MvComponentProbs,
+    usehp: bool,
+) -> Result<i32> {
     let negative = reader.read(probs.sign)?;
     let class = tree::read(reader, MV_CLASS, &probs.classes)?;
     let (integer, fraction) = if class == 0 {
@@ -183,11 +211,23 @@ fn read_component(reader: &mut BoolReader<'_>, probs: &MvComponentProbs) -> Resu
         }
         (integer, tree::read(reader, MV_FP, &probs.fp)?)
     };
+    // The 1/8 bit defaults to 1 when not coded.
+    let high = if usehp {
+        let prob = if class == 0 {
+            probs.class0_hp
+        } else {
+            probs.hp
+        };
+        usize::from(reader.read(prob)?)
+    } else {
+        1
+    };
     let value = Component {
         negative,
         class,
         integer,
         fraction,
+        high,
     }
     .value();
     if value.abs() > MAX_DIFFERENCE {
@@ -205,15 +245,16 @@ pub(crate) fn decode(
     reader: &mut BoolReader<'_>,
     context: &FrameContext,
     counts: &mut Counts,
+    usehp: bool,
 ) -> Result<(i32, i32)> {
     let joint = tree::read(reader, MV_JOINT, &context.mv_joints)?;
     let row = if joint & 2 != 0 {
-        read_component(reader, &context.mv[0])?
+        read_component(reader, &context.mv[0], usehp)?
     } else {
         0
     };
     let col = if joint & 1 != 0 {
-        read_component(reader, &context.mv[1])?
+        read_component(reader, &context.mv[1], usehp)?
     } else {
         0
     };
@@ -248,6 +289,7 @@ mod tests {
                 if index % 3 == 0 { 0 } else { -row },
                 &context,
                 &mut counts,
+                false,
             )
             .unwrap();
         }
@@ -259,24 +301,42 @@ mod tests {
         let (context, mut counts) = (FrameContext::default(), Counts::default());
         let mut writer = BoolWriter::new();
         for value in (-MAX_DIFFERENCE..=MAX_DIFFERENCE).step_by(2) {
-            encode(&mut writer, value, 0, &context, &mut counts).unwrap();
-            encode(&mut writer, 0, value, &context, &mut counts).unwrap();
-            encode(&mut writer, value, -value, &context, &mut counts).unwrap();
-            assert!(cost(value, -value, &context) > 0.0 || value == 0);
+            encode(&mut writer, value, 0, &context, &mut counts, false).unwrap();
+            encode(&mut writer, 0, value, &context, &mut counts, false).unwrap();
+            encode(&mut writer, value, -value, &context, &mut counts, false).unwrap();
+            assert!(cost(value, -value, &context, false) > 0.0 || value == 0);
         }
         let packet = writer.finish();
         let mut reader = BoolReader::new(&packet).unwrap();
         for value in (-MAX_DIFFERENCE..=MAX_DIFFERENCE).step_by(2) {
             assert_eq!(
-                decode(&mut reader, &context, &mut counts).unwrap(),
+                decode(&mut reader, &context, &mut counts, false).unwrap(),
                 (value, 0)
             );
             assert_eq!(
-                decode(&mut reader, &context, &mut counts).unwrap(),
+                decode(&mut reader, &context, &mut counts, false).unwrap(),
                 (0, value)
             );
             assert_eq!(
-                decode(&mut reader, &context, &mut counts).unwrap(),
+                decode(&mut reader, &context, &mut counts, false).unwrap(),
+                (value, -value)
+            );
+        }
+    }
+
+    #[test]
+    fn every_high_precision_component_roundtrips() {
+        let (context, mut counts) = (FrameContext::default(), Counts::default());
+        let mut writer = BoolWriter::new();
+        let values = (-MAX_DIFFERENCE..=MAX_DIFFERENCE).filter(|&v| v != 0);
+        for value in values.clone() {
+            encode(&mut writer, value, -value, &context, &mut counts, true).unwrap();
+        }
+        let packet = writer.finish();
+        let mut reader = BoolReader::new(&packet).unwrap();
+        for value in values {
+            assert_eq!(
+                decode(&mut reader, &context, &mut counts, true).unwrap(),
                 (value, -value)
             );
         }
@@ -287,7 +347,10 @@ mod tests {
         let (context, mut counts) = (FrameContext::default(), Counts::default());
         let mut writer = BoolWriter::new();
         for value in [1, -1, 16384, -16384, i32::MIN, i32::MAX] {
-            assert!(encode(&mut writer, 0, value, &context, &mut counts).is_err());
+            assert!(encode(&mut writer, 0, value, &context, &mut counts, false).is_err());
+        }
+        for value in [16384, -16384, i32::MIN, i32::MAX] {
+            assert!(encode(&mut writer, 0, value, &context, &mut counts, true).is_err());
         }
         assert_eq!(writer.finish(), BoolWriter::new().finish());
     }

@@ -98,6 +98,8 @@ nc_encoder::param_group! {
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
         interp_filter: 3.0, [0.0, 3.0],
             "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
+        high_precision_qindex: 0.0, [0.0, 256.0],
+            "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -276,6 +278,7 @@ impl CodecBackend for Vp9Backend {
                 filter_level: 0,
                 interp_filter: nc_dsp::Vp9Filter::Regular,
                 switchable: false,
+                allow_hp: false,
                 base_q_idx: qindex,
                 segmentation: Segmentation::disabled(SegmentFeatures::default()),
                 chroma_delta_q: 0,
@@ -497,6 +500,7 @@ impl CodecBackend for Vp9Backend {
                                 self.previous_vectors(),
                                 &self.position(block),
                                 block.log2_size,
+                                self.header.allow_hp,
                             )
                         },
                         |(_, r)| r,
@@ -504,7 +508,14 @@ impl CodecBackend for Vp9Backend {
                 let reference = fc.single_ref[contexts::single_ref_p1(&self.grid, row, col)][0];
                 tree::bit_cost(true, intra_inter)
                     + tree::bit_cost(false, reference)
-                    + cheapest_inter_mode(&self.mode_costs, fc, &refs, to_vp9_mv(mv)).1
+                    + cheapest_inter_mode(
+                        &self.mode_costs,
+                        fc,
+                        &refs,
+                        to_vp9_mv(mv),
+                        self.header.allow_hp,
+                    )
+                    .1
             }
         }
     }
@@ -546,6 +557,11 @@ impl CodecBackend for Vp9Backend {
             },
             interp_filter: frame_filter.unwrap_or(nc_dsp::Vp9Filter::Regular),
             switchable: frame_filter.is_none(),
+            allow_hp: !key
+                && match &mut self.random {
+                    Some(random) => random.allow_hp(),
+                    None => f64::from(qindex) < f64::from(self.params.high_precision_qindex),
+                },
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (Some(random), false) => random.filter_level(),
@@ -573,7 +589,10 @@ impl CodecBackend for Vp9Backend {
             self.segment_map = SegmentMap::cleared(self.grid.cols, self.grid.rows);
         }
         self.segment_stats = SegmentStats::default();
-        self.counts = Counts::default();
+        self.counts = Counts {
+            high_precision: self.header.allow_hp,
+            ..Counts::default()
+        };
     }
 
     fn begin_superblock(&mut self, x: usize, _y: usize) {
@@ -630,12 +649,16 @@ impl CodecBackend for Vp9Backend {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
                 let refs = self.refs_for(block);
-                let mv = to_vp9_mv(mv);
+                let reference = reference.expect("inter blocks need a reference");
+                let mv =
+                    self.refine_high_precision(source, reference, &position, &refs, to_vp9_mv(mv));
+                let allow_hp = self.header.allow_hp;
                 let mode = match &mut self.random {
                     Some(random) => random.inter_mode(&refs, mv),
-                    None => cheapest_inter_mode(&self.mode_costs, &self.context, &refs, mv).0,
+                    None => {
+                        cheapest_inter_mode(&self.mode_costs, &self.context, &refs, mv, allow_hp).0
+                    }
                 };
-                let reference = reference.expect("inter blocks need a reference");
                 let filter = self.choose_filter(source, reference, &position, mv);
                 recon::predict_inter(&self.dsp, recon, reference, &position, mv, filter);
                 Some((mode, mv, refs, filter))
@@ -765,6 +788,7 @@ impl Vp9Backend {
             self.previous_vectors(),
             &self.position(block),
             block.log2_size,
+            self.header.allow_hp,
         );
         self.refs = Some((key, refs));
         refs
@@ -867,7 +891,8 @@ impl Vp9Backend {
                 }
                 if mode == InterMode::New {
                     let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
-                    motion::encode(&mut self.writer, dr, dc, fc, counts)
+                    let usehp = self.header.allow_hp && motion::uses_high_precision(refs.nearest);
+                    motion::encode(&mut self.writer, dr, dc, fc, counts, usehp)
                         .expect("engine vectors are within the coded range");
                 }
                 return;
@@ -889,6 +914,71 @@ impl Vp9Backend {
             uv_probs,
             info.uv_mode as usize,
         );
+    }
+
+    /// With 1/8 precision allowed near the block's reference vector, the
+    /// engine's vector (quarter-sample) or one of its eight 1/8 neighbours,
+    /// whichever predicts luma best (SSE plus lambda-weighted mode and
+    /// vector bits; regular filter). Off by default
+    /// (`vp9.high_precision_qindex` 0): 30 frames with it below qindex 200
+    /// gave crowd q120 +0.2 dB at -1.6% bytes and lowlight +0.2 dB, but
+    /// `bodycam_airport` q160 -0.1 dB at +4.5%, for 30-70% more encode time
+    /// (nine luma predictions per block).
+    fn refine_high_precision(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        position: &BlockPosition,
+        refs: &MvRefs,
+        mv: Mv,
+    ) -> Mv {
+        if !self.header.allow_hp || !motion::uses_high_precision(refs.nearest) {
+            return mv;
+        }
+        if let Some(random) = &mut self.random {
+            return random.high_precision_vector(mv);
+        }
+        let lambda = self.lambda();
+        let side = position.size * MI_SIZE;
+        let (x, y) = (
+            (position.col * MI_SIZE) as isize,
+            (position.row * MI_SIZE) as isize,
+        );
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(x, y, side, side)
+            .expect("block inside the source");
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
+        let mut best = (f32::INFINITY, mv);
+        for dr in -1..=1 {
+            for dc in -1..=1 {
+                let candidate = Mv {
+                    row: mv.row + dr,
+                    col: mv.col + dc,
+                };
+                let bits =
+                    cheapest_inter_mode(&self.mode_costs, &self.context, refs, candidate, true).1;
+                if !bits.is_finite() {
+                    continue;
+                }
+                let prediction = &mut self.scratch.filter_trial[..side * side];
+                inter_pred::predict(
+                    &self.dsp,
+                    reference,
+                    PlaneIndex::Y,
+                    position,
+                    candidate,
+                    nc_dsp::Vp9Filter::Regular,
+                    prediction,
+                );
+                let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+                let cost = self.dsp.variance(size, &src, &pred).sse as f32 + lambda * bits;
+                if cost < best.0 {
+                    best = (cost, candidate);
+                }
+            }
+        }
+        best.1
     }
 
     /// The block's interpolation filter: the frame's, or with switchable
@@ -1499,17 +1589,18 @@ fn cheapest_inter_mode(
     context: &FrameContext,
     refs: &MvRefs,
     mv: Mv,
+    allow_hp: bool,
 ) -> (InterMode, f32) {
     let mode_cost = |mode: InterMode| costs.inter[refs.mode_context][mode as usize];
-    let mut best = (
-        InterMode::New,
-        mode_cost(InterMode::New)
-            + motion::cost(
-                mv.row - refs.nearest.row,
-                mv.col - refs.nearest.col,
-                context,
-            ),
-    );
+    let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
+    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+    // Without 1/8 precision an odd difference cannot be coded as NEWMV.
+    let new_cost = if usehp || (dr & 1 == 0 && dc & 1 == 0) {
+        mode_cost(InterMode::New) + motion::cost(dr, dc, context, usehp)
+    } else {
+        f32::INFINITY
+    };
+    let mut best = (InterMode::New, new_cost);
     for (mode, vector) in [
         (InterMode::Zero, Mv::ZERO),
         (InterMode::Nearest, refs.nearest),
