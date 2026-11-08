@@ -27,6 +27,27 @@ const QUANT_BITS: u32 = 3;
 pub const ROUNDING_Q7_ONE: i32 = 128;
 /// Round-to-nearest offset: no deadzone.
 pub const NEAREST_ROUNDING_Q7: i32 = ROUNDING_Q7_ONE / 2;
+
+/// [`quantize`] rounding offsets (1/128 step) of one transform's DC (first)
+/// coefficient and of its AC coefficients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rounding {
+    /// Offset of the DC coefficient.
+    pub dc_q7: i32,
+    /// Offset of every other coefficient.
+    pub ac_q7: i32,
+}
+
+impl Rounding {
+    /// The same offset for every coefficient.
+    #[must_use]
+    pub const fn uniform(q7: i32) -> Self {
+        Self {
+            dc_q7: q7,
+            ac_q7: q7,
+        }
+    }
+}
 const UNIT_QUANT: i32 = 1 << QUANT_BITS;
 const MAX_LEVEL: i32 = (1 << 20) - 1;
 const DEQUANT_MASK: u32 = 0x00ff_ffff;
@@ -135,14 +156,15 @@ pub fn forward(
 }
 
 /// [`forward`] of a residual already known to be a difference of two 8-bit
-/// samples (as `Dsp::residual` produces), without the range check.
+/// samples (as `Dsp::residual` produces), without the range check or a
+/// scratch copy.
 ///
 /// # Errors
 /// As [`forward`], except for the residual range.
 ///
 /// # Panics
 /// As [`forward`].
-fn forward_samples(
+pub fn forward_samples(
     dsp: &Dsp,
     (size, tx_type): (TxSize, TxType),
     residual: &[i16],
@@ -187,25 +209,49 @@ fn with_scratch<T: Copy + Default, R>(len: usize, body: impl FnOnce(&mut [T]) ->
 /// [`dequantize`]'s scaling (`|c| · 2^(3 + shift) / step`, with the size's
 /// dequantization shift), capped at the 20-bit level limit.
 ///
-/// `rounding_q7` (in 1/128 step, below one step) is added before truncation:
-/// [`NEAREST_ROUNDING_Q7`] rounds to nearest, smaller values form an
-/// encoder-side deadzone (as libaom's / nc-av1's rounding offset). The
-/// choice is not normative. Lossless magnitudes are exact multiples of the
-/// step, so any offset keeps them exact.
+/// The rounding offsets (in 1/128 step, below one step; the DC coefficient
+/// has its own) are added before truncation: [`NEAREST_ROUNDING_Q7`] rounds
+/// to nearest, smaller values form an encoder-side deadzone (as libaom's /
+/// nc-av1's rounding offset). The choice is not normative. Lossless
+/// magnitudes are exact multiples of the step, so any offset keeps them
+/// exact.
 ///
 /// # Panics
 /// If `coefficients` or `levels` holds fewer than `size.coded_len()` values.
 pub fn quantize(
     size: TxSize,
     coefficients: &[i32],
-    (qindex, rounding_q7): (u8, i32),
+    (qindex, rounding): (u8, Rounding),
     levels: &mut [i32],
 ) {
-    let quantizer = LevelQuantizer::new(size, qindex, rounding_q7);
     let area = size.coded_len();
-    for (level, &value) in levels[..area].iter_mut().zip(&coefficients[..area]) {
+    levels[0] = LevelQuantizer::new(size, qindex, rounding.dc_q7).level(coefficients[0]);
+    let quantizer = LevelQuantizer::new(size, qindex, rounding.ac_q7);
+    let (ac, ac_levels) = (&coefficients[1..area], &mut levels[1..area]);
+    // One vectorized pass settles the common all-zero AC.
+    let largest = ac.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
+    if largest < quantizer.zero_below {
+        ac_levels.fill(0);
+        return;
+    }
+    for (level, &value) in ac_levels.iter_mut().zip(ac) {
         *level = quantizer.level(value);
     }
+}
+
+/// The dequantized magnitude of a level of one (as [`dequantize`]), in
+/// coefficient units.
+#[must_use]
+pub fn level_one_magnitude(size: TxSize, qindex: u8) -> i32 {
+    let product = quantizer_step_q3(qindex).unsigned_abs() & DEQUANT_MASK;
+    (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32
+}
+
+/// Squared pixel error per squared coefficient error: AVM's transforms are
+/// orthonormal times eight, divided by two per [`dequant_shift`] bit.
+#[must_use]
+pub fn coefficient_error_scale(size: TxSize) -> f64 {
+    f64::from(1u32 << (2 * dequant_shift(size))) / f64::from(UNIT_QUANT * UNIT_QUANT)
 }
 
 /// [`quantize`]'s scaling for one transform size and quantizer.
@@ -266,41 +312,14 @@ pub fn quantize_residual(
 ) -> Result<()> {
     with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
         forward(dsp, (size, TxType::DctDct), residual, qindex, coefficients)?;
-        quantize(size, coefficients, (qindex, rounding_q7), levels);
+        quantize(
+            size,
+            coefficients,
+            (qindex, Rounding::uniform(rounding_q7)),
+            levels,
+        );
         Ok(())
     })
-}
-
-/// [`quantize_residual`] of a residual already known to be a difference of
-/// two 8-bit samples (as `Dsp::residual` produces): the coefficients are
-/// transformed into `levels` and quantized in place, with no scratch.
-///
-/// # Errors
-/// As [`forward`], except for the residual range.
-///
-/// # Panics
-/// If `residual` holds fewer than `side²` or `levels` fewer than
-/// `size.coded_len()` values.
-pub fn quantize_samples(
-    dsp: &Dsp,
-    (size, tx_type): (TxSize, TxType),
-    residual: &[i16],
-    (qindex, rounding_q7): (u8, i32),
-    levels: &mut [i32],
-) -> Result<()> {
-    forward_samples(dsp, (size, tx_type), residual, qindex, levels)?;
-    let quantizer = LevelQuantizer::new(size, qindex, rounding_q7);
-    let levels = &mut levels[..size.coded_len()];
-    // One vectorized pass settles the common all-zero transform.
-    let largest = levels.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
-    if largest < quantizer.zero_below {
-        levels.fill(0);
-        return Ok(());
-    }
-    for level in levels {
-        *level = quantizer.level(*level);
-    }
-    Ok(())
 }
 
 /// Apply AV2's no-TCQ, no-matrix dequantization to coded levels.
@@ -1123,7 +1142,12 @@ mod tests {
                     let source = pattern(n, q, kind);
                     forward(&dsp, (size, tx_type), &source, q, &mut coefficients).unwrap();
                     hash(&mut hashes[0], &coefficients);
-                    quantize(size, &coefficients, (q, NEAREST_ROUNDING_Q7), &mut levels);
+                    quantize(
+                        size,
+                        &coefficients,
+                        (q, Rounding::uniform(NEAREST_ROUNDING_Q7)),
+                        &mut levels,
+                    );
                     hash(&mut hashes[1], &levels);
                     dequantize(size, &levels, q, &mut dequantized).unwrap();
                     hash(&mut hashes[2], &dequantized);

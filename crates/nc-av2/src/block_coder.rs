@@ -11,6 +11,7 @@
 use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
+use crate::coeff_trim::Trim;
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
 use crate::intra_edges::{self, IntraTarget};
@@ -90,8 +91,9 @@ pub(crate) struct CoderOptions {
     pub split: SplitPolicy,
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
-    /// Quantizer rounding offset in 1/128 step ([`transform::quantize`]).
-    pub rounding_q7: i32,
+    /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
+    /// by transform size.
+    pub rounding: [transform::Rounding; TxSize::ALL.len()],
     /// The frame's interpolation filter (inter pictures).
     pub filter: InterpFilter,
     /// How intra modes and layouts are searched.
@@ -105,6 +107,9 @@ pub(crate) struct CoderOptions {
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
+    /// Rate scales (luma, chroma) of trailing-level trimming ([`Trim`]), or
+    /// `None` for none.
+    pub trim_rate_scales: Option<(f64, f64)>,
 }
 
 /// The intra mode and transform-layout search of a block.
@@ -191,18 +196,27 @@ impl Coded {
 struct Quantizer {
     dsp: Dsp,
     qindex: u8,
-    rounding_q7: i32,
+    rounding: [transform::Rounding; TxSize::ALL.len()],
+    trim: Option<Trim>,
     residual: Vec<i16>,
+    /// Unquantized coefficients of the current transform.
+    coefficients: Vec<i32>,
     inverse: Vec<i32>,
 }
 
 impl Quantizer {
-    fn new(qindex: u8, rounding_q7: i32) -> Self {
+    fn new(
+        qindex: u8,
+        rounding: [transform::Rounding; TxSize::ALL.len()],
+        trim: Option<Trim>,
+    ) -> Self {
         Self {
             dsp: Dsp::new(),
             qindex,
-            rounding_q7,
+            rounding,
+            trim: trim.filter(|_| qindex != 0),
             residual: vec![0; MAX_PLANE_AREA],
+            coefficients: vec![0; TxSize::Tx64.coded_len()],
             inverse: vec![0; MAX_PLANE_AREA],
         }
     }
@@ -231,13 +245,29 @@ impl Quantizer {
         let residual = &mut self.residual[..area];
         self.dsp
             .residual(block, &source, &prediction, residual, side);
-        transform::quantize_samples(
+        let coefficients = &mut self.coefficients[..tx.coded_len()];
+        transform::forward_samples(
             &self.dsp,
             (tx, tx_type),
             residual,
-            (self.qindex, self.rounding_q7),
-            levels,
+            self.qindex,
+            coefficients,
         )?;
+        transform::quantize(
+            tx,
+            coefficients,
+            (self.qindex, self.rounding[tx.index()]),
+            levels,
+        );
+        if let Some(trim) = self.trim {
+            trim.apply(
+                plane == PlaneIndex::Y,
+                tx,
+                self.qindex,
+                coefficients,
+                levels,
+            );
+        }
         if levels.iter().fold(0, |bits, &c| bits | c) == 0 {
             reconstructed.copy_from_slice(predicted);
             return Ok(());
@@ -308,7 +338,19 @@ impl BlockCoder {
             writer,
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
-            quantizer: Quantizer::new(qindex, options.rounding_q7),
+            quantizer: Quantizer::new(
+                qindex,
+                options.rounding,
+                options
+                    .trim_rate_scales
+                    .map(|(luma_rate_scale, chroma_rate_scale)| Trim {
+                        lambda: options.lambda_per_step_squared
+                            * pixel_step(qindex)
+                            * pixel_step(qindex),
+                        luma_rate_scale,
+                        chroma_rate_scale,
+                    }),
+            ),
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
             mode_trial: vec![0; MAX_PLANE_AREA],

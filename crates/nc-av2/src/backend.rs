@@ -10,6 +10,8 @@ use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
 use crate::prediction::InterpFilter;
+use crate::transform;
+use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use nc_common::Picture;
 use nc_encoder::{
@@ -28,6 +30,11 @@ nc_encoder::param_group! {
         cdef_search_row_period: 8.0, [1.0, 8.0], "CDEF search measures candidates on every n-th row of 8x8 units (cdef=2): higher searches faster on a smaller sample; rounded. Proxy-4 vs single-set: 4 -4.00%/-1.48%, 8 -4.36%/-1.75% PSNR-YUV/VMAF BD at +5.5%/+3.7% instructions",
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
+        dc_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's rounding offset for each transform's DC coefficient (1/128 step; positive narrows the DC deadzone)",
+        coeff_trim: 1.0, [0.0, 1.0], "drop trailing +-1 coefficient levels whose estimated rate outweighs their distortion (1) or keep every quantized level (0)",
+        coeff_trim_rate_scale: 1.0, [0.25, 4.0], "scale of the static rate estimate that luma coefficient trimming weighs against distortion (higher trims more)",
+        coeff_trim_chroma_rate_scale: 1.0, [0.0, 4.0], "as coeff_trim_rate_scale for chroma transforms (0 never trims chroma)",
+        large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
         interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
         intra_chroma_candidates: 13.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices)",
@@ -50,6 +57,10 @@ const MAX_DIMENSION: usize = 4096;
 const MAX_SUPERBLOCKS: usize = 2304;
 /// Largest native qindex.
 const MAX_QINDEX: u32 = 255;
+/// Rounding offsets stay inside one step (1/128 units): above zero, below
+/// [`transform::ROUNDING_Q7_ONE`].
+const MIN_ROUNDING_Q7: i32 = 1;
+const MAX_ROUNDING_Q7: i32 = transform::ROUNDING_Q7_ONE - 1;
 /// Superblock and smallest-block sizes (log2).
 const SUPERBLOCK_LOG2: u8 = 6;
 const MIN_BLOCK_LOG2: u8 = 3;
@@ -137,6 +148,29 @@ impl Av2Backend {
         } else {
             CdefMode::Model
         }
+    }
+
+    /// The frame's quantizer rounding by transform size: the key or P-frame
+    /// offset, with the DC and large-transform deltas, kept within a step.
+    fn rounding(&self) -> [transform::Rounding; TxSize::ALL.len()] {
+        let base = if self.key {
+            self.params.key_rounding_q7
+        } else {
+            self.params.inter_rounding_q7
+        };
+        let offset =
+            |delta: f32| ((base + delta).round() as i32).clamp(MIN_ROUNDING_Q7, MAX_ROUNDING_Q7);
+        TxSize::ALL.map(|tx| {
+            let large = if tx >= TxSize::Tx16 {
+                self.params.large_tx_rounding_delta_q7
+            } else {
+                0.0
+            };
+            transform::Rounding {
+                dc_q7: offset(self.params.dc_rounding_delta_q7),
+                ac_q7: offset(large),
+            }
+        })
     }
 
     fn coder(&mut self) -> &mut BlockCoder {
@@ -358,18 +392,17 @@ impl CodecBackend for Av2Backend {
             adaptive_cdf: self.params.cdf_adaptation >= 0.5,
             split,
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
-            rounding_q7: if self.key {
-                self.params.key_rounding_q7
-            } else {
-                self.params.inter_rounding_q7
-            }
-            .round() as i32,
+            rounding: self.rounding(),
             filter: self.filter(),
             intra: self.intra_search(),
             plan_chroma: self.params.key_plan_chroma >= 0.5,
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             tx_set: self.tx_set,
+            trim_rate_scales: (self.params.coeff_trim >= 0.5).then_some((
+                f64::from(self.params.coeff_trim_rate_scale),
+                f64::from(self.params.coeff_trim_chroma_rate_scale),
+            )),
         };
         self.coder = Some(
             BlockCoder::new(

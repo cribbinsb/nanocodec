@@ -180,6 +180,13 @@ fn validate(tx: TxSize, ctx: Context, qindex: u8, len: usize) -> Result<()> {
     Ok(())
 }
 
+/// The coding order of a transform's coded positions (raster indices at
+/// the coded side), DC first.
+#[must_use]
+pub fn scan(tx: TxSize) -> &'static [u16] {
+    levels::scan(tx)
+}
+
 /// Coefficient CDF quantizer category (AVM `get_q_ctx` in `entropy.c`).
 fn quantizer_category(qindex: u8) -> usize {
     match qindex {
