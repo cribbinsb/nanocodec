@@ -119,13 +119,10 @@ pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
     skip_mv_from(nb, || predict_mv(nb, &[None; 4], MbPartition::P16x16, 0))
 }
 
-/// [`skip_mv`] for an encoder that already has the 16x16 predicted vector
-/// `mvp16` of the macroblock: the same result without predicting it twice.
-pub fn skip_mv_with(nb: &Neighbours<'_>, mvp16: Mv) -> Mv {
-    skip_mv_from(nb, || mvp16)
-}
-
-fn skip_mv_from(nb: &Neighbours<'_>, mvp16: impl FnOnce() -> Mv) -> Mv {
+/// [`skip_mv`] with the 16x16 predicted vector supplied by `mvp16`, called
+/// only when the skip vector is that prediction (not zero), so an encoder
+/// can compute and keep it lazily.
+pub fn skip_mv_from(nb: &Neighbours<'_>, mvp16: impl FnOnce() -> Mv) -> Mv {
     let none = [None; 4];
     let a = neighbour_at(nb, &none, -1, 0);
     let b = neighbour_at(nb, &none, 0, -1);

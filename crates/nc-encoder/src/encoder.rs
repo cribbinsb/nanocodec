@@ -577,13 +577,15 @@ impl<B: CodecBackend> Encoder<B> {
         let (mode, reference) = match inter {
             None => (PredictionMode::IntraDc, None),
             Some(frame) => {
-                let skip_vector = self.backend.skip_vector(&node);
-                if let Some(skip) = skip_vector
-                    && frame.pre.is_some_and(|pre| is_static(pre, &node))
+                if frame.pre.is_some_and(|pre| is_static(pre, &node))
                     && self
                         .backend
                         .try_static_skip(&node, source, reference, recon)
                 {
+                    let skip = self
+                        .backend
+                        .skip_vector(&node)
+                        .expect("a backend accepting static skips has a skip vector");
                     self.backend.encode_block(
                         &node,
                         &BlockDecision {
@@ -595,6 +597,7 @@ impl<B: CodecBackend> Encoder<B> {
                     );
                     return;
                 }
+                let skip_vector = self.backend.skip_vector(&node);
                 let search_mv = search_vector(frame.motion, &node);
                 let choice = choose_inter_mode(
                     &self.dsp,

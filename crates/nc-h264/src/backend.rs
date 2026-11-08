@@ -29,7 +29,7 @@ use crate::macroblock::{
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mc::{McKernels, whole_sample_macroblock};
-use crate::mvpred::{predict_mv, skip_mv_with};
+use crate::mvpred::{predict_mv, skip_mv_from};
 use crate::params::{
     MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
     sequence_parameter_set,
@@ -154,9 +154,9 @@ pub struct H264Backend {
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
     sub_vectors: Option<[Mv; 4]>,
-    /// Predicted vectors of the macroblock being decided, by `(col, row)`;
-    /// cleared when a macroblock is coded (its neighbours' state changes).
-    predicted: Cell<Option<((usize, usize), PredictedVectors)>>,
+    /// Predicted vectors of the macroblock being decided; cleared when a
+    /// macroblock is coded (its neighbours' state changes).
+    predicted: Cell<Option<PredictionCache>>,
     /// The levels of the macroblock being coded, reused across macroblocks
     /// (see [`Residual::reset`]).
     residual: Box<Residual>,
@@ -166,6 +166,17 @@ pub struct H264Backend {
     static_pred: Box<Prediction>,
     /// Tunable heuristics.
     tuning: H264Params,
+}
+
+/// The cached predicted vectors of macroblock `index` (`(col, row)`). The
+/// 16x16 prediction is only computed when needed: a skip vector that is
+/// zero by the neighbour rule (§8.4.1.1, nearly every static macroblock)
+/// does not need it, and a static skip then never asks for it.
+#[derive(Debug, Clone, Copy)]
+struct PredictionCache {
+    index: (usize, usize),
+    skip: Mv,
+    mvp: Option<Mv>,
 }
 
 /// The vectors a macroblock can signal most cheaply.
@@ -378,24 +389,63 @@ impl H264Backend {
     #[inline]
     fn predicted_vectors(&self, block: &Block) -> PredictedVectors {
         let index = Self::mb_index(block);
-        if let Some((cached_index, vectors)) = self.predicted.get()
-            && cached_index == index
+        if let Some(PredictionCache {
+            index: cached,
+            skip,
+            mvp: Some(mvp),
+        }) = self.predicted.get()
+            && cached == index
         {
-            return vectors;
+            return PredictedVectors { skip, mvp };
         }
-        self.compute_predicted_vectors(block, index)
+        self.compute_predicted_vectors(block)
+    }
+
+    /// The `P_Skip` vector of `block`, from the cache when present (with or
+    /// without the 16x16 prediction), otherwise with both vectors.
+    #[inline]
+    fn skip_mv_of(&self, block: &Block) -> Mv {
+        match self.predicted.get() {
+            Some(cache) if cache.index == Self::mb_index(block) => cache.skip,
+            _ => self.predicted_vectors(block).skip,
+        }
+    }
+
+    /// The `P_Skip` vector of a static candidate, leaving the 16x16
+    /// prediction uncomputed unless the skip vector is that prediction:
+    /// accepted static skips never need it (-0.6M instructions per static
+    /// 1080x720 P frame). Only the static path uses this; elsewhere the
+    /// prediction is needed anyway and computing both at once is cheaper.
+    fn static_skip_mv(&self, block: &Block) -> Mv {
+        let index = Self::mb_index(block);
+        if let Some(cache) = self.predicted.get()
+            && cache.index == index
+        {
+            return cache.skip;
+        }
+        let nb = self.neighbours(block);
+        let mut mvp = None;
+        let skip = skip_mv_from(&nb, || *mvp.insert(predict_16x16(&nb)));
+        self.predicted
+            .set(Some(PredictionCache { index, skip, mvp }));
+        skip
     }
 
     #[inline(never)]
-    fn compute_predicted_vectors(&self, block: &Block, index: (usize, usize)) -> PredictedVectors {
+    fn compute_predicted_vectors(&self, block: &Block) -> PredictedVectors {
+        let index = Self::mb_index(block);
         let nb = self.neighbours(block);
         let mvp = predict_16x16(&nb);
-        let vectors = PredictedVectors {
-            skip: skip_mv_with(&nb, mvp),
-            mvp,
+        let skip = match self.predicted.get() {
+            Some(cache) if cache.index == index => cache.skip,
+            _ => skip_mv_from(&nb, || mvp),
         };
-        self.predicted.set(Some((index, vectors)));
-        vectors
+        self.predicted.set(Some(PredictionCache {
+            index,
+            skip,
+            mvp: Some(mvp),
+        }));
+        PredictedVectors { skip, mvp }
     }
 
     fn neighbours(&self, block: &Block) -> Neighbours<'_> {
@@ -513,7 +563,7 @@ impl CodecBackend for H264Backend {
     }
 
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        Some(self.predicted_vectors(block).skip)
+        Some(self.skip_mv_of(block))
     }
 
     fn try_static_skip(
@@ -527,7 +577,7 @@ impl CodecBackend for H264Backend {
             return false;
         }
         let pos = (block.x, block.y);
-        let skip = self.predicted_vectors(block).skip;
+        let skip = self.static_skip_mv(block);
         let limits = self.quantizers.inter_zero_limits_scaled(
             self.tuning.static_skip_luma_scale,
             self.tuning.static_skip_chroma_scale,
@@ -681,7 +731,7 @@ impl CodecBackend for H264Backend {
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             MbChoice::Inter { partition, mvs }
                 if partition == MbPartition::P16x16
-                    && mvs[0] == self.predicted_vectors(block).skip
+                    && mvs[0] == self.skip_mv_of(block)
                     && residual.is_empty() =>
             {
                 CodedMb::Skip(mvs[0])
