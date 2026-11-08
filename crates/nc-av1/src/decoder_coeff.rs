@@ -1,7 +1,7 @@
 //! Independent inverse coefficient syntax; contexts follow AV1 §5.11.39.
 use super::{
-    CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS, MAX_BASE_BR_RANGE, NUM_BASE_LEVELS, PlaneType,
-    TxSize, TxbContext, base_context, base_eob_context, br_context, scan,
+    CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS, LevelMap, MAX_BASE_BR_RANGE, NUM_BASE_LEVELS,
+    PlaneType, TxSize, TxbContext, base_eob_context, nz_map_ctx_offset, scan,
 };
 use crate::decoder_range::SymbolReader;
 use nc_common::decode::DecodeError;
@@ -33,24 +33,24 @@ impl CoeffCdfs {
         if eob > order.len() {
             return Err(DecodeError::Malformed("AV1 EOB exceeds transform"));
         }
+        let nz_offsets = nz_map_ctx_offset(tx);
+        let mut map = LevelMap::new();
         for c in (0..eob).rev() {
             let pos = usize::from(order[c]);
             let row = pos & (n - 1);
             let col = pos >> tx.coded_log2();
-            let at = |row: usize, col: usize| {
-                if row < n && col < n {
-                    levels[col * n + row]
-                } else {
-                    0
-                }
-            };
+            let at = LevelMap::index(row, col);
+            let (base_sum, br_sum) = map.neighbour_sums(at);
             let mut level = if c == eob - 1 {
                 r.symbol(&mut self.base_eob[t][p][base_eob_context(c, n)], 3)? as i32 + 1
             } else {
-                r.symbol(&mut self.base[t][p][base_context(tx, pos, row, col, at)], 4)? as i32
+                r.symbol(
+                    &mut self.base[t][p][LevelMap::base_context(pos, base_sum, nz_offsets[pos])],
+                    4,
+                )? as i32
             };
             if level > NUM_BASE_LEVELS {
-                let cdf = &mut self.br[t.min(3)][p][br_context(pos, row, col, at)];
+                let cdf = &mut self.br[t.min(3)][p][LevelMap::br_context(pos, row, col, br_sum)];
                 for _ in 0..4 {
                     let extra = r.symbol(cdf, 4)? as i32;
                     level += extra;
@@ -59,6 +59,7 @@ impl CoeffCdfs {
                     }
                 }
             }
+            map.set(at, level);
             levels[pos] = level;
         }
         for (c, &position) in order[..eob].iter().enumerate() {

@@ -268,17 +268,14 @@ impl CoeffCdfs {
         let scan = scan(tx);
         let n = tx.coded_size();
         let bhl = u32::from(tx.coded_log2());
-        let level_at = |row: usize, col: usize| -> i32 {
-            if row < n && col < n {
-                levels[col * n + row].abs()
-            } else {
-                0
-            }
-        };
+        let nz_offsets = nz_map_ctx_offset(tx);
+        let mut map = LevelMap::new();
         for c in (0..eob).rev() {
             let pos = usize::from(scan[c]);
             let level = levels[pos].abs();
             let (row, col) = (pos & (n - 1), pos >> bhl);
+            let at = LevelMap::index(row, col);
+            let (base_sum, br_sum) = map.neighbour_sums(at);
             if c == eob - 1 {
                 let ctx = base_eob_context(c, n);
                 w.write_symbol(
@@ -287,7 +284,7 @@ impl CoeffCdfs {
                     BASE_EOB_SYMBOLS,
                 );
             } else {
-                let ctx = base_context(tx, pos, row, col, level_at);
+                let ctx = LevelMap::base_context(pos, base_sum, nz_offsets[pos]);
                 w.write_symbol(
                     level.min(3) as usize,
                     &mut self.base[txs][pt][ctx],
@@ -295,7 +292,7 @@ impl CoeffCdfs {
                 );
             }
             if level > NUM_BASE_LEVELS {
-                let cdf = &mut self.br[txs.min(3)][pt][br_context(pos, row, col, level_at)];
+                let cdf = &mut self.br[txs.min(3)][pt][LevelMap::br_context(pos, row, col, br_sum)];
                 let base_range = level - 1 - NUM_BASE_LEVELS;
                 let mut idx = 0;
                 while idx < COEFF_BASE_RANGE {
@@ -307,6 +304,7 @@ impl CoeffCdfs {
                     idx += BR_CDF_SIZE - 1;
                 }
             }
+            map.set(at, level);
         }
 
         for (c, &p) in scan[..eob].iter().enumerate() {
@@ -450,44 +448,90 @@ fn base_eob_context(scan_idx: usize, n: usize) -> usize {
     }
 }
 
-/// Context of `coeff_base` for transform class 2D (libaom
-/// `get_lower_levels_ctx_2d`): magnitudes of five later neighbours.
-fn base_context(
-    tx: TxSize,
-    pos: usize,
-    row: usize,
-    col: usize,
-    level_at: impl Fn(usize, usize) -> i32,
-) -> usize {
-    if pos == 0 {
-        return 0;
-    }
-    let mag: i32 = [
-        (row, col + 1),
-        (row + 1, col),
-        (row + 1, col + 1),
-        (row, col + 2),
-        (row + 2, col),
-    ]
-    .iter()
-    .map(|&(r, c)| level_at(r, c).min(3))
-    .sum();
-    (((mag + 1) >> 1).min(4) as usize) + usize::from(nz_map_ctx_offset(tx)[pos])
+/// How far (in rows or columns) the `coeff_base` / `coeff_br` contexts look
+/// past a coefficient.
+const CONTEXT_REACH: usize = 2;
+/// Map stride: the largest coded transform (32x32) plus the reach, used for
+/// every size so that neighbour offsets are constants.
+const MAP_STRIDE: usize = 32 + CONTEXT_REACH;
+/// Map entries: `MAP_STRIDE` columns of `MAP_STRIDE` rows.
+const MAP_SIZE: usize = MAP_STRIDE * MAP_STRIDE;
+/// Span from a coefficient to its farthest context neighbour, inclusive.
+const NEIGHBOURHOOD: usize = CONTEXT_REACH * MAP_STRIDE + 1;
+/// Offsets of the neighbours that both `coeff_base` and `coeff_br` read:
+/// (row, col + 1), (row + 1, col), (row + 1, col + 1).
+const SHARED_NEIGHBOURS: [usize; 3] = [MAP_STRIDE, 1, MAP_STRIDE + 1];
+/// Offsets of the two further `coeff_base` neighbours: (row, col + 2),
+/// (row + 2, col).
+const FAR_BASE_NEIGHBOURS: [usize; 2] = [2 * MAP_STRIDE, 2];
+/// Magnitude saturation in the `coeff_base` context sum.
+const BASE_CONTEXT_LEVEL_MAX: u8 = 3;
+
+/// Coefficient magnitudes, saturated at `MAX_BASE_BR_RANGE`, in a layout
+/// padded with at least `CONTEXT_REACH` zero rows and columns so that context
+/// neighbours past the block edge need no bounds tests (libaom's padded
+/// `levels` buffer, `TX_PAD_HOR`). It is filled in reverse scan order as
+/// coefficients are coded: every context neighbour comes later in scan order,
+/// so it is already set, and coefficients from the EOB on stay zero.
+struct LevelMap {
+    magnitudes: [u8; MAP_SIZE],
 }
 
-/// Context of `coeff_br` for transform class 2D (libaom `get_br_ctx`).
-fn br_context(pos: usize, row: usize, col: usize, level_at: impl Fn(usize, usize) -> i32) -> usize {
-    let mag: i32 = [(row, col + 1), (row + 1, col), (row + 1, col + 1)]
-        .iter()
-        .map(|&(r, c)| level_at(r, c).min(MAX_BASE_BR_RANGE))
-        .sum();
-    let mag = ((mag + 1) >> 1).min(6) as usize;
-    if pos == 0 {
-        mag
-    } else if row < 2 && col < 2 {
-        mag + 7
-    } else {
-        mag + 14
+impl LevelMap {
+    /// An all-zero map.
+    fn new() -> Self {
+        Self {
+            magnitudes: [0; MAP_SIZE],
+        }
+    }
+
+    /// Map index of the coefficient at `row`, `col`.
+    fn index(row: usize, col: usize) -> usize {
+        col * MAP_STRIDE + row
+    }
+
+    /// Record the magnitude of the coefficient at map index `at`.
+    fn set(&mut self, at: usize, level: i32) {
+        self.magnitudes[at] = level.unsigned_abs().min(MAX_BASE_BR_RANGE as u32) as u8;
+    }
+
+    /// Sums of the context neighbours of the coefficient at map index `at`:
+    /// (`coeff_base` magnitude sum, `coeff_br` magnitude sum).
+    #[inline]
+    fn neighbour_sums(&self, at: usize) -> (u32, u32) {
+        let near: &[u8; NEIGHBOURHOOD] = self.magnitudes[at..at + NEIGHBOURHOOD]
+            .try_into()
+            .expect("coefficient inside the coded block");
+        let base_sum = SHARED_NEIGHBOURS
+            .iter()
+            .chain(&FAR_BASE_NEIGHBOURS)
+            .map(|&i| u32::from(near[i].min(BASE_CONTEXT_LEVEL_MAX)))
+            .sum();
+        let br_sum = SHARED_NEIGHBOURS.iter().map(|&i| u32::from(near[i])).sum();
+        (base_sum, br_sum)
+    }
+
+    /// Context of `coeff_base` for transform class 2D (libaom
+    /// `get_lower_levels_ctx_2d`) from its neighbour sum, plus the position's
+    /// offset `nz_offset` from `nz_map_ctx_offset`.
+    fn base_context(pos: usize, base_sum: u32, nz_offset: u8) -> usize {
+        if pos == 0 {
+            return 0;
+        }
+        (((base_sum + 1) >> 1).min(4) as usize) + usize::from(nz_offset)
+    }
+
+    /// Context of `coeff_br` for transform class 2D (libaom `get_br_ctx`)
+    /// from its neighbour sum.
+    fn br_context(pos: usize, row: usize, col: usize, br_sum: u32) -> usize {
+        let mag = ((br_sum + 1) >> 1).min(6) as usize;
+        if pos == 0 {
+            mag
+        } else if row < 2 && col < 2 {
+            mag + 7
+        } else {
+            mag + 14
+        }
     }
 }
 
