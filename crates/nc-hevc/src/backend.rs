@@ -133,7 +133,7 @@ impl FrameQuantization {
     fn new(
         qp: i32,
         chroma_offset: i32,
-        rounding: (i32, i32),
+        rounding: [(i32, i32); 2],
         lambda_scale: f32,
         column_zero_scale: f32,
         pre_transform_zero_scale: f32,
@@ -142,7 +142,11 @@ impl FrameQuantization {
         Self {
             lambda,
             sqrt_lambda: lambda.sqrt(),
-            planes: [qp, chroma_qp(qp + chroma_offset)].map(|qp| PlaneQuantization {
+            planes: [
+                (qp, rounding[0]),
+                (chroma_qp(qp + chroma_offset), rounding[1]),
+            ]
+            .map(|(qp, rounding)| PlaneQuantization {
                 qp,
                 transforms: std::array::from_fn(|intra| {
                     let rounding = [rounding.1, rounding.0][intra];
@@ -240,8 +244,9 @@ pub struct HevcBackend {
     /// Key frames are coded this many QP finer than P frames.
     rate_control_enabled: bool,
     key_qp_offset: i32,
-    /// Forward quantiser rounding offsets (1/512 step): intra, inter.
-    rounding: (i32, i32),
+    /// Forward quantiser rounding offsets (1/512 step), intra and inter,
+    /// for luma and for chroma.
+    rounding: [(i32, i32); 2],
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
     frame_quantization: FrameQuantization,
@@ -336,6 +341,8 @@ nc_encoder::param_group! {
             "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
         inter_rounding: INTER_ROUNDING_512THS as f32, [0.0, 256.0],
             "inter quantiser rounding offset (1/512 step; HM 85, default 128 keeps texture SVT keeps): lower widens the dead zone",
+        chroma_inter_rounding: INTER_ROUNDING_512THS as f32, [0.0, 256.0],
+            "inter chroma quantiser rounding offset (1/512 step): higher keeps the colour detail VMAF's chroma feature measures",
         sao_luma: 1.0, [0.0, 1.0],
             "luma SAO edge offset on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
@@ -417,10 +424,16 @@ impl CodecBackend for HevcBackend {
         let params = HevcParams::from_overrides(&config.params);
         let info = stream_info(config, &params, fps);
         let (width, height) = (info.width, info.height);
-        let rounding = (
-            params.intra_rounding.round() as i32,
-            params.inter_rounding.round() as i32,
-        );
+        let rounding = [
+            (
+                params.intra_rounding.round() as i32,
+                params.inter_rounding.round() as i32,
+            ),
+            (
+                params.intra_rounding.round() as i32,
+                params.chroma_inter_rounding.round() as i32,
+            ),
+        ];
         let frame_quantization = FrameQuantization::new(
             qp,
             info.chroma_qp_offset,
@@ -1640,9 +1653,9 @@ mod frame_quantization_tests {
     #[test]
     fn scaled_pre_transform_bound_changes_only_inter_threshold() {
         for qp in [0, 12, 28, 40, 51] {
-            let exact = FrameQuantization::new(qp, -3, (171, 128), 1.0, 1.0, 1.0);
+            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0);
             for scale in [1.5, 2.0, 3.0, 4.0] {
-                let scaled = FrameQuantization::new(qp, -3, (171, 128), 1.0, 1.0, scale);
+                let scaled = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale);
                 for (a, b) in exact.planes.iter().zip(&scaled.planes) {
                     for intra in 0..2 {
                         for (x, y) in a.transforms[intra].iter().zip(&b.transforms[intra]) {
@@ -1671,7 +1684,8 @@ mod frame_quantization_tests {
             for offset in [-12, 0, 12] {
                 for rounding in [(0, 0), (171, 128), (256, 256)] {
                     for scale in [0.25, 1.0, 4.0] {
-                        let frame = FrameQuantization::new(qp, offset, rounding, scale, 1.0, 1.0);
+                        let frame =
+                            FrameQuantization::new(qp, offset, [rounding; 2], scale, 1.0, 1.0);
                         let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());

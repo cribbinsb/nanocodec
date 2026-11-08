@@ -42,7 +42,7 @@ use crate::tables::{
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_add};
 use crate::txsize::{self, TxSplit, TxfmContexts};
-use nc_dsp::{BlockSize, CdefSource, Dsp};
+use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
 
 mod stress;
 use stress::RandomSyntax;
@@ -208,6 +208,8 @@ pub struct Av1Backend {
     frame_chroma_delta_q: i32,
     /// Registered frame-kind rounding, converted once rather than per block.
     rounding_q7: i32,
+    /// The same for chroma (`av1.inter_chroma_rounding_q7` on P frames).
+    chroma_rounding_q7: i32,
     /// Integer MDS3 controls, converted once at encoder creation.
     shave_min_zero_run: usize,
     chroma_skip_sad_num: u32,
@@ -268,6 +270,8 @@ nc_encoder::param_group! {
             "key-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
         inter_rounding_q7: 48.0, [16.0, 64.0],
             "P-frame coefficient rounding offset in 1/128 step: higher preserves more small coefficients",
+        inter_chroma_rounding_q7: 48.0, [16.0, 64.0],
+            "P-frame chroma rounding offset in 1/128 step: higher keeps the colour detail VMAF's chroma feature measures",
         base_period: 4.0, [1.0, 16.0],
             "backend base-frame period: higher searches global CDEF and uses the gentler residual margin less often",
         cdef_search_row_step: 4.0, [1.0, 8.0],
@@ -468,6 +472,7 @@ impl CodecBackend for Av1Backend {
                 params.chroma_noise_scale,
             ),
             rounding_q7: params.keyframe_rounding_q7.round() as i32,
+            chroma_rounding_q7: params.keyframe_rounding_q7.round() as i32,
             base_period,
             is_base_frame: true,
             pre_tx_score_this_frame: params.pre_tx_skip_score,
@@ -711,11 +716,8 @@ impl CodecBackend for Av1Backend {
             || previous_was_key
             || (noise_limit > 0.0 && self.noise_sigma >= noise_limit)
             || self.cdef_cached_selection.is_empty();
-        self.rounding_q7 = match self.kind {
-            FrameKind::Key => self.params.keyframe_rounding_q7,
-            FrameKind::Inter => self.params.inter_rounding_q7,
-        }
-        .round() as i32;
+        self.set_rounding();
+
         self.frame_chroma_delta_q = noise_adapted_chroma_delta(
             self.params.chroma_delta_q,
             self.noise_sigma,
@@ -1406,6 +1408,7 @@ impl Av1Backend {
     ) -> (f32, u32) {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
+        let quantizer = self.plane_quantizer(plane, tx);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
@@ -1414,12 +1417,6 @@ impl Av1Backend {
         }
         let original = &mut scratch.original_coefficients[..coded_area];
         original.copy_from_slice(levels);
-        let steps = if plane == PlaneIndex::Y {
-            self.steps
-        } else {
-            self.chroma_steps
-        };
-        let quantizer = steps.quantizer(tx, self.rounding_q7);
         let nonzero = self.dsp.av1_quantize(levels, &quantizer);
         let eob = quantized_eob(tx, levels, nonzero);
         let plane_type = if plane == PlaneIndex::Y {
@@ -2174,6 +2171,7 @@ impl Av1Backend {
                 TxbContext::derive(PlaneType::Luma, true, above, left)
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
+        let quantizer = self.plane_quantizer(plane, tx);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(prediction, Prediction::Inter { .. });
@@ -2181,12 +2179,6 @@ impl Av1Backend {
         if pre_tx_skip {
             return uncoded;
         }
-        let steps = if plane == PlaneIndex::Y {
-            self.steps
-        } else {
-            self.chroma_steps
-        };
-        let quantizer = steps.quantizer(tx, self.rounding_q7);
         let cached = match (plane, prediction) {
             (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
                 .cached_intra
@@ -2374,6 +2366,31 @@ impl Av1Backend {
             self.params.pre_tx_luma_dominant > 0.0,
         ) as f32
             >= self.pre_tx_score_this_frame
+    }
+
+    /// The frame kind's registered luma and chroma rounding offsets.
+    fn set_rounding(&mut self) {
+        let (luma, chroma) = match self.kind {
+            FrameKind::Key => (
+                self.params.keyframe_rounding_q7,
+                self.params.keyframe_rounding_q7,
+            ),
+            FrameKind::Inter => (
+                self.params.inter_rounding_q7,
+                self.params.inter_chroma_rounding_q7,
+            ),
+        };
+        self.rounding_q7 = luma.round() as i32;
+        self.chroma_rounding_q7 = chroma.round() as i32;
+    }
+
+    /// The quantiser of `plane` for transform size `tx` in this frame.
+    fn plane_quantizer(&self, plane: PlaneIndex, tx: TxSize) -> Av1Quantizer {
+        if plane == PlaneIndex::Y {
+            self.steps.quantizer(tx, self.rounding_q7)
+        } else {
+            self.chroma_steps.quantizer(tx, self.chroma_rounding_q7)
+        }
     }
 
     /// The largest orthonormal luma coefficients that quantise to zero:
