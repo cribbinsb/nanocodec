@@ -267,3 +267,52 @@ def test_harness_subprocesses_run_at_lowest_priority():
                                 "probe", log_stdout=True)
         processes.wait_all(10)
         assert processes.stderr_text(child).strip() == str(slots.NICENESS)
+
+
+def test_one_process_holds_at_most_its_share(monkeypatch):
+    monkeypatch.setenv("NC_CPU_SLOTS", "16")
+    monkeypatch.setattr(slots, "POLL_SECONDS", (0.001, 0.002))
+    assert slots.owner_share() == 4
+    with slots.cpu_slots(10):
+        assert slots.slots_in_use() == 4
+        second = threading.Event()
+
+        def another_worker():
+            with slots.cpu_slots(1):
+                second.set()
+        worker = threading.Thread(target=another_worker)
+        worker.start()
+        time.sleep(0.1)
+        assert not second.is_set()  # the process's share is used up
+    worker.join(5)
+    assert second.is_set()
+
+
+def test_zero_slots_hold_nothing():
+    with slots.cpu_slots(0):
+        assert slots.slots_in_use() == 0
+
+
+def test_run_point_takes_slots_before_starting_metric_processes(tmp_path, monkeypatch):
+    order = []
+
+    class Recorder:
+        cpu_threads = 2
+
+        def start(self, processes, scratch):
+            order.append("metrics started")
+            return []
+
+        def measurement(self, processes):
+            return metrics.Measurement({})
+
+    real = slots.cpu_slots
+
+    def recording_slots(count):
+        order.append(f"slots {count}")
+        return real(count)
+    monkeypatch.setattr(point, "cpu_slots", recording_slots)
+    spec = metrics.StreamSpec(tmp_path / "clip", FMT, 0, 30, None)
+    with patch.object(point, "gate_stream"), patch.object(point, "encode_streamed", return_value=0):
+        point.run_point(lambda recon: [], tmp_path / "s", Codec.H264, spec, None, [Recorder()])
+    assert order == ["slots 3", "metrics started"]

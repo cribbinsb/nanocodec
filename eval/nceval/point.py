@@ -86,7 +86,9 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
     recon_md5s, recon_sha = Md5Sink(), Sha256Sink()
     measurement = None
     if metrics:
-        with MetricSession(spec, metrics) as session, cpu_slots(1 + session.cpu_threads):
+        # Slots first: an idle metric pipeline waiting for slots would hold memory.
+        with cpu_slots(1 + sum(m.cpu_threads for m in metrics)), \
+                MetricSession(spec, metrics) as session:
             frames = encode_streamed(command, spec.fmt, [recon_md5s, recon_sha, *session.sinks],
                                      env=env)
             measurement = session.result(frames)

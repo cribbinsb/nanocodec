@@ -14,6 +14,9 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     threads and processes are limited by the same pool.
   - A request for k slots takes all k or none (a partial set is released
     before retrying), so two multi-slot requests cannot deadlock.
+  - Fair shares: one process (an agent's job) holds at most
+    `owner_share()` slots at a time (max(2, pool/4): 4 of 16), so a big job
+    cannot starve the others; its own threads queue FIFO for that share.
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
     trips under real memory pressure.
@@ -29,7 +32,9 @@ from __future__ import annotations
 import fcntl
 import os
 import random
+import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -40,6 +45,8 @@ DEFAULT_SLOTS = 16  # of 32 hardware threads: Mark's desktop and builds stay res
 NICENESS = 19
 MIN_AVAILABLE_BYTES = 4 << 30
 POLL_SECONDS = (0.02, 0.2)  # randomised back-off between attempts
+MIN_OWNER_SHARE = 2
+OWNER_SHARE_DIVISOR = 4
 
 
 def low_priority(cmd: list[str]) -> list[str]:
@@ -70,6 +77,43 @@ def available_memory() -> int | None:
     return None
 
 
+def owner_share(total: int | None = None) -> int:
+    """The most slots one process may hold at once."""
+    total = slot_count() if total is None else total
+    return min(total, max(MIN_OWNER_SHARE, total // OWNER_SHARE_DIVISOR))
+
+
+class _OwnerShare:
+    """This process's running total of held slots, granted FIFO to its threads."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._held = 0
+        self._queue: deque = deque()
+
+    @contextmanager
+    def reserve(self, count: int, cap: int) -> Iterator[None]:
+        ticket = object()
+        with self._condition:
+            self._queue.append(ticket)
+            self._condition.wait_for(
+                lambda: self._queue[0] is ticket and self._held + count <= cap)
+            self._queue.popleft()
+            self._held += count
+            self._condition.notify_all()
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._held -= count
+                self._condition.notify_all()
+
+
+# Process-wide on purpose: the share limits the whole process (all its
+# worker threads), exactly as the slot files limit the whole machine.
+_OWNER = _OwnerShare()
+
+
 def _try_acquire(directory: Path, wanted: int, total: int) -> list:
     """Lock `wanted` free slots, or none. Returns the open lock files."""
     held = []
@@ -96,13 +140,28 @@ def _try_acquire(directory: Path, wanted: int, total: int) -> list:
 
 @contextmanager
 def cpu_slots(count: int = 1) -> Iterator[None]:
-    """Hold `count` machine-wide CPU slots (capped at the pool size) while inside."""
-    if count < 1:
-        raise ValueError("slot count must be positive")
+    """Hold `count` machine-wide CPU slots while inside.
+
+    The request is capped at this process's share (`owner_share`). `count` 0
+    holds nothing. Acquire before starting the processes the slots are for.
+    """
+    if count < 0:
+        raise ValueError("slot count must not be negative")
+    if count == 0:
+        yield
+        return
     total = slot_count()
-    wanted = min(count, total)
+    cap = owner_share(total)
+    wanted = min(count, cap)
     directory = slot_directory()
     directory.mkdir(parents=True, exist_ok=True)
+    with _OWNER.reserve(wanted, cap):
+        with _machine_slots(directory, wanted, total):
+            yield
+
+
+@contextmanager
+def _machine_slots(directory: Path, wanted: int, total: int) -> Iterator[None]:
     held: list = []
     try:
         while True:

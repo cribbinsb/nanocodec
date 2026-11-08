@@ -27,7 +27,8 @@ and the handoff note for its area in `docs/handoff/`.
 - **Load:** one sweep or heavy job at a time per agent, at most 8 workers. Do not
   sleep on `uptime`: every nceval subprocess group (encode + streamed metrics, a
   point's decoders, an anchor encode) holds machine-wide CPU slots
-  (`eval/nceval/slots.py`, 16 by default in `~/nanocodec-data/run/slots`, every subprocess at nice 19;
+  (`eval/nceval/slots.py`, 16 by default in `~/nanocodec-data/run/slots`, at most 4 per
+  process so jobs share fairly, every subprocess at nice 19;
   `NC_CPU_SLOTS` overrides). Submitting more points than slots just queues them.
   Check usage with `python3 -c "from nceval.slots import slots_in_use; print(slots_in_use())"`.
 - **Points stream, nothing is written** (`eval/nceval/point.py`): the encoder's

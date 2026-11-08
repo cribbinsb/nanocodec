@@ -99,7 +99,8 @@ OWN_DECODER_NAME = "nanocodec"
 def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: int,
                 paths: Paths, *, expected_md5s: list[str] | None = None,
                 own_decoder: Path | None = None,
-                extra_sinks: list[FrameSink] = (), extra_threads: int = 0) -> GateResult:
+                extra_sinks: list[FrameSink] = (), extra_threads: int = 0,
+                hold_slots: bool = True) -> GateResult:
     """Decode `bitstream` with both standard decoders and compare everything.
 
     Every decoder writes into a pipe that is hashed frame by frame; no
@@ -107,7 +108,9 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     per-frame MD5s; `own_decoder` adds our native decoder to the comparison.
     `extra_sinks` (e.g. a MetricSession's) also receive the first standard
     decoder's frames; they must be discarded if the gate fails. The check
-    holds one CPU slot per decoder plus `extra_threads` (the sinks' weight).
+    holds one CPU slot per decoder plus `extra_threads` (the sinks' weight);
+    `hold_slots=False` when the caller already holds them (it must acquire
+    them before starting the sinks' processes).
     """
     decoders: list[tuple[str, object, list[FrameSink]]] = []
     hashes: dict[str, Md5Sink] = {}
@@ -119,7 +122,8 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         hashes[OWN_DECODER_NAME] = Md5Sink()
         decoders.append((OWN_DECODER_NAME, own_decoder, [hashes[OWN_DECODER_NAME]]))
 
-    errors = _run_decoders(bitstream, codec, fmt, paths, decoders, extra_threads)
+    errors = _run_decoders(bitstream, codec, fmt, paths, decoders,
+                           len(decoders) + extra_threads if hold_slots else 0)
     for name, md5s in ((n, h.digests) for n, h in hashes.items()):
         if errors.get(name):
             return GateResult(False, f"{name}: {errors[name]}")
@@ -141,15 +145,15 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
 
 def _run_decoders(bitstream: Path, codec: Codec, fmt: YuvFormat, paths: Paths,
                   decoders: list[tuple[str, object, list[FrameSink]]],
-                  extra_threads: int) -> dict[str, str]:
+                  slots: int) -> dict[str, str]:
     """Run all decoders concurrently, each into its own hashed pipe.
 
-    Returns an error description per failing decoder. A decoder is either a
+    Holds `slots` CPU slots. Returns an error description per failing decoder. A decoder is either a
     standard `_Decoder` or the path of our own binary.
     """
     errors: dict[str, str] = {}
     # Reference decoders write log/trace files into the working directory.
-    with (cpu_slots(len(decoders) + extra_threads), tempfile.TemporaryDirectory(prefix="nc-dec-") as cwd,
+    with (cpu_slots(slots), tempfile.TemporaryDirectory(prefix="nc-dec-") as cwd,
           ProcessSet() as processes):
         running = []
         for name, decoder, sinks in decoders:
@@ -190,7 +194,7 @@ def decode_to_file(decoder: _Decoder, bitstream: Path, out_yuv: Path, codec: Cod
     """
     with out_yuv.open("wb") as output:
         errors = _run_decoders(bitstream, codec, fmt, paths,
-                               [(decoder.name, decoder, [FileSink(output)])], 0)
+                               [(decoder.name, decoder, [FileSink(output)])], 1)
     return errors.get(decoder.name, "")
 
 

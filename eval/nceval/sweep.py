@@ -42,7 +42,7 @@ import numpy as np
 
 from .clips import Clip
 from .codecs import Codec
-from .conformance import gate_stream
+from .conformance import DECODERS, gate_stream
 from .diskguard import DiskBudgetExceeded, check_disk
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
@@ -345,10 +345,12 @@ class Sweep:
         spec = StreamSpec(clip.metric_reference, fmt, frames, clip.fps, self.paths)
         components = profile_metrics(spec, cfg.measurement_profile,
                                      include_xpsnr=cfg.include_xpsnr)
-        with MetricSession(spec, components) as session:
+        slots = len(DECODERS[encoder.codec]) + sum(c.cpu_threads for c in components)
+        # Slots first: an idle metric pipeline waiting for slots would hold memory.
+        with cpu_slots(slots), MetricSession(spec, components) as session:
             gate = gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
                                expected_md5s=expected, extra_sinks=session.sinks,
-                               extra_threads=session.cpu_threads)
+                               hold_slots=False)
             record = replace(record, passed=gate.passed, reason=gate.reason)
             if not gate.passed:
                 print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
