@@ -189,8 +189,12 @@ pub struct H264Backend {
     /// State of every coded macroblock of the current picture.
     mbs: Vec<Option<MbInfo>>,
     slice: SliceKind,
-    /// `frame_num` and reference slot bookkeeping (`references.rs`).
+    /// `frame_num` and reference slot bookkeeping (`references.rs`) as
+    /// committed by the previous picture.
     references: ReferenceTracker,
+    /// The bookkeeping after the current picture, committed by
+    /// `commit_frame` (the recode contract: `begin_frame` may run again).
+    next_references: Option<ReferenceTracker>,
     /// `nal_ref_idc` of the current picture.
     nal_ref_idc: u8,
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
@@ -688,6 +692,9 @@ impl H264Params {
 impl CodecBackend for H264Backend {
     // mb_qp_delta (§7.3.5) carries `BlockDecision::qp_offset`.
     const SUPPORTS_BLOCK_QP: bool = true;
+    /// `begin_frame` reads only committed state (reference bookkeeping,
+    /// `idr_pic_id`); `commit_frame` advances it.
+    const RECODE: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
 
@@ -767,6 +774,7 @@ impl CodecBackend for H264Backend {
                 long_term.then(|| long_term_slot(config.temporal_layers)),
                 reference_slots(config.temporal_layers),
             ),
+            next_references: None,
             nal_ref_idc: NAL_REF_IDC_IDR,
             idr_pic_id: 0,
             cabac: None,
@@ -966,7 +974,9 @@ impl CodecBackend for H264Backend {
         (self.rd_lambda, self.satd_lambda) = frame_weights(self.qp);
         self.quantizers = self.quantizers_at(self.qp);
         self.qp_tracker = QpTracker::new(self.qp);
-        let refs = self.references.next(plan);
+        let mut next_references = self.references.clone();
+        let refs = next_references.next(plan);
+        self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
@@ -994,7 +1004,6 @@ impl CodecBackend for H264Backend {
                     self.qp,
                     self.deblock,
                 );
-                self.idr_pic_id ^= 1;
                 self.slice = SliceKind::I;
                 header
             }
@@ -1061,6 +1070,15 @@ impl CodecBackend for H264Backend {
         let nal = (self.nal_ref_idc << NAL_REF_IDC_SHIFT) | nal_type;
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
+    }
+
+    fn commit_frame(&mut self) {
+        if let Some(next) = self.next_references.take() {
+            self.references = next;
+        }
+        if self.slice == SliceKind::I {
+            self.idr_pic_id ^= 1;
+        }
     }
 }
 
