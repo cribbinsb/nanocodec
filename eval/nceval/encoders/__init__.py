@@ -23,6 +23,10 @@ def _build_registry() -> dict[str, EncoderAdapter]:
         *(LibaomRealtime(speed) for speed in (8, 10, 11)),
         *(LibvpxRealtime(speed) for speed in (6, 8, 9)),
         AvmLowDelay(9),
+        # Adversarial-review variants (encoders/anchors.py *_VARIANTS).
+        X264("veryfast", "nopsy"), X264("veryfast", "crf"),
+        X265("superfast", "nopsy"), X265("superfast", "crf"),
+        SvtAv1(12, "qm"),
     ]
     return {adapter.name: adapter for adapter in adapters}
 

@@ -179,6 +179,15 @@ def natural_val(paths: Paths) -> list[Clip]:
     return [c for c in main_clips(paths).values() if c.split == "val" and c.clean_reference is None]
 
 
+def clipset_clips(path: Path, paths: Paths) -> list[Clip]:
+    """Every natural, non-TEST clip of another clip set (e.g. held-out pristine content).
+
+    Board rows are stored under the run's NC_WORK, so a private NC_WORK keeps
+    such a board apart from the VAL one."""
+    return [c for c in load_clipset(path, paths.data_root).clips
+            if c.split != "test" and c.clean_reference is None]
+
+
 def screen_clips(spec: str, paths: Paths) -> list[Clip]:
     by_name = main_clips(paths)
     if spec == "train":
@@ -342,12 +351,13 @@ def board(args: argparse.Namespace) -> Path | None:
     wanted = set(args.rows.split(",")) if args.rows else None
     rows = [r for r in ROWS if wanted is None or r.encoder in wanted]
     runner = Runner(paths, GatePolicy.FULL, args.workers, args.over_budget)
-    clips = natural_val(paths)
+    clipset = getattr(args, "clipset", None)
+    clips = clipset_clips(Path(clipset), paths) if clipset else natural_val(paths)
     for row in rows:
         board_row(args, row, paths, runner, clips)
     if args.phase == "anchors":
         return None
-    page = render_board(paths)
+    page = render_board(paths, Path(clipset).stem if clipset else None)
     print(f"page: {page}")
     return page
 
@@ -359,13 +369,14 @@ BOARD_COLUMNS = (("quality", "J full", "%"), ("quality_low", "J low", "%"),
                  ("d_flicker_psnr_y", "Δflicker", "dB"), ("d_pulse_psnr_y", "Δ|key pulse|", "dB"))
 
 
-def render_board(paths: Paths) -> Path:
+def render_board(paths: Paths, clipset: str | None = None) -> Path:
     """reports/realboard-<date>.md from every stored row (one-row runs accumulate)."""
     records = [json.loads(p.read_text()) for p in sorted(board_dir(paths).glob("*.json"))]
     order = {r.encoder: i for i, r in enumerate(ROWS)}
     records.sort(key=lambda r: order.get(r["encoder"], len(order)))
     now = datetime.datetime.now()
-    lines = [f"## J_real scoreboard ({now:%Y-%m-%d %H:%M}; VAL natural, 150 frames, CBR ladder "
+    clips_label = f"clip set {clipset}" if clipset else "VAL natural"
+    lines = [f"## J_real scoreboard ({now:%Y-%m-%d %H:%M}; {clips_label}, 150 frames, CBR ladder "
              f"{'/'.join(map(str, LADDER_KBPS))} kbps at 720p30, full gate)", "",
              "Class-balanced BD-rate on achieved-rate curves (negative = fewer bits than the "
              "anchor), median clip in brackets. J = mean of PSNR-YUV, VMAF NEG and MS-SSIM BD; "
@@ -408,7 +419,8 @@ def render_board(paths: Paths) -> Path:
         missing = sorted({m for t in ("quality", "quality_low") for m in cmp["summary"][t]["missing"]})
         lines.append(f"- {record['codec']} {record['preset']}: {worst}"
                      + (f" (no J for: {', '.join(missing)})" if missing else ""))
-    page = paths.data_root / "reports" / f"realboard-{now:%Y-%m-%d-%H%M}.md"
+    name = f"realboard-{clipset}-" if clipset else "realboard-"
+    page = paths.data_root / "reports" / f"{name}{now:%Y-%m-%d-%H%M}.md"
     page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text("\n".join(lines) + "\n")
     return page
@@ -426,6 +438,7 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     b.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     b.add_argument("--over-budget", action="store_true")
+    b.add_argument("--clipset", help="clip set JSON to board instead of VAL natural (use a private NC_WORK)")
     sub.add_parser("render", help="rewrite the page from the stored rows")
     args = parser.parse_args(argv)
     if args.command == "render":

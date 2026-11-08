@@ -15,15 +15,41 @@ from ..config import Paths, find_tool
 from .base import EncodeJob, EncoderAdapter, fps_fraction
 
 
+# Anchor variants (adversarial review): the registered names above keep their
+# exact historical flags (variant ""); each variant changes only the quality
+# controls named, to test whether the pinned configuration handicaps an anchor.
+#   nopsy  psychovisual RD/trellis off (x264/x265 default them on; they cost PSNR)
+#   crf    the encoder's own constant-quality mode with its default AQ (how it is
+#          really used; the quantizer becomes the CRF value)
+#   qm     SVT quantisation matrices on
+# (SVT --crf equals --qp in low-delay RTC, byte for byte: it has no AQ there;
+# its --tune 5 VMAF mode refuses low-delay prediction. Neither is a variant.)
+X264_VARIANTS = {
+    "": lambda q: ["--qp", str(q)],
+    "nopsy": lambda q: ["--qp", str(q), "--no-psy"],
+    "crf": lambda q: ["--crf", str(q)],
+}
+X265_VARIANTS = {
+    "": lambda q: ["--qp", str(q)],
+    "nopsy": lambda q: ["--qp", str(q), "--psy-rd", "0", "--psy-rdoq", "0"],
+    "crf": lambda q: ["--crf", str(q)],
+}
+SVT_VARIANTS = {
+    "": lambda q: ["--rc", "0", "--aq-mode", "0", "--qp", str(q)],
+    "qm": lambda q: ["--rc", "0", "--aq-mode", "0", "--qp", str(q), "--enable-qm", "1"],
+}
+
+
 class X264(EncoderAdapter):
     """x264, a true High-profile H.264 reference (CABAC + 8x8). GPL: run only."""
 
     codec = Codec.H264
     quantizer_range = (10, 51)  # below 10 is far outside our bitrate range
 
-    def __init__(self, preset: str):
+    def __init__(self, preset: str, variant: str = ""):
         self.preset = preset
-        self.name = f"x264-{preset}"
+        self.variant = variant
+        self.name = f"x264-{preset}" + (f"-{variant}" if variant else "")
 
     def supports_recon(self) -> bool:
         return True
@@ -35,7 +61,7 @@ class X264(EncoderAdapter):
                "--bframes", "0", "--rc-lookahead", "0", "--no-scenecut",
                "--keyint", str(job.structure.intra_period_frames),
                "--min-keyint", str(job.structure.intra_period_frames),
-               "--threads", "1", "--qp", str(job.quantizer),
+               "--threads", "1", *X264_VARIANTS[self.variant](job.quantizer),
                "--input-res", f"{clip.width}x{clip.height}",
                "--fps", f"{num_den[0]}/{num_den[1]}",
                "--frames", str(job.frames),
@@ -51,9 +77,10 @@ class X265(EncoderAdapter):
     codec = Codec.HEVC
     quantizer_range = (10, 51)  # below 10 is far outside our bitrate range
 
-    def __init__(self, preset: str):
+    def __init__(self, preset: str, variant: str = ""):
         self.preset = preset
-        self.name = f"x265-{preset}"
+        self.variant = variant
+        self.name = f"x265-{preset}" + (f"-{variant}" if variant else "")
 
     def supports_recon(self) -> bool:
         return True
@@ -66,7 +93,7 @@ class X265(EncoderAdapter):
                "--keyint", str(job.structure.intra_period_frames),
                "--min-keyint", str(job.structure.intra_period_frames),
                "--frame-threads", "1", "--pools", "none", "--no-wpp",
-               "--qp", str(job.quantizer),
+               *X265_VARIANTS[self.variant](job.quantizer),
                "--input-res", f"{clip.width}x{clip.height}",
                "--input-depth", "8", "--fps", f"{num_den[0]}/{num_den[1]}",
                "--frames", str(job.frames),
@@ -134,9 +161,10 @@ class SvtAv1(EncoderAdapter):
     # left two legal points and no BD-rate. Part of the fingerprint.
     quantizer_range = (10, 63)
 
-    def __init__(self, preset: int):
+    def __init__(self, preset: int, variant: str = ""):
         self.preset = preset
-        self.name = f"svtav1-m{preset}"
+        self.variant = variant
+        self.name = f"svtav1-m{preset}" + (f"-{variant}" if variant else "")
 
     def supports_temporal_layers(self, layers: int) -> bool:
         return layers in (1, 2, 3)
@@ -148,7 +176,7 @@ class SvtAv1(EncoderAdapter):
                 "--pred-struct", "1",  # 1 = low delay (also forced by --rtc)
                 # Levels beyond the base layer: 0 = flat P.
                 "--hierarchical-levels", str(job.structure.temporal_layers - 1),
-                "--rc", "0", "--aq-mode", "0", "--qp", str(job.quantizer),
+                *SVT_VARIANTS[self.variant](job.quantizer),
                 "--keyint", str(job.structure.intra_period_frames), "--scd", "0",
                 "--lp", "1", "--fps-num", str(num_den[0]), "--fps-denom", str(num_den[1]),
                 "-w", str(clip.width), "-h", str(clip.height), "-n", str(job.frames),
