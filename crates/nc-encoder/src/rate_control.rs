@@ -730,7 +730,11 @@ impl RateController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A controller whose first key gets the normal key budget, so the
+    /// key-loan tests see one boost (`rate.first_key_boost_scale` 1).
     fn controller(target: u64) -> RateController {
+        let mut params = crate::ParamOverrides::default();
+        params.set("rate.first_key_boost_scale", 1.);
         RateController::new(
             RateControlConfig::new(target),
             Codec::Hevc,
@@ -739,7 +743,7 @@ mod tests {
             32,
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
-            &RateParams::default(),
+            &RateParams::from_overrides(&params),
             LayerLadder::new(crate::LayerParams::default(), 1),
         )
         .unwrap()
@@ -1039,6 +1043,23 @@ mod tests {
         assert!(r.scheduled_key_debt < 1.);
         // After the phase, inter frames get the uniform budget again.
         assert!((r.inter_budget() / r.uniform_budget() - 1.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_first_key_gets_a_larger_budget_by_default() {
+        let r = RateController::new(
+            RateControlConfig::new(500_000),
+            Codec::Hevc,
+            FrameRate { num: 30, den: 1 },
+            30,
+            32,
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
+            640 * 360,
+            &RateParams::default(),
+            LayerLadder::new(crate::LayerParams::default(), 1),
+        )
+        .unwrap();
+        assert!((r.gop_key_boost / r.settings.config.keyframe_boost - 2.5).abs() < 1e-9);
     }
 
     #[test]
