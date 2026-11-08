@@ -11,6 +11,8 @@ use crate::Vp9Pass;
 use crate::txfm::{dct, inverse_lanes::InverseLanes};
 
 mod adst;
+#[cfg(target_arch = "x86_64")]
+pub(super) mod avx2;
 #[cfg(target_arch = "aarch64")]
 pub(super) mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
