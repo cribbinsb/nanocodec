@@ -14,33 +14,42 @@ the backend writes VP9 syntax.
 
 | Area | Module | Notes |
 | --- | --- | --- |
-| Engine callbacks | `backend.rs` | partition, mode bits, mv candidates, encode_block, filter, headers |
+| Engine callbacks | `backend.rs` | partition, mode bits, mv candidates, intra_leaf_cost, encode_block (TX and residual RD), filter, headers |
 | Decoder | `decoder.rs`, `stream.rs` | the emitted subset only; clean errors outside it |
-| Headers | `header.rs` | uncompressed + compressed header, writer and parser |
-| Reference vectors | `mvref.rs` | libvpx `find_mv_refs` (no previous-frame vectors: error resilient) |
-| Contexts | `contexts.rs` | coefficient, partition, skip, intra/inter, single-ref, key-frame mode contexts |
-| Tokens | `coeff.rs` | every transform size, scans by transform type |
-| Transforms | `transform.rs`, `hybrid.rs`, nc-dsp `vp9_txfm.rs` | 4x4 DCT/ADST/WHT; 8/16/32 DCT on the shared AV1 graphs with VP9 cosines |
-| Prediction | `intra_pred.rs`, `inter_pred.rs`, `motion.rs`, `recon.rs` | DC/V/H/TM intra; bilinear inter with VP9's vector clamp |
-| Loop filter | `loopfilter.rs` | mask rules of libvpx `vp9_filter_block_plane_non420`, 4/8/16-wide filters |
+| Headers | `header.rs` | uncompressed + compressed header (coefficient updates), writer and parser |
+| Probabilities | `probs.rs`, `subexp.rs`, `recorder.rs` | frame context, counts, backward adaptation; forward coefficient updates; the tile is recorded and written after them |
+| Reference vectors | `mvref.rs` | libvpx `find_mv_refs`, previous-frame vectors |
+| Contexts | `contexts.rs` | coefficient, partition, skip, intra/inter, single-ref, tx-size, key-frame mode contexts |
+| Tokens | `coeff.rs` | every transform size and scan; writer, reader and bit cost share one emitter |
+| Transforms | `transform.rs`, `hybrid.rs`, nc-dsp `vp9_txfm.rs` (+ generated `vp9_txfm/adst.rs`) | 4x4 DCT/ADST/WHT; 8/16/32 DCT and 8/16 ADST; forward DCT on the AV1 SIMD kernels |
+| Prediction | `intra_pred.rs`, `inter_pred.rs`, `recon.rs`, nc-dsp `vp9_mc.rs` | DC/V/H/TM intra; 8-tap regular inter with VP9's vector clamp |
+| Loop filter | `loopfilter.rs`, nc-dsp `vp9_deblock.rs` | masks of libvpx `vp9_filter_block_plane_non420`; filter4/8/16 kernels in nc-dsp |
+| Stress | `stress.rs` | `debug.random_decisions`: filter level, inter-mode representation, intra modes, residual drop |
 | Tables | `tables.rs` | generated: `tools/codegen/gen_vp9_tables.py` |
 
 Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, dimensions that
-are multiples of 8 up to 4096, one tile, backward probability adaptation
-(`probs.rs`: libvpx `vp9_adapt_*_probs` after every frame, key frames reset;
-not error resilient, so previous-frame vectors join `find_mv_refs`),
-64x64 superblocks, square NONE/SPLIT partitions down to 8x8,
-the largest transform per block (`ALLOW_32X32`; 4x4 WHT when lossless),
-DC intra (key and inter frames), LAST-only inter prediction with
-NEAREST/NEAR/ZERO/NEW and the 8-tap regular filter (nc-dsp `vp9_convolve`, scalar), skip, and one frame
-loop-filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`, key frames 4
-lower). Deadzone quantization: rounding 1/3 (intra) and 1/6 (inter) of the
-step. Fixed-QP key frames use a finer step (`vp9.keyframe_step_permille`,
-default 240 as AV1). Lambda: `vp9.lambda_per_step_squared` (0.135, AV1's).
+are multiples of 8 up to 4096, one tile, not error resilient (backward
+adaptation into context 0, previous-frame vectors), forward coefficient
+updates (nodes 0/1), 64x64 superblocks with NONE/SPLIT partitions to 8x8,
+`TX_MODE_SELECT` (4x4 WHT when lossless), DC/V/H/TM intra in key and inter
+frames, LAST-only inter prediction with NEAREST/NEAR/ZERO/NEW and the 8-tap
+regular filter, skip, one frame loop-filter level from the quantizer
+(libvpx `LPF_PICK_FROM_Q`, key frames 4 lower), optional chroma delta-q.
 
-Every stream checked so far decodes bit-exactly in vpxdec 1.16.0, FFmpeg's
-native VP9 decoder and our decoder. Tests: `crates/nc-vp9/tests/roundtrip.rs`
-and unit tests per module.
+Encoder decisions beyond the engine's: key-frame partitions by
+`intra_leaf_cost` (transform RD of a DC leaf); intra modes by first-TX
+prediction SSE + mode bits; transform size per block by RD (inter: down two
+sizes, skipped when the largest codes nothing; intra: down two sizes);
+inter residual dropped when skipping costs less; deadzone quantization
+(1/3 intra and inter chroma, 1/6 inter luma). Parameters (all registered):
+`vp9.lambda_per_step_squared` 0.135, `vp9.keyframe_step_permille` 240,
+`vp9.chroma_delta_q` 0, `vp9.chroma_intra_deadzone` 1,
+`vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
+`vp9.intra_tx_depth` 2, `vp9.coef_updates` 1.
+
+Every stream checked decodes bit-exactly in vpxdec 1.16.0, FFmpeg's
+native VP9 decoder and our decoder; `tools/ci/syntax_stress.py --codecs
+vp9` passes. Tests: `crates/nc-vp9/tests/roundtrip.rs` and unit tests.
 
 ## Measurements
 
@@ -72,19 +81,44 @@ Demo scene with both: 38.5 dB PSNR-Y (HEVC 39.2). Stress hooks
 representation, residual drop; `tools/ci/syntax_stress.py --codecs vp9`
 (multiple-of-8 sizes, flat structure) passes.
 
-## Next steps (agreed plan)
+Later steps, on crowd 360p (30 frames) unless noted:
 
-1. The scoreboard VP9 row vs `nanocodec-hevc` (VAL-150).
-2. SIMD for `vp9_convolve` (nc-dsp + checkasm): the scalar kernel is the
-   8-tap step's CPU cost.
-3. 1/8-pel vectors (`allow_high_precision_mv`), smooth/sharp filters.
-4. All ten intra modes (directional edges need above-right rules) with
-   8/16 ADST, key-frame intra_leaf_cost.
-5. Forward coefficient/mode probability updates in the compressed header.
-6. RD skip / residual drop, TX_MODE_SELECT, chroma delta-q, segmentation for
-   block QP, loop-filter level search.
-7. Temporal layers and LTR through refresh flags; any even size.
-8. With AV2 ported, delete `OWN_PICTURE_PIPELINE` and add a tools/ci check
+| Step | Effect |
+| --- | --- |
+| TX_MODE_SELECT, inter down one size | -2.4% bytes, +0.47 dB |
+| inter down two sizes | -0.8% bytes, +0.27 dB more |
+| intra TX search (key every 10) | -3.4% bytes, +0.11 dB |
+| residual RD | -5.3% bytes, -0.17 dB |
+| inter chroma intra deadzone | +1.0% bytes, +0.65 dB chroma |
+| forward coefficient updates | -0.1% (-0.3% with a key every 5) |
+| key-frame planning | -6% key bytes, +0.1-0.36 dB |
+| chroma_delta_q -8 (proxy-4 TRAIN, before the deadzone) | -1.6% PSNR-YUV, -1.5% VMAF BD |
+
+Demo scene at 300 kb/s, VP9 vs HEVC at equal bytes: PSNR-Y 38.25 vs
+38.28 dB, U/V 46.4/45.8 vs 47.5/46.9. Spot checks at 720p (lowlight,
+bodycam) put VP9 luma at or above HEVC and chroma 0.3-0.6 dB either side.
+The first 5-clip VAL comparison (before TX select) was +42% PSNR / +45%
+VMAF BD vs HEVC; a fresh one is pending.
+
+CPU (callgrind, 8 frames 720p crowd at qindex 200): 6.13G -> 2.85G after
+buffer reuse, in-place MC, exact quantizer shortcuts and the AV1 SIMD
+forward DCT; 3.42G with the transform searches. HEVC: 0.77G. Remaining hot
+spots: the scalar deblocking filter, motion compensation and inverse
+transforms (nc-dsp scalar references; SIMD by the kernel agent), and the
+transform searches.
+
+## Next steps
+
+1. Switch to the dispatched nc-dsp kernels when the SIMD versions land
+   (`vp9_filter_edge`, `vp9_convolve`, `vp9_inverse_transform`).
+2. Choose `vp9.chroma_delta_q` (and revisit the chroma deadzone) by
+   screen; tune lambda and the filter-level scale.
+3. Cheaper transform search (model-based ranking instead of full coding).
+4. Directional intra modes (above-right edge rules), 1/8-pel vectors,
+   switchable filters.
+5. Temporal layers, LTR and resolution changes (refresh flags, frame size
+   with refs); any even size; segmentation for block QP.
+6. With AV2 ported, delete `OWN_PICTURE_PIPELINE` and add a tools/ci check
    that every backend uses the engine's block path.
 
 ## Gotchas
