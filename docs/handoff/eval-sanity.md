@@ -21,7 +21,7 @@ measured clip by clip, so a run that is cut short still leaves complete
 comparisons. Stored so far: native-VMAF (`ip10s-tl1-vmaf-v1n`) AV1 curves for 8 clips
 in `~/nanocodec-data/work/eval-sanity/sanity.sqlite`; the frozen binary
 `work/eval-sanity/bin` is 4cad91d. Restart:
-`work/eval-sanity/launch.sh --sets flagged-val`, then
+`work/eval-sanity/launch.sh --sets flagged-val --clip-range 1-7` (then 8-15), then
 `python3 -m nceval sanity --only checks --sets flagged-val`. `long-gop` keeps
 one clip (long_bodycam_airport_seg2); `short` (26 clips, Fast presets) is
 over the budget on a shared machine.

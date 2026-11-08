@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 
 from ..config import load_paths
 from ..results import ResultsDb
-from .config import load_config
+from .config import MeasuredSet, load_config
 from .measure import measure_set
 
 STEPS = ("measure", "checks")
+
+
+def clip_range(measured: MeasuredSet, text: str, data_root: Path) -> MeasuredSet:
+    """The set restricted to its clips FIRST-LAST (1-based, inclusive)."""
+    first, last = (int(v) for v in text.split("-"))
+    names = [c.name for c in measured.load_clips(data_root).clips][first - 1:last]
+    return replace(measured, clips=tuple(names))
 
 
 def run_sanity(args: argparse.Namespace, harness_commit: str) -> int:
@@ -22,6 +30,8 @@ def run_sanity(args: argparse.Namespace, harness_commit: str) -> int:
         raise SystemExit(f"unknown step(s) {unknown}; steps are {', '.join(STEPS)}")
     chosen = set(args.sets.split(",")) if args.sets else {s.name for s in config.sets}
     sets = [s for s in config.sets if s.name in chosen]
+    if args.clip_range:
+        sets = [clip_range(s, args.clip_range, paths.data_root) for s in sets]
     db = ResultsDb(paths.results_db)
     if "measure" in steps:
         for measured in sets:
