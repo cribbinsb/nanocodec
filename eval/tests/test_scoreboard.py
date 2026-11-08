@@ -64,3 +64,31 @@ def test_page_and_status_section(tmp_path):
     scoreboard.rewrite_status(status, page.replace("-1.0%", "-2.0%"))
     text = status.read_text()
     assert text.count(scoreboard.STATUS_BEGIN) == 1 and "-2.0%" in text and "intro" in text
+
+
+def test_unchanged_canonical_probe_rekeys_curves_instead_of_encoding(tmp_path):
+    import platform as host
+    from nceval.clips import Clip, ClipSet
+    from nceval.results import EncodeRecord, ResultsDb
+    from nceval.framestats import FrameInfo
+    from nceval.sweep import SweepConfig
+    p = paths(tmp_path)
+    db = ResultsDb(tmp_path / "r.sqlite")
+    cfg = SweepConfig(10, max_frames=150)
+    clip = Clip("static_cam29", tmp_path / "c.yuv", 16, 16, 30, 300, 2000, "static", "val")
+    clips = ClipSet("val", (clip,))
+    row = scoreboard.ROWS[0]
+    for q in (26, 30, 34, 38):
+        db.store(EncodeRecord(row.encoder, cfg.structure_tag, clip.name, q, 150, 10, 100, True,
+                              "", host.machine(), "old-binary", "c"), {"psnr_yuv": 40.0},
+                 [FrameInfo(10, "P")] * 150)
+    fingerprint = {"value": "old-binary"}
+    sweep = SimpleNamespace(db=db, platform=host.machine(),
+                            fingerprint=lambda encoder, cfg, clip: fingerprint["value"])
+    scoreboard.save_row_state(row, "sig", clips, sweep, cfg, p)
+    fingerprint["value"] = "new-binary"
+    assert scoreboard.reuse_identical(row, "other-sig", clips, sweep, cfg, p) == 0
+    assert scoreboard.reuse_identical(row, "sig", clips, sweep, cfg, p) == 1
+    assert db.curve_is_current(row.encoder, cfg.structure_tag, clip.name, 150, host.machine(),
+                               "new-binary")
+    db.conn.close()

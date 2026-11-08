@@ -129,7 +129,10 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   callgrind instructions per P/key frame, the latest Jetson ratio from
   `$NC_DATA_ROOT/results/jetson-timing.jsonl` (timing agents append one JSON line:
   `{"date","codec","preset","anchor","ratio","binary_sha256"}`) and the worst clip.
-  Cached: only a new binary/preset is encoded, on its previous QP grid.
+  Cached: each row first runs a canonical probe (static_cam29 + pan_jaad_0101,
+  2 QPs, 30 frames, its own preset; seconds). Byte-identical probe streams mean
+  the stored curves are re-keyed to the new binary instead of re-encoded; a
+  changed row is re-encoded on its previous QP grid (no rate probes).
 - **After a metric change, remeasure; do not re-sweep:** `python3 -m nceval remeasure
   --clipset FILE --split val --encoders ... --source DB:STRUCTURE [--source ...]`
   rescores anchors' kept bitstreams (no encode) and re-encodes our encoders on each

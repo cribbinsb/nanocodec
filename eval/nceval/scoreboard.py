@@ -16,8 +16,14 @@ Default and Fast, vs SVT-AV1 M12 (rtc). For each row:
   - the worst clip (highest mean of the two BD-rates).
 
 Everything is cached: the curves are ordinary fingerprinted sweep results
-(`nceval sweep --max-frames 150`), so only a new binary or preset is encoded,
-and then on its previous QP grid when one exists (nceval.remeasure: no rate
+(`nceval sweep --max-frames 150`). A new binary changes every row's
+fingerprint, so each row first runs a canonical probe: 30-frame encodes of
+one static and one motion clip at two QPs with that row's preset (seconds).
+If those bitstreams are byte-identical to the ones behind the row's stored
+curves, the curves are re-keyed to the new fingerprint instead of encoded
+again (a change that touches neither clip at either QP can slip through; the
+probe was chosen to exercise static skip and motion paths). Otherwise the
+row is re-encoded on its previous QP grid (nceval.remeasure: no rate
 probes). Instruction counts are cached by (binary hash, params, codec).
 Anchors and our encoders are measured as separate budgeted phases. The page is
 written to $NC_DATA_ROOT/reports/scoreboard-<date>.md, and the section between
@@ -31,6 +37,7 @@ import hashlib
 import json
 import math
 import platform
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,12 +47,17 @@ from .clips import ClipSet, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool
 from .encoders import resolve_encoder
+from .encoders.base import EncodeJob
 from .gatepolicy import GatePolicy, file_sha256
 from .results import ResultsDb
+from .slots import cpu_slots, low_priority
 from .remeasure import Remeasure, Source, stored_points
 from .sweep import Sweep, SweepConfig
 
 VAL_FRAMES = 150
+CANONICAL_CLIPS = ("static_cam29", "pan_jaad_0101")  # one static, one motion (VAL)
+CANONICAL_FRAMES = 30
+CANONICAL_QPS = {Codec.H264: (30, 42), Codec.HEVC: (30, 42), Codec.AV1: (100, 200)}
 METRICS = (("psnr_yuv", "PSNR"), ("vmaf_v1", "VMAF"))
 STATUS_BEGIN = "<!-- scoreboard:begin -->"
 STATUS_END = "<!-- scoreboard:end -->"
@@ -128,6 +140,61 @@ def instruction_cost(row: Row, paths: Paths) -> tune.InstructionCost:
     return cost
 
 
+def canonical_signature(row: Row, clips: ClipSet, cfg: SweepConfig, paths: Paths) -> str:
+    """SHA-256 over the row's canonical probe bitstreams (seconds of encoding)."""
+    encoder = resolve_encoder(row.encoder)
+    by_name = {c.name: c for c in clips.clips}
+    digest = hashlib.sha256()
+    paths.work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nc-canonical-", dir=paths.work) as work:
+        for name in CANONICAL_CLIPS:
+            clip = by_name[name]
+            for q in CANONICAL_QPS[row.codec]:
+                stream = Path(work) / f"{name}-{q}{row.codec.bitstream_suffix}"
+                job = EncodeJob(clip=clip, quantizer=q, structure=cfg.structure_for(clip),
+                                frames=CANONICAL_FRAMES, bitstream=stream)
+                with cpu_slots(1):
+                    subprocess.run(low_priority(encoder.command(job, paths)),
+                                   stdin=subprocess.DEVNULL, capture_output=True, check=True)
+                digest.update(f"{name}:{q}:".encode() + stream.read_bytes())
+    return digest.hexdigest()
+
+
+def row_state_path(row: Row, paths: Paths) -> Path:
+    return paths.data_root / "screen-cache" / "scoreboard-rows" / f"{row.encoder}.json"
+
+
+def reuse_identical(row: Row, signature: str, clips: ClipSet, sweep: Sweep, cfg: SweepConfig,
+                    paths: Paths) -> int:
+    """Re-key the row's stored curves when the canonical probe is unchanged."""
+    try:
+        state = json.loads(row_state_path(row, paths).read_text())
+    except (FileNotFoundError, ValueError):
+        return 0
+    if state.get("signature") != signature:
+        return 0
+    encoder, relabelled = resolve_encoder(row.encoder), 0
+    for clip in clips.clips:
+        old = state["fingerprints"].get(clip.name)
+        new = sweep.fingerprint(encoder, cfg, clip)
+        frames = min(clip.frames, VAL_FRAMES)
+        if old and old != new and sweep.db.curve_is_current(
+                encoder.name, cfg.structure_tag, clip.name, frames, sweep.platform, old):
+            sweep.db.relabel_curve(encoder.name, cfg.structure_tag, clip.name, frames,
+                                   sweep.platform, old, new)
+            relabelled += 1
+    return relabelled
+
+
+def save_row_state(row: Row, signature: str, clips: ClipSet, sweep: Sweep, cfg: SweepConfig,
+                   paths: Paths) -> None:
+    encoder = resolve_encoder(row.encoder)
+    path = row_state_path(row, paths)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"signature": signature, "fingerprints": {
+        c.name: sweep.fingerprint(encoder, cfg, c) for c in clips.clips}}))
+
+
 def val_150(paths: Paths) -> ClipSet:
     clipset = load_clipset(paths.clips / "main.json", paths.data_root)
     return ClipSet(clipset.name, tuple(c for c in clipset.clips if c.split == "val"
@@ -149,6 +216,11 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
     source = [Source(paths.results_db, cfg.structure_tag)]
     for row in ROWS:  # one budgeted phase per row
         encoder = resolve_encoder(row.encoder)
+        signature = canonical_signature(row, clips, cfg, paths)
+        reused = reuse_identical(row, signature, clips, sweep, cfg, paths)
+        if reused:
+            print(f"{row.encoder}: canonical probe unchanged; {reused} curves re-keyed, "
+                  "not encoded", flush=True)
         stale, new = [], []
         for clip in clips.clips:
             if db.curve_is_current(encoder.name, cfg.structure_tag, clip.name,
@@ -165,6 +237,7 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
                 print(runner.curve(encoder, clip), flush=True)
         if new:
             sweep.run([encoder], new, cfg)
+        save_row_state(row, signature, clips, sweep, cfg, paths)
 
 
 def bd_tables(db: ResultsDb, clips: ClipSet) -> dict:

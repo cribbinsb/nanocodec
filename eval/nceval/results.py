@@ -220,6 +220,16 @@ class ResultsDb:
             return failures_count_as_current
         return len(rows) >= MIN_CURVE_POINTS and all(n == frames for _, _, n in rows)
 
+    def relabel_curve(self, encoder: str, structure: str, clip: str, frames: int,
+                      platform: str, old_fingerprint: str, new_fingerprint: str) -> int:
+        """Re-key a curve to a new fingerprint (proven identical output); rows changed."""
+        with self.lock, self.conn:
+            return self.conn.execute(
+                "UPDATE encodes SET fingerprint=? WHERE encoder=? AND structure=? AND clip=? "
+                "AND frames=? AND platform=? AND fingerprint=?",
+                (new_fingerprint, encoder, structure, clip, frames, platform,
+                 old_fingerprint)).rowcount
+
     def clear_curve(self, encoder: str, structure: str, clip: str, frames: int,
                     platform: str) -> None:
         """Forget a curve before re-measuring it, so old quantiser points never mix in."""
