@@ -81,10 +81,20 @@ Default since this landing: `planner.intra_plan = 2` and
   partition pricing (proxy-6 +0.15%/+1.24%, rejected). The bigger P-frame
   gap is coefficient-block overhead: airport `coeffs_txb` 1159 vs SVT 647
   bits/frame against level bits 722 vs 886, i.e. many tiny residual blocks.
-- **Key intra modes** (`av1.keyframe_intra_modes`, off) now rank modes by the
-  same transform estimate (SATD picked SMOOTH/PAETH at +7% bytes, −1.6 dB).
-  Still mixed (airport −1% bytes −0.26 dB, pp22 −1.4% bytes +0.01 dB); CfL
-  adds nothing on airport. Not adopted.
+- **Key intra modes** (`av1.keyframe_intra_modes`) rank modes by the same
+  transform estimate (SATD had picked SMOOTH/PAETH at +7% bytes, −1.6 dB).
+  Default 2 since 2026-11-08: staged full TRAIN15 60f PSNR-YUV/V1 BD
+  −1.28%/−2.19%, 13/15 better on both; +172M instructions per 720p key frame
+  (q200). meva texture retention 0.778 → 0.783. Key CfL stays off.
+- **P-frame intra modes + CfL** (prototype on a dropped branch): with the AV1
+  default `decision.intra_test_dc=0` neutral (proxy-6 +0.05/+0.06%); with
+  `intra_test_dc=1` full TRAIN −0.85/+0.02% and with gate 0 −1.72/+0.72%, both
+  WORSE by the screen's J. Not landed.
+- **Texture retention** (meva, `work/av1-partitions/retain.py`): AV1 and HEVC
+  key frames retain equally at matched rate (0.969 vs 0.964 at ~45 Mb/s); the
+  P-frame gap (0.773 vs 0.801 at ~930 kb/s) moves with quantiser rounding
+  (`inter_rounding_q7` 64: 0.805 at +21% rate) and CDEF (per-SB + strong off:
+  0.798 at the same rate), not with partition or skip settings.
 - **Next:** planner CPU (CDF coefficient cost 20%, quantise 11%; an exact
   child lower bound or dropping chroma from the leaf cost are candidates);
   P-frame partitions (ours ~68% 64x64 vs SVT 92% on airport; half of our
