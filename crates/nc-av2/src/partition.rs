@@ -2,8 +2,7 @@
 //!
 //! Adapted from pinned AVM v1.0.0 `write_partition`, `partition_plane_context`,
 //! and `is_partition_implied_at_boundary`. Below 128×128, AV2 uses binary
-//! rectangular partitions: a four-way square split is not legal. CDF adaptation,
-//! extended partitions, SDP, and screen-content modes must be disabled.
+//! rectangular partitions: a four-way square split is not legal. Extended partitions, SDP, and screen-content modes must be disabled.
 use crate::entropy::{Reader, Writer};
 use nc_common::decode::{DecodeError, Result};
 
@@ -28,14 +27,14 @@ const DPCM: &[u16] = &[16_384, 0];
 /// Propagates entropy coding errors.
 pub fn write_dc_modes(writer: &mut Writer, lossless: bool) -> Result<()> {
     if lossless {
-        writer.fixed(0, DPCM)?;
+        writer.model(0, DPCM, |m| &mut m.dpcm_y)?;
     }
-    writer.fixed(0, MODE_SET)?;
-    writer.fixed(0, Y_DC)?;
+    writer.model(0, MODE_SET, |m| &mut m.mode_set)?;
+    writer.model(0, Y_DC, |m| &mut m.y_mode[0])?;
     if lossless {
-        writer.fixed(0, DPCM)?;
+        writer.model(0, DPCM, |m| &mut m.dpcm_uv)?;
     }
-    writer.fixed(0, UV_DC)
+    writer.model(0, UV_DC, |m| &mut m.uv_mode[0])
 }
 
 /// Read the restricted DC modes emitted by [`write_dc_modes`].
@@ -43,14 +42,14 @@ pub fn write_dc_modes(writer: &mut Writer, lossless: bool) -> Result<()> {
 /// Rejects non-DC modes, DPCM, or a truncated entropy stream.
 pub fn read_dc_modes(reader: &mut Reader<'_>, lossless: bool) -> Result<()> {
     if lossless {
-        expect(reader, 0, DPCM)?;
+        require(reader.model(DPCM, |m| &mut m.dpcm_y)?, 0)?;
     }
-    expect(reader, 0, MODE_SET)?;
-    expect(reader, 0, Y_DC)?;
+    require(reader.model(MODE_SET, |m| &mut m.mode_set)?, 0)?;
+    require(reader.model(Y_DC, |m| &mut m.y_mode[0])?, 0)?;
     if lossless {
-        expect(reader, 0, DPCM)?;
+        require(reader.model(DPCM, |m| &mut m.dpcm_uv)?, 0)?;
     }
-    expect(reader, 0, UV_DC)
+    require(reader.model(UV_DC, |m| &mut m.uv_mode[0])?, 0)
 }
 
 // AVM uses the reduced-set uniform seven-symbol CDF even where some choices
@@ -64,16 +63,16 @@ const TX_TYPE: &[u16] = &[28087, 23406, 18725, 14043, 9362, 4681, 0];
 /// # Errors
 /// Propagates entropy coding errors.
 pub fn write_tx4_partition(writer: &mut Writer) -> Result<()> {
-    writer.fixed(1, TX_SPLIT)?;
-    writer.fixed(0, TX_TYPE)
+    writer.model(1, TX_SPLIT, |m| &mut m.tx_split[0])?;
+    writer.model(0, TX_TYPE, |m| &mut m.tx_partition[0][0])
 }
 
 /// Read the lossy 8×8-to-four-4×4 transform partition.
 /// # Errors
 /// Rejects other transform partitions or a truncated stream.
 pub fn read_tx4_partition(reader: &mut Reader<'_>) -> Result<()> {
-    expect(reader, 1, TX_SPLIT)?;
-    expect(reader, 0, TX_TYPE)
+    require(reader.model(TX_SPLIT, |m| &mut m.tx_split[0])?, 1)?;
+    require(reader.model(TX_TYPE, |m| &mut m.tx_partition[0][0])?, 0)
 }
 
 /// Split an inter 8×8 luma transform into four 4×4 transforms.
@@ -82,20 +81,20 @@ pub fn read_tx4_partition(reader: &mut Reader<'_>) -> Result<()> {
 /// # Errors
 /// Propagates entropy coding errors.
 pub fn write_inter_tx4_partition(writer: &mut Writer) -> Result<()> {
-    writer.fixed(1, &[375, 0])?;
-    writer.fixed(0, TX_TYPE)
+    writer.model(1, &[375, 0], |m| &mut m.tx_split[1])?;
+    writer.model(0, TX_TYPE, |m| &mut m.tx_partition[1][0])
 }
 
 /// Read the inter 8×8-to-four-4×4 transform partition.
 /// # Errors
 /// Rejects other transform partitions and truncated streams.
 pub fn read_inter_tx4_partition(reader: &mut Reader<'_>) -> Result<()> {
-    expect(reader, 1, &[375, 0])?;
-    expect(reader, 0, TX_TYPE)
+    require(reader.model(&[375, 0], |m| &mut m.tx_split[1])?, 1)?;
+    require(reader.model(TX_TYPE, |m| &mut m.tx_partition[1][0])?, 0)
 }
 
-fn expect(reader: &mut Reader<'_>, symbol: usize, cdf: &[u16]) -> Result<()> {
-    if reader.fixed(cdf)? != symbol {
+fn require(actual: usize, symbol: usize) -> Result<()> {
+    if actual != symbol {
         return Err(DecodeError::Malformed(
             "AV2 unsupported regular partition/mode",
         ));
@@ -136,7 +135,7 @@ impl Context {
         y: usize,
         w: usize,
         h: usize,
-        symbol: &mut impl FnMut(&mut T, usize, &[u16]) -> Result<()>,
+        symbol: &mut impl FnMut(&mut T, usize, &[u16], bool, usize) -> Result<()>,
         leaf: &mut impl FnMut(&mut T, usize, usize) -> Result<()>,
     ) -> Result<()> {
         if x >= self.width || y >= self.height {
@@ -167,7 +166,13 @@ impl Context {
             let raw = usize::from(left * 2 + above);
             let size_ctx = bw_log.max(bh_log).saturating_sub(1);
             if has_rows && has_cols {
-                symbol(io, usize::from(split), &[SPLIT[size_ctx * 4 + raw], 0])?;
+                symbol(
+                    io,
+                    usize::from(split),
+                    &[SPLIT[size_ctx * 4 + raw], 0],
+                    false,
+                    size_ctx * 4 + raw,
+                )?;
             }
             if split {
                 // Even when the chosen split gives square children, the other
@@ -186,7 +191,13 @@ impl Context {
                 } else {
                     1
                 };
-                symbol(io, usize::from(vertical), &[RECT[rect_size * 4 + raw], 0])?;
+                symbol(
+                    io,
+                    usize::from(vertical),
+                    &[RECT[rect_size * 4 + raw], 0],
+                    true,
+                    rect_size * 4 + raw,
+                )?;
             }
         }
         if !split {
@@ -206,7 +217,7 @@ impl Context {
     fn traverse<T>(
         &mut self,
         io: &mut T,
-        mut symbol: impl FnMut(&mut T, usize, &[u16]) -> Result<()>,
+        mut symbol: impl FnMut(&mut T, usize, &[u16], bool, usize) -> Result<()>,
         mut leaf: impl FnMut(&mut T, usize, usize) -> Result<()>,
     ) -> Result<()> {
         for y in (0..self.height).step_by(64) {
@@ -230,7 +241,19 @@ pub fn write_8x8(
     height: usize,
     leaf: impl FnMut(&mut Writer, usize, usize) -> Result<()>,
 ) -> Result<()> {
-    Context::new(width, height)?.traverse(writer, Writer::fixed, leaf)
+    Context::new(width, height)?.traverse(
+        writer,
+        |w, symbol, cdf, rect, index| {
+            w.model(symbol, cdf, |m| {
+                if rect {
+                    &mut m.rect[index]
+                } else {
+                    &mut m.split[index]
+                }
+            })
+        },
+        leaf,
+    )
 }
 
 /// Read the partition subset emitted by [`write_8x8`].
@@ -242,7 +265,22 @@ pub fn read_8x8(
     height: usize,
     leaf: impl FnMut(&mut Reader<'_>, usize, usize) -> Result<()>,
 ) -> Result<()> {
-    Context::new(width, height)?.traverse(reader, expect, leaf)
+    Context::new(width, height)?.traverse(
+        reader,
+        |r, symbol, cdf, rect, index| {
+            require(
+                r.model(cdf, |m| {
+                    if rect {
+                        &mut m.rect[index]
+                    } else {
+                        &mut m.split[index]
+                    }
+                })?,
+                symbol,
+            )
+        },
+        leaf,
+    )
 }
 
 #[cfg(test)]
@@ -305,7 +343,7 @@ mod tests {
                 .unwrap()
                 .traverse(
                     &mut state,
-                    |state, s, cdf| {
+                    |state, s, cdf, _, _| {
                         for value in
                             std::iter::once(s as u64).chain(cdf.iter().map(|&v| u64::from(v)))
                         {

@@ -43,6 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     obu::write(header, &sequence::write(&sequence)?, &mut packet)?;
     for (index, dc) in levels.into_iter().enumerate() {
         let frame = frame_header::KeyframeHeader {
+            adaptive_cdf: false,
             order_hint: (index % 256) as u16,
             quantizer: 255,
             transform_select: false,

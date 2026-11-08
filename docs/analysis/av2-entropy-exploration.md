@@ -1,5 +1,33 @@
 # AV2 entropy exploration
 
+## Implementation follow-up
+
+The audit below describes the initial fixed-CDF implementation. Its principal
+recommendation is now enabled by default in the shared backend and stateful
+encoder (`av2.cdf_adaptation=1`): per-tile model
+state and trained rates, matching decoder/header support, and transactional
+model rollback during motion RD trials. The 125-frame adaptive I/P suite passes
+both AVM and dav2d; the adaptive CLI CQP/CBR suite passes 27 frames. Model updates,
+motion symbols and header prefixes also have original-C oracle checks.
+
+CDF checkpoints now hold an inline snapshot below 4 KiB, avoiding a heap
+allocation for every searched block. Host and WASM SIMD strict Clippy pass.
+Adaptive streams now reach the source-rate budget on all three quick360 clips;
+fixed probabilities had a roughly 946 kb/s floor even at q255. At q208, a bounded
+Callgrind key-plus-two-P probe measured P-frame instructions increasing from
+45.70M to 46.79M on static Chirla (+2.38%) and 50.21M to 51.98M on JAAD pan
+(+3.52%). Fixed/adaptive decoded pixels match exactly in both probes; every
+stream passed both external decoders. These are instruction counts, not timings,
+and the short probes are not quality curves. Source binary SHA and raw counts
+are in `~/nanocodec-data/results/av2-adaptive-instructions-20261108/instructions.json`.
+That binary predates the inline checkpoint allocation cleanup (irrelevant to
+zero-motion trials). Low-level fixed-CDF helpers remain for differential tests;
+`av2.cdf_adaptation=0` permits controlled comparisons. Cross-frame context
+inheritance remains disabled. The audit's detailed state/identity cautions still
+apply when extending the supported toolset.
+
+## Initial audit
+
 Audit date: 2026-11-08. No production changes or performance measurements made.
 Reference: final AVM v1.0.0, commit
 `966a7d7cd6fcf60360caf5dc413b2aeeb65e144d`, under

@@ -125,7 +125,7 @@ def main():
         lines.append(f'pub(super) const {name.upper()}: {rust_type(f"Initial<{n}>", shape)} = {array(shape)};')
     lines.append('#[cfg(test)] pub(super) const TRACE_HASHES: [u64; 4] = [' + ', '.join(f'{h:_}' for h in hashes) + '];')
     generated = '\n'.join(lines)+'\n'
-    model = ['//! Mutable per-tile AV2 subset models, initially unwired.',
+    model = ['//! Mutable per-tile AV2 models for optional within-tile adaptation.',
              '//!', '//! Models preserve AVM identities even for equal defaults. Reset for each',
              '//! tile/frame while cross-frame context is disabled. Clone snapshots together',
              '//! with the entropy writer for speculative RD coding; never update live state',

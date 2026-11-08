@@ -110,6 +110,7 @@ fn from_uv_index(index: usize, luma: Mode) -> Result<Mode> {
     }
 }
 
+#[cfg(test)]
 fn symbols(
     lossless: bool,
     above: Option<Mode>,
@@ -146,9 +147,23 @@ pub fn write(
     luma: Mode,
     chroma: Mode,
 ) -> Result<()> {
-    symbols(lossless, above, left, luma, chroma, |s, cdf| {
-        writer.fixed(s, cdf)
-    })
+    if lossless {
+        writer.model(0, DPCM, |m| &mut m.dpcm_y)?;
+    }
+    writer.model(0, MODE_SET, |m| &mut m.mode_set)?;
+    writer.model(
+        y_index(luma, first_direction(above, left)),
+        &Y_MODE[context(above, left)],
+        |m| &mut m.y_mode[context(above, left)],
+    )?;
+    if lossless {
+        writer.model(0, DPCM, |m| &mut m.dpcm_uv)?;
+    }
+    writer.model(
+        uv_index(chroma, luma),
+        &UV_MODE[usize::from(luma.directional())],
+        |m| &mut m.uv_mode[usize::from(luma.directional())],
+    )
 }
 
 /// Decode the supported luma/chroma modes using actual neighboring modes.
@@ -160,21 +175,25 @@ pub fn read(
     above: Option<Mode>,
     left: Option<Mode>,
 ) -> Result<(Mode, Mode)> {
-    if lossless && reader.fixed(DPCM)? != 0 {
+    if lossless && reader.model(DPCM, |m| &mut m.dpcm_y)? != 0 {
         return Err(DecodeError::Unsupported("AV2 intra DPCM"));
     }
-    if reader.fixed(MODE_SET)? != 0 {
+    if reader.model(MODE_SET, |m| &mut m.mode_set)? != 0 {
         return Err(DecodeError::Unsupported("AV2 intra directional mode set"));
     }
     let luma = from_y_index(
-        reader.fixed(&Y_MODE[context(above, left)])?,
+        reader.model(&Y_MODE[context(above, left)], |m| {
+            &mut m.y_mode[context(above, left)]
+        })?,
         first_direction(above, left),
     )?;
-    if lossless && reader.fixed(DPCM)? != 0 {
+    if lossless && reader.model(DPCM, |m| &mut m.dpcm_uv)? != 0 {
         return Err(DecodeError::Unsupported("AV2 chroma DPCM"));
     }
     let chroma = from_uv_index(
-        reader.fixed(&UV_MODE[usize::from(luma.directional())])?,
+        reader.model(&UV_MODE[usize::from(luma.directional())], |m| {
+            &mut m.uv_mode[usize::from(luma.directional())]
+        })?,
         luma,
     )?;
     Ok((luma, chroma))

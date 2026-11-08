@@ -4,6 +4,7 @@
 //! BSD + separate AOM patent terms). AV2 differs from AV1 in probability scaling,
 //! true bypass coding and trained CDF adaptation rates. No AV1 coder is reused.
 
+use crate::cdf_models::TileCdfs;
 use nc_common::decode::{DecodeError, Result};
 
 const TOP: u32 = 32768;
@@ -73,15 +74,18 @@ impl<const N: usize> Cdf<N> {
 /// Per-tile native AV2 entropy writer; no global probability state.
 #[derive(Debug)]
 pub struct Writer {
+    models: Option<Box<TileCdfs>>,
     precarry: Vec<u16>,
     low: u64,
     range: u32,
     pending: i32,
 }
 
-// Fixed-CDF candidate pricing rewinds only append-only carry bytes and scalars.
-#[derive(Clone, Copy)]
+// Candidate pricing snapshots probabilities once; restores reuse their allocation.
+#[derive(Clone)]
 pub(crate) struct Checkpoint {
+    // Bounded ~3.4 KiB inline snapshot: no per-block heap allocation.
+    models: Option<TileCdfs>,
     length: usize,
     low: u64,
     range: u32,
@@ -99,6 +103,7 @@ impl Writer {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            models: None,
             precarry: Vec::new(),
             low: 0,
             range: TOP,
@@ -106,15 +111,44 @@ impl Writer {
         }
     }
 
+    /// Enable normative within-tile adaptation from fresh frame defaults.
+    /// Call before coding any symbols, once for each tile.
+    pub fn enable_adaptation(&mut self, qindex: u8) {
+        self.models = Some(Box::new(TileCdfs::new(qindex)));
+    }
+
+    /// Code a syntax model, retaining fixed probabilities when adaptation is off.
+    /// # Errors
+    /// Rejects invalid CDFs or symbols outside the alphabet.
+    pub fn model<const N: usize>(
+        &mut self,
+        symbol: usize,
+        fixed: &[u16],
+        select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
+    ) -> Result<()> {
+        let Some(mut models) = self.models.take() else {
+            return self.fixed(symbol, fixed);
+        };
+        let result = self.symbol(symbol, select(&mut models));
+        self.models = Some(models);
+        result
+    }
+
     pub(crate) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
+            models: self.models.as_deref().cloned(),
             length: self.precarry.len(),
             low: self.low,
             range: self.range,
             pending: self.pending,
         }
     }
-    pub(crate) fn restore(&mut self, checkpoint: Checkpoint) {
+    pub(crate) fn restore(&mut self, checkpoint: &Checkpoint) {
+        match (&mut self.models, &checkpoint.models) {
+            (Some(current), Some(saved)) => current.as_mut().clone_from(saved),
+            (slot @ None, Some(saved)) => *slot = Some(Box::new(saved.clone())),
+            (slot, None) => *slot = None,
+        }
         self.precarry.truncate(checkpoint.length);
         self.low = checkpoint.low;
         self.range = checkpoint.range;
@@ -221,6 +255,7 @@ impl Writer {
 /// Bounded AV2 entropy reader using a direct 15-bit arithmetic interval.
 #[derive(Debug)]
 pub struct Reader<'a> {
+    models: Option<Box<TileCdfs>>,
     data: &'a [u8],
     position: usize,
     range: u32,
@@ -236,6 +271,7 @@ impl<'a> Reader<'a> {
             return Err(DecodeError::Truncated);
         }
         let mut reader = Self {
+            models: None,
             data,
             position: 0,
             range: TOP,
@@ -245,6 +281,27 @@ impl<'a> Reader<'a> {
             reader.value = (reader.value << 1) | reader.bit()?;
         }
         Ok(reader)
+    }
+
+    /// Enable normative within-tile adaptation before reading syntax symbols.
+    pub fn enable_adaptation(&mut self, qindex: u8) {
+        self.models = Some(Box::new(TileCdfs::new(qindex)));
+    }
+
+    /// Decode a syntax model with the tile's signalled adaptation policy.
+    /// # Errors
+    /// Rejects malformed CDFs, truncated streams and invalid intervals.
+    pub fn model<const N: usize>(
+        &mut self,
+        fixed: &[u16],
+        select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
+    ) -> Result<usize> {
+        let Some(mut models) = self.models.take() else {
+            return self.fixed(fixed);
+        };
+        let result = self.symbol(select(&mut models));
+        self.models = Some(models);
+        result
     }
 
     fn bit(&mut self) -> Result<u32> {
@@ -323,6 +380,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adaptive_trials_restore_models_without_changing_final_bytes() {
+        // One nonrecursive snapshot per block; keep below a 4 KiB stack budget.
+        assert!(std::mem::size_of::<Checkpoint>() <= 4096);
+        let mut baseline = Writer::new();
+        let mut trial = Writer::new();
+        baseline.enable_adaptation(120);
+        trial.enable_adaptation(120);
+        for index in 0..80 {
+            let symbol = index % 3;
+            let fixed = [22_725, 21_668, 0];
+            baseline
+                .model(symbol, &fixed, |m| &mut m.inter_mode[0])
+                .unwrap();
+            trial
+                .model(symbol, &fixed, |m| &mut m.inter_mode[0])
+                .unwrap();
+            let saved = trial.checkpoint();
+            let address = std::ptr::from_ref(trial.models.as_deref().unwrap());
+            for _ in 0..3 {
+                for step in 0..40 {
+                    trial
+                        .model(step % 3, &fixed, |m| &mut m.inter_mode[0])
+                        .unwrap();
+                    trial
+                        .model(step % 2, &[16_384, 0], |m| &mut m.dpcm_uv)
+                        .unwrap();
+                }
+                trial.restore(&saved);
+                assert_eq!(trial.models.as_deref(), saved.models.as_ref());
+                assert_eq!(
+                    std::ptr::from_ref(trial.models.as_deref().unwrap()),
+                    address
+                );
+            }
+        }
+        assert_eq!(trial.models, baseline.models);
+        let packet = trial.finish();
+        assert_eq!(packet, baseline.finish());
+        let mut reader = Reader::new(&packet).unwrap();
+        reader.enable_adaptation(120);
+        for index in 0..80 {
+            assert_eq!(
+                reader
+                    .model(&[22_725, 21_668, 0], |m| &mut m.inter_mode[0])
+                    .unwrap(),
+                index % 3
+            );
+        }
+    }
+
+    #[test]
     fn candidate_rewind_preserves_carries_and_fractional_rate() {
         let cdf = [29000, 11000, 0];
         let mut baseline = Writer::new();
@@ -339,7 +447,7 @@ mod tests {
                 trial.fixed(symbol % 3, &cdf).unwrap();
             }
             assert!(trial.bits() > before + 32.0);
-            trial.restore(saved);
+            trial.restore(&saved);
             assert_eq!(trial.bits(), before);
         }
         assert_eq!(trial.finish(), baseline.finish());

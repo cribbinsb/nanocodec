@@ -1,4 +1,4 @@
-//! Mutable per-tile AV2 subset models, initially unwired.
+//! Mutable per-tile AV2 models for optional within-tile adaptation.
 //!
 //! Models preserve AVM identities even for equal defaults. Reset for each
 //! tile/frame while cross-frame context is disabled. Clone snapshots together

@@ -91,21 +91,19 @@ impl CodecBackend for Av2Backend {
         recon: &mut Picture,
     ) -> Vec<u8> {
         let encoded = if plan.frame_type == FrameType::Key {
-            crate::intra::encode_keyframe(source, plan.quantizer as u8)
-        } else if self.motion {
-            crate::inter::encode_inter_with_params(
+            crate::intra::encode_keyframe_with_adaptation(
                 source,
-                reference.expect("planned inter reference"),
                 plan.quantizer as u8,
-                self.order_hint,
-                self.search,
+                self.search.cdf_adaptation >= 0.5,
             )
         } else {
-            crate::inter::encode_inter(
+            crate::inter::encode_inter_with_options(
                 source,
                 reference.expect("planned inter reference"),
                 plan.quantizer as u8,
                 self.order_hint,
+                self.motion,
+                self.search,
             )
         }
         .expect("validated AV2 encoder configuration");
@@ -246,31 +244,34 @@ mod tests {
         assert!(encoder.rate_control_stats().is_none());
     }
     #[test]
-    fn motion_search_parameters_work_through_shared_engine() {
-        let mut config = config();
-        config.params.set("av2.motion_search", 1.0);
-        config.params.set("av2.early_sse_per_lambda", 0.0);
-        config.params.set("av2.subpel_steps", 2.0);
-        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-        let mut decoder = crate::Decoder::default();
-        let mut source = Picture::new(16, 16, 0).unwrap();
-        for frame in 0..3 {
-            for y in 0..16 {
-                for (x, pixel) in source
-                    .plane_mut(PlaneIndex::Y)
-                    .view_mut()
-                    .row_mut(y)
-                    .iter_mut()
-                    .enumerate()
-                {
-                    *pixel = ((x + frame) * 17 + y * 11) as u8;
+    fn adaptive_entropy_and_motion_parameters_work_through_shared_engine() {
+        for motion in [0.0, 1.0] {
+            let mut config = config();
+            config.params.set("av2.motion_search", motion);
+            config.params.set("av2.cdf_adaptation", 1.0);
+            config.params.set("av2.early_sse_per_lambda", 0.0);
+            config.params.set("av2.subpel_steps", 2.0);
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            let mut source = Picture::new(16, 16, 0).unwrap();
+            for frame in 0..3 {
+                for y in 0..16 {
+                    for (x, pixel) in source
+                        .plane_mut(PlaneIndex::Y)
+                        .view_mut()
+                        .row_mut(y)
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        *pixel = ((x + frame) * 17 + y * 11) as u8;
+                    }
                 }
+                let packet = encoder.encode(&source);
+                assert_eq!(
+                    bytes(decoder.decode_ref(&packet.data).unwrap()),
+                    bytes(&source)
+                );
             }
-            let packet = encoder.encode(&source);
-            assert_eq!(
-                bytes(decoder.decode_ref(&packet.data).unwrap()),
-                bytes(&source)
-            );
         }
     }
 

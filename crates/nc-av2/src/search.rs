@@ -7,6 +7,7 @@ nc_encoder::param_group! {
     pub(crate) struct SearchParams ("av2") {
         early_sse_per_lambda: 0.125, [0.0,8.0], "per-pixel SSE threshold relative to motion lambda",
         diamond_passes: 2.0, [0.0,8.0], "integer diamond refinements after zero and spatial candidates",
+        cdf_adaptation: 1.0, [0.0,1.0], "enable tile-local trained CDF updates",
         rd_lambda_scale: 0.135, [0.01,4.0], "pixel-step squared multiplier for finalist RD bits",
         chroma_weight: 1.0, [0.0,4.0], "chroma SSE weight for motion finalist reconstruction",
         subpel_steps: 2.0, [0.0,2.0], "half/quarter-pel refinement levels after integer search",

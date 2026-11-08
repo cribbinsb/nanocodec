@@ -64,7 +64,7 @@ pub fn encode_tile(
     reference: &Picture,
     qindex: u8,
 ) -> Result<(Vec<u8>, Picture)> {
-    encode_tile_impl(source, reference, qindex, None)
+    encode_tile_impl(source, reference, qindex, None, false)
 }
 
 struct Prepared {
@@ -159,8 +159,10 @@ fn write_block(
     skip_context: usize,
 ) -> Result<()> {
     let is_new = prepared.vector != (0, 0);
-    writer.fixed(1, &IS_INTER)?;
-    writer.fixed(usize::from(prepared.skip), &SKIP[skip_context])?;
+    writer.model(1, &IS_INTER, |m| &mut m.is_inter[0])?;
+    writer.model(usize::from(prepared.skip), &SKIP[skip_context], |m| {
+        &mut m.block_skip[skip_context]
+    })?;
     mv_refs::write_mode(writer, candidates.mode_context, is_new)?;
     if is_new {
         mv_refs::write_drl(writer, candidates, 0)?;
@@ -172,7 +174,7 @@ fn write_block(
     }
     if !prepared.skip {
         if qindex == 0 {
-            writer.fixed(0, &[16384, 0])?;
+            writer.model(0, &[16384, 0], |m| &mut m.lossless_size[1][1])?;
         } else {
             partition::write_inter_tx4_partition(writer)?;
         }
@@ -201,12 +203,16 @@ fn encode_tile_impl(
     reference: &Picture,
     qindex: u8,
     params: Option<SearchParams>,
+    adaptive_cdf: bool,
 ) -> Result<(Vec<u8>, Picture)> {
     check_reference(source, reference)?;
     let (width, height) = (source.width(), source.height());
     let mut tile = Tile::new(width, height, qindex)?;
     let dsp = Dsp::new();
     let mut writer = entropy::Writer::new();
+    if adaptive_cdf {
+        writer.enable_adaptation(qindex);
+    }
     let mut references = mv_refs::ReferenceGrid::new(width, height)?;
     let search = params.map(|params| {
         let mut search = Search::new(qindex);
@@ -243,7 +249,7 @@ fn encode_tile_impl(
                     skip_context,
                 )?;
                 let mut best_cost = best.cost(writer.bits() - before, qindex, params);
-                writer.restore(entropy_state);
+                writer.restore(&entropy_state);
                 tile.restore_contexts(x, y, contexts);
                 for (index, vector) in finalists.into_iter().enumerate() {
                     if vector == (0, 0) || (index == 1 && vector == finalists[0]) {
@@ -268,7 +274,7 @@ fn encode_tile_impl(
                         skip_context,
                     )?;
                     let cost = candidate.cost(writer.bits() - before, qindex, params);
-                    writer.restore(entropy_state);
+                    writer.restore(&entropy_state);
                     tile.restore_contexts(x, y, contexts);
                     if cost < best_cost {
                         best_cost = cost;
@@ -299,22 +305,33 @@ fn encode_tile_impl(
 /// # Errors
 /// Rejects unsupported modes, malformed coefficients and invalid dimensions.
 pub fn decode_tile(data: &[u8], reference: &Picture, qindex: u8) -> Result<Picture> {
+    decode_tile_with_adaptation(data, reference, qindex, false)
+}
+pub(crate) fn decode_tile_with_adaptation(
+    data: &[u8],
+    reference: &Picture,
+    qindex: u8,
+    adaptive_cdf: bool,
+) -> Result<Picture> {
     let (width, height) = (reference.width(), reference.height());
     let mut tile = Tile::new(width, height, qindex)?;
     let dsp = Dsp::new();
     let mut reader = entropy::Reader::new(data)?;
+    if adaptive_cdf {
+        reader.enable_adaptation(qindex);
+    }
     let mut references = mv_refs::ReferenceGrid::new(width, height)?;
     let mut above = vec![false; width / 8];
     let mut left = vec![false; height / 8];
     partition::read_8x8(&mut reader, width, height, |reader, x, y| {
         let candidates = references.candidates(x, y)?;
         let skip_context = skip_context(&above, &left, x, y);
-        if reader.fixed(&IS_INTER)? != 1 {
+        if reader.model(&IS_INTER, |m| &mut m.is_inter[0])? != 1 {
             return Err(DecodeError::Unsupported(
                 "AV2 intra block inside forward tile",
             ));
         }
-        let skip = reader.fixed(&SKIP[skip_context])? != 0;
+        let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
         let is_new = mv_refs::read_mode(reader, candidates.mode_context)?;
         let vector = if is_new {
             let index = mv_refs::read_drl(reader, candidates)?;
@@ -328,7 +345,7 @@ pub fn decode_tile(data: &[u8], reference: &Picture, qindex: u8) -> Result<Pictu
         };
         if !skip {
             if qindex == 0 {
-                if reader.fixed(&[16384, 0])? != 0 {
+                if reader.model(&[16384, 0], |m| &mut m.lossless_size[1][1])? != 0 {
                     return Err(DecodeError::Unsupported(
                         "AV2 large lossless inter transform",
                     ));
@@ -374,7 +391,7 @@ pub fn encode_inter(
     qindex: u8,
     order_hint: u16,
 ) -> Result<intra::EncodedFrame> {
-    encode_inter_impl(source, reference, qindex, order_hint, None)
+    encode_inter_impl(source, reference, qindex, order_hint, None, false)
 }
 
 /// Encode a forward packet using bounded quarter-pel search and finalist rate–distortion selection.
@@ -401,7 +418,24 @@ pub(crate) fn encode_inter_with_params(
     order_hint: u16,
     params: SearchParams,
 ) -> Result<intra::EncodedFrame> {
-    encode_inter_impl(source, reference, qindex, order_hint, Some(params))
+    encode_inter_with_options(source, reference, qindex, order_hint, true, params)
+}
+pub(crate) fn encode_inter_with_options(
+    source: &Picture,
+    reference: &Picture,
+    qindex: u8,
+    order_hint: u16,
+    motion: bool,
+    params: SearchParams,
+) -> Result<intra::EncodedFrame> {
+    encode_inter_impl(
+        source,
+        reference,
+        qindex,
+        order_hint,
+        motion.then_some(params),
+        params.cdf_adaptation >= 0.5,
+    )
 }
 fn encode_inter_impl(
     source: &Picture,
@@ -409,8 +443,9 @@ fn encode_inter_impl(
     qindex: u8,
     order_hint: u16,
     params: Option<SearchParams>,
+    adaptive_cdf: bool,
 ) -> Result<intra::EncodedFrame> {
-    let (tile, reconstruction) = encode_tile_impl(source, reference, qindex, params)?;
+    let (tile, reconstruction) = encode_tile_impl(source, reference, qindex, params, adaptive_cdf)?;
 
     let sequence = crate::sequence::SequenceHeader {
         id: 0,
@@ -425,6 +460,7 @@ fn encode_inter_impl(
         quantizer: qindex,
         transform_select: qindex != 0,
         refresh_flags: 255,
+        adaptive_cdf,
     };
     let mut payload = crate::frame_header::write_inter(&sequence, header)?;
     payload.extend(tile);
@@ -474,9 +510,9 @@ mod tests {
                 }
             }
         }
-        let (baseline, _) = encode_tile_impl(&source, &reference, 0, None).unwrap();
+        let (baseline, _) = encode_tile_impl(&source, &reference, 0, None, false).unwrap();
         let (selected, reconstruction) =
-            encode_tile_impl(&source, &reference, 0, Some(SearchParams::default())).unwrap();
+            encode_tile_impl(&source, &reference, 0, Some(SearchParams::default()), false).unwrap();
         assert!(
             selected.len() < baseline.len(),
             "{} >= {}",

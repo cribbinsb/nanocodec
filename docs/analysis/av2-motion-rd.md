@@ -125,3 +125,73 @@ baseline recovery, exact bypass-bit accounting, and a lossless texture regressio
 requiring fewer bytes and exact source pixels. Forty library tests and strict
 all-target clippy pass. Broader real-clip RD and CPU measurements remain pending;
 three finalists can cost more CPU than a single prediction-energy winner.
+
+## Real-clip out-of-domain diagnostic
+
+The fixed release binary was measured on the first 16 frames of three existing
+quick360 clips at 640×360, qindices 96 and 160, one key followed by 15 P pictures.
+All 12 points pass native/AVM/dav2d reconstruction gates (one identical stream
+reuses its verified gate). PSNR is streamed against the existing source; no raw
+video was copied or written.
+
+| Clip | q | Zero payload bytes | RD payload bytes | Byte change | YUV PSNR change | Y PSNR change |
+|---|---:|---:|---:|---:|---:|---:|
+| static_chirla_s000c3_360p | 96 | 232,319 | 231,765 | -0.24% | -0.0007 dB | +0.0008 dB |
+| static_chirla_s000c3_360p | 160 | 84,229 | 84,229 | +0.00% | +0.0000 dB | +0.0000 dB |
+| crowd_mot17_09_360p | 96 | 726,900 | 574,745 | -20.93% | +0.1487 dB | +0.1167 dB |
+| crowd_mot17_09_360p | 160 | 238,165 | 215,148 | -9.66% | -0.2845 dB | -0.3474 dB |
+| pan_jaad_0117_360p | 96 | 966,859 | 656,192 | -32.13% | +0.3051 dB | +0.1588 dB |
+| pan_jaad_0117_360p | 160 | 348,561 | 282,362 | -18.99% | +0.1764 dB | -0.0818 dB |
+
+**These fixed-q points exceed the repository source-rate budget and are not a
+valid quality benchmark or evidence for changing defaults.** For example, static
+source rate is 1,170 kbps, its 50% cap is 585 kbps, and the measured q96 zero-motion
+stream is 3,485 kbps. The JSON now explicitly records source rate, cap and
+`within_rate_cap` for every point. In-domain quantizer bracketing is required.
+
+This is a short diagnostic, not BD-rate: two quantizers do not establish a
+matched-quality curve. These out-of-domain moving clips show byte reductions; crowd q160
+trades 0.285 dB YUV PSNR for fewer bits. Static q160 is identical, while q96 changes
+very little. No speed claim is made because the machine was busy. Motion remains
+opt-in pending CPU evidence and valid in-domain quality evaluation. Forced-skip RDO is a
+next hypothesis for static noisy residuals, separate from this candidate change.
+
+Reproduction: `tools/dev/av2_efficiency_probe.py --cli PATH --output DIRECTORY`;
+optional repeated `--param NAME=VALUE` applies only to the RD variant. It reuses
+the VP9 probe command/container helpers and evaluator streamed point/metric/gate
+framework, and resumes completed points only when binary/source metadata and
+bitstream hashes agree. Results and binary SHA are stored under
+`~/nanocodec-data/results/av2-rd-quick360-20261108/{metadata,quality}.json`.
+
+## In-domain adaptive-CDF screening
+
+Fixed-CDF rate-only bracketing at q208/224/240 could not reach any source-rate
+cap. An already-running q255 check confirmed a common 945.69 kbps floor across
+all three clips. Adaptive CDFs removed that obstruction. Rate-only screening
+selected static q144/160 and crowd/pan q208/224, then all 12 selected points were
+measured with streamed PSNR and full native/AVM/dav2d gates. Both compared
+variants enable `av2.cdf_adaptation=1`; only motion search differs.
+
+| Clip | q | Payload bytes (both) | kbps | Source-rate cap | YUV PSNR (both) |
+|---|---:|---:|---:|---:|---:|
+| static_chirla_s000c3_360p | 144 | 32,998 | 494.970 | 585.175 | 34.113 dB |
+| static_chirla_s000c3_360p | 160 | 16,336 | 245.040 | 585.175 | 31.670 dB |
+| crowd_mot17_09_360p | 208 | 23,804 | 357.060 | 374.750 | 23.058 dB |
+| crowd_mot17_09_360p | 224 | 13,521 | 202.815 | 374.750 | 21.010 dB |
+| pan_jaad_0117_360p | 208 | 29,463 | 441.945 | 594.288 | 25.275 dB |
+| pan_jaad_0117_360p | 224 | 13,553 | 203.295 | 594.288 | 23.920 dB |
+
+**RD motion is byte-identical to zero motion at all six in-domain points.** The
+current coarse-q candidate-screening thresholds prevent useful motion choices;
+this does not justify enabling motion by default. Candidate screening uses a
+normalized-step-squared lambda factor of 1, whereas final RD uses 0.135, and its
+early-SSE threshold grows with that larger screening lambda. A bounded ablation
+of early exit and screening lambda is the next test, not a broad parameter sweep.
+
+Recorded result directory:
+`~/nanocodec-data/results/av2-adaptive-rd-quick360-20261108`. The probe accepts
+`--common-param av2.cdf_adaptation=1` and `--qmap` to reproduce the selected
+per-clip quantizers. Six RD streams reuse byte-identical verified baseline gates.
+The optimized binary used here predates the allocation-only inline checkpoint
+change; pixel/bitstream behavior is the same, but CPU evidence must identify the
+exact binary separately. No BD-rate or reference-parity claim follows.

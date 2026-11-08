@@ -166,7 +166,9 @@ pub fn write_mode(writer: &mut Writer, context: u8, is_new: bool) -> Result<()> 
     let cdf = MODE
         .get(usize::from(context))
         .ok_or(DecodeError::Malformed("AV2 MV mode context"))?;
-    writer.fixed(1 + usize::from(is_new), cdf)
+    writer.model(1 + usize::from(is_new), cdf, |m| {
+        &mut m.inter_mode[usize::from(context)]
+    })
 }
 
 /// Decode GLOBALMV or NEWMV, rejecting unsupported NEARMV.
@@ -176,7 +178,7 @@ pub fn read_mode(reader: &mut Reader<'_>, context: u8) -> Result<bool> {
     let cdf = MODE
         .get(usize::from(context))
         .ok_or(DecodeError::Malformed("AV2 MV mode context"))?;
-    match reader.fixed(cdf)? {
+    match reader.model(cdf, |m| &mut m.inter_mode[usize::from(context)])? {
         1 => Ok(false),
         2 => Ok(true),
         _ => Err(DecodeError::Unsupported("AV2 near motion mode")),
@@ -193,7 +195,9 @@ pub fn write_drl(writer: &mut Writer, candidates: Candidates, index: usize) -> R
     let probability = *DRL
         .get(usize::from(candidates.mode_context))
         .ok_or(DecodeError::Malformed("AV2 DRL context"))?;
-    writer.fixed(index, &[probability, 0])
+    writer.model(index, &[probability, 0], |m| {
+        &mut m.drl[usize::from(candidates.mode_context)]
+    })
 }
 
 /// Read the single DRL decision for `max_drl_bits=1`.
@@ -203,7 +207,9 @@ pub fn read_drl(reader: &mut Reader<'_>, candidates: Candidates) -> Result<usize
     let probability = *DRL
         .get(usize::from(candidates.mode_context))
         .ok_or(DecodeError::Malformed("AV2 DRL context"))?;
-    let index = reader.fixed(&[probability, 0])?;
+    let index = reader.model(&[probability, 0], |m| {
+        &mut m.drl[usize::from(candidates.mode_context)]
+    })?;
     if index >= usize::from(candidates.count) {
         return Err(DecodeError::Malformed("AV2 DRL index"));
     }

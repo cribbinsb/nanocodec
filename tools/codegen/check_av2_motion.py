@@ -39,6 +39,7 @@ def main():
     parser.add_argument('--source',required=True,type=Path)
     parser.add_argument('--build',required=True,type=Path)
     parser.add_argument('--emit',action='store_true')
+    parser.add_argument('--adaptive',action='store_true')
     args=parser.parse_args()
     revision=subprocess.check_output(['git','-C',str(args.source),'rev-parse','HEAD'],text=True).strip()
     if revision!=PIN:raise SystemExit('AVM revision must be '+PIN)
@@ -48,13 +49,14 @@ def main():
     vectors=re.sub(r'\((-?\d[\d_]*),\s*(-?\d[\d_]*)\)',r'{\1,\2}',match.group(1)).replace('_','')
     with tempfile.TemporaryDirectory(prefix='nc-av2-motion-') as tmp:
         path=Path(tmp)
-        (path/'oracle.c').write_text(C.replace('VECTORS',vectors))
+        (path/'oracle.c').write_text(C.replace('VECTORS',vectors).replace('allow_update_cdf=0', 'allow_update_cdf='+str(int(args.adaptive))))
         subprocess.run(['cc','-O2','-std=c11','-I'+str(args.source),'-I'+str(args.build),
             str(path/'oracle.c'),str(args.build/'libavm.a'),'-lm','-lpthread','-o',str(path/'oracle')],check=True)
         output=subprocess.check_output([str(path/'oracle')],text=True)
     values=[int(v) for v in re.findall(r'\d+',output)]
     if args.emit:print(values);return
-    match=re.search(r'const REFERENCE_BYTES:.*?=\s*&\[(.*?)\];',rust,re.S)
+    name='ADAPTIVE_REFERENCE_BYTES' if args.adaptive else 'REFERENCE_BYTES'
+    match=re.search(r'const '+name+r':.*?=\s*&\[(.*?)\];',rust,re.S)
     if not match:raise SystemExit('Missing REFERENCE_BYTES Rust fixture')
     expected=[int(v) for v in re.findall(r'\d+',match.group(1))]
     if values!=expected:raise SystemExit(f'Motion oracle differs: {values} != {expected}')

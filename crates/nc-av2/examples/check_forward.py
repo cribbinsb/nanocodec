@@ -15,6 +15,7 @@ from nceval.yuv import YuvFormat
 parser=argparse.ArgumentParser()
 parser.add_argument('--encoder',type=pathlib.Path,required=True)
 parser.add_argument('--motion',action='store_true')
+parser.add_argument('--adaptive',action='store_true')
 args=parser.parse_args()
 with cpu_slots(1),tempfile.TemporaryDirectory(prefix='nc-av2-forward-') as temp:
     for width,height in [(8,8),(16,16),(64,64),(72,40)]+([(128,136)] if args.motion else []):
@@ -22,7 +23,7 @@ with cpu_slots(1),tempfile.TemporaryDirectory(prefix='nc-av2-forward-') as temp:
         source=b''.join(bytes((i*37+i//width*11+19+(index//2)*23*((i//8)%2))%256 for i in range(frame_len)) for index in range(5))
         packet=bytearray();expected=[]
         for qindex in [0,1,100,200,255]:
-            coded=subprocess.run(low_priority([str(args.encoder),str(width),str(height),str(qindex)]+(['--motion'] if args.motion else [])),input=source,capture_output=True,check=True).stdout
+            coded=subprocess.run(low_priority([str(args.encoder),str(width),str(height),str(qindex)]+(['--motion'] if args.motion else [])+(['--adaptive'] if args.adaptive else [])),input=source,capture_output=True,check=True).stdout
             decoded=subprocess.run(low_priority([str(args.encoder),'--decode']),input=coded,capture_output=True,check=True).stdout
             assert len(decoded)==len(source)
             if qindex==0:assert decoded==source

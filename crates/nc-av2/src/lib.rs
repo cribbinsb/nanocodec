@@ -8,6 +8,7 @@
 
 pub mod obu;
 
+pub mod cdf_models;
 pub mod entropy;
 pub mod frame_header;
 pub mod sequence;

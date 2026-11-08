@@ -236,9 +236,19 @@ pub fn encode_lossless(source: &Picture) -> Result<EncodedFrame> {
 /// # Errors
 /// Rejects unsupported dimensions, allocation failures or syntax constraints.
 pub fn encode_keyframe(source: &Picture, qindex: u8) -> Result<EncodedFrame> {
+    encode_keyframe_with_adaptation(source, qindex, false)
+}
+pub(crate) fn encode_keyframe_with_adaptation(
+    source: &Picture,
+    qindex: u8,
+    adaptive_cdf: bool,
+) -> Result<EncodedFrame> {
     let (width, height) = (source.width(), source.height());
     let mut picture = Tile::new(width, height, qindex)?;
     let mut writer = entropy::Writer::new();
+    if adaptive_cdf {
+        writer.enable_adaptation(qindex);
+    }
     let mut modes = Modes::new(width, height);
     partition::write_8x8(&mut writer, width, height, |writer, x, y| {
         let (above, left) = modes.neighbors(x, y);
@@ -286,6 +296,7 @@ pub fn encode_keyframe(source: &Picture, qindex: u8) -> Result<EncodedFrame> {
         order_hint: 0,
         quantizer: qindex,
         transform_select: qindex != 0,
+        adaptive_cdf,
     };
     let mut payload = frame_header::write_keyframe(&seq, frame)?;
     payload.extend(writer.finish());
@@ -361,6 +372,9 @@ pub fn decode_keyframe(mut packet: &[u8]) -> Result<Picture> {
                 let (width, height) = (seq.max_width as usize, seq.max_height as usize);
                 let mut picture = Tile::new(width, height, qindex)?;
                 let mut reader = entropy::Reader::new(&unit.payload[offset..])?;
+                if header.adaptive_cdf {
+                    reader.enable_adaptation(qindex);
+                }
                 let mut modes = Modes::new(width, height);
                 partition::read_8x8(&mut reader, width, height, |reader, x, y| {
                     let (above, left) = modes.neighbors(x, y);

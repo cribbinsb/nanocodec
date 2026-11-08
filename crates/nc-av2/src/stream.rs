@@ -6,12 +6,24 @@ use nc_common::{
 };
 
 /// Native encoder retaining the last reconstructed picture.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Encoder {
     motion: bool,
+    adaptive_cdf: bool,
     reference: Option<Picture>,
     order_hint: u16,
 }
+impl Default for Encoder {
+    fn default() -> Self {
+        Self {
+            motion: false,
+            adaptive_cdf: true,
+            reference: None,
+            order_hint: 0,
+        }
+    }
+}
+
 impl Encoder {
     /// Enable the native motion-search path for forward pictures.
     #[must_use]
@@ -20,6 +32,11 @@ impl Encoder {
             motion: true,
             ..Self::default()
         }
+    }
+
+    /// Select tile-local probability updates for subsequent pictures.
+    pub fn set_cdf_adaptation(&mut self, enabled: bool) {
+        self.adaptive_cdf = enabled;
     }
 
     /// Encode a keyframe on startup, request or resolution change; otherwise forward.
@@ -35,13 +52,19 @@ impl Encoder {
             !force_keyframe && (r.width(), r.height()) == (source.width(), source.height())
         });
         let encoded = if let Some(reference) = reference {
-            if self.motion {
-                inter::encode_inter_motion(source, reference, qindex, self.order_hint)?
-            } else {
-                inter::encode_inter(source, reference, qindex, self.order_hint)?
-            }
+            inter::encode_inter_with_options(
+                source,
+                reference,
+                qindex,
+                self.order_hint,
+                self.motion,
+                crate::search::SearchParams {
+                    cdf_adaptation: if self.adaptive_cdf { 1.0 } else { 0.0 },
+                    ..Default::default()
+                },
+            )?
         } else {
-            intra::encode_keyframe(source, qindex)?
+            intra::encode_keyframe_with_adaptation(source, qindex, self.adaptive_cdf)?
         };
         self.order_hint = if reference.is_some() {
             (self.order_hint + 1) & 255
@@ -111,7 +134,12 @@ impl Decoder {
                                 "AV2 forward refresh/transform configuration",
                             ));
                         }
-                        inter::decode_tile(&unit.payload[offset..], reference, header.quantizer)?
+                        inter::decode_tile_with_adaptation(
+                            &unit.payload[offset..],
+                            reference,
+                            header.quantizer,
+                            header.adaptive_cdf,
+                        )?
                     });
                 }
                 _ => return Err(DecodeError::Unsupported("AV2 OBU outside forward subset")),
@@ -135,6 +163,39 @@ impl Decoder {
 mod tests {
     use super::*;
     use nc_common::PlaneIndex;
+    #[test]
+    fn adaptive_fixed_switching_and_rejected_trials_preserve_reference() {
+        let mut source = Picture::new(16, 16, 0).unwrap();
+        let mut encoder = Encoder::with_motion();
+        let mut decoder = Decoder::default();
+        for index in 0..12 {
+            let qindex = [0, 100, 200][index % 3];
+            for plane in PlaneIndex::ALL {
+                let mut view = source.plane_mut(plane).view_mut();
+                for y in 0..view.height() {
+                    for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                        *pixel = ((x * 19 + y * 31 + index * 17) % 256) as u8;
+                    }
+                }
+            }
+            encoder.set_cdf_adaptation(index % 2 == 0);
+            let encoded = encoder.encode(&source, qindex, index == 6).unwrap();
+            assert!(decoder.decode(&[]).is_err());
+            let decoded = decoder.decode_ref(&encoded.packet).unwrap();
+            for plane in PlaneIndex::ALL {
+                let actual = decoded.plane(plane).view();
+                let expected = encoded.reconstruction.plane(plane).view();
+                let original = source.plane(plane).view();
+                for y in 0..actual.height() {
+                    assert_eq!(actual.row(y), expected.row(y));
+                    if qindex == 0 {
+                        assert_eq!(actual.row(y), original.row(y));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn forward_chain_and_failed_packet_preserve_reference() {
         for (qindex, use_motion) in [0, 1, 100, 200, 255]

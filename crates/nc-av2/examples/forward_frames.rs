@@ -35,9 +35,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("trailing data after last picture".into());
         }
     } else {
-        if !(4..=5).contains(&args.len()) {
+        if !(4..=6).contains(&args.len()) {
             return Err(
-                "usage: forward_frames WIDTH HEIGHT QINDEX [--motion] (or --decode)".into(),
+                "usage: forward_frames WIDTH HEIGHT QINDEX [--motion] [--adaptive] (or --decode)"
+                    .into(),
             );
         }
         let mut source = Picture::new(args[1].parse()?, args[2].parse()?, 0)?;
@@ -46,11 +47,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !input.len().is_multiple_of(frame_len) {
             return Err("truncated input frame".into());
         }
-        let mut encoder = if args.get(4).is_some_and(|s| s == "--motion") {
+        let mut encoder = if args[4..].iter().any(|s| s == "--motion") {
             nc_av2::stream::Encoder::with_motion()
         } else {
             nc_av2::stream::Encoder::default()
         };
+        encoder.set_cdf_adaptation(args[4..].iter().any(|s| s == "--adaptive"));
         for frame in input.chunks_exact(frame_len) {
             let mut offset = 0;
             for p in PlaneIndex::ALL {

@@ -68,6 +68,7 @@ def main():
     parser.add_argument('--source',required=True,type=Path)
     parser.add_argument('--build',required=True,type=Path)
     parser.add_argument('--emit',action='store_true')
+    parser.add_argument('--adaptive',action='store_true')
     args=parser.parse_args()
     revision=subprocess.check_output(['git','-C',str(args.source),'rev-parse','HEAD'],text=True).strip()
     if revision!=PIN:raise SystemExit('AVM revision must be '+PIN)
@@ -75,7 +76,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='nc-av2-inter-header-') as tmp:
         path=Path(tmp)
         (path/'bitstream.c').write_text(source)
-        (path/'oracle.c').write_text('#include "bitstream.c"\n'+HARNESS)
+        (path/'oracle.c').write_text('#include "bitstream.c"\n'+HARNESS.replace('disable_cdf_update=1', 'disable_cdf_update='+str(int(not args.adaptive))))
         subprocess.run(['cc','-O1','-std=c11','-ffunction-sections','-fdata-sections',
             '-I'+str(args.source),'-I'+str(args.build),str(path/'oracle.c'),
             str(args.build/'libavm.a'),'-Wl,--gc-sections','-lm','-lpthread','-o',str(path/'oracle')],check=True)
@@ -89,7 +90,8 @@ def main():
         for arr in arrays: print(arr)
         return
     rust=(ROOT/'crates/nc-av2/src/frame_header.rs').read_text()
-    match=re.search(r'const INTER_REFERENCE:.*?=\s*\[(.*?)\];',rust,re.S)
+    name='ADAPTIVE_INTER_REFERENCE' if args.adaptive else 'INTER_REFERENCE'
+    match=re.search(r'const '+name+r':.*?=\s*\[(.*?)\];',rust,re.S)
     if not match:raise SystemExit('Missing INTER_REFERENCE Rust fixtures')
     expected=[[int(v) for v in re.findall(r'\d+',arr)] for arr in re.findall(r'&\[(.*?)\]',match.group(1),re.S)]
     if arrays!=expected:raise SystemExit(f'Header oracle differs: {arrays} != {expected}')

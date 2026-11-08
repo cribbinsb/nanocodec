@@ -22,6 +22,8 @@ pub struct KeyframeHeader {
     /// Signal per-block transform-size selection; false uses largest transforms.
     /// Must be false for lossless frames, where 4x4 is inferred.
     pub transform_select: bool,
+    /// Update tile-local CDFs; cross-frame context inheritance remains disabled.
+    pub adaptive_cdf: bool,
 }
 
 fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
@@ -48,7 +50,7 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
 /// Write a byte-aligned closed-loop keyframe header for one entropy-coded tile.
 ///
 /// Dimensions are the sequence maximum, all reference slots refresh, CDF updates
-/// are disabled, and segmentation, quantizer matrices, delta-Q and filters are off.
+/// follow the requested tile-local policy; segmentation, quantizer matrices, delta-Q and filters are off.
 /// Lossy frames use the requested transform-size mode and reduced luma set 2.
 /// # Errors
 /// Rejects invalid sequence parameters, order hints and oversized single tiles.
@@ -67,7 +69,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
         bits.put_bits(u32::from(frame.order_hint), u32::from(seq.order_hint_bits));
     }
     bits.put_bit(false); // allow_intrabc, signalled even when screen tools are off
-    bits.put_bit(true); // disable_cdf_update
+    bits.put_bit(!frame.adaptive_cdf); // disable_cdf_update
     bits.put_bit(true); // uniform tile spacing
     if seq.max_width > 64 {
         bits.put_bit(false);
@@ -102,6 +104,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             order_hint: 0,
             quantizer: 0,
             transform_select: false,
+            adaptive_cdf: false,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -121,7 +124,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
         bits.read_bits(u32::from(seq.order_hint_bits))? as u16
     };
     fixed(&mut bits, 0, 1, "AV2 intra block copy")?;
-    fixed(&mut bits, 1, 1, "AV2 adaptive CDF updates")?;
+    let adaptive_cdf = !bits.read_bit()?;
     fixed(&mut bits, 1, 1, "AV2 non-uniform tile spacing")?;
     if seq.max_width > 64 {
         fixed(&mut bits, 0, 1, "AV2 multiple tile columns")?;
@@ -151,6 +154,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             order_hint,
             quantizer,
             transform_select,
+            adaptive_cdf,
         },
         bits.position() / 8,
     ))
@@ -168,6 +172,8 @@ pub struct InterHeader {
     pub quantizer: u8,
     /// Select transform partition syntax for lossy frames.
     pub transform_select: bool,
+    /// Update tile-local CDFs; cross-frame context inheritance remains disabled.
+    pub adaptive_cdf: bool,
     /// All eight reference slots must refresh (255), preserving one distinct reference.
     pub refresh_flags: u8,
 }
@@ -179,6 +185,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             order_hint: frame.order_hint,
             quantizer: frame.quantizer,
             transform_select: frame.transform_select,
+            adaptive_cdf: frame.adaptive_cdf,
         },
     )?;
     if seq.single_picture || frame.refresh_flags != 255 {
@@ -191,7 +198,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
 
 /// Write a forward inter header referencing the sole previous reconstructed picture.
 /// Requires all reference slots to contain that picture. Uses identity global
-/// motion, quarter-pel precision, bilinear interpolation, fixed default CDFs,
+/// motion, quarter-pel precision, bilinear interpolation, optional tile-local CDF updates,
 /// one tile, single-reference prediction and no in-loop filters.
 /// # Errors
 /// Rejects unsupported reference refresh, still sequences and invalid frame fields.
@@ -214,7 +221,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bit(true); // quarter-pel precision (no second precision flag)
     bits.put_bit(false); // non-switchable interpolation
     bits.put_bits(3, 2); // BILINEAR
-    bits.put_bit(true); // disable CDF update
+    bits.put_bit(!frame.adaptive_cdf); // disable CDF update
     bits.put_bit(true); // uniform tile spacing
     if seq.max_width > 64 {
         bits.put_bit(false);
@@ -250,6 +257,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             order_hint: 0,
             quantizer: 0,
             transform_select: false,
+            adaptive_cdf: false,
             refresh_flags: 255,
         },
     )?;
@@ -273,7 +281,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     fixed(&mut bits, 1, 1, "AV2 non-quarter-pel motion")?;
     fixed(&mut bits, 0, 1, "AV2 switchable interpolation")?;
     fixed(&mut bits, 3, 2, "AV2 non-bilinear interpolation")?;
-    fixed(&mut bits, 1, 1, "AV2 adaptive CDF updates")?;
+    let adaptive_cdf = !bits.read_bit()?;
     fixed(&mut bits, 1, 1, "AV2 non-uniform tile spacing")?;
     if seq.max_width > 64 {
         fixed(&mut bits, 0, 1, "AV2 multiple tile columns")?;
@@ -304,6 +312,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         order_hint,
         quantizer,
         transform_select,
+        adaptive_cdf,
         refresh_flags,
     };
     validate_inter(seq, frame)?;
@@ -332,6 +341,56 @@ mod tests {
         &[248, 7, 255, 235, 223, 224, 144],
     ];
 
+    const ADAPTIVE_INTER_REFERENCE: [&[u8]; 8] = [
+        &[248, 7, 255, 235, 64, 2],
+        &[248, 7, 255, 235, 64, 65, 32],
+        &[248, 7, 255, 235, 89, 1, 32],
+        &[248, 7, 255, 235, 127, 193, 32],
+        &[248, 7, 255, 235, 64, 1, 0],
+        &[248, 7, 255, 235, 64, 32, 144],
+        &[248, 7, 255, 235, 76, 128, 144],
+        &[248, 7, 255, 235, 95, 224, 144],
+    ];
+
+    #[test]
+    fn adaptive_policy_roundtrips_for_key_and_inter_headers() {
+        let sequence = SequenceHeader {
+            id: 0,
+            max_width: 72,
+            max_height: 40,
+            level: 31,
+            single_picture: false,
+            order_hint_bits: 8,
+        };
+        for quantizer in [0, 90, 191, 255] {
+            for adaptive_cdf in [false, true] {
+                let key = KeyframeHeader {
+                    order_hint: 0,
+                    quantizer,
+                    transform_select: quantizer != 0,
+                    adaptive_cdf,
+                };
+                let bytes = write_keyframe(&sequence, key).unwrap();
+                assert_eq!(
+                    parse_keyframe(&sequence, &bytes).unwrap(),
+                    (key, bytes.len())
+                );
+                let inter = InterHeader {
+                    order_hint: 1,
+                    quantizer,
+                    transform_select: quantizer != 0,
+                    refresh_flags: 255,
+                    adaptive_cdf,
+                };
+                let bytes = write_inter(&sequence, inter).unwrap();
+                assert_eq!(
+                    parse_inter(&sequence, &bytes).unwrap(),
+                    (inter, bytes.len())
+                );
+            }
+        }
+    }
+
     #[test]
     fn matches_original_avm_inter_header_writer() {
         let mut index = 0;
@@ -349,10 +408,19 @@ mod tests {
                     order_hint: 1,
                     quantizer,
                     transform_select: quantizer != 0,
+                    adaptive_cdf: false,
                     refresh_flags: 255,
                 };
                 let prefix = write_inter(&seq, frame).unwrap();
                 assert_eq!(prefix, INTER_REFERENCE[index]);
+                let adaptive = InterHeader {
+                    adaptive_cdf: true,
+                    ..frame
+                };
+                assert_eq!(
+                    write_inter(&seq, adaptive).unwrap(),
+                    ADAPTIVE_INTER_REFERENCE[index]
+                );
                 index += 1;
                 for length in 0..prefix.len() {
                     assert!(parse_inter(&seq, &prefix[..length]).is_err());
@@ -391,6 +459,7 @@ mod tests {
                         order_hint: if single_picture { 0 } else { 254 },
                         quantizer,
                         transform_select: false,
+                        adaptive_cdf: false,
                     };
                     let prefix = write_keyframe(&seq, frame).unwrap();
                     for len in 0..prefix.len() {

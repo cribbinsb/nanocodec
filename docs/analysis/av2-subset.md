@@ -28,7 +28,7 @@ and ten bits despite “10” in its C enum name.
 | Screen content | Video forces screen tools off. **Single pictures infer selectable screen tools**, so a frame must still signal `allow_screen_content_tools=0`; intra-block-copy permission is separately signalled in frame syntax. |
 | Transforms | FSC, intra identity extension, secondary intra/inter transforms, inter DDT, cross-component transforms, TCQ and parity hiding off. Reduced transform partitions on; chroma DCT restriction on. This does not remove required transform selection syntax. |
 | Quantization | Equal AC/DC steps; zero base UV AC delta (coded as 23 relative to −23); no per-frame delta-Q component flags and no separate U/V deltas. |
-| Entropy | Video disables sequence average-CDF; **single pictures infer average-CDF enabled with type 1**. Per-frame adaptation is separately disabled by the initial frame-header writer. AV2's native baseline entropy coder is implemented; its CDF tables are not AV1 aliases. |
+| Entropy | Video disables sequence average-CDF; **single pictures infer average-CDF enabled with type 1**. Per-frame adaptation defaults off; an explicit runtime option enables trained tile-local updates. AV2's native baseline entropy coder is implemented; its CDF tables are not AV1 aliases. |
 | Filters | CDEF, GDF, restoration and CCSO off. Video disables CDEF-on-skipped-transform; single pictures infer adaptive. Deblocking parameter width is two bits. Actual deblocking permission remains a frame-level choice. |
 | Other | No sequence tile config, segmentation data, film grain or sequence extension. One tile is selected by frame syntax. |
 
@@ -45,7 +45,7 @@ byte-aligned header prefix for one `OBU_CLOSED_LOOP_KEY` (type 4) tile group:
 - First tile group, no multi-frame header, explicit sequence ID.
 - Immediate output in video, no frame-size override; dimensions equal sequence
   maximum. Closed-loop keys infer refresh of every slot for the single layer.
-- Screen tools and intra block copy off; CDF adaptation disabled.
+- Screen tools and intra block copy off; CDF adaptation defaults off and can be enabled per frame.
 - Uniform one-tile layout, at most 4096 pixels wide and 2304 64×64 superblocks
   in area, conservatively satisfying minimum tile limits at every level.
 - Eight-bit qindex; no segmentation, quantizer matrices or delta-Q.
@@ -123,7 +123,7 @@ Every decoded frame matches native reconstruction; lossless frames match input.
 The implementation uses one distinct previous reference, zero-motion GLOBALMV,
 block skip when every quantized residual vanishes, and the same full residual
 path as intra. Every P refreshes all eight reference slots, preserving the single
-reference invariant. Cross-frame CDF prediction and adaptation are disabled.
+reference invariant. Cross-frame CDF prediction remains disabled; tile-local adaptation is optional.
 
 `inter::encode_inter(source, reference, qindex, order_hint)` accepts borrowed
 shared pictures. `stream::Decoder` retains sequence/reference state transactionally;
@@ -199,3 +199,31 @@ Next milestones:
    the established pixel conformance gate and bounded evaluation workflow.
 4. Benchmark broad real clips against pinned AVM, reporting speed/quality without
    treating this restricted starting point as performance parity.
+
+## Optional tile-local CDF adaptation
+
+`av2.cdf_adaptation=1` enables final-AVM trained updates independently of motion
+search. Headers signal the policy per frame; each tile starts fresh models at the
+frame quantizer category. Cross-frame CDF inheritance remains disabled. Every
+reachable partition, intra/inter mode, transform, MV and coefficient model has
+explicit identity; equal initial probabilities do not alias unrelated models.
+Models cover 41 families / 299 CDFs in approximately 3.4 KiB. Original-C update
+traces cover 65 updates per model in all four quantizer categories, and adaptive
+motion syntax additionally matches an independent original-C byte golden.
+
+Adaptive RD trials restore probability models together with arithmetic state and
+coefficient-edge context. The decoder supports streams switching between fixed
+and adaptive policies, including forced keys and quantizer-category changes.
+An integrated mixed-policy roundtrip tests reference preservation after failure.
+
+The combined adaptive-CDF/moving-RD 125-frame full AVM+dav2d pixel gate passes.
+Compared with fixed-CDF RD, stream totals decrease from 47,886 to 35,574 bytes
+at 64×64, and 229,667 to 163,972 at 128×136. The 27-frame adaptive CLI CQP/CBR
+and periodic/forced-key test also passes both external decoders and native decode.
+These are correctness and bounded synthetic-byte results, not broad BD-rate.
+
+Fixed-CDF 640×360 screening revealed a content-independent all-zero-residual
+floor of 945.69 kbps at qindex 255, above all three source-rate caps. Consequently
+fixed-CDF q96/160 real-clip results are explicitly out-of-domain diagnostics.
+Adaptive in-domain quantizer bracketing and quality evaluation are separate from
+that invalid-rate screening; see `av2-motion-rd.md` for the recorded limitations.

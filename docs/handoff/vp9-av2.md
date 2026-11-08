@@ -79,10 +79,15 @@ wrapper. Implemented tools:
 - Stateful native encoder/decoder with forced-key/resolution resets and
   transactional references. `decode_ref` avoids an extra returned-picture copy.
 - Final range entropy coder, true bypass and trained-rate adaptation primitives;
-  emitted picture streams currently use fixed CDFs. In-loop filters and optional
+  shared-backend/stateful-encoder pictures now adapt CDFs by default, with
+  `av2.cdf_adaptation=0` available for comparisons. In-loop filters and optional
   advanced tools are disabled explicitly.
 
-**Motion remains opt-in** through `stream::Encoder::with_motion()`. The simple
+**Motion remains opt-in** through `av2.motion_search=1` or
+`stream::Encoder::with_motion()`. Residual-aware finalist selection is now
+implemented, but the tested in-domain search settings produced identical streams
+to zero-motion while adding instructions. The screening parameters need tuning.
+Historically, the simple
 luma-SSE search proxy increased bytes on the synthetic stress sequence: at
 128×136 the coarse-motion stream was 196,945 bytes, subpixel motion 240,728,
 and subpixel plus new intra selection 241,116. These are conformance fixtures,

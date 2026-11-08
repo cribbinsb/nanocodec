@@ -136,6 +136,58 @@ fn skip_cdf(q: usize, ctx: Context) -> &'static [u16] {
         &t::SKIP[q][usize::from(ctx.skip)]
     }
 }
+fn skip_model(
+    models: &mut crate::cdf_models::TileCdfs,
+    ctx: Context,
+) -> &mut crate::entropy::Cdf<2> {
+    if ctx.plane == 2 {
+        &mut models.v_skip[usize::from(ctx.skip)]
+    } else if ctx.is_inter {
+        &mut models.inter_skip[usize::from(ctx.skip)]
+    } else {
+        &mut models.skip[usize::from(ctx.skip)]
+    }
+}
+fn br_model<'a>(
+    models: &'a mut crate::cdf_models::TileCdfs,
+    plane: u8,
+    lf: bool,
+    levels: &[u32; 16],
+    pos: usize,
+) -> &'a mut crate::entropy::Cdf<4> {
+    let n = neighbour_sum(levels, pos, 5, false);
+    if plane != 0 {
+        &mut models.uv_br[n.min(3)]
+    } else if lf {
+        &mut models.br_lf[n.min(6) + usize::from(pos != 0) * 7]
+    } else {
+        &mut models.br[n.min(6)]
+    }
+}
+// The eight base families have different alphabet sizes. Keep model identity
+// dispatch shared by encoder/decoder while preserving compile-time CDF sizes.
+macro_rules! base_model {
+    ($coder:expr, $q:expr, $plane:expr, $lf:expr, $last:expr, $ctx:expr $(, $symbol:expr)?) => {{
+        let fixed = base_cdf($q, $plane, $lf, $last, $ctx);
+        match ($plane == 0, $lf, $last) {
+            (true,true,true) => $coder.model($($symbol,)? fixed, |m| &mut m.base_lf_eob[$ctx]),
+            (true,false,true) => $coder.model($($symbol,)? fixed, |m| &mut m.base_eob[$ctx]),
+            (false,true,true) => $coder.model($($symbol,)? fixed, |m| &mut m.uv_base_lf_eob[$ctx]),
+            (false,false,true) => $coder.model($($symbol,)? fixed, |m| &mut m.uv_base_eob[$ctx]),
+            (true,true,false) => $coder.model($($symbol,)? fixed, |m| &mut m.base_lf[$ctx]),
+            (true,false,false) => $coder.model($($symbol,)? fixed, |m| &mut m.base[$ctx]),
+            (false,true,false) => $coder.model($($symbol,)? fixed, |m| &mut m.uv_base_lf[$ctx]),
+            (false,false,false) => $coder.model($($symbol,)? fixed, |m| &mut m.uv_base[$ctx]),
+        }
+    }};
+}
+fn eob_context(ctx: Context) -> usize {
+    if ctx.plane == 0 {
+        usize::from(ctx.is_inter)
+    } else {
+        2
+    }
+}
 fn hr_parameter(avg: u32) -> u32 {
     1 + [4, 8, 16, 32, 64]
         .into_iter()
@@ -194,7 +246,9 @@ pub fn write(w: &mut Writer, coefficients: &[i32; 16], qindex: u8, ctx: Context)
         .iter()
         .rposition(|&p| levels[p] != 0)
         .map_or(0, |i| i + 1);
-    w.fixed(usize::from(eob == 0), skip_cdf(q, ctx))?;
+    w.model(usize::from(eob == 0), skip_cdf(q, ctx), |m| {
+        skip_model(m, ctx)
+    })?;
     if eob == 0 {
         return Ok(());
     }
@@ -205,18 +259,15 @@ pub fn write(w: &mut Writer, coefficients: &[i32; 16], qindex: u8, ctx: Context)
         5..=8 => 3,
         _ => 4,
     };
-    w.fixed(
-        token,
-        &t::EOB[q][if ctx.plane == 0 {
-            usize::from(ctx.is_inter)
-        } else {
-            2
-        }],
-    )?;
+    w.model(token, &t::EOB[q][eob_context(ctx)], |m| {
+        &mut m.eob[eob_context(ctx)]
+    })?;
     if token >= 2 {
         let bits = token as u32 - 1;
         let extra = eob as u32 - ((1 << bits) + 1);
-        w.fixed((extra >> (bits - 1)) as usize, &t::EXTRA[q])?;
+        w.model((extra >> (bits - 1)) as usize, &t::EXTRA[q], |m| {
+            &mut m.extra
+        })?;
         w.literal(extra & ((1 << (bits - 1)) - 1), bits - 1)?;
     }
     // Our header fixes reduced_tx_set_used=2. Original AVM write/read_tx_type
@@ -224,9 +275,11 @@ pub fn write(w: &mut Writer, coefficients: &[i32; 16], qindex: u8, ctx: Context)
     // any mode-dependent symbol. The C intra-mode oracle checks this branch.
     if ctx.is_inter && ctx.plane == 0 {
         if qindex == 0 {
-            w.fixed(0, &[16384, 0])?;
+            w.model(0, &[16384, 0], |m| &mut m.lossless_inter_tx)?;
         } else {
-            w.fixed(1, &t::INTER_TX[tx_context(eob)])?;
+            w.model(1, &t::INTER_TX[tx_context(eob)], |m| {
+                &mut m.inter_tx[tx_context(eob)]
+            })?;
         }
     }
     for scan in (0..eob).rev() {
@@ -236,14 +289,20 @@ pub fn write(w: &mut Writer, coefficients: &[i32; 16], qindex: u8, ctx: Context)
         let last = scan + 1 == eob;
         let bc = base_context(&levels, pos, ctx.plane, last.then_some(scan));
         let base = if lf { 4 } else { 2 };
-        w.fixed(
-            level.min(base + 1) as usize - usize::from(last),
-            base_cdf(q, ctx.plane, lf, last, bc),
+        base_model!(
+            w,
+            q,
+            ctx.plane,
+            lf,
+            last,
+            bc,
+            level.min(base + 1) as usize - usize::from(last)
         )?;
         if level > base && (ctx.plane == 0 || !lf) {
-            w.fixed(
+            w.model(
                 (level - base - 1).min(3) as usize,
                 br_cdf(q, ctx.plane, lf, &levels, pos),
+                |m| br_model(m, ctx.plane, lf, &levels, pos),
             )?;
         }
     }
@@ -255,7 +314,9 @@ pub fn write(w: &mut Writer, coefficients: &[i32; 16], qindex: u8, ctx: Context)
         }
         let sign = usize::from(coefficients[pos] < 0);
         if pos == 0 && ctx.plane == 0 {
-            w.fixed(sign, &t::SIGN[q][usize::from(ctx.dc_sign)])?;
+            w.model(sign, &t::SIGN[q][usize::from(ctx.dc_sign)], |m| {
+                &mut m.sign[0][usize::from(ctx.dc_sign)]
+            })?;
         } else {
             w.literal(sign as u32, 1)?;
         }
@@ -280,21 +341,20 @@ pub fn read(r: &mut Reader<'_>, qindex: u8, ctx: Context) -> Result<[i32; 16]> {
     ctx.validate()?;
     let q = qcat(qindex);
     let mut levels = [0u32; 16];
-    if r.fixed(skip_cdf(q, ctx))? != 0 {
+    if r.model(skip_cdf(q, ctx), |m| skip_model(m, ctx))? != 0 {
         return Ok([0; 16]);
     }
-    let token = r.fixed(
-        &t::EOB[q][if ctx.plane == 0 {
-            usize::from(ctx.is_inter)
-        } else {
-            2
-        }],
-    )?;
+    let token = r.model(&t::EOB[q][eob_context(ctx)], |m| {
+        &mut m.eob[eob_context(ctx)]
+    })?;
     let eob = if token < 2 {
         (token + 1) as u32
     } else {
         let bits = token as u32 - 1;
-        (1 << bits) + 1 + ((r.fixed(&t::EXTRA[q])? as u32) << (bits - 1)) + r.literal(bits - 1)?
+        (1 << bits)
+            + 1
+            + ((r.model(&t::EXTRA[q], |m| &mut m.extra)? as u32) << (bits - 1))
+            + r.literal(bits - 1)?
     } as usize;
     // Our header fixes reduced_tx_set_used=2. Original AVM write/read_tx_type
     // infer intra DCT_DCT for every intra mode (including H/V/Paeth), without
@@ -305,7 +365,14 @@ pub fn read(r: &mut Reader<'_>, qindex: u8, ctx: Context) -> Result<[i32; 16]> {
         } else {
             (1, &t::INTER_TX[tx_context(eob)])
         };
-        if r.fixed(cdf)? != expected {
+        if r.model(cdf, |m| {
+            if qindex == 0 {
+                &mut m.lossless_inter_tx
+            } else {
+                &mut m.inter_tx[tx_context(eob)]
+            }
+        })? != expected
+        {
             return Err(DecodeError::Unsupported("AV2 non-DCT inter transform"));
         }
     }
@@ -315,9 +382,11 @@ pub fn read(r: &mut Reader<'_>, qindex: u8, ctx: Context) -> Result<[i32; 16]> {
         let last = scan + 1 == eob;
         let bc = base_context(&levels, pos, ctx.plane, last.then_some(scan));
         let base = if lf { 4 } else { 2 };
-        let mut level = r.fixed(base_cdf(q, ctx.plane, lf, last, bc))? as u32 + u32::from(last);
+        let mut level = base_model!(r, q, ctx.plane, lf, last, bc)? as u32 + u32::from(last);
         if level > base && (ctx.plane == 0 || !lf) {
-            level += r.fixed(br_cdf(q, ctx.plane, lf, &levels, pos))? as u32;
+            level += r.model(br_cdf(q, ctx.plane, lf, &levels, pos), |m| {
+                br_model(m, ctx.plane, lf, &levels, pos)
+            })? as u32;
         }
         levels[pos] = level;
     }
@@ -329,7 +398,9 @@ pub fn read(r: &mut Reader<'_>, qindex: u8, ctx: Context) -> Result<[i32; 16]> {
             continue;
         }
         let sign = if pos == 0 && ctx.plane == 0 {
-            r.fixed(&t::SIGN[q][usize::from(ctx.dc_sign)])? as u32
+            r.model(&t::SIGN[q][usize::from(ctx.dc_sign)], |m| {
+                &mut m.sign[0][usize::from(ctx.dc_sign)]
+            })? as u32
         } else {
             r.literal(1)?
         };

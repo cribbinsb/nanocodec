@@ -1,7 +1,7 @@
 //! Final AV2 quarter-pel motion-vector difference syntax.
 //!
 //! Uses AVM v1.0.0 shell/pair magnitude coding and the separate row/column
-//! bypass signs from `write_inter_mode`. No adaptation, adaptive MVD or sign
+//! bypass signs from `write_inter_mode`. Optional tile-local adaptation; no adaptive MVD or sign
 //! derivation. Inputs are differences in eighth-pel units, not absolute MVs.
 //! AVM terms: BSD-3-Clause-Clear and separate AOM patent license.
 use crate::entropy::{Reader, Writer};
@@ -66,15 +66,27 @@ pub fn write_mv(writer: &mut Writer, row: i32, col: i32) -> Result<()> {
     let shell = row_abs + col_abs;
     let class = if shell < 2 { 0 } else { shell.ilog2() as usize };
     let offset = shell - if class == 0 { 0 } else { 1 << class };
-    writer.fixed(usize::from(class >= 8), &[1189, 0])?;
-    writer.fixed(class % 8, if class < 8 { CLASS_LOW } else { CLASS_HIGH })?;
+    writer.model(usize::from(class >= 8), &[1189, 0], |m| &mut m.mv_set)?;
+    writer.model(
+        class % 8,
+        if class < 8 { CLASS_LOW } else { CLASS_HIGH },
+        |m| {
+            if class < 8 {
+                &mut m.mv_class_low
+            } else {
+                &mut m.mv_class_high
+            }
+        },
+    )?;
     match class {
-        0 | 1 => writer.fixed(offset as usize, &[LOW_OFFSET[class], 0])?,
+        0 | 1 => writer.model(offset as usize, &[LOW_OFFSET[class], 0], |m| {
+            &mut m.mv_low_offset[class]
+        })?,
         2 => {
             for index in 0..3 {
                 let bit = offset != index;
                 if index == 0 {
-                    writer.fixed(usize::from(bit), &[19579, 0])?;
+                    writer.model(usize::from(bit), &[19579, 0], |m| &mut m.mv_class2_offset)?;
                 } else {
                     writer.literal(u32::from(bit), 1)?;
                 }
@@ -85,7 +97,9 @@ pub fn write_mv(writer: &mut Writer, row: i32, col: i32) -> Result<()> {
         }
         _ => {
             for (index, &probability) in OFFSET[..class].iter().enumerate() {
-                writer.fixed(((offset >> index) & 1) as usize, &[probability, 0])?;
+                writer.model(((offset >> index) & 1) as usize, &[probability, 0], |m| {
+                    &mut m.mv_offset[index]
+                })?;
             }
         }
     }
@@ -94,7 +108,9 @@ pub fn write_mv(writer: &mut Writer, row: i32, col: i32) -> Result<()> {
         let pair = col_abs.min(shell - col_abs);
         for index in 0..max_pair.min(2) {
             let bit = pair != index;
-            writer.fixed(usize::from(bit), &[COL_GREATER[index as usize], 0])?;
+            writer.model(usize::from(bit), &[COL_GREATER[index as usize], 0], |m| {
+                &mut m.mv_col_greater[index as usize]
+            })?;
             if !bit {
                 break;
             }
@@ -103,9 +119,10 @@ pub fn write_mv(writer: &mut Writer, row: i32, col: i32) -> Result<()> {
             write_uniform(writer, max_pair - 1, pair - 2)?;
         }
         if pair != max_pair || shell & 1 != 0 {
-            writer.fixed(
+            writer.model(
                 usize::from(col_abs > max_pair),
                 &[COL_INDEX[class.min(3)], 0],
+                |m| &mut m.mv_col_index[class.min(3)],
             )?;
         }
     }
@@ -121,15 +138,21 @@ pub fn write_mv(writer: &mut Writer, row: i32, col: i32) -> Result<()> {
 /// # Errors
 /// Rejects truncation or decoded values outside the signed 16-bit subset.
 pub fn read_mv(reader: &mut Reader<'_>) -> Result<(i32, i32)> {
-    let set = reader.fixed(&[1189, 0])?;
-    let class = reader.fixed(if set == 0 { CLASS_LOW } else { CLASS_HIGH })? + set * 8;
+    let set = reader.model(&[1189, 0], |m| &mut m.mv_set)?;
+    let class = reader.model(if set == 0 { CLASS_LOW } else { CLASS_HIGH }, |m| {
+        if set == 0 {
+            &mut m.mv_class_low
+        } else {
+            &mut m.mv_class_high
+        }
+    })? + set * 8;
     let offset = match class {
-        0 | 1 => reader.fixed(&[LOW_OFFSET[class], 0])? as u32,
+        0 | 1 => reader.model(&[LOW_OFFSET[class], 0], |m| &mut m.mv_low_offset[class])? as u32,
         2 => {
             let mut value = 0;
             for index in 0..3 {
                 let bit = if index == 0 {
-                    reader.fixed(&[19579, 0])? as u32
+                    reader.model(&[19579, 0], |m| &mut m.mv_class2_offset)? as u32
                 } else {
                     reader.literal(1)?
                 };
@@ -143,7 +166,8 @@ pub fn read_mv(reader: &mut Reader<'_>) -> Result<(i32, i32)> {
         _ => {
             let mut value = 0;
             for (index, &probability) in OFFSET[..class].iter().enumerate() {
-                value |= (reader.fixed(&[probability, 0])? as u32) << index;
+                value |=
+                    (reader.model(&[probability, 0], |m| &mut m.mv_offset[index])? as u32) << index;
             }
             value
         }
@@ -154,7 +178,10 @@ pub fn read_mv(reader: &mut Reader<'_>) -> Result<(i32, i32)> {
         let max_pair = shell / 2;
         let mut pair = 0;
         for index in 0..max_pair.min(2) {
-            if reader.fixed(&[COL_GREATER[index as usize], 0])? == 0 {
+            if reader.model(&[COL_GREATER[index as usize], 0], |m| {
+                &mut m.mv_col_greater[index as usize]
+            })? == 0
+            {
                 break;
             }
             pair += 1;
@@ -163,7 +190,10 @@ pub fn read_mv(reader: &mut Reader<'_>) -> Result<(i32, i32)> {
             pair += read_uniform(reader, max_pair - 1)?;
         }
         col = pair;
-        if (pair != max_pair || shell & 1 != 0) && reader.fixed(&[COL_INDEX[class.min(3)], 0])? != 0
+        if (pair != max_pair || shell & 1 != 0)
+            && reader.model(&[COL_INDEX[class.min(3)], 0], |m| {
+                &mut m.mv_col_index[class.min(3)]
+            })? != 0
         {
             col = shell - pair;
         }
@@ -223,6 +253,29 @@ mod tests {
         200, 191, 255, 200, 226, 175, 255, 255, 240, 52, 207, 255, 255, 255, 252, 76, 123, 255,
         255, 255, 255, 226, 101, 235, 255, 255, 188, 174, 188, 165, 127, 255, 255, 242,
     ];
+
+    const ADAPTIVE_REFERENCE_BYTES: &[u8] = &[
+        4, 245, 73, 227, 178, 159, 197, 18, 234, 54, 115, 32, 118, 49, 180, 79, 60, 149, 199, 177,
+        13, 133, 242, 66, 129, 40, 191, 245, 72, 255, 255, 123, 212, 7, 253, 233, 97, 255, 255,
+        253, 191, 255, 246, 244, 155, 255, 255, 222, 74, 127, 255, 255, 255, 7, 139, 255, 255, 255,
+        243, 120, 215, 202, 57, 58, 181, 255, 255, 244,
+    ];
+
+    #[test]
+    fn adaptive_motion_matches_original_c() {
+        let mut writer = Writer::new();
+        writer.enable_adaptation(100);
+        for (row, col) in VECTORS {
+            write_mv(&mut writer, row, col).unwrap();
+        }
+        let packet = writer.finish();
+        assert_eq!(packet, ADAPTIVE_REFERENCE_BYTES);
+        let mut reader = Reader::new(&packet).unwrap();
+        reader.enable_adaptation(100);
+        for vector in VECTORS {
+            assert_eq!(read_mv(&mut reader).unwrap(), vector);
+        }
+    }
 
     #[test]
     fn matches_original_avm_motion_writer() {

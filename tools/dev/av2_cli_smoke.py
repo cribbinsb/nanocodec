@@ -55,6 +55,7 @@ def picture_types(data: bytes) -> list[int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', type=Path, required=True)
+    parser.add_argument('--param', action='append', default=[])
     args = parser.parse_args()
     width, height, frames = 72, 40, 9
     frame_bytes = width * height * 3 // 2
@@ -71,6 +72,8 @@ def main() -> None:
                        '--output', str(path), '--recon', '/dev/stdout', '--width', str(width),
                        '--height', str(height), '--fps', '30', '--frames', str(frames),
                        '--intra-period', str(period), *rate_args]
+            for override in args.param:
+                command += ['--param', override]
             if name.startswith('cbr'):
                 command += ['--rate-log', str(rate_log)]
             encoded = subprocess.run(low_priority(command), input=source, capture_output=True,
