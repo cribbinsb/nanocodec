@@ -113,6 +113,24 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   the curve fingerprint whenever it differs from the original, so AV1 curves
   measured with the old grid are re-measured, never mixed with new ones.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
+- **A/B screens: use the shared runner, never a private point loop**
+  (`eval/nceval/screen.py`):
+
+  ```
+  python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 [--param ...] \
+      [--anchor-binary BIN0] [--anchor-param ...] [--clips train|val|a,b] \
+      [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
+  ```
+
+  Candidate vs anchor (default anchor: the same binary with default params),
+  BD-rate per clip on PSNR-YUV and native VMAF v1, class means and the mean.
+  `--clips train` is the class-balanced TRAIN proxy at 150 frames. Every curve
+  goes through the streamed point engine and is cached in
+  `~/nanocodec-data/screen-cache` keyed by (binary hash, params, clip, frames,
+  QPs, gate, measurement fingerprint): the anchor is measured once for all
+  candidates. Over-cap points are gated but excluded; a clip with fewer than
+  four legal points reports n/a instead of a guess. Screens decide what to try;
+  adoption numbers come from `nceval sweep --gate full` on VAL.
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).
   - To screen many settings, use `FASTBD_FRAMES=150` (approximate against full-clip anchors), then confirm winners at full length.
