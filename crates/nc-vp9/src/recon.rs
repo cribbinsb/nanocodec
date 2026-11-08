@@ -142,6 +142,7 @@ pub(crate) fn predict_inter(
     reference: &Picture,
     position: &BlockPosition,
     mv: Mv,
+    filter: nc_dsp::Vp9Filter,
 ) {
     let mut prediction = [0u8; MAX_BLOCK_AREA];
     for plane in PlaneIndex::ALL {
@@ -153,6 +154,7 @@ pub(crate) fn predict_inter(
             plane,
             position,
             mv,
+            filter,
             &mut prediction[..side * side],
         );
         let x = (position.col * MI_SIZE) >> ss;

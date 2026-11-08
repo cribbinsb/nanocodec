@@ -40,6 +40,46 @@ const REGULAR: Kernel = [
     [0, 1, -3, 8, 126, -5, 1, 0],
 ];
 
+/// `sub_pel_filters_8lp` (`EIGHTTAP_SMOOTH`).
+const SMOOTH: Kernel = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [-3, -1, 32, 64, 38, 1, -3, 0],
+    [-2, -2, 29, 63, 41, 2, -3, 0],
+    [-2, -2, 26, 63, 43, 4, -4, 0],
+    [-2, -3, 24, 62, 46, 5, -4, 0],
+    [-2, -3, 21, 60, 49, 7, -4, 0],
+    [-1, -4, 18, 59, 51, 9, -4, 0],
+    [-1, -4, 16, 57, 53, 12, -4, -1],
+    [-1, -4, 14, 55, 55, 14, -4, -1],
+    [-1, -4, 12, 53, 57, 16, -4, -1],
+    [0, -4, 9, 51, 59, 18, -4, -1],
+    [0, -4, 7, 49, 60, 21, -3, -2],
+    [0, -4, 5, 46, 62, 24, -3, -2],
+    [0, -4, 4, 43, 63, 26, -2, -2],
+    [0, -3, 2, 41, 63, 29, -2, -2],
+    [0, -3, 1, 38, 64, 32, -1, -3],
+];
+
+/// `sub_pel_filters_8s` (`EIGHTTAP_SHARP`).
+const SHARP: Kernel = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [-1, 3, -7, 127, 8, -3, 1, 0],
+    [-2, 5, -13, 125, 17, -6, 3, -1],
+    [-3, 7, -17, 121, 27, -10, 5, -2],
+    [-4, 9, -20, 115, 37, -13, 6, -2],
+    [-4, 10, -23, 108, 48, -16, 8, -3],
+    [-4, 10, -24, 100, 59, -19, 9, -3],
+    [-4, 11, -24, 90, 70, -21, 10, -4],
+    [-4, 11, -23, 80, 80, -23, 11, -4],
+    [-4, 10, -21, 70, 90, -24, 11, -4],
+    [-3, 9, -19, 59, 100, -24, 10, -4],
+    [-3, 8, -16, 48, 108, -23, 10, -4],
+    [-2, 6, -13, 37, 115, -20, 9, -4],
+    [-2, 5, -10, 27, 121, -17, 7, -3],
+    [-1, 3, -6, 17, 125, -13, 5, -2],
+    [0, 1, -3, 8, 127, -7, 3, -1],
+];
+
 /// `bilinear_filters` (`BILINEAR`).
 const BILINEAR: Kernel = {
     let mut kernel = [[0; VP9_TAPS]; VP9_POSITIONS];
@@ -52,11 +92,15 @@ const BILINEAR: Kernel = {
     kernel
 };
 
-/// VP9 interpolation filters used by this encoder.
+/// VP9 interpolation filters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vp9Filter {
     /// `EIGHTTAP` (regular).
     Regular,
+    /// `EIGHTTAP_SMOOTH`.
+    Smooth,
+    /// `EIGHTTAP_SHARP`.
+    Sharp,
     /// `BILINEAR`.
     Bilinear,
 }
@@ -65,6 +109,8 @@ impl Vp9Filter {
     pub(crate) fn kernel(self) -> &'static Kernel {
         match self {
             Self::Regular => &REGULAR,
+            Self::Smooth => &SMOOTH,
+            Self::Sharp => &SHARP,
             Self::Bilinear => &BILINEAR,
         }
     }

@@ -47,7 +47,12 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         }
                     };
                 }
-                for kind in [Vp9Filter::Regular, Vp9Filter::Bilinear] {
+                for kind in [
+                    Vp9Filter::Regular,
+                    Vp9Filter::Smooth,
+                    Vp9Filter::Sharp,
+                    Vp9Filter::Bilinear,
+                ] {
                     for fy in 0..16 {
                         for fx in 0..16 {
                             let mut got = vec![0xA5; w * h + 2];

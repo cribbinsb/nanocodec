@@ -92,6 +92,8 @@ nc_encoder::param_group! {
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
+        interp_filter: 1.0, [0.0, 2.0],
+            "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -191,6 +193,13 @@ impl std::fmt::Debug for Vp9Backend {
     }
 }
 
+/// `vp9.interp_filter` values.
+const INTERP_FILTERS: [nc_dsp::Vp9Filter; 3] = [
+    nc_dsp::Vp9Filter::Smooth,
+    nc_dsp::Vp9Filter::Regular,
+    nc_dsp::Vp9Filter::Sharp,
+];
+
 /// Visible sizes are any 4:2:0 size (the engine requires even ones).
 const VISIBLE_MULTIPLE: usize = 1;
 
@@ -259,6 +268,7 @@ impl CodecBackend for Vp9Backend {
                 reference_slot: 0,
                 refresh: ALL_SLOTS,
                 filter_level: 0,
+                interp_filter: nc_dsp::Vp9Filter::Regular,
                 base_q_idx: qindex,
                 segmentation: Segmentation::disabled(SegmentFeatures::default()),
                 chroma_delta_q: 0,
@@ -519,6 +529,10 @@ impl CodecBackend for Vp9Backend {
             } else {
                 plan.references.refresh.0
             },
+            interp_filter: match &mut self.random {
+                Some(random) => random.interp_filter(),
+                None => INTERP_FILTERS[self.params.interp_filter.round() as usize],
+            },
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (Some(random), false) => random.filter_level(),
@@ -614,6 +628,7 @@ impl CodecBackend for Vp9Backend {
                     reference.expect("inter blocks need a reference"),
                     &position,
                     mv,
+                    self.header.interp_filter,
                 );
                 Some((mode, mv, refs))
             }

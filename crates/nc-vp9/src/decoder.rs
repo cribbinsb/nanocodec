@@ -425,7 +425,14 @@ impl<'a> FrameDecoder<'a> {
             let reference = self
                 .reference
                 .ok_or(DecodeError::Malformed("VP9 inter block in key frame"))?;
-            recon::predict_inter(self.dsp, &mut self.recon, reference, position, mv);
+            recon::predict_inter(
+                self.dsp,
+                &mut self.recon,
+                reference,
+                position,
+                mv,
+                self.header.interp_filter,
+            );
         }
         let mut coded = false;
         for plane in PlaneIndex::ALL {

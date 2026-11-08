@@ -5,7 +5,8 @@
 //! vectors. This module randomises what the VP9 backend decides itself,
 //! always among legal options:
 //!
-//! - per frame: the loop-filter level (sometimes zero);
+//! - per frame: the loop-filter level (sometimes zero) and the
+//!   interpolation filter;
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
 //!   zero difference), whichever denote the engine's vector;
 //! - intra blocks: any coded luma and chroma mode (DC, V, H, TM);
@@ -50,6 +51,16 @@ impl RandomSyntax {
         } else {
             1 + self.rng.below(u64::from(MAX_LEVEL)) as u8
         }
+    }
+
+    /// Any of the four frame interpolation filters.
+    pub(crate) fn interp_filter(&mut self) -> nc_dsp::Vp9Filter {
+        [
+            nc_dsp::Vp9Filter::Smooth,
+            nc_dsp::Vp9Filter::Regular,
+            nc_dsp::Vp9Filter::Sharp,
+            nc_dsp::Vp9Filter::Bilinear,
+        ][self.rng.below(4) as usize]
     }
 
     /// Any inter mode that denotes `mv`.

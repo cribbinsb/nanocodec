@@ -28,8 +28,14 @@ pub(super) unsafe fn entry<K: RowKernel>(
     size: (usize, usize),
     dst: &mut [u8],
 ) {
-    // Non-codec widths retain the scalar oracle; four-wide chroma is vectorised.
-    if !size.0.is_multiple_of(4) || size.0 == 0 || size.1 == 0 {
+    // Non-codec widths retain the scalar oracle; four-wide chroma is
+    // vectorised. The smooth and sharp kernels break the tap-sign layout
+    // the accumulation order relies on: scalar until kernels cover them.
+    if !size.0.is_multiple_of(4)
+        || size.0 == 0
+        || size.1 == 0
+        || matches!(kind, Vp9Filter::Smooth | Vp9Filter::Sharp)
+    {
         crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst);
         return;
     }
@@ -58,6 +64,9 @@ pub(super) unsafe fn entry<K: RowKernel>(
             }
             (Vp9Filter::Bilinear, _, false) => {
                 convolve::<K, 4, true>(kind, src, stride, phase, size, dst);
+            }
+            (Vp9Filter::Smooth | Vp9Filter::Sharp, _, _) => {
+                crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst);
             }
         }
     }

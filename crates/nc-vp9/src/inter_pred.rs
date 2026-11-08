@@ -5,14 +5,12 @@
 //! The vector is first clamped so that the block stays within a margin of
 //! the frame (`clamp_mv_to_umv_border_sb`); the reference is read with edge
 //! replication beyond the visible frame size (which need not be a
-//! multiple of 8; the planes cover whole 8x8 units). Interpolation is the frame's filter ([`FILTER`]).
+//! multiple of 8; the planes cover whole 8x8 units). Interpolation uses the frame's filter.
 
 use nc_common::{Picture, PlaneIndex};
 
 use crate::types::{MI_SIZE, Mv};
 
-/// The interpolation filter of every inter frame (signalled in the header).
-pub(crate) const FILTER: nc_dsp::Vp9Filter = nc_dsp::Vp9Filter::Regular;
 /// Window side for the largest block: 64 plus the filter support.
 const MAX_WINDOW: usize = 64 + nc_dsp::VP9_TAPS - 1;
 /// Samples of filter support kept around the block (`VP9_INTERP_EXTEND`).
@@ -71,6 +69,7 @@ pub(crate) fn predict(
     plane: PlaneIndex,
     position: &BlockPosition,
     mv: Mv,
+    filter: nc_dsp::Vp9Filter,
     out: &mut [u8],
 ) {
     let subsampling = u32::from(plane != PlaneIndex::Y);
@@ -95,7 +94,7 @@ pub(crate) fn predict(
         // The whole window is inside the plane: read it in place.
         let start = top as usize * view.stride() + left as usize;
         dsp.vp9_convolve(
-            FILTER,
+            filter,
             &view.data()[start..],
             view.stride(),
             frac,
@@ -112,5 +111,5 @@ pub(crate) fn predict(
             *sample = source[(left + wx as i32).clamp(0, width - 1) as usize];
         }
     }
-    dsp.vp9_convolve(FILTER, &window, span, frac, (side, side), out);
+    dsp.vp9_convolve(filter, &window, span, frac, (side, side), out);
 }

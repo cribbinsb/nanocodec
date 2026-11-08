@@ -6,7 +6,7 @@
 //!
 //! Subset: 8-bit 4:2:0 BT.601 studio range, backward probability
 //! adaptation into frame context 0 (not error resilient: previous-frame
-//! vectors enter the reference lists), one interpolation filter per frame, one reference (all three logical references name one slot),
+//! vectors enter the reference lists), one interpolation filter per frame (any of the four), one reference (all three logical references name one slot),
 //! one tile, segmentation with an explicit map and per-segment filter
 //! levels only, no loop-filter deltas, per-block transform
 //! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header whose
@@ -27,12 +27,13 @@ const SYNC_CODE: u32 = 0x49_83_42;
 const COLOR_SPACE_BT601: u32 = 1;
 /// Logical references of an inter frame (LAST, GOLDEN, ALTREF).
 const REFS_PER_FRAME: usize = 3;
-/// `literal_to_filter` index of the frame filter: `EIGHTTAP` (regular) is 1,
-/// `BILINEAR` 3.
-const FILTER_LITERAL: u32 = match crate::inter_pred::FILTER {
-    nc_dsp::Vp9Filter::Regular => 1,
-    nc_dsp::Vp9Filter::Bilinear => 3,
-};
+/// `literal_to_filter`: the frame filter's 2-bit code.
+const FILTER_LITERALS: [nc_dsp::Vp9Filter; 4] = [
+    nc_dsp::Vp9Filter::Smooth,
+    nc_dsp::Vp9Filter::Regular,
+    nc_dsp::Vp9Filter::Sharp,
+    nc_dsp::Vp9Filter::Bilinear,
+];
 /// Every slot: key frames refresh all eight.
 pub(crate) const ALL_SLOTS: u8 = 0xff;
 /// Largest picture side this one-tile subset codes.
@@ -64,6 +65,8 @@ pub(crate) struct FrameHeader {
     /// Slots this frame refreshes (all on key frames).
     pub refresh: u8,
     pub filter_level: u8,
+    /// The interpolation filter of every inter block (inter frames).
+    pub interp_filter: nc_dsp::Vp9Filter,
     pub base_q_idx: u8,
     /// `segmentation_params`.
     pub segmentation: Segmentation,
@@ -113,7 +116,11 @@ impl FrameHeader {
             bits.put_bit(false); // render size equals frame size
             bits.put_bit(false); // allow_high_precision_mv
             bits.put_bit(false); // not switchable
-            bits.put_bits(FILTER_LITERAL, 2);
+            let literal = FILTER_LITERALS
+                .iter()
+                .position(|&f| f == self.interp_filter)
+                .expect("every filter has a literal");
+            bits.put_bits(literal as u32, 2);
         }
         bits.put_bit(true); // refresh_frame_context: adapt
         bits.put_bit(false); // frame_parallel_decoding_mode: off
@@ -158,12 +165,12 @@ impl FrameHeader {
         let key = !bits.read_bit()?;
         expect(bits.read_bit()?, "VP9 hidden frame")?;
         expect(!bits.read_bit()?, "VP9 error-resilient frame")?;
-        let (width, height, refresh, reference_slot) = if key {
+        let (width, height, refresh, reference_slot, interp_filter) = if key {
             expect(bits.read_bits(24)? == SYNC_CODE, "VP9 sync code")?;
             expect(bits.read_bits(3)? == COLOR_SPACE_BT601, "VP9 colour space")?;
             expect(!bits.read_bit()?, "VP9 full range")?;
             let (width, height) = read_size(&mut bits)?;
-            (width, height, ALL_SLOTS, 0)
+            (width, height, ALL_SLOTS, 0, nc_dsp::Vp9Filter::Regular)
         } else {
             expect(bits.read_bits(2)? == 0, "VP9 frame context reset")?;
             let refresh = bits.read_bits(8)? as u8;
@@ -182,11 +189,8 @@ impl FrameHeader {
             expect(!bits.read_bit()?, "VP9 render size")?;
             expect(!bits.read_bit()?, "VP9 high-precision vectors")?;
             expect(!bits.read_bit()?, "VP9 switchable filter")?;
-            expect(
-                bits.read_bits(2)? == FILTER_LITERAL,
-                "VP9 interpolation filter",
-            )?;
-            (width, height, refresh, slot)
+            let filter = FILTER_LITERALS[bits.read_bits(2)? as usize];
+            (width, height, refresh, slot, filter)
         };
         expect(bits.read_bit()?, "VP9 frame without context refresh")?;
         expect(!bits.read_bit()?, "VP9 parallel decoding mode")?;
@@ -238,6 +242,7 @@ impl FrameHeader {
             reference_slot,
             refresh,
             filter_level,
+            interp_filter,
             base_q_idx,
             segmentation,
             chroma_delta_q,
@@ -386,6 +391,11 @@ mod tests {
                     reference_slot: if key { 0 } else { 2 },
                     refresh: if key { ALL_SLOTS } else { 0b100 },
                     filter_level: 17,
+                    interp_filter: if key {
+                        nc_dsp::Vp9Filter::Regular
+                    } else {
+                        nc_dsp::Vp9Filter::Sharp
+                    },
                     base_q_idx: 99,
                     segmentation: Segmentation::disabled(SegmentFeatures::default()),
                     chroma_delta_q: if key { -7 } else { 3 },
