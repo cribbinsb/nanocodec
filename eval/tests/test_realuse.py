@@ -148,7 +148,8 @@ def test_board_row_compares_with_bar_and_context_and_renders_a_page(world):
     fake = FakeMeasure({"nanocodec-h264": 1.05, "x264-veryfast": 0.9},
                        flicker={"nanocodec-h264": 0.8})
     args = argparse.Namespace(binary=str(world / "nanocodec"), rows="nanocodec-h264",
-                              phase="all", frames=150, workers=2, over_budget=False)
+                              phase="all", frames=150, workers=2, over_budget=False,
+                              presets_dir=str(realuse.PRESETS_DIR), clipset=None)
     (world / "nanocodec").write_bytes(b"encoder")
     with patch.object(cbr, "find_tool", return_value=tool), \
          patch.object(realuse, "OPENH264_HARNESS", tool), \

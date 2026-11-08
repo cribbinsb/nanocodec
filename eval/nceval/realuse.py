@@ -163,11 +163,15 @@ def param_args(pairs: list[str]) -> tuple[str, ...]:
     return tuple(x for pair in pairs for x in ("--param", pair))
 
 
-def own_family(encoder: str, binary: Path) -> Family:
-    """`nanocodec-<codec>[@preset]` in CBR; a preset's values become --param pairs."""
+def own_family(encoder: str, binary: Path, presets: Path = PRESETS_DIR) -> Family:
+    """`nanocodec-<codec>[@preset]` in CBR; a preset's values become --param pairs.
+
+    `presets` is the preset directory: a frozen build is measured with the
+    presets of its own commit (board --presets-dir), not the tree's newer ones.
+    """
     base, _, preset = encoder.partition("@")
     codec = Codec(base.removeprefix("nanocodec-"))
-    overrides = read_preset(PRESETS_DIR / f"{preset}.toml") if preset else {}
+    overrides = read_preset(presets / f"{preset}.toml") if preset else {}
     extra = param_args([f"{k}={v:g}" for k, v in sorted(overrides.items())])
     return Family(encoder, codec, binary, extra, own=True, cqp=False)
 
@@ -311,12 +315,13 @@ def format_summary(summary: dict) -> str:
 
 # --- the J_real scoreboard -------------------------------------------------------------
 
-def row_families(row: Row, binary: Path, paths: Paths) -> tuple[Family, Family, list[Family]]:
+def row_families(row: Row, binary: Path, paths: Paths,
+                 presets: Path = PRESETS_DIR) -> tuple[Family, Family, list[Family]]:
     """(ours, the bar, context anchors) for one scoreboard row."""
     anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS,
                                                   extra=["x264-veryfast", "x265-superfast"])}
-    ours = own_family(row.encoder, binary)
-    bar = anchors.get(row.anchor) or own_family(row.anchor, binary)
+    ours = own_family(row.encoder, binary, presets)
+    bar = anchors.get(row.anchor) or own_family(row.anchor, binary, presets)
     context = [anchors[n] for n in CONTEXT_ANCHORS.get(row.codec, ())]
     return ours, bar, context
 
@@ -327,7 +332,8 @@ def board_dir(paths: Paths) -> Path:
 
 def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
               clips: list[Clip]) -> dict | None:
-    ours, bar, context = row_families(row, Path(args.binary).resolve(), paths)
+    ours, bar, context = row_families(row, Path(args.binary).resolve(), paths,
+                                      Path(args.presets_dir))
     label = f"{row.codec.value} {row.preset}"
     runner.measure(f"board {label} anchors", [bar, *context], clips, args.frames)
     if args.phase == "anchors":
@@ -457,6 +463,8 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     b.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     b.add_argument("--over-budget", action="store_true")
+    b.add_argument("--presets-dir", default=str(PRESETS_DIR),
+                   help="preset files for the rows (a frozen build: its own commit's presets/)")
     b.add_argument("--clipset", help="clip set JSON to board instead of VAL natural (use a private NC_WORK)")
     sub.add_parser("render", help="rewrite the page from the stored rows")
     args = parser.parse_args(argv)
