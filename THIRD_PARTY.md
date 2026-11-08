@@ -303,6 +303,14 @@ Additional native AV2 modules reference the same pinned release:
   table. `tools/codegen/check_av2_dct.py` compiles the original 2-D drivers,
   kernels and decoder dequantization as the differential oracle.
 
+- `src/deblock.rs` (with `src/deblock/`) and `nc-dsp/src/deblock/av2.rs`: the
+  deblocking filter of `av2/common/av2_loopfilter.c` (`df_quant_from_qindex`,
+  `df_side_from_qindex` and its `side_thresholds` table, edge and filter-length
+  selection of `set_lpf_parameters`), the per-segment filter of
+  `avm_dsp/loopfilter.c` (`filt_choice_highbd`, `filt_generic_asym_highbd`) and
+  the `setup_loopfilter` header syntax, reimplemented and checked bit-exact
+  against avmdec and dav2d on encoded streams.
+
 Full notices: [LICENSE](docs/licenses/avm/LICENSE) and
 [separate patent license](docs/licenses/avm/PATENTS). The Clear BSD software
 license does not itself provide a patent grant.

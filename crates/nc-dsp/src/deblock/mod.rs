@@ -24,6 +24,7 @@
 //! broken contract panics rather than reads out of bounds.
 
 pub(crate) mod av1;
+pub(crate) mod av2;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
 #[allow(unsafe_code)]

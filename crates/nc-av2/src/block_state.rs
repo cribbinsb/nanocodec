@@ -7,7 +7,9 @@
 //! per-plane coefficient entropy contexts in 4×4 units (AVM
 //! `ENTROPY_CONTEXT`). Contexts follow AVM v1.0.0 `av2_get_intra_inter_context`,
 //! `av2_get_skip_txfm_context`, `get_y_mode_idx_ctx` and `get_txb_ctx`.
+//! It also collects the deblocking edge grid ([`EdgeGrid`]) of the tile.
 use crate::coeff;
+use crate::deblock::EdgeGrid;
 use crate::intra_modes::Mode;
 use crate::mv_refs::ReferenceGrid;
 use nc_common::decode::{DecodeError, Result};
@@ -44,6 +46,8 @@ pub(crate) struct BlockState {
     height: usize,
     info: Vec<Option<BlockInfo>>,
     pub motion: ReferenceGrid,
+    /// Transform and skip information of every coded block, for deblocking.
+    pub edges: EdgeGrid,
     coefficients: [CoeffPlane; 3],
 }
 
@@ -74,6 +78,7 @@ impl BlockState {
             height,
             info: vec![None; width / INFO_UNIT * (height / INFO_UNIT)],
             motion: ReferenceGrid::new(width, height)?,
+            edges: EdgeGrid::new(width, height),
             coefficients,
         })
     }

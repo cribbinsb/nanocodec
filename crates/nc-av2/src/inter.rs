@@ -679,6 +679,7 @@ fn encode_inter_impl(
         transform_select: qindex != 0,
         refresh_flags: 255,
         adaptive_cdf,
+        deblock: crate::deblock::DeblockParams::OFF,
     };
     let mut payload = crate::frame_header::write_inter(&sequence, header)?;
     payload.extend(tile);

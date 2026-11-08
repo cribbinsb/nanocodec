@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             order_hint: (index % 256) as u16,
             quantizer: 255,
             transform_select: false,
+            deblock: nc_av2::deblock::DeblockParams::OFF,
         };
         let mut payload = frame_header::write_keyframe(&sequence, frame)?;
         payload.extend(dc_tile::encode(dc)?);

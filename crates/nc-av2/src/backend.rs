@@ -2,6 +2,7 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{self, BlockCoder, CoderOptions};
+use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
@@ -16,6 +17,7 @@ nc_encoder::param_group! {
         cdf_adaptation: 1.0, [0.0, 1.0], "update CDFs within each tile (1) or code with fixed defaults (0)",
         tx8: 1.0, [0.0, 1.0], "code lossy luma as one 8x8 transform (1) or four 4x4 (0)",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
+        deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
     }
 }
 
@@ -50,6 +52,8 @@ pub struct Av2Backend {
     qindex: u8,
     key: bool,
     coder: Option<BlockCoder>,
+    /// The current frame's deblocking, chosen in `filter_frame`.
+    deblock: DeblockParams,
 }
 
 fn to_av2(mv: Mv) -> (i32, i32) {
@@ -124,6 +128,7 @@ impl CodecBackend for Av2Backend {
             qindex: 0,
             key: true,
             coder: None,
+            deblock: DeblockParams::OFF,
         })
     }
 
@@ -242,6 +247,19 @@ impl CodecBackend for Av2Backend {
         .expect("engine decisions are codable");
     }
 
+    /// Deblock the finished reconstruction (it becomes the reference).
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        self.deblock = if self.params.deblock >= 0.5 {
+            DeblockParams::from_qindex(self.qindex)
+        } else {
+            DeblockParams::OFF
+        };
+        if self.deblock.is_on() {
+            let params = self.deblock;
+            self.coder().deblock(recon, params);
+        }
+    }
+
     fn end_frame(&mut self) -> Vec<u8> {
         let tile = self.coder.take().expect("frame in progress").finish();
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
@@ -255,6 +273,7 @@ impl CodecBackend for Av2Backend {
                     quantizer: self.qindex,
                     transform_select: self.qindex != 0,
                     adaptive_cdf,
+                    deblock: self.deblock,
                 },
                 &tile,
             )
@@ -265,6 +284,7 @@ impl CodecBackend for Av2Backend {
                 transform_select: self.qindex != 0,
                 refresh_flags: REFRESH_ALL,
                 adaptive_cdf,
+                deblock: self.deblock,
             };
             self.order_hint = (self.order_hint + 1) & ORDER_HINT_MASK;
             packet::inter(self.width, self.height, header, &tile)
@@ -506,6 +526,36 @@ mod tests {
             dropped > 0,
             "fixture must drop frames before forced refresh"
         );
+    }
+
+    #[test]
+    fn deblocked_reconstruction_is_the_decoded_picture_and_the_reference() {
+        let mut recons = Vec::new();
+        for deblock in [0.0, 1.0] {
+            let mut config = config();
+            config.width = 64;
+            config.height = 48;
+            config.quantizer = 210;
+            config.params.set("av2.deblock", deblock);
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            let mut source = Picture::new(64, 48, 0).unwrap();
+            for frame in 0..4 {
+                for plane in PlaneIndex::ALL {
+                    let mut view = source.plane_mut(plane).view_mut();
+                    for y in 0..view.height() {
+                        for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                            *pixel = ((x + 2 * frame) * 9 + y * 5 + (x * y) % 23) as u8;
+                        }
+                    }
+                }
+                let packet = encoder.encode(&source);
+                let decoded = decoder.decode_ref(&packet.data).unwrap();
+                assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
+            }
+            recons.push(bytes(encoder.reconstruction()));
+        }
+        assert_ne!(recons[0], recons[1], "the filter must change the picture");
     }
 
     #[test]

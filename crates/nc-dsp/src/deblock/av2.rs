@@ -1,0 +1,351 @@
+//! AV2 deblocking of one 4-line edge segment (AVM v1.0.0
+//! `avm_highbd_lpf_{vertical,horizontal}_generic_c`, `filt_choice_highbd`
+//! and `filt_generic_asym_highbd` in `avm_dsp/loopfilter.c`).
+//!
+//! AV2's filter is not AV1's: instead of fixed 4/6/8/14-tap filters with
+//! `limit`/`blimit`/`thresh` masks, it chooses one modification width for
+//! the whole segment from second derivatives of its first and last lines,
+//! and then moves up to eight samples on each side by a linear ramp of one
+//! clamped edge step. Both sides may get different widths (asymmetric
+//! filters at superblock rows). The codec (nc-av2 `deblock`) decides which
+//! edges to filter, their maximum lengths and thresholds.
+//!
+//! Scalar reference, 8-bit samples. Reimplemented from AVM (BSD-3-Clause-
+//! Clear, see `THIRD_PARTY.md`).
+
+/// Lines one call filters (one 4×4 unit's edge).
+pub const AV2_EDGE_LINES: usize = 4;
+/// Most samples the filter modifies on one side (`MAX_DBL_FLT_LEN`).
+const MAX_WIDTH: usize = 8;
+/// `DF_SHIFT`: fixed-point bits of the ramp weights.
+const WEIGHT_SHIFT: u32 = 8;
+/// The ramp's extra three bits: the edge step is scaled by four and by the
+/// ramp position, normalised together.
+const RAMP_SHIFT: u32 = 3 + WEIGHT_SHIFT;
+/// `w_mult`: ramp weight per modification width (index width − 1).
+const RAMP_WEIGHT: [i32; MAX_WIDTH] = [85, 51, 37, 28, 23, 20, 17, 15];
+/// `q_thresh_mults`: clamp of the edge step per width, in units of the
+/// quantizer threshold.
+const STEP_CLAMP: [i32; MAX_WIDTH] = [32, 25, 19, 19, 18, 18, 17, 17];
+/// `DF_6_THRESH` / `DF_8_THRESH`: largest transition (the two second
+/// derivatives at the edge) for two- and three-sample modification, in
+/// quantizer thresholds.
+const TWO_SAMPLE_TRANSITION: u32 = 4;
+const THREE_SAMPLE_TRANSITION: u32 = 3;
+/// Side-smoothness shifts of the two- and three-sample tests (`>> 2`,
+/// `FILT_8_THRESH_SHIFT`).
+const TWO_SAMPLE_SIDE_SHIFT: u32 = 2;
+const THREE_SAMPLE_SIDE_SHIFT: u32 = 3;
+/// `DF_Q_THRESH_SHIFT` and `q_first`: transition limits of the 4-, 6- and
+/// 8-sample tests (indexed by `(distance − 4) / 2`).
+const WIDE_TRANSITION_SHIFT: u32 = 4;
+const WIDE_TRANSITION: [u32; 3] = [45, 40, 32];
+/// End-of-ramp straightness thresholds are `side · distance >> 4`.
+const END_SHIFT: u32 = 4;
+/// Distance of the three-sample end test.
+const THREE_SAMPLE_DISTANCE: usize = 3;
+/// The 8-sample test checks straightness at distance 7, not 8.
+const LAST_TEST_DISTANCE: usize = 7;
+
+/// One edge segment's filter, as the codec derived it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Av2EdgeFilter {
+    /// `filter_length_neg`: maximum filter length on the p side (4, 6, 8,
+    /// 10, 14 or 18); the side modifies at most `length / 2 − 1` samples.
+    pub length_neg: u8,
+    /// `filter_length_pos`: the same on the q side.
+    pub length_pos: u8,
+    /// Quantizer threshold (`df_quant_from_qindex`).
+    pub q_threshold: u16,
+    /// Side threshold (`df_side_from_qindex`).
+    pub side_threshold: u16,
+}
+
+impl Av2EdgeFilter {
+    /// Samples the filter may read or write on each side: `(p side, q
+    /// side)`. The curvature tests always read three; the straightness
+    /// tests read one beyond the modified samples, up to the 8-sample cap.
+    #[must_use]
+    pub fn reach(self) -> (usize, usize) {
+        let reach = |length: u8| (max_samples(length) + 1).clamp(MIN_REACH, MAX_WIDTH);
+        (reach(self.length_neg), reach(self.length_pos))
+    }
+}
+
+/// Samples every decision reads on each side (the outer curvature tests).
+const MIN_REACH: usize = 3;
+
+/// Most samples a side of maximum filter length `length` may modify.
+fn max_samples(length: u8) -> usize {
+    usize::from(length / 2).saturating_sub(1)
+}
+
+/// Samples across one edge of one line: `at(i)` is `q[i]` for `i ≥ 0` and
+/// `p[−i−1]` for `i < 0`.
+struct Line<'a> {
+    plane: &'a [u8],
+    q0: usize,
+    across: usize,
+}
+
+impl Line<'_> {
+    fn at(&self, i: isize) -> i32 {
+        i32::from(self.plane[self.q0.wrapping_add_signed(i * self.across as isize)])
+    }
+
+    /// `|s[a] − 2·s[b] + s[c]|` for consecutive positions.
+    fn second_derivative(&self, first: isize) -> u32 {
+        (self.at(first) - 2 * self.at(first + 1) + self.at(first + 2)).unsigned_abs()
+    }
+
+    /// Deviation from a straight line out to `distance` samples on the p
+    /// side (`negative`) or the q side.
+    fn bend(&self, distance: usize, negative: bool) -> u32 {
+        let d = distance as isize;
+        let gap = d as i32;
+        if negative {
+            ((self.at(-1) - self.at(-d - 1)) - gap * (self.at(-1) - self.at(-2))).unsigned_abs()
+        } else {
+            ((self.at(0) - self.at(d)) - gap * (self.at(0) - self.at(1))).unsigned_abs()
+        }
+    }
+}
+
+/// Mean of a measurement on the segment's first and last lines, rounded up.
+fn both(first: &Line<'_>, last: &Line<'_>, measure: impl Fn(&Line<'_>) -> u32) -> u32 {
+    (measure(first) + measure(last) + 1) >> 1
+}
+
+/// `filt_choice_highbd`: how many samples to modify on the q side, from the
+/// segment's first and last lines (0 = leave the segment alone).
+fn choose_width(first: &Line<'_>, last: &Line<'_>, filter: Av2EdgeFilter) -> usize {
+    let q = u32::from(filter.q_threshold);
+    let side = u32::from(filter.side_threshold);
+    if q == 0 || side == 0 {
+        return 0;
+    }
+    let max_neg = max_samples(filter.length_neg);
+    let max_pos = max_samples(filter.length_pos);
+    if max_pos < 1 || max_pos < max_neg {
+        return 0;
+    }
+    // Curvature just outside the edge on each side, and at the edge.
+    let outer_p = both(first, last, |l| l.second_derivative(-3));
+    let outer_q = both(first, last, |l| l.second_derivative(0));
+    if outer_p > side || outer_q > side {
+        return 0;
+    }
+    if max_pos == 1 {
+        return 1;
+    }
+    let side2 = side >> TWO_SAMPLE_SIDE_SHIFT;
+    let transition = both(first, last, |l| l.second_derivative(-2))
+        + both(first, last, |l| l.second_derivative(-1));
+    if outer_p > side2 || outer_q > side2 || transition > q * TWO_SAMPLE_TRANSITION {
+        return 1;
+    }
+    let side3 = side >> THREE_SAMPLE_SIDE_SHIFT;
+    let straight = |distance: usize| {
+        let end = (side * distance as u32) >> END_SHIFT;
+        (max_neg < distance || both(first, last, |l| l.bend(distance, true)) <= end)
+            && both(first, last, |l| l.bend(distance, false)) <= end
+    };
+    if outer_p > side3
+        || outer_q > side3
+        || transition > q * THREE_SAMPLE_TRANSITION
+        || !straight(THREE_SAMPLE_DISTANCE)
+    {
+        return 2;
+    }
+    if max_pos == THREE_SAMPLE_DISTANCE {
+        return 3;
+    }
+    let transition = transition << WIDE_TRANSITION_SHIFT;
+    for (step, &limit) in WIDE_TRANSITION.iter().enumerate() {
+        let distance = 4 + 2 * step;
+        let end = (side * distance as u32) >> END_SHIFT;
+        let tested = distance.min(LAST_TEST_DISTANCE);
+        let bent = (max_neg >= tested && both(first, last, |l| l.bend(tested, true)) > end)
+            || both(first, last, |l| l.bend(tested, false)) > end;
+        if transition > q * limit || bent {
+            return if distance == 4 { 3 } else { distance - 2 };
+        }
+        if max_pos <= distance {
+            return distance;
+        }
+    }
+    MAX_WIDTH
+}
+
+/// `filt_generic_asym_highbd`: move `width_neg` p samples and `width_pos`
+/// q samples of one line by a ramp of the clamped edge step.
+fn ramp_line(plane: &mut [u8], q0: usize, across: usize, widths: (usize, usize), q: u16) {
+    let (width_neg, width_pos) = widths;
+    if width_neg < 1 || width_pos < 1 {
+        return;
+    }
+    let line = Line { plane, q0, across };
+    let step = (3 * (line.at(0) - line.at(-1)) - (line.at(1) - line.at(-2))) * 4;
+    let clamp = i32::from(q) * STEP_CLAMP[width_neg.max(width_pos) - 1];
+    let step = step.clamp(-clamp, clamp);
+    let round = 1 << (RAMP_SHIFT - 1);
+    let scaled = step * RAMP_WEIGHT[width_neg - 1];
+    for i in 0..width_neg {
+        let index = q0 - (i + 1) * across;
+        let offset = (scaled * (width_neg - i) as i32 + round) >> RAMP_SHIFT;
+        plane[index] = (i32::from(plane[index]) + offset).clamp(0, 255) as u8;
+    }
+    let scaled = step * RAMP_WEIGHT[width_pos - 1];
+    for i in 0..width_pos {
+        let index = q0 + i * across;
+        let offset = (scaled * (width_pos - i) as i32 + round) >> RAMP_SHIFT;
+        plane[index] = (i32::from(plane[index]) - offset).clamp(0, 255) as u8;
+    }
+}
+
+/// Filter the [`AV2_EDGE_LINES`] lines across one edge of `plane`. `q0` is
+/// the index of the first line's q0 sample, `across` the index step from p0
+/// to q0 (1 for a vertical edge, the stride for a horizontal one) and
+/// `along` the step from one line to the next. The caller guarantees that
+/// [`Av2EdgeFilter::reach`] samples on each side lie inside the plane.
+pub(crate) fn filter_edge(
+    plane: &mut [u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+    filter: Av2EdgeFilter,
+) {
+    let width = {
+        let first = Line { plane, q0, across };
+        let last = Line {
+            plane,
+            q0: q0 + (AV2_EDGE_LINES - 1) * along,
+            across,
+        };
+        choose_width(&first, &last, filter)
+    };
+    let width_neg = width.min(max_samples(filter.length_neg));
+    for line in 0..AV2_EDGE_LINES {
+        ramp_line(
+            plane,
+            q0 + line * along,
+            across,
+            (width_neg, width),
+            filter.q_threshold,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filter(length: u8, q: u16, side: u16) -> Av2EdgeFilter {
+        Av2EdgeFilter {
+            length_neg: length,
+            length_pos: length,
+            q_threshold: q,
+            side_threshold: side,
+        }
+    }
+
+    /// Four identical lines of `row` across a vertical edge at index 9.
+    fn lines(row: [u8; 18]) -> Vec<u8> {
+        row.iter()
+            .copied()
+            .cycle()
+            .take(18 * AV2_EDGE_LINES)
+            .collect()
+    }
+
+    #[test]
+    fn small_step_on_flat_sides_is_ramped_symmetrically() {
+        let mut row = [100; 18];
+        row[9..].fill(108);
+        let mut plane = lines(row);
+        filter_edge(&mut plane, 9, 1, 18, filter(18, 8, 400));
+        let out = &plane[..18];
+        assert!(out[8] > 100 && out[9] < 108, "{out:?}");
+        // The ramp is antisymmetric about the edge and monotone.
+        for i in 0..8 {
+            assert_eq!(i32::from(out[8 - i]) - 100, 108 - i32::from(out[9 + i]));
+            assert!(out[i] <= out[i + 1]);
+        }
+        // Every line got the same treatment.
+        for line in 1..AV2_EDGE_LINES {
+            assert_eq!(&plane[line * 18..line * 18 + 18], out);
+        }
+    }
+
+    #[test]
+    fn zero_thresholds_or_textured_sides_leave_the_edge() {
+        let mut row = [100; 18];
+        row[9..].fill(108);
+        for f in [filter(8, 0, 400), filter(8, 8, 0)] {
+            let mut plane = lines(row);
+            filter_edge(&mut plane, 9, 1, 18, f);
+            assert_eq!(plane, lines(row));
+        }
+        // Strong curvature next to the edge exceeds the side threshold.
+        row[6] = 160;
+        let mut plane = lines(row);
+        filter_edge(&mut plane, 9, 1, 18, filter(8, 8, 20));
+        assert_eq!(plane, lines(row));
+    }
+
+    #[test]
+    fn widths_follow_the_maximum_lengths() {
+        let mut row = [100; 18];
+        row[9..].fill(106);
+        for (length, width) in [(4, 1), (8, 3), (10, 4), (14, 6), (18, 8)] {
+            let mut plane = lines(row);
+            filter_edge(&mut plane, 9, 1, 18, filter(length, 8, 400));
+            let changed = (0..18).filter(|&i| plane[i] != row[i]).count();
+            assert!(changed <= 2 * width, "length {length}: {:?}", &plane[..18]);
+            assert_eq!(plane[9 + width], 106, "length {length}");
+        }
+        // Asymmetric chroma lengths at superblock rows: at most two p samples.
+        let mut plane = lines(row);
+        let f = Av2EdgeFilter {
+            length_neg: 6,
+            length_pos: 10,
+            ..filter(10, 8, 400)
+        };
+        filter_edge(&mut plane, 9, 1, 18, f);
+        assert_eq!(&plane[..7], &row[..7]);
+    }
+
+    #[test]
+    fn horizontal_edges_match_vertical_edges() {
+        let mut state = 0x2468_ace1_u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 28) as u8
+        };
+        for length in [4, 8, 10, 14, 18] {
+            let rows: Vec<[u8; 18]> = (0..AV2_EDGE_LINES)
+                .map(|_| std::array::from_fn(|i| 90 + next() + if i >= 9 { 12 } else { 0 }))
+                .collect();
+            let mut vertical: Vec<u8> = rows.iter().flatten().copied().collect();
+            filter_edge(&mut vertical, 9, 1, 18, filter(length, 6, 300));
+            let mut horizontal = vec![0; 18 * AV2_EDGE_LINES];
+            for (l, row) in rows.iter().enumerate() {
+                for (i, &v) in row.iter().enumerate() {
+                    horizontal[i * AV2_EDGE_LINES + l] = v;
+                }
+            }
+            filter_edge(
+                &mut horizontal,
+                9 * AV2_EDGE_LINES,
+                AV2_EDGE_LINES,
+                1,
+                filter(length, 6, 300),
+            );
+            for (l, row) in vertical.chunks(18).enumerate() {
+                for (i, &v) in row.iter().enumerate() {
+                    assert_eq!(horizontal[i * AV2_EDGE_LINES + l], v);
+                }
+            }
+        }
+    }
+}

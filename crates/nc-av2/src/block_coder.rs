@@ -7,6 +7,7 @@
 //! and distortion, and writes the reconstruction into the engine's picture.
 //! [`crate::tile_decoder`] reads exactly this subset.
 use crate::block_state::{BlockInfo, BlockState};
+use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
 use crate::intra_modes::{self, Mode};
 use crate::mv_refs::{self, Candidates, InterMode};
@@ -25,6 +26,10 @@ pub(crate) const SKIP: [[u16; 2]; 3] = [[6903, 0], [18452, 0], [28170, 0]];
 pub(crate) const LOSSLESS_TX_SIZE: [u16; 2] = [16384, 0];
 /// The only coding-block size of this increment.
 pub(crate) const BLOCK: usize = 8;
+/// The block's largest transform: a skipped block's single (implied) one.
+pub(crate) const BLOCK_TX: TxSize = TxSize::Tx8;
+/// The 4:2:0 chroma transform of an 8×8 block (AVM `av2_get_max_uv_txsize`).
+const CHROMA_TX: TxSize = TxSize::Tx4;
 const TX4: usize = 4;
 const TX8: usize = 8;
 
@@ -195,6 +200,9 @@ impl BlockCoder {
         }
         let u_nonzero = self.intra_tx4(1, (x / 2, y / 2), chroma, false, source, recon)?;
         self.intra_tx4(2, (x / 2, y / 2), chroma, u_nonzero, source, recon)?;
+        self.state
+            .edges
+            .record(block_edges((x, y), self.qindex, self.luma_tx(), false));
         self.state.record(
             x,
             y,
@@ -302,6 +310,10 @@ impl BlockCoder {
                 &pixels.map(i32::from),
             );
         }
+        let luma_tx = if skip { BLOCK_TX } else { self.luma_tx() };
+        self.state
+            .edges
+            .record(block_edges((x, y), self.qindex, luma_tx, skip));
         self.state.record(
             x,
             y,
@@ -501,6 +513,20 @@ impl BlockCoder {
         Ok(residual)
     }
 
+    /// The luma transform of coded residuals.
+    fn luma_tx(&self) -> TxSize {
+        if self.options.tx8 {
+            TxSize::Tx8
+        } else {
+            TxSize::Tx4
+        }
+    }
+
+    /// Deblock the finished reconstruction `recon` of this tile.
+    pub fn deblock(&self, recon: &mut Picture, params: DeblockParams) {
+        crate::deblock::filter_picture(recon, &self.state.edges, params, &self.dsp);
+    }
+
     /// Finish the tile's entropy coding.
     pub fn finish(self) -> Vec<u8> {
         self.writer.finish()
@@ -532,6 +558,24 @@ impl Residual {
             pixels: ([0; 64], [[0; 16]; 2]),
             distortion: 0,
         }
+    }
+}
+
+/// Deblocking record of the 8×8 block at `position`.
+pub(crate) fn block_edges(
+    (x, y): (usize, usize),
+    qindex: u8,
+    luma_tx: TxSize,
+    skipped_inter: bool,
+) -> BlockEdges {
+    BlockEdges {
+        x,
+        y,
+        size: BLOCK,
+        luma_tx,
+        chroma_tx: CHROMA_TX,
+        skipped_inter,
+        qindex,
     }
 }
 

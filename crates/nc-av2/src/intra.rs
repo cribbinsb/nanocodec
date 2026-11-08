@@ -408,6 +408,7 @@ fn keyframe_packet(
         quantizer: qindex,
         transform_select: qindex != 0,
         adaptive_cdf,
+        deblock: crate::deblock::DeblockParams::OFF,
     };
     let mut payload = frame_header::write_keyframe(&seq, frame)?;
     payload.extend(tile);

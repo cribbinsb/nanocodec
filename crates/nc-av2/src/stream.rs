@@ -135,6 +135,7 @@ impl Decoder {
                         let params = TileParams {
                             qindex: header.quantizer,
                             adaptive_cdf: header.adaptive_cdf,
+                            deblock: header.deblock,
                         };
                         tile_decoder::decode(&unit.payload[offset..], width, height, params, None)?
                     } else {
@@ -158,6 +159,7 @@ impl Decoder {
                         let params = TileParams {
                             qindex: header.quantizer,
                             adaptive_cdf: header.adaptive_cdf,
+                            deblock: header.deblock,
                         };
                         tile_decoder::decode(
                             &unit.payload[offset..],

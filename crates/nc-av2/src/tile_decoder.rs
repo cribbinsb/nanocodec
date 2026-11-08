@@ -2,8 +2,9 @@
 //! leaves reached through binary partitions, intra blocks (DC/V/H/Paeth) in
 //! key and inter pictures, and inter blocks coded as NEARMV, GLOBALMV or
 //! NEWMV with optional residual. Mirrors the encoder's syntax order exactly.
-use crate::block_coder::{BLOCK, IS_INTER, LOSSLESS_TX_SIZE, SKIP, store};
+use crate::block_coder::{BLOCK, BLOCK_TX, IS_INTER, LOSSLESS_TX_SIZE, SKIP, block_edges, store};
 use crate::block_state::{BlockInfo, BlockState};
+use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
 use crate::intra_modes::{self, Mode};
 use crate::mv_refs::{self, InterMode};
@@ -22,6 +23,8 @@ const TX8: usize = 8;
 pub(crate) struct TileParams {
     pub qindex: u8,
     pub adaptive_cdf: bool,
+    /// Applied to the picture after its last block.
+    pub deblock: DeblockParams,
 }
 
 struct TileDecoder<'r> {
@@ -32,7 +35,8 @@ struct TileDecoder<'r> {
     dsp: Dsp,
 }
 
-/// Decode one tile of a key (`reference` is `None`) or inter picture.
+/// Decode one tile of a key (`reference` is `None`) or inter picture and
+/// deblock it.
 /// # Errors
 /// Rejects syntax outside the subset and malformed or truncated data.
 pub(crate) fn decode(
@@ -64,6 +68,14 @@ pub(crate) fn decode(
                 decoder.block(reader, x, y)
             })?;
         }
+    }
+    if params.deblock.is_on() {
+        deblock::filter_picture(
+            &mut decoder.recon,
+            &decoder.state.edges,
+            params.deblock,
+            &decoder.dsp,
+        );
     }
     Ok(decoder.recon)
 }
@@ -103,7 +115,9 @@ impl TileDecoder<'_> {
     fn intra_block(&mut self, reader: &mut Reader<'_>, x: usize, y: usize) -> Result<()> {
         let (above, left) = self.state.mode_neighbours(x, y, BLOCK);
         let (luma, chroma) = intra_modes::read(reader, self.qindex == 0, above, left)?;
-        if self.tx8(reader, false)? {
+        let tx8 = self.tx8(reader, false)?;
+        let luma_tx = if tx8 { TxSize::Tx8 } else { TxSize::Tx4 };
+        if tx8 {
             let prediction = intra_modes::predict8(self.recon.plane(PlaneIndex::Y), x, y, luma);
             let context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
             let mut coefficients = [0; 64];
@@ -125,6 +139,9 @@ impl TileDecoder<'_> {
         }
         let u_nonzero = self.intra_tx4(reader, 1, (x / 2, y / 2), chroma, false)?;
         self.intra_tx4(reader, 2, (x / 2, y / 2), chroma, u_nonzero)?;
+        self.state
+            .edges
+            .record(block_edges((x, y), self.qindex, luma_tx, false));
         self.state.record(
             x,
             y,
@@ -201,6 +218,10 @@ impl TileDecoder<'_> {
                 u_nonzero,
             )?;
         }
+        let luma_tx = if skip || tx8 { BLOCK_TX } else { TxSize::Tx4 };
+        self.state
+            .edges
+            .record(block_edges((x, y), self.qindex, luma_tx, skip));
         self.state.record(
             x,
             y,
