@@ -97,7 +97,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// # Errors
     ///
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
-    pub fn new(config: EncoderConfig) -> Result<Self, ConfigError> {
+    pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
+        config.params = config.params.layered_over(B::DEFAULT_PARAMS);
         if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
             return Err(ConfigError::FrameRate);
         }

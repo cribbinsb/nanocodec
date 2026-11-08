@@ -1,11 +1,14 @@
 # H.264 balanced: TRAIN-selected h264-overnight-20261107-v2 trial51.
+# Since this set became the H.264 DEFAULT (H264Params defaults plus the
+# backend's DEFAULT_PARAMS), this preset is an explicit alias kept for
+# scripts; it changes nothing on top of the defaults.
 # Full VAL natural clips: PSNR-YUV BD -14.506%, VMAF-NEG BD -12.556%.
-# Current x86 GOP300 instruction cost -11.66% versus default parameters.
+# Current x86 GOP300 instruction cost -11.66% versus the earlier defaults.
 # Explicit tradeoff: strict noise no-loss guard FAILED on one best-measured
 # PSNR point (-0.0356dB at different bitrates); both noise clips improve
 # PSNR and VMAF at fixed200/400kbps. Not a claim of noise nonregression.
 # H.264 only: shared decision parameters are unvalidated on other codecs.
-# Defaults remain unchanged. Evidence: docs/handoff/overnight.md.
+# Evidence: docs/handoff/overnight.md, docs/handoff/h264.md.
 decision.intra_gate_variance = 50.41242292263979
 decision.skip_no_refine_lambdas = 0.20995096499239646
 decision.subpel_move_bias = 1.2012432940300346

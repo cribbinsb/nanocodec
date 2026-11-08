@@ -44,30 +44,34 @@ const QP_MAX: u32 = 51;
 
 nc_encoder::param_group! {
     /// H.264's tunable heuristics (`nanocodec params`). Measured trade-offs
-    /// of the defaults are in `docs/handoff/h264.md`.
+    /// of the defaults are in `docs/handoff/h264.md`. The defaults are the
+    /// TRAIN-selected joint-search set (h264-overnight-20261107-v2 trial 51,
+    /// formerly `--preset h264-balanced`): full VAL natural BD-rate -14.5%
+    /// PSNR-YUV / -12.6% VMAF-NEG and -11.7% instructions versus the earlier
+    /// hand-tuned values; one noise point loses 0.036 dB (disclosed trade-off).
     pub struct H264Params ("h264") {
         /// Key frames are the reference every later frame predicts from
         /// (directly or through skips), so their quality is paid for once and
         /// inherited many times. Rounded to whole QP steps.
-        keyframe_qp_offset: 6.0, [0.0, 12.0],
+        keyframe_qp_offset: 10.969_134, [0.0, 12.0],
             "key frames this many QP steps finer than inter frames: higher spends more on key frames",
-        intra4x4_gate_satd: 8.0, [0.0, 64.0],
+        intra4x4_gate_satd: 24.314_306, [0.0, 64.0],
             "Intra_4x4 tried only above this Intra_16x16 SATD/sample: higher is faster",
-        split_gate_satd: 24.0, [0.0, 96.0],
+        split_gate_satd: 33.347_725, [0.0, 96.0],
             "16x8/8x16/8x8 tried only above this 16x16 SATD/sample: higher is faster",
-        subpel_skip_variance: 10.0, [0.0, 64.0],
+        subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
             "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
-        inter_rounding_divisor: 6.0, [2.0, 16.0],
+        inter_rounding_divisor: 5.602_792_3, [2.0, 16.0],
             "inter quantisation rounding is 1/N of a step (N rounded to integer): lower preserves more texture at greater rate",
-        eliminate_luma_8x8: 4.0, [0.0, 10.0],
+        eliminate_luma_8x8: 2.303_169, [0.0, 10.0],
             "drop inter 8x8 luma blocks costing less (JM scale): higher drops more",
         eliminate_luma_mb: 6.0, [0.0, 16.0],
             "drop all inter luma below this macroblock cost: higher drops more",
-        eliminate_chroma_ac: 4.0, [0.0, 10.0],
+        eliminate_chroma_ac: 3.915_538, [0.0, 10.0],
             "drop inter chroma AC costing less: higher drops more",
     }
 }
@@ -285,6 +289,15 @@ impl H264Backend {
 
 impl CodecBackend for H264Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+
+    /// The shared decision values of the same joint-search set as the
+    /// `H264Params` defaults (measured together; validated for H.264 only).
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.intra_gate_variance", 50.412_422),
+        ("decision.skip_no_refine_lambdas", 0.209_950_97),
+        ("decision.subpel_move_bias", 1.201_243_3),
+        ("decision.subpel_move_bias_nonzero", 1.066_726),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.quantizer > QP_MAX {

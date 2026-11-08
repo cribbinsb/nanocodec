@@ -77,6 +77,12 @@ pub trait CodecBackend {
     /// [`CodecBackend::new`]). Validated by the engine together with its own.
     const PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
 
+    /// This codec's own defaults for shared engine parameters (`decision.*`,
+    /// `planner.*`), applied beneath the caller's settings. A value measured
+    /// for one codec must not silently change the others, so each backend
+    /// opts in here with the evidence in a comment.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[];
+
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.
     ///

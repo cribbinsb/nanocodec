@@ -109,6 +109,20 @@ impl ParamOverrides {
         self.0.get(spec.name).copied().unwrap_or(spec.default)
     }
 
+    /// `base` settings with every override in `self` taking precedence: how a
+    /// codec's own defaults for shared engine parameters
+    /// ([`CodecBackend::DEFAULT_PARAMS`](crate::CodecBackend::DEFAULT_PARAMS))
+    /// sit beneath the caller's presets and `--param` settings.
+    #[must_use]
+    pub fn layered_over(&self, base: &[(&str, f32)]) -> Self {
+        let mut merged: BTreeMap<String, f32> = base
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value))
+            .collect();
+        merged.extend(self.0.iter().map(|(name, &value)| (name.clone(), value)));
+        Self(merged)
+    }
+
     /// Whether no parameter is overridden.
     #[must_use]
     pub fn is_empty(&self) -> bool {
