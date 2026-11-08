@@ -30,6 +30,10 @@ def main():
     clips = [next(c for c in manifest['clips'] if c['name'] == name) for name in NAMES]
     qmap = args.qmap or {name: ([144, 160] if name.startswith("static_") else [208, 224])
                             for name in NAMES}
+    from nceval import budget
+    cost = sum(budget.point_cpu_seconds(c['width'], c['height'], 16)
+               * len(qmap.get(c['name'], [])) * len(args.variants) for c in clips)
+    budget.check('AV2 diagnostic', cost, 'reduce the selected quantizers or variants', False)
     metadata = {'binary': str(args.cli), 'sha256': hashlib.sha256(args.cli.read_bytes()).hexdigest(),
                 'clips': clips, 'frames': 16, 'qindices': qmap, 'gop': 300,
                 'common_params': args.common_param,

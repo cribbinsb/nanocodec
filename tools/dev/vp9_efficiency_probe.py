@@ -161,6 +161,14 @@ def main():
     paths = load_paths()
     manifest = json.loads((paths.data_root / 'clips/quick360.json').read_text())
     clips = [next(c for c in manifest['clips'] if c['name'] == name) for name in args.clips]
+    from nceval import budget
+    if args.profile:
+        cost = sum(budget.point_cpu_seconds(c['width'], c['height'], 6) * 100
+                   for c in clips if c['name'] == args.profile)
+    else:
+        cost = sum(budget.point_cpu_seconds(c['width'], c['height'], 16)
+                   * len(args.qindices) * len(args.encoders) for c in clips)
+    budget.check('VP9 diagnostic', cost, 'reduce clips or quantizers', False)
     vpx = Path(shutil.which('vpxenc')).resolve()
     metadata = {'native_binary': str(args.cli), 'native_sha256': hashlib.sha256(args.cli.read_bytes()).hexdigest(),
                 'libvpx_binary': str(vpx), 'libvpx_sha256': hashlib.sha256(vpx.read_bytes()).hexdigest(),

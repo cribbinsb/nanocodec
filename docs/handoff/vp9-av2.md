@@ -31,9 +31,11 @@ Implemented tools:
   contexts, 4×4 DCT/ADST hybrid transforms and corresponding scans.
 - Lossless WHT at qindex 0; lossy inter **8×8 luma DCT**, with 4×4 chroma.
   Keyframes retain 4×4 transforms. Quantizer range is 0..255.
-- LAST reference, ZEROMV/NEWMV, quarter-pel luma and corresponding chroma
+- LAST reference, NEARESTMV/ZEROMV/NEWMV, quarter-pel luma and corresponding chroma
   bilinear compensation, coefficient residuals and skip syntax. Effective skip
-  state after zero-EOB inter blocks enters subsequent contexts.
+  state after zero-EOB inter blocks enters subsequent contexts. Quantized-zero
+  blocks now emit explicit skip, and vectors matching the nearest predictor
+  use its cheaper mode; selected quantized coefficients are cached and reused.
 - Normative scalar deblocking before reference storage, including TX8 edge
   scheduling. Initial strength qindex/8 is still untuned.
 - Candidate-first motion search: zero/spatial candidates, bounded diamond steps,
@@ -117,19 +119,39 @@ smokes and four JavaScript framing tests also pass.
 
 - **VP9: 640 frames**, four 160-frame streams at 8×8, 16×16, 72×40 and 128×72;
   five contents, qindex 0/1/100/255, eight-frame sequences and key resets.
-  Final TX8, candidate-first search, prediction cache and shared WHT build matches
+  Final TX8, candidate-first search, quantized-zero skip, nearest-vector mode,
+  prediction cache and shared WHT build matches
   encoder reconstruction in the own decoder, libvpx and FFmpeg-native. Lossless
   frames independently match source hashes.
 - **AV2 intra: 48 frames**, four geometries, six quantizers, flat/textured Y/U/V,
   with DC/H/V/Paeth selection. Own reconstruction, AVM and dav2d all agree.
 - **AV2 combined intra/forward: 125 frames**, five geometries including 128×136,
   five quantizers and five-frame sequences, with new intra modes and quarter-pel
-  NEWMV. Own reconstruction, AVM and dav2d all agree. The earlier default
+  NEWMV, residual-aware finalists and adaptive CDFs. Own reconstruction, AVM
+  and dav2d all agree. The earlier default
   zero-motion forward path passed its 100-frame gate.
 - VP9 focused search comparison: 360 translated flat/ramp/noise cases used
   **6,178 versus 38,340 candidates (83.9% fewer)**, with aggregate motion
   SSE-plus-rate cost 2,831,447 versus 2,831,746. This measures search work on a
   narrow synthetic fixture; it is not encoder speed, VMAF or BD-rate evidence.
+
+### Recent efficiency findings
+
+- VP9's quantized-zero skip plus nearest-vector mode reduces total bytes on the
+  static diagnostic by 28.38%, 56.98% and 72.48% at q96/160/240, respectively,
+  with bit-exact reconstructed pixels. Only the q240 point meets the source-rate
+  cap; these are same-codec improvements, not reference-parity measurements.
+  See [the analysis](../analysis/vp9-initial-efficiency.md).
+- AV2 adaptive CDFs remove the roughly 946 kb/s fixed-model floor. All six
+  adaptive clip/quantizer pairs in the current small study meet source caps.
+  Bounded instruction probes show +2.38%/+3.52% P-frame instructions on static/pan
+  at q208, with identical fixed/adaptive reconstruction. See
+  [entropy evidence](../analysis/av2-entropy-exploration.md).
+- AV2 motion screening needs joint tuning: disabling its early exit alone had
+  no effect at pan q208; also reducing `av2.search_lambda_scale` to 0.135 cut
+  bytes 4.67% with −0.0295 dB PSNR-YUV. One point is insufficient for adoption.
+- AV2 literal bypass coding now batches up to 16 bits exactly. Original-C bytes
+  agree, but fewer normalization calls are not an end-to-end speed claim.
 
 ### Primitive and kernel checks
 
