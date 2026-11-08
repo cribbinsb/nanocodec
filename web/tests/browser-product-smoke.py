@@ -30,6 +30,14 @@ try:
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);super.postMessage(d,...rest);}
           };''')
         page.goto(f'http://127.0.0.1:{server.server_port}/')
+        # The page opens already comparing the default sample clip, without a user gesture.
+        page.wait_for_function('window.workerFrames.length >= 4', timeout=60000)
+        assert page.locator('#clip-credit').is_visible()
+        assert page.evaluate("!document.querySelector('#input-video').paused")
+        autostart_configs = page.evaluate('window.workerConfigs')
+        assert all(c['targetKbps'] == 300 and c['keyInterval'] == 30 * c['fps'] for c in autostart_configs)
+        page.locator('#start').click()  # stop the clip before configuring the webcam run
+        page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator('.codec-picker').nth(0).select_option('vp9')
         page.locator('.codec-picker').nth(1).select_option('av2')
         page.locator('#resolution').select_option('384x216')
@@ -79,7 +87,7 @@ try:
         page.wait_for_function('window.workerFrames.some(x=>x.width===640 && x.height===360)', timeout=60000)
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
         assert not errors, errors
-        print(json.dumps({'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam',
+        print(json.dumps({'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,
                           'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                           'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
                           'resolution_recreation':True}))
