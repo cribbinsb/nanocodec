@@ -134,9 +134,14 @@ def latest_cbr_points(root: Path) -> list[CbrPoint]:
 
 
 def max_qp_floor(point: CbrPoint) -> tuple[int, float] | None:
-    """(quantizer, kbps) of the coarsest fixed-QP point measured beside a CBR point."""
+    """(quantizer, kbps) of the coarsest fixed-QP point measured beside a CBR point.
+
+    A variant family (`nanocodec-h264@keycad`) codes CBR only; its fixed-QP
+    floor is the base family's (same encoder, same clip).
+    """
     best = None
-    for path in point.path.parent.glob("qp*.json"):
+    base = point.path.parent.parent / point.family.split("@")[0]
+    for path in [*point.path.parent.glob("qp*.json"), *base.glob("qp*.json")]:
         try:
             q, kbps = int(path.name[2:].split("-")[0]), float(json.loads(path.read_text())["kbps"])
         except (OSError, ValueError, KeyError):
