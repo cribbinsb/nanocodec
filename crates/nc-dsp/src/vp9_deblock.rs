@@ -10,11 +10,11 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vp9FilterLimits {
     /// `lim`: largest step inside either side.
-    inside: i32,
+    pub(crate) inside: i32,
     /// `mblim`: largest weighted step across the edge.
-    boundary: i32,
+    pub(crate) boundary: i32,
     /// `hev_thr`: high edge variance.
-    variance: i32,
+    pub(crate) variance: i32,
 }
 
 impl Vp9FilterLimits {

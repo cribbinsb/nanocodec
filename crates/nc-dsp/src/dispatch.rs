@@ -48,6 +48,7 @@ pub struct Dsp {
     deblock: DeblockFns,
     convert: ConvertFns,
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
+    vp9_filter: crate::vp9_loop_filter::FilterFn,
 }
 
 impl Default for Dsp {
@@ -143,17 +144,7 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        let codec_txfm = match isa {
-            Isa::Scalar => codec_txfm::scalar::codec_txfm_fns(),
-            #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 => codec_txfm::avx2::codec_txfm_fns(),
-            #[cfg(target_arch = "aarch64")]
-            Isa::Neon => codec_txfm::neon::codec_txfm_fns(),
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => codec_txfm::simd128::codec_txfm_fns(),
-            #[allow(unreachable_patterns)]
-            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
-        };
+        let codec_txfm = codec_txfm_fns(isa);
         // SAFETY: support for `isa` was checked above.
         let convert = unsafe { convert_fns(isa) };
         Some(Self {
@@ -169,8 +160,47 @@ impl Dsp {
             sao,
             deblock,
             convert,
+            vp9_filter: crate::vp9_loop_filter::kernel(isa),
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
         })
+    }
+
+    /// VP9 deblocking with the same arguments as [`crate::vp9_filter_edge`].
+    /// The full SIMD footprint is checked up front. If it does not fit, use
+    /// the scalar function so that its lazy outer-tap access remains unchanged.
+    /// Zero lines do nothing. Arbitrary strides and short tails use the oracle.
+    pub fn vp9_filter_edge(
+        &self,
+        data: &mut [u8],
+        edge: usize,
+        step: usize,
+        along: usize,
+        lines: usize,
+        width: crate::Vp9FilterWidth,
+        limits: crate::Vp9FilterLimits,
+    ) {
+        if lines == 0 {
+            return;
+        }
+        let reach: usize = if width == crate::Vp9FilterWidth::Sixteen {
+            8
+        } else {
+            4
+        };
+        let before = reach.checked_mul(step).is_some_and(|before| edge >= before);
+        let last = (lines - 1)
+            .checked_mul(along)
+            .and_then(|x| edge.checked_add(x))
+            .and_then(|x| (reach - 1).checked_mul(step).and_then(|y| x.checked_add(y)))
+            .is_some_and(|last| last < data.len());
+        if !before || !last {
+            crate::vp9_filter_edge(data, edge, step, along, lines, width, limits);
+            return;
+        }
+        // SAFETY: construction checked the ISA; the checks above cover every tap.
+        unsafe {
+            (self.vp9_filter)(data, edge, step, along, lines, width, limits);
+        }
     }
 
     /// The ISA these kernels use.
@@ -2394,5 +2424,20 @@ impl Dsp {
         unsafe {
             (self.vp9_mc)(kind, window, stride, phase, (width, height), dst);
         }
+    }
+}
+
+// The caller has checked ISA support before selecting these kernel tables.
+fn codec_txfm_fns(isa: Isa) -> CodecTxfmFns {
+    match isa {
+        Isa::Scalar => codec_txfm::scalar::codec_txfm_fns(),
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => codec_txfm::avx2::codec_txfm_fns(),
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => codec_txfm::neon::codec_txfm_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => codec_txfm::simd128::codec_txfm_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
     }
 }

@@ -32,6 +32,8 @@ mod sao;
 mod simd;
 mod txfm;
 mod vp9_deblock;
+#[allow(unsafe_code)]
+mod vp9_loop_filter;
 mod vp9_mc;
 #[allow(unsafe_code)]
 mod vp9_mc_simd;

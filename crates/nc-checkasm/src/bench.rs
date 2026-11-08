@@ -180,6 +180,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     bench_h264(dsp, src, &mut push);
     crate::bench_extra::bench_extra(dsp, &mut push);
     crate::bench_filters::bench_filters(dsp, &mut push);
+    crate::bench_vp9_filter::bench(dsp, results);
 }
 
 /// The AV1 transforms 4x4 to 32x32 and the quantisers, chained on one

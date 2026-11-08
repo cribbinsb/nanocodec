@@ -16,11 +16,13 @@ pub mod bench;
 mod bench_extra;
 mod bench_filters;
 mod bench_rows;
+mod bench_vp9_filter;
 mod bench_vp9_mc;
 pub mod check;
 mod check_codec;
 mod check_codec_txfm;
 mod check_filters;
+mod check_vp9_filter;
 mod check_vp9_mc;
 pub mod rng;
 
