@@ -3,7 +3,10 @@
 //! No padding, frame dropping, lookahead or re-encoding is performed. Bounds and
 //! scene cuts can make a requested rate unattainable; counters expose that fact.
 use crate::layer::LayerPosition;
-use crate::qp_cadence::{CadenceRole, LayerLadder, QpCadence, nearest_quantizer, step_ratio};
+use crate::params::RateParams;
+use crate::qp_cadence::{
+    CadenceRole, LayerLadder, QpCadence, nearest_quantizer, static_strength, step_ratio,
+};
 use crate::{Codec, FrameRate};
 use std::fmt;
 
@@ -212,6 +215,16 @@ pub(crate) struct RateController {
     cadence: QpCadence,
     /// Per-layer quantizer offsets of a layered structure.
     ladder: LayerLadder,
+    /// Key budget relative to an inter frame for the current GOP: the first
+    /// GOP may get a larger key (`rate.first_key_boost_scale`), later GOPs
+    /// use the configured boost. Inter budgets amortize the same value.
+    gop_key_boost: f64,
+    /// `rate.key_level_offset` in QP units; 0 leaves keys to their budget.
+    key_level_offset: f64,
+    /// `rate.key_level_static_scaling`: how much the offset follows the static share.
+    key_level_static_scaling: f64,
+    /// Static-block share of the most recent inter frame.
+    last_static_fraction: f64,
     last_key_index: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
@@ -239,7 +252,7 @@ impl RateController {
         seed: u32,
         steps: Vec<f64>,
         pixels: usize,
-        cadence: QpCadence,
+        params: &RateParams,
         ladder: LayerLadder,
     ) -> Result<Self, RateControlError> {
         let s = Settings::new(config, codec)?;
@@ -258,7 +271,11 @@ impl RateController {
             last_inter_quantizer: None,
             seed: q,
             model: [None; MODEL_CLASSES],
-            cadence,
+            cadence: QpCadence::from_params(params),
+            gop_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
+            key_level_offset: f64::from(params.key_level_offset),
+            key_level_static_scaling: f64::from(params.key_level_static_scaling),
+            last_static_fraction: 0.,
             ladder,
             last_key_index: 0,
             current_slot: KEY_MODEL,
@@ -301,6 +318,8 @@ impl RateController {
         if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
             self.model = [None; MODEL_CLASSES];
         }
+        // Keep the first-GOP key scale while applying a changed boost.
+        self.gop_key_boost *= config.keyframe_boost / self.settings.config.keyframe_boost;
         self.settings = s;
         // Preserve real accumulated target debt. Only the part of the old
         // key reservation repayable by the remaining Ps is still scheduled;
@@ -330,12 +349,12 @@ impl RateController {
     }
     fn inter_budget(&self) -> f64 {
         let frames = f64::from(self.period.max(1));
-        self.uniform_budget() * frames / (frames - 1. + self.settings.config.keyframe_boost)
+        self.uniform_budget() * frames / (frames - 1. + self.gop_key_boost)
     }
     fn budget(&self, key: bool) -> f64 {
         let s = self.settings;
         let p = self.inter_budget();
-        let scheduled = if key { p * s.config.keyframe_boost } else { p };
+        let scheduled = if key { p * self.gop_key_boost } else { p };
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
         let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
         (scheduled * correction)
@@ -402,6 +421,27 @@ impl RateController {
         Some((weighted * hint / (frames * budget)).powf(1. / exponent))
     }
 
+    /// Keep a key no coarser than the current inter level minus
+    /// `key_level_offset`: in a static scene every later frame inherits the
+    /// key, and its budget alone can leave it coarser than the P frames
+    /// (measured: AV1 lowlight key qindex 224 before P frames at ~195). The
+    /// finer key may not exceed the physical peak/buffer allowance.
+    fn key_step_floor(&self, budget_step: f64, hint: f64) -> f64 {
+        let Some(level) = self
+            .last_inter_quantizer
+            .filter(|_| self.key_level_offset > 0.)
+        else {
+            return budget_step;
+        };
+        let strength = static_strength(self.key_level_static_scaling, self.last_static_fraction);
+        let level_step = self.steps[level as usize] * step_ratio(-self.key_level_offset * strength);
+        let allowance = self.settings.peak / self.fps + (self.settings.capacity - self.occupancy);
+        let allowance_step = self.model[KEY_MODEL].map_or(0., |m| {
+            (m * hint / allowance).powf(1. / self.settings.config.rate_exponent)
+        });
+        budget_step.min(level_step).max(allowance_step)
+    }
+
     /// Step for a frame with no observed model of its kind: a bits/pixel
     /// guess at the seed quantizer, scaled by spatial activity.
     fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
@@ -428,6 +468,9 @@ impl RateController {
     /// the level quantizer, like the flat pseudo-layer cadence).
     pub fn select(&mut self, key: bool, index: u64, hint: Complexity, layer: LayerPosition) -> u32 {
         if key {
+            if self.stats.frames > 0 && index.is_multiple_of(u64::from(self.period.max(1))) {
+                self.gop_key_boost = self.settings.config.keyframe_boost;
+            }
             self.last_key_index = index;
         }
         let h = hint.value(key);
@@ -441,7 +484,11 @@ impl RateController {
             self.inter_level_step(h, budget, strength, layer)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
-        let goal = self.quantizer_for(level_step);
+        let goal = self.quantizer_for(if key {
+            self.key_step_floor(level_step, h)
+        } else {
+            level_step
+        });
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
         // to overspend for several frames and then visibly over-correct.
@@ -466,6 +513,7 @@ impl RateController {
         };
         if !key {
             self.last_inter_quantizer = Some(level);
+            self.last_static_fraction = hint.static_fraction;
         }
         self.current = q;
         self.current_slot = slot;
@@ -503,7 +551,7 @@ impl RateController {
                 .last_index
                 .is_multiple_of(u64::from(self.period.max(1)))
         {
-            self.scheduled_key_debt = (p * self.settings.config.keyframe_boost - uniform).max(0.);
+            self.scheduled_key_debt = (p * self.gop_key_boost - uniform).max(0.);
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
@@ -546,7 +594,7 @@ mod tests {
             32,
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
-            QpCadence::from_params(&crate::RateParams::default()),
+            &RateParams::default(),
             LayerLadder::new(crate::LayerParams::default(), 1),
         )
         .unwrap()
@@ -761,6 +809,41 @@ mod tests {
     }
 
     #[test]
+    fn key_level_offset_keeps_keys_finer_than_the_inter_level() {
+        let mut params = crate::ParamOverrides::default();
+        params.set("rate.key_level_offset", 6.);
+        // A deep buffer, so the physical allowance does not bind.
+        let mut config = RateControlConfig::new(500_000);
+        config.buffer_ms = 10_000;
+        let mut r = RateController::new(
+            config,
+            Codec::Hevc,
+            FrameRate { num: 30, den: 1 },
+            30,
+            32,
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
+            640 * 360,
+            &RateParams::from_overrides(&params),
+            LayerLadder::new(crate::LayerParams::default(), 1),
+        )
+        .unwrap();
+        r.last_inter_quantizer = Some(30);
+        // A key model that, on budget alone, would code the key at QP 40.
+        r.model[KEY_MODEL] =
+            Some(r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
+        assert_eq!(r.select(true, 30, HINT, LayerPosition::FLAT), 24);
+        // Without the offset the budget decides.
+        let mut plain = controller(500_000);
+        plain.reconfigure(config).unwrap();
+        plain.last_inter_quantizer = Some(30);
+        plain.model[KEY_MODEL] = Some(
+            plain.steps[40].powf(plain.settings.config.rate_exponent) * plain.budget(true)
+                / HINT.spatial,
+        );
+        assert!(plain.select(true, 30, HINT, LayerPosition::FLAT) >= 40);
+    }
+
+    #[test]
     fn saturation_is_reported_instead_of_fake_padding_or_dropping() {
         let mut cfg = RateControlConfig::new(1000);
         cfg.min_quantizer = Some(51);
@@ -773,7 +856,7 @@ mod tests {
             51,
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
-            QpCadence::from_params(&crate::RateParams::default()),
+            &RateParams::default(),
             LayerLadder::new(crate::LayerParams::default(), 1),
         )
         .unwrap();

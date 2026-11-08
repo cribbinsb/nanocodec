@@ -102,7 +102,7 @@ impl QpCadence {
     /// A finer base frame pays off only where later frames inherit it by
     /// copying; under camera motion every frame re-codes the picture.
     pub fn strength(&self, static_fraction: f64) -> f64 {
-        1. - self.static_scaling * (1. - static_fraction.clamp(0., 1.))
+        static_strength(self.static_scaling, static_fraction)
     }
 
     /// Quantizer offset of `role` at `strength`, in QP units (negative is finer).
@@ -149,6 +149,12 @@ impl LayerLadder {
     pub fn offset(&self, position: LayerPosition) -> f64 {
         self.offsets[usize::from(position.layer)]
     }
+}
+
+/// Strength (0..1) of a static-content boost: `scaling` 0 applies it fully,
+/// 1 in proportion to the share of static blocks.
+pub(crate) fn static_strength(scaling: f64, static_fraction: f64) -> f64 {
+    1. - scaling * (1. - static_fraction.clamp(0., 1.))
 }
 
 /// Quantizer-step multiplier for an offset in QP units.

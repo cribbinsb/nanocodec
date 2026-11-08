@@ -323,6 +323,12 @@ param_group! {
             "QP units finer on every period-th P frame: higher refines inherited background more but spends more there",
         cadence_leaf_penalty: 0.0, [0.0, 6.0],
             "QP units coarser on odd-position P frames: higher saves bits on frames nothing at base level refers back to",
+        first_key_boost_scale: 1.0, [1.0, 8.0],
+            "rate control: first key budget multiple of the normal key budget: higher codes the picture every later frame inherits finer, at more start-up debt",
+        key_level_offset: 0.0, [0.0, 12.0],
+            "rate control: later keys are never coarser than the inter level minus this many QP units (0 = off): higher protects static scenes from a poor key",
+        key_level_static_scaling: 0.0, [0.0, 1.0],
+            "1 scales the key level offset by the recent static-block share: higher keeps keys on budget under camera motion",
         cadence_static_scaling: 0.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
     }

@@ -252,7 +252,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.config.quantizer,
                 steps,
                 self.config.width * self.config.height,
-                self.cadence,
+                &RateParams::from_overrides(&self.config.params),
                 self.ladder,
             )?);
         }
