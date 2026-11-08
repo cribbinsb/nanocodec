@@ -328,22 +328,24 @@ param_group! {
     /// Frame-level quantizer policy shared by fixed QP and rate control
     /// (`qp_cadence.rs`, `rate_control.rs`).
     pub struct RateParams ("rate") {
-        cadence_period: 1.0, [1.0, 16.0],
+        cadence_period: 4.0, [1.0, 16.0],
             "pseudo-layer period (SVT flat IPP uses 4); 1 codes every P frame at the same quantizer",
-        cadence_base_boost: 0.0, [0.0, 12.0],
+        cadence_base_boost: 3.0, [0.0, 12.0],
             "QP units finer on every period-th P frame: higher refines inherited background more but spends more there",
-        cadence_leaf_penalty: 0.0, [0.0, 6.0],
+        cadence_leaf_penalty: 1.0, [0.0, 6.0],
             "QP units coarser on odd-position P frames: higher saves bits on frames nothing at base level refers back to",
         first_key_boost_scale: 1.0, [1.0, 8.0],
             "rate control: first key budget multiple of the normal key budget: higher codes the picture every later frame inherits finer, at more start-up debt",
-        key_level_offset: 0.0, [0.0, 12.0],
+        key_level_offset: 6.0, [0.0, 12.0],
             "rate control: later keys are never coarser than the inter level minus this many QP units (0 = off): higher protects static scenes from a poor key",
-        key_level_static_scaling: 0.0, [0.0, 1.0],
+        key_level_static_scaling: 1.0, [0.0, 1.0],
             "1 scales the key level offset by the recent static-block share: higher keeps keys on budget under camera motion",
         aq_strength: 0.0, [0.0, 3.0],
             "variance AQ: QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks",
-        cadence_static_scaling: 0.0, [0.0, 1.0],
+        cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
+        cadence_fixed_qp: 0.0, [0.0, 1.0],
+            "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence is a rate-control policy)",
     }
 }
 

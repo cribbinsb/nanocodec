@@ -93,8 +93,10 @@ pub struct Encoder<B: CodecBackend> {
     last_key_index: u64,
     /// Quantizer step of every native quantizer, for step-domain QP offsets.
     quantizer_steps: Vec<f64>,
-    /// Pseudo-layer QP offsets of inter frames (flat by default).
+    /// Pseudo-layer QP offsets of inter frames.
     cadence: QpCadence,
+    /// `rate.cadence_fixed_qp`: the cadence also applies without rate control.
+    cadence_fixed_qp: bool,
     rate_control: Option<RateController>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
     aq: Option<VarianceAq>,
@@ -185,6 +187,7 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence = QpCadence::from_params(&RateParams::from_overrides(&config.params));
         let aq = VarianceAq::new(&RateParams::from_overrides(&config.params))
             .filter(|_| B::SUPPORTS_BLOCK_QP);
+        let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let analyzer = backend
             .supports_inter()
             .then(|| source_analyzer(&config, structure.slot_count()))
@@ -214,6 +217,7 @@ impl<B: CodecBackend> Encoder<B> {
             last_key_index: 0,
             quantizer_steps,
             cadence,
+            cadence_fixed_qp,
             rate_control: None,
             aq,
             frame_quantizer: 0,
@@ -311,7 +315,7 @@ impl<B: CodecBackend> Encoder<B> {
             let step = self.quantizer_steps[self.config.quantizer as usize]
                 * step_ratio(self.ladder.offset(references.position));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
-        } else if !self.cadence.is_flat() {
+        } else if self.cadence_fixed_qp && !self.cadence.is_flat() {
             let role = self.cadence.role(index - self.last_key_index);
             let strength = self
                 .cadence

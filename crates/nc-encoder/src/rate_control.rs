@@ -812,6 +812,7 @@ mod tests {
     fn key_level_offset_keeps_keys_finer_than_the_inter_level() {
         let mut params = crate::ParamOverrides::default();
         params.set("rate.key_level_offset", 6.);
+        params.set("rate.key_level_static_scaling", 0.);
         // A deep buffer, so the physical allowance does not bind.
         let mut config = RateControlConfig::new(500_000);
         config.buffer_ms = 10_000;
@@ -834,6 +835,7 @@ mod tests {
         assert_eq!(r.select(true, 30, HINT, LayerPosition::FLAT), 24);
         // Without the offset the budget decides.
         let mut plain = controller(500_000);
+        plain.key_level_offset = 0.;
         plain.reconfigure(config).unwrap();
         plain.last_inter_quantizer = Some(30);
         plain.model[KEY_MODEL] = Some(

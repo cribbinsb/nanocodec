@@ -186,14 +186,19 @@ mod tests {
         o.set("rate.cadence_period", period);
         o.set("rate.cadence_base_boost", boost);
         o.set("rate.cadence_leaf_penalty", penalty);
+        o.set("rate.cadence_static_scaling", 0.);
         QpCadence::from_params(&RateParams::from_overrides(&o))
     }
 
     #[test]
-    fn defaults_are_flat() {
+    fn default_is_the_static_scaled_four_frame_cadence() {
         let c = QpCadence::from_params(&RateParams::default());
-        assert!(c.is_flat());
-        assert!((1..9).all(|d| c.offset(c.role(d), 1.) == 0.));
+        assert_eq!(c.cycle().len(), 4);
+        assert_eq!(c.offset(CadenceRole::Base, c.strength(1.)), -3.);
+        assert_eq!(c.offset(CadenceRole::Base, c.strength(0.)), 0.);
+        let flat = cadence(1., 3., 1.);
+        assert!(flat.is_flat());
+        assert!((1..9).all(|d| flat.offset(flat.role(d), 1.) == 0.));
     }
 
     #[test]
