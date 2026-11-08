@@ -1,5 +1,23 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Fine-quantiser level cap (2026-11-08, av1-fineq agent)
+
+Bug (adversarial review): flat frames alternating Y=0/255 reconstructed white
+P frames as 128..255 (7 dB) at qindex 1-2, 11 dB at 5, 25 dB at 10. Cause: a
+fixed quantised-level cap of 8191 (`nc-av1/src/quant.rs`). A ±255 residual
+in a 64x64 transform needs levels up to `2^(15 + dqDenom) / step` (32768 at
+step 8), so the DC was halved. Fix: the cap is now the level at which the
+dequantised value saturates (AV1 §7.12.3 clips to 16 bits for 8-bit), at the
+finer of the dc/ac steps; it stays below the 24-bit wrap and libaom's 20-bit
+Golomb length. Our decoder had the same 8191 "subset" limit (it errored, so
+the CLI printed a truncated decode) and now accepts any 20-bit Golomb code.
+Real clips are byte-identical at every qindex 1-255 (5 quick clips, 30 f), so
+BD and CPU are unchanged. Tests: `full_swing_inter_residuals_reconstruct_at_
+fine_steps` (q1/5/10) and `av1-full-swing` in `nanocodec_conformance.sh`.
+The scene-cut-to-noise 74 dB at 20 Mb/s is not this bug: it is unchanged by
+the fix, and is AV1's finest lossy step (qindex 1, step 8; qindex 0 is
+lossless and not offered), about 53 dB on the noise frames.
+
 ## AV1 CPU vs SVT on the Jetson; CDEF and rate-estimation speed (2026-11-08, av1-ratecost agent)
 
 **Where the Jetson gap is.** perf `cycles:u` on core 3 (1.728 GHz), 150

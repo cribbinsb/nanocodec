@@ -1144,6 +1144,44 @@ mod tests {
         }
         assert!(Decoder::new().decode(&inter.data).is_err());
     }
+    /// Flat frames alternating black and white make every inter residual
+    /// ±255. At fine steps these need levels far above what a coarse step
+    /// would (32768 for a 64x64 DC at step 8); a fixed level cap once halved
+    /// them and reconstructed white as 128..255 (7 dB) at qindex 1-10.
+    #[test]
+    fn full_swing_inter_residuals_reconstruct_at_fine_steps() {
+        const FRAMES: usize = 6;
+        const MAX_ERROR: i32 = 2;
+        let (w, h) = (128, 64);
+        for q in [1, 5, 10] {
+            let mut cfg = config(w, h, q, 6);
+            cfg.intra_period = 300;
+            let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..FRAMES {
+                let luma = if frame % 2 == 0 { 0 } else { 255 };
+                let mut src = Picture::new(w, h, 64).unwrap();
+                for plane in PlaneIndex::ALL {
+                    let value = if plane == PlaneIndex::Y { luma } else { 128 };
+                    let mut v = src.plane_mut(plane).view_mut();
+                    for y in 0..v.height() {
+                        v.row_mut(y).fill(value);
+                    }
+                }
+                src.extend_borders();
+                let packet = encoder.encode(&src);
+                let recon = encoder.reconstruction().plane(PlaneIndex::Y).view();
+                for y in 0..recon.height() {
+                    for &sample in recon.row(y) {
+                        let error = (i32::from(sample) - i32::from(luma)).abs();
+                        assert!(error <= MAX_ERROR, "q{q} frame{frame}: {sample} for {luma}");
+                    }
+                }
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_picture(&decoded, encoder.reconstruction());
+            }
+        }
+    }
     #[test]
     fn independent_decoder_matches_key_inter_and_key_refresh() {
         for (w, h, q, block) in [(64, 64, 100, 5), (128, 72, 190, 6), (32, 24, 240, 3)] {

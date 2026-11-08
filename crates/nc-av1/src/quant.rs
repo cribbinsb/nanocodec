@@ -7,8 +7,9 @@ use nc_dsp::Av1Quantizer;
 use crate::tables::{AC_QLOOKUP, DC_QLOOKUP};
 use crate::transform::TxSize;
 
-/// Largest level we emit: keeps `level * step` far below the 24-bit wrap.
-const MAX_LEVEL: i32 = (1 << 13) - 1;
+/// Magnitude at which an 8-bit dequantised coefficient saturates: AV1
+/// §7.12.3 clips `Dequant` to `[-(1 << (7 + BitDepth)), (1 << (7 + BitDepth)) - 1]`.
+const DEQUANT_SATURATION: i32 = 1 << (7 + 8);
 
 /// Quantiser steps for one frame (no delta-q, no quantisation matrices).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,13 +35,30 @@ impl QuantSteps {
     /// the registered frame-kind rounding offset in units of 1/128 step.
     #[must_use]
     pub fn quantizer(self, tx: TxSize, rounding_q7: i32) -> Av1Quantizer {
+        let log_scale = tx.dequant_shift();
         Av1Quantizer {
             dc_step: self.dc,
             ac_step: self.ac,
             rounding_q7,
-            max_level: MAX_LEVEL,
-            log_scale: tx.dequant_shift(),
+            max_level: self.max_useful_level(log_scale),
+            log_scale,
         }
+    }
+
+    /// The smallest level whose dequantised value saturates (AV1 §7.12.3)
+    /// at the finer of the two steps: no larger level can change the
+    /// reconstruction, so capping there never loses accuracy. A fixed cap
+    /// would: at fine steps a full-swing (±255) residual needs levels up to
+    /// `2^(15 + dqDenom) / step` (32768 for a 64x64 block at step 8).
+    ///
+    /// The cap also respects the other bitstream limits: `level * step`
+    /// stays below the 24-bit wrap of §7.12.3 (at most `2^17` times the
+    /// dc/ac step ratio, which is below 2), and the Golomb remainder stays
+    /// within the 20-bit length decoders accept.
+    fn max_useful_level(self, log_scale: u32) -> i32 {
+        let finer_step = self.dc.min(self.ac);
+        let saturating = DEQUANT_SATURATION << log_scale;
+        (saturating + finer_step - 1) / finer_step
     }
 }
 

@@ -60,6 +60,13 @@ AV1_INTER_MATRIX=(
   "264 136 120 16 6 1000 7 0 1" # transform trees across intra-refresh splits
 )
 
+# AV1 full-swing inter residuals: base_q_idx values for flat frames that
+# alternate black and white, so every inter residual is +-255. At fine steps
+# the levels reach 2^(15 + dqDenom) / step (Golomb-coded, up to 32768); a
+# fixed level cap once halved them (2026-11-08). The reconstruction must
+# equal the source as well as match every decoder.
+AV1_FULL_SWING_QUANTISERS=(1 5 10)
+
 # HEVC: width height QP block frames (sizes must be multiples of 8).
 HEVC_MATRIX=(
   "352 288 32 16 3"
@@ -155,6 +162,27 @@ for entry in "${AV1_INTER_MATRIX[@]}"; do
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
   printf 'av1-inter %-10s q%-3s block %-2s ip%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$period" "$(stat -c%s "$stream")" "$status"
+done
+
+for q in "${AV1_FULL_SWING_QUANTISERS[@]}"; do
+  w=320 h=240 frames=6
+  src=$WORK/src.yuv stream=$WORK/out.ivf recon=$WORK/recon.yuv
+  ffmpeg -v error -y -f lavfi -i "color=c=black:s=${w}x${h}:r=30,geq=lum='255*mod(N,2)':cb=128:cr=128" \
+    -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  "$NANOCODEC" encode --codec av1 --input "$src" --width "$w" --height "$h" --fps 30 \
+    --qp "$q" --frames "$frames" --intra-period 300 --output "$stream" --recon "$recon"
+  "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
+  "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
+  ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
+  want=$(md5 "$recon")
+  status=PASS
+  [[ $(md5 "$src") == "$want" ]] || status="FAIL(recon differs from source)"
+  "$NANOCODEC" decode --codec av1 --input "$stream" --output "$WORK/own.yuv"
+  for dec in own aomdec dav1d ffmpeg; do
+    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
+  done
+  [[ $status == PASS ]] || failures=$((failures + 1))
+  printf 'av1-full-swing %-10s q%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$(stat -c%s "$stream")" "$status"
 done
 
 for entry in "${HEVC_MATRIX[@]}"; do

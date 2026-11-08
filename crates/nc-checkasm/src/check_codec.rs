@@ -26,6 +26,11 @@ const VARIANCE_POSITIONS: usize = 8;
 const MAX_STEP: usize = 1828;
 /// Largest coefficient magnitude quantised (beyond any transform output).
 const MAX_COEFF: usize = 1 << 20;
+/// Largest level cap tried: nc-av1 caps at the level whose dequantised
+/// value saturates, `2^(15 + dqDenom) / step`, at most 32768 at step 4.
+const MAX_LEVEL: usize = 1 << 15;
+/// Largest `log2(dqDenom)` (2, for 64x64 transforms).
+const MAX_LOG_SCALE: usize = 2;
 
 pub(crate) fn check_codec_kernels(
     candidate: &Dsp,
@@ -336,8 +341,8 @@ fn check_quantize(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut 
         dc_step: 4 + rng.below(MAX_STEP - 3) as i32,
         ac_step: 4 + rng.below(MAX_STEP - 3) as i32,
         rounding_q7: rng.below(128) as i32,
-        max_level: 1 + rng.below(8191) as i32,
-        log_scale: rng.below(2) as u32,
+        max_level: 1 + rng.below(MAX_LEVEL) as i32,
+        log_scale: rng.below(MAX_LOG_SCALE + 1) as u32,
     };
     let len = 1 + rng.below(1024);
     let coeffs: Vec<i32> = (0..len)

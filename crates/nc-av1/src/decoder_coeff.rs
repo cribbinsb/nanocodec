@@ -6,6 +6,12 @@ use super::{
 use crate::decoder_range::SymbolReader;
 use nc_common::decode::DecodeError;
 
+/// Longest Golomb code (prefix zeros plus the leading one) of a coefficient
+/// remainder (AV1 §5.11.39 `read_golomb`). libaom rejects longer codes, so
+/// conformant streams stay within it; the dequantiser (§7.12.3) wraps and
+/// clips any level this admits, so no smaller "subset" cap is needed.
+const MAX_GOLOMB_LENGTH: u32 = 20;
+
 impl CoeffCdfs {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn read(
@@ -77,17 +83,12 @@ impl CoeffCdfs {
                 let mut zeros = 0;
                 while r.literal(1)? == 0 {
                     zeros += 1;
-                    if zeros > 13 {
+                    if zeros >= MAX_GOLOMB_LENGTH {
                         return Err(DecodeError::Malformed("AV1 coefficient magnitude"));
                     }
                 }
                 let extra = (1u32 << zeros) + r.literal(zeros)? - 1;
                 *level += extra as i32;
-                if *level > 8191 {
-                    return Err(DecodeError::Unsupported(
-                        "AV1 coefficient outside encoder subset",
-                    ));
-                }
             }
             if negative {
                 *level = -*level;
@@ -178,7 +179,7 @@ mod tests {
                                 0 => 0,
                                 1 => {
                                     if i == 0 {
-                                        -8191
+                                        -32_768
                                     } else {
                                         0
                                     }
@@ -192,7 +193,7 @@ mod tests {
                                 }
                                 _ => {
                                     if i % 3 == 0 {
-                                        8191
+                                        1 << 19
                                     } else {
                                         -17
                                     }
