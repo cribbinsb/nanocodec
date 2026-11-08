@@ -1,7 +1,9 @@
 //! AV2 on the shared engine: the engine plans frames, partitions and block
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
-use crate::block_coder::{self, BlockCoder, CdefMode, CoderOptions, SplitPolicy};
+use crate::block_coder::{
+    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, IntraSearch, SplitPolicy,
+};
 use crate::cdef::{self, CdefParams};
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
@@ -26,6 +28,11 @@ nc_encoder::param_group! {
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
+        intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
+        intra_chroma_candidates: 13.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices)",
+        intra_layouts_per_candidate: 1.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0)",
+        intra_zero_exit: 0.0, [0.0, 1.0], "stop the intra RD trials at the first coding without residual (1) or try every candidate and layout (0)",
+        key_plan_chroma: 1.0, [0.0, 1.0], "key-frame partition planning costs chroma too (1) or luma only (0)",
         intra_rd_candidates: 2.0, [1.0, 4.0], "intra luma modes (best by prediction SATD plus mode bits, each with its best chroma mode) given full transform rate-distortion",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
@@ -312,7 +319,18 @@ impl CodecBackend for Av2Backend {
             }
             .round() as i32,
             filter: self.filter(),
-            intra_rd_candidates: self.params.intra_rd_candidates.round() as usize,
+            intra: IntraSearch {
+                rd_candidates: self.params.intra_rd_candidates.round() as usize,
+                delta_search: match self.params.intra_delta_search.round() as u8 {
+                    0 => DeltaSearch::Off,
+                    1 => DeltaSearch::CoarseToFine,
+                    _ => DeltaSearch::Exhaustive,
+                },
+                chroma_candidates: self.params.intra_chroma_candidates.round() as usize,
+                layouts_per_candidate: self.params.intra_layouts_per_candidate >= 0.5,
+                zero_residual_exit: self.params.intra_zero_exit >= 0.5,
+            },
+            plan_chroma: self.params.key_plan_chroma >= 0.5,
             cdef: self.cdef_mode(),
         };
         self.coder = Some(

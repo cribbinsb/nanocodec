@@ -93,10 +93,28 @@ pub(crate) struct CoderOptions {
     pub rounding_q7: i32,
     /// The frame's interpolation filter (inter pictures).
     pub filter: InterpFilter,
-    /// Intra mode pairs, best by prediction SATD, given full transform RD.
-    pub intra_rd_candidates: usize,
+    /// How intra modes and layouts are searched.
+    pub intra: IntraSearch,
+    /// Key-frame planning costs chroma as well as luma.
+    pub plan_chroma: bool,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
+}
+
+/// The intra mode and transform-layout search of a block.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IntraSearch {
+    /// Intra mode pairs, best by prediction SATD, given full transform RD.
+    pub rd_candidates: usize,
+    /// How the best direction's angle deltas are searched.
+    pub delta_search: DeltaSearch,
+    /// Leading entries of each chroma list ranked (13: all).
+    pub chroma_candidates: usize,
+    /// Every RD candidate tries every transform layout (else candidates
+    /// after the first reuse the first one's winning layout).
+    pub layouts_per_candidate: bool,
+    /// Stop the RD trials at the first coding without residual.
+    pub zero_residual_exit: bool,
 }
 
 /// How the coder chooses the frame's CDEF strengths.
@@ -108,6 +126,17 @@ pub(crate) enum CdefMode {
     /// The strength search with per-filter-block indices
     /// ([`cdef::search_and_filter`]).
     Search(cdef::SearchOptions),
+}
+
+/// How the angle deltas of the best-ranked direction are searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeltaSearch {
+    /// Zero deltas only.
+    Off,
+    /// ±2 first, then ±1 and ±3 beside the better of −2, 0, +2.
+    CoarseToFine,
+    /// All six nonzero deltas.
+    Exhaustive,
 }
 
 /// One coding of a block: per plane, the levels of each transform
@@ -366,15 +395,41 @@ impl BlockCoder {
         };
         let candidates = self.intra_candidates((x, y), size, modes, (source, recon));
         let mut best: Option<(f64, Coded, Layout, (Mode, Mode))> = None;
-        let layouts = self.layouts(block_log2);
-        for pair in candidates {
+        let mut layouts = self.layouts(block_log2);
+        let chroma_layout = layouts[0].expect("at least one layout");
+        // Chroma codings by chroma mode, shared by every luma candidate and layout.
+        let mut chroma_codings: Vec<(Mode, Coded)> = Vec::new();
+        'trials: for pair in candidates {
+            let chroma_index =
+                if let Some(i) = chroma_codings.iter().position(|(m, _)| *m == pair.1) {
+                    i
+                } else {
+                    let coding =
+                        self.code_intra_chroma(chroma_layout, (x, y), pair.1, (source, recon))?;
+                    chroma_codings.push((pair.1, coding));
+                    chroma_codings.len() - 1
+                };
+            if best.is_some() && !self.options.intra.layouts_per_candidate {
+                // Later candidates reuse the first one's winning layout.
+                layouts = [best.as_ref().map(|(_, _, layout, _)| *layout), None];
+            }
             for layout in layouts.into_iter().flatten() {
                 let mut coded = self.take_coded(layout);
-                self.code_intra(&mut coded, layout, (x, y), pair, source, recon)?;
+                self.code_intra(
+                    &mut coded,
+                    layout,
+                    (x, y),
+                    pair.0,
+                    (source, recon),
+                    &chroma_codings[chroma_index].1,
+                )?;
                 let cost = self.trial_bits(x, y, size, |coder| {
                     coder.write_intra(&coded, layout, (x, y), modes, pair)
                 })? * self.lambda()
                     + coded.distortion as f64;
+                // The best-ranked prediction needs no residual: a split
+                // layout or a worse-ranked mode would only add syntax.
+                let settled = self.options.intra.zero_residual_exit && coded.is_zero();
                 match &best {
                     Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
                     _ => {
@@ -383,7 +438,13 @@ impl BlockCoder {
                         }
                     }
                 }
+                if settled {
+                    break 'trials;
+                }
             }
+        }
+        for (_, coding) in chroma_codings {
+            self.recycle(coding);
         }
         let (_, coded, layout, (luma, chroma)) = best.expect("at least one candidate and layout");
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
@@ -447,7 +508,8 @@ impl BlockCoder {
             result = tx_partition::write(&mut self.writer, block_log2, false, false);
         }
         let mut distortion = 0;
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+        let planes = if self.options.plan_chroma { 3 } else { 1 };
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate().take(planes) {
             if result.is_err() {
                 break;
             }
@@ -544,20 +606,47 @@ impl BlockCoder {
             .collect();
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         if let Some(direction) = ranked[0].1.direction() {
-            for delta in
-                (-intra_modes::MAX_ANGLE_DELTA..=intra_modes::MAX_ANGLE_DELTA).filter(|&d| d != 0)
-            {
-                ranked.push(luma_cost(self, Mode::Directional { direction, delta }));
+            let nominal = ranked[0].0;
+            let mut try_delta = |coder: &mut Self, delta: i8| {
+                let cost = luma_cost(coder, Mode::Directional { direction, delta });
+                ranked.push(cost);
+                cost.0
+            };
+            match self.options.intra.delta_search {
+                DeltaSearch::Off => {}
+                DeltaSearch::CoarseToFine => {
+                    // Delta costs are roughly convex: refine beside the
+                    // better of −2, 0, +2 only.
+                    let (lower, upper) = (try_delta(self, -2), try_delta(self, 2));
+                    if lower < nominal && lower <= upper {
+                        try_delta(self, -1);
+                        try_delta(self, -3);
+                    } else if upper < nominal {
+                        try_delta(self, 1);
+                        try_delta(self, 3);
+                    } else {
+                        try_delta(self, -1);
+                        try_delta(self, 1);
+                    }
+                }
+                DeltaSearch::Exhaustive => {
+                    for delta in (-intra_modes::MAX_ANGLE_DELTA..=intra_modes::MAX_ANGLE_DELTA)
+                        .filter(|&d| d != 0)
+                    {
+                        try_delta(self, delta);
+                    }
+                }
             }
             ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         let mut chroma_satd: Vec<(Mode, u32)> = Vec::new();
         ranked
             .iter()
-            .take(self.options.intra_rd_candidates.max(1))
+            .take(self.options.intra.rd_candidates.max(1))
             .map(|&(_, luma)| {
                 let chroma = intra_modes::chroma_modes(luma)
                     .into_iter()
+                    .take(self.options.intra.chroma_candidates)
                     .map(|mode| {
                         let satd = if let Some(&(_, satd)) =
                             chroma_satd.iter().find(|(m, _)| *m == mode)
@@ -624,63 +713,108 @@ impl BlockCoder {
         self.quantizer.dsp.satd(block, &source, &predicted)
     }
 
-    /// Predict, quantize and reconstruct every transform of an intra block in
-    /// coding order, writing each into `recon` before the next is predicted.
+    /// Predict, quantize and reconstruct every luma transform of an intra
+    /// block in coding order, writing each into `recon` before the next is
+    /// predicted. The chroma planes are copied from `chroma`, the block's
+    /// chroma coding with its chroma mode ([`Self::code_intra_chroma`]):
+    /// chroma takes one transform layout under every luma layout and is
+    /// predicted from chroma neighbours only, so it is coded once per mode.
     fn code_intra(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
-        (luma, chroma): (Mode, Mode),
-        source: &Picture,
-        recon: &mut Picture,
+        luma: Mode,
+        (source, recon): (&Picture, &mut Picture),
+        chroma: &Coded,
     ) -> Result<()> {
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
-            let mode = if plane == 0 { luma } else { chroma };
-            let tx = layout.tx(plane);
-            let side = 1 << layout.plane_log2(plane);
-            let origin = plane_origin(plane, (x, y));
-            let len = tx.coded_len();
-            let area = tx.width() * tx.width();
-            for (i, position) in layout.positions(plane, (x, y)).enumerate() {
-                let predicted = &mut self.tx_prediction[..area];
-                let target = IntraTarget {
-                    plane,
-                    block: (x, y),
-                    block_size: 1 << layout.block_log2,
-                    tx: position,
-                    side: tx.width(),
-                };
-                intra_edges::predict(
-                    recon.plane(index),
-                    &self.state,
-                    target,
-                    mode,
-                    &mut self.edges,
-                    predicted,
-                );
-                let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
-                let reconstructed = &mut self.tx_reconstruction[..area];
-                self.quantizer.code(
-                    (source, index, position),
-                    tx,
-                    predicted,
-                    levels,
-                    reconstructed,
-                )?;
-                store(recon, index, position, tx.width(), reconstructed);
-                copy_into_block(
-                    &mut coded.pixels[plane],
-                    side,
-                    (position.0 - origin.0, position.1 - origin.1),
-                    tx.width(),
-                    reconstructed,
-                );
-            }
+        let luma = self.code_intra_plane(coded, layout, LUMA, luma, (x, y), (source, recon))?;
+        for plane in CHROMA {
+            coded.levels[plane].clone_from(&chroma.levels[plane]);
+            coded.pixels[plane].clone_from(&chroma.pixels[plane]);
         }
-        coded.distortion =
-            block_distortion(&self.quantizer.dsp, source, (x, y), layout, &coded.pixels);
+        coded.distortion = luma + chroma.distortion;
         Ok(())
+    }
+
+    /// The chroma planes of an intra block coded with `mode` and `layout`'s
+    /// chroma transforms, and their distortion.
+    fn code_intra_chroma(
+        &mut self,
+        layout: Layout,
+        (x, y): (usize, usize),
+        mode: Mode,
+        (source, recon): (&Picture, &mut Picture),
+    ) -> Result<Coded> {
+        let mut chroma = self.take_coded(layout);
+        for plane in CHROMA {
+            chroma.distortion +=
+                self.code_intra_plane(&mut chroma, layout, plane, mode, (x, y), (source, recon))?;
+        }
+        Ok(chroma)
+    }
+
+    /// Predict, quantize and reconstruct every transform of one plane of an
+    /// intra block into `coded` and `recon`, returning that plane's squared
+    /// error.
+    fn code_intra_plane(
+        &mut self,
+        coded: &mut Coded,
+        layout: Layout,
+        plane: usize,
+        mode: Mode,
+        (x, y): (usize, usize),
+        (source, recon): (&Picture, &mut Picture),
+    ) -> Result<u64> {
+        let index = PlaneIndex::ALL[plane];
+        let tx = layout.tx(plane);
+        let side = 1 << layout.plane_log2(plane);
+        let origin = plane_origin(plane, (x, y));
+        let len = tx.coded_len();
+        let area = tx.width() * tx.width();
+        for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+            let predicted = &mut self.tx_prediction[..area];
+            let target = IntraTarget {
+                plane,
+                block: (x, y),
+                block_size: 1 << layout.block_log2,
+                tx: position,
+                side: tx.width(),
+            };
+            intra_edges::predict(
+                recon.plane(index),
+                &self.state,
+                target,
+                mode,
+                &mut self.edges,
+                predicted,
+            );
+            let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
+            let reconstructed = &mut self.tx_reconstruction[..area];
+            self.quantizer.code(
+                (source, index, position),
+                tx,
+                predicted,
+                levels,
+                reconstructed,
+            )?;
+            store(recon, index, position, tx.width(), reconstructed);
+            copy_into_block(
+                &mut coded.pixels[plane],
+                side,
+                (position.0 - origin.0, position.1 - origin.1),
+                tx.width(),
+                reconstructed,
+            );
+        }
+        Ok(sse(
+            &self.quantizer.dsp,
+            source,
+            index,
+            origin,
+            side,
+            &coded.pixels[plane],
+        ))
     }
 
     /// Write an intra block's syntax and coefficients and update the contexts.
@@ -1328,30 +1462,6 @@ fn sse(
         .expect("blocks lie inside the picture");
     let samples = PlaneView::new(samples, side, side, side).expect("square raster");
     u64::from(dsp.variance(size, &source, &samples).sse)
-}
-
-/// Squared error of a coded block's reconstruction over all planes.
-fn block_distortion(
-    dsp: &Dsp,
-    source: &Picture,
-    (x, y): (usize, usize),
-    layout: Layout,
-    pixels: &[Vec<u8>; 3],
-) -> u64 {
-    PlaneIndex::ALL
-        .into_iter()
-        .enumerate()
-        .map(|(plane, index)| {
-            sse(
-                dsp,
-                source,
-                index,
-                plane_origin(plane, (x, y)),
-                1 << layout.plane_log2(plane),
-                &pixels[plane],
-            )
-        })
-        .sum()
 }
 
 /// Squared error of the prediction alone (the skipped block) over all planes.

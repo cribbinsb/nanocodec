@@ -257,6 +257,19 @@ avmdec, dav2d and our decoder.
     lookups: 1936M → 1567M instructions (−19%), streams byte-identical
     (24 configurations + the 720p key). The first implementation stays in
     the nc-dsp tests as the oracle.
+  - exact: each chroma mode's coding is shared by every luma candidate and
+    layout (chroma takes one layout and is predicted from chroma
+    neighbours only): 1564M → 1492M (−4.6%), byte-identical.
+  - registered speed params (defaults keep today's search; 720p key q180
+    instructions vs PSNR-YUV BD on crowd_mot17_09 all-intra 3 f):
+    `av2.intra_zero_exit=1` −2.0% / −0.19%; `av2.intra_chroma_candidates=7`
+    −3.0% / +0.09%; `av2.key_plan_chroma=0` −7.0% / +0.10%;
+    `av2.intra_layouts_per_candidate=0` −9.6% / +0.54%;
+    `av2.intra_delta_search=1` −0.8% / +0.12%; `planner.intra_min_log2=4`
+    −5.4% / +0.26%; `av2.intra_rd_candidates=1` −16% CPU / +2.85%.
+    J_real proxy-4 of {zero exit, chroma 7, plan luma-only} (dCPU −0.5%, the
+    150-frame ladder has one key frame): +0.2%, AMBIGUOUS. Key-frame-only
+    savings barely register in J_real's whole-sequence dCPU.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);
