@@ -380,6 +380,40 @@ impl Dsp {
         out
     }
 
+    /// The 4x4 SADs of a 4:2:0 macroblock: [`Dsp::sad_quads_16x16`] of the
+    /// luma views and [`Dsp::sad_quads_8x8`] of each chroma pair, behind one
+    /// call (separately, the three calls' overhead was about a third of
+    /// their cost per H.264 macroblock).
+    ///
+    /// # Panics
+    ///
+    /// If a luma view is smaller than 16x16 or a chroma view than 8x8.
+    #[must_use]
+    pub fn sad_quads_macroblock(
+        &self,
+        luma: (&PlaneView<'_>, &PlaneView<'_>),
+        chroma: [(&PlaneView<'_>, &PlaneView<'_>); 2],
+    ) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+        let luma_sads = self.sad_quads_16x16(luma.0, luma.1);
+        let mut chroma_sads = [[[0u32; 4]; 1]; 2];
+        for ((src, rf), out) in chroma.iter().zip(&mut chroma_sads) {
+            check_covers_row(1, src, "source");
+            check_covers_row(1, rf, "reference");
+            // SAFETY: both views cover the 8x8 block (checked above); the
+            // table matches a supported ISA.
+            unsafe {
+                (self.pixel.sad_quads_8x8_row)(
+                    src.data(),
+                    src.stride(),
+                    rf.data(),
+                    rf.stride(),
+                    out,
+                );
+            }
+        }
+        (luma_sads, chroma_sads.map(|c| c[0]))
+    }
+
     /// The four 4x4 SADs of an 8x8 block, `[top-left, top-right,
     /// bottom-left, bottom-right]`.
     ///

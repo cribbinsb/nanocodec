@@ -239,14 +239,27 @@ pub fn residual_skip_views(
     pred_chroma: &[PlaneView<'_>; 2],
     [luma_limit, ac_limit, dc_limit]: [u32; 3],
 ) -> ResidualSkip {
-    // Luma: every 4x4 SAD of the macroblock in one kernel call; a quadrant
-    // is selected when its four 4x4 SADs are within the configured bound.
-    let src = source
+    let src_luma = source
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
         .expect("block inside the picture");
+    let src_chroma = [PlaneIndex::U, PlaneIndex::V].map(|plane| {
+        source
+            .plane(plane)
+            .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
+            .expect("block inside the picture")
+    });
+    let (luma_sads, chroma_sads) = dsp.sad_quads_macroblock(
+        (&src_luma, pred_luma),
+        [
+            (&src_chroma[0], &pred_chroma[0]),
+            (&src_chroma[1], &pred_chroma[1]),
+        ],
+    );
+    // Luma: a quadrant is selected when its four 4x4 SADs are within the
+    // configured bound.
     let mut luma_quadrants = 0;
-    for (b8, sads) in dsp.sad_quads_16x16(&src, pred_luma).iter().enumerate() {
+    for (b8, sads) in luma_sads.iter().enumerate() {
         if sads.iter().all(|&sad| sad <= luma_limit) {
             luma_quadrants |= 1 << b8;
         }
@@ -254,13 +267,7 @@ pub fn residual_skip_views(
     let luma = luma_quadrants == ALL_QUADRANTS;
     // Chroma: each 4x4 SAD within the AC bound and the 8x8 SAD within the
     // DC bound.
-    let chroma = [0, 1].map(|c| {
-        let plane = [PlaneIndex::U, PlaneIndex::V][c];
-        let src = source
-            .plane(plane)
-            .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
-            .expect("block inside the picture");
-        let sads = dsp.sad_quads_8x8(&src, &pred_chroma[c]);
+    let chroma = chroma_sads.map(|sads| {
         sads.iter().all(|&sad| sad <= ac_limit) && sads.iter().sum::<u32>() <= dc_limit
     });
     ResidualSkip {
@@ -751,7 +758,22 @@ fn add_residual<const N: usize>(
 /// `plane` at `pos`. Rows are fixed-size arrays: inline moves, not a
 /// `memcpy` call per row.
 fn copy_prediction<const N: usize>(plane: &mut Plane, pos: (usize, usize), pred: &[u8]) {
-    copy_rows::<N>(plane, pos, pred, N);
+    let mut dst = plane
+        .region_mut(pos.0 as isize, pos.1 as isize, N, N)
+        .expect("block inside the picture");
+    let stride = dst.stride();
+    // One bounds check for the whole block, then fixed-size row moves (a
+    // per-row view access cost ~20 instructions per 8-sample row). Kept
+    // apart from `copy_rows`: its source stride, even when constant here,
+    // measured +0.3M instructions per crowd P frame.
+    let data = &mut dst.data_mut()[..(N - 1) * stride + N];
+    let rows = pred.as_chunks::<N>().0;
+    for (r, src) in rows[..N].iter().enumerate() {
+        let row: &mut [u8; N] = (&mut data[r * stride..r * stride + N])
+            .try_into()
+            .expect("row of N samples");
+        *row = *src;
+    }
 }
 
 /// Copy the 16x16 luma and 8x8 chroma blocks `src` (e.g. reference picture
