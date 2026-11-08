@@ -1,0 +1,261 @@
+"""Streamed points: frame pipes, the hashed gate, run_point and CPU slots.
+
+Real child processes stand in for encoders and decoders (small Python
+programs that write frames to the /dev/fd path they are given), so the
+pipe plumbing itself is exercised, not mocked.
+"""
+import io
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nceval import conformance, framepipe, metrics, point, slots
+from nceval.codecs import Codec
+from nceval.yuv import YuvFormat
+
+FMT = YuvFormat(4, 4)  # 24-byte frames
+WRITE_FILE = "import sys; open(sys.argv[2], \"wb\").write(open(sys.argv[1], \"rb\").read())"
+
+
+def frames(*values: int) -> bytes:
+    return b"".join(bytes([v]) * FMT.frame_size for v in values)
+
+
+class Collect:
+    def __init__(self):
+        self.frames, self.finished = [], False
+
+    def consume(self, frame):
+        self.frames.append(frame)
+
+    def finish(self):
+        self.finished = True
+
+
+class Failing(Collect):
+    def consume(self, frame):
+        raise BrokenPipeError("consumer died")
+
+
+def test_pump_hands_whole_frames_to_every_sink():
+    a, b = Collect(), Collect()
+    assert framepipe.pump_frames(io.BytesIO(frames(1, 2, 3)), FMT, [a, b]) == 3
+    assert a.frames == b.frames == [frames(1), frames(2), frames(3)]
+    assert a.finished and b.finished
+
+
+def test_pump_rejects_partial_frame():
+    with pytest.raises(framepipe.FrameStreamError, match="partial frame"):
+        framepipe.pump_frames(io.BytesIO(frames(1) + b"xx"), FMT, [Collect()])
+
+
+def test_failing_sink_is_detached_but_stream_is_drained():
+    source, healthy = io.BytesIO(frames(1, 2, 3)), Collect()
+    with pytest.raises(BrokenPipeError):
+        framepipe.pump_frames(source, FMT, [Failing(), healthy])
+    assert len(healthy.frames) == 3 and source.read() == b""
+
+
+def test_psnr_sink_matches_direct_computation_and_reads_only_a_prefix(tmp_path):
+    rng = np.random.default_rng(1)
+    reference = rng.integers(0, 256, 5 * FMT.frame_size, dtype=np.uint8)
+    distorted = reference[:3 * FMT.frame_size].copy()
+    distorted[::7] ^= 3
+    clip = tmp_path / "clip.yuv"
+    clip.write_bytes(reference.tobytes())  # longer than the stream: no trimmed copy
+    sink = framepipe.PsnrSink(clip, FMT)
+    framepipe.pump_frames(io.BytesIO(distorted.tobytes()), FMT, [sink])
+    diff = reference[:distorted.size].astype(np.int16) - distorted
+    luma = diff.reshape(3, -1)[:, :FMT.luma_size].astype(np.int64)
+    expected = 10 * np.log10(255.0 ** 2 / ((luma ** 2).sum(axis=1) / FMT.luma_size))
+    np.testing.assert_array_equal(sink.per_plane_psnr()[:, 0], np.minimum(100, expected))
+
+
+def test_pipe_output_reads_what_a_child_writes_to_its_path(tmp_path):
+    source = tmp_path / "frames"
+    source.write_bytes(frames(4, 5))
+    sink = framepipe.Md5Sink()
+    output = framepipe.PipeOutput(FMT, [sink])
+    child = subprocess.Popen([sys.executable, "-c", WRITE_FILE, str(source), output.path],
+                             pass_fds=output.pass_fds)
+    output.start()
+    child.wait()
+    output.join(10)
+    assert output.frames == 2 and len(sink.digests) == 2
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_pipe_output_ends_cleanly_if_the_child_never_opens_it():
+    output = framepipe.PipeOutput(FMT, [Collect()])
+    child = subprocess.Popen([sys.executable, "-c", "pass"], pass_fds=output.pass_fds)
+    output.start()
+    child.wait()
+    output.join(10)
+    assert output.frames == 0
+
+
+class FakeDecoder(conformance._Decoder):
+    """A 'decoder' that copies a prepared file of frames to its output path."""
+
+    def __init__(self, name, data: Path):
+        super().__init__(name)
+        object.__setattr__(self, "data", data)
+
+    def command(self, bitstream, out_yuv, codec, paths):
+        return [sys.executable, "-c", WRITE_FILE, str(self.data), str(out_yuv)]
+
+
+def fake_decoders(tmp_path, first: bytes, second: bytes):
+    paths = []
+    for name, data in (("dec-a", first), ("dec-b", second)):
+        path = tmp_path / name
+        path.write_bytes(data)
+        paths.append(FakeDecoder(name, path))
+    return patch.dict(conformance.DECODERS, {Codec.H264: tuple(paths)})
+
+
+def md5s(data: bytes):
+    sink = framepipe.Md5Sink()
+    framepipe.pump_frames(io.BytesIO(data), FMT, [sink])
+    return sink.digests
+
+
+@pytest.fixture(autouse=True)
+def private_slots(tmp_path, monkeypatch):
+    monkeypatch.setenv("NC_SLOT_DIR", str(tmp_path / "slots"))
+    monkeypatch.setenv("NC_CPU_SLOTS", "8")
+
+
+def gate(tmp_path, first, second, **kwargs):
+    with fake_decoders(tmp_path, first, second):
+        return conformance.gate_stream(tmp_path / "s.264", Codec.H264, FMT, 2, None, **kwargs)
+
+
+def test_gate_passes_identical_decodes_matching_the_reconstruction(tmp_path):
+    extra = Collect()
+    result = gate(tmp_path, frames(1, 2), frames(1, 2), expected_md5s=md5s(frames(1, 2)),
+                  extra_sinks=[extra])
+    assert result.passed and result.frame_md5s == md5s(frames(1, 2))
+    assert extra.frames == [frames(1), frames(2)]  # metric sinks see the first decode
+    assert result.decoded_yuv is None
+
+
+@pytest.mark.parametrize("second, expected, reason", [
+    (frames(1, 3), None, "dec-a and dec-b differ at frame 1"),
+    (frames(1), None, "dec-b: decoded 1 frames, expected 2"),
+    (frames(1) + b"x", None, "dec-b: stream ends with a partial frame"),
+    (frames(1, 2), frames(1, 9), "encoder reconstruction differs from decoders at frame 1"),
+])
+def test_gate_failures_name_the_cause(tmp_path, second, expected, reason):
+    result = gate(tmp_path, frames(1, 2), second,
+                  expected_md5s=md5s(expected) if expected else None)
+    assert not result.passed and reason in result.reason
+
+
+def test_gate_includes_our_own_decoder(tmp_path):
+    own = tmp_path / "own-decoder"
+    own.write_text(f"#!{sys.executable}\nimport sys\n"
+                   f"open(sys.argv[sys.argv.index('--output') + 1], 'wb').write(bytes([7]) * 48)\n")
+    own.chmod(0o755)
+    result = gate(tmp_path, frames(1, 2), frames(1, 2), own_decoder=own)
+    assert not result.passed and "dec-a and nanocodec differ at frame 0" in result.reason
+
+
+def test_run_point_scores_the_reconstruction_and_writes_only_the_bitstream(tmp_path):
+    reference = tmp_path / "clip.yuv"
+    reference.write_bytes(frames(1, 2, 9))
+    recon_data = tmp_path / "recon-data"
+    recon_data.write_bytes(frames(1, 3))
+    work = tmp_path / "work"
+    work.mkdir()
+    stream = work / "s.264"
+    encoder = (f"import sys; open(sys.argv[1],'wb').write(b'bits'); "
+               f"open(sys.argv[2],'wb').write(open({str(recon_data)!r},'rb').read())")
+    command = lambda recon: [sys.executable, "-c", encoder, str(stream), recon]
+    spec = metrics.StreamSpec(reference, FMT, 2, 30, None)
+    with fake_decoders(tmp_path, frames(1, 3), frames(1, 3)):
+        result = point.run_point(command, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
+    assert result.gate.passed
+    assert result.measurement.summary["psnr_y"] == pytest.approx((100 + 10 * np.log10(255 ** 2)) / 2)
+    assert list(work.iterdir()) == [stream]
+    with fake_decoders(tmp_path, frames(1, 3), frames(1, 4)):
+        failed = point.run_point(command, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
+    assert not failed.gate.passed and failed.measurement is None
+
+
+def test_slots_bound_concurrency_and_are_all_or_nothing(monkeypatch):
+    monkeypatch.setenv("NC_CPU_SLOTS", "2")
+    monkeypatch.setattr(slots, "POLL_SECONDS", (0.001, 0.002))
+    with slots.cpu_slots(1):
+        assert slots.slots_in_use() == 1
+        acquired = threading.Event()
+
+        def want_two():
+            with slots.cpu_slots(2):
+                acquired.set()
+        waiter = threading.Thread(target=want_two)
+        waiter.start()
+        time.sleep(0.1)
+        assert not acquired.is_set() and slots.slots_in_use() == 1  # no partial hold
+    waiter.join(5)
+    assert acquired.is_set() and slots.slots_in_use() == 0
+
+
+def test_slot_requests_larger_than_the_pool_are_capped(monkeypatch):
+    monkeypatch.setenv("NC_CPU_SLOTS", "2")
+    with slots.cpu_slots(5):
+        assert slots.slots_in_use() == 2
+
+
+def test_slots_wait_for_memory(monkeypatch):
+    monkeypatch.setattr(slots, "POLL_SECONDS", (0.001, 0.002))
+    readings = iter([0, 0, slots.MIN_AVAILABLE_BYTES])
+    monkeypatch.setattr(slots, "available_memory", lambda: next(readings))
+    with slots.cpu_slots(1):
+        pass
+    with pytest.raises(StopIteration):
+        next(readings)
+
+
+def test_process_set_kills_leftovers():
+    processes = framepipe.ProcessSet()
+    child = processes.spawn([sys.executable, "-c", "import time; time.sleep(60)"], "sleeper")
+    processes.kill_all()
+    assert child.returncode is not None  # killed and reaped
+
+
+def test_process_set_reports_failures_with_their_stderr():
+    with framepipe.ProcessSet() as processes:
+        processes.spawn([sys.executable, "-c", "import sys; sys.exit('boom')"], "tool")
+        with pytest.raises(framepipe.ProcessFailed, match="tool failed.*boom"):
+            processes.wait_all(10)
+
+
+def test_metric_session_rejects_a_short_stream(tmp_path):
+    reference = tmp_path / "clip.yuv"
+    reference.write_bytes(frames(1, 2))
+    spec = metrics.StreamSpec(reference, FMT, 2, 30, None)
+    with metrics.MetricSession(spec, [metrics.PsnrMetric(spec)]) as session:
+        count = framepipe.pump_frames(io.BytesIO(frames(1)), FMT, session.sinks)
+        with pytest.raises(ValueError, match="streamed 1 frames, expected 2"):
+            session.result(count)
+
+
+def test_file_api_streams_through_the_same_components(tmp_path):
+    reference, distorted = tmp_path / "ref.yuv", tmp_path / "dist.yuv"
+    reference.write_bytes(frames(10, 20))
+    distorted.write_bytes(frames(10, 21))
+    result = metrics.psnr(reference, distorted, FMT)
+    assert result.per_frame[0]["psnr_y"] == 100
+    assert result.per_frame[1]["psnr_y"] == pytest.approx(10 * np.log10(255 ** 2))
+    short = tmp_path / "short.yuv"
+    short.write_bytes(frames(1))
+    with pytest.raises(ValueError, match="frame counts differ"):
+        metrics.psnr(reference, short, FMT)

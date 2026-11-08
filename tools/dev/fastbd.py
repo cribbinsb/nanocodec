@@ -1,7 +1,9 @@
 """Quick BD-rate (PSNR-YUV) of a nanocodec build vs anchor points already in
 the main results DB, from our encoder's own reconstruction, quick clips,
 10 s IP. Every encoded point passes the harness's two-decoder conformance
-gate, including a bit-exact comparison with that reconstruction.
+gate, including a bit-exact comparison with that reconstruction. Points are
+streamed (nceval.point): the reconstruction is scored while it encodes and
+no video file is written.
 
 Both PSNR-YUV and VMAF-NEG come from the same encodes (one run, two tables).
 Cost knobs (environment): FASTBD_FRAMES caps frames per clip (default: whole
@@ -17,19 +19,19 @@ usage: python3 -I fastbd.py CODEC ANCHOR BINARY [ENV=VAL | name=value ...]
   dotted name=value is passed as `--param name=value` (see `nanocodec params`).
   e.g. fastbd.py av1 svtav1-m12 targets/av1/release/nanocodec NC_FOO=1
 """
-import hashlib, json, os, sqlite3, subprocess, sys, tempfile
+import hashlib, json, os, sqlite3, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval.bdrate import bd_rate
 from nceval.codecs import Codec
-from nceval.conformance import check_stream
 from nceval.diskguard import check_disk
-from nceval.config import find_tool, load_paths
+from nceval.config import load_paths
 from nceval.clips import load_clipset
 from nceval.fingerprint import clip_fingerprint, measurement_fingerprint
 from nceval.sweep import payload_bytes
-from nceval.metrics import psnr
+from nceval.metrics import Measurement, NativeVmafMetric, PsnrMetric, StreamSpec
+from nceval.point import run_point
 from nceval.yuv import YuvFormat
 
 codec, anchor, binary = sys.argv[1:4]
@@ -53,9 +55,12 @@ if not 1 <= WORKERS <= 8:
     raise ValueError("FASTBD_WORKERS must be between 1 and 8")
 clip_specs = {c.name: c for c in load_clipset(
     PATHS.data_root / "clips/quick.json", PATHS.data_root).clips}
+# Bump when what is measured changes (grid, metric definitions, sampling);
+# plumbing changes that leave every number identical keep saved anchors valid.
+PROTOCOL_REVISION = "fastbd-2"
 identity = {"clips": {n: clip_fingerprint(clip_specs[n]) for n in names},
             "measurement": measurement_fingerprint(),
-            "protocol": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+            "protocol": PROTOCOL_REVISION}
 db = sqlite3.connect("file:/home/mark/nanocodec-data/results/results.sqlite?mode=ro", uri=True)
 saved_anchor = None
 if Path(anchor).is_file():
@@ -69,19 +74,13 @@ check_disk(PATHS.data_root / "work")
 tmp = Path(tempfile.mkdtemp(dir="/home/mark/nanocodec-data/work"))
 
 
-def vmaf_neg(reference: Path, distorted: Path, c: dict, frames: int) -> float:
+def vmaf_neg_metric(spec: StreamSpec) -> NativeVmafMetric:
     """Mean VMAF-NEG over every VMAF_SUBSAMPLE-th frame (one libvmaf thread)."""
-    models = PATHS.anchors / "share" / "vmaf" / "model"
-    out = distorted.with_suffix(".vmaf.json")
-    subprocess.run([str(find_tool("vmaf", PATHS)), "-r", str(reference), "-d", str(distorted),
-                    "-w", str(c["width"]), "-h", str(c["height"]), "-p", "420", "-b", "8",
-                    "--frame_cnt", str(frames), "--subsample", str(VMAF_SUBSAMPLE),
-                    "--model", f"path={models / 'vmaf_v0.6.1neg.json'}:name=vmaf_neg",
-                    "--threads", "1", "--json", "-o", str(out), "-q"],
-                   stdin=subprocess.DEVNULL, capture_output=True, check=True)
-    value = json.loads(out.read_text())["pooled_metrics"]["vmaf_neg"]["mean"]
-    out.unlink()
-    return value
+    model = PATHS.anchors / "share" / "vmaf" / "model" / "vmaf_v0.6.1neg.json"
+    return NativeVmafMetric(
+        spec, "vmaf_neg", ["--subsample", str(VMAF_SUBSAMPLE),
+                           "--model", f"path={model}:name=vmaf_neg", "--threads", "1"],
+        lambda report: Measurement({"vmaf_neg": report["pooled_metrics"]["vmaf_neg"]["mean"]}))
 
 
 def run(args):
@@ -89,35 +88,27 @@ def run(args):
     name, qp = args
     c = clips[name]
     frames = min(c["frames"], FRAMES) if FRAMES else c["frames"]
-    yuv = "/home/mark/nanocodec-data/" + c["yuv"]
-    out, rec = tmp / f"{name}_{qp}{SUFFIX[codec]}", tmp / f"{name}_{qp}.yuv"
+    out = tmp / f"{name}_{qp}{SUFFIX[codec]}"
     ip = round(c["fps"] * 10)
-    subprocess.run([binary, "encode", "--codec", codec, "--input", yuv, "--width", str(c["width"]),
-                    "--height", str(c["height"]), "--fps", str(c["fps"]), "--qp", str(qp),
-                    "--frames", str(frames), "--intra-period", str(ip), "--output", str(out),
-                    "--recon", str(rec), *param_args], check=True, env=env, capture_output=True)
-    kbps = payload_bytes(out, Codec(codec), frames) * 8 / 1000 / (frames / c["fps"])
-    fmt = YuvFormat(c["width"], c["height"])
-    gate_dir = tmp / f"{name}_{qp}.decode"
-    gate = check_stream(out, Codec(codec), fmt, frames, gate_dir, PATHS, rec)
-    if not gate.passed:
-        raise RuntimeError(f"{name} qp={qp}: conformance failed: {gate.reason}; artifacts: {tmp}")
-    gate.decoded_yuv.unlink()
-    gate_dir.rmdir()
+    yuv = "/home/mark/nanocodec-data/" + c["yuv"]
+    command = lambda recon: [
+        binary, "encode", "--codec", codec, "--input", yuv, "--width", str(c["width"]),
+        "--height", str(c["height"]), "--fps", str(c["fps"]), "--qp", str(qp),
+        "--frames", str(frames), "--intra-period", str(ip), "--output", str(out),
+        "--recon", recon, *param_args]
+    spec = StreamSpec(Path(yuv), YuvFormat(c["width"], c["height"]), frames, c["fps"], PATHS)
+    try:
+        point = run_point(command, out, Codec(codec), spec, PATHS,
+                          [PsnrMetric(spec), vmaf_neg_metric(spec)], env=env)
+        if not point.gate.passed:
+            raise RuntimeError(f"{name} qp={qp}: conformance failed: {point.gate.reason}")
+        kbps = payload_bytes(out, Codec(codec), frames) * 8 / 1000 / (frames / c["fps"])
+    finally:
+        out.unlink(missing_ok=True)
     if not clip_specs[name].allows_kbps(kbps):
-        out.unlink(); rec.unlink()
         return None  # Rate probes are gated, but never scored above the source cap.
-    reference = Path(yuv)
-    if frames != c["frames"]:  # metric tools need a reference of the same length
-        reference = tmp / f"{name}_{qp}.ref.yuv"
-        with open(yuv, "rb") as src, open(reference, "wb") as dst:
-            dst.write(src.read(frames * fmt.frame_size))
-    q_psnr = psnr(reference, rec, fmt).summary["psnr_yuv"]
-    q_vmaf = vmaf_neg(reference, rec, c, frames)
-    out.unlink(); rec.unlink()
-    if reference != Path(yuv):
-        reference.unlink()
-    return name, kbps, {"psnr_yuv": q_psnr, "vmaf_neg": q_vmaf}
+    summary = point.measurement.summary
+    return name, kbps, {"psnr_yuv": summary["psnr_yuv"], "vmaf_neg": summary["vmaf_neg"]}
 
 
 with ThreadPoolExecutor(WORKERS) as ex:

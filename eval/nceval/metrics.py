@@ -7,10 +7,19 @@ Native-geometry float_ms_ssim is an explicit shortlist-only secondary metric;
 it is not run by default during V1 sweeps.
 Legacy profiles retain the old v0.6.1/v0.6.1neg calls without relabelling them.
 
-PSNR is computed here directly from the YUV files, so its definition is
+PSNR is computed here directly from the frames, so its definition is
 exact and under our control: per-frame PSNR per plane (MSE 0 is capped at
 PSNR_CAP_DB), averaged over frames (JVET convention), then combined 6:1:1.
 XPSNR comes from ffmpeg's xpsnr filter, VMAF/VMAF-NEG from libvmaf.
+
+Every metric is a streaming component (`MetricSession`): the distorted
+frames arrive one at a time over a pipe (an encoder's reconstruction or a
+decoder's output) and are fanned out to PSNR in Python and to ffmpeg/libvmaf
+processes through pipes. The reference is read straight from the clip, only
+its first `frames` frames, so no trimmed copy, decoded YUV or 1080p 10-bit
+VMAF display copy is ever written (those cost ~2-3 GB of disk traffic per
+720p point). The file-based functions below stream their files through the
+same components, so both routes give identical numbers.
 
 Besides the sequence values, per-frame PSNR and VMAF are returned so the
 results database can explain *where* an encoder loses (ENCODER_PLAN §4.5a).
@@ -20,18 +29,18 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-
-import numpy as np
+from typing import Protocol
 
 from .config import Paths, find_tool
-from .diskguard import check_disk
-from .yuv import YuvFormat, open_frames
-from .metric_scratch import metric_directory
+from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessSet, ProcessSink, PsnrSink,
+                        pump_frames)
+from .yuv import YuvFormat, frame_count
 
 # Bump when a metric's definition or invocation changes: results measured
 # with an older revision become stale (see nceval.fingerprint).
@@ -80,9 +89,11 @@ def vmaf_v1_geometry(fmt: YuvFormat) -> tuple[int, int]:
     return ((even(fmt.width * 1080, fmt.height), 1080) if fmt.width >= fmt.height else
             (1080, even(fmt.height * 1080, fmt.width)))
 
-PSNR_CAP_DB = 100.0
 VMAF_THREADS = 2  # sweeps run ~14 points in parallel
-PSNR_FRAMES_PER_BLOCK = 32
+# Two single-threaded upscalers plus a 2-thread libvmaf, paced by the stream:
+# measured ~2 busy cores per streamed 720p point.
+VMAF_V1_SLOT_WEIGHT = 2
+METRIC_TIMEOUT_SECONDS = 1800
 
 _XPSNR_LINE = re.compile(r"XPSNR\s+y:\s*([\d.inf]+)\s+u:\s*([\d.inf]+)\s+v:\s*([\d.inf]+)")
 
@@ -98,174 +109,358 @@ def weighted_yuv(y: float, u: float, v: float) -> float:
     return (6.0 * y + u + v) / 8.0
 
 
-def psnr(reference: Path, distorted: Path, fmt: YuvFormat) -> Measurement:
-    ref, dist = open_frames(reference, fmt), open_frames(distorted, fmt)
-    if len(ref) != len(dist):
-        raise ValueError(f"frame counts differ: {len(ref)} vs {len(dist)}")
-    # Vectorised over blocks of frames (whole planes at once); the block size
-    # bounds memory when many sweep workers run in parallel.
-    mse = np.zeros((len(ref), 3))
-    planes = ((0, fmt.luma_size), (fmt.luma_size, fmt.luma_size + fmt.chroma_size),
-              (fmt.luma_size + fmt.chroma_size, fmt.frame_size))
-    for start in range(0, len(ref), PSNR_FRAMES_PER_BLOCK):
-        stop = min(start + PSNR_FRAMES_PER_BLOCK, len(ref))
-        diff = ref[start:stop].astype(np.int16)
-        diff -= dist[start:stop]
-        for p, (lo, hi) in enumerate(planes):
-            plane = diff[:, lo:hi]
-            # einsum sums squares per frame without a big temporary array.
-            mse[start:stop, p] = np.einsum("ij,ij->i", plane, plane, dtype=np.int64) / (hi - lo)
-    with np.errstate(divide="ignore"):
-        per_plane = np.minimum(PSNR_CAP_DB, 10.0 * np.log10(255.0 ** 2 / mse))
-    y, u, v = per_plane.mean(axis=0)
-    summary = {"psnr_y": float(y), "psnr_u": float(u), "psnr_v": float(v),
-               "psnr_yuv": weighted_yuv(y, u, v)}
-    per_frame = [{"psnr_y": float(r[0]), "psnr_u": float(r[1]), "psnr_v": float(r[2])}
-                 for r in per_plane]
+@dataclass(frozen=True)
+class StreamSpec:
+    """What every metric of one point needs: the reference clip prefix."""
+    reference: Path  # the clip itself; only its first `frames` frames are read
+    fmt: YuvFormat
+    frames: int
+    fps: float
+    paths: Paths | None  # None only for PSNR, which runs no tool
+
+
+class MetricComponent(Protocol):
+    """One metric: sinks for the distorted frames, then its Measurement.
+
+    `cpu_threads` is its CPU-slot weight (nceval.slots) while streaming.
+    """
+
+    cpu_threads: int
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]: ...
+
+    def measurement(self, processes: ProcessSet) -> Measurement: ...
+
+
+class PsnrMetric:
+    """PSNR per plane per frame, computed in Python from the streamed frames."""
+
+    cpu_threads = 0  # runs on the stream's reader thread
+
+    def __init__(self, spec: StreamSpec):
+        self._spec = spec
+        self._sink: PsnrSink | None = None
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
+        self._sink = PsnrSink(self._spec.reference, self._spec.fmt)
+        return [self._sink]
+
+    def measurement(self, processes: ProcessSet) -> Measurement:
+        per_plane = self._sink.per_plane_psnr()
+        y, u, v = per_plane.mean(axis=0)
+        summary = {"psnr_y": float(y), "psnr_u": float(u), "psnr_v": float(v),
+                   "psnr_yuv": weighted_yuv(y, u, v)}
+        per_frame = [{"psnr_y": float(r[0]), "psnr_u": float(r[1]), "psnr_v": float(r[2])}
+                     for r in per_plane]
+        return Measurement(summary, per_frame)
+
+
+class XpsnrMetric:
+    """ffmpeg's xpsnr filter; the distorted frames arrive on its stdin."""
+
+    cpu_threads = 1
+
+    def __init__(self, spec: StreamSpec):
+        self._spec = spec
+        self._process: subprocess.Popen | None = None
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
+        spec = self._spec
+        raw = ["-f", "rawvideo", "-s", f"{spec.fmt.width}x{spec.fmt.height}",
+               "-pix_fmt", "yuv420p", "-r", f"{spec.fps:g}"]
+        # xpsnr treats its FIRST input as the original: the visual activity
+        # weights come from it (vf_xpsnr.c, do_xpsnr). trim keeps exactly the
+        # encoded prefix of the clip, so no trimmed copy is needed.
+        graph = f"[0:v]trim=end_frame={spec.frames}[ref];[ref][1:v]xpsnr"
+        cmd = [str(find_tool("ffmpeg", spec.paths)), "-hide_banner", "-nostdin",
+               *raw, "-i", str(spec.reference), *raw, "-i", "pipe:0",
+               "-lavfi", graph, "-f", "null", "-"]
+        self._process = processes.spawn(cmd, "xpsnr", stdin=subprocess.PIPE)
+        return [ProcessSink(self._process)]
+
+    def measurement(self, processes: ProcessSet) -> Measurement:
+        match = _XPSNR_LINE.search(processes.stderr_text(self._process))
+        if not match:
+            raise RuntimeError("could not parse ffmpeg xpsnr output")
+        y, u, v = (min(PSNR_CAP_DB, float(x)) for x in match.groups())
+        return Measurement({"xpsnr_y": y, "xpsnr_yuv": weighted_yuv(y, u, v)})
+
+
+class VmafV1Metric:
+    """VMAF v1.0.16_3d0h on the 10-bit display upscale, entirely through pipes.
+
+    Two ffmpeg upscalers (reference prefix from the clip; distorted frames
+    from our stdin) feed libvmaf through anonymous pipes named /dev/fd/N.
+    The upscale command is exactly `vmaf_v1_display_copy`'s.
+    """
+
+    cpu_threads = VMAF_V1_SLOT_WEIGHT
+
+    def __init__(self, spec: StreamSpec, subsample: int = 1):
+        if subsample < 1:
+            raise ValueError("VMAF subsample must be positive")
+        model = spec.paths.anchors / VMAF_V1_MODEL
+        if not model.is_file():
+            raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
+        self._spec, self._subsample = spec, subsample
+        self._json: Path | None = None
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
+        spec = self._spec
+        self._json = scratch / "vmaf_v1.json"
+        ref_read, ref_write = os.pipe()
+        dist_read, dist_write = os.pipe()
+        try:
+            processes.spawn(_display_upscale_command(str(spec.reference), spec.fmt, spec.paths,
+                                                     "pipe:1", frames=spec.frames),
+                            "vmaf_v1 reference upscale", stdout=ref_write)
+            upscaler = processes.spawn(_display_upscale_command("pipe:0", spec.fmt, spec.paths,
+                                                                "pipe:1"),
+                                       "vmaf_v1 distorted upscale", stdin=subprocess.PIPE,
+                                       stdout=dist_write)
+            processes.spawn(_vmaf_v1_command(f"/dev/fd/{ref_read}", f"/dev/fd/{dist_read}",
+                                             spec.fmt, spec.paths, self._subsample, self._json),
+                            "vmaf_v1", pass_fds=(ref_read, dist_read))
+        finally:
+            for fd in (ref_read, ref_write, dist_read, dist_write):
+                os.close(fd)  # the children hold their own copies
+        return [ProcessSink(upscaler)]
+
+    def measurement(self, processes: ProcessSet) -> Measurement:
+        return _parse_vmaf_v1(self._json)
+
+
+class NativeVmafMetric:
+    """libvmaf at the clip's own 8-bit geometry; distorted frames on stdin.
+
+    The reference is the clip itself, limited by --frame_cnt to the encoded
+    prefix. `arguments` select models/features; `parse` reads the JSON.
+    """
+
+    cpu_threads = VMAF_THREADS
+
+    def __init__(self, spec: StreamSpec, label: str, arguments: list[str], parse):
+        self._spec, self._label, self._arguments, self._parse = spec, label, arguments, parse
+        self._json: Path | None = None
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
+        spec = self._spec
+        self._json = scratch / f"{self._label}.json"
+        cmd = [str(find_tool("vmaf", spec.paths)), "-r", str(spec.reference), "-d", "/dev/stdin",
+               "-w", str(spec.fmt.width), "-h", str(spec.fmt.height), "-p", "420", "-b", "8",
+               "--frame_cnt", str(spec.frames), *self._arguments,
+               "--json", "-o", str(self._json), "-q"]
+        return [ProcessSink(processes.spawn(cmd, self._label, stdin=subprocess.PIPE))]
+
+    def measurement(self, processes: ProcessSet) -> Measurement:
+        return self._parse(json.loads(self._json.read_text()))
+
+
+def legacy_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
+    """VMAF v0.6.1 and v0.6.1neg (legacy profile; values are never relabelled)."""
+    models = spec.paths.anchors / "share" / "vmaf" / "model"
+    arguments = ["--model", f"path={models / 'vmaf_v0.6.1.json'}:name=vmaf",
+                 "--model", f"path={models / 'vmaf_v0.6.1neg.json'}:name=vmaf_neg",
+                 "--threads", str(VMAF_THREADS)]
+
+    def parse(report: dict) -> Measurement:
+        pooled = report["pooled_metrics"]
+        frames = sorted(report["frames"], key=lambda f: f["frameNum"])
+        return Measurement({"vmaf": pooled["vmaf"]["mean"], "vmaf_neg": pooled["vmaf_neg"]["mean"]},
+                           [{"vmaf": f["metrics"]["vmaf"], "vmaf_neg": f["metrics"]["vmaf_neg"]}
+                            for f in frames])
+    return NativeVmafMetric(spec, "vmaf_legacy", arguments, parse)
+
+
+def ms_ssim_metric(spec: StreamSpec) -> NativeVmafMetric:
+    """Native-geometry 8-bit libvmaf float MS-SSIM, raw [0,1] scores."""
+    def parse(report: dict) -> Measurement:
+        frames = sorted(report["frames"], key=lambda f: f["frameNum"])
+        return Measurement({"ms_ssim": float(report["pooled_metrics"]["float_ms_ssim"]["mean"])},
+                           [{"ms_ssim": float(f["metrics"]["float_ms_ssim"])} for f in frames])
+    return NativeVmafMetric(spec, "ms_ssim", ["--no_prediction", "--feature", "float_ms_ssim",
+                                              "--threads", str(VMAF_THREADS)], parse)
+
+
+def profile_metrics(spec: StreamSpec, profile: str = V1_PROFILE,
+                    include_ms_ssim: bool = False,
+                    include_xpsnr: bool = True) -> list[MetricComponent]:
+    """The metric set of a sweep point (see the module docstring)."""
+    if profile not in (V1_PROFILE, LEGACY_PROFILE):
+        raise ValueError(f"unknown measurement profile {profile!r}")
+    components: list[MetricComponent] = [PsnrMetric(spec)]
+    if include_xpsnr:
+        components.append(XpsnrMetric(spec))
+    components.append(legacy_vmaf_metric(spec) if profile == LEGACY_PROFILE
+                      else VmafV1Metric(spec))
+    if include_ms_ssim:
+        components.append(ms_ssim_metric(spec))
+    return components
+
+
+class MetricSession:
+    """Scores one stream of distorted frames with a set of metric components.
+
+        with MetricSession(spec, components) as session:
+            frames = pump_frames(source, spec.fmt, [*gate_sinks, *session.sinks])
+            measurement = session.result(frames)
+
+    Leaving the block kills any helper process still running (e.g. after a
+    failed gate), so an abandoned measurement never lingers.
+    """
+
+    def __init__(self, spec: StreamSpec, components: list[MetricComponent]):
+        self._spec, self._components = spec, components
+        self._processes = ProcessSet()
+        self._scratch: tempfile.TemporaryDirectory | None = None
+        self.sinks: list[FrameSink] = []
+
+    def __enter__(self) -> "MetricSession":
+        self._scratch = tempfile.TemporaryDirectory(prefix="nc-metrics-")
+        try:
+            for component in self._components:
+                self.sinks += component.start(self._processes, Path(self._scratch.name))
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._processes.kill_all()
+        for sink in self.sinks:
+            if isinstance(sink, PsnrSink):
+                sink.finish()  # closes the reference file if the stream was cut short
+        if self._scratch is not None:
+            self._scratch.cleanup()
+            self._scratch = None
+
+    @property
+    def cpu_threads(self) -> int:
+        return sum(component.cpu_threads for component in self._components)
+
+    def result(self, frames_streamed: int) -> Measurement:
+        """Wait for the helpers and combine every component's Measurement."""
+        if frames_streamed != self._spec.frames:
+            raise ValueError(f"streamed {frames_streamed} frames, expected {self._spec.frames}")
+        self._processes.wait_all(METRIC_TIMEOUT_SECONDS)
+        return combine([c.measurement(self._processes) for c in self._components])
+
+
+def combine(parts: list[Measurement]) -> Measurement:
+    """Merge summaries and per-frame rows; the first part sets the row count.
+
+    (PSNR comes first in every multi-metric set and has a row per frame; a
+    lone subsampled VMAF keeps its subsampled rows.)
+    """
+    summary: dict[str, float] = {}
+    per_frame: list[dict[str, float]] = [{} for _ in parts[0].per_frame]
+    for part in parts:
+        summary.update(part.summary)
+        if part.per_frame and len(part.per_frame) != len(per_frame):
+            raise RuntimeError("per-frame metric counts disagree")
+        for row, values in zip(per_frame, part.per_frame):
+            row.update(values)
     return Measurement(summary, per_frame)
+
+
+def score_files(reference: Path, distorted: Path, fmt: YuvFormat, fps: float, paths: Paths,
+                components) -> Measurement:
+    """Stream a distorted YUV file through `components(spec)` (equal lengths)."""
+    frames = frame_count(distorted, fmt)
+    if frames == 0 or frame_count(reference, fmt) != frames:
+        raise ValueError(f"frame counts differ or are empty: "
+                         f"{frame_count(reference, fmt)} vs {frames}")
+    spec = StreamSpec(reference, fmt, frames, fps, paths)
+    with MetricSession(spec, components(spec)) as session, distorted.open("rb") as source:
+        return session.result(pump_frames(source, fmt, session.sinks))
+
+
+def psnr(reference: Path, distorted: Path, fmt: YuvFormat) -> Measurement:
+    return score_files(reference, distorted, fmt, 0.0, None, lambda spec: [PsnrMetric(spec)])
 
 
 def xpsnr(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
           paths: Paths) -> Measurement:
-    # ffmpeg's xpsnr treats its FIRST input as the original: the visual
-    # activity weights are computed from it (vf_xpsnr.c, do_xpsnr). So the
-    # reference must come first, the decoded picture second.
-    raw = ["-f", "rawvideo", "-s", f"{fmt.width}x{fmt.height}", "-pix_fmt", "yuv420p",
-           "-r", f"{fps:g}"]
-    cmd = [str(find_tool("ffmpeg", paths)), "-hide_banner", "-nostdin",
-           *raw, "-i", str(reference), *raw, "-i", str(distorted),
-           "-lavfi", "xpsnr", "-f", "null", "-"]
-    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          check=True)
-    match = _XPSNR_LINE.search(proc.stderr)
-    if not match:
-        raise RuntimeError("could not parse ffmpeg xpsnr output")
-    y, u, v = (min(PSNR_CAP_DB, float(x)) for x in match.groups())
-    return Measurement({"xpsnr_y": y, "xpsnr_yuv": weighted_yuv(y, u, v)})
+    return score_files(reference, distorted, fmt, fps, paths, lambda spec: [XpsnrMetric(spec)])
 
 
 def vmaf(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
-    models = paths.anchors / "share" / "vmaf" / "model"
-    with tempfile.TemporaryDirectory(prefix="nc-vmaf-") as tmp:
-        out_json = Path(tmp) / "vmaf.json"
-        cmd = [str(find_tool("vmaf", paths)),
-               "-r", str(reference), "-d", str(distorted),
-               "-w", str(fmt.width), "-h", str(fmt.height), "-p", "420", "-b", "8",
-               "--model", f"path={models / 'vmaf_v0.6.1.json'}:name=vmaf",
-               "--model", f"path={models / 'vmaf_v0.6.1neg.json'}:name=vmaf_neg",
-               "--threads", str(VMAF_THREADS),
-               "--json", "-o", str(out_json), "-q"]
-        subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-        report = json.loads(out_json.read_text())
-    pooled = report["pooled_metrics"]
-    summary = {"vmaf": pooled["vmaf"]["mean"], "vmaf_neg": pooled["vmaf_neg"]["mean"]}
-    frames = sorted(report["frames"], key=lambda f: f["frameNum"])
-    per_frame = [{"vmaf": f["metrics"]["vmaf"], "vmaf_neg": f["metrics"]["vmaf_neg"]}
-                 for f in frames]
-    return Measurement(summary, per_frame)
+    return score_files(reference, distorted, fmt, 0.0, paths,
+                       lambda spec: [legacy_vmaf_metric(spec)])
 
 
 def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
             subsample: int = 1) -> Measurement:
-    """Pinned1080p3H v1 model,10-bit bicubic display preprocessing and native CAMBI hints.
+    """Pinned 1080p 3H v1 model, 10-bit bicubic display preprocessing, native CAMBI hints.
 
     Netflix's pinned resource/doc/models_v1.md specifies the encode-side
-    CAMBI options. Input YUV remains unchanged; temporary display copies are removed.
+    CAMBI options. Nothing is written: both display upscales are piped.
     """
-    if subsample < 1:
-        raise ValueError("VMAF subsample must be positive")
-    model = paths.anchors / VMAF_V1_MODEL
-    if not model.is_file():
-        raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
-    width, height = vmaf_v1_geometry(fmt)
-    paths.work.mkdir(parents=True, exist_ok=True)
-    check_disk(paths.work)
-    frame_bytes = fmt.frame_size
-    sizes = [source.stat().st_size for source in (reference, distorted)]
-    if sizes[0] != sizes[1] or sizes[0] == 0 or sizes[0] % frame_bytes:
-        raise ValueError("VMAF inputs must contain equal nonempty complete raw frames")
-    required = (sizes[0] // frame_bytes) * width * height * 3 * 2
-    with metric_directory(paths.work, required) as root:
-        converted = []
-        for name, source in [("reference", reference), ("distorted", distorted)]:
-            dest = root / (name + ".yuv")
-            vmaf_v1_display_copy(source, fmt, dest, paths)
-            converted.append(dest)
-            check_disk(paths.work)
-        return vmaf_v1_score(converted[0], converted[1], fmt, paths, root, subsample)
-
-
-def vmaf_v1_display_copy(source: Path, fmt: YuvFormat, dest: Path, paths: Paths) -> None:
-    """The v1 display-geometry 10-bit copy of `source` that libvmaf scores.
-
-    Exposed so a caller scoring many decodes of one clip can convert the
-    reference once (`vmaf_v1_score`); the result is identical to `vmaf_v1`.
-    """
-    width, height = vmaf_v1_geometry(fmt)
-    command = [str(find_tool("ffmpeg", paths)), "-hide_banner", "-nostdin", "-v", "error",
-               "-threads", "1", "-filter_threads", "1", "-f", "rawvideo",
-               "-pixel_format", "yuv420p", "-video_size", f"{fmt.width}x{fmt.height}",
-               "-i", str(source), "-vf", f"scale={width}:{height}:flags=bicubic,format=yuv420p10le",
-               "-pix_fmt", "yuv420p10le", "-threads", "1", "-f", "rawvideo", "-y", str(dest)]
-    subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-
-
-def vmaf_v1_score(reference_display: Path, distorted_display: Path, fmt: YuvFormat,
-                  paths: Paths, scratch: Path, subsample: int = 1) -> Measurement:
-    """Score two `vmaf_v1_display_copy` outputs with the pinned v1 model."""
-    model = paths.anchors / VMAF_V1_MODEL
-    width, height = vmaf_v1_geometry(fmt)
-    out = scratch / f"{distorted_display.stem}.vmaf.json"
-    command = [str(find_tool("vmaf", paths)), "-r", str(reference_display),
-               "-d", str(distorted_display),
-               "-w", str(width), "-h", str(height), "-p", "420", "-b", "10", "--model",
-               f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}:cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
-               "--threads", str(VMAF_THREADS), "--subsample", str(subsample), "--json", "-o", str(out), "-q"]
-    subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-    data = json.loads(out.read_text())
-    out.unlink()
-    frames = sorted(data["frames"], key=lambda f: f["frameNum"])
-    return Measurement({"vmaf_v1": float(data["pooled_metrics"]["vmaf_v1"]["mean"])},
-                       [{"vmaf_v1": float(f["metrics"]["vmaf_v1"])} for f in frames])
+    return score_files(reference, distorted, fmt, 0.0, paths,
+                       lambda spec: [VmafV1Metric(spec, subsample)])
 
 
 def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
-    """Native-geometry8-bit libvmaf float MS-SSIM, raw [0,1] scores."""
-    with tempfile.TemporaryDirectory(prefix="nc-ms-ssim-") as tmp:
-        out = Path(tmp) / "ms-ssim.json"
-        command = [str(find_tool("vmaf", paths)), "-r", str(reference), "-d", str(distorted),
-                   "-w", str(fmt.width), "-h", str(fmt.height), "-p", "420", "-b", "8",
-                   "--no_prediction", "--feature", "float_ms_ssim", "--threads", str(VMAF_THREADS),
-                   "--json", "-o", str(out), "-q"]
-        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-        data = json.loads(out.read_text())
-    return Measurement({"ms_ssim": float(data["pooled_metrics"]["float_ms_ssim"]["mean"])},
-                       [{"ms_ssim": float(f["metrics"]["float_ms_ssim"])}
-                        for f in sorted(data["frames"], key=lambda f: f["frameNum"])])
+    return score_files(reference, distorted, fmt, 0.0, paths, lambda spec: [ms_ssim_metric(spec)])
 
 
 def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
                 paths: Paths, profile: str = V1_PROFILE,
                 include_ms_ssim: bool = False, include_xpsnr: bool = True) -> Measurement:
-    if profile not in (V1_PROFILE, LEGACY_PROFILE):
-        raise ValueError(f"unknown measurement profile {profile!r}")
-    parts = [psnr(reference, distorted, fmt)]
-    if include_xpsnr:
-        parts.append(xpsnr(reference, distorted, fmt, fps, paths))
-    if profile == LEGACY_PROFILE:
-        parts.append(vmaf(reference, distorted, fmt, paths))
-    else:
-        parts.append(vmaf_v1(reference, distorted, fmt, paths))
-    if include_ms_ssim:
-        parts.append(ms_ssim(reference, distorted, fmt, paths))
-    summary: dict[str, float] = {}
-    for part in parts:
-        summary.update(part.summary)
-    frames = len(parts[0].per_frame)
-    per_frame = [{} for _ in range(frames)]
-    for part in parts:
-        if part.per_frame and len(part.per_frame) != frames:
-            raise RuntimeError("per-frame metric counts disagree")
-        for row, values in zip(per_frame, part.per_frame):
-            row.update(values)
-    return Measurement(summary, per_frame)
+    return score_files(reference, distorted, fmt, fps, paths,
+                       lambda spec: profile_metrics(spec, profile, include_ms_ssim,
+                                                    include_xpsnr))
+
+
+def _display_upscale_command(source: str, fmt: YuvFormat, paths: Paths, dest: str,
+                             frames: int | None = None) -> list[str]:
+    """ffmpeg bicubic upscale to the v1 display geometry, 10-bit (fixed protocol)."""
+    width, height = vmaf_v1_geometry(fmt)
+    limit = ["-frames:v", str(frames)] if frames is not None else []
+    return [str(find_tool("ffmpeg", paths)), "-hide_banner", "-nostdin", "-v", "error",
+            "-threads", "1", "-filter_threads", "1", "-f", "rawvideo",
+            "-pixel_format", "yuv420p", "-video_size", f"{fmt.width}x{fmt.height}",
+            "-i", source, *limit,
+            "-vf", f"scale={width}:{height}:flags=bicubic,format=yuv420p10le",
+            "-pix_fmt", "yuv420p10le", "-threads", "1", "-f", "rawvideo", "-y", dest]
+
+
+def _vmaf_v1_command(reference_display: str, distorted_display: str, fmt: YuvFormat,
+                     paths: Paths, subsample: int, out: Path) -> list[str]:
+    model = paths.anchors / VMAF_V1_MODEL
+    width, height = vmaf_v1_geometry(fmt)
+    return [str(find_tool("vmaf", paths)), "-r", reference_display, "-d", distorted_display,
+            "-w", str(width), "-h", str(height), "-p", "420", "-b", "10", "--model",
+            f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}:cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
+            "--threads", str(VMAF_THREADS), "--subsample", str(subsample),
+            "--json", "-o", str(out), "-q"]
+
+
+def _parse_vmaf_v1(report_path: Path) -> Measurement:
+    data = json.loads(report_path.read_text())
+    frames = sorted(data["frames"], key=lambda f: f["frameNum"])
+    return Measurement({"vmaf_v1": float(data["pooled_metrics"]["vmaf_v1"]["mean"])},
+                       [{"vmaf_v1": float(f["metrics"]["vmaf_v1"])} for f in frames])
+
+
+def vmaf_v1_display_copy(source: Path, fmt: YuvFormat, dest: Path, paths: Paths) -> None:
+    """The v1 display-geometry 10-bit copy of `source`, as a file.
+
+    Only for callers that still keep display files (nceval.cbr); the point
+    pipeline pipes the same command instead (`VmafV1Metric`).
+    """
+    subprocess.run(_display_upscale_command(str(source), fmt, paths, str(dest)),
+                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+
+
+def vmaf_v1_score(reference_display: Path, distorted_display: Path, fmt: YuvFormat,
+                  paths: Paths, scratch: Path, subsample: int = 1) -> Measurement:
+    """Score two `vmaf_v1_display_copy` outputs with the pinned v1 model."""
+    out = scratch / f"{distorted_display.stem}.vmaf.json"
+    subprocess.run(_vmaf_v1_command(str(reference_display), str(distorted_display), fmt, paths,
+                                    subsample, out),
+                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    try:
+        return _parse_vmaf_v1(out)
+    finally:
+        out.unlink()

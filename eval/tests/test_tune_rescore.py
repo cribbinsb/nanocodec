@@ -121,7 +121,7 @@ class RetainedRescore(unittest.TestCase):
                 if p.is_file()
             }
 
-            def decode(_d, _s, yuv, _c, _p):
+            def decode(_d, _s, yuv, _c, _f, _p):
                 yuv.write_bytes(raw)
                 return ""
 
@@ -129,7 +129,7 @@ class RetainedRescore(unittest.TestCase):
                 summary={"vmaf_v1": 61.5}, per_frame=[{"vmaf_v1": 61}, {"vmaf_v1": 62}]
             )
             with self.patches(clip, identity), patch.object(
-                rescore.conformance, "_run_decoder", side_effect=decode
+                rescore.conformance, "decode_to_file", side_effect=decode
             ) as dec, patch.object(
                 rescore.metrics,
                 "vmaf_v1_protocol",
@@ -190,12 +190,12 @@ class RetainedRescore(unittest.TestCase):
             work, binary, clip, identity, raw = self.fixture(root)
             paths = SimpleNamespace(work=root / "scratch")
 
-            def decode(_d, _s, yuv, _c, _p):
+            def decode(_d, _s, yuv, _c, _f, _p):
                 yuv.write_bytes(bytes([78]) * len(raw))
                 return ""
 
             with self.patches(clip, identity), patch.object(
-                rescore.conformance, "_run_decoder", side_effect=decode
+                rescore.conformance, "decode_to_file", side_effect=decode
             ), patch.object(
                 rescore.metrics, "vmaf_v1_protocol", return_value={}
             ), patch.object(

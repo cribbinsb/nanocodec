@@ -29,27 +29,30 @@ measurement, which is done separately on a pinned core (nceval.speed).
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import platform
 import shutil
 import subprocess
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 from .clips import Clip
 from .codecs import Codec
-from .conformance import check_stream
+from .conformance import gate_stream
 from .diskguard import DiskBudgetExceeded, check_disk
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
 from .framestats import probe_frames
-from .metrics import all_metrics, V1_PROFILE, structure_for_profile
+from .framepipe import Md5Sink
+from .metrics import MetricSession, StreamSpec, V1_PROFILE, profile_metrics, structure_for_profile
+from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
+from .slots import cpu_slots
 from .yuv import YuvFormat
 
 # Target bitrates at the primary operating point (720p30), log-spaced.
@@ -219,8 +222,7 @@ class Sweep:
             passed = all([self._measure_point(encoder, clip, cfg, q, frames, work, fingerprint)
                           for q in quantizers])
         finally:
-            # Rate-probe reconstructions and the trimmed reference copy are
-            # per-curve temporaries; measured points clean up after themselves.
+            # Older harness versions left YUV temporaries here; points now stream.
             for temporary in [*work.rglob("*.recon.yuv"), *work.glob("reference_*f.yuv")]:
                 temporary.unlink(missing_ok=True)
         print(f"done {encoder.name}/{cfg.structure_tag}/{clip.name}: {len(quantizers)} points"
@@ -259,39 +261,45 @@ class Sweep:
                     quantizer: int, frames: int, work: Path) -> float:
         """Rate calibration streams also require both standard decoders."""
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
-        recon = _recon_path(bitstream) if encoder.verify_recon() else None
-        try:
-            with tempfile.TemporaryDirectory(prefix="probe-decode-", dir=work) as tmp:
-                gate = check_stream(bitstream, encoder.codec,
-                                    YuvFormat(clip.width, clip.height), frames,
-                                    Path(tmp), self.paths, recon_yuv=recon)
-                if not gate.passed:
-                    raise RuntimeError(f"rate probe {encoder.name}/{clip.name}/q{quantizer}: "
-                                       f"conformance failed: {gate.reason}")
-            return kbps
-        finally:
-            if recon is not None:
-                recon.unlink(missing_ok=True)
+        gate = gate_stream(bitstream, encoder.codec, YuvFormat(clip.width, clip.height), frames,
+                           self.paths, expected_md5s=_recon_md5s(encoder, bitstream))
+        if not gate.passed:
+            raise RuntimeError(f"rate probe {encoder.name}/{clip.name}/q{quantizer}: "
+                               f"conformance failed: {gate.reason}")
+        return kbps
 
     def _encode(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig, quantizer: int,
                 frames: int, work: Path) -> tuple[Path, float]:
-        """Encode one point (cached on disk); return (bitstream, kbps)."""
+        """Encode one point (cached on disk); return (bitstream, kbps).
+
+        The encoder's reconstruction is streamed into per-frame MD5s, kept
+        beside the bitstream (`_recon_md5_path`) for the gate; no YUV is kept.
+        """
         work.mkdir(parents=True, exist_ok=True)
         # The frame count is part of the name: a shorter encode (a rate probe,
         # an earlier --max-frames run) must never be mistaken for this one.
         bitstream = work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
-        recon_missing = encoder.verify_recon() and not _recon_path(bitstream).is_file()
+        recon_missing = encoder.verify_recon() and not _recon_md5_path(bitstream).is_file()
         if not bitstream.is_file() or recon_missing:
             # Encode to a temporary name and rename on success, so an
             # interrupted run never leaves a truncated stream in the cache.
             partial = bitstream.with_name("partial-" + bitstream.name)
-            partial_recon = _recon_path(partial) if encoder.verify_recon() else None
             job = EncodeJob(clip=clip, quantizer=quantizer, structure=cfg.structure_for(clip),
-                            frames=frames, bitstream=partial, recon=partial_recon)
+                            frames=frames, bitstream=partial)
             encoder.check_job(job)
-            _run(encoder.command(job, self.paths), f"{encoder.name}/{clip.name}/q{quantizer}")
-            if partial_recon is not None:
-                partial_recon.rename(_recon_path(bitstream))
+            label = f"{encoder.name}/{clip.name}/q{quantizer}"
+            if encoder.verify_recon():
+                recon = Md5Sink()
+                with cpu_slots(1):
+                    encode_streamed(lambda path: encoder.command(replace(job, recon=Path(path)),
+                                                                 self.paths),
+                                    YuvFormat(clip.width, clip.height), [recon])
+                pending = _recon_md5_path(bitstream).with_suffix(".pending")
+                pending.write_text(json.dumps(recon.digests))
+                pending.replace(_recon_md5_path(bitstream))
+            else:
+                with cpu_slots(1):
+                    _run(encoder.command(job, self.paths), label)
             partial.rename(bitstream)
         kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
         return bitstream, kbps
@@ -303,42 +311,50 @@ class Sweep:
             return self._check_and_measure(encoder, clip, cfg, quantizer, frames, work,
                                            fingerprint, bitstream, kbps)
         finally:
-            # Whatever happened (pass, fail, crash, disk-guard abort), only the
-            # bitstream stays on disk: YUVs are large and can be regenerated.
-            _recon_path(bitstream).unlink(missing_ok=True)
-            for decoded in (work / "decoded").glob(f"{bitstream.stem}.*.yuv"):
-                decoded.unlink(missing_ok=True)
+            # Only the bitstream stays on disk; the reconstruction hashes are
+            # needed by the gate only, so a re-measure re-encodes.
+            _recon_md5_path(bitstream).unlink(missing_ok=True)
 
     def _check_and_measure(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                            quantizer: int, frames: int, work: Path, fingerprint: str,
                            bitstream: Path, kbps: float) -> bool:
         fmt = YuvFormat(clip.width, clip.height)
-        recon = _recon_path(bitstream) if encoder.verify_recon() else None
-        gate = check_stream(bitstream, encoder.codec, fmt, frames, work / "decoded", self.paths,
-                            recon_yuv=recon)
         record = EncodeRecord(
             encoder=encoder.name, structure=cfg.structure_tag, clip=clip.name,
             quantizer=quantizer, frames=frames,
             bytes=payload_bytes(bitstream, encoder.codec, frames), kbps=kbps,
-            passed=gate.passed, reason=gate.reason, platform=self.platform,
+            passed=False, reason="", platform=self.platform,
             fingerprint=fingerprint, harness_commit=self.harness_commit)
-        if not gate.passed:
-            print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
-            self.db.store(record, {})
-            return False
+        expected = _recon_md5s(encoder, bitstream)
         if not clip.allows_kbps(kbps):
             # An estimated target can overshoot. Verify the stream, but do not
             # score or report quality outside the required operating domain.
+            gate = gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
+                               expected_md5s=expected)
+            record = replace(record, passed=gate.passed, reason=gate.reason)
             self.db.store(record, {})
-            gate.decoded_yuv.unlink()
+            if not gate.passed:
+                print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
+                return False
             print(f"exclude {encoder.name}/{clip.name}/q{quantizer}: "
                   f"{kbps:.0f} kbps exceeds source cap {clip.max_test_kbps:.0f}")
             return True
-        reference = _first_frames(clip.metric_reference, fmt, frames, work)
-        measured = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths,
-                               include_xpsnr=cfg.include_xpsnr,
-                               profile=cfg.measurement_profile)
-        gate.decoded_yuv.unlink()  # large; the bitstream is kept and can be re-decoded
+        # Metrics stream from the first standard decoder while the gate runs;
+        # the gate proves that decode equals every other decode (and the
+        # reconstruction), and a failing gate discards them.
+        spec = StreamSpec(clip.metric_reference, fmt, frames, clip.fps, self.paths)
+        components = profile_metrics(spec, cfg.measurement_profile,
+                                     include_xpsnr=cfg.include_xpsnr)
+        with MetricSession(spec, components) as session:
+            gate = gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
+                               expected_md5s=expected, extra_sinks=session.sinks,
+                               extra_threads=session.cpu_threads)
+            record = replace(record, passed=gate.passed, reason=gate.reason)
+            if not gate.passed:
+                print(f"CONFORMANCE FAIL {encoder.name}/{clip.name}/q{quantizer}: {gate.reason}")
+                self.db.store(record, {})
+                return False
+            measured = session.result(frames)
         frame_info = probe_frames(bitstream, self.paths)
         if len(frame_info) != frames:
             raise RuntimeError(f"ffprobe saw {len(frame_info)} frames in {bitstream}, "
@@ -355,9 +371,16 @@ def _remove_other_versions(work: Path) -> None:
                 shutil.rmtree(sibling, ignore_errors=True)
 
 
-def _recon_path(bitstream: Path) -> Path:
-    """Where an encoder's reconstruction of `bitstream` is kept."""
-    return bitstream.with_suffix(".recon.yuv")
+def _recon_md5_path(bitstream: Path) -> Path:
+    """Where the per-frame MD5s of an encoder's reconstruction are kept."""
+    return bitstream.with_suffix(".recon-md5.json")
+
+
+def _recon_md5s(encoder: EncoderAdapter, bitstream: Path) -> list[str] | None:
+    """The reconstruction hashes the gate must match (None for anchors)."""
+    if not encoder.verify_recon():
+        return None
+    return json.loads(_recon_md5_path(bitstream).read_text())
 
 
 class SweepSummary:
@@ -429,17 +452,6 @@ def _coarse_grid(quantizer_range: tuple[int, int]) -> list[int]:
     if grid[-1] != hi:
         grid.append(hi)
     return grid
-
-
-def _first_frames(yuv: Path, fmt: YuvFormat, frames: int, work: Path) -> Path:
-    """The reference restricted to the encoded frames (a cached copy if shorter)."""
-    if yuv.stat().st_size == frames * fmt.frame_size:
-        return yuv
-    trimmed = work / f"reference_{frames}f.yuv"
-    if not trimmed.is_file():
-        with yuv.open("rb") as src, trimmed.open("wb") as dst:
-            dst.write(src.read(frames * fmt.frame_size))
-    return trimmed
 
 
 def _run(cmd: list[str], label: str) -> None:

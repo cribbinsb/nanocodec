@@ -24,7 +24,18 @@ and the handoff note for its area in `docs/handoff/`.
   - never `git add` in the shared index;
   - one logical change per commit, with the attribution lines.
 - **The main checkout** (`/home/mark/stuff/cribbinsb/nanocodec`) is a read-only mirror of HEAD, refreshed by the coordinator. Agents never edit, stage or reset it; they work in their own worktrees and land commits with `git update-ref`.
-- **Load:** one sweep or heavy job at a time per agent, at most 8 workers.
+- **Load:** one sweep or heavy job at a time per agent, at most 8 workers. Do not
+  sleep on `uptime`: every nceval subprocess group (encode + streamed metrics, a
+  point's decoders, an anchor encode) holds machine-wide CPU slots
+  (`eval/nceval/slots.py`, 24 by default in `~/nanocodec-data/run/slots`;
+  `NC_CPU_SLOTS` overrides). Submitting more points than slots just queues them.
+  Check usage with `python3 -c "from nceval.slots import slots_in_use; print(slots_in_use())"`.
+- **Points stream, nothing is written** (`eval/nceval/point.py`): the encoder's
+  `--recon` and every decoder's output go to `/dev/fd/N` pipes; frames are hashed
+  (gate) and scored (PSNR in Python, xpsnr/upscaler/libvmaf through pipes) on the
+  fly; the reference is read straight from the clip prefix. A point leaves only its
+  bitstream. Never write decoded/recon/display YUV files or per-point reference
+  copies in new runners; use `nceval.point.run_point` (or `tune.encode_point`).
 - **Processes:** stop only your own processes, by PID. Never `pkill -f <pattern>`: it kills other agents' runs (and your own shell).
 - **Timing:** only on a quiet machine. Check `uptime` and others' encoder processes first; otherwise use callgrind instruction counts.
 - **Disk:**
@@ -244,9 +255,9 @@ curves = measure_fixed_grid(
 
 Workers must be 1–8; choose concurrency within the allocated CPU/RAM budget
 (e.g. 3–4 workers under a 4-CPU/16-GiB scope), accounting for decoder and metric
-subprocesses. Set BLAS/OpenMP thread counts to 1 before Python imports and use
-`NC_VMAF_RAM_ROOT=/dev/shm/nanocodec-vmaf-v1` so all workers share guarded RAM
-leases. A failure stops submission and cancels pending work; running clips finish
+subprocesses. Set BLAS/OpenMP thread counts to 1 before Python imports. Points
+are streamed (no VMAF display files; `NC_VMAF_RAM_ROOT` is gone) and CPU use is
+bounded by the shared slots. A failure stops submission and cancels pending work; running clips finish
 cleanup before the original failure propagates. No subprocesses are forcibly
-terminated. The optional own-decoder gate checks full reconstruction length and
-bytes before scoring, in addition to both standard decoders.
+terminated. The optional own-decoder gate hashes our decoder's output into the same
+per-frame comparison as both standard decoders and the reconstruction.

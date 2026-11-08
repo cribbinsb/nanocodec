@@ -17,6 +17,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval import tune
+from nceval.conformance import GateResult
+from fake_point import FakeEncodePoint
 
 
 class FixedGridMeasurements(unittest.TestCase):
@@ -119,45 +121,23 @@ class FixedGridMeasurements(unittest.TestCase):
                 tune.measure_fixed_grid(Path("/encoder"), tune.Codec.AV1,
                     [job], {}, Path("/unused"))
 
-    def test_measure_curve_own_mismatch_cannot_reach_quality(self):
+    def test_measure_curve_gate_failure_cannot_reach_quality(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            source = root / "source.yuv"
-            source.write_bytes(bytes(24))
-            clip = tune.ClipRef("clip", source, 4, 4, 30, 1, "static", 10000)
-            def execute(command):
-                if command[1] == "decode":
-                    Path(command[-1]).write_bytes(bytes([1]) * 24)
-                else:
-                    (root / "clip_q100.yuv").write_bytes(bytes(24))
-            with patch.object(tune, "check_disk"), patch.object(tune, "run", side_effect=execute), \
-                    patch.object(tune, "verify_stream") as standard, \
-                    patch.object(tune, "psnr") as quality:
-                with self.assertRaisesRegex(RuntimeError, "own decoder reconstruction mismatch"):
+            clip = tune.ClipRef("clip", root / "source.yuv", 4, 4, 30, 1, "static", 10000)
+            failed = tune.PointResult(GateResult(False, "nanocodec and ffmpeg differ at frame 0"),
+                                      "recon", None)
+
+            def point(command, stream, *args, **kwargs):
+                stream.write_bytes(b"stream")
+                return failed
+            with patch.object(tune, "check_disk"), patch.object(tune, "load_paths"), \
+                    patch.object(tune, "run_point", side_effect=point) as run_point:
+                with self.assertRaisesRegex(RuntimeError, "conformance failed.*differ"):
                     tune.measure_curve(Path("/encoder"), tune.Codec.AV1, clip, 1, {},
                         root, [100], fixed_grid=True, own_decoder=Path("/own"))
-                standard.assert_called_once()
-                quality.assert_not_called()
-                self.assertFalse((root / "clip_q100.yuv").exists())
-
-    def test_own_decoder_rejects_corruption_and_short_output_and_cleans_scratch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            recon = root / "recon.yuv"
-            recon.write_bytes(b"abcd")
-            clip = SimpleNamespace(name="clip", fmt=SimpleNamespace(frame_size=4))
-            for decoded in [b"abce", b"abc", b"abcdx", b"abcd"]:
-                def decode(command):
-                    Path(command[-1]).write_bytes(decoded)
-                with patch.object(tune, "run", side_effect=decode):
-                    if decoded == b"abcd":
-                        tune.verify_own_decoder(Path("/own"), root / "s.ivf", tune.Codec.AV1,
-                                                clip, 1, recon, root)
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, "own decoder reconstruction"):
-                            tune.verify_own_decoder(Path("/own"), root / "s.ivf", tune.Codec.AV1,
-                                                    clip, 1, recon, root)
-                self.assertEqual(list(root.glob("own-decode-*")), [])
+            self.assertEqual(run_point.call_args.args[-1], Path("/own"))
+            self.assertEqual(list(root.iterdir()), [])
 
 
 class TuningGuards(unittest.TestCase):
@@ -436,23 +416,18 @@ class TuningGuards(unittest.TestCase):
             root = Path(tmp)
             clip = tune.ClipRef("noise", root / "noisy", 1280, 720, 30, 30,
                                 "synthetic_noise", 2000, clean_reference=root / "clean")
-            seen = []
-
-            def run(command):
-                seen.append(int(command[command.index("--qp") + 1]))
+            encode = FakeEncodePoint()
 
             def size(stream, *_):
                 q = int(stream.stem.rsplit("_q", 1)[1])
                 return rates[q] * 125  # 30 frames / 30 fps = one second.
 
-            with patch.object(tune, "check_disk"), patch.object(tune, "run", side_effect=run), \
-                 patch.object(tune, "verify_stream") as gate, \
-                 patch.object(tune, "payload_bytes", side_effect=size), \
-                 patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as metric, \
-                 patch.object(tune, "vmaf_v1", return_value=80):
+            with patch.object(tune, "check_disk"), patch.object(tune, "encode_point", side_effect=encode), \
+                 patch.object(tune, "payload_bytes", side_effect=size):
                 curve = tune.measure_curve(Path("/binary"), codec, clip, 30, {}, root, qs,
                                            extend_noise_range=extend, fixed_grid=fixed_grid)
-            return curve, clip, seen, gate.call_count, metric.call_count
+            # Every encoded point is gated; only legal ones are scored into the curve.
+            return curve, clip, encode.quantizers, len(encode.calls), len(curve.kbps)
 
     def test_fixed_grid_does_not_expand_single_point(self):
         curve, _, seen, gated, scored = self._mock_noise_measurement(
@@ -479,28 +454,20 @@ class TuningGuards(unittest.TestCase):
             clip = tune.ClipRef("clip", root / "input", 2, 2, 30, 30,
                                 "static", 2000)
 
-            def encode(command):
-                q = int(command[command.index("--qp") + 1])
-                Path(command[command.index("--output") + 1]).write_bytes(str(q).encode())
-                Path(command[command.index("--recon") + 1]).write_bytes(b"reconstruction")
+            encode = FakeEncodePoint()
 
             def payload(stream, *_):
                 return (1100 if "q180" in stream.name else 200) * 125
 
             with patch.object(tune, "check_disk"), \
                  patch.object(tune, "clip_fingerprint", return_value="input fingerprint"), \
-                 patch.object(tune, "run", side_effect=encode), \
-                 patch.object(tune, "verify_stream") as standards, \
-                 patch.object(tune, "verify_own_decoder") as own, \
-                 patch.object(tune, "payload_bytes", side_effect=payload), \
-                 patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as psnr, \
-                 patch.object(tune, "vmaf_v1", return_value=80) as vmaf:
+                 patch.object(tune, "encode_point", side_effect=encode), \
+                 patch.object(tune, "payload_bytes", side_effect=payload):
                 curve = tune.measure_curve(binary, tune.Codec.AV1, clip, 30, {}, root,
                                            [180, 220], fixed_grid=True, keep_streams=True,
                                            own_decoder=binary)
             self.assertEqual(curve.quantizers, [220])
-            self.assertEqual((standards.call_count, own.call_count), (2, 2))
-            self.assertEqual((psnr.call_count, vmaf.call_count), (1, 1))
+            self.assertEqual([c["own_decoder"] for c in encode.calls], [binary, binary])
             excluded = root / "excluded" / "clip_q180.ivf"
             self.assertEqual(excluded.read_bytes(), b"180")
             record = json.loads(excluded.with_suffix(".ivf.json").read_text())
@@ -509,6 +476,7 @@ class TuningGuards(unittest.TestCase):
             self.assertEqual(record["reason"], "source_bitrate_ceiling")
             self.assertTrue(record["own_decoder_conformance"])
             self.assertEqual(record["stream_sha256"], hashlib.sha256(b"180").hexdigest())
+            self.assertEqual(record["recon_sha256"], "recon-180")
             self.assertNotIn("psnr_yuv", record)
             self.assertNotIn("vmaf_v1", record)
             legal = json.loads((root / "retained" / "clip_q220.ivf.json").read_text())
@@ -564,17 +532,18 @@ class TuningGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clean, noisy = root / "clean.yuv", root / "noisy.yuv"
-            clean.write_bytes(bytes(24))
-            noisy.write_bytes(bytes([200]) * 24)
             clip = tune.ClipRef("noise", noisy, 4, 4, 30, 1, "synthetic_noise", 10000,
                                 clean_reference=clean)
-            with patch.object(tune, "check_disk"), patch.object(tune, "run"), \
-                 patch.object(tune, "verify_stream"), patch.object(tune, "payload_bytes", return_value=10), \
-                 patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as psnr, \
-                 patch.object(tune, "vmaf_v1", return_value=80) as vmaf:
-                tune.measure_curve(Path("/binary"), tune.Codec.AV1, clip, 1, {}, root, [1, 2, 3, 4])
-                self.assertTrue(all(call.args[0] == clean for call in psnr.call_args_list))
-                self.assertTrue(all(call.args[0] == clean for call in vmaf.call_args_list))
+            passed = tune.PointResult(GateResult(True), "recon", None)
+            with patch.object(tune, "load_paths"), \
+                 patch.object(tune, "run_point", return_value=passed) as run_point:
+                tune.encode_point(Path("/binary"), tune.Codec.AV1, clip, 1, 1, {},
+                                  root / "s.ivf", metrics=lambda spec: [spec])
+            command, _, _, spec, _, metrics, _ = run_point.call_args.args
+            self.assertEqual(spec.reference, clean)
+            self.assertEqual(metrics, [spec])
+            self.assertIn(str(noisy), command("/dev/fd/9"))
+            self.assertIn("/dev/fd/9", command("/dev/fd/9"))
 
     def test_noise_proxy_only_adds_train_noise_with_clean_references(self):
         natural = [SimpleNamespace(name=n, content_class="static") for n in tune.PROXY_CLIPS]

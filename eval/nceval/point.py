@@ -1,0 +1,100 @@
+"""One measured point, streamed end to end: encode, gate, score.
+
+    encoder --recon /dev/fd/N ──► per-frame MD5 + SHA-256 + metric sinks
+    standard decoder 1 ─────────► per-frame MD5 ┐
+    standard decoder 2 ─────────► per-frame MD5 ├─ all equal the recon MD5s?
+    our decoder (optional) ─────► per-frame MD5 ┘
+
+Metrics are computed from the encoder's reconstruction while it encodes;
+the decoders' hashes then prove the reconstruction equals every decode, so
+no decode is ever needed for metrics, and no video is written: the only
+file a point leaves is its bitstream. A point whose gate fails returns no
+measurement (CLAUDE.md "Testing": nothing downstream may use it).
+
+Used by nceval.tune, nceval.screen and tools/dev/fastbd.py; nceval.sweep
+measures anchor encoders (which have no reconstruction output) by attaching
+the same metric sinks to the first standard decoder instead.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .codecs import Codec
+from .config import Paths
+from .conformance import GateResult, gate_stream
+from .framepipe import FrameSink, Md5Sink, PipeOutput, ProcessFailed, ProcessSet, Sha256Sink
+from .metrics import Measurement, MetricComponent, MetricSession, StreamSpec
+from .slots import cpu_slots
+from .yuv import YuvFormat
+
+ENCODE_TIMEOUT_SECONDS = 3600
+
+# Builds the encoder command line given the path its reconstruction goes to.
+EncodeCommand = Callable[[str], list[str]]
+
+
+@dataclass
+class PointResult:
+    gate: GateResult
+    recon_sha256: str
+    measurement: Measurement | None  # None when not requested or the gate failed
+
+
+def encode_streamed(command: EncodeCommand, fmt: YuvFormat, sinks: list[FrameSink],
+                    env: dict[str, str] | None = None) -> int:
+    """Run the encoder with its reconstruction piped into `sinks`; return its frames.
+
+    The caller holds the CPU slots (nceval.slots) for the encoder and sinks.
+    """
+    output = PipeOutput(fmt, sinks)
+    with ProcessSet() as processes:
+        try:
+            process = processes.spawn(command(output.path), "encode",
+                                      pass_fds=output.pass_fds, log_stdout=True, env=env)
+        except BaseException:
+            output.close_unstarted()
+            raise
+        output.start()
+        try:
+            process.wait(ENCODE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise ProcessFailed("encode timed out") from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+            output.join(ENCODE_TIMEOUT_SECONDS)
+        if process.returncode:
+            raise ProcessFailed(f"encode failed ({process.returncode}): "
+                                f"{processes.stderr_text(process)[-400:]}")
+    return output.frames
+
+
+def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: StreamSpec,
+              paths: Paths, metrics: list[MetricComponent] | None = None,
+              own_decoder: Path | None = None,
+              env: dict[str, str] | None = None) -> PointResult:
+    """Encode (scoring the reconstruction with `metrics`), then gate the stream.
+
+    `spec.reference` is the metric reference clip, read only for its first
+    `spec.frames` frames. `command` must write `bitstream`; `env` is the
+    encoder's environment (default: inherited).
+    """
+    recon_md5s, recon_sha = Md5Sink(), Sha256Sink()
+    measurement = None
+    if metrics:
+        with MetricSession(spec, metrics) as session, cpu_slots(1 + session.cpu_threads):
+            frames = encode_streamed(command, spec.fmt, [recon_md5s, recon_sha, *session.sinks],
+                                     env=env)
+            measurement = session.result(frames)
+    else:
+        with cpu_slots(1):
+            frames = encode_streamed(command, spec.fmt, [recon_md5s, recon_sha], env=env)
+    if frames != spec.frames:
+        raise ProcessFailed(f"encoder reconstructed {frames} frames, expected {spec.frames}")
+    gate = gate_stream(bitstream, codec, spec.fmt, spec.frames, paths,
+                       expected_md5s=recon_md5s.digests, own_decoder=own_decoder)
+    return PointResult(gate, recon_sha.hexdigest(), measurement if gate.passed else None)

@@ -52,9 +52,9 @@ Held-out discipline (Mark, 2026-11-06), strictly:
 
 Mechanics: one coordinating process owns each study, with up to 8 trial workers
 (project rule). SQLite uses WAL/60 s contention timeout and serialized trial
-acquisition; measurements remain concurrent. Reconstructions are
-deleted as soon as they are measured; proxy references are cached once under
-the tuning directory; studies live in Optuna SQLite files and resume.
+acquisition; measurements remain concurrent. Points are streamed
+(nceval.point): reconstructions are scored and hashed while encoding and never
+written; studies live in Optuna SQLite files and resume.
 
 Usage (from eval/):
 
@@ -85,11 +85,12 @@ from .bdrate import bd_rate
 from .clips import MAX_FRACTION_OF_SOURCE_BITRATE
 from .codecs import Codec
 from .config import find_tool, load_paths
-from .conformance import check_stream
+from .conformance import gate_stream
 from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
-from .metrics import psnr
 from . import metrics as metric_api
+from .metrics import StreamSpec
+from .point import PointResult, run_point
 from .rate_domain import bounded_quantizers, MIN_POINTS
 from .report import NOISE_REPORT_KBPS_720P30, _interpolate_log_rate
 from .sweep import REFERENCE_TARGETS_KBPS, nominal_targets, payload_bytes
@@ -111,7 +112,6 @@ PROXY_CLIPS = (
 PROXY_FRAMES = 150
 INTRA_PERIOD_SECONDS = 10
 VMAF_SUBSAMPLE = 1
-LEGACY_VMAF_SUBSAMPLE = 3
 PRIMARY_VMAF_METRIC = "vmaf_v1"
 V1_METRIC_PROFILE = "v1"
 SCREEN_METRIC_PROFILE = "psnr-ms-ssim"
@@ -220,24 +220,6 @@ def trimmed_reference(clip: ClipRef, frames: int) -> Path:
             temporary.unlink(missing_ok=True)
 
 
-def vmaf_neg(reference: Path, distorted: Path, fmt: YuvFormat) -> float:
-    """Legacy v0.6.1neg helper at its original three-frame sampling."""
-    paths = load_paths()
-    model = paths.anchors / "share" / "vmaf" / "model" / "vmaf_v0.6.1neg.json"
-    with tempfile.TemporaryDirectory(prefix="nc-tune-vmaf-") as tmp:
-        out = Path(tmp) / "v.json"
-        run([str(find_tool("vmaf", paths)), "-r", str(reference), "-d", str(distorted),
-             "-w", str(fmt.width), "-h", str(fmt.height), "-p", "420", "-b", "8",
-             "--model", f"path={model}:name=vmaf_neg", "--subsample", str(LEGACY_VMAF_SUBSAMPLE),
-             "--threads", "1", "--json", "-o", str(out), "-q"])
-        return json.loads(out.read_text())["pooled_metrics"]["vmaf_neg"]["mean"]
-
-
-def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat) -> float:
-    measured = metric_api.vmaf_v1(reference, distorted, fmt, load_paths(), subsample=VMAF_SUBSAMPLE)
-    return float(measured.summary["vmaf_v1"])
-
-
 def study_vmaf_metric(study) -> str:
     metric = study.user_attrs.get("vmaf_metric", "vmaf_neg")
     if metric not in ("vmaf_v1", "vmaf_neg"):
@@ -295,29 +277,40 @@ def curve_record(curve: Curve, metric_profile: str = V1_METRIC_PROFILE) -> dict:
             metric: getattr(curve, metric)}
 
 
-def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int,
-                  recon: Path | None, work: Path) -> None:
-    """Require two decoders to agree before using a quality or cost point."""
-    with tempfile.TemporaryDirectory(prefix="decode-", dir=work) as tmp:
-        gate = check_stream(stream, codec, clip.fmt, frames, Path(tmp), load_paths(), recon)
-        if not gate.passed:
-            raise RuntimeError(f"{clip.name}: conformance failed: {gate.reason}")
+def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int) -> None:
+    """Require two decoders to agree before using a cost point (no reconstruction)."""
+    gate = gate_stream(stream, codec, clip.fmt, frames, load_paths())
+    if not gate.passed:
+        raise RuntimeError(f"{clip.name}: conformance failed: {gate.reason}")
 
 
-def verify_own_decoder(binary: Path, stream: Path, codec: Codec, clip: ClipRef,
-                       frames: int, recon: Path, work: Path) -> None:
-    """Require the optional native decoder to reproduce every encoder sample."""
-    with tempfile.TemporaryDirectory(prefix="own-decode-", dir=work) as tmp:
-        decoded = Path(tmp) / "decoded.yuv"
-        run([str(binary), "decode", "--codec", codec.value,
-             "--input", str(stream), "--output", str(decoded)])
-        expected = frames * clip.fmt.frame_size
-        if recon.stat().st_size != expected or decoded.stat().st_size != expected:
-            raise RuntimeError(f"{clip.name}: own decoder reconstruction length mismatch")
-        with recon.open("rb") as encoder, decoded.open("rb") as decoder:
-            while chunk := encoder.read(1024 * 1024):
-                if chunk != decoder.read(len(chunk)):
-                    raise RuntimeError(f"{clip.name}: own decoder reconstruction mismatch")
+def encode_point(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, frames: int,
+                 overrides: dict[str, float], stream: Path, metrics=None,
+                 own_decoder: Path | None = None) -> PointResult:
+    """Encode one point, streaming its reconstruction into `metrics(spec)`, and gate it.
+
+    The reconstruction never touches disk: the gate compares its per-frame
+    hashes with both standard decoders (and `own_decoder`), and metrics are
+    scored against the clip's clean reference while it encodes.
+    """
+    metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
+    spec = StreamSpec(metric_clip.yuv, clip.fmt, frames, clip.fps, load_paths())
+    result = run_point(lambda recon: encode_command(binary, codec, clip, quantizer, frames,
+                                                    overrides, stream, recon),
+                       stream, codec, spec, load_paths(),
+                       metrics(spec) if metrics else None, own_decoder)
+    if not result.gate.passed:
+        raise RuntimeError(f"{clip.name}: conformance failed: {result.gate.reason}")
+    return result
+
+
+def point_metrics(metric_profile: str):
+    """The metric components a tuning point is scored with, per profile."""
+    if metric_profile == SCREEN_METRIC_PROFILE:
+        return lambda spec: [metric_api.PsnrMetric(spec), metric_api.ms_ssim_metric(spec)]
+    quality_metric(metric_profile)
+    return lambda spec: [metric_api.PsnrMetric(spec),
+                         metric_api.VmafV1Metric(spec, VMAF_SUBSAMPLE)]
 
 
 def quantizer_bounds(codec: Codec) -> tuple[int, int]:
@@ -333,14 +326,11 @@ def calibrate_quantizers(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             return rates[q]
         check_disk(work)
         stream = work / f"probe_{clip.name}_{q}{SUFFIX[codec]}"
-        recon = work / f"probe_{clip.name}_{q}.yuv"
         try:
-            run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
-            verify_stream(stream, codec, clip, frames, recon, work)
+            encode_point(binary, codec, clip, q, frames, overrides, stream)
             rates[q] = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             return rates[q]
         finally:
-            recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)
     targets = nominal_targets(clip)
     chosen = bounded_quantizers(rate_at, quantizer_bounds(codec),
@@ -395,14 +385,13 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     check_disk(work)
     metric = quality_metric(metric_profile)
     metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
-    reference = metric_clip.yuv if frames == clip.frames else trimmed_reference(metric_clip, frames)
     retained_identity = ({"binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
                           "clip_fingerprint": clip_fingerprint(clip),
                           "reference_fingerprint": clip_fingerprint(metric_clip)}
                          if keep_streams else {})
     own_decoder_sha = (hashlib.sha256(own_decoder.read_bytes()).hexdigest()
                        if keep_streams and own_decoder is not None else None)
-    def retain_point(stream: Path, recon: Path, q: int, kbps: float,
+    def retain_point(stream: Path, recon_sha256: str, q: int, kbps: float,
                      fields: dict[str, object], directory: str = "retained") -> None:
         retained = work / directory
         retained.mkdir(exist_ok=True)
@@ -419,7 +408,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             "metric_profile": metric_profile,
             "conformance": "two decoders and encoder reconstruction passed",
             "stream_sha256": hashlib.sha256(kept.read_bytes()).hexdigest(),
-            "recon_sha256": hashlib.sha256(recon.read_bytes()).hexdigest(),
+            "recon_sha256": recon_sha256,
             **fields,
         }
         record = kept.with_suffix(kept.suffix + ".json")
@@ -455,35 +444,29 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             continue
         seen.add(q)
         stream = work / f"{clip.name}_q{q}{SUFFIX[codec]}"
-        recon = work / f"{clip.name}_q{q}.yuv"
         try:
-            run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
-            verify_stream(stream, codec, clip, frames, recon, work)
-            if own_decoder is not None:
-                verify_own_decoder(own_decoder, stream, codec, clip, frames, recon, work)
+            point = encode_point(binary, codec, clip, q, frames, overrides, stream,
+                                 point_metrics(metric_profile), own_decoder)
             kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             if kbps > clip.max_test_kbps:
                 if keep_streams:
                     # Preserve the rate and gates without scoring an illegal
                     # point or forcing a later diagnostic to encode it again.
-                    retain_point(stream, recon, q, kbps,
+                    retain_point(stream, point.recon_sha256, q, kbps,
                                  {"excluded": True, "reason": "source_bitrate_ceiling"},
                                  "excluded")
                 if not fixed_grid and q < max_q:
                     todo.insert(0, q + 1)
                 continue
             curve.kbps.append(kbps)
-            curve.psnr.append(psnr(reference, recon, clip.fmt).summary["psnr_yuv"])
-            score = (metric_api.ms_ssim(reference, recon, clip.fmt, load_paths()).summary["ms_ssim"]
-                     if metric_profile == SCREEN_METRIC_PROFILE
-                     else vmaf_v1(reference, recon, clip.fmt))
+            curve.psnr.append(point.measurement.summary["psnr_yuv"])
+            score = point.measurement.summary[metric]
             getattr(curve, metric).append(float(score))
             curve.quantizers.append(q)
             if keep_streams:
-                retain_point(stream, recon, q, kbps,
+                retain_point(stream, point.recon_sha256, q, kbps,
                              {"psnr_yuv": curve.psnr[-1], metric: float(score)})
         finally:
-            recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)
     if fixed_grid and not curve.kbps:
         raise ValueError(f"{clip.name}: no requested points below source ceiling")
@@ -617,13 +600,11 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     """Instructions executed encoding `frames` frames (callgrind; deterministic)."""
     out = work / f"cg.{clip.name}.{frames}"
     stream = work / f"cost_{clip.name}{SUFFIX[codec]}"
-    recon = work / f"cost_{clip.name}_{frames}.recon.yuv"
     q = quantizer if quantizer is not None else QUANTIZERS[codec][2]
     certificate = None
     try:
         if enforce_rate_cap:
-            run(encode_command(binary, codec, clip, q, frames, overrides, stream, recon))
-            verify_stream(stream, codec, clip, frames, recon, work)
+            encode_point(binary, codec, clip, q, frames, overrides, stream)
             rate = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             # A single key is an amortized cost component, not an RD point.
             if frames > 1 and rate > clip.max_test_kbps:
@@ -633,7 +614,7 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
              *encode_command(binary, codec, clip, quantizer if quantizer is not None else QUANTIZERS[codec][2], frames, overrides,
                              stream, None)])
         if certificate is None:
-            verify_stream(stream, codec, clip, frames, None, work)
+            verify_stream(stream, codec, clip, frames)
         elif hashlib.sha256(stream.read_bytes()).hexdigest() != certificate:
             raise ValueError("profiled stream differs from independently gated reconstruction certificate")
         for line in out.read_text().splitlines():
@@ -643,7 +624,6 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     finally:
         out.unlink(missing_ok=True)
         stream.unlink(missing_ok=True)
-        recon.unlink(missing_ok=True)
 
 
 @dataclass

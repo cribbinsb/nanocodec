@@ -9,6 +9,7 @@ from unittest.mock import patch
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from nceval import tune
+from fake_point import FakeEncodePoint
 
 class ScreeningTests(unittest.TestCase):
     def test_screen_search_reuses_default_anchor_and_names_metrics_honestly(self):
@@ -36,18 +37,20 @@ class ScreeningTests(unittest.TestCase):
 
     def test_screen_keeps_only_compressed_certificates_and_never_calls_vmaf(self):
         with tempfile.TemporaryDirectory() as t:
-            w=Path(t);binary=w/'encoder';binary.write_bytes(b'encoder');source=w/'source.yuv';source.write_bytes(b'source')
-            c=tune.ClipRef('one',source,256,256,30,2,'static',2000)
-            def run(cmd):
-                Path(cmd[cmd.index('--output')+1]).write_bytes(b'compressed')
-                Path(cmd[cmd.index('--recon')+1]).write_bytes(b'recon')
-            with patch.object(tune,'run',side_effect=run),patch.object(tune,'verify_stream'),patch.object(tune,'payload_bytes',return_value=100),patch.object(tune,'psnr',return_value=SimpleNamespace(summary={'psnr_yuv':40})),patch.object(tune,'vmaf_v1') as vmaf,patch.object(tune.metric_api,'ms_ssim',return_value=SimpleNamespace(summary={'ms_ssim':.95})),patch.object(tune,'clip_fingerprint',return_value='source'),patch.object(tune,'check_disk'):
+            w=Path(t);binary=w/'encoder';binary.write_bytes(b'encoder')
+            c=tune.ClipRef('one',w/'source.yuv',256,256,30,2,'static',2000)
+            encode=FakeEncodePoint(stream_bytes=lambda q:b'compressed')
+            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'payload_bytes',return_value=100),patch.object(tune,'clip_fingerprint',return_value='source'),patch.object(tune,'check_disk'):
                 curve=tune.measure_curve(binary,tune.Codec.HEVC,c,2,{},w,[4,3,2,1],metric_profile=tune.SCREEN_METRIC_PROFILE,keep_streams=True)
-            vmaf.assert_not_called();self.assertEqual(curve.quantizers,[1,2,3,4]);self.assertEqual(curve.ms_ssim,[.95]*4);self.assertEqual(curve.vmaf_v1,[])
+            spec=tune.StreamSpec(c.yuv,c.fmt,2,30,SimpleNamespace(anchors=w))
+            for call in encode.calls:
+                kinds={type(m).__name__ for m in call['metrics'](spec)}
+                self.assertEqual(kinds,{'PsnrMetric','NativeVmafMetric'})
+            self.assertEqual(curve.quantizers,[1,2,3,4]);self.assertEqual(curve.ms_ssim,[.95]*4);self.assertEqual(curve.vmaf_v1,[])
             manifests=list((w/'retained').glob('*.json'));self.assertEqual(len(manifests),4)
             for p in manifests:
                 m=json.loads(p.read_text());self.assertEqual(m['metric_profile'],'psnr-ms-ssim');self.assertEqual(m['ms_ssim'],.95);self.assertIn('recon_sha256',m)
-            self.assertFalse(list(w.glob('one_q*.yuv')))
+            self.assertFalse(list(w.glob('*.yuv')))
 
     def test_curve_checkpoint_survives_cost_failure_and_is_reused(self):
         with tempfile.TemporaryDirectory() as t:
@@ -87,13 +90,11 @@ class ScreeningTests(unittest.TestCase):
     def test_explicit_cost_duration_has_rate_preflight_before_callgrind(self):
         with tempfile.TemporaryDirectory() as t:
             w=Path(t);c=tune.ClipRef('one',w/'source',256,256,30,150,'static',2000)
-            def run(cmd):
-                Path(cmd[cmd.index('--output')+1]).write_bytes(b'stream')
-                Path(cmd[cmd.index('--recon')+1]).write_bytes(b'recon')
-            with patch.object(tune,'run',side_effect=run) as calls,patch.object(tune,'verify_stream'),patch.object(tune,'payload_bytes',return_value=1000000):
+            encode=FakeEncodePoint()
+            with patch.object(tune,'encode_point',side_effect=encode),patch.object(tune,'run') as callgrind,patch.object(tune,'payload_bytes',return_value=1000000):
                 with self.assertRaisesRegex(ValueError,'source cap'):
                     tune.instructions(w/'encoder',tune.Codec.HEVC,c,49,{},w,40,enforce_rate_cap=True)
-                self.assertEqual(calls.call_count,1)
+                self.assertEqual(len(encode.calls),1);callgrind.assert_not_called()
             with patch.object(tune,'load_clips',return_value=[c]),patch.object(tune,'COST_CLIPS',('one',)),patch.object(tune,'instructions',side_effect=[100,4900]) as calls:
                 cost=tune.instruction_cost(w/'encoder',tune.Codec.HEVC,{},w,{'one':40},p_frames=48)
                 self.assertEqual([x.args[3] for x in calls.call_args_list],[1,49])

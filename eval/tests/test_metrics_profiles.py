@@ -1,4 +1,5 @@
 """V1 preprocessing/model identity and legacy storage/report isolation."""
+import io
 import json
 import sqlite3
 import sys
@@ -7,7 +8,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import metrics, fingerprint, report, tune, metric_scratch
+from nceval import metrics, fingerprint, report, tune
 from nceval.clips import Clip, ClipSet
 from nceval.config import Paths
 from nceval.framestats import FrameInfo
@@ -32,35 +33,49 @@ def test_v1_geometry_preserves_orientation_aspect_and_even_420_dimensions():
         assert width % 2 == height % 2 == 0
 
 
-def test_v1_cli_uses_display_10bit_and_original_encode_cambi_hints(tmp_path):
-    paths, _ = model_paths(tmp_path)
-    reference, distorted = tmp_path / 'reference.yuv', tmp_path / 'distorted.yuv'
-    reference.write_bytes(bytes(YuvFormat(1280, 720).frame_size * 2))
-    distorted.write_bytes(reference.read_bytes())
-    commands = []
-    def run(command, **kwargs):
-        commands.append(command)
-        if Path(command[0]).name == 'vmaf':
-            Path(command[command.index('-o') + 1]).write_text(json.dumps({
-                'pooled_metrics': {'vmaf_v1': {'mean': 90.5}},
-                'frames': [{'frameNum': 1, 'metrics': {'vmaf_v1': 91}},
-                           {'frameNum': 0, 'metrics': {'vmaf_v1': 90}}]}))
-    with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name), \
-         patch.object(metrics.subprocess, 'run', side_effect=run), \
-         patch.object(metrics, 'check_disk'), \
-         patch.object(metric_scratch.shutil, 'disk_usage', return_value=SimpleNamespace(free=1 << 40)):
+class RecordingProcesses:
+    """A ProcessSet stand-in that records spawn() calls instead of running them."""
 
-        result = metrics.vmaf_v1(reference, distorted, YuvFormat(1280, 720), paths)
+    def __init__(self):
+        self.calls = []
+
+    def spawn(self, cmd, label, **kwargs):
+        self.calls.append((cmd, label, kwargs))
+        return SimpleNamespace(stdin=io.BytesIO())
+
+
+def test_v1_streams_display_10bit_upscales_with_original_encode_cambi_hints(tmp_path):
+    paths, _ = model_paths(tmp_path)
+    reference = tmp_path / 'clip.yuv'
+    spec = metrics.StreamSpec(reference, YuvFormat(1280, 720), 150, 30, paths)
+    processes = RecordingProcesses()
+    with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name):
+        sinks = metrics.VmafV1Metric(spec).start(processes, tmp_path)
+    assert len(sinks) == 1
+    (ref_up, _, ref_kw), (dist_up, _, dist_kw), (vmaf, _, vmaf_kw) = processes.calls
+    # The reference upscale reads only the encoded prefix of the clip itself.
+    assert ref_up[ref_up.index('-i') + 1] == str(reference)
+    assert ref_up[ref_up.index('-frames:v') + 1] == '150'
+    assert dist_up[dist_up.index('-i') + 1] == 'pipe:0' and '-frames:v' not in dist_up
+    for command in (ref_up, dist_up):
+        assert 'scale=1920:1080:flags=bicubic,format=yuv420p10le' in command
+        assert command[-1] == 'pipe:1'  # never a display copy on disk
+    assert vmaf[vmaf.index('-b') + 1] == '10'
+    assert vmaf[vmaf.index('--subsample') + 1] == '1'
+    assert 'name=vmaf_v1:cambi.enc_width=1280:cambi.enc_height=720:cambi.enc_bitdepth=8' in vmaf[vmaf.index('--model') + 1]
+    fds = vmaf_kw['pass_fds']
+    assert [vmaf[vmaf.index('-r') + 1], vmaf[vmaf.index('-d') + 1]] == [f'/dev/fd/{fd}' for fd in fds]
+
+
+def test_v1_report_is_sorted_by_frame(tmp_path):
+    report = tmp_path / 'vmaf.json'
+    report.write_text(json.dumps({
+        'pooled_metrics': {'vmaf_v1': {'mean': 90.5}},
+        'frames': [{'frameNum': 1, 'metrics': {'vmaf_v1': 91}},
+                   {'frameNum': 0, 'metrics': {'vmaf_v1': 90}}]}))
+    result = metrics._parse_vmaf_v1(report)
     assert result.summary == {'vmaf_v1': 90.5}
     assert result.per_frame == [{'vmaf_v1': 90.0}, {'vmaf_v1': 91.0}]
-    assert len(commands) == 3
-    assert [c[c.index('-i') + 1] for c in commands[:2]] == [str(reference), str(distorted)]
-    assert all('scale=1920:1080:flags=bicubic,format=yuv420p10le' in c for c in commands[:2])
-    cmd = commands[2]
-    assert cmd[cmd.index('-b') + 1] == '10'
-    assert cmd[cmd.index('--subsample') + 1] == '1'
-    assert 'name=vmaf_v1:cambi.enc_width=1280:cambi.enc_height=720:cambi.enc_bitdepth=8' in cmd[cmd.index('--model') + 1]
-    assert not list(paths.work.iterdir())
 
 
 def test_model_bytes_and_preprocessing_revision_change_v1_not_legacy_identity(tmp_path):
@@ -124,31 +139,23 @@ def test_new_curve_storage_never_renames_legacy_values():
 
 
 def test_ms_ssim_is_explicit_not_default_sweep_work(tmp_path):
-    part = metrics.Measurement({'psnr_yuv': 40}, [{'psnr_y': 40}])
-    v1 = metrics.Measurement({'vmaf_v1': 90}, [{'vmaf_v1': 90}])
-    secondary = metrics.Measurement({'ms_ssim': .95}, [{'ms_ssim': .95}])
     paths, _ = model_paths(tmp_path)
-    with patch.object(metrics, 'psnr', return_value=part), \
-         patch.object(metrics, 'xpsnr', return_value=metrics.Measurement({'xpsnr_y': 40})), \
-         patch.object(metrics, 'vmaf_v1', return_value=v1), \
-         patch.object(metrics, 'ms_ssim', return_value=secondary) as ms:
-        default = metrics.all_metrics(Path('/ref'), Path('/dist'), YuvFormat(320, 240), 30, paths)
-        assert 'vmaf_v1' in default.summary and 'ms_ssim' not in default.summary
-        ms.assert_not_called()
-        explicit = metrics.all_metrics(Path('/ref'), Path('/dist'), YuvFormat(320, 240), 30, paths,
-                                       include_ms_ssim=True)
-        assert explicit.summary['ms_ssim'] == .95
-        ms.assert_called_once()
+    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(320, 240), 2, 30, paths)
+    kinds = lambda components: [type(c).__name__ for c in components]
+    assert kinds(metrics.profile_metrics(spec)) == ['PsnrMetric', 'XpsnrMetric', 'VmafV1Metric']
+    explicit = metrics.profile_metrics(spec, include_ms_ssim=True)
+    assert kinds(explicit)[-1] == 'NativeVmafMetric' and explicit[-1]._label == 'ms_ssim'
+    legacy = metrics.profile_metrics(spec, metrics.LEGACY_PROFILE)
+    assert legacy[-1]._label == 'vmaf_legacy'
 
 
 def test_tuner_calls_shared_v1_protocol_and_legacy_labels_remain_explicit(tmp_path):
     from types import SimpleNamespace
     paths, _ = model_paths(tmp_path)
-    reference, distorted, fmt = Path('/ref'), Path('/dist'), YuvFormat(1280, 720)
-    with patch.object(tune, 'load_paths', return_value=paths), \
-         patch.object(metrics, 'vmaf_v1', return_value=metrics.Measurement({'vmaf_v1': 93})) as score:
-        assert tune.vmaf_v1(reference, distorted, fmt) == 93
-    score.assert_called_once_with(reference, distorted, fmt, paths, subsample=1)
+    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(1280, 720), 2, 30, paths)
+    psnr, vmaf = tune.point_metrics(tune.V1_METRIC_PROFILE)(spec)
+    assert isinstance(psnr, metrics.PsnrMetric) and isinstance(vmaf, metrics.VmafV1Metric)
+    assert vmaf._subsample == tune.VMAF_SUBSAMPLE == 1
     assert tune.study_vmaf_metric(SimpleNamespace(user_attrs={})) == 'vmaf_neg'
     assert 'legacy' in tune.vmaf_label('vmaf_neg')
     assert 'v1.0.16' in tune.vmaf_label('vmaf_v1')
@@ -166,24 +173,6 @@ def test_cli_defaults_new_namespace_and_autodetects_explicit_legacy_metric(tmp_p
             _, db, _, cfg = cli._setup(args)
         assert cfg.structure_tag == expected
         db.conn.close()
-
-
-def test_v1_display_buffers_respect_free_space_floor_before_subprocess(tmp_path):
-    paths, _ = model_paths(tmp_path)
-    fmt = YuvFormat(320, 240)
-    ref, dist = tmp_path / 'ref', tmp_path / 'dist'
-    ref.write_bytes(bytes(fmt.frame_size))
-    dist.write_bytes(ref.read_bytes())
-    with patch.object(metrics, 'check_disk'), \
-         patch.object(metric_scratch.shutil, 'disk_usage', return_value=SimpleNamespace(free=metric_scratch.MIN_FREE_BYTES+1)), \
-         patch.object(metrics.subprocess, 'run') as run:
-        try:
-            metrics.vmaf_v1(ref, dist, fmt, paths)
-        except metric_scratch.DiskBudgetExceeded:
-            pass
-        else:
-            assert False, 'display conversion must not consume reserved free space'
-    run.assert_not_called()
 
 
 def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path):

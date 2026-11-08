@@ -40,31 +40,20 @@ def test_noise_best_quality_cannot_come_from_above_cap():
 
 
 def test_tuning_retries_overshoot_without_scoring_it(tmp_path):
-    from types import SimpleNamespace
     from unittest.mock import patch
     from nceval import tune
+    from fake_point import FakeEncodePoint
     clip = tune.ClipRef('c', Path('/raw'), 16, 16, 1, 4, 'static', 200)
     rates = {40: 120, 41: 90, 42: 80, 43: 70, 45: 50}
-    measured = []
-    def encode(cmd):
-        q = int(cmd[cmd.index('--qp') + 1])
-        Path(cmd[cmd.index('--output') + 1]).write_bytes(bytes(rates[q] * 500))
-        Path(cmd[cmd.index('--recon') + 1]).write_text(str(q))
-    def quality(reference, recon, fmt):
-        q = int(recon.read_text())
-        measured.append(q)
-        return SimpleNamespace(summary={'psnr_yuv': float(q)})
-    with patch.object(tune, 'run', side_effect=encode), \
-         patch.object(tune, 'verify_stream') as gate, \
-         patch.object(tune, 'check_disk'), \
-         patch.object(tune, 'psnr', side_effect=quality), \
-         patch.object(tune, 'vmaf_v1', return_value=50):
+    encode = FakeEncodePoint(stream_bytes=lambda q: bytes(rates[q] * 500), psnr=float)
+    with patch.object(tune, 'encode_point', side_effect=encode), \
+         patch.object(tune, 'check_disk'):
         curve = tune.measure_curve(Path('/bin'), tune.Codec.H264, clip, 4, {},
                                    tmp_path, [40, 41, 43, 45])
     assert len(curve.kbps) == 4
     assert all(r <= 100 for r in curve.kbps)
-    assert 40 not in measured
-    assert gate.call_count == 5  # including the excluded rate probe
+    assert 40 not in curve.quantizers and 40.0 not in curve.psnr
+    assert len(encode.calls) == 5  # including the gated, excluded rate probe
     assert not list(tmp_path.iterdir())
 
 
@@ -80,25 +69,25 @@ def test_source_bitrate_metadata_changes_curve_identity(tmp_path):
 def test_sweep_overshoot_is_gated_but_has_no_quality_metrics(tmp_path):
     from types import SimpleNamespace
     from unittest.mock import patch
+    from nceval.conformance import GateResult
     from nceval.sweep import Sweep, SweepConfig
     from nceval.codecs import Codec
     clip = Clip('c', Path('/raw'), 16, 16, 30, 1, 2000, 'static', 'val')
     stream = tmp_path / 'q.264'
     stream.write_bytes(bytes(100))
-    decoded = tmp_path / 'decoded.yuv'
-    decoded.write_bytes(bytes(384))
     db = MagicMock()
     encoder = SimpleNamespace(name='test', codec=Codec.H264, verify_recon=lambda: True)
-    gate = SimpleNamespace(passed=True, reason='', decoded_yuv=decoded)
-    with patch('nceval.sweep.check_stream', return_value=gate) as verify, \
-         patch('nceval.sweep.all_metrics') as metrics:
+    with patch('nceval.sweep.gate_stream', return_value=GateResult(True)) as verify, \
+         patch('nceval.sweep._recon_md5s', return_value=['md5']), \
+         patch('nceval.sweep.MetricSession') as metrics:
         result = Sweep(SimpleNamespace(), db, 'commit')._check_and_measure(
             encoder, clip, SweepConfig(10), 26, 1, tmp_path, 'fingerprint', stream, 1200)
     assert result
     verify.assert_called_once()
+    assert verify.call_args.kwargs['expected_md5s'] == ['md5']
     metrics.assert_not_called()
     assert db.store.call_args.args[1] == {}
-    assert not decoded.exists()
+    assert db.store.call_args.args[0].passed
 
 
 def test_tuning_reference_cache_uses_complete_clip_identity(tmp_path):

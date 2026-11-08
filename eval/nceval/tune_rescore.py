@@ -96,7 +96,8 @@ def retained_points(binary: Path, codec: Codec, work: Path) -> tuple[list[dict],
 def decode_certified(point: dict, codec: Codec, decoded: Path, paths: Paths) -> None:
     """One standard decode must equal the previously two-decoder-gated encoder YUV."""
     decoder = conformance.DECODERS[codec][0]
-    error = conformance._run_decoder(decoder, point['stream'], decoded, codec, paths)
+    error = conformance.decode_to_file(decoder, point['stream'], decoded, codec,
+                                       point['clip'].fmt, paths)
     _require(not error, f"{point['clip'].name}: decoder failed: {error}")
     expected_bytes = point['manifest']['frames'] * point['clip'].fmt.frame_size
     _require(decoded.is_file() and decoded.stat().st_size == expected_bytes, 'decoded frame count/geometry mismatch')
