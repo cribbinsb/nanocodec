@@ -3,6 +3,8 @@
 use crate::{Vp9FilterLimits, Vp9FilterWidth};
 #[cfg(target_arch = "aarch64")]
 pub(super) mod neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(super) mod simd128;
 
 const LANES: usize = 8;
 const INNER: usize = 4;

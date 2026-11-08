@@ -6,7 +6,10 @@
 
 use crate::{Isa, Vp9FilterLimits, Vp9FilterWidth};
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 mod packed;
 
 pub(crate) type FilterFn =
@@ -16,6 +19,8 @@ pub(crate) fn kernel(isa: Isa) -> FilterFn {
     match isa {
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => packed::neon::filter,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => packed::simd128::filter,
         _ => crate::vp9_deblock::vp9_filter_edge,
     }
 }
