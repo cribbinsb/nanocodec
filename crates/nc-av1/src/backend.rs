@@ -327,6 +327,8 @@ nc_encoder::param_group! {
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
         inter_tx_split: 0.0, [0.0, 1.0],
             "inter transform split: 1 codes inter frames with TX_MODE_SELECT and splits an inter block's transform into four where an RD estimate prefers it (AV1 §5.11.17)",
+        inter_tx_split_energy: 0.0, [0.0, 4.0],
+            "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
         loop_filter: 0.0, [0.0, 1.0],
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         loop_filter_level_scale: 1.0, [0.0, 2.0],
@@ -958,6 +960,9 @@ struct Scratch {
     tree_residual: Vec<i16>,
     /// Quantised levels of every leaf of a split luma transform tree.
     tree_levels: Vec<i32>,
+    /// The block whose one-level split the decision quantised into
+    /// `tree_levels`, with each quarter's nonzero count.
+    tree_trial: Option<(Block, [u32; 4])>,
 }
 
 /// `TxMode` of a frame (AV1 §5.9.21 `read_tx_mode`).
@@ -987,11 +992,13 @@ const MIN_TX_SPLIT_LOG2: u8 = 4;
 /// Luma 4x4 units per superblock side (the left context's extent).
 const SB_MI_UNITS: usize = 16;
 
-/// Which block and mode [`Scratch::intra_levels`] belong to.
+/// Which block and prediction [`Scratch::intra_levels`] belong to: the
+/// winner of the key-frame intra mode search, or (`mode` `None`) the
+/// whole-block trial of the inter transform-split decision.
 #[derive(Debug, Clone, Copy)]
 struct CachedIntraLevels {
     block: Block,
-    mode: IntraMode,
+    mode: Option<IntraMode>,
     nonzero: u32,
 }
 
@@ -1013,6 +1020,7 @@ impl Scratch {
             cached_intra: None,
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
+            tree_trial: None,
         }
     }
 }
@@ -1449,14 +1457,55 @@ impl Av1Backend {
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
             .expect("block inside reconstruction");
+        // Blocks whose prediction error is below `inter_tx_split_energy` · λ
+        // per sample keep the block transform without trial transforms:
+        // their residual quantises to little or nothing at any size.
+        let sse = self.dsp.variance(size, &src, &pred).sse;
+        if (sse as f32) < self.params.inter_tx_split_energy * self.lambda() * (n * n) as f32 {
+            return TxSplit::NONE;
+        }
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.tree_residual, n);
-        let whole = self.tree_transform_cost(n, (0, 0), block.log2_size);
+        let (whole, whole_nonzero) = self.tree_transform_cost(n, (0, 0), block.log2_size);
+        // `code_plane` reuses these levels if the block keeps one transform.
+        let coded = TxSize::from_log2(block.log2_size)
+            .expect("supported transform size")
+            .coded_size();
+        let scratch = &mut self.scratch;
+        scratch.intra_levels[..coded * coded].copy_from_slice(&scratch.levels[0][..coded * coded]);
+        scratch.cached_intra = Some(CachedIntraLevels {
+            block: *block,
+            mode: None,
+            nonzero: whole_nonzero,
+        });
+        // Where the block transform quantises to nothing, the quarters are not
+        // tried: a split only pays for coefficients the block transform
+        // cannot code compactly, and most inter blocks have none (skips
+        // four trial transforms on 80-90% of P blocks).
+        if whole_nonzero == 0 {
+            return TxSplit::NONE;
+        }
         let half = block.log2_size - 1;
         let step = 1 << half;
-        let quarters: f32 = (0..4)
-            .map(|i| self.tree_transform_cost(n, ((i % 2) * step, (i / 2) * step), half))
-            .sum();
+        let quarter_area = {
+            let coded = TxSize::from_log2(half)
+                .expect("supported transform size")
+                .coded_size();
+            coded * coded
+        };
+        let mut quarters = 0.0;
+        let mut nonzero = [0_u32; 4];
+        for (i, count) in nonzero.iter_mut().enumerate() {
+            let (cost, n_quarter) =
+                self.tree_transform_cost(n, ((i % 2) * step, (i / 2) * step), half);
+            quarters += cost;
+            *count = n_quarter;
+            // `code_luma_tree` reuses each quarter's levels if the split wins.
+            let scratch = &mut self.scratch;
+            scratch.tree_levels[i * quarter_area..(i + 1) * quarter_area]
+                .copy_from_slice(&scratch.levels[0][..quarter_area]);
+        }
+        self.scratch.tree_trial = Some((*block, nonzero));
         let ctx = txsize::split_context(
             &self.txfm,
             block.x >> MI_LOG2,
@@ -1476,9 +1525,15 @@ impl Av1Backend {
         }
     }
 
-    /// Estimated cost of the `tx_log2` inter luma transform at `offset` in
-    /// the block residual (`scratch.tree_residual`, row stride `stride`).
-    fn tree_transform_cost(&mut self, stride: usize, (x, y): (usize, usize), tx_log2: u8) -> f32 {
+    /// Estimated cost (and nonzero count) of the `tx_log2` inter luma
+    /// transform at `offset` in the block residual (`scratch.tree_residual`,
+    /// row stride `stride`).
+    fn tree_transform_cost(
+        &mut self,
+        stride: usize,
+        (x, y): (usize, usize),
+        tx_log2: u8,
+    ) -> (f32, u32) {
         let tx = TxSize::from_log2(tx_log2).expect("supported transform size");
         let t = tx.size();
         let mut sse = 0_u64;
@@ -1491,7 +1546,6 @@ impl Av1Backend {
                 .sum::<u64>();
         }
         self.residual_rd_cost(tx, PlaneIndex::Y, true, DC_PRED, sse)
-            .0
     }
 
     /// Predict, transform, quantise and reconstruct the luma of an inter
@@ -1506,9 +1560,16 @@ impl Av1Backend {
         split: TxSplit,
     ) -> Vec<LumaLeaf> {
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
+        // Quarter levels the split decision already quantised, if this tree
+        // is exactly its one-level split.
+        let trial = self
+            .scratch
+            .tree_trial
+            .take()
+            .filter(|(b, _)| *b == *block && split.quadrants == [false; 4]);
         let mut offset = 0;
         let mut leaves = Vec::with_capacity(4);
-        for (dx, dy, log2) in split.leaves(block.log2_size) {
+        for (index, (dx, dy, log2)) in split.leaves(block.log2_size).into_iter().enumerate() {
             let tx = TxSize::from_log2(log2).expect("supported transform size");
             let t = tx.size();
             let coded_area = tx.coded_size() * tx.coded_size();
@@ -1523,12 +1584,17 @@ impl Av1Backend {
                 .region_mut(x, y, t, t)
                 .expect("transform inside reconstruction");
             let scratch = &mut self.scratch;
-            self.dsp
-                .residual(size, &src, &dst.as_view(), &mut scratch.residual, t);
-            let levels = &mut scratch.tree_levels[offset..offset + coded_area];
-            forward_dct(&self.dsp, tx, &scratch.residual, t, levels);
             let quantizer = self.steps.quantizer(tx, self.rounding_q7);
-            let nonzero = self.dsp.av1_quantize(levels, &quantizer);
+            let nonzero = if let Some((_, counts)) = trial {
+                counts[index]
+            } else {
+                self.dsp
+                    .residual(size, &src, &dst.as_view(), &mut scratch.residual, t);
+                let levels = &mut scratch.tree_levels[offset..offset + coded_area];
+                forward_dct(&self.dsp, tx, &scratch.residual, t, levels);
+                self.dsp.av1_quantize(levels, &quantizer)
+            };
+            let levels = &mut scratch.tree_levels[offset..offset + coded_area];
             let mut eob = quantized_eob(tx, levels, nonzero);
             if eob > 0 {
                 eob = mds3::shave_trailing_ones(
@@ -1727,7 +1793,7 @@ impl Av1Backend {
                     .copy_from_slice(&scratch.levels[0][..coded * coded]);
                 scratch.cached_intra = Some(CachedIntraLevels {
                     block: *block,
-                    mode,
+                    mode: Some(mode),
                     nonzero,
                 });
             }
@@ -1947,7 +2013,13 @@ impl Av1Backend {
             (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
                 .cached_intra
                 .take()
-                .filter(|c| c.block == *block && c.mode == *mode),
+                .filter(|c| c.block == *block && c.mode == Some(*mode)),
+            // The transform-RD check needs the unquantised coefficients,
+            // which the cache does not keep.
+            (PlaneIndex::Y, Prediction::Inter { .. }) if transform_rd_context.is_none() => scratch
+                .cached_intra
+                .take()
+                .filter(|c| c.block == *block && c.mode.is_none()),
             _ => None,
         };
         let nonzero = if let Some(cached) = cached {
