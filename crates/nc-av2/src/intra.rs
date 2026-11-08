@@ -10,7 +10,6 @@ use intra_modes::Mode;
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
-use transform::TxSize;
 
 /// Encoded packet and encoder reconstruction for external conformance checks.
 #[derive(Debug)]

@@ -8,6 +8,7 @@ use crate::entropy::Reader;
 use crate::intra_modes::{self, Mode};
 use crate::mv_refs::{self, InterMode};
 use crate::partition::{PartitionReader, SUPERBLOCK};
+use crate::tx_size::TxSize;
 use crate::{coeff, motion, partition, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
@@ -68,6 +69,15 @@ pub(crate) fn decode(
 }
 
 impl TileDecoder<'_> {
+    /// Dequantized inverse transform of `levels` (all-zero blocks skip the transform).
+    fn reconstruct<const N: usize>(&self, tx: TxSize, levels: &[i32; N]) -> Result<[i32; N]> {
+        let mut residual = [0; N];
+        if levels.iter().any(|&c| c != 0) {
+            transform::reconstruct(&self.dsp, tx, levels, self.qindex, &mut residual)?;
+        }
+        Ok(residual)
+    }
+
     fn block(&mut self, reader: &mut Reader<'_>, x: usize, y: usize) -> Result<()> {
         self.state.check_order(x, y)?;
         let is_inter = if self.reference.is_some() {
@@ -96,8 +106,9 @@ impl TileDecoder<'_> {
         if self.tx8(reader, false)? {
             let prediction = intra_modes::predict8(self.recon.plane(PlaneIndex::Y), x, y, luma);
             let context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
-            let coefficients = coeff::read8(reader, self.qindex, context)?;
-            let inverse = transform::reconstruct8(&coefficients, self.qindex)?;
+            let mut coefficients = [0; 64];
+            coeff::read(reader, &mut coefficients, TxSize::Tx8, context, self.qindex)?;
+            let inverse = self.reconstruct::<64>(TxSize::Tx8, &coefficients)?;
             store(
                 &mut self.recon,
                 PlaneIndex::Y,
@@ -142,8 +153,9 @@ impl TileDecoder<'_> {
         let context = self
             .state
             .coeff_context(plane, position, TX4, block, u_nonzero);
-        let coefficients = coeff::read(reader, self.qindex, context)?;
-        let inverse = reconstruct4(&coefficients, self.qindex)?;
+        let mut coefficients = [0; 16];
+        coeff::read(reader, &mut coefficients, TxSize::Tx4, context, self.qindex)?;
+        let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
         store(
             &mut self.recon,
             index,
@@ -254,8 +266,8 @@ impl TileDecoder<'_> {
             if let Some(reader) = reader {
                 let mut context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
                 context.is_inter = true;
-                coefficients = coeff::read8(reader, self.qindex, context)?;
-                inverse = transform::reconstruct8(&coefficients, self.qindex)?;
+                coeff::read(reader, &mut coefficients, TxSize::Tx8, context, self.qindex)?;
+                inverse = self.reconstruct::<64>(TxSize::Tx8, &coefficients)?;
             }
             store(
                 &mut self.recon,
@@ -276,9 +288,9 @@ impl TileDecoder<'_> {
             if let Some(reader) = reader.as_deref_mut() {
                 let mut context = self.state.coeff_context(0, (bx, by), TX4, BLOCK, false);
                 context.is_inter = true;
-                coefficients = coeff::read(reader, self.qindex, context)?;
+                coeff::read(reader, &mut coefficients, TxSize::Tx4, context, self.qindex)?;
             }
-            let inverse = reconstruct4(&coefficients, self.qindex)?;
+            let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
             store(
                 &mut self.recon,
                 PlaneIndex::Y,
@@ -321,9 +333,9 @@ impl TileDecoder<'_> {
                 .state
                 .coeff_context(plane, position, TX4, BLOCK / 2, u_nonzero);
             context.is_inter = true;
-            coefficients = coeff::read(reader, self.qindex, context)?;
+            coeff::read(reader, &mut coefficients, TxSize::Tx4, context, self.qindex)?;
         }
-        let inverse = reconstruct4(&coefficients, self.qindex)?;
+        let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
         store(
             &mut self.recon,
             index,
@@ -334,14 +346,6 @@ impl TileDecoder<'_> {
         self.state
             .update_coeff_context(plane, position, TX4, &coefficients);
         Ok(coefficients.iter().any(|&c| c != 0))
-    }
-}
-
-fn reconstruct4(coefficients: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
-    if coefficients.iter().all(|&c| c == 0) {
-        Ok([0; 16])
-    } else {
-        transform::reconstruct(coefficients, qindex)
     }
 }
 

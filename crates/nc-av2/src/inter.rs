@@ -14,7 +14,6 @@ use coeff::TxSize;
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
-use transform::TxSize;
 
 const IS_INTER: [u16; 2] = [31246, 0];
 const PERCENT_DENOMINATOR: f64 = 100.0;

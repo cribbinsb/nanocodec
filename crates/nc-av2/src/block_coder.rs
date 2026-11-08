@@ -11,6 +11,7 @@ use crate::entropy::Writer;
 use crate::intra_modes::{self, Mode};
 use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
+use crate::tx_size::TxSize;
 use crate::{coeff, motion, partition, prediction, transform};
 use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex};
@@ -168,10 +169,16 @@ impl BlockCoder {
         if self.options.tx8 {
             let prediction = intra_modes::predict8(recon.plane(PlaneIndex::Y), x, y, luma);
             let residual = difference8(source, (x, y), &prediction);
-            let coefficients = transform::quantize8(&residual, self.qindex)?;
+            let coefficients = self.quantize::<64>(TxSize::Tx8, &residual)?;
             let context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
-            coeff::write8(&mut self.writer, &coefficients, self.qindex, context)?;
-            let inverse = transform::reconstruct8(&coefficients, self.qindex)?;
+            coeff::write(
+                &mut self.writer,
+                &coefficients,
+                TxSize::Tx8,
+                context,
+                self.qindex,
+            )?;
+            let inverse = self.reconstruct::<64>(TxSize::Tx8, &coefficients)?;
             store(
                 recon,
                 PlaneIndex::Y,
@@ -214,13 +221,19 @@ impl BlockCoder {
         let index = PlaneIndex::ALL[plane];
         let prediction = intra_modes::predict4(recon.plane(index), position.0, position.1, mode);
         let residual = difference4(source, index, position, &prediction);
-        let coefficients = transform::quantize(&residual, self.qindex)?;
+        let coefficients = self.quantize::<16>(TxSize::Tx4, &residual)?;
         let block = if plane == 0 { BLOCK } else { BLOCK / 2 };
         let context = self
             .state
             .coeff_context(plane, position, TX4, block, u_nonzero);
-        coeff::write(&mut self.writer, &coefficients, self.qindex, context)?;
-        let inverse = reconstruct4(&coefficients, self.qindex)?;
+        coeff::write(
+            &mut self.writer,
+            &coefficients,
+            TxSize::Tx4,
+            context,
+            self.qindex,
+        )?;
+        let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
         store(recon, index, position, TX4, &add(&prediction, &inverse));
         self.state
             .update_coeff_context(plane, position, TX4, &coefficients);
@@ -355,7 +368,13 @@ impl BlockCoder {
             if residual.is_some() {
                 let mut context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
                 context.is_inter = true;
-                coeff::write8(&mut self.writer, &coefficients.luma8, self.qindex, context)?;
+                coeff::write(
+                    &mut self.writer,
+                    &coefficients.luma8,
+                    TxSize::Tx8,
+                    context,
+                    self.qindex,
+                )?;
             }
             self.state
                 .update_coeff_context(0, (x, y), TX8, &coefficients.luma8);
@@ -364,7 +383,7 @@ impl BlockCoder {
                 if residual.is_some() {
                     let mut context = self.state.coeff_context(0, (bx, by), TX4, BLOCK, false);
                     context.is_inter = true;
-                    coeff::write(&mut self.writer, luma, self.qindex, context)?;
+                    coeff::write(&mut self.writer, luma, TxSize::Tx4, context, self.qindex)?;
                 }
                 self.state.update_coeff_context(0, (bx, by), TX4, luma);
             }
@@ -377,7 +396,7 @@ impl BlockCoder {
                     self.state
                         .coeff_context(plane, (x / 2, y / 2), TX4, BLOCK / 2, u_nonzero);
                 context.is_inter = true;
-                coeff::write(&mut self.writer, chroma, self.qindex, context)?;
+                coeff::write(&mut self.writer, chroma, TxSize::Tx4, context, self.qindex)?;
             }
             u_nonzero = chroma.iter().any(|&c| c != 0);
             self.state
@@ -430,8 +449,8 @@ impl BlockCoder {
         let mut luma = [0; 64];
         if self.options.tx8 {
             let difference = difference8(source, (x, y), &luma_prediction);
-            residual.luma8 = transform::quantize8(&difference, self.qindex)?;
-            let inverse = transform::reconstruct8(&residual.luma8, self.qindex)?;
+            residual.luma8 = self.quantize::<64>(TxSize::Tx8, &difference)?;
+            let inverse = self.reconstruct::<64>(TxSize::Tx8, &residual.luma8)?;
             luma = add(&luma_prediction, &inverse);
         } else {
             for (quadrant, (bx, by)) in quadrants(x, y).into_iter().enumerate() {
@@ -439,8 +458,11 @@ impl BlockCoder {
                 let predicted: [i32; 16] =
                     std::array::from_fn(|i| luma_prediction[(oy + i / 4) * BLOCK + ox + i % 4]);
                 let difference = difference4(source, PlaneIndex::Y, (bx, by), &predicted);
-                let coefficients = transform::quantize(&difference, self.qindex)?;
-                let reconstructed = add(&predicted, &reconstruct4(&coefficients, self.qindex)?);
+                let coefficients = self.quantize::<16>(TxSize::Tx4, &difference)?;
+                let reconstructed = add(
+                    &predicted,
+                    &self.reconstruct::<16>(TxSize::Tx4, &coefficients)?,
+                );
                 for i in 0..16 {
                     luma[(oy + i / 4) * BLOCK + ox + i % 4] = reconstructed[i];
                 }
@@ -452,14 +474,30 @@ impl BlockCoder {
             let index = PlaneIndex::ALL[plane + 1];
             let predicted = prediction.chroma[plane].map(i32::from);
             let difference = difference4(source, index, (x / 2, y / 2), &predicted);
-            residual.chroma[plane] = transform::quantize(&difference, self.qindex)?;
+            residual.chroma[plane] = self.quantize::<16>(TxSize::Tx4, &difference)?;
             let reconstructed = add(
                 &predicted,
-                &reconstruct4(&residual.chroma[plane], self.qindex)?,
+                &self.reconstruct::<16>(TxSize::Tx4, &residual.chroma[plane])?,
             );
             residual.pixels.1[plane] = reconstructed.map(|v| v as u8);
         }
         residual.distortion = distortion(source, (x, y), &residual.pixels);
+        Ok(residual)
+    }
+
+    /// Forward transform and quantization of a `tx` residual.
+    fn quantize<const N: usize>(&self, tx: TxSize, residual: &[i32; N]) -> Result<[i32; N]> {
+        let mut levels = [0; N];
+        transform::quantize_residual(&self.dsp, tx, residual, self.qindex, &mut levels)?;
+        Ok(levels)
+    }
+
+    /// Dequantized inverse transform of `levels` (all-zero blocks skip the transform).
+    fn reconstruct<const N: usize>(&self, tx: TxSize, levels: &[i32; N]) -> Result<[i32; N]> {
+        let mut residual = [0; N];
+        if levels.iter().any(|&c| c != 0) {
+            transform::reconstruct(&self.dsp, tx, levels, self.qindex, &mut residual)?;
+        }
         Ok(residual)
     }
 
@@ -552,14 +590,6 @@ pub(crate) fn pixel_step(qindex: u8) -> f64 {
 
 fn quadrants(x: usize, y: usize) -> [(usize, usize); 4] {
     [(x, y), (x + TX4, y), (x, y + TX4), (x + TX4, y + TX4)]
-}
-
-fn reconstruct4(coefficients: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
-    if coefficients.iter().all(|&c| c == 0) {
-        Ok([0; 16])
-    } else {
-        transform::reconstruct(coefficients, qindex)
-    }
 }
 
 fn add<const N: usize>(prediction: &[i32; N], residual: &[i32; N]) -> [i32; N] {
