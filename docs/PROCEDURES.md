@@ -264,6 +264,11 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
   - J > 0: reject at proxy-6.
 - Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
   --rtc; no content class worse than about +3% on either metric.
+- VP9 and AV2 bars (Mark, 2026-11-08): AV2 no worse than our own AV1 (BD <= 0 vs
+  nanocodec-av1, same preset class); VP9 similar to our own HEVC (BD ~ 0 vs
+  nanocodec-hevc). CPU, ASSUMED until Mark says otherwise: each takes its counterpart's
+  bar (AV2 like AV1: <= SVT M12 --rtc; VP9 like HEVC). The scoreboard rows use exactly
+  these anchors.
 - Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick
   presets at other trade-offs; k only decides today's default.
 

@@ -2,8 +2,10 @@
 
     python3 -m nceval scoreboard [--status docs/STATUS.md] [--over-budget]
 
-Rows (CLAUDE.md, ENCODER_PLAN): H.264 vs openh264-baseline; HEVC and AV1,
-Default and Fast, vs SVT-AV1 M12 (rtc). For each row:
+Rows (CLAUDE.md, ENCODER_PLAN, PROCEDURES adoption bars): H.264 vs
+openh264-baseline; HEVC and AV1, Default and Fast, vs SVT-AV1 M12 (rtc); VP9
+vs our own HEVC and AV2 vs our own AV1 (Default rows; their bars are BD ~ 0
+and BD <= 0 against those rows). For each row:
 
   - BD-rate on PSNR-YUV and native VMAF v1, per content class and overall, on
     VAL-150 (the natural VAL clips, first 150 frames, 10 s intra period),
@@ -57,7 +59,8 @@ from .sweep import Sweep, SweepConfig
 VAL_FRAMES = 150
 CANONICAL_CLIPS = ("static_cam29", "pan_jaad_0101")  # one static, one motion (VAL)
 CANONICAL_FRAMES = 30
-CANONICAL_QPS = {Codec.H264: (30, 42), Codec.HEVC: (30, 42), Codec.AV1: (100, 200)}
+CANONICAL_QPS = {Codec.H264: (30, 42), Codec.HEVC: (30, 42), Codec.AV1: (100, 200),
+                 Codec.VP9: (100, 200), Codec.AV2: (100, 200)}
 METRICS = (("psnr_yuv", "PSNR"), ("vmaf_v1", "VMAF"))
 STATUS_BEGIN = "<!-- scoreboard:begin -->"
 STATUS_END = "<!-- scoreboard:end -->"
@@ -75,7 +78,9 @@ ROWS = (Row(Codec.H264, "Default", "nanocodec-h264", "openh264-baseline"),
         Row(Codec.HEVC, "Default", "nanocodec-hevc", "svtav1-m12"),
         Row(Codec.HEVC, "Fast", "nanocodec-hevc@hevc-fast", "svtav1-m12"),
         Row(Codec.AV1, "Default", "nanocodec-av1", "svtav1-m12"),
-        Row(Codec.AV1, "Fast", "nanocodec-av1@av1-fast", "svtav1-m12"))
+        Row(Codec.AV1, "Fast", "nanocodec-av1@av1-fast", "svtav1-m12"),
+        Row(Codec.VP9, "Default", "nanocodec-vp9", "nanocodec-hevc"),
+        Row(Codec.AV2, "Default", "nanocodec-av2", "nanocodec-av1"))
 
 
 def jetson_file(paths: Paths) -> Path:
@@ -215,7 +220,10 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
     cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=GatePolicy.FULL,
                       over_budget=over_budget)
     sweep = Sweep(paths, db, commit)
-    for anchor in dict.fromkeys(r.anchor for r in ROWS):  # one budgeted phase each
+    # External anchors are swept here; our own encoders used as anchors (VP9
+    # vs HEVC, AV2 vs AV1) are rows themselves and measured below.
+    ours = {r.encoder for r in ROWS}
+    for anchor in dict.fromkeys(r.anchor for r in ROWS if r.anchor not in ours):
         sweep.run([resolve_encoder(anchor)], list(clips.clips), cfg)
     source = [Source(paths.results_db, cfg.structure_tag)]
     for row in rows:  # one budgeted phase per row

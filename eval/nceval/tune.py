@@ -119,8 +119,9 @@ SCREEN_METRIC_PROFILE = "psnr-ms-ssim"
 # Legacy fixed-QP instruction probes, retained for historical scripts only.
 # Search quality and cost QPs are calibrated per clip inside its source cap.
 QUANTIZERS = {Codec.H264: (24, 28, 32, 36), Codec.HEVC: (26, 31, 36, 41),
-              Codec.AV1: (100, 140, 180, 220)}
-SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
+              Codec.AV1: (100, 140, 180, 220), Codec.VP9: (100, 140, 180, 220),
+              Codec.AV2: (100, 140, 180, 220)}
+SUFFIX = {codec: codec.bitstream_suffix for codec in Codec}
 # Deterministic cost: instructions per P frame on these clips, from two
 # callgrind runs each (1 frame, and 1 + COST_P_FRAMES frames).
 COST_CLIPS = ("crowd_mot17_09", "bodycam_bc1")
@@ -321,6 +322,8 @@ def point_metrics(metric_profile: str):
 
 
 def quantizer_bounds(codec: Codec) -> tuple[int, int]:
+    if codec in (Codec.VP9, Codec.AV2):
+        return (1, 255)  # qindex scale, as the nanocodec adapters declare
     return (40, 255) if codec == Codec.AV1 else (10, 51)
 
 

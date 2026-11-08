@@ -473,6 +473,15 @@ historical results; the overnight log records the current continuation.
 - BD-rate on synthetic-noise clips is meaningless; use best-quality and fixed-rate quality instead.
 - Instruction counts are the reliable speed proxy on a loaded PC. Timing goes on the idle Jetson.
 
+## VP9 and AV2 objectives (2026-11-08)
+
+- AV2 must be no worse than our own AV1: BD <= 0 vs nanocodec-av1 (same preset class).
+- VP9 should be similar to our own HEVC: BD ~ 0 vs nanocodec-hevc.
+- CPU (assumption until Mark decides): the counterpart's bar, i.e. AV2 <= SVT M12
+  --rtc like AV1, VP9 like HEVC.
+- Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
+  now and are not in the C ABI.
+
 <!-- scoreboard:begin -->
 ## Scoreboard (2026-11-08 16:26; VAL-150, native VMAF v1, full gate)
 
