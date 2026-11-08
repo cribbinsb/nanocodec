@@ -232,6 +232,22 @@ const CAP_STEP_FRAMES: u32 = 8;
 /// analyzer smooths its sensor-noise estimate): keys, which have no motion
 /// analysis of their own, keep the estimate of the frames before them.
 const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
+/// Bits per pixel at the default rate-control seed quantizer that the
+/// bootstrap of a frame without a model assumes (H.264/HEVC seed QP 32,
+/// AV1-family seed qindex 180). AV2's qindex scale is not AV1's (its step
+/// doubles every 24 qindex from a different base, `nc-av2` `transform.rs`),
+/// so at the shared seed its frames cost less: with AV1's 0.03 its first
+/// key landed at 0.4-0.7x the key budget where AV1 and VP9 land at 0.7-1.3x
+/// (CBR 150 and 800 kbps, 720p, four clips); 0.016 matches them
+/// (AV2 CBR staged proxy-4, single key 240 f: PSNR-YUV / VMAF BD
+/// -1.4% / -3.5%, worst-1% -6.0% / -9.5%).
+fn bootstrap_bits_per_pixel(codec: Codec) -> f64 {
+    match codec {
+        Codec::H264 | Codec::Hevc => 0.08,
+        Codec::Av1 | Codec::Vp9 => 0.03,
+        Codec::Av2 => 0.016,
+    }
+}
 /// Model slot of key frames; inter roles follow at `INTER_MODEL + role`.
 const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
@@ -285,6 +301,12 @@ pub(crate) struct RateController {
     /// Key-frame bits model, then one inter model per cadence role (or per
     /// temporal layer role in a layered structure).
     model: [Option<f64>; MODEL_CLASSES],
+    /// Model slots whose next observation replaces them outright: after a
+    /// resolution change bits per unit of the complexity hint differ (a
+    /// larger picture is smoother per cell), and smoothing the old value in
+    /// kept the first 10 P frames after a 360p -> 720p up-switch 3-5 QP
+    /// above their settled level.
+    relearn: [bool; MODEL_CLASSES],
     cadence: QpCadence,
     /// Per-layer quantizer offsets of a layered structure.
     ladder: LayerLadder,
@@ -365,6 +387,7 @@ impl RateController {
             cap_frames: 0,
             seed: q,
             model: [None; MODEL_CLASSES],
+            relearn: [false; MODEL_CLASSES],
             model_hint: [1.; MODEL_CLASSES],
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
             cadence: QpCadence::from_params(params),
@@ -643,13 +666,11 @@ impl RateController {
     fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
         let exponent = self.settings.config.rate_exponent;
         let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
-        let bpp = self.settings.config.initial_bits_per_pixel.unwrap_or(
-            if matches!(self.codec, Codec::Av1 | Codec::Vp9 | Codec::Av2) {
-                0.03
-            } else {
-                0.08
-            },
-        );
+        let bpp = self
+            .settings
+            .config
+            .initial_bits_per_pixel
+            .unwrap_or_else(|| bootstrap_bits_per_pixel(self.codec));
         let reference_bits = self.pixels
             * bpp
             * activity
@@ -663,10 +684,12 @@ impl RateController {
 
     /// The picture has `pixels` luma samples from the next frame on (a
     /// resolution change). The models are bits per unit of the complexity
-    /// hint, which sums over the picture's cells, so they carry over; only
-    /// the first-frame guess reads the size.
+    /// hint, which sums over the picture's cells, so they carry over as a
+    /// start, but each is replaced by its first observation at the new
+    /// size (`relearn`); the first-frame guess reads the size.
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
+        self.relearn = [true; MODEL_CLASSES];
     }
 
     /// The next key frame starts a new GOP like a periodic key (a
@@ -872,8 +895,10 @@ impl RateController {
         // (H.264 static_otw_homes390: +16..+19% over target, +2..+5% without).
         let hint_ratio =
             (self.last_hint / self.model_hint[class]).max(self.model_hint[class] / self.last_hint);
-        let weight = if ratio > self.settings.config.scene_change_ratio
-            && hint_ratio >= self.scene_hint_ratio
+        let relearn = std::mem::take(&mut self.relearn[class]);
+        let weight = if relearn
+            || (ratio > self.settings.config.scene_change_ratio
+                && hint_ratio >= self.scene_hint_ratio)
         {
             1.
         } else {

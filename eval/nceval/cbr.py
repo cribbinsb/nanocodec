@@ -72,7 +72,8 @@ DEFAULT_CLIPS = ("crowd_mot17_09", "pan_jaad_0117", "static_meva_hospital",
                  "lowlight_city_night", "handheld_mot17_11")
 #: Coarse fixed-QP grids used to price the rate of each quantizer.
 COARSE_GRIDS = {Codec.H264: range(18, 52, 3), Codec.HEVC: range(18, 52, 3),
-                Codec.AV1: range(30, 256, 15)}
+                Codec.AV1: range(30, 256, 15), Codec.VP9: range(30, 256, 15),
+                Codec.AV2: range(30, 256, 15)}
 SVT_QP_GRID = range(20, 64, 3)
 #: Extra fixed-QP points past each end of the CBR rate span, so the fixed-QP
 #: curve covers the whole CBR curve for BD-rate.
@@ -83,7 +84,7 @@ CQP_POINTS = 4
 #: left out of that family's BD curves, so controller cost is not confused
 #: with an encoder's rate floor.
 UNREACHABLE_RATE_ERROR = 0.10
-SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
+SUFFIX = {codec: codec.bitstream_suffix for codec in Codec}
 WORK_SUBDIR = "ratecontrol/cbr"
 METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
 #: The metrics a staged verdict needs to agree on (nceval.screen.decide).
