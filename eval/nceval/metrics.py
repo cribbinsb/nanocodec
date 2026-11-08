@@ -189,21 +189,41 @@ def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
         converted = []
         for name, source in [("reference", reference), ("distorted", distorted)]:
             dest = root / (name + ".yuv")
-            command = [str(find_tool("ffmpeg", paths)), "-hide_banner", "-nostdin", "-v", "error",
-                       "-threads", "1", "-filter_threads", "1", "-f", "rawvideo",
-                       "-pixel_format", "yuv420p", "-video_size", f"{fmt.width}x{fmt.height}",
-                       "-i", str(source), "-vf", f"scale={width}:{height}:flags=bicubic,format=yuv420p10le",
-                       "-pix_fmt", "yuv420p10le", "-threads", "1", "-f", "rawvideo", "-y", str(dest)]
-            subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+            vmaf_v1_display_copy(source, fmt, dest, paths)
             converted.append(dest)
             check_disk(paths.work)
-        out = root / "vmaf.json"
-        command = [str(find_tool("vmaf", paths)), "-r", str(converted[0]), "-d", str(converted[1]),
-                   "-w", str(width), "-h", str(height), "-p", "420", "-b", "10", "--model",
-                   f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}:cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
-                   "--threads", str(VMAF_THREADS), "--subsample", str(subsample), "--json", "-o", str(out), "-q"]
-        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-        data = json.loads(out.read_text())
+        return vmaf_v1_score(converted[0], converted[1], fmt, paths, root, subsample)
+
+
+def vmaf_v1_display_copy(source: Path, fmt: YuvFormat, dest: Path, paths: Paths) -> None:
+    """The v1 display-geometry 10-bit copy of `source` that libvmaf scores.
+
+    Exposed so a caller scoring many decodes of one clip can convert the
+    reference once (`vmaf_v1_score`); the result is identical to `vmaf_v1`.
+    """
+    width, height = vmaf_v1_geometry(fmt)
+    command = [str(find_tool("ffmpeg", paths)), "-hide_banner", "-nostdin", "-v", "error",
+               "-threads", "1", "-filter_threads", "1", "-f", "rawvideo",
+               "-pixel_format", "yuv420p", "-video_size", f"{fmt.width}x{fmt.height}",
+               "-i", str(source), "-vf", f"scale={width}:{height}:flags=bicubic,format=yuv420p10le",
+               "-pix_fmt", "yuv420p10le", "-threads", "1", "-f", "rawvideo", "-y", str(dest)]
+    subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+
+
+def vmaf_v1_score(reference_display: Path, distorted_display: Path, fmt: YuvFormat,
+                  paths: Paths, scratch: Path, subsample: int = 1) -> Measurement:
+    """Score two `vmaf_v1_display_copy` outputs with the pinned v1 model."""
+    model = paths.anchors / VMAF_V1_MODEL
+    width, height = vmaf_v1_geometry(fmt)
+    out = scratch / f"{distorted_display.stem}.vmaf.json"
+    command = [str(find_tool("vmaf", paths)), "-r", str(reference_display),
+               "-d", str(distorted_display),
+               "-w", str(width), "-h", str(height), "-p", "420", "-b", "10", "--model",
+               f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}:cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
+               "--threads", str(VMAF_THREADS), "--subsample", str(subsample), "--json", "-o", str(out), "-q"]
+    subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    data = json.loads(out.read_text())
+    out.unlink()
     frames = sorted(data["frames"], key=lambda f: f["frameNum"])
     return Measurement({"vmaf_v1": float(data["pooled_metrics"]["vmaf_v1"]["mean"])},
                        [{"vmaf_v1": float(f["metrics"]["vmaf_v1"])} for f in frames])

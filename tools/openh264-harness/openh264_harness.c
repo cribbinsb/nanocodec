@@ -33,6 +33,7 @@ typedef struct HarnessOptions {
     ECOMPLEXITY_MODE complexity;
     bool cabac;
     int qp;
+    int bitrate_kbps; /* > 0: openh264's own bitrate control; --qp is then unused */
     int intra_period;
     int temporal_layers;
     bool adaptive_quant;
@@ -50,7 +51,8 @@ static void usage_and_exit(const char *message)
         fprintf(stderr, "openh264-harness: %s\n", message);
     fprintf(stderr,
             "usage: openh264-harness --input in.yuv --output out.264\n"
-            "  --width W --height H --fps F --frames N --qp Q --intra-period N\n"
+            "  --width W --height H --fps F --frames N (--qp Q | --bitrate kbps)\n"
+            "  --intra-period N\n"
             "  [--usage camera-realtime] [--complexity low|medium|high] [--cabac 0|1]\n"
             "  [--temporal-layers 1-4] [--adaptive-quant 0|1] [--scene-change 0|1]\n"
             "  [--background-detection 0|1] [--denoise 0|1] [--ltr 0|1]\n"
@@ -122,6 +124,7 @@ static HarnessOptions parse_options(int argc, char **argv)
         else if (!strcmp(flag, "--complexity"))           o.complexity = parse_complexity(v);
         else if (!strcmp(flag, "--cabac"))                o.cabac = parse_bool(flag, v);
         else if (!strcmp(flag, "--qp"))                   o.qp = parse_int(flag, v, 0, 51);
+        else if (!strcmp(flag, "--bitrate"))              o.bitrate_kbps = parse_int(flag, v, 1, 1 << 20);
         else if (!strcmp(flag, "--intra-period"))         o.intra_period = parse_int(flag, v, 1, 1 << 16);
         else if (!strcmp(flag, "--temporal-layers"))      o.temporal_layers = parse_int(flag, v, 1, 4);
         else if (!strcmp(flag, "--adaptive-quant"))       o.adaptive_quant = parse_bool(flag, v);
@@ -137,24 +140,30 @@ static HarnessOptions parse_options(int argc, char **argv)
         }
     }
     if (!o.input_path || !o.output_path || !o.width || !o.height || o.fps <= 0.0f ||
-        !o.frames || o.qp < 0 || !o.intra_period)
+        !o.frames || (o.qp < 0) == (o.bitrate_kbps == 0) || !o.intra_period)
         usage_and_exit("missing required option");
     if (o.width % 2 || o.height % 2)
         usage_and_exit("width and height must be even (I420)");
     return o;
 }
 
-/* Translate options into openh264's parameter block. RC is off: QP is fixed. */
+/* Translate options into openh264's parameter block. Without --bitrate, RC is
+ * off and QP is fixed; with it, openh264's realtime bitrate mode runs over
+ * its full QP range (frame skip still follows --frame-skip). */
 static void fill_params(const HarnessOptions *o, SEncParamExt *p)
 {
     p->iUsageType = o->usage;
     p->iPicWidth = o->width;
     p->iPicHeight = o->height;
     p->fMaxFrameRate = o->fps;
-    p->iRCMode = RC_OFF_MODE;
-    p->iTargetBitrate = 0;
-    p->iMinQp = o->qp;
-    p->iMaxQp = o->qp;
+    bool rate_control = o->bitrate_kbps > 0;
+    int bitrate_bps = o->bitrate_kbps * 1000;
+    p->iRCMode = rate_control ? RC_BITRATE_MODE : RC_OFF_MODE;
+    p->iTargetBitrate = rate_control ? bitrate_bps : 0;
+    /* No separate peak cap: the comparison scores buffer behaviour itself. */
+    p->iMaxBitrate = UNSPECIFIED_BIT_RATE;
+    p->iMinQp = rate_control ? 0 : o->qp;
+    p->iMaxQp = rate_control ? 51 : o->qp;
     p->iComplexityMode = o->complexity;
     p->iEntropyCodingModeFlag = o->cabac ? 1 : 0;
     p->uiIntraPeriod = (unsigned int)o->intra_period;
@@ -174,8 +183,10 @@ static void fill_params(const HarnessOptions *o, SEncParamExt *p)
     layer->iVideoWidth = o->width;
     layer->iVideoHeight = o->height;
     layer->fFrameRate = o->fps;
-    layer->iSpatialBitrate = 0;
-    layer->iDLayerQp = o->qp;
+    layer->iSpatialBitrate = rate_control ? bitrate_bps : 0;
+    layer->iMaxSpatialBitrate = UNSPECIFIED_BIT_RATE;
+    if (!rate_control)
+        layer->iDLayerQp = o->qp;
     layer->sSliceArgument.uiSliceMode = SM_SINGLE_SLICE;
 }
 

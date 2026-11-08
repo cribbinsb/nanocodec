@@ -1,0 +1,483 @@
+"""CBR rate-control benchmark: whole-sequence quality at a target bitrate.
+
+A rate controller is scored as a rate-quality curve: each clip is coded at
+several target bitrates (all at most half the source bitrate), and the
+*achieved* bitrate is plotted against sequence PSNR-YUV and VMAF v1. Curves
+are compared by BD-rate against
+
+  - the same encoder at fixed QP (the cost of rate control itself; QPs are
+    chosen to span the CBR curve's achieved rates), and
+  - the reference encoders' own CBR modes (SVT-AV1 M12 --rtc for AV1,
+    openh264 realtime bitrate mode for H.264).
+
+Each CBR point also reports its rate error, strict-CBR buffer overruns,
+worst-1% frame quality and frame-to-frame quality flicker (cbr_stats.py).
+
+Every stream passes the two-decoder conformance gate (plus our own encoder's
+reconstruction) before it is scored. Only per-point JSON results are kept;
+bitstreams and decoded pictures are deleted once scored.
+
+usage (from eval/):
+  python3 -m nceval.cbr run --binary BIN [--codecs h264,hevc,av1] [--frames 150]
+      [--clips a,b] [--intra-period 300] [--workers 6] [--param name=value ...]
+      [--label NAME] [--anchors | --no-anchors]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .bdrate import bd_rate
+from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_quality
+from .clips import Clip, load_clipset
+from .codecs import Codec
+from .config import Paths, find_tool, load_paths
+from .conformance import check_stream
+from .diskguard import check_disk
+from .encoders.base import fps_fraction
+from .framestats import probe_frames
+from .metrics import psnr, vmaf_v1_display_copy, vmaf_v1_score
+from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
+from .yuv import YuvFormat
+
+#: Target bitrates for a 1280x720 30 fps clip; other clips scale by pixel rate.
+REFERENCE_TARGETS_KBPS = (200, 350, 600, 1000)
+#: Receiver buffer for every encoder, and the strict-CBR replay.
+BUFFER_MS = 1000
+#: SVT's starting and steady-state buffer levels (its RTC CBR examples use 60%).
+SVT_BUFFER_LEVEL_MS = 600
+DEFAULT_FRAMES = 150
+DEFAULT_INTRA_PERIOD = 300  # 10 s at 30 fps: matches the BD-rate sweeps
+DEFAULT_CLIPS = ("crowd_mot17_09", "pan_jaad_0117", "static_meva_hospital",
+                 "lowlight_city_night", "handheld_mot17_11")
+#: Coarse fixed-QP grids used to price the rate of each quantizer.
+COARSE_GRIDS = {Codec.H264: range(18, 52, 3), Codec.HEVC: range(18, 52, 3),
+                Codec.AV1: range(30, 256, 15)}
+SVT_QP_GRID = range(20, 64, 3)
+#: Extra fixed-QP points past each end of the CBR rate span, so the fixed-QP
+#: curve covers the whole CBR curve for BD-rate.
+CQP_SPAN_MARGIN = 1.25
+SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
+WORK_SUBDIR = "ratecontrol/cbr"
+#: On-disk scratch for VMAF v1 display copies: each clip's reference is
+#: converted once per run instead of once per point (identical scores, half
+#: the conversion work). Never RAM-backed: tmpfs sits outside the agents'
+#: memory budget (a /dev/shm copy contributed to an OOM on 2026-11-08).
+DISPLAY_SUBDIR = "ratecontrol/display"
+METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
+
+
+@dataclass(frozen=True)
+class Family:
+    """One encoder configuration that can run both CBR and fixed QP."""
+    name: str
+    codec: Codec
+    tool: Path
+    extra: tuple[str, ...] = ()  # e.g. --param pairs for nanocodec
+    own: bool = False  # our encoder: reconstruction is also gated
+
+    def command(self, clip: Clip, frames: int, intra: int, out: Path, recon: Path | None,
+                *, kbps: int | None = None, qp: int | None = None) -> list[str]:
+        num, den = fps_fraction(clip.fps)
+        common = {"w": str(clip.width), "h": str(clip.height), "n": str(frames)}
+        if self.own:
+            mode = ["--bitrate", str(kbps), "--buffer-ms", str(BUFFER_MS)] if kbps else \
+                ["--qp", str(qp)]
+            cmd = [str(self.tool), "encode", "--codec", self.codec.value, "--input",
+                   str(clip.yuv), "--width", common["w"], "--height", common["h"],
+                   "--fps", f"{num}/{den}", "--frames", common["n"], "--intra-period",
+                   str(intra), "--output", str(out), *mode, *self.extra]
+            return cmd + (["--recon", str(recon)] if recon else [])
+        if self.codec is Codec.AV1:
+            # Fixed QP mirrors the svtav1-m12 sweep adapter (AQ off); CBR keeps
+            # SVT's own RTC CBR defaults (AQ included): that is the bar.
+            mode = ["--rc", "2", "--tbr", str(kbps), "--buf-sz", str(BUFFER_MS),
+                    "--buf-initial-sz", str(SVT_BUFFER_LEVEL_MS),
+                    "--buf-optimal-sz", str(SVT_BUFFER_LEVEL_MS)] if kbps else \
+                ["--rc", "0", "--aq-mode", "0", "--qp", str(qp)]
+            return [str(self.tool), "--rtc", "1", "--preset", "12", "--pred-struct", "1",
+                    "--hierarchical-levels", "0", *mode, "--keyint", str(intra), "--scd", "0",
+                    "--lp", "1", "--fps-num", str(num), "--fps-denom", str(den),
+                    "-w", common["w"], "-h", common["h"], "-n", common["n"],
+                    "-i", str(clip.yuv), "-b", str(out)]
+        # openh264-baseline settings (encoders/openh264.py), frame skip off so
+        # every frame is coded and scored.
+        mode = ["--bitrate", str(kbps)] if kbps else ["--qp", str(qp)]
+        return [str(self.tool), "--input", str(clip.yuv), "--output", str(out),
+                "--width", common["w"], "--height", common["h"], "--fps", f"{clip.fps:g}",
+                "--frames", common["n"], "--usage", "camera-realtime", "--complexity", "medium",
+                "--cabac", "0", *mode, "--intra-period", str(intra), "--temporal-layers", "1",
+                "--adaptive-quant", "0", "--scene-change", "0", "--background-detection", "1",
+                "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
+
+    @property
+    def quantizer_grid(self) -> range:
+        return COARSE_GRIDS[self.codec] if self.own else (
+            SVT_QP_GRID if self.codec is Codec.AV1 else COARSE_GRIDS[Codec.H264])
+
+
+@dataclass(frozen=True)
+class Point:
+    family: Family
+    clip: Clip
+    kbps: int | None = None  # CBR target
+    qp: int | None = None  # fixed quantizer
+
+    @property
+    def label(self) -> str:
+        return f"cbr{self.kbps}" if self.kbps else f"qp{self.qp}"
+
+
+@dataclass
+class Bench:
+    paths: Paths
+    frames: int
+    intra: int
+    work: Path
+    tool_hashes: dict[Path, str] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)  # shared caches
+    clip_locks: dict[str, threading.Lock] = field(default_factory=dict)
+
+    @property
+    def display_root(self) -> Path:
+        return self.paths.work / DISPLAY_SUBDIR
+
+    def clip_lock(self, clip: Clip) -> threading.Lock:
+        with self.lock:
+            return self.clip_locks.setdefault(clip.name, threading.Lock())
+
+    def display_copy(self, source: Path, clip: Clip, dest: Path) -> None:
+        fmt = YuvFormat(clip.width, clip.height)
+        self.display_root.mkdir(parents=True, exist_ok=True)
+        check_disk(self.paths.work)
+        vmaf_v1_display_copy(source, fmt, dest, self.paths)
+
+    def vmaf(self, clip: Clip, decoded: Path) -> tuple[float, list[float]]:
+        """VMAF v1 of one decode against the clip's cached display reference."""
+        reference = self.display_root / f"{clip.name}_{self.frames}f.reference.yuv"
+        with self.clip_lock(clip):
+            if not reference.is_file():
+                partial = reference.with_suffix(".partial")
+                self.display_copy(self.reference(clip), clip, partial)
+                partial.rename(reference)
+        distorted = self.display_root / f"{decoded.stem}.{threading.get_ident()}.yuv"
+        try:
+            self.display_copy(decoded, clip, distorted)
+            scored = vmaf_v1_score(reference, distorted, YuvFormat(clip.width, clip.height),
+                                   self.paths, self.display_root)
+        finally:
+            distorted.unlink(missing_ok=True)
+        return scored.summary["vmaf_v1"], [f["vmaf_v1"] for f in scored.per_frame]
+
+    def release_scratch(self) -> None:
+        """Delete the per-run reference copies (display and trimmed)."""
+        for reference in self.display_root.glob(f"*_{self.frames}f.reference.yuv"):
+            reference.unlink()
+        for reference in (self.work / "references").glob("*.yuv"):
+            reference.unlink()
+
+    def identity(self, family: Family, clip: Clip, label: str) -> str:
+        """Cache key: binary content, settings and input; never file paths."""
+        with self.lock:
+            if family.tool not in self.tool_hashes:
+                self.tool_hashes[family.tool] = hashlib.sha256(
+                    family.tool.read_bytes()).hexdigest()
+        text = json.dumps([self.tool_hashes[family.tool], family.extra, clip.name,
+                           clip.yuv.stat().st_size, self.frames, self.intra, label,
+                           BUFFER_MS, SVT_BUFFER_LEVEL_MS])
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    def point_dir(self, family: Family, clip: Clip) -> Path:
+        directory = self.work / clip.name / family.name
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def reference(self, clip: Clip) -> Path:
+        """The metric reference restricted to the coded frames (cached)."""
+        fmt = YuvFormat(clip.width, clip.height)
+        source = clip.metric_reference
+        if source.stat().st_size == self.frames * fmt.frame_size:
+            return source
+        trimmed = self.work / "references" / f"{clip.name}_{self.frames}f.yuv"
+        with self.lock:
+            if not trimmed.is_file():
+                trimmed.parent.mkdir(parents=True, exist_ok=True)
+                with source.open("rb") as src, trimmed.open("wb") as dst:
+                    dst.write(src.read(self.frames * fmt.frame_size))
+        return trimmed
+
+    def encode(self, point: Point, out: Path, recon: Path | None) -> None:
+        cmd = point.family.command(point.clip, self.frames, self.intra, out, recon,
+                                   kbps=point.kbps, qp=point.qp)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if proc.returncode != 0:
+            tail = " | ".join((proc.stderr or proc.stdout).strip().splitlines()[-3:])
+            raise RuntimeError(f"{point.family.name} {point.clip.name} {point.label}: {tail}")
+
+    def rate_kbps(self, point: Point, bitstream: Path) -> float:
+        bits = payload_bytes(bitstream, point.family.codec, self.frames) * 8
+        return bits * point.clip.fps / self.frames / 1000.0
+
+    def price(self, family: Family, clip: Clip, qp: int) -> float:
+        """Achieved rate of one fixed-QP encode, without gating or scoring."""
+        point = Point(family, clip, qp=qp)
+        cache = self.point_dir(family, clip) / f"rate-{point.label}-" \
+            f"{self.identity(family, clip, point.label)}.json"
+        if cache.is_file():
+            return json.loads(cache.read_text())["kbps"]
+        out = cache.with_suffix(SUFFIX[family.codec])
+        self.encode(point, out, None)
+        kbps = self.rate_kbps(point, out)
+        out.unlink()
+        cache.write_text(json.dumps({"kbps": kbps}))
+        return kbps
+
+    def measure(self, point: Point) -> dict:
+        """Encode, gate, score and summarize one point (cached by identity)."""
+        family, clip = point.family, point.clip
+        result_path = self.point_dir(family, clip) / \
+            f"{point.label}-{self.identity(family, clip, point.label)}.json"
+        if result_path.is_file():
+            return json.loads(result_path.read_text())
+        check_disk(self.paths.work)
+        fmt = YuvFormat(clip.width, clip.height)
+        stream = result_path.with_suffix(SUFFIX[family.codec])
+        recon = result_path.with_suffix(".recon.yuv") if family.own else None
+        self.encode(point, stream, recon)
+        decoded = None
+        try:
+            gate = check_stream(stream, family.codec, fmt, self.frames,
+                                result_path.parent / f"{point.label}-decoded", self.paths,
+                                recon)
+            if not gate.passed:
+                raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
+                                   f"{point.label}: {gate.reason}")
+            decoded = gate.decoded_yuv
+            reference = self.reference(clip)
+            quality_psnr = psnr(reference, decoded, fmt)
+            vmaf_mean, vmaf_frames = self.vmaf(clip, decoded)
+            sizes = [f.bytes * 8 for f in probe_frames(stream, self.paths)]
+        finally:
+            for scratch in (decoded, recon):
+                if scratch is not None and scratch.exists():
+                    scratch.unlink()
+            stream.unlink(missing_ok=True)
+            decode_dir = result_path.parent / f"{point.label}-decoded"
+            if decode_dir.is_dir() and not any(decode_dir.iterdir()):
+                decode_dir.rmdir()
+        result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
+                           quality_psnr.summary["psnr_yuv"], quality_psnr.per_frame,
+                           vmaf_mean, vmaf_frames)
+        result_path.write_text(json.dumps(result, indent=1))
+        return result
+
+    def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
+        if len(sizes) != self.frames:
+            raise RuntimeError(f"{point.family.name} {point.clip.name}: ffprobe saw "
+                               f"{len(sizes)} packets, expected {self.frames}")
+        return sum(sizes) * point.clip.fps / self.frames / 1000.0
+
+
+def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
+              psnr_frames: list[dict], vmaf_mean: float, vmaf_frames: list[float]) -> dict:
+    per_yuv = weighted_yuv_per_frame([f["psnr_y"] for f in psnr_frames],
+                                     [f["psnr_u"] for f in psnr_frames],
+                                     [f["psnr_v"] for f in psnr_frames])
+    result = {"family": point.family.name, "clip": point.clip.name, "label": point.label,
+              "kbps": kbps, "psnr_yuv": psnr_yuv, "vmaf_v1": vmaf_mean,
+              "worst_psnr_yuv": worst_quality(per_yuv), "worst_vmaf_v1": worst_quality(vmaf_frames),
+              "flicker_psnr_y": flicker([f["psnr_y"] for f in psnr_frames]),
+              "flicker_vmaf_v1": flicker(vmaf_frames), "frame_bits": sizes,
+              "frame_psnr_yuv": per_yuv, "frame_vmaf_v1": vmaf_frames}
+    if point.kbps:
+        replay = replay_buffer(sizes, point.kbps * 1000.0, point.clip.fps, BUFFER_MS)
+        result.update(target_kbps=point.kbps, rate_error=kbps / point.kbps - 1.0,
+                      overruns=replay.overruns, max_fullness=replay.max_fullness,
+                      max_window_ratio=replay.max_window_ratio)
+    return result
+
+
+def clip_targets(clip: Clip) -> list[int]:
+    scale = (clip.width * clip.height * clip.fps / REFERENCE_PIXELS_PER_SECOND) \
+        ** PIXEL_RATE_EXPONENT
+    return [round(t * scale) for t in REFERENCE_TARGETS_KBPS if clip.allows_kbps(t * scale)]
+
+
+def cqp_quantizers(rates: dict[int, float], cbr_kbps: list[float]) -> list[int]:
+    """Fixed QPs whose rates bracket and interleave the achieved CBR rates."""
+    goals = [min(cbr_kbps) / CQP_SPAN_MARGIN, *cbr_kbps, max(cbr_kbps) * CQP_SPAN_MARGIN]
+    chosen = {min(rates, key=lambda q: abs(math.log(rates[q] / g))) for g in goals}
+    return sorted(chosen)
+
+
+def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
+    binary = Path(args.binary)
+    extra = tuple(x for p in args.param for x in ("--param", p))
+    extra += ("--preset", args.preset) if args.preset else ()
+    suffix = f"@{args.label}" if args.label else ""
+    chosen = []
+    for codec in (Codec(c) for c in args.codecs.split(",")):
+        chosen.append(Family(f"nanocodec-{codec.value}{suffix}", codec, binary, extra, own=True))
+        if args.anchors and codec is Codec.AV1:
+            chosen.append(Family("svtav1-m12", codec, find_tool("SvtAv1EncApp", paths)))
+        if args.anchors and codec is Codec.H264:
+            chosen.append(Family("openh264-baseline", codec, Path(args.openh264_harness)))
+    return chosen
+
+
+def measure_all(bench: Bench, fams: list[Family], clips: list[Clip],
+                workers: int) -> tuple[dict, dict]:
+    """All CBR points, then fixed-QP points chosen to span each CBR curve."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        cbr_jobs = {(f.name, c.name, t): pool.submit(bench.measure, Point(f, c, kbps=t))
+                    for f in fams for c in clips for t in clip_targets(c)}
+        price_jobs = {(f.name, c.name, q): pool.submit(bench.price, f, c, q)
+                      for f in fams for c in clips for q in f.quantizer_grid}
+        cbr = {k: j.result() for k, j in cbr_jobs.items()}
+        rates = {k: j.result() for k, j in price_jobs.items()}
+        cqp_jobs = {}
+        for f in fams:
+            for c in clips:
+                grid = {q: rates[(f.name, c.name, q)] for q in f.quantizer_grid}
+                achieved = [cbr[(f.name, c.name, t)]["kbps"] for t in clip_targets(c)]
+                for q in cqp_quantizers(grid, achieved):
+                    cqp_jobs[(f.name, c.name, q)] = pool.submit(bench.measure, Point(f, c, qp=q))
+        cqp = {k: j.result() for k, j in cqp_jobs.items()}
+    return cbr, cqp
+
+
+def run(args: argparse.Namespace) -> dict:
+    paths = load_paths()
+    work = paths.work / WORK_SUBDIR / f"f{args.frames}-ip{args.intra_period}"
+    bench = Bench(paths, args.frames, args.intra_period, work)
+    clipset = load_clipset(paths.clips / "main.json", paths.data_root)
+    by_name = {c.name: c for c in clipset.clips}
+    clips = [by_name[n] for n in args.clips.split(",")]
+    for clip in clips:
+        if clip.split == "test":
+            raise ValueError(f"{clip.name} is a sealed TEST clip")
+    fams = families(args, paths)
+    try:
+        cbr, cqp = measure_all(bench, fams, clips, args.workers)
+    finally:
+        bench.release_scratch()
+    report = build_report(fams, clips, cbr, cqp)
+    out = work / f"report{'-' + args.label if args.label else ''}.json"
+    out.write_text(json.dumps(report, indent=1))
+    print_report(report)
+    print(f"\nreport: {out}")
+    return report
+
+
+def curve(points: list[dict]) -> tuple[list[float], dict[str, list[float]]]:
+    points = sorted(points, key=lambda p: p["kbps"])
+    return [p["kbps"] for p in points], {m: [p[m] for p in points] for m in METRICS}
+
+
+def bd(anchor: list[dict], test: list[dict]) -> dict[str, float | None]:
+    a_rate, a_q = curve(anchor)
+    t_rate, t_q = curve(test)
+    result = {}
+    for metric in METRICS:
+        try:
+            r = bd_rate(a_rate, a_q[metric], t_rate, t_q[metric])
+            result[metric] = r.bd_rate_percent if r.reliable else None
+        except ValueError:
+            result[metric] = None
+    return result
+
+
+def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) -> dict:
+    """BD-rate comparisons per clip plus CBR behaviour means per family."""
+    def points(table: dict, family: str, clip: str) -> list[dict]:
+        return [v for (f, c, _), v in table.items() if f == family and c == clip]
+
+    comparisons = []
+    for codec in {f.codec for f in fams}:
+        own = [f for f in fams if f.codec is codec and f.own]
+        anchors = [f for f in fams if f.codec is codec and not f.own]
+        pairs = [(f"{f.name} cqp", f.name, cqp, f.name, cbr) for f in own + anchors]
+        pairs += [(f"{a.name} cbr", a.name, cbr, f.name, cbr) for f in own for a in anchors]
+        for anchor_label, anchor_family, anchor_table, test_family, test_table in pairs:
+            per_clip = {c.name: bd(points(anchor_table, anchor_family, c.name),
+                                   points(test_table, test_family, c.name)) for c in clips}
+            comparisons.append({"test": f"{test_family} cbr", "anchor": anchor_label,
+                                "per_clip": per_clip, "mean": mean_bd(per_clip)})
+    behaviour = {}
+    for f in fams:
+        rows = [v for (name, _, _), v in cbr.items() if name == f.name]
+        behaviour[f.name] = {
+            "mean_abs_rate_error": sum(abs(r["rate_error"]) for r in rows) / len(rows),
+            "max_rate_error": max(r["rate_error"] for r in rows),
+            "overruns": sum(r["overruns"] for r in rows),
+            "max_fullness": max(r["max_fullness"] for r in rows),
+            "max_window_ratio": max(r["max_window_ratio"] for r in rows),
+            "flicker_psnr_y": sum(r["flicker_psnr_y"] for r in rows) / len(rows),
+            "flicker_vmaf_v1": sum(r["flicker_vmaf_v1"] for r in rows) / len(rows),
+            "cqp_flicker_psnr_y": mean([v["flicker_psnr_y"] for (n, _, _), v in cqp.items()
+                                        if n == f.name]),
+        }
+    points_table = {f"{f} {c} {t}": {k: v for k, v in r.items() if not k.startswith("frame_")}
+                    for table in (cbr, cqp) for (f, c, t), r in table.items()}
+    return {"comparisons": comparisons, "behaviour": behaviour, "points": points_table}
+
+
+def mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def mean_bd(per_clip: dict) -> dict[str, float | None]:
+    return {m: mean([r[m] for r in per_clip.values() if r[m] is not None]) for m in METRICS}
+
+
+def print_report(report: dict) -> None:
+    def fmt(v: float | None) -> str:
+        return f"{v:+7.2f}%" if v is not None else "    n/a "
+    print(f"{'test':28} {'anchor':28} " + " ".join(f"{m:>15}" for m in METRICS))
+    for c in report["comparisons"]:
+        print(f"{c['test']:28} {c['anchor']:28} " +
+              " ".join(f"{fmt(c['mean'][m]):>15}" for m in METRICS))
+        for clip, row in c["per_clip"].items():
+            print(f"   {clip:54} " + " ".join(f"{fmt(row[m]):>15}" for m in METRICS))
+    print(f"\n{'family':28} {'|err|':>7} {'maxerr':>7} {'overrun':>7} {'maxfull':>7} "
+          f"{'win/tgt':>7} {'flkPSNR':>7} {'flkVMAF':>7} {'cqpFlk':>7}")
+    for name, b in report["behaviour"].items():
+        print(f"{name:28} {b['mean_abs_rate_error']:7.3f} {b['max_rate_error']:+7.3f} "
+              f"{b['overruns']:7d} {b['max_fullness']:7.2f} {b['max_window_ratio']:7.2f} "
+              f"{b['flicker_psnr_y']:7.3f} {b['flicker_vmaf_v1']:7.3f} "
+              f"{(b['cqp_flicker_psnr_y'] or 0):7.3f}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="nceval.cbr", description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=["run"])
+    parser.add_argument("--binary", required=True, help="our nanocodec binary")
+    parser.add_argument("--codecs", default="h264,hevc,av1")
+    parser.add_argument("--clips", default=",".join(DEFAULT_CLIPS))
+    parser.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
+    parser.add_argument("--intra-period", type=int, default=DEFAULT_INTRA_PERIOD)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--param", action="append", default=[], help="name=value for nanocodec")
+    parser.add_argument("--preset", help="nanocodec --preset NAME")
+    parser.add_argument("--label", help="suffix naming this nanocodec variant")
+    parser.add_argument("--anchors", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--openh264-harness", default=str(
+        Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"),
+        help="openh264-harness build with --bitrate support")
+    args = parser.parse_args(argv)
+    if not 1 <= args.workers <= 8:
+        parser.error("--workers must be 1..8")
+    run(args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
