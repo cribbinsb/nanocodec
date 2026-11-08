@@ -85,7 +85,9 @@ def test_small_effect_escalates_to_full_train_reusing_points(world):
     result, fake = run(tmp_path, 0.995)
     assert [s["stage"] for s in result["stages"]] == ["proxy-4", "proxy-6", "train"]
     assert result["decision"] == "better"  # exact at the last stage
-    assert len(fake.calls) == 15 * 4 * 2  # every point encoded exactly once
+    # Stage 1 runs at 60 frames (its own points); later stages share 150-frame points.
+    assert result["stages"][0]["frames"] == 60
+    assert len(fake.calls) == 4 * 3 * 2 + 15 * 4 * 2
     _, again = run(tmp_path, 0.995)
     assert again.calls == []  # all served from the cache
 

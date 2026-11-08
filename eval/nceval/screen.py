@@ -11,10 +11,10 @@ Staged (the default for `--clips train` and `--clips val`): the BD-rate over
 the whole set is estimated hierarchically, stopping as soon as the answer is
 clear. TRAIN (screens, sample gate by default):
 
-    stage    clips  QPs per clip      sigma of the estimate of the 15-clip BD
-    proxy-4  4      3 (outer)         2.3 %
-    proxy-6  6      4                 1.0 %
-    train    15     4                 exact (this is the screen's target)
+    stage    clips  frames  QPs per clip   sigma of the estimate of the 15-clip BD
+    proxy-4  4      60      3 (outer)      2.4 %
+    proxy-6  6      150     4              1.0 %
+    train    15     150     4              exact (this is the screen's target)
 
 A stage decides "better" when every metric's BD + MARGIN_SIGMAS*sigma < 0,
 "worse" when any metric's BD - MARGIN_SIGMAS*sigma > 0, and otherwise moves
@@ -85,9 +85,14 @@ class Stage:
     clips: tuple[str, ...] | None  # None: the whole TRAIN proxy
     qp_indices: tuple[int, ...]
     sigma: float  # percent; 0 for the exact target; the prior until history exists
+    frames: int | None = None  # cap on the screen's frame count for this stage
 
 
-STAGES = (Stage("proxy-4", PROXY_4, OUTER_THREE, 2.3),
+# Stage 1 at 60 frames: on four settings (h264 x2, hevc, av1) the 4-clip
+# outer-3 BD at 60 vs 150 frames differed by 0.50 % RMS (max 0.86 %, same
+# sign every time), added in quadrature to the 2.3 % proxy error.
+FRAMES_STAGE_1 = 60
+STAGES = (Stage("proxy-4", PROXY_4, OUTER_THREE, 2.4, FRAMES_STAGE_1),
           Stage("proxy-6", PROXY_6, ALL_FOUR, 1.0),
           Stage("train", None, ALL_FOUR, 0.0))
 # VAL confirmation (VAL-150): one clip per content class, then all natural VAL
@@ -301,18 +306,21 @@ class Screen:
         self.frames, self.fixed_qps, self.gate = frames, fixed_qps, gate
         self.workers = min(workers, MAX_WORKERS)
 
-    def frames_of(self, clip: tune.ClipRef) -> int:
-        return clip.frames if self.frames == "full" else min(clip.frames, int(self.frames))
+    def frames_of(self, clip: tune.ClipRef, cap: int | None = None) -> int:
+        frames = clip.frames if self.frames == "full" else min(clip.frames, int(self.frames))
+        return min(frames, cap) if cap else frames
 
-    def grid(self, clip: tune.ClipRef) -> list[int]:
+    def grid(self, clip: tune.ClipRef, cap: int | None = None) -> list[int]:
         if self.fixed_qps:
             return sorted(self.fixed_qps)
-        return calibrated_grid(self.anchor, self.codec, clip, self.frames_of(clip), self.gate)
+        return calibrated_grid(self.anchor, self.codec, clip, self.frames_of(clip, cap), self.gate)
 
-    def run(self, clips: list[tune.ClipRef], qp_indices: tuple[int, ...] | None) -> dict:
+    def run(self, clips: list[tune.ClipRef], qp_indices: tuple[int, ...] | None,
+            frames_cap: int | None = None) -> dict:
         """Per-clip results for these clips (QPs: all of the grid, or these indices of it)."""
         with ThreadPoolExecutor(self.workers) as pool:
-            grids = dict(zip((c.name for c in clips), pool.map(self.grid, clips)))
+            grids = dict(zip((c.name for c in clips),
+                             pool.map(lambda c: self.grid(c, frames_cap), clips)))
             jobs = []
             for clip in clips:
                 grid = grids[clip.name]
@@ -322,7 +330,7 @@ class Screen:
                     jobs += [(side, clip, q, standard) for side in ("anchor", "test")]
             points = list(pool.map(
                 lambda j: cached_point(getattr(self, j[0]), self.codec, j[1],
-                                       self.frames_of(j[1]), j[2], j[3]), jobs))
+                                       self.frames_of(j[1], frames_cap), j[2], j[3]), jobs))
         curves: dict[str, dict] = {}
         for (side, clip, _, _), point in zip(jobs, points):
             curves.setdefault(clip.name, {"anchor": [], "test": [], "class": clip.content_class})
@@ -350,12 +358,15 @@ def worst_case_cpu(clips: list[tune.ClipRef], plan, runner: "Screen",
                    fixed: tuple[int, ...] | None) -> float:
     """CPU-seconds if every stage runs and nothing is cached (grids included)."""
     cpu = 0.0
-    for clip in clips:
-        stages = [s for s in plan or () if s.clips is None or clip.name in s.clips]
-        qps = (len(fixed) if fixed else max((len(s.qp_indices) for s in stages), default=4))
-        point = point_cpu_seconds(clip.width, clip.height, runner.frames_of(clip))
-        cpu += 2 * qps * point + (0 if fixed else CALIBRATION_PROBES * point)
-    return cpu
+    for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
+        for clip in clips:
+            if stage.clips is not None and clip.name not in stage.clips:
+                continue
+            qps = len(fixed) if fixed else len(stage.qp_indices)
+            point = point_cpu_seconds(clip.width, clip.height,
+                                      runner.frames_of(clip, stage.frames))
+            cpu += 2 * qps * point + (0 if fixed else CALIBRATION_PROBES * point)
+    return cpu  # nested stages share points, so this over-counts slightly
 
 
 def screen(args: argparse.Namespace) -> dict:
@@ -380,10 +391,11 @@ def screen(args: argparse.Namespace) -> dict:
     stages = []
     for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
         chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
-        rows = runner.run(chosen, stage.qp_indices if plan else None)
+        rows = runner.run(chosen, stage.qp_indices if plan else None, stage.frames)
         summary = summarise(rows)
         decision = decide({m: summary[m]["mean"] for m in METRICS}, stage.sigma)
-        stages.append({"stage": stage.name, "sigma": stage.sigma, "decision": decision,
+        stages.append({"stage": stage.name, "sigma": stage.sigma, "frames": stage.frames,
+                       "decision": decision,
                        "per_clip": rows, "summary": summary})
         print(format_stage(stages[-1]), flush=True)
         if decision in ("better", "worse") and not args.all_stages:
@@ -398,7 +410,8 @@ def screen(args: argparse.Namespace) -> dict:
 
 def format_stage(stage: dict) -> str:
     pct = lambda v: "   n/a" if v is None else f"{v:+6.2f}%"
-    lines = [f"== stage {stage['stage']} (sigma {stage['sigma']:.1f}%)",
+    frames = f", {stage['frames']} frames" if stage.get("frames") else ""
+    lines = [f"== stage {stage['stage']} (sigma {stage['sigma']:.1f}%{frames})",
              f"{'clip':26s} {'class':9s} {'PSNR-YUV':>8s} {'VMAFv1n':>8s}  matched-QP: bits  dPSNR  dVMAF"]
     for name, row in sorted(stage["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
         m = row["matched"]

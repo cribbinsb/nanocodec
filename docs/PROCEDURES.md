@@ -141,7 +141,7 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
 
   Candidate vs anchor (default anchor: the same binary with default params).
   By default the TRAIN screen is **staged** and stops when the answer is clear:
-  proxy-4 (4 clips, the outer 3 of 4 QPs, sigma 2.3 %) → proxy-6 (6 clips,
+  proxy-4 (4 clips × 60 frames, the outer 3 of 4 QPs, sigma 2.4 %) → proxy-6 (6 clips,
   4 QPs, sigma 1.0 %) → the 15-clip TRAIN proxy. A stage says BETTER when every
   metric's BD + 2 sigma < 0, WORSE when any metric's BD − 2 sigma > 0, else it
   moves on. The clip sets and sigmas come from 288 historical tune A/B
