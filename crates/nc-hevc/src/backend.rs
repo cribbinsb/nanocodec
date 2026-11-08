@@ -24,7 +24,7 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, LONG_TERM_SLOT, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow,
+    FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow, long_term_slot,
     reference_slots,
 };
 
@@ -218,6 +218,8 @@ pub struct HevcBackend {
     /// POC of the picture each reference slot holds (checks the SPS
     /// reference picture sets against the engine's structure).
     slot_poc: [u32; MAX_REFERENCE_SLOTS],
+    /// The slot of the long-term reference, when one is kept.
+    long_term_slot: usize,
     next_cu: u32,
     next_tu: u32,
     current: Option<Predictors>,
@@ -422,13 +424,14 @@ impl CodecBackend for HevcBackend {
                 width,
                 height,
                 if info.long_term {
-                    reference_slots(config.temporal_layers).max(LONG_TERM_SLOT + 1)
+                    long_term_slot(config.temporal_layers) + 1
                 } else {
                     reference_slots(config.temporal_layers)
                 },
             ),
             references: FrameReferences::FLAT,
             slot_poc: [0; MAX_REFERENCE_SLOTS],
+            long_term_slot: long_term_slot(config.temporal_layers),
             next_cu: 0,
             next_tu: 0,
             current: None,
@@ -832,15 +835,19 @@ impl HevcBackend {
     ///
     /// If the engine's structure produced a set the SPS does not list.
     /// The slice reference set with a long-term reference (§7.4.8): the
-    /// picture this one predicts from (used), and the long-term picture
-    /// kept for recovery unless it is that picture. A recovery picture
-    /// (predicting from the long-term slot) drops the previous picture.
+    /// picture this one predicts from (used), and, kept for later pictures
+    /// unless this one replaces them, slot 0's T0 picture and the long-term
+    /// picture. A recovery picture (predicting from the long-term slot)
+    /// replaces every short-term slot, so the pictures it follows, which
+    /// the receiver may have lost, leave the set.
     fn long_term_set(&self) -> Vec<(u32, bool)> {
         let slot = self.references.reference.slot;
         let mut set = vec![(self.poc - self.slot_poc[slot], true)];
-        let kept = self.poc - self.slot_poc[LONG_TERM_SLOT];
-        if slot != LONG_TERM_SLOT && kept != set[0].0 {
-            set.push((kept, false));
+        for kept in [0, self.long_term_slot] {
+            let distance = self.poc - self.slot_poc[kept];
+            if !self.references.refresh.contains(kept) && set.iter().all(|&(d, _)| d != distance) {
+                set.push((distance, false));
+            }
         }
         set.sort_unstable();
         set

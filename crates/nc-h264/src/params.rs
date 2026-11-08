@@ -104,12 +104,12 @@ impl StreamParams {
         }
     }
 
-    /// These parameters with a long-term reference beside the short-term
-    /// one (`references.rs`).
+    /// These parameters with a long-term reference beside the structure's
+    /// short-term ones (`references.rs`).
     #[must_use]
     pub fn with_long_term_reference(self) -> Self {
         Self {
-            max_num_ref_frames: self.max_num_ref_frames.max(2),
+            max_num_ref_frames: self.max_num_ref_frames + 1,
             frame_num_gaps: true,
             ..self
         }
@@ -248,7 +248,7 @@ pub fn picture_parameter_set(chroma_qp_offset: i8) -> Vec<u8> {
 /// picture becomes the long-term reference.
 pub fn idr_slice_header(
     idr_pic_id: u32,
-    marking: Marking,
+    marking: &Marking,
     slice_qp: u8,
     deblock: DeblockControl,
 ) -> BitWriter {
@@ -302,7 +302,7 @@ pub fn p_slice_header(
     }
     // dec_ref_pic_marking() (§7.3.3.3) is present only for reference pictures.
     if refs.is_reference() {
-        write_adaptive_marking(&mut w, refs.marking);
+        write_adaptive_marking(&mut w, &refs.marking);
     }
     w.put_ue(u32::from(cabac_init_idc));
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
@@ -314,12 +314,12 @@ pub fn p_slice_header(
 /// `dec_ref_pic_marking()` of a non-IDR reference picture (§7.3.3.3): the
 /// sliding window, or memory management operations making the picture
 /// long-term (§8.2.5.4.1, §8.2.5.4.6).
-fn write_adaptive_marking(w: &mut BitWriter, marking: Marking) {
+fn write_adaptive_marking(w: &mut BitWriter, marking: &Marking) {
     match marking {
         Marking::ShortTerm => w.put_bit(false), // adaptive_ref_pic_marking_mode_flag
         Marking::LongTerm { release } => {
             w.put_bit(true); // adaptive_ref_pic_marking_mode_flag
-            if let Some(difference_of_pic_nums_minus1) = release {
+            for &difference_of_pic_nums_minus1 in release {
                 w.put_ue(MMCO_RELEASE_SHORT_TERM);
                 w.put_ue(difference_of_pic_nums_minus1);
             }

@@ -808,10 +808,13 @@ mod tests {
         p
     }
 
-    #[test]
-    fn long_term_reference_recovers_a_lost_frame() {
+    /// A long-term reference every 4 frames in `temporal_layers` fixed
+    /// layers; the receiver loses `lost`, reports it, and decodes every
+    /// other frame exactly, with no key frame after the first.
+    fn long_term_recovery(temporal_layers: u8, lost: &[u64], frames: u64) {
         let mut params = ParamOverrides::default();
         params.set("ltr.interval", 4.0);
+        params.set("layers.adaptive", 0.0);
         let config = EncoderConfig {
             codec: Codec::Hevc,
             width: 128,
@@ -821,20 +824,19 @@ mod tests {
             intra_period: 1000,
             block_log2: 4,
             key_qp_offset: None,
-            temporal_layers: 1,
+            temporal_layers,
             signal: nc_encoder::StreamSignal::default(),
             params,
         };
         let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
         let mut decoder = Decoder::new();
-        let lost = 9;
-        for index in 0..16u64 {
+        for index in 0..frames {
             let packet = encoder.encode(&panning(128, 64, index as usize));
             assert_eq!(
                 packet.metadata.frame_type == nc_encoder::FrameType::Key,
                 index == 0
             );
-            if index == lost {
+            if lost.contains(&index) {
                 encoder.report_loss(index);
                 continue;
             }
@@ -844,6 +846,17 @@ mod tests {
             compare(&decoded, encoder.reconstruction());
             encoder.acknowledge(index);
         }
+    }
+
+    #[test]
+    fn long_term_reference_recovers_a_lost_frame() {
+        long_term_recovery(1, &[9], 16);
+    }
+
+    #[test]
+    fn long_term_reference_recovers_with_two_layers() {
+        // Frame 10 is T0 (recovered from the LTR marked at 8); 14 is T1.
+        long_term_recovery(2, &[10, 14], 20);
     }
 
     #[test]

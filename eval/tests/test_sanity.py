@@ -317,7 +317,7 @@ def test_stress_case_flags_and_lost_frame():
         flags = case.encoder_flags()
         assert ("--qp" in flags) != ("--bitrate" in flags)
         structure = features_for(Codec.AV1, seed).structure
-        if structure == "ltr-loss":
+        if structure.endswith("ltr-loss"):
             assert case.coded_frames == FRAMES - 1 and 0 < case.lost_frame < FRAMES - 1
             assert "--simulate-loss" in flags
         else:

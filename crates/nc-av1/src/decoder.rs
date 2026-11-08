@@ -838,18 +838,21 @@ mod tests {
         }
         assert!(mismatched, "the corruption had no effect");
     }
-    #[test]
-    fn long_term_reference_recovers_a_lost_frame() {
+    /// A long-term reference every 4 frames in `temporal_layers` fixed
+    /// layers; the receiver loses `lost`, reports it, and decodes every
+    /// other frame exactly, with no key frame after the first.
+    fn long_term_recovery(temporal_layers: u8, lost: &[u64], frames: u64) {
         let mut cfg = config(128, 64, 120, 4);
         cfg.intra_period = 1000;
+        cfg.temporal_layers = temporal_layers;
         cfg.params.set("ltr.interval", 4.0);
+        cfg.params.set("layers.adaptive", 0.0);
         let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
         let mut decoder = Decoder::new();
-        let lost = 9;
-        for index in 0..16u64 {
+        for index in 0..frames {
             let packet = encoder.encode(&source(128, 64, index as usize + 1));
             assert_eq!(packet.metadata.frame_type == FrameType::Key, index == 0);
-            if index == lost {
+            if lost.contains(&index) {
                 // The receiver never sees this frame and says so.
                 encoder.report_loss(index);
                 continue;
@@ -858,6 +861,15 @@ mod tests {
             assert_picture(&decoded, encoder.reconstruction());
             encoder.acknowledge(index);
         }
+    }
+    #[test]
+    fn long_term_reference_recovers_a_lost_frame() {
+        long_term_recovery(1, &[9], 16);
+    }
+    #[test]
+    fn long_term_reference_recovers_with_two_layers() {
+        // Frame 10 is T0 (recovered from the LTR marked at 8); 14 is T1.
+        long_term_recovery(2, &[10, 14], 20);
     }
     fn assert_picture(a: &Picture, b: &Picture) {
         assert_eq!((a.width(), a.height()), (b.width(), b.height()));

@@ -247,7 +247,22 @@ reconstruction).
   frame the receiver might hold). After a loss the next frame predicts from
   slot 1 if its frame is acknowledged and older than the loss (recovery
   frame, refreshes slot 0 only); otherwise a key frame. Marked frames are
-  never dropped. Flat structures only; not with intra refresh.
+  never dropped. Not with intra refresh.
+- With temporal layers (2026-11-08; L1T2, fixed or adaptive): the LTR slot
+  is the one after the structure's (`long_term_slot(layers)` =
+  `reference_slots(layers)`: slot 1 for flat and L1T2; L1T3 would need
+  slot 2 and `MAX_REFERENCE_SLOTS` 3, so it is still rejected). Only T0
+  frames are marked (every sub-stream keeps the LTR); a recovery frame
+  restarts the layer pattern as a T0 frame (`TemporalStructure::next(index,
+  restart)`, like a key) predicting from the LTR and refreshing every
+  short-term slot. A reported loss of a non-reference (top-layer) frame is
+  ignored, with or without LTR (the encoder remembers its last 64
+  non-reference frames). HEVC slice sets keep slot 0's T0 picture and the
+  LTR unless the picture replaces them (a mark frame now drops the old
+  LTR; flat LTR streams changed, still conforming); H.264 models its DPB
+  (`LongTermDpb`: short-term pictures, sliding window over
+  `max_num_ref_frames` = slots + 1, MMCO 1 for every short-term picture no
+  slot keeps when marking).
 - Backends opt in with `CodecBackend::supports_long_term_reference`:
   - AV1: slots map to `ref_frame_idx` / `refresh_frame_flags`.
   - HEVC: with `ltr.interval` set, every P slice codes its own reference
@@ -281,18 +296,23 @@ reconstruction).
   checked on crowd 720p, 60 frames across `frame_num` wraps). HEVC decoder unit test as
   for AV1, on a panning texture. H.264: two losses across a `frame_num`
   wrap, plus DPB unit tests (window keeps the long-term frame, MMCO ranges).
+  Layered: each decoder's test loses a T0 frame (recovered from the LTR)
+  and a T1 frame (nothing to recover) with two fixed layers; conformance
+  cases L1T2 fixed and adaptive with LTR and a T0 loss, and a T1 loss
+  without LTR (inter, no key); stress matrix structure
+  `layers2-fixed-ltr-loss`.
 
 ## Next (priority order) — for the next agent
 
-1. **Intra refresh cost**, still ≈+6–20% vs IDR30 at fixed QP and more
-   under CBR (column QP offsets rejected, above); the AV1 P-frame
-   intra mode search (AV1 partitions agent) applies to the column
-   automatically — re-screen when it lands; H.264's remaining overlap is a
-   whole MB per frame (any overlap is), sparse wider columns do not help
-   (the deblocked clean edge erodes on frames without a column).
-2. Later: LTR with temporal layers and with intra refresh (both rejected
-   now with a ConfigError); a second LTR candidate slot (needs
-   `MAX_REFERENCE_SLOTS` 3) so marking never waits for an acknowledgement.
+1. LTR with three temporal layers (raise `MAX_REFERENCE_SLOTS` to 3 for
+   the LTR slot) and LTR with intra refresh (rejected with a ConfigError).
+2. A second LTR candidate slot so marking never waits for an
+   acknowledgement.
+3. Intra refresh is parked (Mark, 2026-11-08: low priority): AV1 column
+   blocks with the key-frame intra mode search and key planner gave fixed-QP
+   −5.8% PSNR-YUV / −4.5% VMAF-NEG at +16% instructions (mode search alone
+   +11.6%), branch `realuse2-av1intra`, not landed; HEVC column blocks
+   already use the full intra mode search (DC on the dirty edge only).
 
 ## Gotchas
 

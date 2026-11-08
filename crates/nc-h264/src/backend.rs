@@ -15,7 +15,7 @@ use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    LtrParams, Mv, PredictionMode, RefreshWindow, reference_slots,
+    LtrParams, Mv, PredictionMode, RefreshWindow, long_term_slot, reference_slots,
 };
 
 use crate::cabac::{CabacEncoder, SliceKind};
@@ -758,7 +758,10 @@ impl CodecBackend for H264Backend {
                 tuning.chroma_qp_offset(),
             ),
             slice: SliceKind::I,
-            references: ReferenceTracker::new(long_term),
+            references: ReferenceTracker::new(
+                long_term.then(|| long_term_slot(config.temporal_layers)),
+                reference_slots(config.temporal_layers),
+            ),
             nal_ref_idc: NAL_REF_IDC_IDR,
             idr_pic_id: 0,
             cabac: None,
@@ -968,7 +971,8 @@ impl CodecBackend for H264Backend {
                     &picture_parameter_set(self.tuning.chroma_qp_offset()),
                     &mut self.access_unit,
                 );
-                let header = idr_slice_header(self.idr_pic_id, refs.marking, self.qp, self.deblock);
+                let header =
+                    idr_slice_header(self.idr_pic_id, &refs.marking, self.qp, self.deblock);
                 self.idr_pic_id ^= 1;
                 self.slice = SliceKind::I;
                 header

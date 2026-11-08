@@ -8,6 +8,8 @@
 //! decide each leaf's mode, and keep the reconstruction in the slots it
 //! refreshes.
 
+use std::collections::VecDeque;
+
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{Analyzer, MotionAnalysis, NoTimer};
 use nc_common::{Picture, PlaneIndex, RawFrame};
@@ -19,7 +21,7 @@ use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{DecisionScratch, choose_inter_mode, is_static};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
-use crate::ltr::{LONG_TERM_SLOT, LongTermReference, LtrAction};
+use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::mv::Mv;
 use crate::params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, PlannerParams, RateParams,
@@ -41,6 +43,7 @@ use crate::refresh::{
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
+use nc_analysis::link::MAX_REFERENCE_SLOTS;
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -80,6 +83,11 @@ pub struct EncodedFrame {
     /// Per-frame metadata for transports and diagnostics.
     pub metadata: FrameMetadata,
 }
+
+/// Recent non-reference frames remembered for loss reports
+/// ([`Encoder::report_loss`]); reports come within a round trip, and an
+/// unknown (older) frame is treated as a referenced one.
+const NON_REFERENCE_MEMORY: usize = 64;
 
 /// The encoder: configuration, a codec backend and the reconstructions.
 #[derive(Debug)]
@@ -133,6 +141,9 @@ pub struct Encoder<B: CodecBackend> {
     force_keyframe: bool,
     /// Long-term reference with feedback (`ltr.interval`), when enabled.
     ltr: Option<LongTermReference>,
+    /// The most recent coded frames no frame references (top temporal
+    /// layer): losing one needs no recovery.
+    non_reference: VecDeque<u64>,
     /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
     refresh: Option<RefreshSweep>,
     /// The refresh window of the frame being coded.
@@ -195,10 +206,12 @@ impl<B: CodecBackend> Encoder<B> {
             multiple,
         };
         let ltr = long_term_reference(&config, &backend)?;
-        // The long-term reference needs a second slot in a flat chain.
-        let slots = structure
-            .slot_count()
-            .max(if ltr.is_some() { LONG_TERM_SLOT + 1 } else { 1 });
+        // The long-term reference needs a slot beside the structure's.
+        let slots = structure.slot_count().max(if ltr.is_some() {
+            long_term_slot(config.temporal_layers) + 1
+        } else {
+            1
+        });
         let (references, padding) =
             frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
         let quantizer_steps = (0..=max_quantizer(config.codec))
@@ -254,6 +267,7 @@ impl<B: CodecBackend> Encoder<B> {
             frame_quantizer: 0,
             force_keyframe: false,
             ltr,
+            non_reference: VecDeque::with_capacity(NON_REFERENCE_MEMORY),
             refresh: None,
             window: None,
             scene,
@@ -597,10 +611,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.next_index += 1;
         let (scheduled, ltr_action) = self.ltr_plan(index);
+        // A recovery frame restarts the layer pattern, as a key frame does.
+        let recovery = ltr_action == LtrAction::Recover;
         let planned = self.with_ltr(
             ltr_action,
             index,
-            self.structure.peek(index, scheduled == FrameType::Key),
+            self.structure
+                .peek(index, scheduled == FrameType::Key || recovery),
         );
         // Shared analysis, when enabled, runs on every frame so that the
         // next frame always has its reference's source to search against.
@@ -626,11 +643,17 @@ impl<B: CodecBackend> Encoder<B> {
             }
         }
         let key = frame_type == FrameType::Key;
-        let references = self.structure.next(index, key);
+        let references = self.structure.next(index, key || recovery);
         let ltr_action = if key { LtrAction::None } else { ltr_action };
         let references = self.with_ltr(ltr_action, index, references);
         if let Some(ltr) = self.ltr.as_mut() {
             ltr.coded(index, key, ltr_action);
+        }
+        if references.refresh.is_empty() {
+            if self.non_reference.len() == NON_REFERENCE_MEMORY {
+                self.non_reference.pop_front();
+            }
+            self.non_reference.push_back(index);
         }
         if let (true, Some(a)) = (cut, analyzer.as_mut()) {
             a.refresh_current(references.refresh);
@@ -817,8 +840,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// key frame.
     fn ltr_plan(&mut self, index: u64) -> (FrameType, LtrAction) {
         let scheduled = self.frame_type(index);
+        let base = self.structure.peek(index, false).position.layer == 0;
         match (self.ltr.as_ref(), scheduled) {
-            (Some(ltr), FrameType::Inter) => match ltr.action(index) {
+            (Some(ltr), FrameType::Inter) => match ltr.action(index, base) {
                 LtrAction::Key => (FrameType::Key, LtrAction::None),
                 action => (FrameType::Inter, action),
             },
@@ -850,8 +874,12 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The receiver is missing frame `index`: the next frame predicts from
     /// the acknowledged long-term reference, or is a key frame when there is
-    /// none (or LTR is off).
+    /// none (or LTR is off). A lost top-layer frame, which no frame
+    /// references, needs nothing.
     pub fn report_loss(&mut self, index: u64) {
+        if self.non_reference.contains(&index) {
+            return;
+        }
         match self.ltr.as_mut() {
             Some(ltr) => ltr.report_loss(index),
             None => self.request_keyframe(),
@@ -1317,9 +1345,9 @@ fn long_term_reference<B: CodecBackend>(
     if interval == 0 {
         return Ok(None);
     }
-    if config.temporal_layers > 1 {
+    if long_term_slot(config.temporal_layers) >= MAX_REFERENCE_SLOTS {
         return Err(ConfigError::LongTermReference(
-            "not yet with temporal layers",
+            "no reference slot left beside this many temporal layers",
         ));
     }
     if !backend.supports_long_term_reference() {
@@ -1330,7 +1358,10 @@ fn long_term_reference<B: CodecBackend>(
     if RefreshParams::from_overrides(&config.params).period > 0.0 {
         return Err(ConfigError::LongTermReference("not with intra refresh"));
     }
-    Ok(Some(LongTermReference::new(interval)))
+    Ok(Some(LongTermReference::new(
+        interval,
+        long_term_slot(config.temporal_layers),
+    )))
 }
 
 /// The reference structure `config` asks for: fixed or adaptive layers.

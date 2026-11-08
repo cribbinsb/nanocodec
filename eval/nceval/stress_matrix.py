@@ -6,13 +6,14 @@ combination has to be decoded by the standard decoders too:
 
   structure   flat, 2 layers, 3 layers adaptive, 3 layers fixed,
               long-term reference with a reported loss (the lost frame is left
-              out of the stream, the encoder recovers from the LTR),
+              out of the stream, the encoder recovers from the LTR), flat and
+              with 2 fixed layers (a lost T1 frame needs no recovery),
               intra refresh at periods 7 and 4 (no periodic key frames)
   rate        fixed QP or CBR at a low or a high bitrate
   loop filter AV1 only: av1.loop_filter 0 or 1
 
-The structures are mutually exclusive in the encoder (LTR and intra refresh
-are flat-only, and exclude each other). Seed n takes combination
+The structures are mutually exclusive in the encoder (intra refresh is
+flat-only and excludes LTR; LTR takes at most 2 layers). Seed n takes combination
 `(n * STRIDE) mod count`, a stride coprime with the count, so any `count`
 consecutive seeds cover every combination exactly once and a short run
 (--quick) still spreads over the matrix.
@@ -32,7 +33,8 @@ LTR_INTERVAL = 3
 # Frames whose loss the LTR case may report: not the first frame, a key frame
 # or the last frame (whose loss would leave nothing to recover).
 LOSS_CANDIDATES = (2, 3, 4, 5, 6, 7, 9, 10)
-STRUCTURES = ("flat", "layers2", "layers3", "layers3-fixed", "ltr-loss", "refresh7", "refresh4")
+STRUCTURES = ("flat", "layers2", "layers3", "layers3-fixed", "ltr-loss", "layers2-fixed-ltr-loss",
+              "refresh7", "refresh4")
 # CBR bitrates in bits per pixel per frame: starved (rate control at its QP
 # ceiling) and generous (near its floor).
 CBR_BITS_PER_PIXEL = (None, 0.04, 0.4)
@@ -82,7 +84,7 @@ class StressCase:
 
     @property
     def lost_frame(self) -> int | None:
-        if self.features.structure != "ltr-loss":
+        if not self.features.structure.endswith("ltr-loss"):
             return None
         return LOSS_CANDIDATES[self.seed % len(LOSS_CANDIDATES)]
 
@@ -102,10 +104,10 @@ class StressCase:
         flags = ["--param", f"debug.random_decisions={self.seed}"]
         if f.structure.startswith("layers"):
             flags += ["--temporal-layers", f.structure[len("layers")]]
-            flags += ["--param", f"layers.adaptive={0 if f.structure.endswith('fixed') else 1}"]
-        elif f.structure == "ltr-loss":
+            flags += ["--param", f"layers.adaptive={0 if '-fixed' in f.structure else 1}"]
+        if f.structure.endswith("ltr-loss"):
             flags += ["--ltr-interval", str(LTR_INTERVAL), "--simulate-loss", str(self.lost_frame)]
-        elif f.structure.startswith("refresh"):
+        if f.structure.startswith("refresh"):
             flags += ["--intra-refresh", f.structure[len("refresh"):]]
         if f.cbr_bits_per_pixel is not None:
             kbps = f.cbr_bits_per_pixel * self.width * self.height * self.fps / 1000

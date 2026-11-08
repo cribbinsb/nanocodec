@@ -309,13 +309,14 @@ impl TemporalStructure {
         }
     }
 
-    /// The references frame `index` (coding order) would have as a key
-    /// frame (`key`) or an inter frame, without committing to either: the
-    /// encoder may analyse a frame as inter and then code it as a key
-    /// (scene cut).
+    /// The references frame `index` (coding order) would have when it
+    /// `restart`s the pattern (a key frame, or a long-term-reference
+    /// recovery frame, `ltr.rs`) or continues it, without committing to
+    /// either: the encoder may analyse a frame as inter and then code it as
+    /// a key (scene cut). A restart refreshes every slot.
     #[must_use]
-    pub fn peek(&self, index: u64, key: bool) -> FrameReferences {
-        let position = if key { 0 } else { self.position };
+    pub fn peek(&self, index: u64, restart: bool) -> FrameReferences {
+        let position = if restart { 0 } else { self.position };
         let pattern_layers = if position == 0 {
             self.choose_pattern()
         } else {
@@ -336,15 +337,20 @@ impl TemporalStructure {
                 period: PATTERNS[usize::from(pattern_layers - 1)].len() as u8,
             },
             reference,
-            refresh: if key { SlotMask::ALL } else { entry.refresh },
+            refresh: if restart {
+                SlotMask::ALL
+            } else {
+                entry.refresh
+            },
         }
     }
 
-    /// The references of frame `index` (coding order), which is a key frame
-    /// if `key`. Must be called once per coded frame, in order.
-    pub fn next(&mut self, index: u64, key: bool) -> FrameReferences {
-        let references = self.peek(index, key);
-        if key {
+    /// The references of frame `index` (coding order), which restarts the
+    /// pattern if `restart` ([`TemporalStructure::peek`]). Must be called
+    /// once per coded frame, in order.
+    pub fn next(&mut self, index: u64, restart: bool) -> FrameReferences {
+        let references = self.peek(index, restart);
+        if restart {
             self.position = 0;
         }
         if self.position == 0 {

@@ -493,20 +493,23 @@ fn intra_refresh_recovers_from_wrong_references() {
     }
     assert!(mismatched, "the corruption had no effect");
 }
-#[test]
-fn long_term_reference_recovers_lost_frames() {
+/// Encode a panning texture with a long-term reference every 4 frames in
+/// `temporal_layers` fixed layers; the receiver loses `lost` and reports
+/// it, and must decode every other frame exactly, with no key frame after
+/// the first.
+fn long_term_recovery(temporal_layers: u8, lost: &[u64], frames: u64) {
     let (width, height) = (128, 64);
     let mut params = ParamOverrides::default();
     params.set("ltr.interval", 4.0);
+    params.set("layers.adaptive", 0.0);
     let cfg = EncoderConfig {
         intra_period: 1000,
+        temporal_layers,
         ..config(width, height, 30, params)
     };
     let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
     let mut dec = Decoder::new();
-    // Past a frame_num wrap (16), each loss after a mark was acknowledged.
-    let lost = [9u64, 17];
-    for index in 0..26u64 {
+    for index in 0..frames {
         let frame = enc.encode(&panning(width, height, index as usize));
         assert_eq!(
             frame.metadata.frame_type == nc_encoder::FrameType::Key,
@@ -523,4 +526,15 @@ fn long_term_reference_recovers_lost_frames() {
         equal(&pic, enc.reconstruction());
         enc.acknowledge(index);
     }
+}
+#[test]
+fn long_term_reference_recovers_lost_frames() {
+    // Past a frame_num wrap (16), each loss after a mark was acknowledged.
+    long_term_recovery(1, &[9, 17], 26);
+}
+#[test]
+fn long_term_reference_recovers_lost_frames_with_two_layers() {
+    // Frame 10 is T0 (recovered from the LTR marked at 8, restarting the
+    // pattern at 11); frame 14 is T1, whose loss needs nothing.
+    long_term_recovery(2, &[10, 14], 40);
 }

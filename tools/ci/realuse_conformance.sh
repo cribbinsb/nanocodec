@@ -68,13 +68,21 @@ REFRESH_CASES=(
   "--intra-refresh 7"
 )
 
-# Loss recovery: frame LOST is reported lost and left out of the stream and
-# the reconstruction; every decoder must decode the rest exactly. With a
-# long-term reference the recovery frame is an inter frame.
+# Loss recovery: the frame given to --simulate-loss is reported lost and
+# left out of the stream and the reconstruction; every decoder must decode
+# the rest exactly, and the frame after the loss must be of the given type.
+# With a long-term reference the recovery frame is an inter frame. With two
+# fixed temporal layers frame 10 is a T0 frame (recovered from the LTR
+# marked at frame 8) and frame 9 a T1 frame, whose loss needs no recovery
+# at all; the adaptive structure (the default) may code either flat.
 LOST=9
+L1T2="--temporal-layers 2 --param layers.adaptive=0"
 LOSS_CASES=(
   "all|--simulate-loss $LOST --bitrate 300|Key"
   "h264 hevc av1|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
+  "h264 hevc av1|$L1T2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
+  "h264 hevc av1|--temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
+  "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -191,7 +199,8 @@ for codec in h264 hevc av1; do
     [[ $codecs == all || " $codecs " == *" $codec "* ]] || continue
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
-    got=$(awk -F, -v f=$((LOST + 1)) '$1 == f { print $2 }' "$WORK/rate.csv")
+    lost=$(sed -n 's/.*--simulate-loss \([0-9]*\).*/\1/p' <<<"$flags")
+    got=$(awk -F, -v f=$((lost + 1)) '$1 == f { print $2 }' "$WORK/rate.csv")
     [[ $status != PASS || $got == "$recovery" ]] || status="FAIL(recovery frame $got)"
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s %-5s %s\n' "$codec" "$flags" "$got" "$status"

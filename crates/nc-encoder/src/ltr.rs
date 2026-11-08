@@ -16,16 +16,23 @@
 //!   the acknowledged LTR (if it is older than the loss) and refreshes the
 //!   short-term slot; without one the encoder codes a key frame.
 //!
+//! With temporal layers only base-layer (T0) frames are marked, so every
+//! sub-stream a receiver may keep holds the LTR, and a recovery frame
+//! restarts the layer pattern as a T0 frame refreshing every short-term
+//! slot.
+//!
 //! Frame indices are the coded-frame indices of `FrameMetadata::index`.
 
 use nc_analysis::link::{ReferenceLink, SlotMask};
 
-use crate::structure::FrameReferences;
+use crate::structure::{FrameReferences, reference_slots};
 
-/// The reference slot a flat chain predicts from.
-const SHORT_TERM_SLOT: usize = 0;
-/// The reference slot holding the long-term reference.
-pub const LONG_TERM_SLOT: usize = 1;
+/// The reference slot holding the long-term reference in a structure of
+/// `temporal_layers` layers: the first one its pattern does not use.
+#[must_use]
+pub fn long_term_slot(temporal_layers: u8) -> usize {
+    reference_slots(temporal_layers)
+}
 
 /// Oldest a long-term reference may get, in frames (HEVC reference sets
 /// reach at most 2^15 pictures back, §7.4.8).
@@ -47,6 +54,8 @@ pub(crate) enum LtrAction {
 /// The LTR state between frames.
 #[derive(Debug, Clone)]
 pub(crate) struct LongTermReference {
+    /// The slot holding the LTR; the slots below it are the structure's.
+    slot: usize,
     /// Frames between LTR marks.
     interval: u64,
     /// Index of the frame in the LTR slot, if any.
@@ -60,9 +69,10 @@ pub(crate) struct LongTermReference {
 }
 
 impl LongTermReference {
-    /// LTR marks every `interval` frames (at least 1).
-    pub fn new(interval: u32) -> Self {
+    /// LTR marks every `interval` frames (at least 1) in slot `slot`.
+    pub fn new(interval: u32, slot: usize) -> Self {
         Self {
+            slot,
             interval: u64::from(interval.max(1)),
             held: None,
             acknowledged: false,
@@ -83,12 +93,14 @@ impl LongTermReference {
         self.lost = Some(self.lost.map_or(index, |l| l.min(index)));
     }
 
-    /// What to do with inter frame `index`; `Mark` and `Recover` must be
-    /// followed by [`LongTermReference::coded`] once the frame is coded.
-    pub fn action(&self, index: u64) -> LtrAction {
+    /// What to do with inter frame `index`, a base-layer frame if `base`
+    /// (only those are marked); `Mark` and `Recover` must be followed by
+    /// [`LongTermReference::coded`] once the frame is coded.
+    pub fn action(&self, index: u64, base: bool) -> LtrAction {
         match (self.lost, self.held) {
             (Some(lost), Some(held)) if self.acknowledged && held < lost => LtrAction::Recover,
             (Some(_), _) => LtrAction::Key,
+            (None, _) if !base => LtrAction::None,
             (None, _) => {
                 let due = index >= self.last_mark + self.interval;
                 // Codecs bound how far back a reference may be (HEVC: a
@@ -104,7 +116,9 @@ impl LongTermReference {
         }
     }
 
-    /// `references` of inter frame `index` changed by `action`.
+    /// `references` of inter frame `index` changed by `action`. A
+    /// recovery frame's `references` must be those of a restarted pattern
+    /// (position 0, T0).
     pub fn apply(
         &self,
         action: LtrAction,
@@ -114,17 +128,18 @@ impl LongTermReference {
         match action {
             LtrAction::None | LtrAction::Key => references,
             LtrAction::Mark => FrameReferences {
-                refresh: SlotMask(references.refresh.0 | SlotMask::only(LONG_TERM_SLOT).0),
+                refresh: SlotMask(references.refresh.0 | SlotMask::only(self.slot).0),
                 ..references
             },
             LtrAction::Recover => FrameReferences {
                 reference: ReferenceLink {
-                    slot: LONG_TERM_SLOT,
+                    slot: self.slot,
                     distance: u32::try_from(index - self.held.unwrap_or(index))
                         .unwrap_or(u32::MAX)
                         .max(1),
                 },
-                refresh: SlotMask::only(SHORT_TERM_SLOT),
+                // Every short-term slot: the frames they held may be lost.
+                refresh: SlotMask((1 << self.slot) - 1),
                 ..references
             },
         }
@@ -143,48 +158,72 @@ impl LongTermReference {
         }
     }
 
-    /// Whether the next frame must not be dropped: it is due to be marked.
+    /// Whether the next frame must not be dropped: it is due to be marked
+    /// (only base-layer frames are, and only top-layer frames of a layered
+    /// structure are ever dropped).
     pub fn protects(&self, index: u64) -> bool {
-        self.action(index) != LtrAction::None
+        self.action(index, true) != LtrAction::None
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LONG_TERM_SLOT, LongTermReference, LtrAction};
+    use super::{LongTermReference, LtrAction, long_term_slot};
     use crate::structure::FrameReferences;
+
+    const FLAT_SLOT: usize = 1;
 
     #[test]
     fn marks_waits_for_acknowledgement_and_recovers() {
-        let mut ltr = LongTermReference::new(4);
+        let mut ltr = LongTermReference::new(4, FLAT_SLOT);
         ltr.coded(0, true, LtrAction::None); // key frame: the first LTR
-        assert_eq!(ltr.action(4), LtrAction::None, "LTR 0 not acknowledged yet");
+        assert_eq!(
+            ltr.action(4, true),
+            LtrAction::None,
+            "LTR 0 not acknowledged yet"
+        );
         ltr.acknowledge(0);
-        assert_eq!(ltr.action(4), LtrAction::Mark);
+        assert_eq!(ltr.action(4, true), LtrAction::Mark);
         ltr.coded(4, false, LtrAction::Mark);
         ltr.acknowledge(4);
         ltr.report_loss(6);
-        assert_eq!(ltr.action(7), LtrAction::Recover);
+        assert_eq!(ltr.action(7, true), LtrAction::Recover);
         let refs = ltr.apply(LtrAction::Recover, 7, FrameReferences::FLAT);
         assert_eq!(
             (refs.reference.slot, refs.reference.distance),
-            (LONG_TERM_SLOT, 3)
+            (FLAT_SLOT, 3)
         );
-        assert!(!refs.refresh.contains(LONG_TERM_SLOT));
+        assert!(!refs.refresh.contains(FLAT_SLOT));
         ltr.coded(7, false, LtrAction::Recover);
-        assert_eq!(ltr.action(8), LtrAction::Mark);
+        assert_eq!(ltr.action(8, true), LtrAction::Mark);
     }
 
     #[test]
     fn a_loss_without_an_acknowledged_older_ltr_needs_a_key() {
-        let mut ltr = LongTermReference::new(4);
+        let mut ltr = LongTermReference::new(4, FLAT_SLOT);
         ltr.coded(0, true, LtrAction::None);
         ltr.report_loss(2);
-        assert_eq!(ltr.action(3), LtrAction::Key);
+        assert_eq!(ltr.action(3, true), LtrAction::Key);
         ltr.acknowledge(0);
-        assert_eq!(ltr.action(3), LtrAction::Recover);
+        assert_eq!(ltr.action(3, true), LtrAction::Recover);
         // The LTR itself lost: no help.
         ltr.report_loss(0);
-        assert_eq!(ltr.action(3), LtrAction::Key);
+        assert_eq!(ltr.action(3, true), LtrAction::Key);
+    }
+
+    #[test]
+    fn layered_streams_mark_only_base_frames() {
+        assert_eq!(long_term_slot(1), FLAT_SLOT);
+        assert_eq!(long_term_slot(2), FLAT_SLOT);
+        let mut ltr = LongTermReference::new(2, FLAT_SLOT);
+        ltr.coded(0, true, LtrAction::None);
+        ltr.acknowledge(0);
+        assert_eq!(
+            ltr.action(3, false),
+            LtrAction::None,
+            "a T1 frame is not marked"
+        );
+        assert_eq!(ltr.action(4, true), LtrAction::Mark);
+        assert!(ltr.protects(3));
     }
 }

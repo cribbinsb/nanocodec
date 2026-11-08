@@ -64,10 +64,6 @@ const FIRST_NON_VCL_TYPE: u8 = 32;
 /// each picture kept, and whether the current picture uses it.
 pub type ReferenceSet = &'static [(u32, bool)];
 
-/// Pictures a slice's reference set holds with a long-term reference: the
-/// previous picture and the long-term one.
-const LONG_TERM_SET_PICTURES: u32 = 2;
-
 /// How a P slice names its reference picture set.
 #[derive(Debug, Clone, Copy)]
 pub enum SliceReferenceSet<'a> {
@@ -185,13 +181,9 @@ impl StreamInfo {
     fn dpb_pictures(&self) -> u32 {
         let largest = self.reference_sets().iter().map(|set| set.len()).max();
         let largest = largest.unwrap_or(0) as u32;
-        // A long-term reference is kept beside the previous picture.
-        let kept = if self.long_term {
-            LONG_TERM_SET_PICTURES
-        } else {
-            largest
-        };
-        largest.max(kept) + 1
+        // A long-term reference is kept beside the structure's pictures.
+        let kept = largest + u32::from(self.long_term);
+        kept + 1
     }
 }
 
