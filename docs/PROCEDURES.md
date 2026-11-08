@@ -125,7 +125,8 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   clip's stored QP grid (no rate probes), in the current profile's namespace.
 - **Budget:** `nceval.screen`, `nceval sweep` (and so sanity/reference) and
   `nceval remeasure` estimate wall time before starting (points × measured
-  per-point cost ÷ this process's slots; `eval/nceval/budget.py`) and refuse runs
+  per-point cost ÷ the slots available now: a fair share among the processes holding
+  or queued for slots, capped by idle cores; `eval/nceval/budget.py`) and refuse runs
   over 30 min with suggested cuts. `--over-budget` forces one and is logged in
   `~/nanocodec-data/run/over-budget.log`.
 - **A/B screens: use the shared runner, never a private point loop**
@@ -151,7 +152,10 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   `~/nanocodec-data/screen-cache`, so stages, reruns and other candidates
   against the same anchor only encode what is new. `--clips val` is the VAL-150
   confirmation: val-proxy-5 (one clip per class; provisional sigma 2.3 %) → all
-  natural VAL clips, 150 frames, outer 3 QPs, full gate. Screens decide what to try;
+  natural VAL clips, 150 frames, outer 3 QPs, full gate. Every staged screen is
+  logged to `screen-cache/history.jsonl`; once 20 screens of a set have run every
+  stage (`--all-stages`, use it now and then), each proxy stage's sigma is
+  re-derived from them automatically. Screens decide what to try;
   adoption numbers come from `nceval sweep --gate full` on VAL.
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).

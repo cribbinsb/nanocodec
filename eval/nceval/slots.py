@@ -224,6 +224,48 @@ def _is_first(ticket: Path) -> bool:
     return True
 
 
+def contending_owners() -> set[int]:
+    """PIDs of other processes holding slots (from /proc/locks) or queued for them."""
+    directory = slot_directory()
+    inodes = set()
+    for index in range(slot_count()):
+        try:
+            inodes.add((directory / f"slot-{index:03d}.lock").stat().st_ino)
+        except FileNotFoundError:
+            pass
+    owners = set()
+    try:
+        for line in Path("/proc/locks").read_text().splitlines():
+            fields = line.split()
+            if len(fields) > 5 and fields[1] == "FLOCK" and int(fields[5].split(":")[-1]) in inodes:
+                owners.add(int(fields[4]))
+    except (OSError, ValueError):
+        pass
+    for ticket in (directory / "queue").glob("*.ticket"):
+        try:
+            owners.add(int(ticket.name.split("-")[1]))
+        except (IndexError, ValueError):
+            pass
+    owners.discard(os.getpid())
+    return owners
+
+
+def available_slots() -> float:
+    """Slots this process can expect right now, for wall-time estimates.
+
+    The nominal share, divided fairly among the processes currently holding or
+    waiting for slots, and never more than the idle CPU cores (other work on
+    the machine does not take slots).
+    """
+    total = slot_count()
+    fair = total / (len(contending_owners()) + 1)
+    try:
+        idle = (os.cpu_count() or total) - os.getloadavg()[0]
+    except OSError:
+        idle = total
+    return max(1.0, min(owner_share(total), fair, idle))
+
+
 def slots_in_use() -> int:
     """How many slots are held right now, by anyone (for status displays)."""
     directory, busy = slot_directory(), 0

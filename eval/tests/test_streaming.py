@@ -399,3 +399,28 @@ def test_dead_waiters_tickets_are_skipped(tmp_path):
     with slots._ticket(queue) as ticket:
         assert slots._is_first(ticket)
     assert list(queue.iterdir()) == []
+
+
+def test_available_slots_shrink_with_contenders_and_load(monkeypatch):
+    monkeypatch.setenv("NC_CPU_SLOTS", "16")
+    monkeypatch.setattr(slots.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
+    monkeypatch.setattr(slots, "contending_owners", lambda: set())
+    assert slots.available_slots() == 4  # the nominal share
+    monkeypatch.setattr(slots, "contending_owners", lambda: {1, 2, 3, 4, 5, 6, 7})
+    assert slots.available_slots() == 2  # 16 slots over 8 processes
+    monkeypatch.setattr(slots.os, "getloadavg", lambda: (40.0, 40.0, 40.0))
+    assert slots.available_slots() == 1  # a saturated machine
+
+
+def test_contending_owners_sees_holders_and_queued_waiters(monkeypatch):
+    monkeypatch.setenv("NC_CPU_SLOTS", "2")
+    holder = ("import sys, time; sys.path.insert(0, sys.argv[1]); from nceval import slots; "
+              "cm = slots.cpu_slots(1); cm.__enter__(); print('held', flush=True); time.sleep(5)")
+    root = str(Path(__file__).resolve().parents[1])
+    child = subprocess.Popen([sys.executable, "-c", holder, root], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "held"
+        assert child.pid in slots.contending_owners()
+    finally:
+        child.kill()
+        child.wait()

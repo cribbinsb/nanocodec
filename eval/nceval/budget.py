@@ -2,7 +2,9 @@
 
 Before a screen, sweep or remeasure starts, its points are priced with a
 simple measured cost model and divided by the CPU slots this process may
-hold (nceval.slots.owner_share). A run estimated over `MAX_MINUTES` is
+can expect right now (nceval.slots.available_slots: its fair share among the
+processes currently holding or queued for slots, capped by the idle cores),
+so contention is priced in. A run estimated over `MAX_MINUTES` is
 refused with suggested cuts unless `--over-budget` is given, which is logged
 to ~/nanocodec-data/run/over-budget.log.
 
@@ -11,7 +13,7 @@ scored 720p 150-frame point (encode with streamed recon, our decoder, sampled
 standard decoders, PSNR + libvmaf) costs ~10 CPU-seconds, i.e. about
 `CPU_SECONDS_PER_MEGAPIXEL_FRAME` per megapixel-frame; rescoring a kept
 stream (decode + metrics, no encode) about `RESCORE_FRACTION` of that.
-The estimate ignores waiting for other jobs' slots, so it is a lower bound.
+Contention changes during a run, so the estimate is a guide, not a promise.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import datetime
 import os
 from pathlib import Path
 
-from .slots import owner_share
+from .slots import available_slots
 
 MAX_MINUTES = 30.0
 TARGET_MINUTES = 10.0
@@ -37,15 +39,16 @@ def point_cpu_seconds(width: int, height: int, frames: int, rescore: bool = Fals
     return cost * RESCORE_FRACTION if rescore else cost
 
 
-def estimate_minutes(cpu_seconds: float) -> float:
-    return cpu_seconds / owner_share() / 60.0
+def estimate_minutes(cpu_seconds: float, slots: float | None = None) -> float:
+    return cpu_seconds / (slots or available_slots()) / 60.0
 
 
 def check(label: str, cpu_seconds: float, cuts: str, force: bool) -> float:
     """Print the estimate; refuse (with `cuts`) above MAX_MINUTES unless forced."""
-    minutes = estimate_minutes(cpu_seconds)
+    slots = available_slots()
+    minutes = estimate_minutes(cpu_seconds, slots)
     print(f"budget: {label}: ~{minutes:.1f} min wall ({cpu_seconds / 60:.0f} CPU-min over "
-          f"{owner_share()} slots; lower bound, excludes queueing)", flush=True)
+          f"{slots:.1f} available slots)", flush=True)
     if minutes <= MAX_MINUTES:
         if minutes > TARGET_MINUTES:
             print(f"budget: over the {TARGET_MINUTES:g}-min target; consider: {cuts}", flush=True)

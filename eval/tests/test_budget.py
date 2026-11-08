@@ -16,7 +16,7 @@ def test_cost_scales_with_pixels_and_frames_and_rescoring_is_cheaper():
 
 def test_over_budget_is_refused_with_cuts_unless_forced(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("NC_DATA_ROOT", str(tmp_path))
-    monkeypatch.setattr(budget, "owner_share", lambda: 4)
+    monkeypatch.setattr(budget, "available_slots", lambda: 4)
     assert budget.check("small", 60 * 4 * 5, "cut", False) == pytest.approx(5)
     with pytest.raises(budget.OverBudget, match="estimated at 40 min.*Cut it: fewer clips"):
         budget.check("big", 60 * 4 * 40, "fewer clips", False)

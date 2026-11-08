@@ -74,6 +74,9 @@ ALL_FOUR = (0, 1, 2, 3)
 PROXY_4 = ("crowd_mot20_02", "crowd_pp22_027", "pan_jaad_0117", "static_cam22")
 PROXY_6 = PROXY_4 + ("bodycam_antare_0815", "pan_jaad_0223")
 CALIBRATION_PROBES = 8  # typical gated probe encodes to calibrate one anchor grid
+# A stage's sigma is re-derived from screen history once this many completed
+# (all-stage) screens of its set exist; until then its prior is used.
+MIN_HISTORY = 20
 
 
 @dataclass(frozen=True)
@@ -81,7 +84,7 @@ class Stage:
     name: str
     clips: tuple[str, ...] | None  # None: the whole TRAIN proxy
     qp_indices: tuple[int, ...]
-    sigma: float  # percent; 0 for the exact target
+    sigma: float  # percent; 0 for the exact target; the prior until history exists
 
 
 STAGES = (Stage("proxy-4", PROXY_4, OUTER_THREE, 2.3),
@@ -196,6 +199,66 @@ def clip_result(anchor: list[dict], test: list[dict]) -> dict:
     return result
 
 
+def history_path() -> Path:
+    return cache_root() / "history.jsonl"
+
+
+def record_history(clip_set: str, codec: Codec, stages: list[dict]) -> None:
+    """Append each stage's mean BD of a screen; complete screens calibrate sigmas."""
+    entry = {"set": clip_set, "codec": codec.value,
+             "stages": {s["stage"]: {m: s["summary"][m]["mean"] for m in METRICS}
+                        for s in stages}}
+    path = history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as out:
+        out.write(json.dumps(entry) + "\n")
+
+
+def learned_sigmas(clip_set: str, plan: tuple[Stage, ...]) -> dict[str, tuple[float, int]]:
+    """RMSE of each proxy stage's mean against the final stage's, from history.
+
+    Only screens that ran every stage count (early-stopped screens would bias
+    the estimate towards ambiguous candidates); `--all-stages` produces them.
+    Returns {stage: (rmse_percent, samples)}.
+    """
+    final = plan[-1].name
+    errors: dict[str, list[float]] = {s.name: [] for s in plan[:-1]}
+    try:
+        lines = history_path().read_text().splitlines()
+    except FileNotFoundError:
+        return {}
+    for line in lines:
+        entry = json.loads(line)
+        if entry["set"] != clip_set or final not in entry["stages"]:
+            continue
+        for stage, values in errors.items():
+            proxy = entry["stages"].get(stage)
+            if proxy is None:
+                continue
+            for metric in METRICS:
+                p, t = proxy.get(metric), entry["stages"][final].get(metric)
+                if p is not None and t is not None:
+                    values.append(p - t)
+    return {stage: ((sum(e * e for e in values) / len(values)) ** 0.5, len(values))
+            for stage, values in errors.items() if values}
+
+
+def calibrated_plan(clip_set: str, plan: tuple[Stage, ...]) -> tuple[tuple[Stage, ...], str]:
+    """The plan with sigmas re-derived where enough history exists, and a note."""
+    learned = learned_sigmas(clip_set, plan)
+    stages, notes = [], []
+    for stage in plan:
+        rmse, n = learned.get(stage.name, (None, 0))
+        if rmse is not None and n >= MIN_HISTORY * len(METRICS):
+            stage = replace(stage, sigma=round(rmse, 2))
+            notes.append(f"{stage.name} sigma {rmse:.2f}% learned (n={n // len(METRICS)})")
+        elif stage.sigma:
+            notes.append(f"{stage.name} sigma {stage.sigma:.1f}% prior "
+                         f"({n // len(METRICS)}/{MIN_HISTORY} complete screens)")
+        stages.append(stage)
+    return tuple(stages), "; ".join(notes)
+
+
 def decide(means: dict[str, float | None], sigma: float) -> str:
     """better / worse / ambiguous for one stage (see the module docstring)."""
     if any(v is None for v in means.values()):
@@ -308,6 +371,9 @@ def screen(args: argparse.Namespace) -> dict:
     runner = Screen(codec, anchor, test, args.frames, fixed, gate, args.workers)
     clips = select_clips(args.clips)
     plan = {"train": STAGES, "val": VAL_STAGES}.get(args.clips) if args.staged else None
+    if plan:
+        plan, note = calibrated_plan(args.clips, plan)
+        print(f"stages: {note}", flush=True)
     check_budget(f"screen of {len(clips)} clips", worst_case_cpu(clips, plan, runner, fixed),
                  "--clips with fewer clips, --frames 60, --qps with fewer QPs, or staged mode",
                  args.over_budget)
@@ -320,8 +386,10 @@ def screen(args: argparse.Namespace) -> dict:
         stages.append({"stage": stage.name, "sigma": stage.sigma, "decision": decision,
                        "per_clip": rows, "summary": summary})
         print(format_stage(stages[-1]), flush=True)
-        if decision in ("better", "worse"):
+        if decision in ("better", "worse") and not args.all_stages:
             break
+    if plan:
+        record_history(args.clips, codec, stages)
     return {"codec": codec.value, "binary": str(test.binary), "params": test.overrides,
             "anchor_binary": str(anchor.binary), "anchor_params": anchor.overrides,
             "clips": args.clips, "frames": args.frames, "gate": gate.value,
@@ -359,6 +427,8 @@ def main() -> None:
                    help="train (class-balanced proxy), val, or comma-separated TRAIN/VAL names")
     p.add_argument("--no-staged", dest="staged", action="store_false",
                    help="measure every clip at once instead of the staged TRAIN/VAL screen")
+    p.add_argument("--all-stages", action="store_true",
+                   help="run every stage even after a clear decision (calibrates the stage sigmas)")
     p.add_argument("--frames", default=str(tune.PROXY_FRAMES), help="frames per clip, or 'full'")
     p.add_argument("--qps", help="fixed quantizer grid (default: 4 QPs calibrated per clip)")
     p.add_argument("--gate", choices=[g.value for g in GatePolicy],

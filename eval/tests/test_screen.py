@@ -1,5 +1,6 @@
 """The shared screen: staged decisions, cached points, paired signal, honest gaps."""
 import argparse
+import json
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -54,7 +55,8 @@ def run(tmp_path, factor, **changes):
     fake = FakeEncoder(factor)
     args = dict(codec="h264", binary=str(binary), param=["decision.lambda_scale=1.2"],
                 anchor_binary=None, anchor_param=[], clips="train", staged=True,
-                frames="150", qps=None, gate="sample", workers=2, json=None, over_budget=False)
+                frames="150", qps=None, gate="sample", workers=2, json=None, over_budget=False,
+                all_stages=False)
     args.update(changes)
     with patch.object(tune, "encode_point", side_effect=fake.encode), \
          patch.object(screen, "payload_bytes", side_effect=fake.payload):
@@ -143,3 +145,28 @@ def test_val_150_is_staged_full_gated_outer_three(val_world):
     assert len(fake.calls) == 11 * 3 + 6 * 3  # new candidate everywhere; anchor only new clips
     assert len(anchor_calls) == 6 * 3
     assert len(result["stages"][-1]["per_clip"]) == 11  # noise clips are not VAL-150
+
+
+def test_sigmas_are_learned_from_complete_screens_only(world):
+    tmp_path, _ = world
+    path = screen.history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    complete = {"set": "val", "codec": "h264",
+                "stages": {"val-proxy-5": {"psnr": 1.5, "vmaf_v1": -0.5},
+                           "val": {"psnr": 0.5, "vmaf_v1": 0.5}}}
+    early = {"set": "val", "codec": "h264", "stages": {"val-proxy-5": {"psnr": 9.0, "vmaf_v1": 9.0}}}
+    path.write_text("\n".join(json.dumps(e) for e in [early] + [complete] * 19) + "\n")
+    plan, note = screen.calibrated_plan("val", screen.VAL_STAGES)
+    assert plan[0].sigma == 2.3 and "19/20 complete screens" in note  # still the prior
+    with path.open("a") as out:
+        out.write(json.dumps(complete) + "\n")
+    plan, note = screen.calibrated_plan("val", screen.VAL_STAGES)
+    assert plan[0].sigma == 1.0 and "learned (n=20)" in note
+    assert [s.name for s in plan] == ["val-proxy-5", "val"]
+
+
+def test_all_stages_runs_past_a_clear_decision_and_records_history(world):
+    result, _ = run(world[0], 0.8, all_stages=True)
+    assert [s["stage"] for s in result["stages"]] == ["proxy-4", "proxy-6", "train"]
+    entry = json.loads(screen.history_path().read_text().splitlines()[-1])
+    assert set(entry["stages"]) == {"proxy-4", "proxy-6", "train"}
