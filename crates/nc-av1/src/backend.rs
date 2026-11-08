@@ -178,6 +178,8 @@ pub(crate) fn coded_picture_size(width: usize, height: usize) -> (usize, usize) 
 /// The AV1 backend.
 #[derive(Debug)]
 pub struct Av1Backend {
+    /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
+    lambda_scale: f32,
     width: usize,
     height: usize,
     steps: QuantSteps,
@@ -417,6 +419,10 @@ nc_encoder::param_group! {
 }
 
 impl CodecBackend for Av1Backend {
+    // λ, the zero-residual limits and the luma residual RD check follow the
+    // planned step. CBR 150 f, crowd_mot20_06 at 150 kbps: 273 -> 159 kbps.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
     /// `begin_frame` starts from committed state (slot CDFs, CDEF memory,
     /// the previous frame's kind); `commit_frame` advances it.
@@ -476,6 +482,7 @@ impl CodecBackend for Av1Backend {
         let mi_rows = coded_height >> MI_LOG2;
         let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
         Ok(Self {
+            lambda_scale: 1.0,
             width: config.width,
             height: config.height,
             steps: QuantSteps::for_qindex(config.quantizer),
@@ -601,7 +608,7 @@ impl CodecBackend for Av1Backend {
     fn lambda(&self) -> f32 {
         let q = (self.frame_q_idx as usize).min(AC_QLOOKUP.len() - 1);
         let step = f32::from(AC_QLOOKUP[q]) / AC_Q_PER_SAMPLE_STEP;
-        self.params.lambda_per_step_squared * step * step
+        self.params.lambda_per_step_squared * step * step * self.lambda_scale
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -703,6 +710,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        self.lambda_scale = plan.lambda_scale;
         // The engine uses one immutable reference throughout this frame.
         self.scratch.cached_luma = None;
         // Key frames start from the default CDFs; inter frames from those
@@ -2190,9 +2198,14 @@ impl Av1Backend {
             .region(x as isize, y as isize, n, n)
             .expect("blocks lie inside the picture");
         let max_mv = self.params.residual_rd_max_mv as i32;
+        // Planned past qindex 255 (`FramePlan::lambda_scale`) every inter
+        // luma residual is RD-checked at the scaled λ: the vector limit
+        // keeps the check off moving blocks where it costs quality at the
+        // coded λ, but past the cap the residual must pay for itself.
+        let headroom = self.lambda_scale > 1.0;
         let needs_distortion = plane == PlaneIndex::Y
             && matches!(prediction, Prediction::Inter { mv, .. }
-                if mv.row.abs() <= max_mv && mv.col.abs() <= max_mv);
+                if headroom || (mv.row.abs() <= max_mv && mv.col.abs() <= max_mv));
         // Full SSE preserves mean residual energy; variance is unsafe here.
         let mut pre_tx_sse = if plane == PlaneIndex::Y {
             self.cached_luma_stats(block, prediction)
@@ -2445,8 +2458,10 @@ impl Av1Backend {
     /// AV1 transforms scale orthonormal coefficients by 8 (with `dqDenom`
     /// folded into the step), and a level is zero below
     /// `(1 − rounding) · step`.
+    /// Past qindex 255 the limits follow the planned step (√ of
+    /// [`FramePlan::lambda_scale`] times the coded one).
     fn luma_zero_limits(&self) -> ZeroLimits {
-        let keep = 1.0 - self.rounding_q7 as f32 / ROUNDING_Q7_ONE;
+        let keep = (1.0 - self.rounding_q7 as f32 / ROUNDING_Q7_ONE) * self.lambda_scale.sqrt();
         let limit = |step: i32| keep * step as f32 / AC_Q_PER_SAMPLE_STEP;
         ZeroLimits {
             dc: limit(self.steps.dc),

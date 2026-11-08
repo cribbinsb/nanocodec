@@ -139,9 +139,11 @@ pub trait CodecBackend {
     /// Whether the backend applies [`FramePlan::lambda_scale`]: rate control
     /// plans past the largest quantizer (`rate.lambda_headroom_octaves`)
     /// only for backends that do. Scaling λ alone is not enough: residual
-    /// decisions must follow the planned step too, or skipped blocks drift
-    /// until their residual costs more than before (HEVC and AV1 with λ
-    /// alone: `crowd_mot20_06` at 150 kbps, rate +25% and +1%, -2 to -3 dB).
+    /// decisions must follow the planned step too (zero-residual bounds or
+    /// dead zone × √`lambda_scale`, RD residual checks at the scaled λ), or
+    /// skipped blocks drift until their residual costs more than before
+    /// (HEVC and AV1 with λ alone: `crowd_mot20_06` at 150 kbps, rate +25%
+    /// and +1%, -2 to -3 dB).
     const SUPPORTS_LAMBDA_HEADROOM: bool = false;
 
     /// Create a backend for `config`, rejecting anything the codec (or this

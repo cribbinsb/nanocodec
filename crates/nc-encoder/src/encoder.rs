@@ -827,10 +827,10 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         };
         let mut data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
-        if let Some(quantizer) = self.recode_quantizer(plan.quantizer, bit_count(&data)) {
+        if let Some(recode) = self.recode_plan(plan, bit_count(&data)) {
             // The frame would overflow the buffer: code it once more,
             // coarser (`RateController::recode_quantizer`).
-            (plan.quantizer, plan.lambda_scale) = self.coded_quantizer(quantizer);
+            plan = recode;
             self.frame_quantizer = plan.quantizer;
             self.block_offsets.clear();
             let pictures = FramePictures {
@@ -882,17 +882,23 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The quantizer to code the current frame at once more, if any: a
     /// coarser one when rate control finds that its `bits` would overflow
-    /// the buffer, or the same `quantizer` under `debug.recode_identity`.
+    /// the buffer, or the same `plan` under `debug.recode_identity`.
     /// Only backends that honour the recode contract are re-coded, and
     /// never under random decisions (whose generator has moved on).
-    fn recode_quantizer(&mut self, quantizer: u32, bits: u64) -> Option<u32> {
+    fn recode_plan(&mut self, plan: FramePlan, bits: u64) -> Option<FramePlan> {
         if !B::RECODE || self.random.is_some() {
             return None;
         }
         if self.recode_identity {
-            return Some(quantizer);
+            return Some(plan);
         }
-        self.rate_control.as_mut()?.recode_quantizer(bits)
+        let planned = self.rate_control.as_mut()?.recode_quantizer(bits)?;
+        let (quantizer, lambda_scale) = self.coded_quantizer(planned);
+        Some(FramePlan {
+            quantizer,
+            lambda_scale,
+            ..plan
+        })
     }
 
     /// Code one picture from `begin_frame` to `end_frame` (the partition

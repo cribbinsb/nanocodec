@@ -391,6 +391,10 @@ nc_encoder::param_group! {
 }
 
 impl CodecBackend for HevcBackend {
+    // λ and the zero-residual bounds follow the planned step (`begin_frame`).
+    // CBR 150 f, crowd_mot20_06 at 150 kbps: 315 -> 156 kbps.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
     /// `begin_frame` derives the picture from its plan; the collocated
     /// motion and the slots' POCs are committed in `commit_frame`.
@@ -689,13 +693,17 @@ impl CodecBackend for HevcBackend {
             }
             _ => plan.quantizer as i32,
         };
+        // Planned past QP 51 (`FramePlan::lambda_scale`): λ follows the
+        // planned step, and residual is proven zero against it (√ of the λ
+        // scale times the coded step), as if quantised there.
+        let headroom_step = plan.lambda_scale.sqrt();
         self.frame_quantization = FrameQuantization::new(
             self.qp,
             self.info.chroma_qp_offset,
             self.rounding,
-            self.lambda_scale,
-            self.column_zero_scale,
-            self.pre_transform_zero_scale,
+            self.lambda_scale * plan.lambda_scale,
+            self.column_zero_scale * headroom_step,
+            self.pre_transform_zero_scale * headroom_step,
         );
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
