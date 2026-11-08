@@ -282,12 +282,55 @@ avmdec, dav2d and our decoder.
     = key-frame search): {1, 1, 7} saves 4.7% of a P frame at +0.2% BD (pan),
     unscreened. An early skip without residual trials when the prediction
     error is below k·λ saved under 1% and was dropped.
+- **I5e (branch `av2-txtype`): transform types, coefficient trimming.**
+  - AVM transform types (`av2_get_ext_tx_set_type`, `av2_read_tx_type`):
+    the frame's `reduced_tx_set_used` picks the sets. 0: intra
+    `EXT_NEW_TX_SET` (7 mode-dependent types, TX4..16), inter `ALL16`
+    (TX4/8), `DTT9_IDTX_1DDCT` (TX16), `DCT_IDTX` (TX32). 1: intra
+    {DCT, ADST_ADST} (flat CDF), inter {IDTX, DCT}. 2 (our old header):
+    intra DCT, inter {IDTX, DCT}. 3: intra {DCT, ADST_ADST}, inter
+    {DCT, V_DCT, H_DCT, IDTX} (1-D types need mrow/mcol scans and
+    horizontal/vertical coefficient contexts). TX64 is DCT-only, intra TX32
+    has no choice, chroma is DCT-only (`enable_chroma_dctonly`), intra
+    blocks with a DC-only EOB infer DCT. All 2-D-class types (incl. IDTX)
+    use the default scan and contexts. ADST is a tuned DST-VII table
+    (`USE_TUNED_ADST*`), FLIPADST its own table (the sign rule differs by
+    size); inter DDT replaces ADST only when enabled (off).
+  - Implemented: nc-dsp `av2_txfm::typed` (scalar matrix products, every
+    type 4..32, generated `adst_tables.rs`; `check_av2_tx_types.py` checks
+    52 (size, type) pairs against AVM C), `tx_type.rs`, frame headers carry
+    `TxSetMode` (1 or 2), decoder reconstructs any type of those sets.
+    `av2.intra_tx_types=1` (default): `reduced_tx_set_used = 1`, the
+    winning intra mode/layout is recoded with ADST_ADST luma and kept if
+    cheaper. All-intra 640×360 q80..200 PSNR BD −0.45% at +9% CPU (ADST in
+    every trial: −1.11% at +80%). J_real vs the previous build: proxy-4
+    −0.1%, proxy-6 −0.1% (AMBIGUOUS; one key frame per ladder clip).
+  - Trellis-lite (`coeff_trim.rs`, `av2.coeff_trim=1`): drop trailing ±1
+    levels while exact added distortion < λ × a static rate estimate.
+    640×360 60 f q100..210 PSNR-YUV BD: pan −3.18%, crowd −0.48%. J_real
+    proxy-4 −2.4% (NEG −4.4%, PSNR −1.0%, key pulse −0.38 dB) but VMAF v1
+    +1.7% (crowd_pp22 +11.3%, static +4.7%): trimming texture costs VMAF
+    as wide deadzones do. Knobs: `coeff_trim_rate_scale` (2 is +3.7%
+    PSNR), `coeff_trim_chroma_rate_scale`.
+  - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
+    `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
+    large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.
+  - Not done / next: inter transform types need `reduced_tx_set_used = 0`
+    (inter `ALL16` CDFs `inter_tx_type_set/idx/offset_1/offset_2`, intra
+    then signals the 7-type mode-dependent set: `av2_md_idx2type`); the
+    kernels and decoder reconstruction exist. Inter IDTX is already legal
+    (set 1/2) but not searched (camera content rarely gains). TCQ and
+    parity hiding: off; TCQ changes the dequantizer and coefficient
+    contexts (a state machine), parity hiding drops one sign per block
+    above `PHTHRESH` (cheap to decode, needs an encoder sign-hiding pass);
+    neither looks clearly worthwhile before a real RDOQ. SIMD for the typed
+    kernels if their CPU shows (non-DCT is a small share now).
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);
   - CfL;
   - delta-q / block QP;
-  - transform RD.
+  - transform RD (intra ADST and trimming in I5e; inter types next).
 - **I6:** delete the standalone picture encoders (`intra.rs`/`inter.rs`
   picture paths, `search.rs`, `motion.rs` search, `stream::Encoder`) and the
   `OWN_PICTURE_PIPELINE` hook (with the VP9 agent), plus a CI check that no
