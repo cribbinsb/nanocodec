@@ -204,6 +204,9 @@ pub struct FrameHeader {
     pub chroma_delta_q: i32,
     /// Deblocking levels and sharpness of the frame.
     pub loop_filter: LoopFilterParams,
+    /// `TX_MODE_SELECT` (blocks signal transform sizes) rather than
+    /// `TX_MODE_LARGEST`.
+    pub tx_mode_select: bool,
     /// CDEF strengths of the frame.
     pub cdef: CdefParams,
     /// Optional second strength set, selected by one literal per filter block.
@@ -292,7 +295,7 @@ impl FrameHeader {
         self.loop_filter.write(w); // loop_filter_params()
         self.cdef.write(w, self.cdef_alternate); // cdef_params()
         // lr_params(): loop restoration is disabled in the sequence header.
-        w.put_bit(false); // tx_mode_select: TX_MODE_LARGEST
+        w.put_bit(self.tx_mode_select); // tx_mode_select (else TX_MODE_LARGEST)
         if inter {
             w.put_bit(false); // reference_select: single reference only
             // skip_mode_present: not coded without order hints.

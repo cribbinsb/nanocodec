@@ -33,6 +33,7 @@ CONSTANTS = {
     "BLOCK_SIZE_GROUPS": 4, "EXT_TX_SETS_INTER": 4, "NEWMV_MODE_CONTEXTS": 6,
     "GLOBALMV_MODE_CONTEXTS": 2, "REFMV_MODE_CONTEXTS": 6, "DRL_MODE_CONTEXTS": 3,
     "INTRA_INTER_CONTEXTS": 4, "REF_CONTEXTS": 3, "SINGLE_REFS": 7,
+    "TXFM_PARTITION_CONTEXTS": 21, "MAX_TX_CATS": 4, "TX_SIZE_CONTEXTS": 3, "MAX_TX_DEPTH": 2,
 }
 
 # (C name, source file, Rust name). CDF tables.
@@ -53,6 +54,8 @@ CDF_TABLES = [
     ("default_drl_cdf", "av1/common/entropymode.c", "DRL_CDF"),
     ("default_intra_inter_cdf", "av1/common/entropymode.c", "INTRA_INTER_CDF"),
     ("default_single_ref_cdf", "av1/common/entropymode.c", "SINGLE_REF_CDF"),
+    ("default_txfm_partition_cdf", "av1/common/entropymode.c", "TXFM_PARTITION_CDF"),
+    ("default_tx_size_cdf", "av1/common/entropymode.c", "TX_SIZE_CDF"),
     ("av1_default_txb_skip_cdfs", "av1/common/token_cdfs.h", "TXB_SKIP_CDF"),
     ("av1_default_eob_extra_cdfs", "av1/common/token_cdfs.h", "EOB_EXTRA_CDF"),
     ("av1_default_dc_sign_cdfs", "av1/common/token_cdfs.h", "DC_SIGN_CDF"),

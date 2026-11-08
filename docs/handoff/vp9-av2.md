@@ -1,5 +1,25 @@
 # VP9 / AV2 implementation branch
 
+> **Audit note (2026-11-08, after the c964afc merge).** Read the rest of this
+> file with these corrections:
+>
+> - "Complete" means a standalone v1. `Vp9Backend` and `Av2Backend` set
+>   `OWN_PICTURE_PIPELINE` and encode whole pictures themselves; the shared
+>   engine supplies only frame type, quantizer and reference. Its partition
+>   planning, motion search, mode decision, AQ and loop-filter hooks are
+>   bypassed, not merely "unused analysis". Both codecs are being rewritten onto
+>   the shared engine.
+> - Engine parameters (`planner.*`, `motion.*`, ...) pass validation for
+>   VP9/AV2 but have no effect on them; do not tune them on these codecs.
+> - VP9's rate floor is high: qindex 255 still gives about 1.6 Mb/s on 720p
+>   crowd (AV1: 0.45, AV2: 0.08), so CBR targets below that overshoot (800 kb/s
+>   target measured 2.0 Mb/s over 60 frames).
+> - The worktree and "isolated from main" statements below are historical; the
+>   branch is merged into `variance-integration`.
+> - Verified as stated: the BD-rate table matches `vp9-av2-v1-curves-bd.json`
+>   (full / cached-verified gate), and our streams decode bit-exactly with
+>   vpxdec, FFmpeg native VP9, avmdec and dav2d.
+
 Updated 2026-11-08. Branch **`feature/vp9-av2`**, isolated worktree
 `/home/mark/nanocodec-data/worktrees/vp9-av2`, rebased onto main **`0f9c7d7`**.
 The basic v1 implementation and acceptance checks are complete. The current framework
@@ -90,11 +110,15 @@ wrapper. Implemented tools:
   `av2.cdf_adaptation=0` available for comparisons. In-loop filters and optional
   advanced tools are disabled explicitly.
 
-**Motion remains selectable** through `av2.motion_search=1` or
-`stream::Encoder::with_motion()`. Its calibrated screening settings are
-lambda scale 0.135, early SSE/lambda 0.025 and one subpixel step. Motion improves
-pan compression but adds roughly 80% P-picture instructions in the short probe,
-so the shared default uses zero-motion forward prediction. Residual-skip RD and
+**Motion search is the shared default** (`av2.motion_search=1`, 2026-11-08;
+zero selects the old zero-motion forward prediction). Its calibrated settings are
+lambda scale 0.135, early SSE/lambda 0.025 and one subpixel step. It adds roughly
+80% P-picture instructions, but zero motion made every moving block a residual:
+CBR 300 kb/s, 90 frames at 15 fps, PSNR-YUV zero-motion → motion: demo scene
+640x360 25.6 → 28.6 dB, 720p 24.9 → 28.4, crowd 25.3 → 27.4, pan 22.3 → 27.4,
+static unchanged (AV1 Default: 30.6 / 32.2 / 31.4 / 29.4 / 44.1). This is a
+stopgap; the port of AV2 onto the shared engine (STATUS, AV2 objective) replaces
+this search. Residual-skip RD and
 pre-transform energy screening are enabled (`av2.residual_skip_rd=1`,
 `av2.pre_tx_skip_energy=30`). These are measured heuristics, not exact shortcuts.
 
@@ -392,3 +416,27 @@ slots. Batched streams avoid per-case process churn; tiny gates may check decode
 sequentially. FIFO waiting is not encoder runtime. Reference libraries are never
 linked into shipped Rust/WASM code. Attribution and licenses are in
 `THIRD_PARTY.md` and `docs/licenses/`.
+
+## Syntax stress: what VP9/AV2 still need (scoping notes, 2026-11-08)
+
+`tools/ci/syntax_stress.py` and `eval/nceval/stress_matrix.py` cover H.264,
+HEVC and AV1 (see PROCEDURES "syntax stress"). VP9/AV2 are not in them yet:
+
+- Engine-level `debug.random_decisions` does not reach `OWN_PICTURE_PIPELINE`
+  backends. Once they are ported onto the shared engine it will, and each
+  backend then adds `CodecBackend::enable_random_decisions` for its own syntax
+  choices in a separate `backend/stress.rs` (pattern: `nc-h264`, `nc-hevc`,
+  `nc-av1`). Candidates: VP9 ZERO/NEAREST/NEWMV representation (NEWMV with
+  a zero difference is legal), forced skip with residual, all four intra luma
+  and chroma modes, 8x8/16x16 choice, loop-filter level/sharpness. AV2:
+  GLOBALMV/NEWMV choice, skip, intra modes (DC/V/H/Paeth), TX4/TX8.
+- Our decoders take shortcuts that random syntax will hit: VP9 inter frames
+  assume the filter level is `qindex / 8` (the header field is not parsed),
+  and the VP9 encoder's NEAREST predictor (`Tile::nearest`, above-else-left
+  with a ±128 clamp) is not VP9's `find_mv_refs` candidate list
+  (libvpx `vp9_find_mv_refs` / `mv_ref_blocks`: left before above, more neighbours,
+  previous-frame vectors). Random vectors will show whether libvpx agrees.
+- Harness: the decoders are wired already (`nceval/conformance.py`: VP9
+  ffmpeg + vpxdec, AV2 avmdec + dav2d). The matrix needs per-codec limits:
+  dimensions multiples of 8 (drop or adjust 1884x64), flat structure only
+  until layers/LTR/refresh are supported, and quantizer ranges 0..255.

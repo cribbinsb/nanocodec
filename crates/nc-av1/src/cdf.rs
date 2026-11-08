@@ -16,8 +16,8 @@ use crate::coeff::CoeffCdfs;
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF,
-    NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, UV_MODE_CDF, Y_MODE_CDF,
-    ZEROMV_CDF,
+    NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
+    UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
@@ -202,6 +202,10 @@ pub struct CdfContext {
     pub ref_mv: [Cdf<2>; 6],
     /// `drl_mode`, by `DrlCtxStack` context.
     pub drl: [Cdf<2>; 3],
+    /// `txfm_split` of inter transform trees, by `txfm_partition_context`.
+    pub txfm_split: [Cdf<2>; 21],
+    /// Intra `tx_depth`, by size category and neighbour context.
+    pub tx_depth: [[Cdf<3>; 3]; 4],
     /// Motion-vector difference CDFs (`MvCtx` 0).
     pub mv: MvCdfs,
     /// Transform type and coefficient CDFs.
@@ -228,6 +232,8 @@ impl CdfContext {
             zero_mv: ZEROMV_CDF.cdfs(),
             ref_mv: REFMV_CDF.cdfs(),
             drl: DRL_CDF.cdfs(),
+            txfm_split: TXFM_PARTITION_CDF.cdfs(),
+            tx_depth: TX_SIZE_CDF.cdfs(),
             mv: MvCdfs::default(),
             coeff: CoeffCdfs::new(q_ctx),
         }
@@ -262,6 +268,8 @@ impl ResetCounters for CdfContext {
         self.zero_mv.reset_counters();
         self.ref_mv.reset_counters();
         self.drl.reset_counters();
+        self.txfm_split.reset_counters();
+        self.tx_depth.reset_counters();
         self.mv.reset_counters();
         self.coeff.reset_counters();
     }

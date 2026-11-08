@@ -30,6 +30,36 @@ wrapper level its own stack slots at every butterfly site (the scalar
 64-point frame grew from 12 to 45 KiB), and an nc-av1 debug test that
 already needs just under 2 MiB of stack overflowed.
 
+## Adopted pairwise-byte NEON SAO statistics, now also for chroma (2026-11-08)
+
+`sao/neon.rs` `byte_stats` accumulates, per edge category, the masked
+source and reconstruction bytes with `vpadal` (u8 → u16 pairwise) and
+takes `sum(src − rec)` as their difference at each flush. That is 6 ops per
+category instead of 8, with no widening subtracts. A u16 lane gains at most
+510 per step, so the 128-step flush keeps it below 65535. Orin core 3
+(`compare_byte_stats_with_generic_kernel`): 64-wide rows go from 0.87× to
+0.62× the 8-lane kernel's time; 32-wide rows, which regressed with the old
+byte path, now take 0.61–0.67×. So the gate is now width ≥ 32 and a multiple
+of 16, which covers chroma. HEVC streams are identical on the Jetson (4
+points, including QP 22). Shapes that aren't a multiple of 16 keep the
+generic kernel.
+
+## Adopted NEON HEVC dequantise (2026-11-08)
+
+`codec_txfm/neon.rs` replaces the generic 4-lane HEVC scaling. The generic
+loop on A78 was ALU-throughput-bound (9 ops per 4 levels), not
+latency-bound: unrolling alone gained nothing. The kernel now does 16 levels
+per step in 7 ops per vector. A saturating left shift (`sqshl`) replaces the
+product clamp, which is exact because any product past `2^(16+bdShift) >>
+per` still shifts to at least `2^16` in magnitude, which the final clamp
+maps to the same ±32767/−32768. `sqxtn` + `sxtl` does the 16-bit clamp. A
+unit test sweeps ±40 levels around the threshold at every QP and size, plus
+ragged lengths and i32 extremes. HEVC streams are identical on the Jetson
+(4 points, including QP 22). Bench: 4x4 17.9 → 13.2 ns, 8x8 61.8 → 51.3,
+16x16 237 → 204, 32x32 937 → 816. x86 and WASM keep the generic kernel.
+HEVC Default encode on the Jetson, 3 rounds: neutral (+0.23% city, −0.02%
+crowd, −0.14% bodycam).
+
 ## Adopted 8-lane NEON AV1 quantise (2026-11-08)
 
 `txfm/neon.rs` quantises 8 AC coefficients per step (then 4, then the

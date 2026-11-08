@@ -59,8 +59,8 @@ See [project status](docs/STATUS.md), [procedures](docs/PROCEDURES.md), and
 work. Reference benchmarks and native CPU measurements are separate from browser
 wall-time measurements.
 
-VP9 and AV2 are initial native subsets on `feature/vp9-av2`: 8-bit 4:2:0,
-image dimensions divisible by eight, and one temporal layer. Both support
-forward pictures, realtime rate control and browser decoding. Their compression
-and speed are still being developed; see the [implementation handoff](docs/handoff/vp9-av2.md)
-for supported tools, limits and independently checked results.
+VP9 and AV2 are experimental native subsets: 8-bit 4:2:0, image dimensions
+divisible by eight, and one temporal layer. Both support forward pictures,
+realtime rate control and browser decoding, but they do not yet use the shared
+analysis and mode-decision engine and are far from competitive; see the
+[implementation handoff](docs/handoff/vp9-av2.md) for supported tools and limits.

@@ -233,7 +233,7 @@ pub(super) fn frame(
     {
         return Err(DecodeError::Unsupported("AV1 CDEF set layout"));
     }
-    expect(&mut r, 1, 0)?;
+    let tx_mode_select = r.read_bits(1)? != 0;
     if inter {
         expect(&mut r, 1, 0)?;
     }
@@ -251,6 +251,7 @@ pub(super) fn frame(
         base_q_idx: q,
         chroma_delta_q: udc,
         loop_filter,
+        tx_mode_select,
         cdef,
         cdef_alternate: alternate,
         references,

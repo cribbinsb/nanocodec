@@ -141,7 +141,7 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
         Codec::Av1 => {
             let mut kept = 0u32;
             read_ivf(&mut Cursor::new(input), |header, frame| {
-                if &header.bytes[8..12] != b"AV01" {
+                if header.fourcc() != b"AV01" {
                     return Err("AV1 extraction requires AV01 IVF".into());
                 }
                 if output.is_empty() {

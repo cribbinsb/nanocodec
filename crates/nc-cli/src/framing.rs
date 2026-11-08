@@ -1,5 +1,6 @@
-//! Container framing of our streams: IVF frames (AV1/VP9) and Annex-B access
-//! units (H.264, HEVC), read with bounded memory per frame.
+//! Container framing of our streams: IVF frames (AV1, VP9, AV2) and Annex-B
+//! access units (H.264, HEVC), read with bounded memory per frame, and the
+//! IVF writer the encoder uses.
 //!
 //! Annex-B parameter sets are attached to the following VCL NAL: the emitted
 //! subset has exactly one slice per picture and needs no frame-number
@@ -18,6 +19,11 @@ pub(crate) const IVF_HEADER_BYTES: usize = 32;
 pub(crate) const IVF_FRAME_HEADER_BYTES: usize = 12;
 /// Byte offset of the frame count in the IVF file header.
 pub(crate) const IVF_FRAME_COUNT_OFFSET: usize = 24;
+/// IVF file signature and the only header version we read or write.
+const IVF_SIGNATURE: &[u8; 4] = b"DKIF";
+const IVF_VERSION: u16 = 0;
+/// Byte range of the codec `FourCC` in the IVF file header.
+const IVF_FOURCC: std::ops::Range<usize> = 8..12;
 const ANNEX_B_PREFIX: [u8; 4] = [0, 0, 0, 1];
 
 /// A validated IVF file header.
@@ -36,8 +42,25 @@ pub(crate) struct IvfFrame<'a> {
     pub packet: &'a [u8],
 }
 
-/// Read an AV1 or VP9 IVF file, calling `visit` with the header and every frame;
-/// returns the number of frames.
+/// The IVF `FourCC` of `codec`, or `None` for the Annex-B codecs.
+pub(crate) const fn ivf_fourcc(codec: Codec) -> Option<&'static [u8; 4]> {
+    match codec {
+        Codec::Av1 => Some(b"AV01"),
+        Codec::Vp9 => Some(b"VP90"),
+        Codec::Av2 => Some(b"AV02"),
+        Codec::H264 | Codec::Hevc => None,
+    }
+}
+
+impl IvfHeader {
+    /// The codec `FourCC` the container declares.
+    pub fn fourcc(&self) -> &[u8] {
+        &self.bytes[IVF_FOURCC]
+    }
+}
+
+/// Read an AV1, VP9 or AV2 IVF file, calling `visit` with the header and every
+/// frame; returns the number of frames.
 pub(crate) fn read_ivf<R: BufRead>(
     input: &mut R,
     mut visit: impl FnMut(&IvfHeader, IvfFrame<'_>) -> Result<(), String>,
@@ -46,10 +69,10 @@ pub(crate) fn read_ivf<R: BufRead>(
     input
         .read_exact(&mut header)
         .map_err(|error| format!("truncated IVF header: {error}"))?;
-    if &header[..4] != b"DKIF"
-        || header[4..6] != [0, 0]
+    if &header[..4] != IVF_SIGNATURE
+        || u16::from_le_bytes([header[4], header[5]]) != IVF_VERSION
         || u16::from_le_bytes([header[6], header[7]]) as usize != IVF_HEADER_BYTES
-        || !matches!(&header[8..12], b"AV01" | b"VP90" | b"AV02")
+        || !matches!(&header[IVF_FOURCC], b"AV01" | b"VP90" | b"AV02")
     {
         return Err("unsupported IVF header (expected version 0 AV01, AV02 or VP90)".into());
     }
@@ -239,11 +262,21 @@ impl<R: BufRead> AnnexBReader<R> {
     }
 }
 
-/// IVF writer shared by CLI AV1 and VP9, with an explicit codec identifier.
+/// Writes an IVF stream (the framing aomdec, vpxdec, avmdec, dav1d and ffmpeg
+/// read) to any [`Write`]. Layout, all little-endian: the 32-byte file header,
+/// then per frame a 12-byte header (payload size, 64-bit timestamp) and the
+/// payload (one temporal unit or VP9 frame).
 pub(crate) struct IvfWriter<W: Write> {
     out: W,
 }
+
 impl<W: Write> IvfWriter<W> {
+    /// Write the file header. The time base is `fps_den / fps_num` seconds;
+    /// `frame_count` is informational (decoders read until end of file).
+    ///
+    /// # Errors
+    ///
+    /// A codec without IVF framing, or any error of the underlying writer.
     pub fn new(
         mut out: W,
         codec: Codec,
@@ -251,30 +284,40 @@ impl<W: Write> IvfWriter<W> {
         height: u16,
         fps_num: u32,
         fps_den: u32,
-        count: u32,
+        frame_count: u32,
     ) -> io::Result<Self> {
-        let fourcc = match codec {
-            Codec::Av1 => b"AV01",
-            Codec::Vp9 => b"VP90",
-            Codec::Av2 => b"AV02",
-            _ => return Err(io::Error::other("codec does not use IVF")),
-        };
-        out.write_all(b"DKIF\x00\x00\x20\x00")?;
+        let fourcc = ivf_fourcc(codec).ok_or_else(|| io::Error::other("codec does not use IVF"))?;
+        out.write_all(IVF_SIGNATURE)?;
+        out.write_all(&IVF_VERSION.to_le_bytes())?;
+        out.write_all(&(IVF_HEADER_BYTES as u16).to_le_bytes())?;
         out.write_all(fourcc)?;
         out.write_all(&width.to_le_bytes())?;
         out.write_all(&height.to_le_bytes())?;
-        for value in [fps_num, fps_den, count, 0] {
-            out.write_all(&value.to_le_bytes())?;
-        }
+        out.write_all(&fps_num.to_le_bytes())?; // time base denominator
+        out.write_all(&fps_den.to_le_bytes())?; // time base numerator
+        out.write_all(&frame_count.to_le_bytes())?;
+        out.write_all(&0u32.to_le_bytes())?; // unused
         Ok(Self { out })
     }
+
+    /// Append one frame with presentation timestamp `pts` (time-base units).
+    ///
+    /// # Errors
+    ///
+    /// A payload over 4 GiB, or any error of the underlying writer.
     pub fn write_frame(&mut self, data: &[u8], pts: u64) -> io::Result<()> {
-        let size =
-            u32::try_from(data.len()).map_err(|_| io::Error::other("IVF frame exceeds 4GiB"))?;
+        let size = u32::try_from(data.len())
+            .map_err(|_| io::Error::other("IVF frame larger than 4 GiB"))?;
         self.out.write_all(&size.to_le_bytes())?;
         self.out.write_all(&pts.to_le_bytes())?;
         self.out.write_all(data)
     }
+
+    /// Flush and return the underlying writer.
+    ///
+    /// # Errors
+    ///
+    /// Any error flushing the underlying writer.
     pub fn finish(mut self) -> io::Result<W> {
         self.out.flush()?;
         Ok(self.out)
@@ -285,6 +328,20 @@ impl<W: Write> IvfWriter<W> {
 mod tests {
     use super::*;
     use std::io::{BufReader, Cursor};
+    #[test]
+    fn ivf_header_is_32_bytes_and_frames_are_prefixed() {
+        let mut ivf = IvfWriter::new(Vec::new(), Codec::Av1, 64, 48, 30, 1, 1).unwrap();
+        ivf.write_frame(&[1, 2, 3], 0).unwrap();
+        let bytes = ivf.finish().unwrap();
+        assert_eq!(&bytes[..4], IVF_SIGNATURE);
+        assert_eq!(&bytes[IVF_FOURCC], b"AV01");
+        assert_eq!(bytes.len(), IVF_HEADER_BYTES + IVF_FRAME_HEADER_BYTES + 3);
+        assert_eq!(
+            &bytes[IVF_HEADER_BYTES..IVF_HEADER_BYTES + 4],
+            &3u32.to_le_bytes()
+        );
+        assert!(IvfWriter::new(Vec::new(), Codec::Hevc, 64, 48, 30, 1, 1).is_err());
+    }
     #[test]
     fn annex_b_start_codes_cross_every_reader_boundary() {
         let data = [

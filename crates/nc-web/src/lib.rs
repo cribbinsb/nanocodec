@@ -13,6 +13,11 @@ use nc_encoder::{
 };
 use wasm_bindgen::prelude::*;
 
+/// Leaf block size of the browser encoders: 16x16.
+const BLOCK_LOG2: u8 = 4;
+/// The VP9 and AV2 backends accept only 8x8 leaves (`docs/handoff/vp9-av2.md`).
+const VP9_AV2_BLOCK_LOG2: u8 = 3;
+
 #[derive(Debug)]
 enum EncoderKind {
     H264(Box<Encoder<nc_h264::H264Backend>>),
@@ -150,9 +155,9 @@ impl BrowserEncoder {
             quantizer: qp,
             intra_period: key_interval,
             block_log2: if matches!(codec, Codec::Vp9 | Codec::Av2) {
-                3
+                VP9_AV2_BLOCK_LOG2
             } else {
-                4
+                BLOCK_LOG2
             },
             key_qp_offset: None,
             temporal_layers: 1,

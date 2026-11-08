@@ -22,8 +22,7 @@
 //! - `coeff`: coefficient coding and its contexts;
 //! - `range_coder`: the symbol (range) encoder;
 //! - `transform`, `quant`, `predict`: the signal path;
-//! - `tables`: constants, mostly generated from libaom;
-//! - [`ivf`]: the IVF container used to hand streams to decoders.
+//! - `tables`: constants, mostly generated from libaom.
 //!
 //! Ported algorithms keep libaom attribution (BSD-2-Clause, Alliance for
 //! Open Media) in their module docs; see `THIRD_PARTY.md`.
@@ -37,7 +36,6 @@ mod cfl;
 mod coeff;
 mod decoder_range;
 mod inter;
-pub mod ivf;
 mod loopfilter;
 mod mds3;
 mod modeinfo;
@@ -49,6 +47,7 @@ mod quant;
 mod range_coder;
 mod tables;
 mod transform;
+mod txsize;
 
 pub use backend::Av1Backend;
 pub use backend::decoder::{Decoder, temporal_unit_layer};

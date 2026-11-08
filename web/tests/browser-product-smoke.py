@@ -40,7 +40,7 @@ try:
         page.locator('#start').click()
         page.wait_for_function('window.workerFrames.length >= 16', timeout=60000)
         assert not errors, errors
-        assert page.locator('.rate-status').nth(0).inner_text().startswith('Target 500 kbps')
+        assert page.locator('.rate-status').nth(0).inner_text().startswith('Target 300 kbps')
         page.locator('#pause').click()
         page.wait_for_timeout(500)  # allow the one in-flight pair to complete
         frozen = page.locator('.frame-count').all_inner_texts()

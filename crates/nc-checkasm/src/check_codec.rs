@@ -42,6 +42,7 @@ pub(crate) fn check_codec_kernels(
             check_residuals(candidate, reference, size, rng, report);
         }
     }
+    check_inverse_16_boundaries(candidate, reference, rng, report);
     for size in DctSize::ALL {
         for _ in 0..iterations {
             check_transforms(candidate, reference, size, rng, report);
@@ -461,6 +462,56 @@ fn check_sparse_inverse(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report:
                     });
                 }
             }
+        }
+    }
+}
+
+/// Exercise both sides of the narrow inverse guard, input clamping, and
+/// full-range predictions through the public dispatch API on every ISA.
+fn check_inverse_16_boundaries(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const SIDE: usize = 16;
+    const GUARD: i32 = 23_000;
+    const PATTERNS: usize = 4;
+    for magnitude in [GUARD - 1, GUARD, GUARD + 1, i32::from(i16::MAX), i32::MAX] {
+        for pattern in 0..PATTERNS {
+            let mut coefficients = vec![0; SIDE * SIDE];
+            for column in 0..SIDE {
+                let value = magnitude / SIDE as i32
+                    + if column == 0 {
+                        magnitude % SIDE as i32
+                    } else {
+                        0
+                    };
+                let value = if (column + pattern).is_multiple_of(2) {
+                    value
+                } else {
+                    -value
+                };
+                match pattern {
+                    0 | 1 => coefficients[column * SIDE] = value,
+                    2 => coefficients[column * SIDE + column] = magnitude,
+                    _ => coefficients[column * SIDE..(column + 1) * SIDE].fill(-magnitude),
+                }
+            }
+            let (start, stride) = destination(SIDE, SIDE, rng);
+            let run = |dsp: &Dsp| {
+                let mut output = start.clone();
+                let mut dst =
+                    PlaneViewMut::new(&mut output, stride, SIDE, SIDE).expect("buffer fits");
+                dsp.av1_inverse_dct_add(DctSize::N16, &coefficients, &mut dst);
+                output
+            };
+            record(
+                report,
+                candidate.isa(),
+                run(candidate) == run(reference),
+                || format!("av1_inverse16 boundary magnitude={magnitude} pattern={pattern}"),
+            );
         }
     }
 }

@@ -41,7 +41,11 @@ use crate::tables::{
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_add};
+use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{BlockSize, CdefSource, Dsp};
+
+mod stress;
+use stress::RandomSyntax;
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
@@ -88,9 +92,55 @@ enum InterMode {
     Near(usize),
     /// The global (zero) vector.
     Global,
-    /// A coded difference from list position 0.
-    New,
+    /// A coded difference from list position 0, 1 or 2 (`RefMvIdx`: the
+    /// `drl_mode` run). The encoder's own choice always predicts from 0.
+    New(usize),
 }
+
+impl InterMode {
+    /// The mode as recorded for later blocks.
+    fn block_mode(self) -> BlockMode {
+        match self {
+            Self::Nearest => BlockMode::Nearest,
+            Self::Near(_) => BlockMode::Near,
+            Self::Global => BlockMode::Global,
+            Self::New(_) => BlockMode::New,
+        }
+    }
+
+    /// Whether this is `NEWMV`.
+    fn is_new(self) -> bool {
+        matches!(self, Self::New(_))
+    }
+
+    /// The list position the mode names or predicts from, and the first
+    /// `drl_mode` position: `NEWMV` codes the run from 0, `NEARMV` from 1
+    /// (AV1 §5.11.23 `read_drl_mode`). `None` for modes without `drl_mode`.
+    fn drl(self) -> Option<(usize, usize)> {
+        match self {
+            Self::New(index) => Some((index, 0)),
+            Self::Near(index) => Some((index, 1)),
+            Self::Nearest | Self::Global => None,
+        }
+    }
+}
+
+/// The `drl_mode` symbols coding list position `index` for a mode whose run
+/// starts at `first` (AV1 §5.11.23): one symbol per position the stack can
+/// still move past, until the run stops at `index`. Each item is the
+/// position (for the context) and the symbol.
+fn drl_symbols(
+    stack: &MvStack,
+    (index, first): (usize, usize),
+) -> impl Iterator<Item = (usize, bool)> {
+    (first..first + DRL_SYMBOLS)
+        .filter(move |&position| stack.count > position + 1)
+        .take_while(move |&position| position <= index)
+        .map(move |position| (position, index > position))
+}
+
+/// Most `drl_mode` symbols of one block.
+const DRL_SYMBOLS: usize = 2;
 
 /// Coefficient entropy contexts (AV1 `AboveLevelContext` / `AboveDcContext`,
 /// stored combined as in libaom), per plane, one byte per 4x4 unit.
@@ -193,6 +243,14 @@ pub struct Av1Backend {
     params: Av1Params,
     /// This frame's deblocking levels (`loop_filter_params()`).
     loop_filter: LoopFilterParams,
+    /// This frame's `TxMode`: inter frames with `av1.inter_tx_split` signal
+    /// transform sizes (inter transform trees, intra `tx_depth`).
+    tx_mode: TxMode,
+    /// Transform-size contexts of the coded neighbours.
+    txfm: TxfmContexts,
+    /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
+    /// random syntax choices replace the backend's own.
+    random: Option<RandomSyntax>,
 }
 
 nc_encoder::param_group! {
@@ -333,6 +391,10 @@ nc_encoder::param_group! {
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
+        inter_tx_split: 0.0, [0.0, 1.0],
+            "inter transform split: 1 codes inter frames with TX_MODE_SELECT and splits an inter block's transform into four where an RD estimate prefers it (AV1 §5.11.17)",
+        inter_tx_split_energy: 0.0, [0.0, 4.0],
+            "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
         loop_filter: 0.0, [0.0, 1.0],
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         loop_filter_level_scale: 1.0, [0.0, 2.0],
@@ -352,7 +414,18 @@ impl CodecBackend for Av1Backend {
     /// (gate 0): PSNR-YUV -8.20%, VMAF v1 +6.06% on val-proxy-5 (airport
     /// +24.5% V1); with the default gate: -0.92% / +0.26% on all 11 natural
     /// clips. H.264 and HEVC keep it (see docs/handoff/hevc.md).
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_test_dc", 0.0)];
+    ///
+    /// NEW sub-sample refinement is skipped when the search seed already
+    /// predicts within 0.03 λ per sample (a speed heuristic: it saves the
+    /// bilinear refinement evaluations on blocks whose residual is already
+    /// negligible). Callgrind 31 f: -7.0% bodycam BC1, -4.0% crowd09
+    /// instructions; staged TRAIN screen proxy-6 PSNR-YUV/VMAF-v1 BD
+    /// +0.59%/+0.52%, every class within +1.2% (0.1 saved -9.6% but cost
+    /// crowd/pan over +3%). Evidence `work/av1-heldout/cpu/seed003.txt`.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.intra_test_dc", 0.0),
+        ("decision.codec_subpel_seed_lambdas", 0.03),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
@@ -421,6 +494,9 @@ impl CodecBackend for Av1Backend {
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
             loop_filter: LoopFilterParams::OFF,
+            tx_mode: TxMode::Largest,
+            txfm: TxfmContexts::new(2 * config.width.div_ceil(8)),
+            random: None,
         })
     }
 
@@ -454,6 +530,10 @@ impl CodecBackend for Av1Backend {
 
     /// Every reference names a slot (`ref_frame_idx`) and every frame its
     /// `refresh_frame_flags`, so the long-term slot needs nothing new.
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.random = Some(RandomSyntax::new(rng));
+    }
+
     fn supports_long_term_reference(&self) -> bool {
         true
     }
@@ -654,8 +734,13 @@ impl CodecBackend for Av1Backend {
                 self.key_step_scale(),
             );
         }
+        if let Some(random) = self.random.as_mut() {
+            self.frame_chroma_delta_q = random.chroma_delta_q();
+        }
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
         self.loop_filter = self.frame_loop_filter();
+        self.tx_mode = self.frame_tx_mode();
+        self.txfm.start_frame();
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
         );
@@ -673,9 +758,11 @@ impl CodecBackend for Av1Backend {
             self.kind == FrameKind::Key,
         )
         .0;
-        self.cdef_per_sb_active = self.params.cdef_per_superblock >= 0.5
-            && (model != (0, 0)
-                || (self.params.cdef_local_strong_luma >= 0.5 && self.kind == FrameKind::Inter));
+        self.cdef_per_sb_active = self.random.is_some()
+            || (self.params.cdef_per_superblock >= 0.5
+                && (model != (0, 0)
+                    || (self.params.cdef_local_strong_luma >= 0.5
+                        && self.kind == FrameKind::Inter)));
         self.cdef_alternate = None;
         self.cdef_slots.fill(None);
         self.writer = if self.cdef_per_sb_active {
@@ -697,6 +784,7 @@ impl CodecBackend for Av1Backend {
             for left in &mut self.contexts.left {
                 left.fill(0);
             }
+            self.txfm.start_sb_row();
         }
     }
 
@@ -726,18 +814,19 @@ impl CodecBackend for Av1Backend {
                 Some((to_av1_mv(mv), reference))
             }
         };
-        let intra_mode = if inter.is_none() && self.kind == FrameKind::Key {
-            self.choose_key_intra_mode(block, source, recon)
-        } else {
+        let intra_mode = if inter.is_some() {
             IntraMode::Dc
+        } else {
+            self.choose_intra_mode(block, source, recon)
         };
         let prediction = match inter {
             None => Prediction::Intra(intra_mode),
             Some((mv, reference)) => Prediction::Inter { reference, mv },
         };
         // CfL depends on reconstructed luma, so choose it after coding Y.
-        let luma = self.code_plane(block, PlaneIndex::Y, &prediction, source, recon);
-        let cfl = self.choose_key_cfl(block, intra_mode, source, recon);
+        let (luma, tx_split, luma_leaves) =
+            self.code_luma(block, &prediction, inter.is_some(), source, recon);
+        let cfl = self.choose_cfl(block, intra_mode, inter.is_none(), source, recon);
         let chroma_prediction = cfl.as_ref().map_or_else(
             || match inter {
                 None => Prediction::Intra(intra_mode),
@@ -748,7 +837,16 @@ impl CodecBackend for Av1Backend {
         let skip_chroma = self.bypass_uv_residual(&luma);
         let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
         let mut residuals = [luma, u, v];
-        self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
+        if !tx_split.split {
+            self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
+        }
+        if self.random.is_some() {
+            let predictions = [&prediction, &chroma_prediction, &chroma_prediction];
+            // Luma stays when chroma is CfL (predicted from it) or when it
+            // is a transform tree (each leaf has its own residual).
+            let keep_luma = cfl.is_some() || tx_split.split;
+            self.random_residual_drops(block, predictions, &mut residuals, keep_luma, recon);
+        }
         let skip = residuals.iter().all(|r| r.eob == 0);
 
         let (above, left) = self.neighbours(block);
@@ -759,6 +857,7 @@ impl CodecBackend for Av1Backend {
             size_log2_mi: block.log2_size - MI_LOG2 as u8,
             skip,
             intra_mode: intra_mode as u8,
+            tx_log2: block.log2_size,
             ..ModeInfo::default()
         };
         match (self.kind, inter) {
@@ -770,7 +869,7 @@ impl CodecBackend for Av1Backend {
                     false,
                     &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
                 );
-                self.write_intra_modes(block);
+                self.write_intra_modes(block, intra_mode, cfl.as_ref());
             }
             (FrameKind::Inter, Some((mv, _))) => {
                 self.writer.write_bool(
@@ -779,49 +878,24 @@ impl CodecBackend for Av1Backend {
                 );
                 self.write_ref_frame(above, left);
                 let stack = self.stack_for(block);
-                let mode = self.write_inter_mode(&stack, mv);
+                let mode = self.choose_inter_mode(&stack, mv);
+                self.write_inter_mode(&stack, mv, mode);
                 info.mv = mv;
-                info.mode = match mode {
-                    InterMode::Nearest => BlockMode::Nearest,
-                    InterMode::Near(_) => BlockMode::Near,
-                    InterMode::Global => BlockMode::Global,
-                    InterMode::New => BlockMode::New,
-                };
+                info.mode = mode.block_mode();
             }
         }
 
-        for (plane, residual) in residuals.iter().enumerate() {
-            let tx = residual.tx;
-            let (x4, y4, units) = Self::plane_units(block, plane);
-            if !skip {
-                let plane_type = if plane == 0 {
-                    PlaneType::Luma
-                } else {
-                    PlaneType::Chroma
-                };
-                let (above_ctx, left_ctx) = self.context_slices(plane, x4, y4, units);
-                // The transform always covers the whole plane block.
-                let ctx = TxbContext::derive(plane_type, true, above_ctx, left_ctx);
-                self.cdfs.coeff.write(
-                    &mut self.writer,
-                    tx,
-                    plane_type,
-                    info.is_inter(),
-                    intra_mode.symbol(),
-                    ctx,
-                    &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
-                    residual.eob,
-                );
-            }
-            let value = if skip {
-                0
-            } else {
-                entropy_context(tx, &self.scratch.levels[plane], residual.eob)
-            };
-            self.set_contexts(plane, x4, y4, units, value);
+        // A skipped block codes no tree: its transform is the block.
+        let (tx_split, luma_leaves) = if skip {
+            (TxSplit::NONE, Vec::new())
+        } else {
+            (tx_split, luma_leaves)
+        };
+        if self.tx_mode == TxMode::Select {
+            self.write_tx_size(block, inter.is_some(), skip, tx_split, above, left);
         }
-        self.mode_info
-            .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
+        self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
+        self.record_block(block, info, tx_split);
         self.current = None;
     }
 
@@ -836,7 +910,11 @@ impl CodecBackend for Av1Backend {
             self.width,
             self.height,
         );
-        self.apply_cdef(source, recon);
+        if self.random.is_some() {
+            self.random_cdef(recon);
+        } else {
+            self.apply_cdef(source, recon);
+        }
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
         if (recon.width(), recon.height()) != (self.width, self.height) {
@@ -863,6 +941,7 @@ impl CodecBackend for Av1Backend {
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
             loop_filter: self.loop_filter,
+            tx_mode_select: self.tx_mode == TxMode::Select,
             cdef: self.cdef,
             cdef_alternate: self.cdef_alternate,
             references: SlotUse {
@@ -966,13 +1045,50 @@ struct Scratch {
     /// Quantised luma levels of the intra mode search's winner.
     intra_levels: Vec<i32>,
     cached_intra: Option<CachedIntraLevels>,
+    /// Luma prediction residual of a whole block, for the transform-split
+    /// decision.
+    tree_residual: Vec<i16>,
+    /// Quantised levels of every leaf of a split luma transform tree.
+    tree_levels: Vec<i32>,
+    /// The block whose one-level split the decision quantised into
+    /// `tree_levels`, with each quarter's nonzero count.
+    tree_trial: Option<(Block, [u32; 4])>,
 }
 
-/// Which block and mode [`Scratch::intra_levels`] belong to.
+/// `TxMode` of a frame (AV1 §5.9.21 `read_tx_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TxMode {
+    /// `TX_MODE_LARGEST`: every transform is its block.
+    Largest,
+    /// `TX_MODE_SELECT`: blocks signal their transform sizes.
+    Select,
+}
+
+/// One coded leaf of a split luma transform tree.
+#[derive(Debug, Clone, Copy)]
+struct LumaLeaf {
+    /// Offset in luma samples from the block's top-left corner.
+    dx: usize,
+    dy: usize,
+    /// log2 of the transform side.
+    log2: u8,
+    eob: usize,
+    /// Start of its levels in `Scratch::tree_levels`.
+    offset: usize,
+}
+
+/// Smallest block whose inter transform may split (16x16 into 8x8).
+const MIN_TX_SPLIT_LOG2: u8 = 4;
+/// Luma 4x4 units per superblock side (the left context's extent).
+const SB_MI_UNITS: usize = 16;
+
+/// Which block and prediction [`Scratch::intra_levels`] belong to: the
+/// winner of the key-frame intra mode search, or (`mode` `None`) the
+/// whole-block trial of the inter transform-split decision.
 #[derive(Debug, Clone, Copy)]
 struct CachedIntraLevels {
     block: Block,
-    mode: IntraMode,
+    mode: Option<IntraMode>,
     nonzero: u32,
 }
 
@@ -992,6 +1108,9 @@ impl Scratch {
             flat_prediction: vec![0; MAX_BLOCK_AREA],
             intra_levels: vec![0; MAX_CODED_AREA],
             cached_intra: None,
+            tree_residual: vec![0; MAX_BLOCK_AREA],
+            tree_levels: vec![0; MAX_BLOCK_AREA],
+            tree_trial: None,
         }
     }
 }
@@ -1011,10 +1130,15 @@ impl Av1Backend {
     }
 
     /// This frame's deblocking levels: off, or libaom's pick-from-Q level
-    /// for every plane and direction (`av1.loop_filter`).
-    fn frame_loop_filter(&self) -> LoopFilterParams {
+    /// for every plane and direction (`av1.loop_filter`). The syntax stress
+    /// test picks random levels where the filter is on, so
+    /// `av1.loop_filter = 0` keeps testing streams without it.
+    fn frame_loop_filter(&mut self) -> LoopFilterParams {
         if self.params.loop_filter < 0.5 {
             return LoopFilterParams::OFF;
+        }
+        if let Some(random) = self.random.as_mut() {
+            return random.loop_filter();
         }
         let ac_q = i32::from(AC_QLOOKUP[self.frame_q_idx as usize]);
         let fitted = loopfilter::level_from_q(ac_q, self.kind == FrameKind::Key);
@@ -1022,6 +1146,17 @@ impl Av1Backend {
         LoopFilterParams {
             level: [level.clamp(0.0, f32::from(loopfilter::MAX_LOOP_FILTER)) as u8; 4],
             sharpness: self.params.loop_filter_sharpness.round() as u8,
+        }
+    }
+
+    /// This frame's `TxMode`: inter frames signal transform sizes with
+    /// `av1.inter_tx_split`, and always in the syntax stress test.
+    fn frame_tx_mode(&self) -> TxMode {
+        let select = self.params.inter_tx_split >= 0.5 || self.random.is_some();
+        if self.kind == FrameKind::Inter && select {
+            TxMode::Select
+        } else {
+            TxMode::Largest
         }
     }
 
@@ -1247,7 +1382,9 @@ impl Av1Backend {
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.residual, n);
         let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
-        self.residual_rd_cost(block, plane, DC_PRED, sse).0
+        let shift = u8::from(plane != PlaneIndex::Y);
+        let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
+        self.residual_rd_cost(tx, plane, false, DC_PRED, sse).0
     }
 
     /// Estimated cost of coding the residual in `scratch.residual` (row-major,
@@ -1259,13 +1396,12 @@ impl Av1Backend {
     /// (`coefficient_gain`), which keeps text and edges out of 64x64 leaves.
     fn residual_rd_cost(
         &mut self,
-        block: &Block,
+        tx: TxSize,
         plane: PlaneIndex,
+        is_inter: bool,
         intra_mode: usize,
         sse: u64,
     ) -> (f32, u32) {
-        let shift = u8::from(plane != PlaneIndex::Y);
-        let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let scratch = &mut self.scratch;
@@ -1293,7 +1429,7 @@ impl Av1Backend {
         let bits = self
             .cdfs
             .coeff
-            .cost(tx, plane_type, false, intra_mode, ctx, levels, eob);
+            .cost(tx, plane_type, is_inter, intra_mode, ctx, levels, eob);
         // A DC-only block needs only its first coefficient: the others
         // dequantise to zero and add nothing to the gain.
         let dequant_area = if eob == 1 { 1 } else { coded_area };
@@ -1311,10 +1447,422 @@ impl Av1Backend {
         )
     }
 
+    /// Coefficients and entropy contexts of the three planes (luma leaf by
+    /// leaf where its transform tree split; `luma_leaves` is empty
+    /// otherwise).
+    fn write_residuals(
+        &mut self,
+        block: &Block,
+        residuals: &[PlaneResidual; 3],
+        skip: bool,
+        luma_leaves: &[LumaLeaf],
+        info: &ModeInfo,
+        intra_mode: IntraMode,
+    ) {
+        for (plane, residual) in residuals.iter().enumerate() {
+            let tx = residual.tx;
+            let (x4, y4, units) = Self::plane_units(block, plane);
+            if plane == 0 && !luma_leaves.is_empty() {
+                self.write_luma_tree(block, luma_leaves);
+                continue;
+            }
+            if !skip {
+                let plane_type = if plane == 0 {
+                    PlaneType::Luma
+                } else {
+                    PlaneType::Chroma
+                };
+                let (above_ctx, left_ctx) = self.context_slices(plane, x4, y4, units);
+                // The transform always covers the whole plane block.
+                let ctx = TxbContext::derive(plane_type, true, above_ctx, left_ctx);
+                self.cdfs.coeff.write(
+                    &mut self.writer,
+                    tx,
+                    plane_type,
+                    info.is_inter(),
+                    intra_mode.symbol(),
+                    ctx,
+                    &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
+                    residual.eob,
+                );
+            }
+            let value = if skip {
+                0
+            } else {
+                entropy_context(tx, &self.scratch.levels[plane], residual.eob)
+            };
+            self.set_contexts(plane, x4, y4, units, value);
+        }
+    }
+
+    /// Store the coded block's mode info, with each leaf's transform size
+    /// where its transform tree split.
+    fn record_block(&mut self, block: &Block, info: ModeInfo, tx_split: TxSplit) {
+        self.mode_info
+            .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
+        for &(dx, dy, tx_log2) in &tx_split.leaves(block.log2_size) {
+            if tx_log2 != block.log2_size {
+                let leaf = ModeInfo { tx_log2, ..info };
+                let (row, col) = ((block.y + dy) >> MI_LOG2, (block.x + dx) >> MI_LOG2);
+                self.mode_info
+                    .fill_square(row, col, 1 << (tx_log2 - MI_LOG2 as u8), leaf);
+            }
+        }
+    }
+
+    /// Code the luma of `block`: one transform, or for an inter block the
+    /// transform tree [`Self::choose_tx_split`] picks (its leaves are then
+    /// returned, and the returned residual only says whether any is coded).
+    fn code_luma(
+        &mut self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+        is_inter: bool,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> (PlaneResidual, TxSplit, Vec<LumaLeaf>) {
+        let split = if is_inter {
+            self.choose_tx_split(block, prediction, source, recon)
+        } else {
+            TxSplit::NONE
+        };
+        if !split.split {
+            let luma = self.code_plane(block, PlaneIndex::Y, prediction, source, recon);
+            return (luma, split, Vec::new());
+        }
+        let leaves = self.code_luma_tree(block, prediction, source, recon, split);
+        let tx = TxSize::from_log2(block.log2_size).expect("supported transform size");
+        let mut luma = PlaneResidual::uncoded(tx);
+        luma.eob = usize::from(leaves.iter().any(|leaf| leaf.eob > 0));
+        (luma, split, leaves)
+    }
+
+    /// The inter transform tree of `block` (AV1 §5.11.17), the single
+    /// decision point for it: one level of split where four quarter
+    /// transforms beat the block transform on the estimated cost (current
+    /// CDF coefficient bits plus the distortion left after quantisation, as
+    /// [`Self::residual_rd_cost`] estimates it) plus the split flag's bits.
+    fn choose_tx_split(
+        &mut self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> TxSplit {
+        if self.tx_mode != TxMode::Select || block.log2_size < MIN_TX_SPLIT_LOG2 {
+            return TxSplit::NONE;
+        }
+        if let Some(random) = self.random.as_mut() {
+            return random.tx_split();
+        }
+        let n = block.size();
+        self.predict_plane(block, PlaneIndex::Y, prediction, recon);
+        let size = BlockSize::new(n, n).expect("square AV1 block size");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside source");
+        let pred = recon
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside reconstruction");
+        // Blocks whose prediction error is below `inter_tx_split_energy` · λ
+        // per sample keep the block transform without trial transforms:
+        // their residual quantises to little or nothing at any size.
+        let sse = self.dsp.variance(size, &src, &pred).sse;
+        if (sse as f32) < self.params.inter_tx_split_energy * self.lambda() * (n * n) as f32 {
+            return TxSplit::NONE;
+        }
+        self.dsp
+            .residual(size, &src, &pred, &mut self.scratch.tree_residual, n);
+        let (whole, whole_nonzero) = self.tree_transform_cost(n, (0, 0), block.log2_size);
+        // `code_plane` reuses these levels if the block keeps one transform.
+        let coded = TxSize::from_log2(block.log2_size)
+            .expect("supported transform size")
+            .coded_size();
+        let scratch = &mut self.scratch;
+        scratch.intra_levels[..coded * coded].copy_from_slice(&scratch.levels[0][..coded * coded]);
+        scratch.cached_intra = Some(CachedIntraLevels {
+            block: *block,
+            mode: None,
+            nonzero: whole_nonzero,
+        });
+        // Where the block transform quantises to nothing, the quarters are not
+        // tried: a split only pays for coefficients the block transform
+        // cannot code compactly, and most inter blocks have none (skips
+        // four trial transforms on 80-90% of P blocks).
+        if whole_nonzero == 0 {
+            return TxSplit::NONE;
+        }
+        let half = block.log2_size - 1;
+        let step = 1 << half;
+        let quarter_area = {
+            let coded = TxSize::from_log2(half)
+                .expect("supported transform size")
+                .coded_size();
+            coded * coded
+        };
+        let mut quarters = 0.0;
+        let mut nonzero = [0_u32; 4];
+        for (i, count) in nonzero.iter_mut().enumerate() {
+            let (cost, n_quarter) =
+                self.tree_transform_cost(n, ((i % 2) * step, (i / 2) * step), half);
+            quarters += cost;
+            *count = n_quarter;
+            // `code_luma_tree` reuses each quarter's levels if the split wins.
+            let scratch = &mut self.scratch;
+            scratch.tree_levels[i * quarter_area..(i + 1) * quarter_area]
+                .copy_from_slice(&scratch.levels[0][..quarter_area]);
+        }
+        self.scratch.tree_trial = Some((*block, nonzero));
+        let ctx = txsize::split_context(
+            &self.txfm,
+            block.x >> MI_LOG2,
+            block.y >> MI_LOG2,
+            block.log2_size,
+            block.log2_size,
+        );
+        let flag = &self.cdfs.txfm_split[ctx];
+        let split_bits = flag.bits(1) - flag.bits(0);
+        if quarters + self.lambda() * split_bits < whole {
+            TxSplit {
+                split: true,
+                quadrants: [false; 4],
+            }
+        } else {
+            TxSplit::NONE
+        }
+    }
+
+    /// Estimated cost (and nonzero count) of the `tx_log2` inter luma
+    /// transform at `offset` in the block residual (`scratch.tree_residual`,
+    /// row stride `stride`).
+    fn tree_transform_cost(
+        &mut self,
+        stride: usize,
+        (x, y): (usize, usize),
+        tx_log2: u8,
+    ) -> (f32, u32) {
+        let tx = TxSize::from_log2(tx_log2).expect("supported transform size");
+        let t = tx.size();
+        let mut sse = 0_u64;
+        for row in 0..t {
+            let from = &self.scratch.tree_residual[(y + row) * stride + x..][..t];
+            self.scratch.residual[row * t..][..t].copy_from_slice(from);
+            sse += from
+                .iter()
+                .map(|&r| u64::from((i32::from(r) * i32::from(r)).unsigned_abs()))
+                .sum::<u64>();
+        }
+        self.residual_rd_cost(tx, PlaneIndex::Y, true, DC_PRED, sse)
+    }
+
+    /// Predict, transform, quantise and reconstruct the luma of an inter
+    /// block coded with the transform tree `split`; the leaves' levels go
+    /// to `scratch.tree_levels` in coding order.
+    fn code_luma_tree(
+        &mut self,
+        block: &Block,
+        prediction: &Prediction<'_>,
+        source: &Picture,
+        recon: &mut Picture,
+        split: TxSplit,
+    ) -> Vec<LumaLeaf> {
+        self.predict_plane(block, PlaneIndex::Y, prediction, recon);
+        // Quarter levels the split decision already quantised, if this tree
+        // is exactly its one-level split.
+        let trial = self
+            .scratch
+            .tree_trial
+            .take()
+            .filter(|(b, _)| *b == *block && split.quadrants == [false; 4]);
+        let mut offset = 0;
+        let mut leaves = Vec::with_capacity(4);
+        for (index, (dx, dy, log2)) in split.leaves(block.log2_size).into_iter().enumerate() {
+            let tx = TxSize::from_log2(log2).expect("supported transform size");
+            let t = tx.size();
+            let coded_area = tx.coded_size() * tx.coded_size();
+            let (x, y) = ((block.x + dx) as isize, (block.y + dy) as isize);
+            let size = BlockSize::new(t, t).expect("square transform size");
+            let src = source
+                .plane(PlaneIndex::Y)
+                .region(x, y, t, t)
+                .expect("transform inside source");
+            let mut dst = recon
+                .plane_mut(PlaneIndex::Y)
+                .region_mut(x, y, t, t)
+                .expect("transform inside reconstruction");
+            let scratch = &mut self.scratch;
+            let quantizer = self.steps.quantizer(tx, self.rounding_q7);
+            let nonzero = if let Some((_, counts)) = trial {
+                counts[index]
+            } else {
+                self.dsp
+                    .residual(size, &src, &dst.as_view(), &mut scratch.residual, t);
+                let levels = &mut scratch.tree_levels[offset..offset + coded_area];
+                forward_dct(&self.dsp, tx, &scratch.residual, t, levels);
+                self.dsp.av1_quantize(levels, &quantizer)
+            };
+            let levels = &mut scratch.tree_levels[offset..offset + coded_area];
+            let mut eob = quantized_eob(tx, levels, nonzero);
+            if eob > 0 {
+                eob = mds3::shave_trailing_ones(
+                    coefficient_scan(tx),
+                    levels,
+                    eob,
+                    self.shave_min_zero_run,
+                );
+            }
+            if eob > 0 {
+                let dequant = &mut scratch.dequant[..coded_area];
+                self.dsp.av1_dequantize(levels, &quantizer, dequant);
+                inverse_dct_add_eob(&self.dsp, tx, dequant, eob, &mut dst);
+            }
+            leaves.push(LumaLeaf {
+                dx,
+                dy,
+                log2,
+                eob,
+                offset,
+            });
+            offset += coded_area;
+        }
+        leaves
+    }
+
+    /// Transform-size syntax of a block in a `TX_MODE_SELECT` frame (AV1
+    /// §5.11.15–17) and its transform-size contexts: an inter block's tree,
+    /// an intra block's `tx_depth` (always 0: the block transform), nothing
+    /// for a skipped inter block.
+    fn write_tx_size(
+        &mut self,
+        block: &Block,
+        is_inter: bool,
+        skip: bool,
+        split: TxSplit,
+        above: Option<ModeInfo>,
+        left: Option<ModeInfo>,
+    ) {
+        let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
+        let side_mi = block.size() >> MI_LOG2;
+        let side = block.size() as u8;
+        if is_inter && skip {
+            self.txfm.fill(mi_col, mi_row, side_mi, side);
+            return;
+        }
+        if !is_inter {
+            let category = txsize::tx_size_category(block.log2_size);
+            let ctx =
+                txsize::tx_size_context(&self.txfm, above, left, mi_col, mi_row, block.log2_size);
+            self.writer.write_symbol(
+                0,
+                &mut self.cdfs.tx_depth[category][ctx],
+                txsize::tx_depth_symbols(block.log2_size),
+            );
+            self.txfm.fill(mi_col, mi_row, side_mi, side);
+            return;
+        }
+        let ctx =
+            txsize::split_context(&self.txfm, mi_col, mi_row, block.log2_size, block.log2_size);
+        self.writer
+            .write_bool(split.split, &mut self.cdfs.txfm_split[ctx]);
+        if !split.split {
+            self.txfm.fill(mi_col, mi_row, side_mi, side);
+            return;
+        }
+        let half = block.log2_size - 1;
+        let half_mi = side_mi / 2;
+        for (i, &quadrant) in split.quadrants.iter().enumerate() {
+            let (col, row) = (mi_col + (i % 2) * half_mi, mi_row + (i / 2) * half_mi);
+            if TxSplit::flag_coded(1, half) {
+                let ctx = txsize::split_context(&self.txfm, col, row, block.log2_size, half);
+                self.writer
+                    .write_bool(quadrant, &mut self.cdfs.txfm_split[ctx]);
+            }
+            if quadrant && TxSplit::flag_coded(1, half) {
+                let quarter_mi = half_mi / 2;
+                for j in 0..4 {
+                    let (c, r) = (col + (j % 2) * quarter_mi, row + (j / 2) * quarter_mi);
+                    self.txfm.fill(c, r, quarter_mi.max(1), 1 << (half - 1));
+                }
+            } else {
+                self.txfm.fill(col, row, half_mi, 1 << half);
+            }
+        }
+    }
+
+    /// Coefficients of a split luma transform tree, leaf by leaf, each with
+    /// its own neighbour contexts (AV1 §5.11.35 `transform_tree`).
+    fn write_luma_tree(&mut self, block: &Block, leaves: &[LumaLeaf]) {
+        for leaf in leaves {
+            let tx = TxSize::from_log2(leaf.log2).expect("supported transform size");
+            let coded_area = tx.coded_size() * tx.coded_size();
+            let units = tx.size() >> MI_LOG2;
+            let x4 = (block.x + leaf.dx) >> MI_LOG2;
+            let y4 = ((block.y + leaf.dy) >> MI_LOG2) & (SB_MI_UNITS - 1);
+            let (above, left) = self.context_slices(0, x4, y4, units);
+            let ctx = TxbContext::derive(PlaneType::Luma, false, above, left);
+            let levels = &self.scratch.tree_levels[leaf.offset..leaf.offset + coded_area];
+            self.cdfs.coeff.write(
+                &mut self.writer,
+                tx,
+                PlaneType::Luma,
+                true,
+                DC_PRED,
+                ctx,
+                levels,
+                leaf.eob,
+            );
+            let value = entropy_context(tx, levels, leaf.eob);
+            self.set_contexts(0, x4, y4, units, value);
+        }
+    }
+
     /// Prediction-SSE search with syntax pricing before either chroma transform.
     /// Restrict this optional tool to key frames until its amortised CPU and
     /// both quality metrics have been measured.
     #[inline]
+    /// The luma mode of an intra block: the key-frame search, DC in inter
+    /// frames, or a random one in the syntax stress test.
+    fn choose_intra_mode(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> IntraMode {
+        match self.random.as_mut() {
+            Some(random) => random.intra_mode(),
+            None if self.kind == FrameKind::Key => self.choose_key_intra_mode(block, source, recon),
+            None => IntraMode::Dc,
+        }
+    }
+
+    /// `CfL` for a block whose luma is reconstructed: key-frame intra blocks
+    /// where it pays, or random slopes in the syntax stress test.
+    fn choose_cfl(
+        &mut self,
+        block: &Block,
+        mode: IntraMode,
+        intra: bool,
+        source: &Picture,
+        recon: &Picture,
+    ) -> Option<ChromaFromLuma> {
+        if self.random.is_some() {
+            self.random_cfl(block, intra, source, recon)
+        } else {
+            self.choose_key_cfl(block, mode, source, recon)
+        }
+    }
+
+    /// How an inter block signals `mv`: the cheapest mode, or a random legal
+    /// one in the syntax stress test.
+    fn choose_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv) -> InterMode {
+        match self.random.as_mut() {
+            Some(random) => random.inter_mode(stack, mv),
+            None => inter_mode_for(stack, mv),
+        }
+    }
+
     fn choose_key_cfl(
         &self,
         block: &Block,
@@ -1363,6 +1911,7 @@ impl Av1Backend {
             &IntraMode::EXTENDED[..]
         };
         let lambda = self.lambda() * self.params.intra_rate_scale;
+        let key_tx = TxSize::from_log2(block.log2_size).expect("supported transform size");
         let mut best = (f32::INFINITY, IntraMode::Dc);
         for &mode in modes {
             self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(mode), recon);
@@ -1380,7 +1929,7 @@ impl Av1Backend {
                 .residual(size, &src, &pred, &mut self.scratch.residual, n);
             let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
             let (coefficient_cost, nonzero) =
-                self.residual_rd_cost(block, PlaneIndex::Y, mode.symbol(), sse);
+                self.residual_rd_cost(key_tx, PlaneIndex::Y, false, mode.symbol(), sse);
             let cost = coefficient_cost + lambda * self.key_mode_bits(block, mode);
             if cost < best.0 {
                 best = (cost, mode);
@@ -1394,7 +1943,7 @@ impl Av1Backend {
                     .copy_from_slice(&scratch.levels[0][..coded * coded]);
                 scratch.cached_intra = Some(CachedIntraLevels {
                     block: *block,
-                    mode,
+                    mode: Some(mode),
                     nonzero,
                 });
             }
@@ -1614,7 +2163,13 @@ impl Av1Backend {
             (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
                 .cached_intra
                 .take()
-                .filter(|c| c.block == *block && c.mode == *mode),
+                .filter(|c| c.block == *block && c.mode == Some(*mode)),
+            // The transform-RD check needs the unquantised coefficients,
+            // which the cache does not keep.
+            (PlaneIndex::Y, Prediction::Inter { .. }) if transform_rd_context.is_none() => scratch
+                .cached_intra
+                .take()
+                .filter(|c| c.block == *block && c.mode.is_none()),
             _ => None,
         };
         let nonzero = if let Some(cached) = cached {
@@ -1872,7 +2427,7 @@ impl Av1Backend {
     }
 
     /// Key-frame luma mode, directional angle delta and chroma mode, followed
-    /// by `CfL` slopes when selected (AV1 §5.11).
+    /// by `CfL` slopes when selected (AV1 §5.11.7 `intra_frame_mode_info`).
     fn write_key_frame_intra_modes(
         &mut self,
         block: &Block,
@@ -1885,6 +2440,29 @@ impl Av1Backend {
             &mut self.cdfs.kf_y_mode[above][left],
             INTRA_MODES,
         );
+        self.write_angle_and_uv_modes(block, mode, cfl);
+    }
+
+    /// `y_mode` and the chroma mode of an intra block in an inter frame
+    /// (AV1 §5.11.22 `intra_block_mode_info`). The encoder's own choice is DC
+    /// for both.
+    fn write_intra_modes(&mut self, block: &Block, mode: IntraMode, cfl: Option<&ChromaFromLuma>) {
+        self.writer.write_symbol(
+            mode.symbol(),
+            &mut self.cdfs.y_mode[size_group(block)],
+            INTRA_MODES,
+        );
+        self.write_angle_and_uv_modes(block, mode, cfl);
+    }
+
+    /// A zero `angle_delta_y` for directional luma modes, `uv_mode` (DC, or
+    /// `CfL` with its slopes; chroma angles are never coded for these).
+    fn write_angle_and_uv_modes(
+        &mut self,
+        block: &Block,
+        mode: IntraMode,
+        cfl: Option<&ChromaFromLuma>,
+    ) {
         if let Some(ctx) = mode.angle_context() {
             self.writer.write_symbol(
                 ZERO_ANGLE_SYMBOL,
@@ -1917,19 +2495,6 @@ impl Av1Backend {
         }
     }
 
-    /// `y_mode` and `uv_mode` of a DC intra block in an inter frame
-    /// (AV1 §5.11.22 `intra_block_mode_info`).
-    fn write_intra_modes(&mut self, block: &Block) {
-        self.writer.write_symbol(
-            DC_PRED,
-            &mut self.cdfs.y_mode[size_group(block)],
-            INTRA_MODES,
-        );
-        let (cfl, nsyms) = uv_mode_alphabet(block);
-        self.writer
-            .write_symbol(UV_DC_PRED, &mut self.cdfs.uv_mode[cfl][DC_PRED], nsyms);
-    }
-
     /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
     /// `single_ref_p1 = 0`, `single_ref_p3 = 0`, `single_ref_p4 = 0`).
     fn write_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
@@ -1940,16 +2505,12 @@ impl Av1Backend {
         }
     }
 
-    /// The inter mode, `drl_mode` and vector difference for vector `mv`
-    /// (AV1 §5.11.23 `inter_block_mode_info`); returns the mode used.
-    fn write_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv) -> InterMode {
-        let mode = inter_mode_for(stack, mv);
+    /// The inter mode `mode`, `drl_mode` and vector difference for vector
+    /// `mv` (AV1 §5.11.23 `inter_block_mode_info`).
+    fn write_inter_mode(&mut self, stack: &MvStack, mv: Av1Mv, mode: InterMode) {
         let (w, cdfs) = (&mut self.writer, &mut self.cdfs);
-        w.write_bool(
-            mode != InterMode::New,
-            &mut cdfs.new_mv[stack.new_mv_context()],
-        );
-        if mode != InterMode::New {
+        w.write_bool(!mode.is_new(), &mut cdfs.new_mv[stack.new_mv_context()]);
+        if !mode.is_new() {
             w.write_bool(
                 mode != InterMode::Global,
                 &mut cdfs.zero_mv[stack.zero_mv_context()],
@@ -1961,28 +2522,16 @@ impl Av1Backend {
                 );
             }
         }
-        // drl_mode (AV1 §5.11.25): NEWMV always predicts from RefMvIdx 0, so
-        // its one possible drl_mode is 0; NEARMV codes the run up to its index.
-        match mode {
-            InterMode::New if stack.count > 1 => {
-                w.write_bool(false, &mut cdfs.drl[stack.drl_context(0)]);
-            }
-            InterMode::Near(index) => {
-                for idx in 1..=2 {
-                    if stack.count > idx + 1 {
-                        w.write_bool(index > idx, &mut cdfs.drl[stack.drl_context(idx)]);
-                        if index == idx {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ => {}
+        for (position, symbol) in mode
+            .drl()
+            .into_iter()
+            .flat_map(|drl| drl_symbols(stack, drl))
+        {
+            w.write_bool(symbol, &mut cdfs.drl[stack.drl_context(position)]);
         }
-        if mode == InterMode::New {
-            cdfs.mv.write(w, mv, stack.vector(0));
+        if let InterMode::New(index) = mode {
+            cdfs.mv.write(w, mv, stack.vector(index));
         }
-        mode
     }
 
     /// Position (in 4x4 units of the plane) and side length of a block's
@@ -2126,41 +2675,32 @@ fn inter_mode_for(stack: &MvStack, mv: Av1Mv) -> InterMode {
     } else if mv == Av1Mv::ZERO {
         InterMode::Global
     } else {
-        InterMode::New
+        InterMode::New(0)
     }
 }
 
 /// Bits of the inter mode, `drl_mode` and vector difference for `mv`.
 fn inter_mode_bits(cdfs: &CdfContext, stack: &MvStack, mv: Av1Mv) -> f32 {
     let mode = inter_mode_for(stack, mv);
-    let mut bits = cdfs.new_mv[stack.new_mv_context()].bits(usize::from(mode != InterMode::New));
-    if mode != InterMode::New {
+    let mut bits = cdfs.new_mv[stack.new_mv_context()].bits(usize::from(!mode.is_new()));
+    if !mode.is_new() {
         bits += cdfs.zero_mv[stack.zero_mv_context()].bits(usize::from(mode != InterMode::Global));
         if mode != InterMode::Global {
             bits +=
                 cdfs.ref_mv[stack.ref_mv_context()].bits(usize::from(mode != InterMode::Nearest));
         }
     }
-    match mode {
-        InterMode::New => {
-            if stack.count > 1 {
-                bits += cdfs.drl[stack.drl_context(0)].bits(0);
-            }
-            bits + cdfs.mv.bits(mv, stack.vector(0))
-        }
-        InterMode::Near(index) => {
-            for idx in 1..=2 {
-                if stack.count > idx + 1 {
-                    bits += cdfs.drl[stack.drl_context(idx)].bits(usize::from(index > idx));
-                    if index == idx {
-                        break;
-                    }
-                }
-            }
-            bits
-        }
-        _ => bits,
+    for (position, symbol) in mode
+        .drl()
+        .into_iter()
+        .flat_map(|drl| drl_symbols(stack, drl))
+    {
+        bits += cdfs.drl[stack.drl_context(position)].bits(usize::from(symbol));
     }
+    if let InterMode::New(index) = mode {
+        bits += cdfs.mv.bits(mv, stack.vector(index));
+    }
+    bits
 }
 
 /// Bits of the `LAST_FRAME` reference choice.

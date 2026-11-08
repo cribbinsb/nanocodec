@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 nc-av2.workspace = true
 nc-common.workspace = true
-nc-vp9 = { path = "../nc-vp9" }
+nc-vp9.workspace = true
 nc-encoder.workspace = true
 nc-h264.workspace = true
 nc-hevc.workspace = true

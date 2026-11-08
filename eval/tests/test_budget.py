@@ -22,3 +22,18 @@ def test_over_budget_is_refused_with_cuts_unless_forced(tmp_path, monkeypatch, c
         budget.check("big", 60 * 4 * 40, "fewer clips", False)
     assert budget.check("big", 60 * 4 * 40, "fewer clips", True) == pytest.approx(40)
     assert "big: 40 min forced" in (tmp_path / "run" / "over-budget.log").read_text()
+
+
+def test_over_budget_sweep_runs_in_balanced_parts_not_refused(monkeypatch):
+    from types import SimpleNamespace
+    from nceval import sweep as sweep_module
+    from nceval.sweep import Sweep, SweepConfig
+    clips = [SimpleNamespace(name=f"c{i}", content_class=("static", "pan")[i % 2]) for i in range(11)]
+    jobs = [(SimpleNamespace(name="enc"), clip) for clip in clips]
+    runner = Sweep.__new__(Sweep)
+    monkeypatch.setattr(runner, "_curve_cpu", lambda encoder, clip, cfg: 60.0, raising=False)
+    monkeypatch.setattr(sweep_module, "estimate_minutes", lambda cpu: cpu / 60.0 * 49 / 11)
+    monkeypatch.setattr(budget, "available_slots", lambda: 1.0)
+    parts = runner._budget_parts(jobs, SweepConfig(10))
+    assert len(parts) == 3 and sorted(len(p) for p in parts) == [3, 4, 4]
+    assert sorted(id(j) for p in parts for j in p) == sorted(id(j) for j in jobs)
