@@ -19,8 +19,11 @@ bitstreams and decoded pictures are deleted once scored.
 
 usage (from eval/):
   python3 -m nceval.cbr run --binary BIN [--codecs h264,hevc,av1] [--frames 150]
-      [--clips a,b] [--intra-period 300] [--workers 6] [--param name=value ...]
-      [--label NAME] [--anchors | --no-anchors]
+      [--clips a,b] [--intra-period 300] [--workers 4] [--param name=value ...]
+      [--label NAME [--baseline-binary BASE]] [--anchors | --no-anchors]
+
+With --baseline-binary, --binary is a candidate: it is coded in CBR only and
+judged against the baseline build's (cached) CBR and fixed-QP curves.
 """
 
 from __future__ import annotations
@@ -66,6 +69,7 @@ SVT_QP_GRID = range(20, 64, 3)
 #: Extra fixed-QP points past each end of the CBR rate span, so the fixed-QP
 #: curve covers the whole CBR curve for BD-rate.
 CQP_SPAN_MARGIN = 1.25
+CQP_POINTS = 4
 SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
 WORK_SUBDIR = "ratecontrol/cbr"
 #: On-disk scratch for VMAF v1 display copies: each clip's reference is
@@ -84,6 +88,11 @@ class Family:
     tool: Path
     extra: tuple[str, ...] = ()  # e.g. --param pairs for nanocodec
     own: bool = False  # our encoder: reconstruction is also gated
+    #: A candidate measured in CBR only, judged against the baseline family
+    #: of the same codec (whose fixed-QP curve is shared).
+    variant: bool = False
+    #: Measure this family's fixed-QP curve (anchors: only on request).
+    cqp: bool = True
 
     def command(self, clip: Clip, frames: int, intra: int, out: Path, recon: Path | None,
                 *, kbps: int | None = None, qp: int | None = None) -> list[str]:
@@ -313,8 +322,13 @@ def clip_targets(clip: Clip) -> list[int]:
 
 
 def cqp_quantizers(rates: dict[int, float], cbr_kbps: list[float]) -> list[int]:
-    """Fixed QPs whose rates bracket and interleave the achieved CBR rates."""
-    goals = [min(cbr_kbps) / CQP_SPAN_MARGIN, *cbr_kbps, max(cbr_kbps) * CQP_SPAN_MARGIN]
+    """Fixed QPs whose rates span the achieved CBR rates, evenly in log rate.
+
+    Four points are the BD-rate minimum; the ends sit CQP_SPAN_MARGIN
+    beyond the CBR curve so the overlap covers all of it.
+    """
+    low, high = min(cbr_kbps) / CQP_SPAN_MARGIN, max(cbr_kbps) * CQP_SPAN_MARGIN
+    goals = [low * (high / low) ** (i / (CQP_POINTS - 1)) for i in range(CQP_POINTS)]
     chosen = {min(rates, key=lambda q: abs(math.log(rates[q] / g))) for g in goals}
     return sorted(chosen)
 
@@ -325,12 +339,19 @@ def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
     extra += ("--preset", args.preset) if args.preset else ()
     suffix = f"@{args.label}" if args.label else ""
     chosen = []
+    variant = args.baseline_binary is not None
     for codec in (Codec(c) for c in args.codecs.split(",")):
-        chosen.append(Family(f"nanocodec-{codec.value}{suffix}", codec, binary, extra, own=True))
+        if variant:
+            chosen.append(Family(f"nanocodec-{codec.value}", codec, Path(args.baseline_binary),
+                                 own=True))
+        chosen.append(Family(f"nanocodec-{codec.value}{suffix}", codec, binary, extra, own=True,
+                             variant=variant))
         if args.anchors and codec is Codec.AV1:
-            chosen.append(Family("svtav1-m12", codec, find_tool("SvtAv1EncApp", paths)))
+            chosen.append(Family("svtav1-m12", codec, find_tool("SvtAv1EncApp", paths),
+                                 cqp=args.anchor_cqp))
         if args.anchors and codec is Codec.H264:
-            chosen.append(Family("openh264-baseline", codec, Path(args.openh264_harness)))
+            chosen.append(Family("openh264-baseline", codec, Path(args.openh264_harness),
+                                 cqp=args.anchor_cqp))
     return chosen
 
 
@@ -341,11 +362,12 @@ def measure_all(bench: Bench, fams: list[Family], clips: list[Clip],
         cbr_jobs = {(f.name, c.name, t): pool.submit(bench.measure, Point(f, c, kbps=t))
                     for f in fams for c in clips for t in clip_targets(c)}
         price_jobs = {(f.name, c.name, q): pool.submit(bench.price, f, c, q)
-                      for f in fams for c in clips for q in f.quantizer_grid}
+                      for f in fams if f.cqp and not f.variant for c in clips
+                      for q in f.quantizer_grid}
         cbr = {k: j.result() for k, j in cbr_jobs.items()}
         rates = {k: j.result() for k, j in price_jobs.items()}
         cqp_jobs = {}
-        for f in fams:
+        for f in (f for f in fams if f.cqp and not f.variant):
             for c in clips:
                 grid = {q: rates[(f.name, c.name, q)] for q in f.quantizer_grid}
                 achieved = [cbr[(f.name, c.name, t)]["kbps"] for t in clip_targets(c)]
@@ -403,10 +425,15 @@ def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) ->
 
     comparisons = []
     for codec in {f.codec for f in fams}:
-        own = [f for f in fams if f.codec is codec and f.own]
+        own = [f for f in fams if f.codec is codec and f.own and not f.variant]
+        variants = [f for f in fams if f.codec is codec and f.variant]
         anchors = [f for f in fams if f.codec is codec and not f.own]
-        pairs = [(f"{f.name} cqp", f.name, cqp, f.name, cbr) for f in own + anchors]
+        pairs = [(f"{f.name} cqp", f.name, cqp, f.name, cbr) for f in own + anchors if f.cqp]
         pairs += [(f"{a.name} cbr", a.name, cbr, f.name, cbr) for f in own for a in anchors]
+        for v in variants:
+            pairs += [(f"{b.name} {mode}", b.name, table, v.name, cbr)
+                      for b in own for mode, table in (("cbr", cbr), ("cqp", cqp))]
+            pairs += [(f"{a.name} cbr", a.name, cbr, v.name, cbr) for a in anchors]
         for anchor_label, anchor_family, anchor_table, test_family, test_table in pairs:
             per_clip = {c.name: bd(points(anchor_table, anchor_family, c.name),
                                    points(test_table, test_family, c.name)) for c in clips}
@@ -469,13 +496,19 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--param", action="append", default=[], help="name=value for nanocodec")
     parser.add_argument("--preset", help="nanocodec --preset NAME")
     parser.add_argument("--label", help="suffix naming this nanocodec variant")
+    parser.add_argument("--baseline-binary",
+                        help="judge --binary (CBR only) against this build's cached curves")
     parser.add_argument("--anchors", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--anchor-cqp", action=argparse.BooleanOptionalAction, default=False,
+                        help="also measure the anchors' fixed-QP curves (diagnostic)")
     parser.add_argument("--openh264-harness", default=str(
         Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"),
         help="openh264-harness build with --bitrate support")
     args = parser.parse_args(argv)
     if not 1 <= args.workers <= 8:
         parser.error("--workers must be 1..8")
+    if args.baseline_binary and not args.label:
+        parser.error("--baseline-binary needs --label for the candidate")
     run(args)
 
 

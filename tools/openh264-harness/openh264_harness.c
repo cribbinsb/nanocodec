@@ -162,7 +162,10 @@ static void fill_params(const HarnessOptions *o, SEncParamExt *p)
     p->iTargetBitrate = rate_control ? bitrate_bps : 0;
     /* No separate peak cap: the comparison scores buffer behaviour itself. */
     p->iMaxBitrate = UNSPECIFIED_BIT_RATE;
-    p->iMinQp = rate_control ? 0 : o->qp;
+    /* Full H.264 QP range for rate control. Not 0: a zero bound makes
+     * openh264 replace the range with 12..42 (encoder_ext.cpp,
+     * MAX_LOW_BR_QP), which caps how far it can cut the rate. */
+    p->iMinQp = rate_control ? 1 : o->qp;
     p->iMaxQp = rate_control ? 51 : o->qp;
     p->iComplexityMode = o->complexity;
     p->iEntropyCodingModeFlag = o->cabac ? 1 : 0;
