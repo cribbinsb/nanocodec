@@ -211,10 +211,14 @@ Staged screens with `nceval.screen`, BD vs the default at the time, PSNR-YUV/VMA
 | same, static set (meva, homes432, cam22, PP22 low light) | WORSE | +11.2% | +8.1% | — |
 | key-frame luma primary 7 | flat after two stages | +0.01% | +0.01% | option removed |
 | key-frame luma primary 15 | AMBIGUOUS at proxy-4 | −0.46% | −0.25% | option removed |
+| strong primary 10 (gentler, with secondary 2) | stopped: worse at proxy-4 and proxy-6 | +1.62% | +0.57% | rejected |
+| strong primary 7 | not run: primary 10 already loses | | | rejected |
 
 Notes:
 - **Secondary 2:** the default now applies a secondary strength of 2 to the strong per-superblock luma candidate.
 - **Chroma search:** the option stays (`av1.cdef_uv_search_primary`, default off).
 - **Why frame-level CDEF was tried:** aom-inspect shows SVT M12 filtering about 90% of blocks with one frame strength: (15,0) on base frames and the midpoint (7,2) elsewhere. Our per-superblock search leaves about 64% unfiltered on meva.
 - **Frame-level CDEF result:** it was worse everywhere, worst on static content, and cheaper (−4% to −6% instructions). The option was removed. Our per-superblock strong selection beats SVT's frame policy on our encoder.
+- **VAL-150 confirmation of secondary 2 vs 0:** 11 natural clips, run in two halves. Mean −3.44% PSNR / −4.82% VMAF; worst homes390 +5.3/+2.4.
+- **Gentler strong primary:** it barely changes meva texture retention at q200 (0.375 at primary 15, 0.382 at 10, 0.388 at 7) and loses on TRAIN.
 - **meva VMAF gap vs our HEVC** (AV1 about −3.4 VMAF at equal rate, equal PSNR): this is texture loss. Luma Laplacian energy, recon/source: AV1 0.375 (0.413 without strong CDEF) vs HEVC 0.482. Most of the gap is already present on the key frame and early P frames, so it is a partition and transform-size question rather than CDEF.
