@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the small VP9 intra/lossless probability subset from pinned libvpx.
+"""Extract VP9 default probabilities, scans and lookup tables from pinned libvpx.
 
 Usage: gen_vp9_tables.py /path/to/libvpx-v1.16.0
 No compiler, full reference build, network or generated object files required.
@@ -34,39 +34,45 @@ def main():
     modes = (source / "vp9/common/vp9_entropymode.c").read_text()
     scan = (source / "vp9/common/vp9_scan.c").read_text()
     quant = (source / "vp9/common/vp9_quant_common.c").read_text()
-    coefficients = array(entropy, "default_coef_probs_4x4")
-    intra = [plane[0] for plane in coefficients]
-    inter = [plane[1] for plane in coefficients]
-    for plane in inter:
-        plane[0] += [[0, 0, 0]] * 3
-    for plane in intra:
-        plane[0] += [[0, 0, 0]] * 3  # unused band-zero contexts 3..5
-    text = '''//! Generated VP9 intra tables from libvpx v1.16.0 (BSD-3-Clause).
-//! Copyright (c) 2010 The `WebM` Project authors. See `THIRD_PARTY.md`.
-//! Regenerate with `tools/codegen/gen_vp9_tables.py`; do not edit manually.
+    mvref = (source / "vp9/common/vp9_mvref_common.h").read_text()
+    text = '''//! Generated VP9 default probabilities, scans and lookup tables from libvpx
+//! v1.16.0 (BSD-3-Clause). Copyright (c) 2010 The `WebM` Project authors.
+//! See `THIRD_PARTY.md`. Regenerate with `tools/codegen/gen_vp9_tables.py`;
+//! do not edit manually.
 '''
-    text += declaration("COEFFICIENTS", "[[[[u8; 3]; 6]; 6]; 2]", intra)
-    text += declaration("INTER_COEFFICIENTS", "[[[[u8; 3]; 6]; 6]; 2]", inter)
-    text += declaration("INTER_PARTITION", "[[u8; 3]; 16]", array(modes, "default_partition_probs"))
-    text += declaration("INTER_MODES", "[[u8; 3]; 7]", array(modes, "default_inter_mode_probs"))
-    inter8 = [plane[1] for plane in array(entropy, "default_coef_probs_8x8")]
-    for plane in inter8:
-        plane[0] += [[0, 0, 0]] * 3
-    text += declaration("INTER_COEFFICIENTS_8", "[[[[u8; 3]; 6]; 6]; 2]", inter8)
-    text += declaration("BANDS_8", "[usize; 64]", array(entropy, "vp9_coefband_trans_8x8plus")[:64])
-    text += declaration("SCAN_8", "[usize; 64]", array(scan, "default_scan_8x8"))
-    text += declaration("NEIGHBORS_8", "[usize; 130]", array(scan, "default_scan_8x8_neighbors"))
+    sizes = ("4x4", "8x8", "16x16", "32x32")
+    coefficients = []
+    for size in sizes:
+        model = array(entropy, f"default_coef_probs_{size}")
+        for plane in model:
+            for reference in plane:
+                reference[0] += [[0, 0, 0]] * 3  # band zero has three contexts
+        coefficients.append(model)
+    text += "/// Node probabilities of one band/context grid: `[band][context][node]`.\n"
+    text += "pub(crate) type BandProbs = [[[u8; 3]; 6]; 6];\n"
+    text += declaration("COEFFICIENTS", "[[[BandProbs; 2]; 2]; 4]", coefficients)
+    for size, count in zip(sizes, (16, 64, 256, 1024)):
+        kinds = ("default", "col", "row") if size != "32x32" else ("default",)
+        for kind in kinds:
+            name = f"{kind}_scan_{size}"
+            text += declaration(name.upper(), f"[u16; {count}]", array(scan, name))
+            text += declaration(name.upper() + "_NEIGHBORS", f"[u16; {2 * (count + 1)}]",
+                                array(scan, name + "_neighbors"))
+    text += declaration("BANDS_4X4", "[u8; 16]", array(entropy, "vp9_coefband_trans_4x4"))
+    text += declaration("BANDS_8X8_PLUS", "[u8; 1024]", array(entropy, "vp9_coefband_trans_8x8plus"))
     text += declaration("PARETO", "[[u8; 8]; 255]", array(entropy, "vp9_pareto8_full"))
-    text += declaration("BANDS", "[usize; 16]", array(entropy, "vp9_coefband_trans_4x4"))
-    text += declaration("SCAN", "[usize; 16]", array(scan, "default_scan_4x4"))
-    text += declaration("NEIGHBORS", "[usize; 34]", array(scan, "default_scan_4x4_neighbors"))
-    text += declaration("PARTITION", "[[u8; 3]; 16]", array(modes, "vp9_kf_partition_probs"))
-    text += declaration("Y_MODES", "[[[u8; 9]; 10]; 10]", array(modes, "vp9_kf_y_mode_prob"))
-    text += declaration("UV_MODES", "[[u8; 9]; 10]", array(modes, "vp9_kf_uv_mode_prob"))
-    for name in ("row", "col"):
-        text += declaration(name.upper() + "_SCAN", "[usize; 16]", array(scan, name + "_scan_4x4"))
-        text += declaration(name.upper() + "_NEIGHBORS", "[usize; 34]", array(scan, name + "_scan_4x4_neighbors"))
     text += declaration("CATEGORY6", "[u8; 14]", array(entropy, "vp9_cat6_prob"))
+    text += declaration("KF_PARTITION", "[[u8; 3]; 16]", array(modes, "vp9_kf_partition_probs"))
+    text += declaration("PARTITION", "[[u8; 3]; 16]", array(modes, "default_partition_probs"))
+    text += declaration("KF_Y_MODE", "[[[u8; 9]; 10]; 10]", array(modes, "vp9_kf_y_mode_prob"))
+    text += declaration("KF_UV_MODE", "[[u8; 9]; 10]", array(modes, "vp9_kf_uv_mode_prob"))
+    text += declaration("Y_MODE", "[[u8; 9]; 4]", array(modes, "default_if_y_probs"))
+    text += declaration("UV_MODE", "[[u8; 9]; 10]", array(modes, "default_if_uv_probs"))
+    text += declaration("INTER_MODE", "[[u8; 3]; 7]", array(modes, "default_inter_mode_probs"))
+    text += declaration("SKIP", "[u8; 3]", array(modes, "default_skip_probs"))
+    text += declaration("INTRA_INTER", "[u8; 4]", array(modes, "default_intra_inter_p"))
+    text += declaration("SINGLE_REF", "[[u8; 2]; 5]", array(modes, "default_single_ref_p"))
+    text += declaration("MV_REF_BLOCKS", "[[[i8; 2]; 8]; 13]", array(mvref, "mv_ref_blocks"))
     text += declaration("DC_QUANT", "[i32; 256]", array(quant, "dc_qlookup"))
     text += declaration("AC_QUANT", "[i32; 256]", array(quant, "ac_qlookup"))
     target = Path(__file__).resolve().parents[2] / "crates/nc-vp9/src/tables.rs"

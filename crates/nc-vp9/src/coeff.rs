@@ -1,13 +1,19 @@
-//! VP9 4x4 intra coefficient tokens, default scan and coefficient contexts.
+//! VP9 coefficient tokens for every transform size: scan orders, band and
+//! neighbour contexts, default probability models and the Pareto tail
+//! (VP9 §9.3; libvpx `vp9_detokenize.c` / `vp9_tokenize.c`, BSD-3-Clause,
+//! see `THIRD_PARTY.md`).
 //!
-//! Implements specification coefficient token decoding/encoding, checked against
-//! libvpx v1.16.0 `vp9_detokenize.c` (BSD-3-Clause; see `THIRD_PARTY.md`).
+//! Levels are passed in raster order; the caller supplies the entropy
+//! context (0..=2 nonzero neighbours) and dequantizes.
 
 use nc_common::decode::{DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
 use crate::tables;
-use crate::tables::{BANDS, CATEGORY6, COEFFICIENTS, INTER_COEFFICIENTS, NEIGHBORS, PARETO, SCAN};
+use crate::transform::{TxSize, TxType};
+
+/// Largest magnitude the 8-bit `CATEGORY6` token can carry.
+pub(crate) const MAX_LEVEL: i32 = 16_450;
 
 // Leaves represent 2, 3, 4, and categories 1..6, respectively.
 const TAIL_TREE: [[i8; 2]; 8] = [
@@ -41,9 +47,56 @@ const EXTRA: [&[u8]; 9] = [
     &[173, 148, 140],
     &[176, 155, 140, 135],
     &[180, 157, 141, 134, 130],
-    &CATEGORY6,
+    &tables::CATEGORY6,
 ];
 
+/// Plane type of the probability model (`PLANE_TYPES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaneType {
+    Y = 0,
+    Uv = 1,
+}
+
+/// One transform block's scan and neighbour lists.
+struct ScanOrder {
+    scan: &'static [u16],
+    neighbors: &'static [u16],
+}
+
+/// `vp9_scan_orders[tx][tx_type]`: row scan for vertical ADST, column scan
+/// for horizontal ADST, otherwise (and always at 32x32) the default scan.
+fn scan_order(tx: TxSize, ty: TxType) -> ScanOrder {
+    use tables::{
+        COL_SCAN_4X4, COL_SCAN_4X4_NEIGHBORS, COL_SCAN_8X8, COL_SCAN_8X8_NEIGHBORS, COL_SCAN_16X16,
+        COL_SCAN_16X16_NEIGHBORS, DEFAULT_SCAN_4X4, DEFAULT_SCAN_4X4_NEIGHBORS, DEFAULT_SCAN_8X8,
+        DEFAULT_SCAN_8X8_NEIGHBORS, DEFAULT_SCAN_16X16, DEFAULT_SCAN_16X16_NEIGHBORS,
+        DEFAULT_SCAN_32X32, DEFAULT_SCAN_32X32_NEIGHBORS, ROW_SCAN_4X4, ROW_SCAN_4X4_NEIGHBORS,
+        ROW_SCAN_8X8, ROW_SCAN_8X8_NEIGHBORS, ROW_SCAN_16X16, ROW_SCAN_16X16_NEIGHBORS,
+    };
+    let (scan, neighbors): (&'static [u16], &'static [u16]) = match (tx, ty) {
+        (TxSize::Tx4, TxType::AdstDct) => (&ROW_SCAN_4X4, &ROW_SCAN_4X4_NEIGHBORS),
+        (TxSize::Tx4, TxType::DctAdst) => (&COL_SCAN_4X4, &COL_SCAN_4X4_NEIGHBORS),
+        (TxSize::Tx4, _) => (&DEFAULT_SCAN_4X4, &DEFAULT_SCAN_4X4_NEIGHBORS),
+        (TxSize::Tx8, TxType::AdstDct) => (&ROW_SCAN_8X8, &ROW_SCAN_8X8_NEIGHBORS),
+        (TxSize::Tx8, TxType::DctAdst) => (&COL_SCAN_8X8, &COL_SCAN_8X8_NEIGHBORS),
+        (TxSize::Tx8, _) => (&DEFAULT_SCAN_8X8, &DEFAULT_SCAN_8X8_NEIGHBORS),
+        (TxSize::Tx16, TxType::AdstDct) => (&ROW_SCAN_16X16, &ROW_SCAN_16X16_NEIGHBORS),
+        (TxSize::Tx16, TxType::DctAdst) => (&COL_SCAN_16X16, &COL_SCAN_16X16_NEIGHBORS),
+        (TxSize::Tx16, _) => (&DEFAULT_SCAN_16X16, &DEFAULT_SCAN_16X16_NEIGHBORS),
+        (TxSize::Tx32, _) => (&DEFAULT_SCAN_32X32, &DEFAULT_SCAN_32X32_NEIGHBORS),
+    };
+    ScanOrder { scan, neighbors }
+}
+
+fn band(tx: TxSize, c: usize) -> usize {
+    usize::from(if tx == TxSize::Tx4 {
+        tables::BANDS_4X4[c]
+    } else {
+        tables::BANDS_8X8_PLUS[c]
+    })
+}
+
+/// `vp9_pt_energy_class` of a token magnitude.
 fn energy(magnitude: i32) -> u8 {
     match magnitude {
         0 => 0,
@@ -55,18 +108,37 @@ fn energy(magnitude: i32) -> u8 {
     }
 }
 
-fn context(cache: &[u8], index: usize, initial: usize, neighbors: &[usize]) -> usize {
-    if index == 0 {
+/// Context of scan position `c` from its two already-coded neighbours.
+fn context(cache: &[u8], c: usize, initial: usize, neighbors: &[u16]) -> usize {
+    if c == 0 {
         initial
     } else {
-        usize::from((1 + cache[neighbors[2 * index]] + cache[neighbors[2 * index + 1]]) >> 1)
+        let a = cache[usize::from(neighbors[2 * c])];
+        let b = cache[usize::from(neighbors[2 * c + 1])];
+        usize::from((1 + a + b) >> 1)
+    }
+}
+
+/// The probability model of one transform block.
+#[derive(Clone, Copy)]
+pub(crate) struct Model {
+    pub tx: TxSize,
+    pub ty: TxType,
+    pub plane: PlaneType,
+    pub inter: bool,
+}
+
+impl Model {
+    fn probs(self, band: usize, ctx: usize) -> &'static [u8; 3] {
+        &tables::COEFFICIENTS[self.tx as usize][self.plane as usize][usize::from(self.inter)][band]
+            [ctx]
     }
 }
 
 fn write_magnitude(writer: &mut BoolWriter, value: i32, pivot: u8) {
     let token = BASE.iter().rposition(|&base| value >= base).unwrap();
     let (code, length) = TAIL_CODES[token];
-    let probs = &PARETO[usize::from(pivot) - 1];
+    let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
     for shift in (0..length).rev() {
         let bit = (code >> shift) & 1 != 0;
@@ -87,7 +159,7 @@ fn write_magnitude(writer: &mut BoolWriter, value: i32, pivot: u8) {
 }
 
 fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
-    let probs = &PARETO[usize::from(pivot) - 1];
+    let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
     let token = loop {
         let bit = reader.read(probs[node])?;
@@ -104,57 +176,36 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
     Ok(BASE[token] + offset)
 }
 
-fn scan_order(size: usize, kind: usize) -> (&'static [usize], &'static [usize], &'static [usize]) {
-    if size == 64 {
-        return (&tables::SCAN_8, &tables::NEIGHBORS_8, &tables::BANDS_8);
-    }
-    match kind {
-        1 => (&tables::ROW_SCAN, &tables::ROW_NEIGHBORS, &BANDS),
-        2 => (&tables::COL_SCAN, &tables::COL_NEIGHBORS, &BANDS),
-        _ => (&SCAN, &NEIGHBORS, &BANDS),
-    }
-}
-
-/// Write quantized raster-order coefficients; return whether any are nonzero.
-/// The caller supplies plane type (0 Y, 1 UV) and neighboring nonzero count (0..2).
-pub(crate) fn encode<const N: usize>(
+/// Write raster-order `levels` with neighbour context `initial`; returns
+/// the end of block (number of scan positions coded).
+pub(crate) fn write(
     writer: &mut BoolWriter,
-    coefficients: &[i32; N],
-    plane: usize,
+    levels: &[i32],
+    model: Model,
     initial: usize,
-    inter: bool,
-    scan_type: usize,
-) -> Result<bool> {
-    if coefficients.iter().any(|&c| !(-16450..=16450).contains(&c)) {
-        return Err(DecodeError::Malformed("VP9 coefficient exceeds category 6"));
-    }
-    if N != 16 && !(N == 64 && inter && scan_type == 0) {
-        return Err(DecodeError::Unsupported("VP9 coefficient transform/scan"));
-    }
-    let (scan, neighbors, bands) = scan_order(N, scan_type);
-    let eob = scan
+) -> usize {
+    let order = scan_order(model.tx, model.ty);
+    let eob = order
+        .scan
         .iter()
-        .rposition(|&i| coefficients[i] != 0)
-        .map_or(0, |i| i + 1);
-    let mut cache = [0; N];
+        .rposition(|&i| levels[usize::from(i)] != 0)
+        .map_or(0, |c| c + 1);
+    let mut cache = [0u8; 1024];
     let mut needs_eob = true;
-    for (c, &position) in scan.iter().enumerate() {
-        let model = if N == 64 {
-            &tables::INTER_COEFFICIENTS_8
-        } else if inter {
-            &INTER_COEFFICIENTS
-        } else {
-            &COEFFICIENTS
-        };
-        let probs = model[plane][bands[c]][context(&cache, c, initial, neighbors)];
+    for (c, &position) in order.scan.iter().enumerate() {
+        let probs = model.probs(
+            band(model.tx, c),
+            context(&cache, c, initial, order.neighbors),
+        );
         if needs_eob {
             writer.write(c < eob, probs[0]);
             if c == eob {
                 break;
             }
         }
-        let value = coefficients[position];
+        let value = levels[usize::from(position)];
         let magnitude = value.abs();
+        debug_assert!(magnitude <= MAX_LEVEL);
         writer.write(magnitude != 0, probs[1]);
         needs_eob = magnitude != 0;
         if magnitude != 0 {
@@ -164,56 +215,52 @@ pub(crate) fn encode<const N: usize>(
             }
             writer.write(value < 0, 128);
         }
-        cache[position] = energy(magnitude);
+        cache[usize::from(position)] = energy(magnitude);
     }
-    Ok(eob != 0)
+    eob
 }
 
-/// Decode quantized coefficients with the same context contract as `encode`.
-pub(crate) fn decode<const N: usize>(
+/// Read raster-order levels into `levels` (zeroed first); returns the end
+/// of block.
+pub(crate) fn read(
     reader: &mut BoolReader<'_>,
-    plane: usize,
+    levels: &mut [i32],
+    model: Model,
     initial: usize,
-    inter: bool,
-    scan_type: usize,
-) -> Result<([i32; N], bool)> {
-    if N != 16 && !(N == 64 && inter && scan_type == 0) {
-        return Err(DecodeError::Unsupported("VP9 coefficient transform/scan"));
-    }
-    let (scan, neighbors, bands) = scan_order(N, scan_type);
-    let mut coefficients = [0; N];
-    let mut cache = [0; N];
+) -> Result<usize> {
+    let order = scan_order(model.tx, model.ty);
+    levels[..model.tx.area()].fill(0);
+    let mut cache = [0u8; 1024];
     let mut needs_eob = true;
-    let mut coded = false;
-    for (c, &position) in scan.iter().enumerate() {
-        let model = if N == 64 {
-            &tables::INTER_COEFFICIENTS_8
-        } else if inter {
-            &INTER_COEFFICIENTS
-        } else {
-            &COEFFICIENTS
-        };
-        let probs = model[plane][bands[c]][context(&cache, c, initial, neighbors)];
+    let mut eob = 0;
+    for (c, &position) in order.scan.iter().enumerate() {
+        let probs = model.probs(
+            band(model.tx, c),
+            context(&cache, c, initial, order.neighbors),
+        );
         if needs_eob && !reader.read(probs[0])? {
             break;
         }
         needs_eob = reader.read(probs[1])?;
-        coded = true;
+        eob = c + 1;
         if needs_eob {
             let magnitude = if reader.read(probs[2])? {
                 read_magnitude(reader, probs[2])?
             } else {
                 1
             };
-            coefficients[position] = if reader.read(128)? {
+            if magnitude > MAX_LEVEL {
+                return Err(DecodeError::Malformed("VP9 coefficient magnitude"));
+            }
+            levels[usize::from(position)] = if reader.read(128)? {
                 -magnitude
             } else {
                 magnitude
             };
-            cache[position] = energy(magnitude);
+            cache[usize::from(position)] = energy(magnitude);
         }
     }
-    Ok((coefficients, coded))
+    Ok(eob)
 }
 
 #[cfg(test)]
@@ -221,46 +268,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sparse_runs_and_magnitude_category_boundaries() {
-        for plane in 0..2 {
-            for initial in 0..3 {
-                for magnitude in [
-                    0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 18, 19, 34, 35, 66, 67, 16450,
-                ] {
-                    for position in [0, 7, 15] {
-                        let mut coefficients = [0; 16];
-                        coefficients[SCAN[position]] = magnitude;
-                        if position > 0 {
-                            coefficients[0] = -magnitude;
-                        }
+    fn every_size_round_trips_sparse_and_extreme_levels() {
+        for tx in [TxSize::Tx4, TxSize::Tx8, TxSize::Tx16, TxSize::Tx32] {
+            for ty in [TxType::DctDct, TxType::AdstDct, TxType::DctAdst] {
+                for (plane, inter) in [(PlaneType::Y, false), (PlaneType::Uv, true)] {
+                    let model = Model {
+                        tx,
+                        ty,
+                        plane,
+                        inter,
+                    };
+                    let area = tx.area();
+                    let cases: Vec<Vec<i32>> = vec![
+                        vec![0; area],
+                        (0..area)
+                            .map(|i| [0, 1, -2, 5, -19, 67, -MAX_LEVEL][i % 7])
+                            .collect(),
+                        (0..area).map(|i| i32::from(i == area - 1) * 3).collect(),
+                    ];
+                    for initial in 0..3 {
                         let mut writer = BoolWriter::new();
-                        let nonzero =
-                            encode(&mut writer, &coefficients, plane, initial, false, 0).unwrap();
+                        let eobs: Vec<usize> = cases
+                            .iter()
+                            .map(|l| write(&mut writer, l, model, initial))
+                            .collect();
                         let packet = writer.finish();
                         let mut reader = BoolReader::new(&packet).unwrap();
-                        let decoded = decode(&mut reader, plane, initial, false, 0).unwrap();
-                        assert_eq!(decoded, (coefficients, nonzero));
+                        for (levels, eob) in cases.iter().zip(eobs) {
+                            let mut decoded = vec![0; area];
+                            assert_eq!(
+                                read(&mut reader, &mut decoded, model, initial).unwrap(),
+                                eob
+                            );
+                            assert_eq!(&decoded, levels);
+                        }
                     }
                 }
-            }
-        }
-    }
-    #[test]
-    fn inter_eight_by_eight_covers_last_coefficient_and_empty_block() {
-        for initial in 0..3 {
-            for last in [None, Some(0), Some(21), Some(63)] {
-                let mut coefficients = [0; 64];
-                if let Some(last) = last {
-                    coefficients[tables::SCAN_8[last]] = -16450;
-                }
-                let mut writer = BoolWriter::new();
-                let nonzero = encode(&mut writer, &coefficients, 0, initial, true, 0).unwrap();
-                let packet = writer.finish();
-                let mut reader = BoolReader::new(&packet).unwrap();
-                assert_eq!(
-                    decode(&mut reader, 0, initial, true, 0).unwrap(),
-                    (coefficients, nonzero)
-                );
             }
         }
     }

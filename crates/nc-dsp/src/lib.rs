@@ -31,7 +31,7 @@ mod sao;
 mod simd;
 mod txfm;
 mod vp9_txfm;
-pub use vp9_txfm::{vp9_forward_dct8, vp9_inverse_dct8};
+pub use vp9_txfm::{vp9_forward_dct, vp9_forward_dct8, vp9_inverse_dct, vp9_inverse_dct8};
 
 pub use block::BlockSize;
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefSource};

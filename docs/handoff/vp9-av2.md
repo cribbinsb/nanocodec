@@ -1,5 +1,8 @@
 # VP9 / AV2 implementation branch
 
+> **VP9 now lives in [vp9.md](vp9.md)** (engine port, 2026-11-08); this file
+> remains the AV2 handoff and VP9 history.
+
 > **Audit note (2026-11-08, after the c964afc merge).** Read the rest of this
 > file with these corrections:
 >
@@ -40,46 +43,12 @@ reconstruction checks. **These are experimental v1 implementations, not
 competitive replacements for the reference encoders.** Initial quality curves
 and CPU measurements below quantify the substantial remaining gaps.
 
-## VP9: native forward video and realtime integration
+## VP9: moved to the shared engine
 
-Implemented tools:
-
-- Profile 0, 8-bit 4:2:0, one tile, one temporal layer, 8×8 intra and adaptive 8×8/16×16 inter coding blocks;
-  dimensions divisible by 8 and at most 4096 per axis.
-- DC, vertical, horizontal and true-motion intra prediction, spatial mode
-  contexts, 4×4 DCT/ADST hybrid transforms and corresponding scans.
-- Lossless WHT at qindex 0; lossy inter **8×8 DCT**. Chroma uses 8×8
-  transforms for 16×16 coding blocks, otherwise 4×4.
-  Keyframes retain 4×4 transforms. Quantizer range is 0..255.
-- LAST reference, NEARESTMV/ZEROMV/NEWMV, quarter-pel luma and corresponding chroma
-  bilinear compensation, coefficient residuals and skip syntax. Effective skip
-  state after zero-EOB inter blocks enters subsequent contexts. Quantized-zero
-  blocks now emit explicit skip, and vectors matching the nearest predictor
-  use its cheaper mode; selected quantized coefficients are cached and reused.
-- Normative scalar deblocking before reference storage, including TX8 edge
-  scheduling for mixed coding sizes, skip-aware internal edges and TX8 chroma. Initial strength qindex/8 is still untuned.
-- Candidate-first motion search: zero/spatial candidates, bounded diamond steps,
-  empirical quantizer-relative exits, then an exhaustive fallback. A failed fast
-  path restores the original exhaustive traversal and tie handling.
-- Shared DSP integer/subpixel distortion kernels; DSP dispatch and search
-  constants initialized once per picture. Selected inter prediction is cached
-  once per block for both skip checking and residual coding.
-- Search controls registered as `vp9.exhaustive_search`,
-  `vp9.early_sse_per_lambda` and `vp9.diamond_passes`; the threshold is fractional
-  and intended for joint empirical tuning. `vp9.merge16_sse_per_lambda`
-  (default 0.5, zero disables) screens 16×16 blocks using zero/nearest predictor
-  error through shared DSP kernels; failed screens retain the 8×8 search path.
-- Shared GOP/reference/realtime rate control through `Vp9Backend`. Its picture
-  pipeline bypasses shared block analysis whose decisions it would not use.
-- CLI `--codec vp9`, VP90 IVF encode/decode, CQP and CBR; evaluator adapter
-  `nanocodec-vp9`; WASM encoder/own decoder and demo selection/download.
-  Unsupported geometry, layers and unknown parameter overrides are rejected.
-  Shared rate/analysis/scene settings are accepted; `scene.detect=1` enables the
-  shared scene detector without adding analysis cost when it is disabled.
-
-The decoder accepts the emitted subset, including legacy TX4 inter streams; it
-is not a general VP9 decoder. Partitions above 16×16, broader transform/mode decisions,
-stronger rate modelling and broader real-content tuning remain performance work.
+VP9 is no longer picture-owning: it was rewritten onto the shared engine
+(2026-11-08). Its current state, measurements and plan are in
+[vp9.md](vp9.md). The VP9 statements in the evidence sections below describe
+the retired standalone encoder and are kept as history.
 
 ## AV2: native intra and forward video
 

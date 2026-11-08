@@ -1,23 +1,123 @@
-//! VP9 picture pipeline connected to shared GOP planning and rate control.
+//! The VP9 backend of the shared engine: the engine plans partitions and
+//! chooses each block's prediction (intra DC or an inter vector); this
+//! backend writes VP9 syntax, transforms, quantizes and reconstructs
+//! (see `nc_encoder::CodecBackend` for the call order).
 //!
-//! VP9 currently owns its 8x8/16x16 search and traversal. The engine therefore
-//! bypasses shared motion/partition work while retaining reference management,
-//! quantizer selection, force-keyframe handling and measured rate feedback.
-use nc_common::{Picture, PlaneIndex};
-use nc_encoder::Block;
-use nc_encoder::ConfigError;
-use nc_encoder::{BlockDecision, Codec, CodecBackend, EncoderConfig, FramePlan, FrameType};
+//! Coding tools: 64x64 superblocks with square partitions down to 8x8,
+//! the largest transform of each block (`ALLOW_32X32`), DC intra, single
+//! reference inter prediction (NEAREST/NEAR/ZERO/NEW, bilinear), skip,
+//! deadzone quantization and the deblocking filter with a quantizer-derived
+//! level. Frames are error resilient with default probabilities.
 
-/// Experimental scalar VP9 backend with forward prediction.
-#[derive(Debug)]
+use nc_common::{Picture, PlaneIndex};
+use nc_encoder::{
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
+    Mv as EngineMv, PredictionMode,
+};
+
+use crate::bool_coder::BoolWriter;
+use crate::coeff::{self, Model, PlaneType};
+use crate::contexts::{self, EntropyContexts};
+use crate::header::{ALL_SLOTS, FrameHeader, MAX_DIMENSION};
+use crate::inter_pred::BlockPosition;
+use crate::mvref::{self, MvRefs};
+use crate::recon::{self, TxBlock};
+use crate::tables::{self, AC_QUANT};
+use crate::transform::{self, Rounding, Steps, TxSize};
+use crate::tree;
+use crate::types::{
+    InterMode, IntraMode, MI_LOG2, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo, ModeInfoGrid, Mv,
+    SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
+};
+use crate::{loopfilter, motion};
+
+/// Lowest and highest `base_q_idx`.
+const QINDEX_MAX: u32 = 255;
+/// VP9 vectors are in 1/8 samples, the engine's in 1/4.
+const MV_PER_ENGINE_MV: i32 = 2;
+/// AC quantizer table entries per sample-domain quantizer step (the DCT
+/// coefficients are 8x orthonormal).
+const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
+/// Denominator of `vp9.keyframe_step_permille`.
+const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
+/// libvpx `LPF_PICK_FROM_Q` (`vp9_picklpf.c`): filter level
+/// `round((q * 20723 + 1015158) / 2^18)` from the AC step `q` (about
+/// `0.316 q + 3.87`), 4 lower on key frames.
+const FILTER_FROM_Q_SLOPE: i32 = 20_723;
+const FILTER_FROM_Q_OFFSET: i32 = 1_015_158;
+const FILTER_FROM_Q_SHIFT: u32 = 18;
+const KEY_FILTER_REDUCTION: i32 = 4;
+/// Largest transform block area.
+const MAX_TX_AREA: usize = 32 * 32;
+/// Transform blocks of one coded block: 64x64 luma at 4x4 (lossless) plus chroma.
+const MAX_TX_BLOCKS: usize = 256 + 2 * 64;
+
+nc_encoder::param_group! {
+    pub(crate) struct Vp9Params ("vp9") {
+        lambda_per_step_squared: 0.135, [0.01, 1.0],
+            "mode-decision lambda per squared sample-domain AC step (AV1's value)",
+        keyframe_step_permille: 240.0, [100.0, 1000.0],
+            "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
+    }
+}
+
+/// Whether the frame quantizer is fixed or chosen by rate control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuantizerMode {
+    Fixed,
+    RateControlled,
+}
+
+/// One coded transform block's levels, kept until its tokens are written.
+#[derive(Clone, Copy)]
+struct CodedTx {
+    block: TxBlock,
+    ty: transform::TxType,
+    eob_nonzero: bool,
+    levels_offset: usize,
+}
+
+/// Reusable per-block buffers.
+struct Scratch {
+    levels: Vec<i32>,
+    coded: Vec<CodedTx>,
+}
+
+/// VP9 encoder backend.
 pub struct Vp9Backend {
-    params: crate::search::SearchParams,
+    width: usize,
+    height: usize,
+    params: Vp9Params,
+    quantizer_mode: QuantizerMode,
+    header: FrameHeader,
+    lossless: bool,
+    steps: Steps,
+    grid: ModeInfoGrid,
+    contexts: EntropyContexts,
+    writer: BoolWriter,
+    /// Reference vectors of the block being decided, cached per position.
+    refs: Option<((usize, usize, u8), MvRefs)>,
+    scratch: Scratch,
+}
+
+impl std::fmt::Debug for Vp9Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vp9Backend")
+            .field("header", &self.header)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The 8-aligned coded size (`MiCols * 8`).
+fn coded_size(width: usize, height: usize) -> (usize, usize) {
+    (
+        width.next_multiple_of(MI_SIZE),
+        height.next_multiple_of(MI_SIZE),
+    )
 }
 
 impl CodecBackend for Vp9Backend {
-    const OWN_PICTURE_PIPELINE: bool = true;
-    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
-        &[crate::search::SearchParams::SPECS];
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
@@ -28,295 +128,536 @@ impl CodecBackend for Vp9Backend {
                 "VP9 colour metadata overrides are not yet supported",
             ));
         }
-        if config.width > 4096
-            || config.height > 4096
-            || config.width == 0
+        if config.width == 0
             || config.height == 0
-            || !config.width.is_multiple_of(8)
-            || !config.height.is_multiple_of(8)
+            || config.width > MAX_DIMENSION
+            || config.height > MAX_DIMENSION
+            || !config.width.is_multiple_of(MI_SIZE)
+            || !config.height.is_multiple_of(MI_SIZE)
         {
             return Err(ConfigError::Dimensions {
                 width: config.width,
                 height: config.height,
-                multiple: 8,
+                multiple: MI_SIZE,
             });
         }
-        if config.quantizer > 255 {
+        if config.quantizer > QINDEX_MAX {
             return Err(ConfigError::Quantizer {
                 value: config.quantizer,
                 min: 0,
-                max: 255,
+                max: QINDEX_MAX,
             });
         }
-        if config.block_log2 != 3 {
+        if !(MIN_BLOCK_LOG2..=SUPERBLOCK_LOG2).contains(&config.block_log2) {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
-        config
-            .params
-            .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
-            .map_err(ConfigError::Param)?;
         if config.key_qp_offset.is_some() {
             return Err(ConfigError::Unsupported(
-                "VP9 does not yet support key-QP overrides",
+                "VP9 sets its key-frame quantizer with vp9.keyframe_step_permille",
             ));
         }
+        let (coded_width, coded_height) = coded_size(config.width, config.height);
+        let (mi_cols, mi_rows) = (coded_width >> MI_LOG2, coded_height >> MI_LOG2);
+        let qindex = config.quantizer as u8;
         Ok(Self {
-            params: crate::search::SearchParams::from_overrides(&config.params),
+            width: config.width,
+            height: config.height,
+            params: Vp9Params::from_overrides(&config.params),
+            quantizer_mode: QuantizerMode::Fixed,
+            header: FrameHeader {
+                key: true,
+                width: config.width,
+                height: config.height,
+                reference_slot: 0,
+                refresh: ALL_SLOTS,
+                filter_level: 0,
+                base_q_idx: qindex,
+            },
+            lossless: qindex == 0,
+            steps: Steps::new(qindex, 0, 0),
+            grid: ModeInfoGrid::new(mi_cols, mi_rows),
+            contexts: EntropyContexts::new(mi_cols),
+            writer: BoolWriter::new(),
+            refs: None,
+            scratch: Scratch {
+                levels: vec![0; MAX_TX_BLOCKS * 16],
+                coded: Vec::with_capacity(MAX_TX_BLOCKS),
+            },
         })
     }
+
     fn superblock_log2(&self) -> u8 {
-        6
+        SUPERBLOCK_LOG2
     }
+
     fn min_block_log2(&self) -> u8 {
-        3
+        MIN_BLOCK_LOG2
     }
+
     fn supports_inter(&self) -> bool {
         true
     }
-    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
-        f64::from(crate::tables::AC_QUANT[quantizer.min(255) as usize])
+
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        coded_size(width, height)
     }
-    fn encode_picture(
+
+    fn lambda(&self) -> f32 {
+        let step = AC_QUANT[usize::from(self.header.base_q_idx)] as f32 / AC_Q_PER_SAMPLE_STEP;
+        self.params.lambda_per_step_squared * step * step
+    }
+
+    fn relative_quantizer(&self) -> f32 {
+        f32::from(self.header.base_q_idx) / QINDEX_MAX as f32
+    }
+
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        f64::from(AC_QUANT[quantizer.min(QINDEX_MAX) as usize])
+    }
+
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.quantizer_mode = if enabled {
+            QuantizerMode::RateControlled
+        } else {
+            QuantizerMode::Fixed
+        };
+    }
+
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        let (row, col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
+        if !node.is_inside(self.grid.cols * MI_SIZE, self.grid.rows * MI_SIZE) {
+            return 0.0;
+        }
+        let probs = self.partition_probs(row, col, node.log2_size);
+        let symbol = if split {
+            tree::PARTITION_SPLIT
+        } else {
+            tree::PARTITION_NONE
+        };
+        tree::cost(tree::PARTITION, probs, symbol)
+    }
+
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<EngineMv>) {
+        let refs = self.refs_for(block);
+        for mv in [refs.nearest, refs.near] {
+            let engine = to_engine_mv(mv);
+            if !out.contains(&engine) {
+                out.push(engine);
+            }
+        }
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        let intra_inter = tables::INTRA_INTER[contexts::intra_inter(&self.grid, row, col)];
+        match *mode {
+            PredictionMode::IntraDc => {
+                tree::bit_cost(false, intra_inter)
+                    + tree::cost(
+                        tree::INTRA_MODE,
+                        &tables::Y_MODE[size_group(block.log2_size)],
+                        IntraMode::Dc as usize,
+                    )
+                    + tree::cost(
+                        tree::INTRA_MODE,
+                        &tables::UV_MODE[IntraMode::Dc as usize],
+                        IntraMode::Dc as usize,
+                    )
+            }
+            PredictionMode::Inter(mv) => {
+                let refs = self
+                    .refs
+                    .filter(|(key, _)| *key == (row, col, block.log2_size))
+                    .map_or_else(
+                        || mvref::find(&self.grid, &self.position(block), block.log2_size),
+                        |(_, r)| r,
+                    );
+                let reference =
+                    tables::SINGLE_REF[contexts::single_ref_p1(&self.grid, row, col)][0];
+                tree::bit_cost(true, intra_inter)
+                    + tree::bit_cost(false, reference)
+                    + cheapest_inter_mode(&refs, to_vp9_mv(mv)).1
+            }
+        }
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
+        let key = plan.frame_type == FrameType::Key;
+        let base = plan.quantizer.min(QINDEX_MAX);
+        let qindex = if key && self.quantizer_mode == QuantizerMode::Fixed && base != 0 {
+            scaled_qindex(
+                base,
+                f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR,
+            )
+        } else {
+            base
+        } as u8;
+        self.lossless = qindex == 0;
+        self.steps = Steps::new(qindex, 0, 0);
+        self.header = FrameHeader {
+            key,
+            width: self.width,
+            height: self.height,
+            reference_slot: plan.references.reference.slot as u8,
+            refresh: if key {
+                ALL_SLOTS
+            } else {
+                plan.references.refresh.0
+            },
+            filter_level: if self.lossless {
+                0
+            } else {
+                filter_level(qindex, key)
+            },
+            base_q_idx: qindex,
+        };
+        self.contexts.reset_frame();
+        self.writer = BoolWriter::new();
+        self.refs = None;
+    }
+
+    fn begin_superblock(&mut self, x: usize, _y: usize) {
+        if x == 0 {
+            self.contexts.reset_left();
+        }
+    }
+
+    fn write_partition(&mut self, node: &Block, split: bool) {
+        let (row, col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
+        let probs = self.partition_probs(row, col, node.log2_size);
+        // An 8x8 node has no half: it always codes the full tree (VP9 `hbs`).
+        let half = if node.log2_size == MIN_BLOCK_LOG2 {
+            0
+        } else {
+            1usize << (node.log2_size - MI_LOG2 - 1)
+        };
+        let has_rows = row + half < self.grid.rows;
+        let has_cols = col + half < self.grid.cols;
+        match (has_rows, has_cols) {
+            (true, true) => {
+                let symbol = if split {
+                    tree::PARTITION_SPLIT
+                } else {
+                    tree::PARTITION_NONE
+                };
+                tree::write(&mut self.writer, tree::PARTITION, probs, symbol);
+            }
+            // The other halves are outside the frame: SPLIT versus HORZ/VERT.
+            (false, true) => self.writer.write(split, probs[1]),
+            (true, false) => self.writer.write(split, probs[2]),
+            (false, false) => debug_assert!(split, "a straddling node must split"),
+        }
+        if !split {
+            self.contexts.set_partition(row, col, node.log2_size);
+        }
+    }
+
+    fn encode_block(
         &mut self,
-        plan: &FramePlan,
+        block: &Block,
+        decision: &BlockDecision,
         source: &Picture,
         reference: Option<&Picture>,
         recon: &mut Picture,
-    ) -> Vec<u8> {
-        let encoded = if plan.frame_type == FrameType::Key {
-            crate::intra::encode_keyframe(source, plan.quantizer as u8)
+    ) {
+        let position = self.position(block);
+        let (row, col) = (position.row, position.col);
+        let tx = if self.lossless {
+            TxSize::Tx4
         } else {
-            crate::inter::encode_inter_with_params(
-                source,
-                reference.expect("planned inter reference"),
-                plan.quantizer as u8,
-                self.params,
-            )
-        }
-        .expect("validated VP9 encoder configuration");
-        for plane in PlaneIndex::ALL {
-            let input = encoded.reconstruction.plane(plane).view();
-            let mut output = recon.plane_mut(plane).view_mut();
-            for y in 0..input.height() {
-                output.row_mut(y).copy_from_slice(input.row(y));
+            max_tx_size(block.log2_size)
+        };
+        let inter = match decision.mode {
+            PredictionMode::IntraDc => None,
+            PredictionMode::Inter(mv) => {
+                let refs = self.refs_for(block);
+                let mv = to_vp9_mv(mv);
+                let (mode, _) = cheapest_inter_mode(&refs, mv);
+                recon::predict_inter(
+                    recon,
+                    reference.expect("inter blocks need a reference"),
+                    &position,
+                    mv,
+                );
+                Some((mode, mv, refs))
+            }
+        };
+        let intra_mode = inter.is_none().then_some(IntraMode::Dc);
+        self.code_residuals(block, tx, intra_mode, source, recon);
+        let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
+
+        // Mode info (VP9 §6.4.3 / §6.4.11).
+        let skip_ctx = contexts::skip(&self.grid, row, col);
+        self.writer.write(skip, tables::SKIP[skip_ctx]);
+        let mut info = ModeInfo {
+            size_log2: block.log2_size,
+            inter: None,
+            y_mode: IntraMode::Dc,
+            uv_mode: IntraMode::Dc,
+            skip,
+            tx_size: tx,
+        };
+        if self.header.key {
+            let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
+            let probs = &tables::KF_Y_MODE[above as usize][left as usize];
+            tree::write(
+                &mut self.writer,
+                tree::INTRA_MODE,
+                probs,
+                info.y_mode as usize,
+            );
+            tree::write(
+                &mut self.writer,
+                tree::INTRA_MODE,
+                &tables::KF_UV_MODE[info.y_mode as usize],
+                info.uv_mode as usize,
+            );
+        } else {
+            let intra_inter = contexts::intra_inter(&self.grid, row, col);
+            self.writer
+                .write(inter.is_some(), tables::INTRA_INTER[intra_inter]);
+            if let Some((mode, mv, refs)) = inter {
+                let reference = contexts::single_ref_p1(&self.grid, row, col);
+                self.writer.write(false, tables::SINGLE_REF[reference][0]); // LAST_FRAME
+                tree::write(
+                    &mut self.writer,
+                    tree::INTER_MODE,
+                    &tables::INTER_MODE[refs.mode_context],
+                    mode as usize,
+                );
+                if mode == InterMode::New {
+                    motion::encode(
+                        &mut self.writer,
+                        mv.row - refs.nearest.row,
+                        mv.col - refs.nearest.col,
+                    )
+                    .expect("engine vectors are within the coded range");
+                }
+                info.inter = Some((mode, mv));
+            } else {
+                tree::write(
+                    &mut self.writer,
+                    tree::INTRA_MODE,
+                    &tables::Y_MODE[size_group(block.log2_size)],
+                    info.y_mode as usize,
+                );
+                tree::write(
+                    &mut self.writer,
+                    tree::INTRA_MODE,
+                    &tables::UV_MODE[info.y_mode as usize],
+                    info.uv_mode as usize,
+                );
             }
         }
-        encoded.packet
+        if skip {
+            self.contexts.clear_block(block.x, block.y, block.size());
+        } else {
+            self.write_tokens(info.is_inter());
+        }
+        self.grid.fill(row, col, info);
+        self.refs = None;
     }
-    fn begin_frame(&mut self, _plan: &FramePlan) {}
-    fn begin_superblock(&mut self, _x: usize, _y: usize) {
-        unreachable!("picture pipeline")
+
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        loopfilter::apply(recon, &self.grid, self.header.filter_level);
     }
-    fn write_partition(&mut self, _node: &Block, _split: bool) {
-        unreachable!("picture pipeline")
-    }
-    fn encode_block(
-        &mut self,
-        _block: &Block,
-        _decision: &BlockDecision,
-        _source: &Picture,
-        _reference: Option<&Picture>,
-        _recon: &mut Picture,
-    ) {
-        unreachable!("picture pipeline")
-    }
+
     fn end_frame(&mut self) -> Vec<u8> {
-        unreachable!("picture pipeline")
+        let tile = std::mem::take(&mut self.writer).finish();
+        let compressed = self.header.write_compressed();
+        let mut packet = self.header.write(compressed.len());
+        packet.extend(compressed);
+        packet.extend(tile);
+        packet
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nc_encoder::{Encoder, FrameRate, ParamOverrides, RateControlConfig};
-
-    fn config() -> EncoderConfig {
-        EncoderConfig {
-            codec: Codec::Vp9,
-            width: 16,
-            height: 16,
-            frame_rate: FrameRate { num: 30, den: 1 },
-            quantizer: 0,
-            intra_period: 30,
-            temporal_layers: 1,
-            block_log2: 3,
-            key_qp_offset: None,
-            signal: nc_encoder::StreamSignal::default(),
-            params: ParamOverrides::default(),
+impl Vp9Backend {
+    fn position(&self, block: &Block) -> BlockPosition {
+        BlockPosition {
+            row: block.y >> MI_LOG2,
+            col: block.x >> MI_LOG2,
+            size: block.size() >> MI_LOG2,
+            rows: self.grid.rows,
+            cols: self.grid.cols,
         }
     }
-    fn bytes(picture: &Picture) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        nc_common::yuv::write_frame(&mut bytes, picture).unwrap();
-        bytes
-    }
-    #[test]
-    fn shared_engine_references_forced_keys_and_written_input() {
-        let mut encoder = Encoder::<Vp9Backend>::new(config()).unwrap();
-        let mut decoder = crate::stream::Decoder::new();
-        for frame in 0..4 {
-            let picture = encoder.source_mut();
-            for plane in PlaneIndex::ALL {
-                let mut view = picture.plane_mut(plane).view_mut();
-                for y in 0..view.height() {
-                    view.row_mut(y).fill(60 + frame * 4);
-                }
-            }
-            let source = bytes(encoder.source_mut());
-            if frame == 2 {
-                encoder.request_keyframe();
-            }
-            let encoded = encoder.encode_written();
-            assert_eq!(
-                encoded.metadata.frame_type == FrameType::Key,
-                frame == 0 || frame == 2
-            );
-            let decoded = decoder.decode(&encoded.data).unwrap();
-            assert_eq!(bytes(&decoded), bytes(encoder.reconstruction()));
-            assert_eq!(bytes(&decoded), source);
+
+    /// The block's reference vectors, cached until it is coded.
+    fn refs_for(&mut self, block: &Block) -> MvRefs {
+        let key = (block.y >> MI_LOG2, block.x >> MI_LOG2, block.log2_size);
+        if let Some((cached, refs)) = self.refs
+            && cached == key
+        {
+            return refs;
         }
-    }
-    #[test]
-    fn shared_rate_feedback_reconfigures_and_fixed_quantizer_returns() {
-        let mut encoder = Encoder::<Vp9Backend>::new(config()).unwrap();
-        let source = Picture::new(16, 16, 0).unwrap();
-        let mut rc = RateControlConfig::new(80_000);
-        rc.min_quantizer = Some(40);
-        rc.max_quantizer = Some(180);
-        encoder.set_rate_control(rc).unwrap();
-        let first = encoder.encode(&source);
-        assert!((40..=180).contains(&first.metadata.quantizer));
-        assert!(encoder.rate_control_stats().is_some());
-        rc.target_bps = 40_000;
-        encoder.set_rate_control(rc).unwrap();
-        let second = encoder.encode(&source);
-        assert!((40..=180).contains(&second.metadata.quantizer));
-        encoder.disable_rate_control();
-        assert_eq!(encoder.encode(&source).metadata.quantizer, 0);
-        assert!(encoder.rate_control_stats().is_none());
-    }
-    #[test]
-    fn accepts_and_validates_search_tuning() {
-        let mut config = config();
-        config.params.set("vp9.exhaustive_search", 1.0);
-        config.params.set("vp9.early_sse_per_lambda", 0.375);
-        config.params.set("vp9.diamond_passes", 3.0);
-        let backend = Vp9Backend::new(&config).unwrap();
-        assert_eq!(backend.params.early_sse_per_lambda, 0.375);
-        assert!(Encoder::<Vp9Backend>::new(config.clone()).is_ok());
-        config.params.set("vp9.early_sse_per_lambda", -0.1);
-        assert!(Encoder::<Vp9Backend>::new(config).is_err());
+        let refs = mvref::find(&self.grid, &self.position(block), block.log2_size);
+        self.refs = Some((key, refs));
+        refs
     }
 
-    #[test]
-    fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
-        let mut baseline = Encoder::<Vp9Backend>::new(config()).unwrap();
-        let mut default_packets = Vec::new();
-        for enabled in [false, true] {
-            let mut config = config();
-            config.width = 64;
-            config.height = 64;
-            config.params.set("scene.detect", f32::from(enabled));
-            config.params.set("rate.cadence_fixed_qp", 0.0);
-            assert!(Vp9Backend::new(&config).is_ok());
-            if !enabled {
-                let mut plain = config.clone();
-                plain.params = ParamOverrides::default();
-                baseline = Encoder::<Vp9Backend>::new(plain).unwrap();
-            }
-            let mut encoder = Encoder::<Vp9Backend>::new(config).unwrap();
-            let mut decoder = crate::stream::Decoder::new();
-            for frame in 0..12 {
-                for plane in PlaneIndex::ALL {
-                    let mut view = encoder.source_mut().plane_mut(plane).view_mut();
-                    for y in 0..view.height() {
-                        view.row_mut(y).fill(if frame < 8 { 40 } else { 210 });
-                    }
-                }
-                let source = encoder.source_mut().clone();
-                if frame == 11 {
-                    encoder.request_keyframe();
-                    baseline.request_keyframe();
-                }
-                let encoded = encoder.encode_written();
-                assert_eq!(
-                    encoded.metadata.frame_type == FrameType::Key,
-                    frame == 0 || frame == 11 || (enabled && frame == 8)
-                );
-                assert_eq!(
-                    bytes(&decoder.decode(&encoded.data).unwrap()),
-                    bytes(&source)
-                );
-                if !enabled {
-                    assert_eq!(encoded.data, baseline.encode(&source).data);
-                    default_packets.push(encoded.data);
-                } else if frame < 8 {
-                    assert_eq!(encoded.data, default_packets[frame]);
-                }
-            }
+    fn partition_probs(&self, row: usize, col: usize, log2: u8) -> &'static [u8; 3] {
+        let ctx = self.contexts.partition(row, col, log2);
+        if self.header.key {
+            &tables::KF_PARTITION[ctx]
+        } else {
+            &tables::PARTITION[ctx]
         }
-        let mut invalid = config();
-        invalid.params.set("scene.detect", 2.0);
-        assert!(Vp9Backend::new(&invalid).is_err());
     }
 
-    #[test]
-    fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
-        let mut config = config();
-        config.width = 64;
-        config.height = 64;
-        config.params.set("scene.detect", 1.0);
-        config.params.set("scene.min_key_interval", 300.0);
-        let mut encoder = Encoder::<Vp9Backend>::new(config).unwrap();
-        let mut decoder = crate::stream::Decoder::new();
-        let mut rc = RateControlConfig::new(1_000);
-        rc.frame_drop = true;
-        rc.buffer_ms = 1000;
-        rc.min_quantizer = Some(1);
-        rc.max_quantizer = Some(2);
-        encoder.set_rate_control(rc).unwrap();
-        let mut dropped = 0;
-        let mut previous = Vec::new();
-        for frame in 0..10 {
-            for plane in PlaneIndex::ALL {
-                let mut view = encoder.source_mut().plane_mut(plane).view_mut();
-                for y in 0..view.height() {
-                    for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
-                        *pixel = (x * 17 + y * 31 + (x * y + 1) * (frame + 1) * 53) as u8;
-                    }
-                }
-            }
-            if frame == 6 {
-                encoder.request_keyframe();
-            }
-            let encoded = encoder.encode_written();
-            if frame == 6 {
-                assert!(!encoded.metadata.dropped);
-                assert_eq!(encoded.metadata.frame_type, FrameType::Key);
-            }
-            if encoded.metadata.dropped {
-                dropped += 1;
-                assert_eq!(encoded.data, [] as [u8; 0]);
-                assert_eq!(bytes(encoder.reconstruction()), previous);
+    /// Transform, quantize and reconstruct every transform block of the
+    /// block (intra blocks predict each transform block first). Levels
+    /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
+    fn code_residuals(
+        &mut self,
+        block: &Block,
+        tx: TxSize,
+        intra: Option<IntraMode>,
+        source: &Picture,
+        recon: &mut Picture,
+    ) {
+        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        let (top, left) = (row > 0, col > 0);
+        let rounding = if intra.is_some() {
+            Rounding::Intra
+        } else {
+            Rounding::Inter
+        };
+        self.scratch.coded.clear();
+        let mut offset = 0;
+        for plane in PlaneIndex::ALL {
+            let plane_tx = if plane == PlaneIndex::Y || self.lossless {
+                tx
             } else {
-                let decoded = &decoder.decode(&encoded.data).unwrap();
-                assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
-                previous = bytes(decoded);
+                uv_tx_size(block.log2_size, tx)
+            };
+            for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
+                if let Some(mode) = intra {
+                    recon::predict_intra(recon, &tx_block, mode, top, left);
+                }
+                let ty = recon::tx_type(plane, intra, plane_tx, self.lossless);
+                let area = plane_tx.area();
+                let side = plane_tx.side();
+                let mut residual = [0i16; MAX_TX_AREA];
+                let src = source.plane(plane).view();
+                let rec = recon.plane(plane).view();
+                for dy in 0..side {
+                    let s = &src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
+                    let p = &rec.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
+                    for (dx, (&s, &p)) in s.iter().zip(p).enumerate() {
+                        residual[dy * side + dx] = i16::from(s) - i16::from(p);
+                    }
+                }
+                let mut coefficients = [0i32; MAX_TX_AREA];
+                transform::forward(plane_tx, ty, self.lossless, &residual, &mut coefficients);
+                let levels = &mut self.scratch.levels[offset..offset + area];
+                let nonzero = transform::quantize(
+                    plane_tx,
+                    self.lossless,
+                    &coefficients,
+                    self.steps,
+                    rounding,
+                    levels,
+                );
+                if nonzero {
+                    recon::add_residual(recon, &tx_block, ty, self.lossless, levels, self.steps);
+                }
+                self.scratch.coded.push(CodedTx {
+                    block: tx_block,
+                    ty,
+                    eob_nonzero: nonzero,
+                    levels_offset: offset,
+                });
+                offset += area;
             }
         }
-        assert!(
-            dropped > 0,
-            "fixture must drop frames before forced refresh"
-        );
     }
 
-    #[test]
-    fn rejects_unimplemented_features() {
-        let mut config = config();
-        config.temporal_layers = 2;
-        assert!(Encoder::<Vp9Backend>::new(config.clone()).is_err());
-        config.temporal_layers = 1;
-        config.params.set("vp9.unknown_tool", 1.0);
-        assert!(Encoder::<Vp9Backend>::new(config).is_err());
+    /// Write the coefficient tokens of every transform block, updating the
+    /// above/left nonzero contexts.
+    fn write_tokens(&mut self, inter: bool) {
+        for coded in &self.scratch.coded {
+            let b = coded.block;
+            let (ux, uy) = (b.x >> 2, b.y >> 2);
+            let ctx = self.contexts.coefficient(b.plane, ux, uy, b.tx);
+            let model = Model {
+                tx: b.tx,
+                ty: coded.ty,
+                plane: if b.plane == PlaneIndex::Y {
+                    PlaneType::Y
+                } else {
+                    PlaneType::Uv
+                },
+                inter,
+            };
+            let levels =
+                &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
+            let eob = coeff::write(&mut self.writer, levels, model, ctx);
+            self.contexts
+                .set_coefficient(b.plane, ux, uy, b.tx, eob > 0);
+        }
+    }
+}
+
+/// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
+fn filter_level(qindex: u8, key: bool) -> u8 {
+    let q = AC_QUANT[usize::from(qindex)];
+    let guess = (q * FILTER_FROM_Q_SLOPE + FILTER_FROM_Q_OFFSET + (1 << (FILTER_FROM_Q_SHIFT - 1)))
+        >> FILTER_FROM_Q_SHIFT;
+    let guess = if key {
+        guess - KEY_FILTER_REDUCTION
+    } else {
+        guess
+    };
+    guess.clamp(0, i32::from(loopfilter::MAX_LEVEL)) as u8
+}
+
+/// The qindex whose AC step is closest to, without going below, `scale`
+/// times that of `qindex` (libvpx `vp9_compute_qdelta`), at least 1 so the
+/// frame stays lossy.
+fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
+    let target = f64::from(AC_QUANT[qindex as usize]) * scale;
+    let found = AC_QUANT
+        .iter()
+        .position(|&q| f64::from(q) >= target)
+        .unwrap_or(AC_QUANT.len() - 1);
+    (found as u32).max(1)
+}
+
+/// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
+/// vector difference for NEWMV).
+fn cheapest_inter_mode(refs: &MvRefs, mv: Mv) -> (InterMode, f32) {
+    let probs = &tables::INTER_MODE[refs.mode_context];
+    let mode_cost = |mode: InterMode| tree::cost(tree::INTER_MODE, probs, mode as usize);
+    let mut best = (
+        InterMode::New,
+        mode_cost(InterMode::New)
+            + motion::cost(mv.row - refs.nearest.row, mv.col - refs.nearest.col),
+    );
+    for (mode, vector) in [
+        (InterMode::Zero, Mv::ZERO),
+        (InterMode::Nearest, refs.nearest),
+        (InterMode::Near, refs.near),
+    ] {
+        let cost = mode_cost(mode);
+        if vector == mv && cost < best.1 {
+            best = (mode, cost);
+        }
+    }
+    best
+}
+
+fn to_vp9_mv(mv: EngineMv) -> Mv {
+    Mv {
+        row: i32::from(mv.y) * MV_PER_ENGINE_MV,
+        col: i32::from(mv.x) * MV_PER_ENGINE_MV,
+    }
+}
+
+/// Reference vectors are even eighths (no high precision), so exact.
+fn to_engine_mv(mv: Mv) -> EngineMv {
+    EngineMv {
+        x: (mv.col / MV_PER_ENGINE_MV) as i16,
+        y: (mv.row / MV_PER_ENGINE_MV) as i16,
     }
 }

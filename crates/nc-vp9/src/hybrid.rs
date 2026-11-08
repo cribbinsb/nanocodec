@@ -3,12 +3,39 @@
 //! Integer sine stages and pass order follow libvpx v1.16.0
 //! `vp9/encoder/vp9_dct.c`, `vp9/common/vp9_idct.c` and
 //! `vpx_dsp/inv_txfm.c` (`WebM` Project, BSD-3-Clause; see `THIRD_PARTY.md`).
-//! Chroma and inter residuals still use `DCT_DCT`; lossless uses the WHT path.
+//! `DCT_DCT` is the 4x4 DCT; lossless uses the WHT path.
 
-use nc_common::decode::{DecodeError, Result};
+const COS8: i32 = 15137;
+const COS16: i32 = 11585;
+const COS24: i32 = 6270;
+const DCT_FRACTION_BITS: u32 = 14;
 
-use crate::dct::{forward_1d, inverse_1d};
-use crate::tables::{AC_QUANT, DC_QUANT};
+fn round_dct(value: i32) -> i32 {
+    (value + (1 << (DCT_FRACTION_BITS - 1))) >> DCT_FRACTION_BITS
+}
+
+fn forward_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
+    let (sum0, sum1, diff0, diff1) = (a + d, b + c, b - c, a - d);
+    [
+        round_dct((sum0 + sum1) * COS16),
+        round_dct(diff0 * COS24 + diff1 * COS8),
+        round_dct((sum0 - sum1) * COS16),
+        round_dct(-diff0 * COS8 + diff1 * COS24),
+    ]
+}
+
+fn inverse_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
+    let even0 = wrap(round_dct((a + c) * COS16));
+    let even1 = wrap(round_dct((a - c) * COS16));
+    let odd0 = wrap(round_dct(b * COS24 - d * COS8));
+    let odd1 = wrap(round_dct(b * COS8 + d * COS24));
+    [
+        wrap(even0 + odd1),
+        wrap(even1 + odd0),
+        wrap(even1 - odd0),
+        wrap(even0 - odd1),
+    ]
+}
 
 const SIN1: i64 = 5283;
 const SIN2: i64 = 9929;
@@ -73,7 +100,8 @@ impl Transform {
     }
 }
 
-fn forward(input: &[i32; 16], transform: Transform) -> [i32; 16] {
+/// Forward 4x4 transform of a raster residual (libvpx `vp9_fht4x4_c`).
+pub(crate) fn forward(input: &[i32; 16], transform: Transform) -> [i32; 16] {
     let mut columns = [0; 16];
     for x in 0..4 {
         let mut column = std::array::from_fn(|y| input[y * 4 + x] * 16);
@@ -104,7 +132,9 @@ fn forward(input: &[i32; 16], transform: Transform) -> [i32; 16] {
     output
 }
 
-fn inverse(input: &[i32; 16], transform: Transform) -> [i32; 16] {
+/// Normative inverse 4x4 transform of dequantized coefficients
+/// (libvpx `vp9_iht4x4_16_add_c`), before adding the prediction.
+pub(crate) fn inverse(input: &[i32; 16], transform: Transform) -> [i32; 16] {
     let mut rows = [0; 16];
     for y in 0..4 {
         let row = std::array::from_fn(|x| input[y * 4 + x]);
@@ -128,44 +158,6 @@ fn inverse(input: &[i32; 16], transform: Transform) -> [i32; 16] {
         }
     }
     output
-}
-
-/// Quantize an 8-bit residual with the selected hybrid transform and native qindex.
-pub(crate) fn quantize(input: &[i32; 16], qindex: u8, transform: Transform) -> [i32; 16] {
-    let transformed = forward(input, transform);
-    std::array::from_fn(|i| {
-        let step = if i == 0 {
-            DC_QUANT[usize::from(qindex)]
-        } else {
-            AC_QUANT[usize::from(qindex)]
-        };
-        let value = transformed[i];
-        value.signum() * ((value.abs() + step / 2) / step)
-    })
-}
-
-/// Dequantize and reconstruct a 4×4 residual; add to prediction and clip afterwards.
-pub(crate) fn reconstruct(
-    coefficients: &[i32; 16],
-    qindex: u8,
-    transform: Transform,
-) -> Result<[i32; 16]> {
-    let mut dequantized = [0; 16];
-    for (index, &coefficient) in coefficients.iter().enumerate() {
-        let step = if index == 0 {
-            DC_QUANT[usize::from(qindex)]
-        } else {
-            AC_QUANT[usize::from(qindex)]
-        };
-        let value = coefficient
-            .checked_mul(step)
-            .filter(|&v| i16::try_from(v).is_ok())
-            .ok_or(DecodeError::Unsupported(
-                "VP9 hybrid coefficient exceeds 16-bit subset",
-            ))?;
-        dequantized[index] = value;
-    }
-    Ok(inverse(&dequantized, transform))
 }
 
 #[cfg(test)]
@@ -214,35 +206,6 @@ mod tests {
         {
             assert_eq!(forward(&input, transform), forward_expected[index]);
             assert_eq!(inverse(&coefficients, transform), inverse_expected[index]);
-        }
-    }
-
-    #[test]
-    fn dct_path_matches_existing_kernel() {
-        for seed in 0..32 {
-            let input = std::array::from_fn(|i| ((i * 17 + seed * 31) % 511) as i32 - 255);
-            for qindex in [1, 33, 100, 255] {
-                let coefficients = quantize(&input, qindex, Transform::DctDct);
-                assert_eq!(coefficients, crate::dct::quantize(&input, qindex));
-                assert_eq!(
-                    reconstruct(&coefficients, qindex, Transform::DctDct).unwrap(),
-                    crate::dct::reconstruct(&coefficients, qindex).unwrap()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn oversized_coefficients_are_rejected_without_overflow() {
-        for transform in [
-            Transform::DctDct,
-            Transform::AdstDct,
-            Transform::DctAdst,
-            Transform::AdstAdst,
-        ] {
-            assert_eq!(reconstruct(&[0; 16], 255, transform).unwrap(), [0; 16]);
-            assert!(reconstruct(&[i32::MAX; 16], 255, transform).is_err());
-            assert!(reconstruct(&[i32::MIN; 16], 255, transform).is_err());
         }
     }
 }

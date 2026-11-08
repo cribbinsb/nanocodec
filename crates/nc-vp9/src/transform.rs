@@ -1,0 +1,275 @@
+//! VP9 transform sizes and types, forward transforms, quantization,
+//! dequantization and the normative inverse (VP9 §8.7; libvpx
+//! `vp9_idct.c`, `vp9_detokenize.c`; BSD-3-Clause, see `THIRD_PARTY.md`).
+//!
+//! Coefficients are at VP9's scale: 8x the orthonormal DCT up to 16x16 and
+//! 4x for 32x32, whose dequantizer halves (`dq_shift`). Lossless frames use
+//! the reversible 4x4 Walsh-Hadamard transform, whose forward output is
+//! already in quantized units.
+
+use crate::hybrid;
+use crate::tables::{AC_QUANT, DC_QUANT};
+
+pub(crate) use hybrid::Transform as TxType;
+
+/// Square transform sizes (`TX_SIZE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TxSize {
+    Tx4 = 0,
+    Tx8 = 1,
+    Tx16 = 2,
+    Tx32 = 3,
+}
+
+impl TxSize {
+    /// log2 of the side in samples.
+    pub(crate) const fn log2(self) -> u8 {
+        self as u8 + 2
+    }
+
+    /// Side in samples.
+    pub(crate) const fn side(self) -> usize {
+        4 << self as usize
+    }
+
+    /// Samples (and coefficients) in one transform block.
+    pub(crate) const fn area(self) -> usize {
+        self.side() * self.side()
+    }
+
+    /// Side in 4x4 units (entropy-context entries it covers).
+    pub(crate) const fn units(self) -> usize {
+        1 << self as usize
+    }
+
+    pub(crate) fn from_log2(log2: u8) -> Self {
+        [Self::Tx4, Self::Tx8, Self::Tx16, Self::Tx32][usize::from(log2 - 2)]
+    }
+
+    /// The dequantizer's right shift (`dq_shift`): 32x32 halves.
+    const fn dequant_shift(self) -> u32 {
+        (self as u32 == Self::Tx32 as u32) as u32
+    }
+}
+
+/// Dequantized coefficients are stored in 16 bits by the reference
+/// decoder; levels are capped so that `level * step >> shift` fits.
+const MAX_DEQUANTIZED: i32 = i16::MAX as i32;
+
+/// Quantizer steps of one plane type at one qindex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Steps {
+    pub dc: i32,
+    pub ac: i32,
+}
+
+impl Steps {
+    /// Steps at `qindex` with the frame's DC/AC deltas (VP9 §8.6.1:
+    /// `dc_q(qindex + delta)`, clamped to the table).
+    pub(crate) fn new(qindex: u8, dc_delta: i8, ac_delta: i8) -> Self {
+        let at = |delta: i8| (i32::from(qindex) + i32::from(delta)).clamp(0, 255) as usize;
+        Self {
+            dc: DC_QUANT[at(dc_delta)],
+            ac: AC_QUANT[at(ac_delta)],
+        }
+    }
+
+    fn step(self, index: usize) -> i32 {
+        if index == 0 { self.dc } else { self.ac }
+    }
+}
+
+/// Rounding offset of the deadzone quantizer, as a fraction of the step.
+/// Nearest-integer rounding (1/2) keeps many expensive +-1 levels; these
+/// are the classic HM intra/inter offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rounding {
+    /// Intra blocks: offset 1/3 of the step.
+    Intra,
+    /// Inter residuals: offset 1/6 of the step.
+    Inter,
+}
+
+impl Rounding {
+    const fn divisor(self) -> i32 {
+        match self {
+            Self::Intra => 3,
+            Self::Inter => 6,
+        }
+    }
+}
+
+/// Forward transform of a raster residual (`tx.area()` samples).
+pub(crate) fn forward(tx: TxSize, ty: TxType, lossless: bool, residual: &[i16], out: &mut [i32]) {
+    let area = tx.area();
+    if lossless || tx == TxSize::Tx4 {
+        let input: [i32; 16] = std::array::from_fn(|i| i32::from(residual[i]));
+        let coefficients = if lossless {
+            nc_dsp::reversible_wht4::forward(&input)
+        } else {
+            hybrid::forward(&input, ty)
+        };
+        out[..16].copy_from_slice(&coefficients);
+        return;
+    }
+    // Larger ADST transforms come with the directional intra modes.
+    debug_assert_eq!(ty, TxType::DctDct, "only 4x4 ADST is implemented");
+    nc_dsp::vp9_forward_dct(tx.log2(), &residual[..area], &mut out[..area]);
+}
+
+/// Quantize raster coefficients into `levels`; returns whether any is
+/// nonzero. Lossless coefficients are copied (already quantized).
+pub(crate) fn quantize(
+    tx: TxSize,
+    lossless: bool,
+    coefficients: &[i32],
+    steps: Steps,
+    rounding: Rounding,
+    levels: &mut [i32],
+) -> bool {
+    let area = tx.area();
+    if lossless {
+        levels[..area].copy_from_slice(&coefficients[..area]);
+        return levels[..area].iter().any(|&l| l != 0);
+    }
+    let shift = tx.dequant_shift();
+    let mut nonzero = false;
+    for (index, (&c, level)) in coefficients[..area]
+        .iter()
+        .zip(&mut levels[..area])
+        .enumerate()
+    {
+        let step = steps.step(index);
+        // 32x32 coefficients are at half scale: quantize 2c with the step.
+        let magnitude = c.unsigned_abs() as i32 * (1 << shift);
+        let quantized = (magnitude + step / rounding.divisor()) / step;
+        let capped = quantized.min(((MAX_DEQUANTIZED + 1) << shift) / step - 1);
+        *level = if c < 0 { -capped } else { capped };
+        nonzero |= capped != 0;
+    }
+    nonzero
+}
+
+/// Dequantize one coefficient level as the reference decoder does
+/// (`(|level| * step) >> dq_shift`, sign applied after).
+pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i32, steps: Steps) -> i32 {
+    let magnitude = (level.unsigned_abs() as i32 * steps.step(index)) >> tx.dequant_shift();
+    if level < 0 { -magnitude } else { magnitude }
+}
+
+/// Normative inverse transform of dequantized raster coefficients into a
+/// residual, before adding the prediction and clipping.
+pub(crate) fn inverse(
+    tx: TxSize,
+    ty: TxType,
+    lossless: bool,
+    dequantized: &[i32],
+    residual: &mut [i32],
+) {
+    let area = tx.area();
+    if lossless {
+        // The reference dequantizer multiplies by 4 and its WHT shifts it
+        // back out (`UNIT_QUANT_SHIFT`).
+        let levels: [i32; 16] = std::array::from_fn(|i| dequantized[i] >> 2);
+        residual[..16].copy_from_slice(&nc_dsp::reversible_wht4::inverse(&levels));
+        return;
+    }
+    if tx == TxSize::Tx4 {
+        let input: [i32; 16] = std::array::from_fn(|i| dequantized[i]);
+        residual[..16].copy_from_slice(&hybrid::inverse(&input, ty));
+        return;
+    }
+    debug_assert_eq!(ty, TxType::DctDct, "only 4x4 ADST is implemented");
+    nc_dsp::vp9_inverse_dct(tx.log2(), &dequantized[..area], &mut residual[..area]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dc_only_blocks_round_trip_close_to_the_residual() {
+        for tx in [TxSize::Tx4, TxSize::Tx8, TxSize::Tx16, TxSize::Tx32] {
+            let area = tx.area();
+            let residual = vec![37i16; area];
+            let mut coefficients = vec![0; area];
+            forward(tx, TxType::DctDct, false, &residual, &mut coefficients);
+            let steps = Steps::new(1, 0, 0);
+            let mut levels = vec![0; area];
+            assert!(quantize(
+                tx,
+                false,
+                &coefficients,
+                steps,
+                Rounding::Intra,
+                &mut levels
+            ));
+            let dequantized: Vec<i32> = levels
+                .iter()
+                .enumerate()
+                .map(|(i, &l)| dequantize_level(tx, i, l, steps))
+                .collect();
+            let mut output = vec![0; area];
+            inverse(tx, TxType::DctDct, false, &dequantized, &mut output);
+            assert!(
+                output.iter().all(|&r| (r - 37).abs() <= 1),
+                "{tx:?}: {output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn levels_never_overflow_the_sixteen_bit_dequantizer() {
+        for tx in [TxSize::Tx8, TxSize::Tx32] {
+            let area = tx.area();
+            let mut coefficients = vec![0; area];
+            forward(
+                tx,
+                TxType::DctDct,
+                false,
+                &vec![255; area],
+                &mut coefficients,
+            );
+            let steps = Steps::new(1, 0, 0);
+            let mut levels = vec![0; area];
+            quantize(
+                tx,
+                false,
+                &coefficients,
+                steps,
+                Rounding::Intra,
+                &mut levels,
+            );
+            assert!(dequantize_level(tx, 0, levels[0], steps) <= MAX_DEQUANTIZED);
+        }
+    }
+
+    #[test]
+    fn lossless_is_exact() {
+        let residual: Vec<i16> = (0..16).map(|i| (i * 37 % 511 - 255) as i16).collect();
+        let mut coefficients = [0; 16];
+        forward(
+            TxSize::Tx4,
+            TxType::DctDct,
+            true,
+            &residual,
+            &mut coefficients,
+        );
+        let mut levels = [0; 16];
+        quantize(
+            TxSize::Tx4,
+            true,
+            &coefficients,
+            Steps::new(0, 0, 0),
+            Rounding::Intra,
+            &mut levels,
+        );
+        let dequantized: Vec<i32> = levels.iter().map(|&l| l * 4).collect();
+        let mut output = [0; 16];
+        inverse(TxSize::Tx4, TxType::DctDct, true, &dequantized, &mut output);
+        assert_eq!(
+            output.to_vec(),
+            residual.iter().map(|&r| i32::from(r)).collect::<Vec<_>>()
+        );
+    }
+}

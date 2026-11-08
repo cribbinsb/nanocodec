@@ -15,8 +15,8 @@ use wasm_bindgen::prelude::*;
 
 /// Leaf block size of the browser encoders: 16x16.
 const BLOCK_LOG2: u8 = 4;
-/// The VP9 and AV2 backends accept only 8x8 leaves (`docs/handoff/vp9-av2.md`).
-const VP9_AV2_BLOCK_LOG2: u8 = 3;
+/// The AV2 backend accepts only 8x8 leaves (`docs/handoff/vp9-av2.md`).
+const AV2_BLOCK_LOG2: u8 = 3;
 
 #[derive(Debug)]
 enum EncoderKind {
@@ -154,8 +154,8 @@ impl BrowserEncoder {
             frame_rate: FrameRate { num: fps, den: 1 },
             quantizer: qp,
             intra_period: key_interval,
-            block_log2: if matches!(codec, Codec::Vp9 | Codec::Av2) {
-                VP9_AV2_BLOCK_LOG2
+            block_log2: if codec == Codec::Av2 {
+                AV2_BLOCK_LOG2
             } else {
                 BLOCK_LOG2
             },

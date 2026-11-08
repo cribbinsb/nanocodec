@@ -1,0 +1,176 @@
+//! Block reconstruction shared by the encoder backend and the decoder:
+//! transform-block traversal, prediction into the reconstruction, and
+//! residual addition (VP9 §8.6.2, libvpx `vp9_decodeframe.c`
+//! `predict_and_reconstruct_intra_block` / `reconstruct_inter_block`).
+//!
+//! Both sides call these with identical arguments, so the encoder's
+//! reconstruction is the decoder's by construction.
+
+use nc_common::{Picture, PlaneIndex};
+
+use crate::inter_pred::{self, BlockPosition};
+use crate::intra_pred::{self, Edges};
+use crate::transform::{self, Steps, TxSize, TxType};
+use crate::types::{IntraMode, MI_SIZE, Mv};
+
+/// Largest prediction block: one 64x64 luma plane.
+const MAX_BLOCK_AREA: usize = 64 * 64;
+
+/// One transform block of a plane.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TxBlock {
+    pub plane: PlaneIndex,
+    /// Top-left in plane samples.
+    pub x: usize,
+    pub y: usize,
+    pub tx: TxSize,
+    /// Row/column offsets inside the coded block, in plane samples (the
+    /// intra edge availability uses them).
+    pub offset_x: usize,
+    pub offset_y: usize,
+}
+
+/// Transform blocks of `plane` in a square block at luma `(x, y)` of side
+/// `size`, raster order.
+pub(crate) fn tx_blocks(
+    plane: PlaneIndex,
+    x: usize,
+    y: usize,
+    size: usize,
+    tx: TxSize,
+) -> impl Iterator<Item = TxBlock> {
+    let ss = usize::from(plane != PlaneIndex::Y);
+    let (px, py, side) = (x >> ss, y >> ss, size >> ss);
+    let step = tx.side();
+    (0..side).step_by(step).flat_map(move |dy| {
+        (0..side).step_by(step).map(move |dx| TxBlock {
+            plane,
+            x: px + dx,
+            y: py + dy,
+            tx,
+            offset_x: dx,
+            offset_y: dy,
+        })
+    })
+}
+
+/// Intra prediction of one transform block into `recon`. `top`/`left`
+/// say whether the coded block has a neighbour above/left in the frame;
+/// inner transform blocks always do.
+pub(crate) fn predict_intra(
+    recon: &mut Picture,
+    block: &TxBlock,
+    mode: IntraMode,
+    top: bool,
+    left: bool,
+) {
+    let side = block.tx.side();
+    let mut prediction = [0u8; 32 * 32];
+    let edges = Edges {
+        top: top || block.offset_y > 0,
+        left: left || block.offset_x > 0,
+    };
+    intra_pred::predict(
+        &recon.plane(block.plane).view(),
+        block.x,
+        block.y,
+        side,
+        mode,
+        edges,
+        &mut prediction,
+    );
+    write_block(
+        recon,
+        block.plane,
+        block.x,
+        block.y,
+        side,
+        &prediction[..side * side],
+    );
+}
+
+/// Inter prediction of every plane of a block into `recon`.
+pub(crate) fn predict_inter(
+    recon: &mut Picture,
+    reference: &Picture,
+    position: &BlockPosition,
+    mv: Mv,
+) {
+    let mut prediction = [0u8; MAX_BLOCK_AREA];
+    for plane in PlaneIndex::ALL {
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let side = (position.size * MI_SIZE) >> ss;
+        inter_pred::predict(
+            reference,
+            plane,
+            position,
+            mv,
+            &mut prediction[..side * side],
+        );
+        let x = (position.col * MI_SIZE) >> ss;
+        let y = (position.row * MI_SIZE) >> ss;
+        write_block(recon, plane, x, y, side, &prediction[..side * side]);
+    }
+}
+
+fn write_block(
+    recon: &mut Picture,
+    plane: PlaneIndex,
+    x: usize,
+    y: usize,
+    side: usize,
+    samples: &[u8],
+) {
+    let mut view = recon.plane_mut(plane).view_mut();
+    for (dy, row) in samples.chunks_exact(side).enumerate() {
+        view.row_mut(y + dy)[x..x + side].copy_from_slice(row);
+    }
+}
+
+/// Dequantize `levels` (raster) and add the inverse transform to the
+/// prediction already in `recon`.
+pub(crate) fn add_residual(
+    recon: &mut Picture,
+    block: &TxBlock,
+    ty: TxType,
+    lossless: bool,
+    levels: &[i32],
+    steps: Steps,
+) {
+    let tx = block.tx;
+    let area = tx.area();
+    let mut dequantized = [0i32; 32 * 32];
+    for (index, (&level, value)) in levels[..area].iter().zip(&mut dequantized).enumerate() {
+        *value = transform::dequantize_level(tx, index, level, steps);
+    }
+    let mut residual = [0i32; 32 * 32];
+    transform::inverse(tx, ty, lossless, &dequantized, &mut residual);
+    let side = tx.side();
+    let mut view = recon.plane_mut(block.plane).view_mut();
+    for (dy, row) in residual[..area].chunks_exact(side).enumerate() {
+        let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
+        for (sample, &r) in samples.iter_mut().zip(row) {
+            *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// `get_tx_type` / `intra_mode_to_tx_type_lookup`: luma of intra blocks
+/// follows the mode (32x32 has only the DCT);
+/// chroma, inter blocks, 32x32 and lossless use the DCT (WHT).
+pub(crate) fn tx_type(
+    plane: PlaneIndex,
+    intra_mode: Option<IntraMode>,
+    tx: TxSize,
+    lossless: bool,
+) -> TxType {
+    match intra_mode {
+        Some(mode) if plane == PlaneIndex::Y && tx != TxSize::Tx32 && !lossless => match mode {
+            IntraMode::V | IntraMode::D117 | IntraMode::D63 => TxType::AdstDct,
+            IntraMode::H | IntraMode::D153 | IntraMode::D207 => TxType::DctAdst,
+            IntraMode::Tm | IntraMode::D135 => TxType::AdstAdst,
+            IntraMode::Dc | IntraMode::D45 => TxType::DctDct,
+        },
+        _ => TxType::DctDct,
+    }
+}

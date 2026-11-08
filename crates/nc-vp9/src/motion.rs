@@ -1,4 +1,5 @@
-//! VP9 NEWMV differences and scalar bilinear motion compensation (§6.4/§8.5).
+//! VP9 NEWMV differences, their bit costs and scalar bilinear motion
+//! compensation (§6.4/§8.5).
 //!
 //! Default probability tables and syntax are reimplemented from libvpx v1.16.0
 //! `vp9_entropymv.c`, `vp9_encodemv.c`, `vp9_decodemv.c`, and `vp9_filter.c`
@@ -11,7 +12,8 @@ use nc_common::decode::{DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
 
-const MAX_DIFFERENCE: i32 = 16_382;
+/// Largest NEWMV difference component the coded classes reach.
+pub(crate) const MAX_DIFFERENCE: i32 = 16_382;
 const JOINT_PROBS: [u8; 3] = [32, 64, 96];
 const CLASS_TREE: [i8; 20] = [
     0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
@@ -38,9 +40,9 @@ const INTEGER_PROBS: [u8; 10] = [136, 140, 148, 160, 176, 192, 224, 234, 234, 24
 const CLASS0_FRACTION_PROBS: [[u8; 3]; 2] = [[128, 128, 64], [96, 112, 64]];
 const FRACTION_PROBS: [u8; 3] = [64, 96, 64];
 
-fn write_chain(writer: &mut BoolWriter, value: usize, probs: [u8; 3]) {
+fn write_chain(emit: &mut impl FnMut(bool, u8), value: usize, probs: [u8; 3]) {
     for (index, &probability) in probs.iter().enumerate() {
-        writer.write(value != index, probability);
+        emit(value != index, probability);
         if value == index {
             break;
         }
@@ -56,8 +58,8 @@ fn read_chain(reader: &mut BoolReader<'_>, probs: [u8; 3]) -> Result<usize> {
     Ok(3)
 }
 
-fn write_component(writer: &mut BoolWriter, value: i32, axis: usize) {
-    writer.write(value < 0, 128);
+fn write_component(emit: &mut impl FnMut(bool, u8), value: i32, axis: usize) {
+    emit(value < 0, 128);
     let z = value.unsigned_abs() - 1;
     let class = if z < 16 { 0 } else { (z >> 3).ilog2() as usize };
     let base = if class == 0 { 0 } else { 8 << class };
@@ -66,7 +68,7 @@ fn write_component(writer: &mut BoolWriter, value: i32, axis: usize) {
     let mut node = 0;
     for shift in (0..length).rev() {
         let bit = (code >> shift) & 1 != 0;
-        writer.write(bit, CLASS_PROBS[axis][node / 2]);
+        emit(bit, CLASS_PROBS[axis][node / 2]);
         let next = CLASS_TREE[node + usize::from(bit)];
         if next > 0 {
             node = next as usize;
@@ -74,10 +76,10 @@ fn write_component(writer: &mut BoolWriter, value: i32, axis: usize) {
     }
     let integer = (offset >> 3) as usize;
     if class == 0 {
-        writer.write(integer != 0, CLASS0_PROBS[axis]);
+        emit(integer != 0, CLASS0_PROBS[axis]);
     } else {
         for (bit, &probability) in INTEGER_PROBS[..class].iter().enumerate() {
-            writer.write(integer & (1 << bit) != 0, probability);
+            emit(integer & (1 << bit) != 0, probability);
         }
     }
     let probs = if class == 0 {
@@ -85,7 +87,7 @@ fn write_component(writer: &mut BoolWriter, value: i32, axis: usize) {
     } else {
         FRACTION_PROBS
     };
-    write_chain(writer, ((offset >> 1) & 3) as usize, probs);
+    write_chain(emit, ((offset >> 1) & 3) as usize, probs);
     // With allow_high_precision_mv=0, the low bit of magnitude-1 is inferred 1.
 }
 
@@ -130,7 +132,7 @@ fn read_component(reader: &mut BoolReader<'_>, axis: usize) -> Result<i32> {
 /// components are validated before anything is written.
 /// # Errors
 /// Rejects odd components and differences outside the VP9 coded range.
-pub fn encode(writer: &mut BoolWriter, row: i32, col: i32) -> Result<()> {
+pub(crate) fn encode(writer: &mut BoolWriter, row: i32, col: i32) -> Result<()> {
     if [row, col]
         .iter()
         .any(|v| v & 1 != 0 || !(-MAX_DIFFERENCE..=MAX_DIFFERENCE).contains(v))
@@ -139,21 +141,36 @@ pub fn encode(writer: &mut BoolWriter, row: i32, col: i32) -> Result<()> {
             "VP9 motion difference requires bounded quarter-sample units",
         ));
     }
+    emit(&mut |bit, prob| writer.write(bit, prob), row, col);
+    Ok(())
+}
+
+fn emit(emit: &mut impl FnMut(bool, u8), row: i32, col: i32) {
     let joint = usize::from(col != 0) + 2 * usize::from(row != 0);
-    write_chain(writer, joint, JOINT_PROBS);
+    write_chain(emit, joint, JOINT_PROBS);
     if row != 0 {
-        write_component(writer, row, 0);
+        write_component(emit, row, 0);
     }
     if col != 0 {
-        write_component(writer, col, 1);
+        write_component(emit, col, 1);
     }
-    Ok(())
+}
+
+/// Estimated bits of a NEWMV difference (even components, coded range).
+pub(crate) fn cost(row: i32, col: i32) -> f32 {
+    let mut bits = 0.0;
+    emit(
+        &mut |bit, prob| bits += crate::tree::bit_cost(bit, prob),
+        row,
+        col,
+    );
+    bits
 }
 
 /// Decode a NEWMV difference in eighth-luma-sample units with default contexts.
 /// # Errors
 /// Rejects truncation and out-of-range differences. Discard the reader on error.
-pub fn decode(reader: &mut BoolReader<'_>) -> Result<(i32, i32)> {
+pub(crate) fn decode(reader: &mut BoolReader<'_>) -> Result<(i32, i32)> {
     let joint = read_chain(reader, JOINT_PROBS)?;
     let row = if joint & 2 != 0 {
         read_component(reader, 0)?
@@ -168,49 +185,33 @@ pub fn decode(reader: &mut BoolReader<'_>) -> Result<(i32, i32)> {
     Ok((row, col))
 }
 
-/// Predict a tightly packed block using VP9's BILINEAR interpolation filter.
-///
-/// `(x, y)` are plane-sample coordinates; motion is in eighth-luma-sample units.
-/// `subsampling` is 0 for Y and 1 for U/V in 4:2:0. Each separable pass rounds
-/// independently, including at extended picture edges. The caller must signal
-/// BILINEAR in the frame header, use an unscaled reference, and apply the codec's
-/// block motion-vector clamp before calling this primitive.
-/// # Errors
-/// Rejects unsupported subsampling, empty/oversized blocks and short outputs.
-pub fn predict_bilinear(
+/// Predict a tightly packed `width`x`height` block with VP9's `BILINEAR`
+/// filter at plane position `(x, y)` displaced by `(row, col)` in 1/16
+/// plane samples (the clamped vector). Each separable pass rounds to 8 bits
+/// (libvpx `vpx_convolve8_c` with `bilinear_filters`); samples outside the
+/// plane replicate its edges.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn predict_sixteenths(
     reference: &Plane,
     x: i32,
     y: i32,
     row: i32,
     col: i32,
-    subsampling: u8,
     width: usize,
     height: usize,
     output: &mut [u8],
-) -> Result<()> {
-    if subsampling > 1
-        || width == 0
-        || height == 0
-        || width > 64
-        || height > 64
-        || output.len() < width * height
-    {
-        return Err(DecodeError::Unsupported(
-            "VP9 bilinear block dimensions or subsampling",
-        ));
-    }
-    let scale = 2 >> subsampling;
-    let x_q4 = i64::from(x) * 16 + i64::from(col) * scale;
-    let y_q4 = i64::from(y) * 16 + i64::from(row) * scale;
+) {
+    let x_q4 = i64::from(x) * 16 + i64::from(col);
+    let y_q4 = i64::from(y) * 16 + i64::from(row);
     let ix = x_q4.div_euclid(16);
     let iy = y_q4.div_euclid(16);
     let fx = x_q4.rem_euclid(16) as u32;
     let fy = y_q4.rem_euclid(16) as u32;
     let view = reference.view();
+    let max_x = reference.width() as i64 - 1;
+    let max_y = reference.height() as i64 - 1;
     let sample = |sx: i64, sy: i64| {
-        let sx = sx.clamp(0, reference.width() as i64 - 1) as usize;
-        let sy = sy.clamp(0, reference.height() as i64 - 1) as usize;
-        u32::from(view.row(sy)[sx])
+        u32::from(view.row(sy.clamp(0, max_y) as usize)[sx.clamp(0, max_x) as usize])
     };
     for dy in 0..height {
         for dx in 0..width {
@@ -221,7 +222,6 @@ pub fn predict_bilinear(
             output[dy * width + dx] = ((top * (16 - fy) + bottom * fy + 8) >> 4) as u8;
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -281,16 +281,15 @@ mod tests {
         plane.view_mut().row_mut(0).copy_from_slice(&[0, 1]);
         plane.view_mut().row_mut(1).copy_from_slice(&[1, 2]);
         let mut output = [0; 4];
-        predict_bilinear(&plane, 0, 0, 4, 4, 0, 1, 1, &mut output).unwrap();
+        predict_sixteenths(&plane, 0, 0, 8, 8, 1, 1, &mut output);
         // Horizontal rounding yields [1, 2], then vertical rounding gives 2.
         // One combined two-dimensional rounding would incorrectly give 1.
         assert_eq!(output[0], 2);
-        predict_bilinear(&plane, 0, 0, -8, -8, 0, 2, 2, &mut output).unwrap();
+        predict_sixteenths(&plane, 0, 0, -16, -16, 2, 2, &mut output);
         assert_eq!(output, [0, 0, 0, 0]);
-        predict_bilinear(&plane, 0, 0, 8, 8, 0, 2, 2, &mut output).unwrap();
+        predict_sixteenths(&plane, 0, 0, 16, 16, 2, 2, &mut output);
         assert_eq!(output, [2, 2, 2, 2]);
-        predict_bilinear(&plane, 0, 0, 0, 0, 0, 2, 2, &mut output).unwrap();
+        predict_sixteenths(&plane, 0, 0, 0, 0, 2, 2, &mut output);
         assert_eq!(output, [0, 1, 1, 2]);
-        assert!(predict_bilinear(&plane, 0, 0, 0, 0, 2, 2, 2, &mut output).is_err());
     }
 }

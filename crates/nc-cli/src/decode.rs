@@ -198,15 +198,28 @@ mod tests {
     }
     #[test]
     fn native_vp9_ivf_dispatch_roundtrip_and_fourcc_mismatch() {
+        let config = nc_encoder::EncoderConfig {
+            codec: Codec::Vp9,
+            width: 16,
+            height: 16,
+            frame_rate: nc_encoder::FrameRate { num: 30, den: 1 },
+            quantizer: 0,
+            intra_period: 30,
+            temporal_layers: 1,
+            block_log2: 4,
+            key_qp_offset: None,
+            signal: nc_encoder::StreamSignal::default(),
+            params: nc_encoder::ParamOverrides::default(),
+        };
+        let mut encoder = nc_encoder::Encoder::<nc_vp9::Vp9Backend>::new(config).unwrap();
         let picture = Picture::new(16, 16, 0).unwrap();
-        let mut encoder = nc_vp9::stream::Encoder::new();
         let mut ivf =
             crate::framing::IvfWriter::new(Vec::new(), Codec::Vp9, 16, 16, 30, 1, 3).unwrap();
         let mut expected = Vec::new();
         for index in 0..3 {
-            let frame = encoder.encode(&picture, 0, false).unwrap();
-            ivf.write_frame(&frame.packet, index).unwrap();
-            yuv::write_frame(&mut expected, &frame.reconstruction).unwrap();
+            let frame = encoder.encode(&picture);
+            ivf.write_frame(&frame.data, index).unwrap();
+            yuv::write_frame(&mut expected, encoder.reconstruction()).unwrap();
         }
         let stream = ivf.finish().unwrap();
         let mut output = Vec::new();

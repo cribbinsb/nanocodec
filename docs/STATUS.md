@@ -1,5 +1,12 @@
 # Status (updated 2026-11-08)
 
+**VP9 on the shared engine (2026-11-08):** VP9 is now an ordinary engine
+backend (engine partitions, ME, mode decision, rate control; 64x64 SBs,
+transforms to 32x32, find_mv_refs, libvpx-exact deblocking). Browser demo
+scene at 300 kb/s: 29.0 -> 36.9 dB PSNR-Y (HEVC 39.2). Streams bit-exact in
+vpxdec, FFmpeg and our decoder. See [VP9 handoff](handoff/vp9.md); the
+paragraph below now applies to AV2 only.
+
 **VP9 / AV2 (merged from `feature/vp9-av2` in c964afc; audited 2026-11-08):**
 both are standalone picture encoders behind the `OWN_PICTURE_PIPELINE` hook.
 They take only the frame type, quantizer and reference from the shared engine
