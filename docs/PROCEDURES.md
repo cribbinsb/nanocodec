@@ -363,6 +363,29 @@ this section together.
   `$NC_DATA_ROOT/reports/realboard-<date>.md` from every stored row
   (`python3 -m nceval.realuse render` rewrites it).
 
+## Preset roles: Default = quality point, Fast = speed point (2026-11-08)
+
+Mark: "fast → non-fast should be at least 1.5x slower"; speed vs quality is a
+matter of finding points on the Pareto front of the registered parameters.
+
+- **Default** is the quality point. Changes are judged with a low CPU weight
+  (k ≈ 0.2 in J_real / the cqp J), the class and worst-1%/flicker guards
+  unchanged. No CPU cap applies to Default.
+- **Fast** is the speed point and carries the CPU bar: HEVC/AV1 Fast ≤ SVT
+  M12 --rtc native CPU on the Jetson. It is judged with k ≈ 0.6–1.5 and may
+  lose a few % BD overall, but no class worse than about +6%.
+- **Ratio:** Default ≥ 1.5× Fast single-core instructions (host callgrind,
+  `tune.COST_CLIPS`; report both the scoreboard QP and a low-rate QP, e.g. AV1
+  q220 / HEVC 42), confirmed on the Jetson.
+- **How points are found:** `nceval.tune search` over the codec's CPU/quality
+  params (multi-objective TPE, cheap exploration with `--frames 60` on a
+  6-clip `--train-clips` subset, `--class-guard 6`, `--seed-trials` with known
+  points, resumable `--timeout` slices); frontier candidates are confirmed by
+  `nceval.screen` (cqp proxy-6, then the real-use J_real screen) and a
+  long-GOP run before landing. A preset that pins parameters away from a
+  new Default (e.g. AV1 Fast after ad3a648) lists them explicitly, so it
+  stays byte-identical when the Default moves.
+
 ## Adoption rule (quality vs CPU): fixed-QP proxy J
 
 Superseded as the default by J_real (above); kept for `--mode cqp` proxy
@@ -389,7 +412,8 @@ changes used to minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-08):
   clear win on the targeted set (named clips, all codecs it affects); VAL and a long-GOP
   check follow, as above.
 - Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
-  --rtc; no content class worse than about +3% on either metric.
+  --rtc (the cap applies to Fast, not Default: see "Preset roles"); no content class worse
+  than about +3% on either metric.
 - VP9 and AV2 bars (Mark, 2026-11-08): AV2 no worse than our own AV1 (BD <= 0 vs
   nanocodec-av1, same preset class); VP9 similar to our own HEVC (BD ~ 0 vs
   nanocodec-hevc). CPU, ASSUMED until Mark says otherwise: each takes its counterpart's

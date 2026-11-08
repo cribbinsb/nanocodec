@@ -1,5 +1,21 @@
 # Status (updated 2026-11-08)
 
+**Preset separation (2026-11-08, presets2 agent):** Default and Fast are now
+two Pareto points (PROCEDURES "Preset roles"): Default is the quality point
+(k ≈ 0.2, no CPU cap), Fast the speed point that carries the SVT M12 rtc CPU
+bar; Default must cost ≥ 1.5× Fast. Before this, Default/Fast differed by
+only 2.6–2.7% host P instructions (q180 / HEVC 36; 8% / 5% at q220 / 42).
+AV1 Default (ad3a648) adds sub-pel margins 1, the ungated integer probe, the
+cheap-vector refinement and inter transform splits (energy 0.25): cqp
+proxy-6 PSNR-YUV / VMAF v1 −6.53% / −6.22% (every class better), J_real
+proxy-4 −4.0% full / −2.9% low, worst-1% better, no guard; +29.7% P
+instructions (q180), +20% (q220). AV1 Fast is unchanged (pinned), so the
+ratio is 1.33 / 1.30 until the Fast point from the running Pareto study
+(`nceval.tune`, studies `presets2-av1-c`, `presets2-hevc-c`) lands. HEVC's
+quality arms are nearly exhausted (seed 0 −0.93% at +4.8%, SAO row 1 −0.72%
+at +8%, a 7-arm bundle only −1.1% at +36%), so its ratio must come mostly
+from a faster Fast. Evidence: `~/nanocodec-data/work/presets2/`.
+
 **VP9 on the shared engine (2026-11-08):** VP9 is now an ordinary engine
 backend (engine partitions, ME, mode decision, rate control; 64x64 SBs,
 transforms to 32x32, find_mv_refs, libvpx-exact deblocking). Browser demo
@@ -237,6 +253,10 @@ Historical fast candidate presets retain their measured0/0 chroma settings.
 See `docs/handoff/av1.md` for scope, gates, reuse and remaining reference gaps.
 
 ## AV1 fast preset
+
+Since ad3a648 Fast pins the engine sub-pel margins, no cheap-vector
+refinement and no inter transform split against the quality-first Default
+(byte-identical to before); the numbers below compare with the older Default.
 
 `--preset av1-fast` and the browser Fast option combine the measured early
 residual controls with adaptive chroma−24/scale2. Supported12 VAL costs
