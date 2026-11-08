@@ -258,7 +258,7 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
 - Staged decision rule (`nceval.screen` stages):
   - proxy-6 gives J <= -1: land at proxy-6; full TRAIN, run as two halves, is the confirmation;
   - -1 < J < 0: run full TRAIN as two halves of 15 minutes or less each and decide on those
-    (`nceval.screen` splits any over-budget whole-set stage, TRAIN or VAL, into as many
+    (`nceval.screen` splits any over-budget stage, proxy or whole set, into as many
     class-balanced parts as needed to fit, and always writes `--json`, with
     `"status": "refused"` or `"error"` and the reason if it stops);
   - J > 0: reject at proxy-6.

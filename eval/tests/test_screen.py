@@ -200,3 +200,18 @@ def test_refusal_still_writes_the_result_json(world, tmp_path, monkeypatch):
         with pytest.raises(SystemExit):
             screen.main()
     assert json.loads(out.read_text()) == {"status": "refused", "reason": "refused: too big"}
+
+
+def test_over_budget_proxy_stage_also_runs_in_parts(world):
+    from nceval import budget
+    calls = []
+    real = screen.check_budget
+    def priced(label, cpu, cuts, force):
+        calls.append(label)
+        return real(label, cpu, cuts, force)
+    with patch.object(screen, "estimate_minutes", side_effect=lambda cpu: 45.0), \
+         patch.object(screen, "check_budget", side_effect=priced), \
+         patch.object(budget, "available_slots", return_value=1000.0):
+        result, _ = run(world[0], 0.995)
+    assert any(c.startswith("screen stage proxy-6 part 1/2") for c in calls)  # ceil(45/24)
+    assert len(result["stages"][1]["per_clip"]) == 6

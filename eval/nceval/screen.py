@@ -384,19 +384,19 @@ def balanced_parts(clips: list[tune.ClipRef], count: int) -> list[list[tune.Clip
 
 def run_stage(runner: "Screen", stage: Stage, chosen: list[tune.ClipRef], staged: bool,
               fixed: tuple[int, ...] | None, over_budget: bool) -> dict:
-    """Price the stage, then run it; a whole-set stage over budget runs in parts.
+    """Price the stage, then run it; a stage over budget runs in parts.
 
     Each stage is priced before it runs, so a clear early stage never pays for
-    the later ones (cached points make the price an upper bound). A whole-set
-    stage (TRAIN or VAL) that does not fit runs as the fewest class-balanced
-    parts that each fit, each priced and run on its own, instead of being
-    refused.
+    the later ones (cached points make the price an upper bound). Any stage
+    (proxy or whole set) that does not fit runs as the fewest class-balanced
+    parts that each fit, each priced and run on its own. Only a part that is a
+    single clip and still too big is refused.
     """
     qps = stage.qp_indices if staged else None
     cuts = "--clips with fewer clips, --frames 60, --qps with fewer QPs, or staged mode"
     cost = worst_case_cpu(chosen, (stage,), runner, fixed)
     minutes = estimate_minutes(cost)
-    if stage.clips is None and len(chosen) > 1 and minutes > MAX_MINUTES:
+    if len(chosen) > 1 and minutes > MAX_MINUTES:
         count = min(len(chosen), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
         rows = {}
         for index, part in enumerate(balanced_parts(chosen, count), 1):
