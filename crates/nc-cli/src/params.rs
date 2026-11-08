@@ -158,7 +158,6 @@ mod tests {
         expected.set("av1.cdef_local_strong_primary", 15.0);
         expected.set("av1.cdef_local_strong_variance_min", 0.0);
         expected.set("av1.cdef_local_noise_full_search_sigma", 1.0);
-        expected.set("av1.cdef_local_search_period", 4.0);
         expected.set("av1.cdef_local_strong_model_scale", 3.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
