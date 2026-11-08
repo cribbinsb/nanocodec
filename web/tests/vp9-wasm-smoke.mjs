@@ -32,3 +32,25 @@ try {
   }
   console.log('PASS VP9 WASM: lossless inter, forced keyframe, rate-control enable/disable, 30-second GOP');
 } finally { encoder.free(); decoder.free(); }
+
+// Lossless P frames above use TX4; separately exercise mixed-size lossy TX8.
+const lossy = new BrowserEncoder('vp9', 64, 64, 160, 30, 900, false);
+const lossyDecoder = new BrowserDecoder('vp9');
+try {
+  for (let frame = 0; frame < 6; frame++) {
+    if (frame === 3) lossy.request_keyframe();
+    if (frame === 2) assert.throws(() => lossyDecoder.decode(new Uint8Array([0])));
+    const rgba = new Uint8Array(64 * 64 * 4);
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+      rgba.set([(x * 2 + y + frame) & 255, (x + y * 2 + frame) & 255,
+        (x + y + frame * 2) & 255, 255], (y * 64 + x) * 4);
+    }
+    const packet = lossy.encode(rgba);
+    assert.equal(lossy.key, frame === 0 || frame === 3);
+    assert.equal(lossy.quantizer, 160);
+    assert.equal(lossyDecoder.decode(packet).length, rgba.length);
+    assert.equal(lossyDecoder.decoded_i420().length, 64 * 64 * 3 / 2);
+    assert.ok(Number.isFinite(lossy.quality(lossyDecoder)));
+  }
+  console.log('PASS VP9 WASM: six lossy TX8 frames, chroma, forced reset and error recovery');
+} finally { lossy.free(); lossyDecoder.free(); }

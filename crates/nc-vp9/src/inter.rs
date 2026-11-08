@@ -1,7 +1,8 @@
 //! Forward VP9 frames with one LAST reference and reset entropy contexts.
 //!
 //! Profile 0, error-resilient displayed frames, bilinear interpolation, one
-//! tile, 8x8 lossy luma DCT and 4x4 chroma/lossless transforms. Syntax follows libvpx v1.16.0 `vp9_bitstream.c`
+//! tile, mixed 8x8/16x16 coding blocks and TX8 lossy DCT (TX4 for chroma
+//! of 8x8 blocks). Lossless uses 8x8 blocks with TX4. Syntax follows libvpx v1.16.0 `vp9_bitstream.c`
 //! (BSD-3-Clause; see `THIRD_PARTY.md`). No reference-library runtime dependency.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
@@ -163,7 +164,12 @@ pub(crate) fn encode_inter_with_params(
     tile.set_inter_transform8(qindex != 0);
     tile.set_search_params(params);
     tile.process()?;
-    crate::filter::apply_inter8(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
+    crate::filter::apply_inter_blocks(
+        &mut tile.reconstruction,
+        qindex / 8,
+        &tile.skipped,
+        &tile.large_blocks,
+    )?;
     let Syntax::Write(writer) = tile.syntax else {
         unreachable!()
     };
@@ -194,7 +200,12 @@ pub fn decode_inter(packet: &[u8], reference: &Picture) -> Result<Picture> {
     tile.set_inter_transform8(tx8);
     tile.process()?;
     if tx8 {
-        crate::filter::apply_inter8(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
+        crate::filter::apply_inter_blocks(
+            &mut tile.reconstruction,
+            qindex / 8,
+            &tile.skipped,
+            &tile.large_blocks,
+        )?;
     } else {
         crate::filter::apply(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
     }

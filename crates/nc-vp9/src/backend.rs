@@ -1,6 +1,6 @@
 //! VP9 picture pipeline connected to shared GOP planning and rate control.
 //!
-//! VP9 currently owns its fixed8x8 search and traversal. The engine therefore
+//! VP9 currently owns its 8x8/16x16 search and traversal. The engine therefore
 //! bypasses shared motion/partition work while retaining reference management,
 //! quantizer selection, force-keyframe handling and measured rate feedback.
 use nc_common::{Picture, PlaneIndex};
@@ -22,6 +22,11 @@ impl CodecBackend for Vp9Backend {
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
             return Err(ConfigError::Unsupported("VP9 backend requires VP9 codec"));
+        }
+        if config.signal.colour != nc_common::ColourInfo::default() {
+            return Err(ConfigError::Unsupported(
+                "VP9 colour metadata overrides are not yet supported",
+            ));
         }
         if config.width > 4096
             || config.height > 4096
@@ -136,6 +141,7 @@ mod tests {
             temporal_layers: 1,
             block_log2: 3,
             key_qp_offset: None,
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         }
     }

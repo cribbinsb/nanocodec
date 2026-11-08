@@ -1,8 +1,7 @@
-//! Initial native VP9 keyframes: 8x8 DC blocks with 4x4 transforms.
+//! Native VP9 intra and shared tile syntax/reconstruction.
 //!
-//! This is a complete, deliberately restricted frame path, independent of the
-//! shared mode-decision engine. It establishes bit-exact syntax/reconstruction
-//! before adding selectable prediction, inter frames and engine integration.
+//! Intra uses 8x8 coding blocks with selectable 4x4 hybrid transforms. Forward
+//! tiles add adaptive 8x8/16x16 blocks with cached motion prediction and TX8 DCT.
 
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
@@ -202,10 +201,12 @@ pub(crate) struct Tile<'a> {
     reference: Option<&'a Picture>,
     search: search::Search,
     inter_tx8: bool,
+    current_size: usize,
+    pub(crate) large_blocks: Vec<bool>,
     #[cfg(test)]
     diagnostic_skips: Option<Vec<bool>>,
-    inter_prediction: [[u8; 64]; 3],
-    inter_coefficients8: [i32; 64],
+    inter_prediction: [[u8; 256]; 3],
+    inter_coefficients8: [[i32; 64]; 6],
     inter_coefficients4: [[i32; 16]; 6],
     pub(crate) reconstruction: Picture,
     qindex: u8,
@@ -237,10 +238,12 @@ impl<'a> Tile<'a> {
             reference: None,
             search: search::Search::new(qindex),
             inter_tx8: false,
+            current_size: 8,
+            large_blocks: vec![false; width / 8 * (height / 8)],
             #[cfg(test)]
             diagnostic_skips: None,
-            inter_prediction: [[0; 64]; 3],
-            inter_coefficients8: [0; 64],
+            inter_prediction: [[0; 256]; 3],
+            inter_coefficients8: [[0; 64]; 6],
             inter_coefficients4: [[0; 16]; 6],
             qindex,
             vectors: vec![(0, 0); width / 8 * (height / 8)],
@@ -296,10 +299,24 @@ impl<'a> Tile<'a> {
         let half = size / 2;
         let rows = y + half < self.reconstruction.height();
         let cols = x + half < self.reconstruction.width();
-        let split = size > 8;
+        let merged = if size == 16 && rows && cols && self.inter_tx8 {
+            if let (Some(source), Some(reference)) = (self.source, self.reference) {
+                self.search
+                    .merge_motion(source, reference, x, y, self.nearest(x, y, 16))?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut split = size > 8 && merged.is_none();
         match (rows, cols) {
             (true, true) => {
-                self.syntax.fixed(split, probabilities[0])?;
+                if size == 16 && self.inter_tx8 {
+                    split = self.syntax.bit(split, probabilities[0])?;
+                } else {
+                    self.syntax.fixed(split, probabilities[0])?;
+                }
                 if split {
                     self.syntax.fixed(true, probabilities[1])?;
                     self.syntax.fixed(true, probabilities[2])?;
@@ -314,34 +331,45 @@ impl<'a> Tile<'a> {
                 self.partition(x + dx, y + dy, half)?;
             }
         } else {
-            self.block(x, y)?;
-            // 8x8 blocks leave the 4x4 split bit clear (libvpx mask 0b1110).
-            self.partition_above[x / 8] = 14;
-            self.partition_left[y / 8] = 14;
+            self.block(x, y, size, merged)?;
+            // libvpx partition_context_lookup: 16x16=1100, 8x8=1110.
+            let mask = if size == 16 { 12 } else { 14 };
+            self.partition_above[x / 8..(x + size) / 8].fill(mask);
+            self.partition_left[y / 8..(y + size) / 8].fill(mask);
         }
         Ok(())
     }
 
-    fn block(&mut self, x: usize, y: usize) -> Result<()> {
+    fn nearest(&self, x: usize, y: usize, size: usize) -> (i32, i32) {
+        let stride = self.reconstruction.width() / 8;
+        let index = y / 8 * stride + x / 8;
+        let above = (y != 0).then(|| index - stride);
+        let left = (x != 0).then(|| index - 1);
+        let mv = above.or(left).map_or((0, 0), |i| self.vectors[i]);
+        (
+            mv.0.clamp(
+                -(y as i32) * 8 - 128,
+                (self.reconstruction.height() - y - size) as i32 * 8 + 128,
+            ),
+            mv.1.clamp(
+                -(x as i32) * 8 - 128,
+                (self.reconstruction.width() - x - size) as i32 * 8 + 128,
+            ),
+        )
+    }
+
+    fn block(&mut self, x: usize, y: usize, size: usize, merged: Option<(i32, i32)>) -> Result<()> {
+        self.current_size = size;
         let stride = self.reconstruction.width() / 8;
         let index = y / 8 * stride + x / 8;
         let context = usize::from(y != 0 && self.skipped[index - stride])
             + usize::from(x != 0 && self.skipped[index - 1]);
         let above = (y != 0).then(|| index - stride);
         let left = (x != 0).then(|| index - 1);
-        let predictor = above.or(left).map_or((0, 0), |i| self.vectors[i]);
-        // Normative nearest-reference clamp (VP9 MV_BORDER = 16 pixels).
-        let predictor = (
-            predictor.0.clamp(
-                -(y as i32) * 8 - 128,
-                (self.reconstruction.height() - y - 8) as i32 * 8 + 128,
-            ),
-            predictor.1.clamp(
-                -(x as i32) * 8 - 128,
-                (self.reconstruction.width() - x - 8) as i32 * 8 + 128,
-            ),
-        );
-        let selected = if let (Some(source), Some(reference)) = (self.source, self.reference) {
+        let predictor = self.nearest(x, y, size);
+        let selected = if let Some(mv) = merged {
+            mv
+        } else if let (Some(source), Some(reference)) = (self.source, self.reference) {
             self.search.find(source, reference, x, y, predictor)?.0
         } else {
             (0, 0)
@@ -375,48 +403,24 @@ impl<'a> Tile<'a> {
                 self.cache_inter_prediction(x, y, self.current_motion)?;
             }
         } else {
-            let above_mode = above.map_or(0, |i| self.intra_modes[i]);
-            let left_mode = left.map_or(0, |i| self.intra_modes[i]);
-            let selected = self.source.map_or(0, |source| {
-                prediction::choose(
-                    source,
-                    &self.reconstruction,
-                    PlaneIndex::Y,
-                    x,
-                    y,
-                    8,
-                    self.qindex,
-                )
-            });
-            let luma = self
-                .syntax
-                .intra_mode(selected, &tables::Y_MODES[above_mode][left_mode])?;
-            self.intra_modes[index] = luma;
-            let selected = self.source.map_or(0, |source| {
-                prediction::choose(
-                    source,
-                    &self.reconstruction,
-                    PlaneIndex::U,
-                    x / 2,
-                    y / 2,
-                    4,
-                    self.qindex,
-                )
-            });
-            let chroma = self.syntax.intra_mode(selected, &tables::UV_MODES[luma])?;
-            self.current_modes = [luma, chroma];
+            self.code_intra_modes(x, y, index, above, left)?;
         }
         for plane in PlaneIndex::ALL {
-            if plane == PlaneIndex::Y && self.inter_tx8 {
-                self.transform8(x, y)?;
-                continue;
-            }
-            let size = if plane == PlaneIndex::Y { 8 } else { 4 };
-            let px = if plane == PlaneIndex::Y { x } else { x / 2 };
-            let py = if plane == PlaneIndex::Y { y } else { y / 2 };
-            for dy in (0..size).step_by(4) {
-                for dx in (0..size).step_by(4) {
-                    self.transform(plane, px + dx, py + dy)?;
+            let sub = usize::from(plane != PlaneIndex::Y);
+            let plane_size = size >> sub;
+            let step = if self.inter_tx8 && plane_size >= 8 {
+                8
+            } else {
+                4
+            };
+            for dy in (0..plane_size).step_by(step) {
+                for dx in (0..plane_size).step_by(step) {
+                    let (px, py) = ((x >> sub) + dx, (y >> sub) + dy);
+                    if step == 8 {
+                        self.transform8(plane, px, py)?;
+                    } else {
+                        self.transform(plane, px, py)?;
+                    }
                 }
             }
         }
@@ -424,6 +428,56 @@ impl<'a> Tile<'a> {
         // this effective flag also enters the next block's skip context.
         self.skipped[index] =
             self.current_skip || (self.reference.is_some() && !self.block_nonzero);
+        for dy in 0..size / 8 {
+            for dx in 0..size / 8 {
+                let i = index + dy * stride + dx;
+                self.vectors[i] = self.vectors[index];
+                self.motion_counters[i] = self.motion_counters[index];
+                self.skipped[i] = self.skipped[index];
+                self.large_blocks[i] = size == 16;
+            }
+        }
+        Ok(())
+    }
+
+    fn code_intra_modes(
+        &mut self,
+        x: usize,
+        y: usize,
+        index: usize,
+        above: Option<usize>,
+        left: Option<usize>,
+    ) -> Result<()> {
+        let above_mode = above.map_or(0, |i| self.intra_modes[i]);
+        let left_mode = left.map_or(0, |i| self.intra_modes[i]);
+        let selected = self.source.map_or(0, |source| {
+            prediction::choose(
+                source,
+                &self.reconstruction,
+                PlaneIndex::Y,
+                x,
+                y,
+                8,
+                self.qindex,
+            )
+        });
+        let luma = self
+            .syntax
+            .intra_mode(selected, &tables::Y_MODES[above_mode][left_mode])?;
+        self.intra_modes[index] = luma;
+        let selected = self.source.map_or(0, |source| {
+            prediction::choose(
+                source,
+                &self.reconstruction,
+                PlaneIndex::U,
+                x / 2,
+                y / 2,
+                4,
+                self.qindex,
+            )
+        });
+        let chroma = self.syntax.intra_mode(selected, &tables::UV_MODES[luma])?;
+        self.current_modes = [luma, chroma];
         Ok(())
     }
 
@@ -479,7 +533,7 @@ impl<'a> Tile<'a> {
         let reference = self.reference.expect("inter reference");
         for plane in PlaneIndex::ALL {
             let sub = usize::from(plane != PlaneIndex::Y);
-            let size = 8 >> sub;
+            let size = self.current_size >> sub;
             motion::predict_bilinear(
                 reference.plane(plane),
                 (x >> sub) as i32,
@@ -501,7 +555,7 @@ impl<'a> Tile<'a> {
         };
         for plane in PlaneIndex::ALL {
             let sub = usize::from(plane != PlaneIndex::Y);
-            let size = 8 >> sub;
+            let size = self.current_size >> sub;
             let prediction = &self.inter_prediction[plane as usize];
             let view = source.plane(plane).view();
             for row in 0..size {
@@ -529,13 +583,22 @@ impl<'a> Tile<'a> {
         let mut all_zero = true;
         for plane in PlaneIndex::ALL {
             let view = source.plane(plane).view();
-            if plane == PlaneIndex::Y && self.inter_tx8 {
-                let residual = std::array::from_fn(|i| {
-                    i32::from(view.row(y + i / 8)[x + i % 8])
-                        - i32::from(self.inter_prediction[0][i])
-                });
-                self.inter_coefficients8 = crate::dct8::quantize(&residual, self.qindex);
-                all_zero &= self.inter_coefficients8.iter().all(|&c| c == 0);
+            let sub = usize::from(plane != PlaneIndex::Y);
+            let size = self.current_size >> sub;
+            if self.inter_tx8 && size >= 8 {
+                for dy in (0..size).step_by(8) {
+                    for dx in (0..size).step_by(8) {
+                        let (bx, by) = ((x >> sub) + dx, (y >> sub) + dy);
+                        let samples = self.prediction8(plane, bx, by);
+                        let residual = std::array::from_fn(|i| {
+                            i32::from(view.row(by + i / 8)[bx + i % 8]) - i32::from(samples[i])
+                        });
+                        let coefficients = crate::dct8::quantize(&residual, self.qindex);
+                        all_zero &= coefficients.iter().all(|&c| c == 0);
+                        let index = self.coefficient_index8(plane, bx, by);
+                        self.inter_coefficients8[index] = coefficients;
+                    }
+                }
                 continue;
             }
             let sub = usize::from(plane != PlaneIndex::Y);
@@ -559,20 +622,46 @@ impl<'a> Tile<'a> {
         all_zero
     }
 
-    fn transform8(&mut self, x: usize, y: usize) -> Result<()> {
-        let samples = self.inter_prediction[0];
-        let context = usize::from(self.nonzero_above[0][x / 4..x / 4 + 2].iter().any(|&v| v))
-            + usize::from(self.nonzero_left[0][y / 4..y / 4 + 2].iter().any(|&v| v));
+    fn coefficient_index8(&self, plane: PlaneIndex, x: usize, y: usize) -> usize {
+        if plane == PlaneIndex::Y {
+            (y % self.current_size / 8) * 2 + x % self.current_size / 8
+        } else {
+            3 + plane as usize
+        }
+    }
+
+    fn prediction8(&self, plane: PlaneIndex, x: usize, y: usize) -> [u8; 64] {
+        let size = self.current_size >> usize::from(plane != PlaneIndex::Y);
+        std::array::from_fn(|i| {
+            self.inter_prediction[plane as usize][(y % size + i / 8) * size + x % size + i % 8]
+        })
+    }
+
+    fn transform8(&mut self, plane: PlaneIndex, x: usize, y: usize) -> Result<()> {
+        let samples = self.prediction8(plane, x, y);
+        let p = plane as usize;
+        let index = self.coefficient_index8(plane, x, y);
+        let context = usize::from(self.nonzero_above[p][x / 4..x / 4 + 2].iter().any(|&v| v))
+            + usize::from(self.nonzero_left[p][y / 4..y / 4 + 2].iter().any(|&v| v));
         let (coefficients, nonzero) = if self.current_skip {
             ([0; 64], false)
         } else {
             match &mut self.syntax {
                 Syntax::Write(writer) => {
-                    let coefficients = self.inter_coefficients8;
-                    let nonzero = coeff::encode(writer, &coefficients, 0, context, true, 0)?;
+                    let coefficients = self.inter_coefficients8[index];
+                    let nonzero = coeff::encode(
+                        writer,
+                        &coefficients,
+                        usize::from(p != 0),
+                        context,
+                        true,
+                        0,
+                    )?;
                     (coefficients, nonzero)
                 }
-                Syntax::Read(reader) => coeff::decode(reader, 0, context, true, 0)?,
+                Syntax::Read(reader) => {
+                    coeff::decode(reader, usize::from(p != 0), context, true, 0)?
+                }
             }
         };
         let residual = if nonzero {
@@ -580,7 +669,7 @@ impl<'a> Tile<'a> {
         } else {
             [0; 64]
         };
-        let mut output = self.reconstruction.plane_mut(PlaneIndex::Y).view_mut();
+        let mut output = self.reconstruction.plane_mut(plane).view_mut();
         for row in 0..8 {
             for col in 0..8 {
                 output.row_mut(y + row)[x + col] = (i32::from(samples[row * 8 + col])
@@ -589,8 +678,8 @@ impl<'a> Tile<'a> {
             }
         }
         self.block_nonzero |= nonzero;
-        self.nonzero_above[0][x / 4..x / 4 + 2].fill(nonzero);
-        self.nonzero_left[0][y / 4..y / 4 + 2].fill(nonzero);
+        self.nonzero_above[p][x / 4..x / 4 + 2].fill(nonzero);
+        self.nonzero_left[p][y / 4..y / 4 + 2].fill(nonzero);
         Ok(())
     }
 

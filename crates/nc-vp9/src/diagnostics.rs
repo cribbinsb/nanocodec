@@ -171,8 +171,13 @@ fn gated_inter_statistics() {
         if frame == 0 {
             crate::filter::apply(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped).unwrap();
         } else {
-            crate::filter::apply_inter8(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)
-                .unwrap();
+            crate::filter::apply_inter_blocks(
+                &mut tile.reconstruction,
+                qindex / 8,
+                &tile.skipped,
+                &tile.large_blocks,
+            )
+            .unwrap();
         }
         let Syntax::Write(writer) = tile.syntax else {
             unreachable!()
@@ -195,8 +200,13 @@ fn gated_inter_statistics() {
             forced.set_inter_transform8(true);
             forced.diagnostic_skips = Some(flags);
             forced.process().unwrap();
-            crate::filter::apply_inter8(&mut forced.reconstruction, qindex / 8, 0, &forced.skipped)
-                .unwrap();
+            crate::filter::apply_inter_blocks(
+                &mut forced.reconstruction,
+                qindex / 8,
+                &forced.skipped,
+                &forced.large_blocks,
+            )
+            .unwrap();
             equal(&forced.reconstruction, &tile.reconstruction);
             let Syntax::Write(writer) = forced.syntax else {
                 unreachable!()
@@ -344,4 +354,120 @@ fn nearest_new_and_zero_modes_recover_vectors_and_context_counters() {
             }
         }
     }
+}
+
+#[test]
+fn larger_inter_blocks_code_luma_and_chroma_residuals() {
+    let mut reference = Picture::new(32, 16, 0).unwrap();
+    let mut source = reference.clone();
+    for plane in PlaneIndex::ALL {
+        let mut a = reference.plane_mut(plane).view_mut();
+        let mut b = source.plane_mut(plane).view_mut();
+        for y in 0..a.height() {
+            a.row_mut(y).fill(100);
+            b.row_mut(y).fill(110);
+        }
+    }
+    for enabled in [false, true] {
+        let mut tile =
+            Tile::new(32, 16, Syntax::Write(BoolWriter::new()), Some(&source), 100).unwrap();
+        tile.set_reference(&reference);
+        tile.set_inter_transform8(true);
+        tile.set_search_params(search::SearchParams {
+            merge16_sse_per_lambda: if enabled { 32.0 } else { 0.0 },
+            ..search::SearchParams::default()
+        });
+        tile.process().unwrap();
+        assert!(tile.large_blocks.iter().all(|&v| v == enabled));
+        assert!(tile.skipped.iter().all(|&v| !v));
+        if enabled {
+            assert!(tile.inter_coefficients8[4].iter().any(|&v| v != 0));
+            assert!(tile.inter_coefficients8[5].iter().any(|&v| v != 0));
+        }
+        let Syntax::Write(writer) = tile.syntax else {
+            unreachable!()
+        };
+        let bytes = writer.finish();
+        let mut decoded = Tile::new(
+            32,
+            16,
+            Syntax::Read(BoolReader::new(&bytes).unwrap()),
+            None,
+            100,
+        )
+        .unwrap();
+        decoded.set_reference(&reference);
+        decoded.set_inter_transform8(true);
+        decoded.process().unwrap();
+        assert_eq!(decoded.large_blocks, tile.large_blocks);
+        equal(&decoded.reconstruction, &tile.reconstruction);
+    }
+}
+
+#[test]
+fn hostile_larger_inter_packets_preserve_reference_after_errors() {
+    let mut source = Picture::new(32, 16, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = source.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            view.row_mut(y).fill(100);
+        }
+    }
+    let key = encode_keyframe(&source, 160).unwrap();
+    source = key.reconstruction.clone();
+    for plane in PlaneIndex::ALL {
+        let mut view = source.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for pixel in view.row_mut(y) {
+                *pixel = pixel.saturating_add(8);
+            }
+        }
+    }
+    let mut tile = Tile::new(32, 16, Syntax::Write(BoolWriter::new()), Some(&source), 160).unwrap();
+    tile.set_reference(&key.reconstruction);
+    tile.set_inter_transform8(true);
+    tile.process().unwrap();
+    assert!(
+        tile.large_blocks.iter().all(|&v| v),
+        "fixture must emit 16x16 blocks"
+    );
+    assert!(
+        tile.skipped.iter().all(|&v| !v),
+        "fixture must include residual syntax"
+    );
+    let frame = crate::inter::encode_inter(&source, &key.reconstruction, 160).unwrap();
+    let mut failures = 0;
+    let truncated = (0..frame.packet.len()).map(|n| frame.packet[..n].to_vec());
+    let valid = &frame.packet;
+    let mutated = (0..valid.len()).flat_map(|i| {
+        [1, 128, 255].map(move |mask| {
+            let mut packet = valid.clone();
+            packet[i] ^= mask;
+            packet
+        })
+    });
+    for damaged in truncated.chain(mutated) {
+        let mut decoder = crate::stream::Decoder::new();
+        decoder.decode(&key.packet).unwrap();
+        match decoder.decode(&damaged) {
+            Err(_) => {
+                failures += 1;
+                // A rejected P packet must leave the prior reference untouched.
+                equal(
+                    &decoder.decode(&frame.packet).unwrap(),
+                    &frame.reconstruction,
+                );
+            }
+            Ok(picture) => {
+                assert_eq!((picture.width(), picture.height()), (32, 16));
+                // Accepted corrupt syntax may alter pixels; a key must recover.
+                decoder.decode(&key.packet).unwrap();
+                equal(
+                    &decoder.decode(&frame.packet).unwrap(),
+                    &frame.reconstruction,
+                );
+            }
+        }
+    }
+    assert!(failures >= frame.packet.len() / 2);
 }

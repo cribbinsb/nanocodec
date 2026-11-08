@@ -85,7 +85,7 @@ def quality(args, paths, clips, vpx):
                     print('RESUME '+output.name,flush=True)
                     continue
                 if kind == 'native':
-                    point = run_point(lambda recon: command(binary, kind, clip, source, qindex, 16, output, recon),
+                    point = run_point(lambda recon: command(binary, kind, clip, source, qindex, 16, output, recon, params=args.param),
                                       output, Codec.VP9, spec, paths, [PsnrMetric(spec)],
                                       own_decoder=args.cli, serial_gate=True)
                     gate, metric = point.gate, point.measurement
@@ -127,7 +127,7 @@ def profile(args, paths, clips, vpx):
             report = args.output / f'callgrind-{kind}-{frames}'
             with cpu_slots(1):
                 invoke(['valgrind', '--tool=callgrind', f'--callgrind-out-file={report}',
-                        *command(binary, kind, clip, source, 160, frames, output)])
+                        *command(binary, kind, clip, source, 160, frames, output, params=args.param)])
                 gate = gate_stream(output, Codec.VP9, fmt, frames, paths,
                                    own_decoder=args.cli if kind == 'native' else None,
                                    serial=True, hold_slots=False)
@@ -152,6 +152,7 @@ def main():
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--profile', choices=NAMES)
+    parser.add_argument('--param', action='append', default=[], help='native encoder key=value override')
     parser.add_argument('--clips', choices=NAMES, nargs='+', default=NAMES)
     parser.add_argument('--qindices', type=int, nargs='+', default=(96,160))
     parser.add_argument('--encoders', choices=('native','libvpx-rt8'), nargs='+', default=('native','libvpx-rt8'))
@@ -170,7 +171,7 @@ def main():
                    * len(args.qindices) * len(args.encoders) for c in clips)
     budget.check('VP9 diagnostic', cost, 'reduce clips or quantizers', False)
     vpx = Path(shutil.which('vpxenc')).resolve()
-    metadata = {'native_binary': str(args.cli), 'native_sha256': hashlib.sha256(args.cli.read_bytes()).hexdigest(),
+    metadata = {'params': args.param, 'native_binary': str(args.cli), 'native_sha256': hashlib.sha256(args.cli.read_bytes()).hexdigest(),
                 'libvpx_binary': str(vpx), 'libvpx_sha256': hashlib.sha256(vpx.read_bytes()).hexdigest(),
                 'clips': clips, 'frames': 16, 'qindices': args.qindices, 'gop': 300,
                 'reference_command': command(vpx,'libvpx-rt8',clips[0],Path('SOURCE'),96,16,Path('OUTPUT'))}

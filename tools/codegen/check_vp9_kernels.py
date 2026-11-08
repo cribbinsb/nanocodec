@@ -218,6 +218,27 @@ int main(void){
 }
 """
 
+def mixed_filter_cases() -> str:
+    # Full 16x16 groups alternate with four 8x8 blocks. Border fragments stay8.
+    code = FILTER_CASES.replace('static int skipped',
+        'static int large(int row,int col,int w,int h){return (row/2*2+1)*8<h && (col/2*2+1)*8<w && ((row/2+col/2)%3!=1); }\nstatic int skipped')
+    start = code.index('    mask.left_y[0]|=bit;')
+    end = code.index('   }\n   vp9_adjust_mask', start)
+    code = code[:start] + r"""
+    int row=sy/8+y,col=sx/8+x,big=large(row,col,w,h);
+    int skip=skipped(big?row/2*2:row,big?col/2*2:col,kind);
+    if(!big || !(x&1) || !skip)mask.left_y[1]|=bit;
+    if(!big || !(y&1) || !skip)mask.above_y[1]|=bit;
+    mask.lfl_y[idx]=level;
+    if(!(x&1) && !(y&1)){
+     uint16_t uvbit=1<<((y/2)*4+x/2);
+     mask.left_uv[big]|=uvbit;mask.above_uv[big]|=uvbit;
+     if(!big && !skip)mask.int_4x4_uv|=uvbit;
+    }
+""" + code[end:]
+    return code
+
+
 PREDICTION_PREFIX = r"""static uint8_t clip_pixel(int v){return v<0?0:v>255?255:v;}
 """
 
@@ -385,6 +406,9 @@ def main() -> None:
         rows = run(filters + tx8_cases, args.cc, directory, 'filter8').decode().splitlines()
         require_equal('filter TX8 frames', numbers('\n'.join(row.split(':')[1] for row in rows)),
                       rust_array('filter.rs', 'FRAME_HASHES_8'))
+        rows = run(filters + mixed_filter_cases(), args.cc, directory, 'filter-mixed').decode().splitlines()
+        require_equal('filter mixed8/16 TX8 frames', numbers('\n'.join(row.split(':')[1] for row in rows)),
+                      rust_array('filter.rs', 'FRAME_HASHES_MIXED'))
         actual = numbers(run(filters + FILTER_LINE_CASES, args.cc, directory, 'filter-lines').decode())
         rust = (ROOT / 'crates/nc-vp9/src/filter.rs').read_text()
         golden = re.search(r'assert_eq!\(hash,\s*(0x[0-9a-f_]+)\);', rust)

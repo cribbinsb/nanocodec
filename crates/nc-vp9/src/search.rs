@@ -8,6 +8,7 @@ use nc_dsp::{BlockSize, Dsp};
 
 nc_encoder::param_group! {
     pub(crate) struct SearchParams ("vp9") {
+        merge16_sse_per_lambda: 0.5, [0.0, 32.0], "16x16 merge SSE per pixel relative to motion lambda; zero disables",
         exhaustive_search: 0.0, [0.0, 1.0], "use the exhaustive reference search when enabled",
         early_sse_per_lambda: 0.125, [0.0, 8.0], "per-pixel SSE threshold relative to motion lambda: higher exits earlier",
         diamond_passes: 2.0, [0.0, 8.0], "integer diamond steps before exhaustive fallback",
@@ -19,6 +20,7 @@ pub(crate) struct Search {
     lambda: i64,
     fast: bool,
     threshold: u32,
+    merge_threshold: u32,
     diamond_passes: usize,
 }
 impl Search {
@@ -29,6 +31,7 @@ impl Search {
             lambda: (step * step / 64).max(1),
             fast: true,
             threshold: 0,
+            merge_threshold: 0,
             diamond_passes: 0,
         };
         search.set_params(SearchParams::default());
@@ -36,10 +39,56 @@ impl Search {
     }
 
     pub(crate) fn set_params(&mut self, params: SearchParams) {
+        self.merge_threshold =
+            (self.lambda as f64 * 256.0 * f64::from(params.merge16_sse_per_lambda)) as u32;
         self.fast = params.exhaustive_search < 0.5;
         self.threshold =
             (self.lambda as f64 * 64.0 * f64::from(params.early_sse_per_lambda)) as u32;
         self.diamond_passes = params.diamond_passes.round() as usize;
+    }
+
+    /// Cheap larger-block screen using shared DSP costs for zero and nearest.
+    pub(crate) fn merge_motion(
+        &self,
+        source: &Picture,
+        reference: &Picture,
+        x: usize,
+        y: usize,
+        predictor: (i32, i32),
+    ) -> Result<Option<(i32, i32)>> {
+        if self.merge_threshold == 0 {
+            return Ok(None);
+        }
+        let mut best = None;
+        let mut best_sse = self.merge_threshold;
+        for (i, mv) in [(0, 0), predictor].into_iter().enumerate() {
+            if i == 1 && mv == (0, 0) {
+                continue;
+            }
+            let mut sum = 0;
+            for (dx, dy) in [(0, 0), (8, 0), (0, 8), (8, 8)] {
+                let view = source
+                    .plane(PlaneIndex::Y)
+                    .region((x + dx) as isize, (y + dy) as isize, 8, 8)
+                    .expect("complete merge candidate");
+                sum += distortion(
+                    &self.dsp,
+                    &view,
+                    reference.plane(PlaneIndex::Y),
+                    x + dx,
+                    y + dy,
+                    mv,
+                )?;
+                if sum > best_sse {
+                    break;
+                }
+            }
+            if sum <= best_sse {
+                best = Some(mv);
+                best_sse = sum;
+            }
+        }
+        Ok(best)
     }
 
     /// Vector, evaluated candidate count, and final SSE+rate cost. The latter

@@ -90,3 +90,38 @@ No speed claim is made under concurrent machine load. Artifacts are compressed
 IVF/JSON/text under `nanocodec-data/work/vp9-initial-efficiency-e561e10`;
 `tools/dev/vp9_efficiency_probe.py` reuses shared streamed metrics, gates, cache
 and CPU slots. No raw video copies were created.
+
+
+## Adaptive 16×16 inter blocks
+
+After rebasing onto main `0f9c7d7`, added full 16×16 inter coding with four TX8
+luma transforms and one TX8 per chroma plane. Existing shared DCT8 kernels and
+coefficient coding are reused. The cheap merge screen tests zero and nearest
+predictors via shared DSP SSE; `vp9.merge16_sse_per_lambda` defaults to 0.5 and
+zero disables merging. Other blocks retain the existing 8×8 search. This
+threshold is empirical and remains available for joint search.
+
+Partition contexts use normative size masks; motion and skip state cover all
+constituent 8×8 cells. Mixed-size filtering preserves coding boundaries, omits
+internal luma TX8 boundaries for skipped 16×16 blocks and uses TX8 chroma edges.
+Keyframes and lossless coding retain 8×8 coding blocks / TX4.
+
+A bounded four-point screen used the same 16-frame inputs, q240 and full gates:
+
+| Clip | 8×8 bytes | Mixed bytes | Reduction | 8×8 YUV PSNR | Mixed YUV PSNR | 8×8 / mixed kb/s | Domain |
+|---|---:|---:|---:|---:|---:|---|---|
+| static | 20963 | 12185 | 41.87% | 28.2057 | 28.6758 | 314.445 / 182.775 | Both below cap |
+| pan | 74688 | 67086 | 10.18% | 26.1217 | 26.9731 | 1120.320 / 1006.290 | Both above cap |
+
+Static luma changes by −0.0078 dB and pan luma by +0.0179 dB; most PSNR gains
+come from chroma TX8. Unlike the earlier syntax-only fixes, reconstruction can
+change. Disable mode reproduces the previous static bitstream hash exactly.
+This small screen supports the tool, not a tuned default or BD-rate comparison.
+No CPU speed claim is made under load.
+
+Validation: 33 native unit tests, four integration tests, the full 640-frame
+independent decoder matrix, and strict Clippy pass. The original-C oracle adds
+48 frame/plane hashes for mixed 8×8/16×16 filter scheduling, including partial
+superblocks and skipped/non-skipped blocks. A regression exercises nonzero
+luma and both chroma residuals, mode contexts across two larger blocks, and
+merge-disable fallback. Final workspace CI/WASM checks are coordinated separately.

@@ -136,6 +136,7 @@ fn superblock(
     skipped_inter: &[bool],
     limits: Limits,
     luma_tx8: bool,
+    large_blocks: &[bool],
 ) {
     let end_x = (sx + (64 >> subsampling)).min(plane.width());
     let end_y = (sy + (64 >> subsampling)).min(plane.height());
@@ -145,21 +146,28 @@ fn superblock(
         let index = ((y << subsampling) / 8) * mi_stride + ((x << subsampling) / 8);
         skipped_inter.is_empty() || !skipped_inter[index]
     };
+    let large = |x: usize, y: usize| {
+        let index = ((y << subsampling) / 8) * mi_stride + ((x << subsampling) / 8);
+        !large_blocks.is_empty() && large_blocks[index]
+    };
     for y in (sy..end_y).step_by(8) {
         for x in (sx..end_x).step_by(8) {
             let length = (end_y - y).min(8);
-            if x != 0 {
+            if x != 0 && !(subsampling == 0 && large(x, y) && x % 16 == 8 && !internal(x, y)) {
                 edge(
                     plane,
                     x,
                     y,
                     true,
-                    (luma_tx8 && subsampling == 0) || x.is_multiple_of(32),
+                    (luma_tx8 && (subsampling == 0 || large(x, y))) || x.is_multiple_of(32),
                     length,
                     limits,
                 );
             }
-            if !(luma_tx8 && subsampling == 0) && x + 4 < plane.width() && internal(x, y) {
+            if !(luma_tx8 && (subsampling == 0 || large(x, y)))
+                && x + 4 < plane.width()
+                && internal(x, y)
+            {
                 edge(plane, x + 4, y, true, false, length, limits);
             }
         }
@@ -167,20 +175,20 @@ fn superblock(
     for y in (sy..end_y).step_by(8) {
         for x in (sx..end_x).step_by(8) {
             let length = (end_x - x).min(8);
-            if y != 0 {
+            if y != 0 && !(subsampling == 0 && large(x, y) && y % 16 == 8 && !internal(x, y)) {
                 edge(
                     plane,
                     x,
                     y,
                     false,
-                    (luma_tx8 && subsampling == 0) || y.is_multiple_of(32),
+                    (luma_tx8 && (subsampling == 0 || large(x, y))) || y.is_multiple_of(32),
                     length,
                     limits,
                 );
             }
             // The 420 mask removes the final partial column for BOTH internal
             // directions, and the final partial row for horizontal internals.
-            if !(luma_tx8 && subsampling == 0)
+            if !(luma_tx8 && (subsampling == 0 || large(x, y)))
                 && y + 4 < plane.height()
                 && (subsampling == 0 || x + 8 <= plane.width())
                 && internal(x, y)
@@ -205,17 +213,17 @@ pub fn apply(
     sharpness: u8,
     skipped_inter: &[bool],
 ) -> Result<()> {
-    apply_size(picture, level, sharpness, skipped_inter, false)
+    apply_size(picture, level, sharpness, skipped_inter, false, &[])
 }
 
-/// Inter frames with 8x8 luma and 4x4 chroma transforms.
-pub(crate) fn apply_inter8(
+/// Mixed 8x8/16x16 inter blocks, with TX8 except 8x8-block chroma (TX4).
+pub(crate) fn apply_inter_blocks(
     picture: &mut Picture,
     level: u8,
-    sharpness: u8,
     skipped_inter: &[bool],
+    large_blocks: &[bool],
 ) -> Result<()> {
-    apply_size(picture, level, sharpness, skipped_inter, true)
+    apply_size(picture, level, 0, skipped_inter, true, large_blocks)
 }
 
 fn apply_size(
@@ -224,6 +232,7 @@ fn apply_size(
     sharpness: u8,
     skipped_inter: &[bool],
     luma_tx8: bool,
+    large_blocks: &[bool],
 ) -> Result<()> {
     let width = picture.width();
     let height = picture.height();
@@ -232,6 +241,7 @@ fn apply_size(
         || !height.is_multiple_of(8)
         || level > 63
         || sharpness > 7
+        || (!large_blocks.is_empty() && large_blocks.len() != mi_stride * (height / 8))
         || (!skipped_inter.is_empty() && skipped_inter.len() != mi_stride * (height / 8))
     {
         return Err(DecodeError::Unsupported(
@@ -258,6 +268,7 @@ fn apply_size(
                     skipped_inter,
                     limits,
                     luma_tx8,
+                    large_blocks,
                 );
             }
         }
@@ -486,13 +497,100 @@ mod tests {
         ],
     ];
 
+    const FRAME_HASHES_MIXED: [[u64; 3]; 16] = [
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x0e26_3b09_22e5_7583,
+            0xb985_56f7_d7eb_8bd5,
+            0xc34c_e780_6f63_a3b5,
+        ],
+        [
+            0x0e26_3b09_22e5_7583,
+            0xb985_56f7_d7eb_8bd5,
+            0xc34c_e780_6f63_a3b5,
+        ],
+        [
+            0xf061_71df_c485_b6a5,
+            0xb985_56f7_d7eb_8bd5,
+            0xc34c_e780_6f63_a3b5,
+        ],
+        [
+            0xf061_71df_c485_b6a5,
+            0xb985_56f7_d7eb_8bd5,
+            0xc34c_e780_6f63_a3b5,
+        ],
+        [
+            0xbbab_4c0c_729e_05d7,
+            0x985a_7734_a583_dfcc,
+            0x9a93_dd7c_d45c_1392,
+        ],
+        [
+            0xbbab_4c0c_729e_05d7,
+            0xcd30_176d_1759_38d8,
+            0xc0a0_e74e_13ff_3036,
+        ],
+        [
+            0xeba7_02ff_6c64_a492,
+            0xa94f_2ff3_b3b1_b116,
+            0x667c_60b8_e972_5aa4,
+        ],
+        [
+            0xeba7_02ff_6c64_a492,
+            0xe185_4dd7_6721_88fe,
+            0xcd81_794d_d641_83fc,
+        ],
+        [
+            0x828d_8760_c22f_ac99,
+            0x22f3_e9d9_2d97_8360,
+            0x5859_d6c6_f263_74af,
+        ],
+        [
+            0x828d_8760_c22f_ac99,
+            0x6899_8d03_3429_104b,
+            0xfd80_ceb3_397d_c3cb,
+        ],
+        [
+            0xfa58_6b24_d50f_511e,
+            0xe29c_86c1_2372_7111,
+            0x764b_3f18_e02b_0f58,
+        ],
+        [
+            0xfa58_6b24_d50f_511e,
+            0xe9e4_3ccd_4e5d_7c19,
+            0x6039_840f_6ace_c071,
+        ],
+    ];
+
     #[test]
     fn matches_original_libvpx_frame_filter() {
         // Original vp9_adjust_mask, ss00/ss11 traversal and vpx_lpf_*_c
         // kernels compiled from v1.16.0. Constant-level fixed8/TX4 and TX8-luma masks.
         // FNV hashes cover every visible sample; no raw frames are retained.
 
-        for (tx8, hashes) in [(false, &FRAME_HASHES), (true, &FRAME_HASHES_8)] {
+        for (tx8, mixed, hashes) in [
+            (false, false, &FRAME_HASHES),
+            (true, false, &FRAME_HASHES_8),
+            (true, true, &FRAME_HASHES_MIXED),
+        ] {
             let mut case = 0;
             for (width, height) in [(8, 8), (16, 16), (72, 40), (128, 72)] {
                 for skips in [false, true] {
@@ -509,9 +607,23 @@ mod tests {
                                 }
                             }
                         }
+                        let large: Vec<bool> = (0..width / 8 * (height / 8))
+                            .map(|i| {
+                                let (row, col) = (i / (width / 8), i % (width / 8));
+                                mixed
+                                    && (row / 2 * 2 + 1) * 8 < height
+                                    && (col / 2 * 2 + 1) * 8 < width
+                                    && (row / 2 + col / 2) % 3 != 1
+                            })
+                            .collect();
                         let map: Vec<bool> = (0..(width / 8) * (height / 8))
                             .map(|i| {
-                                skips && ((i / (width / 8) * 7 + (i % (width / 8)) * 3) % 5 < 2)
+                                let (mut row, mut col) = (i / (width / 8), i % (width / 8));
+                                if large[i] {
+                                    row = row / 2 * 2;
+                                    col = col / 2 * 2;
+                                }
+                                skips && (row * 7 + col * 3) % 5 < 2
                             })
                             .collect();
                         apply_size(
@@ -520,6 +632,7 @@ mod tests {
                             sharpness,
                             &map,
                             tx8,
+                            &large,
                         )
                         .unwrap();
                         for plane in PlaneIndex::ALL {
