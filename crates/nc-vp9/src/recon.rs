@@ -6,7 +6,7 @@
 //! Both sides call these with identical arguments, so the encoder's
 //! reconstruction is the decoder's by construction.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView};
 
 use crate::inter_pred::{self, BlockPosition};
 use crate::intra_pred::{self, Edges};
@@ -105,6 +105,7 @@ pub(crate) fn predict_intra(
 /// SSE between `source` and the intra prediction of one transform block
 /// from `recon`'s current edges (mode decision; writes nothing).
 pub(crate) fn intra_prediction_sse(
+    dsp: &nc_dsp::Dsp,
     recon: &Picture,
     source: &Picture,
     block: &TxBlock,
@@ -124,18 +125,14 @@ pub(crate) fn intra_prediction_sse(
         edges,
         &mut prediction,
     );
-    let src = source.plane(block.plane).view();
-    prediction[..side * side]
-        .chunks_exact(side)
-        .enumerate()
-        .map(|(dy, row)| {
-            src.row(block.y + dy)[block.x..block.x + side]
-                .iter()
-                .zip(row)
-                .map(|(&s, &p)| u64::from(s.abs_diff(p)).pow(2))
-                .sum::<u64>()
-        })
-        .sum()
+    let (x, y) = (block.x as isize, block.y as isize);
+    let src = source
+        .plane(block.plane)
+        .region(x, y, side, side)
+        .expect("transform block inside the source");
+    let pred = PlaneView::new(&prediction, side, side, side).expect("prediction covers the block");
+    let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
+    u64::from(dsp.variance(size, &src, &pred).sse)
 }
 
 /// Inter prediction of every plane of a block into `recon`.

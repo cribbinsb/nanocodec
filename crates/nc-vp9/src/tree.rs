@@ -29,37 +29,38 @@ pub(crate) const INTER_MODE: &Tree = &[-2, 2, 0, 4, -1, -3];
 pub(crate) const PARTITION_NONE: usize = 0;
 pub(crate) const PARTITION_SPLIT: usize = 3;
 
-/// Depth-first search from `node` for the leaf `value`, recording the path.
-fn find(tree: &Tree, node: usize, value: usize, stack: &mut Vec<(usize, bool)>) -> bool {
-    for bit in [false, true] {
-        let entry = tree[node + usize::from(bit)];
-        stack.push((node >> 1, bit));
-        let found = if entry > 0 {
-            find(tree, entry as usize, value, stack)
-        } else {
-            (-entry) as usize == value
-        };
-        if found {
-            return true;
-        }
-        stack.pop();
-    }
-    false
-}
+/// Deepest path in any VP9 tree (the 11-class vector tree).
+const MAX_DEPTH: usize = 10;
 
-/// The bit path of `value`: `(node, bit)` pairs from the root.
-fn path(tree: &Tree, value: usize) -> impl Iterator<Item = (usize, bool)> + '_ {
-    let mut stack = Vec::with_capacity(8);
-    assert!(
-        find(tree, 0, value, &mut stack),
-        "symbol {value} not in tree"
-    );
-    stack.into_iter()
+/// The bit path of `value` from its leaf up to the root: `(node, bit)`
+/// pairs, deepest first, and their count. Each step finds the entry that
+/// points at the current pair, so no search or allocation is needed.
+fn reversed_path(tree: &Tree, value: usize) -> ([(usize, bool); MAX_DEPTH], usize) {
+    let leaf = -(value as i8);
+    let mut entry = tree
+        .iter()
+        .position(|&e| e == leaf)
+        .unwrap_or_else(|| panic!("symbol {value} not in tree"));
+    let mut steps = [(0, false); MAX_DEPTH];
+    let mut len = 0;
+    loop {
+        steps[len] = (entry >> 1, entry & 1 == 1);
+        len += 1;
+        let pair = entry & !1;
+        if pair == 0 {
+            return (steps, len);
+        }
+        entry = tree
+            .iter()
+            .position(|&e| e > 0 && e as usize == pair)
+            .expect("every pair but the root has a parent");
+    }
 }
 
 /// Write `value` with node probabilities `probs`.
 pub(crate) fn write(writer: &mut impl BitSink, tree: &Tree, probs: &[u8], value: usize) {
-    for (node, bit) in path(tree, value) {
+    let (steps, len) = reversed_path(tree, value);
+    for &(node, bit) in steps[..len].iter().rev() {
         writer.write(bit, probs[node]);
     }
 }
@@ -91,8 +92,12 @@ pub(crate) fn bit_cost(bit: bool, prob: u8) -> f32 {
 
 /// Estimated bits of `value` in `tree`.
 pub(crate) fn cost(tree: &Tree, probs: &[u8], value: usize) -> f32 {
-    path(tree, value)
-        .map(|(node, bit)| bit_cost(bit, probs[node]))
+    let (steps, len) = reversed_path(tree, value);
+    // Summed root first, as the bits are coded (float addition order).
+    steps[..len]
+        .iter()
+        .rev()
+        .map(|&(node, bit)| bit_cost(bit, probs[node]))
         .sum()
 }
 

@@ -805,8 +805,15 @@ impl Vp9Backend {
             CODED_INTRA_MODES
                 .into_iter()
                 .map(|mode| {
-                    let sse =
-                        recon::intra_prediction_sse(recon, source, &first, mode, row > 0, col > 0);
+                    let sse = recon::intra_prediction_sse(
+                        &self.dsp,
+                        recon,
+                        source,
+                        &first,
+                        mode,
+                        row > 0,
+                        col > 0,
+                    );
                     let bits = tree::cost(tree::INTRA_MODE, probs, mode as usize);
                     (sse as f32 + lambda * bits, mode)
                 })
