@@ -383,16 +383,17 @@ impl SbBest {
         ]
     }
 
+    /// `(n Σs² − (Σs)²) / n²` in integers. Each 8x8 SAD is below 2^14, so
+    /// the numerator stays below 2^40 and converts to `f64` exactly: the
+    /// result is the same `f64` as the two-pass mean-removed sum (whose
+    /// terms are also exact), without its chain of 128 dependent `f64` adds.
     fn cost_variance_8x8(&self) -> f32 {
         let b8 = &self.0.sad[..AT_16];
-        let n = b8.len() as f64;
-        let mean = b8.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
-        let var = b8
-            .iter()
-            .map(|&s| (f64::from(s) - mean).powi(2))
-            .sum::<f64>()
-            / n;
-        var as f32
+        let n = b8.len() as u64;
+        let sum: u64 = b8.iter().map(|&s| u64::from(s)).sum();
+        let sum_sq: u64 = b8.iter().map(|&s| u64::from(s) * u64::from(s)).sum();
+        let numerator = n * sum_sq - sum * sum;
+        (numerator as f64 / (n * n) as f64) as f32
     }
 }
 
@@ -864,5 +865,54 @@ fn store_row<T>(
 fn set<T>(grid: &mut Grid<T>, col: usize, row: usize, value: T) {
     if col < grid.cols() && row < grid.rows() {
         *grid.get_mut(col, row) = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AT_16, SbBest};
+
+    /// The two-pass mean-removed variance the integer form replaced.
+    fn two_pass(sads: &[u32]) -> f32 {
+        let n = sads.len() as f64;
+        let mean = sads.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
+        let var = sads
+            .iter()
+            .map(|&s| (f64::from(s) - mean).powi(2))
+            .sum::<f64>()
+            / n;
+        var as f32
+    }
+
+    #[test]
+    fn integer_cost_variance_matches_two_pass_bit_for_bit() {
+        // Largest 8x8 SAD (64 * 255) and a pseudo-random spread below it.
+        const MAX_SAD: u64 = 64 * 255;
+        let mut state = 0x9e37_79b9_u64;
+        for case in 0..2000 {
+            let mut best = SbBest::default();
+            for sad in &mut best.0.sad[..AT_16] {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                *sad = match case % 4 {
+                    0 => ((state >> 33) % (MAX_SAD + 1)) as u32,
+                    1 => ((state >> 33) % 64) as u32,
+                    2 => {
+                        if state >> 63 == 0 {
+                            0
+                        } else {
+                            MAX_SAD as u32
+                        }
+                    }
+                    _ => (MAX_SAD - (state >> 33) % 16) as u32,
+                };
+            }
+            assert_eq!(
+                best.cost_variance_8x8().to_bits(),
+                two_pass(&best.0.sad[..AT_16]).to_bits(),
+                "case {case}"
+            );
+        }
     }
 }
