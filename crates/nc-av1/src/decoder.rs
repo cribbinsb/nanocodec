@@ -123,10 +123,10 @@ impl Decoder {
                 ))?;
             Some(Rc::clone(saved))
         };
-        let cdfs = match &reference {
+        let cdfs = Box::new(match &reference {
             None => CdfContext::new(coeff_cdf_q_ctx(header.base_q_idx)),
             Some(saved) => saved.cdfs.clone(),
-        };
+        });
         // Blocks cover whole 8x8 units beyond the frame size (§7.21).
         let (coded_width, coded_height) = super::coded_picture_size(header.width, header.height);
         let coded = FrameHeader {
@@ -215,7 +215,8 @@ pub fn temporal_unit_layer(temporal_unit: &[u8]) -> Result<u8, DecodeError> {
 
 struct FrameDecoder<'a> {
     header: FrameHeader,
-    cdfs: CdfContext,
+    /// Boxed so the frame state stays small to move (about 16 KiB).
+    cdfs: Box<CdfContext>,
     mode_info: ModeInfoGrid,
     above: [Vec<u8>; 3],
     left: [Vec<u8>; 3],
@@ -228,7 +229,7 @@ struct FrameDecoder<'a> {
 impl<'a> FrameDecoder<'a> {
     fn new(
         header: FrameHeader,
-        cdfs: CdfContext,
+        cdfs: Box<CdfContext>,
         dsp: &'a Dsp,
         reference: Option<&'a Picture>,
     ) -> Result<Self, DecodeError> {

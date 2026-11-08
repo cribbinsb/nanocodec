@@ -15,6 +15,8 @@
 //! then the residual of Y, U, V (one transform block each:
 //! `TX_MODE_LARGEST`, square blocks ≤ 16x16).
 
+use std::rc::Rc;
+
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
@@ -128,11 +130,14 @@ pub struct Av1Backend {
     steps: QuantSteps,
     /// Chroma steps (`frame_q_idx + chroma_delta_q`).
     chroma_steps: QuantSteps,
-    /// The CDFs of the frame being coded, adapted symbol by symbol.
-    cdfs: CdfContext,
+    /// The CDFs of the frame being coded, adapted symbol by symbol. Boxed,
+    /// like the saved copies, so the backend stays small to move (a CDF
+    /// context is about 16 KiB; unoptimised builds copy it through the stack).
+    cdfs: Box<CdfContext>,
     /// The CDFs saved with each reference slot; an inter frame loads its
-    /// reference's (`primary_ref_frame` = `LAST_FRAME`).
-    slot_cdfs: [Option<CdfContext>; MAX_REFERENCE_SLOTS],
+    /// reference's (`primary_ref_frame` = `LAST_FRAME`). Slots refreshed by
+    /// one frame share its saved context.
+    slot_cdfs: [Option<Rc<CdfContext>>; MAX_REFERENCE_SLOTS],
     /// The current frame's place in the temporal structure.
     references: FrameReferences,
     /// Temporal layers of the stream (1: flat, no OBU extension headers).
@@ -341,7 +346,7 @@ impl CodecBackend for Av1Backend {
             height: config.height,
             steps: QuantSteps::for_qindex(config.quantizer),
             chroma_steps: QuantSteps::for_qindex(config.quantizer),
-            cdfs: CdfContext::new(coeff_cdf_q_ctx(config.quantizer)),
+            cdfs: Box::new(CdfContext::new(coeff_cdf_q_ctx(config.quantizer))),
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
             temporal_layers: config.temporal_layers,
@@ -620,12 +625,15 @@ impl CodecBackend for Av1Backend {
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
         );
-        self.cdfs = match self.kind {
-            FrameKind::Key => CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
-            FrameKind::Inter => self.slot_cdfs[plan.references.reference.slot]
-                .clone()
-                .expect("inter frames follow a key frame"),
-        };
+        match self.kind {
+            FrameKind::Key => *self.cdfs = CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
+            FrameKind::Inter => {
+                let saved = self.slot_cdfs[plan.references.reference.slot]
+                    .as_deref()
+                    .expect("inter frames follow a key frame");
+                self.cdfs.as_mut().clone_from(saved);
+            }
+        }
         let model = cdef::strengths_from_q(
             f32::from(AC_QLOOKUP[self.frame_q_idx as usize]),
             self.kind == FrameKind::Key,
@@ -795,10 +803,10 @@ impl CodecBackend for Av1Backend {
     fn end_frame(&mut self) -> Vec<u8> {
         // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
         // key frames refresh every slot.
-        let saved = self.cdfs.saved();
+        let saved = Rc::new(self.cdfs.saved());
         for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
             if self.kind == FrameKind::Key || self.references.refresh.contains(slot) {
-                *cdfs = Some(saved.clone());
+                *cdfs = Some(Rc::clone(&saved));
             }
         }
         let refs = self.references;

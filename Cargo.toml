@@ -65,3 +65,10 @@ panic = "abort"
 [profile.profiling]
 inherits = "release"
 debug = true
+
+# Unoptimised DSP kernels keep every temporary of the inlined transform
+# graphs in its own stack slot (forward 64x64: ~470 KiB per call), which put
+# debug test threads near their 2 MiB stack. Basic optimisation coalesces
+# them; debug assertions and overflow checks stay on.
+[profile.dev.package.nc-dsp]
+opt-level = 1
