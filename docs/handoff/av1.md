@@ -93,9 +93,23 @@ Jetson; NEON checkasm and the nc-dsp/nc-analysis tests pass on the Jetson):**
   Dot-product latency is not the bound there.
 - Software prefetch and the `udot` SAD in pre-analysis (above).
 
+**Sub-pel evaluation count (approximate, both rejected; params kept off
+for Pareto/Fast presets, 939b6ad).** Refinement already runs only on the
+planner's final leaves (the planner measures only the search vector and
+zero), so there is no cross-level waste to prune exactly.
+- `decision.codec_subpel_seed_lambdas_large` = 0.1 (seed gate for leaves of
+  32x32 and larger). Host P instructions −4.9% (city), −5.0% (crowd).
+  Proxy-4 WORSE: crowd +4.4% / +5.0% PSNR, +3.8% / +3.7% VMAF. Large crowd
+  blocks need sub-pel.
+- `decision.subpel_quarter_needs_half_move` = 1 (no quarter stage around an
+  unmoved start). Jetson −2.5% / −1.4% / −1.7% (city / crowd / bodycam).
+  Proxy-6: mean +1.02% PSNR, +1.10% VMAF, so J ≈ −0.1, but `pan_jaad_0223`
+  is +3.6% / +3.8%, over the class guard.
+
 **Next:**
-1. Sub-pel evaluation count (biggest ME item, about 6% of city CPU),
-   screened by J.
+1. Sub-pel: the cheap gates are spent. What remains is cheaper evaluations,
+   e.g. half-pel on a subsampled grid, or the parked quality branches in a
+   Pareto preset.
 2. Entropy/rate on key frames (city 0.31 Gc gap, `CoeffCdfs::cost`).
 3. CDEF (0.19–0.25 Gc).
 4. Pre-analysis byte reduction (≤1.5%).
