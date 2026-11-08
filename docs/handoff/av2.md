@@ -325,8 +325,12 @@ avmdec, dav2d and our decoder.
     better on J), VMAF v1 +1.7% (crowd_pp22 +9.3%, pan_jaad_0223 +5.2%,
     crowd_mot20 +2.6%): the class guard (no clip worse than ~+3% VMAF)
     fails, so it lands off. Knobs: `coeff_trim_rate_scale` (2 is +3.7%
-    PSNR), `coeff_trim_chroma_rate_scale`, `coeff_trim_max_nonzero` (trim
-    only sparse transforms; the texture guard to screen next).
+    PSNR), `coeff_trim_chroma_rate_scale`, and the scope `av2.coeff_trim` = 1 every frame,
+    2 key frames only, 3 P frames only (key frames + P chroma, an
+    earlier scope: proxy-4 J_real +1.1%, VMAF v1 +6.4%: the trimmed key
+    frame costs VMAF across the GOP). A sparse-transform
+    gate (≤ 6 nonzero levels) was worse (proxy-4 J_real −0.3%, crowd_pp22
+    VMAF +13.1%): the VMAF loss is not from dense transforms; removed.
   - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
     `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
     large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.

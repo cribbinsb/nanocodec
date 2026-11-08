@@ -33,10 +33,9 @@ nc_encoder::param_group! {
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         dc_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's rounding offset for each transform's DC coefficient (1/128 step; positive narrows the DC deadzone)",
-        coeff_trim: 0.0, [0.0, 1.0], "drop trailing +-1 coefficient levels whose estimated rate outweighs their distortion (1) or keep every quantized level (0). J_real proxy-6 at 1: -3.4% (BETTER) but VMAF v1 +9.3% on crowd_pp22 and +5.2% on pan_jaad_0223 (texture), so off by default",
+        coeff_trim: 0.0, [0.0, 3.0], "drop trailing +-1 coefficient levels whose estimated rate outweighs their distortion: never (0), in every frame (1), in key frames only (2), in P frames only (3). Key frames plus P chroma: proxy-4 J_real +1.1%, VMAF v1 +6.4% (smoothing the key frame costs VMAF across the GOP). J_real proxy-6 at 1: -3.4% (BETTER) but VMAF v1 +9.3% on crowd_pp22 and +5.2% on pan_jaad_0223 (texture), so off by default; rounded",
         coeff_trim_rate_scale: 1.0, [0.25, 4.0], "scale of the static rate estimate that luma coefficient trimming weighs against distortion (higher trims more)",
         coeff_trim_chroma_rate_scale: 1.0, [0.0, 4.0], "as coeff_trim_rate_scale for chroma transforms (0 never trims chroma)",
-        coeff_trim_max_nonzero: 1024.0, [1.0, 1024.0], "trim only transforms with at most this many nonzero levels (dense transforms carry texture VMAF values); rounded",
         large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
         interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
@@ -94,6 +93,26 @@ fn key_qindex(qindex: u8, scale: f64) -> u8 {
     (1..=qindex)
         .find(|&q| f64::from(crate::transform::quantizer_step_q3(q)) >= target)
         .unwrap_or(qindex)
+}
+
+/// Which frames and planes coefficient trimming touches (`av2.coeff_trim`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrimScope {
+    Never,
+    AllFrames,
+    KeyFrames,
+    PFrames,
+}
+
+impl TrimScope {
+    fn from_param(value: f32) -> Self {
+        match value.round() as u8 {
+            0 => Self::Never,
+            1 => Self::AllFrames,
+            2 => Self::KeyFrames,
+            _ => Self::PFrames,
+        }
+    }
 }
 
 /// Native AV2 backend on the shared engine.
@@ -204,6 +223,20 @@ impl Av2Backend {
                 dc_q7: offset(self.params.dc_rounding_delta_q7),
                 ac_q7: offset(large),
             }
+        })
+    }
+
+    /// The frame's coefficient trimming (`av2.coeff_trim` scope).
+    fn trim_options(&self) -> Option<TrimOptions> {
+        let applies = match TrimScope::from_param(self.params.coeff_trim) {
+            TrimScope::Never => false,
+            TrimScope::AllFrames => true,
+            TrimScope::KeyFrames => self.key,
+            TrimScope::PFrames => !self.key,
+        };
+        applies.then(|| TrimOptions {
+            luma_rate_scale: f64::from(self.params.coeff_trim_rate_scale),
+            chroma_rate_scale: f64::from(self.params.coeff_trim_chroma_rate_scale),
         })
     }
 
@@ -463,11 +496,7 @@ impl CodecBackend for Av2Backend {
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             tx_set: self.tx_set,
-            trim: (self.params.coeff_trim >= 0.5).then_some(TrimOptions {
-                luma_rate_scale: f64::from(self.params.coeff_trim_rate_scale),
-                chroma_rate_scale: f64::from(self.params.coeff_trim_chroma_rate_scale),
-                max_nonzero: self.params.coeff_trim_max_nonzero.round() as usize,
-            }),
+            trim: self.trim_options(),
         };
         self.coder = Some(
             BlockCoder::new(

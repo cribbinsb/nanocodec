@@ -42,10 +42,6 @@ pub(crate) struct TrimOptions {
     pub luma_rate_scale: f64,
     /// Scale of the chroma rate estimate (zero: chroma is never trimmed).
     pub chroma_rate_scale: f64,
-    /// Only transforms with at most this many nonzero levels are trimmed:
-    /// dense transforms carry texture, whose loss costs VMAF more than
-    /// PSNR (`J_real` proxy-6 without the gate: VMAF v1 +9.3% on `crowd_pp22`).
-    pub max_nonzero: usize,
 }
 
 /// The trimming model of one frame.
@@ -79,8 +75,7 @@ impl Trim {
         } else {
             self.options.chroma_rate_scale
         };
-        let nonzero = levels.iter().filter(|&&level| level != 0).count();
-        if nonzero > self.options.max_nonzero {
+        if rate_scale <= 0.0 {
             return;
         }
         let scan = coeff::scan(tx);
@@ -133,7 +128,6 @@ mod tests {
             options: TrimOptions {
                 luma_rate_scale: 1.0,
                 chroma_rate_scale: 0.0,
-                max_nonzero: usize::MAX,
             },
         }
     }
