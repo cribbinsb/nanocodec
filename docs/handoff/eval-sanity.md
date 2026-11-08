@@ -5,7 +5,8 @@ the rules are in `docs/PROCEDURES.md` ("Sanity report").
 
 ## State (2026-11-08)
 
-Landed: d504c43 on `variance-integration`.
+Landed on `variance-integration` (d504c43; the streamed engine 601e12f/88085da
+ported the sweep underneath it).
 - Checks: ordering, outliers, tool activity (AV1 via aom-inspect; H.264 via
   libavcodec mb_type and MV export; HEVC slice headers only), key-frame size,
   per-frame decay, and harness (CBR misses, curves, anchor commands, clip caps).
@@ -13,12 +14,17 @@ Landed: d504c43 on `variance-integration`.
   by default), `points_per_curve`, optional XPSNR, and a capped AV1 probe grid.
   Changed sampling is fingerprinted.
 
-The first full run was stopped at Mark's request ("no new measurement runs
-until the streaming point engine lands"). At that point it had 4 AV1 Default
-curves of the `flagged` set in `~/nanocodec-data/work/eval-sanity/sanity.sqlite`
-(private NC_WORK/NC_RESULTS_DB, frozen binary `work/eval-sanity/bin`, de0757c).
-Next: restart the `flagged`, `short` and `long-gop` sets on the streaming
-engine; `measure.py` is the only place that drives the sweep.
+Run status: paused on the coordinator's order (10:15). The machine is shared
+by 11 jobs on 16 CPU slots, and the run should move to native VMAF once those
+anchors land. The run uses a private NC_WORK/NC_RESULTS_DB
+(`~/nanocodec-data/work/eval-sanity/{sweeps,sanity.sqlite}`, `env.sh`) and
+the frozen binary `work/eval-sanity/bin` (88085da). Restart with
+`work/eval-sanity/launch.sh`: the streamed engine, 4 workers, sets `flagged`,
+`short`, then `long-gop`. Then run
+`python3 -m nceval sanity --only checks` for the report.
+Observed while measuring: a sweep point's metric phase takes several slots
+at once and can starve behind single-slot jobs (reported to the throughput
+agent).
 
 ## Findings so far (reported to the coordinator)
 
