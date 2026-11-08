@@ -51,6 +51,18 @@ pub(crate) mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx2;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod neon;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+pub(crate) mod simd128;
+
 #[cfg(test)]
 mod tests;
 

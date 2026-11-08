@@ -152,9 +152,7 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        // SIMD AV2 kernels are not written yet: every ISA uses the scalar
-        // reference.
-        let av2_txfm = av2_txfm::scalar::av2_txfm_fns();
+        let av2_txfm = av2_txfm_fns(isa);
         // SAFETY: support for `isa` was checked above.
         let convert = unsafe { convert_fns(isa) };
         Some(Self {
@@ -2150,6 +2148,22 @@ impl H264Predictor {
                 frac_y,
             );
         }
+    }
+}
+
+/// The AV2 transform table of `isa`. Calling its kernels needs `isa`'s
+/// support, which [`Dsp::with_isa`] checks before building a table.
+fn av2_txfm_fns(isa: Isa) -> Av2TxfmFns {
+    match isa {
+        Isa::Scalar => av2_txfm::scalar::av2_txfm_fns(),
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => av2_txfm::avx2::av2_txfm_fns(),
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => av2_txfm::neon::av2_txfm_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => av2_txfm::simd128::av2_txfm_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
     }
 }
 

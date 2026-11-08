@@ -1,7 +1,7 @@
-//! Bit-exactness checks of the HEVC and H.264 transforms and quantisers
+//! Bit-exactness checks of the HEVC, H.264 and AV2 transforms and quantisers
 //! against scalar, on random, extreme and sparse inputs.
 
-use nc_dsp::{Dsp, H264Quantizer, HevcQuantizer, HevcTransform};
+use nc_dsp::{Av2TxSize, Dsp, H264Quantizer, HevcQuantizer, HevcTransform};
 
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
 use crate::check_codec::record;
@@ -21,6 +21,11 @@ pub(crate) fn check_codec_txfm(
         }
         check_hevc_quant(candidate, reference, rng, report);
         check_h264(candidate, reference, rng, report);
+    }
+    for _ in 0..2 * iterations {
+        for size in Av2TxSize::ALL {
+            check_av2_transform(candidate, reference, size, rng, report);
+        }
     }
 }
 
@@ -103,6 +108,43 @@ fn check_hevc_transform(
     let same = inverse(candidate) == inverse(reference);
     record(report, isa, same, || {
         format!("hevc_inverse {transform:?} mode={mode}")
+    });
+}
+
+fn check_av2_transform(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: Av2TxSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (n, coded) = (size.side(), size.coded_area());
+    let isa = candidate.isa();
+    let stride = n + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mode = rng.below(4);
+    let input = residual((n - 1) * stride + n, stride, mode, rng);
+    let forward = |dsp: &Dsp| {
+        let mut out = vec![0i32; coded];
+        dsp.av2_forward(size, &input, stride, &mut out);
+        out
+    };
+    let same = forward(candidate) == forward(reference);
+    record(report, isa, same, || {
+        format!("av2_forward {size:?} mode={mode} stride={stride}")
+    });
+    // Beyond 16 bits too: the inverse clamps its input (AVM `clamp_buf`).
+    let coeffs: Vec<i32> = coefficients(coded, mode, rng)
+        .into_iter()
+        .map(|c| if mode == 1 { c * 4 } else { c })
+        .collect();
+    let inverse = |dsp: &Dsp| {
+        let mut out = vec![0i32; n * n];
+        dsp.av2_inverse(size, &coeffs, &mut out);
+        out
+    };
+    let same = inverse(candidate) == inverse(reference);
+    record(report, isa, same, || {
+        format!("av2_inverse {size:?} mode={mode}")
     });
 }
 

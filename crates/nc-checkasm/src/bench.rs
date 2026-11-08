@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{
-    Av1Quantizer, BlockSize, DctSize, Dsp, Filter, GridBest, GridRows, H264Quantizer,
+    Av1Quantizer, Av2TxSize, BlockSize, DctSize, Dsp, Filter, GridBest, GridRows, H264Quantizer,
     HevcQuantizer, HevcTransform, Isa, Moments,
 };
 
@@ -175,6 +175,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     bench_av1_64(dsp, src, &mut push);
     bench_av1_sparse(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
+    bench_av2(dsp, src, &mut push);
     bench_h264(dsp, src, &mut push);
     crate::bench_extra::bench_extra(dsp, &mut push);
     crate::bench_filters::bench_filters(dsp, &mut push);
@@ -267,6 +268,32 @@ fn bench_av1_64(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, Block
             u32::from(recon[0])
         }),
     );
+}
+
+fn bench_av2(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    for transform in Av2TxSize::ALL {
+        let n = transform.side();
+        let size = BlockSize::new(n, n).expect("transform sizes are block sizes");
+        let residual: Vec<i16> = src[..n * n].iter().map(|&v| i16::from(v) - 128).collect();
+        let mut coeffs = vec![0i32; transform.coded_area()];
+        push(
+            "av2_forward_dct",
+            size,
+            time(|| {
+                dsp.av2_forward(transform, &residual, n, &mut coeffs);
+                coeffs[0] as u32
+            }),
+        );
+        let mut out = vec![0i32; n * n];
+        push(
+            "av2_inverse_dct",
+            size,
+            time(|| {
+                dsp.av2_inverse(transform, &coeffs, &mut out);
+                out[0] as u32
+            }),
+        );
+    }
 }
 
 fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
