@@ -1028,10 +1028,11 @@ impl Dsp {
         }
     }
 
-    /// Filter one AV1 loop-filter edge segment (§7.14.6): the
-    /// [`AV1_EDGE_LINES`] lines across the edge whose first q0 sample is
-    /// (`x`, `y`) of `dst`. `vertical` edges separate horizontally adjacent
-    /// samples. Scalar for now (the loop filter is optional, default off).
+    /// Filter an AV1 loop-filter edge (§7.14.6): the `lines` lines (a
+    /// multiple of [`AV1_EDGE_LINES`]) across the edge whose first q0
+    /// sample is (`x`, `y`) of `dst`, all with `filter`. `vertical` edges
+    /// separate horizontally adjacent samples. The kernel processes lines
+    /// in batches of 16-bit lanes (portable code the compiler vectorises).
     ///
     /// # Panics
     ///
@@ -1042,15 +1043,20 @@ impl Dsp {
         dst: &mut PlaneViewMut<'_>,
         (x, y): (usize, usize),
         vertical: bool,
+        lines: usize,
         filter: Av1EdgeFilter,
     ) {
+        assert!(
+            lines.is_multiple_of(AV1_EDGE_LINES),
+            "AV1 edges filter 4-line segments"
+        );
         let reach = filter.length.reach();
         let stride = dst.stride();
         let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
         let (lines_x, lines_y) = if vertical {
-            (x + reach, y + AV1_EDGE_LINES)
+            (x + reach, y + lines)
         } else {
-            (x + AV1_EDGE_LINES, y + reach)
+            (x + lines, y + reach)
         };
         assert!(
             (if vertical { x } else { y }) >= reach
@@ -1058,7 +1064,7 @@ impl Dsp {
                 && lines_y <= dst.height(),
             "AV1 loop filter edge at ({x}, {y}) reads outside the plane"
         );
-        deblock::av1::filter_edge(dst.data_mut(), y * stride + x, across, along, filter);
+        deblock::av1::filter_edge(dst.data_mut(), y * stride + x, across, along, lines, filter);
     }
 
     /// Filter one H.264 luma edge of a macroblock (§8.7.2.3, §8.7.2.4): the

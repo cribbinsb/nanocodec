@@ -4,7 +4,9 @@
 //! [`Dsp::av1_loop_filter_edge`].
 //!
 //! In our subset every transform covers its whole block (`TX_MODE_LARGEST`,
-//! square blocks of 8x8 and up), there are no segments, no `delta_lf` and
+//! square blocks of 8x8 and up), so every transform edge is a block edge
+//! and the "both sides skipped" exemption (which applies only inside a
+//! block) never fires. There are no segments, no `delta_lf` and
 //! `loop_filter_delta_enabled = 0`, so a plane/direction has one level for
 //! the whole frame. The filter runs on the reconstruction before CDEF; for
 //! each plane all vertical edges are filtered first, then all horizontal
@@ -159,34 +161,59 @@ fn filter_plane_edges(
     let ss = usize::from(plane != PlaneIndex::Y);
     let (plane_width, plane_height) = ((width + ss) >> ss, (height + ss) >> ss);
     let level = params.plane_level(plane, vertical);
+    if level == 0 {
+        return;
+    }
     let mut view = recon.plane_mut(plane).view_mut();
+    // Blocks tile the plane and are aligned to their size, so walking each
+    // 4-line stripe block by block finds every block once, at its top-left
+    // stripe; its left (top) side is then filtered whole, in runs of equal
+    // filter length, which lets the kernel process many lines at once.
     for y in (0..plane_height).step_by(EDGE_STEP) {
-        for x in (0..plane_width).step_by(EDGE_STEP) {
-            let coord = if vertical { x } else { y };
-            if coord == 0 {
-                continue; // picture edge
-            }
+        let mut x = 0;
+        while x < plane_width {
             let current = block_at(grid, x, y, ss);
-            let tx = transform_side(&current, ss);
-            if coord % tx != 0 {
-                continue; // inside a transform block
+            let side = transform_side(&current, ss);
+            let top_left = y % side == 0;
+            let (start, end) = if vertical {
+                (y, (y + side).min(plane_height))
+            } else {
+                (x, (x + side).min(plane_width))
+            };
+            let on_edge = if vertical { x > 0 } else { y > 0 };
+            if top_left && on_edge {
+                let neighbour = |along: usize| {
+                    let previous = if vertical {
+                        block_at(grid, x - 1, along, ss)
+                    } else {
+                        block_at(grid, along, y - 1, ss)
+                    };
+                    filter_length(plane, side.min(transform_side(&previous, ss)))
+                };
+                let mut run_start = start;
+                let mut run_length = neighbour(start);
+                for along in (start + EDGE_STEP..end).step_by(EDGE_STEP).chain([end]) {
+                    let length = (along < end).then(|| neighbour(along));
+                    if length != Some(run_length) {
+                        let origin = if vertical {
+                            (x, run_start)
+                        } else {
+                            (run_start, y)
+                        };
+                        dsp.av1_loop_filter_edge(
+                            &mut view,
+                            origin,
+                            vertical,
+                            (along - run_start).next_multiple_of(EDGE_STEP),
+                            params.thresholds(level, run_length),
+                        );
+                        if let Some(length) = length {
+                            (run_start, run_length) = (along, length);
+                        }
+                    }
+                }
             }
-            let (px, py) = if vertical { (x - 1, y) } else { (x, y - 1) };
-            let previous = block_at(grid, px, py, ss);
-            let both_skipped = skipped(&current) && skipped(&previous);
-            // Every transform edge of our subset is also a block edge, which
-            // is filtered even between two skipped inter blocks.
-            let block_edge = coord % block_side(&current, ss) == 0;
-            if level == 0 || (both_skipped && !block_edge) {
-                continue;
-            }
-            let length = filter_length(plane, tx.min(transform_side(&previous, ss)));
-            dsp.av1_loop_filter_edge(
-                &mut view,
-                (x, y),
-                vertical,
-                params.thresholds(level, length),
-            );
+            x += side;
         }
     }
 }
@@ -208,11 +235,6 @@ fn block_side(info: &ModeInfo, ss: usize) -> usize {
 /// (4:2:0 chroma, `get_max_uv_txsize`), never below 4.
 fn transform_side(info: &ModeInfo, ss: usize) -> usize {
     block_side(info, ss).max(EDGE_STEP)
-}
-
-/// `skip && is_inter`: an inter block without residual.
-fn skipped(info: &ModeInfo) -> bool {
-    info.skip && info.is_inter()
 }
 
 /// Filter length from the smaller transform side across the edge
