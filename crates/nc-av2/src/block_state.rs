@@ -135,6 +135,12 @@ impl BlockState {
             .is_some_and(|info| info.skip)
     }
 
+    /// Whether the block covering luma `(x, y)` is already coded (AVM
+    /// `is_mi_coded`, here kept for the whole tile).
+    pub fn is_coded(&self, x: usize, y: usize) -> bool {
+        self.info_at(x as isize, y as isize).is_some()
+    }
+
     /// Luma modes of the above-right and bottom-left neighbours, for the
     /// intra mode context and list.
     pub fn mode_neighbours(&self, x: usize, y: usize, size: usize) -> (Option<Mode>, Option<Mode>) {

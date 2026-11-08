@@ -1,10 +1,12 @@
 //! Shared DC, axis-aligned, AV1 smooth and Paeth intra prediction.
-//! DC/H/V/Paeth are also used by AV2 with optional edge tools disabled.
+//! The AV2 kernels (all modes, AVM edge rules) are in [`av2`].
 //!
 //! Prediction formulas, edge defaults and smooth weights follow libaom
 //! `aom_dsp/intrapred.c`, `intrapred_common.h` and `av1/common/reconintra.c`
 //! (BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media;
 //! see `THIRD_PARTY.md`).
+
+pub mod av2;
 
 use nc_common::{Plane, PlaneViewMut};
 

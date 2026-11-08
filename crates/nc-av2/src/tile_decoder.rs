@@ -12,6 +12,7 @@ use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::{self, CdefParams};
 use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
+use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, InterMode};
 use crate::partition::{PartitionReader, SUPERBLOCK};
@@ -21,6 +22,7 @@ use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
+use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
@@ -64,6 +66,8 @@ struct TileDecoder<'r> {
     levels: Vec<i32>,
     residual: Vec<i32>,
     tx_prediction: Vec<u8>,
+    /// Intra edge arrays, reused across predictions.
+    edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
 }
 
@@ -93,6 +97,7 @@ pub(crate) fn decode(
         levels: vec![0; TxSize::Tx64.coded_len()],
         residual: vec![0; MAX_PLANE_AREA],
         tx_prediction: vec![0; MAX_PLANE_AREA],
+        edges: Av2IntraEdges::new(),
         tx_reconstruction: vec![0; MAX_PLANE_AREA],
     };
     let mut partitions = PartitionReader::new(width, height)?;
@@ -279,8 +284,21 @@ impl TileDecoder<'_> {
                 let predicted = &mut self.tx_prediction[..area];
                 match source {
                     Source::Intra { luma, chroma } => {
-                        let mode = if plane == 0 { luma } else { chroma };
-                        intra_modes::predict(self.recon.plane(index), position, mode, predicted);
+                        let target = IntraTarget {
+                            plane,
+                            block: (x, y),
+                            block_size: 1 << layout.block_log2,
+                            tx: position,
+                            side: tx.width(),
+                        };
+                        intra_edges::predict(
+                            self.recon.plane(index),
+                            &self.state,
+                            target,
+                            if plane == 0 { luma } else { chroma },
+                            &mut self.edges,
+                            predicted,
+                        );
                     }
                     Source::Inter => copy_from_block(
                         &self.prediction[plane],

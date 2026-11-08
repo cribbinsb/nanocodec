@@ -77,6 +77,8 @@ pub struct TileCdfs {
     pub mode_set: Cdf<4>,
     /// AVM `default_y_mode_idx_cdf[a]` (q selected at construction; a/b are array axes).
     pub y_mode: [Cdf<8>; 3],
+    /// AVM `default_y_mode_idx_offset_cdf[a]` (q selected at construction; a/b are array axes).
+    pub y_mode_offset: [Cdf<6>; 3],
     /// AVM `default_uv_mode_cdf[a]` (q selected at construction; a/b are array axes).
     pub uv_mode: [Cdf<8>; 2],
     /// AVM `default_dpcm_cdf` (q selected at construction; a/b are array axes).
@@ -152,6 +154,7 @@ impl TileCdfs {
             rect: defaults::RECT.map(Initial::build),
             mode_set: defaults::MODE_SET.build(),
             y_mode: defaults::Y_MODE.map(Initial::build),
+            y_mode_offset: defaults::Y_MODE_OFFSET.map(Initial::build),
             uv_mode: defaults::UV_MODE.map(Initial::build),
             dpcm_y: defaults::DPCM_Y.build(),
             dpcm_uv: defaults::DPCM_UV.build(),
@@ -284,6 +287,9 @@ mod tests {
             }
             trace(&mut models.mode_set, &mut hash);
             for v0 in &mut models.y_mode {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.y_mode_offset {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.uv_mode {

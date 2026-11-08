@@ -249,7 +249,7 @@ pub(crate) fn choose_mode(
     y: usize,
     chroma: bool,
 ) -> Mode {
-    Mode::ALL
+    Mode::BASIC
         .into_iter()
         .min_by_key(|&mode| {
             let planes: &[PlaneIndex] = if chroma {

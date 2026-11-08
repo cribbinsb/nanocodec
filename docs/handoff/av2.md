@@ -67,8 +67,7 @@ avmdec, dav2d and our decoder.
   - `mv_refs.rs`: AVM `setup_ref_mv_list` scan for any size (left bottom/top,
     above last/first column, bottom-left, top-right, top-left, non-adjacent
     column with `is_valid_candidate`), mode context per `av2_find_mode_ctx`.
-  - intra at tx granularity; luma V/H only where the large-block derived-mode
-    list keeps them at index 5/6 (`intra_modes::DirectionalList`).
+  - intra at tx granularity (every mode since I5a).
   - `partition_bits` from the partition CDFs; `debug.random_decisions` also
     randomises the transform split and skip.
   - Deblocking (I3) records each block's real layout: luma tx per block
@@ -161,10 +160,40 @@ avmdec, dav2d and our decoder.
     `cdef_strength_index0_cdf` symbol with `av2_get_cdef_context`, read at the
     first non-skipped block of each 64×64 inside mode info, after the skip
     flag); a strength search beyond {off, model}; trying ADAPTIVE on-skip.
+- **I5a (branch `av2-intra`): every intra mode.**
+  - Syntax (`intra_modes.rs`): the full 61-entry luma list
+    (`get_y_intra_mode_set`: neighbour directions, large-block ±1..±4
+    derived angles, default order), all three index paths (`y_mode_idx`,
+    `y_mode_idx_offset_cdf` extracted by `check_av2_cdf_models.py`, mode
+    sets 1..3 with a 4-bit literal) and the 13-entry chroma list
+    (`get_uv_intra_mode_set`, 3-bit escape literal; same-direction chroma
+    inherits the luma angle delta). `Mode` is DC/smooth×3/Paeth or
+    `Directional { direction, delta }`.
+  - Prediction: `intra_edges.rs` (AVM `has_top_right`/`has_bottom_left`
+    from the coded-block map, edge build of
+    `av2_build_intra_predictors_high_default`) and nc-dsp
+    `intra_prediction/av2.rs` (AV2 smooth — not AV1's weight tables —,
+    directional zones 1..3 with the 4-tap luma `*_idif` filter and 2-tap
+    chroma; edge filter/IBP/MRL are off in our sequence header). Scalar.
+  - Choice: 5 non-directional + 8 nominal directions ranked by block SATD +
+    √λ·mode bits, the best direction's ±1..±3 deltas added, the best
+    `av2.intra_rd_candidates` (default 2) lumas each with their best chroma
+    (SATD + bits) go through full transform RD (× the layout choice).
+    Random-decision blocks code a uniformly random luma/chroma pair.
+  - Gates: recon, our decoder, avmdec, dav2d md5-identical on 640×360,
+    136×72, 72×40 at q60/120/200, CBR 300, random seeds 3/5/7/11..16 (leaf
+    16 and 64), q90 leaf 64, q0 (recon == source). The CLI here still
+    requires multiples of 8 (any-size is on `av2-anysize`).
+  - Quick (MOT20-05 640×360, PSNR-YUV, user CPU): all-intra 6 f q80/120/160/200
+    bytes −7.6/−8.7/−10.4/−25.9% at +0.18/+0.16/−0.07/−0.56 dB (q200 is a
+    lower point on a better curve); CPU 0.23 → 0.58 s (×2.5 on key frames:
+    13..19 luma + 26 chroma scalar predictions per block, two RD trials).
+    60 f P sequence (intra period 300): q120 −0.7% bytes +0.03 dB, CPU +14%;
+    q170 −3.2% bytes −0.05 dB; CBR 300 +0.07 dB, CPU flat.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);
-  - smooth intra and CfL;
+  - CfL;
   - delta-q / block QP;
   - key-frame intra planning;
   - transform RD.

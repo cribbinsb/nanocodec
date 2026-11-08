@@ -12,7 +12,8 @@ use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::CdefParams;
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
-use crate::intra_modes::{self, Mode, ModeContext};
+use crate::intra_edges::{self, IntraTarget};
+use crate::intra_modes::{self, Direction, LumaList, Mode, ModeContext};
 use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
 use crate::prediction::InterpFilter;
@@ -20,8 +21,9 @@ use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex};
-use nc_dsp::Dsp;
+use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::intra_prediction::av2::Av2IntraEdges;
+use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::DebugRng;
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
@@ -84,6 +86,8 @@ pub(crate) struct CoderOptions {
     pub rounding_q7: i32,
     /// The frame's interpolation filter (inter pictures).
     pub filter: InterpFilter,
+    /// Intra mode pairs, best by prediction SATD, given full transform RD.
+    pub intra_rd_candidates: usize,
 }
 
 /// One coding of a block: per plane, the levels of each transform
@@ -204,6 +208,8 @@ pub(crate) struct BlockCoder {
     tx_prediction: Vec<u8>,
     /// One intra mode candidate's prediction, reused across candidates.
     mode_trial: Vec<u8>,
+    /// Intra edge arrays, reused across predictions.
+    edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
     /// Reusable codings, so trials do not allocate.
     pool: Vec<Coded>,
@@ -238,6 +244,7 @@ impl BlockCoder {
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
             mode_trial: vec![0; MAX_PLANE_AREA],
+            edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             pool: Vec::new(),
             random,
@@ -310,7 +317,8 @@ impl BlockCoder {
         self.pool.push(coded);
     }
 
-    /// Code an intra block of side `size` (DC/V/H/Paeth chosen here) into `recon`.
+    /// Code an intra block of side `size` into `recon`, choosing its luma
+    /// and chroma modes and transform layout by rate and distortion.
     /// # Errors
     /// Propagates syntax errors.
     pub fn encode_intra(
@@ -328,40 +336,28 @@ impl BlockCoder {
             left,
             block_log2,
         };
-        let luma = choose_intra_mode(
-            (source, recon),
-            &[PlaneIndex::Y],
-            (x, y),
-            size,
-            &mut self.mode_trial,
-            |mode| intra_modes::luma_allowed(mode, above, left, block_log2),
-        );
-        let chroma = choose_intra_mode(
-            (source, recon),
-            &[PlaneIndex::U, PlaneIndex::V],
-            (x / 2, y / 2),
-            size / 2,
-            &mut self.mode_trial,
-            |_| true,
-        );
-        let mut best: Option<(f64, Coded, Layout)> = None;
-        for layout in self.layouts(block_log2).into_iter().flatten() {
-            let mut coded = self.take_coded(layout);
-            self.code_intra(&mut coded, layout, (x, y), (luma, chroma), source, recon)?;
-            let cost = self.trial_bits(x, y, size, |coder| {
-                coder.write_intra(&coded, layout, (x, y), modes, (luma, chroma))
-            })? * self.lambda()
-                + coded.distortion as f64;
-            match &best {
-                Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
-                _ => {
-                    if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
-                        self.recycle(previous);
+        let candidates = self.intra_candidates((x, y), size, modes, (source, recon));
+        let mut best: Option<(f64, Coded, Layout, (Mode, Mode))> = None;
+        let layouts = self.layouts(block_log2);
+        for pair in candidates {
+            for layout in layouts.into_iter().flatten() {
+                let mut coded = self.take_coded(layout);
+                self.code_intra(&mut coded, layout, (x, y), pair, source, recon)?;
+                let cost = self.trial_bits(x, y, size, |coder| {
+                    coder.write_intra(&coded, layout, (x, y), modes, pair)
+                })? * self.lambda()
+                    + coded.distortion as f64;
+                match &best {
+                    Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
+                    _ => {
+                        if let Some((_, previous, ..)) = best.replace((cost, coded, layout, pair)) {
+                            self.recycle(previous);
+                        }
                     }
                 }
             }
         }
-        let (_, coded, layout) = best.expect("at least one layout");
+        let (_, coded, layout, (luma, chroma)) = best.expect("at least one candidate and layout");
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
         store_block(recon, (x, y), size, &coded);
         self.recycle(coded);
@@ -379,6 +375,121 @@ impl BlockCoder {
             },
         );
         self.state.motion.commit_intra(x, y, size)
+    }
+
+    /// The luma and chroma mode pairs worth transform RD, best first: the
+    /// non-directional modes and nominal directions ranked by luma
+    /// prediction SATD plus λ-weighted mode bits, the best direction's angle
+    /// deltas added, and for each of the best few lumas the chroma mode with
+    /// the least SATD-plus-bits. Random-decision blocks take one random pair.
+    fn intra_candidates(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        context: ModeContext,
+        pictures: (&Picture, &Picture),
+    ) -> Vec<(Mode, Mode)> {
+        if let Some(random) = self.random.as_mut() {
+            let luma = Mode::from_joint(random.below(intra_modes::LUMA_MODES as u64) as usize);
+            let chroma_list = intra_modes::chroma_modes(luma);
+            let chroma = chroma_list[random.below(chroma_list.len() as u64) as usize];
+            return vec![(luma, chroma)];
+        }
+        let list = LumaList::new(context);
+        let bit_cost = self.lambda().sqrt();
+        let luma_cost = |coder: &mut Self, mode: Mode| {
+            let satd = coder.prediction_satd(pictures, 0, (x, y), size, mode);
+            (
+                f64::from(satd)
+                    + bit_cost * f64::from(intra_modes::luma_bits(&list, context, mode)),
+                mode,
+            )
+        };
+        let mut ranked: Vec<(f64, Mode)> = Mode::NON_DIRECTIONAL
+            .into_iter()
+            .chain(Direction::ALL.map(Mode::nominal))
+            .map(|mode| luma_cost(self, mode))
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(direction) = ranked[0].1.direction() {
+            for delta in
+                (-intra_modes::MAX_ANGLE_DELTA..=intra_modes::MAX_ANGLE_DELTA).filter(|&d| d != 0)
+            {
+                ranked.push(luma_cost(self, Mode::Directional { direction, delta }));
+            }
+            ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let mut chroma_satd: Vec<(Mode, u32)> = Vec::new();
+        ranked
+            .iter()
+            .take(self.options.intra_rd_candidates.max(1))
+            .map(|&(_, luma)| {
+                let chroma = intra_modes::chroma_modes(luma)
+                    .into_iter()
+                    .map(|mode| {
+                        let satd = if let Some(&(_, satd)) =
+                            chroma_satd.iter().find(|(m, _)| *m == mode)
+                        {
+                            satd
+                        } else {
+                            let satd = (1..3)
+                                .map(|plane| {
+                                    self.prediction_satd(pictures, plane, (x, y), size, mode)
+                                })
+                                .sum();
+                            chroma_satd.push((mode, satd));
+                            satd
+                        };
+                        (
+                            f64::from(satd)
+                                + bit_cost * f64::from(intra_modes::chroma_bits(luma, mode)),
+                            mode,
+                        )
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map_or(Mode::Dc, |(_, mode)| mode);
+                (luma, chroma)
+            })
+            .collect()
+    }
+
+    /// SATD of `mode`'s whole-block prediction of `plane` (one transform of
+    /// the plane block's size) against the source.
+    fn prediction_satd(
+        &mut self,
+        (source, recon): (&Picture, &Picture),
+        plane: usize,
+        (x, y): (usize, usize),
+        size: usize,
+        mode: Mode,
+    ) -> u32 {
+        let index = PlaneIndex::ALL[plane];
+        let side = size >> usize::from(plane != 0);
+        let origin = plane_origin(plane, (x, y));
+        let predicted = &mut self.mode_trial[..side * side];
+        let target = IntraTarget {
+            plane,
+            block: (x, y),
+            block_size: size,
+            tx: origin,
+            side,
+        };
+        intra_edges::predict(
+            recon.plane(index),
+            &self.state,
+            target,
+            mode,
+            &mut self.edges,
+            predicted,
+        );
+        let predicted = PlaneView::new(predicted, side, side, side).expect("square prediction");
+        let source = source
+            .plane(index)
+            .view()
+            .sub_view(origin.0, origin.1, side, side)
+            .expect("block inside the picture");
+        let block = BlockSize::new(side, side).expect("intra blocks are 4..64 square");
+        self.quantizer.dsp.satd(block, &source, &predicted)
     }
 
     /// Predict, quantize and reconstruct every transform of an intra block in
@@ -401,7 +512,21 @@ impl BlockCoder {
             let area = tx.width() * tx.width();
             for (i, position) in layout.positions(plane, (x, y)).enumerate() {
                 let predicted = &mut self.tx_prediction[..area];
-                intra_modes::predict(recon.plane(index), position, mode, predicted);
+                let target = IntraTarget {
+                    plane,
+                    block: (x, y),
+                    block_size: 1 << layout.block_log2,
+                    tx: position,
+                    side: tx.width(),
+                };
+                intra_edges::predict(
+                    recon.plane(index),
+                    &self.state,
+                    target,
+                    mode,
+                    &mut self.edges,
+                    predicted,
+                );
                 let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
                 let reconstructed = &mut self.tx_reconstruction[..area];
                 self.quantizer.code(
@@ -841,33 +966,6 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
             .unwrap_or(0);
         (InterMode::New, index)
     })
-}
-
-/// The allowed intra mode whose `side`×`side` prediction of `planes` at
-/// `(x, y)` (from the block's reconstructed edges) has the least squared error.
-/// `scratch` holds at least `side²` samples and is overwritten.
-fn choose_intra_mode(
-    (source, recon): (&Picture, &Picture),
-    planes: &[PlaneIndex],
-    (x, y): (usize, usize),
-    side: usize,
-    scratch: &mut [u8],
-    allowed: impl Fn(Mode) -> bool,
-) -> Mode {
-    let predicted = &mut scratch[..side * side];
-    Mode::ALL
-        .into_iter()
-        .filter(|&mode| allowed(mode))
-        .min_by_key(|&mode| {
-            planes
-                .iter()
-                .map(|&plane| {
-                    intra_modes::predict(recon.plane(plane), (x, y), mode, predicted);
-                    sse(source, plane, (x, y), side, predicted)
-                })
-                .sum::<u64>()
-        })
-        .unwrap_or(Mode::Dc)
 }
 
 /// Quantizer step in reconstructed-sample units (AV2 transforms carry an

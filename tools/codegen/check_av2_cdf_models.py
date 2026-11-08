@@ -40,6 +40,7 @@ def specs():
         ('rect', [28], 2, 'default_rect_type_cdf[0][a]'),
         ('mode_set', [], 4, 'default_y_mode_set_cdf'),
         ('y_mode', [3], 8, 'default_y_mode_idx_cdf[a]'),
+        ('y_mode_offset', [3], 6, 'default_y_mode_idx_offset_cdf[a]'),
         ('uv_mode', [2], 8, 'default_uv_mode_cdf[a]'),
         ('dpcm_y', [], 2, 'default_dpcm_cdf'),
         ('dpcm_uv', [], 2, 'default_dpcm_uv_cdf'),
@@ -142,7 +143,10 @@ def main():
              'Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults") } }',
              '/// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).',
              '/// Axes are named in field documentation; there is no pointer/value deduplication.',
-             '#[derive(Debug, Clone, PartialEq, Eq)] pub struct TileCdfs {']
+             '/// `Copy`: a writer checkpoint/restore per RD trial is then one ~8 KiB copy',
+             '/// instead of a field-by-field clone (callgrind: the clone and its memcpy',
+             '/// calls were ~20% of AV2 encoder instructions).',
+             '#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct TileCdfs {']
     for name, dims, n, expr, _ in groups:
         model += [f'/// AVM `{expr}` (q selected at construction; a/b are array axes).',
                   f'pub {name}: {rust_type(f"Cdf<{n}>", dims)},']
@@ -162,7 +166,7 @@ def main():
               'for &value in cdf.inverse() { *hash=(*hash ^ u64::from(value)).wrapping_mul(1_099_511_628_211); } } }',
               '#[test] #[allow(clippy::too_many_lines)] fn original_c_update_traces_and_reset() {',
               'for (q, expected) in [0,91,141,191].into_iter().zip(defaults::TRACE_HASHES) {',
-              'let mut models=TileCdfs::new(q); let snapshot=models.clone(); let mut hash=14_695_981_039_346_656_037;']
+              'let mut models=TileCdfs::new(q); let snapshot=models; let mut hash=14_695_981_039_346_656_037;']
     for name, dims, _, _, _ in groups:
         expr = f'&mut models.{name}'
         for depth in range(len(dims)):
@@ -171,9 +175,9 @@ def main():
         model.append(f'trace({expr}, &mut hash);')
         model.extend('}' for _ in dims)
     model += ['assert_eq!(hash,expected); assert_ne!(models,snapshot); assert_eq!(TileCdfs::new(q),snapshot);',
-              'models=snapshot.clone(); assert_eq!(models,snapshot); } }',
+              'models=snapshot; assert_eq!(models,snapshot); } }',
               '#[test] fn equal_defaults_have_independent_state() { let mut models=TileCdfs::new(100);',
-              'let uv=models.dpcm_uv.clone(); let sign_uv=models.sign[1].clone();',
+              'let uv=models.dpcm_uv; let sign_uv=models.sign[1];',
               'Writer::new().symbol(0,&mut models.dpcm_y).unwrap();',
               'Writer::new().symbol(1,&mut models.sign[0][0]).unwrap();',
               'assert_eq!(models.dpcm_uv,uv); assert_eq!(models.sign[1],sign_uv);',

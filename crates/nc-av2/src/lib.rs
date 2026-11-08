@@ -1,6 +1,6 @@
 //! Experimental native AV2 encoder and matching emitted-subset decoder.
 //!
-//! Supports 8-bit 4:2:0 I/P pictures, four intra modes, lossless/lossy residuals,
+//! Supports 8-bit 4:2:0 I/P pictures, every intra mode except chroma-from-luma, lossless/lossy residuals,
 //! skip and optional quarter-pel motion. CLI and WASM use shared realtime controls.
 //! This is a bounded subset, not a general-purpose AV2 decoder; competitive
 //! compression and speed remain unmeasured.
@@ -34,6 +34,7 @@ mod tile_decoder;
 pub use backend::Av2Backend;
 pub use stream::Decoder;
 pub mod inter;
+mod intra_edges;
 pub mod intra_modes;
 pub mod motion;
 pub mod mv_refs;

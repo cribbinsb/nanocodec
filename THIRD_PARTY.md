@@ -297,6 +297,10 @@ Additional native AV2 modules reference the same pinned release:
   `tools/codegen/check_av2_*.py` drivers compile original C routines as external
   differential oracles. Compatible prediction and reversible-transform kernels
   are shared through `nc-dsp`; AV2-specific rounding remains explicit.
+- `src/intra_edges.rs` and `nc-dsp/src/intra_prediction/av2.rs`: intra edge
+  availability (`has_top_right`, `has_bottom_left`), edge construction and the
+  DC, smooth, Paeth and directional (2-tap chroma, 4-tap luma) predictors of
+  `av2/common/reconintra.c` and `avm_dsp/intrapred.c`, reimplemented in Rust.
 - `nc-dsp/src/av2_txfm/`: the square `DCT_DCT` kernels (4×4..64×64) of
   `av2/common/idct.c` (`inv_txfm_c`), `av2/encoder/hybrid_fwd_txfm.c`
   (`fwd_txfm_c`), `av2/common/txb_common.c` and `av2/common/common_data.h`,
