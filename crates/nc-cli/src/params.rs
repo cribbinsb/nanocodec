@@ -152,6 +152,14 @@ mod tests {
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
         expected.set("decision.codec_fullpel_probe", 1.0);
         expected.set("decision.codec_fullpel_probe_min_lambdas", 0.0094);
+        // Modeled strong-luma CDEF cap (scale 3), adopted after TRAIN and follow-up VAL.
+        expected.set("av1.cdef_per_superblock", 1.0);
+        expected.set("av1.cdef_local_strong_luma", 1.0);
+        expected.set("av1.cdef_local_strong_primary", 15.0);
+        expected.set("av1.cdef_local_strong_variance_min", 300.0);
+        expected.set("av1.cdef_local_noise_full_search_sigma", 1.0);
+        expected.set("av1.cdef_local_search_period", 4.0);
+        expected.set("av1.cdef_local_strong_model_scale", 3.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

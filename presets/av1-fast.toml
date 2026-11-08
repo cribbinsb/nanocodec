@@ -1,3 +1,15 @@
+# Modeled strong-luma CDEF cap (scale 3) on top of seed .1 / gated probes:
+# per-superblock CDEF with a strong luma primary capped at 3x the modeled
+# primary. Frozen TRAIN (21 clips) vs previous Fast: natural PSNR/V1 BD
+# -0.711%/-0.454%; vs SVT M12 +0.057%/-2.039% (previous Fast +0.658%/-1.710%).
+# Follow-up VAL (disclosed: prior strong/joint VAL informed this direction):
+# +0.165% PSNR/-1.000% V1; vs SVT +12.849%/-1.683% (previous +12.600%/-0.690%).
+# Worst: OTW390 PSNR +7.49% (V1 -9.71%); lowlight_bdd_00ce95b0 +2.78%/+3.22%.
+# Noise: every best/200k/400k delta improves on both metrics (VAL); TRAIN
+# pan noise loses up to 0.05 dB/0.6 V1 points, statics gain. Body/pan packets
+# equal fixed strong15, which saved 5.6%/4.0% native CPU. Speed elsewhere not
+# re-measured. Evidence: work/av1-post-demo-speed/cdef-model-cap3-seed010-
+# {train21,val12}/{summary,coordinator-audit,root-verification}.json.
 # Seed gate .1 versus .05: native CPU -2.688% body/-3.911% crowd (4 rounds).
 # Incremental TRAIN PSNR/V1 BD +0.975%/+1.279%; held-out +1.018%/+1.109%.
 # Worst held-out V1 clip: crowd +4.035%; fixed noise loss .0282 V1 points.
@@ -42,3 +54,10 @@ av1.chroma_delta_q = -24
 av1.chroma_noise_scale = 2
 decision.codec_fullpel_probe = 1
 decision.codec_fullpel_probe_min_lambdas = 0.0094
+av1.cdef_per_superblock = 1
+av1.cdef_local_strong_luma = 1
+av1.cdef_local_strong_primary = 15
+av1.cdef_local_strong_variance_min = 300
+av1.cdef_local_noise_full_search_sigma = 1
+av1.cdef_local_search_period = 4
+av1.cdef_local_strong_model_scale = 3
