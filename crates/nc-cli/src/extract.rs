@@ -4,7 +4,10 @@
 //!
 //! The kept stream is itself conforming: H.264 drops by `nal_ref_idc`
 //! (`nc_h264::access_unit_layer`), HEVC by `TemporalId` (sub-bitstream
-//! extraction, HEVC §10).
+//! extraction, HEVC §10), AV1 by the frame OBU's `temporal_id` (operating
+//! point selection, AV1 §7.18; the sequence header keeps listing every
+//! operating point, which stays valid since the dropped frames refresh no
+//! reference slot the kept ones use).
 
 use std::fs;
 use std::io::Cursor;
@@ -72,7 +75,7 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
     match codec {
         Codec::H264 => nc_h264::access_unit_layer(unit, temporal_layers),
         Codec::Hevc => nc_hevc::access_unit_layer(unit),
-        Codec::Av1 => return Err("extraction not supported for this codec yet".into()),
+        Codec::Av1 => nc_av1::temporal_unit_layer(unit),
     }
     .map_err(|e| e.to_string())
 }

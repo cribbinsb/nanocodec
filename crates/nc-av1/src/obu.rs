@@ -6,6 +6,14 @@
 //! superres, screen content, order hints, film grain). Every field is written
 //! explicitly with its spec name so the header can be checked line by line
 //! against §5.5 and §5.9.
+//!
+//! Hierarchical-P structures (`nc_encoder` `structure.rs`) are temporal
+//! layers: frame OBUs carry `obu_extension_header()` with their
+//! `temporal_id`, and the sequence header lists one operating point per
+//! layer count kept (§7.18 drops the other layers' OBUs). Each frame
+//! predicts from the reference slot the engine names (`ref_frame_idx`) and
+//! refreshes the slots it names (`refresh_frame_flags`; none for the
+//! droppable top layer).
 
 use nc_common::{BitWriter, leb128};
 
@@ -23,10 +31,27 @@ pub enum ObuType {
     Frame = 6,
 }
 
-/// Append one OBU with `obu_has_size_field = 1` (AV1 §5.3.1).
-pub fn write_obu(out: &mut Vec<u8>, obu_type: ObuType, payload: &[u8]) {
-    // obu_forbidden_bit(0) obu_type(4) obu_extension_flag(0) obu_has_size_field(1) reserved(0)
-    out.push(((obu_type as u8) << 3) | 0b10);
+/// `obu_extension_flag` in the OBU header byte.
+pub const OBU_EXTENSION_FLAG: u8 = 0b100;
+/// `obu_has_size_field` in the OBU header byte.
+const OBU_HAS_SIZE_FIELD: u8 = 0b10;
+/// Position of `temporal_id` in the extension byte (AV1 §5.3.3).
+pub const TEMPORAL_ID_SHIFT: u8 = 5;
+
+/// Append one OBU with `obu_has_size_field = 1` (AV1 §5.3.1), with an
+/// `obu_extension_header()` carrying `temporal_id` (spatial id 0) if given.
+pub fn write_obu(out: &mut Vec<u8>, obu_type: ObuType, temporal_id: Option<u8>, payload: &[u8]) {
+    // obu_forbidden_bit(0) obu_type(4) obu_extension_flag obu_has_size_field(1) reserved(0)
+    let extension = if temporal_id.is_some() {
+        OBU_EXTENSION_FLAG
+    } else {
+        0
+    };
+    out.push(((obu_type as u8) << 3) | extension | OBU_HAS_SIZE_FIELD);
+    if let Some(temporal_id) = temporal_id {
+        // temporal_id(3) spatial_id(2) extension_header_reserved_3bits(3)
+        out.push(temporal_id << TEMPORAL_ID_SHIFT);
+    }
     out.extend(leb128(payload.len() as u64));
     out.extend_from_slice(payload);
 }
@@ -36,19 +61,36 @@ const SEQ_LEVEL_MAX_PARAMETERS: u32 = 31;
 /// `CSP_UNKNOWN` chroma sample position.
 const CHROMA_SAMPLE_POSITION_UNKNOWN: u32 = 0;
 
+/// `operating_point_idc` bit of spatial layer 0 (AV1 §6.4.1).
+const SPATIAL_LAYER_0: u32 = 1 << 8;
+
+/// `operating_point_idc[op]` of a stream with `temporal_layers` layers:
+/// 0 (every OBU decoded) for a flat stream; otherwise operating point `op`
+/// keeps the lowest `temporal_layers − op` temporal layers.
+#[must_use]
+pub fn operating_point_idc(temporal_layers: u8, op: u8) -> u32 {
+    if temporal_layers <= 1 {
+        return 0;
+    }
+    SPATIAL_LAYER_0 | ((1 << (temporal_layers - op)) - 1)
+}
+
 /// Sequence header OBU payload (AV1 §5.5).
 #[must_use]
-pub fn sequence_header(width: usize, height: usize) -> Vec<u8> {
+pub fn sequence_header(width: usize, height: usize, temporal_layers: u8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bits(0, 3); // seq_profile: Main (8/10-bit 4:2:0)
     w.put_bit(false); // still_picture
     w.put_bit(false); // reduced_still_picture_header
     w.put_bit(false); // timing_info_present_flag
     w.put_bit(false); // initial_display_delay_present_flag
-    w.put_bits(0, 5); // operating_points_cnt_minus_1
-    w.put_bits(0, 12); // operating_point_idc[0]
-    w.put_bits(SEQ_LEVEL_MAX_PARAMETERS, 5); // seq_level_idx[0]
-    w.put_bit(false); // seq_tier[0] (present because seq_level_idx > 7)
+    let operating_points = temporal_layers.max(1);
+    w.put_bits(u32::from(operating_points - 1), 5); // operating_points_cnt_minus_1
+    for op in 0..operating_points {
+        w.put_bits(operating_point_idc(temporal_layers, op), 12); // operating_point_idc[op]
+        w.put_bits(SEQ_LEVEL_MAX_PARAMETERS, 5); // seq_level_idx[op]
+        w.put_bit(false); // seq_tier[op] (present because seq_level_idx > 7)
+    }
     let width_bits = bits_for(width - 1);
     let height_bits = bits_for(height - 1);
     w.put_bits(width_bits - 1, 4); // frame_width_bits_minus_1
@@ -105,10 +147,9 @@ pub enum FrameKind {
     Inter,
 }
 
-/// Reference slot every inter frame reads and refreshes.
-const LAST_SLOT_REFRESH: u32 = 0b0000_0001;
 /// `primary_ref_frame` of inter frames: `LAST_FRAME − LAST_FRAME`, so
-/// they load the CDFs saved with reference slot 0 (AV1 §5.9.2 `load_cdfs`).
+/// they load the CDFs saved with the reference's slot (AV1 §5.9.2
+/// `load_cdfs`).
 const PRIMARY_REF_LAST: u32 = 0;
 /// `REFS_PER_FRAME`: `LAST_FRAME` .. `ALTREF_FRAME`.
 const REFS_PER_FRAME: usize = 7;
@@ -133,6 +174,27 @@ pub struct FrameHeader {
     pub cdef: CdefParams,
     /// Optional second strength set, selected by one literal per filter block.
     pub cdef_alternate: Option<CdefParams>,
+    /// Inter frames: the slot every `ref_frame_idx` names (prediction uses
+    /// `LAST_FRAME`), and `refresh_frame_flags`. Unused for key frames,
+    /// which refresh every slot.
+    pub references: SlotUse,
+}
+
+/// The reference slots an inter frame reads and refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotUse {
+    /// `ref_frame_idx[i]` for every reference `i`.
+    pub reference: u8,
+    /// `refresh_frame_flags`.
+    pub refresh: u8,
+}
+
+impl SlotUse {
+    /// A flat chain: read and replace slot 0.
+    pub const FLAT: SlotUse = SlotUse {
+        reference: 0,
+        refresh: 0b0000_0001,
+    };
 }
 
 impl FrameHeader {
@@ -156,10 +218,11 @@ impl FrameHeader {
         // order_hint: OrderHintBits = 0.
         if inter {
             w.put_bits(PRIMARY_REF_LAST, 3); // primary_ref_frame
-            w.put_bits(LAST_SLOT_REFRESH, 8); // refresh_frame_flags
+            w.put_bits(u32::from(self.references.refresh), 8); // refresh_frame_flags
             // frame_refs_short_signaling: not coded without order hints.
             for _ in 0..REFS_PER_FRAME {
-                w.put_bits(0, 3); // ref_frame_idx[i]: every reference is slot 0
+                // ref_frame_idx[i]: every reference names the one slot.
+                w.put_bits(u32::from(self.references.reference), 3);
             }
             // frame_size(): sizes come from the sequence header; superres off.
             w.put_bit(false); // render_and_frame_size_different
@@ -258,8 +321,19 @@ mod tests {
     #[test]
     fn obu_header_byte_and_size() {
         let mut out = Vec::new();
-        write_obu(&mut out, ObuType::TemporalDelimiter, &[]);
+        write_obu(&mut out, ObuType::TemporalDelimiter, None, &[]);
         assert_eq!(out, vec![0x12, 0x00]);
+        out.clear();
+        write_obu(&mut out, ObuType::Frame, Some(2), &[7]);
+        assert_eq!(out, vec![0x36, 0x40, 0x01, 0x07]);
+    }
+
+    #[test]
+    fn operating_points_drop_top_layers() {
+        assert_eq!(operating_point_idc(1, 0), 0);
+        assert_eq!(operating_point_idc(3, 0), 0x107);
+        assert_eq!(operating_point_idc(3, 1), 0x103);
+        assert_eq!(operating_point_idc(3, 2), 0x101);
     }
 
     #[test]

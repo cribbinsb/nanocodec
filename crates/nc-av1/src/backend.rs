@@ -17,8 +17,8 @@
 
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
+    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -29,7 +29,7 @@ use crate::inter;
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
-use crate::obu::{FrameHeader, FrameKind, ObuType, sequence_header, write_obu};
+use crate::obu::{FrameHeader, FrameKind, ObuType, SlotUse, sequence_header, write_obu};
 use crate::predict::{IntraEdges, IntraMode, dc_value};
 use crate::quant::QuantSteps;
 use crate::range_coder::{LiteralSlot, SymbolWriter};
@@ -117,9 +117,13 @@ pub struct Av1Backend {
     chroma_steps: QuantSteps,
     /// The CDFs of the frame being coded, adapted symbol by symbol.
     cdfs: CdfContext,
-    /// The CDFs saved with reference slot 0 (`LAST_FRAME`), which every
-    /// inter frame loads (`primary_ref_frame` = `LAST_FRAME`).
-    last_frame_cdfs: Option<CdfContext>,
+    /// The CDFs saved with each reference slot; an inter frame loads its
+    /// reference's (`primary_ref_frame` = `LAST_FRAME`).
+    slot_cdfs: [Option<CdfContext>; MAX_REFERENCE_SLOTS],
+    /// The current frame's place in the temporal structure.
+    references: FrameReferences,
+    /// Temporal layers of the stream (1: flat, no OBU extension headers).
+    temporal_layers: u8,
     /// The configured `base_q_idx` (inter frames).
     quantizer_mode: QuantizerMode,
     base_q_idx: u32,
@@ -279,7 +283,9 @@ impl CodecBackend for Av1Backend {
             steps: QuantSteps::for_qindex(config.quantizer),
             chroma_steps: QuantSteps::for_qindex(config.quantizer),
             cdfs: CdfContext::new(coeff_cdf_q_ctx(config.quantizer)),
-            last_frame_cdfs: None,
+            slot_cdfs: std::array::from_fn(|_| None),
+            references: FrameReferences::FLAT,
+            temporal_layers: config.temporal_layers,
             quantizer_mode: QuantizerMode::Fixed,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
@@ -327,6 +333,10 @@ impl CodecBackend for Av1Backend {
     }
 
     fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn supports_temporal_layers(&self) -> bool {
         true
     }
 
@@ -463,7 +473,13 @@ impl CodecBackend for Av1Backend {
             ),
             _ => self.base_q_idx,
         };
-        self.is_base_frame = plan.index.is_multiple_of(self.base_period);
+        self.references = plan.references;
+        // With real temporal layers the base frames are the T0 frames.
+        self.is_base_frame = if plan.references.position.is_flat() {
+            plan.index.is_multiple_of(self.base_period)
+        } else {
+            plan.references.position.layer == 0
+        };
         self.pre_tx_score_this_frame = if self.kind == FrameKind::Inter
             && self.params.pre_tx_skip > 0.0
             && !self.is_base_frame
@@ -496,8 +512,7 @@ impl CodecBackend for Av1Backend {
         );
         self.cdfs = match self.kind {
             FrameKind::Key => CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
-            FrameKind::Inter => self
-                .last_frame_cdfs
+            FrameKind::Inter => self.slot_cdfs[plan.references.reference.slot]
                 .clone()
                 .expect("inter frames follow a key frame"),
         };
@@ -743,9 +758,15 @@ impl CodecBackend for Av1Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        // Key frames refresh every slot and inter frames slot 0, so either
-        // way slot 0 now holds this frame's final CDFs (AV1 §7.20).
-        self.last_frame_cdfs = Some(self.cdfs.saved());
+        // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
+        // key frames refresh every slot.
+        let saved = self.cdfs.saved();
+        for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
+            if self.kind == FrameKind::Key || self.references.refresh.contains(slot) {
+                *cdfs = Some(saved.clone());
+            }
+        }
+        let refs = self.references;
         let tile = std::mem::take(&mut self.writer).finish();
         let mut frame = BitWriter::new();
         FrameHeader {
@@ -756,6 +777,10 @@ impl CodecBackend for Av1Backend {
             chroma_delta_q: self.chroma_delta_q(),
             cdef: self.cdef,
             cdef_alternate: self.cdef_alternate,
+            references: SlotUse {
+                reference: refs.reference.slot as u8,
+                refresh: refs.refresh.0,
+            },
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -763,15 +788,17 @@ impl CodecBackend for Av1Backend {
         frame.put_bytes(&tile);
 
         let mut unit = Vec::with_capacity(tile.len() + 64);
-        write_obu(&mut unit, ObuType::TemporalDelimiter, &[]);
+        write_obu(&mut unit, ObuType::TemporalDelimiter, None, &[]);
         if self.kind == FrameKind::Key {
             write_obu(
                 &mut unit,
                 ObuType::SequenceHeader,
-                &sequence_header(self.width, self.height),
+                None,
+                &sequence_header(self.width, self.height, self.temporal_layers),
             );
         }
-        write_obu(&mut unit, ObuType::Frame, &frame.into_bytes());
+        let temporal_id = (self.temporal_layers > 1).then_some(refs.position.layer);
+        write_obu(&mut unit, ObuType::Frame, temporal_id, &frame.into_bytes());
         unit
     }
 }

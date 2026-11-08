@@ -1,17 +1,40 @@
-//! Bounded OBU framing and the exact single-tile headers emitted by nc-av1.
+//! Bounded OBU framing and the exact single-tile headers emitted by nc-av1,
+//! including temporal-layer extension headers and operating points.
 use crate::{
     cdef::CdefParams,
-    obu::{FrameHeader, FrameKind},
+    obu::{
+        FrameHeader, FrameKind, OBU_EXTENSION_FLAG, SlotUse, TEMPORAL_ID_SHIFT, operating_point_idc,
+    },
 };
 use nc_common::decode::{BitReader, DecodeError};
 
-pub(super) fn packets(mut packet: &[u8]) -> Result<Vec<(u8, &[u8])>, DecodeError> {
+/// One OBU: type, `temporal_id` (0 without an extension header) and payload.
+pub(super) struct Obu<'a> {
+    pub kind: u8,
+    pub temporal_id: u8,
+    pub payload: &'a [u8],
+}
+
+/// Most temporal layers (operating points) emitted.
+const MAX_TEMPORAL_LAYERS: u32 = 3;
+
+pub(super) fn packets(mut packet: &[u8]) -> Result<Vec<Obu<'_>>, DecodeError> {
     let mut out = Vec::new();
     while !packet.is_empty() {
         let header = packet[0];
         packet = &packet[1..];
-        if header & 0x85 != 0 || header & 2 == 0 {
+        if header & 0x81 != 0 || header & 2 == 0 {
             return Err(DecodeError::Unsupported("AV1 OBU framing"));
+        }
+        let mut temporal_id = 0;
+        if header & OBU_EXTENSION_FLAG != 0 {
+            let (&extension, rest) = packet.split_first().ok_or(DecodeError::Truncated)?;
+            // spatial_id and the reserved bits must be zero.
+            if extension & ((1 << TEMPORAL_ID_SHIFT) - 1) != 0 {
+                return Err(DecodeError::Unsupported("AV1 spatial layers"));
+            }
+            temporal_id = extension >> TEMPORAL_ID_SHIFT;
+            packet = rest;
         }
         let mut reader = BitReader::new(packet);
         let size = usize::try_from(reader.read_leb128()?)
@@ -20,24 +43,44 @@ pub(super) fn packets(mut packet: &[u8]) -> Result<Vec<(u8, &[u8])>, DecodeError
         packet = packet.get(consumed..).ok_or(DecodeError::Truncated)?;
         let payload = packet.get(..size).ok_or(DecodeError::Truncated)?;
         packet = &packet[size..];
-        out.push(((header >> 3) & 15, payload));
+        out.push(Obu {
+            kind: (header >> 3) & 15,
+            temporal_id,
+            payload,
+        });
         if out.len() > 8 {
             return Err(DecodeError::Unsupported("too many AV1 OBUs per packet"));
         }
     }
     Ok(out)
 }
-pub(super) fn sequence(payload: &[u8]) -> Result<(usize, usize), DecodeError> {
+/// The sequence header fields the decoder needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sequence {
+    pub width: usize,
+    pub height: usize,
+    /// Temporal layers (1: flat, one operating point decoding everything).
+    pub temporal_layers: u8,
+}
+
+pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
     let mut r = BitReader::new(payload);
     expect(&mut r, 3, 0)?; // Main profile.
     expect(&mut r, 1, 0)?; // still_picture
     expect(&mut r, 1, 0)?; // reduced_still_picture_header
     expect(&mut r, 1, 0)?; // timing_info_present_flag
     expect(&mut r, 1, 0)?; // initial_display_delay_present_flag
-    expect(&mut r, 5, 0)?; // one operating point
-    expect(&mut r, 12, 0)?; // operating_point_idc
-    expect(&mut r, 5, 31)?; // unconstrained level
-    expect(&mut r, 1, 0)?; // main tier
+    // One operating point per temporal layer count kept (§5.5.1).
+    let operating_points = r.read_bits(5)? + 1;
+    if operating_points > MAX_TEMPORAL_LAYERS {
+        return Err(DecodeError::Unsupported("AV1 operating point count"));
+    }
+    let temporal_layers = operating_points as u8;
+    for op in 0..temporal_layers {
+        expect(&mut r, 12, operating_point_idc(temporal_layers, op))?;
+        expect(&mut r, 5, 31)?; // unconstrained level
+        expect(&mut r, 1, 0)?; // main tier
+    }
     let wb = r.read_bits(4)? + 1;
     let hb = r.read_bits(4)? + 1;
     let width = r.read_bits(wb)? as usize + 1;
@@ -65,7 +108,11 @@ pub(super) fn sequence(payload: &[u8]) -> Result<(usize, usize), DecodeError> {
     if r.remaining_bits() != 0 {
         return Err(DecodeError::Malformed("AV1 sequence trailing data"));
     }
-    Ok((width, height))
+    Ok(Sequence {
+        width,
+        height,
+        temporal_layers,
+    })
 }
 fn expect(r: &mut BitReader<'_>, bits: u32, value: u32) -> Result<(), DecodeError> {
     if r.read_bits(bits)? == value {
@@ -102,11 +149,14 @@ pub(super) fn frame(
     }
     expect(&mut r, 1, 0)?;
     expect(&mut r, 1, 0)?;
+    let mut references = SlotUse::FLAT;
     if inter {
-        expect(&mut r, 3, 0)?;
-        expect(&mut r, 8, 1)?;
-        for _ in 0..7 {
-            expect(&mut r, 3, 0)?;
+        expect(&mut r, 3, 0)?; // primary_ref_frame: LAST_FRAME
+        references.refresh = r.read_bits(8)? as u8;
+        // Single-reference prediction: every ref_frame_idx names one slot.
+        references.reference = r.read_bits(3)? as u8;
+        for _ in 1..7 {
+            expect(&mut r, 3, u32::from(references.reference))?;
         }
         expect(&mut r, 1, 0)?;
         expect(&mut r, 1, 0)?;
@@ -171,6 +221,7 @@ pub(super) fn frame(
         chroma_delta_q: udc,
         cdef,
         cdef_alternate: alternate,
+        references,
     };
     Ok((header, r.remaining_bytes()?))
 }

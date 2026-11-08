@@ -1,5 +1,7 @@
 //! Safe subset AV1 decoder. Compressed syntax is parsed independently; only
 //! normative prediction, inverse transform and filtering kernels are shared.
+//! Reference slots (§7.20) carry each frame's picture and CDFs, so layered
+//! (hierarchical-P) streams and their lower operating points decode.
 use super::{
     Av1Mv, Block, BlockMode, CdfContext, Dsp, FrameHeader, FrameKind, HORZ_ALIKE,
     INTRA_MODE_CONTEXT, INTRA_MODES, IntraEdges, IntraMode, ModeInfo, ModeInfoGrid, MvStack,
@@ -10,16 +12,31 @@ use super::{
 };
 use crate::decoder_range::SymbolReader;
 use nc_common::decode::DecodeError;
+use std::rc::Rc;
 #[path = "decoder_headers.rs"]
 mod headers;
+
+/// `NUM_REF_FRAMES` (AV1 §3).
+const NUM_REF_FRAMES: usize = 8;
+/// OBU types decoded (AV1 §6.2.2).
+const OBU_SEQUENCE_HEADER: u8 = 1;
+const OBU_TEMPORAL_DELIMITER: u8 = 2;
+const OBU_FRAME: u8 = 6;
+
+/// A decoded frame as kept in reference slots: its picture and final CDFs.
+#[derive(Debug)]
+struct SavedFrame {
+    picture: Picture,
+    cdfs: CdfContext,
+}
 
 /// Stateful decoder for nc-av1's shown 8-bit 4:2:0 single-tile packets.
 /// Each packet is one raw OBU temporal unit, as returned by the encoder.
 #[derive(Debug)]
 pub struct Decoder {
-    dimensions: Option<(usize, usize)>,
-    reference: Option<Picture>,
-    saved_cdfs: Option<CdfContext>,
+    sequence: Option<headers::Sequence>,
+    /// Reference slots; a key frame fills all eight with one frame.
+    slots: [Option<Rc<SavedFrame>>; NUM_REF_FRAMES],
     dsp: Dsp,
 }
 impl Default for Decoder {
@@ -32,9 +49,8 @@ impl Decoder {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            dimensions: None,
-            reference: None,
-            saved_cdfs: None,
+            sequence: None,
+            slots: std::array::from_fn(|_| None),
             dsp: Dsp::new(),
         }
     }
@@ -48,41 +64,53 @@ impl Decoder {
         if packet.len() > 256 * 1024 * 1024 {
             return Err(DecodeError::Unsupported("AV1 packet size limit"));
         }
-        let mut dimensions = self.dimensions;
+        let mut sequence = self.sequence;
         let mut frame = None;
-        for (kind, payload) in headers::packets(packet)? {
-            match kind {
-                1 => {
+        for obu in headers::packets(packet)? {
+            match obu.kind {
+                OBU_SEQUENCE_HEADER => {
                     if frame.is_some() {
                         return Err(DecodeError::Malformed("sequence after AV1 frame"));
                     }
-                    dimensions = Some(headers::sequence(payload)?);
+                    sequence = Some(headers::sequence(obu.payload)?);
                 }
-                2 if payload.is_empty() => {}
-                6 => {
-                    if frame.replace(payload).is_some() {
+                OBU_TEMPORAL_DELIMITER if obu.payload.is_empty() => {}
+                OBU_FRAME => {
+                    let layers = sequence.map_or(1, |s| s.temporal_layers);
+                    if obu.temporal_id >= layers {
+                        return Err(DecodeError::Malformed("AV1 temporal id above the layers"));
+                    }
+                    if frame.replace(obu.payload).is_some() {
                         return Err(DecodeError::Unsupported("multiple AV1 frames per packet"));
                     }
                 }
                 _ => return Err(DecodeError::Unsupported("AV1 OBU type")),
             }
         }
-        let (width, height) =
-            dimensions.ok_or(DecodeError::Malformed("AV1 frame before sequence"))?;
-        let (header, tile) = headers::frame(frame.ok_or(DecodeError::Truncated)?, width, height)?;
-        let cdfs = if header.kind == FrameKind::Key {
-            CdfContext::new(coeff_cdf_q_ctx(header.base_q_idx))
+        let seq = sequence.ok_or(DecodeError::Malformed("AV1 frame before sequence"))?;
+        let (header, tile) =
+            headers::frame(frame.ok_or(DecodeError::Truncated)?, seq.width, seq.height)?;
+        let reference = if header.kind == FrameKind::Key {
+            None
         } else {
-            if self.dimensions != dimensions || self.reference.is_none() {
-                return Err(DecodeError::Malformed(
+            let saved = self.slots[usize::from(header.references.reference)]
+                .as_ref()
+                .filter(|_| self.sequence == sequence)
+                .ok_or(DecodeError::Malformed(
                     "AV1 inter frame without matching reference",
-                ));
-            }
-            self.saved_cdfs
-                .clone()
-                .ok_or(DecodeError::Malformed("AV1 missing reference CDFs"))?
+                ))?;
+            Some(Rc::clone(saved))
         };
-        let mut state = FrameDecoder::new(header, cdfs, &self.dsp, self.reference.as_ref())?;
+        let cdfs = match &reference {
+            None => CdfContext::new(coeff_cdf_q_ctx(header.base_q_idx)),
+            Some(saved) => saved.cdfs.clone(),
+        };
+        let mut state = FrameDecoder::new(
+            header,
+            cdfs,
+            &self.dsp,
+            reference.as_ref().map(|saved| &saved.picture),
+        )?;
         let mut reader = SymbolReader::new(tile)?;
         state.tiles(&mut reader)?;
         if let Some(alternate) = header.cdef_alternate {
@@ -97,11 +125,41 @@ impl Decoder {
         }
         state.recon.extend_borders();
         let FrameDecoder { recon, cdfs, .. } = state;
-        self.saved_cdfs = Some(cdfs.saved());
-        self.dimensions = dimensions;
-        self.reference = Some(recon.clone());
+        // Key frames refresh every slot (refresh_frame_flags = 0xFF implied).
+        let refresh = if header.kind == FrameKind::Key {
+            u8::MAX
+        } else {
+            header.references.refresh
+        };
+        if refresh != 0 {
+            let saved = Rc::new(SavedFrame {
+                picture: recon.clone(),
+                cdfs: cdfs.saved(),
+            });
+            for (slot, held) in self.slots.iter_mut().enumerate() {
+                if refresh & (1 << slot) != 0 {
+                    *held = Some(Rc::clone(&saved));
+                }
+            }
+        }
+        self.sequence = sequence;
         Ok(recon)
     }
+}
+
+/// The temporal layer of an emitted temporal unit: its frame OBU's
+/// `temporal_id` (0 without an extension header), what operating-point
+/// selection (§7.18) compares against the layers it keeps.
+///
+/// # Errors
+///
+/// Malformed OBU framing, or a temporal unit without a frame.
+pub fn temporal_unit_layer(temporal_unit: &[u8]) -> Result<u8, DecodeError> {
+    headers::packets(temporal_unit)?
+        .into_iter()
+        .find(|obu| obu.kind == OBU_FRAME)
+        .map(|obu| obu.temporal_id)
+        .ok_or(DecodeError::Malformed("temporal unit without a frame"))
 }
 
 struct FrameDecoder<'a> {
@@ -516,6 +574,59 @@ mod tests {
             }
         }
     }
+
+    /// A pattern scrolling by whole and half samples, so inter frames use
+    /// real vectors.
+    fn moving(width: usize, height: usize, frame: usize) -> Picture {
+        let mut picture = Picture::new(width, height, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = picture.plane_mut(plane).view_mut();
+            let (plane_width, plane_height) = (view.width(), view.height());
+            for row in 0..plane_height {
+                for (col, sample) in view.row_mut(row).iter_mut().enumerate() {
+                    let x = (col + 3 * frame) % plane_width;
+                    let y = (row + frame) % plane_height;
+                    *sample = ((x * 13 + y * 7 + (x * y) % 5) % 256) as u8;
+                }
+            }
+        }
+        picture
+    }
+
+    #[test]
+    fn layered_streams_and_their_operating_points_decode_exactly() {
+        for layers in [2u8, 3] {
+            let mut settings = config(128, 64, 120, 4);
+            settings.intra_period = 11;
+            settings.temporal_layers = layers;
+            let mut encoder = Encoder::<Av1Backend>::new(settings).unwrap();
+            let mut packets = Vec::new();
+            for frame in 0..30 {
+                if frame == 17 {
+                    encoder.request_keyframe();
+                }
+                let packet = encoder.encode(&moving(128, 64, frame));
+                let layer = temporal_unit_layer(&packet.data).unwrap();
+                assert_eq!(layer, packet.metadata.temporal_layer);
+                packets.push((packet, encoder.reconstruction().clone()));
+            }
+            for max_layer in (0..layers).rev() {
+                let mut decoder = Decoder::new();
+                for (packet, recon) in &packets {
+                    if packet.metadata.temporal_layer <= max_layer {
+                        let decoded = decoder.decode(&packet.data).unwrap_or_else(|e| {
+                            panic!(
+                                "L{layers} max {max_layer} frame {}: {e}",
+                                packet.metadata.index
+                            )
+                        });
+                        assert_picture(&decoded, recon);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
         let mut cfg = config(64, 64, 190, 6);
@@ -556,7 +667,11 @@ mod tests {
             );
             let packet = encoder.end_frame();
             let units = headers::packets(&packet).unwrap();
-            let frame = units.iter().find(|(kind, _)| *kind == 6).unwrap().1;
+            let frame = units
+                .iter()
+                .find(|obu| obu.kind == OBU_FRAME)
+                .unwrap()
+                .payload;
             assert_eq!(
                 headers::frame(frame, 64, 64).unwrap().0.chroma_delta_q,
                 delta
@@ -657,9 +772,9 @@ mod tests {
         let frame = headers::packets(&packet)
             .unwrap()
             .into_iter()
-            .find(|(kind, _)| *kind == 6)
+            .find(|obu| obu.kind == OBU_FRAME)
             .unwrap()
-            .1;
+            .payload;
         assert!(
             headers::frame(frame, 128, 64)
                 .unwrap()
@@ -746,7 +861,11 @@ mod rate_control_header_tests {
             }
             let packet = encoder.encode(&source);
             let units = super::headers::packets(&packet.data).unwrap();
-            let payload = units.iter().find(|(kind, _)| *kind == 6).unwrap().1;
+            let payload = units
+                .iter()
+                .find(|obu| obu.kind == OBU_FRAME)
+                .unwrap()
+                .payload;
             let (header, _) = super::headers::frame(payload, 16, 16).unwrap();
             assert_eq!(header.base_q_idx, q);
             assert_eq!(packet.metadata.quantizer, q);
@@ -768,7 +887,11 @@ mod rate_control_header_tests {
         encoder.request_keyframe();
         let packet = encoder.encode(&source);
         let units = super::headers::packets(&packet.data).unwrap();
-        let payload = units.iter().find(|(kind, _)| *kind == 6).unwrap().1;
+        let payload = units
+            .iter()
+            .find(|obu| obu.kind == OBU_FRAME)
+            .unwrap()
+            .payload;
         let (header, _) = super::headers::frame(payload, 16, 16).unwrap();
         assert_eq!(header.base_q_idx, super::super::scaled_qindex(180, 0.24));
         assert_eq!(packet.metadata.quantizer, 180);

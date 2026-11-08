@@ -2,14 +2,17 @@
 //!
 //! Implements [`nc_encoder::CodecBackend`] for AV1 Main profile, 8-bit
 //! 4:2:0. Current scope (`ENCODER_PLAN.md` §5, inter bring-up): shown key
-//! frames of DC-predicted blocks, and shown inter frames predicted from the
-//! previous frame (`LAST_FRAME` only) with whole-sample vectors or DC intra;
+//! frames of DC-predicted blocks, and shown inter frames predicted from one
+//! reference slot (`LAST_FRAME` only; the previous frame in a flat chain, or
+//! the engine's hierarchical-P reference with temporal-layer OBU extensions)
+//! with whole-sample vectors or DC intra;
 //! `DCT_DCT` at block size, fixed quantiser; CDEF on, loop restoration and
 //! deblocking off.
 //!
 //! Module map:
 //! - `backend`: block and frame syntax, reconstruction — [`Av1Backend`];
-//! - `obu`: OBU framing, sequence and frame headers;
+//! - `obu`: OBU framing (temporal-layer extensions), sequence header
+//!   (operating points) and frame headers (reference slots);
 //! - `modeinfo`: per-4x4 state of coded blocks (contexts, neighbours);
 //! - `mvref`: the reference motion-vector list (`find_mv_stack`);
 //! - `mvcoding`: motion-vector difference coding and its bit cost;
@@ -47,4 +50,4 @@ mod tables;
 mod transform;
 
 pub use backend::Av1Backend;
-pub use backend::decoder::Decoder;
+pub use backend::decoder::{Decoder, temporal_unit_layer};

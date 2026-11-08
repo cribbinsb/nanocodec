@@ -9,8 +9,9 @@
 # --max-layer M`, must decode bit-exactly to the encoder's reconstruction of
 # the kept frames in nanocodec's own decoder and in every standard decoder:
 # JM and ffmpeg (H.264), HM and ffmpeg (HEVC), aomdec, dav1d and ffmpeg
-# (AV1). Decoders that can select the operating point themselves (HM -t)
-# must also produce the same frames from the full stream.
+# (AV1). Decoders that can select the operating point themselves
+# (HM -t, dav1d and aomdec --oppoint) must also produce the same frames
+# from the full stream.
 #
 # Usage: tools/ci/temporal_layers_conformance.sh [codec ...]   (default: all
 # codecs with layered support). Needs the pinned decoders from
@@ -25,7 +26,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 CODECS=("$@")
-((${#CODECS[@]})) || CODECS=(h264 hevc)
+((${#CODECS[@]})) || CODECS=(h264 hevc av1)
 
 # width height frames intra_period
 SHAPES=(
@@ -82,8 +83,9 @@ decode_all() {
     av1)
       "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
       "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
-      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p \
-        "$WORK/ffmpeg.yuv"
+      # Extracted streams keep their timestamps: no frame duplication for gaps.
+      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -fps_mode passthrough \
+        -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
       echo own aomdec dav1d ffmpeg
       ;;
   esac
@@ -97,6 +99,12 @@ decode_operating_point() {
     hevc)
       "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm_t.yuv" -d 8 -t "$max" >/dev/null
       echo hm_t
+      ;;
+    av1)
+      local op=$((layers - 1 - max))
+      "$ANCHORS/dav1d" -q --oppoint "$op" -i "$stream" -o "$WORK/dav1d_op.yuv"
+      "$ANCHORS/aomdec" --rawvideo --i420 --oppoint="$op" -o "$WORK/aomdec_op.yuv" "$stream"
+      echo dav1d_op aomdec_op
       ;;
   esac
 }
