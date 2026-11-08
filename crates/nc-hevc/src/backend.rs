@@ -896,10 +896,7 @@ impl HevcBackend {
             for plane in PlaneIndex::ALL {
                 let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
                 let mut out = recon.plane_mut(plane).view_mut();
-                let pred = &self.inter_pred[plane as usize];
-                for row in 0..n {
-                    out.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
-                }
+                copy_square(&mut out, (x, y), n, &self.inter_pred[plane as usize], n);
             }
             self.record_cu(
                 block,
@@ -1171,13 +1168,7 @@ impl HevcBackend {
                 }
             }
         } else {
-            match n {
-                4 => copy_prediction::<4>(&mut out, x, y, pred, pred_stride),
-                8 => copy_prediction::<8>(&mut out, x, y, pred, pred_stride),
-                16 => copy_prediction::<16>(&mut out, x, y, pred, pred_stride),
-                32 => copy_prediction::<32>(&mut out, x, y, pred, pred_stride),
-                _ => unreachable!("transform sizes 4..32"),
-            }
+            copy_square(&mut out, (x, y), n, pred, pred_stride);
         }
         let start = if coded {
             let mut store = self.level_store.borrow_mut();
@@ -1215,6 +1206,25 @@ impl HevcBackend {
 /// Three native150f pairs save0.76% body/0.98% crowd/0.70% lowlight CPU with
 /// exact packets/reconstruction (docs/handoff/hevc.md). On x86 the per-row
 /// memcpy call measured ~35 instructions per row (callgrind, `lowlight_city_night`).
+/// Skipped CUs copy whole CU predictions the same way.
+#[inline]
+fn copy_square(
+    out: &mut PlaneViewMut<'_>,
+    (x, y): (usize, usize),
+    n: usize,
+    pred: &[u8],
+    stride: usize,
+) {
+    match n {
+        4 => copy_prediction::<4>(out, x, y, pred, stride),
+        8 => copy_prediction::<8>(out, x, y, pred, stride),
+        16 => copy_prediction::<16>(out, x, y, pred, stride),
+        32 => copy_prediction::<32>(out, x, y, pred, stride),
+        64 => copy_prediction::<64>(out, x, y, pred, stride),
+        _ => unreachable!("block sides are powers of two from 4 to 64"),
+    }
+}
+
 #[inline]
 fn copy_prediction<const N: usize>(
     out: &mut PlaneViewMut<'_>,
