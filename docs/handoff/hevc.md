@@ -393,3 +393,9 @@ are −.304/−.355/−.617, PSNR −.0167/−.0068/−.0352dB. Default-off outp
 cached Fast. Six warmups and18 timed packet hashes pass. Source remains private;
 four-QP curves for these three clips are the next selection check, reusing the
 three certified pilot points. Evidence `work/overnight/hevc-early-merge-pilot/`.
+
+The three four-QP curves completed: incremental PSNR/V1 BD means+.5760%/
++2.0494%; PP22+1.5063/+2.6236%, MEVA−.1610/+1.9890%, crowd+.3827/+1.5357%.
+All six comparisons reliable (minimum overlap99.258%). Nine fresh points plus
+three exact pilot reuses; no noise/VAL yet. Fixed .03 now proceeds to full21 TRAIN,
+reusing these12points and reporting source-cap exclusions separately.

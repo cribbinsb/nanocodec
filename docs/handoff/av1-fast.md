@@ -297,3 +297,15 @@ Evidence: `work/av1-post-demo-speed/cdef-joint-seed010-{train21,val12}/`,
 `work/av1-post-demo-speed/cdef-joint-integration/decision.json`, and
 `work/overnight/cdef-agent/{otw390-val-audit,av1-cdef-joint-native15}/`.
 
+The 300-frame TRAIN factorial completed (four fresh gated points, Q126).
+UV-only uses .4205% more bits yet loses .2129/.3384 dB U/V; losses grow to
+.2952/.4494 dB in the last150 frames. Strong-luma-only uses3.5424% fewer bits,
+with U/V differences−.0055/−.0087dB and V1+.1466. Joint loses.2304/.3263dB U/V.
+This isolates the UV-model change as the principal chroma problem on this TRAIN
+source; it does not prove the policy safe on every source. Root independently
+verified all four retained packet/frame/rate/identity/certificate records.
+Evidence `work/av1-post-demo-speed/otw432-long-cdef-factorial/`.
+Next fixed full21 TRAIN candidate retains legacy UV and the same strong-luma
+controls; no new threshold search. Its 150-frame curves do not reuse300-frame
+metrics. Held-out outcomes already informed this direction and must remain
+explicitly disclosed on subsequent validation.
