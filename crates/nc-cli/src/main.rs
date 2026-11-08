@@ -36,7 +36,7 @@ use std::process::ExitCode;
 
 use nc_av1::Av1Backend;
 use nc_av1::ivf::IvfWriter;
-use nc_common::{Picture, yuv};
+use nc_common::yuv;
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
 };
@@ -291,12 +291,12 @@ fn run<B: CodecBackend, S: FrameSink>(
         )),
         None => None,
     };
-    let mut source = Picture::new(args.width, args.height, 0).map_err(|e| e.to_string())?;
     for index in 0..args.frames {
-        if !yuv::read_frame(&mut input, &mut source).map_err(|e| e.to_string())? {
+        // Read straight into the encoder's source buffer: no extra copy.
+        if !yuv::read_frame(&mut input, encoder.source_mut()).map_err(|e| e.to_string())? {
             return Err(format!("input ended after {index} frames"));
         }
-        let frame = encoder.encode(&source);
+        let frame = encoder.encode_written();
         sink.write_frame(&frame.data, index)?;
         if let Some(log) = &mut rate_log {
             let stats = encoder

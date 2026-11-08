@@ -178,6 +178,18 @@ impl Analyzer {
         &mut self.prev
     }
 
+    /// The most recently analysed frame (its border extended).
+    #[must_use]
+    pub fn frame(&self) -> &Picture {
+        &self.cur
+    }
+
+    /// The analysis of the most recently analysed frame, if any.
+    #[must_use]
+    pub fn analysis(&self) -> Option<&FrameAnalysis> {
+        self.last.as_ref()
+    }
+
     /// Analyse the frame written into [`Analyzer::next_frame_mut`].
     pub fn analyze_written(&mut self) -> &FrameAnalysis {
         self.analyze_written_timed(&mut NoTimer)

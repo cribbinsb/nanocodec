@@ -69,6 +69,8 @@ pub struct Encoder<B: CodecBackend> {
     /// the picture is too small for the analysis pyramid (motion search then
     /// falls back to the zero vector).
     analyzer: Option<Analyzer>,
+    /// Without an analyzer: the buffer [`Encoder::source_mut`] hands out.
+    input: Option<Picture>,
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
@@ -157,6 +159,11 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             None
         };
+        let input = if analyzer.is_none() {
+            Some(Picture::new(config.width, config.height, 0).map_err(bad_dims)?)
+        } else {
+            None
+        };
         Ok(Self {
             config,
             backend,
@@ -166,6 +173,7 @@ impl<B: CodecBackend> Encoder<B> {
             reference,
             padding,
             analyzer,
+            input,
             dsp: Dsp::new(),
             next_index: 0,
             rate_control: None,
@@ -266,6 +274,29 @@ impl<B: CodecBackend> Encoder<B> {
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
+        self.encode_frame(Some(source))
+    }
+
+    /// The picture the next source frame can be written into (its visible
+    /// area) before [`Encoder::encode_written`]. This saves the copy that
+    /// [`Encoder::encode`] makes into the analyzer's bordered buffer (about
+    /// 1% of HEVC encode time on the Jetson).
+    pub fn source_mut(&mut self) -> &mut Picture {
+        match (&mut self.analyzer, &mut self.input) {
+            (Some(analyzer), _) => analyzer.next_frame_mut(),
+            (None, Some(input)) => input,
+            (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
+        }
+    }
+
+    /// Encode the frame written into [`Encoder::source_mut`].
+    pub fn encode_written(&mut self) -> EncodedFrame {
+        self.encode_frame(None)
+    }
+
+    /// Encode `input`, or the frame written into [`Encoder::source_mut`].
+    #[allow(clippy::too_many_lines)]
+    fn encode_frame(&mut self, input: Option<&Picture>) -> EncodedFrame {
         let index = self.next_index;
         self.next_index += 1;
         let forced = std::mem::take(&mut self.force_keyframe);
@@ -282,7 +313,23 @@ impl<B: CodecBackend> Encoder<B> {
         // analyzer is moved out of `self` for the frame so its results can
         // be borrowed while the partition walk mutates the encoder.
         let mut analyzer = self.analyzer.take();
-        let analysis = analyzer.as_mut().map(|a| a.analyze(source));
+        let own_input = self.input.take();
+        if let Some(a) = analyzer.as_mut() {
+            match input {
+                Some(source) => a.analyze(source),
+                None => a.analyze_written(),
+            };
+        }
+        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
+        // With an analyzer the source is its copy of the frame (the same
+        // visible samples as `input`).
+        let source = match (analyzer.as_ref(), input) {
+            (Some(a), _) => a.frame(),
+            (None, Some(source)) => source,
+            (None, None) => own_input
+                .as_ref()
+                .expect("an input buffer without an analyzer"),
+        };
         let motion = analysis.and_then(|a| a.motion.as_ref());
         // Static detection compares with the previous source frame, so it
         // means nothing on the first frame.
@@ -362,6 +409,7 @@ impl<B: CodecBackend> Encoder<B> {
             controller.feedback((data.len() as u64).saturating_mul(8));
         }
         self.analyzer = analyzer;
+        self.input = own_input;
         self.recon.extend_borders();
         std::mem::swap(&mut self.recon, &mut self.reference);
         if let Some(p) = padding.as_mut() {
