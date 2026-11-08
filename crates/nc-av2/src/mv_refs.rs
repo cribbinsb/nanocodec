@@ -11,10 +11,44 @@ use nc_common::decode::{DecodeError, Result};
 
 type Vector = (i32, i32);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
     vector: Vector,
     is_new: bool,
+}
+
+/// Coding state of one 8×8 position. Intra blocks are coded but never match
+/// the single reference frame, so they add no candidates or context.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cell {
+    Uncoded,
+    Intra,
+    Inter(Entry),
+}
+
+/// How an inter block's vector is signalled (AVM `inter_single_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterMode {
+    /// A DRL candidate vector, unchanged.
+    Near,
+    /// Identity global motion: the zero vector.
+    Global,
+    /// A DRL candidate plus a coded difference.
+    New,
+}
+
+impl InterMode {
+    const ALL: [Self; 3] = [Self::Near, Self::Global, Self::New];
+
+    fn symbol(self) -> usize {
+        self as usize
+    }
+
+    /// Whether the mode codes a DRL index.
+    #[must_use]
+    pub const fn has_drl(self) -> bool {
+        !matches!(self, Self::Global)
+    }
 }
 
 /// First two selectable DRL references and their common mode context.
@@ -35,7 +69,7 @@ pub struct Candidates {
 pub struct ReferenceGrid {
     width: usize,
     height: usize,
-    entries: Vec<Option<Entry>>,
+    entries: Vec<Cell>,
 }
 
 impl ReferenceGrid {
@@ -55,7 +89,7 @@ impl ReferenceGrid {
         Ok(Self {
             width,
             height,
-            entries: vec![None; width / 8 * (height / 8)],
+            entries: vec![Cell::Uncoded; width / 8 * (height / 8)],
         })
     }
 
@@ -66,11 +100,18 @@ impl ReferenceGrid {
         Ok(y / 8 * (self.width / 8) + x / 8)
     }
 
-    fn get(&self, x: i32, y: i32) -> Option<Entry> {
+    fn cell(&self, x: i32, y: i32) -> Cell {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
-            return None;
+            return Cell::Uncoded;
         }
         self.entries[y as usize / 8 * (self.width / 8) + x as usize / 8]
+    }
+
+    fn get(&self, x: i32, y: i32) -> Option<Entry> {
+        match self.cell(x, y) {
+            Cell::Inter(entry) => Some(entry),
+            Cell::Uncoded | Cell::Intra => None,
+        }
     }
 
     /// Derive the two usable references before coding an 8×8 inter block.
@@ -80,11 +121,13 @@ impl ReferenceGrid {
     pub fn candidates(&self, x: usize, y: usize) -> Result<Candidates> {
         self.index(x, y)?;
         let (px, py) = (x as i32, y as i32);
-        let left = self.get(px - 1, py);
-        let above = self.get(px, py - 1);
-        if x > 0 && left.is_none() || y > 0 && above.is_none() {
+        if x > 0 && self.cell(px - 1, py) == Cell::Uncoded
+            || y > 0 && self.cell(px, py - 1) == Cell::Uncoded
+        {
             return Err(DecodeError::Malformed("AV2 motion grid coding order"));
         }
+        let left = self.get(px - 1, py);
+        let above = self.get(px, py - 1);
         let mode_context = u8::from(left.is_some())
             + u8::from(above.is_some())
             + 2 * u8::from(left.is_some_and(|e| e.is_new) || above.is_some_and(|e| e.is_new));
@@ -132,20 +175,31 @@ impl ReferenceGrid {
     }
 
     /// Store the final absolute vector after the block has been reconstructed.
-    /// A GLOBALMV block must use identity motion. NEWMV may also resolve to zero.
+    /// `is_new`: coded as NEWMV (counted by later mode contexts).
     /// # Errors
     /// Rejects repeated blocks, invalid coordinates, or non-quarter-pel vectors.
     pub fn commit(&mut self, x: usize, y: usize, vector: Vector, is_new: bool) -> Result<()> {
         let index = self.index(x, y)?;
-        if self.entries[index].is_some()
-            || (!is_new && vector != (0, 0))
+        if self.entries[index] != Cell::Uncoded
             || [vector.0, vector.1]
                 .iter()
                 .any(|&v| !(-32766..=32766).contains(&v) || v & 1 != 0)
         {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
-        self.entries[index] = Some(Entry { vector, is_new });
+        self.entries[index] = Cell::Inter(Entry { vector, is_new });
+        Ok(())
+    }
+
+    /// Record a coded intra block, which provides no motion candidates.
+    /// # Errors
+    /// Rejects repeated blocks and invalid coordinates.
+    pub fn commit_intra(&mut self, x: usize, y: usize) -> Result<()> {
+        let index = self.index(x, y)?;
+        if self.entries[index] != Cell::Uncoded {
+            return Err(DecodeError::Malformed("AV2 MV grid entry"));
+        }
+        self.entries[index] = Cell::Intra;
         Ok(())
     }
 }
@@ -159,30 +213,77 @@ const MODE: [[u16; 3]; 5] = [
 ];
 const DRL: [u16; 5] = [17047, 11653, 13201, 15166, 19449];
 
-/// Code GLOBALMV (false) or NEWMV (true) with neighbor-derived context.
+/// Code the single-reference inter mode with its neighbor-derived context.
 /// # Errors
 /// Rejects invalid contexts and propagates entropy errors.
-pub fn write_mode(writer: &mut Writer, context: u8, is_new: bool) -> Result<()> {
+pub fn write_inter_mode(writer: &mut Writer, context: u8, mode: InterMode) -> Result<()> {
     let cdf = MODE
         .get(usize::from(context))
         .ok_or(DecodeError::Malformed("AV2 MV mode context"))?;
-    writer.model(1 + usize::from(is_new), cdf, |m| {
+    writer.model(mode.symbol(), cdf, |m| {
         &mut m.inter_mode[usize::from(context)]
     })
 }
 
-/// Decode GLOBALMV or NEWMV, rejecting unsupported NEARMV.
+/// Decode the single-reference inter mode.
 /// # Errors
-/// Rejects invalid contexts, unsupported modes and entropy errors.
-pub fn read_mode(reader: &mut Reader<'_>, context: u8) -> Result<bool> {
+/// Rejects invalid contexts and entropy errors.
+pub fn read_inter_mode(reader: &mut Reader<'_>, context: u8) -> Result<InterMode> {
     let cdf = MODE
         .get(usize::from(context))
         .ok_or(DecodeError::Malformed("AV2 MV mode context"))?;
-    match reader.model(cdf, |m| &mut m.inter_mode[usize::from(context)])? {
-        1 => Ok(false),
-        2 => Ok(true),
-        _ => Err(DecodeError::Unsupported("AV2 near motion mode")),
+    let symbol = reader.model(cdf, |m| &mut m.inter_mode[usize::from(context)])?;
+    Ok(InterMode::ALL[symbol])
+}
+
+/// Code GLOBALMV (false) or NEWMV (true) with neighbor-derived context.
+/// # Errors
+/// Rejects invalid contexts and propagates entropy errors.
+pub fn write_mode(writer: &mut Writer, context: u8, is_new: bool) -> Result<()> {
+    write_inter_mode(
+        writer,
+        context,
+        if is_new {
+            InterMode::New
+        } else {
+            InterMode::Global
+        },
+    )
+}
+
+/// Decode GLOBALMV or NEWMV, rejecting NEARMV (not emitted by the picture encoder).
+/// # Errors
+/// Rejects invalid contexts, unsupported modes and entropy errors.
+pub fn read_mode(reader: &mut Reader<'_>, context: u8) -> Result<bool> {
+    match read_inter_mode(reader, context)? {
+        InterMode::Global => Ok(false),
+        InterMode::New => Ok(true),
+        InterMode::Near => Err(DecodeError::Unsupported("AV2 near motion mode")),
     }
+}
+
+/// Approximate bits of `symbol` under fixed `cdf`, for mode ranking.
+#[must_use]
+pub(crate) fn fixed_symbol_bits(cdf: &[u16], symbol: usize) -> f32 {
+    const TOTAL: f32 = 32_768.0;
+    let upper = if symbol == 0 {
+        TOTAL
+    } else {
+        f32::from(cdf[symbol - 1])
+    };
+    let lower = f32::from(cdf[symbol]);
+    -((upper - lower).max(1.0) / TOTAL).log2()
+}
+
+/// Approximate bits of the inter mode and DRL syntax, for mode ranking.
+#[must_use]
+pub fn mode_bits(candidates: Candidates, mode: InterMode, index: usize) -> f32 {
+    let context = usize::from(candidates.mode_context).min(MODE.len() - 1);
+    let mut bits = fixed_symbol_bits(&MODE[context], mode.symbol());
+    if mode.has_drl() {
+        bits += fixed_symbol_bits(&[DRL[context], 0], index.min(1));
+    }
+    bits
 }
 
 /// Write the single DRL decision for `max_drl_bits=1`, even with only one entry.
@@ -332,7 +433,7 @@ mod tests {
         }
         let mut grid = ReferenceGrid::new(16, 16).unwrap();
         assert!(grid.candidates(8, 8).is_err());
-        assert!(grid.commit(0, 0, (2, 0), false).is_err());
+        assert!(grid.commit(0, 0, (1, 0), false).is_err());
         grid.commit(0, 0, (0, 0), false).unwrap();
         assert!(grid.commit(0, 0, (0, 0), false).is_err());
     }

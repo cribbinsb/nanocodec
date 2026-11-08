@@ -243,7 +243,7 @@ impl Modes {
 
 // Compare only the first transform's already available edges. This bounded
 // predictor search avoids speculative transforms or reconstruction copies.
-fn choose_mode(
+pub(crate) fn choose_mode(
     source: &Picture,
     reconstructed: &Picture,
     x: usize,

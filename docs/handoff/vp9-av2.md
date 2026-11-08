@@ -83,6 +83,11 @@ stronger rate modelling and broader real-content tuning remain performance work.
 
 ## AV2: native intra and forward video
 
+> **Superseded (2026-11-08):** AV2 now runs on the shared engine's block path;
+> current state, measurements and plan are in [av2.md](av2.md). This section
+> documents the earlier standalone picture encoder, still used by the
+> `stream::Encoder` examples until increment I6 removes it.
+
 AV2 uses final AVM v1.0.0 syntax, not AV1-labelled framing or a reference-library
 wrapper. Implemented tools:
 

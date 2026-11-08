@@ -1,4 +1,5 @@
 //! Stateful forward AV2 pictures with transactional reference replacement.
+use crate::tile_decoder::{self, TileParams};
 use crate::{frame_header, inter, intra, obu, sequence::SequenceHeader};
 use nc_common::{
     Picture,
@@ -121,16 +122,27 @@ impl Decoder {
                     }
                     let sequence =
                         next_sequence.ok_or(DecodeError::Malformed("AV2 frame before sequence"))?;
-                    picture = Some(if unit.header.obu_type == 4 {
-                        intra::decode_keyframe(packet)?
+                    let (width, height) =
+                        (sequence.max_width as usize, sequence.max_height as usize);
+                    picture = Some(if unit.header.obu_type == frame_header::CLOSED_LOOP_KEY {
+                        let (header, offset) =
+                            frame_header::parse_keyframe(&sequence, unit.payload)?;
+                        if header.transform_select != (header.quantizer != 0) {
+                            return Err(DecodeError::Unsupported(
+                                "AV2 key transform configuration",
+                            ));
+                        }
+                        let params = TileParams {
+                            qindex: header.quantizer,
+                            adaptive_cdf: header.adaptive_cdf,
+                        };
+                        tile_decoder::decode(&unit.payload[offset..], width, height, params, None)?
                     } else {
                         let reference = self
                             .reference
                             .as_ref()
                             .ok_or(DecodeError::Malformed("AV2 forward frame before keyframe"))?;
-                        if reference.width() != sequence.max_width as usize
-                            || reference.height() != sequence.max_height as usize
-                        {
+                        if reference.width() != width || reference.height() != height {
                             return Err(DecodeError::Unsupported(
                                 "AV2 changed sequence requires keyframe",
                             ));
@@ -143,11 +155,16 @@ impl Decoder {
                                 "AV2 forward refresh/transform configuration",
                             ));
                         }
-                        inter::decode_tile_with_adaptation(
+                        let params = TileParams {
+                            qindex: header.quantizer,
+                            adaptive_cdf: header.adaptive_cdf,
+                        };
+                        tile_decoder::decode(
                             &unit.payload[offset..],
-                            reference,
-                            header.quantizer,
-                            header.adaptive_cdf,
+                            width,
+                            height,
+                            params,
+                            Some(reference),
                         )?
                     });
                 }

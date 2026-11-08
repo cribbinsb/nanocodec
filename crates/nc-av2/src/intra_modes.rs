@@ -110,6 +110,19 @@ fn from_uv_index(index: usize, luma: Mode) -> Result<Mode> {
     }
 }
 
+/// Approximate bits of DC luma and chroma modes under fixed CDFs, for the
+/// engine's intra/inter ranking.
+#[must_use]
+pub fn dc_bits(above: Option<Mode>, left: Option<Mode>) -> f32 {
+    use crate::mv_refs::fixed_symbol_bits;
+    fixed_symbol_bits(MODE_SET, 0)
+        + fixed_symbol_bits(
+            &Y_MODE[context(above, left)],
+            y_index(Mode::Dc, Mode::Vertical),
+        )
+        + fixed_symbol_bits(&UV_MODE[0], uv_index(Mode::Dc, Mode::Dc))
+}
+
 #[cfg(test)]
 fn symbols(
     lossless: bool,

@@ -23,6 +23,10 @@ pub mod intra;
 pub mod partition;
 
 mod backend;
+mod block_coder;
+mod block_state;
+mod packet;
+mod tile_decoder;
 pub use backend::Av2Backend;
 pub use stream::Decoder;
 pub mod inter;

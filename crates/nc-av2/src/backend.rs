@@ -1,28 +1,81 @@
-//! Experimental AV2 picture pipeline with shared frame planning and rate control.
-//! References remain owned by the shared engine; native syntax owns picture coding.
-use nc_common::{Picture, PlaneIndex};
+//! AV2 on the shared engine: the engine plans frames, partitions and block
+//! modes and owns rate control and references; this backend writes AVM v1.0.0
+//! syntax through [`BlockCoder`] and packages each picture.
+use crate::block_coder::{self, BlockCoder, CoderOptions};
+use crate::frame_header::{InterHeader, KeyframeHeader};
+use crate::mv_refs::{self, InterMode};
+use crate::packet;
+use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
+    Mv, PredictionMode,
 };
 
 nc_encoder::param_group! {
     struct ToolParams ("av2") {
-        motion_search: 1.0, [0.0, 1.0], "motion search (1, default) or zero-motion forward prediction (0)",
+        cdf_adaptation: 1.0, [0.0, 1.0], "update CDFs within each tile (1) or code with fixed defaults (0)",
+        tx8: 1.0, [0.0, 1.0], "code lossy luma as one 8x8 transform (1) or four 4x4 (0)",
+        lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
     }
 }
 
-/// Native AV2 forward-video backend. The shared engine owns realtime controls.
+/// Largest dimension the backend accepts.
+const MAX_DIMENSION: usize = 4096;
+/// Largest picture area, in 64x64 superblocks (uniform one-tile limit).
+const MAX_SUPERBLOCKS: usize = 2304;
+/// Largest native qindex.
+const MAX_QINDEX: u32 = 255;
+/// Superblock and smallest-block sizes (log2).
+const SUPERBLOCK_LOG2: u8 = 6;
+const MIN_BLOCK_LOG2: u8 = 3;
+/// Leaves stay 8x8 until 16x16 blocks have their chroma transforms.
+const MAX_LEAF_LOG2: u8 = 3;
+/// Quarter-sample engine vectors are eighth-sample AV2 vectors times two.
+const EIGHTHS_PER_QUARTER: i32 = 2;
+/// Every inter picture refreshes all eight slots: one distinct reference.
+const REFRESH_ALL: u8 = 255;
+/// Order hints wrap at the sequence's eight order-hint bits.
+const ORDER_HINT_MASK: u16 = 255;
+/// Approximate bits of a vector difference component of magnitude `m`
+/// (quarter samples): class prefix plus offset bits.
+const MV_COMPONENT_BASE_BITS: f32 = 2.0;
+
+/// Native AV2 backend on the shared engine.
 #[derive(Debug)]
 pub struct Av2Backend {
+    width: usize,
+    height: usize,
+    params: ToolParams,
     order_hint: u16,
-    motion: bool,
-    search: crate::search::SearchParams,
+    qindex: u8,
+    key: bool,
+    coder: Option<BlockCoder>,
+}
+
+fn to_av2(mv: Mv) -> (i32, i32) {
+    (
+        i32::from(mv.y) * EIGHTHS_PER_QUARTER,
+        i32::from(mv.x) * EIGHTHS_PER_QUARTER,
+    )
+}
+
+fn to_engine((row, col): (i32, i32)) -> Mv {
+    Mv {
+        x: (col / EIGHTHS_PER_QUARTER) as i16,
+        y: (row / EIGHTHS_PER_QUARTER) as i16,
+    }
+}
+
+impl Av2Backend {
+    fn coder(&mut self) -> &mut BlockCoder {
+        self.coder
+            .as_mut()
+            .expect("block callbacks run inside a frame")
+    }
 }
 
 impl CodecBackend for Av2Backend {
-    const OWN_PICTURE_PIPELINE: bool = true;
-    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
-        &[ToolParams::SPECS, crate::search::SearchParams::SPECS];
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
 
     fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
         if config.codec != Codec::Av2 {
@@ -35,11 +88,11 @@ impl CodecBackend for Av2Backend {
         }
         if config.width == 0
             || config.height == 0
-            || config.width > 4096
-            || config.height > 4096
+            || config.width > MAX_DIMENSION
+            || config.height > MAX_DIMENSION
             || !config.width.is_multiple_of(8)
             || !config.height.is_multiple_of(8)
-            || config.width.div_ceil(64) * config.height.div_ceil(64) > 2304
+            || config.width.div_ceil(64) * config.height.div_ceil(64) > MAX_SUPERBLOCKS
         {
             return Err(ConfigError::Dimensions {
                 width: config.width,
@@ -47,15 +100,12 @@ impl CodecBackend for Av2Backend {
                 multiple: 8,
             });
         }
-        if config.quantizer > 255 {
+        if config.quantizer > MAX_QINDEX {
             return Err(ConfigError::Quantizer {
                 value: config.quantizer,
                 min: 0,
-                max: 255,
+                max: MAX_QINDEX,
             });
-        }
-        if config.block_log2 != 3 {
-            return Err(ConfigError::BlockSize(config.block_log2));
         }
         config
             .params
@@ -67,92 +117,166 @@ impl CodecBackend for Av2Backend {
             ));
         }
         Ok(Self {
+            width: config.width,
+            height: config.height,
+            params: ToolParams::from_overrides(&config.params),
             order_hint: 0,
-            motion: ToolParams::from_overrides(&config.params).motion_search >= 0.5,
-            search: crate::search::SearchParams::from_overrides(&config.params),
+            qindex: 0,
+            key: true,
+            coder: None,
         })
     }
 
     fn superblock_log2(&self) -> u8 {
-        6
+        SUPERBLOCK_LOG2
     }
+
     fn min_block_log2(&self) -> u8 {
-        3
+        MIN_BLOCK_LOG2
+    }
+
+    fn max_leaf_log2(&self) -> u8 {
+        MAX_LEAF_LOG2
     }
 
     fn supports_inter(&self) -> bool {
         true
     }
 
-    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
-        f64::from(crate::transform::quantizer_step_q3(quantizer.min(255) as u8)) / 8.0
+    /// AV2 luma bilinear at quarter samples is the H.264 chroma bilinear at
+    /// eighth positions (see `prediction`).
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        Some(nc_dsp::Filter::H264Chroma)
     }
 
-    fn encode_picture(
+    fn lambda(&self) -> f32 {
+        let step = block_coder::pixel_step(self.qindex);
+        (f64::from(self.params.lambda_per_step_squared) * step * step) as f32
+    }
+
+    fn relative_quantizer(&self) -> f32 {
+        f32::from(self.qindex) / MAX_QINDEX as f32
+    }
+
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        if let Ok(candidates) = self.coder().candidates(block.x, block.y) {
+            let count = usize::from(candidates.count);
+            out.extend(candidates.vectors[..count].iter().map(|&v| to_engine(v)));
+        }
+    }
+
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
+        let Some(coder) = self.coder.as_ref() else {
+            return 0.0;
+        };
+        let is_inter = matches!(mode, PredictionMode::Inter(_));
+        let type_bits = if self.key {
+            0.0
+        } else {
+            coder.prediction_type_bits(block.x, block.y, is_inter)
+        };
+        let PredictionMode::Inter(mv) = *mode else {
+            return type_bits;
+        };
+        let Ok(candidates) = coder.candidates(block.x, block.y) else {
+            return type_bits;
+        };
+        let target = to_av2(mv);
+        let (signal, index) = block_coder::choose_signalling(candidates, target);
+        let mut bits = type_bits + mv_refs::mode_bits(candidates, signal, index);
+        if signal == InterMode::New {
+            let base = candidates.vectors[index];
+            for delta in [target.0 - base.0, target.1 - base.1] {
+                bits +=
+                    MV_COMPONENT_BASE_BITS + 2.0 * ((delta.unsigned_abs() / 2) as f32 + 1.0).log2();
+            }
+        }
+        bits
+    }
+
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        f64::from(crate::transform::quantizer_step_q3(
+            quantizer.min(MAX_QINDEX) as u8,
+        )) / 8.0
+    }
+
+    fn begin_frame(&mut self, plan: &FramePlan) {
+        self.key = plan.frame_type == FrameType::Key;
+        self.qindex = plan.quantizer.min(MAX_QINDEX) as u8;
+        let options = CoderOptions {
+            adaptive_cdf: self.params.cdf_adaptation >= 0.5,
+            tx8: self.params.tx8 >= 0.5,
+            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
+        };
+        self.coder = Some(
+            BlockCoder::new(self.width, self.height, self.qindex, self.key, options)
+                .expect("validated AV2 dimensions"),
+        );
+    }
+
+    fn begin_superblock(&mut self, x: usize, _y: usize) {
+        self.coder().begin_superblock(x);
+    }
+
+    fn write_partition(&mut self, node: &Block, split: bool) {
+        self.coder()
+            .write_partition(node.x, node.y, node.size(), split)
+            .expect("engine quadtrees are expressible in AV2 partitions");
+    }
+
+    fn encode_block(
         &mut self,
-        plan: &FramePlan,
+        block: &Block,
+        decision: &BlockDecision,
         source: &Picture,
         reference: Option<&Picture>,
         recon: &mut Picture,
-    ) -> Vec<u8> {
-        let encoded = if plan.frame_type == FrameType::Key {
-            crate::intra::encode_keyframe_with_options(
-                source,
-                plan.quantizer as u8,
-                self.search.cdf_adaptation >= 0.5,
-                self.search.tx8 >= 0.5,
-            )
-        } else {
-            crate::inter::encode_inter_with_options(
-                source,
-                reference.expect("planned inter reference"),
-                plan.quantizer as u8,
-                self.order_hint,
-                self.motion,
-                self.search,
-            )
-        }
-        .expect("validated AV2 encoder configuration");
-        self.order_hint = if plan.frame_type == FrameType::Key {
-            1
-        } else {
-            (self.order_hint + 1) & 255
-        };
-        for plane in PlaneIndex::ALL {
-            let input = encoded.reconstruction.plane(plane).view();
-            let mut output = recon.plane_mut(plane).view_mut();
-            for y in 0..input.height() {
-                output.row_mut(y).copy_from_slice(input.row(y));
+    ) {
+        let coder = self.coder();
+        match (decision.mode, reference) {
+            (PredictionMode::Inter(mv), Some(reference)) => {
+                coder.encode_inter(block.x, block.y, to_av2(mv), source, reference, recon)
             }
+            _ => coder.encode_intra(block.x, block.y, source, recon),
         }
-        encoded.packet
+        .expect("engine decisions are codable");
     }
 
-    fn begin_frame(&mut self, _plan: &FramePlan) {}
-    fn begin_superblock(&mut self, _x: usize, _y: usize) {
-        unreachable!("picture pipeline")
-    }
-    fn write_partition(&mut self, _node: &Block, _split: bool) {
-        unreachable!("picture pipeline")
-    }
-    fn encode_block(
-        &mut self,
-        _block: &Block,
-        _decision: &BlockDecision,
-        _source: &Picture,
-        _reference: Option<&Picture>,
-        _recon: &mut Picture,
-    ) {
-        unreachable!("picture pipeline")
-    }
     fn end_frame(&mut self) -> Vec<u8> {
-        unreachable!("picture pipeline")
+        let tile = self.coder.take().expect("frame in progress").finish();
+        let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
+        let packet = if self.key {
+            self.order_hint = 1;
+            packet::key(
+                self.width,
+                self.height,
+                KeyframeHeader {
+                    order_hint: 0,
+                    quantizer: self.qindex,
+                    transform_select: self.qindex != 0,
+                    adaptive_cdf,
+                },
+                &tile,
+            )
+        } else {
+            let header = InterHeader {
+                order_hint: self.order_hint,
+                quantizer: self.qindex,
+                transform_select: self.qindex != 0,
+                refresh_flags: REFRESH_ALL,
+                adaptive_cdf,
+            };
+            self.order_hint = (self.order_hint + 1) & ORDER_HINT_MASK;
+            packet::inter(self.width, self.height, header, &tile)
+        };
+        packet.expect("validated AV2 headers")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::PlaneIndex;
     use nc_encoder::{Encoder, FrameRate, ParamOverrides, RateControlConfig};
 
     fn config() -> EncoderConfig {
@@ -251,13 +375,12 @@ mod tests {
         assert!(encoder.rate_control_stats().is_none());
     }
     #[test]
-    fn adaptive_entropy_and_motion_parameters_work_through_shared_engine() {
-        for motion in [0.0, 1.0] {
+    fn entropy_and_transform_parameters_work_through_shared_engine() {
+        for (adaptation, tx8) in [(0.0, 0.0), (1.0, 1.0)] {
             let mut config = config();
-            config.params.set("av2.motion_search", motion);
-            config.params.set("av2.cdf_adaptation", 1.0);
-            config.params.set("av2.early_sse_per_lambda", 0.0);
-            config.params.set("av2.subpel_steps", 2.0);
+            config.quantizer = 0;
+            config.params.set("av2.cdf_adaptation", adaptation);
+            config.params.set("av2.tx8", tx8);
             let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
             let mut decoder = crate::Decoder::default();
             let mut source = Picture::new(16, 16, 0).unwrap();
@@ -296,6 +419,7 @@ mod tests {
             if !enabled {
                 let mut plain = config.clone();
                 plain.params = ParamOverrides::default();
+                plain.params.set("rate.cadence_fixed_qp", 0.0);
                 baseline = Encoder::<Av2Backend>::new(plain).unwrap();
             }
             let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
