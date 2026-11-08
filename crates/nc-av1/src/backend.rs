@@ -395,6 +395,8 @@ nc_encoder::param_group! {
             "inter transform split: 1 codes inter frames with TX_MODE_SELECT and splits an inter block's transform into four where an RD estimate prefers it (AV1 §5.11.17)",
         inter_tx_split_energy: 0.0, [0.0, 4.0],
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
+        inter_tx_split_concentration: 0.0, [0.0, 4.0],
+            "try the transform split only where the largest quarter's prediction error exceeds this multiple of the quarters' mean (0 tries every block): higher is faster",
         loop_filter: 0.0, [0.0, 1.0],
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         loop_filter_level_scale: 1.0, [0.0, 2.0],
@@ -1572,6 +1574,32 @@ impl Av1Backend {
         let sse = self.dsp.variance(size, &src, &pred).sse;
         if (sse as f32) < self.params.inter_tx_split_energy * self.lambda() * (n * n) as f32 {
             return TxSplit::NONE;
+        }
+        // Splitting pays where the error is concentrated in part of the
+        // block: quarter transforms code that part and leave the rest
+        // empty. With `inter_tx_split_concentration` > 0 only blocks whose
+        // largest quarter error exceeds that multiple of the quarters' mean
+        // get the trial transforms.
+        if self.params.inter_tx_split_concentration > 0.0 {
+            let half = n / 2;
+            let quarter = BlockSize::new(half, half).expect("square AV1 block size");
+            let quarters: [u32; 4] = std::array::from_fn(|i| {
+                let (qx, qy) = ((i % 2) * half, (i / 2) * half);
+                let s = src
+                    .sub_view(qx, qy, half, half)
+                    .expect("quarter inside block");
+                let p = pred
+                    .sub_view(qx, qy, half, half)
+                    .expect("quarter inside block");
+                self.dsp.variance(quarter, &s, &p).sse
+            });
+            let total: u64 = quarters.iter().map(|&q| u64::from(q)).sum();
+            let largest = quarters.iter().copied().max().unwrap_or(0);
+            let concentrated = f64::from(largest) * 4.0
+                > f64::from(self.params.inter_tx_split_concentration) * total as f64;
+            if !concentrated {
+                return TxSplit::NONE;
+            }
         }
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.tree_residual, n);
