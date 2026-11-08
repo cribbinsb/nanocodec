@@ -688,8 +688,15 @@ mod tests {
 
     #[test]
     fn optional_intra_cfl_local_cdef_and_fast_controls_roundtrip() {
-        for variant in 0..4 {
+        for variant in 0..6 {
             let mut cfg = config(128, 72, 190, 5);
+            if variant >= 4 {
+                // Searched chroma, a strong candidate with a secondary
+                // strength and a fixed key-frame candidate.
+                cfg.params.set("av1.cdef_uv_search_primary", 6.0);
+                cfg.params.set("av1.cdef_local_strong_secondary", 2.0);
+                cfg.params.set("av1.cdef_key_primary", 7.0);
+            }
             cfg.params.set("av1.keyframe_intra_modes", 2.0);
             cfg.params.set("av1.keyframe_cfl", 1.0);
             cfg.params.set(

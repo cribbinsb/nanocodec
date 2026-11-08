@@ -156,6 +156,8 @@ pub struct Av1Backend {
     cdef_search_this_frame: bool,
     noise_sigma: f32,
     cdef_previous_candidate: Option<(u8, u8)>,
+    /// Chroma strength chosen on the last searched frame (`cdef_uv_search_primary`).
+    cdef_uv_choice: Option<(u8, u8)>,
     /// Luma CDEF strength chosen on the last searched frame, reused until
     /// the next (SVT level 9).
     cdef_luma: (u8, u8),
@@ -216,6 +218,17 @@ nc_encoder::param_group! {
         /// No extra filtering passes;0 preserves the fixed-primary policy.
         cdef_local_strong_model_scale: 0.0, [0.0, 16.0],
             "cap strong primary by rounded modeled primary times this scale: 0 retains configured fixed primary; secondary stays0",
+        /// Coded secondary strength of the strong candidate (SVT level 7 adds
+        /// a secondary pass); 0 keeps the primary-only candidate.
+        cdef_local_strong_secondary: 0.0, [0.0, 3.0],
+            "coded secondary strength (0..3, 3 means 4) of the strong local CDEF candidate: 0 keeps primary only; rounded to an integer",
+        /// SVT level 7 searches chroma strengths where the QP model is off at
+        /// high quality; 0 keeps the QP model.
+        cdef_uv_search_primary: 0.0, [0.0, 15.0],
+            "on searched per-superblock CDEF frames, choose chroma among off, the QP model and this primary by sampled U+V error: 0 keeps the QP model; rounded",
+        /// SVT level 5 tries primaries 0/7/15 on I frames; 0 keeps the QP model.
+        cdef_key_primary: 0.0, [0.0, 15.0],
+            "key-frame luma CDEF candidate primary, tested against off by sampled error: 0 keeps the QP-model candidate; rounded to an integer",
         /// 0 by default: the former 350 gate excluded clean, low-variance
         /// content (bodycam_airport), exactly where the drift is worst.
         cdef_local_strong_variance_min: 0.0, [0.0, 16384.0],
@@ -332,6 +345,7 @@ impl CodecBackend for Av1Backend {
             cdef_search_this_frame: true,
             noise_sigma: 0.0,
             cdef_previous_candidate: None,
+            cdef_uv_choice: None,
             cdef_luma: (0, 0),
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
@@ -754,7 +768,7 @@ impl CodecBackend for Av1Backend {
                         luma_model.0,
                         self.params.cdef_local_strong_model_scale,
                     ),
-                    0,
+                    self.params.cdef_local_strong_secondary.round() as u8,
                 )
             } else {
                 luma_model
@@ -764,6 +778,8 @@ impl CodecBackend for Av1Backend {
                 || (strong_enabled && !strong)
                 || self.cdef_previous_candidate != Some(candidate);
             self.cdef_previous_candidate = Some(candidate);
+            (params.uv_pri, params.uv_sec) =
+                self.chroma_strength(source, recon, params, chroma, must_search);
             let selected = if must_search {
                 cdef::choose_superblocks(
                     source,
@@ -789,12 +805,18 @@ impl CodecBackend for Av1Backend {
         }
         let mut search = None;
         if self.kind == FrameKind::Key || self.is_base_frame {
+            let key_primary = self.params.cdef_key_primary.round() as u8;
+            let candidate = if self.kind == FrameKind::Key && key_primary > 0 {
+                (key_primary, luma_model.1)
+            } else {
+                luma_model
+            };
             let found = cdef::choose_luma(
                 source,
                 recon,
                 &self.mode_info,
                 params,
-                luma_model,
+                candidate,
                 self.params.cdef_search_row_step.round() as usize,
                 &mut self.cdef_input,
             );
@@ -945,6 +967,35 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// The chroma CDEF strength of a per-superblock frame: the QP model, or
+    /// with `cdef_uv_search_primary` the best of off / model / that primary,
+    /// searched with the luma choices and reused between searched frames.
+    fn chroma_strength(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        params: CdefParams,
+        model: (u8, u8),
+        searched_frame: bool,
+    ) -> (u8, u8) {
+        let primary = self.params.cdef_uv_search_primary.round() as u8;
+        if primary == 0 {
+            return model;
+        }
+        if searched_frame || self.cdef_uv_choice.is_none() {
+            self.cdef_uv_choice = Some(cdef::choose_chroma(
+                source,
+                recon,
+                &self.mode_info,
+                params,
+                &[model, (primary, model.1)],
+                self.params.cdef_search_row_step.round() as usize,
+                &mut self.cdef_input,
+            ));
+        }
+        self.cdef_uv_choice.unwrap_or(model)
+    }
+
     /// Uniform choices need no per-block syntax: discard the reserved bits
     /// and use their common strength as the only frame-header strength set.
     fn finish_cdef_indices(&mut self, model: CdefParams, selected: &[bool]) {

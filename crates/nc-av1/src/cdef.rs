@@ -177,6 +177,79 @@ pub fn choose_luma(
     }
 }
 
+/// Choose the frame's chroma strength among `candidates` (plus off), whichever
+/// leaves the least squared U+V error against `source` on every `row_step`-th
+/// chroma row. SVT-AV1's level-7 CDEF search (flat-IPP P frames of low
+/// picture variance at M12) searches UV strengths instead of taking the QP
+/// model, which at high quality is off. `recon` is not modified; ties keep
+/// the earlier candidate, with off first.
+#[must_use]
+pub fn choose_chroma(
+    source: &Picture,
+    recon: &Picture,
+    skips: &ModeInfoGrid,
+    params: CdefParams,
+    candidates: &[(u8, u8)],
+    row_step: usize,
+    storage: &mut CdefSource,
+) -> (u8, u8) {
+    let dsp = Dsp::new();
+    let with_directions = candidates.iter().any(|&(pri, _)| pri != 0);
+    let units = Units::of(
+        &dsp,
+        &recon.plane(PlaneIndex::Y).view(),
+        skips,
+        with_directions,
+    );
+    let mut best = ((0, 0), u64::MAX);
+    for strength in std::iter::once((0, 0)).chain(candidates.iter().copied()) {
+        let trial = CdefParams {
+            uv_pri: strength.0,
+            uv_sec: strength.1,
+            ..params
+        };
+        let mut error = 0;
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let unfiltered = recon.plane(plane).view();
+            let (width, height) = (unfiltered.width(), unfiltered.height());
+            let mut filtered = Vec::with_capacity(width * height);
+            for row in unfiltered.rows() {
+                filtered.extend_from_slice(row);
+            }
+            if strength != (0, 0) {
+                storage.fill_from(&unfiltered);
+                let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
+                    .expect("a buffer of the plane's size");
+                filter_plane(&dsp, storage, &mut out, &units.list, trial, plane);
+            }
+            let view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
+            error += sampled_sse(&view, &source.plane(plane).view(), row_step);
+        }
+        if error < best.1 {
+            best = (strength, error);
+        }
+    }
+    best.0
+}
+
+/// Squared error of `plane` against `reference` on every `row_step`-th row.
+fn sampled_sse(plane: &PlaneView<'_>, reference: &PlaneView<'_>, row_step: usize) -> u64 {
+    (0..plane.height())
+        .step_by(row_step.max(1))
+        .map(|r| {
+            plane
+                .row(r)
+                .iter()
+                .zip(reference.row(r))
+                .map(|(&a, &b)| {
+                    let d = i64::from(a) - i64::from(b);
+                    (d * d) as u64
+                })
+                .sum::<u64>()
+        })
+        .sum()
+}
+
 /// Choose luma off/model independently in each 64x64 filter block and apply
 /// the result. Both strength sets share the modeled chroma strengths.
 /// `row_step` is the registered distortion-sampling stride (default4).
