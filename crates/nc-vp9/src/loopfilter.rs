@@ -22,6 +22,7 @@ pub(crate) const MAX_LEVEL: u8 = 63;
 /// Filter the (up to) 8 lines across the edge at plane sample `(x, y)`;
 /// lines beyond the plane are skipped.
 fn filter_edge(
+    dsp: &nc_dsp::Dsp,
     plane: &mut Plane,
     x: usize,
     y: usize,
@@ -37,7 +38,7 @@ fn filter_edge(
     } else {
         (stride, 1, MI_SIZE.min(plane_w - x))
     };
-    nc_dsp::vp9_filter_edge(
+    dsp.vp9_filter_edge(
         view.data_mut(),
         y * stride + x,
         step,
@@ -101,7 +102,7 @@ fn unit_edges(
 }
 
 /// Deblock `recon` in place with frame filter `level`.
-pub(crate) fn apply(recon: &mut Picture, grid: &ModeInfoGrid, level: u8) {
+pub(crate) fn apply(dsp: &nc_dsp::Dsp, recon: &mut Picture, grid: &ModeInfoGrid, level: u8) {
     if level == 0 {
         return;
     }
@@ -109,18 +110,25 @@ pub(crate) fn apply(recon: &mut Picture, grid: &ModeInfoGrid, level: u8) {
     for sb_row in (0..grid.rows).step_by(MI_PER_SUPERBLOCK) {
         for sb_col in (0..grid.cols).step_by(MI_PER_SUPERBLOCK) {
             for plane in PlaneIndex::ALL {
-                filter_superblock(recon.plane_mut(plane), plane, grid, sb_row, sb_col, limits);
+                filter_superblock(
+                    dsp,
+                    recon.plane_mut(plane),
+                    plane,
+                    grid,
+                    (sb_row, sb_col),
+                    limits,
+                );
             }
         }
     }
 }
 
 fn filter_superblock(
+    dsp: &nc_dsp::Dsp,
     plane: &mut Plane,
     index: PlaneIndex,
     grid: &ModeInfoGrid,
-    sb_row: usize,
-    sb_col: usize,
+    (sb_row, sb_col): (usize, usize),
     limits: Limits,
 ) {
     let ss = usize::from(index != PlaneIndex::Y);
@@ -165,10 +173,10 @@ fn filter_superblock(
             if let Some(width) = edges.edge
                 && x != 0
             {
-                filter_edge(plane, x, y, true, width, limits);
+                filter_edge(dsp, plane, x, y, true, width, limits);
             }
             if edges.internal {
-                filter_edge(plane, x + 4, y, true, Width::Four, limits);
+                filter_edge(dsp, plane, x + 4, y, true, Width::Four, limits);
             }
         }
     }
@@ -179,10 +187,10 @@ fn filter_superblock(
             if let Some(width) = edges.edge
                 && y != 0
             {
-                filter_edge(plane, x, y, false, width, limits);
+                filter_edge(dsp, plane, x, y, false, width, limits);
             }
             if edges.internal {
-                filter_edge(plane, x, y + 4, false, Width::Four, limits);
+                filter_edge(dsp, plane, x, y + 4, false, Width::Four, limits);
             }
         }
     }

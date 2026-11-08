@@ -608,7 +608,7 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        loopfilter::apply(recon, &self.grid, self.header.filter_level);
+        loopfilter::apply(&self.dsp, recon, &self.grid, self.header.filter_level);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {

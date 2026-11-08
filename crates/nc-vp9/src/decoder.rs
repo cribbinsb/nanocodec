@@ -108,7 +108,7 @@ impl Decoder {
             counts,
             ..
         } = frame;
-        loopfilter::apply(&mut recon, &grid, header.filter_level);
+        loopfilter::apply(&self.dsp, &mut recon, &grid, header.filter_level);
         self.context = context.adapted(&counts, !header.key, after_key, !header.lossless());
         self.previous = Some((grid, header.key));
         for (slot, picture) in self.slots.iter_mut().enumerate() {
