@@ -27,8 +27,11 @@ H.264 nal_ref_idc/sliding window, HEVC TemporalId sub-layers + RPS, AV1
 temporal-layer OBUs + operating points. `nanocodec extract --max-layer M`
 gives trick-play sub-streams; every operating point is bit-exact in our
 decoder and JM/HM/ffmpeg/aomdec/dav1d (`tools/ci/temporal_layers_conformance.sh`).
-Rate control is layer-aware. Flat stays the default: partial H.264 BD on
-moving content costs +2–10% PSNR / +6–12% VMAF. See the hierarchical-P handoff.
+Rate control is layer-aware. Content-dependent: on 4 static TRAIN clips
+(nceval.screen, native VMAF) L1T3 saves 10.5–11.0% PSNR / 7.2–9.7% VMAF in
+all three codecs (L1T2 7–8% / 5–7%); on moving H.264 clips layered costs
++2–10% PSNR / +6–12% VMAF. Flat stays the default pending low-motion and VAL
+runs. See the hierarchical-P handoff.
 
 **2026-11-08 (engine):** DC-aware intra test on by default (all codecs; HEVC/AV1
 also try intra on every inter block): TRAIN 150f PSNR/V1 BD H.264 −6.0/−3.1%,

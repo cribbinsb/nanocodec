@@ -116,10 +116,47 @@ duplicates frames into timestamp gaps. The unit tests
 
 ## Measurements
 
-Status: **partial**. The screen was stopped at the coordinator's request
+### Static clips: layered wins (2026-11-08, nceval.screen, native VMAF)
+
+The run used `nceval.screen` and binary fbf5b4e (layered = wrapper adding
+`--temporal-layers N`; flat = the same binary). Settings:
+
+- 4 static TRAIN clips, 150 frames;
+- the flat anchor's calibrated 4-QP grid;
+- the screen gate: our decoder on every point, standard decoders on the
+  first QP of each curve;
+- default T0-anchored ladder.
+
+Logs: `work/hier-p/screen/screen1.log`, `*.json`. BD-rate vs flat; negative
+means layered saves bits:
+
+| Codec | L1T2 PSNR-YUV | L1T2 VMAF v1 | L1T3 PSNR-YUV | L1T3 VMAF v1 |
+|---|---:|---:|---:|---:|
+| H.264 | −7.14% | −5.12% | −10.95% | −8.68% |
+| HEVC | −8.10% | −6.40% | −11.02% | −7.19% |
+| AV1 | −6.97% | −7.14% | −10.46% | −9.71% |
+
+Per clip:
+
+- **static_meva_hospital:** the largest gain, −18 to −37%.
+- **cam22, chirla_s024c2, otw_homes432:** −2 to −8% PSNR. VMAF is mixed
+  on cam22: H.264 L1T2 +1.2%, L1T3 +2.0%; HEVC L1T3 +1.8%.
+
+Combined with the moving-content H.264 losses below (handheld, crowd), the
+structure choice is content-dependent:
+
+- static or surveillance cameras: L1T3;
+- moving cameras: flat.
+
+Next:
+
+- the low-motion classes (low-light, slow pan) through the same screen;
+- then VAL-150 with the full gate before recommending a per-content default
+  or an automatic choice.
+
+Moving content (earlier, harness `measure_curve`). Status: **partial**. The screen was stopped at the coordinator's request
 (no new measurement runs until the streaming point engine lands), so only
-these numbers exist. Flat stays the default: no layered structure has won on
-any measured clip.
+these numbers exist. On these moving clips, no layered structure has won.
 
 **Gated BD-rate vs flat** (H.264):
 
