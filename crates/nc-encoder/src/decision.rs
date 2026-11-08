@@ -19,6 +19,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
+use std::cell::RefCell;
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -77,6 +78,16 @@ pub(crate) struct Choice {
     pub mode: PredictionMode,
 }
 
+/// Buffers mode decision reuses from block to block, owned by the encoder:
+/// the candidate list, and the exact-filter prediction of one candidate
+/// (before, a zero-initialised array per sub-sample candidate showed up as
+/// memset in callgrind).
+#[derive(Debug, Default)]
+pub(crate) struct DecisionScratch {
+    candidates: Vec<Mv>,
+    prediction: RefCell<Vec<u8>>,
+}
+
 /// Choose the mode of an inter-frame block: rank the zero vector, the
 /// vectors the codec signals cheaply and the whole-sample motion search
 /// result by residual variance + λ · bits, refine only the winner to
@@ -94,11 +105,15 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     reference: &Picture,
     search_mv: Mv,
     planned: Option<&LeafStats>,
-    candidates: &mut Vec<Mv>,
+    scratch: &mut DecisionScratch,
     skip_vector: Option<Mv>,
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
+    let DecisionScratch {
+        candidates,
+        prediction,
+    } = scratch;
     candidates.clear();
     candidates.push(Mv::ZERO);
     backend.mv_candidates(block, candidates);
@@ -123,7 +138,9 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             };
         }
     }
-    let measurer = Measurer::new(dsp, source, reference, block).with_refresh(refresh);
+    let measurer = Measurer::new(dsp, source, reference, block)
+        .with_refresh(refresh)
+        .with_prediction_scratch(prediction);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
@@ -624,6 +641,8 @@ pub(crate) struct Measurer<'a> {
     /// Intra refresh: vectors this window forbids measure as
     /// [`FORBIDDEN_STATS`], so no ranking ever picks them.
     refresh: Option<&'a RefreshWindow>,
+    /// Reused buffer for exact predictions; a local one is used without it.
+    prediction: Option<&'a RefCell<Vec<u8>>>,
 }
 
 /// Statistics of a vector intra refresh forbids: a larger distortion than
@@ -658,6 +677,7 @@ impl<'a> Measurer<'a> {
             block: *block,
             size: BlockSize::new(n, n).expect("square engine block size"),
             refresh: None,
+            prediction: None,
         }
     }
 
@@ -665,6 +685,12 @@ impl<'a> Measurer<'a> {
     /// unattractive ([`FORBIDDEN_STATS`]).
     pub(crate) fn with_refresh(mut self, refresh: Option<&'a RefreshWindow>) -> Self {
         self.refresh = refresh;
+        self
+    }
+
+    /// Predict exact candidates into `buffer` instead of a fresh one.
+    pub(crate) fn with_prediction_scratch(mut self, buffer: &'a RefCell<Vec<u8>>) -> Self {
+        self.prediction = Some(buffer);
         self
     }
 
@@ -709,18 +735,25 @@ impl<'a> Measurer<'a> {
             self.block.x as isize + dx as isize - before,
             self.block.y as isize + dy as isize - before,
         );
-        // A scratch array of exactly the block's area: zeroing a 64x64 one
-        // for every 16x16 candidate showed up as memset in profiles.
-        match n {
-            ..=8 => self.predict_and_measure::<64, R>(filter, x0, y0, span, fx, fy, consume),
-            16 => self.predict_and_measure::<256, R>(filter, x0, y0, span, fx, fy, consume),
-            32 => self.predict_and_measure::<1024, R>(filter, x0, y0, span, fx, fy, consume),
-            _ => self.predict_and_measure::<4096, R>(filter, x0, y0, span, fx, fy, consume),
+        let area = n * n;
+        if let Some(buffer) = self.prediction {
+            let mut buffer = buffer.borrow_mut();
+            if buffer.len() < area {
+                buffer.resize(area, 0);
+            }
+            let pred = &mut buffer[..area];
+            let stats = self.predict_into(filter, x0, y0, span, fx, fy, pred);
+            consume(stats, pred)
+        } else {
+            let mut pred = vec![0; area];
+            let stats = self.predict_into(filter, x0, y0, span, fx, fy, &mut pred);
+            consume(stats, &pred)
         }
     }
 
-    /// [`Self::measure_exact`]'s prediction into an `AREA`-sample scratch.
-    fn predict_and_measure<const AREA: usize, R>(
+    /// [`Self::measure_exact`]'s prediction into `pred` (the block's area).
+    #[allow(clippy::too_many_arguments)]
+    fn predict_into(
         &self,
         filter: Filter,
         x0: isize,
@@ -728,11 +761,10 @@ impl<'a> Measurer<'a> {
         span: usize,
         fx: usize,
         fy: usize,
-        consume: impl FnOnce(Variance, &[u8]) -> R,
-    ) -> R {
+        pred: &mut [u8],
+    ) -> Variance {
         let n = self.block.size();
-        let mut pred = [0u8; AREA];
-        let mut dst = PlaneViewMut::new(&mut pred, n, n, n).expect("block fits");
+        let mut dst = PlaneViewMut::new(pred, n, n, n).expect("block fits");
         if let Some(window) = self.plane.region(x0, y0, span, span) {
             self.dsp
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
@@ -743,8 +775,7 @@ impl<'a> Measurer<'a> {
             self.dsp
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         }
-        let stats = self.dsp.variance(self.size, &self.src, &dst.as_view());
-        consume(stats, &pred[..n * n])
+        self.dsp.variance(self.size, &self.src, &dst.as_view())
     }
 
     /// Residual statistics of the block at `mv`.
@@ -1142,7 +1173,7 @@ mod tests {
             &reference,
             Mv { x: 4, y: 0 },
             None,
-            &mut Vec::new(),
+            &mut DecisionScratch::default(),
             None,
             &params,
             None,

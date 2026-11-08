@@ -16,7 +16,7 @@ use nc_dsp::Dsp;
 use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig};
-use crate::decision::{choose_inter_mode, is_static};
+use crate::decision::{DecisionScratch, choose_inter_mode, is_static};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::ltr::{LONG_TERM_SLOT, LongTermReference, LtrAction};
@@ -140,7 +140,7 @@ pub struct Encoder<B: CodecBackend> {
     /// Scene-cut detection (`scene.detect`), when enabled.
     scene: Option<SceneDetector>,
     /// Scratch list of candidate vectors, reused for every inter block.
-    mv_candidates: Vec<Mv>,
+    decision_scratch: DecisionScratch,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
@@ -257,7 +257,7 @@ impl<B: CodecBackend> Encoder<B> {
             refresh: None,
             window: None,
             scene,
-            mv_candidates: Vec::with_capacity(8),
+            decision_scratch: DecisionScratch::default(),
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
@@ -993,7 +993,7 @@ impl<B: CodecBackend> Encoder<B> {
                 reference,
                 search_mv,
                 planned,
-                &mut self.mv_candidates,
+                &mut self.decision_scratch,
                 skip_vector,
                 &self.frame_decision_params,
                 refresh,
