@@ -23,6 +23,21 @@ Where the CPU goes:
 
 **Conclusion.** The quality is there (about −1.8% BD without the margin), but at our J weight it doesn't pay for the MC cost.
 
+**Cheap-vector refinement** (refine the best NEAREST/NEAR vector to sub-sample precision as a NEW candidate). Parked on branch `av1-refine-cheap`, not landed.
+
+| Variant | Stage reached | PSNR / VMAF | CPU | J |
+|---|---|---|---|---|
+| ungated | proxy-4 | −1.25% / −1.76% | +11.5% | > 0 |
+| energy gate k = 0.05 | proxy-6 | −1.44% / −1.37% | +3.7% bc1, +6.1% meva | ≈ +1.5 |
+
+Single encodes, k = 0.05:
+- meva: −2.1% bytes, +0.06 dB.
+- airport: +0.07 dB.
+
+Most of the cost is the refinement's own bilinear evaluations at every block size; the exact ranking of the extra candidate is about 15%.
+
+**Recurring memset/memcpy.** Both this and the no-margin arm add about +92M instructions of memset/memcpy on bc1 (30 f). The largest single source is the zero-initialised `[0u8; AREA]` scratch in `Measurer::predict_and_measure`. Reusing one scratch (an exact refactor) would lower the cost of every prediction-side tweak that adds sub-sample work, so it may be worth doing before revisiting these arms.
+
 ## CDEF default change (2026-11-08)
 
 Strong per-64x64 luma CDEF is now the default:
