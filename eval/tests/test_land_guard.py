@@ -129,3 +129,30 @@ def test_editing_lines_an_upstream_commit_added_is_not_a_revert(tmp_path):
                     "-c", "core.editor=true", "rebase", "--continue"], capture_output=True)
     result = guard(repo)
     assert result.returncode == 0, result.stderr
+
+
+LAND = GUARD.with_name("land.sh")
+
+
+def overlaps(repo, old, new):
+    """Run land.sh's `overlaps` function in `repo` (exit 0 = overlap)."""
+    function = subprocess.run(["sed", "-n", "/^overlaps()/,/^}/p", str(LAND)], capture_output=True,
+                              text=True, check=True).stdout
+    return subprocess.run(["bash", "-c", function + f'\noverlaps "{old}" "{new}"'], cwd=repo).returncode == 0
+
+
+def test_land_retry_needs_full_checks_only_when_new_upstream_commits_overlap(tmp_path):
+    repo = scenario(tmp_path)          # integration changed a.txt; the agent changes b.txt
+    git(repo, "rebase", "-q", "integration")
+    checked = git(repo, "rev-parse", "integration")
+    git(repo, "checkout", "-q", "integration")
+    commit(repo, {"c.txt": "unrelated\n"}, "someone: c")
+    disjoint = git(repo, "rev-parse", "HEAD")
+    commit(repo, {"b.txt": "base\nupstream edit\n"}, "someone: b")
+    overlapping = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "agent")
+    git(repo, "rebase", "-q", disjoint)
+    assert not overlaps(repo, checked, disjoint)  # only c.txt arrived: build check suffices
+    subprocess.run(["git", "-C", str(repo), "rebase", "-q", overlapping], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "rebase", "--abort"], capture_output=True)
+    assert overlaps(repo, checked, overlapping)  # b.txt arrived: full checks again

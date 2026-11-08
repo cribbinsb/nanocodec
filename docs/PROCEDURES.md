@@ -72,7 +72,9 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   `tools/ci/check.sh --quick` and the eval pytest suite on exactly that rebased commit
   (building into your own `CARGO_TARGET_DIR`, default `~/nanocodec-data/targets/<branch>`),
   and only then fast-forwards `~/nanocodec-data/worktrees/variance-integration`; if the
-  branch moved meanwhile it rebases and checks again. Never `merge --ff-only` by hand,
+  branch moved meanwhile it rebases again (up to 10 attempts): if the newly arrived
+  commits touch none of the candidate's files, a clean rebase needs only `cargo check
+  --workspace`; any overlap re-runs the full checks. Never `merge --ff-only` by hand,
   `update-ref`, `branch -f` or push: a commit rebased after it was checked has broken the
   integration branch twice (a red test in c5d38a4, a non-compiling fce47a0).
 - **Processes:** stop only your own processes, by PID. Never `pkill -f <pattern>`: it kills other agents' runs (and your own shell).
