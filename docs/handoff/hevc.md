@@ -26,6 +26,31 @@ zero-TU copies on all targets. City 8.109G → 7.632G (−5.9%), crowd 9.391G �
 8.950G (−4.7%) host instructions; streams/recons identical (`4584eff`). Part of
 the x86 gain (zero-TU copies) was already present on AArch64.
 
+**Jetson stack profile** (no perf/valgrind there and `ptrace_scope=1`, so
+`gdb` hosts the encoder and a timer SIGUSR1 samples stacks;
+`work/hevc-speed/pmp-*.txt`, ~850 samples per clip, current Fast at
+`a105d93`). City self-time: staged16 forward 8.3%, code_residual 7.0%,
+subpel variance 6.2%, memcpy 6.0% (SAO apply's deblocked plane copy 1.6%,
+analyzer ingest copy 1.0%, encode_block 0.8%, border extension 0.7%), MC
+predict 4.7%, analysis 4.6%, input read() 4.6%, SAO stats 3.8%, an out-of-line
+`row_mut` 3.5%, variance 3.2%. Inclusive: code_residual 25%, analysis 16%,
+choose_inter_mode 16%, filters 11.5%. Crowd is similar with less
+code_residual and more SAD/variance.
+
+**Second exact batch:** shave scan skips empty sub-blocks; inlined
+`PlaneView::row`/`row_mut`; the CLI reads frames straight into the analyzer
+buffer (`Encoder::source_mut` + `encode_written`; `encode()` unchanged).
+Host instructions now city 7.511G (−7.4% vs start), crowd 8.772G (−6.6%).
+
+**Screened and rejected (decision-changing):** all ~1% PSNR-BD per 2–3%
+instructions (fixed-QP points vs the cached fulltrain21 Fast curves at equal
+rate): post-search zero-residual gate (t=.1: −1.5%/−1.8% instructions, too
+little); SAO off without statistics on all-skip CTBs (−3.3%/−2.7%, rate
++1.1%/+1.3%, crowd −0.064dB); `pre_transform_zero_scale` 3 (−3.1%/−2.1%,
+≈+1.6%/+3.8% BD); `early_merge_lambdas` .06 (−6.0%/−4.1%, ≈+1.6%/+1.7%
+PSNR BD, V1 unmeasured, parked). SAO fully off saves only 7.0%/5.3%; HEVC
+deblocking can only be disabled per slice.
+
 ## Current speed work (2026-11-08)
 
 Accepted Fast now has a five-class native CPU/SVT geometric mean of 1.15273,

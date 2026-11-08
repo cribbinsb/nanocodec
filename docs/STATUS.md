@@ -7,7 +7,9 @@ for accepted state, experimental branches and exact resume instructions. Histori
 
 **2026-11-08 (HEVC speed):** exact HEVC savings (deblocking strengths,
 residual bookkeeping) cut host instructions 5.9% on low-light city / 4.7% on
-crowd with identical streams; profile vs SVT and next levers in the HEVC handoff.
+crowd with identical streams (now −7.4%/−6.6% with a second exact batch,
+including a CLI zero-copy ingest); profile vs SVT, a Jetson stack profile and
+rejected heuristic screens are in the HEVC handoff.
 
 **2026-11-08:** AV1 Fast adds the modeled strong-luma CDEF cap (scale 3): TRAIN
 −0.71%/−0.45% PSNR/V1 vs previous Fast; follow-up VAL +0.17%/−1.00%; vs SVT
