@@ -12,7 +12,7 @@
 //!
 //! `--bitrate kbps` enables realtime rate control; otherwise `--qp` is required.
 //! `--qp` with bitrate is an initial seed, and no longer fixes frame quantizers.
-//! Input is raw I420. `--qp` is the codec's native quantiser (AV1:
+//! Input is raw I420, or YV12/NV12 with `--input-format`. `--qp` is the codec's native quantiser (AV1:
 //! `base_q_idx`; H.264, HEVC: QP). `--fps` accepts `30`, `29.97` or `30000/1001`.
 //! AV1 is written as IVF, H.264 and HEVC as raw Annex-B elementary streams.
 //! `--key-qp-offset D` codes key frames D quantiser steps finer than `--qp`
@@ -28,6 +28,7 @@
 mod decode;
 mod extract;
 mod framing;
+mod input;
 mod params;
 mod rate_control;
 
@@ -39,6 +40,8 @@ use std::process::ExitCode;
 use nc_av1::Av1Backend;
 use nc_av1::ivf::IvfWriter;
 use nc_common::yuv;
+
+use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
 };
@@ -54,6 +57,7 @@ const DEFAULT_INTRA_PERIOD: u32 = 1;
 struct EncodeArgs {
     codec: Codec,
     input: PathBuf,
+    input_format: InputFormat,
     output: PathBuf,
     recon: Option<PathBuf>,
     width: usize,
@@ -72,6 +76,7 @@ struct EncodeArgs {
 
 const USAGE: &str = concat!(
     "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H\n",
+    "       [--input-format i420|yv12|nv12]\n",
     "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc}\n",
     "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
@@ -154,6 +159,8 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     Ok(EncodeArgs {
         codec,
         input: required(get("--input"), "--input")?.into(),
+        input_format: get("--input-format")
+            .map_or(Ok(InputFormat::I420), |v| InputFormat::parse(&v))?,
         output: required(get("--output"), "--output")?.into(),
         recon: get("--recon").map(PathBuf::from),
         width: number(required(get("--width"), "--width")?, "--width")? as usize,
@@ -302,8 +309,13 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(log) = &mut rate_log {
         writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps").map_err(|error|error.to_string())?;
     }
-    let mut input = BufReader::new(
-        File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
+    let mut input = FrameReader::new(
+        BufReader::new(
+            File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
+        ),
+        args.input_format,
+        args.width,
+        args.height,
     );
     let mut recon_out = match &args.recon {
         Some(path) => Some(BufWriter::new(
@@ -312,11 +324,9 @@ fn run<B: CodecBackend, S: FrameSink>(
         None => None,
     };
     for index in 0..args.frames {
-        // Read straight into the encoder's source buffer: no extra copy.
-        if !yuv::read_frame(&mut input, encoder.source_mut()).map_err(|e| e.to_string())? {
+        let Some(frame) = input.encode_next(&mut encoder)? else {
             return Err(format!("input ended after {index} frames"));
-        }
-        let frame = encoder.encode_written();
+        };
         sink.write_frame(&frame.data, index)?;
         if let Some(log) = &mut rate_log {
             let stats = encoder

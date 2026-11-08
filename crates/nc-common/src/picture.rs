@@ -86,6 +86,11 @@ impl Picture {
         &mut self.planes[index as usize]
     }
 
+    /// All three planes in storage order (Y, U, V), writable at once.
+    pub fn planes_mut(&mut self) -> &mut [Plane; 3] {
+        &mut self.planes
+    }
+
     /// Bytes of one tightly packed I420 frame of this size.
     #[must_use]
     pub fn packed_frame_len(&self) -> usize {

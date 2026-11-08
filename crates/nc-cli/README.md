@@ -10,6 +10,11 @@ nanocodec encode --codec av1 --input input.yuv --width 640 --height 480 \
   --output video.ivf --recon encoder.yuv
 ```
 
+`--input-format yv12|nv12` reads tightly packed YV12 or NV12 frames instead
+(camera layouts); they go through `Encoder::encode_raw`, the library entry
+point for borrowed I420/YV12/NV12 frames with any stride (`nc_common::RawFrame`),
+and code exactly the same stream as the equivalent I420 input.
+
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
 the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).

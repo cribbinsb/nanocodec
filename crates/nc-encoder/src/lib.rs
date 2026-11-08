@@ -32,6 +32,7 @@ mod backend;
 mod config;
 mod decision;
 mod encoder;
+mod input;
 mod key_plan;
 mod layer;
 mod mv;

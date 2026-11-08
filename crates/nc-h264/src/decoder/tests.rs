@@ -323,3 +323,50 @@ fn roundtrip_per_macroblock_qp_offsets() {
         assert!(differs || qp == 0 || qp == 51, "qp{qp}: AQ changed nothing");
     }
 }
+/// `picture` as an NV12 buffer whose rows are `pad` bytes longer than needed.
+fn nv12_padded(picture: &Picture, pad: usize) -> (Vec<u8>, usize, Vec<u8>, usize) {
+    let (y_view, u_view, v_view) = (
+        picture.plane(PlaneIndex::Y).view(),
+        picture.plane(PlaneIndex::U).view(),
+        picture.plane(PlaneIndex::V).view(),
+    );
+    let y_stride = y_view.width() + pad;
+    let uv_stride = 2 * u_view.width() + pad;
+    let mut y = vec![0xEE; y_stride * y_view.height()];
+    let mut uv = vec![0xEE; uv_stride * u_view.height()];
+    for row in 0..y_view.height() {
+        y[row * y_stride..][..y_view.width()].copy_from_slice(y_view.row(row));
+    }
+    for row in 0..u_view.height() {
+        let pairs = u_view.row(row).iter().zip(v_view.row(row));
+        for (x, (&cb, &cr)) in pairs.enumerate() {
+            uv[row * uv_stride + 2 * x] = cb;
+            uv[row * uv_stride + 2 * x + 1] = cr;
+        }
+    }
+    (y, y_stride, uv, uv_stride)
+}
+#[test]
+fn nv12_input_codes_the_same_stream_as_i420() {
+    let (width, height) = (48, 32);
+    let new = || {
+        Encoder::<crate::H264Backend>::new(config(width, height, 26, ParamOverrides::default()))
+            .unwrap()
+    };
+    let (mut planar, mut camera) = (new(), new());
+    let mut dec = Decoder::new();
+    for index in 0..5 {
+        let picture = source(width, height, index);
+        let (y, y_stride, uv, uv_stride) = nv12_padded(&picture, 7);
+        let frame = nc_common::RawFrame::nv12(
+            nc_common::PlaneView::new(&y, y_stride, width, height).unwrap(),
+            nc_common::PlaneView::new(&uv, uv_stride, width, height / 2).unwrap(),
+        );
+        let expected = planar.encode(&picture);
+        let got = camera.encode_raw(&frame).unwrap();
+        assert_eq!(got, expected, "frame {index}");
+        equal(&dec.decode(&got.data).unwrap(), camera.reconstruction());
+    }
+    let wrong = nc_common::RawFrame::packed_i420(&[0; 24], 4, 4).unwrap();
+    assert!(camera.encode_raw(&wrong).is_err());
+}

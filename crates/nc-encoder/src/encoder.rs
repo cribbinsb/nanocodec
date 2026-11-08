@@ -10,13 +10,14 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{Analyzer, MotionAnalysis, NoTimer};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
+use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::mv::Mv;
 use crate::params::{
@@ -406,6 +407,21 @@ impl<B: CodecBackend> Encoder<B> {
             (None, Some(input)) => input,
             (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
         }
+    }
+
+    /// Encode a borrowed camera frame (I420, YV12 or NV12, any strides; see
+    /// [`RawFrame`]). It is converted straight into the source buffer of
+    /// [`Encoder::source_mut`], so this costs no more than [`Encoder::encode`].
+    ///
+    /// # Errors
+    ///
+    /// [`nc_common::Error::InvalidDimensions`] if the frame's planes do not
+    /// have the configured size; nothing is encoded then.
+    pub fn encode_raw(&mut self, frame: &RawFrame<'_>) -> Result<EncodedFrame, nc_common::Error> {
+        frame.check(self.config.width, self.config.height)?;
+        let dsp = self.dsp;
+        write_raw(&dsp, frame, self.source_mut());
+        Ok(self.encode_written())
     }
 
     /// Encode the frame written into [`Encoder::source_mut`].
