@@ -8,10 +8,11 @@ See STATUS.md and current-fast-reference-native for exact rate/gate scope.
 HEVC .2/cap1 full21 is rejected for promotion (+8.58%V1 BD, worst MEVA25.52%);
 cfl now screens .1/cap1 on four worst TRAIN curves. Cdef's six natural joint
 seed.1+UVblend1+strong-luma pilot improves V1 on five, costs .387points on BC1;
-its noise metric used the wrong reference and is quarantined pending clean-only
-rescore from the certified retained packet. Motion holds the full21 joint launch
-until that correction/selection; root released Jetson to cdef for joint natural
-and noise CPU tests. Root key-step200 two-point hypothesis is rejected, no code
+its noise metric initially used the wrong reference; the invalid result is
+quarantined and clean-only rescore is now complete from the same certified packet
+(−.0300dB/−.3747V1 at250.2kbps). Root selected the unchanged joint control for
+full21 TRAIN; motion owns that launch. Cdef owns the live four-case native check,
+with noisy content first, then bodycam/lowlight/pan. Root key-step200 two-point hypothesis is rejected, no code
 or preset change. No candidate is promoted from these pilot results.
 
 
