@@ -26,6 +26,8 @@
 pub(crate) mod av1;
 pub(crate) mod av2;
 #[allow(unsafe_code)]
+pub(crate) mod av2_ramp;
+#[allow(unsafe_code)]
 pub(crate) mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod hevc;
@@ -111,4 +113,6 @@ pub(crate) struct DeblockFns {
     pub hevc_luma: HevcEdgeFn,
     /// HEVC chroma.
     pub hevc_chroma: HevcEdgeFn,
+    /// AV2 ramps of a decided edge segment.
+    pub av2_ramps: av2::Av2RampFn,
 }

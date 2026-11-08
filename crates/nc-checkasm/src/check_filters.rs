@@ -1,5 +1,5 @@
 //! Bit-exactness checks of the loop-filter kernels (AV1 CDEF, HEVC SAO edge
-//! offset, H.264 deblocking) against scalar.
+//! offset, H.264, HEVC and AV2 deblocking) against scalar.
 //!
 //! Deblocking cases use smooth content with optional steps across the edge
 //! (HEVC also nearly flat content, for the strong filter).
@@ -11,7 +11,7 @@
 //! and random classes and offsets.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{CDEF_PADDING, CdefSource, Dsp, SAO_EO_NEIGHBOURS};
+use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, CDEF_PADDING, CdefSource, Dsp, SAO_EO_NEIGHBOURS};
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
@@ -34,6 +34,7 @@ pub(crate) fn check_filters(
         check_sao(candidate, reference, rng, report);
         check_h264_deblock(candidate, reference, rng, report);
         check_hevc_deblock(candidate, reference, rng, report);
+        check_av2_deblock(candidate, reference, rng, report);
     }
 }
 
@@ -293,5 +294,59 @@ fn check_hevc_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
     }
     record(report, candidate.isa(), outputs[0] == outputs[1], || {
         format!("hevc deblock luma {luma} vertical {vertical} lines {lines} tc {tc:?} beta {beta}")
+    });
+}
+
+/// AV2 filter lengths (`filter_length_neg` / `_pos`).
+const AV2_LENGTHS: [u8; 6] = [4, 6, 8, 10, 14, 18];
+/// Side of the AV2 deblocking test plane: edges at every position from the
+/// border reach to the middle, so both the vector windows and the scalar
+/// lines near the plane edges run.
+const AV2_PLANE: usize = 32;
+
+fn check_av2_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let mut plane = vec![0u8; AV2_PLANE * AV2_PLANE];
+    // Smooth ramps with a step across the edge (wide filters engage), or
+    // extreme values (the clipping of the moved samples).
+    let extreme = rng.below(4) == 0;
+    let level = rng.byte();
+    for s in &mut plane {
+        *s = if extreme {
+            [0, u8::MAX][rng.below(2)]
+        } else {
+            level.saturating_add(rng.byte() % 6)
+        };
+    }
+    let vertical = rng.below(2) == 0;
+    let filter = Av2EdgeFilter {
+        length_neg: AV2_LENGTHS[rng.below(AV2_LENGTHS.len())],
+        length_pos: AV2_LENGTHS[rng.below(AV2_LENGTHS.len())],
+        q_threshold: rng.below(120) as u16,
+        side_threshold: rng.below(120) as u16,
+    };
+    let (reach_p, reach_q) = filter.reach();
+    let edge = reach_p + rng.below(AV2_PLANE - reach_p - reach_q + 1);
+    let along = rng.below(AV2_PLANE - AV2_EDGE_LINES + 1);
+    let step = rng.byte() % 48;
+    if !extreme {
+        for (i, s) in plane.iter_mut().enumerate() {
+            let (r, c) = (i / AV2_PLANE, i % AV2_PLANE);
+            if (if vertical { c } else { r }) >= edge {
+                *s = s.saturating_add(step);
+            }
+        }
+    }
+    let pos = if vertical {
+        (edge, along)
+    } else {
+        (along, edge)
+    };
+    let mut outputs = [plane.clone(), plane];
+    for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+        let mut dst = PlaneViewMut::new(out, AV2_PLANE, AV2_PLANE, AV2_PLANE).expect("plane");
+        dsp.av2_deblock_edge(&mut dst, pos, vertical, filter);
+    }
+    record(report, candidate.isa(), outputs[0] == outputs[1], || {
+        format!("av2 deblock vertical {vertical} at {pos:?} {filter:?} extreme {extreme}")
     });
 }

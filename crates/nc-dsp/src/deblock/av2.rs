@@ -177,62 +177,115 @@ fn choose_width(first: &Line<'_>, last: &Line<'_>, filter: Av2EdgeFilter) -> usi
     MAX_WIDTH
 }
 
-/// `filt_generic_asym_highbd`: move `width_neg` p samples and `width_pos`
-/// q samples of one line by a ramp of the clamped edge step.
-fn ramp_line(plane: &mut [u8], q0: usize, across: usize, widths: (usize, usize), q: u16) {
-    let (width_neg, width_pos) = widths;
-    if width_neg < 1 || width_pos < 1 {
-        return;
-    }
-    let line = Line { plane, q0, across };
-    let step = (3 * (line.at(0) - line.at(-1)) - (line.at(1) - line.at(-2))) * 4;
-    let clamp = i32::from(q) * STEP_CLAMP[width_neg.max(width_pos) - 1];
-    let step = step.clamp(-clamp, clamp);
-    let round = 1 << (RAMP_SHIFT - 1);
-    let scaled = step * RAMP_WEIGHT[width_neg - 1];
-    for i in 0..width_neg {
-        let index = q0 - (i + 1) * across;
-        let offset = (scaled * (width_neg - i) as i32 + round) >> RAMP_SHIFT;
-        plane[index] = (i32::from(plane[index]) + offset).clamp(0, 255) as u8;
-    }
-    let scaled = step * RAMP_WEIGHT[width_pos - 1];
-    for i in 0..width_pos {
-        let index = q0 + i * across;
-        let offset = (scaled * (width_pos - i) as i32 + round) >> RAMP_SHIFT;
-        plane[index] = (i32::from(plane[index]) - offset).clamp(0, 255) as u8;
-    }
+/// The ramps of one edge segment, ready to apply
+/// (`filt_generic_asym_highbd` once the width is chosen): every line moves
+/// `widths.0` p samples by `(scaled.0 · (widths.0 − i) + round) >> 11` and
+/// `widths.1` q samples by minus `(scaled.1 · (widths.1 − i) + round) >> 11`,
+/// `i` counting away from the edge, each clipped to 8 bits.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Av2Ramps {
+    /// Index of the first line's q0 sample.
+    pub q0: usize,
+    /// Index step from p0 to q0 (1 for a vertical edge, the stride for a
+    /// horizontal one).
+    pub across: usize,
+    /// Index step from one line to the next.
+    pub along: usize,
+    /// Samples moved on the p side and on the q side (both at least one).
+    pub widths: (usize, usize),
+    /// Per line, the clamped edge step times each side's ramp weight.
+    pub scaled: [(i32, i32); AV2_EDGE_LINES],
 }
 
-/// Filter the [`AV2_EDGE_LINES`] lines across one edge of `plane`. `q0` is
-/// the index of the first line's q0 sample, `across` the index step from p0
-/// to q0 (1 for a vertical edge, the stride for a horizontal one) and
-/// `along` the step from one line to the next. The caller guarantees that
+/// Applies [`Av2Ramps`] to a plane.
+pub(crate) type Av2RampFn = unsafe fn(plane: &mut [u8], ramps: &Av2Ramps);
+
+/// Fixed-point bits of a ramp offset (see [`Av2Ramps`]).
+pub(crate) const AV2_RAMP_SHIFT: u32 = RAMP_SHIFT;
+/// Most samples a ramp moves on one side.
+pub(crate) const AV2_MAX_RAMP: usize = MAX_WIDTH;
+
+/// Decide the [`AV2_EDGE_LINES`] lines across one edge of `plane` (`q0`:
+/// the first line's q0 index, `across`: the step from p0 to q0, `along`:
+/// from one line to the next) and return their ramps, or `None` when the
+/// segment is left alone. The caller guarantees that
 /// [`Av2EdgeFilter::reach`] samples on each side lie inside the plane.
-pub(crate) fn filter_edge(
-    plane: &mut [u8],
+pub(crate) fn segment_ramps(
+    plane: &[u8],
     q0: usize,
     across: usize,
     along: usize,
     filter: Av2EdgeFilter,
-) {
-    let width = {
-        let first = Line { plane, q0, across };
-        let last = Line {
-            plane,
-            q0: q0 + (AV2_EDGE_LINES - 1) * along,
-            across,
-        };
-        choose_width(&first, &last, filter)
+) -> Option<Av2Ramps> {
+    let line_at = |line: usize| Line {
+        plane,
+        q0: q0 + line * along,
+        across,
     };
-    let width_neg = width.min(max_samples(filter.length_neg));
-    for line in 0..AV2_EDGE_LINES {
+    let width_pos = choose_width(&line_at(0), &line_at(AV2_EDGE_LINES - 1), filter);
+    let width_neg = width_pos.min(max_samples(filter.length_neg));
+    if width_neg < 1 || width_pos < 1 {
+        return None;
+    }
+    let clamp = i32::from(filter.q_threshold) * STEP_CLAMP[width_neg.max(width_pos) - 1];
+    let scaled = core::array::from_fn(|line| {
+        let line = line_at(line);
+        let step = (3 * (line.at(0) - line.at(-1)) - (line.at(1) - line.at(-2))) * 4;
+        let step = step.clamp(-clamp, clamp);
+        (
+            step * RAMP_WEIGHT[width_neg - 1],
+            step * RAMP_WEIGHT[width_pos - 1],
+        )
+    });
+    Some(Av2Ramps {
+        q0,
+        across,
+        along,
+        widths: (width_neg, width_pos),
+        scaled,
+    })
+}
+
+/// Scalar reference of [`Av2RampFn`].
+pub(crate) fn apply_ramps(plane: &mut [u8], ramps: &Av2Ramps) {
+    for (line, &(scaled_neg, scaled_pos)) in ramps.scaled.iter().enumerate() {
         ramp_line(
             plane,
-            q0 + line * along,
-            across,
-            (width_neg, width),
-            filter.q_threshold,
+            ramps.q0 + line * ramps.along,
+            ramps.across,
+            ramps.widths,
+            (scaled_neg, scaled_pos),
         );
+    }
+}
+
+/// One line of [`apply_ramps`].
+pub(crate) fn ramp_line(
+    plane: &mut [u8],
+    q0: usize,
+    across: usize,
+    (width_neg, width_pos): (usize, usize),
+    (scaled_neg, scaled_pos): (i32, i32),
+) {
+    let round = 1 << (RAMP_SHIFT - 1);
+    for i in 0..width_neg {
+        let index = q0 - (i + 1) * across;
+        let offset = (scaled_neg * (width_neg - i) as i32 + round) >> RAMP_SHIFT;
+        plane[index] = (i32::from(plane[index]) + offset).clamp(0, 255) as u8;
+    }
+    for i in 0..width_pos {
+        let index = q0 + i * across;
+        let offset = (scaled_pos * (width_pos - i) as i32 + round) >> RAMP_SHIFT;
+        plane[index] = (i32::from(plane[index]) - offset).clamp(0, 255) as u8;
+    }
+}
+
+/// Filter the [`AV2_EDGE_LINES`] lines across one edge of `plane` with the
+/// scalar ramps (arguments as [`segment_ramps`]).
+#[cfg(test)]
+fn filter_edge(plane: &mut [u8], q0: usize, across: usize, along: usize, filter: Av2EdgeFilter) {
+    if let Some(ramps) = segment_ramps(plane, q0, across, along, filter) {
+        apply_ramps(plane, &ramps);
     }
 }
 

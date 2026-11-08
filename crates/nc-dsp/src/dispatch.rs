@@ -1293,7 +1293,15 @@ impl Dsp {
             edge >= reach_p && edge + reach_q <= extent && lines_end <= lines_extent,
             "AV2 deblocking edge at ({x}, {y}) reads outside the plane"
         );
-        deblock::av2::filter_edge(dst.data_mut(), y * stride + x, across, along, filter);
+        let plane = dst.data_mut();
+        if let Some(ramps) =
+            deblock::av2::segment_ramps(plane, y * stride + x, across, along, filter)
+        {
+            // SAFETY: the table matches a supported ISA (checked in
+            // `with_isa`); the kernel indexes the plane, and the reach check
+            // above covers every sample the ramps move.
+            unsafe { (self.deblock.av2_ramps)(plane, &ramps) };
+        }
     }
 
     /// Filter one H.264 luma edge of a macroblock (§8.7.2.3, §8.7.2.4): the

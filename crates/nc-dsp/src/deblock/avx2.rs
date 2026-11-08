@@ -14,6 +14,7 @@ pub(crate) unsafe fn deblock_fns() -> DeblockFns {
         chroma,
         hevc_luma,
         hevc_chroma,
+        av2_ramps,
     }
 }
 
@@ -39,4 +40,17 @@ unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
 unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe { hevc::chroma::<I16x8>(plane, edge) }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
+    use crate::simd::avx2::{I32x4, I32x8};
+    // SAFETY: AVX2 is enabled for this function (dispatch contract).
+    unsafe {
+        if ramps.along == 1 {
+            super::av2_ramp::horizontal::<I32x4>(plane, ramps);
+        } else {
+            super::av2_ramp::vertical::<I32x8>(plane, ramps);
+        }
+    }
 }
