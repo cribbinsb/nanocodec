@@ -99,8 +99,11 @@ tools/  eval/  docs/
 - **Each agent builds into its own target directory** and points the
   harness at it (`NC_NANOCODEC_BIN`), so it never measures another agent's
   build.
-- **Load:** one heavy job per agent at a time (≤ 8 workers, `cargo -j8`);
-  check `uptime` first and wait while the load is above 24.
+- **Load:** measure only through the shared streamed point engine
+  (`nceval` tune/sweep/sanity, `tools/dev/fastbd.py`, `nceval.point`): it
+  writes no video files and takes machine-wide CPU slots, so never sleep on
+  `uptime`. One heavy job per agent (≤ 8 workers, `cargo -j8`); no private
+  point loops that write YUVs.
 - **Timing runs only on a quiet machine;** otherwise report callgrind
   instruction counts.
 
