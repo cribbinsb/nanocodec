@@ -198,6 +198,39 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         if let Some((mv, _)) = integer {
             candidates.push(mv);
         }
+        if params.refine_cheap_vector >= 0.5 {
+            // The NEW seed is the motion-search vector; the cheap vectors
+            // (NEAREST/NEAR, often inherited at integer positions) are
+            // otherwise ranked only where they stand. Refining the best of
+            // them yields a NEW candidate with a small vector difference.
+            // Work: one bilinear distortion per cheap vector plus one
+            // sub-sample refinement (at most 8 more evaluations) per block,
+            // and one more exact ranking candidate when it moves.
+            let best_cheap = candidates[1..cheap]
+                .iter()
+                .copied()
+                .filter(|mv| *mv != search_mv)
+                .map(|mv| (distortion_of(mv).0, mv))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            // Skipped (as for the NEW seed) when the cheap vector already
+            // predicts within `refine_cheap_min_lambdas` λ per sample: a
+            // sub-sample move cannot repay its vector bits there.
+            let worth =
+                |distortion: f32| distortion >= params.refine_cheap_min_lambdas * lambda * area;
+            if let Some((distortion, mv)) = best_cheap.filter(|&(d, _)| worth(d)) {
+                let refined = refine_codec_seed(
+                    (distortion, distortion, mv),
+                    lambda,
+                    area,
+                    params,
+                    &mut distortion_of,
+                )
+                .2;
+                if !candidates.contains(&refined) {
+                    candidates.push(refined);
+                }
+            }
+        }
         // The optional probe already measured this integer predictor exactly.
         let stats_of = |mv| match integer {
             Some((key, stats)) if mv == key => stats,

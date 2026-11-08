@@ -274,6 +274,10 @@ param_group! {
             "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
+        refine_cheap_vector: 0.0, [0.0, 1.0],
+            "exact-filter codecs: 1 also refines the best cheap (NEAREST/NEAR) vector to sub-sample precision and ranks it as a NEW candidate; 0 refines only the search seed",
+        refine_cheap_min_lambdas: 0.0, [0.0, 64.0],
+            "with the cheap-vector refinement on, refine the cheap vector only when its residual variance/sample is at least this lambda multiple: higher is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
     }
