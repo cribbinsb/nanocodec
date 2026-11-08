@@ -29,23 +29,51 @@ planner 9%.
 
 ## How SVT M12 RTC handles the same frames
 
-From reading SVT-AV1's M12 `--rtc` settings. These need re-checking
-against the pinned SVT source before any build.
+Verified against the pinned anchor source: SVT-AV1 v4.3.0, commit
+`e3d63405f9ba8219913a7276c2c47d10e5d022fe` (`tools/anchors/versions.env`).
+File references are under `Source/Lib/Codec/`. The settings below are the
+`--rtc` path at M12 for an inter (non-I) picture.
 
-1. **Partition by PD0 only.** At M12 the very-light PD0 (VLPD0) picks the
-   partition from ME/variance statistics. Depth refinement around the PD0
-   decision is off or ±0 at M12, so there is no per-depth residual work.
-2. **Skip/merge first, in the prediction domain.** MD stage 0 ranks
-   candidates (NEAREST/NEAR/GLOBALMV first) by SAD/SATD-like cost plus
-   rate. On static, low-residual blocks the
-   `skip`/`bypass_encdec`-style shortcuts end the CU without any transform.
-   That is the analogue of our `early_merge_lambdas`, but on by default and
-   tuned against RD cost.
-3. **One transform per CU, no TX search.** TX size search, TX type search
-   and NSQ shapes are off at M12. Only the single final candidate gets a
-   transform, at one size.
-4. **Chroma follows luma.** The chroma residual is evaluated only for
-   CUs that are coded.
+1. **Partition from PD0 only, no PD1 depth refinement.**
+   - `set_pic_pd0_lvl_rtc` (`enc_mode_config.c`) sets `pic_pd0_lvl` to 7 for
+     M10+ inter pictures: the lightest PD0.
+   - `svt_aom_sig_deriv_mode_decision_config_rtc` sets
+     `pic_block_based_depth_refinement_level = 10`.
+   - In `set_block_based_depth_refinement_controls`, level 10 is
+     `PD0_DEPTH_PRED_PART_ONLY`, so `svt_aom_sig_deriv_enc_dec_common` sets
+     `pred_depth_only`. PD1 evaluates only the partition PD0 predicted.
+   - `pic_depth_removal_level` is 6 or 7, which removes small depths on
+     low-variance pictures.
+2. **TX skipped in the prediction domain (light PD1).**
+   - M12 inter pictures run light PD1. `pic_lpd1_lvl` is 5 on low-variance
+     pictures, else 8 (levels `LPD1_LVL_3`..`LPD1_LVL_6`, escalated per SB by
+     the `use_lpd1_detector` cost and non-zero-coefficient thresholds in
+     `set_lpd1_ctrls`).
+   - At those levels `set_lpd1_tx_skip_decision_ctrls` uses level 3, or 4
+     when the reference SBs were skip and ME distortion is low:
+     `skip_tx_score_th` 70/50, `dist_energy_th` 30.
+   - `lpd1_should_perform_tx` (`product_coding_loop.c`) then decides from
+     prediction distortion/energy whether the inter candidate gets a
+     transform at all.
+   - For the same "skip-like" SBs, `me_subpel_level` drops to 0 (no MD
+     sub-pel), and `lpd1_blk_skip_luma_rd_pct = 90`.
+   - This is the structural difference from us: SVT decides "no residual"
+     before transforming. We prove it per TU after building the residual.
+3. **One TX size and one TX type, no NSQ.**
+   - `txs_level = 0` for inter pictures at M10+ gives `TX_MODE_LARGEST`: no
+     TX-size search.
+   - `txt_level = 0` at M12: no TX-type search.
+   - `nsq_geom_level = svt_aom_get_nsq_geom_level_rtc()`, i.e. 3.
+   - `pic_disallow_4x4` comes from `svt_aom_get_disallow_4x4_rtc`.
+4. **Chroma only when luma is coded.**
+   - `set_lpd1_tx_ctrls` level 4 or 6 (light PD1 at these levels) sets
+     `zero_y_coeff_exit = 1`: skip the cost calculation and the chroma
+     TX/compensation when luma has zero coefficients.
+   - It also sets `use_uv_shortcuts_on_y_coeffs = 1`. The chroma detector
+     (`chroma_detector_level` 3) is turned off at level 6 for the easiest SBs.
+5. **No separate encode pass.** `svt_aom_get_bypass_encdec_rtc` returns 1
+   for 8-bit M3+: MD's reconstruction and coefficients are the final ones.
+   Our design already works this way (one decision, then one encode).
 
 Net effect: on a frame that is ~80% skip, SVT transforms roughly the
 ~7.5% coded area once (≈0.5K transform-plane units at our TU sizes) plus
@@ -66,7 +94,7 @@ TU-plane of every CU (6.8K) and row-transform ~1.5K of them.
 - **Decision measurement** (3.0K `measure` calls, sub-pel refinement) is
   spent on CUs that then end as skip with the merge vector.
 
-## Proposal: skip-first CU decision (prediction-domain, λ-gated)
+## Proposal: skip-first CU decision (prediction-domain, λ-gated; SVT's `lpd1_should_perform_tx` + `zero_y_coeff_exit` analogue)
 
 For each inter CU, before mode decision:
 
