@@ -1,6 +1,7 @@
 //! End-to-end checks of the analysis pipeline on synthetic sequences whose
 //! true motion is known exactly.
 
+use nc_analysis::motion::SearchConfig;
 use nc_analysis::{Analyzer, FrameAnalysis, Mv};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
@@ -97,6 +98,29 @@ fn finds_exact_integer_translations() {
             "translation ({dx}, {dy}): only {fraction:.3} exact"
         );
     }
+}
+
+#[test]
+fn lighter_search_still_finds_small_translations_with_fewer_positions() {
+    let first = picture(detailed);
+    let second = picture(|x, y| detailed(x + 5.0, y - 3.0));
+    let full = analyze_pair(&first, &second);
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    // A narrower window still bridges the half-resolution refinement's
+    // last sample; without level 1 a quarter-resolution vector (steps of
+    // four) would need the full window.
+    analyzer.set_search_config(SearchConfig {
+        window_half_width: 2,
+        window_half_height: 1,
+        hme_level1: true,
+        mixed_motion: false,
+    });
+    analyzer.analyze(&first);
+    let light = analyzer.analyze(&second).clone();
+    let fraction = exact_fraction(&light, Mv::new(5, -3));
+    assert!(fraction > 0.99, "light search: only {fraction:.3} exact");
+    let positions = |a: &FrameAnalysis| a.motion.as_ref().unwrap().effort.full_pel.positions;
+    assert!(positions(&light) < positions(&full));
 }
 
 /// Analyse `frames` in order and return the last frame's analysis.

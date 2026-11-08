@@ -12,7 +12,9 @@ use nc_dsp::Dsp;
 use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
-use crate::motion::{self, AggregatedField, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats};
+use crate::motion::{
+    self, AggregatedField, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
+};
 use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
@@ -108,6 +110,7 @@ pub struct Analyzer {
     prev_pyramid: Pyramid,
     frames_seen: u64,
     last: Option<FrameAnalysis>,
+    search: SearchConfig,
 }
 
 impl Analyzer {
@@ -126,7 +129,14 @@ impl Analyzer {
             prev_pyramid: Pyramid::new(width, height)?,
             frames_seen: 0,
             last: None,
+            search: SearchConfig::default(),
         })
+    }
+
+    /// Set how much the motion search does (default: SVT M12's search).
+    /// Out-of-range window sizes are clamped.
+    pub fn set_search_config(&mut self, config: SearchConfig) {
+        self.search = config.clamped();
     }
 
     /// Analyse the next frame.
@@ -207,6 +217,7 @@ impl Analyzer {
                 last_32x32: last_motion.map(|m| &m.aggregated[1]),
                 last_16x16: last_motion.map(|m| &m.aggregated[0]),
                 last_global: last_motion.map_or(GlobalMotion::NONE, |m| m.global),
+                config: self.search,
             };
             let mut effort = MotionEffort::default();
             let fields = timed(timer, Stage::Motion, || {

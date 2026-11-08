@@ -83,13 +83,64 @@ const MIXED_MOTION_FACTOR: u32 = 2;
 /// does for its subsampled searches. Measured on the Orin (5 clips): motion
 /// 26-29% faster; exact final 8x8 SAD of the chosen vectors 1-4% higher.
 const GRID_ROWS: GridRows = GridRows::Even;
-/// Full-pel window around the HME result: x in -4..=3, y in -1..=1 (SVT
-/// M12's 8x3, 24 positions).
-const FULL_PEL_X: std::ops::RangeInclusive<i16> = -4..=3;
-const FULL_PEL_Y: std::ops::RangeInclusive<i16> = -1..=1;
+/// Largest full-pel window half-width (SVT M12's 8x3 window: x in -4..=3).
+pub const MAX_WINDOW_HALF_WIDTH: i16 = 4;
+/// Largest full-pel window half-height (y in -1..=1).
+pub const MAX_WINDOW_HALF_HEIGHT: i16 = 1;
 /// Largest full-resolution vector component: the HME reach plus the
 /// full-pel window. The frame border must be at least this plus an SB.
-pub const FINE_LIMIT: i16 = HME_LIMIT * HME_SCALE + 4;
+pub const FINE_LIMIT: i16 = HME_LIMIT * HME_SCALE + MAX_WINDOW_HALF_WIDTH;
+
+/// How much the search does per SB. The default is SVT M12's search;
+/// lighter settings trade vector quality for speed, for codecs that need
+/// less (registered as `analysis.*` params in the encoder).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchConfig {
+    /// Full-pel window half-width: x in `-w..=w-1` around the HME result
+    /// (1..=[`MAX_WINDOW_HALF_WIDTH`]).
+    pub window_half_width: i16,
+    /// Full-pel window half-height: y in `-h..=h` (0..=[`MAX_WINDOW_HALF_HEIGHT`]).
+    pub window_half_height: i16,
+    /// Half-resolution refinement of the HME vector (SVT's level 1).
+    pub hme_level1: bool,
+    /// Extra full-pel positions for SBs with mixed motion.
+    pub mixed_motion: bool,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            window_half_width: MAX_WINDOW_HALF_WIDTH,
+            window_half_height: MAX_WINDOW_HALF_HEIGHT,
+            hme_level1: true,
+            mixed_motion: true,
+        }
+    }
+}
+
+impl SearchConfig {
+    /// This config with the window clamped to the supported range.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            window_half_width: self.window_half_width.clamp(1, MAX_WINDOW_HALF_WIDTH),
+            window_half_height: self.window_half_height.clamp(0, MAX_WINDOW_HALF_HEIGHT),
+            ..self
+        }
+    }
+
+    fn window_x(self) -> std::ops::RangeInclusive<i16> {
+        -self.window_half_width..=self.window_half_width - 1
+    }
+
+    fn window_y(self) -> std::ops::RangeInclusive<i16> {
+        -self.window_half_height..=self.window_half_height
+    }
+
+    fn in_window(self, offset: Mv) -> bool {
+        self.window_x().contains(&offset.x) && self.window_y().contains(&offset.y)
+    }
+}
 
 /// zz SAD per pixel below which an SB is static: no search (SVT's
 /// `me_static_b64_th`, 4096 for 64x64).
@@ -218,6 +269,8 @@ pub struct MotionInputs<'a> {
     /// Last frame's camera motion (global seed; `GlobalMotion::NONE` if
     /// none).
     pub last_global: GlobalMotion,
+    /// How much to search.
+    pub config: SearchConfig,
 }
 
 /// Search every SB of the frame.
@@ -496,7 +549,11 @@ impl SbSearchContext<'_, '_> {
             centre.x - HME_RANGE_X + ix as i16,
             centre.y - HME_RANGE_Y + iy as i16,
         );
-        self.hme_level1(quarter, effort)
+        if self.inputs.config.hme_level1 {
+            self.hme_level1(quarter, effort)
+        } else {
+            Mv::new(quarter.x * HME_SCALE, quarter.y * HME_SCALE)
+        }
     }
 
     /// Half-resolution refinement of a quarter-resolution vector over an
@@ -593,9 +650,10 @@ impl SbSearchContext<'_, '_> {
     fn full_pel(&self, src: &PlaneView<'_>, centre: Mv, effort: &mut MotionEffort) -> SbBest {
         let mut best = SbBest::default();
         let visible = self.visible();
+        let config = self.inputs.config;
         let mut positions = 0;
-        for dy in FULL_PEL_Y {
-            for dx in FULL_PEL_X {
+        for dy in config.window_y() {
+            for dx in config.window_x() {
                 let mv = Mv::new(centre.x + dx, centre.y + dy).clamped(FINE_LIMIT);
                 self.evaluate(src, mv, &visible, &mut best);
                 positions += 1;
@@ -611,8 +669,7 @@ impl SbSearchContext<'_, '_> {
         let mut count = 0;
         for mv in self.neighbours.into_iter().chain(self.temporal).flatten() {
             let mv = mv.clamped(FINE_LIMIT);
-            let in_window =
-                FULL_PEL_X.contains(&(mv.x - centre.x)) && FULL_PEL_Y.contains(&(mv.y - centre.y));
+            let in_window = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y));
             if in_window || tried[..count].contains(&mv) {
                 continue;
             }
@@ -625,14 +682,14 @@ impl SbSearchContext<'_, '_> {
         // with one vector, e.g. a crowd): one position per further vector
         // that blocks of this area had recently. Static and uniformly moving
         // SBs never get here.
-        if best.0.sad[AT_64] > MIXED_MOTION_FACTOR * best.me_dist()[0].max(1) {
+        if config.mixed_motion && best.0.sad[AT_64] > MIXED_MOTION_FACTOR * best.me_dist()[0].max(1)
+        {
             effort.mixed_sbs += 1;
             let mut more = [Mv::ZERO; 20];
             let mut extra = 0;
             for mv in self.mixed.into_iter().flatten() {
                 let mv = mv.clamped(FINE_LIMIT);
-                let in_window = FULL_PEL_X.contains(&(mv.x - centre.x))
-                    && FULL_PEL_Y.contains(&(mv.y - centre.y));
+                let in_window = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y));
                 if in_window || tried[..count].contains(&mv) || more[..extra].contains(&mv) {
                     continue;
                 }

@@ -15,7 +15,7 @@ use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, Predicti
 use crate::config::{ConfigError, EncoderConfig};
 use crate::decision::choose_inter_mode;
 use crate::mv::Mv;
-use crate::params::{DecisionParams, PlannerParams, engine_specs};
+use crate::params::{AnalysisParams, DecisionParams, PlannerParams, engine_specs};
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
 use crate::rate_control::{
@@ -147,7 +147,13 @@ impl<B: CodecBackend> Encoder<B> {
             })
         };
         let analyzer = if backend.supports_inter() {
-            Analyzer::new(config.width, config.height, Dsp::new()).ok()
+            Analyzer::new(config.width, config.height, Dsp::new())
+                .ok()
+                .map(|mut analyzer| {
+                    let search = AnalysisParams::from_overrides(&config.params).search_config();
+                    analyzer.set_search_config(search);
+                    analyzer
+                })
         } else {
             None
         };

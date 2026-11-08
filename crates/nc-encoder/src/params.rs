@@ -268,10 +268,44 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Source motion search (`nc_analysis::motion`, SVT M12's HME + full-pel
+    /// window). The defaults are SVT's search; codecs that only use small
+    /// block vectors may run a lighter one (`CodecBackend::DEFAULT_PARAMS`).
+    pub struct AnalysisParams ("analysis") {
+        window_half_width: 4.0, [1.0, 4.0],
+            "full-pel window half-width (x in -w..=w-1 around the HME result): lower is faster, worse vectors",
+        window_half_height: 1.0, [0.0, 1.0],
+            "full-pel window half-height (y in -h..=h): lower is faster, worse vectors",
+        hme_level1: 1.0, [0.0, 1.0],
+            "1 refines the quarter-resolution HME vector at half resolution before the full-pel window; 0 is faster",
+        mixed_motion: 1.0, [0.0, 1.0],
+            "1 adds full-pel positions for superblocks with mixed motion (crowds); 0 is faster",
+    }
+}
+
+impl AnalysisParams {
+    /// The analysis crate's search configuration for these values.
+    #[must_use]
+    pub fn search_config(&self) -> nc_analysis::motion::SearchConfig {
+        nc_analysis::motion::SearchConfig {
+            window_half_width: self.window_half_width.round() as i16,
+            window_half_height: self.window_half_height.round() as i16,
+            hme_level1: self.hme_level1 >= 0.5,
+            mixed_motion: self.mixed_motion >= 0.5,
+        }
+        .clamped()
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
-    vec![DecisionParams::SPECS, PlannerParams::SPECS]
+    vec![
+        DecisionParams::SPECS,
+        PlannerParams::SPECS,
+        AnalysisParams::SPECS,
+    ]
 }
 
 #[cfg(test)]
