@@ -48,6 +48,8 @@ use crate::refresh::RefreshWindow;
 /// The fixed-stage search: half-sample then quarter-sample crosses, in
 /// quarter-sample units.
 const SUBPEL_STEPS: [i16; 2] = [2, 1];
+/// Area from which `decision.codec_subpel_seed_lambdas_large` applies (32x32).
+const LARGE_BLOCK_AREA: f32 = 32.0 * 32.0;
 /// Integer-probe order matches the decision-neutral omitted-candidate oracle.
 const INTEGER_PROBE_CROSS: [(i16, i16); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const CROSS: [(i16, i16); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
@@ -305,6 +307,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                     params.subpel_move_bias_nonzero,
                     params.subpel_fractional_bias,
                 ),
+                params.subpel_quarter_needs_half_move >= 0.5,
                 &mut cost_of,
             )
         };
@@ -396,9 +399,14 @@ fn refine_codec_seed(
     params: &DecisionParams,
     cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
-    if params.codec_subpel_seed_lambdas > 0.0
-        && start.1 < params.codec_subpel_seed_lambdas * lambda * area
-    {
+    let gate = if area >= LARGE_BLOCK_AREA {
+        params
+            .codec_subpel_seed_lambdas
+            .max(params.codec_subpel_seed_lambdas_large)
+    } else {
+        params.codec_subpel_seed_lambdas
+    };
+    if gate > 0.0 && start.1 < gate * lambda * area {
         start
     } else {
         refine_codec_subpel(start, params, cost)
@@ -423,6 +431,7 @@ fn refine_codec_subpel(
                 params.subpel_move_bias_nonzero,
                 params.subpel_fractional_bias,
             ),
+            params.subpel_quarter_needs_half_move >= 0.5,
             cost,
         );
     }
@@ -623,6 +632,7 @@ fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
     (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
+    quarter_needs_half_move: bool,
     mut cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
@@ -631,6 +641,11 @@ fn refine_subpel(
     }
     for step in SUBPEL_STEPS {
         let centre = best.2;
+        // Quarter-sample stage only around a half-sample winner
+        // (`decision.subpel_quarter_needs_half_move`).
+        if quarter_needs_half_move && step == 1 && centre == start {
+            break;
+        }
         // SVT biases only moves away from the zero vector. Leaving a
         // full-sample position adds interpolation work to the prediction;
         // moving between sub-sample positions does not, so that margin is
