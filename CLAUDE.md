@@ -118,14 +118,19 @@ tools/  eval/  docs/
   - Delete scratch files when done.
   - Never write to `/mldata`.
 
-- **Every stream we generate must decode with standard decoders:**
+- **Our streams must decode with standard decoders:**
   - H.264: ffmpeg + JM;
   - HEVC: ffmpeg + HM;
   - AV1: ffmpeg/dav1d + aomdec.
 
   The output must be bit-exact with our encoder's reconstruction and our own
-  decoder. Any error or mismatch fails the run. Never report quality or speed
-  numbers for a stream that hasn't passed this check.
+  decoder (compared by per-frame hashes; no decoded files). Any error or
+  mismatch fails the run.
+  - Screens: our decoder hash-checks every point; the standard decoders check
+    a sample per (binary, params) combination. Verified streams are cached
+    by bitstream hash and never re-decoded.
+  - Adopted changes and any numbers reported as results: every stream passes
+    both standard decoders.
 
 - Platforms: this PC (Ryzen 9 5950X, AVX2) and the Jetson Orin Nano
   (`ssh mark@192.168.1.35`, Cortex-A78AE NEON). WASM is tested on the PC.
