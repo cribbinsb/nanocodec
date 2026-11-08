@@ -9,8 +9,8 @@ target `~/nanocodec-data/targets/search-infra`, data
 
 | Piece | Where | State |
 |---|---|---|
-| Fidelity study runner and analysis | `eval/nceval/fidelity.py` | AV1 study running (below) |
-| Ladder: rung pruning and stream-hash dedup | `eval/nceval/ladder.py`, `tune search --ladder` | landed; sigmas provisional |
+| Fidelity study runner and analysis | `eval/nceval/fidelity.py` | AV1 done (below); HEVC next |
+| Ladder: rung pruning and stream-hash dedup | `eval/nceval/ladder.py`, `tune search --ladder` | landed; sigmas measured (AV1) |
 | Surrogate model and sampler | `eval/nceval/surrogate.py`, `tune search --surrogate-every N` | landed |
 | Warm start from earlier studies | `tune search --warm-start A,B` | landed |
 
@@ -48,14 +48,74 @@ target `~/nanocodec-data/targets/search-infra`, data
   The CPU objective is predictable from about 30 trials. Quality becomes
   useful once a study's spread is several times the measurement noise.
 
-## Fidelity study (running)
+## Fidelity study: AV1 (2026-11-08)
 
-`python3 -m nceval.fidelity measure` on the preset agent's AV1 space
-(`work/presets2/av1_space.json`): default, 3 seeds and 8 random configurations,
-on the preset study's 6 clips, 150 frames, 4 QPs, plus callgrind (49 frames)
-and 360p sources. Chain: `work/search-infra/fidelity/chain_av1.sh`, log
-`chain_av1.log`. When it ends, run `analyse` (with `--reference-frames 60` for
-the ladder sigmas) and replace `RUNG_SIGMAS`.
+Setup: `python3 -m nceval.fidelity` on the preset agent's AV1 space
+(`work/presets2/av1_space.json`, binary `work/search-infra/bin/nc-p2e`, the
+pre-ad3a648 default as anchor). 11 configurations (3 seeds, 8 uniform random
+draws) and the default, on the preset study's 6 clips (bodycam_bc1,
+crowd_mot17_09, crowd_pp22_027, lowlight_city_night, pan_jaad_0223,
+static_meva_hospital), 150 frames, 4 QPs each (288 gated points), plus
+callgrind of 1 + 48 frames on the two cost clips. Every cheaper fidelity is
+derived from these points. Output: `work/search-infra/fidelity/av1_analysis_ref{150,60}.{txt,json}`.
+
+Agreement with 150 frames x 4 QPs (Spearman / sign agreement / pairwise
+sigma, the RMS error of a *difference* between two configurations; cost
+relative to the reference):
+
+| fidelity | cost | PSNR BD | VMAF BD | worst class PSNR | worst class VMAF |
+|---|---|---|---|---|---|
+| 30 f x 4 QP | 0.20 | 0.95 / 0.91 / 3.5 % | **0.77** / 0.91 / 3.3 % | 0.83 / 1.00 / 3.7 % | 0.71 / 1.00 / 5.2 % |
+| 30 f x 3 QP | 0.15 | 0.95 / 0.91 / 3.6 % | **0.76** / 0.91 / 3.4 % | 0.87 / 1.00 / 3.4 % | 0.65 / 1.00 / 5.3 % |
+| 60 f x 4 QP (preset study) | 0.40 | 0.98 / 1.00 / 2.0 % | 0.96 / 0.91 / 2.1 % | 0.95 / 1.00 / 2.2 % | 0.85 / 1.00 / 3.0 % |
+| 60 f x 3 QP | 0.30 | 0.98 / 1.00 / 2.0 % | 0.96 / 0.91 / 2.4 % | 0.98 / 1.00 / 2.0 % | 0.70 / 1.00 / 4.3 % |
+| 150 f x 3 QP | 0.75 | 0.99 / 1.00 / 0.4 % | 0.96 / 1.00 / 1.0 % | 0.99 / 1.00 / 1.2 % | 0.80 / 1.00 / 3.6 % |
+| 60 f x 4 QP, VMAF every 4th frame | 0.40 | 0.98 | 0.90 / 1.00 / 2.1 % | | |
+
+Against the preset study's own fidelity (60 f x 4 QP), which is what a
+ladder rung must predict: 30 f x 3 QP Spearman 0.96 PSNR / 0.80 VMAF,
+pairwise sigma 1.64 % / 1.66 % (now `RUNG_SIGMAS["30fx3"]`); 30 f x 4 QP
+1.59 % / 1.32 %; 60 f x 3 QP only 0.25 % / 0.65 %.
+
+CPU (P-frame instructions vs 48 P frames): 6 P frames Spearman 0.93, RMS
+2.8 %; 12 P frames (the default) 0.99, RMS 1.9 %.
+
+Conclusions:
+
+- **Cheapest fidelity with rank correlation >= 0.9 on every objective:**
+  60 frames (3 or 4 QPs) for BD; 30 frames fails on VMAF (0.77) and the
+  class guards. The worst-class guard is the noisiest term at every
+  fidelity: judge guards at >= 60 frames, and re-check front members at 150.
+- **Short sequences are optimistic for lossy settings.** Mean BD at 60 f is
+  about 1 % lower than at 150 f, and the gap grows with the loss: rand9 is
+  +0.8 % PSNR / -0.6 % VMAF at 60 f and on the 60-frame front, but +3.8 % /
+  +3.1 % at 150 f and off the 150-frame front. Across the 11 configurations
+  the 150-60 drift correlates with `av1.chroma_skip_sad_num` (Spearman
+  +0.82) and `decision.intra_gate_variance` (+0.70): skip and intra gates
+  whose errors accumulate over a P chain. Treat skip/zero-residual gates
+  like GOP, key and rate-control parameters: confirm at >= 150 frames
+  (single-key full length for the latter).
+- **VMAF subsampling** saves little (VMAF is one of several costs per point)
+  and costs rank fidelity (0.90 vs 0.96): not recommended.
+- **Ladder economics.** A 30x3 rung costs 0.375 of a 60x4 trial, so it pays
+  only when more than 37.5 % of trials stop there. Replaying the ladder over
+  these 12 configurations (200 random orders, sigma 1.66 %) stops 16 % and
+  never a front member; random configurations are a weak stand-in for a
+  converging TPE search, whose front dominates more of its later trials.
+  Watch `pruned` in `python3 -m nceval.tune stats`: below about 40 %
+  after 40 trials, drop `--ladder`.
+
+Recommended search hierarchy (per codec):
+
+1. Explore: `nceval.tune search` on the preset 6 clips at 60 frames (4 QPs;
+   3 QPs is equivalent within 0.25-0.65 % pairwise, if the tool grows a
+   3-QP final rung), 12 P cost frames, `--surrogate-every 3`, `--ladder
+   30x3,60x4` while its stop rate stays above 40 %.
+2. Confirm the feasible front at 150 frames: `nceval.screen` proxy-6 then
+   TRAIN (history: proxy-6 vs 15-clip Spearman 0.98). Drop horizon-optimistic
+   trials such as rand9 here.
+3. Adopt by J_real (`nceval.screen --mode real`), then VAL and the long-GOP
+   check, as PROCEDURES says.
 
 ## Gotchas
 

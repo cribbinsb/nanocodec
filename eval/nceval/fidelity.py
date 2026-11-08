@@ -179,11 +179,17 @@ def measure_point(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, frames
     return _cached(path, identity, compute)
 
 
-def anchor_grid(binary: Path, codec: Codec, clip: tune.ClipRef, frames: int) -> list[int]:
-    """Four legal quantizers for the default configuration (cached per clip)."""
+def anchor_grid(binary: Path, codec: Codec, clip: tune.ClipRef, frames: int,
+                calibrate: bool = True) -> list[int] | None:
+    """Four legal quantizers for the default configuration (cached per clip).
+
+    `calibrate` False only reads the cache (None when absent): analysis never encodes.
+    """
     identity = {"binary": file_sha256(binary), "codec": codec.value,
                 "clip": clip_fingerprint(clip), "frames": frames}
     path = study_root(codec) / "grids" / f"{clip.name}-{_key(identity)}.json"
+    if not calibrate:
+        return json.loads(path.read_text())["value"] if path.is_file() else None
     work = study_root(codec) / "tmp" / f"grid-{clip.name}"
     return _cached(path, identity, lambda: tune.calibrate_quantizers(
         binary, codec, clip, frames, {}, work, tune.GatePolicy.SAMPLE))
@@ -357,7 +363,9 @@ def load_table(binary: Path, codec: Codec, configs: list[Config], clips: list[tu
     for config in configs:
         name = "default" if not config.overrides else config.name
         for clip in clips:
-            grid = anchor_grid(binary, codec, clip, FULL_FRAMES)
+            grid = anchor_grid(binary, codec, clip, FULL_FRAMES, calibrate=False)
+            if grid is None:
+                continue
             points = []
             for q in grid:
                 identity = {"binary": file_sha256(binary), "codec": codec.value,
@@ -520,9 +528,11 @@ def cost_table(binary: Path, codec: Codec, configs: list[Config]) -> dict[str, d
         per_prefix = {p: [] for p in COST_P_PREFIXES}
         for name in tune.COST_CLIPS:
             clip = clips[name]
-            q = anchor_grid(binary, codec, clip, FULL_FRAMES)[2]
+            grid = anchor_grid(binary, codec, clip, FULL_FRAMES, calibrate=False)
+            if grid is None:
+                break
             identity = {"binary": file_sha256(binary), "codec": codec.value,
-                        "clip": clip_fingerprint(clip), "frames": COST_FRAMES, "q": q,
+                        "clip": clip_fingerprint(clip), "frames": COST_FRAMES, "q": grid[2],
                         "overrides": sorted(config.overrides.items()), "symbol": FRAME_SYMBOL}
             path = study_root(codec) / "costs" / f"{name}-{_key(identity)}.json"
             if not path.is_file():

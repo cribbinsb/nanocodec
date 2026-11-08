@@ -1469,7 +1469,26 @@ def search_stats(trials: list[optuna.trial.FrozenTrial]) -> dict:
         "surrogate_on_front": sum(t.number in front for t in proposed),
         "sampler_trials": len(sampled),
         "sampler_on_front": sum(t.number in front for t in sampled),
+        "rung_sigma": rung_sigmas(measured),
     }
+
+
+def rung_sigmas(trials: list[optuna.trial.FrozenTrial]) -> dict[str, list[float]]:
+    """Each rung's pairwise error (PSNR, VMAF BD %) against the final values.
+
+    Measured on the study's own trials that climbed past the rung, so a
+    running study checks the ladder's RUNG_SIGMAS on its own content.
+    """
+    from .fidelity import pair_sigma
+    out = {}
+    labels = {label for t in trials for label in t.user_attrs.get(ladder.RUNG_VALUES_ATTR, {})}
+    for label in sorted(labels):
+        climbed = [t for t in trials if label in t.user_attrs.get(ladder.RUNG_VALUES_ATTR, {})
+                   and not t.user_attrs.get(ladder.PRUNED_ATTR)]
+        if len(climbed) >= 3:
+            out[label] = [pair_sigma([t.user_attrs[ladder.RUNG_VALUES_ATTR][label][k] for t in climbed],
+                                     [t.values[k] for t in climbed]) for k in (0, 1)]
+    return out
 
 
 def stats(args: argparse.Namespace) -> None:

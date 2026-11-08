@@ -542,8 +542,11 @@ decoders.
     QPs first and stops it there when a finished trial beats it by 2 sigma
     on every objective (or a class guard is exceeded by 2 sigma); the last
     rung must equal `--frames` x4. Rung sigmas live in
-    `nceval/ladder.py::RUNG_SIGMAS` (provisional until the fidelity study);
-    a rung without one is refused. Stopped trials complete with their rung
+    `nceval/ladder.py::RUNG_SIGMAS` (measured by the AV1 fidelity study);
+    a rung without one is refused. A 30x3 rung costs 0.375 of a 60x4 trial,
+    so it pays only while more than about 40 % of trials stop there
+    (`python3 -m nceval.tune stats --study NAME` reports the rate, the
+    study's own rung sigmas, duplicates and surrogate front hits). Stopped trials complete with their rung
     values (marked `pruned_at_rung`) and never enter a front or a preset.
   - The ladder also dedups: a trial whose first-rung streams are
     byte-identical to an earlier trial's reuses its result
@@ -556,6 +559,11 @@ decoders.
     error on any study).
   - `--warm-start STUDY,...` seeds the sampler with earlier studies'
     finished trials (marked `warm_start`, never on a front).
+  - **Fidelity (AV1, 2026-11-08):** 60 frames on 6 clips ranks like 150 frames
+    (Spearman 0.98 PSNR, 0.96 VMAF); 30 frames does not (VMAF 0.77). Short
+    runs are optimistic for lossy settings, most for skip/intra gates:
+    confirm every front member at 150 frames (proxy-6, then TRAIN) before
+    J_real.
   - Fidelity study: `python3 -m nceval.fidelity measure|cost|analyse` measures
     configurations once at 150 frames with per-frame data and derives every
     cheaper fidelity (30/60 frames, 3/4 QPs, clip subsets, VMAF subsampling)

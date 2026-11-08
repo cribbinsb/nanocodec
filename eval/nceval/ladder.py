@@ -39,13 +39,14 @@ RUNG_VALUES_ATTR = "rung_values"
 RUNG_KEY_ATTR = "rung1_streams"
 
 #: Error of each rung's objective *differences* against the 60-frame, 4-QP
-#: study fidelity (label -> (quality BD sigma %, CPU-ratio sigma));
-#: nceval.fidelity `pair_sigma`. The CPU objective is measured identically on
-#: every rung (its callgrind frames do not depend on the rung), so its sigma
-#: is 0. PROVISIONAL (2026-11-08): 30fx3 takes 1.5 %, the RMS 60- vs
-#: 150-frame side-mean error of 49 historical A/B screens, as an upper
-#: bound until the AV1 fidelity study replaces it.
-RUNG_SIGMAS: dict[str, tuple[float, float]] = {"30fx3": (1.5, 0.0), "30fx4": (1.5, 0.0)}
+#: study fidelity (label -> (quality BD sigma %, CPU-ratio sigma)): the
+#: larger of the PSNR and VMAF `pair_sigma` of the AV1 fidelity study
+#: (nceval.fidelity, 2026-11-08: 11 configurations of the preset space on
+#: the preset study's 6 clips; docs/handoff/search.md). The CPU objective is
+#: measured identically on every rung (its callgrind frames do not depend
+#: on the rung), so its sigma is 0. `python3 -m nceval.tune stats` re-derives
+#: these on a running study's own promoted trials.
+RUNG_SIGMAS: dict[str, tuple[float, float]] = {"30fx3": (1.66, 0.0), "30fx4": (1.59, 0.0)}
 
 
 @dataclass(frozen=True)
