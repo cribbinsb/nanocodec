@@ -18,6 +18,9 @@ from .activity import Activity, ToolLimits, compare_activity
 from .curves import CurveStore, Point
 from .flags import Flag, Severity
 
+# A larger key frame is acceptable if it buys this much more Y-PSNR.
+KEYFRAME_PSNR_ALLOWANCE_DB = 0.5
+
 # In-loop filter activity that must not be (near) zero, per codec.
 FILTERS_THAT_MUST_RUN = {
     Codec.AV1: ("cdef_active_share",),
@@ -40,6 +43,25 @@ def stream_activity(stream: Path, codec: Codec, paths: Paths, cache: Path) -> di
     cache.mkdir(parents=True, exist_ok=True)
     cached.write_text(json.dumps({k: v.to_json() for k, v in activity.items()}))
     return activity
+
+
+def keyframe_flag(store: CurveStore, ours: Point, theirs: Point, ratio_limit: float,
+                  subject: str) -> Flag | None:
+    """Our first key frame much larger than the reference's at no better quality."""
+    mine, ref = store.frames(ours), store.frames(theirs)
+    if not mine or not ref or mine[0].frame_type != "I" or ref[0].frame_type != "I":
+        return None
+    ratio = mine[0].bytes / max(1, ref[0].bytes)
+    psnr_gain = (mine[0].psnr_y or 0.0) - (ref[0].psnr_y or 0.0)
+    if ratio <= ratio_limit or psnr_gain > KEYFRAME_PSNR_ALLOWANCE_DB:
+        return None
+    return Flag("tools", Severity.HIGH, subject,
+                f"key frame {ratio:.1f}x the reference's size "
+                f"({mine[0].bytes} vs {ref[0].bytes} bytes) for {psnr_gain:+.2f} dB Y-PSNR",
+                {"our_key_share": round(mine[0].bytes / sum(r.bytes for r in mine), 3),
+                 "reference_key_share": round(ref[0].bytes / sum(r.bytes for r in ref), 3)},
+                "intra coding inefficient (partition/transform sizes capped, intra modes) "
+                "or a key-frame quantizer offset far from the reference's")
 
 
 def middle_point(points: list[Point]) -> Point | None:
@@ -79,6 +101,12 @@ def check_tools(store: CurveStore, clips: list[str], references: dict[str, str],
                 "reference": reference if theirs else None,
                 "reference_kbps": anchor.kbps if theirs else None,
                 "theirs": {k: v.to_json() for k, v in theirs.items()}}
+            if ref_curve is not None:
+                found = keyframe_flag(store, ours, anchor,
+                                      limits.keyframe_size_ratio,
+                                      subject + f" vs {reference} ({anchor.kbps:.0f} kbps)")
+                if found:
+                    flags.append(found)
             if "P" in mine:
                 flags += compare_activity(
                     mine["P"], theirs.get("P"), limits,

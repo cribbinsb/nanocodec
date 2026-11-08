@@ -78,7 +78,8 @@ def _check_set(config: SanityConfig, measured: MeasuredSet, paths: Paths, db: Re
         flags += found
     if "tools" in measured.checks:
         limits = ToolLimits(config.tools["skip_share_ratio"], config.tools["share_gap"],
-                            config.tools["never_active_share"])
+                            config.tools["never_active_share"],
+                            config.tools["keyframe_size_ratio"])
         found, own["tools"] = check_tools(store, clips, references, measured.encoders, limits,
                                           paths, label)
         flags += found

@@ -107,6 +107,7 @@ class ToolLimits:
     skip_share_ratio: float
     share_gap: float
     never_active_share: float
+    keyframe_size_ratio: float = 2.0
 
 
 def compare_activity(ours: Activity, reference: Activity | None, limits: ToolLimits,

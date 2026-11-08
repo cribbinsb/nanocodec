@@ -250,3 +250,26 @@ def test_sampling_identity_only_marks_changed_sampling():
     assert sampling_identity((10, 51), 6, include_xpsnr=False) == "no-xpsnr"
     assert len(_coarse_grid((40, 255))) == 9
     assert _coarse_grid((10, 51)) == [10, 16, 22, 28, 34, 40, 46, 51]
+
+
+class _FrameStore:
+    """Just enough of CurveStore for keyframe_flag."""
+
+    def __init__(self, frames):
+        self._frames = frames
+
+    def frames(self, point):
+        return self._frames[point]
+
+
+def test_keyframe_flag_large_key_without_quality():
+    from nceval.sanity.curves import FrameRow
+    from nceval.sanity.tools import keyframe_flag
+    ours = [FrameRow(0, 70000, "I", 50.0, None)] + [FrameRow(i, 500, "P", 46, None)
+                                                  for i in range(1, 10)]
+    ref = [FrameRow(0, 21000, "I", 49.8, None)] + [FrameRow(i, 400, "P", 46, None)
+                                                 for i in range(1, 10)]
+    store = _FrameStore({"ours": ours, "ref": ref})
+    flag = keyframe_flag(store, "ours", "ref", 2.0, "s")
+    assert flag is not None and flag.severity is Severity.HIGH
+    assert keyframe_flag(store, "ref", "ours", 2.0, "s") is None

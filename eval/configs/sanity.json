@@ -172,7 +172,8 @@
   "tools": {
     "skip_share_ratio": 2.0,
     "share_gap": 0.25,
-    "never_active_share": 0.01
+    "never_active_share": 0.01,
+    "keyframe_size_ratio": 2.0
   },
   "harness": {
     "cbr_miss_fraction": 0.15,
