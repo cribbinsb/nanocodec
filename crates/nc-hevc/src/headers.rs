@@ -147,10 +147,17 @@ pub struct StreamInfo {
     pub max_transform_log2: u8,
     /// Optional transform-tree depth below the CU in inter prediction.
     pub inter_transform_depth: u8,
+    /// Optional transform-tree depth below the CU in intra prediction
+    /// (`max_transform_hierarchy_depth_intra`; 0 except in the syntax
+    /// stress test).
+    pub intra_transform_depth: u8,
     /// `pps_cb_qp_offset` and `pps_cr_qp_offset`.
     pub chroma_qp_offset: i32,
     /// `pps_beta_offset_div2` and `pps_tc_offset_div2`.
     pub deblock_offsets_div2: (i32, i32),
+    /// `deblocking_filter_override_enabled_flag`: slices may override the
+    /// PPS deblocking control (only in the syntax stress test).
+    pub deblock_override: bool,
     /// SAO is applied to luma, chroma (`slice_sao_luma_flag`,
     /// `slice_sao_chroma_flag`).
     pub sao: (bool, bool),
@@ -276,7 +283,7 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(LOG2_MIN_TB - 2); // log2_min_luma_transform_block_size_minus2
     w.put_ue(u32::from(info.max_transform_log2) - LOG2_MIN_TB); // log2_diff_max_min_luma_transform_block_size
     w.put_ue(u32::from(info.inter_transform_depth)); // max_transform_hierarchy_depth_inter
-    w.put_ue(0); // max_transform_hierarchy_depth_intra
+    w.put_ue(u32::from(info.intra_transform_depth)); // max_transform_hierarchy_depth_intra
     w.put_bit(false); // scaling_list_enabled_flag
     w.put_bit(false); // amp_enabled_flag
     w.put_bit(true); // sample_adaptive_offset_enabled_flag
@@ -366,7 +373,7 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // entropy_coding_sync_enabled_flag
     w.put_bit(false); // pps_loop_filter_across_slices_enabled_flag
     w.put_bit(true); // deblocking_filter_control_present_flag
-    w.put_bit(false); //   deblocking_filter_override_enabled_flag
+    w.put_bit(info.deblock_override); //   deblocking_filter_override_enabled_flag
     w.put_bit(false); //   pps_deblocking_filter_disabled_flag
     w.put_se(info.deblock_offsets_div2.0); //   pps_beta_offset_div2
     w.put_se(info.deblock_offsets_div2.1); //   pps_tc_offset_div2
@@ -382,7 +389,12 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
 /// `slice_segment_header()` (HEVC §7.3.6.1) of the single I slice of an
 /// IDR picture, ending in `byte_alignment()`. `qp_delta` is the slice QP
 /// minus the PPS initial QP.
-pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32, sao: (bool, bool)) {
+pub fn idr_slice_header(
+    w: &mut BitWriter,
+    qp_delta: i32,
+    sao: (bool, bool),
+    deblocking: SliceDeblocking,
+) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_bit(false); // no_output_of_prior_pics_flag (IRAP picture)
     w.put_ue(0); // slice_pic_parameter_set_id
@@ -390,7 +402,65 @@ pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32, sao: (bool, bool)) {
     w.put_bit(sao.0); // slice_sao_luma_flag
     w.put_bit(sao.1); // slice_sao_chroma_flag
     w.put_se(qp_delta); // slice_qp_delta
+    deblocking.write(w);
     w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
+}
+
+/// A slice's deblocking control (§7.3.6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceDeblocking {
+    /// The PPS does not enable overrides: nothing is coded and the PPS
+    /// control applies.
+    Fixed,
+    /// `deblocking_filter_override_flag` 0: the PPS control applies.
+    Inherited,
+    /// `deblocking_filter_override_flag` 1 with the slice's own control.
+    Override {
+        /// `slice_deblocking_filter_disabled_flag`.
+        disabled: bool,
+        /// `slice_beta_offset_div2` (coded unless disabled).
+        beta_offset_div2: i32,
+        /// `slice_tc_offset_div2` (coded unless disabled).
+        tc_offset_div2: i32,
+    },
+}
+
+impl SliceDeblocking {
+    /// The override syntax. `slice_loop_filter_across_slices_enabled_flag`
+    /// that may follow is absent: the PPS disables filtering across slices.
+    fn write(self, w: &mut BitWriter) {
+        match self {
+            Self::Fixed => {}
+            Self::Inherited => w.put_bit(false), // deblocking_filter_override_flag
+            Self::Override {
+                disabled,
+                beta_offset_div2,
+                tc_offset_div2,
+            } => {
+                w.put_bit(true); // deblocking_filter_override_flag
+                w.put_bit(disabled); // slice_deblocking_filter_disabled_flag
+                if !disabled {
+                    w.put_se(beta_offset_div2);
+                    w.put_se(tc_offset_div2);
+                }
+            }
+        }
+    }
+
+    /// The `(beta, tc)` offsets the filter uses, given the PPS ones, or
+    /// `None` when the filter is off for the slice.
+    #[must_use]
+    pub fn offsets_div2(self, pps: (i32, i32)) -> Option<(i32, i32)> {
+        match self {
+            Self::Fixed | Self::Inherited => Some(pps),
+            Self::Override { disabled: true, .. } => None,
+            Self::Override {
+                beta_offset_div2,
+                tc_offset_div2,
+                ..
+            } => Some((beta_offset_div2, tc_offset_div2)),
+        }
+    }
 }
 
 /// `st_ref_pic_set(index)` (§7.3.7): negative pictures only, explicit.
@@ -423,6 +493,7 @@ pub fn p_slice_header(
     qp_delta: i32,
     sao: (bool, bool),
     temporal_mvp: bool,
+    deblocking: SliceDeblocking,
 ) {
     w.put_bit(true); // first_slice_segment_in_pic_flag
     w.put_ue(0); // slice_pic_parameter_set_id
@@ -448,6 +519,7 @@ pub fn p_slice_header(
     w.put_bit(false); // num_ref_idx_active_override_flag (one reference)
     w.put_ue(5 - MAX_NUM_MERGE_CAND); // five_minus_max_num_merge_cand
     w.put_se(qp_delta); // slice_qp_delta
+    deblocking.write(w);
     w.trailing_bits(); // byte_alignment()
 }
 

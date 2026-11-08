@@ -1,4 +1,6 @@
-//! Sample adaptive offset, edge offset only (HEVC §7.3.8.3, §8.7.3).
+//! Sample adaptive offset (HEVC §7.3.8.3, §8.7.3). The encoder decides edge
+//! offsets only; band offsets are coded and applied for the syntax stress
+//! test (`backend/stress.rs`) and decoded.
 //!
 //! Per CTB and component, SAO classifies every deblocked sample by its two
 //! neighbours along one of four directions (the edge-offset class) into
@@ -15,7 +17,7 @@
 //! left or upper neighbour's parameters, or turns SAO off, whichever costs
 //! least in squared error plus λ times the signalling bits.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
 
 use crate::cabac::CabacWriter;
@@ -27,27 +29,55 @@ const CLASSES: usize = 4;
 /// Categories with an offset (1..4; 0 means no change).
 const CATEGORIES: usize = 4;
 /// Largest `sao_offset_abs` for 8-bit video: `(1 << (8 − 5)) − 1`.
-const MAX_OFFSET: i32 = 7;
+pub const MAX_OFFSET: i32 = 7;
 /// Search all classes every this many frames (and on key frames).
 pub const SEARCH_INTERVAL: u64 = 4;
 
-/// Edge-offset parameters of one component, or of chroma (shared class).
+/// Bits of `sao_band_position` (fixed length, bypass).
+const BAND_POSITION_BITS: u32 = 5;
+/// `bandShift` for 8-bit video (`bitDepth − 5`, §8.7.3.2): 32 bands.
+const BAND_SHIFT: u32 = 3;
+/// Number of bands.
+pub const BANDS: u8 = 32;
+
+/// How a component's samples are classified (`sao_type_idx`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EdgeOffset {
-    /// `sao_eo_class`.
-    pub class: u8,
-    /// Offsets of categories 1..4 per component (Y, or Cb and Cr), signed
-    /// as applied: 1 and 2 are ≥ 0, 3 and 4 are ≤ 0.
+pub enum SaoKind {
+    /// Edge offset with this `sao_eo_class` (shared by Cb and Cr).
+    Edge(u8),
+    /// Band offset with each plane's `sao_band_position` (Y, or Cb and Cr).
+    Band([u8; 2]),
+}
+
+/// SAO parameters of one component (luma), or of chroma (shared type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentSao {
+    /// Edge or band offset.
+    pub kind: SaoKind,
+    /// Offsets of categories (edge) or of the four bands from the band
+    /// position (band) per plane (Y, or Cb and Cr), signed as applied. Edge
+    /// categories 1 and 2 are ≥ 0, 3 and 4 are ≤ 0.
     pub offsets: [[i8; CATEGORIES]; 2],
+}
+
+impl ComponentSao {
+    /// The edge-offset class, `None` for a band offset.
+    #[must_use]
+    pub fn edge_class(self) -> Option<u8> {
+        match self.kind {
+            SaoKind::Edge(class) => Some(class),
+            SaoKind::Band(_) => None,
+        }
+    }
 }
 
 /// SAO parameters of one CTB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CtbSao {
-    /// Luma edge offset, `None` for off.
-    pub luma: Option<EdgeOffset>,
-    /// Chroma edge offset (Cb and Cr), `None` for off.
-    pub chroma: Option<EdgeOffset>,
+    /// Luma parameters, `None` for off.
+    pub luma: Option<ComponentSao>,
+    /// Chroma parameters (Cb and Cr), `None` for off.
+    pub chroma: Option<ComponentSao>,
 }
 
 /// How a CTB's parameters are signalled.
@@ -315,9 +345,12 @@ impl Component<'_> {
 /// Squared-error change of applying `p` (a neighbour's parameters when
 /// costing a merge); statistics of a class not yet evaluated are gathered
 /// here, so a merge is never costed against missing statistics.
-fn cost_with(p: Option<EdgeOffset>, stats: &mut ComponentStats, component: &Component) -> f64 {
+fn cost_with(p: Option<ComponentSao>, stats: &mut ComponentStats, component: &Component) -> f64 {
     p.map_or(0.0, |e| {
-        let class = usize::from(e.class);
+        let class = usize::from(
+            e.edge_class()
+                .expect("the encoder's decisions use edge offsets only"),
+        );
         let s = *stats[class].get_or_insert_with(|| component.stats(class));
         (s[0].delta_of(e.offsets[0]) + s[1].delta_of(e.offsets[1])) as f64
     })
@@ -335,7 +368,7 @@ fn decide_component(
     component: &Component,
     lambda: f64,
     classes: Classes,
-) -> (Option<EdgeOffset>, ComponentStats) {
+) -> (Option<ComponentSao>, ComponentStats) {
     let mut all = ComponentStats::default();
     let classes: Vec<usize> = match classes {
         Classes::Search => (0..CLASSES).collect(),
@@ -343,7 +376,7 @@ fn decide_component(
         Classes::Off => vec![],
     };
     // Off costs the one-bin type.
-    let mut best: (Option<EdgeOffset>, f64) = (None, lambda);
+    let mut best: (Option<ComponentSao>, f64) = (None, lambda);
     for class in classes {
         let mut offsets = [[0i8; CATEGORIES]; 2];
         let mut delta = 0;
@@ -358,8 +391,8 @@ fn decide_component(
         let cost = delta as f64 + lambda * bits;
         if cost < best.1 {
             best = (
-                Some(EdgeOffset {
-                    class: class as u8,
+                Some(ComponentSao {
+                    kind: SaoKind::Edge(class as u8),
                     offsets,
                 }),
                 cost,
@@ -388,31 +421,65 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
             PlaneView::new(&deblocked, width, width, height).expect("a buffer of the plane's size");
         let mut out = recon.plane_mut(plane).view_mut();
         for (index, (params, _)) in sao.ctbs.iter().enumerate() {
-            let edge = if plane == PlaneIndex::Y {
+            let component = if plane == PlaneIndex::Y {
                 params.luma
             } else {
                 params.chroma
             };
-            let Some(e) = edge else { continue };
-            let offsets = e.offsets[usize::from(plane == PlaneIndex::V)];
+            let Some(e) = component else { continue };
+            let cr = usize::from(plane == PlaneIndex::V);
+            let offsets = e.offsets[cr];
             let origin = (
                 ((index % sao.cols) * ctb) >> shift,
                 ((index / sao.cols) * ctb) >> shift,
                 ctb >> shift,
             );
-            let class = usize::from(e.class);
-            let rect = class_rect(class, (input.width(), input.height()), origin);
-            dsp.sao_edge_apply(e.class, offsets, &input, &mut out, rect);
+            match e.kind {
+                SaoKind::Edge(class) => {
+                    let rect =
+                        class_rect(usize::from(class), (input.width(), input.height()), origin);
+                    dsp.sao_edge_apply(class, offsets, &input, &mut out, rect);
+                }
+                SaoKind::Band(positions) => apply_band(positions[cr], offsets, &mut out, origin),
+            }
         }
     }
 }
 
-/// The per-CTB classes `(luma, chroma)` of a decision, for reuse.
+/// Band offset of the CTB `(x, y, side)` (plane samples) of `plane`
+/// (§8.7.3.2): samples in the four bands from `position` (modulo 32) move by
+/// that band's offset. Only the sample itself is read, so it runs in place.
+fn apply_band(
+    position: u8,
+    offsets: [i8; CATEGORIES],
+    plane: &mut PlaneViewMut<'_>,
+    origin: (usize, usize, usize),
+) {
+    let (x, y, side) = origin;
+    let mut band_offset = [0i32; BANDS as usize];
+    for (k, &offset) in offsets.iter().enumerate() {
+        band_offset[(usize::from(position) + k) % usize::from(BANDS)] = i32::from(offset);
+    }
+    let x_end = (x + side).min(plane.width());
+    for row in y..(y + side).min(plane.height()) {
+        for sample in &mut plane.row_mut(row)[x..x_end] {
+            let shifted = i32::from(*sample) + band_offset[usize::from(*sample >> BAND_SHIFT)];
+            *sample = shifted.clamp(0, i32::from(u8::MAX)) as u8;
+        }
+    }
+}
+
+/// The per-CTB edge classes `(luma, chroma)` of a decision, for reuse.
 #[must_use]
 pub fn classes(sao: &PictureSao) -> Vec<(Option<u8>, Option<u8>)> {
     sao.ctbs
         .iter()
-        .map(|(p, _)| (p.luma.map(|e| e.class), p.chroma.map(|e| e.class)))
+        .map(|(p, _)| {
+            (
+                p.luma.and_then(ComponentSao::edge_class),
+                p.chroma.and_then(ComponentSao::edge_class),
+            )
+        })
         .collect()
 }
 
@@ -446,18 +513,19 @@ pub fn write(
     }
 }
 
-/// Type, offsets and class of luma (`planes` 1) or chroma (Cb then Cr; Cr
-/// inherits type and class).
+/// Type, offsets and class or band position of luma (`planes` 1) or chroma
+/// (Cb then Cr; Cr inherits the type and edge class).
 fn write_component(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
-    edge: Option<EdgeOffset>,
+    params: Option<ComponentSao>,
     planes: usize,
 ) {
     // sao_type_idx: truncated rice cMax 2, first bin context coded.
-    w.encode_bin(&mut ctx.sao_type_idx, edge.is_some());
-    let Some(e) = edge else { return };
-    w.encode_bypass(1, 1); // second bin: edge (2) rather than band (1)
+    w.encode_bin(&mut ctx.sao_type_idx, params.is_some());
+    let Some(e) = params else { return };
+    // Second bin: edge (2) or band (1).
+    w.encode_bypass(u32::from(matches!(e.kind, SaoKind::Edge(_))), 1);
     for (component, offsets) in e.offsets[..planes].iter().enumerate() {
         for &o in offsets {
             // sao_offset_abs: truncated unary, cMax 7, bypass.
@@ -469,9 +537,18 @@ fn write_component(
                 w.encode_bypass(0, 1);
             }
         }
-        if component == 0 {
+        match e.kind {
+            SaoKind::Band(positions) => {
+                for &o in offsets {
+                    if o != 0 {
+                        w.encode_bypass(u32::from(o < 0), 1); // sao_offset_sign
+                    }
+                }
+                w.encode_bypass(u32::from(positions[component]), BAND_POSITION_BITS);
+            }
             // sao_eo_class_luma / sao_eo_class_chroma (FL, 2 bits).
-            w.encode_bypass(u32::from(e.class), 2);
+            SaoKind::Edge(class) if component == 0 => w.encode_bypass(u32::from(class), 2),
+            SaoKind::Edge(_) => {}
         }
     }
 }
@@ -479,6 +556,17 @@ fn write_component(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Band offset (§8.7.3.2): the four bands from the position, modulo 32,
+    /// move by their offsets; other samples stay.
+    #[test]
+    fn band_offset_moves_four_bands_with_wraparound() {
+        // Bands are 8 samples wide; position 30 covers bands 30, 31, 0, 1.
+        let mut samples = [240u8, 255, 3, 15, 16, 100];
+        let mut plane = PlaneViewMut::new(&mut samples, 6, 6, 1).expect("plane");
+        apply_band(30, [-2, 3, 4, -5], &mut plane, (0, 0, 64));
+        assert_eq!(samples, [238, 255, 7, 10, 16, 100]);
+    }
 
     /// The categories of §8.7.3.2 on a horizontal triple `a c b`: one sample
     /// classified per plane, counted by the statistics kernel.

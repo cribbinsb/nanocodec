@@ -34,8 +34,9 @@ use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
-    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceReferenceSet,
-    StreamInfo, idr_slice_header, level_idc, nal_header, p_slice_header, pps, sps, vps,
+    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceDeblocking,
+    SliceReferenceSet, StreamInfo, idr_slice_header, level_idc, nal_header, p_slice_header, pps,
+    sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
@@ -51,6 +52,9 @@ use crate::syntax::{
     TransformUnits, split_ctx_inc, split_flag_present, write_slice_data,
 };
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
+
+mod stress;
+use stress::RandomSyntax;
 
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
 /// availability (§6.4.1).
@@ -247,6 +251,12 @@ pub struct HevcBackend {
     /// Levels of every coded transform block of the picture, appended in
     /// coding order (cleared per picture, so no per-block allocation).
     level_store: RefCell<Vec<i32>>,
+    /// The current slice's deblocking control ([`SliceDeblocking::Fixed`]
+    /// except in the syntax stress test).
+    deblocking: SliceDeblocking,
+    /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
+    /// random syntax choices replace the backend's own.
+    random: Option<RandomSyntax>,
 }
 
 /// A confidence hint belongs to exactly one integer merge prediction.
@@ -440,6 +450,8 @@ impl CodecBackend for HevcBackend {
             early_merge: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
+            deblocking: SliceDeblocking::Fixed,
+            random: None,
         })
     }
 
@@ -461,6 +473,10 @@ impl CodecBackend for HevcBackend {
 
     fn supports_temporal_layers(&self) -> bool {
         true
+    }
+
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.enable_random_syntax(rng);
     }
 
     /// Slices then carry explicit reference picture sets keeping the
@@ -639,6 +655,9 @@ impl CodecBackend for HevcBackend {
         self.next_tu = 0;
         self.current = None;
         self.early_merge = None;
+        if let Some(random) = self.random.as_mut() {
+            self.deblocking = random.slice_deblocking();
+        }
     }
 
     fn begin_superblock(&mut self, x: usize, y: usize) {
@@ -658,6 +677,9 @@ impl CodecBackend for HevcBackend {
         recon: &mut Picture,
     ) {
         match decision.mode {
+            mode if self.random.is_some() => {
+                self.encode_random_cu(block, mode, source, reference, recon);
+            }
             PredictionMode::IntraDc => self.encode_intra_cu(block, source, recon),
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
@@ -670,14 +692,21 @@ impl CodecBackend for HevcBackend {
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        let (beta_offset_div2, tc_offset_div2) = self.info.deblock_offsets_div2;
-        let strength = Strength {
-            qp: self.qp,
-            chroma_qp_offset: self.info.chroma_qp_offset,
-            beta_offset_div2,
-            tc_offset_div2,
-        };
-        deblock(recon, &self.grid, &strength);
+        if let Some((beta_offset_div2, tc_offset_div2)) =
+            self.deblocking.offsets_div2(self.info.deblock_offsets_div2)
+        {
+            let strength = Strength {
+                qp: self.qp,
+                chroma_qp_offset: self.info.chroma_qp_offset,
+                beta_offset_div2,
+                tc_offset_div2,
+            };
+            deblock(recon, &self.grid, &strength);
+        }
+        if self.random.is_some() {
+            self.random_sao(recon);
+            return;
+        }
         if !(self.sao_components.luma || self.sao_components.chroma) {
             return;
         }
@@ -712,6 +741,7 @@ impl CodecBackend for HevcBackend {
                 scans: &self.scans,
                 max_log2: self.info.max_transform_log2,
                 inter_depth: self.info.inter_transform_depth,
+                intra_depth: self.info.intra_transform_depth,
             },
             self.sao.as_ref().map(|sao| (sao, self.sao_components)),
         );
@@ -720,7 +750,7 @@ impl CodecBackend for HevcBackend {
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
             SliceKind::Intra => {
-                idr_slice_header(&mut header, qp_delta, self.info.sao);
+                idr_slice_header(&mut header, qp_delta, self.info.sao, self.deblocking);
                 NalType::IdrWRadl
             }
             SliceKind::Predicted => {
@@ -749,6 +779,7 @@ impl CodecBackend for HevcBackend {
                     qp_delta,
                     self.info.sao,
                     self.temporal_mvp(),
+                    self.deblocking,
                 );
                 if self.references.position.is_top_layer() {
                     NalType::TrailN
@@ -978,6 +1009,7 @@ impl HevcBackend {
             block: *block,
             kind: CuKind::Intra {
                 code: ModeCode::of(mode, mpm),
+                chroma: predict::CHROMA_DM,
             },
             tus,
         }));
@@ -1526,6 +1558,8 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
             params.deblock_beta_offset.round() as i32,
             params.deblock_tc_offset.round() as i32,
         ),
+        deblock_override: false,
+        intra_transform_depth: 0,
         sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         temporal_layers: config.temporal_layers,
         signal: config.signal,

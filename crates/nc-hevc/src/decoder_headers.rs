@@ -10,6 +10,9 @@ use nc_common::decode::{BitReader, DecodeError};
 pub(super) const MAX_SUB_LAYERS: u32 = 3;
 /// Most SPS reference picture sets emitted (one per L1T3 position).
 const MAX_REFERENCE_SETS: usize = 4;
+/// Largest `max_transform_hierarchy_depth_intra`: a 64x64 CU down to 8x8
+/// transforms (4x4 luma transforms are outside the subset).
+const MAX_TRANSFORM_DEPTH: u32 = 3;
 /// Most pictures in one emitted reference picture set.
 const MAX_SET_PICTURES: usize = 2;
 /// Largest POC distance a reference set entry can name
@@ -37,6 +40,8 @@ pub(super) struct Sequence {
     pub height: usize,
     pub max_tu: u8,
     pub inter_depth: u8,
+    /// `max_transform_hierarchy_depth_intra`.
+    pub intra_depth: u8,
     /// `sps_max_sub_layers_minus1 + 1`.
     pub sub_layers: u32,
     /// Display size after the conformance window (§7.4.3.2.1).
@@ -59,6 +64,8 @@ pub(super) struct Parameters {
     pub beta: i32,
     pub tc: i32,
     pub sign_hiding: bool,
+    /// `deblocking_filter_override_enabled_flag`.
+    pub deblock_override: bool,
 }
 pub(super) struct Slice<'a> {
     pub kind: SliceKind,
@@ -73,6 +80,9 @@ pub(super) struct Slice<'a> {
     pub sao: (bool, bool),
     /// `slice_temporal_mvp_enabled_flag` (false for IDR pictures).
     pub temporal_mvp: bool,
+    /// The deblocking `(beta, tc)` offsets (`_div2`), `None` when the
+    /// filter is off for the slice.
+    pub deblock: Option<(i32, i32)>,
     pub data: &'a [u8],
 }
 fn eq(actual: u32, expected: u32, field: &'static str) -> Result<(), DecodeError> {
@@ -221,7 +231,10 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     if inter_depth > 2 {
         return Err(DecodeError::Unsupported("inter transform depth"));
     }
-    ue(&mut r, 0, "intra transform depth")?;
+    let intra_depth = r.read_ue()?;
+    if intra_depth > MAX_TRANSFORM_DEPTH {
+        return Err(DecodeError::Unsupported("intra transform depth"));
+    }
     flag(&mut r, false, "scaling lists")?;
     flag(&mut r, false, "asymmetric partitions")?;
     flag(&mut r, true, "SAO support")?;
@@ -252,6 +265,7 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
         height,
         max_tu: max_tu as u8,
         inter_depth: inter_depth as u8,
+        intra_depth: intra_depth as u8,
         sub_layers: sub_layers_minus1 + 1,
         visible,
         reference_sets,
@@ -324,13 +338,9 @@ pub(super) fn parameters(bytes: &[u8]) -> Result<Parameters, DecodeError> {
         flag(&mut r, false, field)?;
     }
     flag(&mut r, true, "deblock control")?;
-    flag(&mut r, false, "deblock override")?;
+    let deblock_override = r.read_bit()?;
     flag(&mut r, false, "deblock disabled")?;
-    let beta = r.read_se()?;
-    let tc = r.read_se()?;
-    if !(-6..=6).contains(&beta) || !(-6..=6).contains(&tc) {
-        return Err(DecodeError::Malformed("deblock offsets"));
-    }
+    let (beta, tc) = deblock_offsets(&mut r)?;
     flag(&mut r, false, "PPS scaling lists")?;
     flag(&mut r, false, "reference lists")?;
     ue(&mut r, 0, "parallel merge level")?;
@@ -346,7 +356,32 @@ pub(super) fn parameters(bytes: &[u8]) -> Result<Parameters, DecodeError> {
         beta,
         tc,
         sign_hiding,
+        deblock_override,
     })
+}
+/// `beta_offset_div2` and `tc_offset_div2`, each in -6..=6 (§7.4.3.3).
+fn deblock_offsets(r: &mut BitReader<'_>) -> Result<(i32, i32), DecodeError> {
+    let beta = r.read_se()?;
+    let tc = r.read_se()?;
+    if !(-6..=6).contains(&beta) || !(-6..=6).contains(&tc) {
+        return Err(DecodeError::Malformed("deblock offsets"));
+    }
+    Ok((beta, tc))
+}
+/// The slice's deblocking control (§7.3.6.1): the PPS one unless the slice
+/// overrides it.
+fn slice_deblocking(
+    r: &mut BitReader<'_>,
+    params: Parameters,
+) -> Result<Option<(i32, i32)>, DecodeError> {
+    let pps = Some((params.beta, params.tc));
+    if !params.deblock_override || !r.read_bit()? {
+        return Ok(pps);
+    }
+    if r.read_bit()? {
+        return Ok(None); // slice_deblocking_filter_disabled_flag
+    }
+    deblock_offsets(r).map(Some)
 }
 pub(super) fn slice<'a>(
     bytes: &'a [u8],
@@ -394,6 +429,7 @@ pub(super) fn slice<'a>(
     if !(0..=51).contains(&qp) {
         return Err(DecodeError::Malformed("slice QP"));
     }
+    let deblock = slice_deblocking(&mut r, params)?;
     r.trailing_bits()?;
     let data = r.remaining_bytes()?;
     Ok(Slice {
@@ -408,6 +444,7 @@ pub(super) fn slice<'a>(
         qp,
         sao,
         temporal_mvp,
+        deblock,
         data,
     })
 }

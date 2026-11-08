@@ -249,16 +249,18 @@ fn decode_picture<'a>(
             }
         }
     }
-    deblock::deblock(
-        &mut f.recon,
-        &f.grid,
-        &deblock::Strength {
-            qp: f.qp,
-            chroma_qp_offset: pps.chroma_offset,
-            beta_offset_div2: pps.beta,
-            tc_offset_div2: pps.tc,
-        },
-    );
+    if let Some((beta_offset_div2, tc_offset_div2)) = slice.deblock {
+        deblock::deblock(
+            &mut f.recon,
+            &f.grid,
+            &deblock::Strength {
+                qp: f.qp,
+                chroma_qp_offset: pps.chroma_offset,
+                beta_offset_div2,
+                tc_offset_div2,
+            },
+        );
+    }
     sao::apply(&mut f.recon, &offsets);
     Ok((f.recon, f.grid))
 }
@@ -281,29 +283,48 @@ fn read_sao(
             if !on || !r.bin(&mut ctx.sao_type_idx)? {
                 continue;
             }
-            if !r.bypass()? {
-                return Err(DecodeError::Unsupported("SAO band offset"));
-            }
-            let mut edge = sao::EdgeOffset {
-                class: 0,
+            let band = !r.bypass()?; // sao_type_idx 1 (band) or 2 (edge)
+            let mut params = sao::ComponentSao {
+                kind: if band {
+                    sao::SaoKind::Band([0; 2])
+                } else {
+                    sao::SaoKind::Edge(0)
+                },
                 offsets: [[0; 4]; 2],
             };
             for plane in 0..if luma { 1 } else { 2 } {
-                for cat in 0..4 {
-                    let mut magnitude = 0;
-                    while magnitude < 7 && r.bypass()? {
-                        magnitude += 1;
+                let mut magnitudes = [0i8; 4];
+                for magnitude in &mut magnitudes {
+                    while i32::from(*magnitude) < sao::MAX_OFFSET && r.bypass()? {
+                        *magnitude += 1;
                     }
-                    edge.offsets[plane][cat] = if cat < 2 { magnitude } else { -magnitude };
                 }
-                if plane == 0 {
-                    edge.class = r.bypass_bits(2)? as u8;
+                let offsets = &mut params.offsets[plane];
+                match &mut params.kind {
+                    sao::SaoKind::Band(positions) => {
+                        for (offset, magnitude) in offsets.iter_mut().zip(magnitudes) {
+                            let negative = magnitude != 0 && r.bypass()?;
+                            *offset = if negative { -magnitude } else { magnitude };
+                        }
+                        positions[plane] = r.bypass_bits(5)? as u8;
+                    }
+                    sao::SaoKind::Edge(class) => {
+                        // Categories 1 and 2 add, 3 and 4 subtract (§7.4.9.3.2).
+                        for (cat, (offset, magnitude)) in
+                            offsets.iter_mut().zip(magnitudes).enumerate()
+                        {
+                            *offset = if cat < 2 { magnitude } else { -magnitude };
+                        }
+                        if plane == 0 {
+                            *class = r.bypass_bits(2)? as u8;
+                        }
+                    }
                 }
             }
             if luma {
-                value.luma = Some(edge);
+                value.luma = Some(params);
             } else {
-                value.chroma = Some(edge);
+                value.chroma = Some(params);
             }
         }
         (value, sao::Signal::Explicit)
@@ -341,12 +362,13 @@ impl Frame<'_> {
         }
         self.cu(r, ctx, b)
     }
+    /// The luma mode and `IntraPredModeC` of an intra CU (§8.4.2, §8.4.3).
     fn intra_mode(
         &self,
         r: &mut Reader<'_>,
         ctx: &mut Contexts,
         b: &Block,
-    ) -> Result<u8, DecodeError> {
+    ) -> Result<[u8; 2], DecodeError> {
         if b.log2_size == 3 && !r.bin(&mut ctx.part_mode)? {
             return Err(DecodeError::Unsupported("intra NxN partition"));
         }
@@ -385,10 +407,12 @@ impl Frame<'_> {
         if mode > 34 {
             return Err(DecodeError::Malformed("intra prediction mode"));
         }
-        if r.bin(&mut ctx.intra_chroma_pred_mode)? {
-            return Err(DecodeError::Unsupported("non-derived chroma mode"));
-        }
-        Ok(mode)
+        let chroma = if r.bin(&mut ctx.intra_chroma_pred_mode)? {
+            r.bypass_bits(2)? as u8
+        } else {
+            predict::CHROMA_DM
+        };
+        Ok([mode, predict::chroma_mode(chroma, mode)])
     }
     fn cu(&mut self, r: &mut Reader<'_>, ctx: &mut Contexts, b: Block) -> Result<(), DecodeError> {
         let neighbour_skip =
@@ -409,10 +433,12 @@ impl Frame<'_> {
         };
         self.next_cu += 1;
         let mut residual = true;
+        // Luma and chroma intra modes.
+        let mut modes = [0; 2];
         if intra {
-            let mode = self.intra_mode(r, ctx, &b)?;
+            modes = self.intra_mode(r, ctx, &b)?;
             cell.intra = true;
-            cell.intra_mode = mode;
+            cell.intra_mode = modes[0];
         } else {
             let merge = skip || {
                 if !r.bin(&mut ctx.part_mode)? {
@@ -470,19 +496,13 @@ impl Frame<'_> {
         }
         let mut tus = Vec::new();
         if residual {
-            let depth = if intra { 0 } else { self.seq.inter_depth };
+            let depth = if intra {
+                self.seq.intra_depth
+            } else {
+                self.seq.inter_depth
+            };
             let min = b.log2_size.saturating_sub(depth).clamp(2, self.seq.max_tu);
-            self.tu(
-                r,
-                ctx,
-                b,
-                intra,
-                cell.intra_mode,
-                0,
-                min,
-                (true, true),
-                &mut tus,
-            )?;
+            self.tu(r, ctx, b, intra, modes, 0, min, (true, true), &mut tus)?;
         }
         self.grid.fill(b.x, b.y, b.size(), cell);
         for (tu, coded) in tus {
@@ -519,7 +539,7 @@ impl Frame<'_> {
         ctx: &mut Contexts,
         b: Block,
         intra: bool,
-        mode: u8,
+        modes: [u8; 2],
         depth: usize,
         min: u8,
         parent: (bool, bool),
@@ -547,7 +567,7 @@ impl Frame<'_> {
                 return Err(DecodeError::Unsupported("4x4 luma TU"));
             }
             for child in b.quadrants() {
-                self.tu(r, ctx, child, intra, mode, depth + 1, min, (cb, cr), tus)?;
+                self.tu(r, ctx, child, intra, modes, depth + 1, min, (cb, cr), tus)?;
             }
             return Ok(());
         }
@@ -560,7 +580,7 @@ impl Frame<'_> {
             let shift = usize::from(plane != PlaneIndex::Y);
             let log2 = b.log2_size - shift as u8;
             let scan = if intra {
-                ScanKind::for_intra(mode, log2, shift == 0)
+                ScanKind::for_intra(modes[shift], log2, shift == 0)
             } else {
                 ScanKind::Diagonal
             };
@@ -575,7 +595,7 @@ impl Frame<'_> {
             } else {
                 None
             };
-            self.reconstruct(&b, plane, intra, mode, levels.as_deref())?;
+            self.reconstruct(&b, plane, intra, modes[shift], levels.as_deref())?;
         }
         if tus.len() >= 16 {
             return Err(DecodeError::Malformed("too many transform units"));

@@ -292,8 +292,15 @@ decoders.
   `I_16x16`/`I_NxN` with every allowed luma and chroma mode; random inter
   partitions and partition vectors, 4x4/8x8 transform, dropped residual and
   skippable macroblocks coded as `P_L0_16x16`. (Sub-8x8 sub-macroblock types
-  and `Intra_8x8` are outside the H.264 subset.) At 0 (the default) nothing
-  changes, byte for byte.
+  and `Intra_8x8` are outside the H.264 subset.) HEVC
+  (`nc-hevc/src/backend/stress.rs`): per slice the deblocking override (off
+  or random beta/tc offsets) and SAO luma/chroma flags; per CTB SAO merge or
+  random off/edge/band parameters; any intra luma and chroma mode; random
+  intra and inter transform trees; merge (any matching `merge_idx`) vs AMVP
+  (either `mvp_idx`); residual dropped per plane and TU (cu_skip /
+  `rqt_root_cbf` 0). The stress parameter sets widen the transform depths and
+  enable deblocking overrides. (No `cu_qp_delta`, `cabac_init_flag`, AMP or
+  NxN in the HEVC subset.) At 0 (the default) nothing changes, byte for byte.
 - Every seed also takes one combination of the real-use features
   (`eval/nceval/stress_matrix.py`): structure (flat, 2 layers, 3 layers
   adaptive, 3 layers fixed, LTR with a reported loss, intra refresh at

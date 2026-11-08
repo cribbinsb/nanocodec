@@ -18,15 +18,15 @@ use crate::contexts::{Contexts, SliceKind};
 use crate::grid::Grid;
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SIGN_DATA_HIDING};
 use crate::mvpred::MAX_MERGE_CANDIDATES;
-use crate::predict::ModeCode;
+use crate::predict::{CHROMA_DM, ModeCode};
 use crate::residual::write_residual;
 use crate::sao::{self, PictureSao};
 use crate::scan::{ScanKind, Scans};
 
 /// Bits of `rem_intra_luma_pred_mode` (fixed length, bypass).
 const REM_INTRA_MODE_BITS: u32 = 5;
-/// `intra_chroma_pred_mode` 4 (DM: chroma follows luma) is the single bin 0.
-const CHROMA_PRED_MODE_DM_BIN: bool = false;
+/// Bits of `intra_chroma_pred_mode` 0..=3 after its first bin (bypass).
+const CHROMA_PRED_MODE_BITS: u32 = 2;
 /// Exp-Golomb order of `abs_mvd_minus2` (§9.3.3.x, EG1).
 pub const MVD_EG_ORDER: u32 = 1;
 
@@ -80,10 +80,13 @@ impl TransformUnit {
 /// How a CU is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CuKind {
-    /// Intra, with the luma mode coded as `code`; chroma follows luma.
+    /// Intra, with the luma mode coded as `code`.
     Intra {
         /// The luma mode against the candidate list.
         code: ModeCode,
+        /// `intra_chroma_pred_mode` (`predict::CHROMA_DM`: chroma follows
+        /// luma).
+        chroma: u8,
     },
     /// `cu_skip_flag`: merge candidate `merge_idx`, no residual.
     Skip {
@@ -290,6 +293,8 @@ pub struct TransformSyntax<'a> {
     pub max_log2: u8,
     /// SPS `max_transform_hierarchy_depth_inter`.
     pub inter_depth: u8,
+    /// SPS `max_transform_hierarchy_depth_intra`.
+    pub intra_depth: u8,
 }
 
 struct Tables<'a> {
@@ -313,7 +318,7 @@ fn write_cu(
     }
     match cu.kind {
         CuKind::Skip { merge_idx } => write_merge_idx(w, ctx, merge_idx),
-        CuKind::Intra { code } => {
+        CuKind::Intra { code, chroma } => {
             if slice == SliceKind::Predicted {
                 w.encode_bin(&mut ctx.pred_mode_flag, true); // MODE_INTRA
             }
@@ -335,7 +340,11 @@ fn write_cu(
                     w.encode_bypass(u32::from(rem), REM_INTRA_MODE_BITS);
                 }
             }
-            w.encode_bin(&mut ctx.intra_chroma_pred_mode, CHROMA_PRED_MODE_DM_BIN);
+            // intra_chroma_pred_mode: "0" for DM, else "1" and two bypass bits.
+            w.encode_bin(&mut ctx.intra_chroma_pred_mode, chroma != CHROMA_DM);
+            if chroma != CHROMA_DM {
+                w.encode_bypass(u32::from(chroma), CHROMA_PRED_MODE_BITS);
+            }
             write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), true);
         }
         CuKind::Merge { merge_idx } => {
@@ -361,7 +370,7 @@ fn write_cu(
     }
 }
 
-/// `transform_tree()` with maximum-size implied splits and optional inter splits.
+/// `transform_tree()` with maximum-size implied splits and optional splits.
 fn write_transform_tree(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
@@ -372,7 +381,7 @@ fn write_transform_tree(
 ) {
     debug_assert!(!tus.is_empty());
     let optional_depth = if intra {
-        0
+        tables.transform.intra_depth
     } else {
         tables.transform.inter_depth
     };

@@ -30,6 +30,24 @@ pub const HORIZONTAL: u8 = 10;
 pub const VERTICAL: u8 = 26;
 /// Number of luma intra prediction modes.
 pub const MODES: u8 = 35;
+/// `INTRA_ANGULAR34`, the chroma mode replacing an explicit chroma mode
+/// equal to the luma mode.
+const ANGULAR34: u8 = 34;
+/// `intra_chroma_pred_mode` 4: chroma uses the luma mode (DM).
+pub const CHROMA_DM: u8 = 4;
+/// The chroma modes of `intra_chroma_pred_mode` 0..=3.
+const EXPLICIT_CHROMA_MODES: [u8; 4] = [PLANAR, VERTICAL, HORIZONTAL, DC];
+
+/// `IntraPredModeC` for `intra_chroma_pred_mode` (0..=4) and the luma mode
+/// (§8.4.3, Table 8-2; 4:2:0 needs no further mapping).
+#[must_use]
+pub fn chroma_mode(intra_chroma_pred_mode: u8, luma: u8) -> u8 {
+    match EXPLICIT_CHROMA_MODES.get(usize::from(intra_chroma_pred_mode)) {
+        Some(&mode) if mode == luma => ANGULAR34,
+        Some(&mode) => mode,
+        None => luma,
+    }
+}
 
 /// `intraPredAngle` of modes 2..=34 (Table 8-4).
 const ANGLE: [i32; 33] = [
@@ -361,6 +379,19 @@ impl ModeCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chroma_modes_follow_table_8_2() {
+        // intra_chroma_pred_mode 0..=3: planar, vertical, horizontal, DC;
+        // 34 where that equals the luma mode; 4 takes the luma mode.
+        assert_eq!(chroma_mode(0, 7), PLANAR);
+        assert_eq!(chroma_mode(1, 7), VERTICAL);
+        assert_eq!(chroma_mode(2, 7), HORIZONTAL);
+        assert_eq!(chroma_mode(3, 7), DC);
+        assert_eq!(chroma_mode(1, VERTICAL), ANGULAR34);
+        assert_eq!(chroma_mode(3, DC), ANGULAR34);
+        assert_eq!(chroma_mode(CHROMA_DM, 7), 7);
+    }
     use nc_common::Plane;
 
     fn ramp_plane() -> Plane {
