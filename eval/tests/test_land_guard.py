@@ -111,3 +111,21 @@ def test_appending_next_to_an_upstream_append_is_not_a_revert(tmp_path, ours_fir
     assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "agent"
     result = guard(repo)
     assert result.returncode == 0, result.stderr
+
+
+def test_editing_lines_an_upstream_commit_added_is_not_a_revert(tmp_path):
+    """Our own follow-up edit to lines just landed upstream (f1f249e editing 2de4680)."""
+    repo = scenario(tmp_path)
+    git(repo, "rebase", "-q", "integration")
+    commit(repo, {"a.txt": "one\nTWO (other agent, improved)\nthree\n"}, "agent: refine a")
+    git(repo, "checkout", "-q", "integration")
+    commit(repo, {"c.txt": "x\n"}, "unrelated")
+    commit(repo, {"a.txt": "one\nTWO (other agent)\nthree\nfour\n"}, "other agent: append to a")
+    git(repo, "checkout", "-q", "agent")
+    subprocess.run(["git", "-C", str(repo), "rebase", "-q", "integration"], capture_output=True)
+    (repo / "a.txt").write_text("one\nTWO (other agent, improved)\nthree\nfour\n")
+    git(repo, "add", "a.txt")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "core.editor=true", "rebase", "--continue"], capture_output=True)
+    result = guard(repo)
+    assert result.returncode == 0, result.stderr

@@ -37,6 +37,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 
 WINDOW_DAYS = 21
 
@@ -69,21 +70,33 @@ def applies(patch: str, tree: str) -> bool:
                               env=env, capture_output=True, text=True).returncode == 0
 
 
-def hunks(patch: str) -> list[tuple[str, str]]:
-    """(old, new) text of each hunk of a unified diff (context plus -/+ lines)."""
-    result, old, new, inside = [], [], [], False
+@dataclass(frozen=True)
+class Hunk:
+    old: str  # context and removed lines
+    new: str  # context and added lines
+    at_start: bool  # no leading context: anchored at the start of the file
+    at_end: bool  # no trailing context: anchored at the end of the file
+
+
+def hunks(patch: str) -> list[Hunk]:
+    """The hunks of a unified diff, as before/after text with their anchoring."""
+    result, body = [], None
+
+    def close():
+        if body:
+            changed = [i for i, line in enumerate(body) if line[0] in "+-"]
+            result.append(Hunk(
+                old="\n".join(line[1:] for line in body if line[0] in " -"),
+                new="\n".join(line[1:] for line in body if line[0] in " +"),
+                at_start=bool(changed) and changed[0] == 0,
+                at_end=bool(changed) and changed[-1] == len(body) - 1))
     for line in patch.splitlines():
         if line.startswith("@@"):
-            if inside:
-                result.append(("\n".join(old), "\n".join(new)))
-            old, new, inside = [], [], True
-        elif inside and line[:1] in (" ", "-", "+"):
-            if line[0] in " -":
-                old.append(line[1:])
-            if line[0] in " +":
-                new.append(line[1:])
-    if inside:
-        result.append(("\n".join(old), "\n".join(new)))
+            close()
+            body = []
+        elif body is not None and line[:1] in (" ", "-", "+"):
+            body.append(line)
+    close()
     return result
 
 
@@ -91,16 +104,30 @@ def file_text(tree: str, path: str) -> str:
     return git("show", f"{tree}:{path}", check=False)
 
 
-def contains(text: str, block: str) -> bool:
-    """Whether `block` appears in `text` as whole lines."""
-    return f"\n{block}\n" in f"\n{text}\n" if block else True
+def contains(text: str, block: str, at_start: bool = False, at_end: bool = False) -> bool:
+    """Whether `block` appears in `text` as whole lines (optionally at its start/end)."""
+    if not block:
+        return not text.strip() if (at_start and at_end) else True
+    lines, wanted = text.rstrip("\n").split("\n"), block.split("\n")
+    if at_end:
+        return lines[-len(wanted):] == wanted and (not at_start or len(lines) == len(wanted))
+    if at_start:
+        return lines[:len(wanted)] == wanted
+    return f"\n{block}\n" in f"\n{text}\n"
 
 
-def hunk_undone(old: str, new: str, candidate: str, base: str) -> bool:
-    """The candidate has a hunk's before-text and lacks its after-text; base has the after."""
-    if not new.strip():  # a pure deletion: undone if the deleted text is back
-        return bool(old.strip()) and contains(candidate, old) and not contains(base, old)
-    return contains(base, new) and not contains(candidate, new) and contains(candidate, old)
+def hunk_undone(hunk: Hunk, candidate: str, base: str) -> bool:
+    """The candidate has the hunk's before-text where its after-text belongs; base has the after.
+
+    The before-text is matched with the hunk's anchoring: an addition at the end
+    of the file is undone only if the candidate again ends with its leading
+    context, so editing or appending after upstream-added lines is not a revert.
+    """
+    if not hunk.new.strip():  # a pure deletion: undone if the deleted text is back
+        return (bool(hunk.old.strip()) and contains(candidate, hunk.old)
+                and not contains(base, hunk.old))
+    return (contains(base, hunk.new) and not contains(candidate, hunk.new)
+            and contains(candidate, hunk.old, hunk.at_start, hunk.at_end))
 
 
 def ends_with_context(hunk: list[str]) -> bool:
@@ -154,7 +181,7 @@ def undoes(commit: str, path: str, base: str) -> bool:
         binary = git("diff", "--binary", f"{commit}^", commit, "--", path, check=False)
         return applies(binary, "HEAD") and not applies(binary, base)
     candidate, at_base = file_text("HEAD", path), file_text(base, path)
-    if any(hunk_undone(old, new, candidate, at_base) for old, new in hunks(patch)):
+    if any(hunk_undone(hunk, candidate, at_base) for hunk in hunks(patch)):
         return True
     anchored = anchored_hunks(patch)
     return bool(anchored) and applies(anchored, "HEAD") and not applies(anchored, base)
