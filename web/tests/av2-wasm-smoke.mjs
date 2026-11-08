@@ -33,8 +33,22 @@ function pixels(width, height, frame) {
   return rgba;
 }
 
-for (const [width, height] of [[320, 180], [65, 64], [64, 65]]) {
-  assert.throws(() => new BrowserEncoder('av2', width, height, 0, 30, 900, false), /multiples of 8/);
+// Any even size is coded (padded to 8, cropped by the conformance window);
+// odd sizes are rejected.
+for (const [width, height] of [[320, 180], [66, 64], [64, 66]]) {
+  const evenEncoder = new BrowserEncoder('av2', width, height, 0, 30, 900, false);
+  const evenDecoder = new BrowserDecoder('av2');
+  try {
+    const rgba = pixels(width, height, 0);
+    const output = evenDecoder.decode(evenEncoder.encode(rgba));
+    assert.equal(output.length, rgba.length, `${width}x${height} decodes at the visible size`);
+    assert.equal(evenDecoder.width, width);
+    assert.equal(evenDecoder.height, height);
+    assert.equal(evenEncoder.quality(evenDecoder), 100, `${width}x${height} lossless round trip`);
+  } finally { evenEncoder.free(); evenDecoder.free(); }
+}
+for (const [width, height] of [[65, 64], [64, 65]]) {
+  assert.throws(() => new BrowserEncoder('av2', width, height, 0, 30, 900, false), /multiples of 2/);
 }
 assert.throws(() => new BrowserEncoder('av2', 64, 64, 256, 30, 900, false), /quantizer|quantiser/i);
 
