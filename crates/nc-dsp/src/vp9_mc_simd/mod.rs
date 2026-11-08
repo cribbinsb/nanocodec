@@ -10,6 +10,8 @@
 use crate::Isa;
 use crate::vp9_mc::Vp9Filter;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -22,6 +24,8 @@ pub(crate) type ConvolveFn =
 
 pub(crate) fn kernel(isa: Isa) -> ConvolveFn {
     match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => avx2::convolve,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::convolve,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -31,6 +35,7 @@ pub(crate) fn kernel(isa: Isa) -> ConvolveFn {
 }
 
 #[cfg(any(
+    target_arch = "x86_64",
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]

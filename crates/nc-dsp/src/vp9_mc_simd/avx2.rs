@@ -1,0 +1,245 @@
+//! AVX2 VP9 interpolation: paired unsigned-pixel × signed-tap byte multiply-adds
+//! (`vpmaddubsw`), as in libvpx's AVX2 convolution (BSD-3-Clause;
+//! `THIRD_PARTY.md`), with a table-independent exact accumulation instead of
+//! libvpx's order-dependent saturating one.
+//!
+//! Each tap pair's product sum fits i16 (`pairs_fit_i16`). The four pair sums
+//! are added with wrapping i16 arithmetic, i.e. modulo 2^16. Every filter sum
+//! lies in a window narrower than 2^16, so adding [`OFFSET`] maps it into
+//! [0, 65535] (`offset_window_holds_every_sum`) where the u16 value is exact.
+//! A logical shift then undoes the offset with a saturating subtract, which
+//! also clips negative results to zero; the final narrow clips to 255.
+
+use super::driver::{ROUND, RowKernel, SHIFT, layout};
+use crate::Vp9Filter;
+use core::arch::x86_64::{
+    __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
+    _mm_or_si128, _mm_packus_epi16, _mm_slli_si128, _mm_storel_epi64, _mm_storeu_si128,
+    _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16, _mm256_broadcastsi128_si256,
+    _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_set1_epi16,
+    _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_subs_epu16,
+};
+
+/// Output units added to every sum before the shift and removed after it.
+const OFFSET_UNITS: i16 = 128;
+/// [`OFFSET_UNITS`] at filter precision: 128 << 7 = 16384.
+const OFFSET: i16 = OFFSET_UNITS << SHIFT;
+
+struct Avx2;
+
+#[inline(always)]
+unsafe fn load<const N: usize>(p: *const u8) -> __m128i {
+    // SAFETY: the caller supplies exactly N readable bytes, N in 4/8/16.
+    unsafe {
+        match N {
+            4 => _mm_cvtsi32_si128(p.cast::<i32>().read_unaligned()),
+            8 => _mm_loadl_epi64(p.cast()),
+            _ => _mm_loadu_si128(p.cast()),
+        }
+    }
+}
+
+/// Interleaves N pixels of two taps: output i's pair in bytes 2i and 2i+1,
+/// outputs 0..8 in the low lane and 8..16 in the high lane.
+#[inline(always)]
+unsafe fn pair<const N: usize>(a: *const u8, b: *const u8) -> __m256i {
+    // SAFETY: both input spans contain N bytes; the ISA entry enables AVX2.
+    unsafe {
+        let (a, b) = (load::<N>(a), load::<N>(b));
+        _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(a, b)),
+            _mm_unpackhi_epi8(a, b),
+        )
+    }
+}
+
+/// Byte shuffle gathering the pixels of taps 2*`pair` and 2*`pair`+1 for each
+/// output. For N=16 the high lane holds source bytes 7..23, hence the +1.
+const fn masks<const N: usize>(pair: usize) -> [u8; 32] {
+    let mut out = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        let high_lane = if N == 16 && i >= 16 { 1 } else { 0 };
+        out[i] = (i % 16 / 2 + i % 2 + 2 * pair + high_lane) as u8;
+        i += 1;
+    }
+    out
+}
+
+/// Taps `k` and `k + 1` as signed bytes, repeated in every 16-bit lane.
+#[inline(always)]
+unsafe fn weights(taps: &[i16; 8], k: usize) -> __m256i {
+    // Nonidentity phases have every tap in -127..=127 (`tables_match_their_layouts`).
+    let byte = |tap: i16| tap as i8 as u8;
+    // SAFETY: called only from the AVX2 entry.
+    unsafe { _mm256_set1_epi16(i16::from_le_bytes([byte(taps[k]), byte(taps[k + 1])])) }
+}
+
+#[inline(always)]
+unsafe fn horizontal<const N: usize, const PAIR: usize>(
+    pixels: __m256i,
+    weight: __m256i,
+) -> __m256i {
+    // SAFETY: AVX2 is enabled; this full mask is a compile-time constant.
+    unsafe {
+        _mm256_maddubs_epi16(
+            _mm256_shuffle_epi8(pixels, _mm256_loadu_si256(masks::<N>(PAIR).as_ptr().cast())),
+            weight,
+        )
+    }
+}
+
+/// Source bytes 0..N+7 of one row, arranged for [`masks`]: N=16 puts bytes
+/// 0..16 and 7..23 in the two lanes; shorter rows OR two overlapping eight-byte
+/// loads (equal bytes overlap). The last load ends exactly at the final tap.
+#[inline(always)]
+unsafe fn row<const N: usize>(src: *const u8) -> __m256i {
+    // SAFETY: the caller validated N + 7 readable bytes at `src`.
+    unsafe {
+        if N == 16 {
+            _mm256_inserti128_si256::<1>(
+                _mm256_castsi128_si256(_mm_loadu_si128(src.cast())),
+                _mm_loadu_si128(src.add(7).cast()),
+            )
+        } else {
+            let low = _mm_loadl_epi64(src.cast());
+            let high = _mm_loadl_epi64(src.add(N - 1).cast());
+            let tail = if N == 4 {
+                _mm_slli_si128::<3>(high)
+            } else {
+                _mm_slli_si128::<7>(high)
+            };
+            _mm256_broadcastsi128_si256(_mm_or_si128(low, tail))
+        }
+    }
+}
+
+impl RowKernel for Avx2 {
+    /// Tap pairs (0,1), (2,3), (4,5), (6,7) and the bilinear centre (3,4).
+    type Filters = [__m256i; 5];
+    const LANES: usize = 16;
+    #[inline(always)]
+    unsafe fn prepare(taps: &[i16; 8]) -> Self::Filters {
+        // SAFETY: called only with AVX2 enabled and a nonidentity phase.
+        unsafe {
+            [
+                weights(taps, 0),
+                weights(taps, 2),
+                weights(taps, 4),
+                weights(taps, 6),
+                weights(taps, 3),
+            ]
+        }
+    }
+    #[inline(always)]
+    unsafe fn run<const N: usize, const H: bool, const LAYOUT: u8>(
+        src: *const u8,
+        dst: *mut u8,
+        step: usize,
+        f: &Self::Filters,
+    ) {
+        // SAFETY: caller validated all N-byte tap spans and N writable output
+        // bytes. Horizontal loads end at the last tap, with no overread.
+        unsafe {
+            let sum = if LAYOUT == layout::BILINEAR {
+                _mm256_maddubs_epi16(pair::<N>(src.add(3 * step), src.add(4 * step)), f[4])
+            } else {
+                let pairs: [__m256i; 4] = if H {
+                    let pixels = row::<N>(src);
+                    [
+                        horizontal::<N, 0>(pixels, f[0]),
+                        horizontal::<N, 1>(pixels, f[1]),
+                        horizontal::<N, 2>(pixels, f[2]),
+                        horizontal::<N, 3>(pixels, f[3]),
+                    ]
+                } else {
+                    core::array::from_fn(|j| {
+                        _mm256_maddubs_epi16(
+                            pair::<N>(src.add(2 * j * step), src.add((2 * j + 1) * step)),
+                            f[j],
+                        )
+                    })
+                };
+                // Wrapping adds: exact modulo 2^16 (see the module comment).
+                _mm256_add_epi16(
+                    _mm256_add_epi16(pairs[0], pairs[1]),
+                    _mm256_add_epi16(pairs[2], pairs[3]),
+                )
+            };
+            let biased = _mm256_add_epi16(sum, _mm256_set1_epi16(ROUND + OFFSET));
+            let units = _mm256_subs_epu16(
+                _mm256_srli_epi16::<{ SHIFT as i32 }>(biased),
+                _mm256_set1_epi16(OFFSET_UNITS),
+            );
+            let bytes = _mm_packus_epi16(
+                _mm256_castsi256_si128(units),
+                _mm256_extracti128_si256::<1>(units),
+            );
+            match N {
+                4 => dst.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(bytes)),
+                8 => _mm_storel_epi64(dst.cast(), bytes),
+                _ => _mm_storeu_si128(dst.cast(), bytes),
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn convolve(
+    kind: Vp9Filter,
+    src: &[u8],
+    stride: usize,
+    phase: (usize, usize),
+    size: (usize, usize),
+    dst: &mut [u8],
+) {
+    // SAFETY: dispatch validated the input and this entry enables AVX2.
+    unsafe {
+        super::driver::entry::<Avx2>(kind, src, stride, phase, size, dst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::driver::tests::{KINDS, magnitudes};
+    use super::*;
+
+    /// The tap pairs `vpmaddubsw` sums for a table: bilinear's centre pair, or
+    /// the four aligned pairs of an 8-tap table.
+    fn pairs(kind: Vp9Filter, taps: &[i16; 8]) -> Vec<&[i16]> {
+        if kind == Vp9Filter::Bilinear {
+            vec![&taps[3..5]]
+        } else {
+            taps.chunks(2).collect()
+        }
+    }
+
+    #[test]
+    fn pairs_fit_i16() {
+        for kind in KINDS {
+            for taps in &kind.kernel()[1..] {
+                for pair in pairs(kind, taps) {
+                    let (positive, negative) = magnitudes(pair);
+                    assert!(positive * 255 <= i32::from(i16::MAX), "{kind:?} {taps:?}");
+                    assert!(-negative * 255 >= i32::from(i16::MIN), "{kind:?} {taps:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn offset_window_holds_every_sum() {
+        let bias = i32::from(ROUND) + i32::from(OFFSET);
+        for kind in KINDS {
+            for taps in &kind.kernel()[1..] {
+                let (positive, negative) = magnitudes(taps);
+                assert!(bias - negative * 255 >= 0, "{kind:?} {taps:?}");
+                assert!(
+                    bias + positive * 255 <= i32::from(u16::MAX),
+                    "{kind:?} {taps:?}"
+                );
+            }
+        }
+    }
+}

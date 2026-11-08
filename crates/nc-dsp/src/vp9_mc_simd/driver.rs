@@ -1,4 +1,6 @@
 //! Separable VP9 driver shared by ISA row filters; temporary samples are bytes.
+//! Kernels are generic over the table's tap-sign layout ([`layout`]), so one
+//! row kernel serves the regular, smooth, sharp and bilinear tables.
 #![allow(clippy::inline_always)]
 use super::MAX_SIDE;
 use crate::vp9_mc::{VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter};
@@ -6,12 +8,42 @@ const MAX_ROWS: usize = MAX_SIDE + VP9_TAPS - 1;
 pub(super) const ROUND: i16 = 1 << (crate::vp9_mc::FILTER_BITS - 1);
 pub(super) const SHIFT: u32 = ROUND.ilog2() + 1;
 
+/// Tap-sign layouts of the VP9 tables: bit `k` is set when tap `k` is never
+/// positive in any phase. Kernels that multiply pixels by tap magnitudes need
+/// the signs at compile time; `tables_match_their_layouts` checks every phase.
+pub(super) mod layout {
+    /// Regular and sharp: taps 0, 2, 5 and 7 are negative.
+    pub(crate) const ALTERNATING: u8 = 0b1010_0101;
+    /// Smooth: the outer taps 0, 1, 6 and 7 are negative.
+    pub(crate) const OUTER: u8 = 0b1100_0011;
+    /// Bilinear: no negative taps, and only the centre taps 3 and 4 are nonzero.
+    pub(crate) const BILINEAR: u8 = 0;
+
+    /// Whether tap `k` is negative (or zero) in tables with this layout.
+    /// The AVX2 kernel multiplies by signed taps and needs only BILINEAR.
+    #[cfg(any(test, not(target_arch = "x86_64")))]
+    #[inline(always)]
+    pub(crate) const fn negative(layout: u8, k: usize) -> bool {
+        layout >> k & 1 == 1
+    }
+}
+
+const fn layout_of(kind: Vp9Filter) -> u8 {
+    match kind {
+        Vp9Filter::Regular | Vp9Filter::Sharp => layout::ALTERNATING,
+        Vp9Filter::Smooth => layout::OUTER,
+        Vp9Filter::Bilinear => layout::BILINEAR,
+    }
+}
+
 pub(super) trait RowKernel {
     type Filters;
     const LANES: usize;
+    /// `taps` is a nonidentity phase: every magnitude is at most 127.
     unsafe fn prepare(taps: &[i16; VP9_TAPS]) -> Self::Filters;
     /// N is 4, 8 or 16; the caller supplies N outputs and all eight input taps.
-    unsafe fn run<const N: usize, const HORIZONTAL: bool, const BILINEAR: bool>(
+    /// `LAYOUT` is the [`layout`] of the table `prepare` was given.
+    unsafe fn run<const N: usize, const HORIZONTAL: bool, const LAYOUT: u8>(
         src: *const u8,
         dst: *mut u8,
         step: usize,
@@ -28,52 +60,50 @@ pub(super) unsafe fn entry<K: RowKernel>(
     size: (usize, usize),
     dst: &mut [u8],
 ) {
-    // Non-codec widths retain the scalar oracle; four-wide chroma is
-    // vectorised. The smooth and sharp kernels break the tap-sign layout
-    // the accumulation order relies on: scalar until kernels cover them.
-    if !size.0.is_multiple_of(4)
-        || size.0 == 0
-        || size.1 == 0
-        || matches!(kind, Vp9Filter::Smooth | Vp9Filter::Sharp)
-    {
-        crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst);
-        return;
-    }
     // SAFETY: Dsp validated dimensions, phases, source footprint and destination;
     // the ISA entry point enables K's instruction set.
     unsafe {
-        match (
-            kind,
-            size.0.is_multiple_of(K::LANES),
-            size.0.is_multiple_of(8),
-        ) {
-            (Vp9Filter::Regular, true, _) if K::LANES == 16 => {
-                convolve::<K, 16, false>(kind, src, stride, phase, size, dst);
+        match layout_of(kind) {
+            layout::ALTERNATING => {
+                by_width::<K, { layout::ALTERNATING }>(kind, src, stride, phase, size, dst);
             }
-            (Vp9Filter::Bilinear, true, _) if K::LANES == 16 => {
-                convolve::<K, 16, true>(kind, src, stride, phase, size, dst);
-            }
-            (Vp9Filter::Regular, _, true) => {
-                convolve::<K, 8, false>(kind, src, stride, phase, size, dst);
-            }
-            (Vp9Filter::Bilinear, _, true) => {
-                convolve::<K, 8, true>(kind, src, stride, phase, size, dst);
-            }
-            (Vp9Filter::Regular, _, false) => {
-                convolve::<K, 4, false>(kind, src, stride, phase, size, dst);
-            }
-            (Vp9Filter::Bilinear, _, false) => {
-                convolve::<K, 4, true>(kind, src, stride, phase, size, dst);
-            }
-            (Vp9Filter::Smooth | Vp9Filter::Sharp, _, _) => {
-                crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst);
-            }
+            layout::OUTER => by_width::<K, { layout::OUTER }>(kind, src, stride, phase, size, dst),
+            _ => by_width::<K, { layout::BILINEAR }>(kind, src, stride, phase, size, dst),
+        }
+    }
+}
+
+// One out-of-line body per layout keeps each stack frame and register set to
+// a single table's paths (measured: small blocks lost ~4 ns when all inlined).
+#[inline(never)]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
+unsafe fn by_width<K: RowKernel, const LAYOUT: u8>(
+    kind: Vp9Filter,
+    src: &[u8],
+    stride: usize,
+    phase: (usize, usize),
+    size: (usize, usize),
+    dst: &mut [u8],
+) {
+    // SAFETY: as for `entry`; N divides the width in every SIMD case.
+    unsafe {
+        if size.0 == 0 || size.1 == 0 || !size.0.is_multiple_of(4) {
+            // Non-codec widths retain the scalar oracle; four-wide chroma is vectorised.
+            crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst);
+        } else if K::LANES == 16 && size.0.is_multiple_of(16) {
+            convolve::<K, 16, LAYOUT>(kind, src, stride, phase, size, dst);
+        } else if size.0.is_multiple_of(8) {
+            convolve::<K, 8, LAYOUT>(kind, src, stride, phase, size, dst);
+        } else {
+            convolve::<K, 4, LAYOUT>(kind, src, stride, phase, size, dst);
         }
     }
 }
 
 #[inline(always)]
-unsafe fn convolve<K: RowKernel, const N: usize, const B: bool>(
+unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
     kind: Vp9Filter,
     src: &[u8],
     stride: usize,
@@ -96,7 +126,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const B: bool>(
             for y in 0..h {
                 for chunk in 0..w / N {
                     let x = chunk * N;
-                    K::run::<N, true, B>(
+                    K::run::<N, true, LAYOUT>(
                         src.as_ptr().add((y + VP9_TAPS_BEFORE) * stride + x),
                         dst.as_mut_ptr().add(y * w + x),
                         1,
@@ -109,7 +139,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const B: bool>(
             for y in 0..h {
                 for chunk in 0..w / N {
                     let x = chunk * N;
-                    K::run::<N, false, B>(
+                    K::run::<N, false, LAYOUT>(
                         src.as_ptr().add(y * stride + x + VP9_TAPS_BEFORE),
                         dst.as_mut_ptr().add(y * w + x),
                         stride,
@@ -125,7 +155,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const B: bool>(
             for y in 0..h + VP9_TAPS - 1 {
                 for chunk in 0..w / N {
                     let x = chunk * N;
-                    K::run::<N, true, B>(
+                    K::run::<N, true, LAYOUT>(
                         src.as_ptr().add(y * stride + x),
                         temp.as_mut_ptr().cast::<u8>().add(y * w + x),
                         1,
@@ -136,7 +166,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const B: bool>(
             for y in 0..h {
                 for chunk in 0..w / N {
                     let x = chunk * N;
-                    K::run::<N, false, B>(
+                    K::run::<N, false, LAYOUT>(
                         temp.as_ptr().cast::<u8>().add(y * w + x),
                         dst.as_mut_ptr().add(y * w + x),
                         w,
@@ -149,30 +179,57 @@ unsafe fn convolve<K: RowKernel, const N: usize, const B: bool>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
+    pub(crate) const KINDS: [Vp9Filter; 4] = [
+        Vp9Filter::Regular,
+        Vp9Filter::Smooth,
+        Vp9Filter::Sharp,
+        Vp9Filter::Bilinear,
+    ];
+
+    /// Sums of the positive and of the negated negative taps of one phase.
+    pub(crate) fn magnitudes(taps: &[i16]) -> (i32, i32) {
+        let positive = taps.iter().map(|&t| i32::from(t.max(0))).sum();
+        let negative = taps.iter().map(|&t| -i32::from(t.min(0))).sum();
+        (positive, negative)
+    }
+
     #[test]
-    fn paired_and_outer_accumulators_fit_before_final_saturation() {
-        let fits = |values: &[i16], bias: i32| {
-            let low: i32 = values.iter().map(|&v| i32::from(v.min(0)) * 255).sum();
-            let high: i32 = values.iter().map(|&v| i32::from(v.max(0)) * 255).sum();
-            assert!(low + bias >= i32::from(i16::MIN));
-            assert!(high + bias <= i32::from(i16::MAX));
-        };
-        for kind in [Vp9Filter::Regular, Vp9Filter::Bilinear] {
+    fn tables_match_their_layouts() {
+        for kind in KINDS {
+            let layout = layout_of(kind);
             for taps in &kind.kernel()[1..] {
-                for pair in taps.as_chunks::<2>().0 {
-                    fits(pair, 0);
+                for (k, &tap) in taps.iter().enumerate() {
+                    assert!(
+                        tap.unsigned_abs() <= 127,
+                        "{kind:?} tap exceeds a signed byte"
+                    );
+                    if layout::negative(layout, k) {
+                        assert!(tap <= 0, "{kind:?} tap {k} should be negative");
+                    } else {
+                        assert!(tap >= 0, "{kind:?} tap {k} should be positive");
+                    }
+                    if layout == layout::BILINEAR && k != 3 && k != 4 {
+                        assert_eq!(tap, 0, "bilinear uses only the centre taps");
+                    }
                 }
-                fits(&[taps[0], taps[1], taps[4], taps[5]], i32::from(ROUND));
-                fits(&[taps[2], taps[3], taps[6], taps[7]], 0);
-                fits(
-                    &[taps[0], taps[1], taps[2], taps[5], taps[6], taps[7]],
-                    i32::from(ROUND),
-                );
-                assert!([1, 3, 4, 6].into_iter().all(|i| taps[i] >= 0));
-                assert!([0, 2, 5, 7].into_iter().all(|i| taps[i] <= 0));
+            }
+        }
+    }
+
+    /// Magnitude kernels sum the positive and the negative products separately
+    /// in u16 and take their saturating difference: each sum, plus rounding,
+    /// must fit u16. (A negative difference saturates to 0, exactly the clip.)
+    #[test]
+    fn positive_and_negative_sums_fit_u16() {
+        for kind in KINDS {
+            for taps in &kind.kernel()[1..] {
+                let (positive, negative) = magnitudes(taps);
+                for sum in [positive, negative] {
+                    assert!(sum * 255 + i32::from(ROUND) <= i32::from(u16::MAX));
+                }
             }
         }
     }

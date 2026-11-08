@@ -15,6 +15,24 @@ pub(crate) fn bench(dsp: &Dsp, results: &mut Vec<BenchResult>) {
                 ["vp9_mc_copy", "vp9_mc_h", "vp9_mc_v", "vp9_mc_2d"],
             ),
             (
+                Vp9Filter::Smooth,
+                [
+                    "vp9_smooth_copy",
+                    "vp9_smooth_h",
+                    "vp9_smooth_v",
+                    "vp9_smooth_2d",
+                ],
+            ),
+            (
+                Vp9Filter::Sharp,
+                [
+                    "vp9_sharp_copy",
+                    "vp9_sharp_h",
+                    "vp9_sharp_v",
+                    "vp9_sharp_2d",
+                ],
+            ),
+            (
                 Vp9Filter::Bilinear,
                 [
                     "vp9_bilinear_copy",
