@@ -282,3 +282,17 @@ def test_keyframe_flag_large_key_without_quality():
     flag = keyframe_flag(store, "ours", "ref", 2.0, "s")
     assert flag is not None and flag.severity is Severity.HIGH
     assert keyframe_flag(store, "ref", "ours", 2.0, "s") is None
+
+
+def test_cbr_uses_loan_adjusted_error_when_present(tmp_path):
+    base = tmp_path / "f150" / "clip" / "ours"
+    base.mkdir(parents=True)
+    (base / "cbr600-a.json").write_text(json.dumps(
+        {"family": "ours", "clip": "clip", "kbps": 740, "target_kbps": 600,
+         "loan_adjusted_rate_error": 0.01}))
+    (base / "cbr350-a.json").write_text(json.dumps(
+        {"family": "ours", "clip": "clip", "kbps": 500, "target_kbps": 350,
+         "loan_adjusted_rate_error": 0.30}))
+    flags = check_cbr(tmp_path, 0.15)
+    assert [f.subject for f in flags] == ["CBR ours/clip target 350 kbps"]
+    assert flags[0].evidence["raw_rate_error"] > 0.4

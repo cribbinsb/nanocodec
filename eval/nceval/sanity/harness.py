@@ -108,10 +108,19 @@ class CbrPoint:
     target_kbps: float
     kbps: float
     path: Path
+    # Our encoder only: the rate error without the planned key-frame loan
+    # still outstanding at the end of the clip (nceval.cbr, rate log).
+    loan_adjusted_miss: float | None = None
+
+    @property
+    def raw_miss(self) -> float:
+        return self.kbps / self.target_kbps - 1.0
 
     @property
     def miss(self) -> float:
-        return self.kbps / self.target_kbps - 1.0
+        """The loan-adjusted error where known (a planned key burst being
+        repaid is not an overshoot), else the raw one (anchors)."""
+        return self.raw_miss if self.loan_adjusted_miss is None else self.loan_adjusted_miss
 
 
 def latest_cbr_points(root: Path) -> list[CbrPoint]:
@@ -124,8 +133,10 @@ def latest_cbr_points(root: Path) -> list[CbrPoint]:
             continue
         if "target_kbps" not in data:
             continue
+        loan = data.get("loan_adjusted_rate_error")
         point = CbrPoint(data["family"], data["clip"], float(data["target_kbps"]),
-                         float(data["kbps"]), path)
+                         float(data["kbps"]), path,
+                         None if loan is None else float(loan))
         key = (point.family, point.clip, point.target_kbps, path.parent.parent.parent.name)
         mtime = path.stat().st_mtime
         if key not in newest or mtime > newest[key][0]:
@@ -177,8 +188,11 @@ def check_cbr(root: Path, limit: float) -> list[Flag]:
         flags.append(Flag(
             check="harness", severity=severity,
             subject=f"CBR {point.family}/{point.clip} target {point.target_kbps:g} kbps",
-            finding=f"achieved {point.kbps:.0f} kbps ({100 * point.miss:+.0f}% vs target)",
+            finding=f"achieved {point.kbps:.0f} kbps ({100 * point.miss:+.0f}% vs target"
+                    + (", key-loan adjusted)" if point.loan_adjusted_miss is not None else ")"),
             evidence={"result": str(point.path), "limit": limit,
+                      "raw_rate_error": round(point.raw_miss, 4),
+                      "loan_adjusted_rate_error": point.loan_adjusted_miss,
                       "max_qp_floor": list(floor) if floor else None},
             suspected_cause=cause))
     return flags
