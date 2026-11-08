@@ -348,7 +348,18 @@ impl CodecBackend for Av1Backend {
     /// (gate 0): PSNR-YUV -8.20%, VMAF v1 +6.06% on val-proxy-5 (airport
     /// +24.5% V1); with the default gate: -0.92% / +0.26% on all 11 natural
     /// clips. H.264 and HEVC keep it (see docs/handoff/hevc.md).
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_test_dc", 0.0)];
+    ///
+    /// NEW sub-sample refinement is skipped when the search seed already
+    /// predicts within 0.03 λ per sample (a speed heuristic: it saves the
+    /// bilinear refinement evaluations on blocks whose residual is already
+    /// negligible). Callgrind 31 f: -7.0% bodycam BC1, -4.0% crowd09
+    /// instructions; staged TRAIN screen proxy-6 PSNR-YUV/VMAF-v1 BD
+    /// +0.59%/+0.52%, every class within +1.2% (0.1 saved -9.6% but cost
+    /// crowd/pan over +3%). Evidence `work/av1-heldout/cpu/seed003.txt`.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.intra_test_dc", 0.0),
+        ("decision.codec_subpel_seed_lambdas", 0.03),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
