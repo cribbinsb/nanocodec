@@ -134,6 +134,56 @@ display geometry) for both anchor and candidate. Callgrind cost: +2.3% to +5.9%.
 - Against SVT on bodycam_airport at matched quality we still need +28% rate: key frame about 45%, P frames about 55%.
 - Next here: CDEF strength selection. SVT M12 searches more on low-variance P frames (level 7: secondary pass and UV search), and on key frames (level 5: primaries 0/7/15).
 
+## Inter transform trees (2026-11-08, av1-partitions agent)
+
+`av1.inter_tx_split` (default 0) codes inter frames with `TX_MODE_SELECT`
+(AV1 §5.11.15–17): `txsize.rs` (contexts, trees, leaves; shared by encoder
+and our decoder), `TXFM_PARTITION_CDF`/`TX_SIZE_CDF` in the generated
+tables, per-leaf coefficient contexts, `ModeInfo::tx_log2` (used by the loop
+filter's transform edges), intra `tx_depth` 0. The single decision point is
+`Av1Backend::choose_tx_split` (one-level split by an RD estimate: CDF
+coefficient bits + quantised distortion + the split flag; the decision's
+levels are reused by `code_plane`/`code_luma_tree`). Our decoder also
+handles depth 2 and 8x8→4x4 (the stress hooks drive it). Bit-exact with
+aomdec/dav1d/ffmpeg; three conformance cases.
+
+Why: on meva our HEVC codes 85% of inter residual in 16x16 TUs, AV1 82% of
+P luma in 32x32. Ungated the split gives proxy-6 PSNR-YUV/V1 −3.19/−2.66%
+(all clips better) but costs +15–25% instructions. Gates (staged, 60f; CPU
+crowd q200 vs split off; J = mean BD + 0.6 · CPU):
+
+| gate | screen | PSNR / V1 | CPU | J |
+|---|---|---|---|---|
+| energy 0.1 | proxy-6 | −2.48 / −2.06 | +6.2% | +1.4 |
+| **energy 0.25** | proxy-6 | −1.86 / −1.84 | +3.6% | +0.3 |
+| energy 1 | TRAIN15 | −0.13 / −0.17 | +1.8% | +0.9 |
+| energy 2 | TRAIN15 | +0.03 / −0.05 | +1.3% | — |
+| concentration 2 | proxy-6 | −1.85 / −1.65 | +6.7% | +2.3 |
+| concentration 3 | TRAIN15 | −0.39 / −0.39 | +2.3% | +1.0 |
+| energy 0.25 + conc. 1.5 | proxy-6 | −1.67 / −1.51 | +3.5% | +0.5 |
+
+Params `av1.inter_tx_split_energy` (prediction SSE per sample, × λ) and
+`av1.inter_tx_split_concentration` (largest quarter SSE over the quarter
+mean) are registered for the joint search; **energy 0.25 is the
+quality-first candidate**. The gain lives in low-energy inter blocks, which
+is why stronger gates lose it. SVT's linear EOB rate in place of CDF costing
+saved only 1.5 CPU points (dropped). Not adopted as a default.
+
+## Session summary (2026-11-08, av1-partitions agent)
+
+Landed defaults: key-frame transform planner (`planner.intra_plan=2`),
+step-domain key chroma (`av1.keyframe_chroma_scaled`), key intra mode search
+(`av1.keyframe_intra_modes=2`), exact key-frame CPU savings (2522da6,
+144d21d), Fast `cdef_local_search_period` 4→1 (e3faec0), and the MV-ref
+scan fix (5afca23: `useStep16` only for 64-wide blocks, AV1 §7.10.2.2; it
+desynced aomdec/dav1d wherever 8x8 inter blocks sat next to 16/32 ones).
+Registered, default off: deblocking (`av1.loop_filter`, level scale,
+sharpness), inter transform trees and their gates. Rejected: P-frame intra
+modes + CfL, same-vector merge, default-CDF partition pricing, key-planner
+luma-only / linear rate, mode prefilter, inter rounding 56/40/32, residual
+RD on all vectors. Parked: AVX2 deblocking kernel, CDEF cost (now with the
+av1-ratecost agent), P-frame prediction quality (motion agent).
+
 ## Deblocking loop filter (2026-11-08, av1-partitions agent)
 
 `av1.loop_filter` (default 0) enables the AV1 loop filter (AV1 §7.14):

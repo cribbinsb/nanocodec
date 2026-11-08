@@ -25,6 +25,13 @@ checkpoints were preserved. Start with [next-agent handover](handoff/next-agent.
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 
+**2026-11-08 (AV1 transform trees, deblocking):** both landed default off
+and registered for the joint search. Inter transform trees
+(`av1.inter_tx_split`): −3% BD ungated but +15–25% CPU; the best gate
+(energy 0.25) is J ≈ +0.3, the quality-first candidate. Deblocking
+(`av1.loop_filter`) wins PSNR but loses VMAF on texture clips at every
+strength. See the AV1 handoff.
+
 **2026-11-08 (AV1 key frames):** key frames are now partition-planned by a
 transform-based leaf cost (`planner.intra_plan=2`, AV1 only; was a fixed 16x16
 DC grid) and keep the inter chroma/luma step ratio (`av1.keyframe_chroma_scaled`;
