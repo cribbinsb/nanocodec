@@ -36,6 +36,10 @@ pub(crate) struct VarianceAq {
     cols: usize,
     /// log2 variance of every cell of the current frame.
     log_variance: Vec<f64>,
+    /// Expected share of the frame's bits of every cell (rate control's
+    /// block-offset weight): its residual activity, temporal where the
+    /// pre-analysis has a previous frame, spatial otherwise.
+    bit_weight: Vec<f64>,
     mean: f64,
 }
 
@@ -46,6 +50,7 @@ impl VarianceAq {
             strength: f64::from(params.aq_strength),
             cols: 0,
             log_variance: Vec::new(),
+            bit_weight: Vec::new(),
             mean: 0.,
         })
     }
@@ -59,16 +64,45 @@ impl VarianceAq {
                 .max(MIN_VARIANCE)
                 .log2()
         }));
+        self.bit_weight.clear();
+        self.bit_weight.extend(
+            pre.blocks
+                .cells()
+                .iter()
+                .map(|b| 1. + f64::from(b.sad_prev.unwrap_or(b.sum_sq_dev)).sqrt()),
+        );
         let count = self.log_variance.len().max(1) as f64;
         self.mean = self.log_variance.iter().sum::<f64>() / count;
     }
 
-    /// Offset of every cell in QP units (each cell a 64-sample block): the
-    /// frame's planned block offsets, for rate control's budgeting.
-    pub fn cell_offsets_qp(&self) -> impl Iterator<Item = f64> + '_ {
-        self.log_variance
+    /// `(expected bits weight, offset in QP units)` of every cell: the
+    /// frame's planned block offsets, for rate control's budgeting. Bits
+    /// concentrate in active cells, so an area weight would let the many
+    /// cheap flat cells that AQ refines dominate the estimate.
+    pub fn cells(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.bit_weight
             .iter()
-            .map(|lv| (self.strength * (lv - self.mean)).clamp(-MAX_OFFSET_QP, MAX_OFFSET_QP))
+            .zip(&self.log_variance)
+            .map(|(&w, lv)| {
+                (
+                    w,
+                    (self.strength * (lv - self.mean)).clamp(-MAX_OFFSET_QP, MAX_OFFSET_QP),
+                )
+            })
+    }
+
+    /// Expected bits weight of `block`: the sum over the cells it covers.
+    pub fn block_weight(&self, block: &Block) -> f64 {
+        if self.cols == 0 {
+            return 0.;
+        }
+        let rows = self.bit_weight.len() / self.cols;
+        let size = (block.size() >> CELL_LOG2).max(1);
+        let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
+        (row0..(row0 + size).min(rows))
+            .flat_map(|row| (col0..(col0 + size).min(self.cols)).map(move |col| (row, col)))
+            .map(|(row, col)| self.bit_weight[row * self.cols + col])
+            .sum()
     }
 
     /// Offset of `block` in QP units: from the mean log variance of the

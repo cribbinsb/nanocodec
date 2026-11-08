@@ -656,14 +656,15 @@ impl RateController {
     }
 
     /// The single offset, in QP units, whose step gives a frame the same
-    /// bits as its blocks' `(area, offset)` mix: bits scale as
-    /// step^-exponent, so the mean of `ratio^-exponent` is what matters.
+    /// bits as its blocks' `(weight, offset)` mix, `weight` being each
+    /// block's expected share of the bits: bits scale as step^-exponent,
+    /// so the weighted mean of `ratio^-exponent` is what matters.
     pub fn effective_block_offset(&self, blocks: impl Iterator<Item = (f64, f64)>) -> f64 {
         let exponent = self.settings.config.rate_exponent;
         let (mut weighted, mut area) = (0., 0.);
-        for (block_area, offset) in blocks {
-            weighted += block_area * step_ratio(offset).powf(-exponent);
-            area += block_area;
+        for (weight, offset) in blocks {
+            weighted += weight * step_ratio(offset).powf(-exponent);
+            area += weight;
         }
         if area <= 0. || weighted <= 0. {
             return 0.;

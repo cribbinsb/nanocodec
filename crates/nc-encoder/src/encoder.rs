@@ -124,7 +124,7 @@ pub struct Encoder<B: CodecBackend> {
     rate_control: Option<RateController>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
     aq: Option<VarianceAq>,
-    /// `(area, offset in QP units)` of every block coded with AQ this frame:
+    /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
     /// Quantizer of the frame being coded (block offsets are relative to it).
@@ -338,8 +338,7 @@ impl<B: CodecBackend> Encoder<B> {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
             if let Some(aq) = self.aq.as_ref() {
-                let cells = aq.cell_offsets_qp().map(|offset| (1., offset));
-                hint.block_qp_offset = controller.effective_block_offset(cells);
+                hint.block_qp_offset = controller.effective_block_offset(aq.cells());
             }
             controller.select(
                 frame_type == FrameType::Key,
@@ -1034,8 +1033,8 @@ impl<B: CodecBackend> Encoder<B> {
                 else {
                     // A static skip: coded at the frame quantizer.
                     if self.aq.is_some() {
-                        self.block_offsets
-                            .push(((node.size() * node.size()) as f64, 0.));
+                        let weight = self.aq.as_ref().map_or(0., |aq| aq.block_weight(&node));
+                        self.block_offsets.push((weight, 0.));
                     }
                     return;
                 };
@@ -1051,12 +1050,11 @@ impl<B: CodecBackend> Encoder<B> {
                 aq.offset_qp(&node),
             )
         });
-        if self.aq.is_some() {
+        if let Some(aq) = self.aq.as_ref() {
             let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
             let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
             let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
-            self.block_offsets
-                .push(((node.size() * node.size()) as f64, offset));
+            self.block_offsets.push((aq.block_weight(&node), offset));
         }
         let decision = BlockDecision { mode, qp_offset };
         self.backend
