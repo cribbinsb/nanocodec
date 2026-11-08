@@ -869,6 +869,24 @@ impl Vp9Backend {
             .sum()
     }
 
+    /// SSE of the block's reconstruction against the source, all planes
+    /// (shared DSP kernels).
+    fn reconstruction_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> u64 {
+        PlaneIndex::ALL
+            .into_iter()
+            .map(|plane| {
+                let ss = usize::from(plane != PlaneIndex::Y);
+                let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+                let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
+                let (src, rec) = (source.plane(plane), recon.plane(plane));
+                let (xi, yi) = (x as isize, y as isize);
+                let src = src.region(xi, yi, n, n).expect("block inside the picture");
+                let rec = rec.region(xi, yi, n, n).expect("block inside the picture");
+                u64::from(self.dsp.variance(size, &src, &rec).sse)
+            })
+            .sum()
+    }
+
     /// SSE of the block's reconstruction and of its saved prediction
     /// against the source, all planes.
     fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (u64, u64) {
@@ -926,7 +944,8 @@ impl Vp9Backend {
         }
         let lambda = self.lambda();
         let cost = |backend: &Self, recon: &Picture| {
-            backend.block_sse(block, source, recon).0 as f32 + lambda * backend.token_bits(true)
+            backend.reconstruction_sse(block, source, recon) as f32
+                + lambda * backend.token_bits(true)
         };
         let (mut best, mut best_cost) = (max, cost(self, recon));
         let mut last = max;
@@ -968,7 +987,8 @@ impl Vp9Backend {
         }
         let lambda = self.lambda();
         let cost = |backend: &Self, recon: &Picture| {
-            reconstruction_sse(block, source, recon) as f32 + lambda * backend.token_bits(false)
+            backend.reconstruction_sse(block, source, recon) as f32
+                + lambda * backend.token_bits(false)
         };
         let (mut best, mut best_cost, mut last) = (max, cost(self, recon), max);
         let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
@@ -1111,27 +1131,6 @@ impl Vp9Backend {
                 .set_coefficient(b.plane, ux, uy, b.tx, eob > 0);
         }
     }
-}
-
-/// SSE of the block's reconstruction against the source, all planes.
-fn reconstruction_sse(block: &Block, source: &Picture, recon: &Picture) -> u64 {
-    PlaneIndex::ALL
-        .into_iter()
-        .map(|plane| {
-            let ss = usize::from(plane != PlaneIndex::Y);
-            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-            let (src, rec) = (source.plane(plane).view(), recon.plane(plane).view());
-            (0..n)
-                .map(|dy| {
-                    src.row(y + dy)[x..x + n]
-                        .iter()
-                        .zip(&rec.row(y + dy)[x..x + n])
-                        .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
-                        .sum::<u64>()
-                })
-                .sum::<u64>()
-        })
-        .sum()
 }
 
 /// Write a block's transform size (`TX_MODE_SELECT`, VP9 §6.4.6 / libvpx
