@@ -66,6 +66,18 @@ impl<T> Grid<T> {
         (c < self.cols && r < self.rows).then(|| &self.cells[r * self.cols + c])
     }
 
+    /// Up to `len` cells of `row` from `col` on, clipped to the grid (empty
+    /// for a row or column outside it): one bounds check for a run of
+    /// cells instead of one per cell.
+    #[must_use]
+    pub fn row_run(&self, col: usize, row: usize, len: usize) -> &[T] {
+        if row >= self.rows || col >= self.cols {
+            return &[];
+        }
+        let start = row * self.cols + col;
+        &self.cells[start..start + len.min(self.cols - col)]
+    }
+
     /// The cell at (`col`, `row`), writable.
     pub fn get_mut(&mut self, col: usize, row: usize) -> &mut T {
         assert!(

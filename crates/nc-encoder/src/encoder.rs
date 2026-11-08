@@ -462,13 +462,17 @@ const MAX_SUB_BLOCKS: usize = 64;
 fn sub_block_vectors(motion: Option<&MotionAnalysis>, block: &Block, out: &mut [Mv]) -> usize {
     let per_side = block.size() >> SUB_BLOCK_LOG2;
     let (col0, row0) = (block.x >> SUB_BLOCK_LOG2, block.y >> SUB_BLOCK_LOG2);
-    for r in 0..per_side {
-        for c in 0..per_side {
-            out[r * per_side + c] = motion
-                .and_then(|m| m.fine.try_get((col0 + c) as isize, (row0 + r) as isize))
-                .map_or(Mv::ZERO, |b| {
-                    Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y))
-                });
+    let out = &mut out[..per_side * per_side];
+    out.fill(Mv::ZERO);
+    let Some(motion) = motion else {
+        return per_side * per_side;
+    };
+    // Whole rows of the field at a time: a per-cell `try_get` cost ~47
+    // instructions per sub-block (~0.6M per static 1080x720 P frame).
+    for (r, out_row) in out.chunks_exact_mut(per_side).enumerate() {
+        let cells = motion.fine.row_run(col0, row0 + r, per_side);
+        for (v, b) in out_row.iter_mut().zip(cells) {
+            *v = Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y));
         }
     }
     per_side * per_side

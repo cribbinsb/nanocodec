@@ -289,8 +289,10 @@ impl H264Backend {
     }
 
     /// The skip and 16x16 predicted vectors of `block`. The engine asks for
-    /// them once per candidate vector, so they are computed once per
-    /// macroblock and cached.
+    /// them once per candidate vector (about five times per macroblock), so
+    /// they are computed once per macroblock and cached; the cache hit is
+    /// inlined (out of line it cost ~40 instructions per call).
+    #[inline]
     fn predicted_vectors(&self, block: &Block) -> PredictedVectors {
         let index = Self::mb_index(block);
         if let Some((cached_index, vectors)) = self.predicted.get()
@@ -298,6 +300,11 @@ impl H264Backend {
         {
             return vectors;
         }
+        self.compute_predicted_vectors(block, index)
+    }
+
+    #[inline(never)]
+    fn compute_predicted_vectors(&self, block: &Block, index: (usize, usize)) -> PredictedVectors {
         let nb = self.neighbours(block);
         let mvp = predict_16x16(&nb);
         let vectors = PredictedVectors {
