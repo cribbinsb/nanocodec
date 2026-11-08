@@ -72,3 +72,42 @@ def test_an_upstream_change_already_reverted_upstream_is_not_flagged(tmp_path):
     git(repo, "rebase", "-q", "integration")
     commit(repo, {"a.txt": "one\ntwo\nthree\nfour\n"}, "agent: extend a")
     assert guard(repo).returncode == 0
+
+
+import pytest
+
+
+def body(name):
+    # Test functions end alike, so the end of the file looks the same after any append.
+    return f"def {name}():\n    setup()\n    run()\n    assert ok\n"
+
+
+@pytest.mark.parametrize("ours_first", [False, True])
+def test_appending_next_to_an_upstream_append_is_not_a_revert(tmp_path, ours_first):
+    """realuse2's false positive: both sides appended at the end of the same file.
+
+    git apply anchors a hunk without trailing context at the end of the file;
+    our appended test ends with the same lines as the upstream hunk's context,
+    so the upstream append "applied" again at our new end of file.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "integration")
+    base = body("a") + "\n\n" + body("b")
+    commit(repo, {"t.py": base}, "base")
+    git(repo, "checkout", "-qb", "agent")
+    commit(repo, {"t.py": base + "\n\n" + body("mine")}, "agent: append a test")
+    git(repo, "checkout", "-q", "integration")
+    theirs = "def theirs():\n    check(1)\n"  # ends unlike the others
+    commit(repo, {"t.py": base + "\n\n" + theirs}, "other agent: append a test")
+    git(repo, "checkout", "-q", "agent")
+    subprocess.run(["git", "-C", str(repo), "rebase", "-q", "integration"], capture_output=True)
+    # Resolve the append/append conflict by keeping both, as an agent would.
+    tail = [body("mine"), theirs] if ours_first else [theirs, body("mine")]
+    (repo / "t.py").write_text(base + "\n\n" + "\n\n".join(tail))
+    git(repo, "add", "t.py")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "core.editor=true", "rebase", "--continue"], capture_output=True)
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "agent"
+    result = guard(repo)
+    assert result.returncode == 0, result.stderr

@@ -18,8 +18,9 @@ A deliberate revert of C must say so: naming C's sha (7+ characters, e.g.
 `Reverts: <sha>`) in a candidate commit message lets it pass.
 
 Validated on the real incident: replaying 2fae95f against its parent flags
-exactly the 54 files that 6eb3cbd later restored (66 upstream changes); its 7
-other changed files were the author's intended changes and pass.
+exactly the 54 files that 6eb3cbd later restored; its 7 other changed files
+were the author's intended changes and pass. An append next to an upstream
+append (realuse2's false positive) passes.
 
 Known limits (each would need a further rule): changes older than
 WINDOW_DAYS; changes introduced only in a merge commit's conflict resolution
@@ -68,16 +69,95 @@ def applies(patch: str, tree: str) -> bool:
                               env=env, capture_output=True, text=True).returncode == 0
 
 
-def undoes(commit: str, path: str, base: str) -> bool:
-    """True if the candidate holds the pre-`commit` content of its hunks in `path`.
+def hunks(patch: str) -> list[tuple[str, str]]:
+    """(old, new) text of each hunk of a unified diff (context plus -/+ lines)."""
+    result, old, new, inside = [], [], [], False
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            if inside:
+                result.append(("\n".join(old), "\n".join(new)))
+            old, new, inside = [], [], True
+        elif inside and line[:1] in (" ", "-", "+"):
+            if line[0] in " -":
+                old.append(line[1:])
+            if line[0] in " +":
+                new.append(line[1:])
+    if inside:
+        result.append(("\n".join(old), "\n".join(new)))
+    return result
 
-    `commit`'s change must still be present on the integration head (it does
-    not apply there), so a change upstream itself later reverted never counts.
+
+def file_text(tree: str, path: str) -> str:
+    return git("show", f"{tree}:{path}", check=False)
+
+
+def contains(text: str, block: str) -> bool:
+    """Whether `block` appears in `text` as whole lines."""
+    return f"\n{block}\n" in f"\n{text}\n" if block else True
+
+
+def hunk_undone(old: str, new: str, candidate: str, base: str) -> bool:
+    """The candidate has a hunk's before-text and lacks its after-text; base has the after."""
+    if not new.strip():  # a pure deletion: undone if the deleted text is back
+        return bool(old.strip()) and contains(candidate, old) and not contains(base, old)
+    return contains(base, new) and not contains(candidate, new) and contains(candidate, old)
+
+
+def ends_with_context(hunk: list[str]) -> bool:
+    """Whether a hunk's last diff line (ignoring '\\ No newline' notes) is context."""
+    lines = [line for line in hunk[1:] if not line.startswith("\\")]
+    return bool(lines) and lines[-1].startswith(" ")
+
+
+def anchored_hunks(patch: str) -> str:
+    """The patch without hunks that end in an addition or removal (no trailing context).
+
+    git apply anchors such hunks at the end of the file, so an append next to
+    an upstream append would make the upstream hunk "apply" again.
     """
-    patch = git("diff", "--binary", f"{commit}^", commit, "--", path, check=False)
+    lines = patch.splitlines(keepends=True)
+    head, body, current = [], [], []
+    for line in lines:
+        if line.startswith("@@"):
+            if current:
+                body.append(current)
+            current = [line]
+        elif current:
+            current.append(line)
+        else:
+            head.append(line)
+    if current:
+        body.append(current)
+    kept = [hunk for hunk in body if ends_with_context(hunk)]
+    return "".join(head) + "".join(line for hunk in kept for line in hunk) if kept else ""
+
+
+def undoes(commit: str, path: str, base: str) -> bool:
+    """True if the candidate holds pre-`commit` content of a hunk in `path`.
+
+    Two tests, either suffices, and `commit`'s change must still be present on
+    the integration head (a change upstream later reverted never counts):
+      - by content: the candidate has a hunk's before-text and lacks its
+        after-text, while the integration head has the after-text;
+      - by `git apply`, for hunks with trailing context only: the hunk applies
+        forward to the candidate but not to the integration head. This catches
+        a tree that is stale by several commits (its text predates even the
+        hunk's before-text). Hunks without trailing context are left to the
+        content test: anchored at end of file, an append next to an upstream
+        append would make them "apply" again (a false positive, realuse2).
+    Binary patches use `git apply` as a whole.
+    """
+    patch = git("diff", f"{commit}^", commit, "--", path, check=False)
     if not patch.strip():
         return False
-    return applies(patch, "HEAD") and not applies(patch, base)
+    if "Binary files" in patch or "GIT binary patch" in patch:
+        binary = git("diff", "--binary", f"{commit}^", commit, "--", path, check=False)
+        return applies(binary, "HEAD") and not applies(binary, base)
+    candidate, at_base = file_text("HEAD", path), file_text(base, path)
+    if any(hunk_undone(old, new, candidate, at_base) for old, new in hunks(patch)):
+        return True
+    anchored = anchored_hunks(patch)
+    return bool(anchored) and applies(anchored, "HEAD") and not applies(anchored, base)
 
 
 def reverted_pairs(base: str) -> list[tuple[str, str]]:
