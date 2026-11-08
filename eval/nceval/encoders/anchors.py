@@ -129,7 +129,10 @@ class SvtAv1(EncoderAdapter):
     mapped to M11 and use non-RTC tools."""
 
     codec = Codec.AV1
-    quantizer_range = (20, 63)  # lower values are far above our bitrate range
+    # Floor 10, not 20: on near-static clips QP 20 is still far below the
+    # 50%-of-source cap (bodycam_airport: 182 kbps vs a 788 kbps cap), which
+    # left two legal points and no BD-rate. Part of the fingerprint.
+    quantizer_range = (10, 63)
 
     def __init__(self, preset: int):
         self.preset = preset
