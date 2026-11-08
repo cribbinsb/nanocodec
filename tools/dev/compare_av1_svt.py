@@ -7,9 +7,14 @@ written as JSON next to a summary, for docs/analysis/av1-vs-svt.md.
 
     python3 -I tools/dev/compare_av1_svt.py NANOCODEC_BINARY OUT_DIR \
         clip=svt_qp [clip=svt_qp ...]
+
+The clips come from the quick set; set NC_COMPARE_CLIPSET=main for the main
+(TRAIN/VAL) set. The same clip may be listed at several QPs: outputs are named
+<clip>-q<qp>.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -71,22 +76,24 @@ def main() -> int:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = load_paths()
-    clips = {c.name: c for c in load_clipset(paths.clips / "quick.json", paths.data_root).clips}
+    clipset = os.environ.get("NC_COMPARE_CLIPSET", "quick")
+    clips = {c.name: c for c in load_clipset(paths.clips / f"{clipset}.json", paths.data_root).clips}
     result = {}
     for spec in specs:
         name, qp = spec.split("=")
         clip = clips[name]
-        svt, ours = out_dir / f"{name}.svt.ivf", out_dir / f"{name}.ours.ivf"
+        tag = f"{name}-q{qp}"
+        svt, ours = out_dir / f"{tag}.svt.ivf", out_dir / f"{tag}.ours.ivf"
         encode_svt(clip, int(qp), svt)
         qindex = match_size(binary, clip, svt.stat().st_size, ours)
         entry = {"svt_qp": int(qp), "ours_qindex": qindex}
         for label, stream in (("svt", svt), ("ours", ours)):
             frames = analyse(stream, clip.yuv, clip.width, clip.height)
-            (out_dir / f"{name}.{label}.frames.json").write_text(json.dumps(frames))
+            (out_dir / f"{tag}.{label}.frames.json").write_text(json.dumps(frames))
             entry[label] = {"bytes": stream.stat().st_size,
                             "I": summarise_clip(frames, "I"), "P": summarise_clip(frames, "P")}
-        result[name] = entry
-        print(f"{name}: svt qp {qp} {entry['svt']['bytes']} B, ours qindex {qindex} "
+        result[tag] = entry
+        print(f"{tag}: svt qp {qp} {entry['svt']['bytes']} B, ours qindex {qindex} "
               f"{entry['ours']['bytes']} B", flush=True)
     (out_dir / "summary.json").write_text(json.dumps(result, indent=1))
     return 0

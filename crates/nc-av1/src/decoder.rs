@@ -632,6 +632,9 @@ mod tests {
         let mut cfg = config(64, 64, 190, 6);
         cfg.params.set("av1.chroma_delta_q", -24.0);
         cfg.params.set("av1.chroma_noise_scale", 2.0);
+        // This test drives blocks by hand and never calls `filter_frame`, so
+        // per-superblock CDEF (whose choices are made there) stays off.
+        cfg.params.set("av1.cdef_per_superblock", 0.0);
         let mut encoder = Av1Backend::new(&cfg).unwrap();
         let mut decoder = Decoder::new();
         let mut previous = None;

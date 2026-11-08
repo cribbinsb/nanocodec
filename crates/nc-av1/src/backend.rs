@@ -185,13 +185,22 @@ nc_encoder::param_group! {
             "backend base-frame period: higher searches global CDEF and uses the gentler residual margin less often",
         cdef_search_row_step: 4.0, [1.0, 8.0],
             "luma CDEF search row stride: lower samples more distortion rows at extra search cost",
-        cdef_per_superblock: 0.0, [0.0, 1.0],
+        /// Per-64x64 luma CDEF with the strong candidate (`cdef_local_strong_*`)
+        /// is on by default: the QP-model strengths are nearly off at high
+        /// quality (Y primary 1, UV 0 at qindex 90), so coding noise built up
+        /// over P frames (bodycam_airport/static: -0.5 dB/frame, flat with
+        /// strong CDEF, as SVT M12, which drifts the same way with
+        /// `--enable-cdef 0`). 6-clip TRAIN screen, PSNR-YUV/VMAF-v1 BD versus
+        /// the previous default: -3.52%/-2.43% (homes432 -7.1/-7.4, PP22 low
+        /// light -8.2/-7.3; worst bodycam BC1 +0.5/+1.1); callgrind +2.3% to
+        /// +5.9%. Evidence `docs/analysis/av1-heldout-gap.md`.
+        cdef_per_superblock: 1.0, [0.0, 1.0],
             "CDEF luma off/model selection per 64x64 block: 1 spends filter search and literal bits for local distortion decisions",
         cdef_local_search_period: 1.0, [1.0, 16.0],
             "local CDEF search period: higher reuses the previous block choices between searched frames to save work",
         cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
             "noise sigma at which local CDEF searches every frame despite its period; 0 disables adaptation",
-        cdef_local_strong_luma: 0.0, [0.0, 1.0],
+        cdef_local_strong_luma: 1.0, [0.0, 1.0],
             "local CDEF high-variance low-noise P-frame search: 1 tests off/the configured primary at its cadence, retaining QP-model UV",
         cdef_local_strong_primary: 15.0, [0.0, 15.0],
             "primary strength for strong local CDEF trials: lower uses a gentler luma candidate; rounded to an integer",
@@ -204,7 +213,9 @@ nc_encoder::param_group! {
         /// No extra filtering passes;0 preserves the fixed-primary policy.
         cdef_local_strong_model_scale: 0.0, [0.0, 16.0],
             "cap strong primary by rounded modeled primary times this scale: 0 retains configured fixed primary; secondary stays0",
-        cdef_local_strong_variance_min: 350.0, [0.0, 16384.0],
+        /// 0 by default: the former 350 gate excluded clean, low-variance
+        /// content (bodycam_airport), exactly where the drift is worst.
+        cdef_local_strong_variance_min: 0.0, [0.0, 16384.0],
             "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
