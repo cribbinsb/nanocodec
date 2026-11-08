@@ -4,9 +4,12 @@
 //! reference.
 //!
 //! The 1-D transforms are even/odd butterflies over [`DCT_BASIS`] ("partial
-//! butterflies"), written as loops over the levels `s = 2, 4, .., N` rather
-//! than one function per size: the integer matrices nest (module docs of
-//! `av2_txfm`), so the result is exactly AVM's matrix product.
+//! butterflies"), one level per size `s = 2, 4, .., N` rather than one
+//! function per size: the integer matrices nest (module docs of `av2_txfm`),
+//! so the result is exactly AVM's matrix product. Each level's odd half is a
+//! precomputed constant matrix, so every product has a fixed index and the
+//! level loops unroll completely (indexing [`DCT_BASIS`] by a runtime level
+//! was most of the instructions of the 32-point transforms).
 //!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs): call them from a `#[target_feature]`
@@ -30,68 +33,129 @@ const MAX_CODED_AREA: usize = MAX_CODED_SIDE * MAX_CODED_SIDE;
 const RESIDUAL_MIN: i32 = -256;
 const RESIDUAL_MAX: i32 = 255;
 
-/// Entry `(k, j)` (`j < N / 2`) of the `N`-point matrix.
-#[inline(always)]
-fn basis(points: usize, k: usize, j: usize) -> i32 {
-    i32::from(DCT_BASIS[k * (MAX_POINTS / points)][j])
+/// The odd half of the `2H`-point matrix: row `r` is the first `H` samples
+/// of basis vector `2r + 1` (the `N`-point vector `k` is 64-point row
+/// `k · 64 / N`). Precomputed per size so that every product in the
+/// butterflies below has a fixed index and the loops unroll completely.
+const fn odd_matrix<const H: usize>() -> [[i32; H]; H] {
+    let mut matrix = [[0; H]; H];
+    let mut r = 0;
+    while r < H {
+        let mut j = 0;
+        while j < H {
+            matrix[r][j] = DCT_BASIS[(2 * r + 1) * (MAX_POINTS / (2 * H))][j] as i32;
+            j += 1;
+        }
+        r += 1;
+    }
+    matrix
 }
 
-/// `N`-point inverse DCT, `y = Mᵀ c`.
-///
-/// After the level for size `s`, `y[..s]` holds the `s`-point inverse of the
-/// even-subsampled coefficients `c[0], c[N/s], c[2N/s], ..`: the previous
-/// level's `y[i]` is its even part `E`, the odd coefficients give `O`, and
-/// `y[i] = E[i] + O[i]`, `y[s − 1 − i] = E[i] − O[i]` (AVM computes the same
-/// sums as `a ± b` in `inv_txfm_dct2_size*_c`).
+const ODD2: [[i32; 1]; 1] = odd_matrix::<1>();
+const ODD4: [[i32; 2]; 2] = odd_matrix::<2>();
+const ODD8: [[i32; 4]; 4] = odd_matrix::<4>();
+const ODD16: [[i32; 8]; 8] = odd_matrix::<8>();
+const ODD32: [[i32; 16]; 16] = odd_matrix::<16>();
+const ODD64: [[i32; 32]; 32] = odd_matrix::<32>();
+
+/// One level of [`inverse_dct`]: with `y[..H]` the `H`-point inverse of the
+/// even coefficients, the odd coefficients `c[(2r + 1) · step]` give `O`,
+/// and `y[i] = E[i] + O[i]`, `y[2H − 1 − i] = E[i] − O[i]` (AVM computes the
+/// same sums as `a ± b` in `inv_txfm_dct2_size*_c`).
+#[inline(always)]
+fn inverse_level<V: I32Lanes, const H: usize>(
+    odd_matrix: &[[i32; H]; H],
+    c: &[V],
+    step: usize,
+    y: &mut [V],
+) {
+    let odd_inputs: [V; H] = core::array::from_fn(|r| c[(2 * r + 1) * step]);
+    for i in 0..H {
+        let mut odd = odd_inputs[0].mul_scalar(odd_matrix[0][i]);
+        for r in 1..H {
+            odd = odd.add(odd_inputs[r].mul_scalar(odd_matrix[r][i]));
+        }
+        let even = y[i];
+        y[i] = even.add(odd);
+        y[2 * H - 1 - i] = even.sub(odd);
+    }
+}
+
+/// `N`-point inverse DCT, `y = Mᵀ c`, built up level by level from the DC:
+/// after the level of size `s`, `y[..s]` is the `s`-point inverse of the
+/// even-subsampled coefficients `c[0], c[N/s], c[2N/s], ..`.
 #[inline(always)]
 fn inverse_dct<V: I32Lanes, const N: usize>(c: &[V; N], y: &mut [V; N]) {
     y[0] = c[0].mul_scalar(DC_WEIGHT);
-    let mut points = 2;
-    while points <= N {
-        let step = N / points;
-        for i in 0..points / 2 {
-            let mut odd = c[step].mul_scalar(basis(points, 1, i));
-            for k in (3..points).step_by(2) {
-                odd = odd.add(c[k * step].mul_scalar(basis(points, k, i)));
-            }
-            let even = y[i];
-            y[i] = even.add(odd);
-            y[points - 1 - i] = even.sub(odd);
+    inverse_level(&ODD2, c, N / 2, y);
+    if N >= 4 {
+        inverse_level(&ODD4, c, N / 4, y);
+    }
+    if N >= 8 {
+        inverse_level(&ODD8, c, N / 8, y);
+    }
+    if N >= 16 {
+        inverse_level(&ODD16, c, N / 16, y);
+    }
+    if N >= 32 {
+        inverse_level(&ODD32, c, N / 32, y);
+    }
+}
+
+/// One level of [`forward_dct`]: fold the `2H` working values into the sums
+/// `x[i] + x[2H − 1 − i]` (the next, half-size level's input) and the
+/// differences, whose products with the odd basis vectors are the outputs at
+/// odd multiples of `step` below `outputs` (AVM's `a`/`b`, `c`/`d`, .. in
+/// `fwd_txfm_dct2_size*_c`).
+#[inline(always)]
+fn forward_level<V: I32Lanes, const H: usize>(
+    odd_matrix: &[[i32; H]; H],
+    sums: &mut [V],
+    step: usize,
+    outputs: usize,
+    y: &mut [V],
+) {
+    let mut differences = [V::splat(0); H];
+    for (i, difference) in differences.iter_mut().enumerate() {
+        let (a, b) = (sums[i], sums[2 * H - 1 - i]);
+        sums[i] = a.add(b);
+        *difference = a.sub(b);
+    }
+    for (r, row) in odd_matrix.iter().enumerate() {
+        let k = (2 * r + 1) * step;
+        if k >= outputs {
+            break;
         }
-        points *= 2;
+        let mut acc = differences[0].mul_scalar(row[0]);
+        for j in 1..H {
+            acc = acc.add(differences[j].mul_scalar(row[j]));
+        }
+        y[k] = acc;
     }
 }
 
 /// `N`-point forward DCT, `y = M x`, of which only outputs `y[..outputs]`
-/// are computed (the rest are left unchanged).
-///
-/// The level for size `s` folds the working vector into sums
-/// `x[i] + x[s − 1 − i]` (the next, half-size level's input) and differences,
-/// whose products with the odd basis vectors are the outputs at odd
-/// multiples of `N / s` (AVM's `a`/`b`, `c`/`d`, .. in
-/// `fwd_txfm_dct2_size*_c`).
+/// are computed (the rest are left unchanged): levels from `N` points down
+/// to two, then the DC.
 #[inline(always)]
 fn forward_dct<V: I32Lanes, const N: usize>(x: &[V; N], y: &mut [V; N], outputs: usize) {
     let mut sums = *x;
-    let mut differences = [V::splat(0); N];
-    let mut points = N;
-    while points > 1 {
-        let half = points / 2;
-        for i in 0..half {
-            let (a, b) = (sums[i], sums[points - 1 - i]);
-            sums[i] = a.add(b);
-            differences[i] = a.sub(b);
-        }
-        let step = N / points;
-        for k in (1..points).step_by(2).take_while(|&k| k * step < outputs) {
-            let mut acc = differences[0].mul_scalar(basis(points, k, 0));
-            for (j, &d) in differences.iter().enumerate().take(half).skip(1) {
-                acc = acc.add(d.mul_scalar(basis(points, k, j)));
-            }
-            y[k * step] = acc;
-        }
-        points = half;
+    if N >= 64 {
+        forward_level(&ODD64, &mut sums, N / 64, outputs, y);
     }
+    if N >= 32 {
+        forward_level(&ODD32, &mut sums, N / 32, outputs, y);
+    }
+    if N >= 16 {
+        forward_level(&ODD16, &mut sums, N / 16, outputs, y);
+    }
+    if N >= 8 {
+        forward_level(&ODD8, &mut sums, N / 8, outputs, y);
+    }
+    if N >= 4 {
+        forward_level(&ODD4, &mut sums, N / 4, outputs, y);
+    }
+    forward_level(&ODD2, &mut sums, N / 2, outputs, y);
     y[0] = sums[0].mul_scalar(DC_WEIGHT);
 }
 
