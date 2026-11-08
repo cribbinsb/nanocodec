@@ -47,6 +47,7 @@ from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .conformance import gate_stream
+from .gatepolicy import GateLevel, GatePolicy, combination_key, standard_decoders_needed
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .framestats import probe_frames
@@ -144,6 +145,9 @@ class Point:
     clip: Clip
     kbps: int | None = None  # CBR target
     qp: int | None = None  # fixed quantizer
+    #: Whether the standard decoders run on this point (always for anchors;
+    #: for our encoder per the gate policy, nceval.gatepolicy).
+    standard: bool = True
 
     @property
     def label(self) -> str:
@@ -159,13 +163,16 @@ class Bench:
     tool_hashes: dict[Path, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)  # shared caches
 
-    def identity(self, family: Family, clip: Clip, label: str) -> str:
-        """Cache key: binary content, settings and input; never file paths."""
+    def tool_hash(self, family: Family) -> str:
         with self.lock:
             if family.tool not in self.tool_hashes:
                 self.tool_hashes[family.tool] = hashlib.sha256(
                     family.tool.read_bytes()).hexdigest()
-        text = json.dumps([self.tool_hashes[family.tool], family.extra, clip.name,
+            return self.tool_hashes[family.tool]
+
+    def identity(self, family: Family, clip: Clip, label: str) -> str:
+        """Cache key: binary content, settings and input; never file paths."""
+        text = json.dumps([self.tool_hash(family), family.extra, clip.name,
                            clip.yuv.stat().st_size, self.frames, self.intra, label,
                            BUFFER_MS, SVT_BUFFER_LEVEL_MS])
         return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -219,7 +226,10 @@ class Bench:
         result_path = self.point_dir(family, clip) / \
             f"{point.label}-{self.identity(family, clip, point.label)}.json"
         if result_path.is_file():
-            return json.loads(result_path.read_text())
+            cached = json.loads(result_path.read_text())
+            # A sample-gated point is re-gated when this run needs the standard decoders.
+            if not point.standard or cached.get("gate_level") != GateLevel.OWN_DECODER:
+                return cached
         check_disk(self.paths.work)
         fmt = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
@@ -228,7 +238,7 @@ class Bench:
             if family.own:
                 outcome = run_point(lambda recon: self.command(point, stream, recon), stream,
                                     family.codec, spec, self.paths, metric_components(spec),
-                                    own_decoder=family.tool)
+                                    own_decoder=family.tool, standard=point.standard)
                 gate, measured = outcome.gate, outcome.measurement
             else:
                 self.encode(point, stream)
@@ -247,6 +257,7 @@ class Bench:
                            measured.summary["psnr_yuv"], measured.per_frame,
                            measured.summary["vmaf_v1"],
                            [f["vmaf_v1"] for f in measured.per_frame])
+        result["gate_level"] = gate.level
         write_atomic(result_path, json.dumps(result, indent=1))
         return result
 
@@ -332,12 +343,27 @@ def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
     return chosen
 
 
-def measure_all(bench: Bench, fams: list[Family], clips: list[Clip],
-                workers: int) -> tuple[dict, dict]:
+def curve_points(bench: Bench, family: Family, clip: Clip, policy: GatePolicy, *,
+                 targets: list[int] = (), quantizers: list[int] = ()) -> list[Point]:
+    """One curve's points, with the gate policy's standard-decoder sample."""
+    count = len(targets) + len(quantizers)
+    combination = combination_key(bench.tool_hash(family), {"args": " ".join(family.extra)},
+                                  clip.name)
+
+    def standard(index: int) -> bool:
+        return not family.own or standard_decoders_needed(policy, combination, index, count)
+    return ([Point(family, clip, kbps=t, standard=standard(i)) for i, t in enumerate(targets)]
+            + [Point(family, clip, qp=q, standard=standard(len(targets) + i))
+               for i, q in enumerate(quantizers)])
+
+
+def measure_all(bench: Bench, fams: list[Family], clips: list[Clip], workers: int,
+                policy: GatePolicy) -> tuple[dict, dict]:
     """All CBR points, then fixed-QP points chosen to span each CBR curve."""
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        cbr_jobs = {(f.name, c.name, t): pool.submit(bench.measure, Point(f, c, kbps=t))
-                    for f in fams for c in clips for t in clip_targets(c)}
+        cbr_jobs = {(f.name, c.name, p.kbps): pool.submit(bench.measure, p)
+                    for f in fams for c in clips
+                    for p in curve_points(bench, f, c, policy, targets=clip_targets(c))}
         price_jobs = {(f.name, c.name, q): pool.submit(bench.price, f, c, q)
                       for f in fams if f.cqp and not f.variant for c in clips
                       for q in f.quantizer_grid}
@@ -348,8 +374,9 @@ def measure_all(bench: Bench, fams: list[Family], clips: list[Clip],
             for c in clips:
                 grid = {q: rates[(f.name, c.name, q)] for q in f.quantizer_grid}
                 achieved = [cbr[(f.name, c.name, t)]["kbps"] for t in clip_targets(c)]
-                for q in cqp_quantizers(grid, achieved):
-                    cqp_jobs[(f.name, c.name, q)] = pool.submit(bench.measure, Point(f, c, qp=q))
+                for p in curve_points(bench, f, c, policy,
+                                      quantizers=cqp_quantizers(grid, achieved)):
+                    cqp_jobs[(f.name, c.name, p.qp)] = pool.submit(bench.measure, p)
         cqp = {k: j.result() for k, j in cqp_jobs.items()}
     return cbr, cqp
 
@@ -365,7 +392,7 @@ def run(args: argparse.Namespace) -> dict:
         if clip.split == "test":
             raise ValueError(f"{clip.name} is a sealed TEST clip")
     fams = families(args, paths)
-    cbr, cqp = measure_all(bench, fams, clips, args.workers)
+    cbr, cqp = measure_all(bench, fams, clips, args.workers, GatePolicy(args.gate))
     report = build_report(fams, clips, cbr, cqp)
     out = work / f"report{'-' + args.label if args.label else ''}.json"
     out.write_text(json.dumps(report, indent=1))
@@ -482,6 +509,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--baseline-binary",
                         help="judge --binary (CBR only) against this build's cached curves")
     parser.add_argument("--anchors", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--gate", choices=[g.value for g in GatePolicy], default="sample",
+                        help="standard decoders on every point (full: adoption runs) or a "
+                             "sample (screens); our decoder checks every point either way")
     parser.add_argument("--anchor-cqp", action=argparse.BooleanOptionalAction, default=False,
                         help="also measure the anchors' fixed-QP curves (diagnostic)")
     parser.add_argument("--openh264-harness", default=str(
