@@ -9,6 +9,7 @@
 //! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
 //! exactly this subset.
 use crate::block_state::{BlockInfo, BlockState};
+use crate::cdef::CdefParams;
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
 use crate::intra_modes::{self, Mode, ModeContext};
@@ -718,6 +719,35 @@ impl BlockCoder {
         crate::deblock::filter_picture(recon, &self.state.edges, params, &self.quantizer.dsp);
     }
 
+    /// Choose this tile's CDEF parameters and filter the deblocked
+    /// reconstruction `recon` with them (see [`crate::cdef::choose_and_filter`]).
+    /// Random-decision tiles take random parameters instead.
+    pub fn cdef(
+        &mut self,
+        source: &Picture,
+        recon: &mut Picture,
+        intra: bool,
+        storage: &mut nc_dsp::CdefSource,
+    ) -> CdefParams {
+        if self.lossless() {
+            return CdefParams::OFF;
+        }
+        if let Some(random) = self.random.as_mut() {
+            let params = crate::cdef::random_params(random);
+            crate::cdef::filter_picture(recon, &self.state, params, &self.quantizer.dsp, storage);
+            return params;
+        }
+        crate::cdef::choose_and_filter(
+            source,
+            recon,
+            &self.state,
+            cdef_model_step(self.qindex),
+            intra,
+            &self.quantizer.dsp,
+            storage,
+        )
+    }
+
     /// Finish the tile's entropy coding, returning the bytes and the random
     /// source for the next frame.
     pub fn finish(self) -> (Vec<u8>, Option<DebugRng>) {
@@ -831,6 +861,13 @@ fn choose_intra_mode(
 pub(crate) fn pixel_step(qindex: u8) -> f64 {
     const Q3_PER_SAMPLE: f64 = 64.0;
     f64::from(transform::quantizer_step_q3(qindex)) / Q3_PER_SAMPLE
+}
+
+/// The AC step the CDEF strength model reads, on AV1's `ac_qlookup` scale:
+/// the Q3 step over eight, the scale rate control also uses.
+fn cdef_model_step(qindex: u8) -> f32 {
+    const Q3_PER_AV1_STEP: f32 = 8.0;
+    transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP
 }
 
 /// Plane coordinates of a luma position.

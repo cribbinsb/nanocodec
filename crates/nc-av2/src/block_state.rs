@@ -8,7 +8,8 @@
 //! `ENTROPY_CONTEXT`). Contexts follow AVM v1.0.0 `av2_get_intra_inter_context`,
 //! `av2_get_skip_txfm_context` and `get_y_mode_idx_ctx`; coefficient
 //! contexts come from [`coeff::Context::derive`] (AVM `get_txb_ctx`).
-//! It also collects the deblocking edge grid ([`EdgeGrid`]) of the tile.
+//! It also collects the deblocking edge grid ([`EdgeGrid`]) of the tile and
+//! answers CDEF's per-8×8 skip question.
 use crate::coeff::{self, TxSize};
 use crate::deblock::EdgeGrid;
 use crate::intra_modes::Mode;
@@ -123,6 +124,15 @@ impl BlockState {
             .flatten()
             .map(|info| usize::from(info.skip))
             .sum()
+    }
+
+    /// Whether the coded 8×8 block at luma `(x, y)` skipped its luma
+    /// transforms (AVM `skip_txfm[PLANE_TYPE_Y]`, read by `is_8x8_block_skip`
+    /// for CDEF); intra blocks never do. Positions not yet coded read as not
+    /// skipped.
+    pub fn skips_transform(&self, x: usize, y: usize) -> bool {
+        self.info_at(x as isize, y as isize)
+            .is_some_and(|info| info.skip)
     }
 
     /// Luma modes of the above-right and bottom-left neighbours, for the

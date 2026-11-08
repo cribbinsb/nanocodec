@@ -48,6 +48,7 @@ int main(void) {
       s.enable_avg_cdf = single;
       s.avg_cdf_type = single;
       s.equal_ac_dc_q = 1;
+      s.enable_cdef = 1;
       s.enable_cdef_on_skip_txfm = single ? CDEF_ON_SKIP_TXFM_ADAPTIVE : CDEF_ON_SKIP_TXFM_DISABLED;
       unsigned char bytes[1024] = {0};
       const unsigned size = av2_write_sequence_header_obu(&s, bytes);

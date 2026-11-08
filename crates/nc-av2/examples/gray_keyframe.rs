@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             quantizer: 255,
             transform_select: false,
             deblock: nc_av2::deblock::DeblockParams::OFF,
+            cdef: nc_av2::cdef::CdefParams::OFF,
         };
         let mut payload = frame_header::write_keyframe(&sequence, frame)?;
         payload.extend(dc_tile::encode(dc)?);

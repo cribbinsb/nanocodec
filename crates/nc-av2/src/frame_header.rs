@@ -5,6 +5,7 @@
 //! a valid entropy-coded tile must follow before the OBU is a picture.
 //! AVM reference terms: BSD-3-Clause-Clear and separate AOM patent terms.
 
+use crate::cdef::CdefParams;
 use crate::deblock::DeblockParams;
 use crate::sequence::SequenceHeader;
 use nc_common::BitWriter;
@@ -28,6 +29,9 @@ pub struct KeyframeHeader {
     /// Deblocking parameters; must be off for lossless frames, which have
     /// no deblocking syntax.
     pub deblock: DeblockParams,
+    /// CDEF parameters; must be off for lossless frames, which have no CDEF
+    /// syntax.
+    pub cdef: CdefParams,
 }
 
 fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
@@ -41,6 +45,9 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
         return Err(DecodeError::Malformed(
             "AV2 lossless frames are not deblocked",
         ));
+    }
+    if frame.quantizer == 0 && frame.cdef.is_on() {
+        return Err(DecodeError::Malformed("AV2 lossless frames have no CDEF"));
     }
     // Conservative single-tile limits, valid at every supported level.
     if seq.max_width > 4096 || seq.max_width.div_ceil(64) * seq.max_height.div_ceil(64) > 2304 {
@@ -93,6 +100,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
     if frame.quantizer != 0 {
         bits.put_bit(false); // delta_q_present
         frame.deblock.write(&mut bits);
+        frame.cdef.write(&mut bits, seq.single_picture);
         bits.put_bit(frame.transform_select); // lossless infers ONLY_4X4
     }
     bits.put_bits(2, 2); // reduced_tx_set_used: intra DCT-only, inter DCT/identity
@@ -115,6 +123,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             transform_select: false,
             adaptive_cdf: false,
             deblock: DeblockParams::OFF,
+            cdef: CdefParams::OFF,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -145,11 +154,13 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     let quantizer = bits.read_bits(8)? as u8;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
-    let (deblock, transform_select) = if quantizer != 0 {
+    let (deblock, cdef, transform_select) = if quantizer != 0 {
         fixed(&mut bits, 0, 1, "AV2 delta quantizers")?;
-        (DeblockParams::read(&mut bits)?, bits.read_bit()?)
+        let deblock = DeblockParams::read(&mut bits)?;
+        let cdef = CdefParams::read(&mut bits, seq.single_picture)?;
+        (deblock, cdef, bits.read_bit()?)
     } else {
-        (DeblockParams::OFF, false)
+        (DeblockParams::OFF, CdefParams::OFF, false)
     };
     fixed(&mut bits, 2, 2, "AV2 alternate reduced transform set")?;
     while !bits.is_byte_aligned() {
@@ -164,6 +175,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             transform_select,
             adaptive_cdf,
             deblock,
+            cdef,
         },
         bits.position() / 8,
     ))
@@ -187,6 +199,8 @@ pub struct InterHeader {
     pub refresh_flags: u8,
     /// Deblocking parameters (off for lossless frames).
     pub deblock: DeblockParams,
+    /// CDEF parameters (off for lossless frames).
+    pub cdef: CdefParams,
 }
 
 fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
@@ -198,6 +212,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             transform_select: frame.transform_select,
             adaptive_cdf: frame.adaptive_cdf,
             deblock: frame.deblock,
+            cdef: frame.cdef,
         },
     )?;
     if seq.single_picture || frame.refresh_flags != 255 {
@@ -248,6 +263,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     if frame.quantizer != 0 {
         bits.put_bit(false); // delta-Q
         frame.deblock.write(&mut bits);
+        frame.cdef.write(&mut bits, false);
         bits.put_bit(frame.transform_select);
     }
     bits.put_bit(false); // SINGLE_REFERENCE
@@ -272,6 +288,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             adaptive_cdf: false,
             refresh_flags: 255,
             deblock: DeblockParams::OFF,
+            cdef: CdefParams::OFF,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -305,11 +322,13 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     let quantizer = bits.read_bits(8)? as u8;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
-    let (deblock, transform_select) = if quantizer != 0 {
+    let (deblock, cdef, transform_select) = if quantizer != 0 {
         fixed(&mut bits, 0, 1, "AV2 delta quantizers")?;
-        (DeblockParams::read(&mut bits)?, bits.read_bit()?)
+        let deblock = DeblockParams::read(&mut bits)?;
+        let cdef = CdefParams::read(&mut bits, false)?;
+        (deblock, cdef, bits.read_bit()?)
     } else {
-        (DeblockParams::OFF, false)
+        (DeblockParams::OFF, CdefParams::OFF, false)
     };
     fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
     fixed(&mut bits, 0, 1, "AV2 skip mode")?;
@@ -326,6 +345,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         adaptive_cdf,
         refresh_flags,
         deblock,
+        cdef,
     };
     validate_inter(seq, frame)?;
     Ok((frame, bits.position() / 8))
@@ -344,24 +364,24 @@ mod tests {
 
     const INTER_REFERENCE: [&[u8]; 8] = [
         &[248, 7, 255, 235, 192, 2],
-        &[248, 7, 255, 235, 192, 65, 32],
-        &[248, 7, 255, 235, 217, 1, 32],
-        &[248, 7, 255, 235, 255, 193, 32],
+        &[248, 7, 255, 235, 192, 64, 144],
+        &[248, 7, 255, 235, 217, 0, 144],
+        &[248, 7, 255, 235, 255, 192, 144],
         &[248, 7, 255, 235, 192, 1, 0],
-        &[248, 7, 255, 235, 192, 32, 144],
-        &[248, 7, 255, 235, 204, 128, 144],
-        &[248, 7, 255, 235, 223, 224, 144],
+        &[248, 7, 255, 235, 192, 32, 72],
+        &[248, 7, 255, 235, 204, 128, 72],
+        &[248, 7, 255, 235, 223, 224, 72],
     ];
 
     const ADAPTIVE_INTER_REFERENCE: [&[u8]; 8] = [
         &[248, 7, 255, 235, 64, 2],
-        &[248, 7, 255, 235, 64, 65, 32],
-        &[248, 7, 255, 235, 89, 1, 32],
-        &[248, 7, 255, 235, 127, 193, 32],
+        &[248, 7, 255, 235, 64, 64, 144],
+        &[248, 7, 255, 235, 89, 0, 144],
+        &[248, 7, 255, 235, 127, 192, 144],
         &[248, 7, 255, 235, 64, 1, 0],
-        &[248, 7, 255, 235, 64, 32, 144],
-        &[248, 7, 255, 235, 76, 128, 144],
-        &[248, 7, 255, 235, 95, 224, 144],
+        &[248, 7, 255, 235, 64, 32, 72],
+        &[248, 7, 255, 235, 76, 128, 72],
+        &[248, 7, 255, 235, 95, 224, 72],
     ];
 
     #[test]
@@ -382,6 +402,7 @@ mod tests {
                     transform_select: quantizer != 0,
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
+                    cdef: CdefParams::OFF,
                 };
                 let bytes = write_keyframe(&sequence, key).unwrap();
                 assert_eq!(
@@ -395,6 +416,7 @@ mod tests {
                     refresh_flags: 255,
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
+                    cdef: CdefParams::OFF,
                 };
                 let bytes = write_inter(&sequence, inter).unwrap();
                 assert_eq!(
@@ -425,6 +447,7 @@ mod tests {
                     adaptive_cdf: false,
                     refresh_flags: 255,
                     deblock: DeblockParams::OFF,
+                    cdef: CdefParams::OFF,
                 };
                 let prefix = write_inter(&seq, frame).unwrap();
                 assert_eq!(prefix, INTER_REFERENCE[index]);
@@ -476,6 +499,7 @@ mod tests {
                         transform_select: false,
                         adaptive_cdf: false,
                         deblock: DeblockParams::OFF,
+                        cdef: CdefParams::OFF,
                     };
                     let prefix = write_keyframe(&seq, frame).unwrap();
                     for len in 0..prefix.len() {

@@ -8,6 +8,7 @@
 
 pub mod obu;
 
+pub mod cdef;
 pub mod cdf_models;
 pub mod deblock;
 pub mod entropy;

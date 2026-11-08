@@ -30,6 +30,7 @@
 
 mod aq;
 mod backend;
+mod cdef_model;
 mod config;
 mod decision;
 mod encoder;
@@ -57,6 +58,7 @@ mod zero_residual;
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FramePlan, FrameType, PredictionMode,
 };
+pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use layer::LayerPosition;

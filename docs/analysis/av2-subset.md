@@ -29,7 +29,7 @@ and ten bits despite “10” in its C enum name.
 | Transforms | FSC, intra identity extension, secondary intra/inter transforms, inter DDT, cross-component transforms, TCQ and parity hiding off. Reduced transform partitions on; chroma DCT restriction on. This does not remove required transform selection syntax. |
 | Quantization | Equal AC/DC steps; zero base UV AC delta (coded as 23 relative to −23); no per-frame delta-Q component flags and no separate U/V deltas. |
 | Entropy | Video disables sequence average-CDF; **single pictures infer average-CDF enabled with type 1**. Frame flags support fixed or trained tile-local updates; the shared encoder and stateful stream now default to trained adaptation. AV2's native baseline entropy coder is implemented; its CDF tables are not AV1 aliases. |
-| Filters | CDEF, GDF, restoration and CCSO off. Video disables CDEF-on-skipped-transform; single pictures infer adaptive. Deblocking parameter width is two bits. Actual deblocking permission remains a frame-level choice. |
+| Filters | CDEF on (frames choose `cdef_frame_enable`; one strength set, so no block-level CDEF index); GDF, restoration and CCSO off. Video disables CDEF-on-skipped-transform; single pictures infer adaptive and code it off per frame. Deblocking parameter width is two bits. Actual deblocking permission remains a frame-level choice. |
 | Other | No sequence tile config, segmentation data, film grain or sequence extension. One tile is selected by frame syntax. |
 
 Syntax order was audited against `av2_write_sequence_header_obu`, the seven

@@ -121,7 +121,46 @@ avmdec, dav2d and our decoder.
     origins in the grid.
   - Next: SIMD kernel (batch segments; needs a checkasm test), and a
     per-frame offset search (`delta` −2..1 per channel, SSE on a subsample).
-- **I4:** CDEF.
+- **I4 (branch `av2-cdef`):** AVM CDEF, normative, after deblocking in the
+  encoder reconstruction and our decoder.
+  - Pieces: `nc-av2/src/cdef.rs` (header syntax `CdefParams`/`Strength`,
+    unit list from `BlockState::skips_transform`, `filter_picture`, encoder
+    `choose_and_filter`, `random_params`). Kernels are nc-dsp's AV1
+    `cdef_find_dir`/`cdef_filter`: AVM's 8-bit block filter is AV1's (same
+    directions, taps, constrain, damping, rounding, `adjust_strength`; its
+    clamp-only-when-both-strengths-on cannot change a result; `CDEF_VERY_LARGE`
+    0x4000 behaves like our `i16::MIN` padding). AVM reads only unfiltered
+    samples (line/column buffers), so filtering from a padded copy matches.
+  - Syntax: sequence `enable_cdef = 1`, CDEF-on-skipped-transform DISABLED
+    (unchanged); per frame `cdef_frame_enable`, damping, `nb_cdef_strengths = 1`
+    and one luma + one chroma strength (`less_4` short form). With one set
+    `read_cdef` reads no block symbol; all-skipped 8×8s stay unfiltered.
+    Lossless frames have no CDEF syntax. Single-picture headers infer
+    `cdef_frame_enable = 1` and adaptive on-skip: we code zero strengths /
+    on-skip 0 there (unit-tested only; no encoder path makes single pictures).
+  - Encoder: SVT `svt_pick_cdef_from_qp` model (moved to
+    `nc-encoder/src/cdef_model.rs`, shared with nc-av1) on the AV1-scale step
+    `q3 / 8` saturated at 1828; luma and chroma strengths each kept only if
+    they lower SSE on every 4th row of 8×8 units; damping 3..6 from AV1's
+    `3 + (qindex >> 6)` re-expressed as AC-step thresholds. `av2.cdef=0`
+    disables it. Random-decision streams code random strengths/damping.
+  - Gates: recon, our decoder, avmdec and dav2d md5-identical on 640×360
+    q0 (recon == source)/60/120/180/200, CBR 300, random seeds 1..3 (random
+    CDEF), leaf 64 q160 + random; 72×40 and 128×136 q0/1/60/200/255, CBR,
+    seeds 4..9. Header fixtures regenerated from the AVM oracles with CDEF
+    enabled (`check_sequence_oracle.py`, `check_av2_inter_header.py`).
+  - Quick check, CBR 300 kb/s, 90 f at 30 fps, PSNR-YUV at equal bytes vs
+    `av2.cdef=0`: crowd_mot17_09_360p 28.291 → 28.466 (+0.18 dB),
+    pan_jaad_0117_360p 27.489 → 27.551 (+0.06 dB). Fixed q (crowd, 30 f):
+    q120 +0.22 dB at −1% bytes, q160 +0.15 dB, q200 +0.09 dB.
+  - Callgrind (crowd_mot17_09 360p, q180, 10 frames, CLI encode):
+    `av2.cdef=0` 371.4M → 372.7M instructions/frame (+0.35%); the choice
+    filters a quarter of the units per kept-candidate trial, and skipped
+    8×8s cost nothing. No SIMD work was needed (nc-dsp kernels reused).
+  - Next: two strength sets (`nb_cdef_strengths = 2`: per-64×64
+    `cdef_strength_index0_cdf` symbol with `av2_get_cdef_context`, read at the
+    first non-skipped block of each 64×64 inside mode info, after the skip
+    flag); a strength search beyond {off, model}; trying ADAPTIVE on-skip.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);

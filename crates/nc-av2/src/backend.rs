@@ -2,6 +2,7 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{self, BlockCoder, CoderOptions, SplitPolicy};
+use crate::cdef::CdefParams;
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
@@ -18,6 +19,7 @@ nc_encoder::param_group! {
         tx_split: 1.0, [0.0, 2.0], "lossy luma transforms: one per block (0), one or a 4-way split by rate-distortion (1), always split (2)",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
+        cdef: 1.0, [0.0, 1.0], "apply CDEF with strengths from the quantiser model, each kept where a sampled error check favours it (1), or leave it off (0)",
         max_leaf_log2: 4.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 16x16 measured best, larger leaves lose at high rates until the planner is tuned for AV2",
     }
 }
@@ -53,6 +55,10 @@ pub struct Av2Backend {
     coder: Option<BlockCoder>,
     /// The current frame's deblocking, chosen in `filter_frame`.
     deblock: DeblockParams,
+    /// The current frame's CDEF, chosen in `filter_frame`.
+    cdef: CdefParams,
+    /// CDEF's padded copy of the unfiltered plane, reused across frames.
+    cdef_source: nc_dsp::CdefSource,
     /// Test-only random syntax source, lent to each frame's coder.
     random: Option<nc_encoder::DebugRng>,
 }
@@ -130,6 +136,8 @@ impl CodecBackend for Av2Backend {
             key: true,
             coder: None,
             deblock: DeblockParams::OFF,
+            cdef: CdefParams::OFF,
+            cdef_source: nc_dsp::CdefSource::new(),
             random: None,
         })
     }
@@ -272,8 +280,9 @@ impl CodecBackend for Av2Backend {
         .expect("engine decisions are codable");
     }
 
-    /// Deblock the finished reconstruction (it becomes the reference).
-    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+    /// Deblock, then CDEF, the finished reconstruction (it becomes the
+    /// reference); CDEF strengths are measured against `source`.
+    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.deblock = if self.params.deblock >= 0.5 {
             DeblockParams::from_qindex(self.qindex)
         } else {
@@ -283,6 +292,12 @@ impl CodecBackend for Av2Backend {
             let params = self.deblock;
             self.coder().deblock(recon, params);
         }
+        self.cdef = if self.params.cdef >= 0.5 {
+            let coder = self.coder.as_mut().expect("filtering runs inside a frame");
+            coder.cdef(source, recon, self.key, &mut self.cdef_source)
+        } else {
+            CdefParams::OFF
+        };
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -300,6 +315,7 @@ impl CodecBackend for Av2Backend {
                     transform_select: self.qindex != 0,
                     adaptive_cdf,
                     deblock: self.deblock,
+                    cdef: self.cdef,
                 },
                 &tile,
             )
@@ -311,6 +327,7 @@ impl CodecBackend for Av2Backend {
                 refresh_flags: REFRESH_ALL,
                 adaptive_cdf,
                 deblock: self.deblock,
+                cdef: self.cdef,
             };
             self.order_hint = (self.order_hint + 1) & ORDER_HINT_MASK;
             packet::inter(self.width, self.height, header, &tile)

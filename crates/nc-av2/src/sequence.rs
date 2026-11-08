@@ -302,9 +302,9 @@ fn transform(s: &mut Syntax<'_>, single: bool) -> Result<()> {
 }
 
 fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
+    s.off("AV2 disabled tile-boundary filtering")?;
+    s.fixed(1, 1, "AV2 sequence without CDEF")?; // frames choose CDEF themselves
     for name in [
-        "AV2 disabled tile-boundary filtering",
-        "AV2 CDEF",
         "AV2 guided directional filter",
         "AV2 restoration",
         "AV2 cross-component sample offset",
@@ -312,6 +312,8 @@ fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
         s.off(name)?;
     }
     if !single {
+        // CDEF_ON_SKIP_TXFM_DISABLED: blocks with skipped transforms stay
+        // unfiltered, as in AV1.
         s.off("AV2 always-on CDEF for skipped transforms")?;
         s.fixed(1, 1, "AV2 adaptive CDEF for skipped transforms")?;
     }

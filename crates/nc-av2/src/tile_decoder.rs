@@ -9,6 +9,7 @@ use crate::block_coder::{
     copy_from_block, lossless_size_group, plane_origin, skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
+use crate::cdef::{self, CdefParams};
 use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
 use crate::intra_modes::{self, Mode, ModeContext};
@@ -31,6 +32,8 @@ pub(crate) struct TileParams {
     pub adaptive_cdf: bool,
     /// Applied to the picture after its last block.
     pub deblock: DeblockParams,
+    /// Applied after deblocking.
+    pub cdef: CdefParams,
 }
 
 /// Where a block's predictions come from.
@@ -58,7 +61,7 @@ struct TileDecoder<'r> {
 }
 
 /// Decode one tile of a key (`reference` is `None`) or inter picture and
-/// deblock it.
+/// apply its in-loop filters (deblocking, then CDEF).
 /// # Errors
 /// Rejects syntax outside the subset and malformed or truncated data.
 pub(crate) fn decode(
@@ -106,6 +109,13 @@ pub(crate) fn decode(
             &decoder.dsp,
         );
     }
+    cdef::filter_picture(
+        &mut decoder.recon,
+        &decoder.state,
+        params.cdef,
+        &decoder.dsp,
+        &mut nc_dsp::CdefSource::new(),
+    );
     Ok(decoder.recon)
 }
 

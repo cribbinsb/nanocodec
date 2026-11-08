@@ -139,7 +139,8 @@ Used as an algorithm guide and reimplemented in:
   generated from the libaom normative reference credited above.
 - `crates/nc-encoder`: variance partition planning and light mode decision,
   including `product_coding_loop.c:md_subpel_search_fixed_stage` coordinate
-  search and initial-offset bias.
+  search and initial-offset bias; the CDEF quantiser strength model
+  (`svt_pick_cdef_from_qp`, `cdef_model.rs`) shared by nc-av1 and nc-av2.
 - `crates/nc-av1`: keyframe quantizer scaling, light residual decisions
   (including `lpd1_should_perform_tx` score controls), CDEF search cadence,
   sampled fixed-point SUB picture variance (`pic_analysis_process.c`), and
@@ -310,6 +311,12 @@ Additional native AV2 modules reference the same pinned release:
   `avm_dsp/loopfilter.c` (`filt_choice_highbd`, `filt_generic_asym_highbd`) and
   the `setup_loopfilter` header syntax, reimplemented and checked bit-exact
   against avmdec and dav2d on encoded streams.
+
+- `src/cdef.rs`: CDEF of `av2/common/cdef.c` and `cdef_block.c`
+  (`av2_cdef_compute_sb_list`, `is_8x8_block_skip`, `adjust_strength`,
+  `av2_cdef_filter_fb`) and the `setup_cdef` header syntax, on nc-dsp's
+  AV1-derived CDEF kernels (bit-exact for 8-bit video), checked against
+  avmdec and dav2d on encoded streams.
 
 Full notices: [LICENSE](docs/licenses/avm/LICENSE) and
 [separate patent license](docs/licenses/avm/PATENTS). The Clear BSD software

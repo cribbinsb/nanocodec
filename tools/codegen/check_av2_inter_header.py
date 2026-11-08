@@ -25,6 +25,7 @@ int main(void) {
  cm->seq_params.subsampling_x=cm->seq_params.subsampling_y=1;
  cm->seq_params.order_hint_info.order_hint_bits_minus_1=7;
  cm->seq_params.equal_ac_dc_q=1;
+ cm->seq_params.enable_cdef=1;cm->cdef_info.cdef_frame_enable=0;
  cm->current_frame.frame_type=INTER_FRAME;
  cm->current_frame.order_hint=1;cm->current_frame.display_order_hint=1;
  cm->current_frame.refresh_frame_flags=255;
