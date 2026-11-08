@@ -441,6 +441,31 @@ pub unsafe extern "C" fn nc_encoder_set_rate(
     )
 }
 
+/// Code frames from the next one on at `width` x `height` (visible size):
+/// a key frame with new parameter sets or sequence header; frames passed to
+/// `nc_encoder_encode` must then have the new size.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_resolution(
+    encoder: *mut NcEncoder,
+    width: u32,
+    height: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(
+        || match encoder.0.set_resolution(width as usize, height as usize) {
+            Ok(()) => NcStatus::Ok,
+            Err(e) => e.into(),
+        },
+    )
+}
+
 /// Enable (`period` ≥ 2 frames per sweep), change or disable (0) intra
 /// refresh from the next frame on.
 ///

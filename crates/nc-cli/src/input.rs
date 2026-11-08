@@ -46,17 +46,16 @@ pub struct FrameReader<R: Read> {
 impl<R: Read> FrameReader<R> {
     /// A reader of `width` x `height` frames of `format` from `input`.
     pub fn new(input: R, format: InputFormat, width: usize, height: usize) -> Self {
-        let chroma = chroma_len(width) * chroma_len(height);
-        let packed = match format {
-            InputFormat::I420 => Vec::new(),
-            // Both layouts carry two chroma planes' worth of samples.
-            InputFormat::Yv12 | InputFormat::Nv12 => vec![0; width * height + 2 * chroma],
-        };
         Self {
             input,
             format,
-            packed,
+            packed: packed_buffer(format, width, height),
         }
+    }
+
+    /// Frames from now on are `width` x `height` (`--resize`).
+    pub fn set_size(&mut self, width: usize, height: usize) {
+        self.packed = packed_buffer(self.format, width, height);
     }
 
     /// Read the next frame and encode it (captured at `timestamp_us`, if
@@ -96,6 +95,17 @@ impl<R: Read> FrameReader<R> {
 }
 
 /// A tightly packed YV12 frame (Y, then Cr, then Cb).
+/// The buffer one packed `width` x `height` frame of `format` is read into
+/// (I420 is read in place).
+fn packed_buffer(format: InputFormat, width: usize, height: usize) -> Vec<u8> {
+    let chroma = chroma_len(width) * chroma_len(height);
+    match format {
+        InputFormat::I420 => Vec::new(),
+        // Both layouts carry two chroma planes' worth of samples.
+        InputFormat::Yv12 | InputFormat::Nv12 => vec![0; width * height + 2 * chroma],
+    }
+}
+
 fn packed_yv12(data: &[u8], width: usize, height: usize) -> nc_common::Result<RawFrame<'_>> {
     // Read it as I420 and swap the chroma planes back.
     match RawFrame::packed_i420(data, width, height)? {

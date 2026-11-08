@@ -440,6 +440,53 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Code the next frame at `width` x `height` (visible size): a key frame
+    /// starting a new coded video sequence with new parameter sets or
+    /// sequence header, every reference replaced. Rate control keeps its
+    /// models (normalised by the content complexity, which follows the
+    /// picture size) and its buffer and debt, so the first frames after the
+    /// switch are sized from what it has learned; the frame index,
+    /// timestamps, the periodic key schedule and intra refresh continue. A
+    /// long-term reference restarts with the key frame. Input frames from
+    /// then on must have the new size.
+    ///
+    /// # Errors
+    ///
+    /// The dimensions the backend rejects (the encoder is unchanged), or a
+    /// backend that owns its picture pipeline (VP9, AV2: not supported).
+    pub fn set_resolution(&mut self, width: usize, height: usize) -> Result<(), ConfigError> {
+        if (width, height) == (self.config.width, self.config.height) {
+            return Ok(());
+        }
+        if B::OWN_PICTURE_PIPELINE {
+            return Err(ConfigError::Resolution(
+                "not yet with a picture-owning backend (VP9, AV2)",
+            ));
+        }
+        let mut next = Self::new(EncoderConfig {
+            width,
+            height,
+            ..self.config.clone()
+        })?;
+        next.backend.continue_from(&self.backend);
+        if let Some(mut controller) = self.rate_control.take() {
+            controller.set_picture_size(width * height);
+            controller.schedule_key();
+            next.backend.set_rate_control_enabled(true);
+            next.rate_control = Some(controller);
+        }
+        if let Some(sweep) = self.refresh.as_ref() {
+            next.set_intra_refresh(Some(sweep.settings()))?;
+        }
+        next.next_index = self.next_index;
+        next.timeline = self.timeline.clone();
+        next.last_key_index = self.last_key_index;
+        next.random = self.random.take();
+        next.force_keyframe = true;
+        *self = next;
+        Ok(())
+    }
+
     /// Enable intra refresh (`refresh.rs`) instead of periodic key frames, or
     /// disable it (`None`); takes effect at the next frame. Flat structures
     /// only for now.

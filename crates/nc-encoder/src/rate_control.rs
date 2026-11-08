@@ -237,6 +237,19 @@ const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
 const MODEL_CLASSES: usize = INTER_MODEL + CadenceRole::COUNT;
 
+/// Whether a key frame starts a scheduled GOP (periodic, or after
+/// [`RateController::schedule_key`]), whose loan the following frames repay
+/// on schedule, or is an extra key (`request_keyframe`) without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GopKey {
+    /// No scheduled GOP key pending or in flight.
+    None,
+    /// The next key frame starts a scheduled GOP.
+    Next,
+    /// The key frame awaiting feedback starts a scheduled GOP.
+    Current,
+}
+
 #[derive(Debug)]
 pub(crate) struct RateController {
     settings: Settings,
@@ -296,6 +309,9 @@ pub(crate) struct RateController {
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
     fullness: f64,
+    /// Whether the next (or the current) key frame starts a scheduled GOP,
+    /// whose loan is amortized ([`RateController::schedule_key`]).
+    gop_key: GopKey,
     /// Outstanding nominal periodic-key allocation, amortized by subsequent Ps.
     /// Subtracting it from actual target debt prevents expected key bursts from
     /// causing a second, unintended quality penalty on the following frames.
@@ -363,6 +379,7 @@ impl RateController {
             last_key_index: 0,
             current_slot: KEY_MODEL,
             fullness: s.capacity / 2.,
+            gop_key: GopKey::None,
             scheduled_key_debt: 0.,
             last_index: 0,
             occupancy: 0.,
@@ -644,12 +661,35 @@ impl RateController {
         self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
     }
 
+    /// The picture has `pixels` luma samples from the next frame on (a
+    /// resolution change). The models are bits per unit of the complexity
+    /// hint, which sums over the picture's cells, so they carry over; only
+    /// the first-frame guess reads the size.
+    pub fn set_picture_size(&mut self, pixels: usize) {
+        self.pixels = pixels as f64;
+    }
+
+    /// The next key frame starts a new GOP like a periodic key (a
+    /// resolution change's key): it gets the configured key boost and its
+    /// loan is amortized over the following frames, instead of being
+    /// repaid at once by the debt correction (which starved the next 10
+    /// frames to about 40% of their settled size).
+    pub fn schedule_key(&mut self) {
+        self.gop_key = GopKey::Next;
+    }
+
     /// Choose the quantizer of the next frame, at temporal-layer position
     /// `layer` (layered structures apply the per-layer ladder offsets around
     /// the level quantizer, like the flat pseudo-layer cadence).
     pub fn select(&mut self, key: bool, index: u64, hint: Complexity, layer: LayerPosition) -> u32 {
         if key {
-            if self.stats.frames > 0 && index.is_multiple_of(u64::from(self.period.max(1))) {
+            let periodic = index.is_multiple_of(u64::from(self.period.max(1)));
+            self.gop_key = if periodic || self.gop_key == GopKey::Next {
+                GopKey::Current
+            } else {
+                GopKey::None
+            };
+            if self.stats.frames > 0 && self.gop_key == GopKey::Current {
                 self.gop_key_boost = self.settings.config.keyframe_boost;
             }
             self.last_key_index = index;
@@ -842,12 +882,9 @@ impl RateController {
         self.fullness += bits as f64 - uniform;
         // Encoder::encode schedules periodic keys on the absolute input index;
         // request_keyframe() adds an extra key without resetting that cadence.
-        // Such extra keys therefore receive no additional scheduled loan.
-        if self.last_key
-            && self
-                .last_index
-                .is_multiple_of(u64::from(self.period.max(1)))
-        {
+        // Such extra keys therefore receive no additional scheduled loan;
+        // a key starting a new sequence (schedule_key) does.
+        if self.last_key && self.gop_key == GopKey::Current {
             self.frames_since_key = 0;
             self.scheduled_key_debt =
                 (self.loan_inter_budget() * self.gop_key_boost - uniform).max(0.);

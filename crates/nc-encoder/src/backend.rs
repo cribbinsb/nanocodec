@@ -146,6 +146,18 @@ pub trait CodecBackend {
         DEFAULT_LOOP_FILTER_REACH
     }
 
+    /// Continue the stream `previous` was coding, after a mid-stream
+    /// reconfiguration rebuilt this backend for a new picture size
+    /// (`Encoder::set_resolution`): carry over state whose values must
+    /// change between consecutive pictures (H.264 `idr_pic_id`). Nothing by
+    /// default.
+    fn continue_from(&mut self, previous: &Self)
+    where
+        Self: Sized,
+    {
+        let _ = previous;
+    }
+
     /// Whether this backend codes an inter frame predicted from any
     /// reference slot and refreshing any set of slots, as the long-term
     /// reference needs (`ltr.rs`: slot 1 beside a flat chain's slot 0).

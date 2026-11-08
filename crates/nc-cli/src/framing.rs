@@ -28,12 +28,9 @@ const ANNEX_B_PREFIX: [u8; 4] = [0, 0, 0, 1];
 
 /// A validated IVF file header.
 pub(crate) struct IvfHeader {
-    /// The header as read.
+    /// The header as read. Its picture size is the first picture's only (a
+    /// stream may change size at a key frame), so it is validated, not used.
     pub bytes: [u8; IVF_HEADER_BYTES],
-    /// Picture size the container declares.
-    pub width: usize,
-    /// Picture height the container declares.
-    pub height: usize,
 }
 
 /// One IVF frame: its header (size, timestamp) and payload.
@@ -81,11 +78,7 @@ pub(crate) fn read_ivf<R: BufRead>(
     if width == 0 || height == 0 || header[16..20] == [0; 4] || header[20..24] == [0; 4] {
         return Err("invalid IVF dimensions or time base".into());
     }
-    let header = IvfHeader {
-        bytes: header,
-        width,
-        height,
-    };
+    let header = IvfHeader { bytes: header };
     let mut count = 0;
     while !input
         .fill_buf()

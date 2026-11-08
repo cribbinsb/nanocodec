@@ -863,6 +863,25 @@ mod tests {
         }
     }
     #[test]
+    fn resolution_changes_decode_exactly() {
+        let sizes = [(128, 64), (72, 40), (128, 64)];
+        let mut cfg = config(128, 64, 120, 4);
+        cfg.intra_period = 1000;
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        for &(width, height) in &sizes {
+            encoder.set_resolution(width, height).unwrap();
+            for index in 0..4 {
+                let packet = encoder.encode(&source(width, height, index + 1));
+                assert_eq!(packet.metadata.frame_type == FrameType::Key, index == 0);
+                assert_picture(
+                    &decoder.decode(&packet.data).unwrap(),
+                    encoder.reconstruction(),
+                );
+            }
+        }
+    }
+    #[test]
     fn long_term_reference_recovers_a_lost_frame() {
         long_term_recovery(1, &[9], 16);
     }

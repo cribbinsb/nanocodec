@@ -35,7 +35,7 @@ mod rate_control;
 mod timestamps;
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -81,6 +81,9 @@ struct EncodeArgs {
     rate_control: Option<RateControlConfig>,
     /// Mid-stream rate-control changes (`--rate-change`), in frame order.
     rate_changes: Vec<rate_control::RateChange>,
+    /// Mid-stream resolution changes (`--resize FRAME:WxH`), in frame
+    /// order: the input's frames have the new size from FRAME on.
+    resizes: Vec<(u32, usize, usize)>,
     rate_log: Option<PathBuf>,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
@@ -104,7 +107,7 @@ const USAGE: &str = concat!(
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
-    "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]...\n",
+    "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]... [--resize FRAME:WxH]...\n",
     "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
     "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
@@ -240,6 +243,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         },
         rate_control,
         rate_changes,
+        resizes: parse_resizes(args)?,
         rate_log: get("--rate-log").map(PathBuf::from),
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
@@ -247,6 +251,27 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             .map(|v| number(v, "--simulate-loss"))
             .transpose()?,
     })
+}
+
+/// Every `--resize FRAME:WxH`, in frame order.
+fn parse_resizes(args: &[String]) -> Result<Vec<(u32, usize, usize)>, String> {
+    let mut resizes = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--resize")
+        .map(|pair| {
+            let spec = pair[1].as_str();
+            let bad = || format!("bad --resize {spec} (FRAME:WxH)");
+            let (frame, size) = spec.split_once(':').ok_or_else(bad)?;
+            let (width, height) = size.split_once('x').ok_or_else(bad)?;
+            Ok((
+                frame.parse().map_err(|_| bad())?,
+                width.parse().map_err(|_| bad())?,
+                height.parse().map_err(|_| bad())?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    resizes.sort_unstable();
+    Ok(resizes)
 }
 
 /// `--timing`; without it, timestamped input is signalled as variable-rate.
@@ -395,6 +420,42 @@ impl<W: Write> FrameSink for AnnexB<W> {
     }
 }
 
+/// The mid-stream changes (`--rate-change`, `--resize`) still to apply.
+struct PendingChanges<'a> {
+    rate: std::iter::Peekable<std::slice::Iter<'a, rate_control::RateChange>>,
+    resize: std::iter::Peekable<std::slice::Iter<'a, (u32, usize, usize)>>,
+}
+
+impl<'a> PendingChanges<'a> {
+    fn new(args: &'a EncodeArgs) -> Self {
+        Self {
+            rate: args.rate_changes.iter().peekable(),
+            resize: args.resizes.iter().peekable(),
+        }
+    }
+
+    /// Apply the changes due before input frame `index`.
+    fn apply<B: CodecBackend, R: Read>(
+        &mut self,
+        index: u32,
+        encoder: &mut Encoder<B>,
+        input: &mut FrameReader<R>,
+    ) -> Result<(), String> {
+        while let Some(change) = self.rate.next_if(|change| change.frame <= index) {
+            encoder
+                .set_rate_control(change.config)
+                .map_err(|error| error.to_string())?;
+        }
+        while let Some(&(_, width, height)) = self.resize.next_if(|resize| resize.0 <= index) {
+            encoder
+                .set_resolution(width, height)
+                .map_err(|error| error.to_string())?;
+            input.set_size(width, height);
+        }
+        Ok(())
+    }
+}
+
 /// Encode every input frame with backend `B` into `sink`.
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
@@ -442,13 +503,9 @@ fn run<B: CodecBackend, S: FrameSink>(
         )),
         None => None,
     };
-    let mut rate_changes = args.rate_changes.iter().peekable();
+    let mut pending = PendingChanges::new(args);
     for index in 0..args.frames {
-        while let Some(change) = rate_changes.next_if(|change| change.frame <= index) {
-            encoder
-                .set_rate_control(change.config)
-                .map_err(|error| error.to_string())?;
-        }
+        pending.apply(index, &mut encoder, &mut input)?;
         let timestamp = match &args.timestamps {
             Some(times) => Some(*times.get(index as usize).ok_or_else(|| {
                 format!(

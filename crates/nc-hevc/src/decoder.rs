@@ -849,6 +849,38 @@ mod tests {
     }
 
     #[test]
+    fn resolution_changes_decode_exactly() {
+        let sizes = [(128, 64), (72, 40), (128, 64)];
+        let config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 128,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 30,
+            intra_period: 1000,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params: ParamOverrides::default(),
+        };
+        let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+        let mut decoder = Decoder::new();
+        for &(width, height) in &sizes {
+            encoder.set_resolution(width, height).unwrap();
+            for index in 0..4 {
+                let packet = encoder.encode(&panning(width, height, index));
+                let key = packet.metadata.frame_type == nc_encoder::FrameType::Key;
+                assert_eq!(key, index == 0);
+                compare(
+                    &decoder.decode(&packet.data).unwrap(),
+                    encoder.reconstruction(),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn long_term_reference_recovers_a_lost_frame() {
         long_term_recovery(1, &[9], 16);
     }

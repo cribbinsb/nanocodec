@@ -108,10 +108,10 @@ fn decode_stream<R: BufRead, W: Write>(
             if ivf_fourcc(codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
                 return Err("IVF codec identifier disagrees with --codec".into());
             }
+            // The IVF header carries the first picture size only: a stream
+            // may change size at a key frame (`--resize`), each picture is
+            // written at its own size.
             let picture = decoder.decode(frame.packet)?;
-            if picture.width() != header.width || picture.height() != header.height {
-                return Err("IVF frame dimensions disagree with container".into());
-            }
             yuv::write_frame(output, &picture).map_err(|error| error.to_string())
         })?,
         Codec::H264 | Codec::Hevc => read_annex_b(codec, input, |packet| {

@@ -4,7 +4,7 @@
 # (VUI / timing_info, camera timestamps with variable frame rate),
 # encoder-side frame dropping at an unreachable target, scene-cut key
 # frames, intra refresh, loss recovery (key frame, or long-term reference
-# where the codec supports it) and mid-stream rate changes.
+# where the codec supports it) and mid-stream rate and resolution changes.
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
@@ -75,6 +75,18 @@ RECONFIG_CASES=(
   "--bitrate 300 --temporal-layers 3 --rate-change 5:900|5:900000"
 )
 
+# Resolution changes (--resize FRAME:WxH): a key frame with new parameter
+# sets or sequence header at each switch; the source changes size there
+# (resize.yuv: 10 frames at W x H, 8 at the RESIZE_TO size, 6 at W x H).
+RESIZE_TO=128x72
+RESIZE_FLAGS="--resize 10:$RESIZE_TO --resize 18:${W}x$H"
+RESIZE_CASES=(
+  "--bitrate 300 $RESIZE_FLAGS"
+  "$RESIZE_FLAGS"
+  "--bitrate 300 --temporal-layers 3 $RESIZE_FLAGS"
+  "--bitrate 300 --ltr-interval 4 $RESIZE_FLAGS"
+)
+
 # Loss recovery: the frame given to --simulate-loss is reported lost and
 # left out of the stream and the reconstruction; every decoder must decode
 # the rest exactly, and the frame after the loss must be of the given type.
@@ -115,6 +127,37 @@ ffmpeg -v error -y -f lavfi \
   -filter_complex "[0]trim=end_frame=$CUT_AT[a];[1]trim=end_frame=$((FRAMES - CUT_AT))[b];[a][b]concat" \
   -pix_fmt yuv420p -f rawvideo "$WORK/cut.yuv"
 
+# Resolution-change source (RESIZE_CASES).
+for part in "${W}x$H:10" "$RESIZE_TO:8" "${W}x$H:6"; do
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=${part%%:*}:r=30,noise=alls=8:allf=t" \
+    -frames:v "${part##*:}" -pix_fmt yuv420p -f rawvideo -
+done >"$WORK/resize.yuv"
+
+# JM decode of H.264 stream $1 into $2. The pinned JM cannot change picture
+# size mid-stream (it misdecodes x264 streams with a size change too), so a
+# stream whose SPS changes (JM_SPLIT=1, the --resize cases) is decoded per
+# coded video sequence: split before every SPS (each starts an IDR access
+# unit that depends on nothing before it) and concatenated.
+jm_decode() {
+  local stream=$1 out=$2
+  if [[ ${JM_SPLIT:-0} != 1 ]]; then
+    (cd "$WORK" && "$ANCHORS/ldecod" -i "$stream" -o "$out" >/dev/null)
+    return
+  fi
+  rm -f "$WORK"/cvs-*.264 "$out"
+  python3 - "$stream" "$WORK/cvs" <<'PY'
+import re, sys
+data = open(sys.argv[1], "rb").read()
+starts = [m.start() for m in re.finditer(b"\x00\x00\x00\x01", data) if data[m.start() + 4] & 0x1F == 7]
+for n, (a, b) in enumerate(zip(starts, starts[1:] + [len(data)])):
+    open(f"{sys.argv[2]}-{n:03d}.264", "wb").write(data[a:b])
+PY
+  for part in "$WORK"/cvs-*.264; do
+    (cd "$WORK" && "$ANCHORS/ldecod" -i "$part" -o "$WORK/jm-part.yuv" >/dev/null)
+    cat "$WORK/jm-part.yuv" >>"$out"
+  done
+}
+
 # Decode $2 (codec $1) with every standard decoder into $WORK/<decoder>.yuv
 # and print the decoder names. ffmpeg writes its native pixel format, so a
 # full-range stream is not range-converted, and passes frames through
@@ -123,17 +166,17 @@ standard_decode() {
   local codec=$1 stream=$2
   case $codec in
     h264)
-      (cd "$WORK" && "$ANCHORS/ldecod" -i "$stream" -o "$WORK/jm.yuv" >/dev/null)
-      ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
+      jm_decode "$stream" "$WORK/jm.yuv"
+      ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo jm ffmpeg ;;
     hevc)
       "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm.yuv" -d 8 >/dev/null
-      ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
+      ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo hm ffmpeg ;;
     av1)
       "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
       "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
-      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
+      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo aomdec dav1d ffmpeg ;;
   esac
 }
@@ -201,6 +244,18 @@ for codec in h264 hevc av1; do
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-77s %s
 ' "$codec" "$flags" "$status"
+  done
+  for flags in "${RESIZE_CASES[@]}"; do
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(SRC=$WORK/resize.yuv JM_SPLIT=1 encode_and_check "$codec" $flags)
+    if [[ $status == PASS && $flags == *--bitrate* ]]; then
+      # shellcheck disable=SC2086 # flags are intentionally word-split
+      SRC=$WORK/resize.yuv encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv" >/dev/null
+      keys=$(awk -F, '$2 == "Key" { printf "%s ", $1 }' "$WORK/rate.csv")
+      [[ $keys == "0 10 12 18 " ]] || status="FAIL(keys at $keys)"
+    fi
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
   done
   for flags in "${DROP_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split

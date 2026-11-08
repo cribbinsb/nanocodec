@@ -1,8 +1,11 @@
 //! Parameter sets and slice headers (H.264 §7.3.2.1, §7.3.2.2, §7.3.3).
 //!
-//! One SPS and one PPS, both with id 0, are re-sent before every IDR picture
-//! with identical content (constant ids keep CMAF segmenters happy, see
-//! `ENCODER_PLAN.md` §4.2.1).
+//! One SPS and one PPS, both with the stream's parameter set id (0), are
+//! re-sent before every IDR picture with identical content (constant ids keep
+//! CMAF segmenters happy, see `ENCODER_PLAN.md` §4.2.1). A resolution change
+//! switches to the other id (0 ↔ 1): the new SPS changes content, and
+//! decoders that re-activate a parameter set only when its id changes (JM)
+//! would otherwise keep the old picture size.
 
 use nc_common::BitWriter;
 use nc_common::colour::write_video_signal_type;
@@ -73,6 +76,9 @@ pub struct StreamParams {
     pub frame_num_gaps: bool,
     /// Colour and timing signalling written in the VUI.
     pub signal: StreamSignal,
+    /// `seq_parameter_set_id` and `pic_parameter_set_id` (0, or 1 after an
+    /// odd number of resolution changes; see the module notes).
+    pub parameter_set_id: u32,
 }
 
 impl StreamParams {
@@ -90,6 +96,7 @@ impl StreamParams {
             max_num_ref_frames: 1,
             frame_num_gaps: false,
             signal: StreamSignal::default(),
+            parameter_set_id: 0,
         }
     }
 
@@ -153,7 +160,7 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     w.put_bits(PROFILE_IDC_HIGH, 8);
     w.put_bits(0, 8); // constraint_set0..5_flag, reserved_zero_2bits
     w.put_bits(u32::from(p.level_idc), 8);
-    w.put_ue(0); // seq_parameter_set_id
+    w.put_ue(p.parameter_set_id); // seq_parameter_set_id
     w.put_ue(CHROMA_FORMAT_IDC_420);
     w.put_ue(0); // bit_depth_luma_minus8
     w.put_ue(0); // bit_depth_chroma_minus8
@@ -218,10 +225,10 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
 /// `pic_parameter_set_rbsp()` (§7.3.2.2): CABAC, no 8x8 transform yet, no
 /// scaling matrices, deblocking control in the slice header. Both chroma
 /// components use `chroma_qp_offset` (§7.4.2.2).
-pub fn picture_parameter_set(chroma_qp_offset: i8) -> Vec<u8> {
+pub fn picture_parameter_set(parameter_set_id: u32, chroma_qp_offset: i8) -> Vec<u8> {
     let mut w = BitWriter::new();
-    w.put_ue(0); // pic_parameter_set_id
-    w.put_ue(0); // seq_parameter_set_id
+    w.put_ue(parameter_set_id); // pic_parameter_set_id
+    w.put_ue(parameter_set_id); // seq_parameter_set_id
     w.put_bit(true); // entropy_coding_mode_flag: CABAC
     w.put_bit(false); // bottom_field_pic_order_in_frame_present_flag
     w.put_ue(0); // num_slice_groups_minus1
@@ -247,6 +254,7 @@ pub fn picture_parameter_set(chroma_qp_offset: i8) -> Vec<u8> {
 /// byte aligned, ready for CABAC slice data. A [`Marking::LongTerm`] IDR
 /// picture becomes the long-term reference.
 pub fn idr_slice_header(
+    parameter_set_id: u32,
     idr_pic_id: u32,
     marking: &Marking,
     slice_qp: u8,
@@ -255,7 +263,7 @@ pub fn idr_slice_header(
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
     w.put_ue(SLICE_TYPE_I_ALL);
-    w.put_ue(0); // pic_parameter_set_id
+    w.put_ue(parameter_set_id); // pic_parameter_set_id
     w.put_bits(0, FRAME_NUM_BITS); // frame_num: 0 for IDR pictures
     w.put_ue(idr_pic_id);
     // dec_ref_pic_marking() for IDR (§7.3.3.3).
@@ -273,6 +281,7 @@ pub fn idr_slice_header(
 /// pictures unless they become long-term; the given `cabac_init_idc` and
 /// deblocking control.
 pub fn p_slice_header(
+    parameter_set_id: u32,
     refs: &PictureReferences,
     slice_qp: u8,
     cabac_init_idc: u8,
@@ -282,7 +291,7 @@ pub fn p_slice_header(
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
     w.put_ue(SLICE_TYPE_P_ALL);
-    w.put_ue(0); // pic_parameter_set_id
+    w.put_ue(parameter_set_id); // pic_parameter_set_id
     w.put_bits(refs.frame_num, FRAME_NUM_BITS);
     w.put_bit(false); // num_ref_idx_active_override_flag
     // ref_pic_list_modification() (§7.3.3.1).

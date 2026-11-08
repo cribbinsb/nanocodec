@@ -135,6 +135,8 @@ pub enum ConfigError {
     IntraRefresh(&'static str),
     /// A long-term reference cannot be used with these settings.
     LongTermReference(&'static str),
+    /// The resolution cannot change mid-stream with this backend.
+    Resolution(&'static str),
     /// A codec-specific unsupported configuration.
     Unsupported(&'static str),
 }
@@ -163,6 +165,7 @@ impl fmt::Display for ConfigError {
             Self::Param(e) => write!(f, "{e}"),
             Self::IntraRefresh(why) => write!(f, "intra refresh: {why}"),
             Self::LongTermReference(why) => write!(f, "long-term reference: {why}"),
+            Self::Resolution(why) => write!(f, "resolution change: {why}"),
             Self::Colour => write!(
                 f,
                 "the identity colour matrix needs 4:4:4 (output is 4:2:0)"

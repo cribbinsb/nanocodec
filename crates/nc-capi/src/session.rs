@@ -323,6 +323,19 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.set_intra_refresh(refresh))?;
         Ok(())
     }
+
+    /// Code frames from the next one on at `width` x `height`: a key frame
+    /// with new parameter sets (`Encoder::set_resolution`); frames passed
+    /// to [`Session::encode`] must then have the new size.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Config`] for a size the codec rejects (the session
+    /// is unchanged).
+    pub fn set_resolution(&mut self, width: usize, height: usize) -> Result<(), SessionError> {
+        dispatch!(&mut self.encoder, e => e.set_resolution(width, height))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -358,6 +371,34 @@ mod tests {
             let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
             let key = session.encode(&raw, None).unwrap();
             assert_eq!(key.metadata.frame_type, nc_encoder::FrameType::Key);
+        }
+    }
+
+    #[test]
+    fn resolution_change_starts_a_key_frame_at_the_new_size() {
+        let (w, h, small_w, small_h) = (64, 48, 32, 24);
+        let frame = vec![90u8; w * h * 3 / 2];
+        let small = vec![60u8; small_w * small_h * 3 / 2];
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            let mut config = SessionConfig::new(codec, w, h);
+            config.target_kbps = 200;
+            let mut session = Session::new(&config).unwrap();
+            for _ in 0..3 {
+                session
+                    .encode(&RawFrame::packed_nv12(&frame, w, h).unwrap(), None)
+                    .unwrap();
+            }
+            assert!(session.set_resolution(31, 24).is_err(), "odd width");
+            session.set_resolution(small_w, small_h).unwrap();
+            assert_eq!(session.size(), (small_w, small_h));
+            let raw = RawFrame::packed_nv12(&small, small_w, small_h).unwrap();
+            let packet = session.encode(&raw, None).unwrap();
+            assert_eq!(packet.metadata.frame_type, nc_encoder::FrameType::Key);
+            assert_eq!(packet.metadata.index, 3, "the frame index continues");
+            let next = session.encode(&raw, None).unwrap();
+            assert_eq!(next.metadata.frame_type, nc_encoder::FrameType::Inter);
+            let old = RawFrame::packed_nv12(&frame, w, h).unwrap();
+            assert!(session.encode(&old, None).is_err(), "old-size frame");
         }
     }
 

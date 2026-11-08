@@ -807,6 +807,14 @@ impl CodecBackend for H264Backend {
         true
     }
 
+    /// Consecutive IDR pictures need different `idr_pic_id`s (§7.4.3): the
+    /// first IDR after a resolution change continues the alternation. The
+    /// changed SPS takes the other parameter set id (`params.rs`).
+    fn continue_from(&mut self, previous: &Self) {
+        self.idr_pic_id = previous.idr_pic_id;
+        self.params.parameter_set_id = previous.params.parameter_set_id ^ 1;
+    }
+
     /// Slot 1 is then a long-term picture (`references.rs`).
     fn supports_long_term_reference(&self) -> bool {
         true
@@ -968,17 +976,31 @@ impl CodecBackend for H264Backend {
                 );
                 write_nal_unit(
                     &[NAL_PPS],
-                    &picture_parameter_set(self.tuning.chroma_qp_offset()),
+                    &picture_parameter_set(
+                        self.params.parameter_set_id,
+                        self.tuning.chroma_qp_offset(),
+                    ),
                     &mut self.access_unit,
                 );
-                let header =
-                    idr_slice_header(self.idr_pic_id, &refs.marking, self.qp, self.deblock);
+                let header = idr_slice_header(
+                    self.params.parameter_set_id,
+                    self.idr_pic_id,
+                    &refs.marking,
+                    self.qp,
+                    self.deblock,
+                );
                 self.idr_pic_id ^= 1;
                 self.slice = SliceKind::I;
                 header
             }
             FrameType::Inter => {
-                let header = p_slice_header(&refs, self.qp, self.cabac_init_idc, self.deblock);
+                let header = p_slice_header(
+                    self.params.parameter_set_id,
+                    &refs,
+                    self.qp,
+                    self.cabac_init_idc,
+                    self.deblock,
+                );
                 self.slice = SliceKind::P;
                 header
             }

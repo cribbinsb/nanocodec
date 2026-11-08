@@ -12,6 +12,8 @@ use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DEBLOCK_OFFSET_DIV2_MAX, Debloc
 const MAX_REFERENCE_FRAMES: u32 = 3;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sps {
+    /// `seq_parameter_set_id`.
+    pub id: u32,
     pub cols: usize,
     pub rows: usize,
     pub width: usize,
@@ -25,6 +27,8 @@ pub(super) struct Sps {
 #[derive(Debug, Clone)]
 pub(super) struct SliceHeader {
     pub kind: SliceKind,
+    /// `pic_parameter_set_id`.
+    pub pps_id: u32,
     pub qp: u8,
     pub frame_num: u32,
     /// `ref_pic_list_modification()` commands of a P slice (§7.3.3.1).
@@ -36,6 +40,8 @@ pub(super) struct SliceHeader {
     /// Deblocking control (§7.3.3).
     pub deblock: DeblockControl,
 }
+/// Largest parameter set id the encoder emits (it alternates 0 and 1).
+const MAX_PARAMETER_SET_ID: u32 = 1;
 /// Most modification commands accepted per slice (one list entry is active).
 const MAX_MODIFICATIONS: usize = 4;
 /// Most memory management operations accepted per slice.
@@ -47,7 +53,7 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
     }
     b.bits(8)?;
     b.bits(8)?;
-    b.expect(0)?;
+    let id = parameter_set_id(&mut b)?;
     b.expect(1)?;
     b.expect(0)?;
     b.expect(0)?;
@@ -117,6 +123,7 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
     }
     b.trailing()?;
     Ok(Sps {
+        id,
         cols,
         rows,
         width: cols * 16 - 2 * right,
@@ -128,10 +135,20 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
 }
 /// Parse a picture parameter set; returns its `chroma_qp_index_offset`
 /// (§7.4.2.2). Both chroma components must share it.
-pub(super) fn pps(data: &[u8]) -> Result<i8> {
+/// The fields of a PPS the decoder needs.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pps {
+    /// `pic_parameter_set_id`.
+    pub id: u32,
+    /// `seq_parameter_set_id` of the SPS it refers to.
+    pub sps_id: u32,
+    /// `chroma_qp_index_offset` (equal to the second offset).
+    pub chroma_qp_offset: i8,
+}
+pub(super) fn pps(data: &[u8]) -> Result<Pps> {
     let mut b = Bits::new(data);
-    b.expect(0)?;
-    b.expect(0)?;
+    let id = parameter_set_id(&mut b)?;
+    let sps_id = parameter_set_id(&mut b)?;
     if !b.bit()? || b.bit()? {
         return Err(DecodeError::Unsupported("H264 PPS entropy/order"));
     }
@@ -157,7 +174,20 @@ pub(super) fn pps(data: &[u8]) -> Result<i8> {
         return Err(DecodeError::Unsupported("separate Cr chroma QP offset"));
     }
     b.trailing()?;
-    Ok(chroma_offset as i8)
+    Ok(Pps {
+        id,
+        sps_id,
+        chroma_qp_offset: chroma_offset as i8,
+    })
+}
+/// A parameter set id of the emitted subset: 0, or 1 after a resolution
+/// change (`params.rs`).
+fn parameter_set_id(b: &mut Bits<'_>) -> Result<u32> {
+    let id = b.ue()?;
+    if id > MAX_PARAMETER_SET_ID {
+        return Err(DecodeError::Unsupported("H264 parameter set id"));
+    }
+    Ok(id)
 }
 /// Parse a slice header; `reference` is whether `nal_ref_idc` is non-zero
 /// (§7.3.3: `dec_ref_pic_marking()` is present only then).
@@ -169,7 +199,7 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
         5 if !idr => SliceKind::P,
         _ => return Err(DecodeError::Unsupported("H264 slice type")),
     };
-    b.expect(0)?;
+    let pps_id = parameter_set_id(&mut b)?;
     let frame_num = b.bits(4)?;
     let mut modifications = Vec::new();
     let mut marking = Marking::SlidingWindow;
@@ -205,6 +235,7 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
     b.align_cabac()?;
     let header = SliceHeader {
         kind,
+        pps_id,
         qp: qp as u8,
         frame_num,
         modifications,

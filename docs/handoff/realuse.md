@@ -327,8 +327,39 @@ reconstruction).
     step, no overflow.
   - The ≈−6% after a change is the pre-change overspend (first key) being
     repaid; with an IDR every 30 the post-change segment is +4–5%.
-- Conformance: rate-change cases (flat and L1T3) bit-exact everywhere;
+- Conformance: rate-change cases (flat and L1T3) and resolution-change
+  cases (fixed QP, CBR, L1T3, LTR) bit-exact everywhere;
   stress matrix rate variant `cbr-step` (generous → starved at frame 6).
+- Resolution (2026-11-08): `Encoder::set_resolution(w, h)`, C API
+  `nc_encoder_set_resolution`, CLI `--resize FRAME:WxH` (repeatable; the
+  input file's frames change size there). The encoder is rebuilt for the
+  new size (backend, references, analysis, refresh sweep; a long-term
+  reference restarts) and the next frame is a key frame with new headers;
+  the frame index, timestamps, key schedule, intra refresh setting and rate
+  control carry over (`CodecBackend::continue_from`: H.264 continues the
+  `idr_pic_id` alternation and switches the SPS/PPS id 0 ↔ 1). VP9/AV2
+  reject it (`ConfigError::Resolution`).
+  - The pinned JM cannot change picture size mid-stream (it misdecodes an
+    x264 stream with a size change too): `realuse_conformance.sh` decodes
+    such streams in JM per coded video sequence (split before each SPS,
+    `JM_SPLIT=1`); HM, ffmpeg (`-noautoscale`), aomdec, dav1d and ours
+    decode them whole. Our decoders accept a new size at a key frame
+    (H.264: parameter set ids 0 and 1; the CLI's IVF reader no longer
+    requires the header size).
+  - Rate control: the models are bits per unit of the complexity hint
+    (which sums over the cells), so they carry over;
+    `RateController::set_picture_size` fixes the first-frame guess, and
+    `schedule_key` gives the switch key the configured boost with its loan
+    amortized like a periodic key. Measured (`step/resize_step.py`: 720p →
+    640x360 at 40% and back at 70%, 800 kbps, crowd_mot20_02 and
+    pan_jaad_0117, all codecs): before `schedule_key` the switch key took
+    the first-GOP boost (40–58 kB at 360p) and the next 10 P frames
+    starved to ≈40% of their settled size; after, the 360p key is 26–29 kB,
+    the next P frames 50–60% ramping to settled within 30 frames, segment
+    rates 731–810 kbps for 800, no overflow, max buffer fullness 0.85–0.89
+    (was 0.96). Back at 720p the first 10 P frames are 3–5 QP above their
+    settled level while the inter model re-learns (PSNR over them equals
+    the settled level: the key carries the quality).
 
 ## Next (priority order) — for the next agent
 

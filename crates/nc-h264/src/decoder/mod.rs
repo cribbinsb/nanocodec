@@ -37,8 +37,8 @@ const NAL_TYPE_IDR_SLICE: u8 = 5;
 #[derive(Debug)]
 pub struct Decoder {
     sps: Option<Sps>,
-    /// The active PPS `chroma_qp_index_offset`, once a PPS is seen.
-    pps: Option<i8>,
+    /// The active PPS, once one is seen.
+    pps: Option<headers::Pps>,
     dpb: Dpb,
     dsp: Dsp,
     mc: McKernels,
@@ -110,11 +110,14 @@ impl Decoder {
                         return Err(DecodeError::Unsupported("multiple slices per packet"));
                     }
                     let sps = self.sps.ok_or(DecodeError::Malformed("missing SPS"))?;
-                    if self.pps.is_none() {
-                        return Err(DecodeError::Malformed("missing PPS"));
-                    }
+                    let pps = self.pps.ok_or(DecodeError::Malformed("missing PPS"))?;
                     let idr = nal_type == NAL_TYPE_IDR_SLICE;
                     let (slice, payload) = headers::slice(&data, idr, reference)?;
+                    // The emitted subset keeps one SPS and one PPS, re-sent
+                    // (with a new id after a resolution change) before IDRs.
+                    if slice.pps_id != pps.id || pps.sps_id != sps.id {
+                        return Err(DecodeError::Unsupported("H264 inactive parameter set"));
+                    }
                     if idr {
                         self.dpb
                             .start_idr(sps.max_num_ref_frames, sps.frame_num_gaps);
@@ -146,7 +149,10 @@ impl Decoder {
     }
     fn picture(&self, slice: &SliceHeader, payload: &[u8], sps: Sps) -> Result<Picture> {
         let (kind, qp) = (slice.kind, slice.qp);
-        let chroma_offset = self.pps.ok_or(DecodeError::Malformed("slice before PPS"))?;
+        let chroma_offset = self
+            .pps
+            .ok_or(DecodeError::Malformed("slice before PPS"))?
+            .chroma_qp_offset;
         let reference = match kind {
             SliceKind::P => Some(self.dpb.reference(slice.frame_num, &slice.modifications)?),
             SliceKind::I => None,

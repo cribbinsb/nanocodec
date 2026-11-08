@@ -41,6 +41,26 @@ fn equal(a: &Picture, b: &Picture) {
     }
 }
 #[test]
+fn resolution_changes_decode_exactly() {
+    // Down to a cropped size and back: new SPS/PPS (other id) at each key.
+    let sizes = [(160, 64), (102, 50), (160, 64)];
+    let cfg = EncoderConfig {
+        intra_period: 1000,
+        ..config(160, 64, 30, ParamOverrides::default())
+    };
+    let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+    let mut dec = Decoder::new();
+    for (segment, &(width, height)) in sizes.iter().enumerate() {
+        enc.set_resolution(width, height).unwrap();
+        for index in 0..4 {
+            let frame = enc.encode(&panning(width, height, index));
+            let key = frame.metadata.frame_type == nc_encoder::FrameType::Key;
+            assert_eq!(key, index == 0, "segment {segment} frame {index}");
+            equal(&dec.decode(&frame.data).unwrap(), enc.reconstruction());
+        }
+    }
+}
+#[test]
 fn roundtrip_default_flat_and_textured_frames() {
     for qp in [0, 14, 32, 51] {
         let mut enc =

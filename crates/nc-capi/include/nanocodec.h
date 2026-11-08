@@ -115,6 +115,10 @@ nc_status nc_encoder_set_rate(nc_encoder *encoder, uint32_t target_kbps, uint32_
 nc_status nc_encoder_acknowledge(nc_encoder *encoder, uint64_t index);
 nc_status nc_encoder_report_loss(nc_encoder *encoder, uint64_t index);
 
+/* Resolution change from the next frame on (a key frame with new parameter
+ * sets / sequence header); later frames must have the new size. */
+nc_status nc_encoder_set_resolution(nc_encoder *encoder, uint32_t width, uint32_t height);
+
 /* Intra refresh: period >= 2 frames per sweep, 0 = off. */
 nc_status nc_encoder_set_intra_refresh(nc_encoder *encoder, uint32_t period);
 
