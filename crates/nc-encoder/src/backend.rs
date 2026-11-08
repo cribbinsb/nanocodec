@@ -227,6 +227,25 @@ pub trait CodecBackend {
         0.0
     }
 
+    /// Estimated rate-distortion cost of coding key-frame `block` as one
+    /// DC-intra leaf at its full transform size, in sample-SSE units with
+    /// bits weighted by [`CodecBackend::lambda`]. It is measured on the source
+    /// alone (no reconstruction), before the superblock is coded, for
+    /// transform-aware key-frame partition planning. Takes `&mut self` only so
+    /// a backend can reuse its coefficient scratch; it must not change coded
+    /// state. `None` exactly when [`CodecBackend::supports_intra_leaf_cost`]
+    /// is false (the default).
+    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        let _ = (source, block);
+        None
+    }
+
+    /// Whether [`CodecBackend::intra_leaf_cost`] is implemented. Without it,
+    /// `planner.intra_plan = 2` keeps the configured fixed key-frame size.
+    fn supports_intra_leaf_cost(&self) -> bool {
+        false
+    }
+
     /// The vector this block would get in the codec's skip mode (H.264
     /// `P_Skip`), if the codec wants the engine's skip shortcut: when that
     /// vector wins candidate ranking with a residual negligible against λ,

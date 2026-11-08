@@ -420,6 +420,22 @@ impl CodecBackend for Av1Backend {
         }
     }
 
+    fn supports_intra_leaf_cost(&self) -> bool {
+        true
+    }
+
+    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        let (above, left) = self.key_mode_context(block);
+        let (cfl, _) = uv_mode_alphabet(block);
+        let mode_bits = self.cdfs.kf_y_mode[above][left].bits(DC_PRED)
+            + self.cdfs.uv_mode[cfl][DC_PRED].bits(UV_DC_PRED);
+        let cost = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
+            .into_iter()
+            .map(|plane| self.intra_plane_cost(source, block, plane))
+            .sum::<f32>();
+        Some(cost + self.lambda() * mode_bits)
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let stack = self.stack_for(block);
         // NEARESTMV denotes list position 0 and NEARMV positions 1..=3 (SVT's
@@ -903,8 +919,11 @@ struct Scratch {
     levels: [Vec<i32>; 3],
     /// Dequantised coefficients of the plane being coded.
     dequant: Vec<i32>,
-    /// Allocated only for enabled transform-domain luma RD.
+    /// Allocated only for enabled transform-domain luma RD and key-frame
+    /// transform-based planning or mode search.
     original_coefficients: Vec<i32>,
+    /// Constant DC prediction for key-frame partition planning.
+    flat_prediction: Vec<u8>,
 }
 
 /// Largest block and largest coded coefficient array.
@@ -920,6 +939,7 @@ impl Scratch {
             levels: std::array::from_fn(|_| vec![0; MAX_CODED_AREA]),
             dequant: vec![0; MAX_CODED_AREA],
             original_coefficients: Vec::new(),
+            flat_prediction: vec![0; MAX_BLOCK_AREA],
         }
     }
 }
@@ -1017,6 +1037,87 @@ impl Av1Backend {
         (context(above), context(left))
     }
 
+    /// One plane's share of [`CodecBackend::intra_leaf_cost`]: DC prediction
+    /// from the *source* neighbours (at key-frame quality they are close to
+    /// the reconstruction, which does not exist yet), then
+    /// [`Self::residual_rd_cost`].
+    fn intra_plane_cost(&mut self, source: &Picture, block: &Block, plane: PlaneIndex) -> f32 {
+        let shift = u8::from(plane != PlaneIndex::Y);
+        let (x, y) = (block.x >> shift, block.y >> shift);
+        let n = block.size() >> shift;
+        let src_plane = source.plane(plane);
+        let dc = dc_value(src_plane, x, y, n, y > 0, x > 0);
+        let src = src_plane
+            .region(x as isize, y as isize, n, n)
+            .expect("block inside source");
+        let flat = &mut self.scratch.flat_prediction[..n * n];
+        flat.fill(dc);
+        let pred = PlaneView::new(flat, n, n, n).expect("flat prediction is tightly packed");
+        let size = BlockSize::new(n, n).expect("square AV1 block size");
+        self.dsp
+            .residual(size, &src, &pred, &mut self.scratch.residual, n);
+        let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
+        self.residual_rd_cost(block, plane, DC_PRED, sse)
+    }
+
+    /// Estimated cost of coding the residual in `scratch.residual` (row-major,
+    /// block-sized; `sse` its energy) as one transform block of `plane` of an
+    /// intra block predicted with `intra_mode` (its symbol): forward transform and quantisation as `code_plane` does them,
+    /// the coefficient bits (current CDFs, neighbour contexts taken as empty)
+    /// and the remaining distortion estimated in the transform domain. That
+    /// estimate keeps the energy a 64x64 transform cannot code
+    /// (`coefficient_gain`), which keeps text and edges out of 64x64 leaves.
+    fn residual_rd_cost(
+        &mut self,
+        block: &Block,
+        plane: PlaneIndex,
+        intra_mode: usize,
+        sse: u64,
+    ) -> f32 {
+        let shift = u8::from(plane != PlaneIndex::Y);
+        let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
+        let n = tx.size();
+        let coded_area = tx.coded_size() * tx.coded_size();
+        let scratch = &mut self.scratch;
+        let levels = &mut scratch.levels[plane as usize][..coded_area];
+        forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
+        if scratch.original_coefficients.is_empty() {
+            scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
+        }
+        let original = &mut scratch.original_coefficients[..coded_area];
+        original.copy_from_slice(levels);
+        let steps = if plane == PlaneIndex::Y {
+            self.steps
+        } else {
+            self.chroma_steps
+        };
+        let quantizer = steps.quantizer(tx, self.rounding_q7);
+        let nonzero = self.dsp.av1_quantize(levels, &quantizer);
+        let eob = if nonzero == 0 {
+            0
+        } else {
+            end_of_block(tx, levels)
+        };
+        let plane_type = if plane == PlaneIndex::Y {
+            PlaneType::Luma
+        } else {
+            PlaneType::Chroma
+        };
+        let ctx = TxbContext::derive(plane_type, true, &[], &[]);
+        let bits = self
+            .cdfs
+            .coeff
+            .cost(tx, plane_type, false, intra_mode, ctx, levels, eob);
+        let gain = if eob == 0 {
+            0.0
+        } else {
+            let dequant = &mut scratch.dequant[..coded_area];
+            self.dsp.av1_dequantize(levels, &quantizer, dequant);
+            crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
+        };
+        (sse as f64 - gain).max(0.0) as f32 + self.lambda() * bits
+    }
+
     /// Prediction-SSE search with syntax pricing before either chroma transform.
     /// Restrict this optional tool to key frames until its amortised CPU and
     /// both quality metrics have been measured.
@@ -1048,10 +1149,14 @@ impl Av1Backend {
             .then_some(cfl)
     }
 
-    /// A small SATD + mode-rate search on key frames only; transform and
-    /// reconstruction still run once for the selected mode.
+    /// Key-frame luma mode search: each candidate's prediction is costed by
+    /// [`Self::residual_rd_cost`] plus λ · its mode bits; transform and
+    /// reconstruction then run once for the winner. Ranking by prediction
+    /// SATD instead picked SMOOTH/PAETH where their residual cost more to code
+    /// and lost more to the quantiser than DC's (`bodycam_airport` key, planned
+    /// partition: +7% bytes at −1.6 dB luma with the non-directional set).
     fn choose_key_intra_mode(
-        &self,
+        &mut self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
@@ -1065,28 +1170,34 @@ impl Av1Backend {
             &IntraMode::EXTENDED[..]
         };
         let n = block.size();
-        let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
-        let src = source
-            .plane(PlaneIndex::Y)
-            .region(block.x as isize, block.y as isize, n, n)
-            .expect("block inside source");
         let (above, left) = self.key_mode_context(block);
         let (cfl, _) = uv_mode_alphabet(block);
-        let lambda = self.lambda().sqrt() * self.params.intra_rate_scale;
+        let lambda = self.lambda() * self.params.intra_rate_scale;
         let mut best = (f32::INFINITY, IntraMode::Dc);
         for &mode in modes {
             self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(mode), recon);
+            let src = source
+                .plane(PlaneIndex::Y)
+                .region(block.x as isize, block.y as isize, n, n)
+                .expect("block inside source");
             let pred = recon
                 .plane(PlaneIndex::Y)
                 .region(block.x as isize, block.y as isize, n, n)
                 .expect("block inside reconstruction");
-            let distortion = self.dsp.satd(size, &src, &pred) as f32;
+            let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
+            self.dsp
+                .residual(size, &src, &pred, &mut self.scratch.residual, n);
+            let sse = self.scratch.residual[..n * n]
+                .iter()
+                .map(|&r| u64::from((i32::from(r) * i32::from(r)).unsigned_abs()))
+                .sum();
             let mut bits = self.cdfs.kf_y_mode[above][left].bits(mode.symbol())
                 + self.cdfs.uv_mode[cfl][mode.symbol()].bits(UV_DC_PRED);
             if let Some(ctx) = mode.angle_context() {
                 bits += self.cdfs.angle_delta[ctx].bits(ZERO_ANGLE_SYMBOL);
             }
-            let cost = distortion + lambda * bits;
+            let cost =
+                self.residual_rd_cost(block, PlaneIndex::Y, mode.symbol(), sse) + lambda * bits;
             if cost < best.0 {
                 best = (cost, mode);
             }
@@ -2198,6 +2309,45 @@ mod parameter_tests {
             references: nc_encoder::FrameReferences::FLAT,
         });
         assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
+    }
+
+    /// The transform-based key-frame leaf cost keeps flat superblocks whole
+    /// and splits detail a 64x64 transform cannot code (its top half of the
+    /// frequencies is never coded, AV1 §5.11.39).
+    #[test]
+    fn intra_leaf_cost_splits_only_uncodable_detail() {
+        let mut backend = prediction_backend();
+        backend.begin_frame(&FramePlan {
+            index: 0,
+            frame_type: FrameType::Key,
+            quantizer: 100,
+            references: nc_encoder::FrameReferences::FLAT,
+        });
+        let mut source = Picture::new(128, 128, 0).unwrap();
+        source.plane_mut(PlaneIndex::Y).view_mut().fill(100);
+        // Top-left superblock: columns alternating 40/160, Nyquist detail.
+        for y in 0..64 {
+            for (x, v) in source.plane_mut(PlaneIndex::Y).view_mut().row_mut(y)[..64]
+                .iter_mut()
+                .enumerate()
+            {
+                *v = if x % 2 == 0 { 40 } else { 160 };
+            }
+        }
+        let mut split_and_whole = |x: usize, y: usize| {
+            let sb = Block { x, y, log2_size: 6 };
+            let whole = backend.intra_leaf_cost(&source, &sb).unwrap();
+            let split: f32 = sb
+                .quadrants()
+                .iter()
+                .map(|child| backend.intra_leaf_cost(&source, child).unwrap())
+                .sum();
+            (split, whole)
+        };
+        let (split, whole) = split_and_whole(0, 0);
+        assert!(split < whole, "detail: split {split} vs whole {whole}");
+        let (split, whole) = split_and_whole(64, 64);
+        assert!(whole < split, "flat: whole {whole} vs split {split}");
     }
 
     #[test]

@@ -227,8 +227,11 @@ param_group! {
             "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
         depth_removal_qp_scale: 2.0, [0.0, 8.0],
             "depth removal threshold multiplier: higher removes small blocks more",
-        intra_plan: 0.0, [0.0, 1.0],
-            "key frames: 1 plans the partition by source variance (VLPD0-style), 0 codes the configured fixed block size",
+        /// 2 vs fixed 16x16 (with `av1.keyframe_chroma_scaled`), AV1 TRAIN6
+        /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
+        /// about +110–215M instructions per 720p key frame.
+        intra_plan: 2.0, [0.0, 2.0],
+            "key frames: 0 codes the configured fixed block size, 1 plans the partition by source variance, 2 by the backend's transform-based leaf cost where it has one (AV1; others keep the fixed size), at extra planning work",
         intra_bias: 1000.0, [800.0, 1400.0],
             "key-frame parent cost multiplier (‰): higher favours smaller intra blocks, spending more work and partition bits for finer prediction",
         intra_min_log2: 3.0, [3.0, 6.0],

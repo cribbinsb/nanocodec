@@ -17,6 +17,7 @@ use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
+use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::mv::Mv;
 use crate::params::{
     AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, engine_specs,
@@ -485,7 +486,7 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 // Inter frames choose their partition per superblock first
                 // (VLPD0); key frames code the configured fixed size, or
-                // with `planner.intra_plan` a variance-planned one. A
+                // with `planner.intra_plan` a planned one (`key_plan`). A
                 // superblock that cannot be split (H.264 macroblocks) has
                 // nothing to plan.
                 let splittable = sb_log2 > self.backend.min_block_log2();
@@ -500,11 +501,21 @@ impl<B: CodecBackend> Encoder<B> {
                     height: self.coded_height,
                     params: &planner_params,
                 };
+                let key_mode = KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
                 let plan = match inter.as_ref() {
                     Some(frame) if splittable => Some(planner(frame.motion, frame.pre).plan(sb)),
-                    None if splittable && self.planner_params.intra_plan >= 0.5 => {
-                        Some(planner(None, None).plan_intra(sb))
-                    }
+                    None if splittable && key_mode != KeyPlanMode::Fixed => Some(
+                        KeyPlanner {
+                            dsp: &self.dsp,
+                            backend: &mut self.backend,
+                            source: coded_source,
+                            width: self.coded_width,
+                            height: self.coded_height,
+                            params: &planner_params,
+                            mode: key_mode,
+                        }
+                        .plan(sb),
+                    ),
                     _ => None,
                 };
                 let pictures = FramePictures {
