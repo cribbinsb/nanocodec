@@ -47,7 +47,7 @@ inter residual dropped when skipping costs less; deadzone quantization
 `vp9.chroma_delta_q` -8, `vp9.chroma_rounding` 2 (nearest),
 `vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
 `vp9.intra_tx_depth` 2, `vp9.coef_updates` 1, `vp9.chroma_sse_weight` 4,
-`vp9.tx_search_min_levels` 0, `vp9.skip_filter_off` 0 (segmentation: explicit map,
+`vp9.interp_filter` 3 (switchable per block), `vp9.tx_search_min_levels` 0, `vp9.skip_filter_off` 0 (segmentation: explicit map,
 per-segment filter levels; see `segmentation.rs`).
 
 Every stream checked decodes bit-exactly in vpxdec 1.16.0, FFmpeg's

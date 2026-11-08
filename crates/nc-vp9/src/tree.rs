@@ -24,6 +24,9 @@ pub(crate) const INTRA_MODE: &Tree = &[
 pub(crate) const PARTITION: &Tree = &[0, 2, -1, 4, -2, -3];
 /// `vp9_inter_mode_tree` over `INTER_OFFSET`: ZERO, NEAREST, NEAR, NEW.
 pub(crate) const INTER_MODE: &Tree = &[-2, 2, 0, 4, -1, -3];
+/// `vp9_switchable_interp_tree`: `EIGHTTAP` (0), `EIGHTTAP_SMOOTH` (1),
+/// `EIGHTTAP_SHARP` (2).
+pub(crate) const SWITCHABLE_INTERP: &Tree = &[0, 2, -1, -2];
 
 /// Partition symbols.
 pub(crate) const PARTITION_NONE: usize = 0;

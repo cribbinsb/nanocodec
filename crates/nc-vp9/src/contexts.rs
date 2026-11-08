@@ -9,6 +9,7 @@
 
 use nc_common::PlaneIndex;
 
+use crate::probs::SWITCHABLE_FILTERS;
 use crate::transform::TxSize;
 use crate::types::{IntraMode, MI_PER_SUPERBLOCK, ModeInfo, ModeInfoGrid};
 
@@ -121,6 +122,41 @@ impl EntropyContexts {
 pub(crate) fn skip(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
     let (above, left) = grid.neighbours(row, col);
     usize::from(above.is_some_and(|m| m.skip)) + usize::from(left.is_some_and(|m| m.skip))
+}
+
+/// `switchable_interp` symbol of a filter (`EIGHTTAP`, `_SMOOTH`, `_SHARP`).
+pub(crate) fn filter_symbol(filter: nc_dsp::Vp9Filter) -> usize {
+    match filter {
+        nc_dsp::Vp9Filter::Regular => 0,
+        nc_dsp::Vp9Filter::Smooth => 1,
+        nc_dsp::Vp9Filter::Sharp => 2,
+        nc_dsp::Vp9Filter::Bilinear => unreachable!("bilinear is never switchable"),
+    }
+}
+
+/// The filter of a `switchable_interp` symbol.
+pub(crate) fn symbol_filter(symbol: usize) -> nc_dsp::Vp9Filter {
+    [
+        nc_dsp::Vp9Filter::Regular,
+        nc_dsp::Vp9Filter::Smooth,
+        nc_dsp::Vp9Filter::Sharp,
+    ][symbol]
+}
+
+/// Filter context (`get_pred_context_switchable_interp`): the filter the
+/// inter neighbours above and left agree on, else 3.
+pub(crate) fn switchable_interp(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
+    let (above, left) = grid.neighbours(row, col);
+    let kind = |m: Option<&ModeInfo>| {
+        m.filter(|m| m.is_inter())
+            .map_or(SWITCHABLE_FILTERS, |m| filter_symbol(m.filter))
+    };
+    match (kind(left), kind(above)) {
+        (l, a) if l == a => l,
+        (SWITCHABLE_FILTERS, a) => a,
+        (l, SWITCHABLE_FILTERS) => l,
+        _ => SWITCHABLE_FILTERS,
+    }
 }
 
 /// Intra/inter context (`get_intra_inter_context`).

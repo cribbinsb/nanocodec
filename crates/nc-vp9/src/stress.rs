@@ -6,7 +6,8 @@
 //! always among legal options:
 //!
 //! - per frame: the loop-filter level (sometimes zero) and the
-//!   interpolation filter;
+//!   interpolation filter (fixed, or switchable with a random filter per
+//!   inter block);
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
 //!   zero difference), whichever denote the engine's vector;
 //! - intra blocks: any coded luma and chroma mode (DC, V, H, TM);
@@ -54,13 +55,20 @@ impl RandomSyntax {
     }
 
     /// Any of the four frame interpolation filters.
-    pub(crate) fn interp_filter(&mut self) -> nc_dsp::Vp9Filter {
+    /// The frame filter, or `None` for switchable (one in five frames).
+    pub(crate) fn interp_filter(&mut self) -> Option<nc_dsp::Vp9Filter> {
         [
-            nc_dsp::Vp9Filter::Smooth,
-            nc_dsp::Vp9Filter::Regular,
-            nc_dsp::Vp9Filter::Sharp,
-            nc_dsp::Vp9Filter::Bilinear,
-        ][self.rng.below(4) as usize]
+            Some(nc_dsp::Vp9Filter::Smooth),
+            Some(nc_dsp::Vp9Filter::Regular),
+            Some(nc_dsp::Vp9Filter::Sharp),
+            Some(nc_dsp::Vp9Filter::Bilinear),
+            None,
+        ][self.rng.below(5) as usize]
+    }
+
+    /// Any switchable filter for a block.
+    pub(crate) fn block_filter(&mut self) -> nc_dsp::Vp9Filter {
+        crate::contexts::symbol_filter(self.rng.below(3) as usize)
     }
 
     /// Any inter mode that denotes `mv`.

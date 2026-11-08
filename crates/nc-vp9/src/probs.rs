@@ -69,7 +69,15 @@ pub(crate) struct FrameContext {
     pub tx32: [[u8; 3]; 2],
     pub mv_joints: [u8; 3],
     pub mv: [MvComponentProbs; 2],
+    /// `switchable_interp_prob` by filter context.
+    pub switchable_interp: [[u8; 2]; SWITCHABLE_CONTEXTS],
 }
+
+/// `SWITCHABLE_FILTER_CONTEXTS`: the above/left filters agree on one of
+/// the three, or not.
+pub(crate) const SWITCHABLE_CONTEXTS: usize = 4;
+/// `SWITCHABLE_FILTERS`.
+pub(crate) const SWITCHABLE_FILTERS: usize = 3;
 
 impl Default for FrameContext {
     /// The default context (`vp9_setup_past_independence`).
@@ -99,6 +107,8 @@ impl Default for FrameContext {
                 component([224, 144, 192, 168, 192, 176, 192, 198, 198, 245], 216),
                 component([216, 128, 176, 160, 176, 176, 192, 198, 198, 208], 208),
             ],
+            // `default_switchable_interp_prob`.
+            switchable_interp: [[235, 162], [36, 255], [34, 3], [149, 144]],
         }
     }
 }
@@ -147,6 +157,7 @@ pub(crate) struct Counts {
     pub tx32: [[u32; 4]; 2],
     pub mv_joints: [u32; 4],
     pub mv: [MvComponentCounts; 2],
+    pub switchable_interp: [[u32; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
 }
 
 impl Counts {
@@ -184,6 +195,7 @@ impl Default for Counts {
             tx32: [[0; 4]; 2],
             mv_joints: [0; 4],
             mv: [MvComponentCounts::default(); 2],
+            switchable_interp: [[0; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
         }
     }
 }
@@ -341,6 +353,16 @@ impl FrameContext {
                 &self.partition[i],
                 &counts.partition[i],
                 &mut next.partition[i],
+            );
+        }
+        // Only switchable frames count filters (libvpx adapts these only
+        // then; with no counts the merge keeps every probability).
+        for ctx in 0..SWITCHABLE_CONTEXTS {
+            merge_tree(
+                tree::SWITCHABLE_INTERP,
+                &self.switchable_interp[ctx],
+                &counts.switchable_interp[ctx],
+                &mut next.switchable_interp[ctx],
             );
         }
         if tx_select {

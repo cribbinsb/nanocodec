@@ -315,6 +315,22 @@ impl<'a> FrameDecoder<'a> {
         Ok(tx)
     }
 
+    /// The block's interpolation filter: coded when the frame is
+    /// switchable (`read_switchable_interp_filter`), else the frame's.
+    fn read_filter(&mut self, row: usize, col: usize) -> Result<nc_dsp::Vp9Filter> {
+        if !self.header.switchable {
+            return Ok(self.header.interp_filter);
+        }
+        let ctx = contexts::switchable_interp(&self.grid, row, col);
+        let symbol = tree::read(
+            &mut self.reader,
+            tree::SWITCHABLE_INTERP,
+            &self.context.switchable_interp[ctx],
+        )?;
+        self.counts.switchable_interp[ctx][symbol] += 1;
+        Ok(contexts::symbol_filter(symbol))
+    }
+
     fn decode_block(&mut self, row: usize, col: usize, log2: u8) -> Result<()> {
         let position = BlockPosition {
             row,
@@ -345,6 +361,7 @@ impl<'a> FrameDecoder<'a> {
             tx_size: tx,
             segment_id,
             segment_predicted,
+            filter: self.header.interp_filter,
         };
         let is_inter = !self.header.key && {
             let ctx = contexts::intra_inter(&self.grid, row, col);
@@ -369,6 +386,7 @@ impl<'a> FrameDecoder<'a> {
                 &fc.inter_mode[refs.mode_context],
             )?);
             self.counts.inter_mode[refs.mode_context][mode as usize] += 1;
+            info.filter = self.read_filter(row, col)?;
             let mv = match mode {
                 InterMode::Zero => Mv::ZERO,
                 InterMode::Nearest => refs.nearest,
@@ -431,7 +449,7 @@ impl<'a> FrameDecoder<'a> {
                 reference,
                 position,
                 mv,
-                self.header.interp_filter,
+                info.filter,
             );
         }
         let mut coded = false;

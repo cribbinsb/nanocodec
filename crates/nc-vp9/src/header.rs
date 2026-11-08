@@ -6,7 +6,7 @@
 //!
 //! Subset: 8-bit 4:2:0 BT.601 studio range, backward probability
 //! adaptation into frame context 0 (not error resilient: previous-frame
-//! vectors enter the reference lists), one interpolation filter per frame (any of the four), one reference (all three logical references name one slot),
+//! vectors enter the reference lists), one interpolation filter per frame (any of the four) or per block (switchable), one reference (all three logical references name one slot),
 //! one tile, segmentation with an explicit map and per-segment filter
 //! levels only, no loop-filter deltas, per-block transform
 //! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header whose
@@ -45,6 +45,8 @@ const UPDATE_PROB: u8 = 252;
 /// y mode (4x9), partition (16x3), motion vectors (joints 3, two
 /// components of 22 + 9).
 const INTER_UPDATE_FLAGS: usize = 21 + 4 + 10 + 36 + 48 + (3 + 2 * 22 + 2 * 9);
+/// Switchable filter probability update flags (4 contexts x 2 nodes).
+const SWITCHABLE_UPDATE_FLAGS: usize = 8;
 /// Skip probability update flags (both frame types).
 const SKIP_UPDATE_FLAGS: usize = 3;
 /// `ALLOW_32X32`, the largest transform mode (written as `11` + `0`).
@@ -65,8 +67,10 @@ pub(crate) struct FrameHeader {
     /// Slots this frame refreshes (all on key frames).
     pub refresh: u8,
     pub filter_level: u8,
-    /// The interpolation filter of every inter block (inter frames).
+    /// The interpolation filter of every inter block (inter frames),
+    /// unless `switchable` lets each block code its own.
     pub interp_filter: nc_dsp::Vp9Filter,
+    pub switchable: bool,
     pub base_q_idx: u8,
     /// `segmentation_params`.
     pub segmentation: Segmentation,
@@ -115,12 +119,14 @@ impl FrameHeader {
             bits.put_bit(true); // size from the LAST reference
             bits.put_bit(false); // render size equals frame size
             bits.put_bit(false); // allow_high_precision_mv
-            bits.put_bit(false); // not switchable
-            let literal = FILTER_LITERALS
-                .iter()
-                .position(|&f| f == self.interp_filter)
-                .expect("every filter has a literal");
-            bits.put_bits(literal as u32, 2);
+            bits.put_bit(self.switchable);
+            if !self.switchable {
+                let literal = FILTER_LITERALS
+                    .iter()
+                    .position(|&f| f == self.interp_filter)
+                    .expect("every filter has a literal");
+                bits.put_bits(literal as u32, 2);
+            }
         }
         bits.put_bit(true); // refresh_frame_context: adapt
         bits.put_bit(false); // frame_parallel_decoding_mode: off
@@ -165,12 +171,19 @@ impl FrameHeader {
         let key = !bits.read_bit()?;
         expect(bits.read_bit()?, "VP9 hidden frame")?;
         expect(!bits.read_bit()?, "VP9 error-resilient frame")?;
-        let (width, height, refresh, reference_slot, interp_filter) = if key {
+        let (width, height, refresh, reference_slot, interp_filter, switchable) = if key {
             expect(bits.read_bits(24)? == SYNC_CODE, "VP9 sync code")?;
             expect(bits.read_bits(3)? == COLOR_SPACE_BT601, "VP9 colour space")?;
             expect(!bits.read_bit()?, "VP9 full range")?;
             let (width, height) = read_size(&mut bits)?;
-            (width, height, ALL_SLOTS, 0, nc_dsp::Vp9Filter::Regular)
+            (
+                width,
+                height,
+                ALL_SLOTS,
+                0,
+                nc_dsp::Vp9Filter::Regular,
+                false,
+            )
         } else {
             expect(bits.read_bits(2)? == 0, "VP9 frame context reset")?;
             let refresh = bits.read_bits(8)? as u8;
@@ -188,9 +201,8 @@ impl FrameHeader {
                 .ok_or(DecodeError::Malformed("VP9 inter frame before key frame"))?;
             expect(!bits.read_bit()?, "VP9 render size")?;
             expect(!bits.read_bit()?, "VP9 high-precision vectors")?;
-            expect(!bits.read_bit()?, "VP9 switchable filter")?;
-            let filter = FILTER_LITERALS[bits.read_bits(2)? as usize];
-            (width, height, refresh, slot, filter)
+            let (filter, switchable) = read_filter(&mut bits)?;
+            (width, height, refresh, slot, filter, switchable)
         };
         expect(bits.read_bit()?, "VP9 frame without context refresh")?;
         expect(!bits.read_bit()?, "VP9 parallel decoding mode")?;
@@ -243,11 +255,23 @@ impl FrameHeader {
             refresh,
             filter_level,
             interp_filter,
+            switchable,
             base_q_idx,
             segmentation,
             chroma_delta_q,
         };
         Ok((header, compressed, tile))
+    }
+
+    /// "No update" flags of an inter frame's mode/vector probabilities
+    /// (all of them, since none is updated): switchable frames also have
+    /// the filter probabilities (`read_switchable_interp_probs`).
+    fn inter_update_flags(&self) -> usize {
+        match (self.key, self.switchable) {
+            (true, _) => 0,
+            (false, false) => INTER_UPDATE_FLAGS,
+            (false, true) => INTER_UPDATE_FLAGS + SWITCHABLE_UPDATE_FLAGS,
+        }
     }
 
     /// The compressed header: transform mode and "no update" flags.
@@ -276,7 +300,7 @@ impl FrameHeader {
                 });
             }
         }
-        let flags = SKIP_UPDATE_FLAGS + if self.key { 0 } else { INTER_UPDATE_FLAGS };
+        let flags = SKIP_UPDATE_FLAGS + self.inter_update_flags();
         for _ in 0..flags {
             writer.write(false, UPDATE_PROB);
         }
@@ -315,7 +339,7 @@ impl FrameHeader {
                 result?;
             }
         }
-        let flags = SKIP_UPDATE_FLAGS + if self.key { 0 } else { INTER_UPDATE_FLAGS };
+        let flags = SKIP_UPDATE_FLAGS + self.inter_update_flags();
         for _ in 0..flags {
             expect(!reader.read(UPDATE_PROB)?, "VP9 probability update")?;
         }
@@ -358,6 +382,15 @@ fn write_size(bits: &mut BitWriter, width: usize, height: usize) {
     bits.put_bit(false); // render size equals frame size
 }
 
+/// `read_interp_filter`: the frame filter, and whether blocks code their
+/// own (then the frame filter is unused).
+fn read_filter(bits: &mut BitReader<'_>) -> Result<(nc_dsp::Vp9Filter, bool)> {
+    if bits.read_bit()? {
+        return Ok((nc_dsp::Vp9Filter::Regular, true));
+    }
+    Ok((FILTER_LITERALS[bits.read_bits(2)? as usize], false))
+}
+
 fn read_size(bits: &mut BitReader<'_>) -> Result<(usize, usize)> {
     let width = bits.read_bits(16)? as usize + 1;
     let height = bits.read_bits(16)? as usize + 1;
@@ -396,6 +429,7 @@ mod tests {
                     } else {
                         nc_dsp::Vp9Filter::Sharp
                     },
+                    switchable: false,
                     base_q_idx: 99,
                     segmentation: Segmentation::disabled(SegmentFeatures::default()),
                     chroma_delta_q: if key { -7 } else { 3 },

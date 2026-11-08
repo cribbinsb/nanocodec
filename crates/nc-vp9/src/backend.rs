@@ -9,7 +9,7 @@
 //! deadzone quantization and the deblocking filter with a quantizer-derived
 //! level. Frames are error resilient with default probabilities.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
     Mv as EngineMv, PredictionMode,
@@ -19,9 +19,9 @@ use crate::bool_coder::BitSink;
 use crate::coeff::{self, Model, PlaneType};
 use crate::contexts::{self, EntropyContexts};
 use crate::header::{ALL_SLOTS, FrameHeader, MAX_DIMENSION};
-use crate::inter_pred::BlockPosition;
+use crate::inter_pred::{self, BlockPosition};
 use crate::mvref::{self, MvRefs};
-use crate::probs::{CoefUpdates, Counts, FrameContext};
+use crate::probs::{CoefUpdates, Counts, FrameContext, SWITCHABLE_CONTEXTS, SWITCHABLE_FILTERS};
 use crate::recon::{self, TxBlock};
 use crate::recorder::{self, TileRecorder};
 use crate::segmentation::{self, SegmentFeatures, SegmentMap, Segmentation};
@@ -66,6 +66,10 @@ const FILTER_FROM_Q_SHIFT: u32 = 18;
 const KEY_FILTER_REDUCTION: i32 = 4;
 /// Samples of the largest block in all planes (64x64 luma, 4:2:0).
 const MAX_BLOCK_SAMPLES: usize = 64 * 64 * 3 / 2;
+/// Luma samples of the largest block.
+const MAX_BLOCK_AREA: usize = 64 * 64;
+/// Vector units (1/8 sample) per luma sample.
+const MV_UNITS_PER_SAMPLE: i32 = 8;
 /// Largest transform block area.
 const MAX_TX_AREA: usize = 32 * 32;
 /// Transform blocks of one coded block: 64x64 luma at 4x4 (lossless) plus chroma.
@@ -92,8 +96,8 @@ nc_encoder::param_group! {
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
-        interp_filter: 1.0, [0.0, 2.0],
-            "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp",
+        interp_filter: 3.0, [0.0, 3.0],
+            "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -141,6 +145,8 @@ struct Scratch {
     coefficients: Vec<i32>,
     /// The current inter block's prediction, all planes packed.
     prediction: Vec<u8>,
+    /// One block's luma prediction while choosing its filter.
+    filter_trial: Vec<u8>,
     /// The best transform-size trial so far: its reconstruction (packed
     /// like `prediction`), levels and transform blocks.
     best_recon: Vec<u8>,
@@ -269,6 +275,7 @@ impl CodecBackend for Vp9Backend {
                 refresh: ALL_SLOTS,
                 filter_level: 0,
                 interp_filter: nc_dsp::Vp9Filter::Regular,
+                switchable: false,
                 base_q_idx: qindex,
                 segmentation: Segmentation::disabled(SegmentFeatures::default()),
                 chroma_delta_q: 0,
@@ -290,6 +297,7 @@ impl CodecBackend for Vp9Backend {
                 coefficients: vec![0; MAX_TX_AREA],
                 prediction: vec![0; MAX_BLOCK_SAMPLES],
                 best_recon: vec![0; MAX_BLOCK_SAMPLES],
+                filter_trial: vec![0; MAX_BLOCK_AREA],
                 best_levels: vec![0; MAX_TX_BLOCKS * 16],
                 best_coded: Vec::with_capacity(MAX_TX_BLOCKS),
             },
@@ -513,6 +521,13 @@ impl CodecBackend for Vp9Backend {
             base
         } as u8;
         self.lossless = qindex == 0;
+        // `None`: switchable.
+        let frame_filter = match &mut self.random {
+            Some(random) => random.interp_filter(),
+            None => INTERP_FILTERS
+                .get(self.params.interp_filter.round() as usize)
+                .copied(),
+        };
         // Segment features in the decoder before this frame.
         let segment_state = if key {
             SegmentFeatures::default()
@@ -529,10 +544,8 @@ impl CodecBackend for Vp9Backend {
             } else {
                 plan.references.refresh.0
             },
-            interp_filter: match &mut self.random {
-                Some(random) => random.interp_filter(),
-                None => INTERP_FILTERS[self.params.interp_filter.round() as usize],
-            },
+            interp_filter: frame_filter.unwrap_or(nc_dsp::Vp9Filter::Regular),
+            switchable: frame_filter.is_none(),
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (Some(random), false) => random.filter_level(),
@@ -622,15 +635,10 @@ impl CodecBackend for Vp9Backend {
                     Some(random) => random.inter_mode(&refs, mv),
                     None => cheapest_inter_mode(&self.mode_costs, &self.context, &refs, mv).0,
                 };
-                recon::predict_inter(
-                    &self.dsp,
-                    recon,
-                    reference.expect("inter blocks need a reference"),
-                    &position,
-                    mv,
-                    self.header.interp_filter,
-                );
-                Some((mode, mv, refs))
+                let reference = reference.expect("inter blocks need a reference");
+                let filter = self.choose_filter(source, reference, &position, mv);
+                recon::predict_inter(&self.dsp, recon, reference, &position, mv, filter);
+                Some((mode, mv, refs, filter))
             }
         };
         let intra_modes = inter.is_none().then(|| match &mut self.random {
@@ -661,7 +669,7 @@ impl CodecBackend for Vp9Backend {
             self.segment_of(row, col, block.log2_size, inter.is_some() && skip);
         let info = ModeInfo {
             size_log2: block.log2_size,
-            inter: inter.map(|(mode, mv, _)| (mode, mv)),
+            inter: inter.map(|(mode, mv, _, _)| (mode, mv)),
             y_mode: intra_modes.map_or(IntraMode::Dc, |(y, _)| y),
             uv_mode: intra_modes.map_or(IntraMode::Dc, |(_, uv)| uv),
             skip,
@@ -674,8 +682,9 @@ impl CodecBackend for Vp9Backend {
             },
             segment_id,
             segment_predicted,
+            filter: inter.map_or(nc_dsp::Vp9Filter::Regular, |(_, _, _, filter)| filter),
         };
-        self.write_mode_info(row, col, &info, inter.map(|(_, _, refs)| refs));
+        self.write_mode_info(row, col, &info, inter.map(|(_, _, refs, _)| refs));
         if skip {
             self.contexts.clear_block(block.x, block.y, block.size());
         } else {
@@ -845,6 +854,17 @@ impl Vp9Backend {
                     mode as usize,
                 );
                 counts.inter_mode[refs.mode_context][mode as usize] += 1;
+                if self.header.switchable {
+                    let ctx = contexts::switchable_interp(&self.grid, row, col);
+                    let symbol = contexts::filter_symbol(info.filter);
+                    tree::write(
+                        &mut self.writer,
+                        tree::SWITCHABLE_INTERP,
+                        &fc.switchable_interp[ctx],
+                        symbol,
+                    );
+                    counts.switchable_interp[ctx][symbol] += 1;
+                }
                 if mode == InterMode::New {
                     let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
                     motion::encode(&mut self.writer, dr, dc, fc, counts)
@@ -869,6 +889,63 @@ impl Vp9Backend {
             uv_probs,
             info.uv_mode as usize,
         );
+    }
+
+    /// The block's interpolation filter: the frame's, or with switchable
+    /// filters the one whose luma prediction costs least (SSE plus
+    /// lambda-weighted filter bits). A whole-sample vector predicts the same
+    /// with every filter, so it takes the cheapest symbol.
+    fn choose_filter(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        position: &BlockPosition,
+        mv: Mv,
+    ) -> nc_dsp::Vp9Filter {
+        if !self.header.switchable {
+            return self.header.interp_filter;
+        }
+        if let Some(random) = &mut self.random {
+            return random.block_filter();
+        }
+        let ctx = contexts::switchable_interp(&self.grid, position.row, position.col);
+        let bits = self.mode_costs.switchable[ctx];
+        let lambda = self.lambda();
+        let whole_sample = mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
+        let side = position.size * MI_SIZE;
+        let (x, y) = (
+            (position.col * MI_SIZE) as isize,
+            (position.row * MI_SIZE) as isize,
+        );
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(x, y, side, side)
+            .expect("block inside the source");
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
+        (0..SWITCHABLE_FILTERS)
+            .map(|symbol| {
+                let filter = contexts::symbol_filter(symbol);
+                let sse = if whole_sample {
+                    0
+                } else {
+                    let prediction = &mut self.scratch.filter_trial[..side * side];
+                    inter_pred::predict(
+                        &self.dsp,
+                        reference,
+                        PlaneIndex::Y,
+                        position,
+                        mv,
+                        filter,
+                        prediction,
+                    );
+                    let pred =
+                        PlaneView::new(prediction, side, side, side).expect("prediction block");
+                    self.dsp.variance(size, &src, &pred).sse
+                };
+                (sse as f32 + lambda * bits[symbol], filter)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(nc_dsp::Vp9Filter::Regular, |(_, filter)| filter)
     }
 
     /// Chroma rounding for a block quantized with `block`
@@ -1524,6 +1601,7 @@ const SIZE_GROUPS: usize = 4;
 /// frame) while the probabilities only change between frames.
 struct ModeCosts {
     inter: [[f32; INTER_MODES]; INTER_MODE_CONTEXTS],
+    switchable: [[f32; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
     y: [[f32; INTRA_MODES]; SIZE_GROUPS],
     uv: [[f32; INTRA_MODES]; INTRA_MODES],
     kf_y: [[[f32; INTRA_MODES]; INTRA_MODES]; INTRA_MODES],
@@ -1540,6 +1618,9 @@ impl ModeCosts {
             inter: context
                 .inter_mode
                 .map(|probs| symbols::<INTER_MODES>(tree::INTER_MODE, &probs)),
+            switchable: context
+                .switchable_interp
+                .map(|probs| symbols::<SWITCHABLE_FILTERS>(tree::SWITCHABLE_INTERP, &probs)),
             y: context.y_mode.map(|probs| intra(&probs)),
             uv: context.uv_mode.map(|probs| intra(&probs)),
             kf_y: tables::KF_Y_MODE.map(|row| row.map(|probs| intra(&probs))),
