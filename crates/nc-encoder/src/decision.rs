@@ -267,7 +267,11 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             refine_subpel(
                 best,
                 backend.subpel_skip_variance() * area,
-                (params.subpel_move_bias, params.subpel_move_bias_nonzero),
+                (
+                    params.subpel_move_bias,
+                    params.subpel_move_bias_nonzero,
+                    params.subpel_fractional_bias,
+                ),
                 &mut cost_of,
             )
         };
@@ -381,7 +385,11 @@ fn refine_codec_subpel(
         return refine_subpel(
             start,
             0.0,
-            (params.subpel_move_bias, params.subpel_move_bias_nonzero),
+            (
+                params.subpel_move_bias,
+                params.subpel_move_bias_nonzero,
+                params.subpel_fractional_bias,
+            ),
             cost,
         );
     }
@@ -581,7 +589,7 @@ fn intra_or_inter<B: CodecBackend>(
 fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
-    (zero_bias, nonzero_bias): (f32, f32),
+    (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
     mut cost: impl FnMut(Mv) -> (f32, f32),
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
@@ -590,11 +598,16 @@ fn refine_subpel(
     }
     for step in SUBPEL_STEPS {
         let centre = best.2;
-        // SVT biases only moves away from the zero vector.
+        // SVT biases only moves away from the zero vector. Leaving a
+        // full-sample position adds interpolation work to the prediction;
+        // moving between sub-sample positions does not, so that margin is
+        // separate (`subpel_fractional_bias`).
         let move_bias = if centre == Mv::ZERO {
             zero_bias
-        } else {
+        } else if centre.is_full_pel() {
             nonzero_bias
+        } else {
+            fractional_bias
         };
         for (dx, dy) in CROSS {
             let mv = Mv {

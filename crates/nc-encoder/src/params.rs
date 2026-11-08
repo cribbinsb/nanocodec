@@ -266,6 +266,8 @@ param_group! {
             "initial-move margin: legacy search biases absolute-zero moves; SVT walk biases the first move from the ME seed",
         subpel_move_bias_nonzero: 1.1, [1.0, 1.5],
             "legacy search factor for moves from a non-zero vector; source-correct SVT walk does not use this field",
+        subpel_fractional_bias: 1.1, [1.0, 1.5],
+            "legacy search factor for moves from a sub-sample position (no added interpolation work); lower accepts more quarter-sample refinements",
         lambda_scale: 1.0, [0.5, 2.0],
             "mode-decision λ multiple: higher favours cheap (predicted) vectors and DC intra less",
         base_period: 4.0, [1.0, 16.0],
