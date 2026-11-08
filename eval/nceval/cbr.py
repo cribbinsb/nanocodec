@@ -54,6 +54,7 @@ from .fingerprint import measurement_fingerprint
 from .framestats import probe_frames
 from .metrics import MetricSession, PsnrMetric, StreamSpec, VmafV1Metric
 from .point import run_point
+from .screen import STAGES, decide
 from .slots import cpu_slots
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
 from .yuv import YuvFormat
@@ -84,6 +85,10 @@ UNREACHABLE_RATE_ERROR = 0.10
 SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
 WORK_SUBDIR = "ratecontrol/cbr"
 METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
+#: The metrics a staged verdict needs to agree on (nceval.screen.decide).
+STAGE_METRICS = ("psnr_yuv", "vmaf_v1")
+#: BD-rate points per curve: 4 normally; a staged proxy-4 stage uses 3.
+MIN_BD_POINTS = 4
 
 
 @dataclass(frozen=True)
@@ -313,10 +318,19 @@ def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
     return result
 
 
-def clip_targets(clip: Clip) -> list[int]:
+def clip_targets(clip: Clip, reference: tuple[int, ...] = REFERENCE_TARGETS_KBPS,
+                 indices: tuple[int, ...] | None = None) -> list[int]:
+    """`reference` targets (720p30 kbps) scaled to the clip's pixel rate, within its cap.
+
+    `indices` keeps a staged subset of the clip's own legal targets (e.g. the
+    outer three of four); a clip with fewer legal targets keeps them all.
+    """
     scale = (clip.width * clip.height * clip.fps / REFERENCE_PIXELS_PER_SECOND) \
         ** PIXEL_RATE_EXPONENT
-    return [round(t * scale) for t in REFERENCE_TARGETS_KBPS if clip.allows_kbps(t * scale)]
+    legal = [round(t * scale) for t in reference if clip.allows_kbps(t * scale)]
+    if indices is None or len(legal) < len(reference):
+        return legal
+    return [legal[i] for i in indices]
 
 
 def cqp_quantizers(rates: dict[int, float], cbr_kbps: list[float]) -> list[int]:
@@ -340,8 +354,9 @@ def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
     variant = args.baseline_binary is not None
     for codec in (Codec(c) for c in args.codecs.split(",")):
         if variant:
+            base_extra = tuple(x for p in args.baseline_param for x in ("--param", p))
             chosen.append(Family(f"nanocodec-{codec.value}", codec, Path(args.baseline_binary),
-                                 own=True, cqp=args.cqp))
+                                 base_extra, own=True, cqp=args.cqp))
         chosen.append(Family(f"nanocodec-{codec.value}{suffix}", codec, binary, extra, own=True,
                              variant=variant, cqp=args.cqp))
         if args.anchors and codec is Codec.AV1:
@@ -368,12 +383,13 @@ def curve_points(bench: Bench, family: Family, clip: Clip, policy: GatePolicy, *
 
 
 def measure_all(bench: Bench, fams: list[Family], clips: list[Clip], workers: int,
-                policy: GatePolicy) -> tuple[dict, dict]:
+                policy: GatePolicy, targets: tuple[int, ...],
+                indices: tuple[int, ...] | None = None) -> tuple[dict, dict]:
     """All CBR points, then fixed-QP points chosen to span each CBR curve."""
     with ThreadPoolExecutor(max_workers=workers) as pool:
         cbr_jobs = {(f.name, c.name, p.kbps): pool.submit(bench.measure, p)
                     for f in fams for c in clips
-                    for p in curve_points(bench, f, c, policy, targets=clip_targets(c))}
+                    for p in curve_points(bench, f, c, policy, targets=clip_targets(c, targets, indices))}
         price_jobs = {(f.name, c.name, q): pool.submit(bench.price, f, c, q)
                       for f in fams if f.cqp and not f.variant for c in clips
                       for q in f.quantizer_grid}
@@ -383,7 +399,8 @@ def measure_all(bench: Bench, fams: list[Family], clips: list[Clip], workers: in
         for f in (f for f in fams if f.cqp and not f.variant):
             for c in clips:
                 grid = {q: rates[(f.name, c.name, q)] for q in f.quantizer_grid}
-                achieved = [cbr[(f.name, c.name, t)]["kbps"] for t in clip_targets(c)]
+                achieved = [cbr[(f.name, c.name, t)]["kbps"]
+                            for t in clip_targets(c, targets, indices)]
                 for p in curve_points(bench, f, c, policy,
                                       quantizers=cqp_quantizers(grid, achieved)):
                     cqp_jobs[(f.name, c.name, p.qp)] = pool.submit(bench.measure, p)
@@ -397,17 +414,63 @@ def run(args: argparse.Namespace) -> dict:
     bench = Bench(paths, args.frames, args.intra_period, work)
     clipset = load_clipset(paths.clips / "main.json", paths.data_root)
     by_name = {c.name: c for c in clipset.clips}
-    clips = [by_name[n] for n in args.clips.split(",")]
+    fams = families(args, paths)
+    targets = tuple(int(t) for t in args.targets.split(","))
+    if args.staged:
+        return run_staged(args, bench, fams, by_name, targets)
+    clips = select_clips(by_name, args.clips.split(","))
+    report = measure_and_report(args, bench, fams, clips, targets)
+    print_report(report)
+    return report
+
+
+def select_clips(by_name: dict[str, Clip], names: list[str] | tuple[str, ...]) -> list[Clip]:
+    clips = [by_name[n] for n in names]
     for clip in clips:
         if clip.split == "test":
             raise ValueError(f"{clip.name} is a sealed TEST clip")
-    fams = families(args, paths)
-    cbr, cqp = measure_all(bench, fams, clips, args.workers, GatePolicy(args.gate))
-    report = build_report(fams, clips, cbr, cqp)
-    out = work / f"report{'-' + args.label if args.label else ''}.json"
+    return clips
+
+
+def measure_and_report(args: argparse.Namespace, bench: Bench, fams: list[Family],
+                       clips: list[Clip], targets: tuple[int, ...], suffix: str = "",
+                       indices: tuple[int, ...] | None = None) -> dict:
+    cbr, cqp = measure_all(bench, fams, clips, args.workers, GatePolicy(args.gate), targets,
+                           indices)
+    count = len(indices) if indices is not None else len(targets)
+    report = build_report(fams, clips, cbr, cqp, min_points=min(count, MIN_BD_POINTS))
+    out = bench.work / f"report{'-' + args.label if args.label else ''}{suffix}.json"
     out.write_text(json.dumps(report, indent=1))
-    print_report(report)
-    print(f"\nreport: {out}")
+    print(f"report: {out}")
+    return report
+
+
+def run_staged(args: argparse.Namespace, bench: Bench, fams: list[Family],
+               by_name: dict[str, Clip], targets: tuple[int, ...]) -> dict:
+    """A candidate screen in nceval.screen's TRAIN stages (proxy-4 on the outer
+    three targets, then proxy-6 on all four), stopping once every candidate
+    comparison against base CBR is clearly better or any is clearly worse.
+    The stage sigmas are nceval.screen's fixed-QP ones (provisional for CBR).
+    """
+    if not any(f.variant for f in fams):
+        raise ValueError("--staged needs a candidate (--baseline-binary and --label)")
+    report: dict = {}
+    for stage in STAGES:
+        if stage.clips is None:
+            break  # the full TRAIN proxy is run explicitly with --clips
+        clips = select_clips(by_name, stage.clips)
+        report = measure_and_report(args, bench, fams, clips, targets, f"-{stage.name}",
+                                    stage.qp_indices)
+        verdicts = {}
+        for c in report["comparisons"]:
+            if c["anchor"].endswith(" cbr") and "@" in c["test"]:
+                verdicts[c["test"]] = decide({m: c["mean"][m] for m in STAGE_METRICS},
+                                             stage.sigma)
+        report["stage"] = {"name": stage.name, "sigma": stage.sigma, "verdicts": verdicts}
+        print_report(report)
+        print(f"== stage {stage.name} (sigma {stage.sigma:.1f}%): {verdicts}", flush=True)
+        if all(v == "better" for v in verdicts.values()) or "worse" in verdicts.values():
+            break
     return report
 
 
@@ -416,20 +479,22 @@ def curve(points: list[dict]) -> tuple[list[float], dict[str, list[float]]]:
     return [p["kbps"] for p in points], {m: [p[m] for p in points] for m in METRICS}
 
 
-def bd(anchor: list[dict], test: list[dict]) -> dict[str, float | None]:
+def bd(anchor: list[dict], test: list[dict],
+       min_points: int = MIN_BD_POINTS) -> dict[str, float | None]:
     a_rate, a_q = curve(anchor)
     t_rate, t_q = curve(test)
     result = {}
     for metric in METRICS:
         try:
-            r = bd_rate(a_rate, a_q[metric], t_rate, t_q[metric])
+            r = bd_rate(a_rate, a_q[metric], t_rate, t_q[metric], min_points=min_points)
             result[metric] = r.bd_rate_percent if r.reliable else None
         except ValueError:
             result[metric] = None
     return result
 
 
-def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) -> dict:
+def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict,
+                 min_points: int = MIN_BD_POINTS) -> dict:
     """BD-rate comparisons per clip plus CBR behaviour means per family."""
     def points(table: dict, family: str, clip: str) -> list[dict]:
         return [v for (f, c, _), v in table.items()
@@ -448,7 +513,8 @@ def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) ->
             pairs += [(f"{a.name} cbr", a.name, cbr, v.name, cbr) for a in anchors]
         for anchor_label, anchor_family, anchor_table, test_family, test_table in pairs:
             per_clip = {c.name: bd(points(anchor_table, anchor_family, c.name),
-                                   points(test_table, test_family, c.name)) for c in clips}
+                                   points(test_table, test_family, c.name), min_points)
+                        for c in clips}
             comparisons.append({"test": f"{test_family} cbr", "anchor": anchor_label,
                                 "per_clip": per_clip, "mean": mean_bd(per_clip)})
     behaviour = {}
@@ -511,11 +577,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--codecs", default="h264,hevc,av1")
     parser.add_argument("--clips", default=",".join(DEFAULT_CLIPS))
     parser.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
+    parser.add_argument("--targets", default=",".join(map(str, REFERENCE_TARGETS_KBPS)),
+                        help="720p30 reference targets in kbps, scaled per clip")
     parser.add_argument("--intra-period", type=int, default=DEFAULT_INTRA_PERIOD)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--param", action="append", default=[], help="name=value for nanocodec")
     parser.add_argument("--preset", help="nanocodec --preset NAME")
     parser.add_argument("--label", help="suffix naming this nanocodec variant")
+    parser.add_argument("--baseline-param", action="append", default=[],
+                        help="name=value for the baseline build (candidate mode)")
+    parser.add_argument("--staged", action="store_true",
+                        help="candidate screen in nceval.screen's TRAIN stages (proxy-4, proxy-6)")
     parser.add_argument("--baseline-binary",
                         help="judge --binary (CBR only) against this build's cached curves")
     parser.add_argument("--anchors", action=argparse.BooleanOptionalAction, default=True)
