@@ -17,7 +17,7 @@ use crate::inter_pred::BlockPosition;
 use crate::probs::{Counts, FrameContext};
 use crate::recon::{self, TxBlock};
 use crate::tables;
-use crate::transform::{Steps, TxSize};
+use crate::transform::TxSize;
 use crate::tree;
 use crate::types::{
     InterMode, IntraMode, MI_LOG2, MI_PER_SUPERBLOCK, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo,
@@ -120,7 +120,6 @@ struct FrameDecoder<'a> {
     recon: Picture,
     grid: ModeInfoGrid,
     contexts: EntropyContexts,
-    steps: Steps,
     levels: [i32; 32 * 32],
 }
 
@@ -143,7 +142,6 @@ impl<'a> FrameDecoder<'a> {
             recon: Picture::new(header.width, header.height, 0)?,
             grid: ModeInfoGrid::new(cols, rows),
             contexts: EntropyContexts::new(cols),
-            steps: Steps::new(header.base_q_idx, 0, 0),
             levels: [0; 32 * 32],
         })
     }
@@ -368,7 +366,7 @@ impl<'a> FrameDecoder<'a> {
                 ty,
                 lossless,
                 &self.levels,
-                self.steps,
+                self.header.steps(block.plane),
             );
         }
         Ok(eob > 0)

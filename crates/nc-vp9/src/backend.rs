@@ -25,7 +25,7 @@ use crate::probs::{Counts, FrameContext};
 use crate::recon::{self, TxBlock};
 use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
-use crate::transform::{self, Rounding, Steps, TxSize};
+use crate::transform::{self, Rounding, TxSize};
 use crate::tree;
 use crate::types::{
     InterMode, IntraMode, MI_LOG2, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo, ModeInfoGrid, Mv,
@@ -64,6 +64,8 @@ nc_encoder::param_group! {
             "mode-decision lambda per squared sample-domain AC step (AV1's value)",
         keyframe_step_permille: 240.0, [100.0, 1000.0],
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
+        chroma_delta_q: 0.0, [-15.0, 15.0],
+            "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
     }
 }
 
@@ -97,7 +99,6 @@ pub struct Vp9Backend {
     quantizer_mode: QuantizerMode,
     header: FrameHeader,
     lossless: bool,
-    steps: Steps,
     grid: ModeInfoGrid,
     /// The previous frame's mode info, for its co-located vectors.
     previous: Option<ModeInfoGrid>,
@@ -188,9 +189,9 @@ impl CodecBackend for Vp9Backend {
                 refresh: ALL_SLOTS,
                 filter_level: 0,
                 base_q_idx: qindex,
+                chroma_delta_q: 0,
             },
             lossless: qindex == 0,
-            steps: Steps::new(qindex, 0, 0),
             grid: ModeInfoGrid::new(mi_cols, mi_rows),
             previous: None,
             last_key: true,
@@ -325,7 +326,6 @@ impl CodecBackend for Vp9Backend {
             base
         } as u8;
         self.lossless = qindex == 0;
-        self.steps = Steps::new(qindex, 0, 0);
         self.header = FrameHeader {
             key,
             width: self.width,
@@ -342,6 +342,12 @@ impl CodecBackend for Vp9Backend {
                 (None, false) => filter_level(qindex, key),
             },
             base_q_idx: qindex,
+            // Lossless frames need every delta zero.
+            chroma_delta_q: if self.lossless {
+                0
+            } else {
+                self.params.chroma_delta_q.round() as i8
+            },
         };
         self.contexts.reset_frame();
         self.writer = BoolWriter::new();
@@ -671,18 +677,19 @@ impl Vp9Backend {
                 }
                 let mut coefficients = [0i32; MAX_TX_AREA];
                 transform::forward(plane_tx, ty, self.lossless, &residual, &mut coefficients);
+                let steps = self.header.steps(plane);
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let nonzero = !drop_residual
                     && transform::quantize(
                         plane_tx,
                         self.lossless,
                         &coefficients,
-                        self.steps,
+                        steps,
                         rounding,
                         levels,
                     );
                 if nonzero {
-                    recon::add_residual(recon, &tx_block, ty, self.lossless, levels, self.steps);
+                    recon::add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
                 }
                 self.scratch.coded.push(CodedTx {
                     block: tx_block,

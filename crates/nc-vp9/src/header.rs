@@ -57,12 +57,24 @@ pub(crate) struct FrameHeader {
     pub refresh: u8,
     pub filter_level: u8,
     pub base_q_idx: u8,
+    /// `delta_q_uv_dc` and `delta_q_uv_ac` (equal in this subset; -15..=15).
+    pub chroma_delta_q: i8,
 }
 
 impl FrameHeader {
     /// Lossless frames (qindex 0, no deltas) use the WHT and 4x4 transforms.
     pub(crate) fn lossless(&self) -> bool {
-        self.base_q_idx == 0
+        self.base_q_idx == 0 && self.chroma_delta_q == 0
+    }
+
+    /// Quantizer steps of `plane`.
+    pub(crate) fn steps(&self, plane: nc_common::PlaneIndex) -> crate::transform::Steps {
+        let delta = if plane == nc_common::PlaneIndex::Y {
+            0
+        } else {
+            self.chroma_delta_q
+        };
+        crate::transform::Steps::new(self.base_q_idx, delta, delta)
     }
 
     /// Write the uncompressed header for a compressed header of
@@ -100,8 +112,15 @@ impl FrameHeader {
         bits.put_bits(0, 3); // sharpness
         bits.put_bit(false); // mode_ref_delta_enabled
         bits.put_bits(u32::from(self.base_q_idx), 8);
-        for _ in 0..3 {
-            bits.put_bit(false); // y_dc, uv_dc, uv_ac deltas
+        bits.put_bit(false); // delta_q_y_dc
+        for _ in 0..2 {
+            // delta_q_uv_dc, delta_q_uv_ac
+            let delta = self.chroma_delta_q;
+            bits.put_bit(delta != 0);
+            if delta != 0 {
+                bits.put_bits(u32::from(delta.unsigned_abs()), 4);
+                bits.put_bit(delta < 0);
+            }
         }
         bits.put_bit(false); // segmentation
         if has_tile_column_bit(self.width) {
@@ -164,9 +183,20 @@ impl FrameHeader {
         expect(bits.read_bits(3)? == 0, "VP9 sharpness")?;
         expect(!bits.read_bit()?, "VP9 loop-filter deltas")?;
         let base_q_idx = bits.read_bits(8)? as u8;
-        for _ in 0..3 {
-            expect(!bits.read_bit()?, "VP9 quantizer deltas")?;
+        expect(!bits.read_bit()?, "VP9 luma DC quantizer delta")?;
+        let mut deltas = [0i8; 2];
+        for delta in &mut deltas {
+            if bits.read_bit()? {
+                let magnitude = bits.read_bits(4)? as i8;
+                *delta = if bits.read_bit()? {
+                    -magnitude
+                } else {
+                    magnitude
+                };
+            }
         }
+        expect(deltas[0] == deltas[1], "VP9 distinct chroma DC/AC deltas")?;
+        let chroma_delta_q = deltas[0];
         expect(!bits.read_bit()?, "VP9 segmentation")?;
         if has_tile_column_bit(width) {
             expect(!bits.read_bit()?, "VP9 tile columns")?;
@@ -190,6 +220,7 @@ impl FrameHeader {
             refresh,
             filter_level,
             base_q_idx,
+            chroma_delta_q,
         };
         Ok((header, compressed, tile))
     }
@@ -286,6 +317,7 @@ mod tests {
                     refresh: if key { ALL_SLOTS } else { 0b100 },
                     filter_level: 17,
                     base_q_idx: 99,
+                    chroma_delta_q: if key { -7 } else { 3 },
                 };
                 let compressed = header.write_compressed();
                 let mut packet = header.write(compressed.len());
