@@ -1,66 +1,79 @@
-//! A7 preparation: packed-byte CDEF on AVX2 and SIMD128.
+//! A7 packed-byte CDEF implementation and verification.
 
-# A7 status
+# A7: SIMD128 interior CDEF
 
-Prepared on integration `1572970` (2026-11-08). The u8 scalar reference and
-signature have **not landed**. No kernel or dispatch code has been changed.
-The task explicitly requires coordinator confirmation of that prerequisite;
-implementation waits for that confirmation. Ownership is AVX2 and SIMD128 only.
-The separate owner supplies the u8 reference, signature, NEON and codec switch.
-Worktree/branch: `~/nanocodec-data/worktrees/astra-a7`, `astra-a7`.
+The 8×8 and 4×4 SIMD128 interior kernels read u8 directly. Edge handling remains
+in the existing i16 path. Sixteen pixels are packed as two luma rows or four
+chroma rows. Constraints and range clamps use bytes; opposite primary taps and
+four secondary taps are combined before widening to i16 accumulation. Maximum
+weighted magnitude is 228, so accumulating the entire filter in signed bytes
+would be incorrect. Primary pairs are bounded by 30 and secondary groups by 16.
+WASM byte-shift masking handles shift counts of eight correctly.
 
-## External implementation review
+## External comparison
 
-Reviewed the saved upstream dav1d `src/x86/cdef_avx2.asm` snapshot at
-`~/nanocodec-data/work/astra-simd/dav1d-cdef-avx2.asm`, especially
-`ACCUMULATE_TAP_BYTE` and its 4×4/4×8/8×8 packing paths. It computes absolute
-byte differences with two unsigned saturating subtracts and OR. It interleaves
-opposite taps, forms signed tap weights, and uses `pmaddubsw` for paired weighted
-sums. This widens the accumulation without unpacking each pixel into words.
-A word right shift plus a byte mask emulates a logical byte right shift.
+Reviewed dav1d's `src/x86/cdef_avx2.asm` (`ACCUMULATE_TAP_BYTE`) and SVT-AV1
+commit `e3d63405f9ba8219913a7276c2c47d10e5d022fe`, both AVX2 and NEON CDEF.
+The signed constraint uses SVT's two saturating unsigned differences followed
+by subtracting their separately constrained magnitudes. This avoids the
+compare/negate/select sequence seen in the first WASM lowering. No external
+source is the numerical oracle. SIMD128 lacks AVX2's paired multiply-add, so
+it combines bounded byte constraints before widening and multiplying.
 
-Reviewed SVT-AV1 commit `e3d63405f9ba8219913a7276c2c47d10e5d022fe`,
-`Source/Lib/ASM_NEON/cdef_filter_block_neon.c`, including `constrain8x16` and
-the native-byte bounded filter. Its unavailable taps contribute zero to the
-sum and maximum, and 255 to the minimum. It hoists column masks and distinguishes
-interior taps from row-dependent boundary taps. These are useful strategies;
-no external implementation is the numerical oracle for this task.
+An AVX2 draft uses paired `maddubs`, following the dav1d/SVT strategy. Its
+Callgrind kernel instructions/call versus upstream SVT on identical pixels are:
 
-For AVX2, evaluate 32 packed pixels with two i16 accumulators and paired
-`maddubs` operations. Signed constraints are bounded by primary strength 15 or
-secondary strength 4. The conservative total weighted magnitude is
-`12*15 + 12*4 = 228`: a signed-byte total is insufficient, whereas i16 is exact.
-For SIMD128, native byte shifts are available but `pmaddubsw` is not. Evaluate
-adding opposite signed-byte constraints before widening: primary pairs are
-bounded by 30 and the four secondary constraints by 16, so these byte additions
-are exact. Widen only these combined values for weighting and accumulation.
+| Block / strengths | Draft | SVT |
+|---|---:|---:|
+| 4×4 both | 391 | 465 |
+| 4×4 primary | 201 | 301 |
+| 4×4 secondary | 283 | 351 |
+| 8×8 both | 737 | 752 |
+| 8×8 primary | 359 | 424 |
+| 8×8 secondary | 488 | 593 |
 
-The final signed rounding remains `(8 + sum - (sum < 0)) >> 4`; the neighbor
-range clamp applies only when both primary and secondary strengths are nonzero.
-A disabled primary or secondary direction must not affect that range. All-zero
-strengths must preserve the original pixels. The landed u8 oracle will define
-its legal damping range and unavailable-pixel contract; do not infer these from
-an unchecked cast or from behavior outside the old reference's valid range.
+These are instruction counts, not timing evidence. Public DSP validation is
+outside the measured kernel; internal source-window checks remain included.
+SVT uses a fixed stride, our interface a runtime stride. The AVX2 draft remains
+unlanded because quiet x86 wall-clock measurements were unavailable. Sources,
+frozen binaries, assembly and comparison logs are archived under
+`~/nanocodec-data/work/astra-a7`; `reference/cdef_svt.c` reproduces the native
+byte external comparison without converting pixels to i16 first.
 
-## Verification and measurement once ready
+## Correctness
 
-- Compare the new u8 scalar with the unchanged i16 scalar, and each ISA with
-  the u8 scalar. Include full-range random pixels, constant 0/255, alternating
-  extremes, and low-amplitude noise that activates constraints.
-- Cover every direction, all primary/secondary strengths, each supported
-  damping, interior/edge/corner availability, small planes, non-vector strides,
-  unaligned starts, and exact final-row lengths. Check whole destination buffers
-  to detect writes outside the block. Include 4×8 only if the landed API has it.
-- Bench u8 and existing i16 paths separately with identical pixel values,
-  strength/direction parameters, block sizes and edge cases. Include masked
-  boundaries as well as interior blocks; do not hide mask construction costs.
-- Compare generated AVX2 instructions to dav1d's paired accumulation. Benchmark
-  SIMD128 under Node rather than assuming an intrinsic is fast after JIT lowering.
-- Use an isolated target and a quiet machine. The parent currently runs four
-  host fuzz workers; no host wall-clock timing claims are valid during that run.
-- Run all-three-ISA checkasm/clippy and the twelve H.264/HEVC/AV1 identity encodes.
-  Keep one measured kernel per commit and land only via `tools/dev/land.sh`.
+The added checkasm matrix covers 49,152 cases per ISA: both block sizes, all
+primary and secondary strengths and directions, damping 0/2/4/8, six pixel
+patterns including full-range random, constant extremes, alternating extremes
+and constraint-active noise. Odd/tight strides, unaligned starts, exact final
+row length and guarded destinations exercise access bounds. The original u8
+scalar was checked against the old i16 reference before codec switch-over;
+subsequent tests use the unchanged u8 scalar oracle.
 
-The parent's archived i16-input byte-filter experiment is not this new u8 API
-and is not a substitute for the prerequisite. Existing scalar references,
-expected values and tolerances remain untouched.
+Final SIMD128 checkasm passes 332,172 total cases. Twelve streamed WASI encodes
+on the new u8 codec switch-over base compare byte-identically before/after:
+H.264 QP42/47, HEVC QP42/47, AV1 QP220/245, each on crowd_mot17_09_360p and
+bodycam_airport_360p, 30 frames. Reconstruction hashes also match and both
+standard decoder gates pass. The external WASI wrapper forwards named FIFOs
+into the shared point engine; no YUV output files are written.
+
+Benchmark baseline is the new u8-to-i16-window SIMD fallback, not the earlier
+scalar table entry. Timings and final landing results follow below.
+
+## Quiet SIMD128 timings
+
+Jetson, Node v20, core 3, `nc-checkasm --bench`; paired frozen before/after
+binaries, no other heavy jobs. Nanoseconds include the public DSP call.
+
+| Block / strengths | Before | After | Speedup |
+|---|---:|---:|---:|
+| 4×4 both | 367.10 | 134.01 | 2.74× |
+| 4×4 primary | 124.30 | 79.92 | 1.56× |
+| 4×4 secondary | 154.22 | 98.04 | 1.57× |
+| 8×8 both | 606.58 | 354.45 | 1.71× |
+| 8×8 primary | 295.06 | 169.27 | 1.74× |
+| 8×8 secondary | 398.31 | 235.22 | 1.69× |
+
+Logs: `~/nanocodec-data/work/astra-a7/final-{before,after}.log`.
+The initial AVX2/SIMD128 scalar baseline was deliberately discarded when the
+integration branch replaced it with the faster i16 SIMD fallback.
