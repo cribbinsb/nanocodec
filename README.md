@@ -4,6 +4,9 @@
 One shared Rust engine, five standard-conformant codecs, single-core real time, and Rust decoders that run in the
 browser.**
 
+**[▶ Try the live browser demo](https://cribbinsb.github.io/nanocodec/)**: compare any two codecs side by side on your
+webcam or the built-in test scene. Everything runs locally in your browser via WebAssembly.
+
 nanocodec targets live, low-bitrate camera video (bodycams, CCTV, crowds, low light, pans) with forward prediction
 only and no lookahead. Every codec plugs into one shared engine for motion search, mode decision, rate control and
 temporal structure, so an improvement in the engine lands in every codec at once.
@@ -79,6 +82,8 @@ Methodology, per-clip results and how to reproduce them are in [docs/STATUS.md](
 - **Embeddable.** C API (static or dynamic library) plus a command-line encoder and decoder.
 
 ## Browser comparison demo
+
+**Live: https://cribbinsb.github.io/nanocodec/**
 
 Compare two encoders side by side on your webcam, a local video, or the built-in motion scene. Two independent
 encoder/decoder workers process the same frames. Each side has its own codec, bitrate target or fixed quantizer,
