@@ -121,6 +121,7 @@ struct FrameDecoder<'a> {
     grid: ModeInfoGrid,
     contexts: EntropyContexts,
     levels: [i32; 32 * 32],
+    buffers: Box<recon::ResidualBuffers>,
 }
 
 impl<'a> FrameDecoder<'a> {
@@ -143,6 +144,7 @@ impl<'a> FrameDecoder<'a> {
             grid: ModeInfoGrid::new(cols, rows),
             contexts: EntropyContexts::new(cols),
             levels: [0; 32 * 32],
+            buffers: recon::ResidualBuffers::new(),
         })
     }
 
@@ -360,7 +362,7 @@ impl<'a> FrameDecoder<'a> {
         self.contexts
             .set_coefficient(block.plane, ux, uy, block.tx, eob > 0);
         if eob > 0 {
-            recon::add_residual(
+            self.buffers.add_residual(
                 &mut self.recon,
                 block,
                 ty,

@@ -78,14 +78,29 @@ pub(crate) fn predict(
     // The window, with samples beyond the plane replicating its edges.
     let plane = reference.plane(plane);
     let view = plane.view();
-    let (max_x, max_y) = (plane.width() as i32 - 1, plane.height() as i32 - 1);
+    let (width, height) = (plane.width() as i32, plane.height() as i32);
     let before = nc_dsp::VP9_TAPS_BEFORE as i32;
     let span = side + nc_dsp::VP9_TAPS - 1;
+    let (left, top) = (ix - before, iy - before);
+    if left >= 0 && top >= 0 && left + span as i32 <= width && top + span as i32 <= height {
+        // The whole window is inside the plane: read it in place.
+        let start = top as usize * view.stride() + left as usize;
+        nc_dsp::vp9_convolve(
+            FILTER,
+            &view.data()[start..],
+            view.stride(),
+            frac,
+            (side, side),
+            out,
+        );
+        return;
+    }
+    // Otherwise build it with the reference's edge replication.
     let mut window = [0u8; MAX_WINDOW * MAX_WINDOW];
     for (wy, line) in window.chunks_exact_mut(span).take(span).enumerate() {
-        let source = view.row((iy - before + wy as i32).clamp(0, max_y) as usize);
+        let source = view.row((top + wy as i32).clamp(0, height - 1) as usize);
         for (wx, sample) in line.iter_mut().enumerate() {
-            *sample = source[(ix - before + wx as i32).clamp(0, max_x) as usize];
+            *sample = source[(left + wx as i32).clamp(0, width - 1) as usize];
         }
     }
     nc_dsp::vp9_convolve(FILTER, &window, span, frac, (side, side), out);

@@ -112,8 +112,20 @@ fn passes(ty: TxType) -> (nc_dsp::Vp9Pass, nc_dsp::Vp9Pass) {
     (pass(ty.columns_adst()), pass(ty.rows_adst()))
 }
 
-/// Forward transform of a raster residual (`tx.area()` samples).
-pub(crate) fn forward(tx: TxSize, ty: TxType, lossless: bool, residual: &[i16], out: &mut [i32]) {
+/// Forward transform of a raster residual (`tx.area()` samples). The
+/// 8..32-point DCT runs on the shared AV1 kernels (SIMD where available):
+/// libaom's forward DCT has VP9's coefficient scale at every size (8x the
+/// orthonormal transform, 4x at 32x32), only its rounding differs, which
+/// any encoder may choose. It returns libaom's column-major layout, so the
+/// result is transposed.
+pub(crate) fn forward(
+    dsp: &nc_dsp::Dsp,
+    tx: TxSize,
+    ty: TxType,
+    lossless: bool,
+    residual: &[i16],
+    out: &mut [i32],
+) {
     let area = tx.area();
     if lossless || tx == TxSize::Tx4 {
         let input: [i32; 16] = std::array::from_fn(|i| i32::from(residual[i]));
@@ -123,6 +135,21 @@ pub(crate) fn forward(tx: TxSize, ty: TxType, lossless: bool, residual: &[i16], 
             hybrid::forward(&input, ty)
         };
         out[..16].copy_from_slice(&coefficients);
+        return;
+    }
+    if ty == TxType::DctDct {
+        let side = tx.side();
+        let size = [
+            nc_dsp::DctSize::N8,
+            nc_dsp::DctSize::N16,
+            nc_dsp::DctSize::N32,
+        ][tx as usize - 1];
+        dsp.av1_forward_dct(size, &residual[..area], side, &mut out[..area]);
+        for y in 0..side {
+            for x in y + 1..side {
+                out.swap(y * side + x, x * side + y);
+            }
+        }
         return;
     }
     let (columns, rows) = passes(ty);
@@ -151,6 +178,19 @@ pub(crate) fn quantize(
         return levels[..area].iter().any(|&l| l != 0);
     }
     let shift = tx.dequant_shift();
+    // Exact shortcut: below the smallest magnitude that rounds to one
+    // with the smaller step, every level is zero.
+    let step = steps.dc.min(steps.ac);
+    let threshold = step - step / rounding.divisor();
+    let largest = coefficients[..area]
+        .iter()
+        .map(|c| c.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    if ((largest as i32) << shift) < threshold {
+        levels[..area].fill(0);
+        return false;
+    }
     let mut nonzero = false;
     for (index, (&c, level)) in coefficients[..area]
         .iter()
@@ -217,7 +257,14 @@ mod tests {
             let area = tx.area();
             let residual = vec![37i16; area];
             let mut coefficients = vec![0; area];
-            forward(tx, TxType::DctDct, false, &residual, &mut coefficients);
+            forward(
+                &nc_dsp::Dsp::new(),
+                tx,
+                TxType::DctDct,
+                false,
+                &residual,
+                &mut coefficients,
+            );
             let steps = Steps::new(1, 0, 0);
             let mut levels = vec![0; area];
             assert!(quantize(
@@ -248,6 +295,7 @@ mod tests {
             let area = tx.area();
             let mut coefficients = vec![0; area];
             forward(
+                &nc_dsp::Dsp::new(),
                 tx,
                 TxType::DctDct,
                 false,
@@ -273,6 +321,7 @@ mod tests {
         let residual: Vec<i16> = (0..16).map(|i| (i * 37 % 511 - 255) as i16).collect();
         let mut coefficients = [0; 16];
         forward(
+            &nc_dsp::Dsp::new(),
             TxSize::Tx4,
             TxType::DctDct,
             true,

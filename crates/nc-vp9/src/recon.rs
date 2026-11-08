@@ -186,45 +186,65 @@ pub(crate) fn source_dc(plane: &nc_common::Plane, x: usize, y: usize, n: usize) 
             .sum::<u32>();
         count += n as u32;
     }
-    (sum + count / 2).checked_div(count).map_or(128, |dc| dc as u8)
+    (sum + count / 2)
+        .checked_div(count)
+        .map_or(128, |dc| dc as u8)
 }
 
-/// The residual `levels` reconstruct to (dequantization and inverse).
-pub(crate) fn residual_of(
-    tx: TxSize,
-    ty: TxType,
-    lossless: bool,
-    levels: &[i32],
-    steps: Steps,
-) -> [i32; 32 * 32] {
-    let mut dequantized = [0i32; 32 * 32];
-    for (index, (&level, value)) in levels[..tx.area()].iter().zip(&mut dequantized).enumerate() {
-        *value = transform::dequantize_level(tx, index, level, steps);
+/// Reusable dequantization and inverse-transform buffers (reused rather
+/// than zeroed per transform block: only the block's area is read).
+#[derive(Debug, Clone)]
+pub(crate) struct ResidualBuffers {
+    dequantized: [i32; 32 * 32],
+    residual: [i32; 32 * 32],
+}
+
+impl ResidualBuffers {
+    pub(crate) fn new() -> Box<Self> {
+        Box::new(Self {
+            dequantized: [0; 32 * 32],
+            residual: [0; 32 * 32],
+        })
     }
-    let mut residual = [0i32; 32 * 32];
-    transform::inverse(tx, ty, lossless, &dequantized, &mut residual);
-    residual
-}
 
-/// Dequantize `levels` (raster) and add the inverse transform to the
-/// prediction already in `recon`.
-pub(crate) fn add_residual(
-    recon: &mut Picture,
-    block: &TxBlock,
-    ty: TxType,
-    lossless: bool,
-    levels: &[i32],
-    steps: Steps,
-) {
-    let tx = block.tx;
-    let area = tx.area();
-    let residual = residual_of(tx, ty, lossless, levels, steps);
-    let side = tx.side();
-    let mut view = recon.plane_mut(block.plane).view_mut();
-    for (dy, row) in residual[..area].chunks_exact(side).enumerate() {
-        let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
-        for (sample, &r) in samples.iter_mut().zip(row) {
-            *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
+    /// The residual `levels` reconstruct to (dequantization and inverse),
+    /// `tx.area()` samples.
+    pub(crate) fn residual_of(
+        &mut self,
+        tx: TxSize,
+        ty: TxType,
+        lossless: bool,
+        levels: &[i32],
+        steps: Steps,
+    ) -> &[i32] {
+        let area = tx.area();
+        for (index, (&level, value)) in levels[..area].iter().zip(&mut self.dequantized).enumerate()
+        {
+            *value = transform::dequantize_level(tx, index, level, steps);
+        }
+        transform::inverse(tx, ty, lossless, &self.dequantized, &mut self.residual);
+        &self.residual[..area]
+    }
+
+    /// Dequantize `levels` (raster) and add the inverse transform to the
+    /// prediction already in `recon`.
+    pub(crate) fn add_residual(
+        &mut self,
+        recon: &mut Picture,
+        block: &TxBlock,
+        ty: TxType,
+        lossless: bool,
+        levels: &[i32],
+        steps: Steps,
+    ) {
+        let side = block.tx.side();
+        let residual = self.residual_of(block.tx, ty, lossless, levels, steps);
+        let mut view = recon.plane_mut(block.plane).view_mut();
+        for (dy, row) in residual.chunks_exact(side).enumerate() {
+            let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
+            for (sample, &r) in samples.iter_mut().zip(row) {
+                *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
+            }
         }
     }
 }

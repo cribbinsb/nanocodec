@@ -48,30 +48,36 @@ enum Width {
     Sixteen,
 }
 
-/// `filter_mask` and `flat_mask4` / `flat_mask5` over taps `p[0..8]` (p7..p0)
-/// and `q[0..8]` (q0..q7).
-fn filter_samples(p: &mut [i32; 8], q: &mut [i32; 8], width: Width, limits: Limits) {
+/// `filter_mask` over `p[4..8]` (p3..p0) and `q[0..4]` (q0..q3).
+fn filter_mask(p: &[i32; 8], q: &[i32; 8], limits: Limits) -> bool {
     let (p3, p2, p1, p0) = (p[4], p[5], p[6], p[7]);
     let (q0, q1, q2, q3) = (q[0], q[1], q[2], q[3]);
     let steps = [p3 - p2, p2 - p1, p1 - p0, q1 - q0, q2 - q1, q3 - q2];
-    if steps.iter().any(|d| d.abs() > limits.inside)
-        || 2 * (p0 - q0).abs() + (p1 - q1).abs() / 2 > limits.boundary
-    {
-        return;
-    }
+    steps.iter().all(|d| d.abs() <= limits.inside)
+        && 2 * (p0 - q0).abs() + (p1 - q1).abs() / 2 <= limits.boundary
+}
+
+/// Filter a line that passed [`filter_mask`], choosing the filter with
+/// `flat_mask4` / `flat_mask5` over taps `p[0..8]` (p7..p0) and `q[0..8]`
+/// (q0..q7); returns how many samples each side may have changed.
+fn filter_samples(p: &mut [i32; 8], q: &mut [i32; 8], width: Width, limits: Limits) -> usize {
+    let (p0, q0) = (p[7], q[0]);
     let flat = width != Width::Four
-        && [p1, p2, p3].iter().all(|&s| (s - p0).abs() <= 1)
-        && [q1, q2, q3].iter().all(|&s| (s - q0).abs() <= 1);
+        && p[4..7].iter().all(|&s| (s - p0).abs() <= 1)
+        && q[1..4].iter().all(|&s| (s - q0).abs() <= 1);
     let flat2 = width == Width::Sixteen
         && flat
         && p[..4].iter().all(|&s| (s - p0).abs() <= 1)
         && q[4..].iter().all(|&s| (s - q0).abs() <= 1);
     if flat2 {
         filter16(p, q);
+        7
     } else if flat {
         filter8(p, q);
+        3
     } else {
         filter4(p, q, limits);
+        2
     }
 }
 
@@ -124,7 +130,9 @@ fn filter4(p: &mut [i32; 8], q: &mut [i32; 8], limits: Limits) {
     }
 }
 
-/// Filter `length` lines across the edge at plane sample `(x, y)`.
+/// Filter the (up to) 8 lines across the edge at plane sample `(x, y)`;
+/// lines beyond the plane are skipped. The outer taps of 16-wide edges are
+/// read only for lines that pass the filter mask.
 fn filter_edge(
     plane: &mut Plane,
     x: usize,
@@ -133,39 +141,36 @@ fn filter_edge(
     width: Width,
     limits: Limits,
 ) {
-    let reach = if width == Width::Sixteen { 8 } else { 4 };
     let (plane_w, plane_h) = (plane.width(), plane.height());
     let mut view = plane.view_mut();
-    for line in 0..MI_SIZE {
-        let (lx, ly) = if vertical {
-            (x, y + line)
-        } else {
-            (x + line, y)
-        };
-        if lx >= plane_w || ly >= plane_h {
-            break;
-        }
-        let at = |k: isize| -> (usize, usize) {
-            if vertical {
-                (lx.wrapping_add_signed(k), ly)
-            } else {
-                (lx, ly.wrapping_add_signed(k))
-            }
-        };
+    let stride = view.stride();
+    let data = view.data_mut();
+    // Samples across the edge are `step` apart; lines `along` apart.
+    let (step, along, lines) = if vertical {
+        (1, stride, MI_SIZE.min(plane_h - y))
+    } else {
+        (stride, 1, MI_SIZE.min(plane_w - x))
+    };
+    let outer = if width == Width::Sixteen { 8 } else { 4 };
+    for line in 0..lines {
+        let edge = y * stride + x + line * along;
         let mut p = [0; 8];
         let mut q = [0; 8];
-        for k in 0..reach {
-            let (px, py) = at(-(k as isize) - 1);
-            p[7 - k] = i32::from(view.as_view().row(py)[px]);
-            let (qx, qy) = at(k as isize);
-            q[k] = i32::from(view.as_view().row(qy)[qx]);
+        for k in 0..4 {
+            p[7 - k] = i32::from(data[edge - (k + 1) * step]);
+            q[k] = i32::from(data[edge + k * step]);
         }
-        filter_samples(&mut p, &mut q, width, limits);
-        for k in 0..reach - 1 {
-            let (px, py) = at(-(k as isize) - 1);
-            view.row_mut(py)[px] = p[7 - k] as u8;
-            let (qx, qy) = at(k as isize);
-            view.row_mut(qy)[qx] = q[k] as u8;
+        if !filter_mask(&p, &q, limits) {
+            continue;
+        }
+        for k in 4..outer {
+            p[7 - k] = i32::from(data[edge - (k + 1) * step]);
+            q[k] = i32::from(data[edge + k * step]);
+        }
+        let written = filter_samples(&mut p, &mut q, width, limits);
+        for k in 0..written {
+            data[edge - (k + 1) * step] = p[7 - k] as u8;
+            data[edge + k * step] = q[k] as u8;
         }
     }
 }

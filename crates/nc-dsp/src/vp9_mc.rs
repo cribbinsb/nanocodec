@@ -98,17 +98,46 @@ pub fn vp9_convolve(
     const MAX: usize = 64 + VP9_TAPS - 1;
     assert!(width <= 64 && height <= 64);
     let kernel = filter_kind.kernel();
-    let mut temp = [0u8; MAX * 64];
-    // Horizontal pass over every window row the vertical filter reads.
-    for row in 0..height + VP9_TAPS - 1 {
-        let line = &window[row * stride..];
-        for x in 0..width {
-            temp[row * width + x] = filter(&line[x..], &kernel[frac_x], 1);
+    let centre = VP9_TAPS_BEFORE * stride + VP9_TAPS_BEFORE;
+    // A zero phase is the identity filter: its pass is a copy (exactly
+    // libvpx's copy / horizontal-only / vertical-only dispatch).
+    match (frac_x, frac_y) {
+        (0, 0) => {
+            for y in 0..height {
+                let row = &window[centre + y * stride..][..width];
+                dst[y * width..(y + 1) * width].copy_from_slice(row);
+            }
         }
-    }
-    for y in 0..height {
-        for x in 0..width {
-            dst[y * width + x] = filter(&temp[y * width + x..], &kernel[frac_y], width);
+        (_, 0) => {
+            for y in 0..height {
+                let line = &window[centre - VP9_TAPS_BEFORE + y * stride..];
+                for x in 0..width {
+                    dst[y * width + x] = filter(&line[x..], &kernel[frac_x], 1);
+                }
+            }
+        }
+        (0, _) => {
+            for y in 0..height {
+                for x in 0..width {
+                    let column = &window[VP9_TAPS_BEFORE + x + y * stride..];
+                    dst[y * width + x] = filter(column, &kernel[frac_y], stride);
+                }
+            }
+        }
+        _ => {
+            let mut temp = [0u8; MAX * 64];
+            // Horizontal pass over every window row the vertical filter reads.
+            for row in 0..height + VP9_TAPS - 1 {
+                let line = &window[row * stride..];
+                for x in 0..width {
+                    temp[row * width + x] = filter(&line[x..], &kernel[frac_x], 1);
+                }
+            }
+            for y in 0..height {
+                for x in 0..width {
+                    dst[y * width + x] = filter(&temp[y * width + x..], &kernel[frac_y], width);
+                }
+            }
         }
     }
 }

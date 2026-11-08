@@ -89,6 +89,10 @@ struct CodedTx {
 struct Scratch {
     levels: Vec<i32>,
     coded: Vec<CodedTx>,
+    /// One transform block's residual and coefficients (only the block's
+    /// area is used; reused, not zeroed).
+    residual: Vec<i16>,
+    coefficients: Vec<i32>,
 }
 
 /// VP9 encoder backend.
@@ -113,6 +117,9 @@ pub struct Vp9Backend {
     /// Reference vectors of the block being decided, cached per position.
     refs: Option<((usize, usize, u8), MvRefs)>,
     scratch: Scratch,
+    buffers: Box<recon::ResidualBuffers>,
+    /// Kernel dispatch (forward transforms).
+    dsp: nc_dsp::Dsp,
     /// Random syntax for the stress test (`debug.random_decisions`) only.
     random: Option<RandomSyntax>,
 }
@@ -203,8 +210,12 @@ impl CodecBackend for Vp9Backend {
             scratch: Scratch {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
                 coded: Vec::with_capacity(MAX_TX_BLOCKS),
+                residual: vec![0; MAX_TX_AREA],
+                coefficients: vec![0; MAX_TX_AREA],
             },
             random: None,
+            buffers: recon::ResidualBuffers::new(),
+            dsp: nc_dsp::Dsp::new(),
         })
     }
 
@@ -313,38 +324,39 @@ impl CodecBackend for Vp9Backend {
                 let side = plane_tx.side();
                 let area = plane_tx.area();
                 let src = source.plane(plane).view();
-                let mut residual = [0i16; MAX_TX_AREA];
-                for dy in 0..side {
-                    for (dx, &s) in src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side]
-                        .iter()
-                        .enumerate()
-                    {
-                        residual[dy * side + dx] = i16::from(s) - i16::from(dc);
+                let scratch = &mut self.scratch;
+                let residual = &mut scratch.residual[..area];
+                for (dy, line) in residual.chunks_exact_mut(side).enumerate() {
+                    let row = &src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
+                    for (r, &s) in line.iter_mut().zip(row) {
+                        *r = i16::from(s) - i16::from(dc);
                     }
                 }
-                let mut coefficients = [0i32; MAX_TX_AREA];
+                let coefficients = &mut scratch.coefficients[..area];
                 transform::forward(
+                    &self.dsp,
                     plane_tx,
                     model.ty,
                     self.lossless,
-                    &residual,
-                    &mut coefficients,
+                    residual,
+                    coefficients,
                 );
-                let mut levels = [0i32; MAX_TX_AREA];
+                let levels = &mut scratch.levels[..area];
                 transform::quantize(
                     plane_tx,
                     self.lossless,
-                    &coefficients,
+                    coefficients,
                     steps,
                     Rounding::Intra,
-                    &mut levels,
+                    levels,
                 );
-                bits += coeff::cost(&levels[..area], model, probs, 0);
+                bits += coeff::cost(levels, model, probs, 0);
                 let reconstructed =
-                    recon::residual_of(plane_tx, model.ty, self.lossless, &levels, steps);
-                sse += residual[..area]
+                    self.buffers
+                        .residual_of(plane_tx, model.ty, self.lossless, levels, steps);
+                sse += residual
                     .iter()
-                    .zip(&reconstructed[..area])
+                    .zip(reconstructed)
                     .map(|(&r, &q)| (i64::from(r) - i64::from(q)).unsigned_abs().pow(2))
                     .sum::<u64>();
             }
@@ -754,31 +766,39 @@ impl Vp9Backend {
                 let ty = recon::tx_type(plane, mode, plane_tx, self.lossless);
                 let area = plane_tx.area();
                 let side = plane_tx.side();
-                let mut residual = [0i16; MAX_TX_AREA];
+                let residual = &mut self.scratch.residual[..area];
                 let src = source.plane(plane).view();
                 let rec = recon.plane(plane).view();
-                for dy in 0..side {
+                for (dy, line) in residual.chunks_exact_mut(side).enumerate() {
                     let s = &src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
                     let p = &rec.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
-                    for (dx, (&s, &p)) in s.iter().zip(p).enumerate() {
-                        residual[dy * side + dx] = i16::from(s) - i16::from(p);
+                    for ((r, &s), &p) in line.iter_mut().zip(s).zip(p) {
+                        *r = i16::from(s) - i16::from(p);
                     }
                 }
-                let mut coefficients = [0i32; MAX_TX_AREA];
-                transform::forward(plane_tx, ty, self.lossless, &residual, &mut coefficients);
+                let coefficients = &mut self.scratch.coefficients[..area];
+                transform::forward(
+                    &self.dsp,
+                    plane_tx,
+                    ty,
+                    self.lossless,
+                    residual,
+                    coefficients,
+                );
                 let steps = self.header.steps(plane);
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let nonzero = !drop_residual
                     && transform::quantize(
                         plane_tx,
                         self.lossless,
-                        &coefficients,
+                        coefficients,
                         steps,
                         rounding,
                         levels,
                     );
                 if nonzero {
-                    recon::add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
+                    self.buffers
+                        .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
                 }
                 self.scratch.coded.push(CodedTx {
                     block: tx_block,
