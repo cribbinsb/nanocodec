@@ -15,7 +15,18 @@ the fork point is the integration head, so history shows nothing):
   holds the pre-C content of C's hunks: it undoes C.
 
 A deliberate revert of C must say so: naming C's sha (7+ characters, e.g.
-`Reverts: <sha>`) in a candidate commit message lets it pass. Exit 0 if clean, 1 listing the reverted
+`Reverts: <sha>`) in a candidate commit message lets it pass.
+
+Validated on the real incident: replaying 2fae95f against its parent flags
+exactly the 54 files that 6eb3cbd later restored (66 upstream changes); its 7
+other changed files were the author's intended changes and pass.
+
+Known limits (each would need a further rule): changes older than
+WINDOW_DAYS; changes introduced only in a merge commit's conflict resolution
+(merges are skipped); and a reverted hunk the candidate also edits itself (C's
+diff then applies to neither tree, so it is not flagged). Additions, deletions,
+renames (seen per path as an addition/deletion) and binary files are covered:
+`git diff --binary` patches are checked like text ones. Exit 0 if clean, 1 listing the reverted
 (file, commit) pairs.
 """
 
