@@ -27,8 +27,9 @@ fn scaled(probability: u16, range: u32, symbol: usize, count: usize) -> u32 {
     (((range >> 8) * adjusted) >> 7) << 3
 }
 
-/// An inverse CDF and its three trained adaptation-rate offsets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An inverse CDF and its three trained adaptation-rate offsets. `Copy`, so
+/// [`TileCdfs`](crate::cdf_models::TileCdfs) snapshots are one block copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cdf<const N: usize> {
     inverse: [u16; N],
     count: u8,
@@ -136,7 +137,7 @@ impl Writer {
 
     pub(crate) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
-            models: self.models.as_deref().cloned(),
+            models: self.models.as_deref().copied(),
             length: self.precarry.len(),
             low: self.low,
             range: self.range,
@@ -145,8 +146,8 @@ impl Writer {
     }
     pub(crate) fn restore(&mut self, checkpoint: &Checkpoint) {
         match (&mut self.models, &checkpoint.models) {
-            (Some(current), Some(saved)) => current.as_mut().clone_from(saved),
-            (slot @ None, Some(saved)) => *slot = Some(Box::new(saved.clone())),
+            (Some(current), Some(saved)) => **current = *saved,
+            (slot @ None, Some(saved)) => *slot = Some(Box::new(*saved)),
             (slot, None) => *slot = None,
         }
         self.precarry.truncate(checkpoint.length);

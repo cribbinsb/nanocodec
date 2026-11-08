@@ -28,8 +28,8 @@ const COEFF_MIN: i32 = -32768;
 const COEFF_MAX: i32 = 32767;
 /// Largest residual magnitude: the difference of two 8-bit samples.
 const RESIDUAL_LIMIT: i32 = 255;
-const MAX_SIDE: usize = 64;
-const MAX_CODED_AREA: usize = 32 * 32;
+/// Scratch capacities, one per transform area (4×4 to 64×64).
+const SCRATCH_CLASSES: [usize; 5] = [16, 64, 256, 1024, 4096];
 const WHT_AREA: usize = 16;
 const QUANT_BASE: [u16; 25] = [
     64, 40, 41, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55, 57, 59, 60, 62, 64, 66, 68, 70, 72, 74, 76,
@@ -110,26 +110,41 @@ pub fn forward(
     coefficients: &mut [i32],
 ) -> Result<()> {
     let area = size.width() * size.width();
-    let mut samples = [0i16; MAX_SIDE * MAX_SIDE];
-    for (sample, &value) in samples.iter_mut().zip(&residual[..area]) {
-        *sample = i16::try_from(value)
-            .ok()
-            .filter(|v| i32::from(*v).abs() <= RESIDUAL_LIMIT)
-            .ok_or(DecodeError::Unsupported(
-                "AV2 transform requires an 8-bit residual",
-            ))?;
+    with_scratch(area, |samples: &mut [i16]| {
+        for (sample, &value) in samples.iter_mut().zip(&residual[..area]) {
+            *sample = i16::try_from(value)
+                .ok()
+                .filter(|v| i32::from(*v).abs() <= RESIDUAL_LIMIT)
+                .ok_or(DecodeError::Unsupported(
+                    "AV2 transform requires an 8-bit residual",
+                ))?;
+        }
+        if is_lossless(size, qindex)? {
+            coefficients[..WHT_AREA].copy_from_slice(&wht_forward(wht_block(residual)));
+        } else {
+            dsp.av2_forward(kernel_size(size), samples, size.width(), coefficients);
+        }
+        Ok(())
+    })
+}
+
+/// Run `body` on `len` zeroed stack values, clearing only the smallest
+/// [`SCRATCH_CLASSES`] capacity that holds them. Clearing a 64×64 maximum
+/// for every transform was ~60% of AV2 encoder instructions (libc memset,
+/// callgrind), since nearly all transforms are 4×4 or 8×8.
+///
+/// # Panics
+/// If `len` exceeds the largest class.
+fn with_scratch<T: Copy + Default, R>(len: usize, body: impl FnOnce(&mut [T]) -> R) -> R {
+    let zero = T::default();
+    match SCRATCH_CLASSES.iter().position(|&capacity| len <= capacity) {
+        Some(0) => body(&mut [zero; SCRATCH_CLASSES[0]][..len]),
+        Some(1) => body(&mut [zero; SCRATCH_CLASSES[1]][..len]),
+        Some(2) => body(&mut [zero; SCRATCH_CLASSES[2]][..len]),
+        Some(3) => body(&mut [zero; SCRATCH_CLASSES[3]][..len]),
+        Some(4) => body(&mut [zero; SCRATCH_CLASSES[4]][..len]),
+        _ => panic!("AV2 transform scratch of {len} values exceeds 64x64"),
     }
-    if is_lossless(size, qindex)? {
-        coefficients[..WHT_AREA].copy_from_slice(&wht_forward(wht_block(residual)));
-    } else {
-        dsp.av2_forward(
-            kernel_size(size),
-            &samples[..area],
-            size.width(),
-            coefficients,
-        );
-    }
-    Ok(())
 }
 
 /// Nearest-step quantization of coded coefficients into signed levels, the
@@ -162,10 +177,11 @@ pub fn quantize_residual(
     qindex: u8,
     levels: &mut [i32],
 ) -> Result<()> {
-    let mut coefficients = [0; MAX_CODED_AREA];
-    forward(dsp, size, residual, qindex, &mut coefficients)?;
-    quantize(size, &coefficients, qindex, levels);
-    Ok(())
+    with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
+        forward(dsp, size, residual, qindex, coefficients)?;
+        quantize(size, coefficients, qindex, levels);
+        Ok(())
+    })
 }
 
 /// Apply AV2's no-TCQ, no-matrix dequantization to coded levels.
@@ -218,20 +234,23 @@ pub fn reconstruct(
     residual: &mut [i32],
 ) -> Result<()> {
     let lossless = is_lossless(size, qindex)?;
-    let mut coefficients = [0; MAX_CODED_AREA];
-    dequantize(size, levels, qindex, &mut coefficients)?;
-    if lossless {
-        residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(&coefficients)));
-    } else {
-        dsp.av2_inverse(kernel_size(size), &coefficients, residual);
-    }
-    Ok(())
+    with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
+        dequantize(size, levels, qindex, coefficients)?;
+        if lossless {
+            residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
+        } else {
+            dsp.av2_inverse(kernel_size(size), coefficients, residual);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use nc_dsp::Isa;
+    /// Coded coefficients of the largest transform (64×64 codes 32×32).
+    const MAX_CODED_AREA: usize = 32 * 32;
 
     /// Every kernel set this machine runs: the scalar reference and the best.
     fn dsps() -> [Dsp; 2] {

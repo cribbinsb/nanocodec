@@ -188,6 +188,8 @@ pub(crate) struct BlockCoder {
     prediction: [Vec<u8>; 3],
     /// Prediction and reconstruction of the current transform.
     tx_prediction: Vec<u8>,
+    /// One intra mode candidate's prediction, reused across candidates.
+    mode_trial: Vec<u8>,
     tx_reconstruction: Vec<u8>,
     /// Reusable codings, so trials do not allocate.
     pool: Vec<Coded>,
@@ -221,6 +223,7 @@ impl BlockCoder {
             quantizer: Quantizer::new(qindex),
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
+            mode_trial: vec![0; MAX_PLANE_AREA],
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             pool: Vec::new(),
             random,
@@ -311,15 +314,20 @@ impl BlockCoder {
             left,
             block_log2,
         };
-        let luma = choose_intra_mode(source, recon, &[PlaneIndex::Y], (x, y), size, |mode| {
-            intra_modes::luma_allowed(mode, above, left, block_log2)
-        });
+        let luma = choose_intra_mode(
+            (source, recon),
+            &[PlaneIndex::Y],
+            (x, y),
+            size,
+            &mut self.mode_trial,
+            |mode| intra_modes::luma_allowed(mode, above, left, block_log2),
+        );
         let chroma = choose_intra_mode(
-            source,
-            recon,
+            (source, recon),
             &[PlaneIndex::U, PlaneIndex::V],
             (x / 2, y / 2),
             size / 2,
+            &mut self.mode_trial,
             |_| true,
         );
         let mut best: Option<(f64, Coded, Layout)> = None;
@@ -793,15 +801,16 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
 
 /// The allowed intra mode whose `side`×`side` prediction of `planes` at
 /// `(x, y)` (from the block's reconstructed edges) has the least squared error.
+/// `scratch` holds at least `side²` samples and is overwritten.
 fn choose_intra_mode(
-    source: &Picture,
-    recon: &Picture,
+    (source, recon): (&Picture, &Picture),
     planes: &[PlaneIndex],
     (x, y): (usize, usize),
     side: usize,
+    scratch: &mut [u8],
     allowed: impl Fn(Mode) -> bool,
 ) -> Mode {
-    let area = side * side;
+    let predicted = &mut scratch[..side * side];
     Mode::ALL
         .into_iter()
         .filter(|&mode| allowed(mode))
@@ -809,9 +818,8 @@ fn choose_intra_mode(
             planes
                 .iter()
                 .map(|&plane| {
-                    let mut predicted = [0_u8; MAX_PLANE_AREA];
-                    intra_modes::predict(recon.plane(plane), (x, y), mode, &mut predicted[..area]);
-                    sse(source, plane, (x, y), side, &predicted[..area])
+                    intra_modes::predict(recon.plane(plane), (x, y), mode, predicted);
+                    sse(source, plane, (x, y), side, predicted)
                 })
                 .sum::<u64>()
         })
