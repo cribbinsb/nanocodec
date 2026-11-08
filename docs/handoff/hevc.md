@@ -46,6 +46,18 @@ Early-merge skipped CUs then reuse the fixed-width copies: city 7.493G
 only the rows SAO-filtered CTBs read (most CTBs filter; +1% instructions), and
 a CU-level SAD bound proving every TU zero (passes for <1% of TUs).
 
+**`early_merge_lambdas` .06 BD screen** (6 TRAIN clips × 4 QPs, 150f, all
+gated, vs cached fulltrain21 Fast): PSNR-YUV +2.55%, VMAF v1 +1.43% mean;
+crowd027 +5.45%/+6.87%. Not adopted (`work/hevc-speed/em06/summary.json`).
+
+**Shared analysis (same agent, 2026-11-08):** callgrind analysis per frame,
+150f: H.264 crowd Q36 7.66M, HEVC Fast city 6.42M, AV1 Fast crowd 8.23M. Self
+time is spread thin (no line above 0.2M); kernels ≈3.6M (moments 0.74, SAD
+grid 0.6, quads 0.49, 16x16 scan 0.34, borders 0.31, downscale 0.22). Exact
+batch (global-fit integer texture test, lazy mixed-motion candidates,
+row-wise field stores): 7.20M / 5.81M / 7.67M, all codecs byte-identical
+(`work/analysis-speed/ident.sh`, `ainstr.sh`).
+
 **Screened and rejected (decision-changing):** all ~1% PSNR-BD per 2–3%
 instructions (fixed-QP points vs the cached fulltrain21 Fast curves at equal
 rate): post-search zero-residual gate (t=.1: −1.5%/−1.8% instructions, too
