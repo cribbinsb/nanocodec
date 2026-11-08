@@ -221,6 +221,7 @@ impl<B: CodecBackend> Planner<'_, B> {
                 break;
             }
         }
+        let max_log2 = max_log2.min(self.backend.max_leaf_log2());
         Limits {
             max_log2,
             min_log2: min_log2.min(max_log2),

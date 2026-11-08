@@ -175,6 +175,14 @@ pub trait CodecBackend {
     /// log2 of the smallest block the partition walk may produce.
     fn min_block_log2(&self) -> u8;
 
+    /// log2 of the largest leaf the partition walk may produce; larger nodes
+    /// always split. For a backend whose transforms do not yet cover every
+    /// block size its syntax allows (AV2 codes the chroma transform at the
+    /// chroma block size). Default: the superblock, i.e. no limit.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+
     /// The picture size the codec actually codes for a `width` x `height`
     /// input. Codecs whose syntax can only describe whole units larger than
     /// the minimum block (H.264 macroblocks) code a padded picture and

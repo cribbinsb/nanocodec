@@ -127,19 +127,51 @@ fn require(actual: usize, symbol: usize) -> Result<()> {
     Ok(())
 }
 
-struct Context {
+/// One partition node: a square, or a 2:1 rectangle produced by a binary split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Node {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+/// The entropy-coded part of one node's partition syntax.
+#[derive(Debug, Clone, Copy)]
+struct NodeSyntax {
+    /// Split direction implied by the frame boundary (true: vertical).
+    forced: Option<bool>,
+    /// `do_split` context, when that symbol is coded.
+    split_context: Option<usize>,
+    /// `rect_type` context, when a split's direction is coded.
+    rect_context: usize,
+}
+
+/// Smallest coding block; every node at this size is a leaf.
+const MIN_LEAF: usize = 8;
+/// Superblock side in luma samples (64x64; 128x128 superblocks are disabled).
+pub const SUPERBLOCK: usize = 64;
+/// Partition context units are 4x4 luma samples.
+const CONTEXT_UNIT: usize = 4;
+/// Left partition contexts cover one superblock height.
+const LEFT_UNITS: usize = SUPERBLOCK / CONTEXT_UNIT;
+
+/// Above/left partition contexts of one tile (AVM `partition_plane_context`,
+/// `update_partition_context`), shared by encoder and decoder.
+#[derive(Debug, Clone)]
+struct Contexts {
     width: usize,
     height: usize,
     above: Vec<u8>,
-    left: [u8; 16],
+    left: [u8; LEFT_UNITS],
 }
 
-impl Context {
+impl Contexts {
     fn new(width: usize, height: usize) -> Result<Self> {
         if width == 0
             || height == 0
-            || !width.is_multiple_of(8)
-            || !height.is_multiple_of(8)
+            || !width.is_multiple_of(MIN_LEAF)
+            || !height.is_multiple_of(MIN_LEAF)
             || width > 65_536
             || height > 65_536
         {
@@ -148,28 +180,23 @@ impl Context {
         Ok(Self {
             width,
             height,
-            above: vec![0; width / 4],
-            left: [0; 16],
+            above: vec![0; width / CONTEXT_UNIT],
+            left: [0; LEFT_UNITS],
         })
     }
 
-    fn visit<T>(
-        &mut self,
-        io: &mut T,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        symbol: &mut impl FnMut(&mut T, usize, &[u16], bool, usize) -> Result<()>,
-        leaf: &mut impl FnMut(&mut T, usize, usize) -> Result<()>,
-    ) -> Result<()> {
-        if x >= self.width || y >= self.height {
-            return Ok(());
-        }
+    fn contains(&self, x: usize, y: usize) -> bool {
+        x < self.width && y < self.height
+    }
+
+    /// Boundary inference and contexts for `node` (AVM `read_partition`,
+    /// `is_partition_implied_at_boundary`). Boundary inference precedes all
+    /// partition symbols; for square and 2:1 nodes the inferred splits always
+    /// lead back to the same square children.
+    fn syntax(&self, node: Node) -> NodeSyntax {
+        let Node { x, y, w, h } = node;
         let has_rows = y + h / 2 < self.height;
         let has_cols = x + w / 2 < self.width;
-        // Boundary inference precedes all partition symbols in AVM. For our
-        // square/2:1 nodes, inferred splits always lead back to this same set.
         let forced = if has_rows && has_cols {
             None
         } else if w == h {
@@ -181,77 +208,303 @@ impl Context {
         } else {
             None
         };
-        let split = w != 8 || h != 8;
-        let vertical = forced.unwrap_or(w > h);
-        if forced.is_none() {
-            let bw_log = (w / 4).ilog2() as usize;
-            let bh_log = (h / 4).ilog2() as usize;
-            let above = (self.above[x / 4] >> bw_log.saturating_sub(1)) & 1;
-            let left = (self.left[(y / 4) & 15] >> bh_log.saturating_sub(1)) & 1;
-            let raw = usize::from(left * 2 + above);
-            let size_ctx = bw_log.max(bh_log).saturating_sub(1);
-            if has_rows && has_cols {
-                symbol(
-                    io,
-                    usize::from(split),
-                    &[SPLIT[size_ctx * 4 + raw], 0],
-                    false,
-                    size_ctx * 4 + raw,
-                )?;
+        let bw_log = (w / CONTEXT_UNIT).ilog2() as usize;
+        let bh_log = (h / CONTEXT_UNIT).ilog2() as usize;
+        let above = (self.above[x / CONTEXT_UNIT] >> bw_log.saturating_sub(1)) & 1;
+        let left = (self.left[(y / CONTEXT_UNIT) % LEFT_UNITS] >> bh_log.saturating_sub(1)) & 1;
+        let raw = usize::from(left * 2 + above);
+        let size_ctx = bw_log.max(bh_log).saturating_sub(1);
+        // Even when a split gives square children, the other rectangular
+        // direction remains legal (it can split again).
+        let rect_size = if w == h {
+            match w {
+                8 | 16 => 0,
+                32 => 3,
+                64 => 6,
+                _ => unreachable!("superblocks are 64x64"),
             }
-            if split {
-                // Even when the chosen split gives square children, the other
-                // rectangular direction remains legal (it can split again).
-                let rect_size = if w == h {
-                    match w {
-                        8 | 16 => 0,
-                        32 => 3,
-                        64 => 6,
-                        _ => unreachable!(),
-                    }
-                } else if w > h {
-                    if w == 64 { 5 } else { 2 }
-                } else if h == 64 {
-                    4
-                } else {
-                    1
-                };
-                symbol(
-                    io,
-                    usize::from(vertical),
-                    &[RECT[rect_size * 4 + raw], 0],
-                    true,
-                    rect_size * 4 + raw,
-                )?;
-            }
-        }
-        if !split {
-            leaf(io, x, y)?;
-            self.above[x / 4..x / 4 + 2].fill(62);
-            self.left[(y / 4) & 15..((y / 4) & 15) + 2].fill(62);
-        } else if vertical {
-            self.visit(io, x, y, w / 2, h, symbol, leaf)?;
-            self.visit(io, x + w / 2, y, w / 2, h, symbol, leaf)?;
+        } else if w > h {
+            if w == 64 { 5 } else { 2 }
+        } else if h == 64 {
+            4
         } else {
-            self.visit(io, x, y, w, h / 2, symbol, leaf)?;
-            self.visit(io, x, y + h / 2, w, h / 2, symbol, leaf)?;
+            1
+        };
+        NodeSyntax {
+            forced,
+            split_context: (forced.is_none() && has_rows && has_cols).then_some(size_ctx * 4 + raw),
+            rect_context: rect_size * 4 + raw,
+        }
+    }
+
+    /// Record a square leaf (AVM `partition_context_lookup`: a square of side
+    /// `s` stores `64 - s / 4` above and left).
+    fn record_leaf(&mut self, x: usize, y: usize, size: usize) {
+        let value = (64 - size / CONTEXT_UNIT) as u8;
+        let units = size / CONTEXT_UNIT;
+        let x4 = x / CONTEXT_UNIT;
+        let y4 = (y / CONTEXT_UNIT) % LEFT_UNITS;
+        let above_end = (x4 + units).min(self.above.len());
+        self.above[x4..above_end].fill(value);
+        self.left[y4..y4 + units].fill(value);
+    }
+}
+
+/// A partition symbol: `do_split` (with its context) or `rect_type`.
+#[derive(Debug, Clone, Copy)]
+pub enum Symbol {
+    /// `do_split`, with its context index.
+    Split(usize),
+    /// `rect_type` (true: vertical), with its context index.
+    Rect(usize),
+}
+
+/// Destination of partition symbols: the entropy writer, or a test trace.
+pub trait SymbolSink {
+    /// Code one binary partition symbol.
+    /// # Errors
+    /// Propagates entropy errors.
+    fn put(&mut self, symbol: Symbol, value: bool) -> Result<()>;
+}
+
+impl SymbolSink for Writer {
+    fn put(&mut self, symbol: Symbol, value: bool) -> Result<()> {
+        match symbol {
+            Symbol::Split(index) => self.model(usize::from(value), &[SPLIT[index], 0], |m| {
+                &mut m.split[index]
+            }),
+            Symbol::Rect(index) => self.model(usize::from(value), &[RECT[index], 0], |m| {
+                &mut m.rect[index]
+            }),
+        }
+    }
+}
+
+fn read_symbol(reader: &mut Reader<'_>, symbol: Symbol) -> Result<bool> {
+    let value = match symbol {
+        Symbol::Split(index) => reader.model(&[SPLIT[index], 0], |m| &mut m.split[index])?,
+        Symbol::Rect(index) => reader.model(&[RECT[index], 0], |m| &mut m.rect[index])?,
+    };
+    Ok(value != 0)
+}
+
+/// Writes the engine's square quadtree as AV2 binary partitions.
+///
+/// Below 128x128 AV2 has no four-way split: a quad split of a square is a
+/// horizontal split whose two halves each split vertically (or the
+/// boundary-implied transpose of that), which visits the four squares in the
+/// same raster order. The engine reports nodes depth first; each half's own
+/// symbols are written when the engine enters its first square, so symbols
+/// stay interleaved with block syntax exactly as AVM reads them.
+#[derive(Debug, Clone)]
+pub struct PartitionWriter {
+    contexts: Contexts,
+    pending: Vec<Node>,
+}
+
+impl PartitionWriter {
+    /// Partition state for one `width` x `height` tile.
+    /// # Errors
+    /// Requires positive dimensions divisible by eight.
+    pub fn new(width: usize, height: usize) -> Result<Self> {
+        Ok(Self {
+            contexts: Contexts::new(width, height)?,
+            pending: Vec::new(),
+        })
+    }
+
+    /// Start a superblock row when `x` is zero (left contexts reset).
+    pub fn begin_superblock(&mut self, x: usize) {
+        if x == 0 {
+            self.contexts.left.fill(0);
+        }
+    }
+
+    /// Code the decision for the square node at `(x, y)` of side `size`:
+    /// leaf, or quad split into four squares.
+    /// # Errors
+    /// Rejects a leaf the syntax cannot express (a boundary-forced split) and
+    /// propagates entropy errors.
+    pub fn write(
+        &mut self,
+        writer: &mut impl SymbolSink,
+        x: usize,
+        y: usize,
+        size: usize,
+        split: bool,
+    ) -> Result<()> {
+        if let Some(index) = self.pending.iter().position(|n| (n.x, n.y) == (x, y)) {
+            let half = self.pending.swap_remove(index);
+            // A wide half splits vertically, a tall one horizontally.
+            self.write_node(writer, half, true, half.w > half.h)?;
+        }
+        let node = Node {
+            x,
+            y,
+            w: size,
+            h: size,
+        };
+        let vertical = self.write_node(writer, node, split, false)?;
+        if !split {
+            self.contexts.record_leaf(x, y, size);
+            return Ok(());
+        }
+        let half = size / 2;
+        let halves = if vertical {
+            [(x, y, half, size), (x + half, y, half, size)]
+        } else {
+            [(x, y, size, half), (x, y + half, size, half)]
+        };
+        for (x, y, w, h) in halves {
+            if self.contexts.contains(x, y) {
+                self.pending.push(Node { x, y, w, h });
+            }
         }
         Ok(())
     }
 
-    fn traverse<T>(
+    /// Write `node`'s symbols, returning the split direction used.
+    fn write_node(
         &mut self,
-        io: &mut T,
-        mut symbol: impl FnMut(&mut T, usize, &[u16], bool, usize) -> Result<()>,
-        mut leaf: impl FnMut(&mut T, usize, usize) -> Result<()>,
+        writer: &mut impl SymbolSink,
+        node: Node,
+        split: bool,
+        preferred_vertical: bool,
+    ) -> Result<bool> {
+        let syntax = self.contexts.syntax(node);
+        if let Some(vertical) = syntax.forced {
+            if !split || vertical != preferred_vertical && node.w != node.h {
+                return Err(DecodeError::Unsupported(
+                    "AV2 partition implied at the boundary differs from the decision",
+                ));
+            }
+            return Ok(vertical);
+        }
+        let must_split = syntax.split_context.is_none();
+        match syntax.split_context {
+            Some(index) => writer.put(Symbol::Split(index), split)?,
+            None if !split => {
+                return Err(DecodeError::Unsupported(
+                    "AV2 partition split implied at the boundary",
+                ));
+            }
+            None => {}
+        }
+        if split || must_split {
+            writer.put(Symbol::Rect(syntax.rect_context), preferred_vertical)?;
+        }
+        Ok(preferred_vertical)
+    }
+}
+
+/// Reads the partition subset written by [`PartitionWriter`]: square leaves
+/// from 64x64 down to 8x8, reached through pairs of binary splits.
+#[derive(Debug, Clone)]
+pub struct PartitionReader {
+    contexts: Contexts,
+}
+
+impl PartitionReader {
+    /// Partition state for one `width` x `height` tile.
+    /// # Errors
+    /// Requires positive dimensions divisible by eight.
+    pub fn new(width: usize, height: usize) -> Result<Self> {
+        Ok(Self {
+            contexts: Contexts::new(width, height)?,
+        })
+    }
+
+    /// Read one superblock, calling `leaf(reader, x, y, size)` for each square
+    /// leaf in coding order, before the next partition symbol.
+    /// # Errors
+    /// Rejects rectangular leaves (outside the subset) and callback errors.
+    pub fn read_superblock(
+        &mut self,
+        reader: &mut Reader<'_>,
+        x: usize,
+        y: usize,
+        leaf: &mut impl FnMut(&mut Reader<'_>, usize, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        for y in (0..self.height).step_by(64) {
-            self.left.fill(0);
-            for x in (0..self.width).step_by(64) {
-                self.visit(io, x, y, 64, 64, &mut symbol, &mut leaf)?;
+        if x == 0 {
+            self.contexts.left.fill(0);
+        }
+        self.read_square(reader, x, y, SUPERBLOCK, leaf)
+    }
+
+    fn read_square(
+        &mut self,
+        reader: &mut Reader<'_>,
+        x: usize,
+        y: usize,
+        size: usize,
+        leaf: &mut impl FnMut(&mut Reader<'_>, usize, usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        if !self.contexts.contains(x, y) {
+            return Ok(());
+        }
+        let node = Node {
+            x,
+            y,
+            w: size,
+            h: size,
+        };
+        let Some(vertical) = self.read_node(reader, node)? else {
+            self.contexts.record_leaf(x, y, size);
+            return leaf(reader, x, y, size);
+        };
+        let half = size / 2;
+        let halves = if vertical {
+            [(x, y, half, size), (x + half, y, half, size)]
+        } else {
+            [(x, y, size, half), (x, y + half, size, half)]
+        };
+        for (hx, hy, w, h) in halves {
+            if !self.contexts.contains(hx, hy) {
+                continue;
+            }
+            let rect = Node { x: hx, y: hy, w, h };
+            if self.read_node(reader, rect)? != Some(w > h) {
+                return Err(DecodeError::Unsupported("AV2 rectangular partition leaf"));
+            }
+            let squares = if w > h {
+                [(hx, hy), (hx + half, hy)]
+            } else {
+                [(hx, hy), (hx, hy + half)]
+            };
+            for (sx, sy) in squares {
+                self.read_square(reader, sx, sy, half, leaf)?;
             }
         }
         Ok(())
+    }
+
+    /// Read `node`'s split: `None` for a leaf, else the direction.
+    fn read_node(&mut self, reader: &mut Reader<'_>, node: Node) -> Result<Option<bool>> {
+        if node.w == MIN_LEAF && node.h == MIN_LEAF {
+            // Square 8x8 nodes code do_split; sub-8x8 blocks are outside the subset.
+            let syntax = self.contexts.syntax(node);
+            if let Some(index) = syntax.split_context
+                && read_symbol(reader, Symbol::Split(index))?
+            {
+                return Err(DecodeError::Unsupported("AV2 sub-8x8 partition"));
+            }
+            return Ok(None);
+        }
+        let syntax = self.contexts.syntax(node);
+        if let Some(vertical) = syntax.forced {
+            return Ok(Some(vertical));
+        }
+        let split = match syntax.split_context {
+            Some(index) => read_symbol(reader, Symbol::Split(index))?,
+            None => true,
+        };
+        if !split {
+            return Ok(None);
+        }
+        Ok(Some(read_symbol(
+            reader,
+            Symbol::Rect(syntax.rect_context),
+        )?))
     }
 }
 
@@ -260,25 +513,43 @@ impl Context {
 /// writes modes and residuals in the callback, before the next partition node.
 /// # Errors
 /// Requires positive dimensions divisible by eight; propagates callback errors.
-pub fn write_8x8(
-    writer: &mut Writer,
+pub fn write_8x8<W: SymbolSink>(
+    writer: &mut W,
     width: usize,
     height: usize,
-    leaf: impl FnMut(&mut Writer, usize, usize) -> Result<()>,
+    mut leaf: impl FnMut(&mut W, usize, usize) -> Result<()>,
 ) -> Result<()> {
-    Context::new(width, height)?.traverse(
-        writer,
-        |w, symbol, cdf, rect, index| {
-            w.model(symbol, cdf, |m| {
-                if rect {
-                    &mut m.rect[index]
-                } else {
-                    &mut m.split[index]
-                }
-            })
-        },
-        leaf,
-    )
+    let mut partitions = PartitionWriter::new(width, height)?;
+    for y in (0..height).step_by(SUPERBLOCK) {
+        for x in (0..width).step_by(SUPERBLOCK) {
+            partitions.begin_superblock(x);
+            write_uniform(&mut partitions, writer, x, y, SUPERBLOCK, &mut leaf)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_uniform<W: SymbolSink>(
+    partitions: &mut PartitionWriter,
+    writer: &mut W,
+    x: usize,
+    y: usize,
+    size: usize,
+    leaf: &mut impl FnMut(&mut W, usize, usize) -> Result<()>,
+) -> Result<()> {
+    if !partitions.contexts.contains(x, y) {
+        return Ok(());
+    }
+    let split = size > MIN_LEAF;
+    partitions.write(writer, x, y, size, split)?;
+    if !split {
+        return leaf(writer, x, y);
+    }
+    let half = size / 2;
+    for (dx, dy) in [(0, 0), (half, 0), (0, half), (half, half)] {
+        write_uniform(partitions, writer, x + dx, y + dy, half, leaf)?;
+    }
+    Ok(())
 }
 
 /// Read the partition subset emitted by [`write_8x8`].
@@ -288,24 +559,20 @@ pub fn read_8x8(
     reader: &mut Reader<'_>,
     width: usize,
     height: usize,
-    leaf: impl FnMut(&mut Reader<'_>, usize, usize) -> Result<()>,
+    mut leaf: impl FnMut(&mut Reader<'_>, usize, usize) -> Result<()>,
 ) -> Result<()> {
-    Context::new(width, height)?.traverse(
-        reader,
-        |r, symbol, cdf, rect, index| {
-            require(
-                r.model(cdf, |m| {
-                    if rect {
-                        &mut m.rect[index]
-                    } else {
-                        &mut m.split[index]
-                    }
-                })?,
-                symbol,
-            )
-        },
-        leaf,
-    )
+    let mut partitions = PartitionReader::new(width, height)?;
+    for y in (0..height).step_by(SUPERBLOCK) {
+        for x in (0..width).step_by(SUPERBLOCK) {
+            partitions.read_superblock(reader, x, y, &mut |r: &mut Reader<'_>, x, y, size| {
+                if size != MIN_LEAF {
+                    return Err(DecodeError::Unsupported("AV2 non-8x8 leaf"));
+                }
+                leaf(r, x, y)
+            })?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -356,6 +623,23 @@ mod tests {
         (8_107_322_983_209_155_998, 796),
     ];
 
+    /// FNV-1a over each coded symbol and its fixed CDF, plus a symbol count.
+    struct Trace((u64, usize));
+
+    impl SymbolSink for Trace {
+        fn put(&mut self, symbol: Symbol, value: bool) -> Result<()> {
+            let cdf = match symbol {
+                Symbol::Split(index) => [SPLIT[index], 0],
+                Symbol::Rect(index) => [RECT[index], 0],
+            };
+            for v in std::iter::once(u64::from(value)).chain(cdf.iter().map(|&v| u64::from(v))) {
+                self.0.0 = (self.0.0 ^ v).wrapping_mul(1_099_511_628_211);
+            }
+            self.0.1 += 1;
+            Ok(())
+        }
+    }
+
     #[test]
     fn original_avm_partition_symbol_traces() {
         for ((width, height), expected) in
@@ -363,24 +647,9 @@ mod tests {
                 .into_iter()
                 .zip(REFERENCE_TRACE)
         {
-            let mut state = (14_695_981_039_346_656_037_u64, 0);
-            Context::new(width, height)
-                .unwrap()
-                .traverse(
-                    &mut state,
-                    |state, s, cdf, _, _| {
-                        for value in
-                            std::iter::once(s as u64).chain(cdf.iter().map(|&v| u64::from(v)))
-                        {
-                            state.0 = (state.0 ^ value).wrapping_mul(1_099_511_628_211);
-                        }
-                        state.1 += 1;
-                        Ok(())
-                    },
-                    |_, _, _| Ok(()),
-                )
-                .unwrap();
-            assert_eq!(state, expected, "{width}x{height}");
+            let mut trace = Trace((14_695_981_039_346_656_037_u64, 0));
+            write_8x8(&mut trace, width, height, |_, _, _| Ok(())).unwrap();
+            assert_eq!(trace.0, expected, "{width}x{height}");
         }
     }
 

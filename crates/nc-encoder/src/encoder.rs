@@ -950,6 +950,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .as_ref()
                 .is_some_and(|w| w.straddles_intra_edge(node));
         let splittable = node.log2_size > self.backend.min_block_log2();
+        let too_large = node.log2_size > self.backend.max_leaf_log2();
         let split = match plan {
             Some(Partition::Split(children)) => return NodeSplit::Split(Some(children)),
             Some(Partition::Leaf(_)) => straddles,
@@ -958,6 +959,7 @@ impl<B: CodecBackend> Encoder<B> {
             None if self.random.is_some() => {
                 splittable
                     && (straddles
+                        || too_large
                         || !node.is_inside(self.coded_width, self.coded_height)
                         || self.random.as_mut().is_some_and(RandomDecisions::split))
             }
@@ -965,7 +967,7 @@ impl<B: CodecBackend> Encoder<B> {
                 straddles
                     || should_split(
                         node,
-                        self.config.block_log2,
+                        self.config.block_log2.min(self.backend.max_leaf_log2()),
                         self.backend.min_block_log2(),
                         self.coded_width,
                         self.coded_height,
