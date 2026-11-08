@@ -416,3 +416,27 @@ slots. Batched streams avoid per-case process churn; tiny gates may check decode
 sequentially. FIFO waiting is not encoder runtime. Reference libraries are never
 linked into shipped Rust/WASM code. Attribution and licenses are in
 `THIRD_PARTY.md` and `docs/licenses/`.
+
+## Syntax stress: what VP9/AV2 still need (scoping notes, 2026-11-08)
+
+`tools/ci/syntax_stress.py` and `eval/nceval/stress_matrix.py` cover H.264,
+HEVC and AV1 (see PROCEDURES "syntax stress"). VP9/AV2 are not in them yet:
+
+- Engine-level `debug.random_decisions` does not reach `OWN_PICTURE_PIPELINE`
+  backends. Once they are ported onto the shared engine it will, and each
+  backend then adds `CodecBackend::enable_random_decisions` for its own syntax
+  choices in a separate `backend/stress.rs` (pattern: `nc-h264`, `nc-hevc`,
+  `nc-av1`). Candidates: VP9 ZERO/NEAREST/NEWMV representation (NEWMV with
+  a zero difference is legal), forced skip with residual, all four intra luma
+  and chroma modes, 8x8/16x16 choice, loop-filter level/sharpness. AV2:
+  GLOBALMV/NEWMV choice, skip, intra modes (DC/V/H/Paeth), TX4/TX8.
+- Our decoders take shortcuts that random syntax will hit: VP9 inter frames
+  assume the filter level is `qindex / 8` (the header field is not parsed),
+  and the VP9 encoder's NEAREST predictor (`Tile::nearest`, above-else-left
+  with a ±128 clamp) is not VP9's `find_mv_refs` candidate list
+  (libvpx `vp9_find_mv_refs` / `mv_ref_blocks`: left before above, more neighbours,
+  previous-frame vectors). Random vectors will show whether libvpx agrees.
+- Harness: the decoders are wired already (`nceval/conformance.py`: VP9
+  ffmpeg + vpxdec, AV2 avmdec + dav2d). The matrix needs per-codec limits:
+  dimensions multiples of 8 (drop or adjust 1884x64), flat structure only
+  until layers/LTR/refresh are supported, and quantizer ranges 0..255.
