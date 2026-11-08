@@ -29,12 +29,15 @@ the backend writes VP9 syntax.
 
 Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, any even size
 up to 4096 (the header carries it; decoding walks whole 8x8 units, inter
-prediction replicates the visible edge, the output is cropped), one tile, not error resilient (backward
-adaptation into context 0, previous-frame vectors), forward coefficient
+prediction replicates the visible edge, the output is cropped), one tile,
+backward adaptation into context 0 with previous-frame vectors (error
+resilient frames for temporal layers and LTR recovery: see below), forward coefficient
 updates (nodes 0/1), 64x64 superblocks with NONE/SPLIT partitions to 8x8,
 `TX_MODE_SELECT` (4x4 WHT when lossless), all ten intra modes in key and inter
-frames, LAST-only inter prediction with NEAREST/NEAR/ZERO/NEW and the 8-tap
-regular filter, skip, one frame loop-filter level from the quantizer
+frames, LAST-only inter prediction with NEAREST/NEAR/ZERO/NEW, the four
+interpolation filters (per frame or switchable per block), optional 1/8
+vectors, segmentation (explicit or temporally predicted map, per-segment
+filter levels), skip, one frame loop-filter level from the quantizer
 (libvpx `LPF_PICK_FROM_Q`, key frames 4 lower), optional chroma delta-q.
 
 Encoder decisions beyond the engine's: key-frame partitions by
@@ -47,8 +50,25 @@ inter residual dropped when skipping costs less; deadzone quantization
 `vp9.chroma_delta_q` -8, `vp9.chroma_rounding` 2 (nearest),
 `vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
 `vp9.intra_tx_depth` 2, `vp9.coef_updates` 1, `vp9.chroma_sse_weight` 4,
-`vp9.interp_filter` 3 (switchable per block), `vp9.tx_search_min_levels` 0, `vp9.skip_filter_off` 0 (segmentation: explicit map,
-per-segment filter levels; see `segmentation.rs`).
+`vp9.interp_filter` 3 (switchable per block), `vp9.tx_search_min_levels` 0,
+`vp9.skip_filter_off` 0 (filter-off segment for skipped blocks: the map
+costs more than it gains), `vp9.high_precision_qindex` 0 (1/8 vectors
+off: mixed quality, +30-70% encode time), `vp9.leaf_cost_transform_domain` 1.
+
+Temporal layers and LTR recovery: every inter frame of a layered stream, and
+any frame whose reference is not the previous frame, is error resilient
+(default probabilities, no previous-frame vectors, no adaptation). This is
+normative, not a choice: decoders derive `use_prev_frame_mvs` from
+error_resilient, size, intra_only, show_frame and key alone
+(vp9_decodeframe.c), so a frame decoded after a dropped upper-layer frame
+would take candidate vectors from a different frame than the encoder; and
+error resilience resets every frame context (`vp9_setup_past_independence`),
+so per-layer `frame_context_idx` cannot keep adaptation across it (WebRTC
+also runs VP9 layers error resilient). Cost vs flat (60 frames, PSNR-Y BD):
+crowd +9.0% (TL2) / +8.6% (TL3), pan +8.1% / +8.1%, static +3.3% / +4.4%.
+Layers are used only when asked for (`--temporal-layers`, default 1; the
+adaptive rule reads only layered configurations), so default streams do not
+pay it.
 
 Every stream checked decodes bit-exactly in vpxdec 1.16.0, FFmpeg's
 native VP9 decoder and our decoder; `tools/ci/syntax_stress.py --codecs
@@ -110,24 +130,22 @@ bodycam) put VP9 luma at or above HEVC and chroma 0.3-0.6 dB either side.
 
 CPU (callgrind, 8 frames 720p crowd at qindex 200): 6.13G -> 2.85G after
 buffer reuse, in-place MC, exact quantizer shortcuts and the AV1 SIMD
-forward DCT; 3.42G with the transform searches. HEVC: 0.77G. Remaining hot
-spots: the scalar deblocking filter, motion compensation and inverse
-transforms (nc-dsp scalar references; SIMD by the kernel agent), and the
-transform searches.
+forward DCT; 3.42G with the transform searches; 3.83G with ten intra modes
+and the chroma work; 3.33G after exact search savings (best-trial reuse,
+allocation-free tree paths, per-frame mode costs, SIMD SSE). Key frame
+1.62G -> 1.32G (DC-only inverse, coefficient-domain planner error). The
+deblocking, interpolation and inverse-transform kernels are now SIMD on
+AVX2 / NEON / SIMD128 (Astra: about -25% more on x86).
 
 ## Next steps
 
-1. Switch to the dispatched nc-dsp kernels when the SIMD versions land
-   (`vp9_filter_edge`, `vp9_convolve`, `vp9_inverse_transform`).
-2. Confirm `vp9.chroma_delta_q` -8 on bodycam/VAL; a per-frame chroma
-   offset that does not blow up bodycam_airport could take the -15 gain;
-   tune lambda and the filter-level scale; find the crowd VMAF gap.
-3. Cheaper transform search (model-based ranking instead of full coding).
-4. 1/8-pel vectors,
-   switchable filters.
-5. Temporal layers, LTR and resolution changes (refresh flags, frame size
-   with refs); any even size; segmentation for block QP.
-6. With AV2 ported, delete `OWN_PICTURE_PIPELINE` and add a tools/ci check
+1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth
+   positions, or a SAD gate) and a J_real screen of the qindex threshold.
+2. Forward mode/vector probability updates in the compressed header.
+3. Per-block QP: the engine's block-QP map clustered onto up to eight
+   segment `SEG_LVL_ALT_Q` deltas.
+4. The bodycam P-frame efficiency gap to HEVC/AV1 (airport).
+5. With AV2 ported, delete `OWN_PICTURE_PIPELINE` and add a tools/ci check
    that every backend uses the engine's block path.
 
 ## Gotchas
