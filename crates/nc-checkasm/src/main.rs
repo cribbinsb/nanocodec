@@ -105,7 +105,7 @@ fn print_bench(results: &[BenchResult]) {
         println!(
             "{:<20} {:>6} {:<8} {:>10.2} {:>8.1}x",
             r.kernel,
-            format!("{}x{}", r.size.width(), r.size.height()),
+            format!("{}x{}", r.size.0, r.size.1),
             r.isa,
             r.ns_per_call,
             scalar / r.ns_per_call

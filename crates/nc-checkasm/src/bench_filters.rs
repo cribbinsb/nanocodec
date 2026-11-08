@@ -1,0 +1,150 @@
+//! Filter benchmarks with fresh input each call, so repeated in-place filtering
+//! cannot turn an active edge into a converged no-op.
+
+use nc_common::{PlaneView, PlaneViewMut};
+use nc_dsp::{Av1EdgeFilter, Av1FilterLength, BlockSize, CdefSource, Dsp};
+
+use crate::bench::time;
+
+const SIDE: usize = 32;
+const AREA: usize = SIDE * SIDE;
+const EDGE: (usize, usize) = (8, 8);
+const RECT: (usize, usize, usize, usize) = (1, 1, SIDE - 1, SIDE - 1);
+
+pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    // A shallow edge plus low noise keeps both narrow and strong filters active.
+    let input: [u8; AREA] =
+        core::array::from_fn(|i| 120 + u8::from(i % SIDE >= EDGE.0) * 4 + (i % 3) as u8);
+    let reference: [u8; AREA] = core::array::from_fn(|i| input[i].saturating_add((i % 5) as u8));
+    let src = PlaneView::new(&input, SIDE, SIDE, SIDE).expect("plane");
+    let rf = PlaneView::new(&reference, SIDE, SIDE, SIDE).expect("plane");
+    let block = BlockSize::new(8, 8).expect("block");
+    push(
+        "cdef_find_dir",
+        block,
+        time(|| u32::from(dsp.cdef_find_dir(&src, EDGE).0)),
+    );
+    let mut padded = CdefSource::new();
+    padded.fill_from(&src);
+    for side in [4, 8] {
+        let size = BlockSize::new(side, side).expect("block");
+        let mut output = input;
+        push(
+            "cdef_filter",
+            size,
+            time(|| {
+                let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                dsp.cdef_filter(side, &padded, EDGE, (8, 2), 3, 4, &mut dst);
+                u32::from(output[EDGE.1 * SIDE + EDGE.0])
+            }),
+        );
+    }
+    let frame = BlockSize::new(SIDE, SIDE).expect("block");
+    push(
+        "sao_edge_stats",
+        frame,
+        time(|| dsp.sao_edge_stats(2, &rf, &src, RECT).count[0] as u32),
+    );
+    let mut output = input;
+    push(
+        "sao_edge_apply",
+        frame,
+        time(|| {
+            let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+            dsp.sao_edge_apply(2, [2, 1, -1, -2], &src, &mut dst, RECT);
+            u32::from(output[SIDE + 1])
+        }),
+    );
+    bench_edges(dsp, &input, push);
+}
+
+fn bench_edges(dsp: &Dsp, input: &[u8; AREA], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    let block = BlockSize::new(8, 8).expect("block");
+    let mut output = *input;
+    for vertical in [false, true] {
+        let names = if vertical {
+            [
+                "h264_deblock_luma_v",
+                "h264_deblock_chroma_v",
+                "hevc_deblock_luma_v",
+                "hevc_deblock_chroma_v",
+            ]
+        } else {
+            [
+                "h264_deblock_luma_h",
+                "h264_deblock_chroma_h",
+                "hevc_deblock_luma_h",
+                "hevc_deblock_chroma_h",
+            ]
+        };
+        for (operation, name) in names.into_iter().enumerate() {
+            push(
+                name,
+                block,
+                time(|| {
+                    output.copy_from_slice(input);
+                    let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                    match operation {
+                        0 => dsp.h264_deblock_luma_edge(
+                            &mut dst,
+                            EDGE,
+                            vertical,
+                            [2; 4],
+                            [3; 4],
+                            (40, 20),
+                        ),
+                        1 => dsp.h264_deblock_chroma_edge(
+                            &mut dst,
+                            EDGE,
+                            vertical,
+                            [2; 4],
+                            [3; 4],
+                            (40, 20),
+                        ),
+                        2 => dsp.hevc_deblock_luma_edge(&mut dst, EDGE, vertical, [3; 2], 40),
+                        _ => dsp.hevc_deblock_chroma_edge(&mut dst, EDGE, vertical, 8, [3; 4]),
+                    }
+                    u32::from(output[EDGE.1 * SIDE + EDGE.0])
+                }),
+            );
+        }
+        let names = if vertical {
+            [
+                "av1_deblock4_v",
+                "av1_deblock6_v",
+                "av1_deblock8_v",
+                "av1_deblock14_v",
+            ]
+        } else {
+            [
+                "av1_deblock4_h",
+                "av1_deblock6_h",
+                "av1_deblock8_h",
+                "av1_deblock14_h",
+            ]
+        };
+        for (name, length) in names.into_iter().zip([
+            Av1FilterLength::Four,
+            Av1FilterLength::Six,
+            Av1FilterLength::Eight,
+            Av1FilterLength::Fourteen,
+        ]) {
+            let filter = Av1EdgeFilter {
+                length,
+                limit: 20,
+                blimit: 40,
+                thresh: 2,
+            };
+            push(
+                name,
+                block,
+                time(|| {
+                    output.copy_from_slice(input);
+                    let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                    dsp.av1_loop_filter_edge(&mut dst, EDGE, vertical, 8, filter);
+                    u32::from(output[EDGE.1 * SIDE + EDGE.0])
+                }),
+            );
+        }
+    }
+}

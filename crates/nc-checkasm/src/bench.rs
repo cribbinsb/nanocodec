@@ -46,8 +46,8 @@ pub struct BenchResult {
     /// Kernel name (`sad`, `sad_x4`, `sad_quads`, `satd`, `moments`,
     /// `downscale_2x`, `deinterleave_uv`, ...).
     pub kernel: &'static str,
-    /// Block size.
-    pub size: BlockSize,
+    /// Measured width and height (input dimensions for row benchmarks).
+    pub size: (usize, usize),
     /// ISA measured.
     pub isa: Isa,
     /// Best observed nanoseconds per call.
@@ -76,7 +76,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             let mut record = |kernel, ns_per_call| {
                 results.push(BenchResult {
                     kernel,
-                    size,
+                    size: (size.width(), size.height()),
                     isa,
                     ns_per_call,
                 });
@@ -95,7 +95,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         });
         results.push(BenchResult {
             kernel: "moments",
-            size: eight,
+            size: (eight.width(), eight.height()),
             isa,
             ns_per_call: moments,
         });
@@ -112,12 +112,13 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         });
         results.push(BenchResult {
             kernel: "downscale_2x",
-            size: out_size,
+            size: (out_size.width(), out_size.height()),
             isa,
             ns_per_call: downscale,
         });
         results.push(bench_deinterleave(&dsp, isa, &src));
         bench_codec(&dsp, isa, &src, &rf, &mut results);
+        crate::bench_rows::bench_rows(&dsp, &mut results);
     }
     results
 }
@@ -125,10 +126,10 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
 /// Prediction (sub-sample offsets 5/16 and 9/16), residual, variance and
 /// transform kernels.
 fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<BenchResult>) {
-    let mut push = |kernel, size, ns_per_call| {
+    let mut push = |kernel, size: BlockSize, ns_per_call| {
         results.push(BenchResult {
             kernel,
-            size,
+            size: (size.width(), size.height()),
             isa,
             ns_per_call,
         });
@@ -175,6 +176,8 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     bench_av1_sparse(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
     bench_h264(dsp, src, &mut push);
+    crate::bench_extra::bench_extra(dsp, &mut push);
+    crate::bench_filters::bench_filters(dsp, &mut push);
 }
 
 /// The AV1 transforms 4x4 to 32x32 and the quantisers, chained on one
@@ -458,7 +461,7 @@ fn bench_size_specific(
 }
 
 /// Best-of-`REPEATS` nanoseconds per call of `f`.
-fn time(mut f: impl FnMut() -> u32) -> f64 {
+pub(crate) fn time(mut f: impl FnMut() -> u32) -> f64 {
     let calls = calibrate(&mut f);
     (0..REPEATS)
         .map(|_| {
@@ -540,7 +543,7 @@ fn bench_deinterleave(dsp: &Dsp, isa: Isa, src: &[u8]) -> BenchResult {
     });
     BenchResult {
         kernel: "deinterleave_uv",
-        size: BlockSize::new(w, h).expect("benchmark sizes are valid"),
+        size: (w, h),
         isa,
         ns_per_call,
     }

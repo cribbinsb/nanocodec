@@ -13,6 +13,9 @@
 #![forbid(unsafe_code)]
 
 pub mod bench;
+mod bench_extra;
+mod bench_filters;
+mod bench_rows;
 pub mod check;
 mod check_codec;
 mod check_codec_txfm;
