@@ -70,6 +70,8 @@ nc_encoder::param_group! {
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
+        inter_tx_select: 1.0, [0.0, 1.0],
+            "inter blocks try the next smaller transform too (TX_MODE_SELECT)",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
     }
@@ -545,10 +547,16 @@ impl CodecBackend for Vp9Backend {
             .random
             .as_mut()
             .is_some_and(RandomSyntax::drop_residual);
-        if inter.is_some() {
+        let tx = if inter.is_some() && !drop_residual {
             self.save_prediction(block, recon);
-        }
-        self.code_residuals(block, tx, intra_modes, drop_residual, source, recon);
+            self.code_inter_residuals(block, tx, source, recon)
+        } else {
+            if inter.is_some() {
+                self.save_prediction(block, recon);
+            }
+            self.code_residuals(block, tx, intra_modes, drop_residual, source, recon);
+            tx
+        };
         if inter.is_some() && self.params.residual_rd >= 0.5 {
             self.drop_unprofitable_residual(block, source, recon);
         }
@@ -560,7 +568,13 @@ impl CodecBackend for Vp9Backend {
             y_mode: intra_modes.map_or(IntraMode::Dc, |(y, _)| y),
             uv_mode: intra_modes.map_or(IntraMode::Dc, |(_, uv)| uv),
             skip,
-            tx_size: tx,
+            // A skipped inter block codes no size: the decoder takes the
+            // largest (its residual is empty either way).
+            tx_size: if skip && inter.is_some() {
+                max_tx_size(block.log2_size)
+            } else {
+                tx
+            },
         };
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs)| refs));
         if skip {
@@ -578,9 +592,9 @@ impl CodecBackend for Vp9Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         let key = self.header.key;
-        self.context = self
-            .context
-            .adapted(&self.counts, !key, !key && self.last_key);
+        self.context =
+            self.context
+                .adapted(&self.counts, !key, !key && self.last_key, !self.lossless);
         self.last_key = key;
         self.previous = Some(self.grid.clone());
         let tile = std::mem::take(&mut self.writer).finish();
@@ -648,6 +662,16 @@ impl Vp9Backend {
         self.writer.write(info.skip, fc.skip[skip_ctx]);
         counts.skip[skip_ctx][usize::from(info.skip)] += 1;
         let (y_probs, uv_probs) = if self.header.key {
+            write_tx_size(
+                &mut self.writer,
+                fc,
+                counts,
+                &self.grid,
+                row,
+                col,
+                info,
+                self.lossless,
+            );
             let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
             (
                 &tables::KF_Y_MODE[above as usize][left as usize],
@@ -658,6 +682,16 @@ impl Vp9Backend {
             self.writer
                 .write(info.is_inter(), fc.intra_inter[intra_inter]);
             counts.intra_inter[intra_inter][usize::from(info.is_inter())] += 1;
+            write_tx_size(
+                &mut self.writer,
+                fc,
+                counts,
+                &self.grid,
+                row,
+                col,
+                info,
+                self.lossless,
+            );
             if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
                 let reference = contexts::single_ref_p1(&self.grid, row, col);
                 self.writer.write(false, fc.single_ref[reference][0]); // LAST_FRAME
@@ -770,28 +804,52 @@ impl Vp9Backend {
             return;
         }
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let mut token_bits = 0.0;
-        for coded in self.scratch.coded.iter().filter(|c| c.eob_nonzero) {
-            let b = coded.block;
-            let model = Model {
-                tx: b.tx,
-                ty: coded.ty,
-                plane: if b.plane == PlaneIndex::Y {
-                    PlaneType::Y
-                } else {
-                    PlaneType::Uv
-                },
-                inter: true,
-            };
-            let probs = &self.context.coef[b.tx as usize][model.plane as usize][1];
-            let ctx = self.contexts.coefficient(b.plane, b.x >> 2, b.y >> 2, b.tx);
-            let levels =
-                &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
-            token_bits += coeff::cost(levels, model, probs, ctx);
-        }
         let skip_prob = self.context.skip[contexts::skip(&self.grid, row, col)];
         let lambda = self.lambda();
-        let (mut coded_sse, mut skipped_sse) = (0u64, 0u64);
+        let (coded_sse, skipped_sse) = self.block_sse(block, source, recon);
+        let coded =
+            coded_sse as f32 + lambda * (self.token_bits() + tree::bit_cost(false, skip_prob));
+        let skipped = skipped_sse as f32 + lambda * tree::bit_cost(true, skip_prob);
+        if skipped <= coded {
+            self.restore_prediction(block, recon);
+            for coded in &mut self.scratch.coded {
+                coded.eob_nonzero = false;
+            }
+        }
+    }
+
+    /// Estimated token bits of the coded transform blocks (current
+    /// probabilities and contexts; inter models).
+    fn token_bits(&self) -> f32 {
+        self.scratch
+            .coded
+            .iter()
+            .filter(|c| c.eob_nonzero)
+            .map(|coded| {
+                let b = coded.block;
+                let model = Model {
+                    tx: b.tx,
+                    ty: coded.ty,
+                    plane: if b.plane == PlaneIndex::Y {
+                        PlaneType::Y
+                    } else {
+                        PlaneType::Uv
+                    },
+                    inter: true,
+                };
+                let probs = &self.context.coef[b.tx as usize][model.plane as usize][1];
+                let ctx = self.contexts.coefficient(b.plane, b.x >> 2, b.y >> 2, b.tx);
+                let levels =
+                    &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
+                coeff::cost(levels, model, probs, ctx)
+            })
+            .sum()
+    }
+
+    /// SSE of the block's reconstruction and of its saved prediction
+    /// against the source, all planes.
+    fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (u64, u64) {
+        let (mut coded_sse, mut predicted_sse) = (0u64, 0u64);
         let mut offset = 0;
         for plane in PlaneIndex::ALL {
             let ss = usize::from(plane != PlaneIndex::Y);
@@ -805,16 +863,16 @@ impl Vp9Backend {
                     source_row.iter().zip(coded_row).zip(predicted_row)
                 {
                     coded_sse += u64::from(original.abs_diff(coded)).pow(2);
-                    skipped_sse += u64::from(original.abs_diff(predicted)).pow(2);
+                    predicted_sse += u64::from(original.abs_diff(predicted)).pow(2);
                 }
                 offset += n;
             }
         }
-        let coded = coded_sse as f32 + lambda * (token_bits + tree::bit_cost(false, skip_prob));
-        let skipped = skipped_sse as f32 + lambda * tree::bit_cost(true, skip_prob);
-        if skipped > coded {
-            return;
-        }
+        (coded_sse, predicted_sse)
+    }
+
+    /// Put the saved inter prediction back into `recon`.
+    fn restore_prediction(&self, block: &Block, recon: &mut Picture) {
         let mut offset = 0;
         for plane in PlaneIndex::ALL {
             let ss = usize::from(plane != PlaneIndex::Y);
@@ -826,9 +884,36 @@ impl Vp9Backend {
                 offset += n;
             }
         }
-        for coded in &mut self.scratch.coded {
-            coded.eob_nonzero = false;
+    }
+
+    /// The transform size of an inter block: the largest or the next
+    /// smaller, whichever costs less (SSE + lambda * token bits); leaves the
+    /// block coded with it.
+    fn code_inter_residuals(
+        &mut self,
+        block: &Block,
+        max: TxSize,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> TxSize {
+        self.code_residuals(block, max, None, false, source, recon);
+        if max == TxSize::Tx4 || self.lossless || self.params.inter_tx_select < 0.5 {
+            return max;
         }
+        let lambda = self.lambda();
+        let cost = |backend: &Self, recon: &Picture| {
+            backend.block_sse(block, source, recon).0 as f32 + lambda * backend.token_bits()
+        };
+        let largest = cost(self, recon);
+        let smaller = TxSize::from_log2(max.log2() - 1);
+        self.restore_prediction(block, recon);
+        self.code_residuals(block, smaller, None, false, source, recon);
+        if cost(self, recon) < largest {
+            return smaller;
+        }
+        self.restore_prediction(block, recon);
+        self.code_residuals(block, max, None, false, source, recon);
+        max
     }
 
     /// Transform, quantize and reconstruct every transform block of the
@@ -946,6 +1031,37 @@ impl Vp9Backend {
                 .set_coefficient(b.plane, ux, uy, b.tx, eob > 0);
         }
     }
+}
+
+/// Write a block's transform size (`TX_MODE_SELECT`, VP9 §6.4.6 / libvpx
+/// `write_selected_tx_size`): coded unless lossless or a skipped inter
+/// block, which take the largest.
+#[allow(clippy::too_many_arguments)]
+fn write_tx_size(
+    writer: &mut BoolWriter,
+    fc: &FrameContext,
+    counts: &mut Counts,
+    grid: &ModeInfoGrid,
+    row: usize,
+    col: usize,
+    info: &ModeInfo,
+    lossless: bool,
+) {
+    let max = max_tx_size(info.size_log2);
+    if lossless || (info.skip && info.is_inter()) {
+        return;
+    }
+    let ctx = contexts::tx_size(grid, row, col, max);
+    let probs = fc.tx_probs(max, ctx);
+    let size = info.tx_size as usize;
+    writer.write(size != 0, probs[0]);
+    if size != 0 && max >= TxSize::Tx16 {
+        writer.write(size != 1, probs[1]);
+        if size != 1 && max >= TxSize::Tx32 {
+            writer.write(size != 2, probs[2]);
+        }
+    }
+    counts.count_tx(max, ctx, info.tx_size);
 }
 
 /// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).

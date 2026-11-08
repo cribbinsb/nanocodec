@@ -158,6 +158,28 @@ pub(crate) fn single_ref_p1(grid: &ModeInfoGrid, row: usize, col: usize) -> usiz
     }
 }
 
+/// Transform-size context (`get_tx_size_context`): whether the neighbours'
+/// transforms (the largest for skipped or missing ones) sum above `max`.
+pub(crate) fn tx_size(grid: &ModeInfoGrid, row: usize, col: usize, max: TxSize) -> usize {
+    let size = |m: Option<&ModeInfo>| m.filter(|m| !m.skip).map(|m| m.tx_size as usize);
+    let (above, left) = grid.neighbours(row, col);
+    let (mut a, mut l) = (size(above), size(left));
+    let max_size = max as usize;
+    if above.is_some() && a.is_none() {
+        a = Some(max_size);
+    }
+    if left.is_some() && l.is_none() {
+        l = Some(max_size);
+    }
+    let (a, l) = match (a, l) {
+        (Some(a), Some(l)) => (a, l),
+        (Some(a), None) => (a, a),
+        (None, Some(l)) => (l, l),
+        (None, None) => (max_size, max_size),
+    };
+    usize::from(a + l > max_size)
+}
+
 /// Above and left luma modes for key-frame mode probabilities
 /// (`vp9_above_block_mode` / `vp9_left_block_mode`): DC where missing.
 pub(crate) fn key_frame_modes(

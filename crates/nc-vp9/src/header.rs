@@ -7,7 +7,8 @@
 //! Subset: 8-bit 4:2:0 BT.601 studio range, backward probability
 //! adaptation into frame context 0 (not error resilient: previous-frame
 //! vectors enter the reference lists), one interpolation filter per frame, one reference (all three logical references name one slot),
-//! one tile, no segmentation, no loop-filter deltas, and a compressed
+//! one tile, no segmentation, no loop-filter deltas, per-block transform
+//! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed
 //! header without probability updates. The parser rejects anything else.
 
 use nc_common::BitWriter;
@@ -42,6 +43,8 @@ const INTER_UPDATE_FLAGS: usize = 21 + 4 + 10 + 36 + 48 + (3 + 2 * 22 + 2 * 9);
 const SKIP_UPDATE_FLAGS: usize = 3;
 /// `ALLOW_32X32`, the largest transform mode (written as `11` + `0`).
 const TX_MODE_ALLOW_32X32: u32 = 3;
+/// `read_tx_mode_probs` flags: 2 contexts x (1 + 2 + 3) nodes.
+const TX_PROB_UPDATE_FLAGS: usize = 12;
 /// Transform sizes whose coefficient models may be updated.
 const TX_SIZES: usize = 4;
 
@@ -230,8 +233,11 @@ impl FrameHeader {
         let mut writer = BoolWriter::new();
         if !self.lossless() {
             writer.write(true, 128);
-            writer.write(true, 128); // tx_mode literal 3: ALLOW_32X32 ...
-            writer.write(false, 128); // ... not TX_MODE_SELECT
+            writer.write(true, 128); // tx_mode literal 3 (ALLOW_32X32) ...
+            writer.write(true, 128); // ... plus one: TX_MODE_SELECT
+            for _ in 0..TX_PROB_UPDATE_FLAGS {
+                writer.write(false, UPDATE_PROB); // tx_probs: no update
+            }
         }
         for _ in 0..self.coefficient_sizes() {
             writer.write(false, 128); // no coefficient probability update
@@ -249,9 +255,15 @@ impl FrameHeader {
         if !self.lossless() {
             let mode = 2 * u32::from(reader.read(128)?) + u32::from(reader.read(128)?);
             expect(
-                mode == TX_MODE_ALLOW_32X32 && !reader.read(128)?,
-                "VP9 transform mode",
+                mode == TX_MODE_ALLOW_32X32 && reader.read(128)?,
+                "VP9 transform mode other than TX_MODE_SELECT",
             )?;
+            for _ in 0..TX_PROB_UPDATE_FLAGS {
+                expect(
+                    !reader.read(UPDATE_PROB)?,
+                    "VP9 transform probability update",
+                )?;
+            }
         }
         for _ in 0..self.coefficient_sizes() {
             expect(!reader.read(128)?, "VP9 coefficient probability update")?;

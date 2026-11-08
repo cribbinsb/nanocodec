@@ -63,6 +63,10 @@ pub(crate) struct FrameContext {
     pub y_mode: [[u8; 9]; 4],
     pub uv_mode: [[u8; 9]; 10],
     pub partition: [[u8; 3]; 16],
+    /// `tx_probs` by largest transform (8, 16, 32) and context.
+    pub tx8: [[u8; 1]; 2],
+    pub tx16: [[u8; 2]; 2],
+    pub tx32: [[u8; 3]; 2],
     pub mv_joints: [u8; 3],
     pub mv: [MvComponentProbs; 2],
 }
@@ -87,6 +91,9 @@ impl Default for FrameContext {
             y_mode: tables::Y_MODE,
             uv_mode: tables::UV_MODE,
             partition: tables::PARTITION,
+            tx8: [[100], [66]],
+            tx16: [[20, 152], [15, 101]],
+            tx32: [[3, 136, 37], [5, 52, 13]],
             mv_joints: [32, 64, 96],
             mv: [
                 component([224, 144, 192, 168, 192, 176, 192, 198, 198, 245], 216),
@@ -134,8 +141,31 @@ pub(crate) struct Counts {
     pub y_mode: [[u32; 10]; 4],
     pub uv_mode: [[u32; 10]; 10],
     pub partition: [[u32; 4]; 16],
+    /// Transform sizes chosen, by largest transform and context.
+    pub tx8: [[u32; 2]; 2],
+    pub tx16: [[u32; 3]; 2],
+    pub tx32: [[u32; 4]; 2],
     pub mv_joints: [u32; 4],
     pub mv: [MvComponentCounts; 2],
+}
+
+impl Counts {
+    /// Count a coded transform size (`get_tx_counts`).
+    pub(crate) fn count_tx(
+        &mut self,
+        max: crate::transform::TxSize,
+        ctx: usize,
+        tx: crate::transform::TxSize,
+    ) {
+        use crate::transform::TxSize;
+        let index = tx as usize;
+        match max {
+            TxSize::Tx8 => self.tx8[ctx][index] += 1,
+            TxSize::Tx16 => self.tx16[ctx][index] += 1,
+            TxSize::Tx32 => self.tx32[ctx][index] += 1,
+            TxSize::Tx4 => {}
+        }
+    }
 }
 
 impl Default for Counts {
@@ -149,6 +179,9 @@ impl Default for Counts {
             y_mode: [[0; 10]; 4],
             uv_mode: [[0; 10]; 10],
             partition: [[0; 4]; 16],
+            tx8: [[0; 2]; 2],
+            tx16: [[0; 3]; 2],
+            tx32: [[0; 4]; 2],
             mv_joints: [0; 4],
             mv: [MvComponentCounts::default(); 2],
         }
@@ -207,17 +240,46 @@ fn merge_tree(tree: &Tree, pre: &[u8], counts: &[u32], probs: &mut [u8]) {
 }
 
 impl FrameContext {
+    /// `get_tx_probs`: the transform-size probabilities of a block whose
+    /// largest transform is `max` (8x8 or larger), in context `ctx`.
+    pub(crate) fn tx_probs(&self, max: crate::transform::TxSize, ctx: usize) -> &[u8] {
+        use crate::transform::TxSize;
+        match max {
+            TxSize::Tx8 => &self.tx8[ctx],
+            TxSize::Tx16 => &self.tx16[ctx],
+            TxSize::Tx32 => &self.tx32[ctx],
+            TxSize::Tx4 => &[],
+        }
+    }
+
     /// The context after coding a frame that started from `self` with
     /// `counts`: coefficients always, modes and vectors after inter frames
     /// (`vp9_adapt_coef_probs`, `vp9_adapt_mode_probs`, `vp9_adapt_mv_probs`).
     /// `after_key` marks the first frame after a key frame.
-    pub(crate) fn adapted(&self, counts: &Counts, inter: bool, after_key: bool) -> Self {
+    /// `tx_select` says the frame coded transform sizes (`TX_MODE_SELECT`).
+    pub(crate) fn adapted(
+        &self,
+        counts: &Counts,
+        inter: bool,
+        after_key: bool,
+        tx_select: bool,
+    ) -> Self {
         let mut next = self.clone();
         let factor = if after_key {
             COEF_MAX_UPDATE_FACTOR_AFTER_KEY
         } else {
             COEF_MAX_UPDATE_FACTOR
         };
+        self.adapt_coefficients(&mut next, counts, factor);
+        if inter {
+            self.adapt_modes(&mut next, counts, tx_select);
+            self.adapt_vectors(&mut next, counts);
+        }
+        next
+    }
+
+    /// `vp9_adapt_coef_probs`.
+    fn adapt_coefficients(&self, next: &mut Self, counts: &Counts, factor: u32) {
         for (t, tx) in counts.coef.iter().enumerate() {
             for (p, plane) in tx.iter().enumerate() {
                 for (r, reference) in plane.iter().enumerate() {
@@ -237,9 +299,10 @@ impl FrameContext {
                 }
             }
         }
-        if !inter {
-            return next;
-        }
+    }
+
+    /// `vp9_adapt_mode_probs`.
+    fn adapt_modes(&self, next: &mut Self, counts: &Counts, tx_select: bool) {
         for i in 0..4 {
             next.intra_inter[i] = merge_mode(self.intra_inter[i], counts.intra_inter[i]);
         }
@@ -280,9 +343,28 @@ impl FrameContext {
                 &mut next.partition[i],
             );
         }
+        if tx_select {
+            // `tx_counts_to_branch_counts_*`: each node splits the sizes
+            // at or below it from the larger ones.
+            for ctx in 0..2 {
+                let [a, b] = counts.tx8[ctx];
+                next.tx8[ctx][0] = merge_mode(self.tx8[ctx][0], [a, b]);
+                let [a, b, c] = counts.tx16[ctx];
+                next.tx16[ctx][0] = merge_mode(self.tx16[ctx][0], [a, b + c]);
+                next.tx16[ctx][1] = merge_mode(self.tx16[ctx][1], [b, c]);
+                let [a, b, c, d] = counts.tx32[ctx];
+                next.tx32[ctx][0] = merge_mode(self.tx32[ctx][0], [a, b + c + d]);
+                next.tx32[ctx][1] = merge_mode(self.tx32[ctx][1], [b, c + d]);
+                next.tx32[ctx][2] = merge_mode(self.tx32[ctx][2], [c, d]);
+            }
+        }
         for i in 0..3 {
             next.skip[i] = merge_mode(self.skip[i], counts.skip[i]);
         }
+    }
+
+    /// `vp9_adapt_mv_probs` without high precision.
+    fn adapt_vectors(&self, next: &mut Self, counts: &Counts) {
         merge_tree(
             MV_JOINT,
             &self.mv_joints,
@@ -307,7 +389,6 @@ impl FrameContext {
             }
             merge_tree(MV_FP, &pre.fp, &c.fp, &mut comp.fp);
         }
-        next
     }
 }
 

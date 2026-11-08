@@ -98,7 +98,7 @@ impl Decoder {
             ..
         } = frame;
         loopfilter::apply(&mut recon, &grid, header.filter_level);
-        self.context = context.adapted(&counts, !header.key, after_key);
+        self.context = context.adapted(&counts, !header.key, after_key, !header.lossless());
         self.previous = Some((grid, header.key));
         for (slot, picture) in self.slots.iter_mut().enumerate() {
             if header.refresh & (1 << slot) != 0 {
@@ -240,6 +240,20 @@ impl<'a> FrameDecoder<'a> {
             self.counts.intra_inter[ctx][usize::from(inter)] += 1;
             inter
         };
+        // `read_tx_size`: coded unless lossless or a skipped inter block.
+        if !lossless && (!skip || !is_inter) && tx != TxSize::Tx4 {
+            let ctx = contexts::tx_size(&self.grid, row, col, tx);
+            let probs = fc.tx_probs(tx, ctx);
+            let mut size = usize::from(self.reader.read(probs[0])?);
+            if size != 0 && tx >= TxSize::Tx16 {
+                size += usize::from(self.reader.read(probs[1])?);
+                if size != 1 && tx >= TxSize::Tx32 {
+                    size += usize::from(self.reader.read(probs[2])?);
+                }
+            }
+            info.tx_size = TxSize::from_log2(size as u8 + 2);
+            self.counts.count_tx(tx, ctx, info.tx_size);
+        }
         if is_inter {
             let reference = contexts::single_ref_p1(&self.grid, row, col);
             if self.reader.read(fc.single_ref[reference][0])? {
