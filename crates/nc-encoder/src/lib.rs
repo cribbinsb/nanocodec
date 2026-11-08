@@ -34,6 +34,7 @@ mod mv;
 pub mod params;
 mod partition;
 mod partition_plan;
+mod qp_cadence;
 mod rate_control;
 
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
@@ -42,7 +43,7 @@ pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use params::{
     AnalysisParams, DecisionParams, ParamError, ParamOverrides, ParamSpec, PlannerParams,
-    engine_specs,
+    RateParams, engine_specs,
 };
 pub use partition::Block;
 

@@ -298,6 +298,19 @@ impl AnalysisParams {
     }
 }
 
+param_group! {
+    /// Frame-level quantizer policy shared by fixed QP and rate control
+    /// (`qp_cadence.rs`, `rate_control.rs`).
+    pub struct RateParams ("rate") {
+        cadence_period: 1.0, [1.0, 16.0],
+            "pseudo-layer period (SVT flat IPP uses 4); 1 codes every P frame at the same quantizer",
+        cadence_base_boost: 0.0, [0.0, 12.0],
+            "QP units finer on every period-th P frame: higher refines inherited background more but spends more there",
+        cadence_leaf_penalty: 0.0, [0.0, 6.0],
+            "QP units coarser on odd-position P frames: higher saves bits on frames nothing at base level refers back to",
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
@@ -305,6 +318,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         DecisionParams::SPECS,
         PlannerParams::SPECS,
         AnalysisParams::SPECS,
+        RateParams::SPECS,
     ]
 }
 

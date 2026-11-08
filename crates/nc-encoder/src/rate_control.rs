@@ -2,6 +2,7 @@
 //!
 //! No padding, frame dropping, lookahead or re-encoding is performed. Bounds and
 //! scene cuts can make a requested rate unattainable; counters expose that fact.
+use crate::qp_cadence::{CadenceRole, QpCadence, nearest_quantizer, step_ratio};
 use crate::{Codec, FrameRate};
 use std::fmt;
 
@@ -183,6 +184,11 @@ impl Complexity {
         if n.is_finite() { n.max(1.) } else { 1. }
     }
 }
+/// Model slot of key frames; inter roles follow at `INTER_MODEL + role`.
+const KEY_MODEL: usize = 0;
+const INTER_MODEL: usize = 1;
+const MODEL_CLASSES: usize = INTER_MODEL + CadenceRole::COUNT;
+
 #[derive(Debug)]
 pub(crate) struct RateController {
     settings: Settings,
@@ -192,9 +198,15 @@ pub(crate) struct RateController {
     steps: Vec<f64>,
     pixels: f64,
     current: u32,
+    /// Inter-frame *level* quantizer (before cadence offsets): what smoothing limits.
     last_inter_quantizer: Option<u32>,
     seed: u32,
-    model: [Option<f64>; 2],
+    /// Key-frame bits model, then one inter model per cadence role.
+    model: [Option<f64>; MODEL_CLASSES],
+    cadence: QpCadence,
+    last_key_index: u64,
+    /// Model slot of the frame awaiting feedback.
+    current_slot: usize,
     fullness: f64,
     /// Outstanding nominal periodic-key allocation, amortized by subsequent Ps.
     /// Subtracting it from actual target debt prevents expected key bursts from
@@ -210,6 +222,7 @@ pub(crate) struct RateController {
     stats: RateControlStats,
 }
 impl RateController {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: RateControlConfig,
         codec: Codec,
@@ -218,6 +231,7 @@ impl RateController {
         seed: u32,
         steps: Vec<f64>,
         pixels: usize,
+        cadence: QpCadence,
     ) -> Result<Self, RateControlError> {
         let s = Settings::new(config, codec)?;
         if steps.len() <= s.max as usize || steps.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -234,7 +248,10 @@ impl RateController {
             current: q,
             last_inter_quantizer: None,
             seed: q,
-            model: [None, None],
+            model: [None; MODEL_CLASSES],
+            cadence,
+            last_key_index: 0,
+            current_slot: KEY_MODEL,
             fullness: s.capacity / 2.,
             scheduled_key_debt: 0.,
             last_index: 0,
@@ -272,7 +289,7 @@ impl RateController {
         // it does not claim to preserve bytes already queued by a transport.
         self.occupancy = self.occupancy.min(s.capacity);
         if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
-            self.model = [None, None];
+            self.model = [None; MODEL_CLASSES];
         }
         self.settings = s;
         // Preserve real accumulated target debt. Only the part of the old
@@ -315,35 +332,84 @@ impl RateController {
             .min(s.peak / self.fps + (s.capacity - self.occupancy))
             .max(1.)
     }
+    /// Model slot of a frame: one for keys; one per cadence role for inter
+    /// frames, or a single shared one when the cadence is flat.
+    fn model_slot(&self, key: bool, index: u64) -> usize {
+        if key {
+            KEY_MODEL
+        } else if self.cadence.is_flat() {
+            INTER_MODEL
+        } else {
+            INTER_MODEL + self.cadence.role(index - self.last_key_index).index()
+        }
+    }
+
+    /// Inter level step that spends `budget` per frame on average over one
+    /// cadence cycle: `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
+    /// A role not yet observed borrows the mean of the observed roles.
+    fn inter_level_step(&self, hint: f64, budget: f64) -> Option<f64> {
+        let exponent = self.settings.config.rate_exponent;
+        if self.cadence.is_flat() {
+            return self.model[INTER_MODEL].map(|m| (m * hint / budget).powf(1. / exponent));
+        }
+        let observed: Vec<f64> = self.model[INTER_MODEL..]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        if observed.is_empty() {
+            return None;
+        }
+        let fallback = observed.iter().sum::<f64>() / observed.len() as f64;
+        let (mut weighted, mut frames) = (0., 0.);
+        for role in self.cadence.cycle() {
+            let model = self.model[INTER_MODEL + role.index()].unwrap_or(fallback);
+            weighted += model * step_ratio(self.cadence.offset(role)).powf(-exponent);
+            frames += 1.;
+        }
+        Some((weighted * hint / (frames * budget)).powf(1. / exponent))
+    }
+
+    /// Step for a frame with no observed model of its kind: a bits/pixel
+    /// guess at the seed quantizer, scaled by spatial activity.
+    fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
+        let exponent = self.settings.config.rate_exponent;
+        let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
+        let bpp = self
+            .settings
+            .config
+            .initial_bits_per_pixel
+            .unwrap_or(if self.codec == Codec::Av1 { 0.03 } else { 0.08 });
+        let reference_bits = self.pixels
+            * bpp
+            * activity
+            * if key {
+                self.settings.config.initial_key_complexity
+            } else {
+                1.
+            };
+        self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
+    }
+
     pub fn select(&mut self, key: bool, index: u64, hint: Complexity) -> u32 {
+        if key {
+            self.last_key_index = index;
+        }
         let h = hint.value(key);
         let budget = self.budget(key);
-        let class = usize::from(key);
+        let slot = self.model_slot(key, index);
         let exponent = self.settings.config.rate_exponent;
-        let step = if let Some(model) = self.model[class] {
-            (model * h / budget).powf(1. / exponent)
+        let level_step = if key {
+            self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))
         } else {
-            let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
-            let bpp = self
-                .settings
-                .config
-                .initial_bits_per_pixel
-                .unwrap_or(if self.codec == Codec::Av1 { 0.03 } else { 0.08 });
-            let reference_bits = self.pixels
-                * bpp
-                * activity
-                * if key {
-                    self.settings.config.initial_key_complexity
-                } else {
-                    1.
-                };
-            self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
-        };
-        let goal = self.quantizer_for(step);
+            self.inter_level_step(h, budget)
+        }
+        .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
+        let goal = self.quantizer_for(level_step);
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
         // to overspend for several frames and then visibly over-correct.
-        let q = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
+        let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
             goal.clamp(
                 previous.saturating_sub(self.settings.step),
                 previous.saturating_add(self.settings.step),
@@ -352,21 +418,29 @@ impl RateController {
             goal
         }
         .clamp(self.settings.min, self.settings.max);
+        let q = if key || self.cadence.is_flat() {
+            level
+        } else {
+            let role = self.cadence.role(index - self.last_key_index);
+            let step = self.steps[level as usize] * step_ratio(self.cadence.offset(role));
+            nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
+        };
         if !key {
-            self.last_inter_quantizer = Some(q);
+            self.last_inter_quantizer = Some(level);
         }
         self.current = q;
+        self.current_slot = slot;
         self.last_hint = h;
         self.last_index = index;
         self.last_key = key;
         self.last_budget = budget;
         self.last_peak = self.settings.peak / self.fps + (self.settings.capacity - self.occupancy);
         self.last_predicted =
-            self.model[class].map_or(budget, |m| m * h / self.steps[q as usize].powf(exponent));
+            self.model[slot].map_or(budget, |m| m * h / self.steps[q as usize].powf(exponent));
         q
     }
     pub fn feedback(&mut self, bits: u64) {
-        let class = usize::from(self.last_key);
+        let class = self.current_slot;
         let value = bits as f64
             * self.steps[self.current as usize].powf(self.settings.config.rate_exponent)
             / self.last_hint;
@@ -433,6 +507,7 @@ mod tests {
             32,
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
+            QpCadence::from_params(&crate::RateParams::default()),
         )
         .unwrap()
     }
@@ -625,12 +700,12 @@ mod tests {
         let mut r = controller(500_000);
         r.last_inter_quantizer = Some(40);
         r.current = 20;
-        r.model[0] = Some(
+        r.model[INTER_MODEL] = Some(
             r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
         );
         let inter = r.select(false, 1, HINT);
         assert!(inter >= 36);
-        r.model[1] =
+        r.model[KEY_MODEL] =
             Some(r.steps[10].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
         assert!(
             r.select(true, 30, HINT) <= 11,
@@ -652,6 +727,7 @@ mod tests {
             51,
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
+            QpCadence::from_params(&crate::RateParams::default()),
         )
         .unwrap();
         for i in 0..5 {

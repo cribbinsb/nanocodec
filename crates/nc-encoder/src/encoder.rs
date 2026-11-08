@@ -12,12 +12,13 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
-use crate::config::{ConfigError, EncoderConfig};
+use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
 use crate::mv::Mv;
-use crate::params::{AnalysisParams, DecisionParams, PlannerParams, engine_specs};
+use crate::params::{AnalysisParams, DecisionParams, PlannerParams, RateParams, engine_specs};
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
+use crate::qp_cadence::{QpCadence, nearest_quantizer, step_ratio};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
@@ -74,6 +75,12 @@ pub struct Encoder<B: CodecBackend> {
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
+    /// Index of the most recent key frame: the origin of the QP cadence.
+    last_key_index: u64,
+    /// Quantizer step of every native quantizer, for step-domain QP offsets.
+    quantizer_steps: Vec<f64>,
+    /// Pseudo-layer QP offsets of inter frames (flat by default).
+    cadence: QpCadence,
     rate_control: Option<RateController>,
     force_keyframe: bool,
     /// Scratch list of candidate vectors, reused for every inter block.
@@ -148,6 +155,10 @@ impl<B: CodecBackend> Encoder<B> {
                 visible_recon: Picture::new(config.width, config.height, 0).map_err(bad_dims)?,
             })
         };
+        let quantizer_steps = (0..=max_quantizer(config.codec))
+            .map(|q| backend.rate_control_quantizer_step(q))
+            .collect();
+        let cadence = QpCadence::from_params(&RateParams::from_overrides(&config.params));
         let analyzer = if backend.supports_inter() {
             Analyzer::new(config.width, config.height, Dsp::new())
                 .ok()
@@ -176,6 +187,9 @@ impl<B: CodecBackend> Encoder<B> {
             input,
             dsp: Dsp::new(),
             next_index: 0,
+            last_key_index: 0,
+            quantizer_steps,
+            cadence,
             rate_control: None,
             force_keyframe: false,
             mv_candidates: Vec::with_capacity(8),
@@ -208,14 +222,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(controller) = self.rate_control.as_mut() {
             controller.reconfigure(config)?;
         } else {
-            let maximum = if self.config.codec == crate::Codec::Av1 {
-                255
-            } else {
-                51
-            };
-            let steps = (0..=maximum)
-                .map(|q| self.backend.rate_control_quantizer_step(q))
-                .collect();
+            let steps = self.quantizer_steps.clone();
             self.rate_control = Some(RateController::new(
                 config,
                 self.config.codec,
@@ -224,6 +231,7 @@ impl<B: CodecBackend> Encoder<B> {
                 self.config.quantizer,
                 steps,
                 self.config.width * self.config.height,
+                self.cadence,
             )?);
         }
         self.backend.set_rate_control_enabled(true);
@@ -257,6 +265,15 @@ impl<B: CodecBackend> Encoder<B> {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let hint = Complexity::from_preanalysis(pre);
             controller.select(frame_type == FrameType::Key, index, hint)
+        } else if frame_type == FrameType::Inter && !self.cadence.is_flat() {
+            let role = self.cadence.role(index - self.last_key_index);
+            let step = self.quantizer_steps[self.config.quantizer as usize]
+                * step_ratio(self.cadence.offset(role));
+            let bounds = (
+                min_quantizer(self.config.codec),
+                max_quantizer(self.config.codec),
+            );
+            nearest_quantizer(&self.quantizer_steps, bounds, step)
         } else {
             self.config.quantizer
         };
@@ -308,6 +325,9 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             FrameType::Key
         };
+        if frame_type == FrameType::Key {
+            self.last_key_index = index;
+        }
         // Analysis runs on every frame (key frames included) so that the
         // next frame always has its predecessor to search against. The
         // analyzer is moved out of `self` for the frame so its results can
@@ -604,5 +624,21 @@ fn copy_visible(src: &Picture, dst: &mut Picture) {
         for y in 0..to.height() {
             to.row_mut(y).copy_from_slice(&from.row(y)[..w]);
         }
+    }
+}
+
+/// Largest native quantizer: AV1 qindex 255, H.264/HEVC QP 51.
+const fn max_quantizer(codec: Codec) -> u32 {
+    match codec {
+        Codec::Av1 => 255,
+        _ => 51,
+    }
+}
+
+/// Smallest lossy native quantizer (AV1 qindex 0 is lossless coding).
+const fn min_quantizer(codec: Codec) -> u32 {
+    match codec {
+        Codec::Av1 => 1,
+        _ => 0,
     }
 }
