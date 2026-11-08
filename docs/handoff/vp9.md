@@ -43,7 +43,7 @@ sizes, skipped when the largest codes nothing; intra: down two sizes);
 inter residual dropped when skipping costs less; deadzone quantization
 (1/3 intra and inter chroma, 1/6 inter luma). Parameters (all registered):
 `vp9.lambda_per_step_squared` 0.135, `vp9.keyframe_step_permille` 240,
-`vp9.chroma_delta_q` -15 (the syntax limit), `vp9.chroma_intra_deadzone` 1,
+`vp9.chroma_delta_q` -8, `vp9.chroma_intra_deadzone` 1,
 `vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
 `vp9.intra_tx_depth` 2, `vp9.coef_updates` 1.
 
@@ -94,6 +94,7 @@ Later steps, on crowd 360p (30 frames) unless noted:
 | key-frame planning | -6% key bytes, +0.1-0.36 dB |
 | chroma_delta_q -8 (proxy-6 TRAIN screen, BETTER) | -1.7% PSNR-YUV, -1.0% VMAF BD |
 | chroma_delta_q -15 (proxy-4 TRAIN screen, BETTER vs 0) | -3.4% PSNR-YUV, -3.6% VMAF BD |
+| chroma_delta_q -15 on bodycam (3 clips, 150 f) | airport +14.8% bits at matched QP, +10.3% PSNR-YUV BD: reverted to -8 |
 
 Demo scene at 300 kb/s, VP9 vs HEVC at equal bytes: PSNR-Y 38.25 vs
 38.28 dB, U/V 46.4/45.8 vs 47.5/46.9. Spot checks at 720p (lowlight,
@@ -113,7 +114,8 @@ transform searches.
 
 1. Switch to the dispatched nc-dsp kernels when the SIMD versions land
    (`vp9_filter_edge`, `vp9_convolve`, `vp9_inverse_transform`).
-2. Confirm `vp9.chroma_delta_q` -15 on VAL (revisit the chroma deadzone);
+2. Confirm `vp9.chroma_delta_q` -8 on bodycam/VAL; a per-frame chroma
+   offset that does not blow up bodycam_airport could take the -15 gain;
    tune lambda and the filter-level scale; find the crowd VMAF gap.
 3. Cheaper transform search (model-based ranking instead of full coding).
 4. Directional intra modes (above-right edge rules), 1/8-pel vectors,
