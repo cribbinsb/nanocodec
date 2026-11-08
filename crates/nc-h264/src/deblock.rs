@@ -36,7 +36,13 @@ enum Direction {
 
 /// Deblock `recon` (coded size, `mb_cols` x `mb_rows` macroblocks) using
 /// the per-macroblock state `mbs`, including each macroblock's `QP_Y`.
-pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usize) {
+/// `chroma_offset` is the PPS `chroma_qp_index_offset` (§8.7.2.2: `QPc` of each side).
+pub fn deblock_picture(
+    recon: &mut Picture,
+    mbs: &[Option<MbInfo>],
+    mb_cols: usize,
+    chroma_offset: i8,
+) {
     let dsp = Dsp::new();
     // Boundary strengths of every macroblock first (`None`: all zero), then
     // each plane filtered in one pass with one view. Planes do not interact,
@@ -85,7 +91,10 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
                     let edge_bs = bs[d][2 * chroma_edge];
                     // Each side's QPc, then averaged (§8.7.2.2, chromaEdgeFlag 1).
                     let (p, q) = edge_qps(mbs, mb_cols, index, dir, 2 * chroma_edge);
-                    let chroma = Thresholds::at(average_qp((chroma_qp(p), chroma_qp(q))));
+                    let chroma = Thresholds::at(average_qp((
+                        chroma_qp(p, chroma_offset),
+                        chroma_qp(q, chroma_offset),
+                    )));
                     filter_chroma_edge(
                         &dsp,
                         &mut view,

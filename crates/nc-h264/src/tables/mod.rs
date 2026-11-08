@@ -47,10 +47,11 @@ const CHROMA_QP_FROM_30: [u8; 22] = [
     29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39,
 ];
 
-/// Chroma QP for luma `qp` with `chroma_qp_index_offset = 0` (8-bit video,
-/// so `QpBdOffsetC = 0` and `qPI = Clip3(0, 51, QPY)`).
-pub fn chroma_qp(qp: u8) -> u8 {
-    let qpi = qp.min(51);
+/// Chroma QP for luma `qp` and the PPS `chroma_qp_index_offset` (8-bit
+/// video, so `QpBdOffsetC = 0` and `qPI = Clip3(0, 51, QPY + offset)`,
+/// H.264 §8.5.8).
+pub fn chroma_qp(qp: u8, offset: i8) -> u8 {
+    let qpi = (i32::from(qp) + i32::from(offset)).clamp(0, 51) as u8;
     if qpi < 30 {
         qpi
     } else {
@@ -163,8 +164,11 @@ mod tests {
 
     #[test]
     fn chroma_qp_table_endpoints() {
-        assert_eq!(chroma_qp(29), 29);
-        assert_eq!(chroma_qp(30), 29);
-        assert_eq!(chroma_qp(51), 39);
+        assert_eq!(chroma_qp(29, 0), 29);
+        assert_eq!(chroma_qp(30, 0), 29);
+        assert_eq!(chroma_qp(51, 0), 39);
+        assert_eq!(chroma_qp(33, -3), 29);
+        assert_eq!(chroma_qp(2, -3), 0);
+        assert_eq!(chroma_qp(50, 3), 39);
     }
 }

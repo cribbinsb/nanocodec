@@ -403,8 +403,9 @@ impl MbQuantizers {
         inter_rounding_divisor: u8,
         luma_zero_scale: f32,
         chroma_zero_scale: f32,
+        chroma_offset: i8,
     ) -> Self {
-        let qpc = chroma_qp(qp);
+        let qpc = chroma_qp(qp, chroma_offset);
         let luma_inter = H264Quantizer::with_rounding_divisor(qp, inter_rounding_divisor);
         let chroma_inter = H264Quantizer::with_rounding_divisor(qpc, inter_rounding_divisor);
         let inter_zero_limits = [
@@ -1034,7 +1035,7 @@ mod tests {
         };
         for qp in 0..=51 {
             for divisor in 2..=16 {
-                let cached = MbQuantizers::new(qp, elimination, divisor, 1.0, 1.0);
+                let cached = MbQuantizers::new(qp, elimination, divisor, 1.0, 1.0, 0);
                 let (luma, chroma) = cached.for_kind(ResidualKind::Inter);
                 let legacy = [
                     luma.zero_sad_threshold_4x4(),

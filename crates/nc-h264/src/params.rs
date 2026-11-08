@@ -218,8 +218,9 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
 }
 
 /// `pic_parameter_set_rbsp()` (§7.3.2.2): CABAC, no 8x8 transform yet, no
-/// scaling matrices, deblocking control in the slice header.
-pub fn picture_parameter_set() -> Vec<u8> {
+/// scaling matrices, deblocking control in the slice header. Both chroma
+/// components use `chroma_qp_offset` (§7.4.2.2).
+pub fn picture_parameter_set(chroma_qp_offset: i8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_ue(0); // pic_parameter_set_id
     w.put_ue(0); // seq_parameter_set_id
@@ -232,13 +233,13 @@ pub fn picture_parameter_set() -> Vec<u8> {
     w.put_bits(0, 2); // weighted_bipred_idc
     w.put_se(PIC_INIT_QP - 26); // pic_init_qp_minus26
     w.put_se(0); // pic_init_qs_minus26
-    w.put_se(0); // chroma_qp_index_offset
+    w.put_se(i32::from(chroma_qp_offset)); // chroma_qp_index_offset
     w.put_bit(true); // deblocking_filter_control_present_flag
     w.put_bit(false); // constrained_intra_pred_flag
     w.put_bit(false); // redundant_pic_cnt_present_flag
     w.put_bit(true); // transform_8x8_mode_flag: inter macroblocks may use 8x8
     w.put_bit(false); // pic_scaling_matrix_present_flag
-    w.put_se(0); // second_chroma_qp_index_offset
+    w.put_se(i32::from(chroma_qp_offset)); // second_chroma_qp_index_offset
     w.trailing_bits();
     w.into_bytes()
 }

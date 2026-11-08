@@ -104,6 +104,8 @@ nc_encoder::param_group! {
             "1 ranks inter candidates on exact 6-tap predictions (engine light-PD1 flow): slower, decides on the coded prediction",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
             "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
+        chroma_qp_offset: 0.0, [-12.0, 12.0],
+            "PPS chroma_qp_index_offset (both components): negative spends more bits on chroma",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
         inter_rounding_divisor: 5.602_792_3, [2.0, 16.0],
@@ -556,6 +558,7 @@ impl H264Backend {
                 tuning.inter_rounding_divisor.round() as u8,
                 tuning.inter_zero_luma_scale,
                 tuning.inter_zero_chroma_scale,
+                tuning.chroma_qp_offset(),
             )
         })
     }
@@ -645,6 +648,13 @@ impl H264Backend {
     }
 }
 
+impl H264Params {
+    /// The PPS `chroma_qp_index_offset`, rounded to a whole QP step.
+    fn chroma_qp_offset(&self) -> i8 {
+        self.chroma_qp_offset.round() as i8
+    }
+}
+
 impl CodecBackend for H264Backend {
     // mb_qp_delta (§7.3.5) carries `BlockDecision::qp_offset`.
     const SUPPORTS_BLOCK_QP: bool = true;
@@ -720,6 +730,7 @@ impl CodecBackend for H264Backend {
                 tuning.inter_rounding_divisor.round() as u8,
                 tuning.inter_zero_luma_scale,
                 tuning.inter_zero_chroma_scale,
+                tuning.chroma_qp_offset(),
             ),
             slice: SliceKind::I,
             references: ReferenceTracker::new(long_term),
@@ -916,7 +927,11 @@ impl CodecBackend for H264Backend {
                     &sequence_parameter_set(&self.params),
                     &mut self.access_unit,
                 );
-                write_nal_unit(&[NAL_PPS], &picture_parameter_set(), &mut self.access_unit);
+                write_nal_unit(
+                    &[NAL_PPS],
+                    &picture_parameter_set(self.tuning.chroma_qp_offset()),
+                    &mut self.access_unit,
+                );
                 let header = idr_slice_header(self.idr_pic_id, refs.marking, self.qp);
                 self.idr_pic_id ^= 1;
                 self.slice = SliceKind::I;
@@ -955,7 +970,12 @@ impl CodecBackend for H264Backend {
     }
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        deblock_picture(recon, &self.mbs, self.params.mb_cols);
+        deblock_picture(
+            recon,
+            &self.mbs,
+            self.params.mb_cols,
+            self.tuning.chroma_qp_offset(),
+        );
     }
 
     fn end_frame(&mut self) -> Vec<u8> {

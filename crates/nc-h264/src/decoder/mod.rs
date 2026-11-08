@@ -37,7 +37,8 @@ const NAL_TYPE_IDR_SLICE: u8 = 5;
 #[derive(Debug)]
 pub struct Decoder {
     sps: Option<Sps>,
-    pps: bool,
+    /// The active PPS `chroma_qp_index_offset`, once a PPS is seen.
+    pps: Option<i8>,
     dpb: Dpb,
     dsp: Dsp,
     mc: McKernels,
@@ -61,7 +62,7 @@ impl Decoder {
         let mc = McKernels::new(&dsp);
         Self {
             sps: None,
-            pps: false,
+            pps: None,
             dpb: Dpb::default(),
             dsp,
             mc,
@@ -102,15 +103,14 @@ impl Decoder {
                     self.sps = Some(headers::sps(&data)?);
                 }
                 8 => {
-                    headers::pps(&data)?;
-                    self.pps = true;
+                    self.pps = Some(headers::pps(&data)?);
                 }
                 1 | 5 => {
                     if frame.is_some() {
                         return Err(DecodeError::Unsupported("multiple slices per packet"));
                     }
                     let sps = self.sps.ok_or(DecodeError::Malformed("missing SPS"))?;
-                    if !self.pps {
+                    if self.pps.is_none() {
                         return Err(DecodeError::Malformed("missing PPS"));
                     }
                     let idr = nal_type == NAL_TYPE_IDR_SLICE;
@@ -146,6 +146,7 @@ impl Decoder {
     }
     fn picture(&self, slice: &SliceHeader, payload: &[u8], sps: Sps) -> Result<Picture> {
         let (kind, qp) = (slice.kind, slice.qp);
+        let chroma_offset = self.pps.ok_or(DecodeError::Malformed("slice before PPS"))?;
         let reference = match kind {
             SliceKind::P => Some(self.dpb.reference(slice.frame_num, &slice.modifications)?),
             SliceKind::I => None,
@@ -166,7 +167,14 @@ impl Decoder {
             let (x, y) = (col * 16, row * 16);
             let mb_qp = mb.info.qp;
             let quant = quantizers[usize::from(mb_qp)].get_or_insert_with(|| {
-                MbQuantizers::new(mb_qp, Elimination::NONE, DEQUANT_ROUNDING_DIVISOR, 1.0, 1.0)
+                MbQuantizers::new(
+                    mb_qp,
+                    Elimination::NONE,
+                    DEQUANT_ROUNDING_DIVISOR,
+                    1.0,
+                    1.0,
+                    chroma_offset,
+                )
             });
             self.reconstruct(&mut recon, reference, &mb, x, y, mb_qp, quant)?;
             mbs[index] = Some(mb.info);
@@ -175,7 +183,7 @@ impl Decoder {
                 return Err(DecodeError::Malformed("slice macroblock count"));
             }
         }
-        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols);
+        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols, chroma_offset);
         Ok(recon)
     }
     #[allow(clippy::too_many_arguments)]

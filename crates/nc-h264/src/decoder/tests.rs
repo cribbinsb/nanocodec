@@ -57,6 +57,22 @@ fn roundtrip_default_flat_and_textured_frames() {
     }
 }
 #[test]
+fn roundtrip_chroma_qp_offsets() {
+    for offset in [-12.0, -3.0, 5.0] {
+        let mut params = ParamOverrides::default();
+        params.set("h264.chroma_qp_offset", offset);
+        let mut enc = Encoder::<crate::H264Backend>::new(config(48, 32, 34, params)).unwrap();
+        let mut dec = Decoder::new();
+        for index in 0..6 {
+            let frame = enc.encode(&source(48, 32, index));
+            let pic = dec
+                .decode(&frame.data)
+                .unwrap_or_else(|e| panic!("offset{offset} frame{index}: {e}"));
+            equal(&pic, enc.reconstruction());
+        }
+    }
+}
+#[test]
 fn roundtrip_cropped_intra4_and_partition_options() {
     let mut params = ParamOverrides::default();
     params.set("h264.intra4x4_gate_satd", 0.0);

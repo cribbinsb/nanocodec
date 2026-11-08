@@ -121,7 +121,9 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
         colour,
     })
 }
-pub(super) fn pps(data: &[u8]) -> Result<()> {
+/// Parse a picture parameter set; returns its `chroma_qp_index_offset`
+/// (§7.4.2.2). Both chroma components must share it.
+pub(super) fn pps(data: &[u8]) -> Result<i8> {
     let mut b = Bits::new(data);
     b.expect(0)?;
     b.expect(0)?;
@@ -134,16 +136,23 @@ pub(super) fn pps(data: &[u8]) -> Result<()> {
     if b.bit()? || b.bits(2)? != 0 {
         return Err(DecodeError::Unsupported("weighted prediction"));
     }
-    for _ in 0..3 {
+    for _ in 0..2 {
         if b.se()? != 0 {
             return Err(DecodeError::Unsupported("H264 PPS quantizer offset"));
         }
     }
-    if !b.bit()? || b.bit()? || b.bit()? || !b.bit()? || b.bit()? || b.se()? != 0 {
+    let chroma_offset = b.se()?;
+    if !(-12..=12).contains(&chroma_offset) {
+        return Err(DecodeError::Malformed("chroma_qp_index_offset"));
+    }
+    if !b.bit()? || b.bit()? || b.bit()? || !b.bit()? || b.bit()? {
         return Err(DecodeError::Unsupported("H264 PPS tools"));
     }
+    if b.se()? != chroma_offset {
+        return Err(DecodeError::Unsupported("separate Cr chroma QP offset"));
+    }
     b.trailing()?;
-    Ok(())
+    Ok(chroma_offset as i8)
 }
 /// Parse a slice header; `reference` is whether `nal_ref_idc` is non-zero
 /// (§7.3.3: `dec_ref_pic_marking()` is present only then).
