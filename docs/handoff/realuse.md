@@ -181,8 +181,37 @@ reconstruction).
   intra column's quality: inter-frame intra is DC-only in AV1 (and the
   column is coded at the P-frame quantizer, without the key's QP boost or
   mode search), so static content re-codes its background poorly every
-  sweep. Next steps: key-frame mode search and a QP boost for the column,
-  and static/skip-friendly columns; measure each with the same screen.
+  sweep (numbers above are before the geometry fix below).
+- Cost split (2026-11-08, crowd_mot20_02 H.264, 150 frames, 4-point BD
+  PSNR-YUV vs a single-IDR stream; diagnostic builds without the column or
+  without the vector restriction; script and rate logs in
+  `~/nanocodec-data/work/realuse2/ratelogs/`): IDR30 +8.9% fixed QP / +4.7%
+  CBR, refresh30 +17.8% / +21.4%; the vector restriction costs +0.1% /
+  +0.4%, the column everything else. Intra MBs in P slices are not
+  inefficient (≈10 bytes/MB vs 12 for an IDR MB at QP 30): the old geometry
+  coded 1.5× an IDR's intra area per period (fixed below). Rate control
+  makes it worse (refresh P frames +2.1 QP vs single IDR at 600k, same
+  bytes per frame: the column takes ≈17% of them) — handed to the
+  ratecontrol agent (block-QP accounting hook 625c2b1/8c641f5).
+- Geometry fix (landed 75f398c, d2e8629): exact-period sweeps, overlap of
+  the filter reach only, smallest-block columns. Fixed QP vs IDR30:
+  H.264 +7.1% → +6.0%, HEVC +18.2% → +12.4%, AV1 +23.9% → +20.5%.
+  Confirmation CBR screens (refresh30 vs old refresh30, targets
+  350–1500, `work/realuse2/geom3-*.log`): HEVC −9.3%/−11.9% and AV1
+  −10.7%/−10.6% PSNR-YUV/VMAF ('better'), H.264 −1.1%/−2.0% (ambiguous;
+  the low targets are unreachable for refresh streams, so use
+  `--targets 350,600,1000,1500` for refresh-vs-refresh screens).
+- Rejected: longer periods do not cut the relative cost (refresh 60 vs IDR
+  every 60: +29.8%, like period 30); a column QP offset of −4 under the old
+  rate control (H.264 worse by 4–5 points on crowds). A frame-level
+  offset for HEVC/AV1 is pointless (every refresh frame has a column; CBR
+  cancels a uniform shift). Column offset on the block-QP accounting hook
+  (`refresh.intra_qp_offset`, expected-bits weights; branch
+  `realuse2-colqp`, not landed): H.264 refresh30 vs offset 0, targets
+  350–1500, proxy-6: −3 → +1.9%/+2.0% (150 frames, IDR30) and
+  +2.2%/+2.7% ('worse', 240 frames, single key); −6 → +6.5%/+7.5%
+  (proxy-4 'worse'). A finer column does not pay even when rate control
+  stops penalising the frame for it.
 
 ## C API (landed)
 
@@ -255,21 +284,12 @@ reconstruction).
 
 ## Next (priority order) — for the next agent
 
-1. **Intra refresh cost** (coordinator, 2026-11-08; screen each like the
-   refresh30 screen: `python3 -m nceval.cbr run --binary B --baseline-binary B
-   --codecs h264,hevc,av1 --frames 150 --intra-period 30 --param
-   refresh.period=30 --label NAME --staged --no-anchors --gate sample
-   --workers 4`, frozen binary, from `eval/`; ~35 min on a loaded machine):
-   - a QP boost for the intra column: H.264 has block QP (`mb_qp_delta`,
-     `SUPPORTS_BLOCK_QP`; pass a negative `BlockDecision::qp_offset` for
-     `RefreshRegion::Intra` blocks, a registered `refresh.*` param);
-     HEVC/AV1 have no block QP yet, so frame-level only (a small frame QP
-     offset on refresh frames) until block QP is ported;
-   - longer period / wider columns (`refresh.period` 60, 90; columns per
-     frame is `ceil(sb_cols / period)`);
-   - the AV1 P-frame intra mode search (with CfL) comes from the AV1
-     partitions agent and applies to the column automatically — re-screen
-     after it lands.
+1. **Intra refresh cost**, still ≈+6–20% vs IDR30 at fixed QP and more
+   under CBR (column QP offsets rejected, above); the AV1 P-frame
+   intra mode search (AV1 partitions agent) applies to the column
+   automatically — re-screen when it lands; H.264's remaining overlap is a
+   whole MB per frame (any overlap is), sparse wider columns do not help
+   (the deblocked clean edge erodes on frames without a column).
 2. Later: LTR with temporal layers and with intra refresh (both rejected
    now with a ConfigError); a second LTR candidate slot (needs
    `MAX_REFERENCE_SLOTS` 3) so marking never waits for an acknowledgement.
