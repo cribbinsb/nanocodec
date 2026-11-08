@@ -58,14 +58,33 @@ match own/libvpx/FFmpeg reconstruction. The three real-clip production streams
 exactly match the independently forced-skip hashes above, allowing verified
 gate-cache reuse.
 
-## Next identified syntax cost
+## Nearest-vector signaling removes the next syntax cost
 
 Pinned libvpx v1.16.0 `vp9_entropymode.c` gives ZEROMV the first false branch;
 its default probability is 2/256 for the both-zero-neighbor context. Repeated
 ZEROMV therefore costs roughly seven bits per 8×8 block, explaining much of the
 remaining static floor. NEARESTMV uses the next branch and can represent the
-same zero vector much more cheaply. Adding normative nearest-mode signaling and
-neighbor context tracking is the next separately validated change.
+same zero vector much more cheaply. The encoder now uses NEARESTMV whenever the selected vector equals the
+existing nearest predictor, including zero. Neighbor mode counters distinguish
+nearest (0), new (1), and zero (3), matching libvpx. Uniform8 single-LAST-reference
+blocks use above then left, so the existing predictor already is the normative
+nearest candidate; motion search and its costs are unchanged. Decoder support
+accepts nearest plus the previously emitted zero/new modes.
+
+| Static qindex | Baseline bytes | Skip-only bytes | Skip + nearest bytes | Total reduction | Final kb/s | In domain? |
+|---|---:|---:|---:|---:|---:|---|
+| 96 | 165346 | 156169 | 118417 | 28.38% | 1776.255 | No |
+| 160 | 93844 | 77586 | 40368 | 56.98% | 605.520 | No |
+| 240 | 76175 | 57823 | 20963 | 72.48% | 314.445 | Yes |
+
+All three final streams passed full own/libvpx/FFmpeg gates. Cached independent
+per-frame hashes establish exact filtered reconstruction equality with the
+skip-only streams (and therefore the original baseline). The full 640-frame
+matrix passes, 32 unit tests plus four integration tests pass, and strict VP9
+Clippy passes. A new original-C oracle checks mode-tree output across all seven
+probability contexts; native tests cover nearest/new/zero vector and counter
+roundtrips. This fixes demonstrable overhead but does not establish reference
+quality parity: only the final q240 point is in domain, and its quality is low.
 
 No speed claim is made under concurrent machine load. Artifacts are compressed
 IVF/JSON/text under `nanocodec-data/work/vp9-initial-efficiency-e561e10`;

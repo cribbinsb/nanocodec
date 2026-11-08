@@ -8,7 +8,7 @@ use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
-use crate::header::{parse_keyframe, write_keyframe, KeyframeHeader};
+use crate::header::{KeyframeHeader, parse_keyframe, write_keyframe};
 use crate::{coeff, dct, hybrid, lossless, motion, prediction, search, tables};
 
 /// A native coded frame and the exact encoder reconstruction.
@@ -210,7 +210,7 @@ pub(crate) struct Tile<'a> {
     pub(crate) reconstruction: Picture,
     qindex: u8,
     vectors: Vec<(i32, i32)>,
-    new_motion: Vec<bool>,
+    motion_counters: Vec<usize>,
     intra_modes: Vec<usize>,
     current_modes: [usize; 2],
     pub(crate) skipped: Vec<bool>,
@@ -244,7 +244,7 @@ impl<'a> Tile<'a> {
             inter_coefficients4: [[0; 16]; 6],
             qindex,
             vectors: vec![(0, 0); width / 8 * (height / 8)],
-            new_motion: vec![false; width / 8 * (height / 8)],
+            motion_counters: vec![0; width / 8 * (height / 8)],
             intra_modes: vec![0; width / 8 * (height / 8)],
             current_modes: [0; 2],
             skipped: vec![false; width / 8 * (height / 8)],
@@ -367,7 +367,7 @@ impl<'a> Tile<'a> {
             let counter: usize = [above, left]
                 .into_iter()
                 .flatten()
-                .map(|i| if self.new_motion[i] { 1 } else { 3 })
+                .map(|i| self.motion_counters[i])
                 .sum();
             let context = [2, 3, 4, 1, 3, 0, 0][counter];
             self.inter_motion(index, predictor, selected, context)?;
@@ -434,11 +434,17 @@ impl<'a> Tile<'a> {
         selected: (i32, i32),
         context: usize,
     ) -> Result<()> {
-        let new = self
-            .syntax
-            .bit(selected != (0, 0), tables::INTER_MODES[context][0])?;
+        // libvpx vp9_inter_mode_tree: ZERO=0, NEAREST=10, NEW=111.
+        // Prefer nearest even for zero vectors; default ZERO probability is tiny.
+        let nonzero_mode = self.syntax.bit(
+            selected == predictor || selected != (0, 0),
+            tables::INTER_MODES[context][0],
+        )?;
+        let new = nonzero_mode
+            && self
+                .syntax
+                .bit(selected != predictor, tables::INTER_MODES[context][1])?;
         self.current_motion = if new {
-            self.syntax.fixed(true, tables::INTER_MODES[context][1])?;
             self.syntax.fixed(true, tables::INTER_MODES[context][2])?;
             match &mut self.syntax {
                 Syntax::Write(writer) => {
@@ -450,6 +456,8 @@ impl<'a> Tile<'a> {
                     (predictor.0 + difference.0, predictor.1 + difference.1)
                 }
             }
+        } else if nonzero_mode {
+            predictor
         } else {
             (0, 0)
         };
@@ -457,7 +465,13 @@ impl<'a> Tile<'a> {
             return Err(DecodeError::Unsupported("VP9 motion outside emitted range"));
         }
         self.vectors[index] = self.current_motion;
-        self.new_motion[index] = new;
+        self.motion_counters[index] = if new {
+            1
+        } else if nonzero_mode {
+            0
+        } else {
+            3
+        };
         Ok(())
     }
 

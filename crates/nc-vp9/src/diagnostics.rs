@@ -112,11 +112,12 @@ fn block_counts(tile: &Tile<'_>, source: &Picture, unfiltered_ref: &Picture) -> 
 
 fn equal(a: &Picture, b: &Picture) {
     for plane in PlaneIndex::ALL {
-        assert!(a
-            .plane(plane)
-            .view()
-            .rows()
-            .eq(b.plane(plane).view().rows()));
+        assert!(
+            a.plane(plane)
+                .view()
+                .rows()
+                .eq(b.plane(plane).view().rows())
+        );
     }
 }
 
@@ -292,5 +293,55 @@ fn quantized_zero_skips_without_changing_reconstruction() {
             &tile.reconstruction,
             if qindex == 0 { &source } else { &reference },
         );
+    }
+}
+
+#[test]
+fn inter_mode_tree_matches_original_libvpx() {
+    const MODE_BYTES: [u8; 8] = [1, 186, 234, 210, 52, 144, 221, 168];
+    let mut writer = BoolWriter::new();
+    for probabilities in tables::INTER_MODES {
+        for mode in 0..3 {
+            writer.write(mode != 1, probabilities[0]);
+            if mode != 1 {
+                writer.write(mode == 2, probabilities[1]);
+                if mode == 2 {
+                    writer.write(true, probabilities[2]);
+                }
+            }
+        }
+    }
+    assert_eq!(writer.finish(), MODE_BYTES);
+}
+
+#[test]
+fn nearest_new_and_zero_modes_recover_vectors_and_context_counters() {
+    for context in 0..7 {
+        for predictor in [(0, 0), (16, -24)] {
+            for (selected, counter) in [
+                (predictor, 0),
+                ((32, 16), 1),
+                ((0, 0), if predictor == (0, 0) { 0 } else { 3 }),
+            ] {
+                let mut tile = Tile::new(8, 8, Syntax::Write(BoolWriter::new()), None, 96).unwrap();
+                tile.inter_motion(0, predictor, selected, context).unwrap();
+                assert_eq!(tile.motion_counters[0], counter);
+                let Syntax::Write(writer) = tile.syntax else {
+                    unreachable!()
+                };
+                let bytes = writer.finish();
+                let mut decoded = Tile::new(
+                    8,
+                    8,
+                    Syntax::Read(BoolReader::new(&bytes).unwrap()),
+                    None,
+                    96,
+                )
+                .unwrap();
+                decoded.inter_motion(0, predictor, (0, 0), context).unwrap();
+                assert_eq!(decoded.current_motion, selected);
+                assert_eq!(decoded.motion_counters[0], counter);
+            }
+        }
     }
 }

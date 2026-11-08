@@ -285,6 +285,30 @@ def motion_source(ref: Reference) -> str:
     return code + MOTION_CASES
 
 
+def inter_mode_source(ref: Reference) -> str:
+    code = motion_source(ref).removesuffix(MOTION_CASES)
+    code += "\n#define INTER_MODES 4\n#define INTER_MODE_CONTEXTS 7\n"
+    code += "enum { NEARESTMV=10, NEARMV, ZEROMV, NEWMV };\n#define INTER_OFFSET(x) ((x)-NEARESTMV)\n"
+    source = ref.read('vp9/common/vp9_entropymode.c')
+    code += declaration(source, r'static const vpx_prob\s+default_inter_mode_probs.*?\};')
+    code += declaration(source, r'const vpx_tree_index vp9_inter_mode_tree.*?\};')
+    return code + r"""
+int main(void) {
+  uint8_t output[10000]; vpx_writer w;
+  struct vp9_token tokens[4]; vp9_tokens_from_tree(tokens, vp9_inter_mode_tree);
+  vpx_start_encode(&w, output, sizeof(output));
+  for(int context=0;context<7;++context) {
+    const int modes[]={NEARESTMV,ZEROMV,NEWMV};
+    for(int i=0;i<3;++i) {
+      vp9_write_token(&w,vp9_inter_mode_tree,default_inter_mode_probs[context],
+                      &tokens[INTER_OFFSET(modes[i])]);
+    }
+  }
+  vpx_stop_encode(&w); fwrite(output,1,w.pos,stdout);
+}
+"""
+
+
 def hybrid_source(ref: Reference) -> str:
     forward = ref.read('vp9/encoder/vp9_dct.c')
     inverse = ref.read('vpx_dsp/inv_txfm.c')
@@ -341,6 +365,9 @@ def main() -> None:
         directory = Path(temporary)
         actual = run(motion_source(ref), args.cc, directory, 'motion')
         require_equal('motion', list(actual), rust_array('motion.rs', 'expected'))
+
+        actual = run(inter_mode_source(ref), args.cc, directory, 'inter-mode')
+        require_equal('inter modes', list(actual), rust_array('diagnostics.rs', 'MODE_BYTES'))
 
         rows = run(hybrid_source(ref), args.cc, directory, 'hybrid').decode().splitlines()
         require_equal('hybrid forward', numbers('\n'.join(rows[::2])),
