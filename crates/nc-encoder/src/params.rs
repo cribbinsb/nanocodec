@@ -227,6 +227,10 @@ param_group! {
             "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
         depth_removal_qp_scale: 2.0, [0.0, 8.0],
             "depth removal threshold multiplier: higher removes small blocks more",
+        /// 4 (16x16) is SVT M10+ (`partition_plan.rs`); 3 re-allows 8x8
+        /// inter blocks, 5 stops at 32x32.
+        inter_min_log2: 4.0, [3.0, 5.0],
+            "smallest planned inter block inside the frame (log2, rounded): lower splits finer at extra planning and mode-decision work",
         /// 2 vs fixed 16x16 (with `av1.keyframe_chroma_scaled`), AV1 TRAIN6
         /// 150f: PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better on both;
         /// about +110–215M instructions per 720p key frame.

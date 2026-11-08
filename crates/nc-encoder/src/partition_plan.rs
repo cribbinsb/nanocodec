@@ -20,7 +20,8 @@
 //!    900..1200 (`test_split_partition_pd0`, `svt_aom_sig_deriv_enc_dec_pd0`).
 //!
 //! Inter blocks are 64, 32 or 16 square; 8x8 only where the frame edge
-//! forces it (SVT disallows 8x8 from M10 up).
+//! forces it (SVT disallows 8x8 from M10 up). `planner.inter_min_log2`
+//! moves that floor: 8x8 for a quality-first preset, 32x32 for a fast one.
 //!
 //! SVT's units: its `RDCOST(λ, R, D)` weighs a bit at λ/128 squared-error
 //! units, so its per-sample distortion cap `λ >> 10` is our λ/8.
@@ -37,8 +38,6 @@ use crate::mv::Mv;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 
-/// Smallest inter block that may be chosen inside the frame (16x16).
-const MIN_INTER_LOG2: u8 = 4;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
 // The planner's tunable thresholds and multipliers are `PlannerParams`
@@ -102,7 +101,8 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     max_log2: u8,
-    /// Smallest block allowed inside the frame (16, or 32 after depth removal).
+    /// Smallest block allowed inside the frame (`inter_min_log2`, or 32 after
+    /// depth removal).
     min_log2: u8,
     bias: f32,
 }
@@ -209,9 +209,12 @@ impl<B: CodecBackend> Planner<'_, B> {
             sb.log2_size
         };
 
+        let floor = self.params.inter_min_log2.round() as u8;
         let min_log2 = match stats {
-            Some(s) if remove_below_32(s.me_dist, spread, qp, self.params) => CAPPED_MAX_LOG2,
-            _ => MIN_INTER_LOG2,
+            Some(s) if remove_below_32(s.me_dist, spread, qp, self.params) => {
+                CAPPED_MAX_LOG2.max(floor)
+            }
+            _ => floor,
         };
 
         let mut bias = self.params.bias_base - self.params.bias_q_slope * q;
