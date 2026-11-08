@@ -226,21 +226,30 @@ impl Av2IntraEdges {
         let right = self.above_at(n);
         // The weight halves every `2^scale / 2` samples: slower for larger blocks.
         let scale = (2 * (log2 - 2) + 2) >> 2;
-        let weight =
-            |distance: i32| BLEND_WEIGHT_MAX >> ((distance << 1) >> scale).min(BLEND_SHIFT as i32);
+        let mut weights = [0; AV2_INTRA_MAX_SIDE];
+        let mut tops = [0; AV2_INTRA_MAX_SIDE];
+        for (i, (weight, top)) in weights[..side]
+            .iter_mut()
+            .zip(&mut tops[..side])
+            .enumerate()
+        {
+            *weight = BLEND_WEIGHT_MAX >> (((i as i32) << 1) >> scale).min(BLEND_SHIFT as i32);
+            *top = i32::from(self.above[ORIGIN + i]);
+        }
+        let (weights, tops) = (&weights[..side], &tops[..side]);
         for (r, row) in dst.chunks_exact_mut(side).enumerate() {
-            let r = r as i32;
-            let left = self.left_at(r);
-            for (c, pixel) in row.iter_mut().enumerate() {
-                let c = c as i32;
-                let top = self.above_at(c);
+            let left = i32::from(self.left[ORIGIN + r]);
+            let (row_weight, row_distance) = (weights[r], n - 1 - r as i32);
+            for (c, ((pixel, &top), &column_weight)) in
+                row.iter_mut().zip(tops).zip(weights).enumerate()
+            {
                 let column = || {
-                    let ramp = below + round_shift((top - below) * (n - 1 - r), log2);
-                    ramp + round_shift((top - ramp) * weight(r), BLEND_SHIFT)
+                    let ramp = below + round_shift((top - below) * row_distance, log2);
+                    ramp + round_shift((top - ramp) * row_weight, BLEND_SHIFT)
                 };
                 let line = || {
-                    let ramp = right + round_shift((left - right) * (n - 1 - c), log2);
-                    ramp + round_shift((left - ramp) * weight(c), BLEND_SHIFT)
+                    let ramp = right + round_shift((left - right) * (n - 1 - c as i32), log2);
+                    ramp + round_shift((left - ramp) * column_weight, BLEND_SHIFT)
                 };
                 *pixel = match (vertical, horizontal) {
                     (true, true) => round_shift(column() + line(), 1),
@@ -299,88 +308,101 @@ impl Av2IntraEdges {
     /// Zone 1 (0 < angle < 90): from the above row only.
     fn zone1(&self, dx: i32, luma: bool, side: usize, dst: &mut [u8]) {
         let max_base = 2 * side as i32 - 1;
-        let last = self.above_at(max_base) as u8;
+        let last = self.above[ORIGIN + max_base as usize];
         let mut x = dx;
-        for (r, row) in dst.chunks_exact_mut(side).enumerate() {
+        for row in dst.chunks_exact_mut(side) {
             let base = x >> POSITION_BITS;
             let shift = (x & POSITION_FRACTION) >> 1;
-            // The 4-tap filter may read one position further than the 2-tap.
-            let beyond = if luma {
-                base > max_base
-            } else {
-                base >= max_base
-            };
-            if beyond {
-                dst[r * side..].fill(last);
-                return;
-            }
-            for (c, pixel) in row.iter_mut().enumerate() {
-                let position = base + c as i32;
-                *pixel = if luma && position <= max_base {
-                    four_tap(|i| self.above_at(position + i), shift)
-                } else if !luma && position < max_base {
-                    two_tap(self.above_at(position), self.above_at(position + 1), shift)
-                } else {
-                    last
-                };
-            }
+            // The 4-tap filter reads one position further than the 2-tap.
+            let valid = (max_base - base + i32::from(luma)).clamp(0, side as i32) as usize;
+            interpolate_run(
+                &self.above,
+                ORIGIN + base as usize,
+                shift,
+                luma,
+                &mut row[..valid],
+            );
+            row[valid..].fill(last);
             x += dx;
         }
     }
 
     /// Zone 2 (90 < angle < 180): above row where the ray lands on it,
-    /// otherwise the left column.
+    /// otherwise the left column. Along a row the above positions advance
+    /// one sample per column at a fixed fraction, so they form one run.
     fn zone2(&self, dx: i32, dy: i32, luma: bool, side: usize, dst: &mut [u8]) {
         const MIN_BASE: i32 = -1;
         for (r, row) in dst.chunks_exact_mut(side).enumerate() {
             let r = r as i32;
-            for (c, pixel) in row.iter_mut().enumerate() {
-                let c = c as i32;
-                let x = (c << POSITION_BITS) - (r + 1) * dx;
-                let base_x = x >> POSITION_BITS;
-                *pixel = if base_x >= MIN_BASE {
-                    let shift = (x & POSITION_FRACTION) >> 1;
-                    interpolate(|i| self.above_at(base_x + i), shift, luma)
-                } else {
-                    let y = (r << POSITION_BITS) - (c + 1) * dy;
-                    let base_y = y >> POSITION_BITS;
-                    debug_assert!(base_y >= MIN_BASE);
-                    let shift = (y & POSITION_FRACTION) >> 1;
-                    interpolate(|i| self.left_at(base_y + i), shift, luma)
-                };
+            let x = -(r + 1) * dx;
+            let base = x >> POSITION_BITS;
+            let first_above = (MIN_BASE - base).clamp(0, side as i32) as usize;
+            for (c, pixel) in row[..first_above].iter_mut().enumerate() {
+                let y = (r << POSITION_BITS) - (c as i32 + 1) * dy;
+                let base_y = y >> POSITION_BITS;
+                debug_assert!(base_y >= MIN_BASE);
+                let shift = (y & POSITION_FRACTION) >> 1;
+                let start = (ORIGIN as i32 + base_y) as usize;
+                interpolate_run(&self.left, start, shift, luma, std::slice::from_mut(pixel));
+            }
+            if first_above < side {
+                let start = (ORIGIN as i32 + base + first_above as i32) as usize;
+                let shift = (x & POSITION_FRACTION) >> 1;
+                interpolate_run(&self.above, start, shift, luma, &mut row[first_above..]);
             }
         }
     }
 
-    /// Zone 3 (180 < angle < 270): from the left column only.
+    /// Zone 3 (180 < angle < 270): from the left column only, one column
+    /// at a time.
     fn zone3(&self, dy: i32, luma: bool, side: usize, dst: &mut [u8]) {
         let max_base = 2 * side as i32 - 1;
-        let last = self.left_at(max_base) as u8;
+        let last = self.left[ORIGIN + max_base as usize];
+        let mut column = [0; AV2_INTRA_MAX_SIDE];
         let mut y = dy;
         for c in 0..side {
             let base = y >> POSITION_BITS;
             let shift = (y & POSITION_FRACTION) >> 1;
-            for r in 0..side {
-                let position = base + r as i32;
-                dst[r * side + c] = if luma && position <= max_base {
-                    four_tap(|i| self.left_at(position + i), shift)
-                } else if !luma && position < max_base {
-                    two_tap(self.left_at(position), self.left_at(position + 1), shift)
-                } else {
-                    last
-                };
+            let valid = (max_base - base + i32::from(luma)).clamp(0, side as i32) as usize;
+            interpolate_run(
+                &self.left,
+                ORIGIN + base as usize,
+                shift,
+                luma,
+                &mut column[..valid],
+            );
+            column[valid..side].fill(last);
+            for (row, &value) in dst.chunks_exact_mut(side).zip(&column[..side]) {
+                row[c] = value;
             }
             y += dy;
         }
     }
 }
 
-/// Interpolate at `shift`/32 past sample 0 of `edge` (indices −1..=2).
-fn interpolate(edge: impl Fn(i32) -> i32, shift: i32, luma: bool) -> u8 {
+/// Interpolate `out.len()` consecutive positions of `edge` starting at
+/// index `start`, all at `shift`/32 past their sample: the 4-tap filter
+/// over indices −1..=2 (luma), or the 2-tap over 0..=1 (chroma).
+fn interpolate_run(edge: &[u8], start: usize, shift: i32, luma: bool, out: &mut [u8]) {
+    if out.is_empty() {
+        return;
+    }
     if luma {
-        four_tap(edge, shift)
+        let taps = &FOUR_TAP[shift as usize];
+        let window = &edge[start - 1..start + out.len() + 2];
+        for (pixel, samples) in out.iter_mut().zip(window.windows(4)) {
+            let value = taps[0] * i32::from(samples[0])
+                + taps[1] * i32::from(samples[1])
+                + taps[2] * i32::from(samples[2])
+                + taps[3] * i32::from(samples[3]);
+            *pixel = round_shift(value, FOUR_TAP_BITS).clamp(0, i32::from(u8::MAX)) as u8;
+        }
     } else {
-        two_tap(edge(0), edge(1), shift)
+        let window = &edge[start..=start + out.len()];
+        for (pixel, pair) in out.iter_mut().zip(window.windows(2)) {
+            let value = i32::from(pair[0]) * (32 - shift) + i32::from(pair[1]) * shift;
+            *pixel = round_shift(value, TWO_TAP_BITS) as u8;
+        }
     }
 }
 
@@ -389,20 +411,165 @@ const fn round_shift(value: i32, bits: u32) -> i32 {
     (value + (1 << (bits - 1))) >> bits
 }
 
-fn two_tap(a: i32, b: i32, shift: i32) -> u8 {
-    round_shift(a * (32 - shift) + b * shift, TWO_TAP_BITS) as u8
-}
-
-/// The 4-tap filter at `shift`/32 over `edge(-1..=2)`, clipped to 8 bits.
-fn four_tap(edge: impl Fn(i32) -> i32, shift: i32) -> u8 {
-    let taps = &FOUR_TAP[shift as usize];
-    let value: i32 = (0..4).map(|i| taps[i as usize] * edge(i - 1)).sum();
-    round_shift(value, FOUR_TAP_BITS).clamp(0, i32::from(u8::MAX)) as u8
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first, straightforward implementation, kept as the oracle the
+    /// restructured kernels must match exactly.
+    mod reference {
+        use super::super::*;
+
+        pub(super) struct Reference<'a>(pub &'a Av2IntraEdges);
+
+        impl Reference<'_> {
+            fn above_at(&self, index: i32) -> i32 {
+                self.0.above_at(index)
+            }
+
+            fn left_at(&self, index: i32) -> i32 {
+                self.0.left_at(index)
+            }
+
+            /// AV2 smooth (`vertical` and/or `horizontal` ramps; both average).
+            pub(super) fn smooth(
+                &self,
+                side: usize,
+                dst: &mut [u8],
+                vertical: bool,
+                horizontal: bool,
+            ) {
+                let n = side as i32;
+                let log2 = side.trailing_zeros();
+                let below = self.left_at(n);
+                let right = self.above_at(n);
+                // The weight halves every `2^scale / 2` samples: slower for larger blocks.
+                let scale = (2 * (log2 - 2) + 2) >> 2;
+                let weight = |distance: i32| {
+                    BLEND_WEIGHT_MAX >> ((distance << 1) >> scale).min(BLEND_SHIFT as i32)
+                };
+                for (r, row) in dst.chunks_exact_mut(side).enumerate() {
+                    let r = r as i32;
+                    let left = self.left_at(r);
+                    for (c, pixel) in row.iter_mut().enumerate() {
+                        let c = c as i32;
+                        let top = self.above_at(c);
+                        let column = || {
+                            let ramp = below + round_shift((top - below) * (n - 1 - r), log2);
+                            ramp + round_shift((top - ramp) * weight(r), BLEND_SHIFT)
+                        };
+                        let line = || {
+                            let ramp = right + round_shift((left - right) * (n - 1 - c), log2);
+                            ramp + round_shift((left - ramp) * weight(c), BLEND_SHIFT)
+                        };
+                        *pixel = match (vertical, horizontal) {
+                            (true, true) => round_shift(column() + line(), 1),
+                            (true, false) => column(),
+                            _ => line(),
+                        } as u8;
+                    }
+                }
+            }
+
+            /// Zone 1 (0 < angle < 90): from the above row only.
+            pub(super) fn zone1(&self, dx: i32, luma: bool, side: usize, dst: &mut [u8]) {
+                let max_base = 2 * side as i32 - 1;
+                let last = self.above_at(max_base) as u8;
+                let mut x = dx;
+                for (r, row) in dst.chunks_exact_mut(side).enumerate() {
+                    let base = x >> POSITION_BITS;
+                    let shift = (x & POSITION_FRACTION) >> 1;
+                    // The 4-tap filter may read one position further than the 2-tap.
+                    let beyond = if luma {
+                        base > max_base
+                    } else {
+                        base >= max_base
+                    };
+                    if beyond {
+                        dst[r * side..].fill(last);
+                        return;
+                    }
+                    for (c, pixel) in row.iter_mut().enumerate() {
+                        let position = base + c as i32;
+                        *pixel = if luma && position <= max_base {
+                            four_tap(|i| self.above_at(position + i), shift)
+                        } else if !luma && position < max_base {
+                            two_tap(self.above_at(position), self.above_at(position + 1), shift)
+                        } else {
+                            last
+                        };
+                    }
+                    x += dx;
+                }
+            }
+
+            /// Zone 2 (90 < angle < 180): above row where the ray lands on it,
+            /// otherwise the left column.
+            pub(super) fn zone2(&self, dx: i32, dy: i32, luma: bool, side: usize, dst: &mut [u8]) {
+                const MIN_BASE: i32 = -1;
+                for (r, row) in dst.chunks_exact_mut(side).enumerate() {
+                    let r = r as i32;
+                    for (c, pixel) in row.iter_mut().enumerate() {
+                        let c = c as i32;
+                        let x = (c << POSITION_BITS) - (r + 1) * dx;
+                        let base_x = x >> POSITION_BITS;
+                        *pixel = if base_x >= MIN_BASE {
+                            let shift = (x & POSITION_FRACTION) >> 1;
+                            interpolate(|i| self.above_at(base_x + i), shift, luma)
+                        } else {
+                            let y = (r << POSITION_BITS) - (c + 1) * dy;
+                            let base_y = y >> POSITION_BITS;
+                            debug_assert!(base_y >= MIN_BASE);
+                            let shift = (y & POSITION_FRACTION) >> 1;
+                            interpolate(|i| self.left_at(base_y + i), shift, luma)
+                        };
+                    }
+                }
+            }
+
+            /// Zone 3 (180 < angle < 270): from the left column only.
+            pub(super) fn zone3(&self, dy: i32, luma: bool, side: usize, dst: &mut [u8]) {
+                let max_base = 2 * side as i32 - 1;
+                let last = self.left_at(max_base) as u8;
+                let mut y = dy;
+                for c in 0..side {
+                    let base = y >> POSITION_BITS;
+                    let shift = (y & POSITION_FRACTION) >> 1;
+                    for r in 0..side {
+                        let position = base + r as i32;
+                        dst[r * side + c] = if luma && position <= max_base {
+                            four_tap(|i| self.left_at(position + i), shift)
+                        } else if !luma && position < max_base {
+                            two_tap(self.left_at(position), self.left_at(position + 1), shift)
+                        } else {
+                            last
+                        };
+                    }
+                    y += dy;
+                }
+            }
+        }
+
+        /// Interpolate at `shift`/32 past sample 0 of `edge` (indices −1..=2).
+        fn interpolate(edge: impl Fn(i32) -> i32, shift: i32, luma: bool) -> u8 {
+            if luma {
+                four_tap(edge, shift)
+            } else {
+                two_tap(edge(0), edge(1), shift)
+            }
+        }
+
+        fn two_tap(a: i32, b: i32, shift: i32) -> u8 {
+            round_shift(a * (32 - shift) + b * shift, TWO_TAP_BITS) as u8
+        }
+
+        /// The 4-tap filter at `shift`/32 over `edge(-1..=2)`, clipped to 8 bits.
+        fn four_tap(edge: impl Fn(i32) -> i32, shift: i32) -> u8 {
+            let taps = &FOUR_TAP[shift as usize];
+            let value: i32 = (0..4).map(|i| taps[i as usize] * edge(i - 1)).sum();
+            round_shift(value, FOUR_TAP_BITS).clamp(0, i32::from(u8::MAX)) as u8
+        }
+    }
 
     fn flat(value: u8) -> Av2IntraEdges {
         let mut edges = Av2IntraEdges::new();
@@ -434,6 +601,59 @@ mod tests {
                 let mut dst = vec![0; side * side];
                 flat(91).predict(predictor, side, &mut dst);
                 assert!(dst.iter().all(|&v| v == 91), "{predictor:?} {side}");
+            }
+        }
+    }
+
+    #[test]
+    fn restructured_kernels_match_the_reference() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        };
+        for _ in 0..8 {
+            let mut edges = Av2IntraEdges::new();
+            for i in 0..EDGE_LEN {
+                edges.above[i] = next();
+                edges.left[i] = next();
+            }
+            for side in [4, 8, 16, 32, 64] {
+                for (vertical, horizontal, predictor) in [
+                    (true, true, Av2Predictor::Smooth),
+                    (true, false, Av2Predictor::SmoothVertical),
+                    (false, true, Av2Predictor::SmoothHorizontal),
+                ] {
+                    let mut fast = vec![0; side * side];
+                    let mut slow = vec![0; side * side];
+                    edges.clone().predict(predictor, side, &mut fast);
+                    reference::Reference(&edges).smooth(side, &mut slow, vertical, horizontal);
+                    assert_eq!(fast, slow, "{predictor:?} {side}");
+                }
+                for angle in (36..=212).step_by(3).filter(|a| a % 90 != 0) {
+                    for luma in [false, true] {
+                        let mut fast = vec![0; side * side];
+                        let mut slow = vec![0; side * side];
+                        // `predict` pads the edges in place; the reference
+                        // reads the padded edges.
+                        let mut padded = edges.clone();
+                        padded.predict(Av2Predictor::Directional { angle, luma }, side, &mut fast);
+                        let oracle = reference::Reference(&padded);
+                        if angle < VERTICAL_ANGLE {
+                            oracle.zone1(DERIVATIVE[usize::from(angle)], luma, side, &mut slow);
+                        } else if angle < HORIZONTAL_ANGLE {
+                            let dx = DERIVATIVE[usize::from(HORIZONTAL_ANGLE - angle)];
+                            let dy = DERIVATIVE[usize::from(angle - VERTICAL_ANGLE)];
+                            oracle.zone2(dx, dy, luma, side, &mut slow);
+                        } else {
+                            let dy = DERIVATIVE[usize::from(MAX_ANGLE - angle)];
+                            oracle.zone3(dy, luma, side, &mut slow);
+                        }
+                        assert_eq!(fast, slow, "angle {angle} luma {luma} side {side}");
+                    }
+                }
             }
         }
     }

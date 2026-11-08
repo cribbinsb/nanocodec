@@ -249,6 +249,14 @@ avmdec, dav2d and our decoder.
     params, not yet tuned for AV2.
   - Gates: the I5a matrix plus intra period 2 at q40/160/230 (640×360,
     136×72).
+- **I5d (branch `av2-intra-cpu`): intra CPU.** Key frame crowd_mot17_09
+  720p q180, callgrind, CLI encode (with verify decode):
+  - exact: directional zones as contiguous interpolation runs (zone 2
+    split into its left-column and above-row parts per row, zone 3 one
+    column at a time), smooth without per-sample closures over edge
+    lookups: 1936M → 1567M instructions (−19%), streams byte-identical
+    (24 configurations + the 720p key). The first implementation stays in
+    the nc-dsp tests as the oracle.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);
