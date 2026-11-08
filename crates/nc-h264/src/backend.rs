@@ -71,7 +71,11 @@ nc_encoder::param_group! {
         /// motion-compensated SATDs per quadrant.
         split_refine_steps: 2.0, [0.0, 2.0],
             "split search refinement steps per quadrant (rounded): 2 half+quarter sample, 1 quarter only, 0 none; lower is faster",
-        split_refine_mv16: 1.0, [0.0, 1.0],
+        /// Off by default since candidate C (with `analysis.window_half_width`
+        /// 3 and `analysis.mixed_motion` 0, see `DEFAULT_PARAMS`): crowd P
+        /// frames 43.89M -> 42.71M instructions; capped TRAIN BD +0.67% PSNR /
+        /// +0.49% VMAF-NEG, VAL +0.36% / +0.28%.
+        split_refine_mv16: 0.0, [0.0, 1.0],
             "1 also refines quadrants whose best vector is the (already refined) 16x16 one; 0 skips them: faster",
         subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
@@ -320,6 +324,13 @@ impl CodecBackend for H264Backend {
         ("decision.skip_no_refine_lambdas", 0.209_950_97),
         ("decision.subpel_move_bias", 1.201_243_3),
         ("decision.subpel_move_bias_nonzero", 1.066_726),
+        // A lighter source search (candidate C, with `h264.split_refine_mv16`
+        // 0): 16x16 macroblocks gain little from SVT's full window and
+        // mixed-motion candidates. Measured together in the table at
+        // `split_refine_mv16` (instructions, TRAIN/VAL BD-rate) and natively
+        // in docs/handoff/h264.md.
+        ("analysis.window_half_width", 3.0),
+        ("analysis.mixed_motion", 0.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

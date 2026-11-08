@@ -16,6 +16,9 @@ quick=false
 
 step() { printf '\n== %s\n' "$*"; }
 
+# Agents build into their own target directories (docs/PROCEDURES.md).
+target_dir=${CARGO_TARGET_DIR:-target}
+
 step "format"
 cargo fmt --all --check
 
@@ -40,7 +43,7 @@ if ! $quick; then
     unset RUSTFLAGS
 
     step "checkasm (SIMD128 under node)"
-    node --no-warnings tools/ci/wasi-run.mjs target/wasm32-wasip1/release/nc-checkasm.wasm
+    node --no-warnings tools/ci/wasi-run.mjs "$target_dir"/wasm32-wasip1/release/nc-checkasm.wasm
 
     step "clippy (aarch64 cross-check)"
     cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
