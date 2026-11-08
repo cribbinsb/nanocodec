@@ -13,6 +13,9 @@ Herglotz et al., "The Bjøntegaard Bible" (IEEE TIP 2024):
 - For saturating metrics (VMAF, MS-SSIM) callers can transform quality first
   (e.g. -log10(1 - ssim)) so the interpolation sees a near-linear curve.
 
+- `low_half=True` restricts the integral to the lower-rate half of the
+  overlap (J_real's low-rate term, docs/PROCEDURES.md).
+
 Result: average % bitrate change of `test` vs `anchor` at equal quality.
 Negative means the test codec needs fewer bits.
 """
@@ -43,7 +46,14 @@ MIN_POINTS = 4
 
 def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
             test_kbps: Sequence[float], test_quality: Sequence[float],
-            min_points: int = MIN_POINTS) -> BdResult:
+            min_points: int = MIN_POINTS, low_half: bool = False) -> BdResult:
+    """BD-rate over the curves' overlapping quality range.
+
+    `low_half` integrates only the lower-rate half of that overlap (the
+    anchor's log-rate midpoint; see `_low_half_ceiling`): the low-bitrate
+    region the encoder is built for. It uses every point for the curve
+    shape, so it needs no extra encodes. Reliability is the full overlap's.
+    """
     a_q, a_lr = _sorted_curve(anchor_kbps, anchor_quality, min_points)
     t_q, t_lr = _sorted_curve(test_kbps, test_quality, min_points)
 
@@ -54,12 +64,33 @@ def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
         return BdResult(bd_rate_percent=None, overlap_fraction=0.0, reliable=False)
     overlap = (hi - lo) / smaller_span
 
-    a_int = PchipInterpolator(a_q, a_lr).integrate(lo, hi)
-    t_int = PchipInterpolator(t_q, t_lr).integrate(lo, hi)
-    mean_log_diff = (t_int - a_int) / (hi - lo)
+    anchor = PchipInterpolator(a_q, a_lr)
+    test = PchipInterpolator(t_q, t_lr)
+    if low_half:
+        hi = _low_half_ceiling(anchor, lo, hi)
+    mean_log_diff = (test.integrate(lo, hi) - anchor.integrate(lo, hi)) / (hi - lo)
     percent = (10.0 ** mean_log_diff - 1.0) * 100.0
     return BdResult(bd_rate_percent=float(percent), overlap_fraction=float(overlap),
                     reliable=overlap >= MIN_OVERLAP_FRACTION)
+
+
+# Samples used to invert the anchor's quality -> log-rate curve.
+_LOW_HALF_SAMPLES = 1024
+
+
+def _low_half_ceiling(anchor: PchipInterpolator, lo: float, hi: float) -> float:
+    """The quality at which the anchor's log rate is halfway across the overlap.
+
+    The low-rate half is defined in log rate on the anchor curve, so both
+    halves span the same rate ratio. Inverted by dense sampling: the anchor's
+    PCHIP curve is monotone wherever its points are.
+    """
+    q = np.linspace(lo, hi, _LOW_HALF_SAMPLES)
+    log_rate = anchor(q)
+    middle = 0.5 * (log_rate[0] + log_rate[-1])
+    above = np.nonzero(log_rate >= middle)[0]
+    ceiling = float(q[above[0]]) if len(above) else hi
+    return max(ceiling, q[1])  # never an empty interval
 
 
 def _sorted_curve(kbps: Sequence[float], quality: Sequence[float],

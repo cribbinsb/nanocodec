@@ -1,6 +1,8 @@
 """Sanity tests for BD-rate: known shifts must come back exactly."""
 
 import math
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -38,3 +40,23 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print(f"ok  {name}")
+
+
+def test_low_half_measures_only_the_low_rate_region():
+    # Test saves 20% at low rates and nothing at high rates.
+    rates = [100.0, 200.0, 400.0, 800.0, 1600.0]
+    quality = [30.0, 33.0, 36.0, 39.0, 42.0]
+    test_rates = [100.0 * 0.8, 200.0 * 0.8, 400.0 * 0.9, 800.0, 1600.0]
+    full = bd_rate(rates, quality, test_rates, quality)
+    low = bd_rate(rates, quality, test_rates, quality, low_half=True)
+    assert low.reliable and full.reliable
+    assert low.bd_rate_percent < full.bd_rate_percent < 0
+    assert low.bd_rate_percent == pytest.approx(-17.5, abs=2.5)
+
+
+def test_low_half_equals_full_for_a_uniform_gain():
+    rates = [100.0, 200.0, 400.0, 800.0]
+    quality = [30.0, 33.0, 36.0, 39.0]
+    test = [r * 0.9 for r in rates]
+    low = bd_rate(rates, quality, test, quality, low_half=True).bd_rate_percent
+    assert low == pytest.approx(-10.0, abs=0.01)

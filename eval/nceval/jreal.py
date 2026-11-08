@@ -1,0 +1,245 @@
+"""J_real: the real-use objective, its temporal terms and robust aggregation.
+
+Pure functions over rate-controlled curves (nceval.realuse measures them).
+The definitions and thresholds are the ones in docs/PROCEDURES.md
+("Adoption rule: J_real"); change both together.
+
+Per point (one CBR encode), from per-frame quality and the key-frame flags:
+
+  worst_psnr_y, worst_vmaf_neg  mean of the lowest WORST_FRACTION of frames,
+                                key frames excluded (149 P frames: the worst one)
+  flicker_psnr_y                mean |PSNR-Y(i) - PSNR-Y(i-1)| over consecutive
+                                frame pairs that contain no key frame
+  key_pulse_psnr_y              mean key-frame PSNR-Y minus the median P-frame
+                                PSNR-Y (steady state)
+
+Per clip (test curve vs anchor curve, achieved kbps on the rate axis):
+
+  bd_<m>, low_<m>      BD-rate on metric m over the full overlap and over its
+                       lower-rate half (bdrate.bd_rate low_half), for PSNR-YUV,
+                       VMAF NEG, MS-SSIM (as -10 log10(1 - x)) and VMAF v1
+  bd_worst_psnr_y, bd_worst_vmaf_neg   BD-rate on the worst-1% curves
+  d_flicker_psnr_y     test minus anchor flicker (dB), and
+  d_pulse_psnr_y       test minus anchor |key pulse| (dB), each interpolated
+                       in log rate and averaged over the rate overlap
+  quality, quality_low the mean of the HEADLINE_METRICS BD-rates (full / low)
+
+Across clips every term is reported as its class-balanced mean (each content
+class weighted equally: the headline), plain mean, median clip, per-class
+means, the count of clips worse than the anchor and the clips it is missing
+for (listed, never silently dropped).
+
+J_real = (quality + quality_low) / 2 (class-balanced) + K_CPU * dCPU.
+Guards reject a change whatever J_real says: a class worse than
+CLASS_GUARD_PCT on quality or quality_low, a worst-1% BD worse than
+WORST_GUARD_PCT, flicker up more than FLICKER_GUARD_DB, |key pulse| up more
+than PULSE_GUARD_DB (all class-balanced).
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from typing import Sequence
+
+import numpy as np
+
+from .bdrate import bd_rate
+
+#: The metrics J_real averages; plain VMAF v1 is reported beside them only
+#: (sharpening can buy it; NEG exists to stop that).
+HEADLINE_METRICS = ("psnr_yuv", "vmaf_neg", "ms_ssim")
+REPORTED_METRICS = HEADLINE_METRICS + ("vmaf_v1",)
+WORST_METRICS = ("worst_psnr_y", "worst_vmaf_neg")
+WORST_FRACTION = 0.01
+#: Quality per 1% CPU, as in the fixed-QP rule (Mark, 2026-11-08).
+K_CPU = 0.6
+CLASS_GUARD_PCT = 3.0
+WORST_GUARD_PCT = 2.0
+FLICKER_GUARD_DB = 0.05
+PULSE_GUARD_DB = 0.25
+#: Rate-controlled curves have 4 ladder points; a staged proxy keeps 3.
+BD_MIN_POINTS = 3
+#: Log-spaced rates at which flicker/pulse deltas are compared.
+MATCHED_RATE_SAMPLES = 5
+MARGIN_SIGMAS = 2.0
+
+
+def ms_ssim_db(value: float) -> float:
+    """MS-SSIM linearised for BD-rate interpolation (it saturates near 1)."""
+    return -10.0 * math.log10(max(1e-10, 1.0 - value))
+
+
+BD_TRANSFORMS = {"ms_ssim": ms_ssim_db}
+
+
+def worst_mean(values: Sequence[float], fraction: float = WORST_FRACTION) -> float:
+    """Mean of the lowest `fraction` of values (at least one)."""
+    ordered = sorted(values)
+    count = max(1, math.ceil(len(ordered) * fraction))
+    return sum(ordered[:count]) / count
+
+
+def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
+                   keys: Sequence[bool]) -> dict[str, float]:
+    """Worst-1%, flicker and key pulse of one point (see the module docstring)."""
+    if not len(psnr_y) == len(vmaf_neg) == len(keys):
+        raise ValueError("per-frame series differ in length")
+    steady = [i for i, key in enumerate(keys) if not key]
+    if not steady:
+        raise ValueError("no non-key frames")
+    key_frames = [i for i, key in enumerate(keys) if key]
+    pairs = [i for i in range(1, len(keys)) if not keys[i] and not keys[i - 1]]
+    steady_psnr = statistics.median(psnr_y[i] for i in steady)
+    return {
+        "worst_psnr_y": worst_mean([psnr_y[i] for i in steady]),
+        "worst_vmaf_neg": worst_mean([vmaf_neg[i] for i in steady]),
+        "flicker_psnr_y": (sum(abs(psnr_y[i] - psnr_y[i - 1]) for i in pairs) / len(pairs)
+                           if pairs else 0.0),
+        "key_pulse_psnr_y": (sum(psnr_y[i] for i in key_frames) / len(key_frames) - steady_psnr
+                             if key_frames else 0.0),
+    }
+
+
+def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
+             min_points: int = BD_MIN_POINTS) -> float | None:
+    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable."""
+    transform = BD_TRANSFORMS.get(metric, lambda x: x)
+
+    def axes(points: list[dict]) -> tuple[list[float], list[float]]:
+        usable = sorted((p for p in points if p.get(metric) is not None), key=lambda p: p["kbps"])
+        return [p["kbps"] for p in usable], [transform(p[metric]) for p in usable]
+    a_rate, a_q = axes(anchor)
+    t_rate, t_q = axes(test)
+    try:
+        result = bd_rate(a_rate, a_q, t_rate, t_q, min_points=min_points, low_half=low_half)
+    except ValueError:  # too few points, or quality not increasing with rate
+        return None
+    return result.bd_rate_percent if result.reliable else None
+
+
+def matched_delta(anchor: list[dict], test: list[dict], key, samples: int = MATCHED_RATE_SAMPLES
+                  ) -> float | None:
+    """Mean of test minus anchor `key(point)`, interpolated in log rate over the overlap."""
+    def series(points: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+        ordered = sorted(points, key=lambda p: p["kbps"])
+        return (np.log([p["kbps"] for p in ordered]), np.array([key(p) for p in ordered]))
+    if len(anchor) < 2 or len(test) < 2:
+        return None
+    a_rate, a_value = series(anchor)
+    t_rate, t_value = series(test)
+    lo, hi = max(a_rate[0], t_rate[0]), min(a_rate[-1], t_rate[-1])
+    if hi <= lo:
+        return None
+    rates = np.linspace(lo, hi, samples)
+    return float(np.mean(np.interp(rates, t_rate, t_value) - np.interp(rates, a_rate, a_value)))
+
+
+def compare_clip(anchor: list[dict], test: list[dict],
+                 min_points: int = BD_MIN_POINTS) -> dict[str, float | None]:
+    """Every J_real term of one clip (see the module docstring)."""
+    terms: dict[str, float | None] = {}
+    for metric in REPORTED_METRICS:
+        terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
+        terms[f"low_{metric}"] = curve_bd(anchor, test, metric, True, min_points)
+    for metric in WORST_METRICS:
+        terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
+    terms["d_flicker_psnr_y"] = matched_delta(anchor, test, lambda p: p["flicker_psnr_y"])
+    terms["d_pulse_psnr_y"] = matched_delta(anchor, test, lambda p: abs(p["key_pulse_psnr_y"]))
+    for name, prefix in (("quality", "bd_"), ("quality_low", "low_")):
+        values = [terms[f"{prefix}{m}"] for m in HEADLINE_METRICS]
+        terms[name] = None if None in values else sum(values) / len(values)
+    return terms
+
+
+TERMS = ("quality", "quality_low",
+         *(f"bd_{m}" for m in REPORTED_METRICS), *(f"low_{m}" for m in REPORTED_METRICS),
+         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_pulse_psnr_y")
+
+
+def aggregate(per_clip: dict[str, dict], term: str) -> dict:
+    """Class-balanced mean, mean, median, per-class means, worse count, missing clips.
+
+    `per_clip` maps clip -> {"class": ..., term: value}. The class-balanced
+    mean is over the classes with at least one value; `missing` lists the
+    clips without one, so a reader sees what each mean is over.
+    """
+    classes: dict[str, list[float]] = {}
+    missing = []
+    for clip, row in sorted(per_clip.items()):
+        if row.get(term) is None:
+            missing.append(clip)
+        else:
+            classes.setdefault(row["class"], []).append(row[term])
+    values = [v for vs in classes.values() for v in vs]
+    class_means = {name: sum(vs) / len(vs) for name, vs in sorted(classes.items())}
+    return {
+        "balanced": sum(class_means.values()) / len(class_means) if class_means else None,
+        "mean": sum(values) / len(values) if values else None,
+        "median": statistics.median(values) if values else None,
+        "classes": class_means,
+        "worse": sum(1 for v in values if v > 0),
+        "scored": len(values),
+        "missing": missing,
+    }
+
+
+def summarise(per_clip: dict[str, dict]) -> dict[str, dict]:
+    return {term: aggregate(per_clip, term) for term in TERMS}
+
+
+def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
+              sigma: float = 0.0) -> dict:
+    """J_real, its guards and the staged decision (better/worse/ambiguous/neutral).
+
+    `sigma` is the stage's estimation error (percent; 0 for the whole set).
+    A BD-like guard decides "worse" at a proxy stage only when it exceeds its
+    threshold by the stage margin; flicker/pulse guards, in dB, decide only
+    on the whole set (a proxy stage that trips one moves on).
+    """
+    full, low = summary["quality"]["balanced"], summary["quality_low"]["balanced"]
+    quality = None if full is None or low is None else (full + low) / 2
+    j = None if quality is None else quality + K_CPU * (dcpu_pct or 0.0)
+    margin = MARGIN_SIGMAS * sigma
+    guards, hard = [], []
+
+    def check(name: str, value: float | None, limit: float, scaled: bool) -> None:
+        if value is not None and value > limit:
+            guards.append(f"{name} {value:+.2f} > {limit:+.2f}")
+            if sigma == 0 or (scaled and value > limit + margin):
+                hard.append(name)
+    for term in ("quality", "quality_low"):
+        for name, value in summary[term]["classes"].items():
+            check(f"class {name} {term}", value, CLASS_GUARD_PCT, True)
+    for metric in WORST_METRICS:
+        check(f"bd_{metric}", summary[f"bd_{metric}"]["balanced"], WORST_GUARD_PCT, True)
+    check("d_flicker_psnr_y", summary["d_flicker_psnr_y"]["balanced"], FLICKER_GUARD_DB, False)
+    check("d_pulse_psnr_y", summary["d_pulse_psnr_y"]["balanced"], PULSE_GUARD_DB, False)
+    if j is None:
+        decision = "ambiguous"
+    elif hard or j - margin > 0:
+        decision = "worse"
+    elif j + margin < 0 and not guards:
+        decision = "better"
+    else:
+        decision = "ambiguous" if sigma > 0 else "neutral"
+    return {"j_real": j, "quality": quality, "quality_full": full, "quality_low": low,
+            "dcpu_pct": dcpu_pct, "guards": guards, "decision": decision}
+
+
+def weaknesses(summary: dict[str, dict], limit: int = 8) -> list[tuple[str, str, float]]:
+    """The worst (class, term, value) cells against the anchor, largest first.
+
+    BD terms count when positive (more bits than the anchor); flicker and
+    pulse deltas in dB are scaled by their guards so they rank alongside.
+    """
+    scale = {"d_flicker_psnr_y": CLASS_GUARD_PCT / FLICKER_GUARD_DB,
+             "d_pulse_psnr_y": CLASS_GUARD_PCT / PULSE_GUARD_DB}
+    cells = []
+    for term in ("quality", "quality_low", *(f"bd_{m}" for m in WORST_METRICS),
+                 "d_flicker_psnr_y", "d_pulse_psnr_y"):
+        for name, value in summary[term]["classes"].items():
+            if value > 0:
+                cells.append((value * scale.get(term, 1.0), name, term, value))
+    cells.sort(reverse=True)
+    return [(name, term, value) for _, name, term, value in cells[:limit]]
