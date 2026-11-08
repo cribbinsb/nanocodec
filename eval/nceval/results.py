@@ -218,7 +218,10 @@ class ResultsDb:
             return False
         if any(status == "fail" for _, status, _ in rows):
             return failures_count_as_current
-        return len(rows) >= MIN_CURVE_POINTS and all(n == frames for _, _, n in rows)
+        # Passed points above the source cap are stored without per-frame data
+        # (they are gated, never scored); they neither count nor block.
+        scored = [n for _, _, n in rows if n]
+        return len(rows) >= MIN_CURVE_POINTS and all(n == frames for n in scored)
 
     def relabel_curve(self, encoder: str, structure: str, clip: str, frames: int,
                       platform: str, old_fingerprint: str, new_fingerprint: str) -> int:

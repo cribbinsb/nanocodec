@@ -94,7 +94,7 @@ def _cmd_scoreboard(args) -> int:
     paths = load_paths()
     status = None if args.no_status else Path(args.status)
     out = scoreboard.run(paths, ResultsDb(paths.results_db), _harness_commit(), status,
-                         args.over_budget)
+                         args.over_budget, args.rows.split(",") if args.rows else None)
     print(f"written {out}" + ("" if status is None else f"; status section in {status}"))
     return 0
 
@@ -268,6 +268,8 @@ def _parser() -> argparse.ArgumentParser:
     board.add_argument("--status", default=str(Path(__file__).resolve().parents[2] / "docs" / "STATUS.md"),
                        help="status file whose scoreboard section is rewritten")
     board.add_argument("--no-status", action="store_true", help="only write the dated page")
+    board.add_argument("--rows", help="measure only these rows (encoder names, e.g. "
+                                      "nanocodec-av1); the page still shows every row")
     board.add_argument("--over-budget", action="store_true",
                        help="run even if estimated over the 30-min limit (logged)")
     board.set_defaults(handler=_cmd_scoreboard)

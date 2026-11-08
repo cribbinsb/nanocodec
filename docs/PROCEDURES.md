@@ -133,6 +133,7 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   2 QPs, 30 frames, its own preset; seconds). Byte-identical probe streams mean
   the stored curves are re-keyed to the new binary instead of re-encoded; a
   changed row is re-encoded on its previous QP grid (no rate probes).
+  `--rows nanocodec-av1` measures one row per run (keeps each run under 30 min).
 - **After a metric change, remeasure; do not re-sweep:** `python3 -m nceval remeasure
   --clipset FILE --split val --encoders ... --source DB:STRUCTURE [--source ...]`
   rescores anchors' kept bitstreams (no encode) and re-encodes our encoders on each

@@ -145,6 +145,9 @@ def canonical_signature(row: Row, clips: ClipSet, cfg: SweepConfig, paths: Paths
     encoder = resolve_encoder(row.encoder)
     by_name = {c.name: c for c in clips.clips}
     digest = hashlib.sha256()
+    # The preset is part of the identity: a preset change must never be
+    # re-keyed even if it happens not to alter these particular probes.
+    digest.update(json.dumps(sorted(getattr(encoder, "overrides", {}).items())).encode())
     paths.work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nc-canonical-", dir=paths.work) as work:
         for name in CANONICAL_CLIPS:
@@ -201,7 +204,8 @@ def val_150(paths: Paths) -> ClipSet:
                                        and c.content_class not in report.SEPARATE_CLASSES))
 
 
-def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budget: bool) -> None:
+def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budget: bool,
+            rows: tuple[Row, ...] = ROWS) -> None:
     """Bring every row's and anchor's VAL-150 curves up to date.
 
     Anchors: a cached sweep (encoded once per anchor build). Our encoders: a
@@ -214,7 +218,7 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
     for anchor in dict.fromkeys(r.anchor for r in ROWS):  # one budgeted phase each
         sweep.run([resolve_encoder(anchor)], list(clips.clips), cfg)
     source = [Source(paths.results_db, cfg.structure_tag)]
-    for row in ROWS:  # one budgeted phase per row
+    for row in rows:  # one budgeted phase per row
         encoder = resolve_encoder(row.encoder)
         signature = canonical_signature(row, clips, cfg, paths)
         reused = reuse_identical(row, signature, clips, sweep, cfg, paths)
@@ -306,9 +310,14 @@ def rewrite_status(status: Path, section: str) -> None:
 
 
 def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
-        over_budget: bool = False) -> Path:
+        over_budget: bool = False, only: list[str] | None = None) -> Path:
+    """Measure (all rows, or only these encoder names) and write the page."""
     clips = val_150(paths)
-    measure(paths, db, clips, commit, over_budget)
+    unknown = set(only or ()) - {r.encoder for r in ROWS}
+    if unknown:
+        raise SystemExit(f"unknown scoreboard rows: {', '.join(sorted(unknown))}")
+    measure(paths, db, clips, commit, over_budget,
+            tuple(r for r in ROWS if not only or r.encoder in only))
     tables = bd_tables(db, clips)
     costs = {row: instruction_cost(row, paths) for row in ROWS}
     classes = sorted({c.content_class for c in clips.clips})

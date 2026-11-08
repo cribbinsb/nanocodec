@@ -114,3 +114,15 @@ def test_gate_level_is_stored_and_reported(tmp_path):
     assert db.gate_levels() == {'enc': {'full': 1, 'own-decoder': 2}}
     assert 'enc: full 1, own-decoder 2' in format_gate_levels(db)
     db.conn.close()
+
+
+def test_curve_with_an_over_cap_point_is_current(tmp_path):
+    import platform as host
+    from nceval.framestats import FrameInfo
+    from nceval.results import EncodeRecord, ResultsDb
+    db = ResultsDb(tmp_path / 'r.sqlite')
+    for q, scored in [(20, False), (24, True), (28, True), (32, True), (36, True)]:
+        db.store(EncodeRecord('enc', 's', 'clip', q, 2, 10, 100, True, '', host.machine(), 'fp', 'c'),
+                 {'psnr_yuv': 40.0} if scored else {}, [FrameInfo(10, 'P')] * 2 if scored else None)
+    assert db.curve_is_current('enc', 's', 'clip', 2, host.machine(), 'fp')
+    db.conn.close()
