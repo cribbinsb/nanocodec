@@ -438,7 +438,7 @@ impl<B: CodecBackend> Encoder<B> {
                 RefreshSweep::new(
                     settings,
                     self.coded_width,
-                    1 << self.backend.superblock_log2(),
+                    1 << self.backend.min_block_log2(),
                     self.backend.loop_filter_reach(),
                 )
             });
@@ -872,9 +872,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// How `node` is partitioned. A node across the intra-refresh
-    /// clean/intra boundary splits where it can, so its clean part is not
-    /// coded intra as well.
+    /// How `node` is partitioned. A node across an edge of the intra-refresh
+    /// range splits where it can, so its clean or dirty part is not coded
+    /// intra as well.
     fn children<'p>(
         &self,
         node: &Block,
@@ -886,7 +886,7 @@ impl<B: CodecBackend> Encoder<B> {
             && self
                 .window
                 .as_ref()
-                .is_some_and(|w| w.straddles_clean_edge(node));
+                .is_some_and(|w| w.straddles_intra_edge(node));
         let split = match plan {
             Some(Partition::Split(children)) => return NodeSplit::Split(Some(children)),
             Some(Partition::Leaf(_)) => straddles,

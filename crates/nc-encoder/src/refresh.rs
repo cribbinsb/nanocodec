@@ -3,7 +3,8 @@
 //! frame (`DESIGN_NOTES.md` §6.5a, GDR-style).
 //!
 //! Each inter frame codes one *intra range* of columns intra; it advances
-//! left to right by a whole number of superblocks per frame and restarts
+//! left to right by a whole number of the codec's smallest blocks per frame
+//! (nodes across the range's edges split down to them) and restarts
 //! after reaching the right edge. Everything left of the range (the *clean*
 //! region) was refreshed earlier in the sweep, and stays clean only if it
 //! never reads the not-yet-refreshed (*dirty*) part of its reference:
@@ -20,7 +21,7 @@
 //!   reach) legal for every clean block: re-coding more than that as intra
 //!   only adds intra area;
 //! - a sweep takes exactly `period` frames (fewer only when the picture has
-//!   fewer superblock columns), its column boundaries spread evenly: a
+//!   fewer block columns), its column boundaries spread evenly: a
 //!   sweep that finished early would start the next one early, coding more
 //!   intra area per frame than the period asks for.
 //! - intra blocks on the range's right edge must not read above-right
@@ -52,7 +53,7 @@ pub const MIN_REFRESH_PERIOD: u32 = 2;
 pub struct IntraRefresh {
     /// Frames one sweep across the picture takes (at least
     /// [`MIN_REFRESH_PERIOD`]): a decoder recovers at most this many frames
-    /// after a loss. The sweep's superblock-column boundaries are spread
+    /// after a loss. The sweep's block-column boundaries are spread
     /// evenly over the period.
     pub period: u32,
 }
@@ -96,11 +97,12 @@ impl RefreshWindow {
         }
     }
 
-    /// Whether `node` straddles the clean/intra boundary (a partition walk
-    /// splits it rather than coding clean blocks intra).
+    /// Whether `node` straddles an edge of the intra range (a partition
+    /// walk splits it rather than coding clean or dirty blocks intra).
     #[must_use]
-    pub fn straddles_clean_edge(&self, node: &Block) -> bool {
-        node.x < self.intra.start && node.x + node.size() > self.intra.start
+    pub fn straddles_intra_edge(&self, node: &Block) -> bool {
+        let crosses = |edge: usize| node.x < edge && node.x + node.size() > edge;
+        crosses(self.intra.start) || crosses(self.intra.end)
     }
 
     /// Whether the `width`-wide area at `x` may be predicted with `mv`: always
@@ -143,7 +145,8 @@ impl RefreshWindow {
 pub(crate) struct RefreshSweep {
     settings: IntraRefresh,
     width: usize,
-    superblock: usize,
+    /// Width of the columns the range is made of: the smallest block.
+    unit: usize,
     /// Frames one sweep takes.
     frames: usize,
     /// Frames of this sweep coded so far.
@@ -155,21 +158,16 @@ pub(crate) struct RefreshSweep {
 }
 
 impl RefreshSweep {
-    /// A sweep over a `width`-wide picture of `superblock`-wide columns, for
+    /// A sweep over a `width`-wide picture of `unit`-wide columns, for
     /// a codec whose loop filters reach `filter_reach` samples.
-    pub fn new(
-        settings: IntraRefresh,
-        width: usize,
-        superblock: usize,
-        filter_reach: usize,
-    ) -> Self {
-        let columns = width.div_ceil(superblock);
+    pub fn new(settings: IntraRefresh, width: usize, unit: usize, filter_reach: usize) -> Self {
+        let columns = width.div_ceil(unit);
         let period = settings.period.max(MIN_REFRESH_PERIOD) as usize;
         let overlap = filter_reach.next_multiple_of(RANGE_ALIGNMENT);
         Self {
             settings,
             width,
-            superblock,
+            unit,
             frames: period.min(columns),
             done: 0,
             overlap,
@@ -192,9 +190,9 @@ impl RefreshSweep {
         if self.done >= self.frames {
             self.done = 0;
         }
-        let columns = self.width.div_ceil(self.superblock);
-        // Superblock columns refreshed after `frames` frames of the sweep.
-        let boundary = |frames: usize| (frames * columns).div_ceil(self.frames) * self.superblock;
+        let columns = self.width.div_ceil(self.unit);
+        // Columns refreshed after `frames` frames of the sweep.
+        let boundary = |frames: usize| (frames * columns).div_ceil(self.frames) * self.unit;
         let previous_end = boundary(self.done);
         self.done += 1;
         let end = boundary(self.done).min(self.width);
@@ -221,8 +219,8 @@ mod tests {
     const UNITS: i16 = MV_UNITS_PER_SAMPLE as i16;
 
     #[test]
-    fn sweeps_superblock_columns_with_an_overlap() {
-        // 320 wide, 64-sample superblocks (5 columns), 3 frames per sweep:
+    fn sweeps_columns_with_an_overlap() {
+        // 320 wide, 64-sample columns (5), 3 frames per sweep:
         // two columns per frame.
         let mut sweep = RefreshSweep::new(IntraRefresh { period: 3 }, 320, 64, 16);
         let first = sweep.next_window();

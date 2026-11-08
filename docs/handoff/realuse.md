@@ -139,7 +139,11 @@ reconstruction).
   (`ConfigError::IntraRefresh` with temporal layers).
 - `refresh.rs`: each inter frame codes an intra range sweeping left to
   right; a sweep takes exactly `period` frames (boundary k at
-  `ceil(k × superblock columns / period)` superblocks). The range starts
+  `ceil(k × columns / period)` columns of the smallest block, so HEVC/AV1
+  ranges end inside superblocks and nodes across either range edge split; fixed QP crowd_mot20 vs IDR30: HEVC
+  +18.2% → +12.4%, AV1 +23.9% → +20.5%). Sub-superblock ranges first
+  exposed an AV1 reference-MV scan bug (aomdec/dav1d desync, our decoder
+  shared it), fixed in 5afca23. The range starts
   `loop_filter_reach` samples (aligned to 8) before the previous range's
   end, so the zero vector (a copy) is always legal for clean blocks.
   Until 2026-11-08 it refreshed `ceil(columns / period)` per frame (a

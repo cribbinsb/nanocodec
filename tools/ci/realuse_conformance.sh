@@ -60,10 +60,12 @@ SCENE_CASES=(
 )
 
 # Intra refresh instead of periodic keys, at fixed QP and under rate
-# control (recovery itself is tested in each decoder's unit tests).
+# control (recovery itself is tested in each decoder's unit tests); period 7
+# puts range edges inside superblocks (HEVC splits nodes there).
 REFRESH_CASES=(
   "--intra-refresh 4"
   "--intra-refresh 3 --bitrate 300"
+  "--intra-refresh 7"
 )
 
 # Loss recovery: frame LOST is reported lost and left out of the stream and
