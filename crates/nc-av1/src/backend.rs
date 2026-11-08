@@ -279,18 +279,24 @@ nc_encoder::param_group! {
             "estimated spatial distortion gain multiplier before inverse: higher retains more luma residuals",
         transform_rd_rate_scale: 1.0, [0.0, 4.0],
             "coefficient-rate multiplier in pre-inverse luma RD: higher rejects more residuals",
-        pre_tx_skip: 0.0, [0.0, 1.0],
+        /// On by default since 2026-11-08 with score 70, energy 15 and RD
+        /// 50 (Fast sets SVT's 70/30/100 explicitly). Proxy-6 (TRAIN, 6
+        /// clips, 150f) vs off: PSNR-YUV/V1 BD +0.82%/+0.86%, worst clip
+        /// bodycam_antare +2.10%/+0.34% (SVT's energy 30 / RD 100 lost
+        /// +10.3% PSNR there: low-energy texture on clean video); host P-frame
+        /// instructions crowd/bodycam −4.1%/−6.9% (J = dBD + 0.6 dCPU ≈ −2.5).
+        pre_tx_skip: 1.0, [0.0, 1.0],
             "enable SVT light-PD1 luma pre-transform skip using prediction SSE and current syntax costs",
-        pre_tx_skip_energy: 30.0, [0.0, 100.0],
+        pre_tx_skip_energy: 15.0, [0.0, 100.0],
             "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
-        pre_tx_skip_score: 125.0, [0.0, 250.0],
+        pre_tx_skip_score: 70.0, [0.0, 250.0],
             "base/inherited pre-transform skip score (0 disables this score); positive nonbase override takes precedence; lower skips more",
         // TRAIN five-class70base/50nonbase vs uniform70: V1 BD -0.209%,
         // PSNR BD +1.408%. Host GOP300 instructions body/crowd -2.00/-2.35%;
         // Jetson150f three-pair median CPU -1.24/-2.18%. Optional tradeoff only.
         pre_tx_skip_score_nonbase: 0.0, [0.0, 250.0],
             "when pre_tx_skip is enabled, positive score overrides nonbase frames only; 0 inherits pre_tx_skip_score (fractional values preserved)",
-        pre_tx_skip_rd: 100.0, [0.0, 400.0],
+        pre_tx_skip_rd: 50.0, [0.0, 400.0],
             "pre-transform RD threshold: 100*skip_cost < threshold*reference_cost; 0 disables RD signal",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0],
             "conservative low-qindex protection: 1 treats every input as luma-dominant; 0 uses SVT nondominant penalties",
@@ -2403,7 +2409,7 @@ mod parameter_tests {
 
     #[test]
     fn pre_transform_controls_are_optional_and_range_checked() {
-        assert_eq!(Av1Params::default().pre_tx_skip, 0.0);
+        assert_eq!(Av1Params::default().pre_tx_skip, 1.0);
         assert_eq!(Av1Params::default().pre_tx_skip_score_nonbase, 0.0);
         for (name, low, high) in [
             ("av1.pre_tx_skip", 0.0, 1.0),
