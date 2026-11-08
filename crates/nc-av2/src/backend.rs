@@ -2,7 +2,7 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, IntraSearch, SplitPolicy,
+    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, IntraSearch, LumaCandidates, SplitPolicy,
 };
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
@@ -17,7 +17,7 @@ use crate::tx_type::TxSetMode;
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv, PredictionMode,
+    IntraModeSet, Mv, PredictionMode,
 };
 
 nc_encoder::param_group! {
@@ -43,6 +43,8 @@ nc_encoder::param_group! {
         intra_layouts_per_candidate: 1.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0)",
         intra_zero_exit: 0.0, [0.0, 1.0], "stop the intra RD trials at the first coding without residual (1) or try every candidate and layout (0)",
         key_plan_chroma: 1.0, [0.0, 1.0], "key-frame partition planning costs chroma too (1) or luma only (0)",
+        intra_modes: 3.0, [0.0, 3.0], "key-frame intra luma candidates: the engine's shared set (0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal) plus the neighbours' modes, or (3) every nominal direction and the best one's angle deltas",
+        p_intra_modes: 3.0, [0.0, 3.0], "as av2.intra_modes, for intra blocks of P frames",
         p_intra_rd_candidates: 2.0, [1.0, 4.0], "as av2.intra_rd_candidates, for intra blocks of P frames",
         p_intra_delta_search: 2.0, [0.0, 2.0], "as av2.intra_delta_search, for intra blocks of P frames",
         p_intra_chroma_candidates: 13.0, [1.0, 13.0], "as av2.intra_chroma_candidates, for intra blocks of P frames",
@@ -53,6 +55,9 @@ nc_encoder::param_group! {
     }
 }
 
+/// `intra_modes` values from which every direction is ranked rather than
+/// the engine's shared set.
+const ALL_DIRECTIONS: f32 = 2.5;
 /// Largest dimension the backend accepts.
 const MAX_DIMENSION: usize = 4096;
 /// Largest picture area, in 64x64 superblocks (uniform one-tile limit).
@@ -186,20 +191,27 @@ impl Av2Backend {
     /// cheaper to get slightly wrong than key-frame blocks).
     fn intra_search(&self) -> IntraSearch {
         let p = &self.params;
-        let (rd_candidates, delta_search, chroma_candidates) = if self.key {
+        let (modes, rd_candidates, delta_search, chroma_candidates) = if self.key {
             (
+                p.intra_modes,
                 p.intra_rd_candidates,
                 p.intra_delta_search,
                 p.intra_chroma_candidates,
             )
         } else {
             (
+                p.p_intra_modes,
                 p.p_intra_rd_candidates,
                 p.p_intra_delta_search,
                 p.p_intra_chroma_candidates,
             )
         };
         IntraSearch {
+            modes: if modes >= ALL_DIRECTIONS {
+                LumaCandidates::AllDirections
+            } else {
+                LumaCandidates::Shared(IntraModeSet::from_param(modes))
+            },
             rd_candidates: rd_candidates.round() as usize,
             delta_search: match delta_search.round() as u8 {
                 0 => DeltaSearch::Off,

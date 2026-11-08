@@ -20,7 +20,8 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, ZeroLimits, residual_quantises_to_zero,
+    FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PredictionMode, ZeroLimits,
+    residual_quantises_to_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -1983,14 +1984,11 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> IntraMode {
-        if self.params.keyframe_intra_modes < 0.5 {
+        let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
+        if set == IntraModeSet::DcOnly {
             return IntraMode::Dc;
         }
-        let modes = if self.params.keyframe_intra_modes < 1.5 {
-            &IntraMode::NON_DIRECTIONAL[..]
-        } else {
-            &IntraMode::EXTENDED[..]
-        };
+        let modes = set.modes();
         let lambda = self.lambda() * self.params.intra_rate_scale;
         let key_tx = TxSize::from_log2(block.log2_size).expect("supported transform size");
         let mut best = (f32::INFINITY, IntraMode::Dc);

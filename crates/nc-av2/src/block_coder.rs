@@ -27,7 +27,7 @@ use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
-use nc_encoder::DebugRng;
+use nc_encoder::{DebugRng, IntraModeSet, with_neighbours};
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
@@ -114,6 +114,8 @@ pub(crate) struct CoderOptions {
 /// The intra mode and transform-layout search of a block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IntraSearch {
+    /// The luma modes ranked.
+    pub modes: LumaCandidates,
     /// Intra mode pairs, best by prediction SATD, given full transform RD.
     pub rd_candidates: usize,
     /// How the best direction's angle deltas are searched.
@@ -125,6 +127,17 @@ pub(crate) struct IntraSearch {
     pub layouts_per_candidate: bool,
     /// Stop the RD trials at the first coding without residual.
     pub zero_residual_exit: bool,
+}
+
+/// The luma modes an intra block ranks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LumaCandidates {
+    /// The engine's shared set ([`IntraModeSet`]) plus the above and left
+    /// neighbours' modes; DC only means no search.
+    Shared(IntraModeSet),
+    /// Every non-directional mode and nominal direction, then the best
+    /// direction's angle deltas ([`IntraSearch::delta_search`]).
+    AllDirections,
 }
 
 /// How the coder chooses the frame's CDEF strengths.
@@ -641,24 +654,17 @@ impl BlockCoder {
         Ok(distortion as f64 + self.lambda() * bits)
     }
 
-    /// The luma and chroma mode pairs worth transform RD, best first: the
-    /// non-directional modes and nominal directions ranked by luma
-    /// prediction SATD plus λ-weighted mode bits, the best direction's angle
-    /// deltas added, and for each of the best few lumas the chroma mode with
-    /// the least SATD-plus-bits. Random-decision blocks take one random pair.
-    fn intra_candidates(
+    /// The block's luma candidates ranked by prediction SATD plus
+    /// λ-weighted mode bits, best first: the engine's shared set plus the
+    /// neighbours' modes, or every nominal direction followed by the best
+    /// one's angle deltas.
+    fn rank_luma(
         &mut self,
         (x, y): (usize, usize),
         size: usize,
         context: ModeContext,
         pictures: (&Picture, &Picture),
-    ) -> Vec<(Mode, Mode)> {
-        if let Some(random) = self.random.as_mut() {
-            let luma = Mode::from_joint(random.below(intra_modes::LUMA_MODES as u64) as usize);
-            let chroma_list = intra_modes::chroma_modes(luma);
-            let chroma = chroma_list[random.below(chroma_list.len() as u64) as usize];
-            return vec![(luma, chroma)];
-        }
+    ) -> Vec<(f64, Mode)> {
         let list = LumaList::new(context);
         let bit_cost = self.lambda().sqrt();
         let luma_cost = |coder: &mut Self, mode: Mode| {
@@ -669,13 +675,31 @@ impl BlockCoder {
                 mode,
             )
         };
-        let mut ranked: Vec<(f64, Mode)> = Mode::NON_DIRECTIONAL
-            .into_iter()
-            .chain(Direction::ALL.map(Mode::nominal))
-            .map(|mode| luma_cost(self, mode))
-            .collect();
+        let set = match self.options.intra.modes {
+            LumaCandidates::Shared(set) => Some(set),
+            LumaCandidates::AllDirections => None,
+        };
+        let modes: Vec<Mode> = match set {
+            Some(set) => with_neighbours(
+                set.modes().iter().map(|&mode| Mode::from(mode)),
+                [context.above, context.left].into_iter().flatten(),
+            ),
+            None => Mode::NON_DIRECTIONAL
+                .into_iter()
+                .chain(Direction::ALL.map(Mode::nominal))
+                .collect(),
+        };
+        let mut ranked: Vec<(f64, Mode)> = if modes.len() == 1 {
+            // Nothing to rank.
+            vec![(0.0, modes[0])]
+        } else {
+            modes
+                .into_iter()
+                .map(|mode| luma_cost(self, mode))
+                .collect()
+        };
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(direction) = ranked[0].1.direction() {
+        if let (None, Some(direction)) = (set, ranked[0].1.direction()) {
             let nominal = ranked[0].0;
             let mut try_delta = |coder: &mut Self, delta: i8| {
                 let cost = luma_cost(coder, Mode::Directional { direction, delta });
@@ -709,6 +733,29 @@ impl BlockCoder {
             }
             ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
+        ranked
+    }
+
+    /// The luma and chroma mode pairs worth transform RD, best first: the
+    /// non-directional modes and nominal directions ranked by luma
+    /// prediction SATD plus λ-weighted mode bits, the best direction's angle
+    /// deltas added, and for each of the best few lumas the chroma mode with
+    /// the least SATD-plus-bits. Random-decision blocks take one random pair.
+    fn intra_candidates(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        context: ModeContext,
+        pictures: (&Picture, &Picture),
+    ) -> Vec<(Mode, Mode)> {
+        if let Some(random) = self.random.as_mut() {
+            let luma = Mode::from_joint(random.below(intra_modes::LUMA_MODES as u64) as usize);
+            let chroma_list = intra_modes::chroma_modes(luma);
+            let chroma = chroma_list[random.below(chroma_list.len() as u64) as usize];
+            return vec![(luma, chroma)];
+        }
+        let ranked = self.rank_luma((x, y), size, context, pictures);
+        let bit_cost = self.lambda().sqrt();
         let mut chroma_satd: Vec<(Mode, u32)> = Vec::new();
         ranked
             .iter()

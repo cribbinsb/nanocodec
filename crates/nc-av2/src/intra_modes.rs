@@ -246,6 +246,23 @@ impl Mode {
     }
 }
 
+impl From<nc_dsp::intra_prediction::IntraMode> for Mode {
+    /// The engine's shared intra modes; vertical and horizontal are the
+    /// zero-delta directional modes.
+    fn from(mode: nc_dsp::intra_prediction::IntraMode) -> Self {
+        use nc_dsp::intra_prediction::IntraMode as Shared;
+        match mode {
+            Shared::Dc => Self::Dc,
+            Shared::Vertical => Self::VERTICAL,
+            Shared::Horizontal => Self::HORIZONTAL,
+            Shared::Smooth => Self::Smooth,
+            Shared::SmoothVertical => Self::SmoothVertical,
+            Shared::SmoothHorizontal => Self::SmoothHorizontal,
+            Shared::Paeth => Self::Paeth,
+        }
+    }
+}
+
 /// Neighbour modes and size of the block whose modes are coded.
 #[derive(Debug, Clone, Copy)]
 pub struct ModeContext {

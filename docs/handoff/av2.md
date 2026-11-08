@@ -282,6 +282,17 @@ avmdec, dav2d and our decoder.
     = key-frame search): {1, 1, 7} saves 4.7% of a P frame at +0.2% BD (pan),
     unscreened. An early skip without residual trials when the prediction
     error is below k·λ saved under 1% and was dropped.
+  - Shared intra candidates: `nc-encoder::IntraModeSet` (DC only,
+    non-directional, extended; AV1's `av1.keyframe_intra_modes` now uses it,
+    AV1 byte-identical) and `with_neighbours`. AV2 `av2.intra_modes` /
+    `av2.p_intra_modes`: 0..2 rank that set plus the above/left neighbours'
+    modes, 3 (default) every nominal direction and the best one's deltas.
+    720p crowd 10 f q180 (3301M default): key `intra_modes=2` −3.9%
+    instructions but +2.55% all-intra BD (AV2's directional modes matter);
+    `p_intra_modes=0` (DC only, as AV1 P frames) −4.7%, BD −0.12% pan /
+    +0.80% crowd; `p_intra_modes=2` −1.7%, −0.20% / +0.27%. Unscreened:
+    waiting for the av2-rate estimator so candidates can be costed by
+    transform rate like AV1's key search instead of SATD.
 - **I5e (branch `av2-txtype`): transform types, coefficient trimming.**
   - AVM transform types (`av2_get_ext_tx_set_type`, `av2_read_tx_type`):
     the frame's `reduced_tx_set_used` picks the sets. 0: intra
