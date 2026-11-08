@@ -143,6 +143,8 @@ pub struct Vp9Backend {
     last_key: bool,
     /// Probabilities of the current frame (adapted after each frame).
     context: FrameContext,
+    /// Mode symbol bits under `context`, priced once per frame.
+    mode_costs: Box<ModeCosts>,
     /// Symbols coded in the current frame.
     counts: Counts,
     contexts: EntropyContexts,
@@ -236,6 +238,7 @@ impl CodecBackend for Vp9Backend {
             previous: None,
             last_key: true,
             context: FrameContext::default(),
+            mode_costs: ModeCosts::new(&FrameContext::default()),
             counts: Counts::default(),
             contexts: EntropyContexts::new(mi_cols),
             writer: TileRecorder::default(),
@@ -421,17 +424,10 @@ impl CodecBackend for Vp9Backend {
         let intra_inter = fc.intra_inter[contexts::intra_inter(&self.grid, row, col)];
         match *mode {
             PredictionMode::IntraDc => {
+                let costs = &self.mode_costs;
                 tree::bit_cost(false, intra_inter)
-                    + tree::cost(
-                        tree::INTRA_MODE,
-                        &fc.y_mode[size_group(block.log2_size)],
-                        IntraMode::Dc as usize,
-                    )
-                    + tree::cost(
-                        tree::INTRA_MODE,
-                        &fc.uv_mode[IntraMode::Dc as usize],
-                        IntraMode::Dc as usize,
-                    )
+                    + costs.y[size_group(block.log2_size)][IntraMode::Dc as usize]
+                    + costs.uv[IntraMode::Dc as usize][IntraMode::Dc as usize]
             }
             PredictionMode::Inter(mv) => {
                 let refs = self
@@ -451,7 +447,7 @@ impl CodecBackend for Vp9Backend {
                 let reference = fc.single_ref[contexts::single_ref_p1(&self.grid, row, col)][0];
                 tree::bit_cost(true, intra_inter)
                     + tree::bit_cost(false, reference)
-                    + cheapest_inter_mode(fc, &refs, to_vp9_mv(mv)).1
+                    + cheapest_inter_mode(&self.mode_costs, fc, &refs, to_vp9_mv(mv)).1
             }
         }
     }
@@ -498,6 +494,7 @@ impl CodecBackend for Vp9Backend {
             // Key frames reset every context (`vp9_setup_past_independence`).
             self.context = FrameContext::default();
         }
+        self.mode_costs = ModeCosts::new(&self.context);
         self.counts = Counts::default();
     }
 
@@ -558,7 +555,7 @@ impl CodecBackend for Vp9Backend {
                 let mv = to_vp9_mv(mv);
                 let mode = match &mut self.random {
                     Some(random) => random.inter_mode(&refs, mv),
-                    None => cheapest_inter_mode(&self.context, &refs, mv).0,
+                    None => cheapest_inter_mode(&self.mode_costs, &self.context, &refs, mv).0,
                 };
                 recon::predict_inter(
                     &self.dsp,
@@ -802,7 +799,7 @@ impl Vp9Backend {
     ) -> (IntraMode, IntraMode) {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let lambda = self.lambda();
-        let pick = |plane: PlaneIndex, plane_tx: TxSize, probs: &[u8; 9]| {
+        let pick = |plane: PlaneIndex, plane_tx: TxSize, costs: &[f32; INTRA_MODES]| {
             let first = recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx)
                 .next()
                 .expect("a block has transform blocks");
@@ -818,31 +815,26 @@ impl Vp9Backend {
                         row > 0,
                         col > 0,
                     );
-                    let bits = tree::cost(tree::INTRA_MODE, probs, mode as usize);
+                    let bits = costs[mode as usize];
                     (sse as f32 + lambda * bits, mode)
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map_or(IntraMode::Dc, |(_, mode)| mode)
         };
-        let (y_probs, uv_probs) = if self.header.key {
+        let costs = &self.mode_costs;
+        let (y_costs, uv_costs) = if self.header.key {
             let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
-            (
-                tables::KF_Y_MODE[above as usize][left as usize],
-                tables::KF_UV_MODE,
-            )
+            (&costs.kf_y[above as usize][left as usize], &costs.kf_uv)
         } else {
-            (
-                self.context.y_mode[size_group(block.log2_size)],
-                self.context.uv_mode,
-            )
+            (&costs.y[size_group(block.log2_size)], &costs.uv)
         };
         let uv_tx = if self.lossless {
             tx
         } else {
             uv_tx_size(block.log2_size, tx)
         };
-        let y = pick(PlaneIndex::Y, tx, &y_probs);
-        let uv = pick(PlaneIndex::U, uv_tx, &uv_probs[y as usize]);
+        let y = pick(PlaneIndex::Y, tx, y_costs);
+        let uv = pick(PlaneIndex::U, uv_tx, &uv_costs[y as usize]);
         (y, uv)
     }
 
@@ -1253,9 +1245,13 @@ fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
 
 /// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
 /// vector difference for NEWMV).
-fn cheapest_inter_mode(context: &FrameContext, refs: &MvRefs, mv: Mv) -> (InterMode, f32) {
-    let probs = &context.inter_mode[refs.mode_context];
-    let mode_cost = |mode: InterMode| tree::cost(tree::INTER_MODE, probs, mode as usize);
+fn cheapest_inter_mode(
+    costs: &ModeCosts,
+    context: &FrameContext,
+    refs: &MvRefs,
+    mv: Mv,
+) -> (InterMode, f32) {
+    let mode_cost = |mode: InterMode| costs.inter[refs.mode_context][mode as usize];
     let mut best = (
         InterMode::New,
         mode_cost(InterMode::New)
@@ -1319,5 +1315,41 @@ fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture) {
             view.row_mut(y + dy)[x..x + n].copy_from_slice(&packed[offset..offset + n]);
             offset += n;
         }
+    }
+}
+
+/// Luma/chroma intra modes and inter modes.
+const INTRA_MODES: usize = 10;
+const INTER_MODES: usize = 4;
+/// `INTER_MODE_CONTEXTS`, `BLOCK_SIZE_GROUPS`.
+const INTER_MODE_CONTEXTS: usize = 7;
+const SIZE_GROUPS: usize = 4;
+
+/// Bits of every mode symbol under one frame's probabilities. Mode
+/// decision prices these per candidate (hundreds of thousands of times a
+/// frame) while the probabilities only change between frames.
+struct ModeCosts {
+    inter: [[f32; INTER_MODES]; INTER_MODE_CONTEXTS],
+    y: [[f32; INTRA_MODES]; SIZE_GROUPS],
+    uv: [[f32; INTRA_MODES]; INTRA_MODES],
+    kf_y: [[[f32; INTRA_MODES]; INTRA_MODES]; INTRA_MODES],
+    kf_uv: [[f32; INTRA_MODES]; INTRA_MODES],
+}
+
+impl ModeCosts {
+    fn new(context: &FrameContext) -> Box<Self> {
+        fn symbols<const N: usize>(tree: &tree::Tree, probs: &[u8]) -> [f32; N] {
+            std::array::from_fn(|value| tree::cost(tree, probs, value))
+        }
+        let intra = |probs: &[u8; 9]| symbols::<INTRA_MODES>(tree::INTRA_MODE, probs);
+        Box::new(Self {
+            inter: context
+                .inter_mode
+                .map(|probs| symbols::<INTER_MODES>(tree::INTER_MODE, &probs)),
+            y: context.y_mode.map(|probs| intra(&probs)),
+            uv: context.uv_mode.map(|probs| intra(&probs)),
+            kf_y: tables::KF_Y_MODE.map(|row| row.map(|probs| intra(&probs))),
+            kf_uv: tables::KF_UV_MODE.map(|probs| intra(&probs)),
+        })
     }
 }
