@@ -38,6 +38,10 @@ pub(crate) const LOSSLESS_TX_SIZE: [u16; 2] = [16384, 0];
 pub(crate) const LOSSLESS_TX4_SYMBOL: usize = 0;
 /// Largest `size_group_lookup` value (AVM: `min(3, log2(side / 4))`).
 const MAX_SIZE_GROUP: u32 = 3;
+/// The luma plane's index in per-plane arrays.
+const LUMA: usize = 0;
+/// The chroma planes' indices in per-plane arrays.
+const CHROMA: [usize; 2] = [1, 2];
 /// Side (log2) of one 4×4 mode-info unit.
 const MI_LOG2: u32 = 2;
 /// Most samples of one plane block (64×64 luma).
@@ -763,36 +767,17 @@ impl BlockCoder {
         let skipped =
             prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
-        let mut best: Option<(f64, Coded, Layout)> = None;
         let skip_cost = if self.lossless() || random_skip == Some(false) {
             f64::INFINITY
         } else {
             self.trial_bits(x, y, size, |coder| coder.write_inter(&block, None))? * self.lambda()
                 + skipped as f64
         };
-        if random_skip != Some(true) {
-            for layout in self.layouts(block_log2).into_iter().flatten() {
-                let mut coded = self.take_coded(layout);
-                self.code_inter(&mut coded, layout, (x, y), source)?;
-                // An all-zero residual reconstructs as the skipped block, more cheaply.
-                if coded.is_zero() && random_skip.is_none() {
-                    self.recycle(coded);
-                    continue;
-                }
-                let cost = self.trial_bits(x, y, size, |coder| {
-                    coder.write_inter(&block, Some((&coded, layout)))
-                })? * self.lambda()
-                    + coded.distortion as f64;
-                match &best {
-                    Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
-                    _ => {
-                        if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
-                            self.recycle(previous);
-                        }
-                    }
-                }
-            }
-        }
+        let best = if random_skip == Some(true) {
+            None
+        } else {
+            self.best_inter_coding(&block, source, random_skip.is_some())?
+        };
         let chosen = match best {
             Some((cost, coded, layout)) if cost <= skip_cost => Some((coded, layout)),
             Some((_, coded, _)) => {
@@ -846,45 +831,126 @@ impl BlockCoder {
             .commit(x, y, size, mv, mode == InterMode::New)
     }
 
-    /// Quantize and reconstruct the residual of the current inter prediction.
+    /// The cheapest residual coding of an inter block over its luma layouts,
+    /// with its rate-distortion cost. An all-zero residual is dropped (it
+    /// reconstructs as the skipped block, more cheaply) unless `keep_zero`.
+    fn best_inter_coding(
+        &mut self,
+        block: &InterBlock,
+        source: &Picture,
+        keep_zero: bool,
+    ) -> Result<Option<(f64, Coded, Layout)>> {
+        let (x, y, size) = (block.x, block.y, block.size);
+        let layouts = self.layouts(size.ilog2());
+        let first = layouts[0].expect("at least one layout");
+        let chroma = self.code_inter_chroma(first, (x, y), source)?;
+        let mut best: Option<(f64, Coded, Layout)> = None;
+        for layout in layouts.into_iter().flatten() {
+            let mut coded = self.take_coded(layout);
+            self.code_inter(&mut coded, layout, (x, y), source, &chroma)?;
+            if coded.is_zero() && !keep_zero {
+                self.recycle(coded);
+                continue;
+            }
+            let cost = self.trial_bits(x, y, size, |coder| {
+                coder.write_inter(block, Some((&coded, layout)))
+            })? * self.lambda()
+                + coded.distortion as f64;
+            match &best {
+                Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
+                _ => {
+                    if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
+                        self.recycle(previous);
+                    }
+                }
+            }
+        }
+        self.recycle(chroma);
+        Ok(best)
+    }
+
+    /// Quantize and reconstruct the residual of the current inter prediction
+    /// with `layout`. The chroma planes are copied from `chroma`, the block's
+    /// chroma coding ([`Self::code_inter_chroma`]): chroma takes one transform
+    /// at the chroma block size under every luma layout, so it is coded once.
     fn code_inter(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
         source: &Picture,
+        chroma: &Coded,
     ) -> Result<()> {
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
-            let tx = layout.tx(plane);
-            let side = 1 << layout.plane_log2(plane);
-            let origin = plane_origin(plane, (x, y));
-            let len = tx.coded_len();
-            let area = tx.width() * tx.width();
-            for (i, position) in layout.positions(plane, (x, y)).enumerate() {
-                let offset = (position.0 - origin.0, position.1 - origin.1);
-                let predicted = &mut self.tx_prediction[..area];
-                copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
-                let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
-                let reconstructed = &mut self.tx_reconstruction[..area];
-                self.quantizer.code(
-                    (source, index, position),
-                    tx,
-                    predicted,
-                    levels,
-                    reconstructed,
-                )?;
-                copy_into_block(
-                    &mut coded.pixels[plane],
-                    side,
-                    offset,
-                    tx.width(),
-                    reconstructed,
-                );
-            }
+        let luma = self.code_inter_plane(coded, layout, LUMA, (x, y), source)?;
+        for plane in CHROMA {
+            coded.levels[plane].clone_from(&chroma.levels[plane]);
+            coded.pixels[plane].clone_from(&chroma.pixels[plane]);
         }
-        coded.distortion =
-            block_distortion(&self.quantizer.dsp, source, (x, y), layout, &coded.pixels);
+        coded.distortion = luma + chroma.distortion;
         Ok(())
+    }
+
+    /// The chroma planes of the current inter prediction coded with
+    /// `layout`'s chroma transforms, and their distortion.
+    fn code_inter_chroma(
+        &mut self,
+        layout: Layout,
+        (x, y): (usize, usize),
+        source: &Picture,
+    ) -> Result<Coded> {
+        let mut chroma = self.take_coded(layout);
+        for plane in CHROMA {
+            chroma.distortion +=
+                self.code_inter_plane(&mut chroma, layout, plane, (x, y), source)?;
+        }
+        Ok(chroma)
+    }
+
+    /// Quantize and reconstruct one plane of the current inter prediction
+    /// into `coded`, returning that plane's squared error.
+    fn code_inter_plane(
+        &mut self,
+        coded: &mut Coded,
+        layout: Layout,
+        plane: usize,
+        (x, y): (usize, usize),
+        source: &Picture,
+    ) -> Result<u64> {
+        let index = PlaneIndex::ALL[plane];
+        let tx = layout.tx(plane);
+        let side = 1 << layout.plane_log2(plane);
+        let origin = plane_origin(plane, (x, y));
+        let len = tx.coded_len();
+        let area = tx.width() * tx.width();
+        for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+            let offset = (position.0 - origin.0, position.1 - origin.1);
+            let predicted = &mut self.tx_prediction[..area];
+            copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
+            let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
+            let reconstructed = &mut self.tx_reconstruction[..area];
+            self.quantizer.code(
+                (source, index, position),
+                tx,
+                predicted,
+                levels,
+                reconstructed,
+            )?;
+            copy_into_block(
+                &mut coded.pixels[plane],
+                side,
+                offset,
+                tx.width(),
+                reconstructed,
+            );
+        }
+        Ok(sse(
+            &self.quantizer.dsp,
+            source,
+            index,
+            origin,
+            side,
+            &coded.pixels[plane],
+        ))
     }
 
     /// Bits `write` adds from the current state, which is then restored.
