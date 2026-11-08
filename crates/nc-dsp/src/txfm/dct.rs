@@ -1439,7 +1439,7 @@ pub(crate) fn idct4<V: I32Lanes>(
 
 /// libaom `av1_idct8` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct8<V: I32Lanes>(
+pub(crate) fn idct8<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 8],
     output: &mut [V; 8],
     cospi: &[i32; 64],

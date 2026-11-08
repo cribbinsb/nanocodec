@@ -10,10 +10,14 @@ use nc_encoder::{BlockDecision, Codec, CodecBackend, EncoderConfig, FramePlan, F
 
 /// Experimental scalar VP9 backend with forward prediction.
 #[derive(Debug)]
-pub struct Vp9Backend;
+pub struct Vp9Backend {
+    params: crate::search::SearchParams,
+}
 
 impl CodecBackend for Vp9Backend {
     const OWN_PICTURE_PIPELINE: bool = true;
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
+        &[crate::search::SearchParams::SPECS];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
@@ -42,12 +46,18 @@ impl CodecBackend for Vp9Backend {
         if config.block_log2 != 3 {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
-        if !config.params.is_empty() || config.key_qp_offset.is_some() {
+        config
+            .params
+            .validate(Self::PARAM_SPECS)
+            .map_err(ConfigError::Param)?;
+        if config.key_qp_offset.is_some() {
             return Err(ConfigError::Unsupported(
-                "VP9 does not yet support parameter or key-QP overrides",
+                "VP9 does not yet support key-QP overrides",
             ));
         }
-        Ok(Self)
+        Ok(Self {
+            params: crate::search::SearchParams::from_overrides(&config.params),
+        })
     }
     fn superblock_log2(&self) -> u8 {
         6
@@ -71,10 +81,11 @@ impl CodecBackend for Vp9Backend {
         let encoded = if plan.frame_type == FrameType::Key {
             crate::intra::encode_keyframe(source, plan.quantizer as u8)
         } else {
-            crate::inter::encode_inter(
+            crate::inter::encode_inter_with_params(
                 source,
                 reference.expect("planned inter reference"),
                 plan.quantizer as u8,
+                self.params,
             )
         }
         .expect("validated VP9 encoder configuration");
@@ -178,6 +189,19 @@ mod tests {
         assert_eq!(encoder.encode(&source).metadata.quantizer, 0);
         assert!(encoder.rate_control_stats().is_none());
     }
+    #[test]
+    fn accepts_and_validates_search_tuning() {
+        let mut config = config();
+        config.params.set("vp9.exhaustive_search", 1.0);
+        config.params.set("vp9.early_sse_per_lambda", 0.375);
+        config.params.set("vp9.diamond_passes", 3.0);
+        let backend = Vp9Backend::new(&config).unwrap();
+        assert_eq!(backend.params.early_sse_per_lambda, 0.375);
+        assert!(Encoder::<Vp9Backend>::new(config.clone()).is_ok());
+        config.params.set("vp9.early_sse_per_lambda", -0.1);
+        assert!(Encoder::<Vp9Backend>::new(config).is_err());
+    }
+
     #[test]
     fn rejects_unimplemented_features() {
         let mut config = config();

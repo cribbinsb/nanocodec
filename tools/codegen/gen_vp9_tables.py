@@ -49,6 +49,13 @@ def main():
     text += declaration("INTER_COEFFICIENTS", "[[[[u8; 3]; 6]; 6]; 2]", inter)
     text += declaration("INTER_PARTITION", "[[u8; 3]; 16]", array(modes, "default_partition_probs"))
     text += declaration("INTER_MODES", "[[u8; 3]; 7]", array(modes, "default_inter_mode_probs"))
+    inter8 = [plane[1] for plane in array(entropy, "default_coef_probs_8x8")]
+    for plane in inter8:
+        plane[0] += [[0, 0, 0]] * 3
+    text += declaration("INTER_COEFFICIENTS_8", "[[[[u8; 3]; 6]; 6]; 2]", inter8)
+    text += declaration("BANDS_8", "[usize; 64]", array(entropy, "vp9_coefband_trans_8x8plus")[:64])
+    text += declaration("SCAN_8", "[usize; 64]", array(scan, "default_scan_8x8"))
+    text += declaration("NEIGHBORS_8", "[usize; 130]", array(scan, "default_scan_8x8_neighbors"))
     text += declaration("PARETO", "[[u8; 8]; 255]", array(entropy, "vp9_pareto8_full"))
     text += declaration("BANDS", "[usize; 16]", array(entropy, "vp9_coefband_trans_4x4"))
     text += declaration("SCAN", "[usize; 16]", array(scan, "default_scan_4x4"))

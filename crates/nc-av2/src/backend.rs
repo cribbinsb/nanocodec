@@ -1,0 +1,231 @@
+//! Experimental AV2 picture pipeline with shared frame planning and rate control.
+//! References remain owned by the shared engine; native syntax owns picture coding.
+use nc_common::{Picture, PlaneIndex};
+use nc_encoder::{
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
+};
+
+/// Native AV2 forward-video backend. The shared engine owns realtime controls.
+#[derive(Debug)]
+pub struct Av2Backend {
+    order_hint: u16,
+}
+
+impl CodecBackend for Av2Backend {
+    const OWN_PICTURE_PIPELINE: bool = true;
+
+    fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
+        if config.codec != Codec::Av2 {
+            return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));
+        }
+        if config.width == 0
+            || config.height == 0
+            || config.width > 4096
+            || config.height > 4096
+            || !config.width.is_multiple_of(8)
+            || !config.height.is_multiple_of(8)
+            || config.width.div_ceil(64) * config.height.div_ceil(64) > 2304
+        {
+            return Err(ConfigError::Dimensions {
+                width: config.width,
+                height: config.height,
+                multiple: 8,
+            });
+        }
+        if config.quantizer > 255 {
+            return Err(ConfigError::Quantizer {
+                value: config.quantizer,
+                min: 0,
+                max: 255,
+            });
+        }
+        if config.block_log2 != 3 {
+            return Err(ConfigError::BlockSize(config.block_log2));
+        }
+        if !config.params.is_empty() || config.key_qp_offset.is_some() {
+            return Err(ConfigError::Unsupported(
+                "AV2 does not yet support parameter or key-QP overrides",
+            ));
+        }
+        Ok(Self { order_hint: 0 })
+    }
+
+    fn superblock_log2(&self) -> u8 {
+        6
+    }
+    fn min_block_log2(&self) -> u8 {
+        3
+    }
+
+    fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        f64::from(crate::transform::quantizer_step_q3(quantizer.min(255) as u8)) / 8.0
+    }
+
+    fn encode_picture(
+        &mut self,
+        plan: &FramePlan,
+        source: &Picture,
+        reference: Option<&Picture>,
+        recon: &mut Picture,
+    ) -> Vec<u8> {
+        let encoded = if plan.frame_type == FrameType::Key {
+            crate::intra::encode_keyframe(source, plan.quantizer as u8)
+        } else {
+            crate::inter::encode_inter(
+                source,
+                reference.expect("planned inter reference"),
+                plan.quantizer as u8,
+                self.order_hint,
+            )
+        }
+        .expect("validated AV2 encoder configuration");
+        self.order_hint = if plan.frame_type == FrameType::Key {
+            1
+        } else {
+            (self.order_hint + 1) & 255
+        };
+        for plane in PlaneIndex::ALL {
+            let input = encoded.reconstruction.plane(plane).view();
+            let mut output = recon.plane_mut(plane).view_mut();
+            for y in 0..input.height() {
+                output.row_mut(y).copy_from_slice(input.row(y));
+            }
+        }
+        encoded.packet
+    }
+
+    fn begin_frame(&mut self, _plan: &FramePlan) {}
+    fn begin_superblock(&mut self, _x: usize, _y: usize) {
+        unreachable!("picture pipeline")
+    }
+    fn write_partition(&mut self, _node: &Block, _split: bool) {
+        unreachable!("picture pipeline")
+    }
+    fn encode_block(
+        &mut self,
+        _block: &Block,
+        _decision: &BlockDecision,
+        _source: &Picture,
+        _reference: Option<&Picture>,
+        _recon: &mut Picture,
+    ) {
+        unreachable!("picture pipeline")
+    }
+    fn end_frame(&mut self) -> Vec<u8> {
+        unreachable!("picture pipeline")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nc_encoder::{Encoder, FrameRate, ParamOverrides, RateControlConfig};
+
+    fn config() -> EncoderConfig {
+        EncoderConfig {
+            codec: Codec::Av2,
+            width: 16,
+            height: 16,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 0,
+            intra_period: 30,
+            temporal_layers: 1,
+            block_log2: 3,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        }
+    }
+    fn bytes(picture: &Picture) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        nc_common::yuv::write_frame(&mut bytes, picture).unwrap();
+        bytes
+    }
+    #[test]
+    fn shared_engine_keyframes_and_written_input() {
+        let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
+        let mut decoder = crate::Decoder::default();
+        for frame in 0..4 {
+            let picture = encoder.source_mut();
+            for plane in PlaneIndex::ALL {
+                let mut view = picture.plane_mut(plane).view_mut();
+                for y in 0..view.height() {
+                    view.row_mut(y).fill(60 + frame * 4);
+                }
+            }
+            let source = bytes(encoder.source_mut());
+            if frame == 2 {
+                encoder.request_keyframe();
+            }
+            let encoded = encoder.encode_written();
+            assert_eq!(
+                encoded.metadata.frame_type == FrameType::Key,
+                frame == 0 || frame == 2
+            );
+            let decoded = decoder.decode(&encoded.data).unwrap();
+            assert_eq!(bytes(&decoded), bytes(encoder.reconstruction()));
+            assert_eq!(bytes(&decoded), source);
+        }
+    }
+    #[test]
+    fn order_hint_wrap_and_forced_key_keep_reference_chain() {
+        let mut config = config();
+        config.width = 8;
+        config.height = 8;
+        config.intra_period = 300;
+        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+        let mut decoder = crate::Decoder::default();
+        let mut source = Picture::new(8, 8, 0).unwrap();
+        for index in 0..261 {
+            source
+                .plane_mut(PlaneIndex::Y)
+                .view_mut()
+                .row_mut(0)
+                .fill(index as u8);
+            if index == 258 {
+                encoder.request_keyframe();
+            }
+            let packet = encoder.encode(&source);
+            assert_eq!(
+                packet.metadata.frame_type == FrameType::Key,
+                index == 0 || index == 258
+            );
+            assert_eq!(
+                bytes(decoder.decode_ref(&packet.data).unwrap()),
+                bytes(&source)
+            );
+        }
+    }
+
+    #[test]
+    fn shared_rate_feedback_reconfigures_and_fixed_quantizer_returns() {
+        let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
+        let source = Picture::new(16, 16, 0).unwrap();
+        let mut rc = RateControlConfig::new(80_000);
+        rc.min_quantizer = Some(40);
+        rc.max_quantizer = Some(180);
+        encoder.set_rate_control(rc).unwrap();
+        let first = encoder.encode(&source);
+        assert!((40..=180).contains(&first.metadata.quantizer));
+        assert!(encoder.rate_control_stats().is_some());
+        rc.target_bps = 40_000;
+        encoder.set_rate_control(rc).unwrap();
+        let second = encoder.encode(&source);
+        assert!((40..=180).contains(&second.metadata.quantizer));
+        encoder.disable_rate_control();
+        assert_eq!(encoder.encode(&source).metadata.quantizer, 0);
+        assert!(encoder.rate_control_stats().is_none());
+    }
+    #[test]
+    fn rejects_unimplemented_features() {
+        let mut config = config();
+        config.temporal_layers = 2;
+        assert!(Encoder::<Av2Backend>::new(config.clone()).is_err());
+        config.temporal_layers = 1;
+        config.params.set("planner.intra_plan", 1.0);
+        assert!(Encoder::<Av2Backend>::new(config).is_err());
+    }
+}

@@ -49,9 +49,9 @@ pub(crate) fn read_ivf<R: BufRead>(
     if &header[..4] != b"DKIF"
         || header[4..6] != [0, 0]
         || u16::from_le_bytes([header[6], header[7]]) as usize != IVF_HEADER_BYTES
-        || !matches!(&header[8..12], b"AV01" | b"VP90")
+        || !matches!(&header[8..12], b"AV01" | b"VP90" | b"AV02")
     {
-        return Err("unsupported IVF header (expected version 0 AV01 or VP90)".into());
+        return Err("unsupported IVF header (expected version 0 AV01, AV02 or VP90)".into());
     }
     let width = usize::from(u16::from_le_bytes([header[12], header[13]]));
     let height = usize::from(u16::from_le_bytes([header[14], header[15]]));
@@ -126,7 +126,9 @@ pub(crate) fn read_annex_b<R: BufRead>(
                     _ => return Err("unsupported HEVC NAL type outside emitted subset".into()),
                 }
             }
-            Codec::Av1 | Codec::Vp9 => return Err("AV1/VP9 input must be IVF".into()),
+            Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
+                return Err("AV1/AV2/VP9 input must be IVF".into());
+            }
         };
         if packet.len() > MAX_PACKET_BYTES - ANNEX_B_PREFIX.len()
             || nal.len() > MAX_PACKET_BYTES - ANNEX_B_PREFIX.len() - packet.len()
@@ -254,6 +256,7 @@ impl<W: Write> IvfWriter<W> {
         let fourcc = match codec {
             Codec::Av1 => b"AV01",
             Codec::Vp9 => b"VP90",
+            Codec::Av2 => b"AV02",
             _ => return Err(io::Error::other("codec does not use IVF")),
         };
         out.write_all(b"DKIF\x00\x00\x20\x00")?;

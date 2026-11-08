@@ -1,0 +1,395 @@
+//! Final AV2 intra 4×4 DCT/WHT coefficient syntax, with fixed frame CDFs.
+//!
+//! Supports all sixteen coefficients and 20-bit magnitudes, EOB grouping,
+//! low-frequency contexts, signed levels and adaptive high-range Rice coding.
+//! TCQ, parity hiding, secondary transforms and CDF adaptation are disabled.
+//! Audited against AVM v1.0.0 `encodetxb.c`, `decodetxb.c`, `txb_common.h` and
+//! `hr_coding.c`; see `THIRD_PARTY.md` for attribution and patent terms.
+use crate::{
+    coeff_tables as t,
+    entropy::{Reader, Writer},
+};
+use nc_common::decode::{DecodeError, Result};
+
+const SCAN: [usize; 16] = [0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15];
+const MAX_LEVEL: u32 = (1 << 20) - 1;
+
+/// Neighbour-derived contexts for one transform, provided by the tile walker.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Context {
+    /// Inter residual prediction (changes skip/EOB and transform-type syntax).
+    pub is_inter: bool,
+    /// Plane index: zero for Y, one U, two V.
+    pub plane: u8,
+    /// Transform skip context; V already includes the U-nonzero offset of six.
+    pub skip: u8,
+    /// Luma DC sign context, in 0..3.
+    pub dc_sign: u8,
+}
+impl Context {
+    fn validate(self) -> Result<()> {
+        if self.plane > 2 || self.skip >= if self.plane == 2 { 12 } else { 10 } || self.dc_sign > 2
+        {
+            return Err(DecodeError::Malformed(
+                "AV2 coefficient context outside range",
+            ));
+        }
+        Ok(())
+    }
+}
+fn tx_context(eob: usize) -> usize {
+    let pos = eob - 1;
+    let diag = pos / 4 + pos % 4;
+    if diag < 2 {
+        1
+    } else if diag > 4 {
+        2
+    } else {
+        0
+    }
+}
+fn qcat(q: u8) -> usize {
+    if q <= 90 {
+        0
+    } else if q <= 140 {
+        1
+    } else if q <= 190 {
+        2
+    } else {
+        3
+    }
+}
+fn low_frequency(pos: usize, plane: u8) -> bool {
+    pos / 4 + pos % 4 < if plane == 0 { 4 } else { 1 }
+}
+fn neighbour_sum(levels: &[u32; 16], pos: usize, cap: u32, five: bool) -> usize {
+    let (row, col) = (pos / 4, pos % 4);
+    let mut sum = 0;
+    for (dy, dx) in [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0)]
+        .into_iter()
+        .take(if five { 5 } else { 3 })
+    {
+        if row + dy < 4 && col + dx < 4 {
+            sum += levels[(row + dy) * 4 + col + dx].min(cap);
+        }
+    }
+    (sum as usize).div_ceil(2)
+}
+fn base_context(levels: &[u32; 16], pos: usize, plane: u8, last: Option<usize>) -> usize {
+    if let Some(scan) = last {
+        return if scan == 0 {
+            0
+        } else if scan <= 2 {
+            1
+        } else if scan <= 4 {
+            2
+        } else {
+            3
+        };
+    }
+    let lf = low_frequency(pos, plane);
+    let n = neighbour_sum(levels, pos, if lf { 5 } else { 3 }, plane == 0);
+    if plane != 0 {
+        return n.min(3) + usize::from(plane == 2) * 4;
+    }
+    let diag = pos / 4 + pos % 4;
+    if lf {
+        if pos == 0 {
+            n.min(8)
+        } else if diag < 2 {
+            n.min(6) + 9
+        } else {
+            n.min(4) + 16
+        }
+    } else {
+        n.min(4) + if diag < 6 { 0 } else { 5 }
+    }
+}
+fn base_cdf(q: usize, plane: u8, lf: bool, last: bool, ctx: usize) -> &'static [u16] {
+    match (plane == 0, lf, last) {
+        (true, true, true) => &t::BASE_LF_EOB[q][ctx],
+        (true, false, true) => &t::BASE_EOB[q][ctx],
+        (false, true, true) => &t::UV_BASE_LF_EOB[q][ctx],
+        (false, false, true) => &t::UV_BASE_EOB[q][ctx],
+        (true, true, false) => &t::BASE_LF[q][ctx],
+        (true, false, false) => &t::BASE[q][ctx],
+        (false, true, false) => &t::UV_BASE_LF[q][ctx],
+        (false, false, false) => &t::UV_BASE[q][ctx],
+    }
+}
+fn br_cdf(q: usize, plane: u8, lf: bool, levels: &[u32; 16], pos: usize) -> &'static [u16] {
+    let n = neighbour_sum(levels, pos, 5, false);
+    if plane != 0 {
+        &t::UV_BR[q][n.min(3)]
+    } else if lf {
+        &t::BR_LF[q][n.min(6) + usize::from(pos != 0) * 7]
+    } else {
+        &t::BR[q][n.min(6)]
+    }
+}
+fn skip_cdf(q: usize, ctx: Context) -> &'static [u16] {
+    if ctx.plane == 2 {
+        &t::V_SKIP[q][usize::from(ctx.skip)]
+    } else if ctx.is_inter {
+        &t::INTER_SKIP[q][usize::from(ctx.skip)]
+    } else {
+        &t::SKIP[q][usize::from(ctx.skip)]
+    }
+}
+fn hr_parameter(avg: u32) -> u32 {
+    1 + [4, 8, 16, 32, 64]
+        .into_iter()
+        .take_while(|&v| avg >= v)
+        .count() as u32
+}
+fn write_high(w: &mut Writer, value: u32, avg: u32) -> Result<()> {
+    let m = hr_parameter(avg);
+    let cap = (m + 4).min(6);
+    let unary = value >> m;
+    if unary < cap {
+        w.literal(0, unary)?;
+        w.literal(1, 1)?;
+        w.literal(value & ((1 << m) - 1), m)
+    } else {
+        w.literal(0, cap)?;
+        let k = m + 1;
+        let x = value - (cap << m) + (1 << k);
+        let bits = 32 - x.leading_zeros();
+        w.literal(0, bits - 1 - k)?;
+        w.literal(x, bits)
+    }
+}
+fn read_high(r: &mut Reader<'_>, avg: u32) -> Result<u32> {
+    let m = hr_parameter(avg);
+    let cap = (m + 4).min(6);
+    for unary in 0..cap {
+        if r.literal(1)? != 0 {
+            return Ok((unary << m) + r.literal(m)?);
+        }
+    }
+    let k = m + 1;
+    let mut extra = 0;
+    while r.literal(1)? == 0 {
+        extra += 1;
+        if extra + k > 20 {
+            return Err(DecodeError::Malformed("AV2 coefficient Rice overflow"));
+        }
+    }
+    let bits = extra + k;
+    Ok((cap << m) + (1 << bits) + r.literal(bits)? - (1 << k))
+}
+
+/// Write one 4×4 transform including all-zero/EOB and coefficient syntax.
+/// Uses DCT-only reduced intra transform set (WHT when qindex is zero).
+/// # Errors
+/// Rejects invalid contexts or coefficient magnitudes above 20 bits.
+pub fn write(w: &mut Writer, coefficients: &[i32; 16], qindex: u8, ctx: Context) -> Result<()> {
+    ctx.validate()?;
+    let levels = coefficients.map(i32::unsigned_abs);
+    if levels.iter().any(|&v| v > MAX_LEVEL) {
+        return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
+    }
+    let q = qcat(qindex);
+    let eob = SCAN
+        .iter()
+        .rposition(|&p| levels[p] != 0)
+        .map_or(0, |i| i + 1);
+    w.fixed(usize::from(eob == 0), skip_cdf(q, ctx))?;
+    if eob == 0 {
+        return Ok(());
+    }
+    let token = match eob {
+        1 => 0,
+        2 => 1,
+        3..=4 => 2,
+        5..=8 => 3,
+        _ => 4,
+    };
+    w.fixed(
+        token,
+        &t::EOB[q][if ctx.plane == 0 {
+            usize::from(ctx.is_inter)
+        } else {
+            2
+        }],
+    )?;
+    if token >= 2 {
+        let bits = token as u32 - 1;
+        let extra = eob as u32 - ((1 << bits) + 1);
+        w.fixed((extra >> (bits - 1)) as usize, &t::EXTRA[q])?;
+        w.literal(extra & ((1 << (bits - 1)) - 1), bits - 1)?;
+    }
+    // Our header fixes reduced_tx_set_used=2. Original AVM write/read_tx_type
+    // infer intra DCT_DCT for every intra mode (including H/V/Paeth), without
+    // any mode-dependent symbol. The C intra-mode oracle checks this branch.
+    if ctx.is_inter && ctx.plane == 0 {
+        if qindex == 0 {
+            w.fixed(0, &[16384, 0])?;
+        } else {
+            w.fixed(1, &t::INTER_TX[tx_context(eob)])?;
+        }
+    }
+    for scan in (0..eob).rev() {
+        let pos = SCAN[scan];
+        let level = levels[pos];
+        let lf = low_frequency(pos, ctx.plane);
+        let last = scan + 1 == eob;
+        let bc = base_context(&levels, pos, ctx.plane, last.then_some(scan));
+        let base = if lf { 4 } else { 2 };
+        w.fixed(
+            level.min(base + 1) as usize - usize::from(last),
+            base_cdf(q, ctx.plane, lf, last, bc),
+        )?;
+        if level > base && (ctx.plane == 0 || !lf) {
+            w.fixed(
+                (level - base - 1).min(3) as usize,
+                br_cdf(q, ctx.plane, lf, &levels, pos),
+            )?;
+        }
+    }
+    let mut avg = 0;
+    for &pos in SCAN[..eob].iter().rev() {
+        let level = levels[pos];
+        if level == 0 {
+            continue;
+        }
+        let sign = usize::from(coefficients[pos] < 0);
+        if pos == 0 && ctx.plane == 0 {
+            w.fixed(sign, &t::SIGN[q][usize::from(ctx.dc_sign)])?;
+        } else {
+            w.literal(sign as u32, 1)?;
+        }
+        let max = if low_frequency(pos, ctx.plane) {
+            if ctx.plane == 0 { 7 } else { 4 }
+        } else {
+            5
+        };
+        if level > max {
+            let hr = level - max - 1;
+            write_high(w, hr, avg)?;
+            avg = u32::midpoint(avg, hr);
+        }
+    }
+    Ok(())
+}
+
+/// Read one 4×4 transform from the restricted intra toolset.
+/// # Errors
+/// Rejects invalid contexts, coefficient overflow or exhausted arithmetic input.
+pub fn read(r: &mut Reader<'_>, qindex: u8, ctx: Context) -> Result<[i32; 16]> {
+    ctx.validate()?;
+    let q = qcat(qindex);
+    let mut levels = [0u32; 16];
+    if r.fixed(skip_cdf(q, ctx))? != 0 {
+        return Ok([0; 16]);
+    }
+    let token = r.fixed(
+        &t::EOB[q][if ctx.plane == 0 {
+            usize::from(ctx.is_inter)
+        } else {
+            2
+        }],
+    )?;
+    let eob = if token < 2 {
+        (token + 1) as u32
+    } else {
+        let bits = token as u32 - 1;
+        (1 << bits) + 1 + ((r.fixed(&t::EXTRA[q])? as u32) << (bits - 1)) + r.literal(bits - 1)?
+    } as usize;
+    // Our header fixes reduced_tx_set_used=2. Original AVM write/read_tx_type
+    // infer intra DCT_DCT for every intra mode (including H/V/Paeth), without
+    // any mode-dependent symbol. The C intra-mode oracle checks this branch.
+    if ctx.is_inter && ctx.plane == 0 {
+        let (expected, cdf): (usize, &[u16]) = if qindex == 0 {
+            (0, &[16384, 0])
+        } else {
+            (1, &t::INTER_TX[tx_context(eob)])
+        };
+        if r.fixed(cdf)? != expected {
+            return Err(DecodeError::Unsupported("AV2 non-DCT inter transform"));
+        }
+    }
+    for scan in (0..eob).rev() {
+        let pos = SCAN[scan];
+        let lf = low_frequency(pos, ctx.plane);
+        let last = scan + 1 == eob;
+        let bc = base_context(&levels, pos, ctx.plane, last.then_some(scan));
+        let base = if lf { 4 } else { 2 };
+        let mut level = r.fixed(base_cdf(q, ctx.plane, lf, last, bc))? as u32 + u32::from(last);
+        if level > base && (ctx.plane == 0 || !lf) {
+            level += r.fixed(br_cdf(q, ctx.plane, lf, &levels, pos))? as u32;
+        }
+        levels[pos] = level;
+    }
+    let mut avg = 0;
+    let mut out = [0; 16];
+    for &pos in SCAN[..eob].iter().rev() {
+        let mut level = levels[pos];
+        if level == 0 {
+            continue;
+        }
+        let sign = if pos == 0 && ctx.plane == 0 {
+            r.fixed(&t::SIGN[q][usize::from(ctx.dc_sign)])? as u32
+        } else {
+            r.literal(1)?
+        };
+        let max = if low_frequency(pos, ctx.plane) {
+            if ctx.plane == 0 { 7 } else { 4 }
+        } else {
+            5
+        };
+        if level > max {
+            let hr = read_high(r, avg)?;
+            level += hr;
+            avg = u32::midpoint(avg, hr);
+        }
+        if level > MAX_LEVEL {
+            return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
+        }
+        out[pos] = if sign != 0 {
+            -(level as i32)
+        } else {
+            level as i32
+        };
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn full_range_all_planes_contexts() {
+        let mut rng = 27u32;
+        for q in [0, 1, 90, 91, 140, 141, 190, 191, 255] {
+            for plane in 0..3 {
+                for iteration in 0..96 {
+                    let ctx = Context {
+                        is_inter: iteration % 2 != 0,
+                        plane,
+                        skip: (iteration % if plane == 2 { 12 } else { 10 }) as u8,
+                        dc_sign: (iteration % 3) as u8,
+                    };
+                    let coeff = std::array::from_fn(|i| {
+                        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        if i > iteration % 16 {
+                            0
+                        } else {
+                            ((rng >> 8) % if iteration % 3 == 0 { 1_000_000 } else { 12 }) as i32
+                                - 6
+                        }
+                    });
+                    let mut w = Writer::new();
+                    write(&mut w, &coeff, q, ctx).unwrap();
+                    let bytes = w.finish();
+                    let mut r = Reader::new(&bytes).unwrap();
+                    assert_eq!(
+                        read(&mut r, q, ctx).unwrap(),
+                        coeff,
+                        "q={q} plane={plane} iteration={iteration}"
+                    );
+                }
+            }
+        }
+    }
+}

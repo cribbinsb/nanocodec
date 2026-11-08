@@ -5,59 +5,7 @@
 //! The forward result is already quantized: the reference's factor of four
 //! cancels its lossless dequantizer, and the inverse consumes these units.
 
-fn forward_1d([mut a, mut b, mut c, mut d]: [i32; 4]) -> [i32; 4] {
-    a += b;
-    d -= c;
-    let half = (a - d) >> 1;
-    b = half - b;
-    c = half - c;
-    a -= c;
-    d += b;
-    [a, c, d, b]
-}
-
-fn inverse_1d([mut a, mut c, mut d, mut b]: [i32; 4]) -> [i32; 4] {
-    a += c;
-    d -= b;
-    let half = (a - d) >> 1;
-    b = half - b;
-    c = half - c;
-    a -= b;
-    d += c;
-    [a, b, c, d]
-}
-
-pub(crate) fn forward(input: &[i32; 16]) -> [i32; 16] {
-    let mut columns = [0; 16];
-    for x in 0..4 {
-        let column = forward_1d(std::array::from_fn(|y| input[y * 4 + x]));
-        for y in 0..4 {
-            columns[y * 4 + x] = column[y];
-        }
-    }
-    let mut output = [0; 16];
-    for y in 0..4 {
-        let row = forward_1d(std::array::from_fn(|x| columns[y * 4 + x]));
-        output[y * 4..y * 4 + 4].copy_from_slice(&row);
-    }
-    output
-}
-
-pub(crate) fn inverse(input: &[i32; 16]) -> [i32; 16] {
-    let mut rows = [0; 16];
-    for y in 0..4 {
-        let row = inverse_1d(std::array::from_fn(|x| input[y * 4 + x]));
-        rows[y * 4..y * 4 + 4].copy_from_slice(&row);
-    }
-    let mut output = [0; 16];
-    for x in 0..4 {
-        let column = inverse_1d(std::array::from_fn(|y| rows[y * 4 + x]));
-        for y in 0..4 {
-            output[y * 4 + x] = column[y];
-        }
-    }
-    output
-}
+pub(crate) use nc_dsp::reversible_wht4::{forward, inverse};
 
 #[cfg(test)]
 mod tests {

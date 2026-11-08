@@ -200,6 +200,9 @@ pub(crate) struct Tile<'a> {
     pub(crate) syntax: Syntax<'a>,
     source: Option<&'a Picture>,
     reference: Option<&'a Picture>,
+    search: search::Search,
+    inter_tx8: bool,
+    inter_prediction: [[u8; 64]; 3],
     pub(crate) reconstruction: Picture,
     qindex: u8,
     vectors: Vec<(i32, i32)>,
@@ -228,6 +231,9 @@ impl<'a> Tile<'a> {
             syntax,
             source,
             reference: None,
+            search: search::Search::new(qindex),
+            inter_tx8: false,
+            inter_prediction: [[0; 64]; 3],
             qindex,
             vectors: vec![(0, 0); width / 8 * (height / 8)],
             new_motion: vec![false; width / 8 * (height / 8)],
@@ -243,6 +249,14 @@ impl<'a> Tile<'a> {
             nonzero_above: std::array::from_fn(|p| vec![false; width / if p == 0 { 4 } else { 8 }]),
             nonzero_left: std::array::from_fn(|p| vec![false; height / if p == 0 { 4 } else { 8 }]),
         })
+    }
+
+    pub(crate) fn set_search_params(&mut self, params: search::SearchParams) {
+        self.search.set_params(params);
+    }
+
+    pub(crate) fn set_inter_transform8(&mut self, enabled: bool) {
+        self.inter_tx8 = enabled;
     }
 
     pub(crate) fn set_reference(&mut self, reference: &'a Picture) {
@@ -320,11 +334,14 @@ impl<'a> Tile<'a> {
             ),
         );
         let selected = if let (Some(source), Some(reference)) = (self.source, self.reference) {
-            search::search(source, reference, x, y, predictor, self.qindex)?
+            self.search.find(source, reference, x, y, predictor)?.0
         } else {
             (0, 0)
         };
-        let skip = self.exact_prediction(x, y, selected)?;
+        if self.source.is_some() && self.reference.is_some() {
+            self.cache_inter_prediction(x, y, selected)?;
+        }
+        let skip = self.exact_prediction(x, y);
         self.current_skip = self.syntax.bit(skip, [192, 128, 64][context])?;
         self.block_nonzero = false;
         if self.reference.is_some() {
@@ -338,6 +355,9 @@ impl<'a> Tile<'a> {
                 .sum();
             let context = [2, 3, 4, 1, 3, 0, 0][counter];
             self.inter_motion(index, predictor, selected, context)?;
+            if self.source.is_none() {
+                self.cache_inter_prediction(x, y, self.current_motion)?;
+            }
         } else {
             let above_mode = above.map_or(0, |i| self.intra_modes[i]);
             let left_mode = left.map_or(0, |i| self.intra_modes[i]);
@@ -371,6 +391,10 @@ impl<'a> Tile<'a> {
             self.current_modes = [luma, chroma];
         }
         for plane in PlaneIndex::ALL {
+            if plane == PlaneIndex::Y && self.inter_tx8 {
+                self.transform8(x, y)?;
+                continue;
+            }
             let size = if plane == PlaneIndex::Y { 8 } else { 4 };
             let px = if plane == PlaneIndex::Y { x } else { x / 2 };
             let py = if plane == PlaneIndex::Y { y } else { y / 2 };
@@ -421,14 +445,11 @@ impl<'a> Tile<'a> {
         Ok(())
     }
 
-    fn exact_prediction(&self, x: usize, y: usize, mv: (i32, i32)) -> Result<bool> {
-        let (Some(source), Some(reference)) = (self.source, self.reference) else {
-            return Ok(false);
-        };
+    fn cache_inter_prediction(&mut self, x: usize, y: usize, mv: (i32, i32)) -> Result<()> {
+        let reference = self.reference.expect("inter reference");
         for plane in PlaneIndex::ALL {
             let sub = usize::from(plane != PlaneIndex::Y);
             let size = 8 >> sub;
-            let mut prediction = [0; 64];
             motion::predict_bilinear(
                 reference.plane(plane),
                 (x >> sub) as i32,
@@ -438,35 +459,78 @@ impl<'a> Tile<'a> {
                 sub as u8,
                 size,
                 size,
-                &mut prediction,
+                &mut self.inter_prediction[plane as usize],
             )?;
+        }
+        Ok(())
+    }
+
+    fn exact_prediction(&self, x: usize, y: usize) -> bool {
+        let (Some(source), Some(_)) = (self.source, self.reference) else {
+            return false;
+        };
+        for plane in PlaneIndex::ALL {
+            let sub = usize::from(plane != PlaneIndex::Y);
+            let size = 8 >> sub;
+            let prediction = &self.inter_prediction[plane as usize];
             let view = source.plane(plane).view();
             for row in 0..size {
                 if view.row((y >> sub) + row)[(x >> sub)..(x >> sub) + size]
                     != prediction[row * size..(row + 1) * size]
                 {
-                    return Ok(false);
+                    return false;
                 }
             }
         }
-        Ok(true)
+        true
     }
 
-    fn prediction(&self, plane: PlaneIndex, x: usize, y: usize) -> Result<[i32; 16]> {
-        Ok(if let Some(reference) = self.reference {
-            let mut samples = [0; 16];
-            motion::predict_bilinear(
-                reference.plane(plane),
-                x as i32,
-                y as i32,
-                self.current_motion.0,
-                self.current_motion.1,
-                u8::from(plane != PlaneIndex::Y),
-                4,
-                4,
-                &mut samples,
-            )?;
-            samples.map(i32::from)
+    fn transform8(&mut self, x: usize, y: usize) -> Result<()> {
+        let samples = self.inter_prediction[0];
+        let context = usize::from(self.nonzero_above[0][x / 4..x / 4 + 2].iter().any(|&v| v))
+            + usize::from(self.nonzero_left[0][y / 4..y / 4 + 2].iter().any(|&v| v));
+        let (coefficients, nonzero) = if self.current_skip {
+            ([0; 64], false)
+        } else {
+            match &mut self.syntax {
+                Syntax::Write(writer) => {
+                    let source = self
+                        .source
+                        .expect("encoder source")
+                        .plane(PlaneIndex::Y)
+                        .view();
+                    let residual = std::array::from_fn(|i| {
+                        i32::from(source.row(y + i / 8)[x + i % 8]) - i32::from(samples[i])
+                    });
+                    let coefficients = crate::dct8::quantize(&residual, self.qindex);
+                    let nonzero = coeff::encode(writer, &coefficients, 0, context, true, 0)?;
+                    (coefficients, nonzero)
+                }
+                Syntax::Read(reader) => coeff::decode(reader, 0, context, true, 0)?,
+            }
+        };
+        let residual = crate::dct8::reconstruct(&coefficients, self.qindex)?;
+        let mut output = self.reconstruction.plane_mut(PlaneIndex::Y).view_mut();
+        for row in 0..8 {
+            for col in 0..8 {
+                output.row_mut(y + row)[x + col] = (i32::from(samples[row * 8 + col])
+                    + residual[row * 8 + col])
+                    .clamp(0, 255) as u8;
+            }
+        }
+        self.block_nonzero |= nonzero;
+        self.nonzero_above[0][x / 4..x / 4 + 2].fill(nonzero);
+        self.nonzero_left[0][y / 4..y / 4 + 2].fill(nonzero);
+        Ok(())
+    }
+
+    fn prediction(&self, plane: PlaneIndex, x: usize, y: usize) -> [i32; 16] {
+        if self.reference.is_some() {
+            let size = if plane == PlaneIndex::Y { 8 } else { 4 };
+            let samples = &self.inter_prediction[plane as usize];
+            std::array::from_fn(|i| {
+                i32::from(samples[(y % size + i / 4) * size + x % size + i % 4])
+            })
         } else {
             let samples = prediction::predict(
                 &self.reconstruction,
@@ -477,11 +541,11 @@ impl<'a> Tile<'a> {
                 self.current_modes[usize::from(plane != PlaneIndex::Y)],
             );
             std::array::from_fn(|i| samples[i])
-        })
+        }
     }
 
     fn transform(&mut self, plane: PlaneIndex, x: usize, y: usize) -> Result<()> {
-        let prediction = self.prediction(plane, x, y)?;
+        let prediction = self.prediction(plane, x, y);
         let transform = if self.reference.is_none() && plane == PlaneIndex::Y {
             match self.current_modes[0] {
                 1 => hybrid::Transform::AdstDct,

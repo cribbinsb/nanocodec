@@ -451,7 +451,7 @@ def payload_bytes(bitstream: Path, codec: Codec, frames: int) -> int:
     are part of the H.264/HEVC byte stream format.
     """
     size = bitstream.stat().st_size
-    if codec in (Codec.AV1, Codec.VP9):
+    if codec in (Codec.AV1, Codec.VP9, Codec.AV2):
         size -= IVF_FILE_HEADER_BYTES + IVF_FRAME_HEADER_BYTES * frames
     return size
 

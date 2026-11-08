@@ -55,7 +55,7 @@ fn energy(magnitude: i32) -> u8 {
     }
 }
 
-fn context(cache: &[u8; 16], index: usize, initial: usize, neighbors: &[usize; 34]) -> usize {
+fn context(cache: &[u8], index: usize, initial: usize, neighbors: &[usize]) -> usize {
     if index == 0 {
         initial
     } else {
@@ -104,19 +104,22 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
     Ok(BASE[token] + offset)
 }
 
-fn scan_order(kind: usize) -> (&'static [usize; 16], &'static [usize; 34]) {
+fn scan_order(size: usize, kind: usize) -> (&'static [usize], &'static [usize], &'static [usize]) {
+    if size == 64 {
+        return (&tables::SCAN_8, &tables::NEIGHBORS_8, &tables::BANDS_8);
+    }
     match kind {
-        1 => (&tables::ROW_SCAN, &tables::ROW_NEIGHBORS),
-        2 => (&tables::COL_SCAN, &tables::COL_NEIGHBORS),
-        _ => (&SCAN, &NEIGHBORS),
+        1 => (&tables::ROW_SCAN, &tables::ROW_NEIGHBORS, &BANDS),
+        2 => (&tables::COL_SCAN, &tables::COL_NEIGHBORS, &BANDS),
+        _ => (&SCAN, &NEIGHBORS, &BANDS),
     }
 }
 
 /// Write quantized raster-order coefficients; return whether any are nonzero.
 /// The caller supplies plane type (0 Y, 1 UV) and neighboring nonzero count (0..2).
-pub(crate) fn encode(
+pub(crate) fn encode<const N: usize>(
     writer: &mut BoolWriter,
-    coefficients: &[i32; 16],
+    coefficients: &[i32; N],
     plane: usize,
     initial: usize,
     inter: bool,
@@ -125,20 +128,25 @@ pub(crate) fn encode(
     if coefficients.iter().any(|&c| !(-16450..=16450).contains(&c)) {
         return Err(DecodeError::Malformed("VP9 coefficient exceeds category 6"));
     }
-    let (scan, neighbors) = scan_order(scan_type);
+    if N != 16 && !(N == 64 && inter && scan_type == 0) {
+        return Err(DecodeError::Unsupported("VP9 coefficient transform/scan"));
+    }
+    let (scan, neighbors, bands) = scan_order(N, scan_type);
     let eob = scan
         .iter()
         .rposition(|&i| coefficients[i] != 0)
         .map_or(0, |i| i + 1);
-    let mut cache = [0; 16];
+    let mut cache = [0; N];
     let mut needs_eob = true;
     for (c, &position) in scan.iter().enumerate() {
-        let model = if inter {
+        let model = if N == 64 {
+            &tables::INTER_COEFFICIENTS_8
+        } else if inter {
             &INTER_COEFFICIENTS
         } else {
             &COEFFICIENTS
         };
-        let probs = model[plane][BANDS[c]][context(&cache, c, initial, neighbors)];
+        let probs = model[plane][bands[c]][context(&cache, c, initial, neighbors)];
         if needs_eob {
             writer.write(c < eob, probs[0]);
             if c == eob {
@@ -162,25 +170,30 @@ pub(crate) fn encode(
 }
 
 /// Decode quantized coefficients with the same context contract as `encode`.
-pub(crate) fn decode(
+pub(crate) fn decode<const N: usize>(
     reader: &mut BoolReader<'_>,
     plane: usize,
     initial: usize,
     inter: bool,
     scan_type: usize,
-) -> Result<([i32; 16], bool)> {
-    let (scan, neighbors) = scan_order(scan_type);
-    let mut coefficients = [0; 16];
-    let mut cache = [0; 16];
+) -> Result<([i32; N], bool)> {
+    if N != 16 && !(N == 64 && inter && scan_type == 0) {
+        return Err(DecodeError::Unsupported("VP9 coefficient transform/scan"));
+    }
+    let (scan, neighbors, bands) = scan_order(N, scan_type);
+    let mut coefficients = [0; N];
+    let mut cache = [0; N];
     let mut needs_eob = true;
     let mut coded = false;
     for (c, &position) in scan.iter().enumerate() {
-        let model = if inter {
+        let model = if N == 64 {
+            &tables::INTER_COEFFICIENTS_8
+        } else if inter {
             &INTER_COEFFICIENTS
         } else {
             &COEFFICIENTS
         };
-        let probs = model[plane][BANDS[c]][context(&cache, c, initial, neighbors)];
+        let probs = model[plane][bands[c]][context(&cache, c, initial, neighbors)];
         if needs_eob && !reader.read(probs[0])? {
             break;
         }
@@ -229,6 +242,25 @@ mod tests {
                         assert_eq!(decoded, (coefficients, nonzero));
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn inter_eight_by_eight_covers_last_coefficient_and_empty_block() {
+        for initial in 0..3 {
+            for last in [None, Some(0), Some(21), Some(63)] {
+                let mut coefficients = [0; 64];
+                if let Some(last) = last {
+                    coefficients[tables::SCAN_8[last]] = -16450;
+                }
+                let mut writer = BoolWriter::new();
+                let nonzero = encode(&mut writer, &coefficients, 0, initial, true, 0).unwrap();
+                let packet = writer.finish();
+                let mut reader = BoolReader::new(&packet).unwrap();
+                assert_eq!(
+                    decode(&mut reader, 0, initial, true, 0).unwrap(),
+                    (coefficients, nonzero)
+                );
             }
         }
     }

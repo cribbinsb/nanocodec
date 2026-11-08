@@ -11,6 +11,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+nc-av2.workspace = true
 nc-common.workspace = true
 nc-vp9 = { path = "../nc-vp9" }
 nc-encoder.workspace = true

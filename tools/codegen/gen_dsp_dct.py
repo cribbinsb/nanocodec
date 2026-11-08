@@ -170,7 +170,7 @@ def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None =
         + (f" with only the first {nonzero} inputs nonzero" if nonzero else " on every lane")
         + " (GENERATED; see module docs).",
         "#[inline(always)]",
-        f"pub(crate) fn {rust_name}<V: {'super::forward_lanes::ForwardLanes' if rust_name.startswith('fdct') else 'I32Lanes'}>(",
+        f"pub(crate) fn {rust_name}<V: {'super::forward_lanes::ForwardLanes' if rust_name.startswith('fdct') else 'super::inverse_lanes::InverseLanes' if rust_name == 'idct8' else 'I32Lanes'}>(",
         f"    input: &[V; {size}],",
         f"    output: &mut [V; {size}],",
         "    cospi: &[i32; 64],",

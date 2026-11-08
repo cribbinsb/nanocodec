@@ -135,6 +135,7 @@ fn superblock(
     mi_stride: usize,
     skipped_inter: &[bool],
     limits: Limits,
+    luma_tx8: bool,
 ) {
     let end_x = (sx + (64 >> subsampling)).min(plane.width());
     let end_y = (sy + (64 >> subsampling)).min(plane.height());
@@ -148,9 +149,17 @@ fn superblock(
         for x in (sx..end_x).step_by(8) {
             let length = (end_y - y).min(8);
             if x != 0 {
-                edge(plane, x, y, true, x.is_multiple_of(32), length, limits);
+                edge(
+                    plane,
+                    x,
+                    y,
+                    true,
+                    (luma_tx8 && subsampling == 0) || x.is_multiple_of(32),
+                    length,
+                    limits,
+                );
             }
-            if x + 4 < plane.width() && internal(x, y) {
+            if !(luma_tx8 && subsampling == 0) && x + 4 < plane.width() && internal(x, y) {
                 edge(plane, x + 4, y, true, false, length, limits);
             }
         }
@@ -159,11 +168,20 @@ fn superblock(
         for x in (sx..end_x).step_by(8) {
             let length = (end_x - x).min(8);
             if y != 0 {
-                edge(plane, x, y, false, y.is_multiple_of(32), length, limits);
+                edge(
+                    plane,
+                    x,
+                    y,
+                    false,
+                    (luma_tx8 && subsampling == 0) || y.is_multiple_of(32),
+                    length,
+                    limits,
+                );
             }
             // The 420 mask removes the final partial column for BOTH internal
             // directions, and the final partial row for horizontal internals.
-            if y + 4 < plane.height()
+            if !(luma_tx8 && subsampling == 0)
+                && y + 4 < plane.height()
                 && (subsampling == 0 || x + 8 <= plane.width())
                 && internal(x, y)
             {
@@ -186,6 +204,26 @@ pub fn apply(
     level: u8,
     sharpness: u8,
     skipped_inter: &[bool],
+) -> Result<()> {
+    apply_size(picture, level, sharpness, skipped_inter, false)
+}
+
+/// Inter frames with 8x8 luma and 4x4 chroma transforms.
+pub(crate) fn apply_inter8(
+    picture: &mut Picture,
+    level: u8,
+    sharpness: u8,
+    skipped_inter: &[bool],
+) -> Result<()> {
+    apply_size(picture, level, sharpness, skipped_inter, true)
+}
+
+fn apply_size(
+    picture: &mut Picture,
+    level: u8,
+    sharpness: u8,
+    skipped_inter: &[bool],
+    luma_tx8: bool,
 ) -> Result<()> {
     let width = picture.width();
     let height = picture.height();
@@ -219,6 +257,7 @@ pub fn apply(
                     mi_stride,
                     skipped_inter,
                     limits,
+                    luma_tx8,
                 );
             }
         }
@@ -364,53 +403,141 @@ mod tests {
         ],
     ];
 
+    const FRAME_HASHES_8: [[u64; 3]; 16] = [
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x32f9_8fe7_ab5b_1145,
+            0xfe6d_d51e_81cd_b325,
+            0x9896_84da_e3cf_99d5,
+        ],
+        [
+            0x0e26_3b09_22e5_7583,
+            0xe879_5d3d_1bb6_89bc,
+            0x8a2d_7909_af3e_0356,
+        ],
+        [
+            0x0e26_3b09_22e5_7583,
+            0xe879_5d3d_1bb6_89bc,
+            0x8a2d_7909_af3e_0356,
+        ],
+        [
+            0x0e26_3b09_22e5_7583,
+            0xb985_56f7_d7eb_8bd5,
+            0xc34c_e780_6f63_a3b5,
+        ],
+        [
+            0x0e26_3b09_22e5_7583,
+            0xb985_56f7_d7eb_8bd5,
+            0xc34c_e780_6f63_a3b5,
+        ],
+        [
+            0xbbab_4c0c_729e_05d7,
+            0xbe69_2699_2236_8bbd,
+            0x0f63_99d1_4bfd_ed45,
+        ],
+        [
+            0xbbab_4c0c_729e_05d7,
+            0xbe69_2699_2236_8bbd,
+            0x0f63_99d1_4bfd_ed45,
+        ],
+        [
+            0xbbab_4c0c_729e_05d7,
+            0xf4ef_11ac_daba_fb23,
+            0x3971_dae2_21f1_4993,
+        ],
+        [
+            0xbbab_4c0c_729e_05d7,
+            0x965c_e83a_effb_b189,
+            0x5e23_dc53_01c9_6375,
+        ],
+        [
+            0x828d_8760_c22f_ac99,
+            0x078c_18c7_5af0_a7ed,
+            0x39f4_7635_10ed_1509,
+        ],
+        [
+            0x828d_8760_c22f_ac99,
+            0xb87f_0b37_c63c_b9bd,
+            0xb4f4_f254_ab0f_3695,
+        ],
+        [
+            0x828d_8760_c22f_ac99,
+            0x3000_9fb9_2f9d_0505,
+            0x9fa2_1166_4e05_8a6f,
+        ],
+        [
+            0x828d_8760_c22f_ac99,
+            0x15f3_b876_0e0b_1713,
+            0x79d7_a651_8428_0e58,
+        ],
+    ];
+
     #[test]
     fn matches_original_libvpx_frame_filter() {
         // Original vp9_adjust_mask, ss00/ss11 traversal and vpx_lpf_*_c
-        // kernels compiled from v1.16.0. Constant-level fixed8/TX4 masks.
+        // kernels compiled from v1.16.0. Constant-level fixed8/TX4 and TX8-luma masks.
         // FNV hashes cover every visible sample; no raw frames are retained.
 
-        let mut case = 0;
-        for (width, height) in [(8, 8), (16, 16), (72, 40), (128, 72)] {
-            for skips in [false, true] {
-                for sharpness in [0, 7] {
-                    let mut picture = Picture::new(width, height, 0).unwrap();
-                    for plane in PlaneIndex::ALL {
-                        let p = plane as usize;
-                        let mut view = picture.plane_mut(plane).view_mut();
-                        for y in 0..view.height() {
-                            for x in 0..view.width() {
-                                view.row_mut(y)[x] =
-                                    (80 + ((x / 4 * 3 + y / 4 * 5 + p * 7) % 80) + (x + y) % 2)
-                                        as u8;
+        for (tx8, hashes) in [(false, &FRAME_HASHES), (true, &FRAME_HASHES_8)] {
+            let mut case = 0;
+            for (width, height) in [(8, 8), (16, 16), (72, 40), (128, 72)] {
+                for skips in [false, true] {
+                    for sharpness in [0, 7] {
+                        let mut picture = Picture::new(width, height, 0).unwrap();
+                        for plane in PlaneIndex::ALL {
+                            let p = plane as usize;
+                            let mut view = picture.plane_mut(plane).view_mut();
+                            for y in 0..view.height() {
+                                for x in 0..view.width() {
+                                    view.row_mut(y)[x] =
+                                        (80 + ((x / 4 * 3 + y / 4 * 5 + p * 7) % 80) + (x + y) % 2)
+                                            as u8;
+                                }
                             }
                         }
+                        let map: Vec<bool> = (0..(width / 8) * (height / 8))
+                            .map(|i| {
+                                skips && ((i / (width / 8) * 7 + (i % (width / 8)) * 3) % 5 < 2)
+                            })
+                            .collect();
+                        apply_size(
+                            &mut picture,
+                            if sharpness == 0 { 24 } else { 63 },
+                            sharpness,
+                            &map,
+                            tx8,
+                        )
+                        .unwrap();
+                        for plane in PlaneIndex::ALL {
+                            let hash = picture
+                                .plane(plane)
+                                .view()
+                                .rows()
+                                .flatten()
+                                .fold(14_695_981_039_346_656_037_u64, |h, &v| {
+                                    (h ^ u64::from(v)).wrapping_mul(1_099_511_628_211)
+                                });
+                            assert_eq!(
+                                hash, hashes[case][plane as usize],
+                                "case {case}, plane {plane:?}"
+                            );
+                        }
+                        case += 1;
                     }
-                    let map: Vec<bool> = (0..(width / 8) * (height / 8))
-                        .map(|i| skips && ((i / (width / 8) * 7 + (i % (width / 8)) * 3) % 5 < 2))
-                        .collect();
-                    apply(
-                        &mut picture,
-                        if sharpness == 0 { 24 } else { 63 },
-                        sharpness,
-                        &map,
-                    )
-                    .unwrap();
-                    for plane in PlaneIndex::ALL {
-                        let hash = picture
-                            .plane(plane)
-                            .view()
-                            .rows()
-                            .flatten()
-                            .fold(14_695_981_039_346_656_037_u64, |h, &v| {
-                                (h ^ u64::from(v)).wrapping_mul(1_099_511_628_211)
-                            });
-                        assert_eq!(
-                            hash, FRAME_HASHES[case][plane as usize],
-                            "case {case}, plane {plane:?}"
-                        );
-                    }
-                    case += 1;
                 }
             }
         }

@@ -1,0 +1,173 @@
+//! Stateful forward AV2 pictures with transactional reference replacement.
+use crate::{frame_header, inter, intra, obu, sequence::SequenceHeader};
+use nc_common::{
+    Picture,
+    decode::{DecodeError, Result},
+};
+
+/// Native encoder retaining the last reconstructed picture.
+#[derive(Debug, Default)]
+pub struct Encoder {
+    motion: bool,
+    reference: Option<Picture>,
+    order_hint: u16,
+}
+impl Encoder {
+    /// Enable the native motion-search path for forward pictures.
+    #[must_use]
+    pub fn with_motion() -> Self {
+        Self {
+            motion: true,
+            ..Self::default()
+        }
+    }
+
+    /// Encode a keyframe on startup, request or resolution change; otherwise forward.
+    /// # Errors
+    /// Rejects unsupported dimensions, syntax or picture allocation failures.
+    pub fn encode(
+        &mut self,
+        source: &Picture,
+        qindex: u8,
+        force_keyframe: bool,
+    ) -> Result<intra::EncodedFrame> {
+        let reference = self.reference.as_ref().filter(|r| {
+            !force_keyframe && (r.width(), r.height()) == (source.width(), source.height())
+        });
+        let encoded = if let Some(reference) = reference {
+            if self.motion {
+                inter::encode_inter_motion(source, reference, qindex, self.order_hint)?
+            } else {
+                inter::encode_inter(source, reference, qindex, self.order_hint)?
+            }
+        } else {
+            intra::encode_keyframe(source, qindex)?
+        };
+        self.order_hint = if reference.is_some() {
+            (self.order_hint + 1) & 255
+        } else {
+            1
+        };
+        self.reference = Some(encoded.reconstruction.clone());
+        Ok(encoded)
+    }
+}
+
+/// Decoder retaining sequence syntax and the previous reconstructed picture.
+#[derive(Debug, Default)]
+pub struct Decoder {
+    sequence: Option<SequenceHeader>,
+    reference: Option<Picture>,
+}
+impl Decoder {
+    /// Decode a packet, returning a borrowed reconstruction to avoid a frame copy.
+    /// The returned picture remains valid until the next mutable decoder operation.
+    /// # Errors
+    /// Rejects missing references, multiple pictures, unsupported or malformed syntax.
+    pub fn decode_ref(&mut self, packet: &[u8]) -> Result<&Picture> {
+        let mut next_sequence = self.sequence;
+        let mut remaining = packet;
+        let mut picture = None;
+        while !remaining.is_empty() {
+            let (unit, rest) = obu::parse(remaining)?;
+            remaining = rest;
+            if unit.header.obu_type != 2
+                && (unit.header.extended_id != 0
+                    || unit.header.embedded_id != 0
+                    || unit.header.temporal_id != 0)
+            {
+                return Err(DecodeError::Unsupported(
+                    "AV2 forward decoder requires base layer",
+                ));
+            }
+            match unit.header.obu_type {
+                2 if unit.payload.is_empty() => {}
+                1 => next_sequence = Some(crate::sequence::parse(unit.payload)?),
+                4 | 7 => {
+                    if picture.is_some() {
+                        return Err(DecodeError::Malformed("AV2 packet has multiple pictures"));
+                    }
+                    let sequence =
+                        next_sequence.ok_or(DecodeError::Malformed("AV2 frame before sequence"))?;
+                    picture = Some(if unit.header.obu_type == 4 {
+                        intra::decode_keyframe(packet)?
+                    } else {
+                        let reference = self
+                            .reference
+                            .as_ref()
+                            .ok_or(DecodeError::Malformed("AV2 forward frame before keyframe"))?;
+                        if reference.width() != sequence.max_width as usize
+                            || reference.height() != sequence.max_height as usize
+                        {
+                            return Err(DecodeError::Unsupported(
+                                "AV2 changed sequence requires keyframe",
+                            ));
+                        }
+                        let (header, offset) = frame_header::parse_inter(&sequence, unit.payload)?;
+                        if header.refresh_flags != 255
+                            || header.transform_select != (header.quantizer != 0)
+                        {
+                            return Err(DecodeError::Unsupported(
+                                "AV2 forward refresh/transform configuration",
+                            ));
+                        }
+                        inter::decode_tile(&unit.payload[offset..], reference, header.quantizer)?
+                    });
+                }
+                _ => return Err(DecodeError::Unsupported("AV2 OBU outside forward subset")),
+            }
+        }
+        let picture = picture.ok_or(DecodeError::Malformed("AV2 packet has no picture"))?;
+        self.sequence = next_sequence;
+        self.reference = Some(picture);
+        Ok(self.reference.as_ref().expect("just stored picture"))
+    }
+
+    /// Decode a packet and return an owned copy; use `decode_ref` to avoid the copy.
+    /// # Errors
+    /// Propagates unsupported syntax, invalid reference state and truncation.
+    pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
+        self.decode_ref(packet).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nc_common::PlaneIndex;
+    #[test]
+    fn forward_chain_and_failed_packet_preserve_reference() {
+        for (qindex, use_motion) in [0, 1, 100, 200, 255]
+            .into_iter()
+            .flat_map(|q| [(q, false), (q, true)])
+        {
+            let mut encoder = if use_motion {
+                Encoder::with_motion()
+            } else {
+                Encoder::default()
+            };
+            let mut decoder = Decoder::default();
+            for index in 0..7 {
+                let mut source = Picture::new(16, 16, 0).unwrap();
+                for p in PlaneIndex::ALL {
+                    let mut view = source.plane_mut(p).view_mut();
+                    for row in 0..view.height() {
+                        for (col, pixel) in view.row_mut(row).iter_mut().enumerate() {
+                            *pixel = ((row * 11 + col * 37 + (index / 2) * 23) % 256) as u8;
+                        }
+                    }
+                }
+                let encoded = encoder.encode(&source, qindex, index == 4).unwrap();
+                assert!(decoder.decode_ref(&[0]).is_err());
+                let decoded = decoder.decode_ref(&encoded.packet).unwrap();
+                for p in PlaneIndex::ALL {
+                    let expected = encoded.reconstruction.plane(p).view();
+                    let actual = decoded.plane(p).view();
+                    for row in 0..expected.height() {
+                        assert_eq!(expected.row(row), actual.row(row));
+                    }
+                }
+            }
+        }
+    }
+}

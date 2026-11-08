@@ -31,7 +31,7 @@ set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -285,6 +285,13 @@ build_aominspect() {
 
 build_dav1d() {
     meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true
+}
+
+build_dav2d() {
+    # Initial independent final-AV2 conformance oracle: scalar 8-bit, not a
+    # production decoder-speed anchor. Keep flags identical to validated build.
+    meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true \
+        -Denable_asm=false -Dbitdepths=8
 }
 
 build_jm() {

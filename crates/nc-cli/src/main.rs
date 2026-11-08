@@ -1,12 +1,12 @@
 //! `nanocodec`: the command-line encoder and subset decoder.
 //!
 //! ```text
-//! nanocodec encode --codec av1|h264|hevc|vp9 --input in.yuv --width W --height H
+//! nanocodec encode --codec av1|h264|hevc|vp9|av2 --input in.yuv --width W --height H
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
 //!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
 //!                  [--param name=value]...
-//! nanocodec decode --codec av1|h264|hevc|vp9 --input stream --output decoded.yuv
+//! nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv
 //! nanocodec params      # list tunable parameters, defaults, ranges
 //! ```
 //!
@@ -41,6 +41,7 @@ use std::process::ExitCode;
 
 use crate::framing::IvfWriter;
 use nc_av1::Av1Backend;
+use nc_av2::Av2Backend;
 use nc_common::yuv;
 
 use crate::input::{FrameReader, InputFormat};
@@ -83,7 +84,7 @@ struct EncodeArgs {
 }
 
 const USAGE: &str = concat!(
-    "usage: nanocodec encode --codec av1|h264|hevc|vp9 --input in.yuv --width W --height H\n",
+    "usage: nanocodec encode --codec av1|h264|hevc|vp9|av2 --input in.yuv --width W --height H\n",
     "       [--input-format i420|yv12|nv12]\n",
     "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc}\n",
     "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
@@ -94,8 +95,8 @@ const USAGE: &str = concat!(
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
-    "       nanocodec decode --codec av1|h264|hevc|vp9 --input stream --output decoded.yuv\n",
-    "       nanocodec extract --codec av1|h264|hevc|vp9 --temporal-layers N --max-layer M\n",
+    "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
+    "       nanocodec extract --codec av1|h264|hevc|vp9|av2 --temporal-layers N --max-layer M\n",
     "                 --input stream --output substream\n",
     "       nanocodec params"
 );
@@ -151,11 +152,12 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     let codec = match required(get("--codec"), "--codec")?.as_str() {
         "av1" => Codec::Av1,
         "vp9" => Codec::Vp9,
+        "av2" => Codec::Av2,
         "hevc" => Codec::Hevc,
         "h264" => Codec::H264,
         other => {
             return Err(format!(
-                "unsupported codec '{other}' (implemented: av1, h264, hevc, vp9)"
+                "unsupported codec '{other}' (implemented: av1, h264, hevc, vp9, av2)"
             ));
         }
     };
@@ -168,7 +170,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         .transpose()?;
     let block_log2 = match get("--block").as_deref() {
         None => {
-            if codec == Codec::Vp9 {
+            if matches!(codec, Codec::Vp9 | Codec::Av2) {
                 3
             } else {
                 DEFAULT_BLOCK_LOG2
@@ -193,7 +195,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         quantizer: match get("--qp") {
             Some(value) => number(value, "--qp")? as u32,
             None if rate_control.is_some() => {
-                if matches!(codec, Codec::Av1 | Codec::Vp9) {
+                if matches!(codec, Codec::Av1 | Codec::Vp9 | Codec::Av2) {
                     180
                 } else {
                     32
@@ -280,7 +282,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         File::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?,
     );
     match args.codec {
-        Codec::Av1 | Codec::Vp9 => {
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
             let dims =
                 |d: usize| u16::try_from(d).map_err(|_| "dimension too large for IVF".to_string());
             // Timestamped input keeps its exact times: a microsecond time
@@ -302,6 +304,8 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             if args.codec == Codec::Vp9 {
                 run::<Vp9Backend, _>(args, config, ivf)
+            } else if args.codec == Codec::Av2 {
+                run::<Av2Backend, _>(args, config, ivf)
             } else {
                 run::<Av1Backend, _>(args, config, ivf)
             }

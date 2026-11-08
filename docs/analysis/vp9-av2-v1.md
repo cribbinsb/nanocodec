@@ -59,3 +59,39 @@ feature milestone into a speed claim.
 
 Current evidence and exact remaining work live in
 [the implementation handoff](../handoff/vp9-av2.md).
+
+## Paper to guide AV2 tool exploration
+
+User-requested research input (8 November 2026):
+[Transform and Entropy Coding in AV2, Nalci et al., January 2026](https://arxiv.org/html/2601.02712v1).
+Use this paper to inform tool selection and experiments, rather than assuming
+AV2 gains require expensive mode searches. The abstract, introduction and
+entropy overview have been reviewed; the detailed tool descriptions and
+per-tool results still need a full review before drawing quantitative conclusions.
+Check proposed syntax against our pinned final AVM v1.0.0: this paper predates
+the final release.
+
+Prioritize improvements to the basic coding path that can reduce bitrate without
+expanding prediction or transform search substantially:
+
+- Probability Adaptation Rate Adjustment (PARA, section III-I): investigate
+  enabling picture-level CDF adaptation using the implemented native machinery.
+  The initial picture subset disables adaptation, so coder support alone does
+  not establish that this gain is being used.
+- Adaptive Transform Coding (ATC, III-J) and adaptive truncated Rice coding
+  (III-K): audit which coefficient contexts, scanning rules and magnitude coding
+  improvements our baseline already uses, then identify missing opportunities.
+- True bypass coding: already present in the native entropy coder; investigate
+  efficient multi-bit processing. Hardware throughput figures are not evidence
+  of an equivalent software speedup.
+- Consult the remaining transform, quantization and coefficient tools, and
+  section IV's per-tool gain estimates, to rank subsequent experiments. Do not
+  assume trellis quantization or additional transform searches are cheap simply
+  because they appear alongside entropy improvements.
+
+For each candidate, record existing support, incremental implementation/search
+cost, and a focused experiment. Where syntax permits, compare enabled/disabled
+variants with prediction and transform decisions held fixed to isolate entropy
+effects; then measure end-to-end bitrate/quality and CPU on broad, held-out
+content. Run the standard independent-decoder gates. Published gains motivate
+experiments, but are neither additive nor measurements of nanocodec.

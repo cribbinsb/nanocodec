@@ -18,7 +18,7 @@ MAX_TEMPORAL_LAYERS = 3
 
 
 class Nanocodec(EncoderAdapter):
-    """Native low-delay encoder; VP9 currently supports one temporal layer."""
+    """Native low-delay encoder; VP9/AV2 currently support one temporal layer."""
 
     def __init__(self, codec: Codec, quantizer_range: tuple[int, int],
                  preset: str | None = None):
@@ -31,7 +31,7 @@ class Nanocodec(EncoderAdapter):
 
     def supports_temporal_layers(self, layers: int) -> bool:
         # Hierarchical-P structures (docs/handoff/hierarchical-p.md).
-        return layers == 1 if self.codec is Codec.VP9 else 1 <= layers <= MAX_TEMPORAL_LAYERS
+        return layers == 1 if self.codec in (Codec.VP9, Codec.AV2) else 1 <= layers <= MAX_TEMPORAL_LAYERS
 
     def supports_recon(self) -> bool:
         return True
@@ -91,4 +91,5 @@ def nanocodec_encoders() -> list[Nanocodec]:
         Nanocodec(Codec.H264, (10, 51)),
         Nanocodec(Codec.HEVC, (10, 51)),
         Nanocodec(Codec.VP9, (1, 255)),
+        Nanocodec(Codec.AV2, (1, 255)),
     ]

@@ -36,6 +36,8 @@ name = "nc-av2"
 version = "0.1.0"
 dependencies = [
  "nc-common",
+ "nc-dsp",
+ "nc-encoder",
 ]
 
 [[package]]
@@ -51,6 +53,7 @@ name = "nc-cli"
 version = "0.1.0"
 dependencies = [
  "nc-av1",
+ "nc-av2",
  "nc-common",
  "nc-encoder",
  "nc-h264",
@@ -101,6 +104,7 @@ name = "nc-vp9"
 version = "0.1.0"
 dependencies = [
  "nc-common",
+ "nc-dsp",
  "nc-encoder",
 ]
 
@@ -109,6 +113,7 @@ name = "nc-web"
 version = "0.1.0"
 dependencies = [
  "nc-av1",
+ "nc-av2",
  "nc-common",
  "nc-encoder",
  "nc-h264",

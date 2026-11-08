@@ -25,10 +25,13 @@ mod diff;
 mod dispatch;
 mod mc;
 mod pixel;
+pub mod reversible_wht4;
 mod sample;
 mod sao;
 mod simd;
 mod txfm;
+mod vp9_txfm;
+pub use vp9_txfm::{vp9_forward_dct8, vp9_inverse_dct8};
 
 pub use block::BlockSize;
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefSource};
@@ -41,3 +44,6 @@ pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use sample::Moments;
 pub use sao::{SAO_EO_NEIGHBOURS, SaoStats};
 pub use txfm::{Av1Quantizer, DctSize};
+
+/// Shared basic intra prediction kernels and reconstructed edges.
+pub mod intra_prediction;

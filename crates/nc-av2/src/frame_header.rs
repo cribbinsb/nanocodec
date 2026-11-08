@@ -84,7 +84,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
         bits.put_bit(false); // horizontal luma deblocking; no chroma flags then
         bits.put_bit(frame.transform_select); // lossless infers ONLY_4X4
     }
-    bits.put_bits(2, 2); // reduced_tx_set_used: luma DCT/identity set
+    bits.put_bits(2, 2); // reduced_tx_set_used: intra DCT-only, inter DCT/identity
     bits.byte_align_zero();
     Ok(bits.into_bytes())
 }
@@ -156,6 +156,160 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     ))
 }
 
+/// Final AV2 regular tile-group OBU containing a forward inter picture.
+pub const REGULAR_TILE_GROUP: u8 = 7;
+
+/// Single-reference forward inter header for the native basic subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterHeader {
+    /// Coding/display order hint modulo the sequence order-hint width.
+    pub order_hint: u16,
+    /// Native eight-bit quantizer; zero selects reversible lossless transforms.
+    pub quantizer: u8,
+    /// Select transform partition syntax for lossy frames.
+    pub transform_select: bool,
+    /// All eight reference slots must refresh (255), preserving one distinct reference.
+    pub refresh_flags: u8,
+}
+
+fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
+    validate(
+        seq,
+        KeyframeHeader {
+            order_hint: frame.order_hint,
+            quantizer: frame.quantizer,
+            transform_select: frame.transform_select,
+        },
+    )?;
+    if seq.single_picture || frame.refresh_flags != 255 {
+        return Err(DecodeError::Unsupported(
+            "AV2 inter requires video and all reference slots",
+        ));
+    }
+    Ok(())
+}
+
+/// Write a forward inter header referencing the sole previous reconstructed picture.
+/// Requires all reference slots to contain that picture. Uses identity global
+/// motion, quarter-pel precision, bilinear interpolation, fixed default CDFs,
+/// one tile, single-reference prediction and no in-loop filters.
+/// # Errors
+/// Rejects unsupported reference refresh, still sequences and invalid frame fields.
+pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> {
+    validate_inter(seq, frame)?;
+    let mut bits = BitWriter::new();
+    bits.put_bit(true); // first tile group
+    bits.put_uvlc(0); // no multi-frame header
+    bits.put_uvlc(u32::from(seq.id));
+    bits.put_bit(true); // INTER_FRAME
+    bits.put_bit(true); // immediate output
+    bits.put_bit(false); // frame size override
+    bits.put_bits(u32::from(frame.order_hint), u32::from(seq.order_hint_bits));
+    bits.put_bit(true); // signal primary reference
+    bits.put_bit(true); // disable cross-frame context
+    bits.put_bits(7, 3); // PRIMARY_REF_NONE
+    bits.put_bits(u32::from(frame.refresh_flags), 8);
+    // Reference mapping is derived and all slots contain the same past picture.
+    bits.put_bit(false); // allow_intrabc
+    bits.put_bit(true); // quarter-pel precision (no second precision flag)
+    bits.put_bit(false); // non-switchable interpolation
+    bits.put_bits(3, 2); // BILINEAR
+    bits.put_bit(true); // disable CDF update
+    bits.put_bit(true); // uniform tile spacing
+    if seq.max_width > 64 {
+        bits.put_bit(false);
+    }
+    if seq.max_height > 64 {
+        bits.put_bit(false);
+    }
+    bits.put_bits(u32::from(frame.quantizer), 8);
+    bits.put_bit(false); // segmentation
+    bits.put_bit(false); // quantization matrix
+    if frame.quantizer != 0 {
+        bits.put_bit(false); // delta-Q
+        bits.put_bit(false); // vertical deblocking
+        bits.put_bit(false); // horizontal deblocking
+        bits.put_bit(frame.transform_select);
+    }
+    bits.put_bit(false); // SINGLE_REFERENCE
+    // Final AV2 allows skip mode even with one distinct reference.
+    bits.put_bit(false); // skip_mode_flag
+    bits.put_bits(2, 2); // reduced luma transform set
+    bits.byte_align_zero();
+    Ok(bits.into_bytes())
+}
+
+/// Parse a basic forward inter prefix, returning the entropy-tile byte offset.
+/// The caller must verify OBU type and the single-picture reference invariant.
+/// # Errors
+/// Rejects unsupported syntax, invalid sequence parameters and truncated headers.
+pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader, usize)> {
+    validate_inter(
+        seq,
+        InterHeader {
+            order_hint: 0,
+            quantizer: 0,
+            transform_select: false,
+            refresh_flags: 255,
+        },
+    )?;
+    let mut bits = BitReader::new(payload);
+    fixed(&mut bits, 1, 1, "AV2 continuation tile group")?;
+    if bits.read_uvlc()? != 0 {
+        return Err(DecodeError::Unsupported("AV2 multi-frame header"));
+    }
+    if bits.read_uvlc()? != u32::from(seq.id) {
+        return Err(DecodeError::Malformed("AV2 frame sequence id mismatch"));
+    }
+    fixed(&mut bits, 1, 1, "AV2 regular intra-only frame")?;
+    fixed(&mut bits, 1, 1, "AV2 delayed picture output")?;
+    fixed(&mut bits, 0, 1, "AV2 frame size override")?;
+    let order_hint = bits.read_bits(u32::from(seq.order_hint_bits))? as u16;
+    fixed(&mut bits, 1, 1, "AV2 inferred primary reference")?;
+    fixed(&mut bits, 1, 1, "AV2 cross-frame context")?;
+    fixed(&mut bits, 7, 3, "AV2 primary reference context")?;
+    let refresh_flags = bits.read_bits(8)? as u8;
+    fixed(&mut bits, 0, 1, "AV2 intra block copy")?;
+    fixed(&mut bits, 1, 1, "AV2 non-quarter-pel motion")?;
+    fixed(&mut bits, 0, 1, "AV2 switchable interpolation")?;
+    fixed(&mut bits, 3, 2, "AV2 non-bilinear interpolation")?;
+    fixed(&mut bits, 1, 1, "AV2 adaptive CDF updates")?;
+    fixed(&mut bits, 1, 1, "AV2 non-uniform tile spacing")?;
+    if seq.max_width > 64 {
+        fixed(&mut bits, 0, 1, "AV2 multiple tile columns")?;
+    }
+    if seq.max_height > 64 {
+        fixed(&mut bits, 0, 1, "AV2 multiple tile rows")?;
+    }
+    let quantizer = bits.read_bits(8)? as u8;
+    fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
+    fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
+    let transform_select = if quantizer != 0 {
+        fixed(&mut bits, 0, 1, "AV2 delta quantizers")?;
+        fixed(&mut bits, 0, 1, "AV2 vertical deblocking")?;
+        fixed(&mut bits, 0, 1, "AV2 horizontal deblocking")?;
+        bits.read_bit()?
+    } else {
+        false
+    };
+    fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
+    fixed(&mut bits, 0, 1, "AV2 skip mode")?;
+    fixed(&mut bits, 2, 2, "AV2 alternate reduced transform set")?;
+    while !bits.is_byte_aligned() {
+        if bits.read_bit()? {
+            return Err(DecodeError::Malformed("AV2 tile-group alignment"));
+        }
+    }
+    let frame = InterHeader {
+        order_hint,
+        quantizer,
+        transform_select,
+        refresh_flags,
+    };
+    validate_inter(seq, frame)?;
+    Ok((frame, bits.position() / 8))
+}
+
 fn fixed(bits: &mut BitReader<'_>, value: u32, count: u32, name: &'static str) -> Result<()> {
     if bits.read_bits(count)? != value {
         return Err(DecodeError::Unsupported(name));
@@ -166,6 +320,59 @@ fn fixed(bits: &mut BitReader<'_>, value: u32, count: u32, name: &'static str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const INTER_REFERENCE: [&[u8]; 8] = [
+        &[248, 7, 255, 235, 192, 2],
+        &[248, 7, 255, 235, 192, 65, 32],
+        &[248, 7, 255, 235, 217, 1, 32],
+        &[248, 7, 255, 235, 255, 193, 32],
+        &[248, 7, 255, 235, 192, 1, 0],
+        &[248, 7, 255, 235, 192, 32, 144],
+        &[248, 7, 255, 235, 204, 128, 144],
+        &[248, 7, 255, 235, 223, 224, 144],
+    ];
+
+    #[test]
+    fn matches_original_avm_inter_header_writer() {
+        let mut index = 0;
+        for (max_width, max_height) in [(8, 8), (72, 40)] {
+            let seq = SequenceHeader {
+                id: 0,
+                max_width,
+                max_height,
+                level: 31,
+                single_picture: false,
+                order_hint_bits: 8,
+            };
+            for quantizer in [0, 1, 100, 255] {
+                let frame = InterHeader {
+                    order_hint: 1,
+                    quantizer,
+                    transform_select: quantizer != 0,
+                    refresh_flags: 255,
+                };
+                let prefix = write_inter(&seq, frame).unwrap();
+                assert_eq!(prefix, INTER_REFERENCE[index]);
+                index += 1;
+                for length in 0..prefix.len() {
+                    assert!(parse_inter(&seq, &prefix[..length]).is_err());
+                }
+                let mut payload = prefix.clone();
+                payload.extend([0xa5, 0x81, 0x00]);
+                assert_eq!(parse_inter(&seq, &payload).unwrap(), (frame, prefix.len()));
+                assert!(
+                    write_inter(
+                        &seq,
+                        InterHeader {
+                            refresh_flags: 1,
+                            ..frame
+                        }
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
 
     #[test]
     fn keyframe_prefixes_preserve_tile_boundary() {

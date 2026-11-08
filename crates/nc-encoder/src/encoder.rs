@@ -599,9 +599,12 @@ impl<B: CodecBackend> Encoder<B> {
                         height: self.coded_height,
                         params: &planner_params,
                     };
-                    let key_mode = KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
+                    let key_mode =
+                        KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
                     let plan = match inter.as_ref() {
-                        Some(frame) if splittable => Some(planner(frame.motion, frame.pre).plan(sb)),
+                        Some(frame) if splittable => {
+                            Some(planner(frame.motion, frame.pre).plan(sb))
+                        }
                         None if splittable && key_mode != KeyPlanMode::Fixed => Some(
                             KeyPlanner {
                                 dsp: &self.dsp,
@@ -975,7 +978,7 @@ fn copy_visible(src: &Picture, dst: &mut Picture) {
 /// Largest native quantizer: AV1 qindex 255, H.264/HEVC QP 51.
 const fn max_quantizer(codec: Codec) -> u32 {
     match codec {
-        Codec::Av1 | Codec::Vp9 => 255,
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => 255,
         _ => 51,
     }
 }

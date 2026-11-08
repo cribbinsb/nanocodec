@@ -1,7 +1,7 @@
 //! Forward VP9 frames with one LAST reference and reset entropy contexts.
 //!
 //! Profile 0, error-resilient displayed frames, bilinear interpolation, one
-//! tile and 4x4 transforms. Syntax follows libvpx v1.16.0 `vp9_bitstream.c`
+//! tile, 8x8 lossy luma DCT and 4x4 chroma/lossless transforms. Syntax follows libvpx v1.16.0 `vp9_bitstream.c`
 //! (BSD-3-Clause; see `THIRD_PARTY.md`). No reference-library runtime dependency.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
@@ -14,13 +14,16 @@ use crate::intra::{EncodedFrame, Syntax, Tile, dimensions};
 // update flags, in compressed-header order. All probabilities stay at defaults.
 const UPDATE_GROUPS: [usize; 6] = [21, 4, 10, 36, 48, 65];
 
-fn compressed_header(qindex: u8) -> Vec<u8> {
+fn compressed_header(qindex: u8, tx8: bool) -> Vec<u8> {
     let mut writer = BoolWriter::new();
     if qindex != 0 {
         writer.write(false, 128);
-        writer.write(false, 128);
+        writer.write(tx8, 128); // ALLOW_8X8 or legacy ONLY_4X4
     }
-    writer.write(false, 128); // no coefficient model updates
+    writer.write(false, 128); // no 4x4 coefficient model updates
+    if tx8 {
+        writer.write(false, 128);
+    } // no 8x8 model updates
     for _ in 0..3 {
         writer.write(false, 252);
     }
@@ -32,20 +35,29 @@ fn compressed_header(qindex: u8) -> Vec<u8> {
     writer.finish()
 }
 
-fn check_compressed(data: &[u8], qindex: u8) -> Result<()> {
+fn check_compressed(data: &[u8], qindex: u8) -> Result<bool> {
     let mut reader = BoolReader::new(data)?;
-    if qindex != 0 && (reader.read(128)? || reader.read(128)?) {
+    let mode = if qindex == 0 {
+        0
+    } else {
+        2 * u8::from(reader.read(128)?) + u8::from(reader.read(128)?)
+    };
+    if mode > 1 {
         return Err(DecodeError::Unsupported("VP9 inter transform mode"));
     }
+    let tx8 = mode == 1;
     if reader.read(128)? {
         return Err(DecodeError::Unsupported("VP9 coefficient updates"));
+    }
+    if tx8 && reader.read(128)? {
+        return Err(DecodeError::Unsupported("VP9 8x8 coefficient updates"));
     }
     for _ in 0..3 + UPDATE_GROUPS.iter().sum::<usize>() {
         if reader.read(252)? {
             return Err(DecodeError::Unsupported("VP9 probability updates"));
         }
     }
-    Ok(())
+    Ok(tx8)
 }
 
 fn header(width: usize, qindex: u8, compressed_size: usize) -> Vec<u8> {
@@ -121,11 +133,25 @@ fn parse(packet: &[u8], width: usize) -> Result<(u8, &[u8], &[u8])> {
 /// # Errors
 /// Rejects unsupported or mismatched dimensions and allocation failures.
 pub fn encode_inter(source: &Picture, reference: &Picture, qindex: u8) -> Result<EncodedFrame> {
+    encode_inter_with_params(
+        source,
+        reference,
+        qindex,
+        crate::search::SearchParams::default(),
+    )
+}
+
+pub(crate) fn encode_inter_with_params(
+    source: &Picture,
+    reference: &Picture,
+    qindex: u8,
+    params: crate::search::SearchParams,
+) -> Result<EncodedFrame> {
     dimensions(source.width(), source.height())?;
     if (source.width(), source.height()) != (reference.width(), reference.height()) {
         return Err(DecodeError::Malformed("VP9 reference dimensions"));
     }
-    let compressed = compressed_header(qindex);
+    let compressed = compressed_header(qindex, qindex != 0);
     let mut tile = Tile::new(
         source.width(),
         source.height(),
@@ -134,8 +160,10 @@ pub fn encode_inter(source: &Picture, reference: &Picture, qindex: u8) -> Result
         qindex,
     )?;
     tile.set_reference(reference);
+    tile.set_inter_transform8(qindex != 0);
+    tile.set_search_params(params);
     tile.process()?;
-    crate::filter::apply(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
+    crate::filter::apply_inter8(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
     let Syntax::Write(writer) = tile.syntax else {
         unreachable!()
     };
@@ -154,7 +182,7 @@ pub fn encode_inter(source: &Picture, reference: &Picture, qindex: u8) -> Result
 pub fn decode_inter(packet: &[u8], reference: &Picture) -> Result<Picture> {
     dimensions(reference.width(), reference.height())?;
     let (qindex, compressed, data) = parse(packet, reference.width())?;
-    check_compressed(compressed, qindex)?;
+    let tx8 = check_compressed(compressed, qindex)?;
     let mut tile = Tile::new(
         reference.width(),
         reference.height(),
@@ -163,7 +191,26 @@ pub fn decode_inter(packet: &[u8], reference: &Picture) -> Result<Picture> {
         qindex,
     )?;
     tile.set_reference(reference);
+    tile.set_inter_transform8(tx8);
     tile.process()?;
-    crate::filter::apply(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
+    if tx8 {
+        crate::filter::apply_inter8(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
+    } else {
+        crate::filter::apply(&mut tile.reconstruction, qindex / 8, 0, &tile.skipped)?;
+    }
     Ok(tile.reconstruction)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accepts_legacy_and_eight_by_eight_compressed_headers() {
+        for (qindex, tx8) in [(0, false), (100, false), (100, true)] {
+            assert_eq!(
+                check_compressed(&compressed_header(qindex, tx8), qindex).unwrap(),
+                tx8
+            );
+        }
+    }
 }

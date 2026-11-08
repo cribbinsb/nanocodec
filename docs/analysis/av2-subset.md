@@ -3,7 +3,8 @@
 Status: experimental syntax implementation, 2026-11-08. Reference is AVM
 v1.0.0, commit `966a7d7cd6fcf60360caf5dc413b2aeeb65e144d`, under
 BSD-3-Clause-Clear plus the separate AOM patent terms in `docs/licenses/avm`.
-No complete native AV2 picture is claimed by these header modules.
+Native arbitrary-pixel intra and restricted forward pictures pass independent
+AVM and dav2d pixel gates; broad efficiency tuning and product integration remain.
 
 ## Sequence contract
 
@@ -20,7 +21,7 @@ and ten bits despite “10” in its C enum name.
 | Identification | Sequence ID 0–15, level 0–21 or 31, main tier. Level field validity is checked; picture bitrate/dimensions still require level conformance checks. |
 | Dimensions | Maximum coded dimensions 1–65536; no conformance crop window. Frame implementation imposes smaller resource/tile limits. |
 | Ordering | One temporal layer, one embedded layer, monotonic output. Video order hints 1–16 bits; no display/decoder timing model or explicit LCR. |
-| Partitions | 64×64 superblocks, shared luma/chroma tree; no extended/uneven partitions; maximum prediction-block aspect ratio 2. Baseline partition entropy syntax still needs implementing. |
+| Partitions | 64×64 superblocks, shared luma/chroma tree; no extended/uneven partitions; maximum prediction-block aspect ratio 2. Binary partition syntax to uniform 8×8 leaves is implemented. |
 | Intra | DIP, edge filter, multi-reference lines, CfL, MHCCP and IBP disabled. The ordinary baseline intra modes and their syntax remain necessary. CfL downsample filter index 0 is still signalled. |
 | Inter | Simple translation is always enabled by the specification. No inter-intra, warps, masked compound, reference-MV fields/bank, DRL reordering, TIP, trajectories, BAWP, CWP, optical-flow/MV refinement, adaptive/sign-derived MVD, flexible MV resolution or global motion. |
 | References | Video uses eight buffer slots, no long-term frame IDs, no explicit reference map, DRL maximum one and no per-frame override. Single pictures infer two slots and minimum DRL. No short refresh syntax. |
@@ -50,12 +51,12 @@ byte-aligned header prefix for one `OBU_CLOSED_LOOP_KEY` (type 4) tile group:
 - Eight-bit qindex; no segmentation, quantizer matrices or delta-Q.
 - Qindex zero infers lossless 4×4 transforms and omits filter/transform-size bits.
   Lossy coding turns deblocking off and signals selected or largest transform sizes.
-- Reduced luma transform set 2 (DCT/identity); zero byte-alignment bits.
+- Reduced transform set 2 (intra DCT-only; inter DCT/identity); zero byte-alignment bits.
 
 This prefix **must be followed by a valid entropy-coded tile**. Returning its
 length is useful for a tile decoder but is not evidence of picture conformance.
-There are no general inter frame headers, reference state, general tile coding, inverse
-transforms, native picture decoding, rate control, CLI or WASM integration yet.
+Restricted forward headers and reference state are implemented as described
+below; both intra and initial zero-motion inter picture paths have pixel gates.
 
 
 ## Entropy implementation
@@ -71,10 +72,96 @@ and the native reader both recover every event. Additional unit tests cover all
 alphabet sizes and full 32-bit bypass values. The decoder permits at most 15
 implicit termination zero bits before reporting truncation.
 
-`examples/gray_keyframe.rs` is an unverified tile probe emitting a single 64×64
-DC-predicted, all-zero-residual frame at qindex 100 using extracted default CDFs.
-It is not a general image encoder and is not yet external picture conformance
-evidence. Reference decoder validation is the next step.
+`examples/gray_keyframe.rs` emits a restricted native 64×64 DC-predicted frame.
+The original qindex-100, all-zero-residual stream decoded successfully with
+independent dav2d commit `237229ebfefd4eb8e0e25ad9636803bb93bae0c6`: one frame,
+6144 bytes all equal to 128, SHA256
+`cb11e05cb5da949c0e0f5b5a7cb310df35a96a22c45d1ada70d950859fe697d1`.
+The scalar eight-bit dav2d binary SHA256 is
+`5fd2c3a38ae7073328b745198b5c62ca8c4010bb0084deaf08ed619a7a9a5128`.
+This validates the final sequence/frame/tile syntax for this narrow case;
+it does not establish general decoder compatibility or a complete encoder.
+
+The probe is now extended to qindex 255 with optional signed luma DC levels
+−4 through 4. `nc_av2::dc_tile` writes/reads the base magnitude, EOB-one and
+DC-sign syntax and reconstructs this restricted 64×64 tile natively.
+A 94-byte nine-frame sequence passes the full two-family framework gate against
+AVM and dav2d, matching all expected reconstruction hashes. Luma values are
+68, 83, 98, 113, 128, 143, 158, 173 and 188; chroma remains 128.
+
+Native arbitrary-pixel keyframes now pass the full two-family picture gate:
+48 frames covering 8×8, 16×16, 64×64 and partial-superblock 72×40 geometry,
+qindices 0, 1, 90, 140, 190 and 255, and flat/textured Y/U/V inputs.
+AVM and independently implemented dav2d match the native decoder and encoder
+reconstruction for every frame; qindex zero also matches input exactly.
+Each geometry is one 12-frame stream formed by concatenating self-contained
+keyframe packets, validating repeated sequence headers and frame output order.
+Raw pixels remain in memory; only compressed streams are temporary files.
+
+`nc_av2::intra::encode_keyframe(&Picture, qindex)` borrows the shared planar
+picture directly and returns `EncodedFrame { packet, reconstruction: Picture }`.
+`decode_keyframe` returns a shared `Picture`. The implementation uses 8×8 DC/H/V/Paeth
+prediction blocks, four raster 4×4 luma transforms and one 4×4 transform for
+each chroma plane. Qindex zero uses WHT; lossy frames use native AV2 DCT and
+explicit transform partitioning. Fixed frame CDFs, full AC coefficient coding,
+base/range magnitude extensions, adaptive Rice high ranges and signs are present.
+Reconstruction is performed once per transform and immediately reused for
+prediction. Scratch context arrays live per picture, not per block.
+
+Reproduce the complete streamed pixel gate with:
+
+```sh
+NC_ANCHORS=~/nanocodec-data/anchors/vp9-av2 \
+  python3 crates/nc-av2/examples/check_intra.py \
+  --encoder "$CARGO_TARGET_DIR/debug/examples/intra_frame"
+```
+
+The initial forward subset also passes a full two-family 100-frame gate:
+8×8, 16×16, 64×64 and 72×40, qindices 0/1/100/200/255, and five-picture
+sequences containing one keyframe, unchanged P pictures and changed P pictures.
+Every decoded frame matches native reconstruction; lossless frames match input.
+The implementation uses one distinct previous reference, zero-motion GLOBALMV,
+block skip when every quantized residual vanishes, and the same full residual
+path as intra. Every P refreshes all eight reference slots, preserving the single
+reference invariant. Cross-frame CDF prediction and adaptation are disabled.
+
+`inter::encode_inter(source, reference, qindex, order_hint)` accepts borrowed
+shared pictures. `stream::Decoder` retains sequence/reference state transactionally;
+`decode_ref` returns a borrowed reconstruction without an extra picture copy,
+while `decode` provides a compatible owned result. A failed packet leaves the
+previous reference intact. The corresponding stateful encoder resets on requested
+keys or dimension changes. Raw OBU packets concatenate into valid sequences.
+
+Reproduce the forward pixel gate with:
+
+```sh
+NC_ANCHORS=~/nanocodec-data/anchors/vp9-av2 \
+  python3 crates/nc-av2/examples/check_forward.py \
+  --encoder "$CARGO_TARGET_DIR/debug/examples/forward_frames"
+```
+
+Forward frame prefixes match the original AVM writer in eight independent C
+oracle vectors. The quarter-pel MVD shell/pair/sign coder matches a 73-byte
+original AVM golden. The first two spatial reference candidates and mode contexts
+match original AVM across 20 traces, including superblock boundaries.
+
+`stream::Encoder::with_motion()` enables bounded NEWMV search and quarter-pel
+luma/eighth-pel chroma interpolation. Both coarse integer and refined subpixel
+versions passed full 125-frame two-family gates, adding 128×136 geometry to the
+five-quantizer forward matrix. Append `--motion` to the command above to test it.
+The bilinear predictor reuses the existing shared H.264 chroma SIMD kernel;
+25,992 original-AVM convolution fixtures prove its exact rounding and edges.
+Search exposes tunable early-SSE, diamond-pass and subpixel-step parameters.
+Motion stays opt-in: the simple luma-SSE proxy increased compressed bytes on the
+synthetic stress sequence, so these results prove correctness, not coding gains.
+
+Four-mode intra selection also passes the full 48-frame external gate. Mode
+syntax matches 800 original-C cases and prediction matches 640 original-C
+fixtures. AV1 and AV2 now reuse the same DC/H/V/Paeth prediction implementation
+in `nc-dsp`; AV2 smooth prediction is deliberately excluded because its formula
+differs. The encoder compares inexpensive predictor SSE before performing each
+selected transform once. Intra transform set 2 infers DCT independent of mode;
+768 original-C transform-type cases confirm no extra entropy symbol is required.
 
 ## Validation and next gate
 
@@ -104,12 +191,11 @@ python3 crates/nc-av2/examples/check_sequence_oracle.py \
 
 Next milestones:
 
-1. Trace keyframe headers through AVM, including
-   inferred single-picture screen/CDF settings.
-2. Populate exact default CDF state and connect the native entropy coder to tile syntax.
-3. Implement baseline partition/intra/residual paths and normative transforms;
-   obtain pixel equality with AVM on textured keyframes.
-4. Validate final-version compatibility of an independent dav2d-family decoder.
-   AVM alone cannot satisfy the two-family shipping gate.
-5. Add forward inter, reference refresh/context state, subpixel interpolation,
-   shared rate control and CLI/WASM integration, then benchmark.
+1. Integrate the validated native picture APIs with the shared encoder, rate control,
+   CLI and WASM; preserve direct plane borrowing and one-pass reconstruction.
+2. Tune motion selection with actual rate/distortion evidence before enabling
+   moving prediction by default; retain the two-family sequence gate.
+3. Expand transform/mode search and optional filters while retaining
+   the established pixel conformance gate and bounded evaluation workflow.
+4. Benchmark broad real clips against pinned AVM, reporting speed/quality without
+   treating this restricted starting point as performance parity.

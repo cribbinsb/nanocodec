@@ -30,6 +30,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
                 codec = Some(match value.as_str() {
                     "av1" => Codec::Av1,
                     "vp9" => Codec::Vp9,
+                    "av2" => Codec::Av2,
                     "h264" => Codec::H264,
                     "hevc" => Codec::Hevc,
                     _ => return Err(format!("unsupported decode codec '{value}'")),
@@ -70,6 +71,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 enum Decoder {
     Av1(Box<nc_av1::Decoder>),
     Vp9(Box<nc_vp9::stream::Decoder>),
+    Av2(Box<nc_av2::Decoder>),
     H264(Box<nc_h264::Decoder>),
     Hevc(Box<nc_hevc::Decoder>),
 }
@@ -78,6 +80,7 @@ impl Decoder {
         match codec {
             Codec::Av1 => Self::Av1(Box::default()),
             Codec::Vp9 => Self::Vp9(Box::default()),
+            Codec::Av2 => Self::Av2(Box::default()),
             Codec::H264 => Self::H264(Box::default()),
             Codec::Hevc => Self::Hevc(Box::default()),
         }
@@ -86,6 +89,7 @@ impl Decoder {
         let result = match self {
             Self::Av1(decoder) => decoder.decode(packet),
             Self::Vp9(decoder) => decoder.decode(packet),
+            Self::Av2(decoder) => decoder.decode(packet),
             Self::H264(decoder) => decoder.decode(packet),
             Self::Hevc(decoder) => decoder.decode(packet),
         };
@@ -100,9 +104,11 @@ fn decode_stream<R: BufRead, W: Write>(
 ) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
     let count = match codec {
-        Codec::Av1 | Codec::Vp9 => read_ivf(input, |header, frame| {
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => read_ivf(input, |header, frame| {
             let expected = if codec == Codec::Vp9 {
                 b"VP90"
+            } else if codec == Codec::Av2 {
+                b"AV02"
             } else {
                 b"AV01"
             };

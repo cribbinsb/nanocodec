@@ -18,9 +18,9 @@ test('Annex-B packets remain byte-for-byte unchanged', async () => {
   for (const codec of ['h264', 'hevc']) assert.deepEqual([...new Uint8Array(await streamBlob(codec, 640, 360, data).arrayBuffer())], [0, 0, 0, 1, 0x67, 0, 0, 1, 0x65]);
 });
 
-test('VP9 recordings identify the native bitstream as VP90', async () => {
-  const bytes = await streamBlob('vp9', 72, 40, [{ data: new Uint8Array([0x87]), timestamp: 0 }]).arrayBuffer();
-  assert.equal(new TextDecoder().decode(bytes.slice(8, 12)), 'VP90');
+for (const [codec, fourcc] of [['vp9', 'VP90'], ['av2', 'AV02']]) test(`${codec} recordings identify the native bitstream as ${fourcc}`, async () => {
+  const bytes = await streamBlob(codec, 72, 40, [{ data: new Uint8Array([0x87]), timestamp: 0 }]).arrayBuffer();
+  assert.equal(new TextDecoder().decode(bytes.slice(8, 12)), fourcc);
   assert.equal(new DataView(bytes).getUint32(32, true), 1);
   assert.equal(new Uint8Array(bytes)[44], 0x87);
 });

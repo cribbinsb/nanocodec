@@ -17,6 +17,8 @@ pub enum Codec {
     Av1,
     /// VP9 Profile 0.
     Vp9,
+    /// AV2 final v1.0.0 (experimental native subset).
+    Av2,
 }
 
 /// A frame rate as an exact rational number (e.g. 30000/1001).

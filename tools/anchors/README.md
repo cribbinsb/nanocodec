@@ -168,3 +168,22 @@ codec: a final-compatible second decoder and validated encoder flags are still
 required. Do not treat an AVM-only decode as a passed production conformance gate.
 Current source/build validation and native implementation state are recorded in
 [`docs/handoff/vp9-av2.md`](../../docs/handoff/vp9-av2.md).
+
+
+### VP9 / AV2 opt-in references
+
+`libvpx`, `avm` and `dav2d` are explicit opt-in builds, pinned in `versions.env`:
+
+```sh
+tools/anchors/build_anchors.sh python libvpx avm dav2d --jobs 2 --prefix "$HOME/nanocodec-data/anchors/vp9-av2"
+```
+
+libvpx is the VP9 reference; use FFmpeg-native VP9 as the independent second
+family. AVM v1.0.0 and dav2d are independent AV2 decoder families. The initial
+dav2d recipe disables assembly and builds only 8-bit support for conformance;
+that binary is not a decoder-speed anchor. AVM's default encoder enables ML
+partition pruning and builds TensorFlow dependencies, so the first full build
+is substantial. Small primitive checks compile only their original C dependencies.
+Use `NC_ANCHORS` to select the private prefix; never link these libraries into
+the native Rust/WASM product. Current conformance evidence and limitations are in
+[the branch handoff](../../docs/handoff/vp9-av2.md).

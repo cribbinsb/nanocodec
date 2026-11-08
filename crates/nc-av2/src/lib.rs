@@ -1,6 +1,9 @@
-//! AV2 final-specification bitstream primitives.
+//! Experimental native AV2 encoder and matching emitted-subset decoder.
 //!
-//! Experimental foundation; this crate does not yet encode or decode pictures.
+//! Supports 8-bit 4:2:0 I/P pictures, four intra modes, lossless/lossy residuals,
+//! skip and optional quarter-pel motion. CLI and WASM use shared realtime controls.
+//! This is a bounded subset, not a general-purpose AV2 decoder; competitive
+//! compression and speed remain unmeasured.
 #![forbid(unsafe_code)]
 
 pub mod obu;
@@ -8,3 +11,23 @@ pub mod obu;
 pub mod entropy;
 pub mod frame_header;
 pub mod sequence;
+
+pub mod transform;
+
+pub mod dc_tile;
+
+pub mod coeff;
+mod coeff_tables;
+pub mod intra;
+pub mod partition;
+
+mod backend;
+pub use backend::Av2Backend;
+pub use stream::Decoder;
+pub mod inter;
+pub mod intra_modes;
+pub mod motion;
+pub mod mv_refs;
+pub mod prediction;
+mod search;
+pub mod stream;

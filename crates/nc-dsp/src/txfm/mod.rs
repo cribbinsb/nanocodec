@@ -48,6 +48,7 @@ pub(crate) mod dct;
 mod forward_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+pub(crate) mod inverse_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 

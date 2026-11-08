@@ -9,7 +9,7 @@ are extracted unchanged from the exact git commit; small C harnesses supply
 explicit type/configuration declarations and input fixtures. The transform
 oracle uses libvpx's high-bit-depth-build coefficient types with its 8-bit
 transform functions, as the installed reference does. Filter masks describe
-only our fixed8/TX4/no-delta subset. Expected outputs are read directly from
+our fixed8/TX4 and TX8-luma/no-delta subsets. Expected outputs are read directly from
 Rust tests, so there is no second copy of golden vectors to drift.
 """
 from __future__ import annotations
@@ -352,6 +352,12 @@ def main() -> None:
         rows = run(filters + FILTER_CASES, args.cc, directory, 'filter').decode().splitlines()
         require_equal('filter frames', numbers('\n'.join(row.split(':')[1] for row in rows)),
                       rust_array('filter.rs', 'FRAME_HASHES'))
+        tx8_cases = FILTER_CASES.replace('mask.left_y[0]|=bit;mask.above_y[0]|=bit;',
+                                        'mask.left_y[1]|=bit;mask.above_y[1]|=bit;').replace(
+            'if(!skipped(sy/8+y,sx/8+x,kind))mask.int_4x4_y|=bit;', '')
+        rows = run(filters + tx8_cases, args.cc, directory, 'filter8').decode().splitlines()
+        require_equal('filter TX8 frames', numbers('\n'.join(row.split(':')[1] for row in rows)),
+                      rust_array('filter.rs', 'FRAME_HASHES_8'))
         actual = numbers(run(filters + FILTER_LINE_CASES, args.cc, directory, 'filter-lines').decode())
         rust = (ROOT / 'crates/nc-vp9/src/filter.rs').read_text()
         golden = re.search(r'assert_eq!\(hash,\s*(0x[0-9a-f_]+)\);', rust)
