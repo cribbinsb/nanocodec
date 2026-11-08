@@ -7,6 +7,8 @@
 //!   padded borders, the representation of every source and reference frame.
 //! - [`PlaneView`] / [`PlaneViewMut`]: borrowed, bounds-checked windows into a
 //!   plane. Kernels operate on views, never on raw pointers.
+//! - [`RawFrame`]: borrowed camera frames (I420, YV12, NV12) with any
+//!   stride, the encoder's input for frames it does not own.
 //! - [`yuv`]: raw I420 file reading and writing.
 //! - [`BitWriter`] / [`leb128`]: MSB-first header bit writing for all codecs.
 //! - [`nal`]: Annex-B NAL unit framing with emulation prevention (H.264/HEVC).
@@ -21,6 +23,7 @@ mod error;
 pub mod nal;
 mod picture;
 mod plane;
+mod raw_frame;
 mod view;
 pub mod yuv;
 
@@ -28,4 +31,5 @@ pub use bitwriter::{BitWriter, leb128};
 pub use error::{Error, Result};
 pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{Plane, ROW_ALIGNMENT};
+pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, chroma_len};
 pub use view::{PlaneView, PlaneViewMut};
