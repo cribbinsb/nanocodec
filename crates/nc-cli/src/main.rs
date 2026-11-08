@@ -18,8 +18,7 @@
 //! `--key-qp-offset D` codes key frames D quantiser steps finer than `--qp`
 //! (HEVC; an experiment knob, the backend picks a default otherwise).
 //! `--intra-period N` codes a key frame every N frames and inter frames in
-//! between (codecs without inter support yet code every frame intra); the
-//! default, 1, makes every frame a key frame.
+//! between; the default is a key frame every 10 seconds of video.
 //! Heuristic parameters: `--preset`, then `--params FILE`, then each
 //! `--param name=value`, later settings winning (see `params.rs`).
 
@@ -57,8 +56,9 @@ use nc_vp9::Vp9Backend;
 const DEFAULT_BLOCK_LOG2: u8 = 4;
 /// The AV2 backend accepts only 8x8 leaves (`docs/handoff/vp9-av2.md`).
 const AV2_BLOCK_LOG2: u8 = 3;
-/// Default intra period: every frame a key frame.
-const DEFAULT_INTRA_PERIOD: u32 = 1;
+/// Default key-frame interval in seconds when `--intra-period` is not given:
+/// the live-stream setting the evaluation uses (10 s).
+const DEFAULT_INTRA_PERIOD_SECONDS: u32 = 10;
 
 #[derive(Debug)]
 struct EncodeArgs {
@@ -191,6 +191,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         Some("64") => 6,
         Some(other) => return Err(format!("unsupported --block {other}")),
     };
+    let frame_rate = parse_fps(&required(get("--fps"), "--fps")?)?;
     Ok(EncodeArgs {
         codec,
         input: required(get("--input"), "--input")?.into(),
@@ -200,7 +201,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         recon: get("--recon").map(PathBuf::from),
         width: number(required(get("--width"), "--width")?, "--width")? as usize,
         height: number(required(get("--height"), "--height")?, "--height")? as usize,
-        frame_rate: parse_fps(&required(get("--fps"), "--fps")?)?,
+        frame_rate,
         quantizer: match get("--qp") {
             Some(value) => number(value, "--qp")? as u32,
             None if rate_control.is_some() => {
@@ -215,7 +216,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         frames: number(required(get("--frames"), "--frames")?, "--frames")? as u32,
         block_log2,
         intra_period: match get("--intra-period") {
-            None => DEFAULT_INTRA_PERIOD,
+            None => default_intra_period(frame_rate),
             Some(v) => number(v, "--intra-period")? as u32,
         },
         key_qp_offset: get("--key-qp-offset")
@@ -288,6 +289,13 @@ fn parse_timing(text: Option<&str>, timestamped: bool) -> Result<TimingSignal, S
 }
 
 /// `30`, `29.97` (NTSC rates map to /1001) or an explicit `num/den`.
+/// A key frame every `DEFAULT_INTRA_PERIOD_SECONDS` of video, at least 1 frame.
+fn default_intra_period(rate: FrameRate) -> u32 {
+    let frames =
+        u64::from(rate.num) * u64::from(DEFAULT_INTRA_PERIOD_SECONDS) / u64::from(rate.den.max(1));
+    u32::try_from(frames).unwrap_or(u32::MAX).max(1)
+}
+
 fn parse_fps(text: &str) -> Result<FrameRate, String> {
     let bad = || format!("bad --fps {text}");
     if let Some((num, den)) = text.split_once('/') {
