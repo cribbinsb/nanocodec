@@ -260,10 +260,34 @@ binary 54cbb3c with hysteresis; adaptive 3-layer vs flat; `val2.log`):
   such as people appearing or new content. Its compensable share (0.19) and
   camera motion (0.05) therefore look still, but the change still grows with
   distance: L1T3 T0 frames cost about 1.7x a flat P frame at QP 34 with the
-  ladder off. The current signals cannot see this. The next refinement is to
-  measure that growth directly: compare the best-match cost of T0 frames
-  (distance 2 or 4) with distance-1 frames, which a layered mini-GOP already
-  analyses, and fall back to flat when it grows.
+  ladder off. The current signals cannot see this.
+- **Tested and rejected: a cost-growth fallback.** The idea was to fall back
+  to flat when the best-match cost at the T0 distance grows against distance
+  1. Measured: mean analysis SAD/px at distance 4 ÷ distance 1, over 150
+  frames:
+
+  | Group | Clip | Ratio |
+  |---|---|---:|
+  | Loser | bodycam_airport | 2.00 |
+  | Loser | static_cam29 | 2.38 |
+  | Winner | static_cam22 | 2.42 |
+  | Winner | lowlight_city_night | 2.52 |
+  | Winner | static_london_bus (−20%) | 1.99 |
+  | Winner | lowlight_pp22_049 | 1.94 |
+  | Big winner | static_meva_hospital | 1.31 |
+  | Big winner | static_otw_homes390 | 1.34 |
+  | Big winner | lowlight_pp22_004 | 1.40 |
+  | Loser (already flat) | crowd_mot17_09 | 2.41 |
+
+  No threshold drops airport and cam29 without dropping clear winners, so the
+  fallback was not built.
+- **Written lead (not built): a bits-based rule.** Airport's P frames are
+  tiny (about 100–800 bytes at the screen QPs), so the cascade saves little
+  while T0 frames still grow about 1.7x. Inside a layered mini-GOP the rule
+  would compare actual T0 packet bits with the leaves', after removing the
+  ratio the QP ladder alone predicts, and fall back to flat when T0 is
+  disproportionately expensive. Net VAL is clearly better without it, and
+  airport's loss is mixed (HEVC VMAF −12.5%).
 
 Since VAL confirmed, `layers.adaptive` defaults to 1. This applies only
 when `--temporal-layers` > 1; plain flat remains the overall default.
