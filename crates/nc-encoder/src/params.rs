@@ -340,6 +340,8 @@ param_group! {
             "rate control: later keys are never coarser than the inter level minus this many QP units (0 = off): higher protects static scenes from a poor key",
         key_level_static_scaling: 1.0, [0.0, 1.0],
             "1 scales the key level offset by the recent static-block share: higher keeps keys on budget under camera motion",
+        scene_hint_ratio: 1.5, [1.0, 10.0],
+            "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
         aq_strength: 0.0, [0.0, 3.0],
             "variance AQ: QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks",
         cadence_static_scaling: 1.0, [0.0, 1.0],

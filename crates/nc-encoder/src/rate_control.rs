@@ -226,6 +226,10 @@ pub(crate) struct RateController {
     /// Inter-frame *level* quantizer (before cadence offsets): what smoothing limits.
     last_inter_quantizer: Option<u32>,
     seed: u32,
+    /// Complexity hint of each model slot's last update (scene detection).
+    model_hint: [f64; MODEL_CLASSES],
+    /// `rate.scene_hint_ratio`.
+    scene_hint_ratio: f64,
     /// Key-frame bits model, then one inter model per cadence role (or per
     /// temporal layer role in a layered structure).
     model: [Option<f64>; MODEL_CLASSES],
@@ -292,6 +296,8 @@ impl RateController {
             last_inter_quantizer: None,
             seed: q,
             model: [None; MODEL_CLASSES],
+            model_hint: [1.; MODEL_CLASSES],
+            scene_hint_ratio: f64::from(params.scene_hint_ratio),
             cadence: QpCadence::from_params(params),
             gop_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             key_level_offset: f64::from(params.key_level_offset),
@@ -606,13 +612,24 @@ impl RateController {
             / self.last_hint;
         let ratio = (bits as f64 / self.last_predicted.max(1.))
             .max(self.last_predicted / bits.max(1) as f64);
-        let weight = if ratio > self.settings.config.scene_change_ratio {
+        // A large miss restarts the model only when the content changed too.
+        // On static content each frame's bits depend on how finely its
+        // reference was coded, so misses of 5x and more alternate frame to
+        // frame on unchanged content; restarting the model on each of them
+        // made the quantizer bang between its step limits and overspend
+        // (H.264 static_otw_homes390: +16..+19% over target, +2..+5% without).
+        let hint_ratio =
+            (self.last_hint / self.model_hint[class]).max(self.model_hint[class] / self.last_hint);
+        let weight = if ratio > self.settings.config.scene_change_ratio
+            && hint_ratio >= self.scene_hint_ratio
+        {
             1.
         } else {
             self.settings.config.model_smoothing
         };
         self.model[class] =
             Some(self.model[class].map_or(value, |old| old * (1. - weight) + value * weight));
+        self.model_hint[class] = self.last_hint;
         let uniform = self.uniform_budget();
         let p = self.inter_budget();
         self.fullness += bits as f64 - uniform;
@@ -917,6 +934,33 @@ mod tests {
                 / HINT.spatial,
         );
         assert!(plain.select(true, 30, HINT, LayerPosition::FLAT) >= 40);
+    }
+
+    #[test]
+    fn misses_on_unchanged_content_do_not_restart_the_model() {
+        let mut r = controller(500_000);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.feedback(100_000);
+        // Frames 1, 3 and 5 share a cadence role, so one model slot.
+        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.feedback(10_000);
+        let settled = r.model[r.current_slot].unwrap();
+        // Same hint, a 10x miss: smoothed, not replaced.
+        r.select(false, 3, HINT, LayerPosition::FLAT);
+        let slot = r.current_slot;
+        r.feedback(100_000);
+        let after = r.model[slot].unwrap();
+        assert!(after < settled * 4., "{settled} -> {after}");
+        // A changed hint with a large miss is a scene change: replaced.
+        let busy = Complexity {
+            temporal: HINT.temporal * 3.,
+            ..HINT
+        };
+        r.select(false, 5, busy, LayerPosition::FLAT);
+        let slot = r.current_slot;
+        let before = r.model[slot];
+        r.feedback(1_000_000);
+        assert!(r.model[slot] > before.map(|m| m * 4.));
     }
 
     #[test]
