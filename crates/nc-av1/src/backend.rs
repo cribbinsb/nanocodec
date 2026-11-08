@@ -312,6 +312,10 @@ nc_encoder::param_group! {
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
         loop_filter: 0.0, [0.0, 1.0],
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
+        loop_filter_level_scale: 1.0, [0.0, 2.0],
+            "multiplier on the pick-from-Q deblocking level: lower smooths block edges less (keeps more texture)",
+        loop_filter_sharpness: 0.0, [0.0, 7.0],
+            "deblocking sharpness (rounded): higher lowers the inner-edge limit, filtering textured edges less",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
     }
@@ -990,10 +994,11 @@ impl Av1Backend {
             return LoopFilterParams::OFF;
         }
         let ac_q = i32::from(AC_QLOOKUP[self.frame_q_idx as usize]);
-        let level = loopfilter::level_from_q(ac_q, self.kind == FrameKind::Key);
+        let fitted = loopfilter::level_from_q(ac_q, self.kind == FrameKind::Key);
+        let level = (f32::from(fitted) * self.params.loop_filter_level_scale).round();
         LoopFilterParams {
-            level: [level; 4],
-            sharpness: 0,
+            level: [level.clamp(0.0, f32::from(loopfilter::MAX_LOOP_FILTER)) as u8; 4],
+            sharpness: self.params.loop_filter_sharpness.round() as u8,
         }
     }
 
