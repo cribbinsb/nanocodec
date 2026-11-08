@@ -42,7 +42,17 @@ macro_rules! simd128_sizes {
 }
 
 simd128_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16;
-               forward_32, inverse_32; forward_64, inverse_64);
+               forward_32, inverse_32);
+
+unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: SIMD128 is enabled for the whole build.
+    unsafe { generic::forward_64_pruned::<I32x4>(residual, stride, out) }
+}
+
+unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
+    // SAFETY: SIMD128 is enabled for the whole build.
+    unsafe { generic::inverse_64::<I32x4>(coeffs, dst, dst_stride) }
+}
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 4 AC

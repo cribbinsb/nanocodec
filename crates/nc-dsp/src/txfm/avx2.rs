@@ -49,8 +49,19 @@ macro_rules! avx2_sizes {
 }
 
 avx2_sizes!(forward_4, inverse_4, I32x4; forward_8, inverse_8, I32x8;
-            forward_16, inverse_16, I32x8; forward_32, inverse_32, I32x8;
-            forward_64, inverse_64, I32x8);
+            forward_16, inverse_16, I32x8; forward_32, inverse_32, I32x8);
+
+#[target_feature(enable = "avx2")]
+unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: AVX2 is enabled for this function.
+    unsafe { generic::forward_64_pruned::<I32x8>(residual, stride, out) }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
+    // SAFETY: AVX2 is enabled for this function.
+    unsafe { generic::inverse_64::<I32x8>(coeffs, dst, dst_stride) }
+}
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 8 AC

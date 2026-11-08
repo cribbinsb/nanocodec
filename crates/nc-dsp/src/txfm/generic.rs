@@ -211,15 +211,48 @@ pub(super) const INVERSE_64_ROW_SHIFT: u32 = 2;
 
 /// Forward 64x64 DCT of a residual (row-major at `stride`), keeping the
 /// top-left 32x32 coefficients, column-major, in `out` (libaom
-/// `fwd_txfm2d_c` with `TX_64X64`). Only the 32 lowest outputs of each
-/// column transform feed the 32 row transforms. The scalar path retains the
-/// full graph as a reference; the NEON driver explicitly prunes unused outputs.
+/// `fwd_txfm2d_c` with `TX_64X64`), on the full 64-point graph: the scalar
+/// reference that [`forward_64_pruned`] is checked against.
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available (module docs).
 #[inline(always)]
 pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded caller contract.
+    unsafe { forward_64_impl::<V, false>(residual, stride, out) }
+}
+
+/// [`forward_64`] with both passes pruned to the 32 lowest outputs
+/// (`dct::fdct64_low32`): only those outputs of each column transform feed
+/// the row transforms, and only those of each row transform are kept, so the
+/// butterflies feeding outputs 32..63 are skipped. Bit-exact with
+/// [`forward_64`] (checkasm).
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs).
+// The AVX2 and SIMD128 tables use it; NEON has its own pruned driver.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+pub(crate) unsafe fn forward_64_pruned<V: I32Lanes>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
+    // SAFETY: forwarded caller contract.
+    unsafe { forward_64_impl::<V, true>(residual, stride, out) }
+}
+
+#[inline(always)]
+unsafe fn forward_64_impl<V: I32Lanes, const LOW32: bool>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
     const N: usize = 64;
     let cfg = &FORWARD_64;
     // Rows 0..31 of the column pass's output, transposed: `buf[c * 32 + r]`.
@@ -230,7 +263,11 @@ pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, ou
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
         }
-        dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
+        if LOW32 {
+            dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
+        } else {
+            dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
+        }
         for lane in &mut y[..CODED_64] {
             *lane = lane.round_shift(cfg.mid_shift);
         }
@@ -245,7 +282,7 @@ pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, ou
         // SAFETY: as stated above.
         unsafe { core::slice::from_raw_parts(elements, N * CODED_64) }
     };
-    forward_64_rows::<V>(transposed, out);
+    forward_64_rows_impl::<V, LOW32>(transposed, out);
 }
 
 /// Wide32-point reference row pass for the native benchmark baseline.
@@ -269,12 +306,6 @@ pub(crate) fn forward_32_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) 
             lane.store(&mut out[k * N + r0..]);
         }
     }
-}
-
-/// Row pass shared with the NEON eight-lane low-bit-depth column driver.
-#[inline(always)]
-pub(crate) fn forward_64_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i32]) {
-    forward_64_rows_impl::<V, false>(transposed, out);
 }
 
 /// Pruned row pass for the NEON low-bit-depth driver; the scalar oracle keeps
