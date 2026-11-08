@@ -1,42 +1,53 @@
-# Overnight handoff — 2026-11-07
+# Overnight handoff — 2026-11-08
 
-## Latest checkpoint — 2026-11-07 23:47 UTC
+## Current checkpoint
 
-Update at 23:59 UTC: accepted d912cfc native checkpoint complete; AV1 Fast/SVT
-CPU1.09045×, HEVC1.15273× over five original TRAIN classes, three balanced rounds.
-See STATUS.md and current-fast-reference-native for exact rate/gate scope.
-HEVC .2/cap1 full21 is rejected for promotion (+8.58%V1 BD, worst MEVA25.52%);
-cfl now screens .1/cap1 on four worst TRAIN curves. Cdef's six natural joint
-seed.1+UVblend1+strong-luma pilot improves V1 on five, costs .387points on BC1;
-its noise metric initially used the wrong reference; the invalid result is
-quarantined and clean-only rescore is now complete from the same certified packet
-(−.0300dB/−.3747V1 at250.2kbps). Root selected the unchanged joint control for
-full21 TRAIN; motion owns that launch. Cdef owns the live four-case native check,
-with noisy content first, then bodycam/lowlight/pan. Root key-step200 two-point hypothesis is rejected, no code
-or preset change. No candidate is promoted from these pilot results.
+Accepted code uses AV1 Fast seed .1 and HEVC Fast seed .05. The browser is
+feefca5, serving the accepted presets at http://localhost:8765/. The latest
+accepted five-class native comparison is d912cfc: AV1/SVT CPU ratio 1.09045,
+HEVC/SVT 1.15273, three balanced rounds with rates within 10%. These are
+nearby-rate comparisons, not matched quality. See STATUS.md and
+`work/av1-post-demo-speed/current-fast-reference-native/`.
 
+The frozen joint AV1 CDEF candidate (986df16, seed .1, UV blend1 and existing
+strong-luma policy) completed all 90 TRAIN points: 83 fresh, seven pilot reuses.
+Independent root audit verifies packets, all decoder gates, clean noise references
+and every fresh V1 frame. Mean incremental PSNR/V1 BD-rate is −0.356%/−3.525%;
+all V1 class means improve. Worst fixed noise loss is 0.613 V1 points. Native
+three-pair changes: bodycam −5.83%, pan −7.73%, lowlight +0.41%, noise +2.61% CPU.
+The unchanged candidate is selected for held-out validation, not yet adopted.
 
-Main f0add73 adopts AV1 Fast seed .1 after 90 TRAIN and 68 held-out points.
-Native CPU improves 2.69% body / 3.91% crowd; incremental held-out PSNR/V1
-BD-rate costs 1.018%/1.109%, worst crowd V1 4.035%. Five-class CLI parity
-and fresh own decode pass. Browser feefca5 is built and served with eight
-WASM/native/standard CQP+CBR cases passing. See av1-fast.md and STATUS.md
-for current reference comparisons; older checkpoints below are historical.
+Active ownership:
 
-The full pinned V1 TRAIN SVT reference set is complete (60 points, 15 sources).
-Active experiments, each in isolated work/evidence roots:
-- cfl: HEVC seed .2 × cheap fractional ranking cap; five-class quality screen
-  complete, three-class native timing underway before selecting broader curves.
-- motion: AV1 CDEF UV quantizer blend 1, fixed five-class pilot complete;
-  native timing queued behind cfl. Historical .05 seed baseline remains frozen.
-- cdef: stronger luma CDEF using existing controls; real PP22 low-light gap
-  improves at one point, MEVA neutral; four other natural pilot points underway.
+- Motion owns 12-clip/68-point held-out validation, PID268576, session52193,
+  `work/av1-post-demo-speed/cdef-joint-seed010-val12/`. The scope now has 16 GiB
+  memory, CPU3 and no swap; its resource-only addendum preserves the frozen
+  measurement protocol. Frames are 300/240/250 as in the existing VAL baseline.
+- Cdef owns the live 15-source native comparison, PID1274819/session78067,
+  `work/overnight/cdef-agent/av1-cdef-joint-native15/`. One balanced round first,
+  then only predeclared outliers. Homes432 is visible but outside the 10% rate
+  window and excluded from the 14-common-matched headline.
+- Cfl owns HEVC bias1000 assessment. Decoder-only traces found excessive small
+  CUs; changing the existing parent-cost bias saves 1.06% lowlight / 3.00% MEVA
+  native CPU despite more transform work. Two full curves are next, reusing
+  existing points. Evidence `work/overnight/hevc-structure-stats/`.
+- Root prepared isolated CDEF integration in worktree `av1-cdef-joint-integration`:
+  61 AV1 tests, host/ARM/WASM lint and seven 150-frame packet/recon checks pass.
+  Its provisional preset edits are private, awaiting VAL and broader CPU results.
 
-These candidates are not adopted. Native timings remain exclusive Jetson core3;
-host experiments use bounded CPU/RAM scopes. Work uses 39 GiB, disk has516 GiB
-free. Next: shortlist from native payoff, freeze any joint controls before full
-TRAIN and held-out validation, then update actual combined native parity.
+Rejected HEVC ordered fractional caps: .2/cap1 costs +8.58% V1 BD-rate across
+15 TRAIN natural clips; .1/cap1 and .05/cap1 still cost +9.50%/+4.97% across the
+four worst clips. A bilinear proxy oracle offers too little saving after its own
+cost. These remain private; no production knob was added. Root's key-step200
+pilot also failed to produce useful sequence gains. Planner bias descriptions
+were corrected in 9ffd7b2; numerical defaults and logic are unchanged.
 
+The joint pilot's initial noisy-reference score is quarantined. A clean-reference
+rescore of its certified retained packet fixed it before TRAIN reuse. The TRAIN
+completion file's copied fresh-count typo (85 instead of 83) was corrected with
+an explicit reporting-only addendum; measurements and summary were unchanged.
+
+## Historical checkpoints (superseded by the current checkpoint above)
 
 AV1 Fast now enables reconstructed integer probes gated at .0094 lambda.
 Completed21 TRAIN/12 VAL: incremental PSNR/V1 BD−1.700%/−1.948% TRAIN,

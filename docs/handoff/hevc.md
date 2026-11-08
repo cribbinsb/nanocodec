@@ -3,7 +3,28 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
-## Current nearby-rate CPU comparison (2026-11-07)
+## Current speed work (2026-11-08)
+
+Accepted Fast now has a five-class native CPU/SVT geometric mean of 1.15273,
+with three balanced rounds and all rates within 10%. This includes the .05 seed
+and exact ARM copy changes. See STATUS.md and
+`work/av1-post-demo-speed/current-fast-reference-native/` for the current table.
+
+Ordered cheap fractional cap1 was rejected: combined with seed .2 it costs
+8.58% V1 BD-rate on TRAIN, and even seed .05/cap1 costs 4.97% across the four
+worst clips. The default-off prototype stays private. A proxy prefilter oracle
+also offers too little maximum work reduction to justify its added work.
+
+Decoder-only tracing of retained streams matches certified reconstructions.
+PP22 and MEVA use much more 32×32 CU area than SVT; compare uncoded luma area,
+not HEVC skip_flag directly with AV1 transform skip. On PP22, most root splits
+are cost-selected; on MEVA the hard spread cap also matters. Existing
+planner.bias_base=1000 reduces P-CU counts about one-third but increases TU work.
+Three native pairs save 1.06% CPU on PP22 and 3.00% on MEVA. Matched-rate pilot
+V1 costs are 0.217/0.435 points; full curves are pending, so no preset change.
+Evidence: `work/overnight/hevc-structure-stats/` and `hevc-cheap-rank-cap/`.
+
+## Earlier nearby-rate CPU comparison (2026-11-07)
 
 Frozen native `94c3975` includes adopted prezero2, guarded SAO and exact
 whole-pel dot-product variance. Three balanced 150-frame rounds on Jetson

@@ -49,8 +49,10 @@ whole-suite parity. Evidence:
 
 The experimental HEVC seed .2/ranking-cap1 policy is not adopted: full21 TRAIN
 costs+7.48%PSNR/+8.58%V1 BD for5–8% native CPU savings; MEVA V1 costs25.52%.
-A smaller seed threshold is being screened on the worst TRAIN curves. AV1
-joint UV/luma CDEF remains experimental pending full TRAIN and noise checks.
+Smaller seed thresholds also expose losses from cap pruning itself. HEVC work
+now targets excessive small CUs using the existing parent-cost bias. AV1 joint
+UV/luma CDEF passed full TRAIN: PSNR/V1 BD−0.356%/−3.525%, all V1 class
+means improve. Held-out validation and expanded CPU coverage are running.
 
 ## Rust decoders and browser demo
 
