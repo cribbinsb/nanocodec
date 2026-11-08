@@ -93,6 +93,31 @@ pub fn read_inter_tx4_partition(reader: &mut Reader<'_>) -> Result<()> {
     require(reader.model(TX_TYPE, |m| &mut m.tx_partition[1][0])?, 0)
 }
 
+/// Signal a single unsplit lossy 8×8 luma transform.
+/// # Errors
+/// Propagates entropy errors.
+pub fn write_tx8_partition(writer: &mut Writer, is_inter: bool) -> Result<()> {
+    let index = usize::from(is_inter);
+    writer.model(0, if is_inter { &[375, 0] } else { TX_SPLIT }, |m| {
+        &mut m.tx_split[index]
+    })
+}
+
+/// Decode either TX8 (true) or four TX4s (false) in an 8×8 luma coding block.
+/// # Errors
+/// Rejects unsupported rectangular transform layouts and malformed symbols.
+pub fn read_tx_partition(reader: &mut Reader<'_>, is_inter: bool) -> Result<bool> {
+    let index = usize::from(is_inter);
+    let split = reader.model(if is_inter { &[375, 0] } else { TX_SPLIT }, |m| {
+        &mut m.tx_split[index]
+    })?;
+    if split == 0 {
+        return Ok(true);
+    }
+    require(reader.model(TX_TYPE, |m| &mut m.tx_partition[index][0])?, 0)?;
+    Ok(false)
+}
+
 fn require(actual: usize, symbol: usize) -> Result<()> {
     if actual != symbol {
         return Err(DecodeError::Malformed(

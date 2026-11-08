@@ -19,9 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bytes
         }
     } else {
-        if !(3..=4).contains(&args.len()) {
+        if !(3..=5).contains(&args.len()) {
             return Err(
-                "usage: intra_frame WIDTH HEIGHT [QINDEX] < input.yuv (or --decode < input.obu)"
+                "usage: intra_frame WIDTH HEIGHT [QINDEX] [--tx8] < input.yuv (or --decode < input.obu)"
                     .into(),
             );
         }
@@ -39,7 +39,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 offset += n;
             }
         }
-        nc_av2::intra::encode_keyframe(&picture, args.get(3).map_or(Ok(0), |s| s.parse())?)?.packet
+        nc_av2::intra::encode_keyframe_with_options(
+            &picture,
+            args.get(3).map_or(Ok(0), |s| s.parse())?,
+            true,
+            args.get(4).is_some_and(|s| s == "--tx8"),
+        )?
+        .packet
     };
     std::io::stdout().lock().write_all(&output)?;
     Ok(())

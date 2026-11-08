@@ -31,6 +31,14 @@ specs = [
  ('BR', [4,7,4], 'av2_default_coeff_lps_multi_cdfs[a][b]'),
  ('BR_LF', [4,14,4], 'av2_default_coeff_lps_lf_multi_cdfs[a][b]'),
  ('UV_BR', [4,4,4], 'av2_default_coeff_lps_multi_uv_cdfs[a][b]'),
+ ('INTER_SKIP8', [4,10,2], 'av2_default_txb_skip_cdfs[a][1][1][b]'),
+ ('SKIP8', [4,10,2], 'av2_default_txb_skip_cdfs[a][0][1][b]'),
+ ('EOB8', [4,3,7], 'av2_default_eob_multi64_cdfs[a][b]'),
+ ('INTER_TX8', [3,2], 'default_inter_ext_tx_cdf[3][a][1]'),
+ ('BASE_EOB8', [4,4,3], 'av2_default_coeff_base_eob_multi_cdfs[a][1][b]'),
+ ('BASE_LF_EOB8', [4,4,5], 'av2_default_coeff_base_lf_eob_multi_cdfs[a][1][b]'),
+ ('BASE8', [4,20,4], 'av2_default_coeff_base_multi_cdfs[a][1][b][0]'),
+ ('BASE_LF8', [4,33,6], 'av2_default_coeff_base_lf_multi_cdfs[a][1][b][0]'),
 ]
 lines=['#include <stdio.h>', '#include "av2/common/av2_common_int.h"', '#include "av2/common/entropy_inits_coeffs.h"', '#include "av2/common/entropy_inits_modes.h"','int main(void) {']
 for name, dims, expression in specs:

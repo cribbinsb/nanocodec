@@ -1,6 +1,8 @@
 # AV2 motion decision diagnostic
 
 2026-11-08, final AVM v1.0.0 native subset. Production motion remains opt-in.
+The sections below record successive experiments; the final policy and valid
+measurements are summarized in the last section.
 
 ## Observed cause
 
@@ -94,8 +96,10 @@ normal block/motion/transform/coefficient syntax, then restores the writer and
 12 bytes of touched coefficient-edge context. No full tile/picture clone is
 needed. Selected quantized coefficients and reconstructed pixels are retained;
 final emission repeats syntax coding but no transforms or prediction. Distortion
-accumulation is omitted for the default zero-motion path and lossless rate-only
-selection. Runtime parameters are `av2.rd_lambda_scale` (default 0.135) and
+accumulation was omitted for the original zero-motion baseline and remains
+omitted for lossless rate-only selection. The final default enables lossy
+residual-skip RDO, which measures prediction/reconstruction distortion even
+with motion search disabled. Runtime parameters are `av2.rd_lambda_scale` (default 0.135) and
 `av2.chroma_weight` (default 1), alongside existing bounded search controls.
 
 Complete single-P packets against the same reconstructed reference:
@@ -207,8 +211,85 @@ This confirms the screening motion-rate scale prevented useful finalists at
 coarse quantizers; it does not establish a universally optimal replacement.
 
 The new screening scale is independently tunable over 0.001–4, with its old
-behavior retained as default 1.0. Motion remains disabled by default. Results:
+behavior initially retained as default 1.0; the final policy below changes it
+to 0.135. Motion remains disabled by default. Results:
 `~/nanocodec-data/results/av2-adaptive-rd-lambda0135-20261108/quality.json`.
 The low-level `encode_inter_motion` helper explicitly retains fixed CDFs, like
 `encode_inter`, so native motion diagnostics compare the same entropy policy;
 shared backend and stateful stream defaults use adaptive CDFs.
+
+
+## Final v1 policy and bounded validation
+
+The shared encoder now defaults to adaptive CDFs, lossy residual-skip RDO,
+`pre_tx_skip_energy=30`, and luma TX8 for lossy pictures. Motion search remains
+selectable. When enabled, its screening lambda scale is 0.135, early SSE scale
+0.025, and subpixel refinement one step; final RD lambda remains 0.135 and
+chroma weight 1. Lossless pictures retain TX4 and never drop residuals.
+Low-level explicit fixed-CDF helpers retain their entropy policy.
+
+Residual-skip RDO compares the actual syntax rate and reconstructed YUV SSE of
+coded residuals against prediction-only reconstruction. The early screen tests
+`100 * (Y_SSE + UV_SSE) <= 96 * qindex * pre_tx_skip_energy`: 96 is the number
+of cached samples (64 Y, 16 U, 16 V), and 100 gives the parameter percentage
+units. It is an empirical threshold, not an exact pruning proof. A passing
+zero-motion candidate bypasses transforms, motion search and entropy trials.
+Failed screens reuse cached predictions/residuals, avoiding repeated work.
+
+The bounded study used the first 16 frames of existing 640×360 quick360 clips,
+three training clips and held-out `bodycam_airport_360p`. Every reported point
+is below its source-rate cap and passes native/AVM/dav2d reconstruction gates
+(or reuses a gate only after matching the exact compressed-stream hash).
+No raw video was copied. These short PSNR points are not BD-rate, perceptual
+metric results, reference parity, or production-speed measurements.
+
+The final motion-off, skip-on, pre-screen-30 recipe was checked separately
+with TX4 to isolate the motion/skip changes:
+
+| Clip | q | Payload bytes | kbps | YUV PSNR |
+|---|---:|---:|---:|---:|
+| static | 144 | 15,248 | 228.720 | 34.00461 dB |
+| crowd | 208 | 13,728 | 205.920 | 22.19011 dB |
+| pan | 208 | 13,015 | 195.225 | 24.17101 dB |
+| held-out bodycam | 160 | 4,461 | 66.848 | 35.65343 dB |
+
+Results: `~/nanocodec-data/results/av2-final-default-20261108/quality.json`.
+This directory records the TX4 isolation run, **not the subsequent TX8 default**.
+Nearby-rate baseline comparisons support residual-skip RDO: static no-skip q160
+used 245.04 kbps at 31.670 dB, crowd no-skip q224 used 202.815 kbps at 21.010 dB,
+and pan no-skip q224 used 203.295 kbps at 23.920 dB. This is point evidence,
+not interpolation or a BD-rate claim.
+
+With motion enabled, adding the pre-screen changed static by -1 byte and
+-0.000027 dB, left crowd and pan identical, and changed held-out bodycam by
++8 bytes and -0.000040 dB versus the same tuned motion/skip recipe without
+the screen. Results are in `av2-skip-motion-prescreen30-20261108` and
+`av2-skip-motion-heldout-prescreen30-20261108` under the results directory.
+The motion-off static comparison changed by -67 bytes and -0.00259 dB versus
+skip RDO without screening; the tighter motion-on bounds do not describe every
+configuration.
+
+Same-binary callgrind measurements subtract the keyframe instruction count from
+a three-frame stream and divide by two P pictures. All streams were gated:
+
+| Clip | No skip, no motion | Skip + pre-screen | Tuned motion + skip + pre-screen |
+|---|---:|---:|---:|
+| static q144 | 52.958 M instructions/P | 48.456 M (-8.5%) | 55.926 M (+5.6%) |
+| pan q208 | 54.234 M | 72.456 M (+33.6%) | 97.485 M (+79.8%) |
+
+Results: `av2-skip-motion-prescreen30-instructions-20261108/instructions.json`.
+These instruction counts isolate TX4 and are not wall-clock speed or the final
+TX8 CPU cost. Tuned motion reduced payload versus skip-only by 2.19% static,
+8.54% crowd and 18.13% pan, with YUV changes -0.015, -0.104 and -0.012 dB.
+Its moving-content CPU cost therefore keeps it opt-in for this v1 release.
+
+The separate TX8 comparison held the actual default motion/skip/pre-screen
+settings fixed. Relative to TX4, bodycam q160 gained 1.5277 dB for 1.84% more
+bytes; pan q208 gained 1.0175 dB with 1.00% fewer bytes; static q144 lost
+0.0812 dB with 1.21% more bytes. All six points passed gates and caps. This
+bounded cross-content evidence justified enabling TX8, while retaining its
+runtime switch for wider quality/CPU evaluation. Results and exact binary/
+parameter metadata: `~/nanocodec-data/results/av2-tx8-default-rd-20261108/`
+(`comparison.json`, plus `tx4/` and `tx8/` point records). It does not imply
+that every clip improves. TX8 also passed 48-keyframe and 125 mixed key/inter frame
+conformance batches, including adaptive CDFs and subpixel motion.

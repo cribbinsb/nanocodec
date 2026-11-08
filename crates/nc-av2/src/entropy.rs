@@ -84,7 +84,7 @@ pub struct Writer {
 // Candidate pricing snapshots probabilities once; restores reuse their allocation.
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
-    // Bounded ~3.4 KiB inline snapshot: no per-block heap allocation.
+    // Bounded <8 KiB inline snapshot: no per-block heap allocation.
     models: Option<TileCdfs>,
     length: usize,
     low: u64,
@@ -417,8 +417,8 @@ mod tests {
 
     #[test]
     fn adaptive_trials_restore_models_without_changing_final_bytes() {
-        // One nonrecursive snapshot per block; keep below a 4 KiB stack budget.
-        assert!(std::mem::size_of::<Checkpoint>() <= 4096);
+        // One nonrecursive snapshot per block; keep below an 8 KiB stack budget.
+        assert!(std::mem::size_of::<Checkpoint>() <= 8192);
         let mut baseline = Writer::new();
         let mut trial = Writer::new();
         baseline.enable_adaptation(120);

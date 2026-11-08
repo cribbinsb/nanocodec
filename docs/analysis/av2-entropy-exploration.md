@@ -10,7 +10,7 @@ model rollback during motion RD trials. The 125-frame adaptive I/P suite passes
 both AVM and dav2d; the adaptive CLI CQP/CBR suite passes 27 frames. Model updates,
 motion symbols and header prefixes also have original-C oracle checks.
 
-CDF checkpoints now hold an inline snapshot below 4 KiB, avoiding a heap
+CDF checkpoints hold an inline snapshot (4,542 bytes after adding TX8 models), avoiding a heap
 allocation for every searched block. Host and WASM SIMD strict Clippy pass.
 Adaptive streams now reach the source-rate budget on all three quick360 clips;
 fixed probabilities had a roughly 946 kb/s floor even at q255. At q208, a bounded

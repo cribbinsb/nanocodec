@@ -35,9 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("trailing data after last picture".into());
         }
     } else {
-        if !(4..=6).contains(&args.len()) {
+        if !(4..=7).contains(&args.len()) {
             return Err(
-                "usage: forward_frames WIDTH HEIGHT QINDEX [--motion] [--adaptive] (or --decode)"
+                "usage: forward_frames WIDTH HEIGHT QINDEX [--motion] [--adaptive] [--tx8] (or --decode)"
                     .into(),
             );
         }
@@ -53,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             nc_av2::stream::Encoder::default()
         };
         encoder.set_cdf_adaptation(args[4..].iter().any(|s| s == "--adaptive"));
+        encoder.set_tx8(args[4..].iter().any(|s| s == "--tx8"));
         for frame in input.chunks_exact(frame_len) {
             let mut offset = 0;
             for p in PlaneIndex::ALL {

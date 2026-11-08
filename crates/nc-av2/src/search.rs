@@ -5,13 +5,16 @@ use nc_dsp::{BlockSize, Dsp};
 
 nc_encoder::param_group! {
     pub(crate) struct SearchParams ("av2") {
-        search_lambda_scale: 1.0, [0.001,4.0], "normalized-step squared multiplier for motion candidate screening",
-        early_sse_per_lambda: 0.125, [0.0,8.0], "per-pixel SSE threshold relative to motion lambda",
+        search_lambda_scale: 0.135, [0.001,4.0], "normalized-step squared multiplier for motion candidate screening",
+        early_sse_per_lambda: 0.025, [0.0,8.0], "per-pixel SSE threshold relative to motion lambda",
         diamond_passes: 2.0, [0.0,8.0], "integer diamond refinements after zero and spatial candidates",
         cdf_adaptation: 1.0, [0.0,1.0], "enable tile-local trained CDF updates",
+        tx8: 1.0, [0.0,1.0], "use lossy eight-by-eight luma transforms",
+        pre_tx_skip_energy: 30.0, [0.0,100.0], "lossy prediction SSE threshold as area times qindex times percent",
+        residual_skip_rd: 1.0, [0.0,1.0], "price a lossy no-residual candidate using cached prediction",
         rd_lambda_scale: 0.135, [0.01,4.0], "pixel-step squared multiplier for finalist RD bits",
         chroma_weight: 1.0, [0.0,4.0], "chroma SSE weight for motion finalist reconstruction",
-        subpel_steps: 2.0, [0.0,2.0], "half/quarter-pel refinement levels after integer search",
+        subpel_steps: 1.0, [0.0,2.0], "half/quarter-pel refinement levels after integer search",
     }
 }
 

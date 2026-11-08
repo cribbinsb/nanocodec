@@ -21,6 +21,7 @@ from nceval.yuv import YuvFormat
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--encoder',type=pathlib.Path,required=True)
+parser.add_argument('--tx8',action='store_true')
 args=parser.parse_args()
 with cpu_slots(1), tempfile.TemporaryDirectory(prefix='nc-av2-picture-') as tmp:
     for width,height in [(8,8),(16,16),(64,64),(72,40)]:
@@ -29,7 +30,7 @@ with cpu_slots(1), tempfile.TemporaryDirectory(prefix='nc-av2-picture-') as tmp:
             for pattern in ['flat','texture']:
                 pixels=(bytes([128])*(width*height*3//2) if pattern=='flat'
                         else bytes((i*37+i//width*11+19)%256 for i in range(width*height*3//2)))
-                encoded=subprocess.run(low_priority([str(args.encoder),str(width),str(height),str(qindex)]),input=pixels,capture_output=True,check=True).stdout
+                encoded=subprocess.run(low_priority([str(args.encoder),str(width),str(height),str(qindex)]+(['--tx8'] if args.tx8 else [])),input=pixels,capture_output=True,check=True).stdout
                 reconstructed=subprocess.run(low_priority([str(args.encoder),'--decode']),input=encoded,capture_output=True,check=True).stdout
                 assert len(reconstructed)==len(pixels)
                 if qindex==0: assert reconstructed==pixels

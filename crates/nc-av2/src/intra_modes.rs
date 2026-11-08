@@ -205,6 +205,23 @@ pub fn read(
 /// Panics if the complete 4×4 block lies outside the plane.
 #[must_use]
 pub fn predict4(plane: &nc_common::Plane, x: usize, y: usize, mode: Mode) -> [i32; 16] {
+    predict_block::<16>(plane, x, y, mode, 4)
+}
+
+/// Predict an unsplit 8×8 transform with the shared edge predictor.
+/// # Panics
+/// Panics if the complete block lies outside the plane.
+#[must_use]
+pub fn predict8(plane: &nc_common::Plane, x: usize, y: usize, mode: Mode) -> [i32; 64] {
+    predict_block::<64>(plane, x, y, mode, 8)
+}
+fn predict_block<const N: usize>(
+    plane: &nc_common::Plane,
+    x: usize,
+    y: usize,
+    mode: Mode,
+    size: usize,
+) -> [i32; N] {
     use nc_dsp::intra_prediction::{IntraEdges, IntraMode};
     let mode = match mode {
         Mode::Dc => IntraMode::Dc,
@@ -212,10 +229,10 @@ pub fn predict4(plane: &nc_common::Plane, x: usize, y: usize, mode: Mode) -> [i3
         Mode::Horizontal => IntraMode::Horizontal,
         Mode::Paeth => IntraMode::Paeth,
     };
-    let mut samples = [0; 16];
-    let mut output =
-        nc_common::PlaneViewMut::new(&mut samples, 4, 4, 4).expect("complete scratch block");
-    IntraEdges::new(plane, x, y, 4).predict(mode, &mut output);
+    let mut samples = [0; N];
+    let mut output = nc_common::PlaneViewMut::new(&mut samples, size, size, size)
+        .expect("complete scratch block");
+    IntraEdges::new(plane, x, y, size).predict(mode, &mut output);
     samples.map(i32::from)
 }
 

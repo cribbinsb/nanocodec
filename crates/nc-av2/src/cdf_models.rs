@@ -18,7 +18,7 @@ impl<const N: usize> Initial<N> {
         Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults")
     }
 }
-/// Probability models reachable by the fixed 8x8/TX4 subset.
+/// Probability models for 8x8 coding leaves with TX4/TX8 transforms.
 /// Axes are named in field documentation; there is no pointer/value deduplication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileCdfs {
@@ -58,6 +58,22 @@ pub struct TileCdfs {
     pub br_lf: [Cdf<4>; 14],
     /// AVM `av2_default_coeff_lps_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub uv_br: [Cdf<4>; 4],
+    /// AVM `av2_default_txb_skip_cdfs[q][1][1][a]` (q selected at construction; a/b are array axes).
+    pub inter_skip8: [Cdf<2>; 10],
+    /// AVM `av2_default_txb_skip_cdfs[q][0][1][a]` (q selected at construction; a/b are array axes).
+    pub skip8: [Cdf<2>; 10],
+    /// AVM `av2_default_eob_multi64_cdfs[q][a]` (q selected at construction; a/b are array axes).
+    pub eob8: [Cdf<7>; 3],
+    /// AVM `default_inter_ext_tx_cdf[3][a][1]` (q selected at construction; a/b are array axes).
+    pub inter_tx8: [Cdf<2>; 3],
+    /// AVM `av2_default_coeff_base_eob_multi_cdfs[q][1][a]` (q selected at construction; a/b are array axes).
+    pub base_eob8: [Cdf<3>; 4],
+    /// AVM `av2_default_coeff_base_lf_eob_multi_cdfs[q][1][a]` (q selected at construction; a/b are array axes).
+    pub base_lf_eob8: [Cdf<5>; 4],
+    /// AVM `av2_default_coeff_base_multi_cdfs[q][1][a][0]` (q selected at construction; a/b are array axes).
+    pub base8: [Cdf<4>; 20],
+    /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][1][a][0]` (q selected at construction; a/b are array axes).
+    pub base_lf8: [Cdf<6>; 33],
     /// AVM `default_do_split_cdf[0][a]` (q selected at construction; a/b are array axes).
     pub split: [Cdf<2>; 16],
     /// AVM `default_rect_type_cdf[0][a]` (q selected at construction; a/b are array axes).
@@ -137,6 +153,14 @@ impl TileCdfs {
             br: defaults::BR[q].map(Initial::build),
             br_lf: defaults::BR_LF[q].map(Initial::build),
             uv_br: defaults::UV_BR[q].map(Initial::build),
+            inter_skip8: defaults::INTER_SKIP8[q].map(Initial::build),
+            skip8: defaults::SKIP8[q].map(Initial::build),
+            eob8: defaults::EOB8[q].map(Initial::build),
+            inter_tx8: defaults::INTER_TX8.map(Initial::build),
+            base_eob8: defaults::BASE_EOB8[q].map(Initial::build),
+            base_lf_eob8: defaults::BASE_LF_EOB8[q].map(Initial::build),
+            base8: defaults::BASE8[q].map(Initial::build),
+            base_lf8: defaults::BASE_LF8[q].map(Initial::build),
             split: defaults::SPLIT.map(Initial::build),
             rect: defaults::RECT.map(Initial::build),
             mode_set: defaults::MODE_SET.build(),
@@ -235,6 +259,30 @@ mod tests {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.uv_br {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.inter_skip8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.skip8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.eob8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.inter_tx8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.base_eob8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.base_lf_eob8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.base8 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.base_lf8 {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.split {

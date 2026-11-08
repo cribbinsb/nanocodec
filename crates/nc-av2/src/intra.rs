@@ -82,6 +82,58 @@ impl Tile {
             },
         }
     }
+    pub(crate) fn context8(&self, x: usize, y: usize) -> coeff::Context {
+        let plane = &self.planes[0];
+        let signs = [0i8, -1, 1];
+        let mut sum = 0;
+        for i in 0..2 {
+            if y > 0 {
+                sum += signs[usize::from(plane.above[x / 4 + i] >> 3)];
+            }
+            if x > 0 {
+                sum += signs[usize::from(plane.left[y / 4 + i] >> 3)];
+            }
+        }
+        coeff::Context {
+            is_inter: false,
+            plane: 0,
+            skip: 0,
+            dc_sign: match sum.cmp(&0) {
+                std::cmp::Ordering::Less => 1,
+                std::cmp::Ordering::Greater => 2,
+                std::cmp::Ordering::Equal => 0,
+            },
+        }
+    }
+    pub(crate) fn update_context8(&mut self, x: usize, y: usize, coefficients: &[i32; 64]) {
+        let context = coefficients
+            .iter()
+            .map(|c| c.unsigned_abs())
+            .sum::<u32>()
+            .min(7) as u8
+            + match coefficients[0].cmp(&0) {
+                std::cmp::Ordering::Less => 8,
+                std::cmp::Ordering::Greater => 16,
+                std::cmp::Ordering::Equal => 0,
+            };
+        self.planes[0].above[x / 4..x / 4 + 2].fill(context);
+        self.planes[0].left[y / 4..y / 4 + 2].fill(context);
+    }
+    pub(crate) fn reconstruct8(
+        &mut self,
+        x: usize,
+        y: usize,
+        prediction: &[i32; 64],
+        coefficients: &[i32; 64],
+    ) -> Result<()> {
+        let residual = transform::reconstruct8(coefficients, self.qindex)?;
+        let mut view = self.reconstruction.plane_mut(PlaneIndex::Y).view_mut();
+        for i in 0..64 {
+            view.row_mut(y + i / 8)[x + i % 8] = (prediction[i] + residual[i]).clamp(0, 255) as u8;
+        }
+        self.update_context8(x, y, coefficients);
+        Ok(())
+    }
     pub(crate) fn reconstruct(
         &mut self,
         p: usize,
@@ -243,6 +295,19 @@ pub(crate) fn encode_keyframe_with_adaptation(
     qindex: u8,
     adaptive_cdf: bool,
 ) -> Result<EncodedFrame> {
+    encode_keyframe_with_options(source, qindex, adaptive_cdf, false)
+}
+
+/// Encode a keyframe with optional CDF adaptation and lossy 8×8 luma transforms.
+/// # Errors
+/// Rejects invalid source dimensions and unsupported coding parameters.
+pub fn encode_keyframe_with_options(
+    source: &Picture,
+    qindex: u8,
+    adaptive_cdf: bool,
+    tx8: bool,
+) -> Result<EncodedFrame> {
+    let tx8 = tx8 && qindex != 0;
     let (width, height) = (source.width(), source.height());
     let mut picture = Tile::new(width, height, qindex)?;
     let mut writer = entropy::Writer::new();
@@ -257,10 +322,24 @@ pub(crate) fn encode_keyframe_with_adaptation(
         intra_modes::write(writer, qindex == 0, above, left, luma, chroma)?;
         modes.commit(x, y, luma);
         if qindex != 0 {
-            partition::write_tx4_partition(writer)?;
+            if tx8 {
+                partition::write_tx8_partition(writer, false)?;
+            } else {
+                partition::write_tx4_partition(writer)?;
+            }
+        }
+        if tx8 {
+            let prediction =
+                intra_modes::predict8(picture.reconstruction.plane(PlaneIndex::Y), x, y, luma);
+            let view = source.plane(PlaneIndex::Y).view();
+            let residual =
+                std::array::from_fn(|i| i32::from(view.row(y + i / 8)[x + i % 8]) - prediction[i]);
+            let coefficients = transform::quantize8(&residual, qindex)?;
+            coeff::write8(writer, &coefficients, qindex, picture.context8(x, y))?;
+            picture.reconstruct8(x, y, &prediction, &coefficients)?;
         }
         let mut u_nonzero = false;
-        for (p, x, y) in blocks(x, y) {
+        for (p, x, y) in blocks(x, y).into_iter().skip(if tx8 { 4 } else { 0 }) {
             let prediction = intra_modes::predict4(
                 picture.reconstruction.plane(PlaneIndex::ALL[p]),
                 x,
@@ -284,6 +363,20 @@ pub(crate) fn encode_keyframe_with_adaptation(
         }
         Ok(())
     })?;
+    let packet = keyframe_packet(width, height, qindex, adaptive_cdf, writer.finish())?;
+    Ok(EncodedFrame {
+        packet,
+        reconstruction: picture.reconstruction,
+    })
+}
+
+fn keyframe_packet(
+    width: usize,
+    height: usize,
+    qindex: u8,
+    adaptive_cdf: bool,
+    tile: Vec<u8>,
+) -> Result<Vec<u8>> {
     let seq = sequence::SequenceHeader {
         id: 0,
         max_width: width as u32,
@@ -299,7 +392,7 @@ pub(crate) fn encode_keyframe_with_adaptation(
         adaptive_cdf,
     };
     let mut payload = frame_header::write_keyframe(&seq, frame)?;
-    payload.extend(writer.finish());
+    payload.extend(tile);
     let mut packet = Vec::new();
     obu::write(
         obu::Header {
@@ -326,10 +419,7 @@ pub(crate) fn encode_keyframe_with_adaptation(
         &payload,
         &mut packet,
     )?;
-    Ok(EncodedFrame {
-        packet,
-        reconstruction: picture.reconstruction,
-    })
+    Ok(packet)
 }
 
 /// Decode one native-subset keyframe to a planar picture.
@@ -380,11 +470,19 @@ pub fn decode_keyframe(mut packet: &[u8]) -> Result<Picture> {
                     let (above, left) = modes.neighbors(x, y);
                     let (luma, chroma) = intra_modes::read(reader, qindex == 0, above, left)?;
                     modes.commit(x, y, luma);
-                    if qindex != 0 {
-                        partition::read_tx4_partition(reader)?;
+                    let tx8 = qindex != 0 && partition::read_tx_partition(reader, false)?;
+                    if tx8 {
+                        let prediction = intra_modes::predict8(
+                            picture.reconstruction.plane(PlaneIndex::Y),
+                            x,
+                            y,
+                            luma,
+                        );
+                        let coefficients = coeff::read8(reader, qindex, picture.context8(x, y))?;
+                        picture.reconstruct8(x, y, &prediction, &coefficients)?;
                     }
                     let mut u_nonzero = false;
-                    for (p, x, y) in blocks(x, y) {
+                    for (p, x, y) in blocks(x, y).into_iter().skip(if tx8 { 4 } else { 0 }) {
                         let prediction = intra_modes::predict4(
                             picture.reconstruction.plane(PlaneIndex::ALL[p]),
                             x,
@@ -411,6 +509,34 @@ pub fn decode_keyframe(mut packet: &[u8]) -> Result<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tx8_picture_quantizer_boundaries_and_edges() {
+        for (w, h) in [(8, 8), (16, 16), (72, 40)] {
+            let mut source = Picture::new(w, h, 0).unwrap();
+            for p in PlaneIndex::ALL {
+                let mut view = source.plane_mut(p).view_mut();
+                for y in 0..view.height() {
+                    for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                        *pixel = (x * 71 + y * 37 + x * y * 3) as u8;
+                    }
+                }
+            }
+            for q in [1, 24, 25, 90, 91, 140, 141, 190, 191, 255] {
+                for adaptive in [false, true] {
+                    let encoded = encode_keyframe_with_options(&source, q, adaptive, true).unwrap();
+                    let decoded = decode_keyframe(&encoded.packet).unwrap();
+                    for p in PlaneIndex::ALL {
+                        let actual = decoded.plane(p).view();
+                        let expected = encoded.reconstruction.plane(p).view();
+                        for y in 0..actual.height() {
+                            assert_eq!(actual.row(y), expected.row(y));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn textured_picture_roundtrip_all_quantizers() {
         for (w, h) in [(8, 8), (16, 16), (64, 64), (72, 40), (128, 72)] {

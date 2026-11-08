@@ -208,7 +208,7 @@ low-level fixed-picture helpers retain their explicit fixed-model behavior. Head
 frame quantizer category. Cross-frame CDF inheritance remains disabled. Every
 reachable partition, intra/inter mode, transform, MV and coefficient model has
 explicit identity; equal initial probabilities do not alias unrelated models.
-Models cover 41 families / 299 CDFs in approximately 3.4 KiB. Original-C update
+With TX8 support, models cover 49 families / 386 CDFs in 4,542 bytes. Original-C update
 traces cover 65 updates per model in all four quantizer categories, and adaptive
 motion syntax additionally matches an independent original-C byte golden.
 
@@ -235,3 +235,27 @@ preserving pixels exactly. These are deterministic callgrind instruction counts,
 not wall-clock speed claims. Motion remains off by default: its initial in-domain
 screening settings produced identical streams with additional CPU cost. See the
 coupled screening ablation in `av2-motion-rd.md` for the next tunable improvement.
+
+## TX8 and residual-skip extension
+
+Lossy 8×8 luma DCT is the default for both key and forward pictures, selected
+through `av2.tx8=1` (zero restores TX4); chroma stays 4×4. Transform partition syntax distinguishes
+one TX8 from four TX4s. The decoder accepts both on successive pictures, with
+quantizer zero always retaining the lossless WHT4 path. TX8 uses final AVM's
+83/35 transform constants: HEVC's 83/36 kernel is not interchangeable. Entropy
+coding reuses the existing Rice/sign/range machinery with normative TX8 scans,
+EOB64 and neighborhood contexts. Prediction continues to use shared DSP kernels.
+
+Original-C transform checks cover all 255 lossy quantizers and clipped-level
+extremes. The TX8 48-keyframe and 125-picture I/P suites match AVM and dav2d,
+including partial superblocks, adaptive probabilities and quarter-pel motion.
+Malformed TX8 packet checks also verify that an error preserves the prior reference.
+
+The shared default now prices a no-residual candidate (`av2.residual_skip_rd=1`)
+and screens low-energy prediction before transform/entropy trials
+(`av2.pre_tx_skip_energy=30`). This is empirical, lossy-only screening, with
+cached prediction reused when the screen fails. Setting either parameter to zero
+allows controlled ablation. Motion remains independently selectable; its measured
+settings are search lambda 0.135, early SSE/lambda 0.025 and one subpixel step.
+See [motion measurements](av2-motion-rd.md) and the [handoff](../handoff/vp9-av2.md)
+for quality/CPU evidence and the current TX8 default decision.

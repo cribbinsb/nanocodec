@@ -39,7 +39,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(side: usize, quantizer: u8) -> Self {
+        Self::with_tx8(side, quantizer, false)
+    }
+
+    fn with_tx8(side: usize, quantizer: u8, tx8: bool) -> Self {
         let mut encoder = stream::Encoder::default();
+        encoder.set_tx8(tx8);
         let key = encoder.encode(&picture(side, 0), quantizer, false).unwrap();
         let forward = encoder.encode(&picture(side, 1), quantizer, false).unwrap();
         Self {
@@ -66,6 +71,24 @@ impl Fixture {
         }
         rejected
     }
+}
+
+#[test]
+fn tx8_payload_errors_preserve_reference() {
+    let fixture = Fixture::with_tx8(16, 100, true);
+    let mut rejections = 0;
+    for packet in [&fixture.key, &fixture.forward] {
+        for length in 0..packet.len() {
+            fixture.check(&packet[..length], true);
+        }
+        for index in 0..128 {
+            let mut corrupt = packet.clone();
+            let position = index * 37 % corrupt.len();
+            corrupt[position] ^= 1 << (index % 8);
+            rejections += usize::from(fixture.check(&corrupt, false));
+        }
+    }
+    assert!(rejections > 16);
 }
 
 #[test]

@@ -15,6 +15,7 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 const IS_INTER: [u16; 2] = [31246, 0];
+const PERCENT_DENOMINATOR: f64 = 100.0;
 const SKIP: [[u16; 2]; 3] = [[6903, 0], [18452, 0], [28170, 0]];
 
 // AV2 keeps two spatial samples even when both point to the same neighbour:
@@ -34,15 +35,15 @@ fn check_reference(source: &Picture, reference: &Picture) -> Result<()> {
     }
     Ok(())
 }
-fn prediction(
+fn prediction<const N: usize>(
     dsp: &Dsp,
     reference: &Picture,
     plane: usize,
     x: usize,
     y: usize,
     vector: (i32, i32),
-) -> Result<[i32; 16]> {
-    let mut pixels = [0; 16];
+) -> Result<[i32; N]> {
+    let mut pixels = [0; N];
     crate::prediction::predict(
         dsp,
         reference.plane(PlaneIndex::ALL[plane]),
@@ -64,15 +65,76 @@ pub fn encode_tile(
     reference: &Picture,
     qindex: u8,
 ) -> Result<(Vec<u8>, Picture)> {
-    encode_tile_impl(source, reference, qindex, None, false)
+    encode_tile_impl(source, reference, qindex, None, false, false)
+}
+
+struct PredictionCache {
+    pixels: [[u8; 16]; 6],
+    residuals: [[i32; 16]; 6],
+    distortion: [u64; 2],
+}
+impl PredictionCache {
+    fn new(
+        source: &Picture,
+        reference: &Picture,
+        position: (usize, usize),
+        vector: (i32, i32),
+        dsp: &Dsp,
+    ) -> Result<Self> {
+        let mut result = Self {
+            pixels: [[0; 16]; 6],
+            residuals: [[0; 16]; 6],
+            distortion: [0; 2],
+        };
+        for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
+            .into_iter()
+            .enumerate()
+        {
+            let predicted = prediction::<16>(dsp, reference, plane, x, y, vector)?;
+            let view = source.plane(PlaneIndex::ALL[plane]).view();
+            result.pixels[index] = predicted.map(|v| v as u8);
+            result.residuals[index] =
+                std::array::from_fn(|i| i32::from(view.row(y + i / 4)[x + i % 4]) - predicted[i]);
+            result.distortion[usize::from(plane != 0)] += result.residuals[index]
+                .iter()
+                .map(|&v| (i64::from(v) * i64::from(v)) as u64)
+                .sum::<u64>();
+        }
+        Ok(result)
+    }
+    fn luma(&self) -> ([i32; 64], [i32; 64]) {
+        let index = |i: usize| ((i / 8 / 4) * 2 + (i % 8 / 4), (i / 8 % 4) * 4 + i % 4);
+        (
+            std::array::from_fn(|i| {
+                let (b, p) = index(i);
+                i32::from(self.pixels[b][p])
+            }),
+            std::array::from_fn(|i| {
+                let (b, p) = index(i);
+                self.residuals[b][p]
+            }),
+        )
+    }
+}
+#[derive(Clone, Copy)]
+struct Preparation {
+    distortion: bool,
+    skip: bool,
+    tx8: bool,
+    early_energy: f32,
 }
 
 struct Prepared {
     vector: (i32, i32),
     coefficients: [[i32; 16]; 6],
+    coefficients8: [i32; 64],
+    tx8: bool,
     pixels: [[u8; 16]; 6],
     distortion: [u64; 2],
+    prediction_pixels: [[u8; 16]; 6],
+    prediction_distortion: [u64; 2],
     skip: bool,
+    early_skip: bool,
 }
 impl Prepared {
     fn new(
@@ -82,23 +144,79 @@ impl Prepared {
         position: (usize, usize),
         vector: (i32, i32),
         dsp: &Dsp,
-        measure_distortion: bool,
+        options: Preparation,
     ) -> Result<Self> {
+        let (measure_distortion, measure_skip, tx8) =
+            (options.distortion, options.skip, options.tx8);
         let mut result = Self {
             vector,
             coefficients: [[0; 16]; 6],
+            coefficients8: [0; 64],
+            tx8,
             pixels: [[0; 16]; 6],
             distortion: [0; 2],
+            prediction_pixels: [[0; 16]; 6],
+            prediction_distortion: [0; 2],
             skip: true,
+            early_skip: false,
         };
+        let cached = if measure_skip && options.early_energy > 0.0 {
+            Some(PredictionCache::new(
+                source, reference, position, vector, dsp,
+            )?)
+        } else {
+            None
+        };
+        if let Some(cache) = &cached {
+            result.prediction_pixels = cache.pixels;
+            result.prediction_distortion = cache.distortion;
+            // The cache contains 64 Y + 16 U + 16 V samples. The tunable
+            // energy is a percentage of qindex, following AV1's early-skip screen.
+            // Gated three-clip/heldout delta is below 0.00005 dB YUV; the
+            // static q144 motion recipe costs 55.9M P instructions with this
+            // screen. Exact settings/limits: docs/analysis/av2-motion-rd.md.
+            let samples = (cache.pixels.len() * cache.pixels[0].len()) as f64;
+            if (cache.distortion[0] + cache.distortion[1]) as f64 * PERCENT_DENOMINATOR
+                <= samples * f64::from(qindex) * f64::from(options.early_energy)
+            {
+                result.pixels = cache.pixels;
+                result.distortion = cache.distortion;
+                result.early_skip = true;
+                return Ok(result);
+            }
+        }
+        if tx8 {
+            result.prepare_luma8(
+                source,
+                reference,
+                qindex,
+                position,
+                dsp,
+                (
+                    measure_distortion,
+                    measure_skip && cached.is_none(),
+                    cached.as_ref(),
+                ),
+            )?;
+        }
         for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
             .into_iter()
             .enumerate()
+            .skip(if tx8 { 4 } else { 0 })
         {
-            let predicted = prediction(dsp, reference, plane, x, y, vector)?;
+            let predicted = match &cached {
+                Some(cache) => cache.pixels[index].map(i32::from),
+                None => prediction::<16>(dsp, reference, plane, x, y, vector)?,
+            };
             let view = source.plane(PlaneIndex::ALL[plane]).view();
-            let residual =
-                std::array::from_fn(|i| i32::from(view.row(y + i / 4)[x + i % 4]) - predicted[i]);
+            let residual = cached.as_ref().map_or_else(
+                || {
+                    std::array::from_fn(|i| {
+                        i32::from(view.row(y + i / 4)[x + i % 4]) - predicted[i]
+                    })
+                },
+                |cache| cache.residuals[index],
+            );
             let coefficients = if residual.iter().all(|&v| v == 0) {
                 [0; 16]
             } else {
@@ -122,9 +240,78 @@ impl Prepared {
                     result.distortion[usize::from(plane != 0)] += (error * error) as u64;
                 }
             }
+            if measure_skip && cached.is_none() {
+                result.prediction_pixels[index] = predicted.map(|value| value as u8);
+                result.prediction_distortion[usize::from(plane != 0)] += residual
+                    .iter()
+                    .map(|&value| (i64::from(value) * i64::from(value)) as u64)
+                    .sum::<u64>();
+            }
             result.coefficients[index] = coefficients;
         }
         Ok(result)
+    }
+    fn prepare_luma8(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        qindex: u8,
+        position: (usize, usize),
+        dsp: &Dsp,
+        measure: (bool, bool, Option<&PredictionCache>),
+    ) -> Result<()> {
+        let (x, y) = position;
+        let view = source.plane(PlaneIndex::Y).view();
+        let (predicted, residual) = if let Some(cache) = measure.2 {
+            cache.luma()
+        } else {
+            let predicted = prediction::<64>(dsp, reference, 0, x, y, self.vector)?;
+            let residual =
+                std::array::from_fn(|i| i32::from(view.row(y + i / 8)[x + i % 8]) - predicted[i]);
+            (predicted, residual)
+        };
+        self.coefficients8 = if residual.iter().all(|&v| v == 0) {
+            [0; 64]
+        } else {
+            transform::quantize8(&residual, qindex)?
+        };
+        self.skip = self.coefficients8.iter().all(|&v| v == 0);
+        let inverse = if self.skip {
+            [0; 64]
+        } else {
+            transform::reconstruct8(&self.coefficients8, qindex)?
+        };
+        for i in 0..64 {
+            let (row, col) = (i / 8, i % 8);
+            let block = (row / 4) * 2 + col / 4;
+            let offset = (row % 4) * 4 + col % 4;
+            let value = (predicted[i] + inverse[i]).clamp(0, 255) as u8;
+            self.pixels[block][offset] = value;
+            if measure.0 {
+                let error = i64::from(view.row(y + row)[x + col]) - i64::from(value);
+                self.distortion[0] += (error * error) as u64;
+            }
+            if measure.1 {
+                self.prediction_pixels[block][offset] = predicted[i] as u8;
+                self.prediction_distortion[0] +=
+                    (i64::from(residual[i]) * i64::from(residual[i])) as u64;
+            }
+        }
+        Ok(())
+    }
+    fn without_residual(&self) -> Self {
+        Self {
+            vector: self.vector,
+            coefficients: [[0; 16]; 6],
+            coefficients8: [0; 64],
+            tx8: self.tx8,
+            pixels: self.prediction_pixels,
+            distortion: self.prediction_distortion,
+            prediction_pixels: self.prediction_pixels,
+            prediction_distortion: self.prediction_distortion,
+            skip: true,
+            early_skip: self.early_skip,
+        }
     }
     fn cost(&self, bits: f64, qindex: u8, params: SearchParams) -> f64 {
         if qindex == 0 {
@@ -175,14 +362,25 @@ fn write_block(
     if !prepared.skip {
         if qindex == 0 {
             writer.model(0, &[16384, 0], |m| &mut m.lossless_size[1][1])?;
+        } else if prepared.tx8 {
+            partition::write_tx8_partition(writer, true)?;
         } else {
             partition::write_inter_tx4_partition(writer)?;
         }
+    }
+    if prepared.tx8 {
+        if !prepared.skip {
+            let mut context = tile.context8(position.0, position.1);
+            context.is_inter = true;
+            coeff::write8(writer, &prepared.coefficients8, qindex, context)?;
+        }
+        tile.update_context8(position.0, position.1, &prepared.coefficients8);
     }
     let mut u_nonzero = false;
     for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
         .into_iter()
         .enumerate()
+        .skip(if prepared.tx8 { 4 } else { 0 })
     {
         let coefficients = &prepared.coefficients[index];
         if !prepared.skip {
@@ -204,6 +402,7 @@ fn encode_tile_impl(
     qindex: u8,
     params: Option<SearchParams>,
     adaptive_cdf: bool,
+    motion: bool,
 ) -> Result<(Vec<u8>, Picture)> {
     check_reference(source, reference)?;
     let (width, height) = (source.width(), source.height());
@@ -214,7 +413,7 @@ fn encode_tile_impl(
         writer.enable_adaptation(qindex);
     }
     let mut references = mv_refs::ReferenceGrid::new(width, height)?;
-    let search = params.map(|params| {
+    let search = params.filter(|_| motion).map(|params| {
         let mut search = Search::new(qindex);
         search.set_params(params);
         search
@@ -224,50 +423,32 @@ fn encode_tile_impl(
     partition::write_8x8(&mut writer, width, height, |writer, x, y| {
         let candidates = references.candidates(x, y)?;
         let skip_context = skip_context(&above, &left, x, y);
-        let mut best = Prepared::new(
-            source,
-            reference,
-            qindex,
-            (x, y),
-            (0, 0),
-            &dsp,
-            params.is_some() && qindex != 0,
-        )?;
-        if let (Some(search), Some(params)) = (&search, params) {
-            let finalists = search.find(source, reference, x, y, candidates.vectors);
-            if finalists != [(0, 0); 2] {
+        let force_skip = qindex != 0 && params.is_some_and(|p| p.residual_skip_rd >= 0.5);
+        let tx8 = qindex != 0 && params.is_some_and(|p| p.tx8 >= 0.5);
+        let measure = Preparation {
+            distortion: (motion || force_skip) && qindex != 0,
+            skip: force_skip,
+            tx8,
+            early_energy: params.map_or(0.0, |p| p.pre_tx_skip_energy),
+        };
+        let mut best = Prepared::new(source, reference, qindex, (x, y), (0, 0), &dsp, measure)?;
+        if let Some(params) = params {
+            let finalists = if best.early_skip {
+                [(0, 0); 2]
+            } else {
+                search.as_ref().map_or([(0, 0); 2], |search| {
+                    search.find(source, reference, x, y, candidates.vectors)
+                })
+            };
+            if finalists != [(0, 0); 2] || (force_skip && !best.skip) {
                 let entropy_state = writer.checkpoint();
                 let contexts = tile.save_contexts(x, y);
                 let before = writer.bits();
-                write_block(
-                    writer,
-                    &mut tile,
-                    &best,
-                    candidates,
-                    (x, y),
-                    qindex,
-                    skip_context,
-                )?;
-                let mut best_cost = best.cost(writer.bits() - before, qindex, params);
-                writer.restore(&entropy_state);
-                tile.restore_contexts(x, y, contexts);
-                for (index, vector) in finalists.into_iter().enumerate() {
-                    if vector == (0, 0) || (index == 1 && vector == finalists[0]) {
-                        continue;
-                    }
-                    let candidate = Prepared::new(
-                        source,
-                        reference,
-                        qindex,
-                        (x, y),
-                        vector,
-                        &dsp,
-                        qindex != 0,
-                    )?;
+                let mut price = |candidate: &Prepared| -> Result<f64> {
                     write_block(
                         writer,
                         &mut tile,
-                        &candidate,
+                        candidate,
                         candidates,
                         (x, y),
                         qindex,
@@ -276,6 +457,32 @@ fn encode_tile_impl(
                     let cost = candidate.cost(writer.bits() - before, qindex, params);
                     writer.restore(&entropy_state);
                     tile.restore_contexts(x, y, contexts);
+                    Ok(cost)
+                };
+                let mut select_residual = |candidate: Prepared| -> Result<(Prepared, f64)> {
+                    let cost = price(&candidate)?;
+                    if force_skip && !candidate.skip {
+                        let skipped = candidate.without_residual();
+                        // Entropy rate is nonnegative: avoid pricing a skip
+                        // whose distortion alone already loses to coded RD.
+                        if skipped.cost(0.0, qindex, params) < cost {
+                            let skip_cost = price(&skipped)?;
+                            if skip_cost < cost {
+                                return Ok((skipped, skip_cost));
+                            }
+                        }
+                    }
+                    Ok((candidate, cost))
+                };
+                let (initial, mut best_cost) = select_residual(best)?;
+                best = initial;
+                for (index, vector) in finalists.into_iter().enumerate() {
+                    if vector == (0, 0) || (index == 1 && vector == finalists[0]) {
+                        continue;
+                    }
+                    let candidate =
+                        Prepared::new(source, reference, qindex, (x, y), vector, &dsp, measure)?;
+                    let (candidate, cost) = select_residual(candidate)?;
                     if cost < best_cost {
                         best_cost = cost;
                         best = candidate;
@@ -343,6 +550,7 @@ pub(crate) fn decode_tile_with_adaptation(
         } else {
             (0, 0)
         };
+        let mut tx8 = false;
         if !skip {
             if qindex == 0 {
                 if reader.model(&[16384, 0], |m| &mut m.lossless_size[1][1])? != 0 {
@@ -351,11 +559,25 @@ pub(crate) fn decode_tile_with_adaptation(
                     ));
                 }
             } else {
-                partition::read_inter_tx4_partition(reader)?;
+                tx8 = partition::read_tx_partition(reader, true)?;
             }
         }
+        if tx8 {
+            let mut context = tile.context8(x, y);
+            context.is_inter = true;
+            let coefficients = coeff::read8(reader, qindex, context)?;
+            tile.reconstruct8(
+                x,
+                y,
+                &prediction::<64>(&dsp, reference, 0, x, y, vector)?,
+                &coefficients,
+            )?;
+        }
         let mut u_nonzero = false;
-        for (plane, bx, by) in intra::blocks(x, y) {
+        for (plane, bx, by) in intra::blocks(x, y)
+            .into_iter()
+            .skip(if tx8 { 4 } else { 0 })
+        {
             let mut context = tile.context(plane, bx, by, u_nonzero);
             context.is_inter = true;
             let coefficients = if skip {
@@ -370,7 +592,7 @@ pub(crate) fn decode_tile_with_adaptation(
                 plane,
                 bx,
                 by,
-                &prediction(&dsp, reference, plane, bx, by, vector)?,
+                &prediction::<16>(&dsp, reference, plane, bx, by, vector)?,
                 &coefficients,
             )?;
         }
@@ -391,7 +613,7 @@ pub fn encode_inter(
     qindex: u8,
     order_hint: u16,
 ) -> Result<intra::EncodedFrame> {
-    encode_inter_impl(source, reference, qindex, order_hint, None, false)
+    encode_inter_impl(source, reference, qindex, order_hint, None, false, false)
 }
 
 /// Encode a forward packet using bounded quarter-pel search and finalist rate–distortion selection.
@@ -436,8 +658,9 @@ pub(crate) fn encode_inter_with_options(
         reference,
         qindex,
         order_hint,
-        motion.then_some(params),
+        (motion || params.residual_skip_rd >= 0.5 || params.tx8 >= 0.5).then_some(params),
         params.cdf_adaptation >= 0.5,
+        motion,
     )
 }
 fn encode_inter_impl(
@@ -447,8 +670,10 @@ fn encode_inter_impl(
     order_hint: u16,
     params: Option<SearchParams>,
     adaptive_cdf: bool,
+    motion: bool,
 ) -> Result<intra::EncodedFrame> {
-    let (tile, reconstruction) = encode_tile_impl(source, reference, qindex, params, adaptive_cdf)?;
+    let (tile, reconstruction) =
+        encode_tile_impl(source, reference, qindex, params, adaptive_cdf, motion)?;
 
     let sequence = crate::sequence::SequenceHeader {
         id: 0,
@@ -498,6 +723,61 @@ fn encode_inter_impl(
 mod tests {
     use super::*;
     #[test]
+    fn lossy_skip_rd_drops_unprofitable_noise_but_never_lossless_residuals() {
+        let mut reference = Picture::new(8, 8, 0).unwrap();
+        for p in PlaneIndex::ALL {
+            let mut view = reference.plane_mut(p).view_mut();
+            for y in 0..view.height() {
+                view.row_mut(y).fill(128);
+            }
+        }
+        let mut source = reference.clone();
+        for p in PlaneIndex::ALL {
+            let mut view = source.plane_mut(p).view_mut();
+            for y in 0..view.height() {
+                for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                    *pixel = if (x + y) % 2 == 0 { 127 } else { 129 };
+                }
+            }
+        }
+        for pre_tx_skip_energy in [0.0, 30.0] {
+            let params = SearchParams {
+                pre_tx_skip_energy,
+                residual_skip_rd: 1.0,
+                ..Default::default()
+            };
+            for qindex in [0, 60] {
+                let (baseline, _) =
+                    encode_tile_impl(&source, &reference, qindex, None, false, false).unwrap();
+                let (selected, reconstruction) =
+                    encode_tile_impl(&source, &reference, qindex, Some(params), false, false)
+                        .unwrap();
+                if qindex == 0 {
+                    assert_eq!(selected, baseline);
+                } else {
+                    assert!(
+                        selected.len() < baseline.len(),
+                        "{} >= {}",
+                        selected.len(),
+                        baseline.len()
+                    );
+                }
+                let decoded = decode_tile(&selected, &reference, qindex).unwrap();
+                for p in PlaneIndex::ALL {
+                    let actual = decoded.plane(p).view();
+                    let expected = reconstruction.plane(p).view();
+                    for y in 0..actual.height() {
+                        assert_eq!(actual.row(y), expected.row(y));
+                        if qindex == 0 {
+                            assert_eq!(actual.row(y), source.plane(p).view().row(y));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lossless_finalists_reduce_texture_bytes_and_preserve_pixels() {
         let mut reference = Picture::new(64, 64, 0).unwrap();
         let mut source = reference.clone();
@@ -513,9 +793,16 @@ mod tests {
                 }
             }
         }
-        let (baseline, _) = encode_tile_impl(&source, &reference, 0, None, false).unwrap();
-        let (selected, reconstruction) =
-            encode_tile_impl(&source, &reference, 0, Some(SearchParams::default()), false).unwrap();
+        let (baseline, _) = encode_tile_impl(&source, &reference, 0, None, false, false).unwrap();
+        let (selected, reconstruction) = encode_tile_impl(
+            &source,
+            &reference,
+            0,
+            Some(SearchParams::default()),
+            false,
+            true,
+        )
+        .unwrap();
         assert!(
             selected.len() < baseline.len(),
             "{} >= {}",

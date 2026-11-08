@@ -23,8 +23,8 @@ def specs():
     for name, dims, expr in old:
         if name == 'SIGN':
             result.append(('sign', [2, 3], 2, 'av2_default_dc_sign_cdfs[q][a][0][b]', True))
-        elif name == 'INTER_TX':
-            result.append(('inter_tx', [3], 2, expr, False))
+        elif name.startswith('INTER_TX'):
+            result.append((name.lower(), [3], 2, expr, False))
         else:
             expr = expr.replace('[a]', '[q]').replace('[b]', '[a]')
             result.append((name.lower(), dims[1:-1], dims[-1], expr, True))
@@ -135,7 +135,7 @@ def main():
              '#[derive(Clone, Copy)] struct Initial<const N: usize> { inverse: [u16; N], rates: [u8; 3] }',
              'impl<const N: usize> Initial<N> { fn build(self) -> Cdf<N> {',
              'Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults") } }',
-             '/// Probability models reachable by the fixed 8x8/TX4 subset.',
+             '/// Probability models for 8x8 coding leaves with TX4/TX8 transforms.',
              '/// Axes are named in field documentation; there is no pointer/value deduplication.',
              '#[derive(Debug, Clone, PartialEq, Eq)] pub struct TileCdfs {']
     for name, dims, n, expr, _ in groups:

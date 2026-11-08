@@ -13,6 +13,7 @@ from vp9_efficiency_probe import (NAMES, Codec, PsnrMetric, StreamSpec, YuvForma
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--clips', nargs='+', default=NAMES)
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--param', action='append', default=[],
@@ -27,9 +28,9 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     paths = load_paths()
     manifest = json.loads((paths.data_root / 'clips/quick360.json').read_text())
-    clips = [next(c for c in manifest['clips'] if c['name'] == name) for name in NAMES]
+    clips = [next(c for c in manifest['clips'] if c['name'] == name) for name in args.clips]
     qmap = args.qmap or {name: ([144, 160] if name.startswith("static_") else [208, 224])
-                            for name in NAMES}
+                            for name in args.clips}
     from nceval import budget
     cost = sum(budget.point_cpu_seconds(c['width'], c['height'], 16)
                * len(qmap.get(c['name'], [])) * len(args.variants) for c in clips)

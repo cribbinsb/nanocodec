@@ -1,4 +1,4 @@
-//! Final AV2 8-bit 4×4 WHT/DCT, quantization and residual reconstruction.
+//! Final AV2 8-bit 4×4 WHT/DCT and 8×8 DCT, quantization and reconstruction.
 //!
 //! Audited against AVM v1.0.0 `hybrid_fwd_txfm.c`, `idct.c`,
 //! `av2_inv_txfm2d.c`, `common_data.h`, `txb_common.c`, `quant_common.c` and
@@ -27,6 +27,97 @@ const DCT: [[i32; BLOCK]; BLOCK] = [
     [64, -64, -64, 64],
     [35, -83, 83, -35],
 ];
+
+// AV2's even TX8 subtransform is exactly its existing TX4 matrix. HEVC's
+// even subtransform uses 36 instead of 35, so its kernel cannot be substituted.
+const DCT8_ODD: [[i32; 4]; 4] = [
+    [89, 75, 50, 18],
+    [75, -18, -89, -50],
+    [50, -89, 18, 75],
+    [18, -50, 75, -89],
+];
+
+fn dct8_forward_1d(input: [i32; 8]) -> [i32; 8] {
+    let even: [i32; 4] = std::array::from_fn(|i| input[i] + input[7 - i]);
+    let odd: [i32; 4] = std::array::from_fn(|i| input[i] - input[7 - i]);
+    let mut output = [0; 8];
+    for i in 0..4 {
+        output[2 * i] = DCT[i].iter().zip(even).map(|(&a, b)| a * b).sum();
+        output[2 * i + 1] = DCT8_ODD[i].iter().zip(odd).map(|(&a, b)| a * b).sum();
+    }
+    output
+}
+
+fn dct8_inverse_1d(input: [i32; 8]) -> [i32; 8] {
+    let mut output = [0; 8];
+    for i in 0..4 {
+        let even: i32 = (0..4).map(|k| DCT[k][i] * input[2 * k]).sum();
+        let odd: i32 = (0..4).map(|k| DCT8_ODD[k][i] * input[2 * k + 1]).sum();
+        output[i] = even + odd;
+        output[7 - i] = even - odd;
+    }
+    output
+}
+
+fn dct8_forward(input: &[i32; 64]) -> [i32; 64] {
+    let mut columns = [0; 64];
+    for x in 0..8 {
+        let output = dct8_forward_1d(std::array::from_fn(|y| input[y * 8 + x]));
+        for y in 0..8 {
+            columns[y * 8 + x] = (output[y] + 2) >> 2;
+        }
+    }
+    let mut output = [0; 64];
+    for y in 0..8 {
+        let row = dct8_forward_1d(std::array::from_fn(|x| columns[y * 8 + x]));
+        for x in 0..8 {
+            output[y * 8 + x] = (row[x] + 512) >> 10;
+        }
+    }
+    output
+}
+
+fn dct8_inverse(input: &[i32; 64]) -> [i32; 64] {
+    let mut rows = [0; 64];
+    for y in 0..8 {
+        let row = dct8_inverse_1d(std::array::from_fn(|x| input[y * 8 + x]));
+        for x in 0..8 {
+            rows[y * 8 + x] = ((row[x] + 64) >> 7).clamp(COEFF_MIN, COEFF_MAX);
+        }
+    }
+    let mut output = [0; 64];
+    for x in 0..8 {
+        let column = dct8_inverse_1d(std::array::from_fn(|y| rows[y * 8 + x]));
+        for y in 0..8 {
+            output[y * 8 + x] = ((column[y] + 1024) >> 11).clamp(-256, 255);
+        }
+    }
+    output
+}
+
+/// Quantize an 8×8 lossy DCT residual; lossless coding uses the 4×4 WHT API.
+/// # Errors
+/// Rejects qindex zero or residuals outside the 8-bit difference range.
+pub fn quantize8(residual: &[i32; 64], qindex: u8) -> Result<[i32; 64]> {
+    if qindex == 0 || residual.iter().any(|v| !(-255..=255).contains(v)) {
+        return Err(DecodeError::Unsupported(
+            "AV2 TX8 requires lossy 8-bit residuals",
+        ));
+    }
+    let step = quantizer_step_q3(qindex);
+    Ok(dct8_forward(residual)
+        .map(|value| value.signum() * ((value.abs() * UNIT_QUANT + step / 2) / step)))
+}
+
+/// Reconstruct an 8×8 lossy DCT residual with normative per-pass clipping.
+/// # Errors
+/// Rejects qindex zero and coefficient magnitudes above the 20-bit limit.
+pub fn reconstruct8(coefficients: &[i32; 64], qindex: u8) -> Result<[i32; 64]> {
+    if qindex == 0 {
+        return Err(DecodeError::Unsupported("AV2 lossless TX8 DCT"));
+    }
+    Ok(dct8_inverse(&dequantize(coefficients, qindex)?))
+}
 
 /// Native equal-DC/AC quantizer in Q3 units for an 8-bit frame without deltas.
 /// Qindex zero is the special lossless value 64, not the curve extrapolation.
@@ -129,7 +220,7 @@ pub fn quantize(residual: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
 /// restoring signs and clipping to the normative 8-bit coefficient range.
 /// # Errors
 /// Rejects coded levels exceeding AV2's 20-bit limit, including `i32::MIN`.
-pub fn dequantize(coefficients: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
+pub fn dequantize<const N: usize>(coefficients: &[i32; N], qindex: u8) -> Result<[i32; N]> {
     if coefficients
         .iter()
         .any(|value| !(-MAX_LEVEL..=MAX_LEVEL).contains(value))
@@ -161,6 +252,77 @@ pub fn reconstruct(coefficients: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TX8_HASHES: [u64; 5] = [
+        7_394_461_545_706_306_953,
+        13_470_341_489_985_369_725,
+        17_945_927_254_867_994_320,
+        834_658_859_093_866_737,
+        11_172_653_938_983_297_178,
+    ];
+    fn hash8(hash: &mut u64, values: &[i32; 64]) {
+        for &value in values {
+            *hash = (*hash ^ u64::from(value as u32)).wrapping_mul(1_099_511_628_211);
+        }
+    }
+    #[test]
+    fn tx8_matches_original_c_all_quantizers_and_clipping() {
+        let mut hashes = [14_695_981_039_346_656_037; 5];
+        for q in 1..=255u8 {
+            for kind in 0..8 {
+                let mut state = u32::from(q) * 7919 + kind * 104_729;
+                let residual = std::array::from_fn(|i| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    match kind {
+                        0 => 0,
+                        1 => 255,
+                        2 => -255,
+                        3 => {
+                            if i % 2 == 1 {
+                                255
+                            } else {
+                                -255
+                            }
+                        }
+                        4 => {
+                            if i == 0 {
+                                255
+                            } else {
+                                0
+                            }
+                        }
+                        5 => {
+                            if i == 63 {
+                                -255
+                            } else {
+                                0
+                            }
+                        }
+                        _ => (state % 511) as i32 - 255,
+                    }
+                });
+                hash8(&mut hashes[0], &dct8_forward(&residual));
+                let coefficients = quantize8(&residual, q).unwrap();
+                hash8(&mut hashes[1], &coefficients);
+                hash8(&mut hashes[2], &dequantize(&coefficients, q).unwrap());
+                hash8(&mut hashes[3], &reconstruct8(&coefficients, q).unwrap());
+            }
+            let extreme = std::array::from_fn(|i| {
+                let magnitude = match i % 3 {
+                    0 => 1_048_575,
+                    1 => 32767,
+                    _ => 1,
+                };
+                if i % 2 == 1 { -magnitude } else { magnitude }
+            });
+            hash8(&mut hashes[4], &reconstruct8(&extreme, q).unwrap());
+        }
+        assert_eq!(hashes, TX8_HASHES);
+        assert!(quantize8(&[0; 64], 0).is_err());
+        assert!(reconstruct8(&[0; 64], 0).is_err());
+        assert!(quantize8(&[256; 64], 100).is_err());
+        assert!(reconstruct8(&[i32::MIN; 64], 100).is_err());
+    }
 
     const SOURCE: [i32; 16] = [
         17, -23, 55, -101, 37, 0, -7, 85, -92, 41, 5, -64, 3, 72, -18, 29,

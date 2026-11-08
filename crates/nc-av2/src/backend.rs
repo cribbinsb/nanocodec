@@ -28,6 +28,11 @@ impl CodecBackend for Av2Backend {
         if config.codec != Codec::Av2 {
             return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));
         }
+        if config.signal.colour != nc_common::ColourInfo::default() {
+            return Err(ConfigError::Unsupported(
+                "AV2 colour metadata overrides are not yet supported",
+            ));
+        }
         if config.width == 0
             || config.height == 0
             || config.width > 4096
@@ -91,10 +96,11 @@ impl CodecBackend for Av2Backend {
         recon: &mut Picture,
     ) -> Vec<u8> {
         let encoded = if plan.frame_type == FrameType::Key {
-            crate::intra::encode_keyframe_with_adaptation(
+            crate::intra::encode_keyframe_with_options(
                 source,
                 plan.quantizer as u8,
                 self.search.cdf_adaptation >= 0.5,
+                self.search.tx8 >= 0.5,
             )
         } else {
             crate::inter::encode_inter_with_options(
@@ -160,6 +166,7 @@ mod tests {
             temporal_layers: 1,
             block_log2: 3,
             key_qp_offset: None,
+            signal: nc_encoder::StreamSignal::default(),
             params: ParamOverrides::default(),
         }
     }
