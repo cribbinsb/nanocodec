@@ -27,7 +27,7 @@ pub const ROUNDING_Q7_ONE: i32 = 128;
 pub const NEAREST_ROUNDING_Q7: i32 = ROUNDING_Q7_ONE / 2;
 const UNIT_QUANT: i32 = 1 << QUANT_BITS;
 const MAX_LEVEL: i32 = (1 << 20) - 1;
-const DEQUANT_MASK: i64 = 0x00ff_ffff;
+const DEQUANT_MASK: u32 = 0x00ff_ffff;
 const COEFF_MIN: i32 = -32768;
 const COEFF_MAX: i32 = 32767;
 /// Largest residual magnitude: the difference of two 8-bit samples.
@@ -201,10 +201,11 @@ struct LevelQuantizer {
     shift: u32,
     divisor: i64,
     offset: i64,
-    /// Scaled magnitudes below this quantize to zero: the exact condition
-    /// `scaled + offset < divisor`, tested without a division (most
-    /// coefficients of a low-rate residual are zero).
-    zero_below: i64,
+    /// Magnitudes below this quantize to zero: the exact condition
+    /// `scaled + offset < divisor` solved for the magnitude, so that the
+    /// common zero level costs one comparison (most coefficients of a
+    /// low-rate residual are zero).
+    zero_below: u32,
 }
 
 impl LevelQuantizer {
@@ -213,19 +214,24 @@ impl LevelQuantizer {
         let step = i64::from(quantizer_step_q3(qindex));
         let divisor = step * i64::from(ROUNDING_Q7_ONE);
         let offset = step * i64::from(rounding_q7);
+        let shift = QUANT_BITS + dequant_shift(size);
+        // `scaled = magnitude · unit` is below `divisor − offset` exactly when
+        // the magnitude is below the ceiling of their quotient.
+        let unit = i64::from(ROUNDING_Q7_ONE) << shift;
+        let zero_below = (divisor - offset + unit - 1) / unit;
         Self {
-            shift: QUANT_BITS + dequant_shift(size),
+            shift,
             divisor,
             offset,
-            zero_below: divisor - offset,
+            zero_below: u32::try_from(zero_below).expect("bounded by the quantizer step"),
         }
     }
 
     fn level(self, value: i32) -> i32 {
-        let scaled = (i64::from(value.unsigned_abs()) << self.shift) * i64::from(ROUNDING_Q7_ONE);
-        if scaled < self.zero_below {
+        if value.unsigned_abs() < self.zero_below {
             return 0;
         }
+        let scaled = (i64::from(value.unsigned_abs()) << self.shift) * i64::from(ROUNDING_Q7_ONE);
         let magnitude = (scaled + self.offset) / self.divisor;
         magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum()
     }
@@ -271,7 +277,14 @@ pub fn quantize_samples(
 ) -> Result<()> {
     forward_samples(dsp, size, residual, qindex, levels)?;
     let quantizer = LevelQuantizer::new(size, qindex, rounding_q7);
-    for level in &mut levels[..size.coded_len()] {
+    let levels = &mut levels[..size.coded_len()];
+    // One vectorized pass settles the common all-zero transform.
+    let largest = levels.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
+    if largest < quantizer.zero_below {
+        levels.fill(0);
+        return Ok(());
+    }
+    for level in levels {
         *level = quantizer.level(*level);
     }
     Ok(())
@@ -291,18 +304,19 @@ pub fn quantize_samples(
 pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> Result<()> {
     let area = size.coded_len();
     let levels = &levels[..area];
-    if levels
-        .iter()
-        .any(|value| !(-MAX_LEVEL..=MAX_LEVEL).contains(value))
-    {
+    // A maximum rather than `any`: no early exit, so the check vectorizes.
+    let largest = levels.iter().map(|c| c.unsigned_abs()).max().unwrap_or(0);
+    if largest > MAX_LEVEL.unsigned_abs() {
         return Err(DecodeError::Malformed(
             "AV2 coefficient exceeds 20-bit level range",
         ));
     }
-    let step = i64::from(quantizer_step_q3(qindex));
+    let step = quantizer_step_q3(qindex).unsigned_abs();
     let shift = dequant_shift(size);
     for (coefficient, &value) in out[..area].iter_mut().zip(levels) {
-        let product = (i64::from(value.abs()) * step) & DEQUANT_MASK;
+        // Only the low 24 bits of the product survive the mask, so a
+        // wrapping 32-bit product is exact (and vectorizes, unlike 64 bits).
+        let product = value.unsigned_abs().wrapping_mul(step) & DEQUANT_MASK;
         let magnitude = (((product + 4) >> QUANT_BITS) >> shift) as i32;
         *coefficient = (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX);
     }
