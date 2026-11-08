@@ -371,3 +371,31 @@ def test_sample_policy_picks_first_and_one_rotating_point():
                  for k in range(40)}
     assert len(rotations) > 1
     assert all(standard_decoders_needed(GatePolicy.FULL, "a", i, 6) for i in range(6))
+
+
+def test_waiting_multi_slot_request_is_not_overtaken(tmp_path, monkeypatch):
+    """FIFO across processes: a later single-slot request queues behind a
+    waiting two-slot request instead of taking the slot that frees first."""
+    monkeypatch.setenv("NC_CPU_SLOTS", "2")
+    holder = ("import sys, time; sys.path.insert(0, sys.argv[1]); from nceval import slots; "
+              "slots.POLL_SECONDS = (0.001, 0.005); "
+              "cm = slots.cpu_slots(int(sys.argv[2])); cm.__enter__(); "
+              "open(sys.argv[3], 'w').write(str(time.monotonic())); time.sleep(0.3); cm.__exit__(None, None, None)")
+    root = str(Path(__file__).resolve().parents[1])
+    with slots.cpu_slots(1):
+        two = subprocess.Popen([sys.executable, "-c", holder, root, "2", str(tmp_path / "two")])
+        time.sleep(0.5)  # the two-slot request is now queued
+        one = subprocess.Popen([sys.executable, "-c", holder, root, "1", str(tmp_path / "one")])
+        time.sleep(0.5)  # one slot is free, yet the single request must wait its turn
+        assert not (tmp_path / "one").exists() and not (tmp_path / "two").exists()
+    assert two.wait(10) == 0 and one.wait(10) == 0
+    assert float((tmp_path / "two").read_text()) < float((tmp_path / "one").read_text())
+
+
+def test_dead_waiters_tickets_are_skipped(tmp_path):
+    queue = tmp_path / "queue"
+    queue.mkdir()
+    (queue / f"{0:020d}-1-1.ticket").touch()  # unlocked: its holder died
+    with slots._ticket(queue) as ticket:
+        assert slots._is_first(ticket)
+    assert list(queue.iterdir()) == []

@@ -14,6 +14,10 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     threads and processes are limited by the same pool.
   - A request for k slots takes all k or none (a partial set is released
     before retrying), so two multi-slot requests cannot deadlock.
+  - Requests are served FIFO machine-wide: a waiter holds a ticket (a locked
+    file in `queue/`), and only the oldest live ticket may take slots, so a
+    multi-slot request is never overtaken forever by single-slot ones.
+    A ticket whose holder died is unlocked; the next waiter removes it.
   - Fair shares: one process (an agent's job) holds at most
     `owner_share()` slots at a time (max(2, pool/4): 4 of 16), so a big job
     cannot starve the others; its own threads queue FIFO for that share.
@@ -165,17 +169,59 @@ def cpu_slots(count: int = 1) -> Iterator[None]:
 def _machine_slots(directory: Path, wanted: int, total: int) -> Iterator[None]:
     held: list = []
     try:
-        while True:
-            memory = available_memory()
-            if memory is None or memory >= MIN_AVAILABLE_BYTES:
-                held = _try_acquire(directory, wanted, total)
-                if held:
-                    break
-            time.sleep(random.uniform(*POLL_SECONDS))
+        with _ticket(directory / "queue") as ticket:
+            while True:
+                memory = available_memory()
+                if (_is_first(ticket) and (memory is None or memory >= MIN_AVAILABLE_BYTES)):
+                    held = _try_acquire(directory, wanted, total)
+                    if held:
+                        break
+                time.sleep(random.uniform(*POLL_SECONDS))
         yield
     finally:
         for handle in held:
             handle.close()  # never delete lock files: that would allow duplicate holders
+
+
+@contextmanager
+def _ticket(queue: Path) -> Iterator[Path]:
+    """A place in the machine-wide queue, held (flock) until the block ends.
+
+    The ticket is locked under a temporary name and only then renamed into
+    the queue, so nobody can mistake a ticket being created for a dead one.
+    Names sort by creation time.
+    """
+    queue.mkdir(parents=True, exist_ok=True)
+    name = f"{time.time_ns():020d}-{os.getpid()}-{threading.get_ident()}.ticket"
+    pending = queue / f".{name}.pending"
+    handle = pending.open("a+b")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        ticket = queue / name
+        pending.rename(ticket)
+        try:
+            yield ticket
+        finally:
+            ticket.unlink(missing_ok=True)
+    finally:
+        handle.close()
+        pending.unlink(missing_ok=True)
+
+
+def _is_first(ticket: Path) -> bool:
+    """Whether no live ticket is older than `ticket`; removes dead ones."""
+    for other in sorted(ticket.parent.glob("*.ticket")):
+        if other.name >= ticket.name:
+            return True
+        try:
+            with other.open("a+b") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False  # a live, older waiter
+        except FileNotFoundError:
+            continue  # just finished
+        other.unlink(missing_ok=True)  # its holder died: unlocked
+    return True
 
 
 def slots_in_use() -> int:
