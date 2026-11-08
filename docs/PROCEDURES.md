@@ -113,6 +113,10 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   the curve fingerprint whenever it differs from the original, so AV1 curves
   measured with the old grid are re-measured, never mixed with new ones.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
+- **After a metric change, remeasure; do not re-sweep:** `python3 -m nceval remeasure
+  --clipset FILE --split val --encoders ... --source DB:STRUCTURE [--source ...]`
+  rescores anchors' kept bitstreams (no encode) and re-encodes our encoders on each
+  clip's stored QP grid (no rate probes), in the current profile's namespace.
 - **A/B screens: use the shared runner, never a private point loop**
   (`eval/nceval/screen.py`):
 

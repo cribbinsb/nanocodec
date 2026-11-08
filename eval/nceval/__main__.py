@@ -12,6 +12,7 @@ The individual steps are also available for ad-hoc work:
     python3 -m nceval report --clipset FILE --anchor openh264-baseline --metric psnr_yuv
     python3 -m nceval speed  --clipset FILE --clip NAME --encoders a,b
     python3 -m nceval sanity [--only measure|checks]   (docs/PROCEDURES.md)
+    python3 -m nceval remeasure --clipset FILE --encoders a,b --source DB:STRUCTURE
 
 See eval/README.md for the full workflow.
 """
@@ -23,6 +24,7 @@ import json
 import platform
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import report, speed
@@ -33,6 +35,7 @@ from .reference import DEFAULT_CONFIG, STEPS, Reference, Selection
 from .sanity.config import DEFAULT_CONFIG as SANITY_CONFIG
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
+from .remeasure import Remeasure, Source
 from .gatepolicy import GatePolicy
 from .metrics import DISPLAY_PROFILE, LEGACY_PROFILE, V1_PROFILE
 
@@ -68,6 +71,19 @@ def _cmd_sweep(args) -> int:
     sweeper = Sweep(paths, db, _harness_commit())
     summary = sweeper.run(_encoders(args.encoders), list(clipset.clips), cfg)
     print(f"curves: {summary}")
+    print(report.format_failures(db, [c.name for c in clipset.clips]))
+    return 0 if not db.failures([c.name for c in clipset.clips]) else 1
+
+
+def _cmd_remeasure(args) -> int:
+    paths, db, clipset, cfg = _setup(args)
+    sources = [Source(Path(database), structure)
+               for database, _, structure in (s.rpartition(":") for s in args.source)]
+    runner = Remeasure(Sweep(paths, db, _harness_commit()), cfg, sources)
+    jobs = [(e, c) for e in _encoders(args.encoders) for c in clipset.clips]
+    with ThreadPoolExecutor(args.workers) as pool:
+        for line in pool.map(lambda job: runner.curve(*job), jobs):
+            print(line, flush=True)
     print(report.format_failures(db, [c.name for c in clipset.clips]))
     return 0 if not db.failures([c.name for c in clipset.clips]) else 1
 
@@ -217,6 +233,19 @@ def _parser() -> argparse.ArgumentParser:
                        help="re-measure curves that failed conformance (after an "
                             "environment failure such as a full disk)")
     sweep.set_defaults(handler=_cmd_sweep)
+
+    rem = sub.add_parser("remeasure", help="re-measure stored curves in the current profile: "
+                                           "anchors' kept streams rescored, ours re-encoded "
+                                           "on the stored QP grid (nceval.remeasure)")
+    common(rem)
+    rem.add_argument("--encoders", required=True)
+    rem.add_argument("--source", action="append", required=True,
+                     help="DB:STRUCTURE holding the stored curves, searched in order")
+    rem.add_argument("--workers", type=int, default=2)
+    rem.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.SAMPLE.value,
+                     help="for our re-encoded points (anchors' kept streams always get both "
+                          "standard decoders)")
+    rem.set_defaults(handler=_cmd_remeasure)
 
     rep = sub.add_parser("report", help="BD-rate tables from the results database")
     common(rep)

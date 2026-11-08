@@ -1,0 +1,113 @@
+"""Re-measure stored curves under a new measurement profile, without re-deciding rates.
+
+A metric change (e.g. METRICS_REVISION 5, native VMAF v1) changes no
+bitstream, so a full `nceval sweep` (rate probes, a full-length calibration
+encode, then every point) is wasted work. This re-measures in the current
+profile's namespace from curves already stored elsewhere:
+
+  anchors (no reconstruction: SVT, openh264, ...)
+      their kept bitstreams are not re-encoded: each is decoded once more
+      through the gate (cheap; usually served by the verified-stream cache)
+      with the new metrics attached to the decode;
+  our encoders (nanocodec-*)
+      the binary may have changed, so each point is re-encoded, but on the
+      clip's stored QP grid: no rate probes and no calibration encode.
+      Points above the source-rate cap are gated and excluded, as in a sweep.
+
+Sources are (results DB, structure) pairs, searched in order per encoder and
+clip; a preset (`nanocodec-av1@x`) with no stored grid of its own uses its
+base encoder's. Kept streams are found under the source DB's data root
+(`<root>/results/X.sqlite` -> `<root>/work/<encoder>/<structure>/<clip>/<fp>/`).
+
+    python3 -m nceval remeasure --clipset main.json --split val \\
+        --encoders svtav1-m12,nanocodec-av1 --source DB:ip10s-tl1 [--source ...] \\
+        [--gate sample|full] [--workers 2]
+"""
+
+from __future__ import annotations
+
+import platform
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from .clips import Clip
+from .encoders.base import EncoderAdapter
+from .gatepolicy import combination_key, standard_decoders_needed
+from .sweep import Sweep, SweepConfig, payload_bytes
+
+
+@dataclass(frozen=True)
+class Source:
+    database: Path
+    structure: str
+
+    @property
+    def work(self) -> Path:
+        return self.database.parent.parent / "work"
+
+    def points(self, encoder: str, clip: str) -> list[tuple[int, int, str]]:
+        """(quantizer, frames, fingerprint) of the passed encodes of one curve."""
+        with sqlite3.connect(f"file:{self.database}?mode=ro", uri=True) as conn:
+            return conn.execute(
+                "SELECT quantizer, frames, fingerprint FROM encodes WHERE encoder=? AND clip=? "
+                "AND structure=? AND platform=? AND conformance='pass' ORDER BY quantizer",
+                (encoder, clip, self.structure, platform.machine())).fetchall()
+
+
+def stored_points(sources: list[Source], encoder: str, clip: str) -> tuple[Source, list] | None:
+    """The first source holding this curve (a preset falls back to its base encoder)."""
+    for name in dict.fromkeys([encoder, encoder.split("@")[0]]):
+        for source in sources:
+            points = source.points(name, clip)
+            if points:
+                return source, points
+    return None
+
+
+class Remeasure:
+    def __init__(self, sweep: Sweep, cfg: SweepConfig, sources: list[Source]):
+        self.sweep, self.cfg, self.sources = sweep, cfg, sources
+
+    def curve(self, encoder: EncoderAdapter, clip: Clip) -> str:
+        found = stored_points(self.sources, encoder.name, clip.name)
+        if found is None:
+            return f"skip {encoder.name}/{clip.name}: no stored curve"
+        source, points = found
+        frames = points[0][1]
+        fingerprint = self.sweep.fingerprint(encoder, self.cfg, clip)
+        db = self.sweep.db
+        db.clear_curve(encoder.name, self.cfg.structure_tag, clip.name, frames, self.sweep.platform)
+        if encoder.verify_recon():
+            passed = self._reencode(encoder, clip, [q for q, _, _ in points], frames, fingerprint)
+        else:
+            passed = self._rescore(encoder, clip, source, points, fingerprint)
+        return f"done {encoder.name}/{clip.name}: {len(points)} points" + (
+            "" if passed else " (CONFORMANCE FAILURES)")
+
+    def _rescore(self, encoder: EncoderAdapter, clip: Clip, source: Source, points: list,
+                 fingerprint: str) -> bool:
+        passed = True
+        for quantizer, frames, stored_fingerprint in points:
+            matches = list((source.work / encoder.name / source.structure / clip.name /
+                            stored_fingerprint).glob(
+                f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"))
+            if not matches:
+                print(f"missing kept stream {encoder.name}/{clip.name}/q{quantizer}: point dropped")
+                continue
+            bitstream = matches[0]
+            kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
+            # Full gate: anchors have no own decoder; the cache usually serves it.
+            passed &= self.sweep._check_and_measure(encoder, clip, self.cfg, quantizer, frames,
+                                                   bitstream.parent, fingerprint, bitstream,
+                                                   kbps, standard=True)
+        return passed
+
+    def _reencode(self, encoder: EncoderAdapter, clip: Clip, quantizers: list[int], frames: int,
+                  fingerprint: str) -> bool:
+        work = self.sweep.paths.work / encoder.name / self.cfg.structure_tag / clip.name / fingerprint
+        combination = combination_key(fingerprint, {}, clip.name)
+        return all([self.sweep._measure_point(
+            encoder, clip, self.cfg, q, frames, work, fingerprint,
+            standard_decoders_needed(self.cfg.gate, combination, index, len(quantizers)))
+            for index, q in enumerate(quantizers)])
