@@ -12,13 +12,13 @@
 //! nearest-step, not an RD search.
 //!
 //! Coefficient blocks are row-major at the coded side
-//! ([`TxSize::coded_side`]): a 64×64 transform codes only its top-left 32×32
+//! ([`TxSize::coded_width`]): a 64×64 transform codes only its top-left 32×32
 //! coefficients. Residual blocks are row-major at the full side.
 
 use nc_common::decode::{DecodeError, Result};
-use nc_dsp::Dsp;
+use nc_dsp::{Av2TxSize, Dsp};
 
-pub use nc_dsp::Av2TxSize as TxSize;
+pub use crate::tx_size::TxSize;
 
 const QUANT_BITS: u32 = 3;
 const UNIT_QUANT: i32 = 1 << QUANT_BITS;
@@ -59,6 +59,11 @@ fn dequant_shift(size: TxSize) -> u32 {
     }
 }
 
+/// The `nc-dsp` kernel size of `size` (both follow AVM's `TX_SIZE` order).
+fn kernel_size(size: TxSize) -> Av2TxSize {
+    Av2TxSize::ALL[size.index()]
+}
+
 /// Whether `qindex` selects the lossless WHT, which exists only at 4×4.
 fn is_lossless(size: TxSize, qindex: u8) -> Result<bool> {
     match (qindex, size) {
@@ -96,7 +101,7 @@ fn wht_block(values: &[i32]) -> &[i32; WHT_AREA] {
 ///
 /// # Panics
 /// If `residual` holds fewer than `side²` or `coefficients` fewer than
-/// `size.coded_area()` values.
+/// `size.coded_len()` values.
 pub fn forward(
     dsp: &Dsp,
     size: TxSize,
@@ -104,7 +109,7 @@ pub fn forward(
     qindex: u8,
     coefficients: &mut [i32],
 ) -> Result<()> {
-    let area = size.side() * size.side();
+    let area = size.width() * size.width();
     let mut samples = [0i16; MAX_SIDE * MAX_SIDE];
     for (sample, &value) in samples.iter_mut().zip(&residual[..area]) {
         *sample = i16::try_from(value)
@@ -117,7 +122,12 @@ pub fn forward(
     if is_lossless(size, qindex)? {
         coefficients[..WHT_AREA].copy_from_slice(&wht_forward(wht_block(residual)));
     } else {
-        dsp.av2_forward(size, &samples[..area], size.side(), coefficients);
+        dsp.av2_forward(
+            kernel_size(size),
+            &samples[..area],
+            size.width(),
+            coefficients,
+        );
     }
     Ok(())
 }
@@ -127,11 +137,11 @@ pub fn forward(
 /// the size's dequantization shift), capped at the 20-bit level limit.
 ///
 /// # Panics
-/// If `coefficients` or `levels` holds fewer than `size.coded_area()` values.
+/// If `coefficients` or `levels` holds fewer than `size.coded_len()` values.
 pub fn quantize(size: TxSize, coefficients: &[i32], qindex: u8, levels: &mut [i32]) {
     let step = i64::from(quantizer_step_q3(qindex));
     let shift = QUANT_BITS + dequant_shift(size);
-    let area = size.coded_area();
+    let area = size.coded_len();
     for (level, &value) in levels[..area].iter_mut().zip(&coefficients[..area]) {
         let magnitude = ((i64::from(value.unsigned_abs()) << shift) + step / 2) / step;
         *level = magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum();
@@ -168,9 +178,9 @@ pub fn quantize_residual(
 /// Rejects coded levels exceeding AV2's 20-bit limit, including `i32::MIN`.
 ///
 /// # Panics
-/// If `levels` or `out` holds fewer than `size.coded_area()` values.
+/// If `levels` or `out` holds fewer than `size.coded_len()` values.
 pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> Result<()> {
-    let area = size.coded_area();
+    let area = size.coded_len();
     let levels = &levels[..area];
     if levels
         .iter()
@@ -198,7 +208,7 @@ pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> 
 /// coding above 4×4.
 ///
 /// # Panics
-/// If `levels` holds fewer than `size.coded_area()` or `residual` fewer than
+/// If `levels` holds fewer than `size.coded_len()` or `residual` fewer than
 /// `side²` values.
 pub fn reconstruct(
     dsp: &Dsp,
@@ -213,7 +223,7 @@ pub fn reconstruct(
     if lossless {
         residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(&coefficients)));
     } else {
-        dsp.av2_inverse(size, &coefficients, residual);
+        dsp.av2_inverse(kernel_size(size), &coefficients, residual);
     }
     Ok(())
 }
@@ -229,13 +239,13 @@ mod tests {
     }
 
     fn levels_of(dsp: &Dsp, size: TxSize, residual: &[i32], qindex: u8) -> Vec<i32> {
-        let mut levels = vec![0; size.coded_area()];
+        let mut levels = vec![0; size.coded_len()];
         quantize_residual(dsp, size, residual, qindex, &mut levels).unwrap();
         levels
     }
 
     fn reconstruct_of(dsp: &Dsp, size: TxSize, levels: &[i32], qindex: u8) -> Vec<i32> {
-        let mut residual = vec![0; size.side() * size.side()];
+        let mut residual = vec![0; size.width() * size.width()];
         reconstruct(dsp, size, levels, qindex, &mut residual).unwrap();
         residual
     }
@@ -319,7 +329,7 @@ mod tests {
     fn dct_matches_original_avm_all_sizes_and_quantizers() {
         for dsp in dsps() {
             for (size, expected) in TxSize::ALL.into_iter().zip(DCT_HASHES) {
-                let (n, area) = (size.side(), size.coded_area());
+                let (n, area) = (size.width(), size.coded_len());
                 let mut hashes = [FNV_OFFSET; 6];
                 let mut coefficients = vec![0; area];
                 let mut dequantized = vec![0; area];
@@ -480,6 +490,17 @@ mod tests {
             }
         }
         assert_eq!([hash], QUANT_HASH);
+    }
+
+    #[test]
+    fn kernel_sizes_have_the_same_geometry() {
+        for size in TxSize::ALL {
+            let kernel = kernel_size(size);
+            assert_eq!(
+                (kernel.side(), kernel.coded_area()),
+                (size.width(), size.coded_len())
+            );
+        }
     }
 
     #[test]
