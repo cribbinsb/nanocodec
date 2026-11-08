@@ -385,6 +385,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     no calibration, minimum-size expansion or replacement of over-cap points.
     own_decoder adds an independent native decode/reconstruction gate before
     scoring, in addition to the existing two-standard-decoder gate.
+    keep_streams also preserves over-cap packets and their gate/rate manifests
+    under excluded/, with no quality scores; legal points stay under retained/.
     It returns the legal subset (which may be too small for BD-rate), and fails
     if none are legal. Noise-range extension is incompatible with a fixed grid.
     """
@@ -400,6 +402,31 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                          if keep_streams else {})
     own_decoder_sha = (hashlib.sha256(own_decoder.read_bytes()).hexdigest()
                        if keep_streams and own_decoder is not None else None)
+    def retain_point(stream: Path, recon: Path, q: int, kbps: float,
+                     fields: dict[str, object], directory: str = "retained") -> None:
+        retained = work / directory
+        retained.mkdir(exist_ok=True)
+        kept = retained / stream.name
+        stream.replace(kept)
+        manifest = {
+            **retained_identity,
+            "own_decoder_sha256": own_decoder_sha,
+            "own_decoder_conformance": own_decoder is not None,
+            "overrides": overrides, "clip": clip.name,
+            "frames": frames, "width": clip.width, "height": clip.height,
+            "fps": clip.fps, "intra_period": round(clip.fps * INTRA_PERIOD_SECONDS),
+            "quantizer": q, "kbps": kbps, "source_cap_kbps": clip.max_test_kbps,
+            "metric_profile": metric_profile,
+            "conformance": "two decoders and encoder reconstruction passed",
+            "stream_sha256": hashlib.sha256(kept.read_bytes()).hexdigest(),
+            "recon_sha256": hashlib.sha256(recon.read_bytes()).hexdigest(),
+            **fields,
+        }
+        record = kept.with_suffix(kept.suffix + ".json")
+        pending = record.with_suffix(record.suffix + ".pending")
+        pending.write_text(json.dumps(manifest, indent=2) + "\n")
+        pending.replace(record)
+
     curve = Curve(kbps=[], psnr=[], vmaf_v1=[])
     todo = list(quantizers if quantizers is not None else
                 calibrate_quantizers(binary, codec, clip, frames, overrides, work))
@@ -436,6 +463,12 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                 verify_own_decoder(own_decoder, stream, codec, clip, frames, recon, work)
             kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             if kbps > clip.max_test_kbps:
+                if keep_streams:
+                    # Preserve the rate and gates without scoring an illegal
+                    # point or forcing a later diagnostic to encode it again.
+                    retain_point(stream, recon, q, kbps,
+                                 {"excluded": True, "reason": "source_bitrate_ceiling"},
+                                 "excluded")
                 if not fixed_grid and q < max_q:
                     todo.insert(0, q + 1)
                 continue
@@ -447,24 +480,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             getattr(curve, metric).append(float(score))
             curve.quantizers.append(q)
             if keep_streams:
-                retained = work / "retained"
-                retained.mkdir(exist_ok=True)
-                kept = retained / stream.name
-                stream.replace(kept)
-                manifest = {
-                    **retained_identity,
-                    "own_decoder_sha256": own_decoder_sha,
-                    "own_decoder_conformance": own_decoder is not None,
-                    "overrides": overrides, "clip": clip.name,
-                    "frames": frames, "width": clip.width, "height": clip.height,
-                    "fps": clip.fps, "intra_period": round(clip.fps * INTRA_PERIOD_SECONDS),
-                    "quantizer": q, "kbps": kbps, "source_cap_kbps": clip.max_test_kbps,
-                    "metric_profile": metric_profile, "psnr_yuv": curve.psnr[-1],
-                    metric: float(score), "conformance": "two decoders and encoder reconstruction passed",
-                    "stream_sha256": hashlib.sha256(kept.read_bytes()).hexdigest(),
-                    "recon_sha256": hashlib.sha256(recon.read_bytes()).hexdigest(),
-                }
-                kept.with_suffix(kept.suffix + ".json").write_text(json.dumps(manifest, indent=2) + "\n")
+                retain_point(stream, recon, q, kbps,
+                             {"psnr_yuv": curve.psnr[-1], metric: float(score)})
         finally:
             recon.unlink(missing_ok=True)
             stream.unlink(missing_ok=True)

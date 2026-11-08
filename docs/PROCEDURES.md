@@ -64,7 +64,10 @@ tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomd
   replacement; over-cap streams still pass conformance but receive no score.
   The returned legal subset may be too small for BD-rate. The default mode
   retains calibration/coverage behavior; never assume a one-QP request in
-  that mode encodes only one point. Do not change runners mid-experiment.
+  that mode encodes only one point. With `keep_streams=True`, over-cap packets
+  and their actual-rate/decoder certificates are kept under `excluded/`, without
+  quality scores; legal scored points stay under `retained/`. Count requested,
+  excluded and scored points separately. Do not change runners mid-experiment.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).

@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import sys
@@ -469,6 +470,50 @@ class TuningGuards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no requested points"):
             self._mock_noise_measurement(
                 tune.Codec.AV1, [180], {180: 1100}, False, fixed_grid=True)
+
+    def test_retained_over_cap_point_has_rate_and_gates_but_no_quality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "encoder"
+            binary.write_bytes(b"frozen encoder")
+            clip = tune.ClipRef("clip", root / "input", 2, 2, 30, 30,
+                                "static", 2000)
+
+            def encode(command):
+                q = int(command[command.index("--qp") + 1])
+                Path(command[command.index("--output") + 1]).write_bytes(str(q).encode())
+                Path(command[command.index("--recon") + 1]).write_bytes(b"reconstruction")
+
+            def payload(stream, *_):
+                return (1100 if "q180" in stream.name else 200) * 125
+
+            with patch.object(tune, "check_disk"), \
+                 patch.object(tune, "clip_fingerprint", return_value="input fingerprint"), \
+                 patch.object(tune, "run", side_effect=encode), \
+                 patch.object(tune, "verify_stream") as standards, \
+                 patch.object(tune, "verify_own_decoder") as own, \
+                 patch.object(tune, "payload_bytes", side_effect=payload), \
+                 patch.object(tune, "psnr", return_value=SimpleNamespace(summary={"psnr_yuv": 40})) as psnr, \
+                 patch.object(tune, "vmaf_v1", return_value=80) as vmaf:
+                curve = tune.measure_curve(binary, tune.Codec.AV1, clip, 30, {}, root,
+                                           [180, 220], fixed_grid=True, keep_streams=True,
+                                           own_decoder=binary)
+            self.assertEqual(curve.quantizers, [220])
+            self.assertEqual((standards.call_count, own.call_count), (2, 2))
+            self.assertEqual((psnr.call_count, vmaf.call_count), (1, 1))
+            excluded = root / "excluded" / "clip_q180.ivf"
+            self.assertEqual(excluded.read_bytes(), b"180")
+            record = json.loads(excluded.with_suffix(".ivf.json").read_text())
+            self.assertEqual((record["kbps"], record["source_cap_kbps"]), (1100, 1000))
+            self.assertTrue(record["excluded"])
+            self.assertEqual(record["reason"], "source_bitrate_ceiling")
+            self.assertTrue(record["own_decoder_conformance"])
+            self.assertEqual(record["stream_sha256"], hashlib.sha256(b"180").hexdigest())
+            self.assertNotIn("psnr_yuv", record)
+            self.assertNotIn("vmaf_v1", record)
+            legal = json.loads((root / "retained" / "clip_q220.ivf.json").read_text())
+            self.assertEqual((legal["psnr_yuv"], legal["vmaf_v1"]), (40, 80))
+            self.assertFalse(list(root.glob("*.yuv")))
 
     def test_fixed_grid_rejects_implicit_or_extensible_grid_before_work(self):
         for qs, extend in [(None, False), ([], False), ([220], True)]:
