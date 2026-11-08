@@ -25,7 +25,6 @@ import json
 import platform
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import report, scoreboard, speed
@@ -82,10 +81,8 @@ def _cmd_remeasure(args) -> int:
                for database, _, structure in (s.rpartition(":") for s in args.source)]
     runner = Remeasure(Sweep(paths, db, _harness_commit()), cfg, sources)
     jobs = [(e, c) for e in _encoders(args.encoders) for c in clipset.clips]
-    runner.check_budget(jobs, args.over_budget)
-    with ThreadPoolExecutor(args.workers) as pool:
-        for line in pool.map(lambda job: runner.curve(*job), jobs):
-            print(line, flush=True)
+    for line in runner.run(jobs, args.over_budget, args.workers):
+        print(line, flush=True)
     print(report.format_failures(db, [c.name for c in clipset.clips]))
     return 0 if not db.failures([c.name for c in clipset.clips]) else 1
 

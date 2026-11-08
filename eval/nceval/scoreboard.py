@@ -285,9 +285,8 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
             (stale if stored and stored[1][0][1] == frames else new).append(clip)
         if stale:
             runner = Remeasure(sweep, cfg, source)
-            runner.check_budget([(encoder, c) for c in stale], over_budget)
-            for clip in stale:
-                print(runner.curve(encoder, clip), flush=True)
+            for line in runner.run([(encoder, c) for c in stale], over_budget):
+                print(line, flush=True)
         if new:
             sweep.run([encoder], new, cfg)
         save_row_state(row, signature, clips, sweep, cfg, paths)
@@ -328,7 +327,8 @@ def context_tables(db: ResultsDb, clips: ClipSet) -> dict:
     return tables
 
 
-def anchor_instruction_cost(name: str, paths: Paths) -> tune.InstructionCost:
+def anchor_instruction_cost(name: str, paths: Paths,
+                            measure_new: bool = True) -> tune.InstructionCost | None:
     """Callgrind P/key instructions of an external anchor on the cost clips, cached.
 
     Same method as our rows (tune.instruction_cost): one key frame, then
@@ -345,6 +345,8 @@ def anchor_instruction_cost(name: str, paths: Paths) -> tune.InstructionCost:
     if path.is_file():
         record = json.loads(path.read_text())
         return tune.InstructionCost(record["p"], record["key"])
+    if not measure_new:
+        return None
     lo, hi = adapter.quantizer_range
     per_frame, keys = [], []
     paths.work.mkdir(parents=True, exist_ok=True)
@@ -475,8 +477,8 @@ def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
     page = render(tables, costs, jetson, classes, when, pending)
     anchors = list(dict.fromkeys([r.anchor for r in ROWS if r.anchor not in
                                   {x.encoder for x in ROWS}] + list(CONTEXT_ANCHORS)))
-    anchor_costs = {name: anchor_instruction_cost(name, paths) for name in anchors} \
-        if measure_rows else {}
+    anchor_costs = {name: cost for name in anchors
+                    if (cost := anchor_instruction_cost(name, paths, measure_rows))}
     page += "\n" + render_context(context_tables(db, clips), anchor_costs, jetson)
     out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -34,8 +34,11 @@ from pathlib import Path
 from .clips import Clip
 from .encoders.base import EncoderAdapter
 from .gatepolicy import combination_key, standard_decoders_needed
-from .budget import check as check_budget, point_cpu_seconds
-from .sweep import Sweep, SweepConfig, payload_bytes
+import math
+from concurrent.futures import ThreadPoolExecutor
+
+from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
+from .sweep import BUDGET_PART_FILL, Sweep, SweepConfig, payload_bytes
 
 
 @dataclass(frozen=True)
@@ -86,17 +89,34 @@ class Remeasure:
         return f"done {encoder.name}/{clip.name}: {len(points)} points" + (
             "" if passed else " (CONFORMANCE FAILURES)")
 
-    def check_budget(self, jobs: list, force: bool) -> None:
-        """Price the stored points: rescoring for anchors, full points for ours."""
-        cpu = 0.0
-        for encoder, clip in jobs:
-            found = stored_points(self.sources, encoder.name, clip.name)
-            if found:
-                for _, frames, _ in found[1]:
-                    cpu += point_cpu_seconds(clip.width, clip.height, frames,
-                                             rescore=not encoder.verify_recon())
-        check_budget(f"remeasure of {len(jobs)} curves", cpu,
+    def job_cpu(self, encoder: EncoderAdapter, clip: Clip) -> float:
+        """CPU-seconds for one stored curve: rescoring for anchors, full points for ours."""
+        found = stored_points(self.sources, encoder.name, clip.name)
+        return sum(point_cpu_seconds(clip.width, clip.height, frames,
+                                     rescore=not encoder.verify_recon())
+                   for _, frames, _ in found[1]) if found else 0.0
+
+    def run(self, jobs: list, force: bool, workers: int = 1) -> list[str]:
+        """Remeasure the jobs in balanced parts that each fit the wall-time limit.
+
+        Each part is priced when it starts (and split again if free slots
+        dropped); only a single curve that cannot fit is refused.
+        """
+        cost = sum(self.job_cpu(e, c) for e, c in jobs)
+        minutes = estimate_minutes(cost)
+        if len(jobs) > 1 and minutes > MAX_MINUTES:
+            count = min(len(jobs), math.ceil(minutes / (MAX_MINUTES * BUDGET_PART_FILL)))
+            ordered = sorted(jobs, key=lambda j: (j[1].content_class, j[1].name, j[0].name))
+            lines = []
+            for index in range(count):
+                part = ordered[index::count]
+                print(f"remeasure part {index + 1}/{count} ({len(part)} curves)", flush=True)
+                lines += self.run(part, force, workers)
+            return lines
+        check_budget(f"remeasure of {len(jobs)} curves", cost,
                      "fewer clips or encoders, or split the run", force)
+        with ThreadPoolExecutor(workers) as pool:
+            return list(pool.map(lambda job: self.curve(*job), jobs))
 
     def _rescore(self, encoder: EncoderAdapter, clip: Clip, source: Source, points: list,
                  fingerprint: str) -> bool:
