@@ -95,7 +95,7 @@ const USAGE: &str = concat!(
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
     "       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n",
     "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
-    "                 --input stream --output substream\n",
+    "                 --input stream (--output substream | --list)\n",
     "       nanocodec params"
 );
 

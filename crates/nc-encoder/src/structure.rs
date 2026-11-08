@@ -16,6 +16,10 @@
 //!                  pos 3: T2, refs slot 1, non-reference
 //! ```
 //!
+//! An adaptive structure (`TemporalStructure::adaptive`) chooses flat or
+//! the full layered pattern per mini-GOP from the camera and scene motion
+//! the analysis measures, switching at T0 frames only.
+//!
 //! Every frame references exactly one earlier frame, so coding order is
 //! display order (no reorder delay). T0 frames reference only T0 frames,
 //! and top-layer frames are never referenced, so a decoder can drop the top
@@ -89,6 +93,16 @@ const PATTERNS: [&[PatternEntry]; MAX_TEMPORAL_LAYERS as usize] = [
     ],
 ];
 
+/// Entry `position` of the `pattern_layers`-layer pattern in a stream of
+/// `stream_layers` layers, its top layer labelled as the stream's top layer.
+fn pattern_entry(pattern_layers: u8, stream_layers: u8, position: usize) -> PatternEntry {
+    let mut entry = PATTERNS[usize::from(pattern_layers - 1)][position];
+    if pattern_layers > 1 && entry.layer + 1 == pattern_layers {
+        entry.layer = stream_layers - 1;
+    }
+    entry
+}
+
 /// Reference slots a structure of `temporal_layers` layers keeps (codecs
 /// size their reference buffers from it).
 #[must_use]
@@ -96,13 +110,57 @@ pub fn reference_slots(temporal_layers: u8) -> usize {
     TemporalStructure::new(temporal_layers).slot_count()
 }
 
+/// When an adaptive structure layers a mini-GOP (`LayerParams::adaptive*`).
+///
+/// Layering pays where the longer reference distance costs little: a still
+/// camera. It loses on camera motion and on scenes whose difference is
+/// mostly compensable motion, which grows with distance (measured: static
+/// TRAIN clips gain 7-11% BD-rate with L1T3, moving ones lose 2-12%;
+/// `docs/handoff/hierarchical-p.md`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdaptiveRule {
+    /// Largest camera motion (luma samples per frame: global translation
+    /// plus zoom at the picture edge) of a layered mini-GOP.
+    pub max_camera_motion: f32,
+    /// Largest compensable share of the frame difference
+    /// (`MotionAnalysis::compensable_share`) of a layered mini-GOP.
+    pub max_compensable: f32,
+}
+
+/// One frame's motion, as the adaptive rule reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionSignal {
+    /// Camera motion in luma samples per frame.
+    pub camera_motion: f32,
+    /// `MotionAnalysis::compensable_share` of a frame analysed against its
+    /// immediate predecessor (`None` over longer distances, where it is not
+    /// comparable).
+    pub compensable: Option<f32>,
+}
+
+/// Running averages of the motion signal.
+#[derive(Debug, Clone, Copy, Default)]
+struct MotionTrend {
+    camera_motion: f32,
+    compensable: f32,
+    seen: bool,
+}
+
+/// Weight of the newest frame in the motion trend.
+const TREND_WEIGHT: f32 = 0.25;
+
 /// The reference/GOP manager for one stream.
 #[derive(Debug, Clone)]
 pub struct TemporalStructure {
-    pattern: &'static [PatternEntry],
+    /// Layers of the stream (its signalling and layer ids).
     layers: u8,
-    /// Frames coded since the last key frame (the next frame's offset).
-    since_key: u64,
+    /// Layers of the current mini-GOP's pattern (`layers` unless adaptive).
+    pattern_layers: u8,
+    /// Position of the next frame in the current mini-GOP.
+    position: usize,
+    /// Per-mini-GOP structure choice; `None` keeps `layers` throughout.
+    adaptive: Option<AdaptiveRule>,
+    trend: MotionTrend,
     /// Index of the frame each slot holds (valid once a key frame has been
     /// coded, which refreshes all of them).
     slot_frame: [u64; MAX_REFERENCE_SLOTS],
@@ -118,10 +176,25 @@ impl TemporalStructure {
     pub fn new(layers: u8) -> Self {
         assert!((1..=MAX_TEMPORAL_LAYERS).contains(&layers));
         Self {
-            pattern: PATTERNS[usize::from(layers - 1)],
             layers,
-            since_key: 0,
+            pattern_layers: layers,
+            position: 0,
+            adaptive: None,
+            trend: MotionTrend::default(),
             slot_frame: [0; MAX_REFERENCE_SLOTS],
+        }
+    }
+
+    /// A stream signalled with `layers` layers whose mini-GOPs are flat or
+    /// fully layered as `rule` decides from the motion trend. Switching
+    /// happens only at T0 frames, which always reference the previous T0,
+    /// so every codec's signalling stays the `layers`-layer one.
+    #[must_use]
+    pub fn adaptive(layers: u8, rule: AdaptiveRule) -> Self {
+        Self {
+            adaptive: Some(rule),
+            pattern_layers: 1,
+            ..Self::new(layers)
         }
     }
 
@@ -129,20 +202,64 @@ impl TemporalStructure {
     /// reconstruction per slot).
     #[must_use]
     pub fn slot_count(&self) -> usize {
-        self.pattern
+        PATTERNS[usize::from(self.layers - 1)]
             .iter()
             .flat_map(|e| (0..MAX_REFERENCE_SLOTS).filter(move |&s| e.refresh.contains(s)))
             .max()
             .map_or(1, |s| s + 1)
     }
 
+    /// Feed the motion of the frame just analysed (adaptive structures).
+    pub fn observe(&mut self, signal: MotionSignal) {
+        let trend = &mut self.trend;
+        let blend = |old: f32, new: f32| {
+            if trend.seen {
+                old + TREND_WEIGHT * (new - old)
+            } else {
+                new
+            }
+        };
+        trend.camera_motion = blend(trend.camera_motion, signal.camera_motion);
+        if let Some(share) = signal.compensable {
+            trend.compensable = blend(trend.compensable, share);
+        }
+        trend.seen = true;
+    }
+
+    /// The pattern of the next mini-GOP.
+    fn choose_pattern(&self) -> u8 {
+        match self.adaptive {
+            None => self.layers,
+            Some(rule)
+                if self.trend.seen
+                    && self.trend.camera_motion <= rule.max_camera_motion
+                    && self.trend.compensable <= rule.max_compensable =>
+            {
+                self.layers
+            }
+            Some(_) => 1,
+        }
+    }
+
+    /// Entry `position` of the current pattern, with its top layer labelled
+    /// as the stream's top layer (an L1T2 mini-GOP of a three-layer stream
+    /// codes its leaf as T2, keeping every top-layer frame droppable).
+    fn entry(&self, position: usize) -> PatternEntry {
+        pattern_entry(self.pattern_layers, self.layers, position)
+    }
+
+    fn period(&self) -> usize {
+        PATTERNS[usize::from(self.pattern_layers - 1)].len()
+    }
+
     /// Whether the next inter frame may be skipped without disturbing the
-    /// structure: any frame of a flat chain (the chain simply continues from
-    /// the last coded frame), or a top-layer frame of a layered one, which
-    /// no frame references (skipping it is partial sub-stream extraction).
+    /// structure: any frame of a flat mini-GOP (the chain simply continues
+    /// from the last coded frame), or a top-layer frame of a layered one,
+    /// which no frame references (skipping it is partial sub-stream
+    /// extraction).
     #[must_use]
     pub fn next_is_droppable(&self) -> bool {
-        self.droppable_at(self.since_key)
+        self.droppable_at(self.position)
     }
 
     /// Frames after the next one that cannot be dropped before the next
@@ -150,16 +267,33 @@ impl TemporalStructure {
     /// two top-layer frames otherwise.
     #[must_use]
     pub fn protected_after_next(&self) -> u32 {
-        let period = self.pattern.len() as u64;
-        (1..period)
-            .take_while(|&ahead| !self.droppable_at(self.since_key + ahead))
+        (1..self.period())
+            .take_while(|&ahead| !self.droppable_at((self.position + ahead) % self.period()))
             .count() as u32
     }
 
-    /// Whether the frame `since_key` frames after the last key is droppable.
-    fn droppable_at(&self, since_key: u64) -> bool {
-        let position = (since_key % self.pattern.len() as u64) as usize;
-        self.layers == 1 || self.pattern[position].layer + 1 == self.layers
+    fn droppable_at(&self, position: usize) -> bool {
+        let entry = PATTERNS[usize::from(self.pattern_layers - 1)][position % self.period()];
+        self.pattern_layers == 1 || entry.layer + 1 == self.pattern_layers
+    }
+
+    /// Skip the next frame without coding it. A layered mini-GOP keeps the
+    /// skipped top-layer frame's place and returns its layer; a flat one
+    /// returns `None`, and its next frame takes the skipped frame's index.
+    pub fn drop_next(&mut self) -> Option<u8> {
+        if self.pattern_layers == 1 {
+            return None;
+        }
+        let layer = self.entry(self.position).layer;
+        self.advance();
+        Some(layer)
+    }
+
+    fn advance(&mut self) {
+        self.position += 1;
+        if self.position == self.period() {
+            self.position = 0;
+        }
     }
 
     /// The references frame `index` (coding order) would have as a key
@@ -168,10 +302,13 @@ impl TemporalStructure {
     /// (scene cut).
     #[must_use]
     pub fn peek(&self, index: u64, key: bool) -> FrameReferences {
-        let since_key = if key { 0 } else { self.since_key };
-        let period = self.pattern.len() as u64;
-        let position = (since_key % period) as usize;
-        let entry = self.pattern[position];
+        let position = if key { 0 } else { self.position };
+        let pattern_layers = if position == 0 {
+            self.choose_pattern()
+        } else {
+            self.pattern_layers
+        };
+        let entry = pattern_entry(pattern_layers, self.layers, position);
         let reference = ReferenceLink {
             slot: entry.reference_slot,
             distance: u32::try_from(index - self.slot_frame[entry.reference_slot])
@@ -183,7 +320,7 @@ impl TemporalStructure {
                 layer: entry.layer,
                 layers: self.layers,
                 position: position as u8,
-                period: period as u8,
+                period: PATTERNS[usize::from(pattern_layers - 1)].len() as u8,
             },
             reference,
             refresh: if key { SlotMask::ALL } else { entry.refresh },
@@ -194,12 +331,18 @@ impl TemporalStructure {
     /// if `key`. Must be called once per coded frame, in order.
     pub fn next(&mut self, index: u64, key: bool) -> FrameReferences {
         let references = self.peek(index, key);
+        if key {
+            self.position = 0;
+        }
+        if self.position == 0 {
+            self.pattern_layers = self.choose_pattern();
+        }
         for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
             if references.refresh.contains(slot) {
                 *frame = index;
             }
         }
-        self.since_key = if key { 1 } else { self.since_key + 1 };
+        self.advance();
         references
     }
 }
@@ -284,6 +427,36 @@ mod tests {
                 assert_eq!(r.position, cycle[usize::from(r.position.position)]);
             }
         }
+    }
+
+    #[test]
+    fn adaptive_structure_switches_only_at_t0() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 1.0,
+            max_compensable: 0.5,
+        };
+        let still = MotionSignal {
+            camera_motion: 0.0,
+            compensable: Some(0.1),
+        };
+        let panning = MotionSignal {
+            camera_motion: 8.0,
+            compensable: Some(0.9),
+        };
+        let mut s = TemporalStructure::adaptive(3, rule);
+        let mut layers = Vec::new();
+        for i in 0..24u64 {
+            let r = s.next(i, i == 0);
+            layers.push(r.position.layer);
+            // A frame never references a later-refreshed slot's frame.
+            assert!(r.reference.distance >= 1);
+            s.observe(if i < 10 { still } else { panning });
+        }
+        // The key is flat (no trend yet); layered from the next T0 while
+        // still, flat again once the pan has moved the trend; changes
+        // happen at T0 frames only.
+        assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
+        assert!(layers[16..].iter().all(|&l| l == 0));
     }
 
     #[test]

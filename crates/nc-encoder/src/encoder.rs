@@ -32,7 +32,7 @@ use crate::rate_control::{
 };
 use crate::references::ReferencePool;
 use crate::scene::{FrameCosts, SceneDetector};
-use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
+use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
 
 /// Border kept around reconstructions. Prediction clamps reference
@@ -159,7 +159,12 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return Err(ConfigError::TemporalLayers(config.temporal_layers));
         }
-        let structure = TemporalStructure::new(config.temporal_layers);
+        let structure = match LayerParams::from_overrides(&config.params).adaptive_rule() {
+            Some(rule) if config.temporal_layers > 1 => {
+                TemporalStructure::adaptive(config.temporal_layers, rule)
+            }
+            _ => TemporalStructure::new(config.temporal_layers),
+        };
         let multiple = 1usize << backend.min_block_log2();
         let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
         check_dimensions(&config, (coded_width, coded_height), multiple)?;
@@ -523,6 +528,12 @@ impl<B: CodecBackend> Encoder<B> {
             a.refresh_current(references.refresh);
         }
         let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
+        // The motion was measured against the planned reference.
+        if let Some(motion) = analysis.and_then(|a| a.motion.as_ref()) {
+            let distance = planned.reference.distance;
+            self.structure
+                .observe(motion_signal(motion, distance, self.config.width));
+        }
         // With an analyzer the source is its copy of the frame (the same
         // visible samples as `input`).
         let source = match (analyzer.as_ref(), input) {
@@ -689,12 +700,14 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(controller) = self.rate_control.as_mut() {
             controller.drop_frame();
         }
-        let layer = if self.config.temporal_layers > 1 {
-            let references = self.structure.next(index, false);
-            self.next_index += 1;
-            references.position.layer
-        } else {
-            0
+        // A layered mini-GOP keeps the dropped frame's place; a flat chain
+        // gives its index to the next frame.
+        let layer = match self.structure.drop_next() {
+            Some(layer) => {
+                self.next_index += 1;
+                layer
+            }
+            None => 0,
         };
         EncodedFrame {
             data: Vec::new(),
@@ -888,6 +901,20 @@ fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
         Err(ConfigError::Colour)
     } else {
         Ok(())
+    }
+}
+
+/// What the adaptive temporal structure reads from one frame's motion:
+/// camera motion per frame (global translation plus zoom at the picture
+/// edge, over the reference distance) and, for distance-1 frames, the
+/// compensable share of the frame difference.
+fn motion_signal(motion: &MotionAnalysis, distance: u32, width: usize) -> MotionSignal {
+    let global = &motion.global;
+    let translation = global.tx.hypot(global.ty);
+    let zoom_at_edge = global.zoom.abs() * width as f32 / 2.0;
+    MotionSignal {
+        camera_motion: (translation + zoom_at_edge) / distance.max(1) as f32,
+        compensable: (distance == 1).then(|| motion.compensable_share()),
     }
 }
 

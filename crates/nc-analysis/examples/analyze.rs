@@ -86,8 +86,9 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
             cells.iter().map(|b| f64::from(b.sad)).sum::<f64>() / cells.len() as f64 / 64.0;
         let _ = write!(
             line,
-            "  sad/px {mean_sad:5.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  \
+            "  sad/px {mean_sad:5.2}  compensable {:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  \
              SB paths {:?}",
+            m.compensable_share(),
             m.global.tx,
             m.global.ty,
             m.global.zoom,

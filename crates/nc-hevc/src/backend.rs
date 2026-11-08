@@ -31,6 +31,7 @@ use crate::collocated::MotionStore;
 use crate::contexts::{Contexts, SliceKind};
 use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
+use crate::headers::ReferenceSet;
 use crate::headers::{
     LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, StreamInfo,
     idr_slice_header, level_idc, nal_header, p_slice_header, pps, sps, vps,
@@ -700,16 +701,11 @@ impl CodecBackend for HevcBackend {
             SliceKind::Predicted => {
                 let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
                 let sets = self.info.reference_sets();
-                let position = usize::from(self.references.position.position);
-                debug_assert_eq!(
-                    sets[position][0].0,
-                    self.poc - self.slot_poc[self.references.reference.slot],
-                    "SPS reference set disagrees with the engine's structure"
-                );
+                let index = self.reference_set_index(sets);
                 p_slice_header(
                     &mut header,
                     lsb,
-                    (position, sets.len()),
+                    (index, sets.len()),
                     qp_delta,
                     self.info.sao,
                 );
@@ -741,6 +737,25 @@ impl CodecBackend for HevcBackend {
 }
 
 impl HevcBackend {
+    /// The SPS reference picture set of the current picture: its reference
+    /// (used), plus slot 0's T0 picture (kept, not used) when predicting from
+    /// another slot, since the next T0 predicts from it. Adaptive structures
+    /// change the T0 distance per mini-GOP; every combination is in the
+    /// stream's set list.
+    ///
+    /// # Panics
+    ///
+    /// If the engine's structure produced a set the SPS does not list.
+    fn reference_set_index(&self, sets: &[ReferenceSet]) -> usize {
+        let slot = self.references.reference.slot;
+        let used = (self.poc - self.slot_poc[slot], true);
+        let kept = (slot != 0).then(|| (self.poc - self.slot_poc[0], false));
+        let wanted: Vec<(u32, bool)> = std::iter::once(used).chain(kept).collect();
+        sets.iter()
+            .position(|set| *set == wanted.as_slice())
+            .expect("the SPS lists every reference set the structure produces")
+    }
+
     fn predictors(&self, block: &Block) -> Predictors {
         let size = block.size();
         let reference = self.references.reference;

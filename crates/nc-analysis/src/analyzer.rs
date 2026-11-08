@@ -89,6 +89,28 @@ pub struct MotionAnalysis {
     pub effort: MotionEffort,
 }
 
+impl MotionAnalysis {
+    /// The share of the zero-vector difference that motion compensation
+    /// removes: `Σ (zz SAD − best 8x8 SAD) / Σ zz SAD` over superblocks.
+    /// Near 0 for a still scene (even a noisy one: noise is not
+    /// compensable), towards 1 for moving content. Hierarchical-P structure
+    /// choice reads it: compensable motion grows with reference distance,
+    /// noise does not.
+    #[must_use]
+    pub fn compensable_share(&self) -> f32 {
+        let (mut zero, mut best) = (0u64, 0u64);
+        for stats in self.sb.cells() {
+            zero += u64::from(stats.zz_sad);
+            best += u64::from(stats.me_dist[0].min(stats.zz_sad));
+        }
+        if zero == 0 {
+            0.0
+        } else {
+            (zero - best) as f32 / zero as f32
+        }
+    }
+}
+
 /// Everything known about one source frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameAnalysis {

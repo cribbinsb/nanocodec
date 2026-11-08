@@ -21,9 +21,17 @@ use crate::framing::{IVF_FRAME_COUNT_OFFSET, read_annex_b, read_ivf};
 struct ExtractArgs {
     codec: Codec,
     temporal_layers: u8,
-    max_layer: u8,
     input: PathBuf,
-    output: PathBuf,
+    action: Action,
+}
+
+/// What `nanocodec extract` does with the stream.
+#[derive(Debug)]
+enum Action {
+    /// Write the access units of layers up to `max_layer` to `output`.
+    Keep { max_layer: u8, output: PathBuf },
+    /// Print each access unit's temporal layer, one per line (`--list`).
+    List,
 }
 
 fn parse(args: &[String]) -> Result<ExtractArgs, String> {
@@ -49,16 +57,26 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
         other => return Err(format!("unsupported extract codec '{other}'")),
     };
     let temporal_layers = layer("--temporal-layers")?;
-    let max_layer = layer("--max-layer")?;
-    if !(1..=MAX_TEMPORAL_LAYERS).contains(&temporal_layers) || max_layer >= temporal_layers {
-        return Err("need 1 <= --temporal-layers <= 3 and --max-layer below it".into());
+    if !(1..=MAX_TEMPORAL_LAYERS).contains(&temporal_layers) {
+        return Err("need 1 <= --temporal-layers <= 3".into());
     }
+    let action = if args.iter().any(|a| a == "--list") {
+        Action::List
+    } else {
+        let max_layer = layer("--max-layer")?;
+        if max_layer >= temporal_layers {
+            return Err("--max-layer must be below --temporal-layers".into());
+        }
+        Action::Keep {
+            max_layer,
+            output: get("--output")?.into(),
+        }
+    };
     Ok(ExtractArgs {
         codec,
         temporal_layers,
-        max_layer,
         input: get("--input")?.into(),
-        output: get("--output")?.into(),
+        action,
     })
 }
 
@@ -66,8 +84,18 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
     let input = fs::read(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?;
-    let output = extract(&args, &input)?;
-    fs::write(&args.output, output).map_err(|e| format!("{}: {e}", args.output.display()))
+    match &args.action {
+        Action::Keep { max_layer, output } => {
+            let kept = extract(&args, *max_layer, &input)?;
+            fs::write(output, kept).map_err(|e| format!("{}: {e}", output.display()))
+        }
+        Action::List => {
+            for layer in layers(&args, &input)? {
+                println!("{layer}");
+            }
+            Ok(())
+        }
+    }
 }
 
 /// The temporal layer of one access unit (or IVF frame).
@@ -80,10 +108,24 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
     .map_err(|e| e.to_string())
 }
 
-fn extract(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
+/// The temporal layer of every access unit (IVF frame), in order.
+fn layers(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut layers = Vec::new();
+    let mut add = |unit: &[u8]| -> Result<(), String> {
+        layers.push(layer_of(args.codec, unit, args.temporal_layers)?);
+        Ok(())
+    };
+    match args.codec {
+        Codec::Av1 => read_ivf(&mut Cursor::new(input), |_, frame| add(frame.packet))?,
+        Codec::H264 | Codec::Hevc => read_annex_b(args.codec, &mut Cursor::new(input), add)?,
+    };
+    Ok(layers)
+}
+
+fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, String> {
     let mut output = Vec::new();
     let keep = |unit: &[u8]| -> Result<bool, String> {
-        Ok(layer_of(args.codec, unit, args.temporal_layers)? <= args.max_layer)
+        Ok(layer_of(args.codec, unit, args.temporal_layers)? <= max_layer)
     };
     match args.codec {
         Codec::Av1 => {
@@ -131,6 +173,9 @@ mod tests {
             parse(&v)
         };
         assert!(with("3", "1").is_ok());
+        let mut list = strings(&base);
+        list.extend(strings(&["--temporal-layers", "3", "--list"]));
+        assert!(matches!(parse(&list).unwrap().action, Action::List));
         assert!(with("3", "3").is_err());
         assert!(with("4", "0").is_err());
     }

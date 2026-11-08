@@ -307,6 +307,23 @@ param_group! {
             "T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
         middle_step_ratio: 0.70, [0.1, 1.0],
             "T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
+        adaptive: 0.0, [0.0, 1.0],
+            "1 chooses flat or the full --temporal-layers pattern per mini-GOP from camera and scene motion (switching at T0 frames); 0 keeps the configured structure",
+        adaptive_max_camera_motion: 1.0, [0.0, 16.0],
+            "adaptive: largest camera motion (luma samples/frame) still layered: higher layers more moving-camera content",
+        adaptive_max_compensable: 0.7, [0.0, 1.0],
+            "adaptive: largest compensable share of the frame difference still layered: higher layers more scene motion",
+    }
+}
+
+impl LayerParams {
+    /// The adaptive structure rule, if enabled.
+    #[must_use]
+    pub fn adaptive_rule(&self) -> Option<crate::structure::AdaptiveRule> {
+        (self.adaptive >= 0.5).then_some(crate::structure::AdaptiveRule {
+            max_camera_motion: self.adaptive_max_camera_motion,
+            max_compensable: self.adaptive_max_compensable,
+        })
     }
 }
 

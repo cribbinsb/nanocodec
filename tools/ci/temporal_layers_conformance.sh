@@ -36,30 +36,38 @@ SHAPES=(
   "64 64 262 300"     # HEVC POC LSB wrap (256)
 )
 
+# Adaptive structure (layers.adaptive=1) over a still-then-pan source.
+ADAPTIVE_SHAPES=(
+  "352 288 40 300"
+  "200 120 30 13"
+)
+
 md5() { md5sum <"$1" | cut -d' ' -f1; }
 
-# The temporal layer of frame `i` (no requested keys): the position counts
-# from the last periodic key; L1T2 is T0 T1, L1T3 is T0 T2 T1 T2.
-layer_of() {
-  local i=$1 period=$2 layers=$3
-  local pos=$(((i % period) % (1 << (layers - 1))))
-  if ((pos == 0)); then echo 0
-  elif ((layers == 2)); then echo 1
-  elif ((pos == 2)); then echo 1
-  else echo 2
-  fi
-}
-
-# Write the frames of $1 (w h frames period layers max) kept at max layer.
+# Write the frames of recon $1 (w h) whose layer (one per line in $4, from
+# `nanocodec extract --list`) is at most $5 to $6.
 expected() {
-  local recon=$1 w=$2 h=$3 frames=$4 period=$5 layers=$6 max=$7 out=$8
-  local size=$((w * h * 3 / 2))
+  local recon=$1 w=$2 h=$3 layers_file=$4 max=$5 out=$6
+  local size=$((w * h * 3 / 2)) i=0 layer
   : >"$out"
-  for ((i = 0; i < frames; i++)); do
-    if (($(layer_of "$i" "$period" "$layers") <= max)); then
+  while read -r layer; do
+    if ((layer <= max)); then
       dd if="$recon" bs="$size" skip="$i" count=1 status=none >>"$out"
     fi
-  done
+    i=$((i + 1))
+  done <"$layers_file"
+}
+
+# A source for $1 x $2 with $3 frames: a still-camera half, then a fast pan
+# (the adaptive structure must layer the first and switch to flat).
+still_then_pan() {
+  local w=$1 h=$2 frames=$3 out=$4 half=$(($3 / 2))
+  ffmpeg -v error -y -f lavfi \
+    -i "testsrc2=s=${w}x${h}:r=30,trim=end_frame=1,loop=loop=-1:size=1,noise=alls=12:allf=t" \
+    -frames:v "$half" -pix_fmt yuv420p -f rawvideo "$out"
+  ffmpeg -v error -y -f lavfi \
+    -i "testsrc2=s=${w}x${h}:r=30,scroll=horizontal=0.03:vertical=0.01,noise=alls=12:allf=t" \
+    -frames:v "$((frames - half))" -pix_fmt yuv420p -f rawvideo - >>"$out"
 }
 
 # Decode $2 (codec $1) with every standard decoder and nanocodec into
@@ -113,20 +121,30 @@ failures=0
 for codec in "${CODECS[@]}"; do
   case $codec in h264) q=30 ext=264 ;; hevc) q=30 ext=hevc ;; av1) q=120 ext=ivf ;; esac
   for layers in 2 3; do
-    for shape in "${SHAPES[@]}"; do
+    for shape in "${SHAPES[@]}" "${ADAPTIVE_SHAPES[@]/#/adaptive }"; do
+      mode=fixed
+      [[ $shape == adaptive* ]] && mode=adaptive shape=${shape#adaptive }
       read -r w h frames period <<<"$shape"
       src=$WORK/src.yuv stream=$WORK/full.$ext recon=$WORK/recon.yuv
-      ffmpeg -v error -y -f lavfi \
-        -i "testsrc2=s=${w}x${h}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
-        -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+      extra=()
+      if [[ $mode == adaptive ]]; then
+        still_then_pan "$w" "$h" "$frames" "$src"
+        extra=(--param layers.adaptive=1)
+      else
+        ffmpeg -v error -y -f lavfi \
+          -i "testsrc2=s=${w}x${h}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
+          -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+      fi
       "$NANOCODEC" encode --codec "$codec" --input "$src" --width "$w" --height "$h" --fps 30 \
         --qp "$q" --frames "$frames" --intra-period "$period" --temporal-layers "$layers" \
-        --output "$stream" --recon "$recon"
+        "${extra[@]}" --output "$stream" --recon "$recon"
+      "$NANOCODEC" extract --codec "$codec" --temporal-layers "$layers" --list \
+        --input "$stream" >"$WORK/layers.txt"
       for ((max = layers - 1; max >= 0; max--)); do
         sub=$WORK/sub.$ext
         "$NANOCODEC" extract --codec "$codec" --temporal-layers "$layers" --max-layer "$max" \
           --input "$stream" --output "$sub"
-        expected "$recon" "$w" "$h" "$frames" "$period" "$layers" "$max" "$WORK/want.yuv"
+        expected "$recon" "$w" "$h" "$WORK/layers.txt" "$max" "$WORK/want.yuv"
         want=$(md5 "$WORK/want.yuv")
         status=PASS
         for dec in $(decode_all "$codec" "$sub") \
@@ -134,8 +152,8 @@ for codec in "${CODECS[@]}"; do
           [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
         done
         [[ $status == PASS ]] || failures=$((failures + 1))
-        printf '%-4s L1T%s %-8s ip%-3s max T%s %7d bytes  %s\n' "$codec" "$layers" "${w}x${h}" \
-          "$period" "$max" "$(stat -c%s "$sub")" "$status"
+        printf '%-4s L1T%s %-8s %-8s ip%-3s max T%s %7d bytes  %s\n' "$codec" "$layers" "$mode" \
+          "${w}x${h}" "$period" "$max" "$(stat -c%s "$sub")" "$status"
       done
     done
   done
