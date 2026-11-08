@@ -383,6 +383,13 @@ pub trait CodecBackend {
         2f64.powf(f64::from(quantizer) / 6.)
     }
 
+    /// The rate model's calibration for this codec's quantizer scale; the
+    /// default suits the H.264/HEVC QP scale of the default
+    /// [`CodecBackend::rate_control_quantizer_step`].
+    fn rate_model(&self) -> crate::RateModel {
+        crate::RateModel::QP
+    }
+
     /// Start a frame, resetting entropy state and using the planned quantizer.
     fn begin_frame(&mut self, plan: &FramePlan);
 

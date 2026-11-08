@@ -281,6 +281,10 @@ impl CodecBackend for Vp9Backend {
         f32::from(self.header.base_q_idx) / QINDEX_MAX as f32
     }
 
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        nc_encoder::RateModel::AC_LOOKUP_QINDEX
+    }
+
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
         f64::from(AC_QUANT[quantizer.min(QINDEX_MAX) as usize])
     }

@@ -85,6 +85,18 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
     }
 }
 
+/// AV2's rate-model calibration. Its qindex scale is not AV1's: the step
+/// doubles every 24 qindex from a different base (`transform.rs`), so at
+/// the shared seed qindex 180 its frames cost less. With AV1's bootstrap
+/// 0.03 bits/pixel its first key landed at 0.4-0.7x the key budget where
+/// AV1 and VP9 land at 0.7-1.3x (CBR 150 and 800 kbps, 720p, four clips);
+/// 0.016 matches them (CBR staged proxy-4, single key 240 f: PSNR-YUV /
+/// VMAF BD -1.4% / -3.5%, worst-1% -6.0% / -9.5%).
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    bootstrap_bits_per_pixel: 0.016,
+    ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
+};
+
 impl Av2Backend {
     /// The registered frame-level interpolation filter.
     fn filter(&self) -> InterpFilter {
@@ -240,6 +252,10 @@ impl CodecBackend for Av2Backend {
         self.coder.as_ref().map_or(0.0, |coder| {
             coder.partition_bits(node.x, node.y, node.size(), split)
         })
+    }
+
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        RATE_MODEL
     }
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {

@@ -663,6 +663,10 @@ impl CodecBackend for Av1Backend {
         self.noise_sigma = sigma;
     }
 
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        nc_encoder::RateModel::AC_LOOKUP_QINDEX
+    }
+
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
         f64::from(AC_QLOOKUP[(quantizer as usize).min(255)])
     }

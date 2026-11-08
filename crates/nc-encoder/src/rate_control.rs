@@ -70,6 +70,43 @@ impl RateControlConfig {
         }
     }
 }
+/// A codec's rate-model calibration, from [`crate::CodecBackend::rate_model`]:
+/// its lossy quantizer range, how far the inter quantizer may move per frame
+/// and the first-frame bits guess. These depend on how the codec's quantizer
+/// maps to a step, so they are the backend's, not the engine's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RateModel {
+    /// Smallest lossy quantizer (QP 0; qindex 1, qindex 0 being lossless).
+    pub min_quantizer: u32,
+    /// Largest quantizer.
+    pub max_quantizer: u32,
+    /// Default [`RateControlConfig::max_step`], in native quantizer units:
+    /// about two thirds of an octave of step (4 QP; 20 qindex of the
+    /// AV1/VP9 AC table, 0.44-0.55 octave in its working range).
+    pub max_step: u32,
+    /// Default [`RateControlConfig::initial_bits_per_pixel`]: the bits per
+    /// pixel at the default seed quantizer (`nanocodec --bitrate` without
+    /// `--qp`: QP 32, qindex 180) that the bootstrap of a frame without a
+    /// model assumes. Codecs whose step at the seed differs need their own
+    /// (AV2: `nc-av2` `RATE_MODEL`).
+    pub bootstrap_bits_per_pixel: f64,
+}
+impl RateModel {
+    /// H.264/HEVC QP scale (step doubles every 6 QP).
+    pub const QP: Self = Self {
+        min_quantizer: 0,
+        max_quantizer: 51,
+        max_step: 4,
+        bootstrap_bits_per_pixel: 0.08,
+    };
+    /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
+    pub const AC_LOOKUP_QINDEX: Self = Self {
+        min_quantizer: 1,
+        max_quantizer: 255,
+        max_step: 20,
+        bootstrap_bits_per_pixel: 0.03,
+    };
+}
 /// Invalid rate-control settings; rejected without changing the active controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateControlError(pub &'static str);
@@ -125,11 +162,8 @@ struct Settings {
     capacity: f64,
 }
 impl Settings {
-    fn new(config: RateControlConfig, codec: Codec) -> Result<Self, RateControlError> {
-        let (lo, hi, step) = match codec {
-            Codec::Av1 | Codec::Vp9 | Codec::Av2 => (1, 255, 20),
-            _ => (0, 51, 4),
-        };
+    fn new(config: RateControlConfig, model: &RateModel) -> Result<Self, RateControlError> {
+        let (lo, hi, step) = (model.min_quantizer, model.max_quantizer, model.max_step);
         let min = config.min_quantizer.unwrap_or(lo);
         let max = config.max_quantizer.unwrap_or(hi);
         let step = config.max_step.unwrap_or(step);
@@ -232,22 +266,6 @@ const CAP_STEP_FRAMES: u32 = 8;
 /// analyzer smooths its sensor-noise estimate): keys, which have no motion
 /// analysis of their own, keep the estimate of the frames before them.
 const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
-/// Bits per pixel at the default rate-control seed quantizer that the
-/// bootstrap of a frame without a model assumes (H.264/HEVC seed QP 32,
-/// AV1-family seed qindex 180). AV2's qindex scale is not AV1's (its step
-/// doubles every 24 qindex from a different base, `nc-av2` `transform.rs`),
-/// so at the shared seed its frames cost less: with AV1's 0.03 its first
-/// key landed at 0.4-0.7x the key budget where AV1 and VP9 land at 0.7-1.3x
-/// (CBR 150 and 800 kbps, 720p, four clips); 0.016 matches them
-/// (AV2 CBR staged proxy-4, single key 240 f: PSNR-YUV / VMAF BD
-/// -1.4% / -3.5%, worst-1% -6.0% / -9.5%).
-fn bootstrap_bits_per_pixel(codec: Codec) -> f64 {
-    match codec {
-        Codec::H264 | Codec::Hevc => 0.08,
-        Codec::Av1 | Codec::Vp9 => 0.03,
-        Codec::Av2 => 0.016,
-    }
-}
 /// Model slot of key frames; inter roles follow at `INTER_MODEL + role`.
 const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
@@ -269,7 +287,8 @@ enum GopKey {
 #[derive(Debug)]
 pub(crate) struct RateController {
     settings: Settings,
-    codec: Codec,
+    /// The codec's calibration (quantizer range, step limit, bootstrap).
+    calibration: RateModel,
     /// Nominal frame rate.
     fps: f64,
     /// Rate of the frame being coded: `fps`, or the inverse of its real
@@ -357,6 +376,7 @@ impl RateController {
     pub fn new(
         config: RateControlConfig,
         codec: Codec,
+        calibration: RateModel,
         rate: FrameRate,
         period: u32,
         seed: u32,
@@ -365,14 +385,14 @@ impl RateController {
         params: &RateParams,
         ladder: LayerLadder,
     ) -> Result<Self, RateControlError> {
-        let s = Settings::new(config, codec)?;
+        let s = Settings::new(config, &calibration)?;
         if steps.len() <= s.max as usize || steps.iter().any(|v| !v.is_finite() || *v <= 0.) {
             return Err(RateControlError("invalid backend quantizer steps"));
         }
         let q = seed.clamp(s.min, s.max);
         Ok(Self {
             settings: s,
-            codec,
+            calibration,
             fps: f64::from(rate.num) / f64::from(rate.den),
             frame_fps: f64::from(rate.num) / f64::from(rate.den),
             elapsed: 0.,
@@ -447,7 +467,7 @@ impl RateController {
     /// kbps for 600; scaled, the first window is within 10%, there is no
     /// overshoot or dip, and they code 562–564 kbps. 2x up is unchanged.
     pub fn reconfigure(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
-        let s = Settings::new(config, self.codec)?;
+        let s = Settings::new(config, &self.calibration)?;
         if self.steps.len() <= s.max as usize {
             return Err(RateControlError("quantizer table too short"));
         }
@@ -670,7 +690,7 @@ impl RateController {
             .settings
             .config
             .initial_bits_per_pixel
-            .unwrap_or_else(|| bootstrap_bits_per_pixel(self.codec));
+            .unwrap_or(self.calibration.bootstrap_bits_per_pixel);
         let reference_bits = self.pixels
             * bpp
             * activity
@@ -979,6 +999,7 @@ mod tests {
         RateController::new(
             RateControlConfig::new(target),
             Codec::Hevc,
+            RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,
             32,
@@ -1222,6 +1243,7 @@ mod tests {
         let mut r = RateController::new(
             config,
             Codec::Hevc,
+            RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,
             32,
@@ -1300,6 +1322,7 @@ mod tests {
         let r = RateController::new(
             RateControlConfig::new(500_000),
             Codec::Hevc,
+            RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,
             32,
@@ -1320,6 +1343,7 @@ mod tests {
         let mut r = RateController::new(
             cfg,
             Codec::Hevc,
+            RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,
             51,
