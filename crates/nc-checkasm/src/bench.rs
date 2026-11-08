@@ -211,6 +211,15 @@ fn bench_av1_transforms(
                 coeffs[0] as u32
             }),
         );
+        let mut raster = vec![0i32; n * n];
+        push(
+            "transpose_coefficients",
+            size,
+            time(|| {
+                dsp.transpose_coefficients(dct, &coeffs, &mut raster);
+                raster[1] as u32
+            }),
+        );
         let mut levels = coeffs.clone();
         push(
             "av1_quantize",

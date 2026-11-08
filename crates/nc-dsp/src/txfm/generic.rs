@@ -85,6 +85,25 @@ pub(crate) fn store_pass<V: I32Lanes>(
     }
 }
 
+/// Transpose the `N`x`N` block `src` into `dst` (`dst[c * N + r] = src[r *
+/// N + c]`), converting between the column-major coefficient layout and
+/// raster order. Each column strip is loaded once and stored as transposed
+/// `V::LANES`-square tiles.
+#[inline(always)]
+pub(crate) fn transpose<V: I32Lanes, const N: usize>(src: &[i32], dst: &mut [i32]) {
+    let src = &src[..N * N];
+    let dst = core::ptr::from_mut(&mut dst[..N * N]) as *mut [MaybeUninit<i32>];
+    // SAFETY: `MaybeUninit<i32>` has the layout of `i32`, and the view only
+    // ever receives initialised values, so the `i32` slice stays valid.
+    let dst = unsafe { &mut *dst };
+    for c0 in (0..N).step_by(V::LANES) {
+        let strip: [V; N] = core::array::from_fn(|r| V::load(&src[r * N + c0..]));
+        for r0 in (0..N).step_by(V::LANES) {
+            V::store_transposed(&strip[r0..r0 + V::LANES], &mut dst[c0 * N + r0..], N);
+        }
+    }
+}
+
 /// Defines the forward and inverse 2-D DCT of one size.
 macro_rules! dct_2d {
     ($forward:ident, $inverse:ident, $n:literal, $fdct:ident, $idct:ident, $cfg:ident,

@@ -148,6 +148,8 @@ impl Av1Quantizer {
 /// Dequantised magnitudes wrap at 24 bits (AV1 §7.12.3).
 pub(crate) const DEQUANT_MASK: i64 = 0xff_ffff;
 
+/// Transpose an `n`x`n` coefficient block `src` into `dst` (both `n^2`).
+pub(crate) type TransposeFn = unsafe fn(src: &[i32], dst: &mut [i32]);
 /// Forward DCT of an `n`x`n` residual at `stride` into `out` (`n^2`).
 pub(crate) type ForwardDctFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Inverse DCT of `coeffs` (`n^2`), added to `dst` (`n` rows at `stride`).
@@ -174,6 +176,8 @@ pub(crate) struct TxfmFns {
     pub coefficient_gain: CoefficientGainFn,
     pub quantize: QuantizeFn,
     pub dequantize: DequantizeFn,
+    /// Column-major <-> raster coefficient layout, indexed by [`DctSize`].
+    pub transpose: [TransposeFn; 4],
 }
 
 /// libaom `av1_cospi_arr_data` for 10, 12 and 13 bits:

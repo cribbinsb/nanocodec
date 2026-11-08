@@ -42,7 +42,19 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         coefficient_gain,
         quantize,
         dequantize,
+        // A single 4x4 tile is slower in vectors than scalar (measured).
+        transpose: [
+            super::scalar::transpose::<4>,
+            transpose::<8>,
+            transpose::<16>,
+            transpose::<32>,
+        ],
     }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn transpose<const N: usize>(src: &[i32], dst: &mut [i32]) {
+    generic::transpose::<I32x4, N>(src, dst);
 }
 
 macro_rules! neon_sizes {

@@ -29,7 +29,18 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
         coefficient_gain,
         quantize,
         dequantize,
+        transpose: [
+            transpose::<I32x4, 4>,
+            transpose::<I32x8, 8>,
+            transpose::<I32x8, 16>,
+            transpose::<I32x8, 32>,
+        ],
     }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn transpose<V: crate::simd::I32Lanes, const N: usize>(src: &[i32], dst: &mut [i32]) {
+    generic::transpose::<V, N>(src, dst);
 }
 
 macro_rules! avx2_sizes {

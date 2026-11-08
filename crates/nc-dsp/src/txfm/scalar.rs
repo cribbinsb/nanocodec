@@ -14,7 +14,17 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         coefficient_gain,
         quantize,
         dequantize,
+        transpose: [
+            transpose::<4>,
+            transpose::<8>,
+            transpose::<16>,
+            transpose::<32>,
+        ],
     }
+}
+
+pub(crate) unsafe fn transpose<const N: usize>(src: &[i32], dst: &mut [i32]) {
+    generic::transpose::<i32, N>(src, dst);
 }
 
 macro_rules! scalar_sizes {

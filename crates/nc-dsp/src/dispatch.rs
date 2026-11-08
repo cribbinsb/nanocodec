@@ -1578,6 +1578,56 @@ impl Dsp {
         unsafe { (self.txfm.forward_dct[size as usize])(residual, stride, out) }
     }
 
+    /// Transpose the `n`x`n` coefficient block `src` into `dst`: converts
+    /// [`Self::av1_forward_dct`]'s column-major layout to raster order (VP9)
+    /// and back.
+    ///
+    /// # Panics
+    ///
+    /// If either slice is shorter than `n * n`.
+    pub fn transpose_coefficients(&self, size: DctSize, src: &[i32], dst: &mut [i32]) {
+        let n = size.side();
+        let (src, dst) = (&src[..n * n], &mut dst[..n * n]);
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
+        // both slices hold exactly `n * n` coefficients.
+        unsafe { (self.txfm.transpose[size as usize])(src, dst) }
+    }
+
+    /// [`Self::av1_forward_dct`] with raster (row-major) coefficients, the
+    /// layout VP9 uses: the forward kernel, then [`Self::transpose_coefficients`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_forward_dct`].
+    pub fn av1_forward_dct_raster(
+        &self,
+        size: DctSize,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i32],
+    ) {
+        // Exact-size scratch: clearing a 32x32 buffer for every 8x8 block
+        // would cost more than the transpose saves.
+        match size {
+            DctSize::N4 => self.forward_dct_raster::<16>(size, residual, stride, out),
+            DctSize::N8 => self.forward_dct_raster::<64>(size, residual, stride, out),
+            DctSize::N16 => self.forward_dct_raster::<256>(size, residual, stride, out),
+            DctSize::N32 => self.forward_dct_raster::<1024>(size, residual, stride, out),
+        }
+    }
+
+    fn forward_dct_raster<const AREA: usize>(
+        &self,
+        size: DctSize,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i32],
+    ) {
+        let mut column_major = [0; AREA];
+        self.av1_forward_dct(size, residual, stride, &mut column_major);
+        self.transpose_coefficients(size, &column_major, out);
+    }
+
     /// AV1 inverse 2-D `DCT_DCT` of `coeffs` (dequantised, libaom layout),
     /// added to the prediction in the top-left `n`x`n` of `dst` with 8-bit
     /// clipping; bit-exact with AV1 §7.13.3.
