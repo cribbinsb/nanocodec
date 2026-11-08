@@ -70,6 +70,8 @@ nc_encoder::param_group! {
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
+        chroma_intra_deadzone: 1.0, [0.0, 1.0],
+            "inter chroma quantizes with the intra (smaller) deadzone",
         intra_tx_depth: 2.0, [0.0, 3.0],
             "intra blocks try this many smaller transforms below the largest",
         inter_tx_depth: 2.0, [0.0, 3.0],
@@ -1018,6 +1020,14 @@ impl Vp9Backend {
                 }
                 let coefficients = &mut self.scratch.coefficients[..area];
                 let steps = self.header.steps(plane);
+                // Chroma of inter blocks keeps the smaller (intra) deadzone
+                // when `vp9.chroma_intra_deadzone` is on.
+                let rounding = if plane != PlaneIndex::Y && self.params.chroma_intra_deadzone >= 0.5
+                {
+                    Rounding::Intra
+                } else {
+                    rounding
+                };
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let sad = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
                 let certainly_zero = ty == transform::TxType::DctDct
