@@ -1,3 +1,9 @@
+# CDEF local search every frame (search period 4 -> the default 1): staged
+# TRAIN15 60f vs previous Fast PSNR-YUV/V1 BD -1.86%/-1.28%, every clip
+# better on PSNR; lowlight VAL (pp22_049, bdd_00ce95b0, 150f) -3.99%/-1.90%.
+# Callgrind +1.2% (lowlight) / +1.6% (crowd) instructions; J = dBD +
+# 0.6 dCPU ~ -0.7. The noise gate meant to protect such clips
+# (cdef_local_noise_full_search_sigma 1) never fires on them (sigma < 1).
 # Strong-CDEF gate 300 -> 0 (as the Default since 7204ded): on TRAIN the
 # streams are byte-identical except lowlight_bdd_00c497ae (PSNR/V1 BD
 # -0.08%/-0.10%); follow-up VAL on the only clips that change: bodycam_airport
@@ -64,5 +70,4 @@ av1.cdef_local_strong_luma = 1
 av1.cdef_local_strong_primary = 15
 av1.cdef_local_strong_variance_min = 0
 av1.cdef_local_noise_full_search_sigma = 1
-av1.cdef_local_search_period = 4
 av1.cdef_local_strong_model_scale = 3
