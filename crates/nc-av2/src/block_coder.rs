@@ -41,6 +41,8 @@ const MAX_SIZE_GROUP: u32 = 3;
 const MI_LOG2: u32 = 2;
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
+/// Coefficient contexts of a transform with no coded neighbours.
+const EMPTY_CONTEXT: [u8; 16] = [0; 16];
 /// Chance (of 256) that a random-decision block drops its residual.
 const RANDOM_SKIP_CHANCE: u64 = 64;
 /// Chance (of 256) that a random-decision block splits its luma transform.
@@ -375,6 +377,103 @@ impl BlockCoder {
             },
         );
         self.state.motion.commit_intra(x, y, size)
+    }
+
+    /// Estimated rate-distortion cost of coding the key-frame block at
+    /// `(x, y)` of side `size` as one DC leaf with one transform per plane,
+    /// measured on `source` alone before its superblock is coded (the
+    /// engine's transform-aware key-frame planning, `planner.intra_plan`):
+    /// DC predicted from the source neighbours, transformed, quantized and
+    /// reconstructed exactly, with the mode, transform-partition and
+    /// coefficient bits of a trial write (neighbour contexts taken as empty)
+    /// weighted by λ. Leaves the coded state unchanged.
+    /// # Errors
+    /// Propagates transform and syntax errors.
+    pub fn intra_leaf_cost(
+        &mut self,
+        source: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+    ) -> Result<f64> {
+        let block_log2 = size.ilog2();
+        let layout = if self.lossless() {
+            Layout::lossless(block_log2)
+        } else {
+            Layout::lossy(block_log2, false)
+        };
+        let lossless = self.lossless();
+        let mut coded = self.take_coded(layout);
+        let checkpoint = self.writer.checkpoint();
+        let before = self.writer.bits();
+        let no_neighbours = ModeContext {
+            above: None,
+            left: None,
+            block_log2,
+        };
+        let mut result = intra_modes::write_block(
+            &mut self.writer,
+            lossless,
+            no_neighbours,
+            Mode::Dc,
+            Mode::Dc,
+        );
+        if result.is_ok() && !lossless {
+            result = tx_partition::write(&mut self.writer, block_log2, false, false);
+        }
+        let mut distortion = 0;
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            if result.is_err() {
+                break;
+            }
+            let tx = layout.tx(plane);
+            let side = tx.width();
+            let area = side * side;
+            for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+                let source_plane = source.plane(index);
+                let dc = nc_dsp::intra_prediction::dc_value(
+                    source_plane,
+                    position.0,
+                    position.1,
+                    side,
+                    position.1 > 0,
+                    position.0 > 0,
+                );
+                let predicted = &mut self.tx_prediction[..area];
+                predicted.fill(dc);
+                let levels = &mut coded.levels[plane][i * tx.coded_len()..(i + 1) * tx.coded_len()];
+                let reconstructed = &mut self.tx_reconstruction[..area];
+                result = self
+                    .quantizer
+                    .code(
+                        (source, index, position),
+                        tx,
+                        predicted,
+                        levels,
+                        reconstructed,
+                    )
+                    .and_then(|()| {
+                        let context = coeff::Context::derive(
+                            plane as u8,
+                            layout.plane_log2(plane),
+                            tx,
+                            false,
+                            &EMPTY_CONTEXT,
+                            &EMPTY_CONTEXT,
+                            false,
+                        )?;
+                        coeff::write(&mut self.writer, levels, tx, context, self.qindex)
+                    });
+                if result.is_err() {
+                    break;
+                }
+                distortion += sse(source, index, position, side, reconstructed);
+            }
+        }
+        let bits = self.writer.bits() - before;
+        self.writer.restore(&checkpoint);
+        self.recycle(coded);
+        result?;
+        Ok(distortion as f64 + self.lambda() * bits)
     }
 
     /// The luma and chroma mode pairs worth transform RD, best first: the

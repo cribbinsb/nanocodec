@@ -249,6 +249,18 @@ impl CodecBackend for Av2Backend {
         bits
     }
 
+    fn supports_intra_leaf_cost(&self) -> bool {
+        true
+    }
+
+    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        let cost = self
+            .coder()
+            .intra_leaf_cost(source, (block.x, block.y), block.size())
+            .expect("key-frame leaves are codable");
+        Some(cost as f32)
+    }
+
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         self.coder.as_ref().map_or(0.0, |coder| {
             coder.partition_bits(node.x, node.y, node.size(), split)

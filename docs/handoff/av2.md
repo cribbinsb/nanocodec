@@ -190,12 +190,26 @@ avmdec, dav2d and our decoder.
     13..19 luma + 26 chroma scalar predictions per block, two RD trials).
     60 f P sequence (intra period 300): q120 −0.7% bytes +0.03 dB, CPU +14%;
     q170 −3.2% bytes −0.05 dB; CBR 300 +0.07 dB, CPU flat.
+- **I5b (branch `av2-intra`): key-frame partition planning.**
+  `BlockCoder::intra_leaf_cost` (the engine's `CodecBackend::intra_leaf_cost`,
+  `planner.intra_plan = 2`, already the default): DC from the source
+  neighbours, one transform per plane, exact quantize/reconstruct SSE plus
+  λ × the bits of a trial write (DC modes, transform partition,
+  coefficients with empty contexts), writer restored afterwards. Key leaves go
+  up to `av2.max_leaf_log2` (64×64 since 4f9f766).
+  - Quick (MOT20-05 640×360, PSNR BD vs `planner.intra_plan=0`, i.e. the
+    fixed key size): all-intra 6 f q80..200 YUV −7.26% / Y −4.16%, CPU
+    −17% (leaf cap 16×16: −6.23%); 60 f, intra period 30, q120..210 YUV −3.00%
+    / Y −0.55%, CPU −14%. Planning loses slightly at q80 (+0.7% bytes,
+    −0.02 dB): `planner.intra_bias` / `split_rate_factor` are shared engine
+    params, not yet tuned for AV2.
+  - Gates: the I5a matrix plus intra period 2 at q40/160/230 (640×360,
+    136×72).
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);
   - CfL;
   - delta-q / block QP;
-  - key-frame intra planning;
   - transform RD.
 - **I6:** delete the standalone picture encoders (`intra.rs`/`inter.rs`
   picture paths, `search.rs`, `motion.rs` search, `stream::Encoder`) and the
