@@ -6,9 +6,10 @@
 //! read through `xd->neighbors_line_buffer`), the motion-vector grid, and the
 //! per-plane coefficient entropy contexts in 4×4 units (AVM
 //! `ENTROPY_CONTEXT`). Contexts follow AVM v1.0.0 `av2_get_intra_inter_context`,
-//! `av2_get_skip_txfm_context`, `get_y_mode_idx_ctx` and `get_txb_ctx`.
+//! `av2_get_skip_txfm_context` and `get_y_mode_idx_ctx`; coefficient
+//! contexts come from [`coeff::Context::derive`] (AVM `get_txb_ctx`).
 //! It also collects the deblocking edge grid ([`EdgeGrid`]) of the tile.
-use crate::coeff;
+use crate::coeff::{self, TxSize};
 use crate::deblock::EdgeGrid;
 use crate::intra_modes::Mode;
 use crate::mv_refs::ReferenceGrid;
@@ -18,17 +19,10 @@ use nc_common::decode::{DecodeError, Result};
 pub(crate) const INFO_UNIT: usize = 8;
 /// Coefficient entropy contexts are kept per 4×4 samples of each plane.
 const CONTEXT_UNIT: usize = 4;
-/// AVM `COEFF_CONTEXT_BITS`: low bits hold the level sum, high bits the DC sign.
-const LEVEL_BITS: u8 = 3;
-/// Largest level sum kept in an entropy context.
-const MAX_CONTEXT_LEVEL: u32 = 7;
-/// DC-sign codes stored above the level bits: negative, positive.
-const DC_NEGATIVE: u8 = 1 << LEVEL_BITS;
-const DC_POSITIVE: u8 = 2 << LEVEL_BITS;
-/// Skip contexts of the luma transforms smaller than their block.
-const SKIP_LEVEL_CAP: u8 = 4;
-/// Chroma skip-context offsets: U always, V when U has coefficients.
-const UV_SKIP_OFFSET: u8 = 6;
+/// Most 4×4 context units one transform spans (TX64).
+const MAX_TX_UNITS: usize = 16;
+/// Context units outside the picture.
+const OUTSIDE: [u8; MAX_TX_UNITS] = [0; MAX_TX_UNITS];
 
 /// What a coded block leaves for its neighbours' contexts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,58 +146,44 @@ impl BlockState {
         }
     }
 
-    /// Coefficient context of the `tx` x `tx` transform of `plane` at plane
-    /// position `(x, y)` inside a block whose plane side is `block`.
-    /// `u_nonzero` (V only): whether the block's U transform has coefficients.
+    /// Coefficient context of the `tx` transform of `plane` at plane position
+    /// `(x, y)`, in a block whose plane side is `1 << plane_block_log2`
+    /// (AVM `get_txb_ctx`). `u_coded` (V only): whether the block's most
+    /// recent U transform had coefficients.
+    /// # Errors
+    /// Rejects geometry the context derivation does not allow.
     pub fn coeff_context(
         &self,
         plane: usize,
         (x, y): (usize, usize),
-        tx: usize,
-        block: usize,
-        u_nonzero: bool,
-    ) -> coeff::Context {
+        tx: TxSize,
+        plane_block_log2: u32,
+        is_inter: bool,
+        u_coded: bool,
+    ) -> Result<coeff::Context> {
         let contexts = &self.coefficients[plane];
-        let units = tx / CONTEXT_UNIT;
-        let above = &contexts.above[x / CONTEXT_UNIT..x / CONTEXT_UNIT + units];
-        let left = &contexts.left[y / CONTEXT_UNIT..y / CONTEXT_UNIT + units];
-        let (above, left) = (
-            if y == 0 { &[][..] } else { above },
-            if x == 0 { &[][..] } else { left },
-        );
-        let sign = |value: u8| match value >> LEVEL_BITS {
-            1 => -1,
-            2 => 1,
-            _ => 0,
-        };
-        let sum: i32 = above.iter().chain(left).map(|&v| sign(v)).sum();
-        let level = |side: &[u8]| side.iter().fold(0, |acc, &v| acc | v) & ((1 << LEVEL_BITS) - 1);
-        let skip = if plane == 0 {
-            if tx == block {
-                0
-            } else {
-                // AVM `skip_contexts[top][left]` is (top + left + 3) / 2.
-                (level(above).min(SKIP_LEVEL_CAP) + level(left).min(SKIP_LEVEL_CAP) + 3) >> 1
-            }
+        let units = tx.units();
+        let (ux, uy) = (x / CONTEXT_UNIT, y / CONTEXT_UNIT);
+        // Contexts start at zero at the picture's top and left edges.
+        let above = if y == 0 {
+            &OUTSIDE[..]
         } else {
-            u8::from(above.iter().any(|&v| v != 0))
-                + u8::from(left.iter().any(|&v| v != 0))
-                + if plane == 1 {
-                    UV_SKIP_OFFSET
-                } else {
-                    UV_SKIP_OFFSET * u8::from(u_nonzero)
-                }
+            &contexts.above[ux..ux + units]
         };
-        coeff::Context {
-            is_inter: false,
-            plane: plane as u8,
-            skip,
-            dc_sign: match sum.cmp(&0) {
-                std::cmp::Ordering::Less => 1,
-                std::cmp::Ordering::Greater => 2,
-                std::cmp::Ordering::Equal => 0,
-            },
-        }
+        let left = if x == 0 {
+            &OUTSIDE[..]
+        } else {
+            &contexts.left[uy..uy + units]
+        };
+        coeff::Context::derive(
+            plane as u8,
+            plane_block_log2,
+            tx,
+            is_inter,
+            above,
+            left,
+            u_coded,
+        )
     }
 
     /// Store the entropy context of a coded (or skipped: all zero) transform.
@@ -211,24 +191,24 @@ impl BlockState {
         &mut self,
         plane: usize,
         (x, y): (usize, usize),
-        tx: usize,
+        tx: TxSize,
         coefficients: &[i32],
     ) {
-        let level = coefficients
-            .iter()
-            .map(|c| c.unsigned_abs())
-            .sum::<u32>()
-            .min(MAX_CONTEXT_LEVEL) as u8;
-        let value = level
-            + match coefficients[0].cmp(&0) {
-                std::cmp::Ordering::Less => DC_NEGATIVE,
-                std::cmp::Ordering::Greater => DC_POSITIVE,
-                std::cmp::Ordering::Equal => 0,
-            };
-        let units = tx / CONTEXT_UNIT;
+        let value = coeff::entropy_context(coefficients);
+        let units = tx.units();
         let contexts = &mut self.coefficients[plane];
         contexts.above[x / CONTEXT_UNIT..x / CONTEXT_UNIT + units].fill(value);
         contexts.left[y / CONTEXT_UNIT..y / CONTEXT_UNIT + units].fill(value);
+    }
+
+    /// Zero the entropy contexts of every plane over the block of side
+    /// `size` at `(x, y)`, as a block without residual leaves them.
+    pub fn clear_coeff_contexts(&mut self, x: usize, y: usize, size: usize) {
+        for (plane, contexts) in self.coefficients.iter_mut().enumerate() {
+            let (px, py, side) = plane_area(plane, x, y, size);
+            contexts.above[px..px + side].fill(0);
+            contexts.left[py..py + side].fill(0);
+        }
     }
 
     /// Snapshot of the coefficient contexts a block at `(x, y)` of `size`

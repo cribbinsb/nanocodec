@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract fixed-CDF AV2 coefficient tables (TX4..TX64, all planes) from pinned permissively licensed AVM.
+"""Extract fixed-CDF AV2 coefficient (TX4..TX64, all planes) and transform-partition tables from pinned permissively licensed AVM.
 
 Usage: gen_coeff_tables.py SOURCE BUILD > crates/nc-av2/src/coeff_tables.rs
 Only reads original headers; the temporary compiled extractor is not shipped.
@@ -13,7 +13,8 @@ source, build = map(pathlib.Path, sys.argv[1:])
 revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
 assert revision == '966a7d7cd6fcf60360caf5dc413b2aeeb65e144d', revision
 # (name, dims, expression): dims start with the four quantizer categories
-# except for INTER_TX; letters a, b, c, d index the dims in order.
+# except for UNQUANTIZED; letters a, b, c, d index the dims in order.
+UNQUANTIZED = ('INTER_TX', 'TX_SPLIT', 'TX_PARTITION')
 specs = [
  ('SKIP', [4,2,5,10,2], 'av2_default_txb_skip_cdfs[a][b][c][d]'),
  ('V_SKIP', [4,12,2], 'av2_default_v_txb_skip_cdfs[a][b]'),
@@ -35,6 +36,8 @@ specs = [
  ('BR_LF', [4,14,4], 'av2_default_coeff_lps_lf_multi_cdfs[a][b]'),
  ('UV_BR', [4,4,4], 'av2_default_coeff_lps_multi_uv_cdfs[a][b]'),
  ('INTER_TX', [3,4,2], 'default_inter_ext_tx_cdf[3][a][b]'),
+ ('TX_SPLIT', [2,9,2], 'default_txfm_do_partition_cdf[0][a][b]'),
+ ('TX_PARTITION', [2,14,7], 'default_txfm_4way_partition_type_reduced_cdf[0][a][b]'),
 ]
 lines=['#include <stdio.h>', '#include "av2/common/av2_common_int.h"', '#include "av2/common/entropy_inits_coeffs.h"', '#include "av2/common/entropy_inits_modes.h"','int main(void) {']
 for name, dims, expression in specs:

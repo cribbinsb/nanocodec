@@ -1,10 +1,15 @@
-//! Basic AV2 intra modes for uniform 8×8 blocks with fixed frame CDFs.
+//! Basic AV2 intra modes (DC, V, H, Paeth) for square blocks of 8×8 and up.
 //!
 //! Mode ordering follows pinned AVM v1.0.0 `get_y_intra_mode_set`,
 //! `get_uv_intra_mode_set` and the original bitstream writers (BSD-3-Clause-Clear).
 //! Directional neighbors refer to the block above the rightmost sample and
-//! left of the bottommost sample; these coincide with ordinary neighbors for
-//! uniform 8×8 leaves. Sequence optional intra tools must be disabled.
+//! left of the bottommost sample. The luma list starts with the
+//! non-directional modes (DC and Paeth keep their indices whatever the
+//! block), then the distinct directional neighbour modes, then a default
+//! order beginning V, H. Blocks above 64 samples insert angle-delta variants
+//! of the neighbour modes after them, so there V or H is only codable when it
+//! is a neighbour's mode or no neighbour is directional. Sequence optional
+//! intra tools must be disabled.
 use crate::entropy::{Reader, Writer};
 use nc_common::decode::{DecodeError, Result};
 
@@ -48,40 +53,98 @@ fn context(above: Option<Mode>, left: Option<Mode>) -> usize {
         + usize::from(left.is_some_and(Mode::directional))
 }
 
-fn first_direction(above: Option<Mode>, left: Option<Mode>) -> Mode {
-    left.filter(|mode| mode.directional())
-        .or_else(|| above.filter(|mode| mode.directional()))
-        .unwrap_or(Mode::Vertical)
-}
+/// Luma mode-list index of DC (non-directional, list independent).
+const DC_INDEX: usize = 0;
+/// Luma mode-list index of Paeth (non-directional, list independent).
+const PAETH_INDEX: usize = 4;
+/// First list index after the five non-directional modes.
+const FIRST_DIRECTIONAL_INDEX: usize = 5;
+/// Second directional list index.
+const SECOND_DIRECTIONAL_INDEX: usize = 6;
+/// Blocks larger than this many samples insert derived angular modes into
+/// the luma list (AVM `is_large_block`).
+const DERIVED_MODES_MIN_AREA: usize = 64;
 
-fn y_index(mode: Mode, first: Mode) -> usize {
-    match mode {
-        Mode::Dc => 0,
-        Mode::Paeth => 4,
-        _ if mode == first => 5,
-        _ => 6,
+fn other_direction(mode: Mode) -> Mode {
+    if mode == Mode::Vertical {
+        Mode::Horizontal
+    } else {
+        Mode::Vertical
     }
 }
 
-fn from_y_index(index: usize, first: Mode) -> Result<Mode> {
-    match index {
-        0 => Ok(Mode::Dc),
-        4 => Ok(Mode::Paeth),
-        5 => Ok(first),
-        6 => Ok(if first == Mode::Vertical {
-            Mode::Horizontal
-        } else {
-            Mode::Vertical
-        }),
-        _ => Err(DecodeError::Unsupported(
-            "AV2 intra mode outside DC/H/V/Paeth subset",
-        )),
+/// The directional modes at luma list indices five and six (AVM
+/// `get_y_intra_mode_set`), `None` where the list holds a mode outside the
+/// subset.
+#[derive(Debug, Clone, Copy)]
+struct DirectionalList {
+    first: Mode,
+    second: Option<Mode>,
+}
+
+impl DirectionalList {
+    fn new(above: Option<Mode>, left: Option<Mode>, block_log2: u32) -> Self {
+        let directional = |mode: Option<Mode>| mode.filter(|m| m.directional());
+        let (left, above) = (directional(left), directional(above));
+        let first = left.or(above).unwrap_or(Mode::Vertical);
+        let distinct = match (left, above) {
+            (Some(a), Some(b)) if a != b => 2,
+            (None, None) => 0,
+            _ => 1,
+        };
+        let large = (1_usize << (2 * block_log2)) > DERIVED_MODES_MIN_AREA;
+        // With one directional neighbour, a large block's next entry is a
+        // derived angle of it rather than the default list's other direction.
+        let second = (distinct != 1 || !large).then(|| other_direction(first));
+        Self { first, second }
+    }
+
+    fn index(self, mode: Mode) -> Option<usize> {
+        match mode {
+            Mode::Dc => Some(DC_INDEX),
+            Mode::Paeth => Some(PAETH_INDEX),
+            _ if mode == self.first => Some(FIRST_DIRECTIONAL_INDEX),
+            _ if Some(mode) == self.second => Some(SECOND_DIRECTIONAL_INDEX),
+            _ => None,
+        }
+    }
+
+    fn mode(self, index: usize) -> Result<Mode> {
+        match index {
+            DC_INDEX => Ok(Mode::Dc),
+            PAETH_INDEX => Ok(Mode::Paeth),
+            FIRST_DIRECTIONAL_INDEX => Ok(self.first),
+            SECOND_DIRECTIONAL_INDEX => self.second.ok_or(DecodeError::Unsupported(
+                "AV2 derived intra mode outside DC/H/V/Paeth subset",
+            )),
+            _ => Err(DecodeError::Unsupported(
+                "AV2 intra mode outside DC/H/V/Paeth subset",
+            )),
+        }
     }
 }
+
+/// Whether luma `mode` is codable for a block of side `1 << block_log2` with
+/// these neighbour modes.
+#[must_use]
+pub fn luma_allowed(mode: Mode, above: Option<Mode>, left: Option<Mode>, block_log2: u32) -> bool {
+    DirectionalList::new(above, left, block_log2)
+        .index(mode)
+        .is_some()
+}
+
+/// Chroma list for a non-directional luma mode: the luma list of a block
+/// with no directional neighbours.
+const NON_DIRECTIONAL_LUMA_LIST: DirectionalList = DirectionalList {
+    first: Mode::Vertical,
+    second: Some(Mode::Horizontal),
+};
 
 fn uv_index(mode: Mode, luma: Mode) -> usize {
     if !luma.directional() {
-        return y_index(mode, Mode::Vertical);
+        return NON_DIRECTIONAL_LUMA_LIST
+            .index(mode)
+            .expect("every subset mode has a chroma index");
     }
     match mode {
         _ if mode == luma => 0,
@@ -93,7 +156,7 @@ fn uv_index(mode: Mode, luma: Mode) -> usize {
 
 fn from_uv_index(index: usize, luma: Mode) -> Result<Mode> {
     if !luma.directional() {
-        return from_y_index(index, Mode::Vertical);
+        return NON_DIRECTIONAL_LUMA_LIST.mode(index);
     }
     match index {
         0 => Ok(luma),
@@ -116,10 +179,7 @@ fn from_uv_index(index: usize, luma: Mode) -> Result<Mode> {
 pub fn dc_bits(above: Option<Mode>, left: Option<Mode>) -> f32 {
     use crate::mv_refs::fixed_symbol_bits;
     fixed_symbol_bits(MODE_SET, 0)
-        + fixed_symbol_bits(
-            &Y_MODE[context(above, left)],
-            y_index(Mode::Dc, Mode::Vertical),
-        )
+        + fixed_symbol_bits(&Y_MODE[context(above, left)], DC_INDEX)
         + fixed_symbol_bits(&UV_MODE[0], uv_index(Mode::Dc, Mode::Dc))
 }
 
@@ -136,10 +196,10 @@ fn symbols(
         symbol(0, DPCM)?;
     }
     symbol(0, MODE_SET)?;
-    symbol(
-        y_index(luma, first_direction(above, left)),
-        &Y_MODE[context(above, left)],
-    )?;
+    let index = DirectionalList::new(above, left, SMALL_BLOCK_LOG2)
+        .index(luma)
+        .expect("8x8 blocks code every subset mode");
+    symbol(index, &Y_MODE[context(above, left)])?;
     if lossless {
         symbol(0, DPCM)?;
     }
@@ -149,9 +209,24 @@ fn symbols(
     )
 }
 
+/// Neighbour modes and size of the block whose modes are coded.
+#[derive(Debug, Clone, Copy)]
+pub struct ModeContext {
+    /// Luma mode of the block above the rightmost sample.
+    pub above: Option<Mode>,
+    /// Luma mode of the block left of the bottommost sample.
+    pub left: Option<Mode>,
+    /// Luma block side, log2.
+    pub block_log2: u32,
+}
+
+/// Side (log2) of the uniform blocks of the standalone picture coders.
+const SMALL_BLOCK_LOG2: u32 = 3;
+
 /// Write luma and chroma modes with DPCM disabled, chroma-from-luma disabled, and no MRL.
 /// # Errors
-/// Propagates entropy coding errors.
+/// Rejects a luma mode the block's list cannot express ([`luma_allowed`])
+/// and propagates entropy coding errors.
 pub fn write(
     writer: &mut Writer,
     lossless: bool,
@@ -160,15 +235,45 @@ pub fn write(
     luma: Mode,
     chroma: Mode,
 ) -> Result<()> {
+    write_block(
+        writer,
+        lossless,
+        ModeContext {
+            above,
+            left,
+            block_log2: SMALL_BLOCK_LOG2,
+        },
+        luma,
+        chroma,
+    )
+}
+
+/// [`write`] for a block of any supported size.
+/// # Errors
+/// As [`write`].
+pub fn write_block(
+    writer: &mut Writer,
+    lossless: bool,
+    context: ModeContext,
+    luma: Mode,
+    chroma: Mode,
+) -> Result<()> {
+    let ModeContext {
+        above,
+        left,
+        block_log2,
+    } = context;
+    let index = DirectionalList::new(above, left, block_log2)
+        .index(luma)
+        .ok_or(DecodeError::Unsupported(
+            "AV2 luma mode outside the block's list",
+        ))?;
     if lossless {
         writer.model(0, DPCM, |m| &mut m.dpcm_y)?;
     }
     writer.model(0, MODE_SET, |m| &mut m.mode_set)?;
-    writer.model(
-        y_index(luma, first_direction(above, left)),
-        &Y_MODE[context(above, left)],
-        |m| &mut m.y_mode[context(above, left)],
-    )?;
+    let y_context = self::context(above, left);
+    writer.model(index, &Y_MODE[y_context], |m| &mut m.y_mode[y_context])?;
     if lossless {
         writer.model(0, DPCM, |m| &mut m.dpcm_uv)?;
     }
@@ -188,18 +293,39 @@ pub fn read(
     above: Option<Mode>,
     left: Option<Mode>,
 ) -> Result<(Mode, Mode)> {
+    read_block(
+        reader,
+        lossless,
+        ModeContext {
+            above,
+            left,
+            block_log2: SMALL_BLOCK_LOG2,
+        },
+    )
+}
+
+/// [`read`] for a block of any supported size.
+/// # Errors
+/// As [`read`].
+pub fn read_block(
+    reader: &mut Reader<'_>,
+    lossless: bool,
+    context: ModeContext,
+) -> Result<(Mode, Mode)> {
+    let ModeContext {
+        above,
+        left,
+        block_log2,
+    } = context;
     if lossless && reader.model(DPCM, |m| &mut m.dpcm_y)? != 0 {
         return Err(DecodeError::Unsupported("AV2 intra DPCM"));
     }
     if reader.model(MODE_SET, |m| &mut m.mode_set)? != 0 {
         return Err(DecodeError::Unsupported("AV2 intra directional mode set"));
     }
-    let luma = from_y_index(
-        reader.model(&Y_MODE[context(above, left)], |m| {
-            &mut m.y_mode[context(above, left)]
-        })?,
-        first_direction(above, left),
-    )?;
+    let y_context = self::context(above, left);
+    let luma = DirectionalList::new(above, left, block_log2)
+        .mode(reader.model(&Y_MODE[y_context], |m| &mut m.y_mode[y_context])?)?;
     if lossless && reader.model(DPCM, |m| &mut m.dpcm_uv)? != 0 {
         return Err(DecodeError::Unsupported("AV2 chroma DPCM"));
     }
@@ -228,6 +354,28 @@ pub fn predict4(plane: &nc_common::Plane, x: usize, y: usize, mode: Mode) -> [i3
 pub fn predict8(plane: &nc_common::Plane, x: usize, y: usize, mode: Mode) -> [i32; 64] {
     predict_block::<64>(plane, x, y, mode, 8)
 }
+/// Predict one `side`×`side` transform (`output.len() == side * side`) from
+/// already reconstructed samples of `plane`.
+/// # Panics
+/// Panics if the block lies outside the plane or `side` is not 4..64.
+pub fn predict(plane: &nc_common::Plane, (x, y): (usize, usize), mode: Mode, output: &mut [u8]) {
+    let side = output.len().isqrt();
+    let mut view =
+        nc_common::PlaneViewMut::new(output, side, side, side).expect("square output block");
+    nc_dsp::intra_prediction::IntraEdges::new(plane, x, y, side).predict(mode.into(), &mut view);
+}
+
+impl From<Mode> for nc_dsp::intra_prediction::IntraMode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Dc => Self::Dc,
+            Mode::Vertical => Self::Vertical,
+            Mode::Horizontal => Self::Horizontal,
+            Mode::Paeth => Self::Paeth,
+        }
+    }
+}
+
 fn predict_block<const N: usize>(
     plane: &nc_common::Plane,
     x: usize,
@@ -235,17 +383,9 @@ fn predict_block<const N: usize>(
     mode: Mode,
     size: usize,
 ) -> [i32; N] {
-    use nc_dsp::intra_prediction::{IntraEdges, IntraMode};
-    let mode = match mode {
-        Mode::Dc => IntraMode::Dc,
-        Mode::Vertical => IntraMode::Vertical,
-        Mode::Horizontal => IntraMode::Horizontal,
-        Mode::Paeth => IntraMode::Paeth,
-    };
+    debug_assert_eq!(size * size, N);
     let mut samples = [0; N];
-    let mut output = nc_common::PlaneViewMut::new(&mut samples, size, size, size)
-        .expect("complete scratch block");
-    IntraEdges::new(plane, x, y, size).predict(mode, &mut output);
+    predict(plane, (x, y), mode, &mut samples);
     samples.map(i32::from)
 }
 

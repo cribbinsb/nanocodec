@@ -4,7 +4,9 @@
 //! prediction and keeps coefficient/edge scratch storage per picture. A bounded
 //! predictor search selects DC/H/V/Paeth without speculative transforms.
 //! Loop filters and frame CDF adaptation remain disabled.
-use crate::{coeff, entropy, frame_header, intra_modes, obu, partition, sequence, transform};
+use crate::{
+    coeff, entropy, frame_header, intra_modes, obu, partition, sequence, transform, tx_partition,
+};
 use coeff::TxSize;
 use intra_modes::Mode;
 use nc_common::decode::{DecodeError, Result};
@@ -319,11 +321,7 @@ pub fn encode_keyframe_with_options(
         intra_modes::write(writer, qindex == 0, above, left, luma, chroma)?;
         modes.commit(x, y, luma);
         if qindex != 0 {
-            if tx8 {
-                partition::write_tx8_partition(writer, false)?;
-            } else {
-                partition::write_tx4_partition(writer)?;
-            }
+            tx_partition::write(writer, LUMA_BLOCK_LOG2, false, !tx8)?;
         }
         if tx8 {
             let prediction =
@@ -489,7 +487,7 @@ pub fn decode_keyframe(mut packet: &[u8]) -> Result<Picture> {
                     let (above, left) = modes.neighbors(x, y);
                     let (luma, chroma) = intra_modes::read(reader, qindex == 0, above, left)?;
                     modes.commit(x, y, luma);
-                    let tx8 = qindex != 0 && partition::read_tx_partition(reader, false)?;
+                    let tx8 = qindex != 0 && !tx_partition::read(reader, LUMA_BLOCK_LOG2, false)?;
                     if tx8 {
                         let prediction = intra_modes::predict8(
                             picture.reconstruction.plane(PlaneIndex::Y),

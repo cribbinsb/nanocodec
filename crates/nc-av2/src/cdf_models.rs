@@ -62,6 +62,10 @@ pub struct TileCdfs {
     pub uv_br: [Cdf<4>; 4],
     /// AVM `default_inter_ext_tx_cdf[3][a][b]` (q selected at construction; a/b are array axes).
     pub inter_tx: [[Cdf<2>; 4]; 3],
+    /// AVM `default_txfm_do_partition_cdf[0][a][b]` (q selected at construction; a/b are array axes).
+    pub tx_split: [[Cdf<2>; 9]; 2],
+    /// AVM `default_txfm_4way_partition_type_reduced_cdf[0][a][b]` (q selected at construction; a/b are array axes).
+    pub tx_partition: [[Cdf<7>; 14]; 2],
     /// AVM `default_do_split_cdf[0][a]` (q selected at construction; a/b are array axes).
     pub split: [Cdf<2>; 16],
     /// AVM `default_rect_type_cdf[0][a]` (q selected at construction; a/b are array axes).
@@ -76,10 +80,6 @@ pub struct TileCdfs {
     pub dpcm_y: Cdf<2>,
     /// AVM `default_dpcm_uv_cdf` (q selected at construction; a/b are array axes).
     pub dpcm_uv: Cdf<2>,
-    /// AVM `default_txfm_do_partition_cdf[0][a][1]` (q selected at construction; a/b are array axes).
-    pub tx_split: [Cdf<2>; 2],
-    /// AVM `default_txfm_4way_partition_type_reduced_cdf[0][a][b]` (q selected at construction; a/b are array axes).
-    pub tx_partition: [[Cdf<7>; 14]; 2],
     /// AVM `default_lossless_tx_size_cdf[a][b]` (q selected at construction; a/b are array axes).
     pub lossless_size: [[Cdf<2>; 2]; 4],
     /// AVM `default_lossless_inter_tx_type_cdf` (q selected at construction; a/b are array axes).
@@ -143,6 +143,8 @@ impl TileCdfs {
             br_lf: defaults::BR_LF[q].map(Initial::build),
             uv_br: defaults::UV_BR[q].map(Initial::build),
             inter_tx: defaults::INTER_TX.map(|value| value.map(Initial::build)),
+            tx_split: defaults::TX_SPLIT.map(|value| value.map(Initial::build)),
+            tx_partition: defaults::TX_PARTITION.map(|value| value.map(Initial::build)),
             split: defaults::SPLIT.map(Initial::build),
             rect: defaults::RECT.map(Initial::build),
             mode_set: defaults::MODE_SET.build(),
@@ -150,8 +152,6 @@ impl TileCdfs {
             uv_mode: defaults::UV_MODE.map(Initial::build),
             dpcm_y: defaults::DPCM_Y.build(),
             dpcm_uv: defaults::DPCM_UV.build(),
-            tx_split: defaults::TX_SPLIT.map(Initial::build),
-            tx_partition: defaults::TX_PARTITION.map(|value| value.map(Initial::build)),
             lossless_size: defaults::LOSSLESS_SIZE.map(|value| value.map(Initial::build)),
             lossless_inter_tx: defaults::LOSSLESS_INTER_TX.build(),
             block_skip: defaults::BLOCK_SKIP.map(Initial::build),
@@ -263,6 +263,16 @@ mod tests {
                     trace(v1, &mut hash);
                 }
             }
+            for v0 in &mut models.tx_split {
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
+            }
+            for v0 in &mut models.tx_partition {
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
+            }
             for v0 in &mut models.split {
                 trace(v0, &mut hash);
             }
@@ -278,14 +288,6 @@ mod tests {
             }
             trace(&mut models.dpcm_y, &mut hash);
             trace(&mut models.dpcm_uv, &mut hash);
-            for v0 in &mut models.tx_split {
-                trace(v0, &mut hash);
-            }
-            for v0 in &mut models.tx_partition {
-                for v1 in v0 {
-                    trace(v1, &mut hash);
-                }
-            }
             for v0 in &mut models.lossless_size {
                 for v1 in v0 {
                     trace(v1, &mut hash);

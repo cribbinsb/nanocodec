@@ -177,7 +177,7 @@ fn main() {
                 let mut sum = Stats::default();
                 let mut writer = entropy::Writer::new();
                 partition::write_8x8(&mut writer, 64, 64, |_, x, y| {
-                    let candidates = grid.candidates(x, y)?;
+                    let candidates = grid.candidates(x, y, 8)?;
                     let vector = if path == "zero" {
                         (0, 0)
                     } else {
@@ -199,7 +199,7 @@ fn main() {
                     sum.bytes += result.bytes;
                     sum.mv_bytes += result.mv_bytes;
                     sum.changed += result.changed;
-                    grid.commit(x, y, vector, vector != (0, 0))?;
+                    grid.commit(x, y, 8, vector, vector != (0, 0))?;
                     Ok(())
                 })
                 .unwrap();

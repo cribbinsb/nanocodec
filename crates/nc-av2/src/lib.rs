@@ -15,6 +15,7 @@ pub mod frame_header;
 pub mod sequence;
 
 pub mod transform;
+mod tx_partition;
 pub mod tx_size;
 
 pub mod dc_tile;

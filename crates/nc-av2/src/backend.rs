@@ -1,7 +1,7 @@
 //! AV2 on the shared engine: the engine plans frames, partitions and block
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
-use crate::block_coder::{self, BlockCoder, CoderOptions};
+use crate::block_coder::{self, BlockCoder, CoderOptions, SplitPolicy};
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
@@ -15,9 +15,10 @@ use nc_encoder::{
 nc_encoder::param_group! {
     struct ToolParams ("av2") {
         cdf_adaptation: 1.0, [0.0, 1.0], "update CDFs within each tile (1) or code with fixed defaults (0)",
-        tx8: 1.0, [0.0, 1.0], "code lossy luma as one 8x8 transform (1) or four 4x4 (0)",
+        tx_split: 1.0, [0.0, 2.0], "lossy luma transforms: one per block (0), one or a 4-way split by rate-distortion (1), always split (2)",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
+        max_leaf_log2: 4.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 16x16 measured best, larger leaves lose at high rates until the planner is tuned for AV2",
     }
 }
 
@@ -30,8 +31,6 @@ const MAX_QINDEX: u32 = 255;
 /// Superblock and smallest-block sizes (log2).
 const SUPERBLOCK_LOG2: u8 = 6;
 const MIN_BLOCK_LOG2: u8 = 3;
-/// Leaves stay 8x8 until 16x16 blocks have their chroma transforms.
-const MAX_LEAF_LOG2: u8 = 3;
 /// Quarter-sample engine vectors are eighth-sample AV2 vectors times two.
 const EIGHTHS_PER_QUARTER: i32 = 2;
 /// Every inter picture refreshes all eight slots: one distinct reference.
@@ -54,6 +53,8 @@ pub struct Av2Backend {
     coder: Option<BlockCoder>,
     /// The current frame's deblocking, chosen in `filter_frame`.
     deblock: DeblockParams,
+    /// Test-only random syntax source, lent to each frame's coder.
+    random: Option<nc_encoder::DebugRng>,
 }
 
 fn to_av2(mv: Mv) -> (i32, i32) {
@@ -129,6 +130,7 @@ impl CodecBackend for Av2Backend {
             key: true,
             coder: None,
             deblock: DeblockParams::OFF,
+            random: None,
         })
     }
 
@@ -141,11 +143,15 @@ impl CodecBackend for Av2Backend {
     }
 
     fn max_leaf_log2(&self) -> u8 {
-        MAX_LEAF_LOG2
+        self.params.max_leaf_log2.round() as u8
     }
 
     fn supports_inter(&self) -> bool {
         true
+    }
+
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.random = Some(rng);
     }
 
     /// AV2 luma bilinear at quarter samples is the H.264 chroma bilinear at
@@ -164,7 +170,7 @@ impl CodecBackend for Av2Backend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        if let Ok(candidates) = self.coder().candidates(block.x, block.y) {
+        if let Ok(candidates) = self.coder().candidates(block.x, block.y, block.size()) {
             let count = usize::from(candidates.count);
             out.extend(candidates.vectors[..count].iter().map(|&v| to_engine(v)));
         }
@@ -178,12 +184,12 @@ impl CodecBackend for Av2Backend {
         let type_bits = if self.key {
             0.0
         } else {
-            coder.prediction_type_bits(block.x, block.y, is_inter)
+            coder.prediction_type_bits(block.x, block.y, block.size(), is_inter)
         };
         let PredictionMode::Inter(mv) = *mode else {
             return type_bits;
         };
-        let Ok(candidates) = coder.candidates(block.x, block.y) else {
+        let Ok(candidates) = coder.candidates(block.x, block.y, block.size()) else {
             return type_bits;
         };
         let target = to_av2(mv);
@@ -199,6 +205,12 @@ impl CodecBackend for Av2Backend {
         bits
     }
 
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        self.coder.as_ref().map_or(0.0, |coder| {
+            coder.partition_bits(node.x, node.y, node.size(), split)
+        })
+    }
+
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
         f64::from(crate::transform::quantizer_step_q3(
             quantizer.min(MAX_QINDEX) as u8,
@@ -208,14 +220,26 @@ impl CodecBackend for Av2Backend {
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.key = plan.frame_type == FrameType::Key;
         self.qindex = plan.quantizer.min(MAX_QINDEX) as u8;
+        let split = match self.params.tx_split.round() as u8 {
+            0 => SplitPolicy::Never,
+            1 => SplitPolicy::RateDistortion,
+            _ => SplitPolicy::Always,
+        };
         let options = CoderOptions {
             adaptive_cdf: self.params.cdf_adaptation >= 0.5,
-            tx8: self.params.tx8 >= 0.5,
+            split,
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
         };
         self.coder = Some(
-            BlockCoder::new(self.width, self.height, self.qindex, self.key, options)
-                .expect("validated AV2 dimensions"),
+            BlockCoder::new(
+                self.width,
+                self.height,
+                self.qindex,
+                self.key,
+                options,
+                self.random.take(),
+            )
+            .expect("validated AV2 dimensions"),
         );
     }
 
@@ -238,11 +262,12 @@ impl CodecBackend for Av2Backend {
         recon: &mut Picture,
     ) {
         let coder = self.coder();
+        let position = (block.x, block.y);
         match (decision.mode, reference) {
             (PredictionMode::Inter(mv), Some(reference)) => {
-                coder.encode_inter(block.x, block.y, to_av2(mv), source, reference, recon)
+                coder.encode_inter(position, block.size(), to_av2(mv), source, reference, recon)
             }
-            _ => coder.encode_intra(block.x, block.y, source, recon),
+            _ => coder.encode_intra(position, block.size(), source, recon),
         }
         .expect("engine decisions are codable");
     }
@@ -261,7 +286,8 @@ impl CodecBackend for Av2Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        let tile = self.coder.take().expect("frame in progress").finish();
+        let (tile, random) = self.coder.take().expect("frame in progress").finish();
+        self.random = random;
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
         let packet = if self.key {
             self.order_hint = 1;
@@ -396,11 +422,11 @@ mod tests {
     }
     #[test]
     fn entropy_and_transform_parameters_work_through_shared_engine() {
-        for (adaptation, tx8) in [(0.0, 0.0), (1.0, 1.0)] {
+        for (adaptation, split) in [(0.0, 0.0), (1.0, 1.0), (1.0, 2.0)] {
             let mut config = config();
             config.quantizer = 0;
             config.params.set("av2.cdf_adaptation", adaptation);
-            config.params.set("av2.tx8", tx8);
+            config.params.set("av2.tx_split", split);
             let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
             let mut decoder = crate::Decoder::default();
             let mut source = Picture::new(16, 16, 0).unwrap();

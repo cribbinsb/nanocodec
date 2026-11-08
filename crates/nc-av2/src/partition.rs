@@ -1,9 +1,11 @@
-//! Regular AV2 shared-tree intra partition traversal for SB64 and 8×8 leaves.
+//! Regular AV2 shared-tree partition traversal for SB64 and square leaves
+//! from 64×64 to 8×8.
 //!
 //! Adapted from pinned AVM v1.0.0 `write_partition`, `partition_plane_context`,
 //! and `is_partition_implied_at_boundary`. Below 128×128, AV2 uses binary
 //! rectangular partitions: a four-way square split is not legal. Extended partitions, SDP, and screen-content modes must be disabled.
 use crate::entropy::{Reader, Writer};
+use crate::mv_refs::fixed_symbol_bits;
 use nc_common::decode::{DecodeError, Result};
 
 const SPLIT: [u16; 16] = [
@@ -50,72 +52,6 @@ pub fn read_dc_modes(reader: &mut Reader<'_>, lossless: bool) -> Result<()> {
         require(reader.model(DPCM, |m| &mut m.dpcm_uv)?, 0)?;
     }
     require(reader.model(UV_DC, |m| &mut m.uv_mode[0])?, 0)
-}
-
-// AVM uses the reduced-set uniform seven-symbol CDF even where some choices
-// cannot be selected for this block size. Do not shrink the alphabet.
-const TX_SPLIT: &[u16] = &[3148, 0];
-const TX_TYPE: &[u16] = &[28087, 23406, 18725, 14043, 9362, 4681, 0];
-
-/// Split an 8×8 intra luma transform into four 4×4 transforms.
-/// Call after modes and before coefficients, only for lossy `TX_MODE_SELECT`
-/// frames with the reduced transform partition set. Chroma remains 4×4.
-/// # Errors
-/// Propagates entropy coding errors.
-pub fn write_tx4_partition(writer: &mut Writer) -> Result<()> {
-    writer.model(1, TX_SPLIT, |m| &mut m.tx_split[0])?;
-    writer.model(0, TX_TYPE, |m| &mut m.tx_partition[0][0])
-}
-
-/// Read the lossy 8×8-to-four-4×4 transform partition.
-/// # Errors
-/// Rejects other transform partitions or a truncated stream.
-pub fn read_tx4_partition(reader: &mut Reader<'_>) -> Result<()> {
-    require(reader.model(TX_SPLIT, |m| &mut m.tx_split[0])?, 1)?;
-    require(reader.model(TX_TYPE, |m| &mut m.tx_partition[0][0])?, 0)
-}
-
-/// Split an inter 8×8 luma transform into four 4×4 transforms.
-/// Uses inter contexts with reduced partitions; call only for a non-skipped,
-/// lossy block in a `TX_MODE_SELECT` frame.
-/// # Errors
-/// Propagates entropy coding errors.
-pub fn write_inter_tx4_partition(writer: &mut Writer) -> Result<()> {
-    writer.model(1, &[375, 0], |m| &mut m.tx_split[1])?;
-    writer.model(0, TX_TYPE, |m| &mut m.tx_partition[1][0])
-}
-
-/// Read the inter 8×8-to-four-4×4 transform partition.
-/// # Errors
-/// Rejects other transform partitions and truncated streams.
-pub fn read_inter_tx4_partition(reader: &mut Reader<'_>) -> Result<()> {
-    require(reader.model(&[375, 0], |m| &mut m.tx_split[1])?, 1)?;
-    require(reader.model(TX_TYPE, |m| &mut m.tx_partition[1][0])?, 0)
-}
-
-/// Signal a single unsplit lossy 8×8 luma transform.
-/// # Errors
-/// Propagates entropy errors.
-pub fn write_tx8_partition(writer: &mut Writer, is_inter: bool) -> Result<()> {
-    let index = usize::from(is_inter);
-    writer.model(0, if is_inter { &[375, 0] } else { TX_SPLIT }, |m| {
-        &mut m.tx_split[index]
-    })
-}
-
-/// Decode either TX8 (true) or four TX4s (false) in an 8×8 luma coding block.
-/// # Errors
-/// Rejects unsupported rectangular transform layouts and malformed symbols.
-pub fn read_tx_partition(reader: &mut Reader<'_>, is_inter: bool) -> Result<bool> {
-    let index = usize::from(is_inter);
-    let split = reader.model(if is_inter { &[375, 0] } else { TX_SPLIT }, |m| {
-        &mut m.tx_split[index]
-    })?;
-    if split == 0 {
-        return Ok(true);
-    }
-    require(reader.model(TX_TYPE, |m| &mut m.tx_partition[index][0])?, 0)?;
-    Ok(false)
 }
 
 fn require(actual: usize, symbol: usize) -> Result<()> {
@@ -363,6 +299,53 @@ impl PartitionWriter {
         Ok(())
     }
 
+    /// Approximate bits of the decision for the square node at `(x, y)` of
+    /// side `size` under the default CDFs and the current contexts: its own
+    /// symbols plus, for a split, those of the two halves it splits into.
+    #[must_use]
+    pub fn bits(&self, x: usize, y: usize, size: usize, split: bool) -> f32 {
+        let node = Node {
+            x,
+            y,
+            w: size,
+            h: size,
+        };
+        let (mut bits, vertical) = self.node_bits(node, split, false);
+        if split {
+            let half = size / 2;
+            let halves = if vertical {
+                [(x, y, half, size), (x + half, y, half, size)]
+            } else {
+                [(x, y, size, half), (x, y + half, size, half)]
+            };
+            for (x, y, w, h) in halves {
+                if self.contexts.contains(x, y) {
+                    bits += self.node_bits(Node { x, y, w, h }, true, w > h).0;
+                }
+            }
+        }
+        bits
+    }
+
+    /// Bits of one node's symbols and the split direction they choose.
+    fn node_bits(&self, node: Node, split: bool, preferred_vertical: bool) -> (f32, bool) {
+        let syntax = self.contexts.syntax(node);
+        if let Some(vertical) = syntax.forced {
+            return (0.0, vertical);
+        }
+        let mut bits = 0.0;
+        if let Some(index) = syntax.split_context {
+            bits += fixed_symbol_bits(&[SPLIT[index], 0], usize::from(split));
+        }
+        if split || syntax.split_context.is_none() {
+            bits += fixed_symbol_bits(
+                &[RECT[syntax.rect_context], 0],
+                usize::from(preferred_vertical),
+            );
+        }
+        (bits, preferred_vertical)
+    }
+
     /// Write `node`'s symbols, returning the split direction used.
     fn write_node(
         &mut self,
@@ -578,42 +561,6 @@ pub fn read_8x8(
 #[cfg(test)]
 mod tests {
     use super::*;
-    const REFERENCE_INTER_TX_TRACE: (u64, usize) = (15_431_112_097_797_065_015, 2);
-    #[test]
-    fn original_avm_inter_transform_partition_trace() {
-        let mut hash = 14_695_981_039_346_656_037_u64;
-        for (symbol, cdf) in [(1_u64, &[375, 0][..]), (0, TX_TYPE)] {
-            for value in std::iter::once(symbol).chain(cdf.iter().map(|&v| u64::from(v))) {
-                hash = (hash ^ value).wrapping_mul(1_099_511_628_211);
-            }
-        }
-        assert_eq!((hash, 2), REFERENCE_INTER_TX_TRACE);
-        let mut writer = Writer::new();
-        write_inter_tx4_partition(&mut writer).unwrap();
-        let packet = writer.finish();
-        read_inter_tx4_partition(&mut Reader::new(&packet).unwrap()).unwrap();
-    }
-
-    const REFERENCE_TX_TRACE: (u64, usize) = (6_304_109_073_305_073_772, 2);
-
-    #[test]
-    fn original_avm_transform_partition_trace() {
-        let mut hash = 14_695_981_039_346_656_037_u64;
-        for (symbol, cdf) in [(1_u64, TX_SPLIT), (0, TX_TYPE)] {
-            for value in std::iter::once(symbol).chain(cdf.iter().map(|&v| u64::from(v))) {
-                hash = (hash ^ value).wrapping_mul(1_099_511_628_211);
-            }
-        }
-        assert_eq!((hash, 2), REFERENCE_TX_TRACE);
-        let mut writer = Writer::new();
-        write_dc_modes(&mut writer, false).unwrap();
-        write_tx4_partition(&mut writer).unwrap();
-        let packet = writer.finish();
-        let mut reader = Reader::new(&packet).unwrap();
-        read_dc_modes(&mut reader, false).unwrap();
-        read_tx4_partition(&mut reader).unwrap();
-    }
-
     const REFERENCE_TRACE: [(u64, usize); 6] = [
         (11_177_593_530_534_780_299, 1),
         (12_533_257_701_386_276_712, 4),

@@ -18,13 +18,17 @@ PIN = '966a7d7cd6fcf60360caf5dc413b2aeeb65e144d'
 
 def specs():
     tree = ast.parse((ROOT / 'crates/nc-av2/examples/gen_coeff_tables.py').read_text())
-    old = next(ast.literal_eval(n.value) for n in tree.body
-               if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'specs' for t in n.targets))
+
+    def assigned(name):
+        return next(ast.literal_eval(n.value) for n in tree.body
+                    if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets))
+    old = assigned('specs')
+    unquantized = assigned('UNQUANTIZED')
     result = []
     for name, dims, expr in old:
         if name == 'SIGN':
             result.append(('sign', [2, 3], 2, 'av2_default_dc_sign_cdfs[q][a][0][b]', True))
-        elif name == 'INTER_TX':
+        elif name in unquantized:
             result.append((name.lower(), dims[:-1], dims[-1], expr, False))
         else:
             # The first fixed-table axis is the quantizer category, selected
@@ -39,8 +43,6 @@ def specs():
         ('uv_mode', [2], 8, 'default_uv_mode_cdf[a]'),
         ('dpcm_y', [], 2, 'default_dpcm_cdf'),
         ('dpcm_uv', [], 2, 'default_dpcm_uv_cdf'),
-        ('tx_split', [2], 2, 'default_txfm_do_partition_cdf[0][a][1]'),
-        ('tx_partition', [2, 14], 7, 'default_txfm_4way_partition_type_reduced_cdf[0][a][b]'),
         ('lossless_size', [4, 2], 2, 'default_lossless_tx_size_cdf[a][b]'),
         ('lossless_inter_tx', [], 2, 'default_lossless_inter_tx_type_cdf'),
         ('block_skip', [3], 2, 'default_skip_txfm_cdfs[a]'),

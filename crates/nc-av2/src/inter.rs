@@ -8,7 +8,7 @@ use crate::{
     intra::{self, Tile},
     motion, mv_refs, partition,
     search::{Search, SearchParams},
-    transform,
+    transform, tx_partition,
 };
 use coeff::TxSize;
 use nc_common::decode::{DecodeError, Result};
@@ -16,6 +16,8 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 const IS_INTER: [u16; 2] = [31246, 0];
+/// Every block of this picture coder is 8×8.
+const BLOCK_LOG2: u32 = 3;
 const PERCENT_DENOMINATOR: f64 = 100.0;
 const SKIP: [[u16; 2]; 3] = [[6903, 0], [18452, 0], [28170, 0]];
 
@@ -346,10 +348,8 @@ fn write_block(
     if !prepared.skip {
         if qindex == 0 {
             writer.model(0, &[16384, 0], |m| &mut m.lossless_size[1][1])?;
-        } else if prepared.tx8 {
-            partition::write_tx8_partition(writer, true)?;
         } else {
-            partition::write_inter_tx4_partition(writer)?;
+            tx_partition::write(writer, BLOCK_LOG2, true, !prepared.tx8)?;
         }
     }
     if prepared.tx8 {
@@ -411,7 +411,7 @@ fn encode_tile_impl(
     let mut above = vec![false; width / 8];
     let mut left = vec![false; height / 8];
     partition::write_8x8(&mut writer, width, height, |writer, x, y| {
-        let candidates = references.candidates(x, y)?;
+        let candidates = references.candidates(x, y, 8)?;
         let skip_context = skip_context(&above, &left, x, y);
         let force_skip = qindex != 0 && params.is_some_and(|p| p.residual_skip_rd >= 0.5);
         let tx8 = qindex != 0 && params.is_some_and(|p| p.tx8 >= 0.5);
@@ -490,7 +490,7 @@ fn encode_tile_impl(
             skip_context,
         )?;
         best.store_pixels(&mut tile, x, y);
-        references.commit(x, y, best.vector, best.vector != (0, 0))?;
+        references.commit(x, y, 8, best.vector, best.vector != (0, 0))?;
         above[x / 8] = best.skip;
         left[y / 8] = best.skip;
         Ok(())
@@ -521,7 +521,7 @@ pub(crate) fn decode_tile_with_adaptation(
     let mut above = vec![false; width / 8];
     let mut left = vec![false; height / 8];
     partition::read_8x8(&mut reader, width, height, |reader, x, y| {
-        let candidates = references.candidates(x, y)?;
+        let candidates = references.candidates(x, y, 8)?;
         let skip_context = skip_context(&above, &left, x, y);
         if reader.model(&IS_INTER, |m| &mut m.is_inter[0])? != 1 {
             return Err(DecodeError::Unsupported(
@@ -549,7 +549,7 @@ pub(crate) fn decode_tile_with_adaptation(
                     ));
                 }
             } else {
-                tx8 = partition::read_tx_partition(reader, true)?;
+                tx8 = !tx_partition::read(reader, BLOCK_LOG2, true)?;
             }
         }
         if tx8 {
@@ -586,7 +586,7 @@ pub(crate) fn decode_tile_with_adaptation(
                 &coefficients,
             )?;
         }
-        references.commit(x, y, vector, is_new)?;
+        references.commit(x, y, 8, vector, is_new)?;
         above[x / 8] = skip;
         left[y / 8] = skip;
         Ok(())

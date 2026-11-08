@@ -58,7 +58,33 @@ avmdec, dav2d and our decoder.
   Callgrind: −9% instructions (crowd 360p, q180, 10 frames). `mode_bits`
   must price `intra_inter` and the DC modes: with intra priced at zero bits,
   47% of P blocks went intra and BD was +25..+99%.
-- **I1b:** 16×16 leaves, with:
+- **I1b+I2 (branch `av2-leaves`):** square leaves 8×8..64×64 on the engine path.
+  - `tx_partition.rs`: luma one transform per block (TX8..TX64) or the 4-way
+    split (AVM `read_tx_partition`, all `do_partition`/4-way groups; CDFs
+    extracted by `gen_coeff_tables.py`/`check_av2_cdf_models.py`); chroma one
+    transform at the chroma block size (≤ TX32); lossless TX4 everywhere.
+    `av2.tx_split` (0 never, 1 RD, 2 always; default 1: RD on D + λ·bits).
+  - `mv_refs.rs`: AVM `setup_ref_mv_list` scan for any size (left bottom/top,
+    above last/first column, bottom-left, top-right, top-left, non-adjacent
+    column with `is_valid_candidate`), mode context per `av2_find_mode_ctx`.
+  - intra at tx granularity; luma V/H only where the large-block derived-mode
+    list keeps them at index 5/6 (`intra_modes::DirectionalList`).
+  - `partition_bits` from the partition CDFs; `debug.random_decisions` also
+    randomises the transform split and skip.
+  - Deblocking (I3) records each block's real layout: luma tx per block
+    (half side after the split), chroma at the chroma block size, a skipped
+    inter block its largest transforms (4×4 when lossless). The TX16+ luma and
+    chroma TX8+ long filters match avmdec and dav2d (leaf 4 and 6, 640x360,
+    72x40, 128x136, q60..255, CBR, random seeds: 48/48 streams).
+  - `av2.max_leaf_log2` default 4 (16×16). Every size passes the three-decoder
+    gate (6 geometries × q0/1/60/120/200/255, CBR, 6 random seeds, all sizes
+    to 64×64). Quick CBR 300 kb/s, 90 f at 15 fps, PSNR-YUV vs 22e0315:
+    crowd_mot17_09_360p 27.19 → 27.94 (leaf 32/64: 27.67), pan_jaad_0117_360p
+    27.02 → 27.44 (leaf 64: 27.01). At q120 (crowd 360p, 30 f) leaves above
+    16×16 cost +20..45% bytes at equal PSNR: the engine's inter partition
+    planner over-picks large blocks on AV2's quantizer scale. Tune it (or map
+    `relative_quantizer`) before raising the default.
+- **I1b (superseded plan):** 16×16 leaves, with:
   - chroma TX8, through the general coefficient coder (branch `av2-coeff`, 3ce189b);
   - the inter transform partition at 16×16;
   - the general MV-reference scan (AVM `setup_ref_mv_list` positions for larger blocks);

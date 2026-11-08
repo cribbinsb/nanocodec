@@ -1,15 +1,42 @@
-//! Spatial motion references for the uniform 8×8, single-reference AV2 subset.
+//! Spatial motion references for single-reference AV2 blocks of any square
+//! size from 8×8 to 64×64.
 //!
-//! AVM v1.0.0 `setup_ref_mv_list`, `get_row_smvp_states`, `clamp_mv_ref`,
-//! and `av2_find_mode_ctx` define the candidate order and contexts. The basic
-//! sequence disables DRL reordering and temporal/ref-bank/derived references.
-//! Consequently only the first two distinct spatial MVs and identity-global
-//! fallback can affect the two selectable DRL entries. No generic stack search
-//! or weights are needed. See `THIRD_PARTY.md` for reference terms.
+//! AVM v1.0.0 `setup_ref_mv_list`, `get_row_smvp_states`, `has_top_right`,
+//! `has_bottom_left`, `is_valid_candidate`, `clamp_mv_ref` and
+//! `av2_find_mode_ctx` (`av2/common/mvref_common.c`) define the candidate
+//! order and contexts. Our sequence disables DRL reordering, temporal,
+//! reference-bank and warp candidates, and every block uses the same single
+//! reference, so derived candidates never appear: only the first two distinct
+//! spatial vectors and the identity-global fallback can reach the two
+//! selectable DRL entries, and weights never matter.
+//!
+//! Motion is stored per 8×8 cell. AVM reads 4×4 units, but every coded block
+//! here covers whole cells, and the superblock-boundary rule of
+//! `get_row_smvp_states` (8×8-aligned above positions) only moves a position
+//! within its cell, so the cell grid sees exactly AVM's candidates.
+//! `has_top_right` and `has_bottom_left` reduce to "already coded" for
+//! 64×64 superblocks, which the grid records directly. See `THIRD_PARTY.md`
+//! for reference terms.
 use crate::entropy::{Reader, Writer};
 use nc_common::decode::{DecodeError, Result};
 
 type Vector = (i32, i32);
+
+/// Motion grid granularity, in luma samples.
+const CELL: usize = 8;
+/// Largest block side the scan supports (64×64 superblocks).
+const MAX_BLOCK: usize = 64;
+/// Largest picture side of the subset.
+const MAX_DIMENSION: usize = 4096;
+/// Column of the non-adjacent left candidates, in luma samples left of the
+/// block (AVM `MVREF_COLS = 2`: column offset `-(2 << 1) + 1` 4×4 units).
+const NON_ADJACENT_COLUMN: i32 = 12;
+/// AVM `MV_BORDER` (16 samples in eighth-sample units) used by `clamp_mv_ref`.
+const MV_BORDER: i32 = 128;
+/// Eighth-sample units per luma sample.
+const EIGHTHS: i32 = 8;
+/// Largest stored vector component magnitude.
+const MAX_COMPONENT: i32 = 32766;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
@@ -17,13 +44,17 @@ struct Entry {
     is_new: bool,
 }
 
-/// Coding state of one 8×8 position. Intra blocks are coded but never match
+/// Coding state of one 8×8 cell. Intra blocks are coded but never match
 /// the single reference frame, so they add no candidates or context.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Cell {
     Uncoded,
-    Intra,
-    Inter(Entry),
+    /// A coded block, identified by its first column (AVM `mi_col_start`,
+    /// enough to tell blocks apart within one row), with its motion when inter.
+    Coded {
+        column: usize,
+        motion: Option<Entry>,
+    },
 }
 
 /// How an inter block's vector is signalled (AVM `inter_single_mode`).
@@ -63,105 +94,135 @@ pub struct Candidates {
 }
 
 /// Coding-order motion state for one independently decoded tile.
-/// Commit each block immediately after decoding it; availability of diagonal
-/// neighbors depends on actual partition traversal, not just pixel position.
+/// Commit each block immediately after coding it: the availability of
+/// diagonal neighbours depends on the actual partition traversal.
 #[derive(Debug)]
 pub struct ReferenceGrid {
     width: usize,
     height: usize,
-    entries: Vec<Cell>,
+    cells: Vec<Cell>,
 }
 
 impl ReferenceGrid {
-    /// Allocate one entry per 8×8 block in a positive multiple-of-eight picture.
+    /// Allocate one cell per 8×8 block in a positive multiple-of-eight picture.
     /// # Errors
     /// Rejects unsupported dimensions and excessive allocation.
     pub fn new(width: usize, height: usize) -> Result<Self> {
         if width == 0
             || height == 0
-            || !width.is_multiple_of(8)
-            || !height.is_multiple_of(8)
-            || width > 4096
-            || height > 4096
+            || !width.is_multiple_of(CELL)
+            || !height.is_multiple_of(CELL)
+            || width > MAX_DIMENSION
+            || height > MAX_DIMENSION
         {
             return Err(DecodeError::Unsupported("AV2 MV grid dimensions"));
         }
         Ok(Self {
             width,
             height,
-            entries: vec![Cell::Uncoded; width / 8 * (height / 8)],
+            cells: vec![Cell::Uncoded; width / CELL * (height / CELL)],
         })
     }
 
-    fn index(&self, x: usize, y: usize) -> Result<usize> {
-        if x >= self.width || y >= self.height || !x.is_multiple_of(8) || !y.is_multiple_of(8) {
+    /// Validate a square block of side `size` at `(x, y)`, inside the picture.
+    fn check_block(&self, x: usize, y: usize, size: usize) -> Result<()> {
+        if !size.is_power_of_two()
+            || !(CELL..=MAX_BLOCK).contains(&size)
+            || !x.is_multiple_of(size)
+            || !y.is_multiple_of(size)
+            || x + size > self.width
+            || y + size > self.height
+        {
             return Err(DecodeError::Malformed("AV2 MV grid block position"));
         }
-        Ok(y / 8 * (self.width / 8) + x / 8)
+        Ok(())
     }
 
     fn cell(&self, x: i32, y: i32) -> Cell {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return Cell::Uncoded;
         }
-        self.entries[y as usize / 8 * (self.width / 8) + x as usize / 8]
+        self.cells[y as usize / CELL * (self.width / CELL) + x as usize / CELL]
     }
 
     fn get(&self, x: i32, y: i32) -> Option<Entry> {
         match self.cell(x, y) {
-            Cell::Inter(entry) => Some(entry),
-            Cell::Uncoded | Cell::Intra => None,
+            Cell::Coded { motion, .. } => motion,
+            Cell::Uncoded => None,
         }
     }
 
-    /// Derive the two usable references before coding an 8×8 inter block.
-    /// Requires all previous blocks to be single-reference GLOBALMV or NEWMV.
+    /// The non-adjacent left candidate in `row`, if it belongs to a block
+    /// other than the left neighbour's (AVM `is_valid_candidate`).
+    fn non_adjacent(&self, x: i32, row: i32) -> Option<Entry> {
+        match (
+            self.cell(x - NON_ADJACENT_COLUMN, row),
+            self.cell(x - 1, row),
+        ) {
+            (Cell::Coded { column, motion }, Cell::Coded { column: inner, .. })
+                if column != inner =>
+            {
+                motion
+            }
+            _ => None,
+        }
+    }
+
+    /// Derive the two usable references before coding the inter block of side
+    /// `size` at `(x, y)`.
     /// # Errors
-    /// Rejects invalid coordinates or missing mandatory above/left neighbors.
-    pub fn candidates(&self, x: usize, y: usize) -> Result<Candidates> {
-        self.index(x, y)?;
-        let (px, py) = (x as i32, y as i32);
+    /// Rejects invalid geometry or missing mandatory above/left neighbours.
+    pub fn candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
+        self.check_block(x, y, size)?;
+        let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
         if x > 0 && self.cell(px - 1, py) == Cell::Uncoded
             || y > 0 && self.cell(px, py - 1) == Cell::Uncoded
         {
             return Err(DecodeError::Malformed("AV2 motion grid coding order"));
         }
-        let left = self.get(px - 1, py);
-        let above = self.get(px, py - 1);
-        let mode_context = u8::from(left.is_some())
-            + u8::from(above.is_some())
-            + 2 * u8::from(left.is_some_and(|e| e.is_new) || above.is_some_and(|e| e.is_new));
-        // Repeated 4x4 positions within an 8x8 neighbor only add weight.
-        // With reordering disabled they cannot change the first two entries.
-        let positions = [
+        let left = [self.get(px - 1, py + last), self.get(px - 1, py)];
+        let above = [self.get(px + last, py - 1), self.get(px, py - 1)];
+        let matched = |side: &[Option<Entry>; 2]| u8::from(side.iter().any(Option::is_some));
+        let new = left.iter().chain(&above).flatten().any(|e| e.is_new);
+        let mode_context = matched(&left) + matched(&above) + 2 * u8::from(new);
+        // Adjacent positions in AVM scan order (left at the bottom row, above
+        // at the last column, left, above, bottom-left, top-right, top-left),
+        // then the non-adjacent column at the bottom and top rows.
+        let adjacent = [
+            (px - 1, py + last),
+            (px + last, py - 1),
             (px - 1, py),
             (px, py - 1),
-            (px - 1, py + 8),
-            (px + 8, py - 1),
+            (px - 1, py + last + 1),
+            (px + last + 1, py - 1),
             (px - 1, py - 1),
-            (px - 9, py),
         ];
+        let scan = adjacent
+            .into_iter()
+            .map(|(nx, ny)| self.get(nx, ny))
+            .chain([py + last, py].map(|row| self.non_adjacent(px, row)));
         let mut vectors = [(0, 0); 2];
         let mut count = 0;
-        for (nx, ny) in positions {
-            if let Some(entry) = self.get(nx, ny)
-                && (count == 0 || vectors[0] != entry.vector)
-            {
+        for entry in scan.flatten() {
+            if count == 0 || vectors[0] != entry.vector {
                 vectors[count] = entry.vector;
                 count += 1;
-                if count == 2 {
+                if count == vectors.len() {
                     break;
                 }
             }
         }
         // AVM clamps after spatial duplicate removal, before inserting global.
+        let border = (size as i32) * EIGHTHS + MV_BORDER;
         for vector in &mut vectors[..count] {
-            vector.0 = vector
-                .0
-                .clamp(-py * 8 - 192, (self.height as i32 - py) * 8 + 128);
-            vector.1 = vector
-                .1
-                .clamp(-px * 8 - 192, (self.width as i32 - px) * 8 + 128);
+            vector.0 = vector.0.clamp(
+                -py * EIGHTHS - border,
+                (self.height as i32 - py) * EIGHTHS + MV_BORDER,
+            );
+            vector.1 = vector.1.clamp(
+                -px * EIGHTHS - border,
+                (self.width as i32 - px) * EIGHTHS + MV_BORDER,
+            );
         }
         if count == 0 || count == 1 && vectors[0] != (0, 0) {
             vectors[count] = (0, 0);
@@ -174,32 +235,49 @@ impl ReferenceGrid {
         })
     }
 
-    /// Store the final absolute vector after the block has been reconstructed.
-    /// `is_new`: coded as NEWMV (counted by later mode contexts).
+    /// Store the final absolute vector of the inter block of side `size` at
+    /// `(x, y)` after it has been coded. `is_new`: coded as NEWMV (counted by
+    /// later mode contexts).
     /// # Errors
-    /// Rejects repeated blocks, invalid coordinates, or non-quarter-pel vectors.
-    pub fn commit(&mut self, x: usize, y: usize, vector: Vector, is_new: bool) -> Result<()> {
-        let index = self.index(x, y)?;
-        if self.entries[index] != Cell::Uncoded
-            || [vector.0, vector.1]
-                .iter()
-                .any(|&v| !(-32766..=32766).contains(&v) || v & 1 != 0)
+    /// Rejects repeated blocks, invalid geometry, or non-quarter-pel vectors.
+    pub fn commit(
+        &mut self,
+        x: usize,
+        y: usize,
+        size: usize,
+        vector: Vector,
+        is_new: bool,
+    ) -> Result<()> {
+        if [vector.0, vector.1]
+            .iter()
+            .any(|&v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
         {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
-        self.entries[index] = Cell::Inter(Entry { vector, is_new });
-        Ok(())
+        self.fill(x, y, size, Some(Entry { vector, is_new }))
     }
 
     /// Record a coded intra block, which provides no motion candidates.
     /// # Errors
-    /// Rejects repeated blocks and invalid coordinates.
-    pub fn commit_intra(&mut self, x: usize, y: usize) -> Result<()> {
-        let index = self.index(x, y)?;
-        if self.entries[index] != Cell::Uncoded {
+    /// Rejects repeated blocks and invalid geometry.
+    pub fn commit_intra(&mut self, x: usize, y: usize, size: usize) -> Result<()> {
+        self.fill(x, y, size, None)
+    }
+
+    fn fill(&mut self, x: usize, y: usize, size: usize, motion: Option<Entry>) -> Result<()> {
+        self.check_block(x, y, size)?;
+        let stride = self.width / CELL;
+        let cells = (y / CELL..(y + size) / CELL)
+            .flat_map(|row| (x / CELL..(x + size) / CELL).map(move |col| row * stride + col));
+        if cells
+            .clone()
+            .any(|index| self.cells[index] != Cell::Uncoded)
+        {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
-        self.entries[index] = Cell::Intra;
+        for index in cells {
+            self.cells[index] = Cell::Coded { column: x, motion };
+        }
         Ok(())
     }
 }
@@ -352,7 +430,7 @@ mod tests {
                 let mut hash = 14_695_981_039_346_656_037_u64;
                 let mut step = 0_i32;
                 crate::partition::write_8x8(&mut Writer::new(), width, height, |_, x, y| {
-                    let c = grid.candidates(x, y)?;
+                    let c = grid.candidates(x, y, 8)?;
                     for value in [
                         i32::from(c.count),
                         c.vectors[0].0,
@@ -386,7 +464,7 @@ mod tests {
                         }
                         _ => {}
                     }
-                    grid.commit(x, y, (row, col), is_new)?;
+                    grid.commit(x, y, 8, (row, col), is_new)?;
                     step += 1;
                     Ok(())
                 })
@@ -432,9 +510,11 @@ mod tests {
             }
         }
         let mut grid = ReferenceGrid::new(16, 16).unwrap();
-        assert!(grid.candidates(8, 8).is_err());
-        assert!(grid.commit(0, 0, (1, 0), false).is_err());
-        grid.commit(0, 0, (0, 0), false).unwrap();
-        assert!(grid.commit(0, 0, (0, 0), false).is_err());
+        assert!(grid.candidates(8, 8, 8).is_err());
+        assert!(grid.candidates(0, 0, 32).is_err());
+        assert!(grid.commit(0, 0, 8, (1, 0), false).is_err());
+        grid.commit(0, 0, 8, (0, 0), false).unwrap();
+        assert!(grid.commit(0, 0, 8, (0, 0), false).is_err());
+        assert!(grid.commit(0, 0, 16, (0, 0), false).is_err());
     }
 }

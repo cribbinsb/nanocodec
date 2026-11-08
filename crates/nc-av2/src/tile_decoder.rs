@@ -1,22 +1,28 @@
 //! Decoder for the tile subset written by [`crate::block_coder`]: square
-//! leaves reached through binary partitions, intra blocks (DC/V/H/Paeth) in
-//! key and inter pictures, and inter blocks coded as NEARMV, GLOBALMV or
-//! NEWMV with optional residual. Mirrors the encoder's syntax order exactly.
-use crate::block_coder::{BLOCK, BLOCK_TX, IS_INTER, LOSSLESS_TX_SIZE, SKIP, block_edges, store};
+//! leaves from 8×8 to 64×64 reached through binary partitions, intra blocks
+//! (DC/V/H/Paeth) in key and inter pictures, and inter blocks coded as
+//! NEARMV, GLOBALMV or NEWMV with optional residual. Luma uses one transform
+//! per block or the 4-way split ([`crate::tx_partition`]). Mirrors the
+//! encoder's syntax order exactly.
+use crate::block_coder::{
+    IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, add_residual, block_edges,
+    copy_from_block, lossless_size_group, plane_origin, skipped_layout, store,
+};
 use crate::block_state::{BlockInfo, BlockState};
 use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
-use crate::intra_modes::{self, Mode};
+use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, InterMode};
 use crate::partition::{PartitionReader, SUPERBLOCK};
+use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
-use crate::{coeff, motion, partition, prediction, transform};
+use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
-const TX4: usize = 4;
-const TX8: usize = 8;
+/// Most samples of one plane block (64×64 luma).
+const MAX_PLANE_AREA: usize = 64 * 64;
 
 /// Frame-level parameters of one tile.
 #[derive(Debug, Clone, Copy)]
@@ -27,12 +33,28 @@ pub(crate) struct TileParams {
     pub deblock: DeblockParams,
 }
 
+/// Where a block's predictions come from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// Intra prediction of each transform from the reconstruction so far.
+    Intra { luma: Mode, chroma: Mode },
+    /// The block's inter prediction, per plane (raster at the plane side).
+    Inter,
+}
+
 struct TileDecoder<'r> {
     qindex: u8,
     reference: Option<&'r Picture>,
     state: BlockState,
     recon: Picture,
     dsp: Dsp,
+    /// Inter prediction of the current block, per plane.
+    prediction: [Vec<u8>; 3],
+    /// Scratch of one transform: levels, residual, prediction, reconstruction.
+    levels: Vec<i32>,
+    residual: Vec<i32>,
+    tx_prediction: Vec<u8>,
+    tx_reconstruction: Vec<u8>,
 }
 
 /// Decode one tile of a key (`reference` is `None`) or inter picture and
@@ -57,15 +79,22 @@ pub(crate) fn decode(
         recon: Picture::new(width, height, 0)
             .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
         dsp: Dsp::new(),
+        prediction: Default::default(),
+        levels: vec![0; TxSize::Tx64.coded_len()],
+        residual: vec![0; MAX_PLANE_AREA],
+        tx_prediction: vec![0; MAX_PLANE_AREA],
+        tx_reconstruction: vec![0; MAX_PLANE_AREA],
     };
     let mut partitions = PartitionReader::new(width, height)?;
     for y in (0..height).step_by(SUPERBLOCK) {
         for x in (0..width).step_by(SUPERBLOCK) {
             partitions.read_superblock(&mut reader, x, y, &mut |reader, x, y, size| {
-                if size != BLOCK {
-                    return Err(DecodeError::Unsupported("AV2 block size outside subset"));
+                if x + size > width || y + size > height {
+                    return Err(DecodeError::Unsupported(
+                        "AV2 block crossing the picture edge",
+                    ));
                 }
-                decoder.block(reader, x, y)
+                decoder.block(reader, (x, y), size)
             })?;
         }
     }
@@ -81,168 +110,205 @@ pub(crate) fn decode(
 }
 
 impl TileDecoder<'_> {
-    /// Dequantized inverse transform of `levels` (all-zero blocks skip the transform).
-    fn reconstruct<const N: usize>(&self, tx: TxSize, levels: &[i32; N]) -> Result<[i32; N]> {
-        let mut residual = [0; N];
-        if levels.iter().any(|&c| c != 0) {
-            transform::reconstruct(&self.dsp, tx, levels, self.qindex, &mut residual)?;
-        }
-        Ok(residual)
+    fn lossless(&self) -> bool {
+        self.qindex == 0
     }
 
-    fn block(&mut self, reader: &mut Reader<'_>, x: usize, y: usize) -> Result<()> {
+    fn block(
+        &mut self,
+        reader: &mut Reader<'_>,
+        (x, y): (usize, usize),
+        size: usize,
+    ) -> Result<()> {
         self.state.check_order(x, y)?;
         let is_inter = if self.reference.is_some() {
-            let context = self.state.intra_inter_context(x, y, BLOCK);
+            let context = self.state.intra_inter_context(x, y, size);
             reader.model(&IS_INTER[context], |m| &mut m.is_inter[context])? == 1
         } else {
             false
         };
         if is_inter {
-            self.inter_block(reader, x, y)
+            self.inter_block(reader, (x, y), size)
         } else {
-            self.intra_block(reader, x, y)
+            self.intra_block(reader, (x, y), size)
         }
     }
 
-    fn tx8(&self, reader: &mut Reader<'_>, is_inter: bool) -> Result<bool> {
-        if self.qindex == 0 {
-            return Ok(false);
-        }
-        partition::read_tx_partition(reader, is_inter)
-    }
-
-    fn intra_block(&mut self, reader: &mut Reader<'_>, x: usize, y: usize) -> Result<()> {
-        let (above, left) = self.state.mode_neighbours(x, y, BLOCK);
-        let (luma, chroma) = intra_modes::read(reader, self.qindex == 0, above, left)?;
-        let tx8 = self.tx8(reader, false)?;
-        let luma_tx = if tx8 { TxSize::Tx8 } else { TxSize::Tx4 };
-        if tx8 {
-            let prediction = intra_modes::predict8(self.recon.plane(PlaneIndex::Y), x, y, luma);
-            let context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
-            let mut coefficients = [0; 64];
-            coeff::read(reader, &mut coefficients, TxSize::Tx8, context, self.qindex)?;
-            let inverse = self.reconstruct::<64>(TxSize::Tx8, &coefficients)?;
-            store(
-                &mut self.recon,
-                PlaneIndex::Y,
-                (x, y),
-                TX8,
-                &sum(&prediction, &inverse),
-            );
-            self.state
-                .update_coeff_context(0, (x, y), TX8, &coefficients);
+    fn intra_block(
+        &mut self,
+        reader: &mut Reader<'_>,
+        (x, y): (usize, usize),
+        size: usize,
+    ) -> Result<()> {
+        let block_log2 = size.ilog2();
+        let (above, left) = self.state.mode_neighbours(x, y, size);
+        let (luma, chroma) = intra_modes::read_block(
+            reader,
+            self.lossless(),
+            ModeContext {
+                above,
+                left,
+                block_log2,
+            },
+        )?;
+        let layout = if self.lossless() {
+            Layout::lossless(block_log2)
         } else {
-            for (bx, by) in [(x, y), (x + TX4, y), (x, y + TX4), (x + TX4, y + TX4)] {
-                self.intra_tx4(reader, 0, (bx, by), luma, false)?;
-            }
-        }
-        let u_nonzero = self.intra_tx4(reader, 1, (x / 2, y / 2), chroma, false)?;
-        self.intra_tx4(reader, 2, (x / 2, y / 2), chroma, u_nonzero)?;
+            Layout::lossy(block_log2, tx_partition::read(reader, block_log2, false)?)
+        };
+        self.residual_planes(
+            reader,
+            layout,
+            (x, y),
+            Source::Intra { luma, chroma },
+            false,
+        )?;
         self.state
             .edges
-            .record(block_edges((x, y), self.qindex, luma_tx, false));
+            .record(block_edges((x, y), self.qindex, layout, false));
         self.state.record(
             x,
             y,
-            BLOCK,
+            size,
             BlockInfo {
                 is_inter: false,
                 skip: false,
                 luma_mode: luma,
             },
         );
-        self.state.motion.commit_intra(x, y)
+        self.state.motion.commit_intra(x, y, size)
     }
 
-    fn intra_tx4(
+    fn inter_block(
         &mut self,
         reader: &mut Reader<'_>,
-        plane: usize,
-        position: (usize, usize),
-        mode: Mode,
-        u_nonzero: bool,
-    ) -> Result<bool> {
-        let index = PlaneIndex::ALL[plane];
-        let prediction =
-            intra_modes::predict4(self.recon.plane(index), position.0, position.1, mode);
-        let block = if plane == 0 { BLOCK } else { BLOCK / 2 };
-        let context = self
-            .state
-            .coeff_context(plane, position, TX4, block, u_nonzero);
-        let mut coefficients = [0; 16];
-        coeff::read(reader, &mut coefficients, TxSize::Tx4, context, self.qindex)?;
-        let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
-        store(
-            &mut self.recon,
-            index,
-            position,
-            TX4,
-            &sum(&prediction, &inverse),
-        );
-        self.state
-            .update_coeff_context(plane, position, TX4, &coefficients);
-        Ok(coefficients.iter().any(|&c| c != 0))
-    }
-
-    fn inter_block(&mut self, reader: &mut Reader<'_>, x: usize, y: usize) -> Result<()> {
+        (x, y): (usize, usize),
+        size: usize,
+    ) -> Result<()> {
         let reference = self.reference.expect("inter blocks only in inter pictures");
-        let skip_context = self.state.skip_context(x, y, BLOCK);
+        let block_log2 = size.ilog2();
+        let skip_context = self.state.skip_context(x, y, size);
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
-        let (mode, mv) = self.read_vector(reader, x, y)?;
-        // A skipped block clears its luma contexts to zero whatever the
-        // transform layout, so it is decoded as one unsplit transform.
-        let tx8 = if skip {
-            self.qindex != 0
-        } else if self.qindex == 0 {
-            if reader.model(&LOSSLESS_TX_SIZE, |m| &mut m.lossless_size[1][1])? != 0 {
-                return Err(DecodeError::Unsupported(
-                    "AV2 large lossless inter transform",
-                ));
+        let (mode, mv) = self.read_vector(reader, (x, y), size)?;
+        self.predict(reference, (x, y), size, mv)?;
+        if skip {
+            for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+                let side = size >> usize::from(plane != 0);
+                store(
+                    &mut self.recon,
+                    index,
+                    plane_origin(plane, (x, y)),
+                    side,
+                    &self.prediction[plane],
+                );
             }
-            false
-        } else {
-            self.tx8(reader, true)?
-        };
-        let residual = (!skip).then_some(&mut *reader);
-        self.inter_luma(residual, reference, (x, y), mv, tx8)?;
-        let mut residual = (!skip).then_some(reader);
-        let mut u_nonzero = false;
-        for plane in 1..3 {
-            u_nonzero = self.inter_chroma(
-                residual.as_deref_mut(),
-                reference,
-                plane,
+            self.state.clear_coeff_contexts(x, y, size);
+            self.state.edges.record(block_edges(
                 (x, y),
-                mv,
-                u_nonzero,
-            )?;
+                self.qindex,
+                skipped_layout(block_log2, self.lossless()),
+                true,
+            ));
+        } else {
+            let layout = if self.lossless() {
+                let group = lossless_size_group(block_log2);
+                let symbol = reader.model(&LOSSLESS_TX_SIZE, |m| &mut m.lossless_size[group][1])?;
+                if symbol != LOSSLESS_TX4_SYMBOL {
+                    return Err(DecodeError::Unsupported(
+                        "AV2 large lossless inter transform",
+                    ));
+                }
+                Layout::lossless(block_log2)
+            } else {
+                Layout::lossy(block_log2, tx_partition::read(reader, block_log2, true)?)
+            };
+            self.residual_planes(reader, layout, (x, y), Source::Inter, true)?;
+            self.state
+                .edges
+                .record(block_edges((x, y), self.qindex, layout, false));
         }
-        let luma_tx = if skip || tx8 { BLOCK_TX } else { TxSize::Tx4 };
-        self.state
-            .edges
-            .record(block_edges((x, y), self.qindex, luma_tx, skip));
         self.state.record(
             x,
             y,
-            BLOCK,
+            size,
             BlockInfo {
                 is_inter: true,
                 skip,
                 luma_mode: Mode::Dc,
             },
         );
-        self.state.motion.commit(x, y, mv, mode == InterMode::New)
+        self.state
+            .motion
+            .commit(x, y, size, mv, mode == InterMode::New)
+    }
+
+    /// Read, reconstruct and store every transform of the block in coding
+    /// order, updating the entropy contexts.
+    fn residual_planes(
+        &mut self,
+        reader: &mut Reader<'_>,
+        layout: Layout,
+        (x, y): (usize, usize),
+        source: Source,
+        is_inter: bool,
+    ) -> Result<()> {
+        let mut u_coded = false;
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let tx = layout.tx(plane);
+            let side = 1 << layout.plane_log2(plane);
+            let origin = plane_origin(plane, (x, y));
+            let area = tx.width() * tx.width();
+            for position in layout.positions(plane, (x, y)) {
+                let predicted = &mut self.tx_prediction[..area];
+                match source {
+                    Source::Intra { luma, chroma } => {
+                        let mode = if plane == 0 { luma } else { chroma };
+                        intra_modes::predict(self.recon.plane(index), position, mode, predicted);
+                    }
+                    Source::Inter => copy_from_block(
+                        &self.prediction[plane],
+                        side,
+                        (position.0 - origin.0, position.1 - origin.1),
+                        tx.width(),
+                        predicted,
+                    ),
+                }
+                let levels = &mut self.levels[..tx.coded_len()];
+                let context = self.state.coeff_context(
+                    plane,
+                    position,
+                    tx,
+                    layout.plane_log2(plane),
+                    is_inter,
+                    u_coded,
+                )?;
+                coeff::read(reader, levels, tx, context, self.qindex)?;
+                let residual = &mut self.residual[..area];
+                if levels.iter().any(|&c| c != 0) {
+                    transform::reconstruct(&self.dsp, tx, levels, self.qindex, residual)?;
+                } else {
+                    residual.fill(0);
+                }
+                let reconstructed = &mut self.tx_reconstruction[..area];
+                add_residual(predicted, residual, reconstructed);
+                store(&mut self.recon, index, position, tx.width(), reconstructed);
+                self.state.update_coeff_context(plane, position, tx, levels);
+                if plane == 1 {
+                    u_coded = levels.iter().any(|&c| c != 0);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Read the inter mode, DRL index and vector difference.
     fn read_vector(
         &self,
         reader: &mut Reader<'_>,
-        x: usize,
-        y: usize,
+        (x, y): (usize, usize),
+        size: usize,
     ) -> Result<(InterMode, (i32, i32))> {
-        let candidates = self.state.motion.candidates(x, y)?;
+        let candidates = self.state.motion.candidates(x, y, size)?;
         let mode = mv_refs::read_inter_mode(reader, candidates.mode_context)?;
         let index = if mode.has_drl() {
             mv_refs::read_drl(reader, candidates)?
@@ -261,115 +327,30 @@ impl TileDecoder<'_> {
         Ok((mode, mv))
     }
 
-    /// Predict and reconstruct inter luma; `reader` is `None` for a skipped block.
-    fn inter_luma(
+    /// Bilinear prediction of every plane of the block into `self.prediction`.
+    fn predict(
         &mut self,
-        mut reader: Option<&mut Reader<'_>>,
         reference: &Picture,
         (x, y): (usize, usize),
+        size: usize,
         mv: (i32, i32),
-        tx8: bool,
     ) -> Result<()> {
-        let mut samples = [0; 64];
-        prediction::predict(
-            &self.dsp,
-            reference.plane(PlaneIndex::Y),
-            x,
-            y,
-            mv,
-            0,
-            &mut samples,
-        )?;
-        let luma = samples.map(i32::from);
-        if tx8 {
-            let mut coefficients = [0; 64];
-            let mut inverse = [0; 64];
-            if let Some(reader) = reader {
-                let mut context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
-                context.is_inter = true;
-                coeff::read(reader, &mut coefficients, TxSize::Tx8, context, self.qindex)?;
-                inverse = self.reconstruct::<64>(TxSize::Tx8, &coefficients)?;
-            }
-            store(
-                &mut self.recon,
-                PlaneIndex::Y,
-                (x, y),
-                TX8,
-                &sum(&luma, &inverse),
-            );
-            self.state
-                .update_coeff_context(0, (x, y), TX8, &coefficients);
-            return Ok(());
-        }
-        for (bx, by) in [(x, y), (x + TX4, y), (x, y + TX4), (x + TX4, y + TX4)] {
-            let (ox, oy) = (bx - x, by - y);
-            let predicted: [i32; 16] =
-                std::array::from_fn(|i| luma[(oy + i / TX4) * BLOCK + ox + i % TX4]);
-            let mut coefficients = [0; 16];
-            if let Some(reader) = reader.as_deref_mut() {
-                let mut context = self.state.coeff_context(0, (bx, by), TX4, BLOCK, false);
-                context.is_inter = true;
-                coeff::read(reader, &mut coefficients, TxSize::Tx4, context, self.qindex)?;
-            }
-            let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
-            store(
-                &mut self.recon,
-                PlaneIndex::Y,
-                (bx, by),
-                TX4,
-                &sum(&predicted, &inverse),
-            );
-            self.state
-                .update_coeff_context(0, (bx, by), TX4, &coefficients);
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let subsample = u8::from(plane != 0);
+            let side = size >> subsample;
+            let (px, py) = plane_origin(plane, (x, y));
+            let samples = &mut self.prediction[plane];
+            samples.resize(side * side, 0);
+            prediction::predict(
+                &self.dsp,
+                reference.plane(index),
+                px,
+                py,
+                mv,
+                subsample,
+                samples,
+            )?;
         }
         Ok(())
     }
-
-    /// Predict and reconstruct one inter chroma plane; returns whether it has
-    /// coefficients.
-    fn inter_chroma(
-        &mut self,
-        reader: Option<&mut Reader<'_>>,
-        reference: &Picture,
-        plane: usize,
-        (x, y): (usize, usize),
-        mv: (i32, i32),
-        u_nonzero: bool,
-    ) -> Result<bool> {
-        let index = PlaneIndex::ALL[plane];
-        let position = (x / 2, y / 2);
-        let mut predicted = [0; 16];
-        prediction::predict(
-            &self.dsp,
-            reference.plane(index),
-            position.0,
-            position.1,
-            mv,
-            1,
-            &mut predicted,
-        )?;
-        let mut coefficients = [0; 16];
-        if let Some(reader) = reader {
-            let mut context = self
-                .state
-                .coeff_context(plane, position, TX4, BLOCK / 2, u_nonzero);
-            context.is_inter = true;
-            coeff::read(reader, &mut coefficients, TxSize::Tx4, context, self.qindex)?;
-        }
-        let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
-        store(
-            &mut self.recon,
-            index,
-            position,
-            TX4,
-            &sum(&predicted.map(i32::from), &inverse),
-        );
-        self.state
-            .update_coeff_context(plane, position, TX4, &coefficients);
-        Ok(coefficients.iter().any(|&c| c != 0))
-    }
-}
-
-fn sum<const N: usize>(prediction: &[i32; N], residual: &[i32; N]) -> [i32; N] {
-    std::array::from_fn(|i| prediction[i] + residual[i])
 }

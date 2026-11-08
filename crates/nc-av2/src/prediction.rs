@@ -1,4 +1,5 @@
-//! AV2 fixed-bilinear single-reference prediction using the existing SIMD kernel.
+//! AV2 fixed-bilinear single-reference prediction of square blocks from 4×4
+//! to 64×64, using the existing SIMD kernel.
 //!
 //! Final AVM's Q7 bilinear taps are multiples of eight. At eight-bit depth the
 //! first convolution shift is three, losing no information; the second shift is
@@ -10,25 +11,34 @@ use nc_common::decode::{DecodeError, Result};
 use nc_common::{Plane, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter};
 
-/// Fill a raster 4×4 (`N=16`) or 8×8 (`N=64`) prediction without allocation.
+/// Largest prediction side: 64×64 luma blocks.
+const MAX_SIDE: usize = 64;
+/// Bilinear interpolation reads one sample beyond the block in each direction.
+const MAX_WINDOW: usize = MAX_SIDE + 1;
+/// Largest vector component magnitude, in eighth samples.
+const MAX_COMPONENT: i32 = 32766;
+/// Interpolation positions per sample of the shared kernel.
+const KERNEL_POSITIONS: i32 = 8;
+
+/// Fill a raster `side`×`side` prediction (`side` is the square root of
+/// `output.len()`: 4, 8, 16, 32 or 64) without allocation.
 /// `x,y` are plane coordinates; the motion vector is in luma eighth-pel units.
 /// `subsample` is zero for luma and one for 4:2:0 chroma. Reference edges extend
 /// their nearest visible sample, independently of any allocated border padding.
 /// # Errors
 /// Rejects unsupported block sizes, precision, coordinates or vector ranges.
-pub fn predict<const N: usize>(
+pub fn predict(
     dsp: &Dsp,
     reference: &Plane,
     x: usize,
     y: usize,
     motion: (i32, i32),
     subsample: u8,
-    output: &mut [u8; N],
+    output: &mut [u8],
 ) -> Result<()> {
-    let side = match N {
-        16 => 4,
-        64 => 8,
-        _ => return Err(DecodeError::Unsupported("AV2 prediction block size")),
+    let side = output.len().isqrt();
+    let Some(size) = BlockSize::new(side, side).filter(|_| side * side == output.len()) else {
+        return Err(DecodeError::Unsupported("AV2 prediction block size"));
     };
     if subsample > 1
         || x > reference.width().saturating_sub(side)
@@ -37,17 +47,16 @@ pub fn predict<const N: usize>(
         || reference.height() < side
         || [motion.0, motion.1]
             .iter()
-            .any(|&v| !(-32766..=32766).contains(&v) || v & 1 != 0)
+            .any(|&v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
     {
         return Err(DecodeError::Malformed("AV2 bilinear prediction parameters"));
     }
-    let denominator = 8 << subsample;
+    let denominator = KERNEL_POSITIONS << subsample;
     let source_x = x as i32 + motion.1.div_euclid(denominator);
     let source_y = y as i32 + motion.0.div_euclid(denominator);
-    let frac_x = (motion.1.rem_euclid(denominator) * 8 / denominator) as usize;
-    let frac_y = (motion.0.rem_euclid(denominator) * 8 / denominator) as usize;
-    let size = BlockSize::new(side, side).expect("supported AV2 block");
-    let mut destination = PlaneViewMut::new(output, side, side, side).expect("fixed output block");
+    let frac_x = (motion.1.rem_euclid(denominator) * KERNEL_POSITIONS / denominator) as usize;
+    let frac_y = (motion.0.rem_euclid(denominator) * KERNEL_POSITIONS / denominator) as usize;
+    let mut destination = PlaneViewMut::new(output, side, side, side).expect("square output block");
     let extra = usize::from(frac_x != 0 || frac_y != 0);
     if source_x >= 0
         && source_y >= 0
@@ -77,8 +86,8 @@ pub fn predict<const N: usize>(
         return Ok(());
     }
     // Only out-of-picture blocks need a copied window; interpolation itself
-    // still uses the shared dispatched kernel. Maximum stack scratch is 9×9.
-    let mut scratch = [0_u8; 81];
+    // still uses the shared dispatched kernel.
+    let mut scratch = [0_u8; MAX_WINDOW * MAX_WINDOW];
     let stride = side + 1;
     let source = reference.view();
     for row in 0..=side {
@@ -90,7 +99,8 @@ pub fn predict<const N: usize>(
             scratch[row * stride + col] = samples[source_col];
         }
     }
-    let window = PlaneView::new(&scratch, stride, stride, stride).expect("fixed reference window");
+    let window = PlaneView::new(&scratch[..stride * stride], stride, stride, stride)
+        .expect("reference window fits the scratch");
     dsp.predict(
         Filter::H264Chroma,
         size,
@@ -122,7 +132,7 @@ mod tests {
     ];
 
     fn phase_trace<const N: usize>(dsp: &Dsp, subsample: u8, pattern: usize) -> u64 {
-        let side = if N == 16 { 4 } else { 8 };
+        let side = N.isqrt();
         let mut reference = Plane::new(24, 24, 0).unwrap();
         let mut state = 17_u32;
         for y in 0..24 {

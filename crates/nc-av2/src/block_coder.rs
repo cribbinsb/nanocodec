@@ -1,69 +1,176 @@
 //! Block syntax and reconstruction of one AV2 tile on the shared engine path.
 //!
-//! The engine chooses partitions and each leaf's prediction (intra, or inter
-//! with a quarter-sample vector); this coder writes the AVM v1.0.0 syntax
-//! for that choice (`write_modes_b`, `write_inter_mode`, `pack_txb_tokens`
-//! counterparts), decides between coding and dropping the residual by rate
-//! and distortion, and writes the reconstruction into the engine's picture.
-//! [`crate::tile_decoder`] reads exactly this subset.
+//! The engine chooses partitions (square leaves from 8×8 to 64×64) and each
+//! leaf's prediction (intra, or inter with a quarter-sample vector); this
+//! coder writes the AVM v1.0.0 syntax for that choice (`write_modes_b`,
+//! `write_inter_mode`, `write_tx_partition`, `pack_txb_tokens`
+//! counterparts), picks the luma transform layout and decides between coding
+//! and dropping an inter residual by rate and distortion, and writes the
+//! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
+//! exactly this subset.
 use crate::block_state::{BlockInfo, BlockState};
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
-use crate::intra_modes::{self, Mode};
+use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
+use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
-use crate::{coeff, motion, partition, prediction, transform};
+use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
+use nc_encoder::DebugRng;
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
 /// `skip_txfm` CDFs by context (AVM `default_skip_txfm_cdfs`).
 pub(crate) const SKIP: [[u16; 2]; 3] = [[6903, 0], [18452, 0], [28170, 0]];
-/// Lossless inter blocks code one `lossless_tx_size` symbol (always 4×4).
+/// Lossless inter blocks code one `lossless_tx_size` symbol (always 4×4);
+/// AVM's defaults are one half for every size group.
 pub(crate) const LOSSLESS_TX_SIZE: [u16; 2] = [16384, 0];
-/// The only coding-block size of this increment.
-pub(crate) const BLOCK: usize = 8;
-/// The block's largest transform: a skipped block's single (implied) one.
-pub(crate) const BLOCK_TX: TxSize = TxSize::Tx8;
-/// The 4:2:0 chroma transform of an 8×8 block (AVM `av2_get_max_uv_txsize`).
-const CHROMA_TX: TxSize = TxSize::Tx4;
-const TX4: usize = 4;
-const TX8: usize = 8;
+/// The `lossless_tx_size` symbol selecting 4×4 transforms.
+pub(crate) const LOSSLESS_TX4_SYMBOL: usize = 0;
+/// Largest `size_group_lookup` value (AVM: `min(3, log2(side / 4))`).
+const MAX_SIZE_GROUP: u32 = 3;
+/// Side (log2) of one 4×4 mode-info unit.
+const MI_LOG2: u32 = 2;
+/// Most samples of one plane block (64×64 luma).
+const MAX_PLANE_AREA: usize = 64 * 64;
+/// Chance (of 256) that a random-decision block drops its residual.
+const RANDOM_SKIP_CHANCE: u64 = 64;
+/// Chance (of 256) that a random-decision block splits its luma transform.
+const RANDOM_SPLIT_CHANCE: u64 = 128;
+
+/// `lossless_tx_size` model group of a block (AVM `size_group_lookup`).
+pub(crate) fn lossless_size_group(block_log2: u32) -> usize {
+    (block_log2 - MI_LOG2).min(MAX_SIZE_GROUP) as usize
+}
+
+/// How the luma transform layout of a lossy block is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitPolicy {
+    /// One transform of the block size.
+    Never,
+    /// The cheaper of one transform and the 4-way split, by rate and distortion.
+    RateDistortion,
+    /// Always the 4-way split.
+    Always,
+}
+
+impl SplitPolicy {
+    /// The luma splits to try for a lossy block.
+    fn splits(self) -> [Option<bool>; 2] {
+        match self {
+            Self::Never => [Some(false), None],
+            Self::RateDistortion => [Some(false), Some(true)],
+            Self::Always => [Some(true), None],
+        }
+    }
+}
 
 /// Frame-level choices of the block coder.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoderOptions {
     /// Update CDFs within the tile.
     pub adaptive_cdf: bool,
-    /// Code lossy luma as one 8×8 transform instead of four 4×4.
-    pub tx8: bool,
+    /// Luma transform layout choice.
+    pub split: SplitPolicy,
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
 }
 
-/// One block's luma plus chroma samples and quantized coefficients.
-#[derive(Debug, Clone)]
-struct Residual {
-    /// Luma coefficients: one 8×8 or four raster 4×4 transforms.
-    luma: Vec<[i32; 16]>,
-    luma8: [i32; 64],
-    chroma: [[i32; 16]; 2],
-    /// Reconstructed samples: 8×8 luma, then 4×4 U and V.
-    pixels: ([u8; 64], [[u8; 16]; 2]),
+/// One coding of a block: per plane, the levels of each transform
+/// (concatenated in coding order, [`TxSize::coded_len`] each) and the
+/// reconstructed samples (raster at the plane block side).
+#[derive(Debug, Default)]
+struct Coded {
+    levels: [Vec<i32>; 3],
+    pixels: [Vec<u8>; 3],
     distortion: u64,
 }
 
-impl Residual {
-    fn is_zero(&self, tx8: bool) -> bool {
-        let luma_zero = if tx8 {
-            self.luma8.iter().all(|&c| c == 0)
+impl Coded {
+    /// Size the buffers for `layout`, zeroed.
+    fn reset(&mut self, layout: Layout) {
+        for plane in 0..3 {
+            let tx = layout.tx(plane);
+            let count = 1 << (2 * (layout.plane_log2(plane) - tx.log2()));
+            self.levels[plane].clear();
+            self.levels[plane].resize(count * tx.coded_len(), 0);
+            self.pixels[plane].clear();
+            self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
+        }
+        self.distortion = 0;
+    }
+
+    fn is_zero(&self) -> bool {
+        self.levels.iter().flatten().all(|&c| c == 0)
+    }
+
+    fn tx_levels(&self, layout: Layout, plane: usize, index: usize) -> &[i32] {
+        let len = layout.tx(plane).coded_len();
+        &self.levels[plane][index * len..(index + 1) * len]
+    }
+}
+
+/// Forward and inverse transform of one transform block, with its scratch.
+#[derive(Debug)]
+struct Quantizer {
+    dsp: Dsp,
+    qindex: u8,
+    residual: Vec<i32>,
+    inverse: Vec<i32>,
+}
+
+impl Quantizer {
+    fn new(qindex: u8) -> Self {
+        Self {
+            dsp: Dsp::new(),
+            qindex,
+            residual: vec![0; MAX_PLANE_AREA],
+            inverse: vec![0; MAX_PLANE_AREA],
+        }
+    }
+
+    /// Quantize the difference between `source` (`plane` at `position`) and
+    /// `predicted` for one transform into `levels`, and reconstruct it into
+    /// `reconstructed`.
+    fn code(
+        &mut self,
+        source: (&Picture, PlaneIndex, (usize, usize)),
+        tx: TxSize,
+        predicted: &[u8],
+        levels: &mut [i32],
+        reconstructed: &mut [u8],
+    ) -> Result<()> {
+        let (picture, plane, (x, y)) = source;
+        let side = tx.width();
+        let area = side * side;
+        let view = picture.plane(plane).view();
+        let residual = &mut self.residual[..area];
+        for (row, (difference, prediction)) in residual
+            .chunks_exact_mut(side)
+            .zip(predicted.chunks_exact(side))
+            .enumerate()
+        {
+            for ((d, &s), &p) in difference
+                .iter_mut()
+                .zip(&view.row(y + row)[x..x + side])
+                .zip(prediction)
+            {
+                *d = i32::from(s) - i32::from(p);
+            }
+        }
+        transform::quantize_residual(&self.dsp, tx, residual, self.qindex, levels)?;
+        let inverse = &mut self.inverse[..area];
+        if levels.iter().any(|&c| c != 0) {
+            transform::reconstruct(&self.dsp, tx, levels, self.qindex, inverse)?;
         } else {
-            self.luma.iter().flatten().all(|&c| c == 0)
-        };
-        luma_zero && self.chroma.iter().flatten().all(|&c| c == 0)
+            inverse.fill(0);
+        }
+        add_residual(predicted, inverse, reconstructed);
+        Ok(())
     }
 }
 
@@ -76,7 +183,16 @@ pub(crate) struct BlockCoder {
     writer: Writer,
     partitions: PartitionWriter,
     state: BlockState,
-    dsp: Dsp,
+    quantizer: Quantizer,
+    /// Inter prediction of the current block, per plane.
+    prediction: [Vec<u8>; 3],
+    /// Prediction and reconstruction of the current transform.
+    tx_prediction: Vec<u8>,
+    tx_reconstruction: Vec<u8>,
+    /// Reusable codings, so trials do not allocate.
+    pool: Vec<Coded>,
+    /// Test-only random syntax choices (`debug.random_decisions`).
+    random: Option<DebugRng>,
 }
 
 impl BlockCoder {
@@ -89,6 +205,7 @@ impl BlockCoder {
         qindex: u8,
         key: bool,
         options: CoderOptions,
+        random: Option<DebugRng>,
     ) -> Result<Self> {
         let mut writer = Writer::new();
         if options.adaptive_cdf {
@@ -97,32 +214,39 @@ impl BlockCoder {
         Ok(Self {
             qindex,
             key,
-            options: CoderOptions {
-                tx8: options.tx8 && qindex != 0,
-                ..options
-            },
+            options,
             writer,
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
-            dsp: Dsp::new(),
+            quantizer: Quantizer::new(qindex),
+            prediction: Default::default(),
+            tx_prediction: vec![0; MAX_PLANE_AREA],
+            tx_reconstruction: vec![0; MAX_PLANE_AREA],
+            pool: Vec::new(),
+            random,
         })
     }
 
-    /// The motion state, for candidate vectors before a block is coded.
-    pub fn candidates(&self, x: usize, y: usize) -> Result<Candidates> {
-        self.state.motion.candidates(x, y)
+    /// The motion candidates of the block of side `size` at `(x, y)`.
+    pub fn candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
+        self.state.motion.candidates(x, y, size)
     }
 
-    /// Approximate bits of the prediction-type syntax of a block at `(x, y)`:
+    /// Approximate bits of the prediction-type syntax of a block:
     /// `intra_inter`, plus DC modes for an intra block.
-    pub fn prediction_type_bits(&self, x: usize, y: usize, is_inter: bool) -> f32 {
-        let context = self.state.intra_inter_context(x, y, BLOCK);
+    pub fn prediction_type_bits(&self, x: usize, y: usize, size: usize, is_inter: bool) -> f32 {
+        let context = self.state.intra_inter_context(x, y, size);
         let mut bits = mv_refs::fixed_symbol_bits(&IS_INTER[context], usize::from(is_inter));
         if !is_inter {
-            let (above, left) = self.state.mode_neighbours(x, y, BLOCK);
+            let (above, left) = self.state.mode_neighbours(x, y, size);
             bits += intra_modes::dc_bits(above, left);
         }
         bits
+    }
+
+    /// Approximate bits of the partition decision for a square node.
+    pub fn partition_bits(&self, x: usize, y: usize, size: usize, split: bool) -> f32 {
+        self.partitions.bits(x, y, size, split)
     }
 
     /// Start the superblock at column `x`.
@@ -143,215 +267,387 @@ impl BlockCoder {
         self.options.lambda_per_step_squared * step * step
     }
 
-    /// Code an intra block (DC/V/H/Paeth chosen here) into `recon`.
+    fn lossless(&self) -> bool {
+        self.qindex == 0
+    }
+
+    /// The transform layouts to try for a block of side `1 << block_log2`.
+    fn layouts(&mut self, block_log2: u32) -> [Option<Layout>; 2] {
+        if self.lossless() {
+            return [Some(Layout::lossless(block_log2)), None];
+        }
+        let splits = match self.random.as_mut() {
+            Some(random) => [Some(random.chance(RANDOM_SPLIT_CHANCE)), None],
+            None => self.options.split.splits(),
+        };
+        splits.map(|split| split.map(|split| Layout::lossy(block_log2, split)))
+    }
+
+    fn take_coded(&mut self, layout: Layout) -> Coded {
+        let mut coded = self.pool.pop().unwrap_or_default();
+        coded.reset(layout);
+        coded
+    }
+
+    fn recycle(&mut self, coded: Coded) {
+        self.pool.push(coded);
+    }
+
+    /// Code an intra block of side `size` (DC/V/H/Paeth chosen here) into `recon`.
     /// # Errors
     /// Propagates syntax errors.
     pub fn encode_intra(
         &mut self,
-        x: usize,
-        y: usize,
+        (x, y): (usize, usize),
+        size: usize,
         source: &Picture,
         recon: &mut Picture,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
-        let luma = crate::intra::choose_mode(source, recon, x, y, false);
-        let chroma = crate::intra::choose_mode(source, recon, x / 2, y / 2, true);
-        if !self.key {
-            let context = self.state.intra_inter_context(x, y, BLOCK);
-            self.writer
-                .model(0, &IS_INTER[context], |m| &mut m.is_inter[context])?;
-        }
-        let (above, left) = self.state.mode_neighbours(x, y, BLOCK);
-        let lossless = self.qindex == 0;
-        intra_modes::write(&mut self.writer, lossless, above, left, luma, chroma)?;
-        if !lossless {
-            if self.options.tx8 {
-                partition::write_tx8_partition(&mut self.writer, false)?;
-            } else {
-                partition::write_tx4_partition(&mut self.writer)?;
+        let block_log2 = size.ilog2();
+        let (above, left) = self.state.mode_neighbours(x, y, size);
+        let modes = ModeContext {
+            above,
+            left,
+            block_log2,
+        };
+        let luma = choose_intra_mode(source, recon, &[PlaneIndex::Y], (x, y), size, |mode| {
+            intra_modes::luma_allowed(mode, above, left, block_log2)
+        });
+        let chroma = choose_intra_mode(
+            source,
+            recon,
+            &[PlaneIndex::U, PlaneIndex::V],
+            (x / 2, y / 2),
+            size / 2,
+            |_| true,
+        );
+        let mut best: Option<(f64, Coded, Layout)> = None;
+        for layout in self.layouts(block_log2).into_iter().flatten() {
+            let mut coded = self.take_coded(layout);
+            self.code_intra(&mut coded, layout, (x, y), (luma, chroma), source, recon)?;
+            let cost = self.trial_bits(x, y, size, |coder| {
+                coder.write_intra(&coded, layout, (x, y), modes, (luma, chroma))
+            })? * self.lambda()
+                + coded.distortion as f64;
+            match &best {
+                Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
+                _ => {
+                    if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
+                        self.recycle(previous);
+                    }
+                }
             }
         }
-        if self.options.tx8 {
-            let prediction = intra_modes::predict8(recon.plane(PlaneIndex::Y), x, y, luma);
-            let residual = difference8(source, (x, y), &prediction);
-            let coefficients = self.quantize::<64>(TxSize::Tx8, &residual)?;
-            let context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
-            coeff::write(
-                &mut self.writer,
-                &coefficients,
-                TxSize::Tx8,
-                context,
-                self.qindex,
-            )?;
-            let inverse = self.reconstruct::<64>(TxSize::Tx8, &coefficients)?;
-            store(
-                recon,
-                PlaneIndex::Y,
-                (x, y),
-                TX8,
-                &add(&prediction, &inverse),
-            );
-            self.state
-                .update_coeff_context(0, (x, y), TX8, &coefficients);
-        } else {
-            for (bx, by) in quadrants(x, y) {
-                self.intra_tx4(0, (bx, by), luma, false, source, recon)?;
-            }
-        }
-        let u_nonzero = self.intra_tx4(1, (x / 2, y / 2), chroma, false, source, recon)?;
-        self.intra_tx4(2, (x / 2, y / 2), chroma, u_nonzero, source, recon)?;
+        let (_, coded, layout) = best.expect("at least one layout");
+        self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
+        store_block(recon, (x, y), size, &coded);
+        self.recycle(coded);
         self.state
             .edges
-            .record(block_edges((x, y), self.qindex, self.luma_tx(), false));
+            .record(block_edges((x, y), self.qindex, layout, false));
         self.state.record(
             x,
             y,
-            BLOCK,
+            size,
             BlockInfo {
                 is_inter: false,
                 skip: false,
                 luma_mode: luma,
             },
         );
-        self.state.motion.commit_intra(x, y)
+        self.state.motion.commit_intra(x, y, size)
     }
 
-    /// One intra 4×4 transform; returns whether it has coefficients.
-    fn intra_tx4(
+    /// Predict, quantize and reconstruct every transform of an intra block in
+    /// coding order, writing each into `recon` before the next is predicted.
+    fn code_intra(
         &mut self,
-        plane: usize,
-        position: (usize, usize),
-        mode: Mode,
-        u_nonzero: bool,
+        coded: &mut Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        (luma, chroma): (Mode, Mode),
         source: &Picture,
         recon: &mut Picture,
-    ) -> Result<bool> {
-        let index = PlaneIndex::ALL[plane];
-        let prediction = intra_modes::predict4(recon.plane(index), position.0, position.1, mode);
-        let residual = difference4(source, index, position, &prediction);
-        let coefficients = self.quantize::<16>(TxSize::Tx4, &residual)?;
-        let block = if plane == 0 { BLOCK } else { BLOCK / 2 };
-        let context = self
-            .state
-            .coeff_context(plane, position, TX4, block, u_nonzero);
-        coeff::write(
-            &mut self.writer,
-            &coefficients,
-            TxSize::Tx4,
-            context,
-            self.qindex,
-        )?;
-        let inverse = self.reconstruct::<16>(TxSize::Tx4, &coefficients)?;
-        store(recon, index, position, TX4, &add(&prediction, &inverse));
-        self.state
-            .update_coeff_context(plane, position, TX4, &coefficients);
-        Ok(coefficients.iter().any(|&c| c != 0))
+    ) -> Result<()> {
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let mode = if plane == 0 { luma } else { chroma };
+            let tx = layout.tx(plane);
+            let side = 1 << layout.plane_log2(plane);
+            let origin = plane_origin(plane, (x, y));
+            let len = tx.coded_len();
+            let area = tx.width() * tx.width();
+            for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+                let predicted = &mut self.tx_prediction[..area];
+                intra_modes::predict(recon.plane(index), position, mode, predicted);
+                let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
+                let reconstructed = &mut self.tx_reconstruction[..area];
+                self.quantizer.code(
+                    (source, index, position),
+                    tx,
+                    predicted,
+                    levels,
+                    reconstructed,
+                )?;
+                store(recon, index, position, tx.width(), reconstructed);
+                copy_into_block(
+                    &mut coded.pixels[plane],
+                    side,
+                    (position.0 - origin.0, position.1 - origin.1),
+                    tx.width(),
+                    reconstructed,
+                );
+            }
+        }
+        coded.distortion = block_distortion(source, (x, y), layout, &coded.pixels);
+        Ok(())
     }
 
-    /// Code an inter block predicted with `mv` (row, column; eighth-pel luma)
-    /// into `recon`, dropping the residual when that is cheaper.
+    /// Write an intra block's syntax and coefficients and update the contexts.
+    fn write_intra(
+        &mut self,
+        coded: &Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        modes: ModeContext,
+        (luma, chroma): (Mode, Mode),
+    ) -> Result<()> {
+        let size = 1 << layout.block_log2;
+        if !self.key {
+            let context = self.state.intra_inter_context(x, y, size);
+            self.writer
+                .model(0, &IS_INTER[context], |m| &mut m.is_inter[context])?;
+        }
+        let lossless = self.lossless();
+        intra_modes::write_block(&mut self.writer, lossless, modes, luma, chroma)?;
+        if !lossless {
+            tx_partition::write(&mut self.writer, layout.block_log2, false, layout.split())?;
+        }
+        self.write_coefficients(coded, layout, (x, y), false)
+    }
+
+    /// Code every transform's coefficients in coding order and update the
+    /// entropy contexts.
+    fn write_coefficients(
+        &mut self,
+        coded: &Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        is_inter: bool,
+    ) -> Result<()> {
+        let mut u_coded = false;
+        for plane in 0..3 {
+            let tx = layout.tx(plane);
+            for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+                let levels = coded.tx_levels(layout, plane, i);
+                let context = self.state.coeff_context(
+                    plane,
+                    position,
+                    tx,
+                    layout.plane_log2(plane),
+                    is_inter,
+                    u_coded,
+                )?;
+                coeff::write(&mut self.writer, levels, tx, context, self.qindex)?;
+                self.state.update_coeff_context(plane, position, tx, levels);
+                if plane == 1 {
+                    u_coded = levels.iter().any(|&c| c != 0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Code an inter block of side `size` predicted with `mv` (row, column;
+    /// eighth-pel luma) into `recon`, choosing the transform layout and
+    /// dropping the residual when that is cheaper.
     /// # Errors
     /// Propagates prediction and syntax errors.
     pub fn encode_inter(
         &mut self,
-        x: usize,
-        y: usize,
+        (x, y): (usize, usize),
+        size: usize,
         mv: (i32, i32),
         source: &Picture,
         reference: &Picture,
         recon: &mut Picture,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
-        let candidates = self.state.motion.candidates(x, y)?;
+        let candidates = self.state.motion.candidates(x, y, size)?;
         let (mode, index) = choose_signalling(candidates, mv);
-        let prediction = self.predict(reference, (x, y), mv)?;
-        let coded = self.residual(source, (x, y), &prediction)?;
-        let skipped = prediction_only(source, (x, y), &prediction);
-        let skip = if coded.is_zero(self.options.tx8) {
-            true
-        } else if self.qindex == 0 {
-            false
-        } else {
-            let block = InterBlock {
-                x,
-                y,
-                mv,
-                mode,
-                index,
-                candidates,
-            };
-            let coded_cost = self.trial_cost(&block, Some(&coded))?;
-            let skip_cost = self.trial_cost(&block, None)? + skipped.distortion as f64;
-            skip_cost < coded_cost + coded.distortion as f64
-        };
         let block = InterBlock {
             x,
             y,
+            size,
             mv,
             mode,
             index,
             candidates,
         };
-        let chosen = if skip { &skipped } else { &coded };
-        self.write_inter(&block, (!skip).then_some(chosen))?;
-        store(
-            recon,
-            PlaneIndex::Y,
-            (x, y),
-            BLOCK,
-            &chosen.pixels.0.map(i32::from),
-        );
-        for (plane, pixels) in chosen.pixels.1.iter().enumerate() {
-            store(
-                recon,
-                PlaneIndex::ALL[plane + 1],
-                (x / 2, y / 2),
-                TX4,
-                &pixels.map(i32::from),
-            );
+        self.predict(reference, (x, y), size, mv)?;
+        let block_log2 = size.ilog2();
+        let skipped = prediction_distortion(source, (x, y), size, &self.prediction);
+        let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
+        let mut best: Option<(f64, Coded, Layout)> = None;
+        let skip_cost = if self.lossless() || random_skip == Some(false) {
+            f64::INFINITY
+        } else {
+            self.trial_bits(x, y, size, |coder| coder.write_inter(&block, None))? * self.lambda()
+                + skipped as f64
+        };
+        if random_skip != Some(true) {
+            for layout in self.layouts(block_log2).into_iter().flatten() {
+                let mut coded = self.take_coded(layout);
+                self.code_inter(&mut coded, layout, (x, y), source)?;
+                // An all-zero residual reconstructs as the skipped block, more cheaply.
+                if coded.is_zero() && random_skip.is_none() {
+                    self.recycle(coded);
+                    continue;
+                }
+                let cost = self.trial_bits(x, y, size, |coder| {
+                    coder.write_inter(&block, Some((&coded, layout)))
+                })? * self.lambda()
+                    + coded.distortion as f64;
+                match &best {
+                    Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
+                    _ => {
+                        if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
+                            self.recycle(previous);
+                        }
+                    }
+                }
+            }
         }
-        let luma_tx = if skip { BLOCK_TX } else { self.luma_tx() };
+        let chosen = match best {
+            Some((cost, coded, layout)) if cost <= skip_cost => Some((coded, layout)),
+            Some((_, coded, _)) => {
+                self.recycle(coded);
+                None
+            }
+            None => None,
+        };
+        self.write_inter(
+            &block,
+            chosen.as_ref().map(|(coded, layout)| (coded, *layout)),
+        )?;
+        let skip = chosen.is_none();
+        let layout = chosen.as_ref().map_or_else(
+            || skipped_layout(block_log2, self.lossless()),
+            |&(_, layout)| layout,
+        );
         self.state
             .edges
-            .record(block_edges((x, y), self.qindex, luma_tx, skip));
+            .record(block_edges((x, y), self.qindex, layout, skip));
         self.state.record(
             x,
             y,
-            BLOCK,
+            size,
             BlockInfo {
                 is_inter: true,
                 skip,
                 luma_mode: Mode::Dc,
             },
         );
-        self.state.motion.commit(x, y, mv, mode == InterMode::New)
+        match chosen {
+            Some((coded, _)) => {
+                store_block(recon, (x, y), size, &coded);
+                self.recycle(coded);
+            }
+            None => {
+                for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+                    let side = size >> usize::from(plane != 0);
+                    store(
+                        recon,
+                        index,
+                        plane_origin(plane, (x, y)),
+                        side,
+                        &self.prediction[plane],
+                    );
+                }
+            }
+        }
+        self.state
+            .motion
+            .commit(x, y, size, mv, mode == InterMode::New)
     }
 
-    /// Bits of writing `block` (with `residual`, or skipped) from the current state.
-    fn trial_cost(&mut self, block: &InterBlock, residual: Option<&Residual>) -> Result<f64> {
+    /// Quantize and reconstruct the residual of the current inter prediction.
+    fn code_inter(
+        &mut self,
+        coded: &mut Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        source: &Picture,
+    ) -> Result<()> {
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let tx = layout.tx(plane);
+            let side = 1 << layout.plane_log2(plane);
+            let origin = plane_origin(plane, (x, y));
+            let len = tx.coded_len();
+            let area = tx.width() * tx.width();
+            for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+                let offset = (position.0 - origin.0, position.1 - origin.1);
+                let predicted = &mut self.tx_prediction[..area];
+                copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
+                let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
+                let reconstructed = &mut self.tx_reconstruction[..area];
+                self.quantizer.code(
+                    (source, index, position),
+                    tx,
+                    predicted,
+                    levels,
+                    reconstructed,
+                )?;
+                copy_into_block(
+                    &mut coded.pixels[plane],
+                    side,
+                    offset,
+                    tx.width(),
+                    reconstructed,
+                );
+            }
+        }
+        coded.distortion = block_distortion(source, (x, y), layout, &coded.pixels);
+        Ok(())
+    }
+
+    /// Bits `write` adds from the current state, which is then restored.
+    fn trial_bits(
+        &mut self,
+        x: usize,
+        y: usize,
+        size: usize,
+        write: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<f64> {
         let checkpoint = self.writer.checkpoint();
-        let saved = self.state.save_coeff_contexts(block.x, block.y, BLOCK);
+        let saved = self.state.save_coeff_contexts(x, y, size);
         let before = self.writer.bits();
-        self.write_inter(block, residual)?;
+        write(self)?;
         let bits = self.writer.bits() - before;
         self.writer.restore(&checkpoint);
         self.state.restore_coeff_contexts(&saved);
-        Ok(bits * self.lambda())
+        Ok(bits)
     }
 
-    fn write_inter(&mut self, block: &InterBlock, residual: Option<&Residual>) -> Result<()> {
+    /// Write an inter block's syntax, with its residual or skipped.
+    fn write_inter(
+        &mut self,
+        block: &InterBlock,
+        residual: Option<(&Coded, Layout)>,
+    ) -> Result<()> {
         let InterBlock {
             x,
             y,
+            size,
             mv,
             mode,
             index,
             candidates,
         } = *block;
-        let context = self.state.intra_inter_context(x, y, BLOCK);
+        let context = self.state.intra_inter_context(x, y, size);
         self.writer
             .model(1, &IS_INTER[context], |m| &mut m.is_inter[context])?;
-        let skip_context = self.state.skip_context(x, y, BLOCK);
+        let skip_context = self.state.skip_context(x, y, size);
         self.writer
             .model(usize::from(residual.is_none()), &SKIP[skip_context], |m| {
                 &mut m.block_skip[skip_context]
@@ -364,172 +660,60 @@ impl BlockCoder {
             let base = candidates.vectors[index];
             motion::write_mv(&mut self.writer, mv.0 - base.0, mv.1 - base.1)?;
         }
-        let zero = Residual::zero();
-        let coefficients = residual.unwrap_or(&zero);
-        if residual.is_some() {
-            if self.qindex == 0 {
-                self.writer
-                    .model(0, &LOSSLESS_TX_SIZE, |m| &mut m.lossless_size[1][1])?;
-            } else if self.options.tx8 {
-                partition::write_tx8_partition(&mut self.writer, true)?;
-            } else {
-                partition::write_inter_tx4_partition(&mut self.writer)?;
-            }
-        }
-        if self.options.tx8 {
-            if residual.is_some() {
-                let mut context = self.state.coeff_context(0, (x, y), TX8, BLOCK, false);
-                context.is_inter = true;
-                coeff::write(
-                    &mut self.writer,
-                    &coefficients.luma8,
-                    TxSize::Tx8,
-                    context,
-                    self.qindex,
-                )?;
-            }
-            self.state
-                .update_coeff_context(0, (x, y), TX8, &coefficients.luma8);
+        let Some((coded, layout)) = residual else {
+            // A skipped block leaves all-zero entropy contexts (AVM
+            // `av2_reset_entropy_context`).
+            self.state.clear_coeff_contexts(x, y, size);
+            return Ok(());
+        };
+        if self.lossless() {
+            let group = lossless_size_group(layout.block_log2);
+            self.writer
+                .model(LOSSLESS_TX4_SYMBOL, &LOSSLESS_TX_SIZE, |m| {
+                    &mut m.lossless_size[group][1]
+                })?;
         } else {
-            for ((bx, by), luma) in quadrants(x, y).into_iter().zip(&coefficients.luma) {
-                if residual.is_some() {
-                    let mut context = self.state.coeff_context(0, (bx, by), TX4, BLOCK, false);
-                    context.is_inter = true;
-                    coeff::write(&mut self.writer, luma, TxSize::Tx4, context, self.qindex)?;
-                }
-                self.state.update_coeff_context(0, (bx, by), TX4, luma);
-            }
+            tx_partition::write(&mut self.writer, layout.block_log2, true, layout.split())?;
         }
-        let mut u_nonzero = false;
-        for (plane, chroma) in coefficients.chroma.iter().enumerate() {
-            let plane = plane + 1;
-            if residual.is_some() {
-                let mut context =
-                    self.state
-                        .coeff_context(plane, (x / 2, y / 2), TX4, BLOCK / 2, u_nonzero);
-                context.is_inter = true;
-                coeff::write(&mut self.writer, chroma, TxSize::Tx4, context, self.qindex)?;
-            }
-            u_nonzero = chroma.iter().any(|&c| c != 0);
-            self.state
-                .update_coeff_context(plane, (x / 2, y / 2), TX4, chroma);
+        self.write_coefficients(coded, layout, (x, y), true)
+    }
+
+    /// Bilinear prediction of every plane of the block into `self.prediction`.
+    fn predict(
+        &mut self,
+        reference: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+    ) -> Result<()> {
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let subsample = u8::from(plane != 0);
+            let side = size >> subsample;
+            let (px, py) = plane_origin(plane, (x, y));
+            let samples = &mut self.prediction[plane];
+            samples.resize(side * side, 0);
+            prediction::predict(
+                &self.quantizer.dsp,
+                reference.plane(index),
+                px,
+                py,
+                mv,
+                subsample,
+                samples,
+            )?;
         }
         Ok(())
     }
 
-    /// Luma 8×8 and chroma 4×4 bilinear prediction.
-    fn predict(
-        &self,
-        reference: &Picture,
-        (x, y): (usize, usize),
-        mv: (i32, i32),
-    ) -> Result<Prediction> {
-        let mut luma = [0; 64];
-        prediction::predict(
-            &self.dsp,
-            reference.plane(PlaneIndex::Y),
-            x,
-            y,
-            mv,
-            0,
-            &mut luma,
-        )?;
-        let mut chroma = [[0; 16]; 2];
-        for (plane, samples) in chroma.iter_mut().enumerate() {
-            prediction::predict(
-                &self.dsp,
-                reference.plane(PlaneIndex::ALL[plane + 1]),
-                x / 2,
-                y / 2,
-                mv,
-                1,
-                samples,
-            )?;
-        }
-        Ok(Prediction { luma, chroma })
-    }
-
-    /// Quantize the prediction residual and reconstruct it.
-    fn residual(
-        &self,
-        source: &Picture,
-        (x, y): (usize, usize),
-        prediction: &Prediction,
-    ) -> Result<Residual> {
-        let luma_prediction = prediction.luma.map(i32::from);
-        let mut residual = Residual::zero();
-        let mut luma = [0; 64];
-        if self.options.tx8 {
-            let difference = difference8(source, (x, y), &luma_prediction);
-            residual.luma8 = self.quantize::<64>(TxSize::Tx8, &difference)?;
-            let inverse = self.reconstruct::<64>(TxSize::Tx8, &residual.luma8)?;
-            luma = add(&luma_prediction, &inverse);
-        } else {
-            for (quadrant, (bx, by)) in quadrants(x, y).into_iter().enumerate() {
-                let (ox, oy) = (bx - x, by - y);
-                let predicted: [i32; 16] =
-                    std::array::from_fn(|i| luma_prediction[(oy + i / 4) * BLOCK + ox + i % 4]);
-                let difference = difference4(source, PlaneIndex::Y, (bx, by), &predicted);
-                let coefficients = self.quantize::<16>(TxSize::Tx4, &difference)?;
-                let reconstructed = add(
-                    &predicted,
-                    &self.reconstruct::<16>(TxSize::Tx4, &coefficients)?,
-                );
-                for i in 0..16 {
-                    luma[(oy + i / 4) * BLOCK + ox + i % 4] = reconstructed[i];
-                }
-                residual.luma[quadrant] = coefficients;
-            }
-        }
-        residual.pixels.0 = luma.map(|v| v as u8);
-        for plane in 0..2 {
-            let index = PlaneIndex::ALL[plane + 1];
-            let predicted = prediction.chroma[plane].map(i32::from);
-            let difference = difference4(source, index, (x / 2, y / 2), &predicted);
-            residual.chroma[plane] = self.quantize::<16>(TxSize::Tx4, &difference)?;
-            let reconstructed = add(
-                &predicted,
-                &self.reconstruct::<16>(TxSize::Tx4, &residual.chroma[plane])?,
-            );
-            residual.pixels.1[plane] = reconstructed.map(|v| v as u8);
-        }
-        residual.distortion = distortion(source, (x, y), &residual.pixels);
-        Ok(residual)
-    }
-
-    /// Forward transform and quantization of a `tx` residual.
-    fn quantize<const N: usize>(&self, tx: TxSize, residual: &[i32; N]) -> Result<[i32; N]> {
-        let mut levels = [0; N];
-        transform::quantize_residual(&self.dsp, tx, residual, self.qindex, &mut levels)?;
-        Ok(levels)
-    }
-
-    /// Dequantized inverse transform of `levels` (all-zero blocks skip the transform).
-    fn reconstruct<const N: usize>(&self, tx: TxSize, levels: &[i32; N]) -> Result<[i32; N]> {
-        let mut residual = [0; N];
-        if levels.iter().any(|&c| c != 0) {
-            transform::reconstruct(&self.dsp, tx, levels, self.qindex, &mut residual)?;
-        }
-        Ok(residual)
-    }
-
-    /// The luma transform of coded residuals.
-    fn luma_tx(&self) -> TxSize {
-        if self.options.tx8 {
-            TxSize::Tx8
-        } else {
-            TxSize::Tx4
-        }
-    }
-
     /// Deblock the finished reconstruction `recon` of this tile.
     pub fn deblock(&self, recon: &mut Picture, params: DeblockParams) {
-        crate::deblock::filter_picture(recon, &self.state.edges, params, &self.dsp);
+        crate::deblock::filter_picture(recon, &self.state.edges, params, &self.quantizer.dsp);
     }
 
-    /// Finish the tile's entropy coding.
-    pub fn finish(self) -> Vec<u8> {
-        self.writer.finish()
+    /// Finish the tile's entropy coding, returning the bytes and the random
+    /// source for the next frame.
+    pub fn finish(self) -> (Vec<u8>, Option<DebugRng>) {
+        (self.writer.finish(), self.random)
     }
 }
 
@@ -538,42 +722,36 @@ impl BlockCoder {
 struct InterBlock {
     x: usize,
     y: usize,
+    size: usize,
     mv: (i32, i32),
     mode: InterMode,
     index: usize,
     candidates: Candidates,
 }
 
-struct Prediction {
-    luma: [u8; 64],
-    chroma: [[u8; 16]; 2],
-}
-
-impl Residual {
-    fn zero() -> Self {
-        Self {
-            luma: vec![[0; 16]; 4],
-            luma8: [0; 64],
-            chroma: [[0; 16]; 2],
-            pixels: ([0; 64], [[0; 16]; 2]),
-            distortion: 0,
-        }
+/// The transforms a skipped inter block implies: the largest of the block
+/// (AVM `tx_size_from_tx_mode`), or 4×4 when lossless (`read_tx_size`).
+pub(crate) fn skipped_layout(block_log2: u32, lossless: bool) -> Layout {
+    if lossless {
+        Layout::lossless(block_log2)
+    } else {
+        Layout::lossy(block_log2, false)
     }
 }
 
-/// Deblocking record of the 8×8 block at `position`.
+/// Deblocking record of the block at `position` coded with `layout`.
 pub(crate) fn block_edges(
     (x, y): (usize, usize),
     qindex: u8,
-    luma_tx: TxSize,
+    layout: Layout,
     skipped_inter: bool,
 ) -> BlockEdges {
     BlockEdges {
         x,
         y,
-        size: BLOCK,
-        luma_tx,
-        chroma_tx: CHROMA_TX,
+        size: 1 << layout.block_log2,
+        luma_tx: layout.luma,
+        chroma_tx: layout.chroma,
         skipped_inter,
         qindex,
     }
@@ -613,16 +791,31 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
     })
 }
 
-/// The skipped-residual alternative: prediction only.
-fn prediction_only(
+/// The allowed intra mode whose `side`×`side` prediction of `planes` at
+/// `(x, y)` (from the block's reconstructed edges) has the least squared error.
+fn choose_intra_mode(
     source: &Picture,
-    position: (usize, usize),
-    prediction: &Prediction,
-) -> Residual {
-    let mut residual = Residual::zero();
-    residual.pixels = (prediction.luma, prediction.chroma);
-    residual.distortion = distortion(source, position, &residual.pixels);
-    residual
+    recon: &Picture,
+    planes: &[PlaneIndex],
+    (x, y): (usize, usize),
+    side: usize,
+    allowed: impl Fn(Mode) -> bool,
+) -> Mode {
+    let area = side * side;
+    Mode::ALL
+        .into_iter()
+        .filter(|&mode| allowed(mode))
+        .min_by_key(|&mode| {
+            planes
+                .iter()
+                .map(|&plane| {
+                    let mut predicted = [0_u8; MAX_PLANE_AREA];
+                    intra_modes::predict(recon.plane(plane), (x, y), mode, &mut predicted[..area]);
+                    sse(source, plane, (x, y), side, &predicted[..area])
+                })
+                .sum::<u64>()
+        })
+        .unwrap_or(Mode::Dc)
 }
 
 /// Quantizer step in reconstructed-sample units (AV2 transforms carry an
@@ -632,61 +825,137 @@ pub(crate) fn pixel_step(qindex: u8) -> f64 {
     f64::from(transform::quantizer_step_q3(qindex)) / Q3_PER_SAMPLE
 }
 
-fn quadrants(x: usize, y: usize) -> [(usize, usize); 4] {
-    [(x, y), (x + TX4, y), (x, y + TX4), (x + TX4, y + TX4)]
+/// Plane coordinates of a luma position.
+pub(crate) fn plane_origin(plane: usize, (x, y): (usize, usize)) -> (usize, usize) {
+    let shift = usize::from(plane != 0);
+    (x >> shift, y >> shift)
 }
 
-fn add<const N: usize>(prediction: &[i32; N], residual: &[i32; N]) -> [i32; N] {
-    std::array::from_fn(|i| (prediction[i] + residual[i]).clamp(0, 255))
+/// Clamped sum of a prediction and a reconstructed residual.
+pub(crate) fn add_residual(predicted: &[u8], residual: &[i32], out: &mut [u8]) {
+    for ((o, &p), &r) in out.iter_mut().zip(predicted).zip(residual) {
+        *o = (i32::from(p) + r).clamp(0, i32::from(u8::MAX)) as u8;
+    }
 }
 
-fn difference8(source: &Picture, (x, y): (usize, usize), prediction: &[i32; 64]) -> [i32; 64] {
-    let view = source.plane(PlaneIndex::Y).view();
-    std::array::from_fn(|i| i32::from(view.row(y + i / TX8)[x + i % TX8]) - prediction[i])
-}
-
-fn difference4(
-    source: &Picture,
-    plane: PlaneIndex,
-    (x, y): (usize, usize),
-    prediction: &[i32; 16],
-) -> [i32; 16] {
-    let view = source.plane(plane).view();
-    std::array::from_fn(|i| i32::from(view.row(y + i / TX4)[x + i % TX4]) - prediction[i])
-}
-
-/// Write a `size` x `size` block of clamped samples into `plane` of `picture`.
+/// Copy a `side`×`side` raster `samples` into `plane` of `picture` at `(x, y)`.
 pub(crate) fn store(
     picture: &mut Picture,
     plane: PlaneIndex,
     (x, y): (usize, usize),
-    size: usize,
-    samples: &[i32],
+    side: usize,
+    samples: &[u8],
 ) {
     let mut view = picture.plane_mut(plane).view_mut();
-    for (row, values) in samples.chunks_exact(size).enumerate() {
-        for (sample, &value) in view.row_mut(y + row)[x..x + size].iter_mut().zip(values) {
-            *sample = value.clamp(0, 255) as u8;
-        }
+    for (row, values) in samples.chunks_exact(side).enumerate() {
+        view.row_mut(y + row)[x..x + side].copy_from_slice(values);
     }
 }
 
-/// Luma plus chroma squared error of reconstructed `pixels` at `(x, y)`.
-fn distortion(source: &Picture, (x, y): (usize, usize), pixels: &([u8; 64], [[u8; 16]; 2])) -> u64 {
-    let sse = |plane: PlaneIndex, (px, py): (usize, usize), size: usize, samples: &[u8]| -> u64 {
-        let view = source.plane(plane).view();
-        samples
-            .chunks_exact(size)
-            .enumerate()
-            .flat_map(|(row, values)| {
-                view.row(py + row)[px..px + size]
-                    .iter()
-                    .zip(values)
-                    .map(|(&a, &b)| (i64::from(a) - i64::from(b)).pow(2) as u64)
-            })
-            .sum()
-    };
-    sse(PlaneIndex::Y, (x, y), BLOCK, &pixels.0)
-        + sse(PlaneIndex::U, (x / 2, y / 2), TX4, &pixels.1[0])
-        + sse(PlaneIndex::V, (x / 2, y / 2), TX4, &pixels.1[1])
+/// Store every plane of a coded block.
+fn store_block(recon: &mut Picture, (x, y): (usize, usize), size: usize, coded: &Coded) {
+    for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+        let side = size >> usize::from(plane != 0);
+        store(
+            recon,
+            index,
+            plane_origin(plane, (x, y)),
+            side,
+            &coded.pixels[plane],
+        );
+    }
+}
+
+/// Copy a `tx`×`tx` raster into a block raster of side `side` at `offset`.
+pub(crate) fn copy_into_block(
+    block: &mut [u8],
+    side: usize,
+    (ox, oy): (usize, usize),
+    tx: usize,
+    samples: &[u8],
+) {
+    for (row, values) in samples.chunks_exact(tx).enumerate() {
+        let start = (oy + row) * side + ox;
+        block[start..start + tx].copy_from_slice(values);
+    }
+}
+
+/// Copy a `tx`×`tx` window at `offset` out of a block raster of side `side`.
+pub(crate) fn copy_from_block(
+    block: &[u8],
+    side: usize,
+    (ox, oy): (usize, usize),
+    tx: usize,
+    out: &mut [u8],
+) {
+    for (row, values) in out.chunks_exact_mut(tx).enumerate() {
+        let start = (oy + row) * side + ox;
+        values.copy_from_slice(&block[start..start + tx]);
+    }
+}
+
+/// Squared error of a `side`×`side` raster against `plane` of `source` at `(x, y)`.
+fn sse(
+    source: &Picture,
+    plane: PlaneIndex,
+    (x, y): (usize, usize),
+    side: usize,
+    samples: &[u8],
+) -> u64 {
+    let view = source.plane(plane).view();
+    samples
+        .chunks_exact(side)
+        .enumerate()
+        .map(|(row, values)| {
+            view.row(y + row)[x..x + side]
+                .iter()
+                .zip(values)
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum::<u64>()
+        })
+        .sum()
+}
+
+/// Squared error of a coded block's reconstruction over all planes.
+fn block_distortion(
+    source: &Picture,
+    (x, y): (usize, usize),
+    layout: Layout,
+    pixels: &[Vec<u8>; 3],
+) -> u64 {
+    PlaneIndex::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(plane, index)| {
+            sse(
+                source,
+                index,
+                plane_origin(plane, (x, y)),
+                1 << layout.plane_log2(plane),
+                &pixels[plane],
+            )
+        })
+        .sum()
+}
+
+/// Squared error of the prediction alone (the skipped block) over all planes.
+fn prediction_distortion(
+    source: &Picture,
+    (x, y): (usize, usize),
+    size: usize,
+    prediction: &[Vec<u8>; 3],
+) -> u64 {
+    PlaneIndex::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(plane, index)| {
+            sse(
+                source,
+                index,
+                plane_origin(plane, (x, y)),
+                size >> usize::from(plane != 0),
+                &prediction[plane],
+            )
+        })
+        .sum()
 }
