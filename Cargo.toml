@@ -11,6 +11,7 @@ members = [
     "crates/nc-av1",
     "crates/nc-h264",
     "crates/nc-hevc",
+    "crates/nc-capi",
     "crates/nc-cli",
     "crates/nc-web",
 ]

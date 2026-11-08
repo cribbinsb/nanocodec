@@ -1,0 +1,322 @@
+//! A codec-independent encoder session behind the C ABI (safe Rust).
+//!
+//! [`Session`] owns one engine instance for the configured codec and the
+//! most recent packet, which the C caller borrows until its next call.
+
+#![forbid(unsafe_code)]
+
+use nc_common::RawFrame;
+use nc_encoder::{
+    Codec, ColourDescription, ColourInfo, ConfigError, EncodedFrame, Encoder, EncoderConfig,
+    FrameRate, IntraRefresh, ParamOverrides, RateControlConfig, RateControlError, StreamSignal,
+    TimingSignal,
+};
+
+/// Leaf block size the engine starts from (16x16), as the CLI's default.
+const DEFAULT_BLOCK_LOG2: u8 = 4;
+/// Bits per second in one kbps.
+const BPS_PER_KBPS: u64 = 1000;
+
+/// Everything needed to create a session (the C `nc_encoder_config`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionConfig {
+    /// Output format.
+    pub codec: Codec,
+    /// Visible picture size.
+    pub width: usize,
+    /// Visible picture height.
+    pub height: usize,
+    /// Nominal frame rate.
+    pub frame_rate: FrameRate,
+    /// Fixed quantizer, or the rate controller's seed (codec native scale).
+    pub quantizer: u32,
+    /// Frames between key frames (ignored while intra refresh is on).
+    pub intra_period: u32,
+    /// Temporal layers (1–3).
+    pub temporal_layers: u8,
+    /// Frames per intra-refresh sweep; 0 = periodic keys.
+    pub intra_refresh_period: u32,
+    /// Target bitrate in kbps; 0 = fixed quantizer.
+    pub target_kbps: u32,
+    /// Peak bitrate in kbps; 0 = the controller's default (twice the target).
+    pub peak_kbps: u32,
+    /// Rate-control buffer in milliseconds; 0 = the controller's default.
+    pub buffer_ms: u32,
+    /// Drop frames that would overflow the buffer at the maximum quantizer.
+    pub frame_drop: bool,
+    /// Colour and timing signalling.
+    pub signal: StreamSignal,
+    /// Heuristic parameters set away from their defaults.
+    pub params: ParamOverrides,
+}
+
+impl SessionConfig {
+    /// A fixed-quantizer configuration with the CLI's defaults.
+    #[must_use]
+    pub fn new(codec: Codec, width: usize, height: usize) -> Self {
+        Self {
+            codec,
+            width,
+            height,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: default_quantizer(codec),
+            intra_period: 300,
+            temporal_layers: 1,
+            intra_refresh_period: 0,
+            target_kbps: 0,
+            peak_kbps: 0,
+            buffer_ms: 0,
+            frame_drop: false,
+            signal: StreamSignal::default(),
+            params: ParamOverrides::default(),
+        }
+    }
+
+    /// The rate-control settings, or `None` for a fixed quantizer.
+    fn rate_control(&self) -> Option<RateControlConfig> {
+        (self.target_kbps > 0).then(|| {
+            let mut config = RateControlConfig::new(u64::from(self.target_kbps) * BPS_PER_KBPS);
+            if self.peak_kbps > 0 {
+                config.peak_bps = Some(u64::from(self.peak_kbps) * BPS_PER_KBPS);
+            }
+            if self.buffer_ms > 0 {
+                config.buffer_ms = self.buffer_ms;
+            }
+            config.frame_drop = self.frame_drop;
+            config
+        })
+    }
+}
+
+/// The CLI's starting quantizer per codec (QP 32; AV1 qindex 180).
+#[must_use]
+pub fn default_quantizer(codec: Codec) -> u32 {
+    if codec == Codec::Av1 { 180 } else { 32 }
+}
+
+/// A colour description from the three code points, or `None` when all
+/// are zero (the C default: unsignalled).
+#[must_use]
+pub fn colour_info(code_points: [u8; 3], full_range: bool) -> ColourInfo {
+    let [primaries, transfer, matrix] = code_points;
+    ColourInfo {
+        description: (code_points != [0; 3]).then_some(ColourDescription {
+            primaries,
+            transfer,
+            matrix,
+        }),
+        full_range,
+    }
+}
+
+/// The C timing code (0 nominal, 1 constant, 2 variable).
+#[must_use]
+pub fn timing_signal(code: u8) -> Option<TimingSignal> {
+    match code {
+        0 => Some(TimingSignal::Nominal),
+        1 => Some(TimingSignal::Constant),
+        2 => Some(TimingSignal::Variable),
+        _ => None,
+    }
+}
+
+/// Why a session call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    /// The configuration was rejected.
+    Config(ConfigError),
+    /// Rate-control settings were rejected.
+    RateControl(RateControlError),
+    /// The frame's planes do not match the configured size.
+    Frame,
+}
+
+impl From<ConfigError> for SessionError {
+    fn from(e: ConfigError) -> Self {
+        Self::Config(e)
+    }
+}
+
+impl From<RateControlError> for SessionError {
+    fn from(e: RateControlError) -> Self {
+        Self::RateControl(e)
+    }
+}
+
+/// One engine instance per codec.
+#[derive(Debug)]
+enum AnyEncoder {
+    H264(Box<Encoder<nc_h264::H264Backend>>),
+    Hevc(Box<Encoder<nc_hevc::HevcBackend>>),
+    Av1(Box<Encoder<nc_av1::Av1Backend>>),
+}
+
+/// Calls `$method` on whichever engine `$encoder` holds.
+macro_rules! dispatch {
+    ($encoder:expr, $e:ident => $call:expr) => {
+        match $encoder {
+            AnyEncoder::H264($e) => $call,
+            AnyEncoder::Hevc($e) => $call,
+            AnyEncoder::Av1($e) => $call,
+        }
+    };
+}
+
+/// An encoder session: the engine plus the last packet.
+#[derive(Debug)]
+pub struct Session {
+    encoder: AnyEncoder,
+    /// The rate-control settings in force (`None`: fixed quantizer).
+    rate: Option<RateControlConfig>,
+    packet: EncodedFrame,
+}
+
+impl Session {
+    /// Create a session.
+    ///
+    /// # Errors
+    ///
+    /// A [`SessionError`] if the engine rejects the configuration.
+    pub fn new(config: &SessionConfig) -> Result<Self, SessionError> {
+        let mut params = config.params.clone();
+        if config.intra_refresh_period > 0 {
+            params.set("refresh.period", config.intra_refresh_period as f32);
+        }
+        let engine = EncoderConfig {
+            codec: config.codec,
+            width: config.width,
+            height: config.height,
+            frame_rate: config.frame_rate,
+            quantizer: config.quantizer,
+            intra_period: config.intra_period,
+            block_log2: DEFAULT_BLOCK_LOG2,
+            key_qp_offset: None,
+            temporal_layers: config.temporal_layers,
+            signal: config.signal,
+            params,
+        };
+        let mut encoder = match config.codec {
+            Codec::H264 => AnyEncoder::H264(Box::new(Encoder::new(engine)?)),
+            Codec::Hevc => AnyEncoder::Hevc(Box::new(Encoder::new(engine)?)),
+            Codec::Av1 => AnyEncoder::Av1(Box::new(Encoder::new(engine)?)),
+        };
+        let rate = config.rate_control();
+        if let Some(rate) = rate {
+            dispatch!(&mut encoder, e => e.set_rate_control(rate))?;
+        }
+        Ok(Self {
+            encoder,
+            rate,
+            packet: EncodedFrame {
+                data: Vec::new(),
+                metadata: nc_encoder::FrameMetadata {
+                    index: 0,
+                    frame_type: nc_encoder::FrameType::Key,
+                    temporal_layer: 0,
+                    timestamp_us: 0,
+                    dropped: true,
+                    quantizer: 0,
+                },
+            },
+        })
+    }
+
+    /// Encode `frame` (captured at `timestamp_us`, if known); the packet
+    /// stays available through [`Session::packet`] until the next call.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Frame`] if the frame does not have the configured size.
+    pub fn encode(
+        &mut self,
+        frame: &RawFrame<'_>,
+        timestamp_us: Option<i64>,
+    ) -> Result<&EncodedFrame, SessionError> {
+        self.packet = dispatch!(&mut self.encoder, e => match timestamp_us {
+            Some(t) => e.encode_raw_at(frame, t),
+            None => e.encode_raw(frame),
+        })
+        .map_err(|_| SessionError::Frame)?;
+        Ok(&self.packet)
+    }
+
+    /// The configured visible size.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        let config = dispatch!(&self.encoder, e => e.config());
+        (config.width, config.height)
+    }
+
+    /// The most recent packet.
+    #[must_use]
+    pub fn packet(&self) -> &EncodedFrame {
+        &self.packet
+    }
+
+    /// Code the next frame as a key frame.
+    pub fn request_keyframe(&mut self) {
+        dispatch!(&mut self.encoder, e => e.request_keyframe());
+    }
+
+    /// Change the target (and peak) bitrate without restarting, or switch
+    /// from a fixed quantizer to rate control.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::RateControl`] for an invalid target.
+    pub fn set_bitrate(&mut self, target_kbps: u32, peak_kbps: u32) -> Result<(), SessionError> {
+        let target = u64::from(target_kbps) * BPS_PER_KBPS;
+        let mut config = self.rate.unwrap_or_else(|| RateControlConfig::new(target));
+        config.target_bps = target;
+        config.peak_bps = (peak_kbps > 0).then(|| u64::from(peak_kbps) * BPS_PER_KBPS);
+        dispatch!(&mut self.encoder, e => e.set_rate_control(config))?;
+        self.rate = Some(config);
+        Ok(())
+    }
+
+    /// Enable (period ≥ 2), change or disable (0) intra refresh.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Config`] when refresh is not possible here.
+    pub fn set_intra_refresh(&mut self, period: u32) -> Result<(), SessionError> {
+        let refresh = (period > 0).then_some(IntraRefresh { period });
+        dispatch!(&mut self.encoder, e => e.set_intra_refresh(refresh))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Session, SessionConfig};
+    use nc_common::RawFrame;
+    use nc_encoder::Codec;
+
+    #[test]
+    fn encodes_nv12_frames_in_every_codec() {
+        let (w, h) = (64, 48);
+        let mut frame = vec![0u8; w * h * 3 / 2];
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            let mut config = SessionConfig::new(codec, w, h);
+            config.target_kbps = 200;
+            let mut session = Session::new(&config).unwrap();
+            for index in 0..4u8 {
+                frame
+                    .iter_mut()
+                    .enumerate()
+                    .for_each(|(i, v)| *v = (i as u8).wrapping_add(index));
+                let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
+                let packet = session
+                    .encode(&raw, Some(i64::from(index) * 33_333))
+                    .unwrap();
+                assert_ne!(packet.data.len(), 0);
+            }
+            session.set_bitrate(100, 0).unwrap();
+            session.set_intra_refresh(5).unwrap();
+            session.request_keyframe();
+            let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
+            let key = session.encode(&raw, None).unwrap();
+            assert_eq!(key.metadata.frame_type, nc_encoder::FrameType::Key);
+        }
+    }
+}

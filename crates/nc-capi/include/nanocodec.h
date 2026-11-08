@@ -1,0 +1,114 @@
+/*
+ * nanocodec: low-latency H.264 / HEVC / AV1 encoder, C API.
+ *
+ * Link with the static or shared library built from crates/nc-capi
+ * (libnanocodec.a / libnanocodec.so; the static library also needs
+ * -lpthread -ldl -lm). examples/encode.c shows the whole life cycle.
+ *
+ * Every function returns an nc_status; nothing is ever thrown or aborted
+ * across this interface. An encoder is not thread-safe: use one per thread.
+ *
+ * This header mirrors crates/nc-capi/src/ffi.rs; tools/ci/capi_check.sh
+ * compiles and runs the example against it.
+ */
+#ifndef NANOCODEC_H
+#define NANOCODEC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum nc_status {
+    NC_OK = 0,
+    NC_ERROR_INVALID_ARGUMENT = -1, /* null pointer, unknown enum value */
+    NC_ERROR_CONFIG = -2,           /* the configuration was rejected */
+    NC_ERROR_FRAME = -3,            /* frame size or layout mismatch */
+    NC_ERROR_RATE_CONTROL = -4,     /* invalid bitrate settings */
+    NC_ERROR_INTERNAL = -5          /* internal error: destroy the encoder */
+} nc_status;
+
+/* nc_encoder_config.codec */
+#define NC_CODEC_H264 0u /* output: Annex-B access units */
+#define NC_CODEC_HEVC 1u /* output: Annex-B access units */
+#define NC_CODEC_AV1 2u  /* output: AV1 temporal units (OBUs) */
+
+/* nc_frame.format: 8-bit 4:2:0 layouts */
+#define NC_FORMAT_I420 0u /* planes: Y, Cb, Cr */
+#define NC_FORMAT_YV12 1u /* planes: Y, Cr, Cb */
+#define NC_FORMAT_NV12 2u /* planes: Y, interleaved CbCr */
+
+typedef struct nc_encoder nc_encoder;
+
+typedef struct nc_encoder_config {
+    uint32_t codec;
+    uint32_t width, height;     /* visible size, even */
+    uint32_t fps_num, fps_den;  /* nominal frame rate */
+    uint32_t quantizer;         /* fixed QP (AV1: qindex), or the bitrate seed */
+    uint32_t intra_period;      /* frames between key frames */
+    uint32_t temporal_layers;   /* 1..3 (hierarchical P) */
+    uint32_t intra_refresh_period; /* frames per refresh sweep; 0 = periodic keys */
+    uint32_t target_kbps;       /* 0 = fixed quantizer */
+    uint32_t peak_kbps;         /* 0 = twice the target */
+    uint32_t buffer_ms;         /* 0 = 500 ms */
+    uint8_t frame_drop;         /* drop frames rather than overflow the buffer */
+    uint8_t colour[3];          /* primaries, transfer, matrix (ISO/IEC 23091-2); 0,0,0 = unsignalled */
+    uint8_t full_range;         /* full-range samples */
+    uint8_t timing;             /* header timing: 0 nominal, 1 constant, 2 variable rate */
+} nc_encoder_config;
+
+typedef struct nc_param {
+    const char *name; /* as listed by `nanocodec params`, e.g. "scene.detect" */
+    float value;
+} nc_param;
+
+typedef struct nc_frame {
+    uint32_t format;
+    const uint8_t *planes[3]; /* NV12 uses two */
+    size_t strides[3];        /* bytes between rows */
+    int64_t timestamp_us;     /* capture time, if has_timestamp */
+    uint8_t has_timestamp;    /* budgets rate control on real frame intervals */
+} nc_frame;
+
+typedef struct nc_packet {
+    const uint8_t *data; /* valid until the next call on this encoder; NULL if size 0 */
+    size_t size;         /* 0: frame dropped, send nothing */
+    uint64_t index;
+    int64_t timestamp_us;
+    uint8_t keyframe;
+    uint8_t temporal_layer;
+    uint8_t dropped;
+    uint32_t quantizer;
+} nc_packet;
+
+/* Defaults for `codec`: 30 fps, starting quantizer, key frame every 300. */
+nc_status nc_encoder_config_default(nc_encoder_config *config, uint32_t codec,
+                                    uint32_t width, uint32_t height);
+
+/* Create an encoder; `params` may be NULL when `param_count` is 0. */
+nc_status nc_encoder_create(const nc_encoder_config *config, const nc_param *params,
+                            size_t param_count, nc_encoder **out);
+
+void nc_encoder_destroy(nc_encoder *encoder);
+
+/* Encode one frame; the packet is borrowed until the next call. */
+nc_status nc_encoder_encode(nc_encoder *encoder, const nc_frame *frame, nc_packet *packet);
+
+/* No lookahead: never returns data; for callers written for buffering encoders. */
+nc_status nc_encoder_flush(nc_encoder *encoder, nc_packet *packet);
+
+nc_status nc_encoder_request_keyframe(nc_encoder *encoder);
+
+/* Live bitrate change (also switches fixed-quantizer encoders to rate control). */
+nc_status nc_encoder_set_bitrate(nc_encoder *encoder, uint32_t target_kbps, uint32_t peak_kbps);
+
+/* Intra refresh: period >= 2 frames per sweep, 0 = off. */
+nc_status nc_encoder_set_intra_refresh(nc_encoder *encoder, uint32_t period);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NANOCODEC_H */

@@ -176,6 +176,27 @@ reconstruction).
   sweep. Next steps: key-frame mode search and a QP boost for the column,
   and static/skip-friendly columns; measure each with the same screen.
 
+## C API (landed)
+
+- `crates/nc-capi` (lib `nanocodec`: staticlib, cdylib, rlib),
+  `include/nanocodec.h`, `examples/encode.c`. Functions:
+  `nc_encoder_config_default`, `nc_encoder_create` (config + optional
+  `nc_param` overrides), `nc_encoder_encode` (I420/YV12/NV12 with strides,
+  optional µs timestamp; packet borrowed until the next call; `dropped`),
+  `nc_encoder_flush` (no lookahead: always empty), `nc_encoder_request_keyframe`,
+  `nc_encoder_set_bitrate`, `nc_encoder_set_intra_refresh`,
+  `nc_encoder_destroy`. Config covers codec, size, rate, quantizer, GOP,
+  layers, refresh, bitrate/peak/buffer, frame drop, colour, timing.
+- `session.rs` is safe Rust (one engine per codec); `ffi.rs` holds all
+  `unsafe` (pointer checks, borrowed plane views, SAFETY comments) and
+  catches panics (`NC_ERROR_INTERNAL`).
+- The header is hand-written (cbindgen is not installed and the workspace
+  has no external build dependencies); `tools/ci/capi_check.sh` compiles the
+  example with `-Wall -Wextra -Werror` against it, links the static
+  library, and requires byte-identical output with the CLI for NV12 and
+  I420 input, fixed QP and CBR, all codecs (plus an ffmpeg decode).
+- Feedback functions (acknowledge / report_loss) arrive with B.
+
 ## Next (priority order)
 
 6b. LTR + feedback (AV1 → HEVC → H.264; flat only; never drop an LTR

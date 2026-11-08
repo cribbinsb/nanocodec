@@ -1,0 +1,496 @@
+//! The `extern "C"` functions declared in `include/nanocodec.h`.
+//!
+//! Each function checks its pointers, turns caller memory into borrowed
+//! Rust views and calls [`Session`]; nothing here decides anything. Panics
+//! never cross the ABI: they are caught and reported as
+//! [`NcStatus::Internal`].
+
+#![allow(
+    unsafe_code,
+    reason = "the C ABI: raw pointers from the caller (CLAUDE.md allows unsafe in nc-capi)"
+)]
+
+use std::ffi::{CStr, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use nc_common::{NV12_CHROMA_BYTES, PlaneView, RawFrame, chroma_len};
+use nc_encoder::{Codec, FrameRate, FrameType, ParamOverrides, StreamSignal};
+
+use crate::session::{
+    Session, SessionConfig, SessionError, colour_info, default_quantizer, timing_signal,
+};
+
+/// `nc_status`: the result of every call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NcStatus {
+    /// Success.
+    Ok = 0,
+    /// A null pointer, unknown enum value or invalid number.
+    InvalidArgument = -1,
+    /// The engine rejected the configuration.
+    Config = -2,
+    /// The frame does not match the configured size or layout.
+    Frame = -3,
+    /// Invalid rate-control settings.
+    RateControl = -4,
+    /// An internal error (a caught panic); the encoder must be destroyed.
+    Internal = -5,
+}
+
+impl From<SessionError> for NcStatus {
+    fn from(e: SessionError) -> Self {
+        match e {
+            SessionError::Config(_) => Self::Config,
+            SessionError::RateControl(_) => Self::RateControl,
+            SessionError::Frame => Self::Frame,
+        }
+    }
+}
+
+/// `nc_codec`.
+pub const NC_CODEC_H264: u32 = 0;
+/// `nc_codec`.
+pub const NC_CODEC_HEVC: u32 = 1;
+/// `nc_codec`.
+pub const NC_CODEC_AV1: u32 = 2;
+/// `nc_pixel_format`: Y, Cb, Cr planes.
+pub const NC_FORMAT_I420: u32 = 0;
+/// `nc_pixel_format`: Y, Cr, Cb planes.
+pub const NC_FORMAT_YV12: u32 = 1;
+/// `nc_pixel_format`: Y plane, interleaved Cb/Cr plane.
+pub const NC_FORMAT_NV12: u32 = 2;
+
+/// `nc_param`: one heuristic parameter override (`nanocodec params`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NcParam {
+    /// NUL-terminated name, e.g. `"scene.detect"`.
+    pub name: *const c_char,
+    /// Value.
+    pub value: f32,
+}
+
+/// `nc_encoder_config`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NcEncoderConfig {
+    /// `nc_codec`.
+    pub codec: u32,
+    /// Visible width (even).
+    pub width: u32,
+    /// Visible height (even).
+    pub height: u32,
+    /// Nominal frame rate numerator.
+    pub fps_num: u32,
+    /// Nominal frame rate denominator.
+    pub fps_den: u32,
+    /// Fixed quantizer, or the rate controller's seed (QP; AV1 qindex).
+    pub quantizer: u32,
+    /// Frames between key frames.
+    pub intra_period: u32,
+    /// Temporal layers, 1–3.
+    pub temporal_layers: u32,
+    /// Frames per intra-refresh sweep; 0 = periodic key frames.
+    pub intra_refresh_period: u32,
+    /// Target bitrate in kbps; 0 = fixed quantizer.
+    pub target_kbps: u32,
+    /// Peak bitrate in kbps; 0 = twice the target.
+    pub peak_kbps: u32,
+    /// Rate-control buffer in ms; 0 = default (500).
+    pub buffer_ms: u32,
+    /// Non-zero: drop frames rather than overflow the buffer.
+    pub frame_drop: u8,
+    /// Colour primaries, transfer, matrix code points (ISO/IEC 23091-2);
+    /// all zero = unsignalled.
+    pub colour: [u8; 3],
+    /// Non-zero: full-range samples.
+    pub full_range: u8,
+    /// Header timing: 0 nominal, 1 constant, 2 variable frame rate.
+    pub timing: u8,
+}
+
+/// `nc_frame`: one borrowed input frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NcFrame {
+    /// `nc_pixel_format`.
+    pub format: u32,
+    /// Plane pointers in the format's order (NV12: two).
+    pub planes: [*const u8; 3],
+    /// Bytes between rows of each plane.
+    pub strides: [usize; 3],
+    /// Capture time in microseconds, used when `has_timestamp` is non-zero.
+    pub timestamp_us: i64,
+    /// Non-zero: `timestamp_us` is valid.
+    pub has_timestamp: u8,
+}
+
+/// `nc_packet`: one coded frame, borrowed from the encoder until its next call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NcPacket {
+    /// Bitstream bytes (Annex-B access unit or AV1 temporal unit); null
+    /// when `size` is 0.
+    pub data: *const u8,
+    /// Byte count; 0 for a dropped frame.
+    pub size: usize,
+    /// Coded-frame index.
+    pub index: u64,
+    /// Capture time in microseconds.
+    pub timestamp_us: i64,
+    /// Non-zero for a key (IDR) frame.
+    pub keyframe: u8,
+    /// Temporal layer (0 = base).
+    pub temporal_layer: u8,
+    /// Non-zero: rate control dropped the frame; send nothing.
+    pub dropped: u8,
+    /// Frame quantizer.
+    pub quantizer: u32,
+}
+
+/// `nc_encoder`: opaque to C.
+#[derive(Debug)]
+pub struct NcEncoder(Session);
+
+/// Run `body`, turning a panic into [`NcStatus::Internal`].
+fn guarded(body: impl FnOnce() -> NcStatus) -> NcStatus {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or(NcStatus::Internal)
+}
+
+/// Fill `config` with defaults for `codec`: 30 fps, the CLI's starting
+/// quantizer, a key frame every 300 frames, fixed quantizer.
+///
+/// # Safety
+///
+/// `config` must be null or point to writable memory for one config.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_config_default(
+    config: *mut NcEncoderConfig,
+    code: u32,
+    width: u32,
+    height: u32,
+) -> NcStatus {
+    let Some(codec) = codec_from(code) else {
+        return NcStatus::InvalidArgument;
+    };
+    // SAFETY: the caller guarantees `config` is null or valid for writes.
+    let Some(config) = (unsafe { config.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    let defaults = SessionConfig::new(codec, 0, 0);
+    *config = NcEncoderConfig {
+        codec: code,
+        width,
+        height,
+        fps_num: defaults.frame_rate.num,
+        fps_den: defaults.frame_rate.den,
+        quantizer: default_quantizer(codec),
+        intra_period: defaults.intra_period,
+        temporal_layers: u32::from(defaults.temporal_layers),
+        intra_refresh_period: 0,
+        target_kbps: 0,
+        peak_kbps: 0,
+        buffer_ms: 0,
+        frame_drop: 0,
+        colour: [0; 3],
+        full_range: 0,
+        timing: 0,
+    };
+    NcStatus::Ok
+}
+
+/// Create an encoder; `params` (`param_count` entries, may be null when 0)
+/// override heuristic parameters. On success `*out` owns the encoder;
+/// release it with [`nc_encoder_destroy`].
+///
+/// # Safety
+///
+/// `config` and `out` must be valid; `params` must point to `param_count`
+/// entries whose names are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_create(
+    config: *const NcEncoderConfig,
+    params: *const NcParam,
+    param_count: usize,
+    out: *mut *mut NcEncoder,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both are null or valid.
+        let (Some(config), Some(out)) = (unsafe { config.as_ref() }, unsafe { out.as_mut() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        let params = if param_count == 0 {
+            &[][..]
+        } else if params.is_null() {
+            return NcStatus::InvalidArgument;
+        } else {
+            // SAFETY: non-null, and the caller guarantees `param_count` entries.
+            unsafe { std::slice::from_raw_parts(params, param_count) }
+        };
+        let Some(session_config) = session_config(config, params) else {
+            return NcStatus::InvalidArgument;
+        };
+        match Session::new(&session_config) {
+            Ok(session) => {
+                *out = Box::into_raw(Box::new(NcEncoder(session)));
+                NcStatus::Ok
+            }
+            Err(e) => e.into(),
+        }
+    })
+}
+
+/// Destroy an encoder (null is ignored).
+///
+/// # Safety
+///
+/// `encoder` must come from [`nc_encoder_create`] and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_destroy(encoder: *mut NcEncoder) {
+    if !encoder.is_null() {
+        // SAFETY: created by `Box::into_raw` in `nc_encoder_create`, and the
+        // caller hands back ownership.
+        drop(unsafe { Box::from_raw(encoder) });
+    }
+}
+
+/// Encode one frame into `*packet` (borrowed until the next call on this
+/// encoder). A dropped frame gives `size` 0 and `dropped` 1.
+///
+/// # Safety
+///
+/// `encoder`, `frame` and `packet` must be valid; each plane pointer must
+/// cover its plane's rows at its stride for the configured size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_encode(
+    encoder: *mut NcEncoder,
+    frame: *const NcFrame,
+    packet: *mut NcPacket,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees all three are null or valid.
+        let (Some(encoder), Some(frame), Some(packet)) = (
+            unsafe { encoder.as_mut() },
+            unsafe { frame.as_ref() },
+            unsafe { packet.as_mut() },
+        ) else {
+            return NcStatus::InvalidArgument;
+        };
+        let (width, height) = encoder.0.size();
+        // SAFETY: the caller guarantees the planes cover the frame.
+        let Some(raw) = (unsafe { raw_frame(frame, width, height) }) else {
+            return NcStatus::Frame;
+        };
+        let timestamp = (frame.has_timestamp != 0).then_some(frame.timestamp_us);
+        match encoder.0.encode(&raw, timestamp) {
+            Ok(coded) => {
+                let m = coded.metadata;
+                *packet = NcPacket {
+                    data: if coded.data.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        coded.data.as_ptr()
+                    },
+                    size: coded.data.len(),
+                    index: m.index,
+                    timestamp_us: m.timestamp_us,
+                    keyframe: u8::from(m.frame_type == FrameType::Key && !m.dropped),
+                    temporal_layer: m.temporal_layer,
+                    dropped: u8::from(m.dropped),
+                    quantizer: m.quantizer,
+                };
+                NcStatus::Ok
+            }
+            Err(e) => e.into(),
+        }
+    })
+}
+
+/// Flush: the encoder has no lookahead and holds no frames, so there is
+/// never anything left; `*packet` is set to an empty packet. Provided so
+/// callers written for buffering encoders work unchanged.
+///
+/// # Safety
+///
+/// `encoder` and `packet` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_flush(
+    encoder: *mut NcEncoder,
+    packet: *mut NcPacket,
+) -> NcStatus {
+    // SAFETY: the caller guarantees both are null or valid.
+    let (Some(_), Some(packet)) = (unsafe { encoder.as_mut() }, unsafe { packet.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    *packet = NcPacket {
+        data: std::ptr::null(),
+        size: 0,
+        index: 0,
+        timestamp_us: 0,
+        keyframe: 0,
+        temporal_layer: 0,
+        dropped: 0,
+        quantizer: 0,
+    };
+    NcStatus::Ok
+}
+
+/// Code the next frame as a key frame.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_request_keyframe(encoder: *mut NcEncoder) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| {
+        encoder.0.request_keyframe();
+        NcStatus::Ok
+    })
+}
+
+/// Change the target bitrate (and peak; 0 = twice the target) from the
+/// next frame on, without restarting; also switches a fixed-quantizer
+/// encoder to rate control.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_bitrate(
+    encoder: *mut NcEncoder,
+    target_kbps: u32,
+    peak_kbps: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| match encoder.0.set_bitrate(target_kbps, peak_kbps) {
+        Ok(()) => NcStatus::Ok,
+        Err(e) => e.into(),
+    })
+}
+
+/// Enable (`period` ≥ 2 frames per sweep), change or disable (0) intra
+/// refresh from the next frame on.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_intra_refresh(
+    encoder: *mut NcEncoder,
+    period: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| match encoder.0.set_intra_refresh(period) {
+        Ok(()) => NcStatus::Ok,
+        Err(e) => e.into(),
+    })
+}
+
+fn codec_from(code: u32) -> Option<Codec> {
+    match code {
+        NC_CODEC_H264 => Some(Codec::H264),
+        NC_CODEC_HEVC => Some(Codec::Hevc),
+        NC_CODEC_AV1 => Some(Codec::Av1),
+        _ => None,
+    }
+}
+
+/// The session configuration of a C config, or `None` if a field is invalid.
+fn session_config(config: &NcEncoderConfig, params: &[NcParam]) -> Option<SessionConfig> {
+    let codec = codec_from(config.codec)?;
+    let mut overrides = ParamOverrides::default();
+    for param in params {
+        if param.name.is_null() {
+            return None;
+        }
+        // SAFETY: non-null, and the caller guarantees a NUL-terminated string.
+        let name = unsafe { CStr::from_ptr(param.name) }.to_str().ok()?;
+        overrides.set(name, param.value);
+    }
+    Some(SessionConfig {
+        codec,
+        width: usize::try_from(config.width).ok()?,
+        height: usize::try_from(config.height).ok()?,
+        frame_rate: FrameRate {
+            num: config.fps_num,
+            den: config.fps_den,
+        },
+        quantizer: config.quantizer,
+        intra_period: config.intra_period,
+        temporal_layers: u8::try_from(config.temporal_layers).ok()?,
+        intra_refresh_period: config.intra_refresh_period,
+        target_kbps: config.target_kbps,
+        peak_kbps: config.peak_kbps,
+        buffer_ms: config.buffer_ms,
+        frame_drop: config.frame_drop != 0,
+        signal: StreamSignal {
+            colour: colour_info(config.colour, config.full_range != 0),
+            timing: timing_signal(config.timing)?,
+        },
+        params: overrides,
+    })
+}
+
+/// A plane of `width` x `height` samples at `stride`, borrowed from C.
+///
+/// # Safety
+///
+/// `data` must be null or cover `(height - 1) * stride + width` bytes.
+unsafe fn plane<'a>(
+    data: *const u8,
+    stride: usize,
+    width: usize,
+    height: usize,
+) -> Option<PlaneView<'a>> {
+    if data.is_null() || stride < width {
+        return None;
+    }
+    let len = stride
+        .checked_mul(height.checked_sub(1)?)?
+        .checked_add(width)?;
+    // SAFETY: non-null and covering `len` bytes (caller guarantee).
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    PlaneView::new(bytes, stride, width, height)
+}
+
+/// The borrowed frame `frame` describes, for a `width` x `height` encoder.
+///
+/// # Safety
+///
+/// The frame's plane pointers must cover their planes (see [`plane`]).
+unsafe fn raw_frame<'a>(frame: &NcFrame, width: usize, height: usize) -> Option<RawFrame<'a>> {
+    let (cw, ch) = (chroma_len(width), chroma_len(height));
+    let [p0, p1, p2] = frame.planes;
+    let [s0, s1, s2] = frame.strides;
+    let first_chroma_width = match frame.format {
+        NC_FORMAT_NV12 => NV12_CHROMA_BYTES * cw,
+        NC_FORMAT_I420 | NC_FORMAT_YV12 => cw,
+        _ => return None,
+    };
+    // SAFETY: the caller guarantees the luma plane covers its rows.
+    let y = unsafe { plane(p0, s0, width, height) }?;
+    // SAFETY: the caller guarantees the first chroma plane covers its rows.
+    let first = unsafe { plane(p1, s1, first_chroma_width, ch) }?;
+    if frame.format == NC_FORMAT_NV12 {
+        return Some(RawFrame::nv12(y, first));
+    }
+    // SAFETY: the caller guarantees the second chroma plane covers its rows.
+    let second = unsafe { plane(p2, s2, cw, ch) }?;
+    Some(if frame.format == NC_FORMAT_I420 {
+        RawFrame::i420(y, first, second)
+    } else {
+        RawFrame::yv12(y, first, second)
+    })
+}
