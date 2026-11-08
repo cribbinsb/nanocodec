@@ -247,5 +247,6 @@ def test_sampling_identity_only_marks_changed_sampling():
     assert sampling_identity((10, 51), 6) == ""  # QP-scale grids are unchanged
     assert sampling_identity((40, 255), 6) == "coarse-grid-step=27"
     assert sampling_identity((10, 51), 5) == "points=5"
+    assert sampling_identity((10, 51), 6, include_xpsnr=False) == "no-xpsnr"
     assert len(_coarse_grid((40, 255))) == 9
     assert _coarse_grid((10, 51)) == [10, 16, 22, 28, 34, 40, 46, 51]

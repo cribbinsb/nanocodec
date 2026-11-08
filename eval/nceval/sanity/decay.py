@@ -104,7 +104,7 @@ def check_decay(store: CurveStore, clips: list[str], references: dict[str, str],
                     subject=f"{label}/{clip}: {test} q{point.quantizer} ({point.kbps:.0f} kbps)",
                     finding=(f"Y-PSNR declines {worst['summary']['slope']:+.3f} dB/frame over "
                              f"{worst['summary']['p_frames']} P frames; {reference} "
-                             f"{_ref_text(worst['summary'])}"),
+                             f"{_ref_text(worst['summary'], ref_point is not None)}"),
                     evidence={**worst["summary"], "reference": reference,
                               "reference_quantizer": ref_point.quantizer if ref_point else None,
                               "reference_kbps": round(ref_point.kbps, 1) if ref_point else None},
@@ -137,7 +137,8 @@ def _worst_gop(rows: list[FrameRow], ref_rows: list[FrameRow], limit: float,
     return best
 
 
-def _ref_text(summary: dict) -> str:
+def _ref_text(summary: dict, has_point: bool) -> str:
     if summary.get("reference_slope") is None:
-        return "has no comparable curve"
+        return "has no per-frame data at the nearest rate" if has_point else \
+            "has no comparable curve"
     return f"{summary['reference_slope']:+.3f} dB/frame at the nearest rate"

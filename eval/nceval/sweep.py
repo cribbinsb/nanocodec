@@ -103,6 +103,8 @@ class SweepConfig:
     # Scored points per curve; fewer than the nominal targets keeps the same
     # rate span with wider spacing (a cheaper sanity run). BD-rate needs 4.
     points_per_curve: int = len(REFERENCE_TARGETS_KBPS)
+    # XPSNR is optional for runs that only need PSNR-YUV and VMAF (sanity).
+    include_xpsnr: bool = True
 
     @property
     def structure_tag(self) -> str:
@@ -181,7 +183,8 @@ class Sweep:
         # follows from the (fingerprinted) code, not from the template.
         encoder_fp = encoder_fingerprint(encoder, cfg.template_structure(), self.paths,
                                          cfg.measurement_profile)
-        sampling = sampling_identity(encoder.quantizer_range, cfg.points_per_curve)
+        sampling = sampling_identity(encoder.quantizer_range, cfg.points_per_curve,
+                                     cfg.include_xpsnr)
         if sampling:
             encoder_fp = hashlib.sha256(f"{encoder_fp}\n{sampling}".encode()).hexdigest()[:16]
         return curve_fingerprint(encoder_fp, clip)
@@ -333,6 +336,7 @@ class Sweep:
             return True
         reference = _first_frames(clip.metric_reference, fmt, frames, work)
         measured = all_metrics(reference, gate.decoded_yuv, fmt, clip.fps, self.paths,
+                               include_xpsnr=cfg.include_xpsnr,
                                profile=cfg.measurement_profile)
         gate.decoded_yuv.unlink()  # large; the bitstream is kept and can be re-decoded
         frame_info = probe_frames(bitstream, self.paths)
@@ -396,14 +400,15 @@ def pick_quantizers(rates: dict[int, float], targets: list[float],
     return sorted(chosen)
 
 
-def sampling_identity(quantizer_range: tuple[int, int], points_per_curve: int) -> str:
-    """How a curve's quantizers are chosen, if not the original way ("" otherwise).
+def sampling_identity(quantizer_range: tuple[int, int], points_per_curve: int,
+                      include_xpsnr: bool = True) -> str:
+    """How a curve is sampled and scored, if not the original way ("" otherwise).
 
     Part of the curve fingerprint, so curves sampled differently (a coarser
-    probe grid, fewer points) are never mixed with older cached ones, while
-    curves sampled as before keep their fingerprints.
+    probe grid, fewer points, no XPSNR) are never mixed with older cached
+    ones, while curves sampled as before keep their fingerprints.
     """
-    parts = []
+    parts = [] if include_xpsnr else ["no-xpsnr"]
     step = _coarse_step(quantizer_range)
     if step != COARSE_GRID_STEP:
         parts.append(f"coarse-grid-step={step}")

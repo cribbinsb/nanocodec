@@ -246,10 +246,12 @@ def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> M
 
 def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
                 paths: Paths, profile: str = V1_PROFILE,
-                include_ms_ssim: bool = False) -> Measurement:
+                include_ms_ssim: bool = False, include_xpsnr: bool = True) -> Measurement:
     if profile not in (V1_PROFILE, LEGACY_PROFILE):
         raise ValueError(f"unknown measurement profile {profile!r}")
-    parts = [psnr(reference, distorted, fmt), xpsnr(reference, distorted, fmt, fps, paths)]
+    parts = [psnr(reference, distorted, fmt)]
+    if include_xpsnr:
+        parts.append(xpsnr(reference, distorted, fmt, fps, paths))
     if profile == LEGACY_PROFILE:
         parts.append(vmaf(reference, distorted, fmt, paths))
     else:

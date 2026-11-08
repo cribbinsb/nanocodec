@@ -33,7 +33,8 @@
         "harness"
       ],
       "points_per_curve": 5,
-      "description": "Clips flagged as >15% outliers vs SVT in stored results (2026-11-08): measured first; curves are shared with the 'short' set."
+      "description": "Clips flagged as >15% outliers vs SVT in stored results (2026-11-08): measured first; curves are shared with the 'short' set.",
+      "include_xpsnr": false
     },
     {
       "name": "short",
@@ -89,7 +90,8 @@
         "decay",
         "harness"
       ],
-      "points_per_curve": 5
+      "points_per_curve": 5,
+      "include_xpsnr": false
     },
     {
       "name": "long-gop",
@@ -114,7 +116,8 @@
         "decay",
         "harness"
       ],
-      "points_per_curve": 4
+      "points_per_curve": 4,
+      "include_xpsnr": false
     }
   ],
   "ordering": {
