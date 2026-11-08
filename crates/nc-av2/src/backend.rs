@@ -227,6 +227,9 @@ impl Av2Backend {
 
 impl CodecBackend for Av2Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
+    /// `begin_frame` builds a fresh block coder from the plan (no CDF
+    /// state crosses frames); `commit_frame` advances the order hint.
+    const RECODE: bool = true;
 
     fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
         if config.codec != Codec::Av2 {
@@ -486,7 +489,6 @@ impl CodecBackend for Av2Backend {
         self.random = random;
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
         let packet = if self.key {
-            self.order_hint = 1;
             packet::key(
                 self.width,
                 self.height,
@@ -513,10 +515,18 @@ impl CodecBackend for Av2Backend {
                 cdef: self.cdef,
                 filter: self.filter(),
             };
-            self.order_hint = (self.order_hint + 1) & ORDER_HINT_MASK;
             packet::inter(self.width, self.height, header, &tile)
         };
         packet.expect("validated AV2 headers")
+    }
+
+    fn commit_frame(&mut self) {
+        // A key frame has order hint 0, so the next inter frame's is 1.
+        self.order_hint = if self.key {
+            1
+        } else {
+            (self.order_hint + 1) & ORDER_HINT_MASK
+        };
     }
 }
 
@@ -783,6 +793,87 @@ mod tests {
             recons.push(bytes(encoder.reconstruction()));
         }
         assert_ne!(recons[0], recons[1], "the filter must change the picture");
+    }
+
+    /// A pattern scrolling by whole samples, so inter frames use vectors.
+    fn moving(width: usize, height: usize, frame: usize) -> Picture {
+        let mut picture = Picture::new(width, height, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = picture.plane_mut(plane).view_mut();
+            let (plane_width, plane_height) = (view.width(), view.height());
+            for row in 0..plane_height {
+                for (col, sample) in view.row_mut(row).iter_mut().enumerate() {
+                    let x = (col + 3 * frame) % plane_width;
+                    let y = (row + frame) % plane_height;
+                    *sample = ((x * 13 + y * 7 + (x * y) % 5) % 256) as u8;
+                }
+            }
+        }
+        picture
+    }
+
+    /// Packets and reconstructions of 16 moving 64x48 frames at qindex
+    /// 160 (key every 7, a requested key at frame 9) with `params`, under
+    /// rate control at `bitrate` (bits/s, 200 ms buffer) if given.
+    fn coded_sequence(
+        params: &[(&str, f32)],
+        bitrate: Option<u64>,
+    ) -> (
+        Vec<Vec<u8>>,
+        Vec<Vec<u8>>,
+        Option<nc_encoder::RateControlStats>,
+    ) {
+        let mut config = config();
+        (
+            config.width,
+            config.height,
+            config.quantizer,
+            config.intra_period,
+        ) = (64, 48, 160, 7);
+        for &(name, value) in params {
+            config.params.set(name, value);
+        }
+        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+        if let Some(bps) = bitrate {
+            let mut rate = RateControlConfig::new(bps);
+            rate.buffer_ms = 200;
+            encoder.set_rate_control(rate).unwrap();
+        }
+        let (mut packets, mut recons) = (Vec::new(), Vec::new());
+        for frame in 0..16 {
+            if frame == 9 {
+                encoder.request_keyframe();
+            }
+            packets.push(encoder.encode(&moving(64, 48, frame)).data);
+            recons.push(bytes(encoder.reconstruction()));
+        }
+        (packets, recons, encoder.rate_control_stats())
+    }
+
+    /// The recode contract (`CodecBackend::RECODE`): coding every frame
+    /// twice (`debug.recode_identity`) leaves the stream and the
+    /// reconstruction unchanged, with keys, a requested key and rate control.
+    #[test]
+    fn recoding_every_frame_changes_nothing() {
+        for bitrate in [None, Some(150_000)] {
+            let once = coded_sequence(&[("debug.recode_identity", 0.)], bitrate);
+            let twice = coded_sequence(&[("debug.recode_identity", 1.)], bitrate);
+            assert_eq!(once.0, twice.0, "rate {bitrate:?}");
+            assert_eq!(once.1, twice.1, "rate {bitrate:?}");
+        }
+    }
+
+    /// `rate.recode_overflow`: frames that would overflow a small buffer
+    /// are coded again, coarser, and still decode to the reconstruction.
+    #[test]
+    fn overflowing_frames_are_recoded_and_decode_exactly() {
+        let (packets, recons, stats) =
+            coded_sequence(&[("rate.recode_overflow", 1.)], Some(20_000));
+        assert!(stats.unwrap().recoded_frames > 0);
+        let mut decoder = crate::Decoder::default();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_eq!(&bytes(decoder.decode_ref(packet).unwrap()), recon);
+        }
     }
 
     /// Sizes that are not whole 8x8 blocks are coded padded and cropped back
