@@ -62,7 +62,7 @@ def _frames(n, slope, start=40.0, key_every=None):
 def test_steady_decline_is_flagged():
     (trend,) = gop_trends(*_frames(150, -0.05))
     assert trend.slope == pytest.approx(-0.05)
-    assert trend.sustained
+    assert trend.sustained(-0.02)
     excess = decay_finding(trend, None, limit=-0.02, margin=0.01)
     assert excess == pytest.approx(0.05 * 149, rel=1e-6)
 
@@ -79,7 +79,15 @@ def test_dip_and_recovery_is_not_sustained():
     types, _ = _frames(150, 0.0)
     values = [40 - 0.1 * i if i < 75 else 32.5 + 0.02 * (i - 75) for i in range(150)]
     (trend,) = gop_trends(types, values)
-    assert not trend.sustained
+    assert not trend.sustained(-0.02)
+    assert decay_finding(trend, None, -0.02, 0.01) is None
+
+
+def test_key_frame_settling_is_not_decay():
+    types, _ = _frames(150, 0.0)
+    values = [48 - 0.05 * i if i < 75 else 44.3 - 0.001 * (i - 75) for i in range(150)]
+    (trend,) = gop_trends(types, values)
+    assert trend.slope < -0.02
     assert decay_finding(trend, None, -0.02, 0.01) is None
 
 

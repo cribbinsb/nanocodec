@@ -22,6 +22,8 @@ MIN_P_FRAMES = 30  # shorter chains give no meaningful slope
 # Excess decline over the whole GOP (dB, versus the reference) for HIGH / CRITICAL.
 HIGH_DROP_DB = 1.0
 CRITICAL_DROP_DB = 3.0
+# Second-half slope, as a fraction of the limit, that still counts as declining.
+SUSTAINED_FRACTION = 0.5
 PSNR_IDENTICAL_DB = 99.0  # capped PSNR of identical frames: not a quality sample
 
 
@@ -35,10 +37,14 @@ class GopTrend:
     first_mean: float
     last_mean: float      # mean of the last tenth of the P frames
 
-    @property
-    def sustained(self) -> bool:
-        """Declining over the whole chain, not one dip or a scene change."""
-        return self.first_half < 0 and self.second_half < 0
+    def sustained(self, limit: float) -> bool:
+        """Still declining at a material rate in the second half of the chain.
+
+        Excludes one dip, a scene change, and a key frame coded much better than
+        the P frames whose quality then settles to the steady state (that is a
+        key-frame quantizer offset, not accumulating error).
+        """
+        return self.first_half < 0 and self.second_half < limit * SUSTAINED_FRACTION
 
 
 def gop_trends(frame_types: list[str], values: list[float | None]) -> list[GopTrend]:
@@ -70,7 +76,7 @@ def _slope(x: np.ndarray, y: np.ndarray) -> float:
 def decay_finding(test: GopTrend, reference: GopTrend | None, limit: float,
                   margin: float) -> float | None:
     """Excess decline in dB over the GOP if this is a decay flag, else None."""
-    if test.slope >= limit or not test.sustained:
+    if test.slope >= limit or not test.sustained(limit):
         return None
     ref_slope = reference.slope if reference is not None else 0.0
     if test.slope >= ref_slope - margin:
