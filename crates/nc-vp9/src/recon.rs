@@ -166,6 +166,46 @@ fn write_block(
     }
 }
 
+/// The rounded mean of the source samples above and left of the `n`x`n`
+/// block at plane `(x, y)`, 128 with neither (DC prediction from source
+/// neighbours, for planning before reconstruction exists).
+pub(crate) fn source_dc(plane: &nc_common::Plane, x: usize, y: usize, n: usize) -> u8 {
+    let view = plane.view();
+    let mut sum = 0u32;
+    let mut count = 0u32;
+    if y > 0 {
+        sum += view.row(y - 1)[x..x + n]
+            .iter()
+            .map(|&s| u32::from(s))
+            .sum::<u32>();
+        count += n as u32;
+    }
+    if x > 0 {
+        sum += (0..n)
+            .map(|i| u32::from(view.row(y + i)[x - 1]))
+            .sum::<u32>();
+        count += n as u32;
+    }
+    (sum + count / 2).checked_div(count).map_or(128, |dc| dc as u8)
+}
+
+/// The residual `levels` reconstruct to (dequantization and inverse).
+pub(crate) fn residual_of(
+    tx: TxSize,
+    ty: TxType,
+    lossless: bool,
+    levels: &[i32],
+    steps: Steps,
+) -> [i32; 32 * 32] {
+    let mut dequantized = [0i32; 32 * 32];
+    for (index, (&level, value)) in levels[..tx.area()].iter().zip(&mut dequantized).enumerate() {
+        *value = transform::dequantize_level(tx, index, level, steps);
+    }
+    let mut residual = [0i32; 32 * 32];
+    transform::inverse(tx, ty, lossless, &dequantized, &mut residual);
+    residual
+}
+
 /// Dequantize `levels` (raster) and add the inverse transform to the
 /// prediction already in `recon`.
 pub(crate) fn add_residual(
@@ -178,12 +218,7 @@ pub(crate) fn add_residual(
 ) {
     let tx = block.tx;
     let area = tx.area();
-    let mut dequantized = [0i32; 32 * 32];
-    for (index, (&level, value)) in levels[..area].iter().zip(&mut dequantized).enumerate() {
-        *value = transform::dequantize_level(tx, index, level, steps);
-    }
-    let mut residual = [0i32; 32 * 32];
-    transform::inverse(tx, ty, lossless, &dequantized, &mut residual);
+    let residual = residual_of(tx, ty, lossless, levels, steps);
     let side = tx.side();
     let mut view = recon.plane_mut(block.plane).view_mut();
     for (dy, row) in residual[..area].chunks_exact(side).enumerate() {

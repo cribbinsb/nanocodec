@@ -263,6 +263,95 @@ impl CodecBackend for Vp9Backend {
         tree::cost(tree::PARTITION, &probs, symbol)
     }
 
+    fn supports_intra_leaf_cost(&self) -> bool {
+        true
+    }
+
+    /// Key-frame partition planning (`planner.intra_plan = 2`): the block
+    /// coded as one DC-intra leaf at its transform size, predicted from the
+    /// source neighbours (the reconstruction does not exist yet), with the
+    /// coefficient bits of the current probabilities (neighbour contexts
+    /// taken as empty) and the reconstructed residual's error.
+    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        let tx = if self.lossless {
+            TxSize::Tx4
+        } else {
+            max_tx_size(block.log2_size)
+        };
+        let mut bits = tree::cost(
+            tree::INTRA_MODE,
+            &tables::KF_Y_MODE[0][0],
+            IntraMode::Dc as usize,
+        ) + tree::cost(
+            tree::INTRA_MODE,
+            &tables::KF_UV_MODE[0],
+            IntraMode::Dc as usize,
+        );
+        let mut sse = 0u64;
+        for plane in PlaneIndex::ALL {
+            let plane_tx = if plane == PlaneIndex::Y || self.lossless {
+                tx
+            } else {
+                uv_tx_size(block.log2_size, tx)
+            };
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+            let dc = recon::source_dc(source.plane(plane), x, y, n);
+            let model = Model {
+                tx: plane_tx,
+                ty: transform::TxType::DctDct,
+                plane: if plane == PlaneIndex::Y {
+                    PlaneType::Y
+                } else {
+                    PlaneType::Uv
+                },
+                inter: false,
+            };
+            let steps = self.header.steps(plane);
+            let probs = &self.context.coef[plane_tx as usize][model.plane as usize][0];
+            for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
+                let side = plane_tx.side();
+                let area = plane_tx.area();
+                let src = source.plane(plane).view();
+                let mut residual = [0i16; MAX_TX_AREA];
+                for dy in 0..side {
+                    for (dx, &s) in src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side]
+                        .iter()
+                        .enumerate()
+                    {
+                        residual[dy * side + dx] = i16::from(s) - i16::from(dc);
+                    }
+                }
+                let mut coefficients = [0i32; MAX_TX_AREA];
+                transform::forward(
+                    plane_tx,
+                    model.ty,
+                    self.lossless,
+                    &residual,
+                    &mut coefficients,
+                );
+                let mut levels = [0i32; MAX_TX_AREA];
+                transform::quantize(
+                    plane_tx,
+                    self.lossless,
+                    &coefficients,
+                    steps,
+                    Rounding::Intra,
+                    &mut levels,
+                );
+                bits += coeff::cost(&levels[..area], model, probs, 0);
+                let reconstructed =
+                    recon::residual_of(plane_tx, model.ty, self.lossless, &levels, steps);
+                sse += residual[..area]
+                    .iter()
+                    .zip(&reconstructed[..area])
+                    .map(|(&r, &q)| (i64::from(r) - i64::from(q)).unsigned_abs().pow(2))
+                    .sum::<u64>();
+            }
+        }
+        Some(sse as f32 + self.lambda() * bits)
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<EngineMv>) {
         let refs = self.refs_for(block);
         for mv in [refs.nearest, refs.near] {

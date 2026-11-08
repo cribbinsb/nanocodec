@@ -150,14 +150,14 @@ impl<'a> Coder<'a> {
     }
 }
 
-fn write_magnitude(writer: &mut BoolWriter, value: i32, pivot: u8) {
+fn write_magnitude(emit: &mut impl FnMut(bool, u8), value: i32, pivot: u8) {
     let token = BASE.iter().rposition(|&base| value >= base).unwrap();
     let (code, length) = TAIL_CODES[token];
     let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
     for shift in (0..length).rev() {
         let bit = (code >> shift) & 1 != 0;
-        writer.write(bit, probs[node]);
+        emit(bit, probs[node]);
         let child = TAIL_TREE[node][usize::from(bit)];
         if child < 0 {
             break;
@@ -166,7 +166,7 @@ fn write_magnitude(writer: &mut BoolWriter, value: i32, pivot: u8) {
     }
     let offset = value - BASE[token];
     for (i, &probability) in EXTRA[token].iter().enumerate() {
-        writer.write(
+        emit(
             (offset >> (EXTRA[token].len() - 1 - i)) & 1 != 0,
             probability,
         );
@@ -191,14 +191,16 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
     Ok(BASE[token] + offset)
 }
 
-/// Write raster-order `levels` with neighbour context `initial`; returns
-/// the end of block (number of scan positions coded).
-pub(crate) fn write(
-    writer: &mut BoolWriter,
+/// Emit the token bits of raster-order `levels` with neighbour context
+/// `initial`, counting them when `counts` is given; returns the end of
+/// block (number of scan positions coded).
+fn emit_tokens(
     levels: &[i32],
     model: Model,
-    coder: &mut Coder<'_>,
+    probs: &BandProbs,
+    mut counts: Option<&mut BandCounts>,
     initial: usize,
+    emit: &mut impl FnMut(bool, u8),
 ) -> usize {
     let order = scan_order(model.tx, model.ty);
     let eob = order
@@ -213,32 +215,68 @@ pub(crate) fn write(
             band(model.tx, c),
             context(&cache, c, initial, order.neighbors),
         );
-        let probs = &coder.probs[b][ctx];
-        let counts = &mut coder.counts[b][ctx];
+        let probs = &probs[b][ctx];
+        let mut count = counts.as_deref_mut().map(|counts| &mut counts[b][ctx]);
         if needs_eob {
-            counts.eob_branch += 1;
-            writer.write(c < eob, probs[0]);
+            if let Some(count) = count.as_deref_mut() {
+                count.eob_branch += 1;
+                if c == eob {
+                    count.tokens[EOB_MODEL_TOKEN] += 1;
+                }
+            }
+            emit(c < eob, probs[0]);
             if c == eob {
-                counts.tokens[EOB_MODEL_TOKEN] += 1;
                 break;
             }
         }
         let value = levels[usize::from(position)];
         let magnitude = value.abs();
         debug_assert!(magnitude <= MAX_LEVEL);
-        counts.tokens[magnitude.min(2) as usize] += 1;
-        writer.write(magnitude != 0, probs[1]);
+        if let Some(count) = count {
+            count.tokens[magnitude.min(2) as usize] += 1;
+        }
+        emit(magnitude != 0, probs[1]);
         needs_eob = magnitude != 0;
         if magnitude != 0 {
-            writer.write(magnitude > 1, probs[2]);
+            emit(magnitude > 1, probs[2]);
             if magnitude > 1 {
-                write_magnitude(writer, magnitude, probs[2]);
+                write_magnitude(emit, magnitude, probs[2]);
             }
-            writer.write(value < 0, 128);
+            emit(value < 0, 128);
         }
         cache[usize::from(position)] = energy(magnitude);
     }
     eob
+}
+
+/// Write and count raster-order `levels` with neighbour context
+/// `initial`; returns the end of block.
+pub(crate) fn write(
+    writer: &mut BoolWriter,
+    levels: &[i32],
+    model: Model,
+    coder: &mut Coder<'_>,
+    initial: usize,
+) -> usize {
+    emit_tokens(
+        levels,
+        model,
+        coder.probs,
+        Some(coder.counts),
+        initial,
+        &mut |bit, prob| {
+            writer.write(bit, prob);
+        },
+    )
+}
+
+/// Estimated bits of coding `levels` (as [`write`], without counting).
+pub(crate) fn cost(levels: &[i32], model: Model, probs: &BandProbs, initial: usize) -> f32 {
+    let mut bits = 0.0;
+    emit_tokens(levels, model, probs, None, initial, &mut |bit, prob| {
+        bits += crate::tree::bit_cost(bit, prob);
+    });
+    bits
 }
 
 /// Read raster-order levels into `levels` (zeroed first); returns the end
