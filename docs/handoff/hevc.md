@@ -41,6 +41,10 @@ code_residual and more SAD/variance.
 `PlaneView::row`/`row_mut`; the CLI reads frames straight into the analyzer
 buffer (`Encoder::source_mut` + `encode_written`; `encode()` unchanged).
 Host instructions now city 7.511G (−7.4% vs start), crowd 8.772G (−6.6%).
+Early-merge skipped CUs then reuse the fixed-width copies: city 7.493G
+(−7.6%), crowd 8.732G (−7.0%). Tried and dropped (exact but no gain): copying
+only the rows SAO-filtered CTBs read (most CTBs filter; +1% instructions), and
+a CU-level SAD bound proving every TU zero (passes for <1% of TUs).
 
 **Screened and rejected (decision-changing):** all ~1% PSNR-BD per 2–3%
 instructions (fixed-QP points vs the cached fulltrain21 Fast curves at equal
