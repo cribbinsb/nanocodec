@@ -26,11 +26,13 @@ the backend writes VP9 syntax.
 | Tables | `tables.rs` | generated: `tools/codegen/gen_vp9_tables.py` |
 
 Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, dimensions that
-are multiples of 8 up to 4096, one tile, error-resilient frames with default
-probabilities, 64x64 superblocks, square NONE/SPLIT partitions down to 8x8,
+are multiples of 8 up to 4096, one tile, backward probability adaptation
+(`probs.rs`: libvpx `vp9_adapt_*_probs` after every frame, key frames reset;
+not error resilient, so previous-frame vectors join `find_mv_refs`),
+64x64 superblocks, square NONE/SPLIT partitions down to 8x8,
 the largest transform per block (`ALLOW_32X32`; 4x4 WHT when lossless),
 DC intra (key and inter frames), LAST-only inter prediction with
-NEAREST/NEAR/ZERO/NEW and a fixed `BILINEAR` filter, skip, and one frame
+NEAREST/NEAR/ZERO/NEW and the 8-tap regular filter (nc-dsp `vp9_convolve`, scalar), skip, and one frame
 loop-filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`, key frames 4
 lower). Deadzone quantization: rounding 1/3 (intra) and 1/6 (inter) of the
 step. Fixed-QP key frames use a finer step (`vp9.keyframe_step_permille`,
@@ -58,20 +60,27 @@ lines), nearest-integer quantization, 8x8/16x16 blocks only, no intra blocks
 in inter frames, and no probability adaptation. Drift and rate control were
 ruled out (vpxdec matched; the controller met its target at qindex 218-255).
 
+Staged TRAIN screens (proxy-4, 60 frames; candidate vs previous step):
+
+| Step | PSNR-YUV BD | VMAF v1 BD | instructions (8 frames 720p crowd) |
+| --- | ---: | ---: | ---: |
+| 8-tap regular vs bilinear | -8.30% | -13.87% | +16.6% (scalar kernel) |
+| backward adaptation + previous-frame vectors | -14.91% | -15.52% | +2.4% |
+
+Demo scene with both: 38.5 dB PSNR-Y (HEVC 39.2). Stress hooks
+(`stress.rs`, `debug.random_decisions`): random filter level, inter-mode
+representation, residual drop; `tools/ci/syntax_stress.py --codecs vp9`
+(multiple-of-8 sizes, flat structure) passes.
+
 ## Next steps (agreed plan)
 
-1. Stress hooks (`enable_random_decisions`): random NEAREST/NEAR/ZERO/NEW
-   representation (NEWMV with a zero difference is legal), forced skip
-   with residual, filter level, partitions. Add VP9 to
-   `tools/ci/syntax_stress.py` / `eval/nceval/stress_matrix.py`.
-2. The scoreboard VP9 row vs `nanocodec-hevc` (VAL-150).
-3. 8-tap regular/smooth/sharp interpolation (needs a VP9 MC kernel in
-   nc-dsp: two passes rounded to 8 bits; the AV1 taps differ) and 1/8-pel.
+1. The scoreboard VP9 row vs `nanocodec-hevc` (VAL-150).
+2. SIMD for `vp9_convolve` (nc-dsp + checkasm): the scalar kernel is the
+   8-tap step's CPU cost.
+3. 1/8-pel vectors (`allow_high_precision_mv`), smooth/sharp filters.
 4. All ten intra modes (directional edges need above-right rules) with
    8/16 ADST, key-frame intra_leaf_cost.
-5. Probability adaptation: refresh_frame_context without error resilience
-   (then previous-frame vectors enter `find_mv_refs`), and forward
-   coefficient/mode updates.
+5. Forward coefficient/mode probability updates in the compressed header.
 6. RD skip / residual drop, TX_MODE_SELECT, chroma delta-q, segmentation for
    block QP, loop-filter level search.
 7. Temporal layers and LTR through refresh flags; any even size.
