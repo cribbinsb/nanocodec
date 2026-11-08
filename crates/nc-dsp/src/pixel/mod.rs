@@ -82,6 +82,54 @@ pub(crate) type SadQuadsFn =
 pub(crate) type SadQuads8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [[u32; 4]]);
 
+/// One plane of a [`SadMacroblockFn`] call: source and reference with their
+/// strides.
+pub(crate) type BlockPair<'a> = (&'a [u8], usize, &'a [u8], usize);
+
+/// The 4x4 SADs of a 4:2:0 macroblock: per luma 8x8 quadrant (raster) its
+/// four 4x4 SADs, and per chroma plane the four 4x4 SADs of its 8x8 block
+/// (each `[top-left, top-right, bottom-left, bottom-right]`).
+pub(crate) type SadMacroblockFn =
+    unsafe fn(luma: BlockPair<'_>, chroma: [BlockPair<'_>; 2]) -> ([[u32; 4]; 4], [[u32; 4]; 2]);
+
+/// [`SadMacroblockFn`] from a [`SadQuads8x8RowFn`]: two rows of two luma
+/// 8x8 blocks, then each chroma block.
+///
+/// # Safety
+///
+/// As for `row`'s ISA; the slices satisfy the kernel contract.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+#[inline]
+pub(crate) unsafe fn macroblock_from_rows(
+    row: SadQuads8x8RowFn,
+    (src, src_stride, rf, ref_stride): BlockPair<'_>,
+    chroma: [BlockPair<'_>; 2],
+) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+    let mut luma = [[0u32; 4]; 4];
+    let (top, bottom) = luma.split_at_mut(2);
+    let mut planes = [[[0u32; 4]; 1]; 2];
+    // SAFETY: forwarded from the caller (a 16x16 luma block is two rows of
+    // two 8x8 blocks, each chroma block one).
+    unsafe {
+        row(src, src_stride, rf, ref_stride, top);
+        row(
+            &src[8 * src_stride..],
+            src_stride,
+            &rf[8 * ref_stride..],
+            ref_stride,
+            bottom,
+        );
+        for ((s, ss, r, rs), out) in chroma.into_iter().zip(&mut planes) {
+            row(s, ss, r, rs, out);
+        }
+    }
+    (luma, planes.map(|p| p[0]))
+}
+
 /// SATD over a `w` x `h` block, tiled by the kernel's transform size.
 pub(crate) type SatdFn = unsafe fn(
     src: &[u8],
@@ -206,6 +254,7 @@ pub(crate) struct PixelFns {
     /// Indexed by `GridRows` (every row, every other row).
     pub sad_grid_best_64x64: [SadGridBestFn; 2],
     pub sad_quads_16x16: SadQuadsFn,
+    pub sad_4x4_macroblock: SadMacroblockFn,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
 }

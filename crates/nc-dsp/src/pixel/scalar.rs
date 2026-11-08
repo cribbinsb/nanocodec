@@ -18,6 +18,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4::<64>,
         ],
         sad_quads_8x8_row,
+        sad_4x4_macroblock,
         sad_scan_16x16_even_rows,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_quads_16x16: sad_quads::<8>,
@@ -205,6 +206,30 @@ fn walsh_hadamard_in_place(v: &mut [i32], n: usize, step: usize) {
         }
         half *= 2;
     }
+}
+
+/// The 4x4 SADs of a macroblock: two rows of two luma 8x8 blocks, then each
+/// chroma block.
+fn sad_4x4_macroblock(
+    (src, src_stride, rf, ref_stride): super::BlockPair<'_>,
+    chroma: [super::BlockPair<'_>; 2],
+) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+    let mut luma = [[0u32; 4]; 4];
+    let (top, bottom) = luma.split_at_mut(2);
+    sad_quads_8x8_row(src, src_stride, rf, ref_stride, top);
+    sad_quads_8x8_row(
+        &src[8 * src_stride..],
+        src_stride,
+        &rf[8 * ref_stride..],
+        ref_stride,
+        bottom,
+    );
+    let planes = chroma.map(|(s, ss, r, rs)| {
+        let mut out = [[0u32; 4]; 1];
+        sad_quads_8x8_row(s, ss, r, rs, &mut out);
+        out[0]
+    });
+    (luma, planes)
 }
 
 #[cfg(test)]

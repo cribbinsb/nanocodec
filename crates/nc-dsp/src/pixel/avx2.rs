@@ -15,18 +15,18 @@ use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64,
     _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_hadd_epi16, _mm_hsub_epi16,
     _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32,
-    _mm_setzero_si128, _mm_shuffle_epi32, _mm_sub_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
-    _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
-    _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256, _mm256_loadu2_m128i,
-    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8, _mm256_min_epu32,
-    _mm256_permute2x128_si256, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256,
-    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
-    _mm256_zextsi128_si256,
+    _mm_setzero_si128, _mm_shuffle_epi32, _mm_sub_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64,
+    _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepu8_epi16,
+    _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256,
+    _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8,
+    _mm256_min_epu32, _mm256_permute2x128_si256, _mm256_sad_epu8, _mm256_set1_epi8,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi64x, _mm256_setzero_si256,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
-use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{BlockPair, GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 
 /// The AVX2 kernel table.
 ///
@@ -47,6 +47,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         sad_scan_16x16_even_rows,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_quads_16x16,
+        sad_4x4_macroblock,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     }
@@ -294,6 +295,60 @@ unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: us
     let (top_left, top_right) = lane_pair(halves[0]);
     let (bottom_left, bottom_right) = lane_pair(halves[1]);
     [top_left, top_right, bottom_left, bottom_right]
+}
+
+/// The 4x4 SADs of a 4:2:0 macroblock in one call (the H.264 zero-residual
+/// tests). Luma rows are paired like [`sad_quads_8x8`]'s, 16 bytes wide: the
+/// low interleave covers columns 0..8 and the high one 8..16, so each
+/// `psadbw` gives two 4x4 sums; every four rows close one row of 4x4 blocks.
+/// Chroma blocks are [`sad_quads_8x8`].
+#[target_feature(enable = "avx2")]
+unsafe fn sad_4x4_macroblock(
+    (src, src_stride, rf, ref_stride): BlockPair<'_>,
+    [u, v]: [BlockPair<'_>; 2],
+) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+    // [block row][left 8 columns, right 8 columns]: 64-bit lanes hold the
+    // sums of 4x4 blocks (2k, 2k + 1) of that half.
+    let mut sums = [[_mm_setzero_si128(); 2]; 4];
+    for y in (0..16).step_by(2) {
+        // SAFETY: rows y and y + 1 (16 bytes each) lie inside the 16x16
+        // blocks (kernel contract).
+        let (s0, s1, r0, r1) = unsafe {
+            (
+                _mm_loadu_si128(src.as_ptr().add(y * src_stride).cast()),
+                _mm_loadu_si128(src.as_ptr().add((y + 1) * src_stride).cast()),
+                _mm_loadu_si128(rf.as_ptr().add(y * ref_stride).cast()),
+                _mm_loadu_si128(rf.as_ptr().add((y + 1) * ref_stride).cast()),
+            )
+        };
+        let row = &mut sums[y / 4];
+        row[0] = _mm_add_epi64(
+            row[0],
+            _mm_sad_epu8(_mm_unpacklo_epi32(s0, s1), _mm_unpacklo_epi32(r0, r1)),
+        );
+        row[1] = _mm_add_epi64(
+            row[1],
+            _mm_sad_epu8(_mm_unpackhi_epi32(s0, s1), _mm_unpackhi_epi32(r0, r1)),
+        );
+    }
+    // 4x4 block (bx, by) is in quadrant (bx / 2, by / 2) at (bx % 2, by % 2).
+    let mut luma = [[0u32; 4]; 4];
+    for (by, halves) in sums.iter().enumerate() {
+        for (half, &pair) in halves.iter().enumerate() {
+            let (left, right) = lane_pair(pair);
+            let quadrant = &mut luma[(by / 2) * 2 + half];
+            quadrant[(by % 2) * 2] = left;
+            quadrant[(by % 2) * 2 + 1] = right;
+        }
+    }
+    // SAFETY: each chroma pair covers its 8x8 block (kernel contract).
+    let chroma = unsafe {
+        [
+            sad_quads_8x8(u.0, u.1, u.2, u.3),
+            sad_quads_8x8(v.0, v.1, v.2, v.3),
+        ]
+    };
+    (luma, chroma)
 }
 
 /// Rows 0 and 1 of an 8-wide block at `p`, as [row 0 cols 0..4, row 1 cols

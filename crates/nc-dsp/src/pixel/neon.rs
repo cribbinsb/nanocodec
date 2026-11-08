@@ -41,6 +41,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4_wide::<64>,
         ],
         sad_quads_8x8_row,
+        sad_4x4_macroblock,
         sad_scan_16x16_even_rows,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_quads_16x16,
@@ -638,4 +639,15 @@ fn pairwise_add_sub(a: int16x8_t, b: int16x8_t) -> (int16x8_t, int16x8_t) {
 #[target_feature(enable = "neon")]
 fn abs_widen(x: int16x8_t) -> uint32x4_t {
     vpaddlq_u16(vreinterpretq_u16_s16(vabsq_s16(x)))
+}
+
+/// The 4x4 SADs of a macroblock from this ISA's row kernel.
+#[target_feature(enable = "neon")]
+unsafe fn sad_4x4_macroblock(
+    luma: super::BlockPair<'_>,
+    chroma: [super::BlockPair<'_>; 2],
+) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+    // SAFETY: the row kernel's ISA is this module's (checked by the
+    // dispatcher), and the slices satisfy the kernel contract.
+    unsafe { super::macroblock_from_rows(sad_quads_8x8_row, luma, chroma) }
 }

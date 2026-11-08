@@ -196,12 +196,40 @@ fn check_case(
         }
     }
     if (w, h) == (16, 16) {
-        compare(
-            "sad_quads_16x16",
-            &candidate.sad_quads_16x16_at(&src_view, &ref_views[0], (0, 0)),
-            &reference.sad_quads_16x16_at(&src_view, &ref_views[0], (0, 0)),
-        );
+        check_quads_16x16(candidate, reference, &src_view, &ref_views, &mut compare);
     }
+}
+
+/// The 16x16 quadrant SAD kernels, including the fused 4:2:0 macroblock
+/// form (chroma from the top-left 8x8 of other candidate blocks, with their
+/// own strides and contents).
+fn check_quads_16x16(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    refs: &[PlaneView<'_>; 4],
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    compare(
+        "sad_quads_16x16",
+        &candidate.sad_quads_16x16_at(src, &refs[0], (0, 0)),
+        &reference.sad_quads_16x16_at(src, &refs[0], (0, 0)),
+    );
+    let chroma = [(src, &refs[3]), (&refs[3], &refs[0])];
+    let (got, want) = (
+        candidate.sad_quads_macroblock((src, &refs[0]), chroma),
+        reference.sad_quads_macroblock((src, &refs[0]), chroma),
+    );
+    compare(
+        "sad_quads_macroblock luma",
+        got.0.as_flattened(),
+        want.0.as_flattened(),
+    );
+    compare(
+        "sad_quads_macroblock chroma",
+        got.1.as_flattened(),
+        want.1.as_flattened(),
+    );
 }
 
 /// Largest downscale output width tried: covers several full SIMD iterations
