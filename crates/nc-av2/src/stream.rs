@@ -142,6 +142,7 @@ impl Decoder {
                             adaptive_cdf: header.adaptive_cdf,
                             deblock: header.deblock,
                             cdef: header.cdef,
+                            tx_set: header.tx_set,
                         };
                         tile_decoder::decode(&unit.payload[offset..], width, height, params, None)?
                     } else {
@@ -167,6 +168,7 @@ impl Decoder {
                             adaptive_cdf: header.adaptive_cdf,
                             deblock: header.deblock,
                             cdef: header.cdef,
+                            tx_set: header.tx_set,
                         };
                         tile_decoder::decode(
                             &unit.payload[offset..],

@@ -9,6 +9,7 @@ use crate::cdef::CdefParams;
 use crate::deblock::DeblockParams;
 use crate::prediction::InterpFilter;
 use crate::sequence::SequenceHeader;
+use crate::tx_type::{self, TxSetMode};
 use nc_common::BitWriter;
 use nc_common::decode::{BitReader, DecodeError, Result};
 
@@ -29,6 +30,8 @@ pub struct KeyframeHeader {
     /// Signal per-block transform-size selection; false uses largest transforms.
     /// Must be false for lossless frames, where 4x4 is inferred.
     pub transform_select: bool,
+    /// The frame's reduced transform set (`reduced_tx_set_used`).
+    pub tx_set: TxSetMode,
     /// Update tile-local CDFs; cross-frame context inheritance remains disabled.
     pub adaptive_cdf: bool,
     /// Deblocking parameters; must be off for lossless frames, which have
@@ -73,7 +76,7 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
 /// Dimensions are the sequence maximum, all reference slots refresh, CDF updates
 /// follow the requested tile-local policy; segmentation, quantizer matrices and delta-Q
 /// are off; deblocking is as requested and the other in-loop filters are off.
-/// Lossy frames use the requested transform-size mode and reduced luma set 2.
+/// Lossy frames use the requested transform-size mode and reduced luma set.
 /// # Errors
 /// Rejects invalid sequence parameters, order hints and oversized single tiles.
 pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec<u8>> {
@@ -108,7 +111,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
         frame.cdef.write(&mut bits, seq.single_picture);
         bits.put_bit(frame.transform_select); // lossless infers ONLY_4X4
     }
-    bits.put_bits(2, 2); // reduced_tx_set_used: intra DCT-only, inter DCT/identity
+    bits.put_bits(frame.tx_set.header_value(), tx_type::HEADER_BITS);
     bits.byte_align_zero();
     Ok(bits.into_bytes())
 }
@@ -126,6 +129,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             order_hint: 0,
             quantizer: 0,
             transform_select: false,
+            tx_set: TxSetMode::IntraDct,
             adaptive_cdf: false,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
@@ -167,7 +171,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     } else {
         (DeblockParams::OFF, CdefParams::OFF, false)
     };
-    fixed(&mut bits, 2, 2, "AV2 alternate reduced transform set")?;
+    let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
         if bits.read_bit()? {
             return Err(DecodeError::Malformed("AV2 tile-group alignment"));
@@ -178,6 +182,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             order_hint,
             quantizer,
             transform_select,
+            tx_set,
             adaptive_cdf,
             deblock,
             cdef,
@@ -198,6 +203,8 @@ pub struct InterHeader {
     pub quantizer: u8,
     /// Select transform partition syntax for lossy frames.
     pub transform_select: bool,
+    /// The frame's reduced transform set (`reduced_tx_set_used`).
+    pub tx_set: TxSetMode,
     /// Update tile-local CDFs; cross-frame context inheritance remains disabled.
     pub adaptive_cdf: bool,
     /// All eight reference slots must refresh (255), preserving one distinct reference.
@@ -217,6 +224,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             order_hint: frame.order_hint,
             quantizer: frame.quantizer,
             transform_select: frame.transform_select,
+            tx_set: frame.tx_set,
             adaptive_cdf: frame.adaptive_cdf,
             deblock: frame.deblock,
             cdef: frame.cdef,
@@ -276,7 +284,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bit(false); // SINGLE_REFERENCE
     // Final AV2 allows skip mode even with one distinct reference.
     bits.put_bit(false); // skip_mode_flag
-    bits.put_bits(2, 2); // reduced luma transform set
+    bits.put_bits(frame.tx_set.header_value(), tx_type::HEADER_BITS);
     bits.byte_align_zero();
     Ok(bits.into_bytes())
 }
@@ -292,6 +300,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             order_hint: 0,
             quantizer: 0,
             transform_select: false,
+            tx_set: TxSetMode::IntraDct,
             adaptive_cdf: false,
             refresh_flags: 255,
             deblock: DeblockParams::OFF,
@@ -342,7 +351,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     };
     fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
     fixed(&mut bits, 0, 1, "AV2 skip mode")?;
-    fixed(&mut bits, 2, 2, "AV2 alternate reduced transform set")?;
+    let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
         if bits.read_bit()? {
             return Err(DecodeError::Malformed("AV2 tile-group alignment"));
@@ -352,6 +361,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         order_hint,
         quantizer,
         transform_select,
+        tx_set,
         adaptive_cdf,
         refresh_flags,
         deblock,
@@ -412,6 +422,7 @@ mod tests {
                     order_hint: 0,
                     quantizer,
                     transform_select: quantizer != 0,
+                    tx_set: TxSetMode::IntraDct,
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
@@ -425,6 +436,7 @@ mod tests {
                     order_hint: 1,
                     quantizer,
                     transform_select: quantizer != 0,
+                    tx_set: TxSetMode::IntraDct,
                     refresh_flags: 255,
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
@@ -461,6 +473,7 @@ mod tests {
                     order_hint: 1,
                     quantizer,
                     transform_select: quantizer != 0,
+                    tx_set: TxSetMode::IntraDct,
                     adaptive_cdf: false,
                     refresh_flags: 255,
                     deblock: DeblockParams::OFF,
@@ -516,6 +529,7 @@ mod tests {
                         order_hint: if single_picture { 0 } else { 254 },
                         quantizer,
                         transform_select: false,
+                        tx_set: TxSetMode::IntraDct,
                         adaptive_cdf: false,
                         deblock: DeblockParams::OFF,
                         cdef: CdefParams::OFF,

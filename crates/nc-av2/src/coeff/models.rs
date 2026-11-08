@@ -5,7 +5,7 @@
 //! (`TileCdfs`) identically, so the two never select different identities.
 //! Families and axes follow AVM v1.0.0 `av2/common/entropymode.h`
 //! (`txb_skip_cdf`, `eob_flag_cdf*`, `coeff_base*_cdf`, `coeff_br*_cdf`,
-//! `dc_sign_cdf`, `inter_ext_tx_cdf`).
+//! `dc_sign_cdf`, `inter_ext_tx_cdf`, `intra_ext_tx_cdf`).
 use super::levels::Region;
 use super::symbols::SymbolCoder;
 use super::{Block, PLANE_V, PLANE_Y, TxSize};
@@ -74,6 +74,17 @@ pub(super) fn inter_tx_type<C: SymbolCoder>(
     coder.code_model(symbol, &t::INTER_TX[eob_context][size], |m| {
         &mut m.inter_tx[eob_context][size]
     })
+}
+
+/// Intra luma transform type for TX4..TX16 under `reduced_tx_set_used`
+/// 1 or 3, by size: AVM's `intra_ext_tx_cdf[2]` (two symbols).
+pub(super) fn intra_tx_type<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    tx: TxSize,
+) -> Result<usize> {
+    let size = tx.index();
+    coder.code_model(symbol, &t::INTRA_TX[size], |m| &mut m.intra_tx[size])
 }
 
 /// Lossless inter TX4: WHT (0) or IDTX (1).

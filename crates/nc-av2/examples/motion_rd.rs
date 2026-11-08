@@ -95,7 +95,14 @@ fn measure(
         )
         .unwrap();
         let mut reconstructed = [0; 16];
-        transform::reconstruct(dsp, TxSize::Tx4, &levels, q, &mut reconstructed).unwrap();
+        transform::reconstruct(
+            dsp,
+            (TxSize::Tx4, transform::TxType::DctDct),
+            &levels,
+            q,
+            &mut reconstructed,
+        )
+        .unwrap();
         for i in 0..16 {
             let value = (i32::from(pixels[i]) + reconstructed[i]).clamp(0, 255);
             result.recon +=

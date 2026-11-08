@@ -1,13 +1,14 @@
 //! Final AV2 8-bit transforms, quantization and reconstruction: square
-//! `DCT_DCT` from 4×4 to 64×64 and the 4×4 lossless WHT.
+//! transforms of every type from 4×4 to 64×64 (`DCT_DCT` only at 64×64) and
+//! the 4×4 lossless WHT.
 //!
 //! Audited against AVM v1.0.0 `hybrid_fwd_txfm.c`, `idct.c`,
 //! `av2_inv_txfm2d.c`, `common_data.h`, `txb_common.c`, `quant_common.c` and
 //! `decodetxb.c` (Alliance for Open Media, BSD-3-Clause-Clear and separate
 //! AOM patent terms; see `THIRD_PARTY.md`). The DCT kernels live in `nc-dsp`
 //! (`Dsp::av2_forward` / `Dsp::av2_inverse`, module `av2_txfm`); this module
-//! adds the lossless path, quantization and dequantization. Only `DCT_DCT`
-//! (WHT at qindex zero, 4×4 only), equal AC/DC steps, zero component deltas,
+//! adds the lossless path, quantization and dequantization. The WHT (at
+//! qindex zero, 4×4 `DCT_DCT` only), equal AC/DC steps, zero component deltas,
 //! no matrices, TCQ or secondary transforms are supported. Quantization is
 //! nearest-step, not an RD search.
 //!
@@ -19,6 +20,7 @@ use nc_common::decode::{DecodeError, Result};
 use nc_dsp::{Av2TxSize, Dsp};
 
 pub use crate::tx_size::TxSize;
+pub use crate::tx_type::TxType;
 
 const QUANT_BITS: u32 = 3;
 /// One quantizer step in [`quantize`]'s rounding offsets (1/128 step).
@@ -68,12 +70,16 @@ fn kernel_size(size: TxSize) -> Av2TxSize {
     Av2TxSize::ALL[size.index()]
 }
 
-/// Whether `qindex` selects the lossless WHT, which exists only at 4×4.
-fn is_lossless(size: TxSize, qindex: u8) -> Result<bool> {
-    match (qindex, size) {
-        (0, TxSize::Tx4) => Ok(true),
-        (0, _) => Err(DecodeError::Unsupported(
+/// Whether `qindex` selects the lossless WHT, which exists only at 4×4
+/// (as `DCT_DCT`), and whether the transform type exists at the size.
+fn is_lossless(size: TxSize, tx_type: TxType, qindex: u8) -> Result<bool> {
+    match (qindex, size, tx_type) {
+        (0, TxSize::Tx4, TxType::DctDct) => Ok(true),
+        (0, ..) => Err(DecodeError::Unsupported(
             "AV2 lossless coding uses only the 4x4 WHT",
+        )),
+        _ if !tx_type.kernels().supports(kernel_size(size)) => Err(DecodeError::Unsupported(
+            "AV2 transform type does not exist at this size",
         )),
         _ => Ok(false),
     }
@@ -97,18 +103,19 @@ fn wht_block(values: &[i32]) -> &[i32; WHT_AREA] {
 
 /// Forward transform of a row-major `side × side` 8-bit residual into the
 /// coded coefficients: the reversible WHT at qindex zero (4×4 only),
-/// otherwise AVM's forward `DCT_DCT`.
+/// otherwise AVM's forward transform of type `tx_type`.
 ///
 /// # Errors
-/// Rejects residuals outside the difference range of two 8-bit samples and
-/// lossless coding above 4×4.
+/// Rejects residuals outside the difference range of two 8-bit samples,
+/// lossless coding above 4×4 or with another type than `DCT_DCT`, and
+/// types that do not exist at the size.
 ///
 /// # Panics
 /// If `residual` holds fewer than `side²` or `coefficients` fewer than
 /// `size.coded_len()` values.
 pub fn forward(
     dsp: &Dsp,
-    size: TxSize,
+    (size, tx_type): (TxSize, TxType),
     residual: &[i32],
     qindex: u8,
     coefficients: &mut [i32],
@@ -123,7 +130,7 @@ pub fn forward(
                     "AV2 transform requires an 8-bit residual",
                 ))?;
         }
-        forward_samples(dsp, size, samples, qindex, coefficients)
+        forward_samples(dsp, (size, tx_type), samples, qindex, coefficients)
     })
 }
 
@@ -131,22 +138,28 @@ pub fn forward(
 /// samples (as `Dsp::residual` produces), without the range check.
 ///
 /// # Errors
-/// Rejects lossless coding above 4×4.
+/// As [`forward`], except for the residual range.
 ///
 /// # Panics
 /// As [`forward`].
 fn forward_samples(
     dsp: &Dsp,
-    size: TxSize,
+    (size, tx_type): (TxSize, TxType),
     residual: &[i16],
     qindex: u8,
     coefficients: &mut [i32],
 ) -> Result<()> {
-    if is_lossless(size, qindex)? {
+    if is_lossless(size, tx_type, qindex)? {
         let block: [i32; WHT_AREA] = std::array::from_fn(|i| i32::from(residual[i]));
         coefficients[..WHT_AREA].copy_from_slice(&wht_forward(&block));
     } else {
-        dsp.av2_forward(kernel_size(size), residual, size.width(), coefficients);
+        dsp.av2_forward_typed(
+            kernel_size(size),
+            tx_type.kernels(),
+            residual,
+            size.width(),
+            coefficients,
+        );
     }
     Ok(())
 }
@@ -237,7 +250,7 @@ impl LevelQuantizer {
     }
 }
 
-/// [`forward`] then [`quantize`]: the coded levels of a residual.
+/// [`forward`] (`DCT_DCT`) then [`quantize`]: the coded levels of a residual.
 ///
 /// # Errors
 /// As [`forward`].
@@ -252,7 +265,7 @@ pub fn quantize_residual(
     levels: &mut [i32],
 ) -> Result<()> {
     with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
-        forward(dsp, size, residual, qindex, coefficients)?;
+        forward(dsp, (size, TxType::DctDct), residual, qindex, coefficients)?;
         quantize(size, coefficients, (qindex, rounding_q7), levels);
         Ok(())
     })
@@ -263,19 +276,19 @@ pub fn quantize_residual(
 /// transformed into `levels` and quantized in place, with no scratch.
 ///
 /// # Errors
-/// Rejects lossless coding above 4×4.
+/// As [`forward`], except for the residual range.
 ///
 /// # Panics
 /// If `residual` holds fewer than `side²` or `levels` fewer than
 /// `size.coded_len()` values.
 pub fn quantize_samples(
     dsp: &Dsp,
-    size: TxSize,
+    (size, tx_type): (TxSize, TxType),
     residual: &[i16],
     (qindex, rounding_q7): (u8, i32),
     levels: &mut [i32],
 ) -> Result<()> {
-    forward_samples(dsp, size, residual, qindex, levels)?;
+    forward_samples(dsp, (size, tx_type), residual, qindex, levels)?;
     let quantizer = LevelQuantizer::new(size, qindex, rounding_q7);
     let levels = &mut levels[..size.coded_len()];
     // One vectorized pass settles the common all-zero transform.
@@ -323,30 +336,31 @@ pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> 
     Ok(())
 }
 
-/// Reconstruct the row-major `side × side` residual of coded levels; the
-/// caller adds its predictor and clips to 0..255.
+/// Reconstruct the row-major `side × side` residual of coded levels of
+/// transform type `tx_type`; the caller adds its predictor and clips to
+/// 0..255.
 ///
 /// # Errors
-/// Rejects coded levels outside the normative bounded range and lossless
-/// coding above 4×4.
+/// Rejects coded levels outside the normative bounded range, and the
+/// size/type/quantizer combinations [`forward`] rejects.
 ///
 /// # Panics
 /// If `levels` holds fewer than `size.coded_len()` or `residual` fewer than
 /// `side²` values.
 pub fn reconstruct(
     dsp: &Dsp,
-    size: TxSize,
+    (size, tx_type): (TxSize, TxType),
     levels: &[i32],
     qindex: u8,
     residual: &mut [i32],
 ) -> Result<()> {
-    let lossless = is_lossless(size, qindex)?;
+    let lossless = is_lossless(size, tx_type, qindex)?;
     with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
         dequantize(size, levels, qindex, coefficients)?;
         if lossless {
             residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
         } else {
-            dsp.av2_inverse(kernel_size(size), coefficients, residual);
+            dsp.av2_inverse_typed(kernel_size(size), tx_type.kernels(), coefficients, residual);
         }
         Ok(())
     })
@@ -379,7 +393,7 @@ mod tests {
 
     fn reconstruct_of(dsp: &Dsp, size: TxSize, levels: &[i32], qindex: u8) -> Vec<i32> {
         let mut residual = vec![0; size.width() * size.width()];
-        reconstruct(dsp, size, levels, qindex, &mut residual).unwrap();
+        reconstruct(dsp, (size, TxType::DctDct), levels, qindex, &mut residual).unwrap();
         residual
     }
 
@@ -469,7 +483,14 @@ mod tests {
                 for q in 1..=255u8 {
                     for kind in 0..8 {
                         let residual = pattern(n, q, kind);
-                        forward(&dsp, size, &residual, q, &mut coefficients).unwrap();
+                        forward(
+                            &dsp,
+                            (size, TxType::DctDct),
+                            &residual,
+                            q,
+                            &mut coefficients,
+                        )
+                        .unwrap();
                         hash(&mut hashes[0], &coefficients);
                         let levels = levels_of(&dsp, size, &residual, q);
                         hash(&mut hashes[1], &levels);
@@ -500,6 +521,625 @@ mod tests {
                 }
                 assert_eq!(hashes, expected, "{size:?} on {:?}", dsp.isa());
             }
+        }
+    }
+
+    /// `tools/codegen/check_av2_tx_types.py` (original AVM `fwd_txfm_c` and
+    /// `inv_txfm_c` with the identity, ADST and flipped-ADST kernels): for
+    /// each (size index, AVM `TX_TYPE`) pair whose kernels exist, at
+    /// qindex 1, 18, .., 256 − 17 and the eight [`pattern`]s: forward,
+    /// nearest-step levels, dequant, reconstruction, clipped extreme levels.
+    const TX_TYPE_HASHES: [(usize, usize, [u64; 5]); 52] = [
+        (
+            0,
+            0,
+            [
+                6_231_623_349_171_855_240,
+                14_516_010_950_994_835_953,
+                689_700_345_831_353_772,
+                13_500_632_621_784_509_920,
+                6_839_436_290_488_901_026,
+            ],
+        ),
+        (
+            0,
+            1,
+            [
+                9_936_487_579_174_670_545,
+                16_083_041_983_298_187_192,
+                5_606_922_661_167_560_835,
+                14_872_782_850_455_680_290,
+                2_337_783_282_052_740_579,
+            ],
+        ),
+        (
+            0,
+            2,
+            [
+                11_367_487_336_338_096_988,
+                16_200_688_255_157_056_846,
+                8_077_078_261_937_659_226,
+                5_029_065_079_914_447_519,
+                9_537_875_232_535_843_052,
+            ],
+        ),
+        (
+            0,
+            3,
+            [
+                1_849_523_447_002_156_374,
+                9_728_714_348_809_294_070,
+                14_183_025_807_276_364_505,
+                11_828_696_139_320_654_684,
+                10_004_138_652_553_990_938,
+            ],
+        ),
+        (
+            0,
+            4,
+            [
+                10_065_503_513_915_778_189,
+                11_205_022_452_823_190_526,
+                6_333_019_320_578_215_020,
+                13_656_250_766_597_680_998,
+                5_510_061_229_547_120_515,
+            ],
+        ),
+        (
+            0,
+            5,
+            [
+                15_727_253_143_476_922_081,
+                9_740_483_025_989_507_422,
+                6_019_072_612_820_948_843,
+                14_523_856_997_731_637_086,
+                4_405_350_953_231_564_170,
+            ],
+        ),
+        (
+            0,
+            6,
+            [
+                3_407_596_556_927_851_819,
+                2_671_754_439_534_177_967,
+                8_623_140_996_088_769_096,
+                6_167_534_977_547_701_933,
+                12_493_448_954_768_079_542,
+            ],
+        ),
+        (
+            0,
+            7,
+            [
+                5_063_531_850_343_839_830,
+                8_740_761_607_987_325_446,
+                18_279_479_068_715_811_232,
+                17_007_003_733_777_058_125,
+                16_904_886_203_720_583_145,
+            ],
+        ),
+        (
+            0,
+            8,
+            [
+                7_475_202_721_599_507_207,
+                16_144_234_221_321_548_607,
+                4_802_191_160_570_290_241,
+                1_205_789_971_756_576_065,
+                6_188_572_286_830_690_490,
+            ],
+        ),
+        (
+            0,
+            9,
+            [
+                6_594_712_573_633_600_693,
+                2_868_082_218_066_299_219,
+                2_995_542_589_314_221_146,
+                16_295_472_144_888_761_012,
+                6_591_245_599_443_831_195,
+            ],
+        ),
+        (
+            0,
+            10,
+            [
+                3_201_113_982_885_224_635,
+                15_937_892_788_883_157_034,
+                6_607_853_812_315_793_298,
+                12_535_516_448_521_712_492,
+                10_790_198_354_843_233_390,
+            ],
+        ),
+        (
+            0,
+            11,
+            [
+                7_441_396_813_519_784_959,
+                15_234_623_831_938_624_891,
+                18_446_108_167_630_112_317,
+                6_075_473_699_764_304_351,
+                7_423_799_037_254_912_439,
+            ],
+        ),
+        (
+            0,
+            12,
+            [
+                83_791_991_366_367_206,
+                258_121_205_432_088_233,
+                15_897_401_891_300_794_440,
+                12_796_099_973_871_987_252,
+                4_210_820_051_428_743_840,
+            ],
+        ),
+        (
+            0,
+            13,
+            [
+                18_163_252_875_962_711_783,
+                11_297_081_247_184_879_733,
+                9_999_937_569_292_282_728,
+                12_981_527_865_406_236_282,
+                8_576_328_452_794_466_755,
+            ],
+        ),
+        (
+            0,
+            14,
+            [
+                10_081_821_704_566_352_675,
+                3_978_706_686_252_074_558,
+                4_665_781_705_472_009_497,
+                4_737_375_230_892_789_220,
+                5_113_170_790_419_408_617,
+            ],
+        ),
+        (
+            0,
+            15,
+            [
+                8_605_286_915_680_177_264,
+                12_054_733_818_522_361_916,
+                14_005_394_121_125_878_016,
+                7_281_468_717_147_881_616,
+                2_485_396_241_909_558_232,
+            ],
+        ),
+        (
+            1,
+            0,
+            [
+                12_368_564_192_712_680_291,
+                14_282_855_462_013_700_128,
+                4_246_283_970_922_706_631,
+                12_775_715_024_812_532_620,
+                8_301_031_412_150_929_572,
+            ],
+        ),
+        (
+            1,
+            1,
+            [
+                5_245_627_562_014_150_139,
+                1_436_018_393_965_086_855,
+                2_632_214_495_856_932_963,
+                10_936_989_430_156_923_468,
+                11_104_376_354_545_240_393,
+            ],
+        ),
+        (
+            1,
+            2,
+            [
+                15_411_146_789_191_508_881,
+                1_647_623_516_276_602_768,
+                4_961_622_511_427_296_924,
+                5_666_760_087_893_839_548,
+                5_880_242_770_139_972_229,
+            ],
+        ),
+        (
+            1,
+            3,
+            [
+                5_523_009_679_013_998_810,
+                12_723_965_332_190_308_609,
+                14_271_401_811_802_856_157,
+                4_839_704_773_878_087_775,
+                5_088_054_081_169_313_645,
+            ],
+        ),
+        (
+            1,
+            4,
+            [
+                11_238_969_613_497_830_515,
+                4_012_646_660_160_327_894,
+                7_163_733_437_312_889_414,
+                9_294_938_632_090_428_298,
+                11_858_890_034_634_481_281,
+            ],
+        ),
+        (
+            1,
+            5,
+            [
+                15_743_702_409_874_682_636,
+                9_502_334_777_933_831_304,
+                5_672_300_903_146_757_012,
+                11_877_262_730_858_524_286,
+                2_193_427_878_169_001_273,
+            ],
+        ),
+        (
+            1,
+            6,
+            [
+                5_968_136_687_429_125_989,
+                3_666_664_846_920_298_844,
+                1_151_063_073_475_533_596,
+                10_888_728_963_983_757_106,
+                8_922_770_465_834_496_573,
+            ],
+        ),
+        (
+            1,
+            7,
+            [
+                6_317_418_480_968_050_034,
+                6_913_944_451_348_353_654,
+                18_200_534_757_038_125_524,
+                9_315_785_020_500_207_119,
+                4_477_233_703_115_579_777,
+            ],
+        ),
+        (
+            1,
+            8,
+            [
+                12_771_284_945_372_090_650,
+                974_051_328_478_413_020,
+                7_420_432_693_598_124_743,
+                3_963_608_699_436_504_117,
+                214_792_882_830_504_793,
+            ],
+        ),
+        (
+            1,
+            9,
+            [
+                6_051_309_211_163_631_275,
+                1_486_988_222_499_507_421,
+                14_703_294_015_375_725_532,
+                4_996_744_852_163_451_165,
+                4_583_361_723_003_180_515,
+            ],
+        ),
+        (
+            1,
+            10,
+            [
+                16_048_001_151_213_520_343,
+                13_159_715_717_171_014_543,
+                11_196_540_370_562_896_618,
+                16_760_843_486_733_384_111,
+                9_898_527_948_181_066_924,
+            ],
+        ),
+        (
+            1,
+            11,
+            [
+                2_403_744_062_840_580_330,
+                5_558_936_750_371_073_503,
+                7_582_824_219_970_042_177,
+                1_165_522_925_085_563_336,
+                14_019_110_315_731_894_531,
+            ],
+        ),
+        (
+            1,
+            12,
+            [
+                3_727_774_368_577_464_776,
+                6_907_314_370_584_620_038,
+                6_820_955_015_129_563_627,
+                2_831_423_824_666_086_034,
+                5_772_429_594_897_905_233,
+            ],
+        ),
+        (
+            1,
+            13,
+            [
+                11_486_642_417_132_783_575,
+                15_354_776_172_421_528_143,
+                5_376_952_067_460_870_536,
+                3_105_344_258_681_611_037,
+                10_673_855_292_848_194_818,
+            ],
+        ),
+        (
+            1,
+            14,
+            [
+                14_850_783_397_594_483_344,
+                16_066_303_932_828_767_523,
+                3_781_861_037_923_842_031,
+                4_549_173_030_562_456_238,
+                17_872_494_817_869_103_229,
+            ],
+        ),
+        (
+            1,
+            15,
+            [
+                8_760_233_444_834_190_837,
+                11_557_035_021_340_774_260,
+                7_338_996_934_200_302_189,
+                12_184_132_499_408_688_684,
+                12_092_333_020_377_385_796,
+            ],
+        ),
+        (
+            2,
+            0,
+            [
+                1_771_977_376_750_673_641,
+                4_187_342_628_266_873_466,
+                3_083_910_395_297_900_563,
+                10_297_174_052_343_738_828,
+                14_289_339_488_805_302_290,
+            ],
+        ),
+        (
+            2,
+            1,
+            [
+                14_252_271_528_743_259_229,
+                17_210_249_610_281_391_040,
+                971_635_846_769_189_907,
+                13_626_518_485_227_549_093,
+                11_917_325_139_766_463_119,
+            ],
+        ),
+        (
+            2,
+            2,
+            [
+                5_018_391_309_605_278_118,
+                9_214_084_760_173_297_624,
+                16_267_130_590_689_335_086,
+                11_891_378_004_642_370_026,
+                9_890_583_775_257_561_564,
+            ],
+        ),
+        (
+            2,
+            3,
+            [
+                17_737_928_614_487_153_758,
+                8_390_933_040_386_125_324,
+                635_997_380_926_442_071,
+                12_453_800_683_041_351_186,
+                12_538_197_543_669_191_157,
+            ],
+        ),
+        (
+            2,
+            4,
+            [
+                4_422_285_535_642_123_672,
+                14_540_864_342_413_698_392,
+                4_240_061_054_445_163_798,
+                15_372_105_003_492_380_671,
+                1_798_653_914_139_216_601,
+            ],
+        ),
+        (
+            2,
+            5,
+            [
+                18_176_661_912_445_381_275,
+                9_835_921_048_538_260_527,
+                7_427_371_451_564_754_182,
+                8_200_136_974_805_042_476,
+                9_577_390_588_131_613_873,
+            ],
+        ),
+        (
+            2,
+            6,
+            [
+                6_248_991_797_099_498_483,
+                15_449_728_408_255_029_380,
+                8_286_151_926_234_206_612,
+                8_514_423_107_604_225_598,
+                6_901_592_190_321_022_073,
+            ],
+        ),
+        (
+            2,
+            7,
+            [
+                14_611_596_680_620_956_899,
+                9_235_711_353_331_048_666,
+                11_193_517_343_695_722_556,
+                14_647_416_934_238_524_856,
+                12_366_898_863_062_113_585,
+            ],
+        ),
+        (
+            2,
+            8,
+            [
+                14_703_796_806_840_174_044,
+                7_900_194_493_703_437_170,
+                6_210_406_827_914_528_072,
+                15_442_713_382_731_190_943,
+                5_329_538_371_765_928_322,
+            ],
+        ),
+        (
+            2,
+            9,
+            [
+                14_870_416_739_889_334_893,
+                7_236_951_743_152_170_245,
+                10_312_324_870_064_531_378,
+                12_999_873_909_229_603_947,
+                1_111_056_939_021_215_675,
+            ],
+        ),
+        (
+            2,
+            10,
+            [
+                4_240_346_075_400_754_419,
+                15_271_735_901_513_219_086,
+                1_924_275_219_727_732_969,
+                2_280_983_192_506_738_849,
+                7_568_534_443_867_952_731,
+            ],
+        ),
+        (
+            2,
+            11,
+            [
+                8_893_064_739_304_228_189,
+                9_626_632_958_016_066_121,
+                15_398_979_443_531_378_699,
+                707_171_532_313_571_230,
+                2_518_916_622_520_531_137,
+            ],
+        ),
+        (
+            2,
+            12,
+            [
+                4_556_742_789_351_170_646,
+                10_920_014_665_827_646_242,
+                16_757_771_366_193_850_001,
+                10_405_582_859_415_121_323,
+                8_930_058_949_911_894_929,
+            ],
+        ),
+        (
+            2,
+            13,
+            [
+                11_487_834_730_271_786_178,
+                2_120_032_669_539_527_419,
+                9_860_113_670_353_311_264,
+                6_440_020_416_066_181_841,
+                9_718_727_284_030_373_048,
+            ],
+        ),
+        (
+            2,
+            14,
+            [
+                11_222_541_480_855_219_711,
+                3_746_398_670_235_197_906,
+                139_664_336_606_917_067,
+                9_649_061_421_360_347_684,
+                17_319_844_703_178_815_724,
+            ],
+        ),
+        (
+            2,
+            15,
+            [
+                14_486_212_346_943_562_714,
+                1_781_665_589_804_702_645,
+                6_362_399_114_256_347_170,
+                1_222_975_618_236_756_628,
+                7_106_674_991_606_141_877,
+            ],
+        ),
+        (
+            3,
+            0,
+            [
+                7_799_869_383_842_854_015,
+                3_595_431_080_924_172_452,
+                11_793_788_934_563_889_740,
+                8_543_583_365_955_934_251,
+                16_950_012_047_235_618_135,
+            ],
+        ),
+        (
+            3,
+            9,
+            [
+                16_578_959_536_116_741_109,
+                11_822_084_232_943_496_486,
+                17_055_869_177_615_089_006,
+                11_265_164_791_773_044_434,
+                7_620_812_682_859_775_045,
+            ],
+        ),
+        (
+            3,
+            10,
+            [
+                11_678_892_302_045_943_433,
+                2_332_637_036_302_754_067,
+                9_130_609_076_689_174_499,
+                16_775_730_086_451_336_373,
+                16_446_884_440_838_555_953,
+            ],
+        ),
+        (
+            3,
+            11,
+            [
+                10_388_959_819_932_905_204,
+                2_572_861_879_853_319_607,
+                3_837_631_181_801_189_164,
+                11_308_616_953_819_823_056,
+                3_441_258_091_895_976_203,
+            ],
+        ),
+    ];
+
+    /// The qindex step of [`TX_TYPE_HASHES`].
+    const TX_TYPE_QINDEX_STEP: usize = 17;
+
+    #[test]
+    fn transform_types_match_original_avm() {
+        let dsp = Dsp::new();
+        for &(size_index, type_index, expected) in &TX_TYPE_HASHES {
+            let (size, tx_type) = (TxSize::ALL[size_index], TxType::ALL[type_index]);
+            let (n, area) = (size.width(), size.coded_len());
+            let mut hashes = [FNV_OFFSET; 5];
+            let mut coefficients = vec![0; area];
+            let mut levels = vec![0; area];
+            let mut dequantized = vec![0; area];
+            let mut residual = vec![0; n * n];
+            for q in (1..=255u8).step_by(TX_TYPE_QINDEX_STEP) {
+                for kind in 0..8 {
+                    let source = pattern(n, q, kind);
+                    forward(&dsp, (size, tx_type), &source, q, &mut coefficients).unwrap();
+                    hash(&mut hashes[0], &coefficients);
+                    quantize(size, &coefficients, (q, NEAREST_ROUNDING_Q7), &mut levels);
+                    hash(&mut hashes[1], &levels);
+                    dequantize(size, &levels, q, &mut dequantized).unwrap();
+                    hash(&mut hashes[2], &dequantized);
+                    reconstruct(&dsp, (size, tx_type), &levels, q, &mut residual).unwrap();
+                    hash(&mut hashes[3], &residual);
+                }
+                let extreme: Vec<i32> = (0..area)
+                    .map(|i| {
+                        let magnitude = [1_048_575, 32767, 1][i % 3];
+                        if i % 2 == 1 { -magnitude } else { magnitude }
+                    })
+                    .collect();
+                reconstruct(&dsp, (size, tx_type), &extreme, q, &mut residual).unwrap();
+                hash(&mut hashes[4], &residual);
+            }
+            assert_eq!(hashes, expected, "{size:?} {tx_type:?}");
         }
     }
 
@@ -594,7 +1234,14 @@ mod tests {
         assert_eq!(wht_forward(&SOURCE), WHT_FORWARD);
         for dsp in dsps() {
             let mut coefficients = [0; 16];
-            forward(&dsp, TxSize::Tx4, &SOURCE, 1, &mut coefficients).unwrap();
+            forward(
+                &dsp,
+                (TxSize::Tx4, TxType::DctDct),
+                &SOURCE,
+                1,
+                &mut coefficients,
+            )
+            .unwrap();
             assert_eq!(coefficients, DCT_FORWARD);
             for (index, qindex) in [0, 1, 2, 24, 25, 100, 255].into_iter().enumerate() {
                 assert_eq!(levels_of(&dsp, TxSize::Tx4, &SOURCE, qindex), LEVELS[index]);
@@ -666,21 +1313,42 @@ mod tests {
     fn rejects_hostile_ranges_before_arithmetic() {
         let dsp = Dsp::new();
         let mut out = [0; 4096];
-        assert!(forward(&dsp, TxSize::Tx4, &[256; 16], 1, &mut out).is_err());
-        assert!(forward(&dsp, TxSize::Tx4, &[i32::MIN; 16], 0, &mut out).is_err());
-        assert!(forward(&dsp, TxSize::Tx64, &[-256; 4096], 9, &mut out).is_err());
+        assert!(forward(&dsp, (TxSize::Tx4, TxType::DctDct), &[256; 16], 1, &mut out).is_err());
+        assert!(
+            forward(
+                &dsp,
+                (TxSize::Tx4, TxType::DctDct),
+                &[i32::MIN; 16],
+                0,
+                &mut out
+            )
+            .is_err()
+        );
+        assert!(
+            forward(
+                &dsp,
+                (TxSize::Tx64, TxType::DctDct),
+                &[-256; 4096],
+                9,
+                &mut out
+            )
+            .is_err()
+        );
         for size in TxSize::ALL {
             for value in [i32::MIN, i32::MAX, MAX_LEVEL + 1, -MAX_LEVEL - 1] {
-                assert!(reconstruct(&dsp, size, &[value; 1024], 255, &mut out).is_err());
+                assert!(
+                    reconstruct(&dsp, (size, TxType::DctDct), &[value; 1024], 255, &mut out)
+                        .is_err()
+                );
             }
             for qindex in 1..=255 {
-                reconstruct(&dsp, size, &[0; 1024], qindex, &mut out).unwrap();
+                reconstruct(&dsp, (size, TxType::DctDct), &[0; 1024], qindex, &mut out).unwrap();
                 assert!(out.iter().all(|&v| v == 0));
             }
         }
         for size in [TxSize::Tx8, TxSize::Tx16, TxSize::Tx32, TxSize::Tx64] {
-            assert!(forward(&dsp, size, &[0; 4096], 0, &mut out).is_err());
-            assert!(reconstruct(&dsp, size, &[0; 1024], 0, &mut out).is_err());
+            assert!(forward(&dsp, (size, TxType::DctDct), &[0; 4096], 0, &mut out).is_err());
+            assert!(reconstruct(&dsp, (size, TxType::DctDct), &[0; 1024], 0, &mut out).is_err());
         }
         assert_eq!(reconstruct_of(&dsp, TxSize::Tx4, &[0; 16], 0), [0; 16]);
     }

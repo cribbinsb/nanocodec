@@ -125,7 +125,7 @@ impl Tile {
         let mut residual = [0; 64];
         transform::reconstruct(
             &self.dsp,
-            TxSize::Tx8,
+            (TxSize::Tx8, transform::TxType::DctDct),
             coefficients,
             self.qindex,
             &mut residual,
@@ -149,7 +149,7 @@ impl Tile {
         if coefficients.iter().any(|&c| c != 0) {
             transform::reconstruct(
                 &self.dsp,
-                TxSize::Tx4,
+                (TxSize::Tx4, transform::TxType::DctDct),
                 coefficients,
                 self.qindex,
                 &mut residual,
@@ -406,6 +406,7 @@ fn keyframe_packet(
         order_hint: 0,
         quantizer: qindex,
         transform_select: qindex != 0,
+        tx_set: crate::tx_type::TxSetMode::IntraDct,
         adaptive_cdf,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,

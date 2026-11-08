@@ -311,6 +311,13 @@ Additional native AV2 modules reference the same pinned release:
   restructured as one even/odd butterfly generated from a 64-entry cosine
   table. `tools/codegen/check_av2_dct.py` compiles the original 2-D drivers,
   kernels and decoder dequantization as the differential oracle.
+  `nc-dsp/src/av2_txfm/typed.rs` and `adst_tables.rs` (generated): the
+  identity, ADST (tuned DST-VII) and flipped-ADST kernels of the same files
+  for the other transform types, and `src/tx_type.rs`: `TX_TYPE`, the
+  reduced transform sets and `av2_read_tx_type` of `av2/common/blockd.h`,
+  `entropymode.h` and `av2/decoder/decodemv.c`.
+  `tools/codegen/check_av2_tx_types.py` regenerates the tables and checks every
+  (size, type) pair against the original 2-D drivers.
 
 - `src/deblock.rs` (with `src/deblock/`) and `nc-dsp/src/deblock/av2.rs`: the
   deblocking filter of `av2/common/av2_loopfilter.c` (`df_quant_from_qindex`,

@@ -10,6 +10,7 @@ use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
 use crate::prediction::InterpFilter;
+use crate::tx_type::TxSetMode;
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
@@ -38,6 +39,7 @@ nc_encoder::param_group! {
         p_intra_chroma_candidates: 13.0, [1.0, 13.0], "as av2.intra_chroma_candidates, for intra blocks of P frames",
         inter_split_min_nonzero: 4.0, [0.0, 16.0], "inter blocks try the split luma layout only when the unsplit luma coding has at least this many nonzero levels (0: always); J_real proxy-4 vs 0: -7.4% (quality +0.3%, dCPU -12.8%)",
         intra_rd_candidates: 2.0, [1.0, 4.0], "key-frame intra luma modes (best by prediction SATD plus mode bits, each with its best chroma mode) given full transform rate-distortion",
+        intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -79,6 +81,8 @@ pub struct Av2Backend {
     deblock: DeblockParams,
     /// The current frame's CDEF, chosen in `filter_frame`.
     cdef: CdefParams,
+    /// The current frame's reduced transform set.
+    tx_set: TxSetMode,
     /// CDEF's padded copy of the unfiltered plane, reused across frames.
     cdef_source: nc_dsp::CdefSource,
     /// Test-only random syntax source, lent to each frame's coder.
@@ -228,6 +232,7 @@ impl CodecBackend for Av2Backend {
             coder: None,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            tx_set: TxSetMode::IntraDct,
             cdef_source: nc_dsp::CdefSource::new(),
             random: None,
         })
@@ -338,6 +343,12 @@ impl CodecBackend for Av2Backend {
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.key = plan.frame_type == FrameType::Key;
         self.qindex = plan.quantizer.min(MAX_QINDEX) as u8;
+        // Lossless intra blocks infer DCT (WHT) whatever the set.
+        self.tx_set = if self.params.intra_tx_types >= 0.5 && self.qindex != 0 {
+            TxSetMode::IntraDctAdst
+        } else {
+            TxSetMode::IntraDct
+        };
         let split = match self.params.tx_split.round() as u8 {
             0 => SplitPolicy::Never,
             1 => SplitPolicy::RateDistortion,
@@ -358,6 +369,7 @@ impl CodecBackend for Av2Backend {
             plan_chroma: self.params.key_plan_chroma >= 0.5,
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
+            tx_set: self.tx_set,
         };
         self.coder = Some(
             BlockCoder::new(
@@ -434,6 +446,7 @@ impl CodecBackend for Av2Backend {
                     order_hint: 0,
                     quantizer: self.qindex,
                     transform_select: self.qindex != 0,
+                    tx_set: self.tx_set,
                     adaptive_cdf,
                     deblock: self.deblock,
                     cdef: self.cdef,
@@ -445,6 +458,7 @@ impl CodecBackend for Av2Backend {
                 order_hint: self.order_hint,
                 quantizer: self.qindex,
                 transform_select: self.qindex != 0,
+                tx_set: self.tx_set,
                 refresh_flags: REFRESH_ALL,
                 adaptive_cdf,
                 deblock: self.deblock,

@@ -143,7 +143,10 @@ def enum_block(source: str, first: str, name: str) -> str:
     return tx.declaration(source, r'enum \{\s*' + first + r',.*?\} UENUM\dBYTE\(' + name + r'\);')
 
 
-def oracle_source(root: Path) -> str:
+def oracle_source(root: Path, families: tuple[str, ...] = ('dct2',), cases: str = CASES) -> str:
+    """The oracle C program: AVM's 2-D drivers with the 1-D kernels of
+    `families` (AVM kernel name infixes such as `dct2`, `adst`) compiled from
+    the original source and every other kernel an aborting stub, then `cases`."""
     code = tx.source(root).removesuffix(tx.CASES) + PREFIX
     enums = read(root, 'av2/common/enums.h')
     for line in ['MAX_TX_SIZE_LOG2', 'MAX_TX_SIZE', 'MAX_TX_SQUARE']:
@@ -166,17 +169,22 @@ def oracle_source(root: Path) -> str:
     tables = read(root, 'av2/common/txb_common.c')
     for n in SIZES[1:]:
         code += tx.declaration(tables, rf'const int tx_kernel_dct2_size{n}\[TXFM_DIRECTIONS\]\[{n}\]\[{n}\] = \{{.*?\}};')
+    for family in families:
+        for n in SIZES:
+            pattern = rf'const int tx_kernel_{family}_size{n}\[TXFM_DIRECTIONS\]\[{n}\]\[{n}\] = \{{.*?\}};'
+            if family != 'dct2' and re.search(pattern, tables, re.S):
+                code += tx.declaration(tables, pattern)
     inverse_source = read(root, 'av2/common/idct.c')
     forward_source = read(root, 'av2/encoder/hybrid_fwd_txfm.c')
     inverse_1d = tx.function(inverse_source, 'inv_transform_1d_c')
     forward_1d = tx.function(forward_source, 'fwd_transform_1d_c')
     for name in sorted(set(re.findall(r'inv_txfm_\w+?_size\d+_c', inverse_1d))):
-        if name.startswith('inv_txfm_dct2_'):
+        if any(name.startswith(f'inv_txfm_{family}_') for family in families):
             code += tx.function(inverse_source, name) if name != 'inv_txfm_dct2_size4_c' else ''
         else:
             code += f'void {name}(const int *s,int *d,int sh,int l,int sk,int z,const int lo,const int hi){{abort();}}\n'
     for name in sorted(set(re.findall(r'fwd_txfm_\w+?_size\d+_c', forward_1d))):
-        if name.startswith('fwd_txfm_dct2_'):
+        if any(name.startswith(f'fwd_txfm_{family}_') for family in families):
             code += tx.function(forward_source, name) if name != 'fwd_txfm_dct2_size4_c' else ''
         else:
             code += f'void {name}(const int *s,int *d,int sh,int l,int sk,int z){{abort();}}\n'
@@ -195,7 +203,7 @@ def oracle_source(root: Path) -> str:
       const int scan[1]={0};const int c=0,pos=0,min_value=-32768,max_value=32767;
       tran_low_t tcoeffs[1];\n'''
     code += decoder[begin:end] + '\nreturn tcoeffs[0];}\n'
-    return code + CASES
+    return code + cases
 
 
 def main() -> None:

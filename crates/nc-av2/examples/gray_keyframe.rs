@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             order_hint: (index % 256) as u16,
             quantizer: 255,
             transform_select: false,
+            tx_set: nc_av2::tx_type::TxSetMode::IntraDct,
             deblock: nc_av2::deblock::DeblockParams::OFF,
             cdef: nc_av2::cdef::CdefParams::OFF,
         };

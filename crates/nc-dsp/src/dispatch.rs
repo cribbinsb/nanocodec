@@ -12,6 +12,7 @@
 
 use nc_common::{PlaneView, PlaneViewMut};
 
+use crate::av2_txfm::typed::{self as av2_typed, Av2TxType};
 use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
@@ -1722,7 +1723,7 @@ impl Dsp {
     }
 }
 
-/// AV2 (AVM v1.0.0) square DCTs (`av2_txfm` module docs for the exact
+/// AV2 (AVM v1.0.0) square transforms (`av2_txfm` module docs for the exact
 /// definitions and input ranges).
 impl Dsp {
     /// AV2 forward DCT (AVM's encoder scaling) of the `n`x`n` residual at
@@ -1754,6 +1755,52 @@ impl Dsp {
         check_coeffs(size.side(), out.len());
         // SAFETY: as for `av2_forward`.
         unsafe { (self.av2_txfm.inverse[size as usize])(coeffs, out) }
+    }
+
+    /// [`Self::av2_forward`] of any transform type: `DCT_DCT` takes the DCT
+    /// kernels, every other type the scalar matrix products of
+    /// `av2_txfm::typed` (AVM `fwd_txfm_c`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av2_forward`], and if `tx_type` does not exist at `size`
+    /// ([`Av2TxType::supports`]; only `DCT_DCT` exists at 64x64).
+    pub fn av2_forward_typed(
+        &self,
+        size: Av2TxSize,
+        tx_type: Av2TxType,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i32],
+    ) {
+        if tx_type == Av2TxType::DCT {
+            self.av2_forward(size, residual, stride, out);
+        } else {
+            check_square_i16(size.side(), residual.len(), stride);
+            check_coeffs(size.coded_side(), out.len());
+            av2_typed::forward(size, tx_type, residual, stride, out);
+        }
+    }
+
+    /// [`Self::av2_inverse`] of any transform type (AVM `inv_txfm_c`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av2_inverse`] and [`Self::av2_forward_typed`].
+    pub fn av2_inverse_typed(
+        &self,
+        size: Av2TxSize,
+        tx_type: Av2TxType,
+        coeffs: &[i32],
+        out: &mut [i32],
+    ) {
+        if tx_type == Av2TxType::DCT {
+            self.av2_inverse(size, coeffs, out);
+        } else {
+            check_coeffs(size.coded_side(), coeffs.len());
+            check_coeffs(size.side(), out.len());
+            av2_typed::inverse(size, tx_type, coeffs, out);
+        }
     }
 }
 

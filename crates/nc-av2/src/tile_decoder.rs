@@ -19,6 +19,7 @@ use crate::mv_refs::{self, InterMode};
 use crate::partition::{PartitionReader, SUPERBLOCK};
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
+use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
@@ -37,6 +38,8 @@ pub(crate) struct TileParams {
     pub deblock: DeblockParams,
     /// Applied after deblocking.
     pub cdef: CdefParams,
+    /// The frame's reduced transform set.
+    pub tx_set: TxSetMode,
 }
 
 /// Where a block's predictions come from.
@@ -57,6 +60,7 @@ pub(crate) struct InterReference<'r> {
 
 struct TileDecoder<'r> {
     qindex: u8,
+    tx_set: TxSetMode,
     reference: Option<InterReference<'r>>,
     state: BlockState,
     recon: Picture,
@@ -95,6 +99,7 @@ pub(crate) fn decode(
     }
     let mut decoder = TileDecoder {
         qindex: params.qindex,
+        tx_set: params.tx_set,
         reference,
         state: BlockState::new(width, height)?,
         recon: Picture::new(width, height, 0)
@@ -351,10 +356,17 @@ impl TileDecoder<'_> {
                     is_inter,
                     u_coded,
                 )?;
-                coeff::read(reader, levels, tx, context, self.qindex)?;
+                let tx_type =
+                    coeff::read_typed(reader, levels, tx, context, self.qindex, self.tx_set)?;
                 let residual = &mut self.residual[..area];
                 if levels.iter().any(|&c| c != 0) {
-                    transform::reconstruct(&self.dsp, tx, levels, self.qindex, residual)?;
+                    transform::reconstruct(
+                        &self.dsp,
+                        (tx, tx_type),
+                        levels,
+                        self.qindex,
+                        residual,
+                    )?;
                 } else {
                     residual.fill(0);
                 }

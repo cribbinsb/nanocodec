@@ -703,6 +703,7 @@ fn encode_inter_impl(
         order_hint,
         quantizer: qindex,
         transform_select: qindex != 0,
+        tx_set: crate::tx_type::TxSetMode::IntraDct,
         refresh_flags: 255,
         adaptive_cdf,
         deblock: crate::deblock::DeblockParams::OFF,
@@ -757,7 +758,13 @@ fn code_residual<const N: usize>(
             &mut levels,
         )?;
         if levels.iter().any(|&v| v != 0) {
-            transform::reconstruct(dsp, size, &levels, qindex, &mut inverse)?;
+            transform::reconstruct(
+                dsp,
+                (size, transform::TxType::DctDct),
+                &levels,
+                qindex,
+                &mut inverse,
+            )?;
         }
     }
     Ok((levels, inverse))

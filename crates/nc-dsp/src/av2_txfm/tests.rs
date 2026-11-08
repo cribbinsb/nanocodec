@@ -1,5 +1,6 @@
 //! The butterfly kernels against a plain matrix-product statement of AVM's
-//! passes, and the derived matrices against AVM rows. End-to-end goldens from
+//! passes (and the typed matrix kernels at `DCT_DCT` against the
+//! butterflies), and the derived matrices against AVM rows. End-to-end goldens from
 //! the original AVM C live with the quantiser in `nc-av2`'s `transform.rs`.
 
 use super::{Av2TxSize, DCT_BASIS, MAX_POINTS};
@@ -147,5 +148,28 @@ fn butterflies_equal_matrix_products() {
             dsp.av2_inverse(size, &coeffs, &mut inverse);
             assert_eq!(inverse, inverse_reference(size, &coeffs), "{size:?} {mode}");
         }
+    }
+}
+
+#[test]
+fn typed_dct_matrices_equal_the_butterflies() {
+    use super::typed::{self, Av2TxType};
+    let dsp = Dsp::with_isa(Isa::Scalar).unwrap();
+    let mut values = Values(0x9e37_79b9);
+    for size in &Av2TxSize::ALL[..4] {
+        let n = size.side();
+        let residual: Vec<i16> = (0..n * n)
+            .map(|_| (values.below(511) - 255) as i16)
+            .collect();
+        let (mut butterfly, mut matrix) = (vec![0; n * n], vec![0; n * n]);
+        dsp.av2_forward(*size, &residual, n, &mut butterfly);
+        typed::forward(*size, Av2TxType::DCT, &residual, n, &mut matrix);
+        assert_eq!(butterfly, matrix, "forward {size:?}");
+        let coeffs: Vec<i32> = (0..n * n)
+            .map(|_| values.below(1 << 16) - (1 << 15))
+            .collect();
+        dsp.av2_inverse(*size, &coeffs, &mut butterfly);
+        typed::inverse(*size, Av2TxType::DCT, &coeffs, &mut matrix);
+        assert_eq!(butterfly, matrix, "inverse {size:?}");
     }
 }

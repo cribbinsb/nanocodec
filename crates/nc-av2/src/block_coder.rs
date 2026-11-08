@@ -20,6 +20,7 @@ use crate::partition::PartitionWriter;
 use crate::prediction::InterpFilter;
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
+use crate::tx_type::{TxSetMode, TxType};
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex, PlaneView};
@@ -102,6 +103,8 @@ pub(crate) struct CoderOptions {
     pub inter_split_min_nonzero: usize,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
+    /// The frame's reduced transform set.
+    pub tx_set: TxSetMode,
 }
 
 /// The intra mode and transform-layout search of a block.
@@ -143,11 +146,13 @@ pub(crate) enum DeltaSearch {
 }
 
 /// One coding of a block: per plane, the levels of each transform
-/// (concatenated in coding order, [`TxSize::coded_len`] each) and the
-/// reconstructed samples (raster at the plane block side).
+/// (concatenated in coding order, [`TxSize::coded_len`] each), the type of
+/// each luma transform (chroma is DCT-only) and the reconstructed samples
+/// (raster at the plane block side).
 #[derive(Debug, Default)]
 struct Coded {
     levels: [Vec<i32>; 3],
+    luma_types: Vec<TxType>,
     pixels: [Vec<u8>; 3],
     distortion: u64,
 }
@@ -162,6 +167,9 @@ impl Coded {
             self.levels[plane].resize(count * tx.coded_len(), 0);
             self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
         }
+        let luma_count = 1 << (2 * (layout.plane_log2(LUMA) - layout.tx(LUMA).log2()));
+        self.luma_types.clear();
+        self.luma_types.resize(luma_count, TxType::DctDct);
         self.distortion = 0;
     }
 
@@ -200,12 +208,12 @@ impl Quantizer {
     }
 
     /// Quantize the difference between `source` (`plane` at `position`) and
-    /// `predicted` for one transform into `levels`, and reconstruct it into
-    /// `reconstructed`.
+    /// `predicted` for one transform of type `tx_type` into `levels`, and
+    /// reconstruct it into `reconstructed`.
     fn code(
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
-        tx: TxSize,
+        (tx, tx_type): (TxSize, TxType),
         predicted: &[u8],
         levels: &mut [i32],
         reconstructed: &mut [u8],
@@ -225,7 +233,7 @@ impl Quantizer {
             .residual(block, &source, &prediction, residual, side);
         transform::quantize_samples(
             &self.dsp,
-            tx,
+            (tx, tx_type),
             residual,
             (self.qindex, self.rounding_q7),
             levels,
@@ -235,7 +243,7 @@ impl Quantizer {
             return Ok(());
         }
         let inverse = &mut self.inverse[..area];
-        transform::reconstruct(&self.dsp, tx, levels, self.qindex, inverse)?;
+        transform::reconstruct(&self.dsp, (tx, tx_type), levels, self.qindex, inverse)?;
         add_residual(predicted, inverse, reconstructed);
         Ok(())
     }
@@ -425,7 +433,7 @@ impl BlockCoder {
                     &mut coded,
                     layout,
                     (x, y),
-                    pair.0,
+                    (pair.0, TxType::DctDct),
                     (source, recon),
                     &chroma_codings[chroma_index].1,
                 )?;
@@ -449,10 +457,24 @@ impl BlockCoder {
                 }
             }
         }
+        let (cost, coded, layout, (luma, chroma)) =
+            best.expect("at least one candidate and layout");
+        let chroma_coding = chroma_codings
+            .iter()
+            .find(|(mode, _)| *mode == chroma)
+            .map(|(_, coding)| coding)
+            .expect("the winner's chroma was coded");
+        let coded = self.refine_intra_type(
+            (x, y),
+            modes,
+            (luma, chroma),
+            (cost, coded, layout),
+            (source, recon),
+            chroma_coding,
+        )?;
         for (_, coding) in chroma_codings {
             self.recycle(coding);
         }
-        let (_, coded, layout, (luma, chroma)) = best.expect("at least one candidate and layout");
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
         store_block(recon, (x, y), size, &coded);
         self.recycle(coded);
@@ -540,7 +562,7 @@ impl BlockCoder {
                     .quantizer
                     .code(
                         (source, index, position),
-                        tx,
+                        (tx, TxType::DctDct),
                         predicted,
                         levels,
                         reconstructed,
@@ -555,7 +577,11 @@ impl BlockCoder {
                             &EMPTY_CONTEXT,
                             false,
                         )?;
-                        coeff::write(&mut self.writer, levels, tx, context, self.qindex)
+                        let kind = coeff::Kind {
+                            set: self.options.tx_set,
+                            tx_type: TxType::DctDct,
+                        };
+                        coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)
                     });
                 if result.is_err() {
                     break;
@@ -720,22 +746,90 @@ impl BlockCoder {
         self.quantizer.dsp.satd(block, &source, &predicted)
     }
 
+    /// Recode the winning intra coding with `ADST_ADST` luma transforms when
+    /// the frame's set allows them at its luma transform size, keeping the
+    /// cheaper by rate and distortion. Only the winner is retried: the mode
+    /// and layout searches stay DCT-only, so this costs one luma coding per
+    /// block (all-intra 640x360 q80..200: PSNR BD -0.45% at +9% CPU;
+    /// searching ADST in every trial: -1.11% at +80%).
+    fn refine_intra_type(
+        &mut self,
+        (x, y): (usize, usize),
+        modes: ModeContext,
+        pair: (Mode, Mode),
+        (cost, coded, layout): (f64, Coded, Layout),
+        pictures: (&Picture, &mut Picture),
+        chroma: &Coded,
+    ) -> Result<Coded> {
+        let allowed = self.options.tx_set.luma_types(layout.tx(LUMA), false);
+        if self.random.is_some() || !allowed.contains(&TxType::AdstAdst) {
+            return Ok(coded);
+        }
+        let mut trial = self.take_coded(layout);
+        self.code_intra(
+            &mut trial,
+            layout,
+            (x, y),
+            (pair.0, TxType::AdstAdst),
+            pictures,
+            chroma,
+        )?;
+        if trial.luma_types.iter().all(|&t| t == TxType::DctDct) {
+            self.recycle(trial);
+            return Ok(coded);
+        }
+        let size = 1 << layout.block_log2;
+        let trial_cost = self.trial_bits(x, y, size, |coder| {
+            coder.write_intra(&trial, layout, (x, y), modes, pair)
+        })? * self.lambda()
+            + trial.distortion as f64;
+        Ok(if trial_cost < cost {
+            self.recycle(coded);
+            trial
+        } else {
+            self.recycle(trial);
+            coded
+        })
+    }
+
+    /// The type of the next luma transform of an intra block coded with
+    /// `preferred`: `preferred` where the frame's set allows it at `tx`
+    /// (else `DCT_DCT`); random-decision blocks draw any allowed type.
+    fn intra_luma_type(&mut self, tx: TxSize, preferred: TxType) -> TxType {
+        let allowed = self.options.tx_set.luma_types(tx, false);
+        match self.random.as_mut() {
+            Some(random) if !allowed.is_empty() => {
+                allowed[random.below(allowed.len() as u64) as usize]
+            }
+            _ if allowed.contains(&preferred) => preferred,
+            _ => TxType::DctDct,
+        }
+    }
+
     /// Predict, quantize and reconstruct every luma transform of an intra
-    /// block in coding order, writing each into `recon` before the next is
-    /// predicted. The chroma planes are copied from `chroma`, the block's
-    /// chroma coding with its chroma mode ([`Self::code_intra_chroma`]):
-    /// chroma takes one transform layout under every luma layout and is
-    /// predicted from chroma neighbours only, so it is coded once per mode.
+    /// block in coding order with [`Self::intra_luma_type`] of `luma_type`,
+    /// writing each into `recon` before the next is predicted. The chroma
+    /// planes are copied from `chroma`, the block's chroma coding with its
+    /// chroma mode ([`Self::code_intra_chroma`]): chroma takes one transform
+    /// layout under every luma layout and is predicted from chroma neighbours
+    /// only, so it is coded once per mode.
     fn code_intra(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
-        luma: Mode,
+        (luma, luma_type): (Mode, TxType),
         (source, recon): (&Picture, &mut Picture),
         chroma: &Coded,
     ) -> Result<()> {
-        let luma = self.code_intra_plane(coded, layout, LUMA, luma, (x, y), (source, recon))?;
+        let luma = self.code_intra_plane(
+            coded,
+            layout,
+            LUMA,
+            (luma, luma_type),
+            (x, y),
+            (source, recon),
+        )?;
         for plane in CHROMA {
             coded.levels[plane].clone_from(&chroma.levels[plane]);
             coded.pixels[plane].clone_from(&chroma.pixels[plane]);
@@ -755,21 +849,29 @@ impl BlockCoder {
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         for plane in CHROMA {
-            chroma.distortion +=
-                self.code_intra_plane(&mut chroma, layout, plane, mode, (x, y), (source, recon))?;
+            chroma.distortion += self.code_intra_plane(
+                &mut chroma,
+                layout,
+                plane,
+                (mode, TxType::DctDct),
+                (x, y),
+                (source, recon),
+            )?;
         }
         Ok(chroma)
     }
 
     /// Predict, quantize and reconstruct every transform of one plane of an
     /// intra block into `coded` and `recon`, returning that plane's squared
-    /// error.
+    /// error. Luma transforms take [`Self::intra_luma_type`] of `luma_type`,
+    /// except that a DC-only result is recoded as `DCT_DCT`, which such
+    /// blocks infer; chroma is DCT-only.
     fn code_intra_plane(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
         plane: usize,
-        mode: Mode,
+        (mode, luma_type): (Mode, TxType),
         (x, y): (usize, usize),
         (source, recon): (&Picture, &mut Picture),
     ) -> Result<u64> {
@@ -780,6 +882,11 @@ impl BlockCoder {
         let len = tx.coded_len();
         let area = tx.width() * tx.width();
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+            let mut tx_type = if plane == LUMA {
+                self.intra_luma_type(tx, luma_type)
+            } else {
+                TxType::DctDct
+            };
             let predicted = &mut self.tx_prediction[..area];
             let target = IntraTarget {
                 plane,
@@ -801,11 +908,24 @@ impl BlockCoder {
             let reconstructed = &mut self.tx_reconstruction[..area];
             self.quantizer.code(
                 (source, index, position),
-                tx,
+                (tx, tx_type),
                 predicted,
                 levels,
                 reconstructed,
             )?;
+            if tx_type != TxType::DctDct && levels[1..].iter().all(|&c| c == 0) {
+                tx_type = TxType::DctDct;
+                self.quantizer.code(
+                    (source, index, position),
+                    (tx, tx_type),
+                    predicted,
+                    levels,
+                    reconstructed,
+                )?;
+            }
+            if plane == LUMA {
+                coded.luma_types[i] = tx_type;
+            }
             store(recon, index, position, tx.width(), reconstructed);
             copy_into_block(
                 &mut coded.pixels[plane],
@@ -871,7 +991,15 @@ impl BlockCoder {
                     is_inter,
                     u_coded,
                 )?;
-                coeff::write(&mut self.writer, levels, tx, context, self.qindex)?;
+                let kind = coeff::Kind {
+                    set: self.options.tx_set,
+                    tx_type: if plane == LUMA {
+                        coded.luma_types[i]
+                    } else {
+                        TxType::DctDct
+                    },
+                };
+                coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)?;
                 self.state.update_coeff_context(plane, position, tx, levels);
                 if plane == 1 {
                     // An OR over the block, not `any`: no early exit, so it vectorizes.
@@ -1089,7 +1217,7 @@ impl BlockCoder {
             let reconstructed = &mut self.tx_reconstruction[..area];
             self.quantizer.code(
                 (source, index, position),
-                tx,
+                (tx, TxType::DctDct),
                 predicted,
                 levels,
                 reconstructed,

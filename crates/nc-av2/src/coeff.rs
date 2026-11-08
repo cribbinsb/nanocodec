@@ -1,7 +1,7 @@
 //! Final AV2 coefficient syntax for square DCT/WHT transforms, TX4 to TX64.
 //!
-//! One transform block is coded as: all-zero flag, end of block, the inter
-//! transform type (always DCT), base and low-range levels in reverse scan
+//! One transform block is coded as: all-zero flag, end of block, the luma
+//! transform type (`tx_type`), base and low-range levels in reverse scan
 //! order, then signs and adaptive high-range Rice remainders. All planes and
 //! both prediction kinds are covered; TX64 codes its top-left 32×32 only.
 //! TCQ, parity hiding, forward skip coding and secondary transforms are off
@@ -23,6 +23,7 @@ mod models;
 mod symbols;
 
 pub use crate::tx_size::TxSize;
+pub use crate::tx_type::{TxSetMode, TxType};
 pub use context::{Context, entropy_context};
 
 use crate::entropy::{Reader, Writer};
@@ -43,29 +44,61 @@ const EOB_GROUP_START: [usize; 12] = [0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 51
 const FIRST_EOB_CLASS_WITH_OFFSET: usize = 3;
 /// Last symbol of the capped EOB class models (`EOB_PT_INDEX_COUNT - 1`).
 const EOB_CAPPED_SYMBOL: usize = 7;
-/// Index of `DCT_DCT` in the inter `EXT_TX_SET_DCT_IDTX` set used with
-/// `reduced_tx_set_used = 2` (AVM `av2_ext_tx_inv`).
-const INTER_DCT_SYMBOL: usize = 1;
 /// Lossless inter TX4 type symbol meaning WHT rather than IDTX.
 const LOSSLESS_WHT_SYMBOL: usize = 0;
 /// Source used by the reader, which derives no symbols from it.
 const NO_SOURCE: [i32; TxSize::Tx64.coded_len()] = [0; TxSize::Tx64.coded_len()];
 
-/// Write one transform block, including its all-zero flag.
-///
-/// `coefficients` holds the quantized levels of the coded region in raster
-/// order with stride [`TxSize::coded_width`]: the whole block up to TX32,
-/// the top-left 32×32 for TX64 (as AVM stores them). Inter luma blocks
-/// signal `DCT_DCT`; lossless (`qindex == 0`) blocks use TX4 WHT.
+/// The transform type of one block and the frame's set it is coded in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind {
+    /// The frame's `reduced_tx_set_used`.
+    pub set: TxSetMode,
+    /// The luma transform type; chroma and lossless intra are `DCT_DCT`.
+    pub tx_type: TxType,
+}
+
+impl Kind {
+    /// `DCT_DCT` in a frame whose intra blocks infer it (the standalone
+    /// picture pipelines).
+    pub const DCT_ONLY: Self = Self {
+        set: TxSetMode::IntraDct,
+        tx_type: TxType::DctDct,
+    };
+}
+
+/// Write one transform block, including its all-zero flag, in a
+/// [`Kind::DCT_ONLY`] frame. See [`write_typed`].
 /// # Errors
-/// Rejects invalid contexts, unsupported plane/size/quantizer combinations,
-/// a wrongly sized slice and magnitudes above 20 bits.
+/// As [`write_typed`].
 pub fn write(
     w: &mut Writer,
     coefficients: &[i32],
     tx: TxSize,
     ctx: Context,
     qindex: u8,
+) -> Result<()> {
+    write_typed(w, coefficients, tx, ctx, qindex, Kind::DCT_ONLY)
+}
+
+/// Write one transform block, including its all-zero flag.
+///
+/// `coefficients` holds the quantized levels of the coded region in raster
+/// order with stride [`TxSize::coded_width`]: the whole block up to TX32,
+/// the top-left 32×32 for TX64 (as AVM stores them). Lossless (`qindex ==
+/// 0`) blocks use TX4 WHT and signal it for inter luma.
+/// # Errors
+/// Rejects invalid contexts, unsupported plane/size/quantizer combinations,
+/// a wrongly sized slice, magnitudes above 20 bits and a transform type the
+/// block cannot signal (outside the set, or non-DCT where `DCT_DCT` is
+/// inferred: chroma, TX64, DC-only intra blocks).
+pub fn write_typed(
+    w: &mut Writer,
+    coefficients: &[i32],
+    tx: TxSize,
+    ctx: Context,
+    qindex: u8,
+    kind: Kind,
 ) -> Result<()> {
     validate(tx, ctx, qindex, coefficients.len())?;
     // A maximum, not `any`: the loop has no early exit and vectorizes.
@@ -75,14 +108,18 @@ pub fn write(
     if largest > MAX_LEVEL {
         return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
     }
-    let eob = levels::end_of_block(coefficients, tx);
-    code(w, coefficients, eob, tx, ctx, qindex, |_, _| {})
+    let source = Source {
+        levels: coefficients,
+        eob: levels::end_of_block(coefficients, tx),
+        tx_type: kind.tx_type,
+    };
+    code(w, Block::new(tx, ctx, qindex, kind.set), source, |_, _| {}).map(|_| ())
 }
 
-/// Read one transform block into `coefficients` (layout as for [`write()`]).
+/// Read one transform block (layout as for [`write()`]) of a
+/// [`Kind::DCT_ONLY`] frame.
 /// # Errors
-/// Rejects invalid contexts, unsupported combinations, a wrongly sized slice,
-/// non-DCT transform types, level overflow and exhausted input.
+/// As [`read_typed`], and rejects non-DCT transform types.
 pub fn read(
     r: &mut Reader<'_>,
     coefficients: &mut [i32],
@@ -90,19 +127,36 @@ pub fn read(
     ctx: Context,
     qindex: u8,
 ) -> Result<()> {
+    match read_typed(r, coefficients, tx, ctx, qindex, Kind::DCT_ONLY.set)? {
+        TxType::DctDct => Ok(()),
+        _ => Err(DecodeError::Unsupported("AV2 non-DCT transform type")),
+    }
+}
+
+/// Read one transform block into `coefficients` (layout as for
+/// [`write_typed`]) of a frame with transform set `set`, returning its
+/// transform type (`DCT_DCT` when all coefficients are zero).
+/// # Errors
+/// Rejects invalid contexts, unsupported combinations, a wrongly sized slice,
+/// level overflow and exhausted input.
+pub fn read_typed(
+    r: &mut Reader<'_>,
+    coefficients: &mut [i32],
+    tx: TxSize,
+    ctx: Context,
+    qindex: u8,
+    set: TxSetMode,
+) -> Result<TxType> {
     validate(tx, ctx, qindex, coefficients.len())?;
     coefficients.fill(0);
-    code(
-        r,
-        &NO_SOURCE[..tx.coded_len()],
-        0,
-        tx,
-        ctx,
-        qindex,
-        |pos, value| {
-            coefficients[pos] = value;
-        },
-    )
+    let source = Source {
+        levels: &NO_SOURCE[..tx.coded_len()],
+        eob: 0,
+        tx_type: TxType::DctDct,
+    };
+    code(r, Block::new(tx, ctx, qindex, set), source, |pos, value| {
+        coefficients[pos] = value;
+    })
 }
 
 fn validate(tx: TxSize, ctx: Context, qindex: u8, len: usize) -> Result<()> {
@@ -143,31 +197,50 @@ struct Block {
     ctx: Context,
     /// Coefficient CDF quantizer category.
     q: usize,
+    /// Lossless (qindex zero).
+    lossless: bool,
+    /// The frame's transform set.
+    set: TxSetMode,
 }
 
-/// Code one block. The writer takes every symbol from `source` and its end
-/// of block `source_eob`; the reader ignores both (all zeros) and reports
-/// each nonzero coefficient to `store`.
+impl Block {
+    fn new(tx: TxSize, ctx: Context, qindex: u8, set: TxSetMode) -> Self {
+        Self {
+            tx,
+            ctx,
+            q: quantizer_category(qindex),
+            lossless: qindex == 0,
+            set,
+        }
+    }
+}
+
+/// What the writer codes: the levels, their end of block and the transform
+/// type. The reader passes zeros and `DCT_DCT`, which it ignores.
+#[derive(Clone, Copy, Debug)]
+struct Source<'a> {
+    levels: &'a [i32],
+    eob: usize,
+    tx_type: TxType,
+}
+
+/// Code one block, returning its transform type. The writer takes every
+/// symbol from `source`; the reader reports each nonzero coefficient to
+/// `store`.
 fn code<C: SymbolCoder>(
     coder: &mut C,
-    source: &[i32],
-    source_eob: usize,
-    tx: TxSize,
-    ctx: Context,
-    qindex: u8,
+    block: Block,
+    source: Source<'_>,
     mut store: impl FnMut(usize, i32),
-) -> Result<()> {
-    let block = Block {
-        tx,
-        ctx,
-        q: quantizer_category(qindex),
-    };
+) -> Result<TxType> {
+    let (tx, ctx) = (block.tx, block.ctx);
     let scan = levels::scan(tx);
-    if models::all_zero(coder, usize::from(source_eob == 0), block)? != 0 {
-        return Ok(());
+    if models::all_zero(coder, usize::from(source.eob == 0), block)? != 0 {
+        return Ok(TxType::DctDct);
     }
-    let eob = code_eob(coder, source_eob, block)?;
-    code_tx_type(coder, eob, block, qindex)?;
+    let eob = code_eob(coder, source.eob, block)?;
+    let tx_type = code_tx_type(coder, eob, block, source.tx_type)?;
+    let source = source.levels;
     let mut map = LevelMap::new(tx);
     for (index, &pos) in scan[..eob].iter().enumerate().rev() {
         let pos = usize::from(pos);
@@ -209,7 +282,7 @@ fn code<C: SymbolCoder>(
         let magnitude = level as i32;
         store(pos, if sign { -magnitude } else { magnitude });
     }
-    Ok(())
+    Ok(tx_type)
 }
 
 /// Code the base symbol and low-range increment of one coefficient whose
@@ -278,33 +351,52 @@ fn eob_overflow_bits(tx: TxSize) -> u32 {
     }
 }
 
-/// Inter luma transform type (AVM `av2_write_tx_type` / `av2_read_tx_type`).
-///
-/// Our header fixes `reduced_tx_set_used = 2`: intra blocks infer `DCT_DCT`
-/// without a symbol for every mode, chroma never signals a type, and TX64 is
-/// DCT-only. Inter luma TX4..TX32 uses the two-entry DCT/IDTX set, lossless
-/// inter TX4 the WHT/IDTX flag; we always choose the DCT (WHT) entry.
-fn code_tx_type<C: SymbolCoder>(coder: &mut C, eob: usize, block: Block, qindex: u8) -> Result<()> {
+/// Luma transform type (AVM `av2_write_tx_type` / `av2_read_tx_type`):
+/// the lossless inter TX4 WHT/IDTX flag (we always choose the WHT), or the
+/// symbol of `source` in the set [`TxSetMode::luma_types`] gives the block.
+/// Returns the coded type; blocks that signal nothing infer `DCT_DCT`.
+fn code_tx_type<C: SymbolCoder>(
+    coder: &mut C,
+    eob: usize,
+    block: Block,
+    source: TxType,
+) -> Result<TxType> {
     let (tx, ctx) = (block.tx, block.ctx);
-    if !ctx.is_inter || ctx.plane != PLANE_Y || tx == TxSize::Tx64 {
-        return Ok(());
-    }
-    let (expected, symbol) = if qindex == 0 {
-        (
-            LOSSLESS_WHT_SYMBOL,
-            models::lossless_inter_tx_type(coder, LOSSLESS_WHT_SYMBOL)?,
-        )
-    } else {
-        let eob_context = levels::tx_type_eob_context(eob, tx);
-        (
-            INTER_DCT_SYMBOL,
-            models::inter_tx_type(coder, INTER_DCT_SYMBOL, tx, eob_context)?,
-        )
+    let unsignalled = |source: TxType| match source {
+        TxType::DctDct => Ok(TxType::DctDct),
+        _ => Err(DecodeError::Unsupported(
+            "AV2 transform type is inferred as DCT here",
+        )),
     };
-    if symbol != expected {
-        return Err(DecodeError::Unsupported("AV2 non-DCT inter transform"));
+    if ctx.plane != PLANE_Y {
+        return unsignalled(source);
     }
-    Ok(())
+    if block.lossless {
+        if ctx.is_inter {
+            let symbol = models::lossless_inter_tx_type(coder, LOSSLESS_WHT_SYMBOL)?;
+            if symbol != LOSSLESS_WHT_SYMBOL {
+                return Err(DecodeError::Unsupported("AV2 lossless inter IDTX"));
+            }
+        }
+        return unsignalled(source);
+    }
+    if !block.set.signals(tx, ctx.is_inter, eob) {
+        return unsignalled(source);
+    }
+    let types = block.set.luma_types(tx, ctx.is_inter);
+    let source_symbol = types
+        .iter()
+        .position(|&t| t == source)
+        .ok_or(DecodeError::Unsupported(
+            "AV2 transform type outside the frame's set",
+        ))?;
+    let symbol = if ctx.is_inter {
+        let eob_context = levels::tx_type_eob_context(eob, tx);
+        models::inter_tx_type(coder, source_symbol, tx, eob_context)?
+    } else {
+        models::intra_tx_type(coder, source_symbol, tx)?
+    };
+    Ok(types[symbol])
 }
 
 #[cfg(test)]

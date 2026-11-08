@@ -65,6 +65,8 @@ pub struct TileCdfs {
     pub uv_br: [Cdf<4>; 4],
     /// AVM `default_inter_ext_tx_cdf[3][a][b]` (q selected at construction; a/b are array axes).
     pub inter_tx: [[Cdf<2>; 4]; 3],
+    /// AVM `default_intra_ext_tx_cdf[2][a]` (q selected at construction; a/b are array axes).
+    pub intra_tx: [Cdf<2>; 4],
     /// AVM `default_txfm_do_partition_cdf[0][a][b]` (q selected at construction; a/b are array axes).
     pub tx_split: [[Cdf<2>; 9]; 2],
     /// AVM `default_txfm_4way_partition_type_reduced_cdf[0][a][b]` (q selected at construction; a/b are array axes).
@@ -162,6 +164,7 @@ impl TileCdfs {
             br_lf: defaults::BR_LF[q].map(Initial::build),
             uv_br: defaults::UV_BR[q].map(Initial::build),
             inter_tx: defaults::INTER_TX.map(|value| value.map(Initial::build)),
+            intra_tx: defaults::INTRA_TX.map(Initial::build),
             tx_split: defaults::TX_SPLIT.map(|value| value.map(Initial::build)),
             tx_partition: defaults::TX_PARTITION.map(|value| value.map(Initial::build)),
             split: defaults::SPLIT.map(Initial::build),
@@ -289,6 +292,9 @@ mod tests {
                 for v1 in v0 {
                     trace(v1, &mut hash);
                 }
+            }
+            for v0 in &mut models.intra_tx {
+                trace(v0, &mut hash);
             }
             for v0 in &mut models.tx_split {
                 for v1 in v0 {

@@ -1,4 +1,5 @@
-//! AV2 (AVM v1.0.0) square 2-D DCTs, 4x4 to 64x64, for 8-bit video.
+//! AV2 (AVM v1.0.0) square 2-D DCTs, 4x4 to 64x64, for 8-bit video; the
+//! other transform types are in [`typed`].
 //!
 //! Reimplemented from AVM's `av2/common/idct.c` (`inv_txfm_c`,
 //! `inv_txfm_dct2_size*_c`), `av2/encoder/hybrid_fwd_txfm.c` (`fwd_txfm_c`,
@@ -47,9 +48,11 @@
 //! - inverse: inputs clamped to 16 bits, times at most `32 · 90` per output
 //!   (`< 2^27`).
 
+mod adst_tables;
 pub(crate) mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
+pub(crate) mod typed;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -66,7 +69,7 @@ pub(crate) mod simd128;
 #[cfg(test)]
 mod tests;
 
-/// A square AV2 transform size (`DCT_DCT` only).
+/// A square AV2 transform size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Av2TxSize {
     /// `TX_4X4`.

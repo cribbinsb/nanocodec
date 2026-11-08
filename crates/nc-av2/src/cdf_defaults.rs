@@ -8400,6 +8400,24 @@ pub(super) const INTER_TX: [[Initial<2>; 4]; 3] = [
         },
     ],
 ];
+pub(super) const INTRA_TX: [Initial<2>; 4] = [
+    Initial {
+        inverse: [16384, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [16384, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [16384, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [16384, 0],
+        rates: [2, 3, 4],
+    },
+];
 pub(super) const TX_SPLIT: [[Initial<2>; 9]; 2] = [
     [
         Initial {
@@ -9112,8 +9130,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    11_664_481_435_630_606_724,
-    821_560_571_113_717_020,
-    13_790_765_689_478_524_410,
-    5_284_897_160_239_545_780,
+    8_076_192_378_200_285_972,
+    12_894_998_917_177_964_012,
+    3_679_161_674_996_443_850,
+    13_883_138_795_136_467_972,
 ];
