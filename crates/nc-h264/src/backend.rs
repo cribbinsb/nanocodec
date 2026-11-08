@@ -511,6 +511,8 @@ impl H264Backend {
     }
 
     /// Load the weights and quantisers of `qp` (no-op when already loaded).
+    /// Inlined: called twice per macroblock, nearly always a no-op.
+    #[inline]
     fn use_qp(&mut self, qp: u8) {
         if qp != self.mb_qp {
             self.mb_qp = qp;

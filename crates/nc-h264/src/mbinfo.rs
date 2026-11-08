@@ -154,7 +154,10 @@ impl Neighbours<'_> {
 
 impl<'a> Neighbours<'a> {
     /// The neighbourhood of macroblock `(col, row)` in a picture `cols` wide,
-    /// from the already coded macroblocks in `mbs` (raster order).
+    /// from the already coded macroblocks in `mbs` (raster order). Inlined:
+    /// it runs about three times per macroblock, and out of line it cost
+    /// ~150 instructions per call.
+    #[inline]
     pub fn of(mbs: &'a [Option<MbInfo>], cols: usize, col: usize, row: usize) -> Self {
         let get = |c: Option<usize>, r: Option<usize>| match (c, r) {
             (Some(c), Some(r)) if c < cols => mbs[r * cols + c].as_ref(),
