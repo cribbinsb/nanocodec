@@ -13,44 +13,47 @@ temporal structure, so an improvement in the engine lands in every codec at once
 
 ## Results
 
-All numbers are BD-rate on 11 held-out natural clips (150 frames each), using native VMAF v1 and PSNR-YUV. Every
-stream is decoded and checked bit-exact by the reference decoders. **Negative means fewer bits than the comparison
-encoder for the same quality.** CPU is single-core time on an NVIDIA Jetson Orin Nano (Cortex-A78AE), with stream
-sizes matched within 10%.
+The headline comparison is **real-use CBR**: every encoder, ours and the anchors, runs its own rate control at
+150, 300, 600 and 1200 kbps (720p30, 150 frames, 11 held-out natural clips in five classes: bodycam, crowd, low
+light, pan, static). BD-rate is computed on the rates actually achieved, averaged over the classes. Quality is
+measured three ways: **PSNR-YUV, VMAF NEG and MS-SSIM**. **Negative means fewer bits than the comparison encoder
+for the same quality.** Every stream is decoded and checked bit-exact by the reference decoders.
 
-### Against the realtime baselines
+We quote VMAF NEG (the "no enhancement gain" model) rather than plain VMAF. An independent adversarial review found
+that plain VMAF v1 rewards our encoders' contrast-preserving tuning by roughly 20 points of BD-rate against SVT-AV1,
+and that this advantage disappears under NEG. The plain VMAF v1 numbers are in the last column for reference only.
 
-| nanocodec | vs | PSNR BD | VMAF BD | CPU vs baseline |
-|---|---|---:|---:|---:|
-| H.264 | openh264 (realtime) | **−25.5%** | **−32.3%** | 1.15× |
-| HEVC | SVT-AV1 M12 `--rtc` | **−13.3%** | **−17.9%** | 1.20× |
-| HEVC Fast | SVT-AV1 M12 `--rtc` | **−12.2%** | **−17.8%** | 1.15× |
-| AV1 | SVT-AV1 M12 `--rtc` | **−13.5%** | **−19.2%** | 1.44× |
-| AV1 Fast | SVT-AV1 M12 `--rtc` | **−10.8%** | **−13.5%** | 1.21× |
+### Against the realtime baselines (CBR)
 
-Our **HEVC beats SVT-AV1's realtime mode**, an AV1 encoder, by 13–18%. Our AV1 beats it by 13–19%.
+| nanocodec | vs | PSNR-YUV | VMAF NEG | MS-SSIM | (VMAF v1) |
+|---|---|---:|---:|---:|---:|
+| H.264 | openh264 (realtime) | **−24.0%** | **−26.7%** | **−15.5%** | −30.3% |
+| HEVC | SVT-AV1 M12 `--rtc` | **−15.3%** | +1.4% | **−16.8%** | −23.4% |
+| AV1 | SVT-AV1 M12 `--rtc` | **−16.9%** | −2.4% | **−9.0%** | −21.9% |
 
-### Against x264 and x265
+Our H.264 is clearly ahead of openh264 on every metric. Our HEVC and AV1 beat SVT-AV1's realtime mode by 15–17% on
+PSNR and 9–17% on MS-SSIM, and are **level with it on VMAF NEG**. Our worst frames are also much better than SVT's
+(worst-1% PSNR BD about −35%).
+
+### Against x264 and x265 (CBR)
 
 All runs are single-threaded, low-latency (`--tune zerolatency`) and use no B-frames.
 
-| nanocodec | vs | PSNR BD | VMAF BD | CPU vs theirs |
-|---|---|---:|---:|---:|
-| H.264 | x264 `veryfast` | **−9.4%** | **−11.5%** | **0.83×** |
-| H.264 | x264 `ultrafast` | **−45.3%** | **−33.8%** | 1.89× |
-| HEVC | x265 `superfast` | **−7.0%** | **−7.8%** | **0.20×** |
-| HEVC | x265 `ultrafast` | **−17.4%** | **−12.8%** | **0.28×** |
-| HEVC | x264 `veryfast` | **−35.9%** | **−39.2%** | |
-| AV1 | x265 `superfast` | **−6.9%** | **−11.0%** | |
+| nanocodec | vs | PSNR-YUV | VMAF NEG | MS-SSIM | (VMAF v1) |
+|---|---|---:|---:|---:|---:|
+| H.264 | x264 `veryfast` | **−18.0%** | **−23.9%** | **−4.8%** | −24.3% |
+| HEVC | x265 `superfast` | **−10.4%** | +3.3% | **−11.3%** | −15.2% |
 
-Our H.264 matches x264 `veryfast` on moving content and wins by a wide margin on static scenes (the median clip is
-about even), while using less CPU. Our HEVC is likewise close to x265 `superfast` on moving content and ahead on static
-scenes, at **about a fifth of its CPU**. The averages above are pulled down by large wins on two static clips.
+Our H.264 beats x264 `veryfast` at lower CPU (0.83× in fixed-QP timing). Our HEVC beats x265 `superfast` on PSNR and
+MS-SSIM at **about a fifth of its CPU**, but is slightly behind it on VMAF NEG (median clip +8%).
 
-These are fixed-QP comparisons. Our encoders vary QP across frames (a temporal QP cadence) while x264 and openh264 at
-fixed QP do not, which favours us somewhat; SVT-AV1 uses a similar cadence, so the SVT comparisons are like for like. A
-real-use CBR comparison and an independent adversarial review (new clips, metrics and methods) are under way; results
-will replace these numbers where they differ.
+### Where we are still weak
+
+- H.264 on static scenes: the worst 1% of frames are worse than openh264's, and quality pulses at key frames.
+- HEVC and AV1 key frames on panning content stand out more than SVT-AV1's (a visible pulse every key frame).
+- H.264 rate control overshoots at least one ladder target by more than 10% on 9 of 11 clips.
+
+These are being worked on; the scoreboard in [docs/STATUS.md](docs/STATUS.md) is updated as they land.
 
 Methodology, per-clip results and how to reproduce them are in [docs/STATUS.md](docs/STATUS.md) and the
 [procedures](docs/PROCEDURES.md). Anchor versions and command lines are in
