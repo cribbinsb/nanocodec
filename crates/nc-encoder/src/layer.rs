@@ -28,6 +28,31 @@ impl LayerPosition {
         period: 1,
     };
 
+    /// Whether this frame is in the top layer of a layered structure, and
+    /// therefore never referenced (droppable).
+    #[must_use]
+    pub const fn is_top_layer(self) -> bool {
+        self.layers > 1 && self.layer + 1 == self.layers
+    }
+
+    /// The positions of one mini-GOP of this structure, in coding order.
+    /// Layers are dyadic: position `p > 0` is in layer
+    /// `layers − 1 − trailing_zeros(p)` (L1T3: T0 T2 T1 T2).
+    #[must_use]
+    pub fn cycle(self) -> Vec<LayerPosition> {
+        (0..self.period)
+            .map(|position| LayerPosition {
+                layer: if position == 0 {
+                    0
+                } else {
+                    self.layers - 1 - position.trailing_zeros() as u8
+                },
+                position,
+                ..self
+            })
+            .collect()
+    }
+
     /// Whether this frame belongs to a flat (single-layer) structure.
     #[must_use]
     pub const fn is_flat(self) -> bool {

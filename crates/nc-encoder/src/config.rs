@@ -42,6 +42,11 @@ pub struct EncoderConfig {
     /// `i % intra_period == 0`, otherwise an inter frame (if the backend
     /// supports inter frames). 1 makes every frame intra.
     pub intra_period: u32,
+    /// Temporal layers of the hierarchical-P structure (`structure.rs`):
+    /// 1 is the flat chain (every frame predicted from the previous one),
+    /// 2 and 3 are dyadic mini-GOPs of 2 and 4 frames whose top layer is
+    /// droppable.
+    pub temporal_layers: u8,
     /// log2 of the luma size every leaf block is coded at (bring-up: one
     /// fixed size; frame edges may force smaller blocks).
     pub block_log2: u8,
@@ -82,6 +87,9 @@ pub enum ConfigError {
     FrameRate,
     /// The intra period is zero.
     IntraPeriod,
+    /// The temporal layer count is unsupported (by the engine, or by this
+    /// backend so far).
+    TemporalLayers(u8),
     /// A parameter override is unknown or out of range.
     Param(ParamError),
 }
@@ -105,6 +113,7 @@ impl fmt::Display for ConfigError {
             Self::BlockSize(log2) => write!(f, "unsupported block size {}", 1u32 << log2),
             Self::FrameRate => write!(f, "frame rate must be a non-zero fraction"),
             Self::IntraPeriod => write!(f, "intra period must be at least 1"),
+            Self::TemporalLayers(n) => write!(f, "{n} temporal layers are not supported"),
             Self::Param(e) => write!(f, "{e}"),
         }
     }

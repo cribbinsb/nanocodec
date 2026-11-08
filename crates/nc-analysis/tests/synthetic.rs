@@ -211,3 +211,36 @@ fn global_motion_recovers_pan_and_zoom() {
     assert!((f64::from(global.zoom) - zoom).abs() < 0.005, "{global:?}");
     assert!(global.inlier_fraction > 0.5, "{global:?}");
 }
+
+#[test]
+fn layered_links_search_against_the_named_slot() {
+    // A steady pan of (3, -2) per frame, analysed as L1T3 positions 0..=4:
+    // each frame must find the motion over its own reference distance.
+    use nc_analysis::{FrameLink, ReferenceLink, SlotMask};
+    let (dx, dy) = (3.0, -2.0);
+    let frames: Vec<Picture> = (0..5)
+        .map(|i| picture(|x, y| detailed(x + dx * f64::from(i), y + dy * f64::from(i))))
+        .collect();
+    let link = |slot, distance, refresh| FrameLink {
+        reference: ReferenceLink { slot, distance },
+        refresh,
+    };
+    let structure = [
+        link(0, 1, SlotMask::ALL),
+        link(0, 1, SlotMask::NONE),
+        link(0, 2, SlotMask::only(1)),
+        link(1, 1, SlotMask::NONE),
+        link(0, 4, SlotMask::only(0)),
+    ];
+    let mut analyzer = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+    for (i, (frame, link)) in frames.iter().zip(structure).enumerate() {
+        let analysis = analyzer.analyze_linked(frame, link);
+        if i == 0 {
+            assert!(analysis.motion.is_none());
+            continue;
+        }
+        let d = link.reference.distance as i16;
+        let fraction = exact_fraction(analysis, Mv::new(3 * d, -2 * d));
+        assert!(fraction > 0.99, "frame {i}: only {fraction:.3} exact");
+    }
+}

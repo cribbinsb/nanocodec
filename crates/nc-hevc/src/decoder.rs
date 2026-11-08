@@ -581,6 +581,7 @@ mod tests {
                     intra_period: 3,
                     block_log2: 6,
                     key_qp_offset: None,
+                    temporal_layers: 1,
                     params: ParamOverrides::default(),
                 };
                 let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
@@ -632,6 +633,7 @@ mod browser_tests {
             intra_period: 3,
             block_log2: 6,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: if fast {
                 fast_parameters()
             } else {
@@ -784,6 +786,7 @@ mod skipped_transform_regression {
             intra_period: 300,
             block_log2: 4,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: ParamOverrides::default(),
         };
         let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();

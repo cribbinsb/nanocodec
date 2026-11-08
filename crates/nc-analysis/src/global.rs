@@ -60,6 +60,18 @@ impl GlobalMotion {
         centre_y: 0.0,
     };
 
+    /// The same model with its displacement multiplied by `factor` (the
+    /// motion over a different frame distance, assuming constant speed).
+    #[must_use]
+    pub fn scaled(self, factor: f32) -> GlobalMotion {
+        GlobalMotion {
+            tx: self.tx * factor,
+            ty: self.ty * factor,
+            zoom: self.zoom * factor,
+            ..self
+        }
+    }
+
     /// The model's vector at luma position (`x`, `y`), rounded to whole samples.
     #[must_use]
     pub fn mv_at(&self, x: f32, y: f32) -> Mv {

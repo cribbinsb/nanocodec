@@ -16,7 +16,9 @@
 //! itself, positions that are multiples of the period are base frames, odd
 //! positions are leaf frames and the rest are middle frames.
 
-use crate::params::RateParams;
+use crate::layer::LayerPosition;
+use crate::params::{LayerParams, RateParams};
+use crate::structure::MAX_TEMPORAL_LAYERS;
 
 /// QP units per octave of quantizer step (H.264 §8.5.12.1: step doubles every 6 QP).
 pub(crate) const QP_UNITS_PER_OCTAVE: f64 = 6.;
@@ -35,6 +37,18 @@ pub(crate) enum CadenceRole {
 impl CadenceRole {
     /// Number of roles, for per-role rate models.
     pub const COUNT: usize = 3;
+
+    /// The role of a real temporal layer: T0 is the base, the top
+    /// (non-reference) layer is the leaf, and T1 of three layers the middle.
+    pub const fn of_layer(position: LayerPosition) -> Self {
+        if position.layer == 0 {
+            Self::Base
+        } else if position.is_top_layer() {
+            Self::Leaf
+        } else {
+            Self::Middle
+        }
+    }
 
     /// Dense index for per-role tables.
     pub const fn index(self) -> usize {
@@ -112,6 +126,31 @@ impl QpCadence {
     }
 }
 
+/// Per-layer quantizer offsets of a hierarchical-P structure, in QP units,
+/// from the `layers.*` step ratios (the top layer keeps the level step).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LayerLadder {
+    offsets: [f64; MAX_TEMPORAL_LAYERS as usize],
+}
+
+impl LayerLadder {
+    pub fn new(params: LayerParams, layers: u8) -> Self {
+        let ratios = match layers {
+            1 => [1.0, 1.0, 1.0],
+            2 => [params.base_step_ratio, 1.0, 1.0],
+            _ => [params.base_step_ratio, params.middle_step_ratio, 1.0],
+        };
+        Self {
+            offsets: ratios.map(|r| QP_UNITS_PER_OCTAVE * f64::from(r).log2()),
+        }
+    }
+
+    /// Offset of the frame at `position` (negative is finer).
+    pub fn offset(&self, position: LayerPosition) -> f64 {
+        self.offsets[usize::from(position.layer)]
+    }
+}
+
 /// Quantizer-step multiplier for an offset in QP units.
 pub(crate) fn step_ratio(offset: f64) -> f64 {
     (offset / QP_UNITS_PER_OCTAVE).exp2()
@@ -164,6 +203,22 @@ mod tests {
         c.static_scaling = 1.;
         assert!((c.strength(0.2) - 0.2).abs() < 1e-12);
         assert_eq!(c.strength(1.), 1.);
+    }
+
+    #[test]
+    fn svt_layer_ladder_in_qp_units() {
+        let three = LayerLadder::new(LayerParams::default(), 3);
+        let at = |layer| LayerPosition {
+            layer,
+            layers: 3,
+            position: 0,
+            period: 4,
+        };
+        assert!((three.offset(at(0)) - 6. * 0.4f64.log2()).abs() < 1e-6);
+        assert!((three.offset(at(1)) - 6. * 0.7f64.log2()).abs() < 1e-6);
+        assert_eq!(three.offset(at(2)), 0.);
+        assert_eq!(CadenceRole::of_layer(at(1)), CadenceRole::Middle);
+        assert_eq!(CadenceRole::of_layer(at(2)), CadenceRole::Leaf);
     }
 
     #[test]

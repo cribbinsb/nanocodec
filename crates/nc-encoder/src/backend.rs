@@ -33,13 +33,15 @@ use nc_common::Picture;
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
 use crate::partition::Block;
+use crate::structure::FrameReferences;
 
 /// Kind of frame being coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameType {
     /// Intra-only random access point (AV1 `KEY_FRAME`, H.264/HEVC IDR).
     Key,
-    /// Predicted from the previous frame (one reference, forward only).
+    /// Predicted from one earlier frame (the previous one in a flat chain;
+    /// see [`FramePlan::references`]), forward only.
     Inter,
 }
 
@@ -52,6 +54,10 @@ pub struct FramePlan {
     pub frame_type: FrameType,
     /// Quantiser in the codec's native scale (see `EncoderConfig::quantizer`).
     pub quantizer: u32,
+    /// Temporal layer, the reference slot inter prediction reads and the
+    /// slots this frame refreshes ([`FrameReferences::FLAT`] in a flat
+    /// chain). Backends map these onto their reference syntax.
+    pub references: FrameReferences,
 }
 
 /// How a block is predicted.
@@ -117,6 +123,13 @@ pub trait CodecBackend {
     /// Whether this backend can code [`FrameType::Inter`] frames yet. If not,
     /// the engine codes every frame as a key frame.
     fn supports_inter(&self) -> bool {
+        false
+    }
+
+    /// Whether this backend signals layered reference structures
+    /// (`EncoderConfig::temporal_layers` above 1). If not, the engine
+    /// rejects such configurations.
+    fn supports_temporal_layers(&self) -> bool {
         false
     }
 
@@ -272,8 +285,8 @@ pub trait CodecBackend {
 
     /// Code one leaf block: predict, transform, quantise, write its syntax
     /// and write the reconstruction of all three planes into `recon`.
-    /// `reference` is the previous frame's reconstruction (borders extended);
-    /// it is `Some` exactly on inter frames.
+    /// `reference` is the reconstruction of the frame's reference slot
+    /// (borders extended); it is `Some` exactly on inter frames.
     fn encode_block(
         &mut self,
         block: &Block,

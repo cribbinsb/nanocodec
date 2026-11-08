@@ -284,6 +284,21 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Per-layer fixed-QP ladder of hierarchical-P structures
+    /// (`structure.rs`; only read when `temporal_layers` > 1 and rate
+    /// control is off). Expressed as quantizer-step ratios to the configured
+    /// quantizer so one setting serves every codec; the top layer keeps the
+    /// configured step. Defaults are SVT-AV1's layered CQP ladder
+    /// (`docs/reference/svt-av1-m12-rtc.md` §6: TL0 x0.40, TL1 x0.70).
+    pub struct LayerParams ("layers") {
+        base_step_ratio: 0.40, [0.1, 1.0],
+            "T0 quantizer step as a fraction of the configured step: lower spends more bits on the frames every other frame predicts from",
+        middle_step_ratio: 0.70, [0.1, 1.0],
+            "T1 quantizer step fraction in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
+    }
+}
+
 impl AnalysisParams {
     /// The analysis crate's search configuration for these values.
     #[must_use]
@@ -321,6 +336,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         PlannerParams::SPECS,
         AnalysisParams::SPECS,
         RateParams::SPECS,
+        LayerParams::SPECS,
     ]
 }
 

@@ -487,6 +487,7 @@ mod tests {
             intra_period: 3,
             block_log2,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: ParamOverrides::default(),
         }
     }
@@ -533,6 +534,7 @@ mod tests {
                     FrameType::Inter
                 },
                 quantizer: cfg.quantizer,
+                references: nc_encoder::FrameReferences::FLAT,
             });
             let input = source(64, 64, index as usize);
             let mut expected = Picture::new(64, 64, 64).unwrap();
@@ -620,6 +622,7 @@ mod tests {
             index: 0,
             frame_type: FrameType::Key,
             quantizer: cfg.quantizer,
+            references: nc_encoder::FrameReferences::FLAT,
         });
         let input = source(128, 64, 0);
         let mut expected = Picture::new(128, 64, 64).unwrap();
@@ -719,6 +722,7 @@ mod rate_control_header_tests {
             intra_period: 30,
             block_log2: 4,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: ParamOverrides::default(),
         };
         let mut encoder = Encoder::<Av1Backend>::new(config).unwrap();

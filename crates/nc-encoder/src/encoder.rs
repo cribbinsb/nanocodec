@@ -1,28 +1,33 @@
 //! The frame loop: drives a [`CodecBackend`] over every frame and block.
 //!
 //! Per frame: choose the frame type (a key frame every `intra_period`
-//! frames, inter frames in between when the backend supports them), run
-//! source analysis (motion search against the previous *source* frame),
-//! walk the partition, decide each leaf's mode, and keep the reconstruction
-//! as the next frame's reference.
+//! frames, inter frames in between when the backend supports them) and its
+//! place in the temporal structure (`structure.rs`: which reference slot it
+//! predicts from, which slots it refreshes), run source analysis (motion
+//! search against the reference's *source* frame), walk the partition,
+//! decide each leaf's mode, and keep the reconstruction in the slots it
+//! refreshes.
 
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{Analyzer, MotionAnalysis};
+use nc_analysis::{Analyzer, MotionAnalysis, NoTimer};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
-use crate::layer::LayerPosition;
 use crate::mv::Mv;
-use crate::params::{AnalysisParams, DecisionParams, PlannerParams, RateParams, engine_specs};
+use crate::params::{
+    AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, engine_specs,
+};
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
-use crate::qp_cadence::{QpCadence, nearest_quantizer, step_ratio};
+use crate::qp_cadence::{LayerLadder, QpCadence, nearest_quantizer, step_ratio};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
+use crate::references::ReferencePool;
+use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -36,6 +41,9 @@ pub struct FrameMetadata {
     pub index: u64,
     /// Frame type.
     pub frame_type: FrameType,
+    /// Temporal layer (0 = base). Frames of the top layer of a layered
+    /// structure are never referenced, so transports may drop them.
+    pub temporal_layer: u8,
     /// Requested frame quantizer in the codec's native scale. Fixed-QP keys
     /// may apply a backend quality boost; under rate control this is actual QP.
     pub quantizer: u32,
@@ -59,11 +67,14 @@ pub struct Encoder<B: CodecBackend> {
     /// covers this, not just the visible picture.
     coded_width: usize,
     coded_height: usize,
-    /// The frame being coded.
-    recon: Picture,
-    /// The previous frame's reconstruction: the reference of inter frames,
-    /// and what [`Encoder::reconstruction`] returns between frames.
-    reference: Picture,
+    /// Reconstructions per reference slot plus the frame being coded;
+    /// moved out of `self` while a frame is coded (always present between
+    /// frames).
+    references: Option<ReferencePool>,
+    /// The reference/GOP manager.
+    structure: TemporalStructure,
+    /// Per-layer quantizer offsets of a layered structure.
+    ladder: LayerLadder,
     /// Present only when the coded size exceeds the visible size: the source
     /// padded to the coded size, and the visible part of the reconstruction.
     padding: Option<Padding>,
@@ -109,12 +120,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         config.params = config.params.layered_over(B::DEFAULT_PARAMS);
-        if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
-            return Err(ConfigError::FrameRate);
-        }
-        if config.intra_period == 0 {
-            return Err(ConfigError::IntraPeriod);
-        }
+        validate_timing(&config)?;
         config
             .params
             .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
@@ -122,6 +128,12 @@ impl<B: CodecBackend> Encoder<B> {
         let planner_params = PlannerParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
         let backend = B::new(&config)?;
+        if config.temporal_layers > 1
+            && !(backend.supports_inter() && backend.supports_temporal_layers())
+        {
+            return Err(ConfigError::TemporalLayers(config.temporal_layers));
+        }
+        let structure = TemporalStructure::new(config.temporal_layers);
         let multiple = 1usize << backend.min_block_log2();
         let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
         let dims_ok = |d: usize| d > 0 && d.is_multiple_of(multiple);
@@ -146,8 +158,13 @@ impl<B: CodecBackend> Encoder<B> {
             height: config.height,
             multiple,
         };
-        let recon = Picture::new(coded_width, coded_height, RECON_BORDER).map_err(bad_dims)?;
-        let reference = Picture::new(coded_width, coded_height, RECON_BORDER).map_err(bad_dims)?;
+        let references = ReferencePool::new(
+            coded_width,
+            coded_height,
+            RECON_BORDER,
+            structure.slot_count(),
+        )
+        .map_err(bad_dims)?;
         let padding = if (coded_width, coded_height) == (config.width, config.height) {
             None
         } else {
@@ -160,29 +177,27 @@ impl<B: CodecBackend> Encoder<B> {
             .map(|q| backend.rate_control_quantizer_step(q))
             .collect();
         let cadence = QpCadence::from_params(&RateParams::from_overrides(&config.params));
-        let analyzer = if backend.supports_inter() {
-            Analyzer::new(config.width, config.height, Dsp::new())
-                .ok()
-                .map(|mut analyzer| {
-                    let search = AnalysisParams::from_overrides(&config.params).search_config();
-                    analyzer.set_search_config(search);
-                    analyzer
-                })
-        } else {
-            None
-        };
+        let analyzer = backend
+            .supports_inter()
+            .then(|| source_analyzer(&config, structure.slot_count()))
+            .flatten();
         let input = if analyzer.is_none() {
             Some(Picture::new(config.width, config.height, 0).map_err(bad_dims)?)
         } else {
             None
         };
+        let ladder = LayerLadder::new(
+            LayerParams::from_overrides(&config.params),
+            config.temporal_layers,
+        );
         Ok(Self {
             config,
             backend,
             coded_width,
             coded_height,
-            recon,
-            reference,
+            references: Some(references),
+            structure,
+            ladder,
             padding,
             analyzer,
             input,
@@ -211,9 +226,14 @@ impl<B: CodecBackend> Encoder<B> {
     /// cropping).
     #[must_use]
     pub fn reconstruction(&self) -> &Picture {
-        self.padding
-            .as_ref()
-            .map_or(&self.reference, |p| &p.visible_recon)
+        match self.padding.as_ref() {
+            Some(p) => &p.visible_recon,
+            None => self
+                .references
+                .as_ref()
+                .expect("references are present between frames")
+                .last(),
+        }
     }
 
     /// Enable or update rate control without resetting references or learned rate models.
@@ -233,6 +253,7 @@ impl<B: CodecBackend> Encoder<B> {
                 steps,
                 self.config.width * self.config.height,
                 self.cadence,
+                self.ladder,
             )?);
         }
         self.backend.set_rate_control_enabled(true);
@@ -260,6 +281,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         index: u64,
         frame_type: FrameType,
+        references: FrameReferences,
         pre: Option<&PreAnalysis>,
     ) -> FramePlan {
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
@@ -269,20 +291,25 @@ impl<B: CodecBackend> Encoder<B> {
                 frame_type == FrameType::Key,
                 index,
                 hint,
-                LayerPosition::FLAT,
+                references.position,
             )
-        } else if frame_type == FrameType::Inter && !self.cadence.is_flat() {
+        } else if frame_type == FrameType::Key {
+            // Keys keep the configured quantizer; backends apply their own
+            // key boost relative to it (as SVT boosts keys from the
+            // configured q, not from the T0 rung).
+            self.config.quantizer
+        } else if !references.position.is_flat() {
+            let step = self.quantizer_steps[self.config.quantizer as usize]
+                * step_ratio(self.ladder.offset(references.position));
+            nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
+        } else if !self.cadence.is_flat() {
             let role = self.cadence.role(index - self.last_key_index);
             let strength = self
                 .cadence
                 .strength(pre.map_or(0., |p| f64::from(p.static_fraction)));
             let step = self.quantizer_steps[self.config.quantizer as usize]
                 * step_ratio(self.cadence.offset(role, strength));
-            let bounds = (
-                min_quantizer(self.config.codec),
-                max_quantizer(self.config.codec),
-            );
-            nearest_quantizer(&self.quantizer_steps, bounds, step)
+            nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else {
             self.config.quantizer
         };
@@ -290,7 +317,60 @@ impl<B: CodecBackend> Encoder<B> {
             index,
             frame_type,
             quantizer,
+            references,
         }
+    }
+
+    /// The codec's lossy quantizer range.
+    fn quantizer_bounds(&self) -> (u32, u32) {
+        (
+            min_quantizer(self.config.codec),
+            max_quantizer(self.config.codec),
+        )
+    }
+
+    /// Frame `index`'s type: a key frame every `intra_period` frames, on
+    /// request, or always if the backend has no inter frames.
+    fn frame_type(&mut self, index: u64) -> FrameType {
+        let forced = std::mem::take(&mut self.force_keyframe);
+        if !forced
+            && self.backend.supports_inter()
+            && !index.is_multiple_of(u64::from(self.config.intra_period))
+        {
+            FrameType::Inter
+        } else {
+            FrameType::Key
+        }
+    }
+
+    /// The decision and planner parameters as adjusted for one frame.
+    fn frame_params(
+        &self,
+        index: u64,
+        references: &FrameReferences,
+        noise_sigma: Option<f32>,
+    ) -> (DecisionParams, PlannerParams) {
+        // SVT's flat-IPP pseudo-layer cadence: every `base_period`th frame
+        // is a "base" frame, which may get a lower decision/planner λ. With
+        // real temporal layers, the base frames are the T0 frames.
+        let (mut decision_params, mut planner_params) = (self.decision_params, self.planner_params);
+        let period = (self.decision_params.base_period.round() as u64).max(1);
+        let is_base = if references.position.layers > 1 {
+            references.position.layer == 0
+        } else {
+            index.is_multiple_of(period)
+        };
+        if is_base {
+            decision_params.lambda_scale *= decision_params.base_lambda_scale;
+            planner_params.lambda_scale *= decision_params.base_lambda_scale;
+        }
+        // A changed search can fit sensor noise rather than real motion.
+        // The noise estimate already exists; apply this content gate once per
+        // frame, preserving the legacy search when the configured limit wins.
+        if noise_sigma.is_some_and(|sigma| sigma > decision_params.subpel_walk_max_noise_sigma) {
+            decision_params.subpel_walk = 0.0;
+        }
+        (decision_params, planner_params)
     }
 
     /// Encode one frame. `source` must match the configured dimensions.
@@ -325,28 +405,21 @@ impl<B: CodecBackend> Encoder<B> {
     fn encode_frame(&mut self, input: Option<&Picture>) -> EncodedFrame {
         let index = self.next_index;
         self.next_index += 1;
-        let forced = std::mem::take(&mut self.force_keyframe);
-        let frame_type = if !forced
-            && self.backend.supports_inter()
-            && !index.is_multiple_of(u64::from(self.config.intra_period))
-        {
-            FrameType::Inter
-        } else {
-            FrameType::Key
-        };
+        let frame_type = self.frame_type(index);
         if frame_type == FrameType::Key {
             self.last_key_index = index;
         }
+        let references = self.structure.next(index, frame_type == FrameType::Key);
         // Analysis runs on every frame (key frames included) so that the
-        // next frame always has its predecessor to search against. The
-        // analyzer is moved out of `self` for the frame so its results can
-        // be borrowed while the partition walk mutates the encoder.
+        // next frame always has its reference's source to search against.
+        // The analyzer is moved out of `self` for the frame so its results
+        // can be borrowed while the partition walk mutates the encoder.
         let mut analyzer = self.analyzer.take();
         let own_input = self.input.take();
         if let Some(a) = analyzer.as_mut() {
             match input {
-                Some(source) => a.analyze(source),
-                None => a.analyze_written(),
+                Some(source) => a.analyze_linked(source, references.link()),
+                None => a.analyze_written_timed(references.link(), &mut NoTimer),
             };
         }
         let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
@@ -360,11 +433,11 @@ impl<B: CodecBackend> Encoder<B> {
                 .expect("an input buffer without an analyzer"),
         };
         let motion = analysis.and_then(|a| a.motion.as_ref());
-        // Static detection compares with the previous source frame, so it
+        // Static detection compares with the reference's source frame, so it
         // means nothing on the first frame.
         let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
 
-        let plan = self.frame_plan(index, frame_type, analysis.map(|a| &a.pre));
+        let plan = self.frame_plan(index, frame_type, references, analysis.map(|a| &a.pre));
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.padding.take();
@@ -376,25 +449,18 @@ impl<B: CodecBackend> Encoder<B> {
             None => source,
         };
         let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
-        // SVT's flat-IPP pseudo-layer cadence: every `base_period`th frame
-        // is a "base" frame, which may get a lower decision/planner λ.
-        let (mut decision_params, mut planner_params) = (self.decision_params, self.planner_params);
-        let period = (self.decision_params.base_period.round() as u64).max(1);
-        if index.is_multiple_of(period) {
-            decision_params.lambda_scale *= decision_params.base_lambda_scale;
-            planner_params.lambda_scale *= decision_params.base_lambda_scale;
-        }
-        // A changed search can fit sensor noise rather than real motion.
-        // The noise estimate already exists; apply this content gate once per
-        // frame, preserving the legacy search when the configured limit wins.
-        if analysis.is_some_and(|a| a.noise_sigma > decision_params.subpel_walk_max_noise_sigma) {
-            decision_params.subpel_walk = 0.0;
-        }
+        let (decision_params, planner_params) =
+            self.frame_params(index, &references, analysis.map(|a| a.noise_sigma));
         self.frame_decision_params = decision_params;
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
         self.backend.begin_frame(&plan);
+        let mut pool = self
+            .references
+            .take()
+            .expect("references are present between frames");
+        let (reference, recon) = pool.frame(references.reference.slot);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
         for y in (0..self.coded_height).step_by(sb) {
@@ -415,7 +481,7 @@ impl<B: CodecBackend> Encoder<B> {
                     dsp: &self.dsp,
                     backend: &self.backend,
                     source: coded_source,
-                    reference: &self.reference,
+                    reference,
                     motion,
                     pre,
                     width: self.coded_width,
@@ -429,27 +495,33 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     _ => None,
                 };
-                self.code_node(sb, plan.as_ref(), coded_source, inter.as_ref());
+                let pictures = FramePictures {
+                    source: coded_source,
+                    reference,
+                    recon: &mut *recon,
+                };
+                self.code_node(sb, plan.as_ref(), pictures, inter.as_ref());
             }
         }
-        self.backend.filter_frame(coded_source, &mut self.recon);
+        self.backend.filter_frame(coded_source, recon);
         let data = self.backend.end_frame();
         if let Some(controller) = self.rate_control.as_mut() {
             controller.feedback((data.len() as u64).saturating_mul(8));
         }
         self.analyzer = analyzer;
         self.input = own_input;
-        self.recon.extend_borders();
-        std::mem::swap(&mut self.recon, &mut self.reference);
+        pool.finish(references.refresh);
         if let Some(p) = padding.as_mut() {
-            copy_visible(&self.reference, &mut p.visible_recon);
+            copy_visible(pool.last(), &mut p.visible_recon);
         }
+        self.references = Some(pool);
         self.padding = padding;
         EncodedFrame {
             data,
             metadata: FrameMetadata {
                 index: plan.index,
                 frame_type: plan.frame_type,
+                temporal_layer: references.position.layer,
                 quantizer: plan.quantizer,
             },
         }
@@ -462,9 +534,14 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: Block,
         plan: Option<&Partition>,
-        source: &Picture,
+        pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
     ) {
+        let FramePictures {
+            source,
+            reference,
+            recon,
+        } = pictures;
         let (width, height) = (self.coded_width, self.coded_height);
         if node.x >= width || node.y >= height {
             return; // entirely outside the frame: no syntax in any codec
@@ -488,7 +565,12 @@ impl<B: CodecBackend> Encoder<B> {
         };
         if let Some(child_plans) = children {
             for (i, child) in node.quadrants().into_iter().enumerate() {
-                self.code_node(child, child_plans.map(|c| &c[i]), source, inter);
+                let pictures = FramePictures {
+                    source,
+                    reference,
+                    recon: &mut *recon,
+                };
+                self.code_node(child, child_plans.map(|c| &c[i]), pictures, inter);
             }
             return;
         }
@@ -500,7 +582,7 @@ impl<B: CodecBackend> Encoder<B> {
                     && frame.pre.is_some_and(|pre| is_static(pre, &node))
                     && self
                         .backend
-                        .try_static_skip(&node, source, &self.reference, &mut self.recon)
+                        .try_static_skip(&node, source, reference, recon)
                 {
                     self.backend.encode_block(
                         &node,
@@ -508,8 +590,8 @@ impl<B: CodecBackend> Encoder<B> {
                             mode: PredictionMode::Inter(skip),
                         },
                         source,
-                        Some(&self.reference),
-                        &mut self.recon,
+                        Some(reference),
+                        recon,
                     );
                     return;
                 }
@@ -519,7 +601,7 @@ impl<B: CodecBackend> Encoder<B> {
                     &mut self.backend,
                     &node,
                     source,
-                    &self.reference,
+                    reference,
                     search_mv,
                     planned,
                     &mut self.mv_candidates,
@@ -531,16 +613,11 @@ impl<B: CodecBackend> Encoder<B> {
                     let count = sub_block_vectors(frame.motion, &node, &mut vectors);
                     self.backend.sub_block_motion(&node, &vectors[..count]);
                 }
-                (choice.mode, Some(&self.reference))
+                (choice.mode, Some(reference))
             }
         };
-        self.backend.encode_block(
-            &node,
-            &BlockDecision { mode },
-            source,
-            reference,
-            &mut self.recon,
-        );
+        self.backend
+            .encode_block(&node, &BlockDecision { mode }, source, reference, recon);
     }
 }
 
@@ -572,14 +649,47 @@ fn sub_block_vectors(motion: Option<&MotionAnalysis>, block: &Block, out: &mut [
     per_side * per_side
 }
 
+/// The pictures one frame's partition walk reads and writes.
+struct FramePictures<'a> {
+    /// The coded source (padded to the coded size if needed).
+    source: &'a Picture,
+    /// The reconstruction of this frame's reference slot (unused on key
+    /// frames).
+    reference: &'a Picture,
+    /// The reconstruction being written.
+    recon: &'a mut Picture,
+}
+
+/// Check the frame rate, intra period and temporal structure of `config`.
+fn validate_timing(config: &EncoderConfig) -> Result<(), ConfigError> {
+    if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
+        Err(ConfigError::FrameRate)
+    } else if config.intra_period == 0 {
+        Err(ConfigError::IntraPeriod)
+    } else if !(1..=MAX_TEMPORAL_LAYERS).contains(&config.temporal_layers) {
+        Err(ConfigError::TemporalLayers(config.temporal_layers))
+    } else {
+        Ok(())
+    }
+}
+
+/// The source analyzer for `config`, keeping `slots` reference sources;
+/// `None` when the picture is too small for the analysis pyramid.
+fn source_analyzer(config: &EncoderConfig, slots: usize) -> Option<Analyzer> {
+    let mut analyzer =
+        Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
+    analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
+    Some(analyzer)
+}
+
 /// Per-frame inputs to the inter-frame block decision.
 #[derive(Debug, Clone, Copy)]
 struct FrameInputs<'a> {
-    /// Motion search against the previous source frame (`None` without an
-    /// analyzer or on the first frame).
+    /// Motion search against the reference's source frame (`None` without
+    /// an analyzer or on the first frame).
     motion: Option<&'a MotionAnalysis>,
-    /// Pre-analysis (static map) against the previous source frame; `None`
-    /// on the first frame or without an analyzer.
+    /// Pre-analysis (static map) against the reference's source frame;
+    /// `None` on the first frame or without an analyzer.
     pre: Option<&'a PreAnalysis>,
 }
 

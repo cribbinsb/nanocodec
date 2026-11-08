@@ -1578,6 +1578,7 @@ mod mixed_transform_tests {
             intra_period: 300,
             block_log2: 6,
             key_qp_offset: Some(0),
+            temporal_layers: 1,
             params,
         };
         let mut backend = HevcBackend::new(&config).unwrap();
@@ -1669,6 +1670,7 @@ mod exact_prediction_cache_tests {
             intra_period: 300,
             block_log2: 6,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: ParamOverrides::default(),
         })
         .unwrap()
@@ -1786,6 +1788,7 @@ mod exact_prediction_cache_tests {
                 index,
                 frame_type,
                 quantizer: 28,
+                references: nc_encoder::FrameReferences::FLAT,
             });
             assert!(backend.cached_luma.is_none());
             assert_eq!(backend.frame_index, index);
@@ -1808,6 +1811,7 @@ mod early_merge_tests {
             intra_period: 300,
             block_log2: 6,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: ParamOverrides::default(),
         })
         .unwrap();
@@ -1815,6 +1819,7 @@ mod early_merge_tests {
             index: 1,
             frame_type: FrameType::Inter,
             quantizer: 28,
+            references: nc_encoder::FrameReferences::FLAT,
         });
         backend
     }
@@ -1848,6 +1853,7 @@ mod early_merge_tests {
             index: 2,
             frame_type: FrameType::Key,
             quantizer: 28,
+            references: nc_encoder::FrameReferences::FLAT,
         });
         assert!(backend.early_merge.is_none());
         assert!(!backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));

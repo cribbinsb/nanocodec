@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use nc_analysis::effort::MotionEffort;
-use nc_analysis::{Analyzer, FrameAnalysis, Stage, StageTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, FrameLink, Stage, StageTimer};
 use nc_common::yuv;
 use nc_dsp::Dsp;
 
@@ -115,7 +115,7 @@ fn run(args: &Args) -> Result<(), String> {
             // Time only frames with motion analysis.
             clock.totals.clear();
         }
-        let analysis = analyzer.analyze_written_timed(&mut clock);
+        let analysis = analyzer.analyze_written_timed(FrameLink::PREVIOUS, &mut clock);
         if let Some(m) = &analysis.motion {
             effort.accumulate(&m.effort);
             sad_8x8_total += m.fine.cells().iter().map(|b| f64::from(b.sad)).sum::<f64>();

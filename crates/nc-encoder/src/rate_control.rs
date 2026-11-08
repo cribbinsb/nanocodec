@@ -3,7 +3,7 @@
 //! No padding, frame dropping, lookahead or re-encoding is performed. Bounds and
 //! scene cuts can make a requested rate unattainable; counters expose that fact.
 use crate::layer::LayerPosition;
-use crate::qp_cadence::{CadenceRole, QpCadence, nearest_quantizer, step_ratio};
+use crate::qp_cadence::{CadenceRole, LayerLadder, QpCadence, nearest_quantizer, step_ratio};
 use crate::{Codec, FrameRate};
 use std::fmt;
 
@@ -206,9 +206,12 @@ pub(crate) struct RateController {
     /// Inter-frame *level* quantizer (before cadence offsets): what smoothing limits.
     last_inter_quantizer: Option<u32>,
     seed: u32,
-    /// Key-frame bits model, then one inter model per cadence role.
+    /// Key-frame bits model, then one inter model per cadence role (or per
+    /// temporal layer role in a layered structure).
     model: [Option<f64>; MODEL_CLASSES],
     cadence: QpCadence,
+    /// Per-layer quantizer offsets of a layered structure.
+    ladder: LayerLadder,
     last_key_index: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
@@ -237,6 +240,7 @@ impl RateController {
         steps: Vec<f64>,
         pixels: usize,
         cadence: QpCadence,
+        ladder: LayerLadder,
     ) -> Result<Self, RateControlError> {
         let s = Settings::new(config, codec)?;
         if steps.len() <= s.max as usize || steps.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -255,6 +259,7 @@ impl RateController {
             seed: q,
             model: [None; MODEL_CLASSES],
             cadence,
+            ladder,
             last_key_index: 0,
             current_slot: KEY_MODEL,
             fullness: s.capacity / 2.,
@@ -337,11 +342,14 @@ impl RateController {
             .min(s.peak / self.fps + (s.capacity - self.occupancy))
             .max(1.)
     }
-    /// Model slot of a frame: one for keys; one per cadence role for inter
-    /// frames, or a single shared one when the cadence is flat.
-    fn model_slot(&self, key: bool, index: u64) -> usize {
+    /// Model slot of a frame: one for keys; one per temporal-layer role in
+    /// a layered structure; one per cadence role for flat inter frames, or a
+    /// single shared one when the cadence is flat.
+    fn model_slot(&self, key: bool, index: u64, layer: LayerPosition) -> usize {
         if key {
             KEY_MODEL
+        } else if !layer.is_flat() {
+            INTER_MODEL + CadenceRole::of_layer(layer).index()
         } else if self.cadence.is_flat() {
             INTER_MODEL
         } else {
@@ -350,11 +358,18 @@ impl RateController {
     }
 
     /// Inter level step that spends `budget` per frame on average over one
-    /// cadence cycle: `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
+    /// cadence cycle (or mini-GOP of a layered structure):
+    /// `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
     /// A role not yet observed borrows the mean of the observed roles.
-    fn inter_level_step(&self, hint: f64, budget: f64, strength: f64) -> Option<f64> {
+    fn inter_level_step(
+        &self,
+        hint: f64,
+        budget: f64,
+        strength: f64,
+        layer: LayerPosition,
+    ) -> Option<f64> {
         let exponent = self.settings.config.rate_exponent;
-        if self.cadence.is_flat() {
+        if layer.is_flat() && self.cadence.is_flat() {
             return self.model[INTER_MODEL].map(|m| (m * hint / budget).powf(1. / exponent));
         }
         let observed: Vec<f64> = self.model[INTER_MODEL..]
@@ -367,10 +382,22 @@ impl RateController {
         }
         let fallback = observed.iter().sum::<f64>() / observed.len() as f64;
         let (mut weighted, mut frames) = (0., 0.);
-        for role in self.cadence.cycle() {
+        let mut add = |role: CadenceRole, offset: f64| {
             let model = self.model[INTER_MODEL + role.index()].unwrap_or(fallback);
-            weighted += model * step_ratio(self.cadence.offset(role, strength)).powf(-exponent);
+            weighted += model * step_ratio(offset).powf(-exponent);
             frames += 1.;
+        };
+        if layer.is_flat() {
+            for role in self.cadence.cycle() {
+                add(role, self.cadence.offset(role, strength));
+            }
+        } else {
+            for position in layer.cycle() {
+                add(
+                    CadenceRole::of_layer(position),
+                    self.ladder.offset(position),
+                );
+            }
         }
         Some((weighted * hint / (frames * budget)).powf(1. / exponent))
     }
@@ -396,25 +423,22 @@ impl RateController {
         self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
     }
 
-    /// Choose the quantizer of the next frame. Only flat structures are
-    /// modelled so far; layered positions arrive with hierarchical P.
+    /// Choose the quantizer of the next frame, at temporal-layer position
+    /// `layer` (layered structures apply the per-layer ladder offsets around
+    /// the level quantizer, like the flat pseudo-layer cadence).
     pub fn select(&mut self, key: bool, index: u64, hint: Complexity, layer: LayerPosition) -> u32 {
-        debug_assert!(
-            layer.is_flat(),
-            "layer-aware rate control is not implemented yet"
-        );
         if key {
             self.last_key_index = index;
         }
         let h = hint.value(key);
         let budget = self.budget(key);
-        let slot = self.model_slot(key, index);
+        let slot = self.model_slot(key, index, layer);
         let strength = self.cadence.strength(hint.static_fraction);
         let exponent = self.settings.config.rate_exponent;
         let level_step = if key {
             self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))
         } else {
-            self.inter_level_step(h, budget, strength)
+            self.inter_level_step(h, budget, strength, layer)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
         let goal = self.quantizer_for(level_step);
@@ -430,8 +454,11 @@ impl RateController {
             goal
         }
         .clamp(self.settings.min, self.settings.max);
-        let q = if key || self.cadence.is_flat() {
+        let q = if key || (layer.is_flat() && self.cadence.is_flat()) {
             level
+        } else if !layer.is_flat() {
+            let step = self.steps[level as usize] * step_ratio(self.ladder.offset(layer));
+            nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         } else {
             let role = self.cadence.role(index - self.last_key_index);
             let step = self.steps[level as usize] * step_ratio(self.cadence.offset(role, strength));
@@ -520,6 +547,7 @@ mod tests {
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             QpCadence::from_params(&crate::RateParams::default()),
+            LayerLadder::new(crate::LayerParams::default(), 1),
         )
         .unwrap()
     }
@@ -746,6 +774,7 @@ mod tests {
             (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             QpCadence::from_params(&crate::RateParams::default()),
+            LayerLadder::new(crate::LayerParams::default(), 1),
         )
         .unwrap();
         for i in 0..5 {
@@ -756,5 +785,37 @@ mod tests {
         assert_eq!(r.stats().total_bits, 500_000);
         assert!(r.stats().buffer_overflows > 0);
         assert!(r.stats().target_unreachable_frames > 0);
+    }
+
+    #[test]
+    fn layered_structure_gives_base_frames_finer_quantizers() {
+        let mut r = controller(300_000);
+        r.ladder = LayerLadder::new(crate::LayerParams::default(), 3);
+        let structure = LayerPosition {
+            layer: 0,
+            layers: 3,
+            position: 0,
+            period: 4,
+        };
+        let positions = structure.cycle();
+        r.select(true, 0, HINT, structure);
+        r.feedback(60_000);
+        let mut last = Vec::new();
+        for i in 1..=40u64 {
+            let position = positions[(i % 4) as usize];
+            let q = r.select(false, i, HINT, position);
+            r.feedback(if position.layer == 0 { 20_000 } else { 8_000 });
+            last.push((position.layer, q));
+        }
+        let mean = |layer| {
+            let qs: Vec<u32> = last[20..]
+                .iter()
+                .filter(|e| e.0 == layer)
+                .map(|e| e.1)
+                .collect();
+            f64::from(qs.iter().sum::<u32>()) / qs.len() as f64
+        };
+        assert!(mean(0) < mean(1) && mean(1) < mean(2), "{last:?}");
+        assert!(r.model[INTER_MODEL + CadenceRole::Middle.index()].is_some());
     }
 }

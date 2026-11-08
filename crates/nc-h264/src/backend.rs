@@ -801,6 +801,7 @@ mod weight_tests {
                     intra_period: 300,
                     block_log2: MB_LOG2,
                     key_qp_offset: None,
+                    temporal_layers: 1,
                     params,
                 };
                 let mut backend = H264Backend::new(&config).unwrap();
@@ -812,6 +813,7 @@ mod weight_tests {
                         index: index as u64,
                         frame_type,
                         quantizer: u32::from(qp),
+                        references: nc_encoder::FrameReferences::FLAT,
                     });
                     let expected_qp = if frame_type == FrameType::Key {
                         qp.saturating_sub(offset as u8)

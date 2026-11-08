@@ -136,6 +136,7 @@ impl BrowserEncoder {
             intra_period: key_interval,
             block_log2: 4,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: preset(codec, fast).map_err(js_error)?,
         };
         let inner = match codec {

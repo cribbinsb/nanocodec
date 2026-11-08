@@ -9,10 +9,12 @@
 //!   the best vector of every square block from 8x8 to 64x64.
 //! - [`global`]: camera motion (translation + zoom) fitted to the 16x16 field.
 //! - [`noise`]: sensor-noise level from flat blocks' best matches.
+//! - [`link`]: which earlier source frame a frame is searched against.
 //! - [`Analyzer`]: runs all of the above frame by frame.
 //!
-//! All vectors here are whole-sample and measured against the previous
-//! *source* frame. Codecs refine against their own reconstructions.
+//! All vectors here are whole-sample and measured against the source of the
+//! frame's reference (the previous frame in a flat chain). Codecs refine
+//! against their own reconstructions.
 
 #![forbid(unsafe_code)]
 
@@ -20,6 +22,7 @@ mod analyzer;
 pub mod effort;
 pub mod global;
 pub mod grid;
+pub mod link;
 pub mod motion;
 pub mod mv;
 pub mod noise;
@@ -28,4 +31,5 @@ pub mod pyramid;
 
 pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
 pub use grid::Grid;
+pub use link::{FrameLink, ReferenceLink, SlotMask};
 pub use mv::Mv;

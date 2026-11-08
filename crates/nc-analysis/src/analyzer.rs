@@ -2,9 +2,10 @@
 //! search (zero-vector gates, quarter-resolution HME, full-pel window),
 //! global motion, noise.
 //!
-//! [`Analyzer`] keeps everything carried between frames (the previous
-//! source frame and its pyramid, the previous motion fields, the noise
-//! level), so callers just feed frames in order.
+//! [`Analyzer`] keeps everything carried between frames (the source frame
+//! and pyramid of each reference slot, the previous motion fields, the
+//! noise level), so callers just feed frames in order, naming each frame's
+//! reference ([`FrameLink`]; the previous frame by default).
 
 use nc_common::{Picture, PlaneIndex, Result};
 use nc_dsp::Dsp;
@@ -12,6 +13,7 @@ use nc_dsp::Dsp;
 use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
+use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS};
 use crate::motion::{
     self, AggregatedField, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
 };
@@ -92,7 +94,7 @@ pub struct MotionAnalysis {
 pub struct FrameAnalysis {
     /// Per-block statistics.
     pub pre: PreAnalysis,
-    /// Motion against the previous frame (`None` for the first frame).
+    /// Motion against the reference frame (`None` when there is none yet).
     pub motion: Option<MotionAnalysis>,
     /// Running estimate of the sensor-noise sigma after this frame, in luma
     /// sample units (see `noise`). Already-compressed sources read close to
@@ -100,35 +102,83 @@ pub struct FrameAnalysis {
     pub noise_sigma: f32,
 }
 
+/// One retained source frame: full-resolution picture and its pyramid.
+#[derive(Debug)]
+struct SourceFrame {
+    picture: Picture,
+    pyramid: Pyramid,
+}
+
+impl SourceFrame {
+    fn new(width: usize, height: usize) -> Result<Self> {
+        Ok(Self {
+            picture: Picture::new(width, height, LUMA_BORDER)?,
+            pyramid: Pyramid::new(width, height)?,
+        })
+    }
+}
+
 /// Runs the analysis pipeline over a sequence of frames.
 #[derive(Debug)]
 pub struct Analyzer {
     dsp: Dsp,
-    cur: Picture,
-    prev: Picture,
-    cur_pyramid: Pyramid,
-    prev_pyramid: Pyramid,
-    frames_seen: u64,
+    /// One frame per reference slot, plus the one being analysed.
+    frames: Vec<SourceFrame>,
+    /// The frame each reference slot holds (`None` until one refreshes it).
+    slots: [Option<usize>; MAX_REFERENCE_SLOTS],
+    /// The frame the next input is written into; no slot holds it.
+    next: usize,
+    /// The most recently analysed frame.
+    current: usize,
     last: Option<FrameAnalysis>,
+    /// Reference distance the last frame's motion was measured over.
+    last_distance: u32,
     search: SearchConfig,
 }
 
 impl Analyzer {
-    /// An analyzer for `width` x `height` frames.
+    /// An analyzer for `width` x `height` frames, each searched against the
+    /// previous one ([`FrameLink::PREVIOUS`]).
     ///
     /// # Errors
     ///
     /// If the dimensions are invalid for a picture or too small for the
     /// pyramid.
     pub fn new(width: usize, height: usize, dsp: Dsp) -> Result<Self> {
+        Self::with_reference_slots(width, height, dsp, 1)
+    }
+
+    /// An analyzer keeping the source of `slots` reference frames (1 to
+    /// [`MAX_REFERENCE_SLOTS`]), for [`Analyzer::analyze_linked`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Analyzer::new`].
+    ///
+    /// # Panics
+    ///
+    /// If `slots` is outside 1..=[`MAX_REFERENCE_SLOTS`].
+    pub fn with_reference_slots(
+        width: usize,
+        height: usize,
+        dsp: Dsp,
+        slots: usize,
+    ) -> Result<Self> {
+        assert!(
+            (1..=MAX_REFERENCE_SLOTS).contains(&slots),
+            "unsupported reference slot count {slots}"
+        );
+        let frames = (0..=slots)
+            .map(|_| SourceFrame::new(width, height))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             dsp,
-            cur: Picture::new(width, height, LUMA_BORDER)?,
-            prev: Picture::new(width, height, LUMA_BORDER)?,
-            cur_pyramid: Pyramid::new(width, height)?,
-            prev_pyramid: Pyramid::new(width, height)?,
-            frames_seen: 0,
+            frames,
+            slots: [None; MAX_REFERENCE_SLOTS],
+            next: 0,
+            current: 0,
             last: None,
+            last_distance: 1,
             search: SearchConfig::default(),
         })
     }
@@ -139,12 +189,17 @@ impl Analyzer {
         self.search = config.clamped();
     }
 
-    /// Analyse the next frame.
+    /// Analyse the next frame against the previous one.
     pub fn analyze(&mut self, input: &Picture) -> &FrameAnalysis {
-        self.analyze_timed(input, &mut NoTimer)
+        self.analyze_linked(input, FrameLink::PREVIOUS)
     }
 
-    /// [`Analyzer::analyze`], reporting stage boundaries to `timer`.
+    /// Analyse the next frame against the reference `link` names.
+    pub fn analyze_linked(&mut self, input: &Picture, link: FrameLink) -> &FrameAnalysis {
+        self.analyze_timed(input, link, &mut NoTimer)
+    }
+
+    /// [`Analyzer::analyze_linked`], reporting stage boundaries to `timer`.
     ///
     /// # Panics
     ///
@@ -152,36 +207,36 @@ impl Analyzer {
     pub fn analyze_timed(
         &mut self,
         input: &Picture,
+        link: FrameLink,
         timer: &mut impl StageTimer,
     ) -> &FrameAnalysis {
+        let next = &mut self.frames[self.next].picture;
         assert_eq!(
             (input.width(), input.height()),
-            (self.prev.width(), self.prev.height()),
+            (next.width(), next.height()),
             "frame size changed"
         );
         timed(timer, Stage::Ingest, || {
             for plane in PlaneIndex::ALL {
-                self.prev
-                    .plane_mut(plane)
+                next.plane_mut(plane)
                     .view_mut()
                     .copy_from(&input.plane(plane).view());
             }
         });
-        self.analyze_written_timed(timer)
+        self.analyze_written_timed(link, timer)
     }
 
     /// The buffer the next frame can be written into directly (its visible
     /// area), saving [`Analyzer::analyze`]'s copy; then call
     /// [`Analyzer::analyze_written`]. Its border is the analyzer's business.
     pub fn next_frame_mut(&mut self) -> &mut Picture {
-        // `prev` is the oldest buffer: it becomes `cur` at the next swap.
-        &mut self.prev
+        &mut self.frames[self.next].picture
     }
 
     /// The most recently analysed frame (its border extended).
     #[must_use]
     pub fn frame(&self) -> &Picture {
-        &self.cur
+        &self.frames[self.current].picture
     }
 
     /// The analysis of the most recently analysed frame, if any.
@@ -190,45 +245,64 @@ impl Analyzer {
         self.last.as_ref()
     }
 
-    /// Analyse the frame written into [`Analyzer::next_frame_mut`].
+    /// Analyse the frame written into [`Analyzer::next_frame_mut`] against
+    /// the previous one.
     pub fn analyze_written(&mut self) -> &FrameAnalysis {
-        self.analyze_written_timed(&mut NoTimer)
+        self.analyze_written_timed(FrameLink::PREVIOUS, &mut NoTimer)
     }
 
-    /// [`Analyzer::analyze_written`], reporting stage boundaries to `timer`.
-    pub fn analyze_written_timed(&mut self, timer: &mut impl StageTimer) -> &FrameAnalysis {
-        std::mem::swap(&mut self.cur, &mut self.prev);
-        std::mem::swap(&mut self.cur_pyramid, &mut self.prev_pyramid);
-        let has_prev = self.frames_seen > 0;
-        self.frames_seen += 1;
-
-        timed(timer, Stage::Ingest, || self.cur.extend_borders());
-        let (dsp, cur) = (&self.dsp, &self.cur);
+    /// Analyse the frame written into [`Analyzer::next_frame_mut`] against
+    /// the reference `link` names, reporting stage boundaries to `timer`.
+    ///
+    /// # Panics
+    ///
+    /// If `link` names a slot this analyzer does not keep.
+    pub fn analyze_written_timed(
+        &mut self,
+        link: FrameLink,
+        timer: &mut impl StageTimer,
+    ) -> &FrameAnalysis {
+        let slot_count = self.frames.len() - 1;
+        assert!(
+            link.reference.slot < slot_count,
+            "reference slot {} not kept",
+            link.reference.slot
+        );
+        let index = self.next;
+        let dsp = &self.dsp;
+        let frame = &mut self.frames[index];
+        timed(timer, Stage::Ingest, || frame.picture.extend_borders());
         timed(timer, Stage::Pyramid, || {
-            self.cur_pyramid.build(dsp, cur.plane(PlaneIndex::Y));
+            frame.pyramid.build(dsp, frame.picture.plane(PlaneIndex::Y));
         });
 
-        let prev = has_prev.then_some(&self.prev);
+        let cur = &self.frames[index];
+        let prev = self.slots[link.reference.slot].map(|i| &self.frames[i]);
         let last = self.last.take();
         let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let pre = timed(timer, Stage::PreAnalysis, || {
-            preanalysis::analyze(dsp, cur, prev, noise_hint)
+            preanalysis::analyze(dsp, &cur.picture, prev.map(|p| &p.picture), noise_hint)
         });
 
+        let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
+        let seeds = last
+            .as_ref()
+            .and_then(|l| l.motion.as_ref())
+            .map(|m| TemporalSeeds::rescaled(m, ratio));
         let motion = prev.map(|prev| {
-            let last_motion = last.as_ref().and_then(|l| l.motion.as_ref());
+            let seeds = seeds.as_ref().map(TemporalSeeds::view);
             let inputs = MotionInputs {
-                cur: cur.plane(PlaneIndex::Y),
-                prev: prev.plane(PlaneIndex::Y),
-                cur_quarter: self.cur_pyramid.quarter(),
-                prev_quarter: self.prev_pyramid.quarter(),
-                cur_half: self.cur_pyramid.half(),
-                prev_half: self.prev_pyramid.half(),
+                cur: cur.picture.plane(PlaneIndex::Y),
+                prev: prev.picture.plane(PlaneIndex::Y),
+                cur_quarter: cur.pyramid.quarter(),
+                prev_quarter: prev.pyramid.quarter(),
+                cur_half: cur.pyramid.half(),
+                prev_half: prev.pyramid.half(),
                 pre: &pre,
-                last_hme: last_motion.map(|m| &m.hme),
-                last_32x32: last_motion.map(|m| &m.aggregated[1]),
-                last_16x16: last_motion.map(|m| &m.aggregated[0]),
-                last_global: last_motion.map_or(GlobalMotion::NONE, |m| m.global),
+                last_hme: seeds.map(|s| s.hme),
+                last_32x32: seeds.map(|s| s.field_32x32),
+                last_16x16: seeds.map(|s| s.field_16x16),
+                last_global: seeds.map_or(GlobalMotion::NONE, |s| s.global),
                 config: self.search,
             };
             let mut effort = MotionEffort::default();
@@ -239,8 +313,8 @@ impl Analyzer {
                 global::fit(
                     &fields.aggregated[2],
                     &pre.blocks,
-                    cur.width(),
-                    cur.height(),
+                    cur.picture.width(),
+                    cur.picture.height(),
                 )
             });
             MotionAnalysis {
@@ -252,15 +326,88 @@ impl Analyzer {
                 effort,
             }
         });
+        // The noise model reads flat blocks' best-match SADs as sensor noise;
+        // over a longer distance real change adds to them, so only frames
+        // matched against their immediate predecessor update it.
         let noise_sigma = match &motion {
-            Some(m) => noise::update(noise_hint, &pre.blocks, &m.fine),
+            Some(m) if link.reference.distance == 1 => {
+                noise::update(noise_hint, &pre.blocks, &m.fine)
+            }
+            Some(_) => noise_hint,
             None => noise::first_frame(&pre.blocks),
         };
+        for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
+            if link.refresh.contains(slot) {
+                *held = Some(index);
+            }
+        }
+        self.current = index;
+        self.next = (0..self.frames.len())
+            .find(|i| !self.slots.contains(&Some(*i)))
+            .expect("one frame more than slots, so one is always free");
+        self.last_distance = link.reference.distance;
         self.last.insert(FrameAnalysis {
             pre,
             motion,
             noise_sigma,
         })
+    }
+}
+
+/// Last frame's motion used to seed this frame's search: borrowed as is
+/// when the reference distance is unchanged, rescaled otherwise.
+enum TemporalSeeds<'a> {
+    Borrowed(&'a MotionAnalysis),
+    Rescaled {
+        hme: Grid<Mv>,
+        field_32x32: AggregatedField,
+        field_16x16: AggregatedField,
+        global: GlobalMotion,
+    },
+}
+
+/// Borrowed views of [`TemporalSeeds`].
+#[derive(Clone, Copy)]
+struct SeedView<'a> {
+    hme: &'a Grid<Mv>,
+    field_32x32: &'a AggregatedField,
+    field_16x16: &'a AggregatedField,
+    global: GlobalMotion,
+}
+
+impl<'a> TemporalSeeds<'a> {
+    fn rescaled(motion: &'a MotionAnalysis, ratio: DistanceRatio) -> Self {
+        if ratio.is_identity() {
+            return Self::Borrowed(motion);
+        }
+        Self::Rescaled {
+            hme: link::scale_mv_grid(&motion.hme, ratio),
+            field_32x32: link::scale_field(&motion.aggregated[1], ratio),
+            field_16x16: link::scale_field(&motion.aggregated[0], ratio),
+            global: link::scale_global(motion.global, ratio),
+        }
+    }
+
+    fn view(&self) -> SeedView<'_> {
+        match self {
+            Self::Borrowed(m) => SeedView {
+                hme: &m.hme,
+                field_32x32: &m.aggregated[1],
+                field_16x16: &m.aggregated[0],
+                global: m.global,
+            },
+            Self::Rescaled {
+                hme,
+                field_32x32,
+                field_16x16,
+                global,
+            } => SeedView {
+                hme,
+                field_32x32,
+                field_16x16,
+                global: *global,
+            },
+        }
     }
 }
 

@@ -1931,6 +1931,7 @@ mod parameter_tests {
                     FrameType::Inter
                 },
                 quantizer: 100,
+                references: nc_encoder::FrameReferences::FLAT,
             });
             assert_eq!(backend.chroma_delta_q(), delta);
             assert_eq!(
@@ -1997,6 +1998,7 @@ mod parameter_tests {
             intra_period: 300,
             block_log2: 6,
             key_qp_offset: None,
+            temporal_layers: 1,
             params: ParamOverrides::default(),
         })
         .unwrap()
@@ -2018,6 +2020,7 @@ mod parameter_tests {
                         FrameType::Inter
                     },
                     quantizer: 100,
+                    references: nc_encoder::FrameReferences::FLAT,
                 });
                 let expected = if enabled > 0.0 && index % 4 != 0 {
                     50.25
@@ -2033,6 +2036,7 @@ mod parameter_tests {
             index: 9,
             frame_type: FrameType::Inter,
             quantizer: 100,
+            references: nc_encoder::FrameReferences::FLAT,
         });
         assert_eq!(backend.pre_tx_score_this_frame, 70.0);
     }
@@ -2075,6 +2079,7 @@ mod parameter_tests {
             index: 2,
             frame_type: FrameType::Key,
             quantizer: 100,
+            references: nc_encoder::FrameReferences::FLAT,
         });
         assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
     }

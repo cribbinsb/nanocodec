@@ -10,6 +10,7 @@ fn config(width: usize, height: usize, qp: u32, params: ParamOverrides) -> Encod
         intra_period: 4,
         block_log2: 4,
         key_qp_offset: None,
+        temporal_layers: 1,
         params,
     }
 }

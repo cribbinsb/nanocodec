@@ -8,7 +8,9 @@
 //! never depends on any of them.
 //!
 //! Current scope (`ENCODER_PLAN.md` §5, phase 3 bring-up): key frames every
-//! `intra_period` frames, single-reference inter frames in between; every
+//! `intra_period` frames, single-reference inter frames in between, in a
+//! flat chain or a hierarchical-P structure of up to three temporal layers
+//! (the `structure` module); every
 //! leaf block is coded at one fixed size and fixed quantiser. Key-frame
 //! blocks are DC intra; inter-frame blocks choose between whole-sample
 //! motion vectors and DC intra (see the `decision` module). The trait grows
@@ -37,16 +39,20 @@ mod partition;
 mod partition_plan;
 mod qp_cadence;
 mod rate_control;
+mod references;
+mod structure;
 
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use layer::LayerPosition;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
+pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use params::{
-    AnalysisParams, DecisionParams, ParamError, ParamOverrides, ParamSpec, PlannerParams,
-    RateParams, engine_specs,
+    AnalysisParams, DecisionParams, LayerParams, ParamError, ParamOverrides, ParamSpec,
+    PlannerParams, RateParams, engine_specs,
 };
 pub use partition::Block;
+pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats};

@@ -62,6 +62,7 @@ struct EncodeArgs {
     block_log2: u8,
     intra_period: u32,
     key_qp_offset: Option<i32>,
+    temporal_layers: u8,
     params: ParamOverrides,
     rate_control: Option<RateControlConfig>,
     rate_log: Option<PathBuf>,
@@ -71,7 +72,8 @@ const USAGE: &str = concat!(
     "usage: nanocodec encode --codec av1|h264|hevc --input in.yuv --width W --height H\n",
     "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc}\n",
     "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
-    "       [--key-qp-offset D] [--preset NAME] [--params FILE] [--param name=value]...\n",
+    "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
+    "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv]\n",
     "       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n",
@@ -164,6 +166,10 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         key_qp_offset: get("--key-qp-offset")
             .map(|v| v.parse().map_err(|_| format!("bad --key-qp-offset {v}")))
             .transpose()?,
+        temporal_layers: match get("--temporal-layers") {
+            None => 1,
+            Some(v) => number(v, "--temporal-layers")? as u8,
+        },
         params: params::overrides_from_args(args)?,
         rate_control,
         rate_log: get("--rate-log").map(PathBuf::from),
@@ -203,6 +209,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         intra_period: args.intra_period,
         block_log2: args.block_log2,
         key_qp_offset: args.key_qp_offset,
+        temporal_layers: args.temporal_layers,
         params: args.params.clone(),
     };
     let output = BufWriter::new(
