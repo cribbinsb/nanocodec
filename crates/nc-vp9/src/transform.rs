@@ -88,6 +88,8 @@ pub(crate) enum Rounding {
     Intra,
     /// Inter residuals: offset 1/6 of the step.
     Inter,
+    /// Nearest integer: offset 1/2 of the step.
+    Nearest,
 }
 
 impl Rounding {
@@ -95,6 +97,7 @@ impl Rounding {
         match self {
             Self::Intra => 3,
             Self::Inter => 6,
+            Self::Nearest => 2,
         }
     }
 }
@@ -362,7 +365,7 @@ mod tests {
     fn reciprocal_quantization_equals_division() {
         for qindex in [1u8, 37, 120, 200, 255] {
             let step = crate::tables::AC_QUANT[usize::from(qindex)];
-            for rounding in [Rounding::Intra, Rounding::Inter] {
+            for rounding in [Rounding::Intra, Rounding::Inter, Rounding::Nearest] {
                 for shift in [0, 1] {
                     let divider = Divider::new(step, rounding, shift);
                     for magnitude in (0..70_000u32).step_by(7) {
