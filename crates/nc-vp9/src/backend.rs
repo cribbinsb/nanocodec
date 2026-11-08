@@ -538,6 +538,7 @@ impl CodecBackend for Vp9Backend {
                     None => cheapest_inter_mode(&self.context, &refs, mv).0,
                 };
                 recon::predict_inter(
+                    &self.dsp,
                     recon,
                     reference.expect("inter blocks need a reference"),
                     &position,

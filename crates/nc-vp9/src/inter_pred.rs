@@ -61,6 +61,7 @@ fn clamped_plane_mv(mv: Mv, position: &BlockPosition, subsampling: u32, side: i3
 /// Predict `plane` of the block at `position` from `reference` into `out`
 /// (row stride = plane block side).
 pub(crate) fn predict(
+    dsp: &nc_dsp::Dsp,
     reference: &Picture,
     plane: PlaneIndex,
     position: &BlockPosition,
@@ -85,7 +86,7 @@ pub(crate) fn predict(
     if left >= 0 && top >= 0 && left + span as i32 <= width && top + span as i32 <= height {
         // The whole window is inside the plane: read it in place.
         let start = top as usize * view.stride() + left as usize;
-        nc_dsp::vp9_convolve(
+        dsp.vp9_convolve(
             FILTER,
             &view.data()[start..],
             view.stride(),
@@ -103,5 +104,5 @@ pub(crate) fn predict(
             *sample = source[(left + wx as i32).clamp(0, width - 1) as usize];
         }
     }
-    nc_dsp::vp9_convolve(FILTER, &window, span, frac, (side, side), out);
+    dsp.vp9_convolve(FILTER, &window, span, frac, (side, side), out);
 }

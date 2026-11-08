@@ -130,6 +130,7 @@ pub(crate) fn intra_prediction_sse(
 
 /// Inter prediction of every plane of a block into `recon`.
 pub(crate) fn predict_inter(
+    dsp: &nc_dsp::Dsp,
     recon: &mut Picture,
     reference: &Picture,
     position: &BlockPosition,
@@ -140,6 +141,7 @@ pub(crate) fn predict_inter(
         let ss = usize::from(plane != PlaneIndex::Y);
         let side = (position.size * MI_SIZE) >> ss;
         inter_pred::predict(
+            dsp,
             reference,
             plane,
             position,

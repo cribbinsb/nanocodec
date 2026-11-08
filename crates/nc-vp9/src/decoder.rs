@@ -38,6 +38,7 @@ pub struct Decoder {
     context: FrameContext,
     /// The previous frame's mode info and whether it was a key frame.
     previous: Option<(ModeInfoGrid, bool)>,
+    dsp: nc_dsp::Dsp,
 }
 
 impl Decoder {
@@ -92,7 +93,14 @@ impl Decoder {
             .filter(|(_, key)| !header.key && !key)
             .map(|(grid, _)| grid);
         let after_key = !header.key && self.previous.as_ref().is_some_and(|(_, key)| *key);
-        let mut frame = FrameDecoder::new(&header, reference, &frame_context, previous, tile)?;
+        let mut frame = FrameDecoder::new(
+            &header,
+            reference,
+            &frame_context,
+            previous,
+            &self.dsp,
+            tile,
+        )?;
         frame.decode_tile()?;
         let FrameDecoder {
             mut recon,
@@ -118,6 +126,7 @@ struct FrameDecoder<'a> {
     reference: Option<&'a Picture>,
     context: &'a FrameContext,
     previous: Option<&'a ModeInfoGrid>,
+    dsp: &'a nc_dsp::Dsp,
     counts: Counts,
     reader: BoolReader<'a>,
     recon: Picture,
@@ -133,6 +142,7 @@ impl<'a> FrameDecoder<'a> {
         reference: Option<&'a Picture>,
         context: &'a FrameContext,
         previous: Option<&'a ModeInfoGrid>,
+        dsp: &'a nc_dsp::Dsp,
         tile: &'a [u8],
     ) -> Result<Self> {
         let (cols, rows) = (header.width >> MI_LOG2, header.height >> MI_LOG2);
@@ -141,6 +151,7 @@ impl<'a> FrameDecoder<'a> {
             reference,
             context,
             previous,
+            dsp,
             counts: Counts::default(),
             reader: BoolReader::new(tile)?,
             recon: Picture::new(header.width, header.height, 0)?,
@@ -326,7 +337,7 @@ impl<'a> FrameDecoder<'a> {
             let reference = self
                 .reference
                 .ok_or(DecodeError::Malformed("VP9 inter block in key frame"))?;
-            recon::predict_inter(&mut self.recon, reference, position, mv);
+            recon::predict_inter(self.dsp, &mut self.recon, reference, position, mv);
         }
         let mut coded = false;
         for plane in PlaneIndex::ALL {
