@@ -142,6 +142,9 @@ pub struct RateControlStats {
     pub target_unreachable_frames: u64,
     /// Input frames skipped by [`RateControlConfig::frame_drop`] (not in `frames`).
     pub dropped_frames: u64,
+    /// Frames coded a second time, coarser, because the first coding would
+    /// have overflowed the buffer (`rate.recode_overflow`).
+    pub recoded_frames: u64,
     /// Bits of the last periodic key's planned loan not yet repaid by the
     /// following inter frames: `actual_bps` minus this over the elapsed
     /// time is the rate the controller is converging to, so a rate check
@@ -346,6 +349,8 @@ pub(crate) struct RateController {
     block_ratio: f64,
     /// `rate.key_repay_seconds`.
     key_repay_seconds: f64,
+    /// `rate.recode_overflow`.
+    recode_overflow: bool,
     last_key_index: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
@@ -418,6 +423,7 @@ impl RateController {
             frames_since_key: 0,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
+            recode_overflow: params.recode_overflow >= 0.5,
             ladder,
             last_key_index: 0,
             current_slot: KEY_MODEL,
@@ -445,6 +451,7 @@ impl RateController {
                 peak_overflows: 0,
                 target_unreachable_frames: 0,
                 dropped_frames: 0,
+                recoded_frames: 0,
                 key_loan_bits: 0.,
                 residual_sigma: 0.,
             },
@@ -807,6 +814,33 @@ impl RateController {
         });
         q
     }
+    /// With `rate.recode_overflow`, the coarser quantizer to code the
+    /// current frame again at when its `bits` would overflow the buffer
+    /// drained at the target rate (what a strict-CBR receiver holds), or
+    /// `None` to keep it. On static content a frame finer than its
+    /// predecessors refines everything they left and can cost 30-100x its
+    /// prediction (VP9 `static_chirla_s000c3_360p`: qindex 177 -> 92, 74 ->
+    /// 12075 bytes); no model saw those bursts coming, and they caused most
+    /// strict-CBR overruns, but they also buy real quality, so the frame is
+    /// re-coded only when the buffer cannot absorb it. The new step assumes
+    /// bits ∝ step^-rate_exponent, which overstates how far it must move
+    /// for such steep bursts: one re-code always fits or reaches the
+    /// maximum quantizer.
+    pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
+        let room = self.settings.capacity - self.target_occupancy + self.uniform_budget();
+        let bits = bits as f64;
+        if !self.recode_overflow || bits <= room || self.current >= self.settings.max {
+            return None;
+        }
+        let step = self.steps[self.current as usize]
+            * (bits / room.max(1.)).powf(1. / self.settings.config.rate_exponent);
+        let quantizer = self.quantizer_for(step).max(self.current + 1);
+        self.current = quantizer;
+        self.last_predicted = room;
+        self.stats.recoded_frames += 1;
+        Some(quantizer)
+    }
+
     /// Frames between scheduled key frames from now on (`u32::MAX`: none,
     /// as with intra refresh), for the key budget's amortization.
     pub fn set_key_period(&mut self, period: u32) {

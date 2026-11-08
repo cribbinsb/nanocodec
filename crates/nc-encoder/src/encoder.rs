@@ -160,6 +160,8 @@ pub struct Encoder<B: CodecBackend> {
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).
     frame_decision_params: DecisionParams,
+    /// `debug.recode_identity`: every frame is coded twice (recode test).
+    recode_identity: bool,
     /// `debug.random_decisions`: random legal decisions replace the normal
     /// ones (syntax-coverage stress test). `None` in every real encode.
     random: Option<RandomDecisions>,
@@ -237,14 +239,15 @@ impl<B: CodecBackend> Encoder<B> {
         let ladder = layer_params.fixed_ladder(config.temporal_layers);
         let rate_control_ladder = layer_params.rate_control_ladder(config.temporal_layers);
         let timeline = Timeline::new(config.frame_rate);
-        let random = RandomDecisions::from_seed(
-            DebugParams::from_overrides(&config.params).random_decisions,
-        );
+        let debug = DebugParams::from_overrides(&config.params);
+        let random = RandomDecisions::from_seed(debug.random_decisions);
+        let recode_identity = debug.recode_identity >= 0.5;
         let mut backend = backend;
         if let Some(random) = &random {
             backend.enable_random_decisions(DebugRng::new(random.backend_seed()));
         }
         let encoder = Self {
+            recode_identity,
             config,
             backend,
             coded_width,
@@ -759,7 +762,7 @@ impl<B: CodecBackend> Encoder<B> {
             aq.plan(&analysis.pre);
         }
         self.block_offsets.clear();
-        let plan = self.frame_plan(
+        let mut plan = self.frame_plan(
             index,
             frame_type,
             references,
@@ -793,87 +796,38 @@ impl<B: CodecBackend> Encoder<B> {
             (None, _) => None,
         };
         self.backend.set_refresh(self.window.as_ref());
-        self.backend.begin_frame(&plan);
         let mut pool = self
             .references
             .take()
             .expect("references are present between frames");
         let (reference, recon) = pool.frame(references.reference.slot);
-        let data = if B::OWN_PICTURE_PIPELINE {
-            self.backend.encode_picture(
-                &plan,
-                coded_source,
-                (frame_type == FrameType::Inter).then_some(reference),
-                recon,
-            )
-        } else {
-            let sb_log2 = self.backend.superblock_log2();
-            let sb = 1usize << sb_log2;
-            for y in (0..self.coded_height).step_by(sb) {
-                for x in (0..self.coded_width).step_by(sb) {
-                    self.backend.begin_superblock(x, y);
-                    let sb = Block {
-                        x,
-                        y,
-                        log2_size: sb_log2,
-                    };
-                    // Inter frames choose their partition per superblock first
-                    // (VLPD0); key frames code the configured fixed size, or
-                    // with `planner.intra_plan` a planned one (`key_plan`). A
-                    // superblock that cannot be split (H.264 macroblocks) has
-                    // nothing to plan.
-                    let splittable = sb_log2 > self.backend.min_block_log2();
-                    let planner = |motion, pre| Planner {
-                        dsp: &self.dsp,
-                        backend: &self.backend,
-                        source: coded_source,
-                        reference,
-                        motion,
-                        pre,
-                        width: self.coded_width,
-                        height: self.coded_height,
-                        params: &planner_params,
-                    };
-                    let key_mode =
-                        KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
-                    let plan = match inter.as_ref() {
-                        // Random decisions choose every split themselves.
-                        _ if self.random.is_some() => None,
-                        Some(frame) if splittable => {
-                            Some(planner(frame.motion, frame.pre).plan(sb))
-                        }
-                        None if splittable && key_mode != KeyPlanMode::Fixed => Some(
-                            KeyPlanner {
-                                dsp: &self.dsp,
-                                backend: &mut self.backend,
-                                source: coded_source,
-                                width: self.coded_width,
-                                height: self.coded_height,
-                                params: &planner_params,
-                                mode: key_mode,
-                            }
-                            .plan(sb),
-                        ),
-                        _ => None,
-                    };
-                    let pictures = FramePictures {
-                        source: coded_source,
-                        reference,
-                        recon: &mut *recon,
-                    };
-                    self.code_node(sb, plan.as_ref(), pictures, inter.as_ref());
-                }
-            }
-            self.backend.filter_frame(coded_source, recon);
-            self.backend.end_frame()
+        let pictures = FramePictures {
+            source: coded_source,
+            reference,
+            recon,
         };
+        let mut data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
+        if let Some(quantizer) = self.recode_quantizer(plan.quantizer, bit_count(&data)) {
+            // The frame would overflow the buffer: code it once more,
+            // coarser (`RateController::recode_quantizer`).
+            plan.quantizer = quantizer;
+            self.frame_quantizer = quantizer;
+            self.block_offsets.clear();
+            let pictures = FramePictures {
+                source: coded_source,
+                reference,
+                recon: &mut *recon,
+            };
+            data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
+        }
+        self.backend.commit_frame();
         if let Some(controller) = self.rate_control.as_mut() {
             if self.aq.is_some() {
                 let realised =
                     controller.effective_block_offset(self.block_offsets.iter().copied());
                 controller.set_realised_block_offset(realised);
             }
-            controller.feedback((data.len() as u64).saturating_mul(8));
+            controller.feedback(bit_count(&data));
             if controller.wants_distortion() {
                 let (width, height) = (self.coded_width, self.coded_height);
                 controller.observe_distortion(luma_mse(
@@ -903,6 +857,108 @@ impl<B: CodecBackend> Encoder<B> {
                 dropped: false,
                 quantizer: plan.quantizer,
             },
+        }
+    }
+
+    /// The quantizer to code the current frame at once more, if any: a
+    /// coarser one when rate control finds that its `bits` would overflow
+    /// the buffer, or the same `quantizer` under `debug.recode_identity`.
+    /// Only backends that honour the recode contract are re-coded, and
+    /// never under random decisions (whose generator has moved on).
+    fn recode_quantizer(&mut self, quantizer: u32, bits: u64) -> Option<u32> {
+        if !B::RECODE || self.random.is_some() {
+            return None;
+        }
+        if self.recode_identity {
+            return Some(quantizer);
+        }
+        self.rate_control.as_mut()?.recode_quantizer(bits)
+    }
+
+    /// Code one picture from `begin_frame` to `end_frame` (the partition
+    /// walk, or a picture-owning backend's own pipeline), writing its
+    /// reconstruction into `pictures.recon`; returns the unit, not yet
+    /// committed (`CodecBackend::commit_frame`).
+    fn code_picture(
+        &mut self,
+        plan: &FramePlan,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+        planner_params: &PlannerParams,
+    ) -> Vec<u8> {
+        let FramePictures {
+            source: coded_source,
+            reference,
+            recon,
+        } = pictures;
+        self.backend.begin_frame(plan);
+        if B::OWN_PICTURE_PIPELINE {
+            self.backend.encode_picture(
+                plan,
+                coded_source,
+                (plan.frame_type == FrameType::Inter).then_some(reference),
+                recon,
+            )
+        } else {
+            let sb_log2 = self.backend.superblock_log2();
+            let sb = 1usize << sb_log2;
+            for y in (0..self.coded_height).step_by(sb) {
+                for x in (0..self.coded_width).step_by(sb) {
+                    self.backend.begin_superblock(x, y);
+                    let sb = Block {
+                        x,
+                        y,
+                        log2_size: sb_log2,
+                    };
+                    // Inter frames choose their partition per superblock first
+                    // (VLPD0); key frames code the configured fixed size, or
+                    // with `planner.intra_plan` a planned one (`key_plan`). A
+                    // superblock that cannot be split (H.264 macroblocks) has
+                    // nothing to plan.
+                    let splittable = sb_log2 > self.backend.min_block_log2();
+                    let planner = |motion, pre| Planner {
+                        dsp: &self.dsp,
+                        backend: &self.backend,
+                        source: coded_source,
+                        reference,
+                        motion,
+                        pre,
+                        width: self.coded_width,
+                        height: self.coded_height,
+                        params: planner_params,
+                    };
+                    let key_mode =
+                        KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
+                    let plan = match inter {
+                        // Random decisions choose every split themselves.
+                        _ if self.random.is_some() => None,
+                        Some(frame) if splittable => {
+                            Some(planner(frame.motion, frame.pre).plan(sb))
+                        }
+                        None if splittable && key_mode != KeyPlanMode::Fixed => Some(
+                            KeyPlanner {
+                                dsp: &self.dsp,
+                                backend: &mut self.backend,
+                                source: coded_source,
+                                width: self.coded_width,
+                                height: self.coded_height,
+                                params: planner_params,
+                                mode: key_mode,
+                            }
+                            .plan(sb),
+                        ),
+                        _ => None,
+                    };
+                    let pictures = FramePictures {
+                        source: coded_source,
+                        reference,
+                        recon: &mut *recon,
+                    };
+                    self.code_node(sb, plan.as_ref(), pictures, inter);
+                }
+            }
+            self.backend.filter_frame(coded_source, recon);
+            self.backend.end_frame()
         }
     }
 
@@ -1539,6 +1595,11 @@ fn copy_visible(src: &Picture, dst: &mut Picture) {
             to.row_mut(y).copy_from_slice(&from.row(y)[..w]);
         }
     }
+}
+
+/// Bits of a coded unit.
+fn bit_count(data: &[u8]) -> u64 {
+    (data.len() as u64).saturating_mul(8)
 }
 
 /// Largest native quantizer: AV1/VP9/AV2 qindex 255, H.264/HEVC QP 51.

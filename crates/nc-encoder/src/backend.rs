@@ -437,5 +437,21 @@ pub trait CodecBackend {
 
     /// Finish the frame and return its bitstream unit (one AV1 temporal
     /// unit, or the H.264/HEVC access unit's NAL units in Annex B form).
+    /// With [`CodecBackend::RECODE`] this must not commit state that later
+    /// frames read: the engine may discard the unit and code the frame
+    /// again from [`CodecBackend::begin_frame`].
     fn end_frame(&mut self) -> Vec<u8>;
+
+    /// Whether this backend honours the recode contract: `begin_frame`
+    /// derives the frame's state from its plan and committed state only
+    /// (so calling it again restarts the same frame), `end_frame` commits
+    /// nothing, and every change later frames read happens in
+    /// [`CodecBackend::commit_frame`]. Only then may rate control re-code a
+    /// frame that would overflow the buffer (`rate.recode_overflow`).
+    const RECODE: bool = false;
+
+    /// Commit the state later frames read (reference contexts, counters,
+    /// the previous frame's syntax) once the unit `end_frame` returned is
+    /// final. Called exactly once per coded frame. Nothing by default.
+    fn commit_frame(&mut self) {}
 }

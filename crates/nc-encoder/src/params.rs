@@ -413,6 +413,8 @@ param_group! {
             "rate control: longest time over which a periodic key's extra bits are repaid by the following P frames (the key period if shorter): lower recovers sooner after a key in long or single-key streams",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
+        recode_overflow: 0.0, [0.0, 1.0],
+            "rate control: 1 codes a frame once more, coarser, when it would overflow a buffer drained at the target rate (a strict-CBR receiver), for backends that support re-coding; 0 never re-codes",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],
@@ -483,6 +485,8 @@ param_group! {
     pub struct DebugParams ("debug") {
         random_decisions: 0.0, [0.0, 16_777_215.0],
             "nonzero: seed for random legal partition/mode/vector/block-QP choices (syntax-coverage stress test; compression is meaningless); 0 = normal decisions",
+        recode_identity: 0.0, [0.0, 1.0],
+            "1 codes every frame of a backend that supports re-coding twice at the same quantizer, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
     }
 }
 
