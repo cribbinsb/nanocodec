@@ -50,7 +50,7 @@ typedef struct nc_encoder_config {
     uint32_t intra_period;      /* frames between key frames */
     uint32_t temporal_layers;   /* 1..3 (hierarchical P) */
     uint32_t intra_refresh_period; /* frames per refresh sweep; 0 = periodic keys */
-    uint32_t ltr_interval;      /* frames between long-term reference marks; 0 = none (AV1) */
+    uint32_t ltr_interval;      /* frames between long-term reference marks; 0 = none */
     uint32_t target_kbps;       /* 0 = fixed quantizer */
     uint32_t peak_kbps;         /* 0 = twice the target */
     uint32_t buffer_ms;         /* 0 = 500 ms */

@@ -72,7 +72,7 @@ REFRESH_CASES=(
 LOST=9
 LOSS_CASES=(
   "all|--simulate-loss $LOST --bitrate 300|Key"
-  "av1 hevc|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
+  "h264 hevc av1|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }

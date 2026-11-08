@@ -412,8 +412,6 @@ fn identity_matrix_is_rejected_for_420_output() {
         Some(ConfigError::Colour)
     );
 }
-/// Frames after which a decoder with corrupted references must match the
-/// encoder again: one sweep to start a new one, one to complete it.
 /// A non-repeating texture panning left by 20 samples per frame: motion
 /// vectors point right, towards intra refresh's dirty region.
 fn panning(width: usize, height: usize, frame: usize) -> Picture {
@@ -430,6 +428,8 @@ fn panning(width: usize, height: usize, frame: usize) -> Picture {
     }
     p
 }
+/// Frames after which a decoder with corrupted references must match the
+/// encoder again: one sweep to start a new one, one to complete it.
 const RECOVERY_SWEEPS: u64 = 2;
 #[test]
 fn intra_refresh_recovers_from_wrong_references() {
@@ -467,4 +467,35 @@ fn intra_refresh_recovers_from_wrong_references() {
         }
     }
     assert!(mismatched, "the corruption had no effect");
+}
+#[test]
+fn long_term_reference_recovers_lost_frames() {
+    let (width, height) = (128, 64);
+    let mut params = ParamOverrides::default();
+    params.set("ltr.interval", 4.0);
+    let cfg = EncoderConfig {
+        intra_period: 1000,
+        ..config(width, height, 30, params)
+    };
+    let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+    let mut dec = Decoder::new();
+    // Past a frame_num wrap (16), each loss after a mark was acknowledged.
+    let lost = [9u64, 17];
+    for index in 0..26u64 {
+        let frame = enc.encode(&panning(width, height, index as usize));
+        assert_eq!(
+            frame.metadata.frame_type == nc_encoder::FrameType::Key,
+            index == 0,
+            "frame {index}: recovery frames are inter"
+        );
+        if lost.contains(&index) {
+            enc.report_loss(index);
+            continue;
+        }
+        let pic = dec
+            .decode(&frame.data)
+            .unwrap_or_else(|e| panic!("frame {index}: {e}"));
+        equal(&pic, enc.reconstruction());
+        enc.acknowledge(index);
+    }
 }

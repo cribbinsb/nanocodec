@@ -197,7 +197,7 @@ reconstruction).
   I420 input, fixed QP and CBR, all codecs (plus an ffmpeg decode).
 - Feedback functions (acknowledge / report_loss) arrive with B.
 
-## Long-term reference + loss feedback (B; AV1 and HEVC landed)
+## Long-term reference + loss feedback (B; landed in all three codecs)
 
 - Param `ltr.interval` (0 = off), CLI `--ltr-interval N`; API
   `Encoder::acknowledge(index)` / `report_loss(index)` (coded-frame
@@ -221,31 +221,33 @@ reconstruction).
     re-marks an unacknowledged LTR at that age). SPS DPB size 3, motion
     store 2 slots. Our decoder parses slice-level sets (distance limit
     raised from 128 to 2^15).
-  - H.264: not yet (see Next).
+  - H.264 (`references.rs`): `max_num_ref_frames` 2 and
+    `gaps_in_frame_num_value_allowed_flag` 1 (a stream missing lost frames
+    stays conforming: the receiver infers non-existing frames for the gap,
+    §8.2.5.2, and its DPB matches the encoder's). The IDR sets
+    `long_term_reference_flag` (long-term frame 0, `MaxLongTermFrameIdx` 0,
+    so MMCO 4 is never needed); a marked P picture carries
+    `adaptive_ref_pic_marking_mode_flag` 1 with MMCO 1 (release the previous
+    short-term picture) + MMCO 6 (current → long-term 0) + 0; all other
+    pictures use the sliding window. A recovery slice moves the long-term
+    picture to index 0 with `modification_of_pic_nums_idc` 2. Our decoder
+    (`decoder/dpb.rs`) now has long-term frames, MMCO 1/2/3/4/6 (5 rejected)
+    and list modification idc 2.
+    Recovery cost (crowd 720p, QP 30, frame 33 lost): key frame 150.6 kB vs
+    LTR recovery frame 26.0 kB (normal P frames 13–17 kB).
 - Tests: AV1 decoder test drops frame 9, reports it, and decodes every
   later frame bit-exactly (recovery frame is inter); C API session test;
   conformance: `--simulate-loss 9` (CLI: acknowledge every frame, report
   frame 9 lost, leave it out of stream and recon) decodes bit-exactly in
   every decoder — key recovery in all codecs, LTR recovery (inter) in AV1
-  (dav1d/aomdec/ffmpeg) and HEVC (HM/ffmpeg). HEVC decoder unit test as
-  for AV1, on a panning texture.
+  (dav1d/aomdec/ffmpeg), HEVC (HM/ffmpeg) and H.264 (JM/ffmpeg; also
+  checked on crowd 720p, 60 frames across `frame_num` wraps). HEVC decoder unit test as
+  for AV1, on a panning texture. H.264: two losses across a `frame_num`
+  wrap, plus DPB unit tests (window keeps the long-term frame, MMCO ranges).
 
 ## Next (priority order) — for the next agent
 
-1. **H.264 long-term reference.** Encoder (`nc-h264` params/backend,
-   `references.rs`): with `ltr.interval`, `max_num_ref_frames` 2 and
-   `max_long_term_frame_idx` via MMCO 4 on the first marked picture; a
-   marked picture carries `adaptive_ref_pic_marking_mode_flag` 1 with MMCO 6
-   (current → long-term idx 0, replacing the old one) plus MMCO 0; recovery
-   slices use `ref_pic_list_modification` with
-   `modification_of_pic_nums_idc` 2 (`long_term_pic_num` 0) and, so the
-   short-term previous picture is not needed, MMCO 1 or sliding window as
-   appropriate. Decoder (`nc-h264/src/decoder/dpb.rs`, `headers.rs`): MMCO
-   parsing/application, long-term pictures in the DPB, list modification
-   idc 2. Then `supports_long_term_reference() -> true`, the same decoder
-   unit test as HEVC/AV1, and add `h264` to the `--ltr-interval` loss case
-   in `realuse_conformance.sh` (JM + ffmpeg).
-2. **Intra refresh cost** (coordinator, 2026-11-08; screen each like the
+1. **Intra refresh cost** (coordinator, 2026-11-08; screen each like the
    refresh30 screen: `python3 -m nceval.cbr run --binary B --baseline-binary B
    --codecs h264,hevc,av1 --frames 150 --intra-period 30 --param
    refresh.period=30 --label NAME --staged --no-anchors --gate sample
@@ -260,7 +262,7 @@ reconstruction).
    - the AV1 P-frame intra mode search (with CfL) comes from the AV1
      partitions agent and applies to the column automatically — re-screen
      after it lands.
-3. Later: LTR with temporal layers and with intra refresh (both rejected
+2. Later: LTR with temporal layers and with intra refresh (both rejected
    now with a ConfigError); a second LTR candidate slot (needs
    `MAX_REFERENCE_SLOTS` 3) so marking never waits for an acknowledgement.
 

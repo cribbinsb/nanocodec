@@ -8,7 +8,7 @@ use nc_common::BitWriter;
 use nc_common::colour::write_video_signal_type;
 use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
-use crate::references::PictureReferences;
+use crate::references::{LONG_TERM_FRAME_IDX, ListModification, Marking, PictureReferences};
 use crate::tables::LEVELS;
 
 /// High profile (H.264 §A.2.4): CABAC plus 8x8 transforms.
@@ -35,8 +35,19 @@ const DEBLOCKING_ON: u32 = 0;
 /// `modification_of_pic_nums_idc` 0: subtract from the predicted picture
 /// number (Table 7-7).
 const MODIFICATION_SUBTRACT: u32 = 0;
+/// `modification_of_pic_nums_idc` 2: a long-term picture by
+/// `long_term_pic_num`.
+const MODIFICATION_LONG_TERM: u32 = 2;
 /// `modification_of_pic_nums_idc` 3: end of the modification loop.
 const MODIFICATION_END: u32 = 3;
+/// `memory_management_control_operation` 0: end of the loop (Table 7-9).
+const MMCO_END: u32 = 0;
+/// `memory_management_control_operation` 1: a short-term picture becomes
+/// unused for reference.
+const MMCO_RELEASE_SHORT_TERM: u32 = 1;
+/// `memory_management_control_operation` 6: the current picture becomes a
+/// long-term picture.
+const MMCO_CURRENT_TO_LONG_TERM: u32 = 6;
 /// Chroma cropping unit for 4:2:0 progressive video (§7.4.2.1.1, eq. 7-19/7-20).
 const CROP_UNIT: usize = 2;
 
@@ -58,7 +69,9 @@ pub struct StreamParams {
     /// `max_num_ref_frames`: the engine's reference slot count (§7.4.2.1.1).
     pub max_num_ref_frames: u32,
     /// `gaps_in_frame_num_value_allowed_flag`: set for three-layer streams
-    /// so that their T0 layer alone is a conforming stream (`references.rs`).
+    /// so that their T0 layer alone is a conforming stream, and with a
+    /// long-term reference so that a stream missing lost frames is one
+    /// (`references.rs`).
     pub frame_num_gaps: bool,
     /// Colour and timing signalling written in the VUI.
     pub signal: StreamSignal,
@@ -89,6 +102,17 @@ impl StreamParams {
         Self {
             max_num_ref_frames: reference_slots as u32,
             frame_num_gaps: temporal_layers > 2,
+            ..self
+        }
+    }
+
+    /// These parameters with a long-term reference beside the short-term
+    /// one (`references.rs`).
+    #[must_use]
+    pub fn with_long_term_reference(self) -> Self {
+        Self {
+            max_num_ref_frames: self.max_num_ref_frames.max(2),
+            frame_num_gaps: true,
             ..self
         }
     }
@@ -221,8 +245,9 @@ pub fn picture_parameter_set() -> Vec<u8> {
 
 /// `slice_header()` (§7.3.3) of the single I slice of an IDR picture,
 /// followed by `cabac_alignment_one_bit`s (§7.3.4). The returned writer is
-/// byte aligned, ready for CABAC slice data.
-pub fn idr_slice_header(idr_pic_id: u32, slice_qp: u8) -> BitWriter {
+/// byte aligned, ready for CABAC slice data. A [`Marking::LongTerm`] IDR
+/// picture becomes the long-term reference.
+pub fn idr_slice_header(idr_pic_id: u32, marking: Marking, slice_qp: u8) -> BitWriter {
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
     w.put_ue(SLICE_TYPE_I_ALL);
@@ -231,7 +256,7 @@ pub fn idr_slice_header(idr_pic_id: u32, slice_qp: u8) -> BitWriter {
     w.put_ue(idr_pic_id);
     // dec_ref_pic_marking() for IDR (§7.3.3.3).
     w.put_bit(false); // no_output_of_prior_pics_flag
-    w.put_bit(false); // long_term_reference_flag
+    w.put_bit(matches!(marking, Marking::LongTerm { .. })); // long_term_reference_flag
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
     write_deblocking_control(&mut w);
     align_for_cabac(&mut w);
@@ -241,7 +266,7 @@ pub fn idr_slice_header(idr_pic_id: u32, slice_qp: u8) -> BitWriter {
 /// `slice_header()` of the single P slice of a picture with one active
 /// reference (the PPS default), moved to index 0 by a list modification if
 /// needed (see `references.rs`); sliding-window marking for reference
-/// pictures, `cabac_init_idc` 0.
+/// pictures unless they become long-term, `cabac_init_idc` 0.
 pub fn p_slice_header(refs: &PictureReferences, slice_qp: u8) -> BitWriter {
     debug_assert!(refs.frame_num < MAX_FRAME_NUM);
     let mut w = BitWriter::new();
@@ -252,20 +277,47 @@ pub fn p_slice_header(refs: &PictureReferences, slice_qp: u8) -> BitWriter {
     w.put_bit(false); // num_ref_idx_active_override_flag
     // ref_pic_list_modification() (§7.3.3.1).
     w.put_bit(refs.list_modification.is_some()); // ref_pic_list_modification_flag_l0
-    if let Some(abs_diff_pic_num_minus1) = refs.list_modification {
-        w.put_ue(MODIFICATION_SUBTRACT);
-        w.put_ue(abs_diff_pic_num_minus1);
+    if let Some(modification) = refs.list_modification {
+        match modification {
+            ListModification::Subtract(abs_diff_pic_num_minus1) => {
+                w.put_ue(MODIFICATION_SUBTRACT);
+                w.put_ue(abs_diff_pic_num_minus1);
+            }
+            ListModification::LongTerm(long_term_pic_num) => {
+                w.put_ue(MODIFICATION_LONG_TERM);
+                w.put_ue(long_term_pic_num);
+            }
+        }
         w.put_ue(MODIFICATION_END);
     }
     // dec_ref_pic_marking() (§7.3.3.3) is present only for reference pictures.
     if refs.is_reference() {
-        w.put_bit(false); // adaptive_ref_pic_marking_mode_flag: sliding window
+        write_adaptive_marking(&mut w, refs.marking);
     }
     w.put_ue(0); // cabac_init_idc
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
     write_deblocking_control(&mut w);
     align_for_cabac(&mut w);
     w
+}
+
+/// `dec_ref_pic_marking()` of a non-IDR reference picture (§7.3.3.3): the
+/// sliding window, or memory management operations making the picture
+/// long-term (§8.2.5.4.1, §8.2.5.4.6).
+fn write_adaptive_marking(w: &mut BitWriter, marking: Marking) {
+    match marking {
+        Marking::ShortTerm => w.put_bit(false), // adaptive_ref_pic_marking_mode_flag
+        Marking::LongTerm { release } => {
+            w.put_bit(true); // adaptive_ref_pic_marking_mode_flag
+            if let Some(difference_of_pic_nums_minus1) = release {
+                w.put_ue(MMCO_RELEASE_SHORT_TERM);
+                w.put_ue(difference_of_pic_nums_minus1);
+            }
+            w.put_ue(MMCO_CURRENT_TO_LONG_TERM);
+            w.put_ue(LONG_TERM_FRAME_IDX);
+            w.put_ue(MMCO_END);
+        }
+    }
 }
 
 /// Deblocking control of the slice header (present because the PPS sets

@@ -14,8 +14,8 @@ use nc_common::Picture;
 use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode, RefreshWindow, reference_slots,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
+    LtrParams, Mv, PredictionMode, RefreshWindow, reference_slots,
 };
 
 use crate::cabac::{CabacEncoder, SliceKind};
@@ -688,12 +688,16 @@ impl CodecBackend for H264Backend {
         let qp = config.quantizer as u8;
         let tuning = H264Params::from_overrides(&config.params);
         let (rd_lambda, satd_lambda) = frame_weights(qp);
-        let params = StreamParams::new(config.width, config.height, config.frame_rate)
+        let long_term = LtrParams::from_overrides(&config.params).interval > 0.0;
+        let mut params = StreamParams::new(config.width, config.height, config.frame_rate)
             .with_structure(
                 config.temporal_layers,
                 reference_slots(config.temporal_layers),
             )
             .with_signal(config.signal);
+        if long_term {
+            params = params.with_long_term_reference();
+        }
         let dsp = Dsp::new();
         Ok(Self {
             tuning,
@@ -718,7 +722,7 @@ impl CodecBackend for H264Backend {
                 tuning.inter_zero_chroma_scale,
             ),
             slice: SliceKind::I,
-            references: ReferenceTracker::new(),
+            references: ReferenceTracker::new(long_term),
             nal_ref_idc: NAL_REF_IDC_IDR,
             idr_pic_id: 0,
             cabac: None,
@@ -754,6 +758,11 @@ impl CodecBackend for H264Backend {
     }
 
     fn supports_temporal_layers(&self) -> bool {
+        true
+    }
+
+    /// Slot 1 is then a long-term picture (`references.rs`).
+    fn supports_long_term_reference(&self) -> bool {
         true
     }
 
@@ -908,7 +917,7 @@ impl CodecBackend for H264Backend {
                     &mut self.access_unit,
                 );
                 write_nal_unit(&[NAL_PPS], &picture_parameter_set(), &mut self.access_unit);
-                let header = idr_slice_header(self.idr_pic_id, self.qp);
+                let header = idr_slice_header(self.idr_pic_id, refs.marking, self.qp);
                 self.idr_pic_id ^= 1;
                 self.slice = SliceKind::I;
                 header

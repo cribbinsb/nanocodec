@@ -1,6 +1,7 @@
 //! Safe decoder for the progressive, one-reference CABAC subset emitted here,
-//! including the layered (hierarchical-P) reference structures and streams
-//! with their upper temporal layers removed.
+//! including the layered (hierarchical-P) reference structures, streams
+//! with their upper temporal layers removed, and long-term references
+//! (streams with lost frames recover from them).
 mod bits;
 mod cabac;
 mod dpb;
@@ -80,7 +81,7 @@ impl Decoder {
             return Err(DecodeError::Unsupported("H264 packet allocation limit"));
         }
         let mut frame = None;
-        let mut reference_frame_num = None;
+        let mut reference_marking = None;
         for unit in annex_b_units(packet)? {
             if frame.is_some() {
                 return Err(DecodeError::Unsupported("NAL after picture"));
@@ -121,7 +122,7 @@ impl Decoder {
                         self.dpb.fill_gap(slice.frame_num)?;
                     }
                     frame = Some(self.picture(&slice, payload, sps)?);
-                    reference_frame_num = reference.then_some(slice.frame_num);
+                    reference_marking = reference.then_some((slice.frame_num, slice.marking));
                 }
                 _ => return Err(DecodeError::Unsupported("NAL type outside emitted subset")),
             }
@@ -137,9 +138,9 @@ impl Decoder {
                 dest.row_mut(y).copy_from_slice(&source.row(y)[..width]);
             }
         }
-        if let Some(frame_num) = reference_frame_num {
+        if let Some((frame_num, marking)) = reference_marking {
             recon.extend_borders();
-            self.dpb.store_reference(frame_num, recon);
+            self.dpb.mark(frame_num, recon, &marking)?;
         }
         Ok(visible)
     }

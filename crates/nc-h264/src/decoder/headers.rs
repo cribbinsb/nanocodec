@@ -3,10 +3,11 @@ use nc_common::ColourInfo;
 use nc_common::colour::read_video_signal_type;
 
 use super::bits::Bits;
-use super::dpb::Modification;
+use super::dpb::{Marking, Mmco, Modification};
 use super::{DecodeError, Result};
 use crate::cabac::SliceKind;
-/// `max_num_ref_frames` the emitted structures use (flat/L1T2: 1, L1T3: 2).
+/// `max_num_ref_frames` the emitted structures use (flat/L1T2: 1, L1T3 and
+/// long-term reference: 2).
 const MAX_REFERENCE_FRAMES: u32 = 2;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sps {
@@ -27,9 +28,13 @@ pub(super) struct SliceHeader {
     pub frame_num: u32,
     /// `ref_pic_list_modification()` commands of a P slice (§7.3.3.1).
     pub modifications: Vec<Modification>,
+    /// `dec_ref_pic_marking()` of a reference picture (§7.3.3.3).
+    pub marking: Marking,
 }
 /// Most modification commands accepted per slice (one list entry is active).
 const MAX_MODIFICATIONS: usize = 4;
+/// Most memory management operations accepted per slice.
+const MAX_MMCOS: usize = 8;
 pub(super) fn sps(data: &[u8]) -> Result<Sps> {
     let mut b = Bits::new(data);
     if b.bits(8)? != 100 {
@@ -153,11 +158,15 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
     b.expect(0)?;
     let frame_num = b.bits(4)?;
     let mut modifications = Vec::new();
+    let mut marking = Marking::SlidingWindow;
     if idr {
         b.ue()?;
-        if b.bit()? || b.bit()? {
-            return Err(DecodeError::Unsupported("IDR marking"));
+        if b.bit()? {
+            return Err(DecodeError::Unsupported("no_output_of_prior_pics_flag"));
         }
+        marking = Marking::Idr {
+            long_term: b.bit()?,
+        };
     } else {
         if b.bit()? {
             return Err(DecodeError::Unsupported("P reference count override"));
@@ -166,7 +175,7 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
             modifications = list_modifications(&mut b)?;
         }
         if reference && b.bit()? {
-            return Err(DecodeError::Unsupported("memory management operations"));
+            marking = Marking::Adaptive(memory_management_operations(&mut b)?);
         }
         b.expect(0)?;
     }
@@ -184,6 +193,7 @@ pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHea
         qp: qp as u8,
         frame_num,
         modifications,
+        marking,
     };
     Ok((header, &data[b.position() / 8..]))
 }
@@ -194,13 +204,41 @@ fn list_modifications(b: &mut Bits<'_>) -> Result<Vec<Modification>> {
         let command = match b.ue()? {
             0 => Modification::Subtract(b.ue()?),
             1 => Modification::Add(b.ue()?),
+            2 => Modification::LongTerm(b.ue()?),
             3 => return Ok(commands),
-            2 => return Err(DecodeError::Unsupported("long-term references")),
             _ => return Err(DecodeError::Malformed("modification_of_pic_nums_idc")),
         };
         if commands.len() == MAX_MODIFICATIONS {
             return Err(DecodeError::Unsupported("H264 list modification count"));
         }
         commands.push(command);
+    }
+}
+/// The `memory_management_control_operation` loop of
+/// `dec_ref_pic_marking()` (§7.3.3.3), after its flag.
+fn memory_management_operations(b: &mut Bits<'_>) -> Result<Vec<Mmco>> {
+    let mut operations = Vec::new();
+    loop {
+        let operation = match b.ue()? {
+            0 => return Ok(operations),
+            1 => Mmco::ReleaseShortTerm(b.ue()?),
+            2 => Mmco::ReleaseLongTerm(b.ue()?),
+            3 => Mmco::ShortTermToLongTerm {
+                difference_of_pic_nums_minus1: b.ue()?,
+                long_term_frame_idx: b.ue()?,
+            },
+            4 => Mmco::MaxLongTermFrameIdx(b.ue()?),
+            5 => return Err(DecodeError::Unsupported("MMCO 5")),
+            6 => Mmco::CurrentToLongTerm(b.ue()?),
+            _ => {
+                return Err(DecodeError::Malformed(
+                    "memory_management_control_operation",
+                ));
+            }
+        };
+        if operations.len() == MAX_MMCOS {
+            return Err(DecodeError::Unsupported("H264 MMCO count"));
+        }
+        operations.push(operation);
     }
 }
