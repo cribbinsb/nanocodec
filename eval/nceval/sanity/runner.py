@@ -21,6 +21,15 @@ def clip_range(measured: MeasuredSet, text: str, data_root: Path) -> MeasuredSet
     return replace(measured, clips=tuple(names))
 
 
+def only_clips(measured: MeasuredSet, names: list[str], data_root: Path) -> MeasuredSet:
+    """The set restricted to the named clips (in the set's order)."""
+    chosen = [c.name for c in measured.load_clips(data_root).clips if c.name in names]
+    missing = set(names) - set(chosen)
+    if missing:
+        raise SystemExit(f"set {measured.name} has no clips {sorted(missing)}")
+    return replace(measured, clips=tuple(chosen))
+
+
 def run_sanity(args: argparse.Namespace, harness_commit: str) -> int:
     paths = load_paths()
     config = load_config(Path(args.config), paths.data_root, args.workers)
@@ -32,6 +41,8 @@ def run_sanity(args: argparse.Namespace, harness_commit: str) -> int:
     sets = [s for s in config.sets if s.name in chosen]
     if args.clip_range:
         sets = [clip_range(s, args.clip_range, paths.data_root) for s in sets]
+    if args.clips:
+        sets = [only_clips(s, args.clips.split(","), paths.data_root) for s in sets]
     db = ResultsDb(paths.results_db)
     if "measure" in steps:
         for measured in sets:

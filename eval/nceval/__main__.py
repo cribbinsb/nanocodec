@@ -299,6 +299,7 @@ def _parser() -> argparse.ArgumentParser:
     san.add_argument("--config", default=str(SANITY_CONFIG))
     san.add_argument("--only", help="comma-separated subset of: measure,checks")
     san.add_argument("--sets", help="restrict to these measured sets (config 'sets')")
+    san.add_argument("--clips", help="only these clips (comma-separated) of each set")
     san.add_argument("--clip-range", help="only clips FIRST-LAST (1-based) of each set, to split "
                                           "a set into runs that fit the time budget")
     san.add_argument("--workers", type=int, default=4)
