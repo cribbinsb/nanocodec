@@ -2,11 +2,12 @@
 """Check native VP9 header re-emission against libvpx and FFmpeg-native decoding.
 
 Build `cargo build -p nc-vp9 --example rewrite_keyframe` first and supply its
-path with --rewriter. No results are added to the quality DB. All raw scratch
-and bitstreams are deleted on exit. This is correctness, not a speed benchmark.
+path with --rewriter. No results are added to the quality DB. Raw source is an anonymous memory file; decodes are hashed pipes.
+Only compressed scratch is written, and it is deleted on exit. This is correctness, not a speed benchmark.
 """
 from pathlib import Path
 import argparse
+import os
 import struct
 import subprocess
 import sys
@@ -16,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval.clips import Clip
 from nceval.codecs import Codec
 from nceval.config import load_paths
-from nceval.conformance import check_stream
+from nceval.conformance import gate_stream
+from nceval.slots import cpu_slots
 from nceval.encoders.anchors import LibvpxRealtime
 from nceval.encoders.base import CodingStructure, EncodeJob
 from nceval.yuv import YuvFormat
@@ -31,16 +33,20 @@ def run(rewriter: Path, width: int, height: int, quantizer: int):
                           for y in range(height) for x in range(width))
             source.extend(bytes([100 + frame]) * (width * height // 4))
             source.extend(bytes([155 - frame]) * (width * height // 4))
-        (root / "input.yuv").write_bytes(source)
-        clip = Clip("synthetic", root / "input.yuv", width, height, 30, 5,
-                    0, "synthetic", "train")
-        job = EncodeJob(clip, quantizer, CodingStructure(3), 5, root / "original.ivf")
         paths = load_paths()
-        proc = subprocess.run(LibvpxRealtime(8).command(job, paths), capture_output=True, text=True)
-        if proc.returncode:
-            raise RuntimeError(proc.stderr)
+        with os.fdopen(os.memfd_create("nc-vp9-source"), "w+b") as raw:
+            raw.write(source)
+            raw.seek(0)
+            clip = Clip("synthetic", Path(f"/dev/fd/{raw.fileno()}"), width, height, 30, 5,
+                        0, "synthetic", "train")
+            job = EncodeJob(clip, quantizer, CodingStructure(3), 5, root / "original.ivf")
+            with cpu_slots(1):
+                proc = subprocess.run(LibvpxRealtime(8).command(job, paths),
+                                      capture_output=True, text=True, pass_fds=(raw.fileno(),))
+            if proc.returncode:
+                raise RuntimeError(proc.stderr)
         fmt = YuvFormat(width, height)
-        original = check_stream(job.bitstream, Codec.VP9, fmt, 5, root / "original", paths)
+        original = gate_stream(job.bitstream, Codec.VP9, fmt, 5, paths)
         if not original.passed:
             raise RuntimeError(original.reason)
         data = job.bitstream.read_bytes()
@@ -52,8 +58,9 @@ def run(rewriter: Path, width: int, height: int, quantizer: int):
             assert len(packet) == size
             if not packet[0] & 4:  # Profile 0, no show-existing: keyframe bit
                 (root / "in.vp9").write_bytes(packet)
-                proc = subprocess.run([str(rewriter), str(root / "in.vp9"), str(root / "out.vp9")],
-                                      capture_output=True, text=True)
+                with cpu_slots(1):
+                    proc = subprocess.run([str(rewriter), str(root / "in.vp9"), str(root / "out.vp9")],
+                                          capture_output=True, text=True)
                 if proc.returncode:
                     raise RuntimeError(proc.stderr)
                 packet = (root / "out.vp9").read_bytes()
@@ -64,8 +71,8 @@ def run(rewriter: Path, width: int, height: int, quantizer: int):
         assert count == 2, f"expected keyframes at 0 and 3, got {count}"
         output = root / "rewritten.ivf"
         output.write_bytes(rewritten)
-        gate = check_stream(output, Codec.VP9, fmt, 5, root / "rewritten", paths,
-                            recon_yuv=original.decoded_yuv)
+        gate = gate_stream(output, Codec.VP9, fmt, 5, paths,
+                           expected_md5s=original.frame_md5s)
         if not gate.passed:
             raise RuntimeError(gate.reason)
         print(f"PASS {width}x{height} q={quantizer}: {count} native headers, five frames exact")

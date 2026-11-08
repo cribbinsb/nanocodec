@@ -3,19 +3,19 @@
 
 Build `cargo build -p nc-vp9 --example intra_frame`, then pass --encoder.
 Checks source equality for lossless, and encoder/own/external reconstruction
-agreement at every quantizer. No quality DB writes or retained raw scratch.
+agreement at every quantizer. Uses nceval.point and shared CPU slots. No raw video files or quality DB writes.
 """
 import argparse
+import hashlib
 from pathlib import Path
-import struct
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval.codecs import Codec
 from nceval.config import load_paths
-from nceval.conformance import check_stream
+from nceval.metrics import StreamSpec
+from nceval.point import run_point
 from nceval.yuv import YuvFormat
 
 
@@ -41,32 +41,30 @@ def main():
     args = parser.parse_args()
     cases = [(8, 8), (16, 16), (72, 40), (128, 72)]
     passed = 0
+    paths = load_paths()
+    encoder = args.encoder.resolve()
     with tempfile.TemporaryDirectory(prefix="nc-vp9-intra-") as directory:
         root = Path(directory)
         for width, height in cases:
             for kind in ("black", "white", "gray", "ramp", "noise"):
                 source = content(width, height, kind)
-                (root / "source.yuv").write_bytes(source)
                 for qindex in (0, 1, 100, 255):
-                    result = subprocess.run([str(args.encoder.resolve()), str(width), str(height),
-                        str(root / "source.yuv"), str(root / "out"), str(qindex)],
-                        capture_output=True, text=True)
-                    if result.returncode:
-                        raise RuntimeError(f"{width}x{height} {kind} q{qindex}: {result.stderr}")
-                    reconstruction = (root / "out.recon.yuv").read_bytes()
-                    assert reconstruction == (root / "out.decoded.yuv").read_bytes()
+                    bitstream = root / "frame.ivf"
+                    # No metrics requested: reference is never opened. The
+                    # synthetic source is independently generated inside Rust.
+                    spec = StreamSpec(root / "unused-reference", YuvFormat(width, height), 1, 30, paths)
+                    def command(recon):
+                        return [str(encoder), str(width), str(height), f"synthetic:{kind}",
+                                str(bitstream), str(qindex), recon]
+                    point = run_point(command, bitstream, Codec.VP9, spec, paths,
+                                      own_decoder=encoder)
+                    if not point.gate.passed:
+                        raise RuntimeError(f"{width}x{height} {kind} q{qindex}: {point.gate.reason}")
                     if qindex == 0:
-                        assert reconstruction == source, "lossless reconstruction differs from input"
-                    packet = (root / "out.vp9").read_bytes()
-                    ivf = struct.pack("<4sHH4sHHIIII", b"DKIF", 0, 32, b"VP90", width, height, 30, 1, 1, 0)
-                    (root / "out.ivf").write_bytes(ivf + struct.pack("<IQ", len(packet), 0) + packet)
-                    gate = check_stream(root / "out.ivf", Codec.VP9, YuvFormat(width, height), 1,
-                        root / "gate", load_paths(), root / "out.recon.yuv")
-                    if not gate.passed:
-                        raise RuntimeError(f"{width}x{height} {kind} q{qindex}: {gate.reason}")
+                        assert point.recon_sha256 == hashlib.sha256(source).hexdigest()
                     passed += 1
             print(f"PASS {width}x{height}: five contents, four quantizers")
-    print(f"{passed} fully native packets: encoder, own decoder, libvpx and FFmpeg agree")
+    print(f"{passed} streamed points: encoder, own decoder, libvpx and FFmpeg hashes agree")
 
 
 if __name__ == "__main__":
