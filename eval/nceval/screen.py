@@ -385,12 +385,15 @@ def screen(args: argparse.Namespace) -> dict:
     if plan:
         plan, note = calibrated_plan(args.clips, plan)
         print(f"stages: {note}", flush=True)
-    check_budget(f"screen of {len(clips)} clips", worst_case_cpu(clips, plan, runner, fixed),
-                 "--clips with fewer clips, --frames 60, --qps with fewer QPs, or staged mode",
-                 args.over_budget)
     stages = []
     for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
         chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
+        # Each stage is priced before it runs: a clear early stage never pays
+        # for the later ones (cached points make this an upper bound).
+        check_budget(f"screen stage {stage.name} ({len(chosen)} clips)",
+                     worst_case_cpu(chosen, (stage,), runner, fixed),
+                     "--clips with fewer clips, --frames 60, --qps with fewer QPs, "
+                     "or staged mode", args.over_budget)
         rows = runner.run(chosen, stage.qp_indices if plan else None, stage.frames)
         summary = summarise(rows)
         decision = decide({m: summary[m]["mean"] for m in METRICS}, stage.sigma)

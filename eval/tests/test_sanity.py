@@ -252,10 +252,11 @@ def test_overlapping_sets_report_a_flag_once():
 
 def test_sampling_identity_only_marks_changed_sampling():
     from nceval.sweep import _coarse_grid, sampling_identity
-    assert sampling_identity((10, 51), 6) == ""  # QP-scale grids are unchanged
-    assert sampling_identity((40, 255), 6) == "coarse-grid-step=27"
-    assert sampling_identity((10, 51), 5) == "points=5"
-    assert sampling_identity((10, 51), 6, include_xpsnr=False) == "no-xpsnr"
+    # Every curve now carries the cap headroom (targets top out at 90% of the cap).
+    assert sampling_identity((10, 51), 6) == "cap-headroom=0.9"
+    assert sampling_identity((40, 255), 6) == "cap-headroom=0.9,coarse-grid-step=27"
+    assert sampling_identity((10, 51), 5) == "cap-headroom=0.9,points=5"
+    assert sampling_identity((10, 51), 6, include_xpsnr=False) == "no-xpsnr,cap-headroom=0.9"
     assert len(_coarse_grid((40, 255))) == 9
     assert _coarse_grid((10, 51)) == [10, 16, 22, 28, 34, 40, 46, 51]
 

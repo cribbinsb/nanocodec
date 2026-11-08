@@ -7,10 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .sweep import fit_targets
-
-# Leave room for small parameter-induced rate changes in subsequent trials.
-CAP_HEADROOM = 0.9
+from .sweep import CAP_HEADROOM, fit_targets
 MIN_POINTS = 4
 
 

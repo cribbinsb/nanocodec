@@ -150,6 +150,11 @@ def nominal_targets(clip: Clip) -> list[float]:
     return [t * scale for t in REFERENCE_TARGETS_KBPS]
 
 
+# Top target at 90% of the source cap: leaves room for small parameter-induced
+# rate changes and keeps the nearest QP from landing just over the cap.
+CAP_HEADROOM = 0.9
+
+
 def fit_targets(nominal: list[float], floor_kbps: float, cap_kbps: float) -> list[float]:
     """Fit nominal targets into [encoder floor, 50%-of-source cap].
 
@@ -236,7 +241,10 @@ class Sweep:
         _remove_other_versions(work)
 
         rates = self._estimate_rates(encoder, clip, cfg, frames, work)
-        targets = fit_targets(nominal_targets(clip), min(rates.values()), clip.max_test_kbps)
+        # Headroom below the cap: the top target exactly at the cap left the
+        # nearest QP just over it on many clips (3 scored points, no BD).
+        targets = fit_targets(nominal_targets(clip), min(rates.values()),
+                              clip.max_test_kbps * CAP_HEADROOM)
         if not targets:
             print(f"skip {encoder.name}/{clip.name}: lowest reachable rate "
                   f"{min(rates.values()):.0f} kbps leaves no usable range under the "
@@ -283,7 +291,7 @@ class Sweep:
             return probe
         nominal = nominal_targets(clip)
         middle = math.sqrt(nominal[0] * nominal[-1])
-        rough = fit_targets(nominal, min(probe.values()), clip.max_test_kbps)
+        rough = fit_targets(nominal, min(probe.values()), clip.max_test_kbps * CAP_HEADROOM)
         if rough:
             middle = math.sqrt(rough[0] * rough[-1])
         q_mid = pick_quantizers(probe, [middle], encoder.quantizer_range)[0]
@@ -478,6 +486,7 @@ def sampling_identity(quantizer_range: tuple[int, int], points_per_curve: int,
     ones, while curves sampled as before keep their fingerprints.
     """
     parts = [] if include_xpsnr else ["no-xpsnr"]
+    parts.append(f"cap-headroom={CAP_HEADROOM}")
     step = _coarse_step(quantizer_range)
     if step != COARSE_GRID_STEP:
         parts.append(f"coarse-grid-step={step}")

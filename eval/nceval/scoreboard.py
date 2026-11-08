@@ -123,12 +123,12 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
     cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=GatePolicy.FULL,
                       over_budget=over_budget)
     sweep = Sweep(paths, db, commit)
-    anchors = [resolve_encoder(e) for e in dict.fromkeys(r.anchor for r in ROWS)]
-    sweep.run(anchors, list(clips.clips), cfg)
-    stale, new = [], []
+    for anchor in dict.fromkeys(r.anchor for r in ROWS):  # one budgeted phase each
+        sweep.run([resolve_encoder(anchor)], list(clips.clips), cfg)
     source = [Source(paths.results_db, cfg.structure_tag)]
-    for row in ROWS:
+    for row in ROWS:  # one budgeted phase per row
         encoder = resolve_encoder(row.encoder)
+        stale, new = [], []
         for clip in clips.clips:
             if db.curve_is_current(encoder.name, cfg.structure_tag, clip.name,
                                    min(clip.frames, VAL_FRAMES), sweep.platform,
@@ -136,14 +136,14 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
                 continue
             stored = stored_points(source, encoder.name, clip.name)
             frames = min(clip.frames, VAL_FRAMES)
-            (stale if stored and stored[1][0][1] == frames else new).append((encoder, clip))
-    if stale:
-        runner = Remeasure(sweep, cfg, source)
-        runner.check_budget(stale, over_budget)
-        for encoder, clip in stale:
-            print(runner.curve(encoder, clip), flush=True)
-    for encoder in dict.fromkeys(e for e, _ in new):
-        sweep.run([encoder], [c for e, c in new if e is encoder], cfg)
+            (stale if stored and stored[1][0][1] == frames else new).append(clip)
+        if stale:
+            runner = Remeasure(sweep, cfg, source)
+            runner.check_budget([(encoder, c) for c in stale], over_budget)
+            for clip in stale:
+                print(runner.curve(encoder, clip), flush=True)
+        if new:
+            sweep.run([encoder], new, cfg)
 
 
 def bd_tables(db: ResultsDb, clips: ClipSet) -> dict:

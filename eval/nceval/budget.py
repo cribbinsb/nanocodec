@@ -8,11 +8,12 @@ so contention is priced in. A run estimated over `MAX_MINUTES` is
 refused with suggested cuts unless `--over-budget` is given, which is logged
 to ~/nanocodec-data/run/over-budget.log.
 
-Cost model (2026-11-08, 5950X under the usual load ~40): a gated, natively
-scored 720p 150-frame point (encode with streamed recon, our decoder, sampled
-standard decoders, PSNR + libvmaf) costs ~10 CPU-seconds, i.e. about
-`CPU_SECONDS_PER_MEGAPIXEL_FRAME` per megapixel-frame; rescoring a kept
-stream (decode + metrics, no encode) about `RESCORE_FRACTION` of that.
+Cost model: `CPU_SECONDS_PER_MEGAPIXEL_FRAME` per megapixel-frame of a
+gated, natively scored point. First set from a single streamed 720p point
+(0.075), then re-fitted to the first scoreboard seeding (2026-11-08, load
+~18-25): 17 VAL-150 anchor curves (rate probes + 7 points each, full gate)
+took ~26 min on ~3 slots, 2.4x the first model. Rescoring a kept stream
+(decode + metrics, no encode) costs about `RESCORE_FRACTION` of a point.
 Contention changes during a run, so the estimate is a guide, not a promise.
 """
 
@@ -26,7 +27,7 @@ from .slots import available_slots
 
 MAX_MINUTES = 30.0
 TARGET_MINUTES = 10.0
-CPU_SECONDS_PER_MEGAPIXEL_FRAME = 0.075
+CPU_SECONDS_PER_MEGAPIXEL_FRAME = 0.18
 RESCORE_FRACTION = 0.4
 
 
