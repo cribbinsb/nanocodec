@@ -41,7 +41,7 @@ class FakeMeasure:
         q = 30 + 3 * math.log2(point.kbps / 100)
         step = self.flicker.get(point.family.name, 0.3)
         psnr_y = [q + 5] + [q + (step if i % 2 else 0) for i in range(bench.frames - 1)]
-        return {"kbps": kbps, "rate_error": 0.0, "psnr_yuv": q, "vmaf_v1": 2 * q,
+        return {"kbps": kbps, "rate_error": 0.0, "overruns": 0, "max_fullness": 0.8, "psnr_yuv": q, "vmaf_v1": 2 * q,
                 "vmaf_neg": 2 * q - 5, "ms_ssim": 1 - 10 ** (-q / 20),
                 "frame_psnr_y": psnr_y, "frame_vmaf_neg": [2 * q - 5] * bench.frames,
                 "frame_key": [True] + [False] * (bench.frames - 1)}
@@ -162,4 +162,4 @@ def test_board_row_compares_with_bar_and_context_and_renders_a_page(world):
     assert bar["summary"]["d_flicker_psnr_y"]["balanced"] > 0.2
     text = page.read_text()
     assert "x264-veryfast (context)" in text and "Biggest weaknesses" in text
-    assert "d_flicker_psnr_y" in text
+    assert "d_flicker_psnr_y" in text and "non-compliant points (ours / anchor)" in text

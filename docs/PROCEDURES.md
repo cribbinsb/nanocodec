@@ -319,6 +319,17 @@ this section together.
   - `d_flicker`, `d_pulse`: test − anchor flicker and |key pulse| (dB),
     interpolated in log rate and averaged over the rate overlap;
   - Q_full = mean(bd_PSNR-YUV, bd_NEG, bd_MS-SSIM); Q_low likewise on `low_m`.
+- **Buffer compliance (reported beside BD, never inside it;** coordinator,
+  2026-11-08, after openh264 won static clips' first key frame with 1.4–2.6 s
+  of target rate in a 1 s buffer**):** each point is replayed through the strict
+  CBR leaky bucket (`cbr_stats.replay_buffer`: drain = target, the shared 1 s
+  buffer, the same model as our rule). `overruns` counts frames after which it
+  held more than its capacity; a point whose peak exceeds 1.5× the buffer
+  (`jreal.NONCOMPLIANT_FULLNESS`) is **non-compliant**. The board shows overrun
+  frames and non-compliant points for ours and the anchor; a weakness in a
+  class where the anchor curve is non-compliant on some clip is marked
+  "anchor non-compliant on n/m clips" and ranked after every compliant cell,
+  so it does not drive decisions.
 - **Aggregation:** every term is reported as its **class-balanced mean**
   (mean over content classes of the mean over that class's clips; the
   headline), the plain mean, the **median clip**, per-class means, the count
@@ -334,7 +345,9 @@ this section together.
   - any class's Q_full or Q_low > +3 %;
   - bd_worst_psnr_y or bd_worst_vmaf_neg > +2 %;
   - d_flicker > +0.05 dB;
-  - d_pulse > +0.25 dB.
+  - d_pulse > +0.25 dB;
+  - buffer: more non-compliant points than the anchor (a count: decides at
+    every stage).
 - **Decision per stage** (sigma = the stage's error, margin = 2 sigma): WORSE when
   J_real − margin > 0 or a BD guard exceeds its limit by more than the margin;
   BETTER when J_real + margin < 0 and no guard trips; otherwise move on. The

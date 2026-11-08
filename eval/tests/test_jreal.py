@@ -101,7 +101,39 @@ def test_one_class_over_the_guard_is_rejected():
 def test_weaknesses_rank_the_worst_cells():
     rows = {"s": {"class": "static", **jreal.compare_clip(curve(), curve(scale=1.02))},
             "p": {"class": "pan", **jreal.compare_clip(curve(), curve(scale=1.10, flicker=0.4))}}
-    cells = jreal.weaknesses(jreal.summarise(rows))
+    cells = jreal.weaknesses(jreal.summarise(rows), rows)
     assert cells[0][0] == "pan"
-    assert ("pan", "d_flicker_psnr_y", pytest.approx(0.1)) in cells
-    assert ("static", "quality", pytest.approx(2.0, abs=0.1)) in cells
+    assert ("pan", "d_flicker_psnr_y", pytest.approx(0.1), "") in cells
+    assert ("static", "quality", pytest.approx(2.0, abs=0.1), "") in cells
+
+
+def with_buffer(points, fullness, overruns):
+    return [dict(p, max_fullness=fullness, overruns=overruns) for p in points]
+
+
+def test_buffer_compliance_is_reported_beside_bd_not_inside_it():
+    anchor = with_buffer(curve(), 2.6, 40)  # the key frame ignores the 1 s buffer
+    test = with_buffer(curve(scale=1.05), 0.9, 0)
+    terms = jreal.compare_clip(anchor, test)
+    assert terms["bd_psnr_yuv"] == pytest.approx(5.0, abs=0.1)  # BD unchanged
+    assert (terms["anchor_overruns"], terms["anchor_noncompliant"]) == (160, 4)
+    assert (terms["test_overruns"], terms["test_noncompliant"]) == (0, 0)
+
+
+def test_losses_against_a_noncompliant_anchor_are_marked_and_ranked_last():
+    rows = {"s": {"class": "static", **jreal.compare_clip(with_buffer(curve(), 2.6, 40),
+                                                         with_buffer(curve(scale=1.3), 0.9, 0))},
+            "p": {"class": "pan", **jreal.compare_clip(with_buffer(curve(), 0.9, 0),
+                                                      with_buffer(curve(scale=1.05), 0.9, 0))}}
+    summary = jreal.summarise(rows)
+    assert summary["compliance"]["anchor_noncompliant_clips"] == ["s"]
+    cells = jreal.weaknesses(summary, rows)
+    assert cells[0][0] == "pan" and cells[0][3] == ""
+    assert any(c[0] == "static" and c[3] == "anchor non-compliant on 1/1 clips" for c in cells)
+
+
+def test_a_candidate_that_breaks_the_buffer_is_rejected():
+    rows = {"p": {"class": "pan", **jreal.compare_clip(with_buffer(curve(), 0.9, 0),
+                                                      with_buffer(curve(scale=0.8), 1.8, 10))}}
+    verdict = jreal.objective(jreal.summarise(rows))
+    assert verdict["decision"] == "worse" and any("buffer" in g for g in verdict["guards"])

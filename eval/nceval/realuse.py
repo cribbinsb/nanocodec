@@ -140,7 +140,8 @@ class Runner:
 
 def point_terms(result: dict) -> dict:
     """One CBR point as J_real sees it: achieved rate, sequence and temporal quality."""
-    terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "vmaf_neg", "ms_ssim")}
+    terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "vmaf_neg", "ms_ssim",
+                                          "overruns", "max_fullness")}
     terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_neg"],
                                       result["frame_key"]))
     return terms
@@ -282,6 +283,10 @@ def format_stage(stage: dict) -> str:
                      + f" {pct(row['d_flicker_psnr_y'], 'dB'):>6s}"
                      f" {pct(row['d_pulse_psnr_y'], 'dB'):>6s}")
     lines.append(format_summary(stage["summary"]))
+    buffer = stage["summary"]["compliance"]
+    lines.append(f"buffer: overrun frames {buffer['test_overruns']} (anchor "
+                 f"{buffer['anchor_overruns']}), non-compliant points "
+                 f"{buffer['test_noncompliant']} (anchor {buffer['anchor_noncompliant']})")
     lines.append(f"J_real {pct(verdict['j_real'])} (full {pct(verdict['quality_full'])}, "
                  f"low {pct(verdict['quality_low'])}, dCPU "
                  f"{'not given' if verdict['dcpu_pct'] is None else pct(verdict['dcpu_pct'])})"
@@ -338,7 +343,8 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
         summary = jreal.summarise(per_clip)
         record["anchors"][anchor.name] = {
             "bar": anchor is bar, "per_clip": per_clip, "summary": summary,
-            "verdict": jreal.objective(summary), "weaknesses": jreal.weaknesses(summary)}
+            "verdict": jreal.objective(summary),
+            "weaknesses": jreal.weaknesses(summary, per_clip)}
         print(f"== {label} vs {anchor.name}\n{format_summary(summary)}", flush=True)
     out = board_dir(paths) / f"{row.encoder}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -362,6 +368,12 @@ def board(args: argparse.Namespace) -> Path | None:
     return page
 
 
+def buffer_cells(summary: dict) -> str:
+    buffer = summary["compliance"]
+    return (f"{buffer['test_overruns']} / {buffer['anchor_overruns']} | "
+            f"{buffer['test_noncompliant']} / {buffer['anchor_noncompliant']}")
+
+
 BOARD_COLUMNS = (("quality", "J full", "%"), ("quality_low", "J low", "%"),
                  ("bd_psnr_yuv", "PSNR-YUV", "%"), ("bd_vmaf_neg", "VMAF NEG", "%"),
                  ("bd_ms_ssim", "MS-SSIM", "%"), ("bd_vmaf_v1", "VMAF v1", "%"),
@@ -383,10 +395,16 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
              "J_real = (J full + J low) / 2. Worst-1%: lowest 1% of P frames. Δflicker / "
              "Δ|key pulse|: ours minus anchor, PSNR-Y dB. A target overshot by more than 10% "
              "is a rate-control failure (overshoot column) but stays on the curve as a real "
-             "rate-quality point; clips without a reliable BD are listed under the weaknesses. Definitions: docs/PROCEDURES.md.", "",
+             "rate-quality point; clips without a reliable BD are listed under the weaknesses. "
+             "Buffer: overrun frames on the strict 1 s leaky bucket (drain = target) and points "
+             f"whose bucket peaks above {jreal.NONCOMPLIANT_FULLNESS:g}x the buffer "
+             "(non-compliant), ours / anchor; BD is computed without regard to them, and a "
+             "weakness against a non-compliant anchor is marked. Definitions: "
+             "docs/PROCEDURES.md.", "",
              "| Codec | Preset | Anchor | J_real | " + " | ".join(h for _, h, _ in BOARD_COLUMNS)
-             + " | worse clips (J full) | guards | overshot targets >10% (ours / anchor) |",
-             "|---|---|---|---|" + "---|" * len(BOARD_COLUMNS) + "---|---|---|"]
+             + " | worse clips (J full) | guards | overshot targets >10% (ours / anchor) "
+             "| buffer overrun frames (ours / anchor) | non-compliant points (ours / anchor) |",
+             "|---|---|---|---|" + "---|" * len(BOARD_COLUMNS) + "---|---|---|---|---|"]
     for record in records:
         dropped = record.get("unreachable", {})
         for name, cmp in record["anchors"].items():
@@ -398,7 +416,7 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
                          f"{pct(v['quality'])} | " + " | ".join(cells)
                          + f" | {s['quality']['worse']}/{s['quality']['scored']} | "
                          f"{len(v['guards'])} | {len(dropped.get(record['encoder'], []))} / "
-                         f"{len(dropped.get(name, []))} |")
+                         f"{len(dropped.get(name, []))} | {buffer_cells(s)} |")
     lines += ["", "### Per class (bar anchor): J full / J low / worst-1% Y / Δflicker dB", ""]
     classes = sorted({k for r in records for c in r["anchors"].values()
                       for k in c["summary"]["quality"]["classes"]})
@@ -415,7 +433,8 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
     for record in records:
         cmp = next(c for c in record["anchors"].values() if c["bar"])
         worst = "; ".join(f"{k} {t} {pct(v, 'dB' if t.startswith('d_') else '%')}"
-                          for k, t, v in cmp["weaknesses"]) or "none"
+                          + (f" ({note})" if note else "")
+                          for k, t, v, note in cmp["weaknesses"]) or "none"
         missing = sorted({m for t in ("quality", "quality_low") for m in cmp["summary"][t]["missing"]})
         lines.append(f"- {record['codec']} {record['preset']}: {worst}"
                      + (f" (no J for: {', '.join(missing)})" if missing else ""))

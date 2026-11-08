@@ -27,6 +27,17 @@ dropped from that metric's curve):
                        in log rate and averaged over the rate overlap
   quality, quality_low the mean of the HEADLINE_METRICS BD-rates (full / low)
 
+Buffer compliance is reported next to the BD terms, never inside them
+(coordinator, 2026-11-08: openh264 wins static clips' first key by ignoring
+the buffer). Each point carries `overruns` (frames after which the strict CBR
+leaky bucket of cbr_stats.replay_buffer, drained at the target with the
+shared 1 s buffer, held more than its capacity) and `max_fullness` (peak
+occupancy / capacity). A point is NON-COMPLIANT when max_fullness exceeds
+NONCOMPLIANT_FULLNESS. Per clip: `test_overruns` / `anchor_overruns` (frames,
+summed over the curve) and `test_noncompliant` / `anchor_noncompliant`
+(points); `compliance` totals them over clips and lists the clips whose
+anchor curve is non-compliant, so losses there are flagged, not acted on.
+
 Across clips every term is reported as its class-balanced mean (each content
 class weighted equally: the headline), plain mean, median clip, per-class
 means, the count of clips worse than the anchor and the clips it is missing
@@ -36,7 +47,8 @@ J_real = (quality + quality_low) / 2 (class-balanced) + K_CPU * dCPU.
 Guards reject a change whatever J_real says: a class worse than
 CLASS_GUARD_PCT on quality or quality_low, a worst-1% BD worse than
 WORST_GUARD_PCT, flicker up more than FLICKER_GUARD_DB, |key pulse| up more
-than PULSE_GUARD_DB (all class-balanced).
+than PULSE_GUARD_DB (all class-balanced), or more non-compliant points than
+the anchor (the buffer guard).
 """
 
 from __future__ import annotations
@@ -63,6 +75,10 @@ FLICKER_GUARD_DB = 0.05
 PULSE_GUARD_DB = 0.25
 #: Rate-controlled curves have 4 ladder points; a staged proxy keeps 3.
 BD_MIN_POINTS = 3
+#: A point whose leaky bucket peaks above this multiple of the buffer
+#: violates it outright (a receiver with the shared 1 s buffer would stall
+#: for over half a second), as opposed to brushing its edge.
+NONCOMPLIANT_FULLNESS = 1.5
 #: Log-spaced rates at which flicker/pulse deltas are compared.
 MATCHED_RATE_SAMPLES = 5
 MARGIN_SIGMAS = 2.0
@@ -158,7 +174,24 @@ def compare_clip(anchor: list[dict], test: list[dict],
     for name, prefix in (("quality", "bd_"), ("quality_low", "low_")):
         values = [terms[f"{prefix}{m}"] for m in HEADLINE_METRICS]
         terms[name] = None if None in values else sum(values) / len(values)
+    for side, points in (("test", test), ("anchor", anchor)):
+        terms[f"{side}_overruns"] = sum(p.get("overruns", 0) for p in points)
+        terms[f"{side}_noncompliant"] = sum(1 for p in points if noncompliant(p))
     return terms
+
+
+def noncompliant(point: dict) -> bool:
+    return point.get("max_fullness", 0.0) > NONCOMPLIANT_FULLNESS
+
+
+def compliance(per_clip: dict[str, dict]) -> dict:
+    """Buffer compliance totals of both sides and the clips with a non-compliant anchor."""
+    total = lambda key: sum(row.get(key, 0) for row in per_clip.values())
+    return {"test_overruns": total("test_overruns"), "anchor_overruns": total("anchor_overruns"),
+            "test_noncompliant": total("test_noncompliant"),
+            "anchor_noncompliant": total("anchor_noncompliant"),
+            "anchor_noncompliant_clips": sorted(c for c, row in per_clip.items()
+                                                if row.get("anchor_noncompliant"))}
 
 
 TERMS = ("quality", "quality_low",
@@ -194,7 +227,9 @@ def aggregate(per_clip: dict[str, dict], term: str) -> dict:
 
 
 def summarise(per_clip: dict[str, dict]) -> dict[str, dict]:
-    return {term: aggregate(per_clip, term) for term in TERMS}
+    summary = {term: aggregate(per_clip, term) for term in TERMS}
+    summary["compliance"] = compliance(per_clip)
+    return summary
 
 
 def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
@@ -224,6 +259,11 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
         check(f"bd_{metric}", summary[f"bd_{metric}"]["balanced"], WORST_GUARD_PCT, True)
     check("d_flicker_psnr_y", summary["d_flicker_psnr_y"]["balanced"], FLICKER_GUARD_DB, False)
     check("d_pulse_psnr_y", summary["d_pulse_psnr_y"]["balanced"], PULSE_GUARD_DB, False)
+    buffer = summary.get("compliance")
+    if buffer and buffer["test_noncompliant"] > buffer["anchor_noncompliant"]:
+        guards.append(f"buffer: {buffer['test_noncompliant']} non-compliant points > "
+                      f"anchor's {buffer['anchor_noncompliant']}")
+        hard.append("buffer")  # a count, not an estimate: no stage margin
     if j is None:
         decision = "ambiguous"
     elif hard or j - margin > 0:
@@ -236,19 +276,31 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
             "dcpu_pct": dcpu_pct, "guards": guards, "decision": decision}
 
 
-def weaknesses(summary: dict[str, dict], limit: int = 8) -> list[tuple[str, str, float]]:
-    """The worst (class, term, value) cells against the anchor, largest first.
+def weaknesses(summary: dict[str, dict], per_clip: dict[str, dict],
+               limit: int = 8) -> list[tuple[str, str, float, str]]:
+    """The worst (class, term, value, note) cells against the anchor.
 
     BD terms count when positive (more bits than the anchor); flicker and
     pulse deltas in dB are scaled by their guards so they rank alongside.
+    A class where the anchor's curve violates the buffer on some clip
+    (`noncompliant`) gets a note and ranks after every compliant cell: the
+    anchor bought that quality with bits a real receiver could not take, so
+    it must not drive our decisions.
     """
     scale = {"d_flicker_psnr_y": CLASS_GUARD_PCT / FLICKER_GUARD_DB,
              "d_pulse_psnr_y": CLASS_GUARD_PCT / PULSE_GUARD_DB}
+    clips: dict[str, list[str]] = {}
+    flagged: dict[str, int] = {}
+    for clip, row in per_clip.items():
+        clips.setdefault(row["class"], []).append(clip)
+        flagged[row["class"]] = flagged.get(row["class"], 0) + bool(row.get("anchor_noncompliant"))
     cells = []
     for term in ("quality", "quality_low", *(f"bd_{m}" for m in WORST_METRICS),
                  "d_flicker_psnr_y", "d_pulse_psnr_y"):
         for name, value in summary[term]["classes"].items():
             if value > 0:
-                cells.append((value * scale.get(term, 1.0), name, term, value))
+                note = (f"anchor non-compliant on {flagged[name]}/{len(clips[name])} clips"
+                        if flagged.get(name) else "")
+                cells.append((not note, value * scale.get(term, 1.0), name, term, value, note))
     cells.sort(reverse=True)
-    return [(name, term, value) for _, name, term, value in cells[:limit]]
+    return [(name, term, value, note) for _, _, name, term, value, note in cells[:limit]]
