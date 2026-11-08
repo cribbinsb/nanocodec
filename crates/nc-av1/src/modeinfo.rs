@@ -111,6 +111,12 @@ impl ModeInfoGrid {
         &self.cells[row * self.mi_cols + col]
     }
 
+    /// The cells of row `row`.
+    #[must_use]
+    pub fn row(&self, row: usize) -> &[ModeInfo] {
+        &self.cells[row * self.mi_cols..(row + 1) * self.mi_cols]
+    }
+
     /// Record `info` for the `side` x `side` cells from (`row`, `col`),
     /// clipped to the frame (a transform inside a larger block).
     pub fn fill_square(&mut self, row: usize, col: usize, side: usize, info: ModeInfo) {

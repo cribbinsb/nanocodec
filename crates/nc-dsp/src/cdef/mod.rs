@@ -99,7 +99,28 @@ pub(crate) struct CdefArgs {
     pub dir: usize,
 }
 
+/// One block of a [`crate::Dsp::cdef_filter_blocks`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CdefBlock {
+    /// Column of the block's top-left sample.
+    pub x: usize,
+    /// Row of the block's top-left sample.
+    pub y: usize,
+    /// Primary strength, already adjusted for luma (0..=15).
+    pub pri: u8,
+    /// Filter direction (0..=7).
+    pub dir: u8,
+}
+
 impl CdefArgs {
+    /// These arguments with direction `dir`.
+    pub(crate) fn with_dir(self, dir: u8) -> Self {
+        Self {
+            dir: usize::from(dir & 7),
+            ..self
+        }
+    }
+
     /// Resolve a block's parameters.
     pub(crate) fn new(pri: u8, sec: u8, dir: u8, damping: u8) -> Self {
         let shift = |strength: u8| -> u32 {

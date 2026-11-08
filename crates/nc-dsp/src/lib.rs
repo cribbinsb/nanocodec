@@ -46,7 +46,7 @@ pub use vp9_txfm::{
 
 pub use av2_txfm::Av2TxSize;
 pub use block::BlockSize;
-pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefSource};
+pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefBlock, CdefSource};
 pub use codec_txfm::{H264Quantizer, HevcQuantizer, HevcTransform};
 pub use cpu::Isa;
 pub use deblock::av1::{AV1_EDGE_LINES, AV1_EDGE_REACH, Av1EdgeFilter, Av1FilterLength};

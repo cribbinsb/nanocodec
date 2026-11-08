@@ -14,7 +14,7 @@ use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
-use crate::cdef::{self, CdefArgs, CdefFns, CdefSource};
+use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
     self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcQuantizer, HevcTransform,
     LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
@@ -873,8 +873,8 @@ impl Dsp {
 
     /// AV1 CDEF (§7.15.2) on the `size` x `size` block (`size` 8 for luma,
     /// 4 for 4:2:0 chroma) whose top-left sample is (`x`, `y`): read from the
-    /// padded unfiltered `src`, written to the same position of `dst`, which
-    /// views the whole plane. `pri` is the (luma-adjusted) primary strength
+    /// unfiltered `src`, written to the same position of `dst`, which views
+    /// the whole plane. `pri` is the (luma-adjusted) primary strength
     /// (0..=15), `sec` the secondary strength (0, 1, 2 or 4), `dir` the
     /// block's direction (0..=7) and `damping` the plane's damping
     /// (`CdefDamping`, one less for chroma). Bit-exact with libaom.
@@ -894,74 +894,87 @@ impl Dsp {
         damping: u8,
         dst: &mut PlaneViewMut<'_>,
     ) {
+        let block = CdefBlock { x, y, pri, dir };
+        self.cdef_filter_blocks(size, src, &[block], sec, damping, dst);
+    }
+
+    /// [`Dsp::cdef_filter`] on every block of `blocks`, which share `size`,
+    /// the secondary strength and the damping: one call per plane, so the
+    /// argument checks and strength set-up are paid once.
+    ///
+    /// # Panics
+    ///
+    /// As [`Dsp::cdef_filter`], for any block.
+    pub fn cdef_filter_blocks(
+        &self,
+        size: usize,
+        src: &CdefSource,
+        blocks: &[CdefBlock],
+        sec: u8,
+        damping: u8,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
         assert!(
             matches!(size, 4 | 8),
             "CDEF blocks are 8x8 or 4x4, not {size}"
         );
-        assert!(
-            pri <= 15 && matches!(sec, 0 | 1 | 2 | 4),
-            "CDEF strength out of range"
-        );
-        assert!(
-            x + size <= src.width() && y + size <= src.height(),
-            "CDEF block outside the plane"
-        );
+        assert!(matches!(sec, 0 | 1 | 2 | 4), "CDEF strength out of range");
         assert!(
             dst.width() >= src.width() && dst.height() >= src.height(),
             "CDEF destination smaller than the plane"
         );
-        let args = CdefArgs::new(pri, sec, dir, damping);
-        let dst_stride = dst.stride();
-        let dst_data = &mut dst.data_mut()[y * dst_stride + x..];
-        let reach = crate::CDEF_PADDING;
-        let interior = x >= reach
-            && y >= reach
-            && x + size + reach <= src.width()
-            && y + size + reach <= src.height();
-        if interior {
-            // Every tap is inside the plane: the 8-bit kernel reads it
-            // directly.
-            let kernel = if size == 8 {
-                self.cdef.block8_interior
-            } else {
-                self.cdef.block4_interior
-            };
-            // SAFETY: the table matches this CPU (built after
-            // `is_supported`); every tap lies inside `src.samples()`
-            // (checked above), and `dst_data` starts at the block, which
-            // lies inside the plane `dst` views.
-            unsafe {
-                kernel(
-                    src.samples(),
-                    src.width(),
-                    y * src.width() + x,
-                    &args,
-                    dst_data,
-                    dst_stride,
-                );
-            }
-            return;
-        }
-        // Near an edge: a padded 16-bit copy of the block's window marks
-        // the samples outside the plane (`cdef` module docs).
-        let window = src.padded_window(x, y, size);
-        let side = size + 2 * reach;
-        let kernel = if size == 8 {
-            self.cdef.block8
+        let (interior_kernel, edge_kernel) = if size == 8 {
+            (self.cdef.block8_interior, self.cdef.block8)
         } else {
-            self.cdef.block4
+            (self.cdef.block4_interior, self.cdef.block4)
         };
-        // SAFETY: as above; the window holds the block plus `reach` samples
-        // on every side.
-        unsafe {
-            kernel(
-                &window[..side * side],
-                side,
-                reach * side + reach,
-                &args,
-                dst_data,
-                dst_stride,
+        let reach = crate::CDEF_PADDING;
+        let side = size + 2 * reach;
+        let (width, height) = (src.width(), src.height());
+        let dst_stride = dst.stride();
+        let dst_data = dst.data_mut();
+        // Strength-derived arguments, by primary strength.
+        let mut by_strength: [Option<CdefArgs>; 16] = [None; 16];
+        for block in blocks {
+            let (x, y) = (block.x, block.y);
+            assert!(block.pri <= 15, "CDEF strength out of range");
+            assert!(
+                x + size <= width && y + size <= height,
+                "CDEF block outside the plane"
             );
+            let args = by_strength[usize::from(block.pri)]
+                .get_or_insert_with(|| CdefArgs::new(block.pri, sec, 0, damping))
+                .with_dir(block.dir);
+            let out = &mut dst_data[y * dst_stride + x..];
+            let interior =
+                x >= reach && y >= reach && x + size + reach <= width && y + size + reach <= height;
+            if interior {
+                // Every tap is inside the plane: the 8-bit kernel reads it
+                // directly.
+                // SAFETY: the table matches this CPU (built after
+                // `is_supported`); every tap lies inside `src.samples()`
+                // (checked above), and `out` starts at the block, which lies
+                // inside the plane `dst` views.
+                unsafe {
+                    interior_kernel(src.samples(), width, y * width + x, &args, out, dst_stride);
+                }
+            } else {
+                // Near an edge: a padded 16-bit copy of the block's window
+                // marks the samples outside the plane (`cdef` module docs).
+                let window = src.padded_window(x, y, size);
+                // SAFETY: as above; the window holds the block plus `reach`
+                // samples on every side.
+                unsafe {
+                    edge_kernel(
+                        &window[..side * side],
+                        side,
+                        reach * side + reach,
+                        &args,
+                        out,
+                        dst_stride,
+                    );
+                }
+            }
         }
     }
 

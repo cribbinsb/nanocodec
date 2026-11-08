@@ -24,7 +24,7 @@
 //! `3 + (base_q_idx >> 6)`.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{CdefSource, Dsp, Moments};
+use nc_dsp::{CdefBlock, CdefSource, Dsp, Moments};
 
 use crate::modeinfo::ModeInfoGrid;
 
@@ -472,8 +472,13 @@ fn filtered_units(
 ) -> Vec<Unit> {
     let mut units = Vec::new();
     for mi_row in (0..skips.mi_rows).step_by(2) {
+        let top = skips.row(mi_row);
+        let bottom = skips.row((mi_row + 1).min(skips.mi_rows - 1));
         for mi_col in (0..skips.mi_cols).step_by(2) {
-            if is_skip_8x8(skips, mi_row, mi_col) {
+            let right = (mi_col + 1).min(skips.mi_cols - 1);
+            // libaom `is_8x8_block_skip`: all four 4x4 units skip (repeating
+            // the last row or column at the frame's edge changes nothing).
+            if top[mi_col].skip && top[right].skip && bottom[mi_col].skip && bottom[right].skip {
                 continue;
             }
             let (x, y) = (mi_col * 4, mi_row * 4);
@@ -506,32 +511,24 @@ fn filter_plane(
     } else {
         (i32::from(params.y_pri), secondary(params.y_sec))
     };
-    for unit in units {
-        let adjusted = if chroma {
-            pri
-        } else {
-            adjust_strength(pri, unit.var)
-        };
-        if adjusted == 0 && sec == 0 {
-            continue; // the output already holds the unfiltered samples
-        }
-        let dir = if pri == 0 { 0 } else { unit.dir };
-        dsp.cdef_filter(
-            size,
-            input,
-            (unit.x >> shift, unit.y >> shift),
-            (adjusted as u8, sec as u8),
-            dir,
-            damping,
-            output,
-        );
-    }
-}
-
-/// libaom `is_8x8_block_skip`: all four 4x4 units of the 8x8 are `skip`.
-fn is_skip_8x8(skips: &ModeInfoGrid, mi_row: usize, mi_col: usize) -> bool {
-    (mi_row..(mi_row + 2).min(skips.mi_rows))
-        .all(|r| (mi_col..(mi_col + 2).min(skips.mi_cols)).all(|c| skips.at(r, c).skip))
+    let blocks: Vec<CdefBlock> = units
+        .iter()
+        .filter_map(|unit| {
+            let adjusted = if chroma {
+                pri
+            } else {
+                adjust_strength(pri, unit.var)
+            };
+            // Skipped blocks: the output already holds the unfiltered samples.
+            (adjusted != 0 || sec != 0).then(|| CdefBlock {
+                x: unit.x >> shift,
+                y: unit.y >> shift,
+                pri: adjusted as u8,
+                dir: if pri == 0 { 0 } else { unit.dir },
+            })
+        })
+        .collect();
+    dsp.cdef_filter_blocks(size, input, &blocks, sec as u8, damping, output);
 }
 
 /// libaom `adjust_strength`: scale the luma primary strength by the block's
