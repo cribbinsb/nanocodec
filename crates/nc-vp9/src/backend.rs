@@ -68,6 +68,8 @@ nc_encoder::param_group! {
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
         chroma_delta_q: 0.0, [-15.0, 15.0],
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
+        filter_level_scale: 1.0, [0.0, 2.0],
+            "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
     }
@@ -447,7 +449,7 @@ impl CodecBackend for Vp9Backend {
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (Some(random), false) => random.filter_level(),
-                (None, false) => filter_level(qindex, key),
+                (None, false) => filter_level(qindex, key, self.params.filter_level_scale),
             },
             base_q_idx: qindex,
             // Lossless frames need every delta zero.
@@ -938,7 +940,8 @@ impl Vp9Backend {
 }
 
 /// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
-fn filter_level(qindex: u8, key: bool) -> u8 {
+/// `scale` (`vp9.filter_level_scale`) multiplies the guess for tuning.
+fn filter_level(qindex: u8, key: bool, scale: f32) -> u8 {
     let q = AC_QUANT[usize::from(qindex)];
     let guess = (q * FILTER_FROM_Q_SLOPE + FILTER_FROM_Q_OFFSET + (1 << (FILTER_FROM_Q_SHIFT - 1)))
         >> FILTER_FROM_Q_SHIFT;
@@ -947,7 +950,7 @@ fn filter_level(qindex: u8, key: bool) -> u8 {
     } else {
         guess
     };
-    guess.clamp(0, i32::from(loopfilter::MAX_LEVEL)) as u8
+    ((guess as f32 * scale).round() as i32).clamp(0, i32::from(loopfilter::MAX_LEVEL)) as u8
 }
 
 /// The qindex whose AC step is closest to, without going below, `scale`
