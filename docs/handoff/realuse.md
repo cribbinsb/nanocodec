@@ -197,7 +197,7 @@ reconstruction).
   I420 input, fixed QP and CBR, all codecs (plus an ffmpeg decode).
 - Feedback functions (acknowledge / report_loss) arrive with B.
 
-## Long-term reference + loss feedback (B; AV1 landed)
+## Long-term reference + loss feedback (B; AV1 and HEVC landed)
 
 - Param `ltr.interval` (0 = off), CLI `--ltr-interval N`; API
   `Encoder::acknowledge(index)` / `report_loss(index)` (coded-frame
@@ -211,21 +211,66 @@ reconstruction).
   slot 1 if its frame is acknowledged and older than the loss (recovery
   frame, refreshes slot 0 only); otherwise a key frame. Marked frames are
   never dropped. Flat structures only; not with intra refresh.
-- Backends opt in with `CodecBackend::supports_long_term_reference`: AV1
-  (slots map to `ref_frame_idx` / `refresh_frame_flags`). HEVC needs
-  slice-level RPS keeping the LTR picture, H.264 MMCO/long-term marking
-  plus list modification (both in our decoders too) — not done yet.
+- Backends opt in with `CodecBackend::supports_long_term_reference`:
+  - AV1: slots map to `ref_frame_idx` / `refresh_frame_flags`.
+  - HEVC: with `ltr.interval` set, every P slice codes its own reference
+    picture set (`short_term_ref_pic_set_sps_flag` 0, `SliceReferenceSet::
+    Explicit`): {reference used, LTR kept} nearest first; a recovery slice
+    lists only the LTR (the previous picture leaves the DPB). The LTR stays
+    a short-term picture with a growing POC distance (≤ 2^15; `ltr.rs`
+    re-marks an unacknowledged LTR at that age). SPS DPB size 3, motion
+    store 2 slots. Our decoder parses slice-level sets (distance limit
+    raised from 128 to 2^15).
+  - H.264: not yet (see Next).
 - Tests: AV1 decoder test drops frame 9, reports it, and decodes every
   later frame bit-exactly (recovery frame is inter); C API session test;
   conformance: `--simulate-loss 9` (CLI: acknowledge every frame, report
   frame 9 lost, leave it out of stream and recon) decodes bit-exactly in
   every decoder — key recovery in all codecs, LTR recovery (inter) in AV1
-  with dav1d/aomdec/ffmpeg.
+  (dav1d/aomdec/ffmpeg) and HEVC (HM/ffmpeg). HEVC decoder unit test as
+  for AV1, on a panning texture.
 
-## Next (priority order)
+## Next (priority order) — for the next agent
 
-- B for HEVC (slice RPS) and H.264 (MMCO + long-term refs + list
-  modification), each with decoder support and the same tests.
-- Refresh cost (coordinator): column QP boost (H.264 mb_qp_delta; HEVC/AV1
-  frame/column level), longer period / wider columns; screen each like the
-  refresh30 screen. AV1 P-intra mode search comes from the partitions agent.
+1. **H.264 long-term reference.** Encoder (`nc-h264` params/backend,
+   `references.rs`): with `ltr.interval`, `max_num_ref_frames` 2 and
+   `max_long_term_frame_idx` via MMCO 4 on the first marked picture; a
+   marked picture carries `adaptive_ref_pic_marking_mode_flag` 1 with MMCO 6
+   (current → long-term idx 0, replacing the old one) plus MMCO 0; recovery
+   slices use `ref_pic_list_modification` with
+   `modification_of_pic_nums_idc` 2 (`long_term_pic_num` 0) and, so the
+   short-term previous picture is not needed, MMCO 1 or sliding window as
+   appropriate. Decoder (`nc-h264/src/decoder/dpb.rs`, `headers.rs`): MMCO
+   parsing/application, long-term pictures in the DPB, list modification
+   idc 2. Then `supports_long_term_reference() -> true`, the same decoder
+   unit test as HEVC/AV1, and add `h264` to the `--ltr-interval` loss case
+   in `realuse_conformance.sh` (JM + ffmpeg).
+2. **Intra refresh cost** (coordinator, 2026-11-08; screen each like the
+   refresh30 screen: `python3 -m nceval.cbr run --binary B --baseline-binary B
+   --codecs h264,hevc,av1 --frames 150 --intra-period 30 --param
+   refresh.period=30 --label NAME --staged --no-anchors --gate sample
+   --workers 4`, frozen binary, from `eval/`; ~35 min on a loaded machine):
+   - a QP boost for the intra column: H.264 has block QP (`mb_qp_delta`,
+     `SUPPORTS_BLOCK_QP`; pass a negative `BlockDecision::qp_offset` for
+     `RefreshRegion::Intra` blocks, a registered `refresh.*` param);
+     HEVC/AV1 have no block QP yet, so frame-level only (a small frame QP
+     offset on refresh frames) until block QP is ported;
+   - longer period / wider columns (`refresh.period` 60, 90; columns per
+     frame is `ceil(sb_cols / period)`);
+   - the AV1 P-frame intra mode search (with CfL) comes from the AV1
+     partitions agent and applies to the column automatically — re-screen
+     after it lands.
+3. Later: LTR with temporal layers and with intra refresh (both rejected
+   now with a ConfigError); a second LTR candidate slot (needs
+   `MAX_REFERENCE_SLOTS` 3) so marking never waits for an acknowledgement.
+
+## Gotchas
+
+- Byte-identity checks: `identity.sh`-style A/B of the CLI (crowd 720p, 12
+  frames; GOP 10, two layers, CBR 800k, the Fast presets) against a build
+  of the parent commit; every feature here was checked that way.
+- ffmpeg decodes VFR/dropped-frame IVF as CFR (duplicating frames) unless
+  `-fps_mode passthrough`; ffmpeg's rawvideo output keeps full-range
+  pixel formats only without `-pix_fmt`.
+- The test-only decoder hook `corrupt_references` (`#[cfg(test)]`) exists
+  in all three decoders for recovery tests.

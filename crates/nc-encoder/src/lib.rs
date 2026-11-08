@@ -56,6 +56,7 @@ pub use backend::{
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use layer::LayerPosition;
+pub use ltr::LONG_TERM_SLOT;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};

@@ -12,6 +12,10 @@ pub(super) const MAX_SUB_LAYERS: u32 = 3;
 const MAX_REFERENCE_SETS: usize = 4;
 /// Most pictures in one emitted reference picture set.
 const MAX_SET_PICTURES: usize = 2;
+/// Largest POC distance a reference set entry can name
+/// (`delta_poc_s0_minus1` is at most 2^15 − 1, §7.4.8): a long-term
+/// reference can be that old.
+const MAX_REFERENCE_DISTANCE: u32 = 1 << 15;
 /// Largest DPB the emitted structures need (`max_dec_pic_buffering_minus1`).
 const MAX_DPB_MINUS1: u32 = 2;
 
@@ -60,8 +64,11 @@ pub(super) struct Slice<'a> {
     pub kind: SliceKind,
     /// `slice_pic_order_cnt_lsb` (0 for IDR pictures).
     pub poc_lsb: u32,
-    /// `short_term_ref_pic_set_idx` (0 for IDR pictures).
+    /// `short_term_ref_pic_set_idx` (0 for IDR pictures and explicit sets).
     pub reference_set: usize,
+    /// A reference set coded in the slice header
+    /// (`short_term_ref_pic_set_sps_flag` 0; long-term reference streams).
+    pub explicit_set: Option<ReferenceSet>,
     pub qp: i32,
     pub sao: (bool, bool),
     /// `slice_temporal_mvp_enabled_flag` (false for IDR pictures).
@@ -122,7 +129,7 @@ fn dpb_sizes(r: &mut BitReader<'_>, sub_layers_minus1: u32) -> Result<(), Decode
     Ok(())
 }
 /// `st_ref_pic_set(index)` (§7.3.7) without inter-set prediction.
-fn reference_set(r: &mut BitReader<'_>, index: usize) -> Result<ReferenceSet, DecodeError> {
+fn st_ref_pic_set(r: &mut BitReader<'_>, index: usize) -> Result<ReferenceSet, DecodeError> {
     if index != 0 {
         flag(r, false, "reference set prediction")?;
     }
@@ -141,7 +148,7 @@ fn reference_set(r: &mut BitReader<'_>, index: usize) -> Result<ReferenceSet, De
         distance = distance
             .checked_add(delta)
             .and_then(|d| d.checked_add(1))
-            .filter(|&d| d < 128)
+            .filter(|&d| d <= MAX_REFERENCE_DISTANCE)
             .ok_or(DecodeError::Unsupported("reference distance"))?;
         *entry = (distance, r.read_bit()?);
     }
@@ -225,7 +232,7 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     }
     let mut reference_sets = [ReferenceSet::default(); MAX_REFERENCE_SETS];
     for (index, set) in reference_sets[..reference_set_count].iter_mut().enumerate() {
-        *set = reference_set(&mut r, index)?;
+        *set = st_ref_pic_set(&mut r, index)?;
     }
     flag(&mut r, false, "long term references")?;
     flag(&mut r, true, "temporal MVP")?;
@@ -356,13 +363,18 @@ pub(super) fn slice<'a>(
     let expected = if idr { 2 } else { 1 };
     ue(&mut r, expected, "slice type")?;
     let (mut poc_lsb, mut reference_set, mut temporal_mvp) = (0, 0, false);
+    let mut explicit_set = None;
     if !idr {
         poc_lsb = r.read_bits(8)?;
-        flag(&mut r, true, "reference set")?;
-        let bits = seq.reference_set_count.next_power_of_two().trailing_zeros();
-        reference_set = r.read_bits(bits)? as usize;
-        if reference_set >= seq.reference_set_count {
-            return Err(DecodeError::Malformed("reference set index"));
+        if r.read_bit()? {
+            // short_term_ref_pic_set_sps_flag
+            let bits = seq.reference_set_count.next_power_of_two().trailing_zeros();
+            reference_set = r.read_bits(bits)? as usize;
+            if reference_set >= seq.reference_set_count {
+                return Err(DecodeError::Malformed("reference set index"));
+            }
+        } else {
+            explicit_set = Some(st_ref_pic_set(&mut r, seq.reference_set_count)?);
         }
         temporal_mvp = r.read_bit()?;
     }
@@ -392,6 +404,7 @@ pub(super) fn slice<'a>(
         },
         poc_lsb,
         reference_set,
+        explicit_set,
         qp,
         sao,
         temporal_mvp,

@@ -72,7 +72,7 @@ REFRESH_CASES=(
 LOST=9
 LOSS_CASES=(
   "all|--simulate-loss $LOST --bitrate 300|Key"
-  "av1|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
+  "av1 hevc|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -186,7 +186,7 @@ for codec in h264 hevc av1; do
   done
   for entry in "${LOSS_CASES[@]}"; do
     IFS='|' read -r codecs flags recovery <<<"$entry"
-    [[ $codecs == all || $codecs == "$codec" ]] || continue
+    [[ $codecs == all || " $codecs " == *" $codec "* ]] || continue
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
     got=$(awk -F, -v f=$((LOST + 1)) '$1 == f { print $2 }' "$WORK/rate.csv")

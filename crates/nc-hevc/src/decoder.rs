@@ -139,9 +139,12 @@ impl Decoder {
                 1,
             )
         } else {
-            let set = sequence
-                .reference_set(slice.reference_set)
-                .ok_or(DecodeError::Malformed("reference set index"))?;
+            let set = match slice.explicit_set.as_ref() {
+                Some(set) => set,
+                None => sequence
+                    .reference_set(slice.reference_set)
+                    .ok_or(DecodeError::Malformed("reference set index"))?,
+            };
             let reference = self.dpb.apply_set(poc, set.entries())?;
             if reference.picture.width() != sequence.width
                 || reference.picture.height() != sequence.height
@@ -783,6 +786,44 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn long_term_reference_recovers_a_lost_frame() {
+        let mut params = ParamOverrides::default();
+        params.set("ltr.interval", 4.0);
+        let config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 128,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 30,
+            intra_period: 1000,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params,
+        };
+        let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+        let mut decoder = Decoder::new();
+        let lost = 9;
+        for index in 0..16u64 {
+            let packet = encoder.encode(&panning(128, 64, index as usize));
+            assert_eq!(
+                packet.metadata.frame_type == nc_encoder::FrameType::Key,
+                index == 0
+            );
+            if index == lost {
+                encoder.report_loss(index);
+                continue;
+            }
+            let decoded = decoder
+                .decode(&packet.data)
+                .unwrap_or_else(|e| panic!("frame {index}: {e}"));
+            compare(&decoded, encoder.reconstruction());
+            encoder.acknowledge(index);
+        }
     }
 
     #[test]

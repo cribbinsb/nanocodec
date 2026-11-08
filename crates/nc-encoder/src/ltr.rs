@@ -27,6 +27,10 @@ const SHORT_TERM_SLOT: usize = 0;
 /// The reference slot holding the long-term reference.
 pub const LONG_TERM_SLOT: usize = 1;
 
+/// Oldest a long-term reference may get, in frames (HEVC reference sets
+/// reach at most 2^15 pictures back, §7.4.8).
+const MAX_LTR_AGE: u64 = 1 << 15;
+
 /// What the LTR policy does to the next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LtrAction {
@@ -87,7 +91,11 @@ impl LongTermReference {
             (Some(_), _) => LtrAction::Key,
             (None, _) => {
                 let due = index >= self.last_mark + self.interval;
-                if due && (self.held.is_none() || self.acknowledged) {
+                // Codecs bound how far back a reference may be (HEVC: a
+                // POC distance of 2^15); an unacknowledged mark that old is
+                // replaced anyway.
+                let too_old = self.held.is_some_and(|held| index - held >= MAX_LTR_AGE);
+                if (due && (self.held.is_none() || self.acknowledged)) || too_old {
                     LtrAction::Mark
                 } else {
                     LtrAction::None

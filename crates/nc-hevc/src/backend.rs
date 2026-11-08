@@ -24,7 +24,8 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow, reference_slots,
+    FrameType, LONG_TERM_SLOT, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow,
+    reference_slots,
 };
 
 use crate::collocated::MotionStore;
@@ -33,8 +34,8 @@ use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
-    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, StreamInfo,
-    idr_slice_header, level_idc, nal_header, p_slice_header, pps, sps, vps,
+    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceReferenceSet,
+    StreamInfo, idr_slice_header, level_idc, nal_header, p_slice_header, pps, sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
@@ -391,7 +392,15 @@ impl CodecBackend for HevcBackend {
             sao: None,
             sao_classes: Vec::new(),
             grid: Grid::new(width, height),
-            motion: MotionStore::new(width, height, reference_slots(config.temporal_layers)),
+            motion: MotionStore::new(
+                width,
+                height,
+                if info.long_term {
+                    reference_slots(config.temporal_layers).max(LONG_TERM_SLOT + 1)
+                } else {
+                    reference_slots(config.temporal_layers)
+                },
+            ),
             references: FrameReferences::FLAT,
             slot_poc: [0; MAX_REFERENCE_SLOTS],
             next_cu: 0,
@@ -448,6 +457,12 @@ impl CodecBackend for HevcBackend {
     }
 
     fn supports_temporal_layers(&self) -> bool {
+        true
+    }
+
+    /// Slices then carry explicit reference picture sets keeping the
+    /// long-term picture (`long_term_set`).
+    fn supports_long_term_reference(&self) -> bool {
         true
     }
 
@@ -708,11 +723,26 @@ impl CodecBackend for HevcBackend {
             SliceKind::Predicted => {
                 let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
                 let sets = self.info.reference_sets();
-                let index = self.reference_set_index(sets);
+                let explicit = if self.info.long_term {
+                    self.long_term_set()
+                } else {
+                    Vec::new()
+                };
+                let references = if self.info.long_term {
+                    SliceReferenceSet::Explicit {
+                        entries: &explicit,
+                        sps_count: sets.len(),
+                    }
+                } else {
+                    SliceReferenceSet::Sps {
+                        index: self.reference_set_index(sets),
+                        count: sets.len(),
+                    }
+                };
                 p_slice_header(
                     &mut header,
                     lsb,
-                    (index, sets.len()),
+                    references,
                     qp_delta,
                     self.info.sao,
                     self.temporal_mvp(),
@@ -754,6 +784,21 @@ impl HevcBackend {
     /// # Panics
     ///
     /// If the engine's structure produced a set the SPS does not list.
+    /// The slice reference set with a long-term reference (§7.4.8): the
+    /// picture this one predicts from (used), and the long-term picture
+    /// kept for recovery unless it is that picture. A recovery picture
+    /// (predicting from the long-term slot) drops the previous picture.
+    fn long_term_set(&self) -> Vec<(u32, bool)> {
+        let slot = self.references.reference.slot;
+        let mut set = vec![(self.poc - self.slot_poc[slot], true)];
+        let kept = self.poc - self.slot_poc[LONG_TERM_SLOT];
+        if slot != LONG_TERM_SLOT && kept != set[0].0 {
+            set.push((kept, false));
+        }
+        set.sort_unstable();
+        set
+    }
+
     fn reference_set_index(&self, sets: &[ReferenceSet]) -> usize {
         let slot = self.references.reference.slot;
         let used = (self.poc - self.slot_poc[slot], true);
@@ -1482,6 +1527,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         temporal_layers: config.temporal_layers,
         signal: config.signal,
         frame_rate: config.frame_rate,
+        long_term: LtrParams::from_overrides(&config.params).interval > 0.0,
     }
 }
 

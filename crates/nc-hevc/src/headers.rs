@@ -64,6 +64,31 @@ const FIRST_NON_VCL_TYPE: u8 = 32;
 /// each picture kept, and whether the current picture uses it.
 pub type ReferenceSet = &'static [(u32, bool)];
 
+/// Pictures a slice's reference set holds with a long-term reference: the
+/// previous picture and the long-term one.
+const LONG_TERM_SET_PICTURES: u32 = 2;
+
+/// How a P slice names its reference picture set.
+#[derive(Debug, Clone, Copy)]
+pub enum SliceReferenceSet<'a> {
+    /// SPS set `index` of `count`.
+    Sps {
+        /// `short_term_ref_pic_set_idx`.
+        index: usize,
+        /// `num_short_term_ref_pic_sets`.
+        count: usize,
+    },
+    /// Coded in the slice header (`short_term_ref_pic_set_sps_flag` 0):
+    /// POC distances back and whether the picture is used, nearest first;
+    /// the SPS has `sps_count` sets.
+    Explicit {
+        /// (distance, used) pairs.
+        entries: &'a [(u32, bool)],
+        /// `num_short_term_ref_pic_sets`.
+        sps_count: usize,
+    },
+}
+
 /// The SPS reference picture sets of each structure (indexed by
 /// `temporal_layers - 1`), one per mini-GOP position: the reference
 /// (used), plus any picture a later position still needs (not used). L1T3
@@ -136,6 +161,9 @@ pub struct StreamInfo {
     pub signal: StreamSignal,
     /// Nominal frame rate (the VUI timing clock).
     pub frame_rate: FrameRate,
+    /// A long-term reference is kept (`ltr.interval`): slices carry their
+    /// own reference picture sets ([`SliceReferenceSet::Explicit`]).
+    pub long_term: bool,
 }
 
 impl StreamInfo {
@@ -149,7 +177,14 @@ impl StreamInfo {
     /// current picture.
     fn dpb_pictures(&self) -> u32 {
         let largest = self.reference_sets().iter().map(|set| set.len()).max();
-        largest.unwrap_or(0) as u32 + 1
+        let largest = largest.unwrap_or(0) as u32;
+        // A long-term reference is kept beside the previous picture.
+        let kept = if self.long_term {
+            LONG_TERM_SET_PICTURES
+        } else {
+            largest
+        };
+        largest.max(kept) + 1
     }
 }
 
@@ -359,7 +394,7 @@ pub fn idr_slice_header(w: &mut BitWriter, qp_delta: i32, sao: (bool, bool)) {
 }
 
 /// `st_ref_pic_set(index)` (§7.3.7): negative pictures only, explicit.
-fn write_reference_set(w: &mut BitWriter, index: usize, set: ReferenceSet) {
+fn write_reference_set(w: &mut BitWriter, index: usize, set: &[(u32, bool)]) {
     if index != 0 {
         w.put_bit(false); // inter_ref_pic_set_prediction_flag
     }
@@ -380,12 +415,11 @@ pub fn reference_set_index_bits(sets: usize) -> u32 {
 }
 
 /// `slice_segment_header()` of the single P slice of a trailing picture
-/// with POC LSBs `poc_lsb`, predicted through SPS reference picture set
-/// `rps_index` of `rps_count`.
+/// with POC LSBs `poc_lsb`, predicted through `references`.
 pub fn p_slice_header(
     w: &mut BitWriter,
     poc_lsb: u32,
-    (rps_index, rps_count): (usize, usize),
+    references: SliceReferenceSet<'_>,
     qp_delta: i32,
     sao: (bool, bool),
     temporal_mvp: bool,
@@ -394,9 +428,18 @@ pub fn p_slice_header(
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_P); // slice_type
     w.put_bits(poc_lsb, POC_LSB_BITS); // slice_pic_order_cnt_lsb
-    w.put_bit(true); // short_term_ref_pic_set_sps_flag
-    // short_term_ref_pic_set_idx (no bits with a single set).
-    w.put_bits(rps_index as u32, reference_set_index_bits(rps_count));
+    match references {
+        SliceReferenceSet::Sps { index, count } => {
+            w.put_bit(true); // short_term_ref_pic_set_sps_flag
+            // short_term_ref_pic_set_idx (no bits with a single set).
+            w.put_bits(index as u32, reference_set_index_bits(count));
+        }
+        SliceReferenceSet::Explicit { entries, sps_count } => {
+            w.put_bit(false); // short_term_ref_pic_set_sps_flag
+            // st_ref_pic_set(num_short_term_ref_pic_sets) (§7.3.7).
+            write_reference_set(w, sps_count, entries);
+        }
+    }
     // slice_temporal_mvp_enabled_flag. The collocated picture is the one
     // reference (collocated_ref_idx is inferred 0 and not coded).
     w.put_bit(temporal_mvp);
