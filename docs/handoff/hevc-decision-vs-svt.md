@@ -120,7 +120,26 @@ It fails J at every setting (6 TRAIN clips, 150f, vs hevc-fast):
 
 The patch is kept at `work/hevc-struct/skip-first.patch` (byte-identical
 with defaults). The next lever is per-CU cost on non-static CUs, not skip
-area.
+area. Two leads, not started:
+
+1. **Profile the non-static CUs on their own.** Split the city profile by
+   CUs that are not static in pre-analysis and count per-CU work:
+   candidates measured, sub-pel steps, TU-plane transforms and
+   quantisations. Compare with SVT's per-SB budget at M12 (light PD1
+   candidate counts from `set_cand_reduction_ctrls`, `nic_level`, no MD
+   sub-pel for skip-like SBs). This finds where a coded CU costs us more
+   than SVT. It is cheap: one profiling build and two callgrind runs.
+2. **SVT's transform-skip scoring on coded candidates.** Port the idea of
+   `lpd1_should_perform_tx` (prediction distortion/energy score against
+   `skip_tx_score_th`), plus `zero_y_coeff_exit` (no chroma transform when
+   luma has no coefficients), as a TU-level decision for CUs that are
+   coded anyway. It targets the ~1.5K transformed and ~1.05K quantised TU
+   planes per frame that mostly end all-zero. It is lossy, so it needs a
+   staged screen judged by J. Its reach is limited to the residual stage
+   (~14M of 41M on city).
+
+City's remaining gap (1.30× SVT natively) most likely needs both (1) and
+(2). Stopped here on 2026-11-08 at the coordinator's request.
 
 ## Proposal: skip-first CU decision (prediction-domain, λ-gated; SVT's `lpd1_should_perform_tx` + `zero_y_coeff_exit` analogue)
 
@@ -155,9 +174,9 @@ end skip today):
 | Decision (≈75% of 7.4M) | ≈5.5M |
 | TU loop (~5.0K of 6.8K calls; ≈75% of the 14M stage, minus the 0.5K coded TUs that stay) | ≈9M |
 
-That is about −14M of 40.8M, ≈ −35% host instructions on city. Native CPU
-should then land at ≈ 0.85–0.95× SVT, ignoring second-order effects
-(deblocking and SAO are unchanged).
+That is about −14M of 40.8M, ≈ −35% host instructions on city. **Wrong; see
+the result above.** Static CUs were already cheap, and the cost is in the
+non-static CUs.
 
 ### Expected BD cost
 
