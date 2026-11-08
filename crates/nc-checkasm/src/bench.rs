@@ -28,6 +28,9 @@ const SIZES: [(usize, usize); 7] = [
 ];
 /// Output size of the downscale benchmark (input is twice this).
 const DOWNSCALE_OUT: usize = 32;
+/// Output block of the deinterleave benchmark: 64 Cb and 64 Cr samples
+/// from 128 interleaved bytes per row, 32 rows.
+const DEINTERLEAVE_OUT: (usize, usize) = (64, 32);
 /// Target duration of one measurement.
 const TARGET: Duration = Duration::from_millis(20);
 /// Measurements per kernel; the fastest is reported (least disturbed).
@@ -41,7 +44,7 @@ const ROWS: usize = 64 + 8;
 #[derive(Debug, Clone)]
 pub struct BenchResult {
     /// Kernel name (`sad`, `sad_x4`, `sad_quads`, `satd`, `moments`,
-    /// `downscale_2x`).
+    /// `downscale_2x`, `deinterleave_uv`, ...).
     pub kernel: &'static str,
     /// Block size.
     pub size: BlockSize,
@@ -113,6 +116,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             isa,
             ns_per_call: downscale,
         });
+        results.push(bench_deinterleave(&dsp, isa, &src));
         bench_codec(&dsp, isa, &src, &rf, &mut results);
     }
     results
@@ -503,5 +507,24 @@ fn bench_av1_sparse(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, B
                 );
             }
         }
+    }
+}
+
+/// Time NV12 chroma deinterleaving of one [`DEINTERLEAVE_OUT`] block.
+fn bench_deinterleave(dsp: &Dsp, isa: Isa, src: &[u8]) -> BenchResult {
+    let (w, h) = DEINTERLEAVE_OUT;
+    let input = PlaneView::new(src, STRIDE, 2 * w, h).expect("plane covers input");
+    let (mut u, mut v) = (vec![0u8; w * h], vec![0u8; w * h]);
+    let ns_per_call = time(|| {
+        let mut u_view = PlaneViewMut::new(&mut u, w, w, h).expect("buffer fits");
+        let mut v_view = PlaneViewMut::new(&mut v, w, w, h).expect("buffer fits");
+        dsp.deinterleave_uv(&input, &mut u_view, &mut v_view);
+        u32::from(u[0]) + u32::from(v[0])
+    });
+    BenchResult {
+        kernel: "deinterleave_uv",
+        size: BlockSize::new(w, h).expect("benchmark sizes are valid"),
+        isa,
+        ns_per_call,
     }
 }

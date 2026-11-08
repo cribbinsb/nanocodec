@@ -80,6 +80,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
         for _ in 0..iterations {
             check_moments(&candidate, &reference, pattern, &mut rng, &mut report);
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
+            check_deinterleave(&candidate, &reference, pattern, &mut rng, &mut report);
         }
     }
     crate::check_codec::check_codec_kernels(
@@ -299,6 +300,50 @@ fn check_downscale(
     if got != want {
         report.failures.push(format!(
             "{} downscale_2x {w}x{h} {pattern:?} src_stride={} dst_stride={dst_stride}: outputs differ",
+            candidate.isa(),
+            src.stride
+        ));
+    }
+}
+
+/// Largest deinterleave output width tried: several full SIMD iterations
+/// (32 pairs on AVX2, 16 elsewhere) plus every tail length.
+const MAX_DEINTERLEAVE_WIDTH: usize = 100;
+/// Largest deinterleave height tried.
+const MAX_DEINTERLEAVE_HEIGHT: usize = 4;
+
+fn check_deinterleave(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let w = 1 + rng.below(MAX_DEINTERLEAVE_WIDTH);
+    let h = 1 + rng.below(MAX_DEINTERLEAVE_HEIGHT);
+    let src = TestBlock::new(2 * w, h, 1, rng);
+    let other = TestBlock::new(2 * w, h, 1, rng);
+    let (src_data, _) = fill(pattern, &src, &other, rng);
+    let src_view = src.view(&src_data, 0);
+    let (u_stride, v_stride) = (
+        w + rng.below(MAX_EXTRA_STRIDE + 1),
+        w + rng.below(MAX_EXTRA_STRIDE + 1),
+    );
+    // Exactly long enough: a write past the last output leaves the buffer;
+    // the 0xA5 fill shows writes between rows.
+    let run = |dsp: &Dsp| {
+        let mut u = vec![0xA5u8; (h - 1) * u_stride + w];
+        let mut v = vec![0xA5u8; (h - 1) * v_stride + w];
+        let mut u_view = PlaneViewMut::new(&mut u, u_stride, w, h).expect("buffer fits");
+        let mut v_view = PlaneViewMut::new(&mut v, v_stride, w, h).expect("buffer fits");
+        dsp.deinterleave_uv(&src_view, &mut u_view, &mut v_view);
+        (u, v)
+    };
+    let (got, want) = (run(candidate), run(reference));
+    report.cases += 1;
+    if got != want {
+        report.failures.push(format!(
+            "{} deinterleave_uv {w}x{h} {pattern:?} src_stride={} u_stride={u_stride} v_stride={v_stride}: outputs differ",
             candidate.isa(),
             src.stride
         ));

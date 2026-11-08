@@ -18,6 +18,7 @@
 mod block;
 mod cdef;
 mod codec_txfm;
+mod convert;
 mod cpu;
 mod deblock;
 mod diff;

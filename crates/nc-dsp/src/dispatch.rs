@@ -18,6 +18,7 @@ use crate::codec_txfm::{
     self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcQuantizer, HevcTransform,
     LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
 };
+use crate::convert::{self, ConvertFns};
 use crate::cpu::Isa;
 use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
@@ -41,6 +42,7 @@ pub struct Dsp {
     cdef: CdefFns,
     sao: SaoFns,
     deblock: DeblockFns,
+    convert: ConvertFns,
 }
 
 impl Default for Dsp {
@@ -147,6 +149,8 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
+        // SAFETY: support for `isa` was checked above.
+        let convert = unsafe { convert_fns(isa) };
         Some(Self {
             isa,
             pixel,
@@ -158,6 +162,7 @@ impl Dsp {
             cdef,
             sao,
             deblock,
+            convert,
         })
     }
 
@@ -2062,6 +2067,71 @@ impl H264Predictor {
                 self.height,
                 frac_x,
                 frac_y,
+            );
+        }
+    }
+}
+
+/// The conversion kernel table for `isa`.
+///
+/// # Safety
+///
+/// `isa` must be supported by this CPU ([`Isa::is_supported`]).
+unsafe fn convert_fns(isa: Isa) -> ConvertFns {
+    match isa {
+        Isa::Scalar => convert::scalar::convert_fns(),
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: guaranteed by the caller.
+        Isa::Avx2 => unsafe { convert::avx2::convert_fns() },
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => convert::neon::convert_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => convert::simd128::convert_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}
+
+impl Dsp {
+    /// Split a semi-planar (NV12) chroma window of interleaved Cb, Cr pairs
+    /// into the Cb window `u` and the Cr window `v` (`convert` module docs).
+    ///
+    /// # Panics
+    ///
+    /// If `u` and `v` differ in size or `src` is not exactly `2 * u.width()`
+    /// bytes by `u.height()` rows.
+    pub fn deinterleave_uv(
+        &self,
+        src: &PlaneView<'_>,
+        u: &mut PlaneViewMut<'_>,
+        v: &mut PlaneViewMut<'_>,
+    ) {
+        let (w, h) = (u.width(), u.height());
+        assert!(
+            (v.width(), v.height()) == (w, h) && (src.width(), src.height()) == (2 * w, h),
+            "deinterleave_uv: {}x{} source for {w}x{h} and {}x{} planes",
+            src.width(),
+            src.height(),
+            v.width(),
+            v.height()
+        );
+        if w == 0 || h == 0 {
+            return;
+        }
+        let (u_stride, v_stride) = (u.stride(), v.stride());
+        // SAFETY: the views cover the source and destination regions
+        // (checked above and by the view constructors) and the table matches
+        // a supported ISA.
+        unsafe {
+            (self.convert.deinterleave_uv)(
+                src.data(),
+                src.stride(),
+                u.data_mut(),
+                u_stride,
+                v.data_mut(),
+                v_stride,
+                w,
+                h,
             );
         }
     }
