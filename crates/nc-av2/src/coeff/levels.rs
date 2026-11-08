@@ -94,6 +94,42 @@ const fn diagonal_scan<const N: usize>(tx: TxSize) -> [u16; N] {
     scan
 }
 
+/// Scan index of each raster position (the inverse of the scan order).
+const fn inverse_scan<const N: usize>(scan: &[u16; N]) -> [u16; N] {
+    let mut inverse = [0; N];
+    let mut index = 0;
+    while index < N {
+        inverse[scan[index] as usize] = index as u16;
+        index += 1;
+    }
+    inverse
+}
+
+const INVERSE_SCAN4: [u16; 16] = inverse_scan(&SCAN4);
+const INVERSE_SCAN8: [u16; 64] = inverse_scan(&SCAN8);
+const INVERSE_SCAN16: [u16; 256] = inverse_scan(&SCAN16);
+const INVERSE_SCAN32: [u16; 1024] = inverse_scan(&SCAN32);
+
+/// End of block of raster `coefficients` (the coded region of `tx`): one
+/// past the scan index of the last nonzero coefficient, zero if there is
+/// none. One branch-free pass in raster order, which vectorizes, instead
+/// of a backward walk through the scan that reads every position of a
+/// sparse block in scattered order.
+pub(super) fn end_of_block(coefficients: &[i32], tx: TxSize) -> usize {
+    let inverse: &[u16] = match tx {
+        TxSize::Tx4 => &INVERSE_SCAN4,
+        TxSize::Tx8 => &INVERSE_SCAN8,
+        TxSize::Tx16 => &INVERSE_SCAN16,
+        TxSize::Tx32 | TxSize::Tx64 => &INVERSE_SCAN32,
+    };
+    coefficients
+        .iter()
+        .zip(inverse)
+        .map(|(&c, &index)| if c == 0 { 0 } else { usize::from(index) + 1 })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Scan order of a transform's coded region.
 pub(super) fn scan(tx: TxSize) -> &'static [u16] {
     match tx {
@@ -297,6 +333,19 @@ mod tests {
                 assert!(!std::mem::replace(&mut seen[usize::from(pos)], true));
             }
             assert!(seen.into_iter().all(|s| s));
+        }
+    }
+
+    #[test]
+    fn end_of_block_follows_the_scan() {
+        for tx in TxSize::ALL {
+            let scan = scan(tx);
+            let mut coefficients = vec![0; tx.coded_len()];
+            assert_eq!(end_of_block(&coefficients, tx), 0);
+            for (index, &pos) in scan.iter().enumerate().step_by(7) {
+                coefficients[usize::from(pos)] = if index % 2 == 0 { 3 } else { -1 };
+                assert_eq!(end_of_block(&coefficients, tx), index + 1);
+            }
         }
     }
 

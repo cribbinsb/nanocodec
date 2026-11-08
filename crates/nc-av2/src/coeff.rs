@@ -68,10 +68,13 @@ pub fn write(
     qindex: u8,
 ) -> Result<()> {
     validate(tx, ctx, qindex, coefficients.len())?;
-    if coefficients.iter().any(|c| c.unsigned_abs() > MAX_LEVEL) {
+    // A maximum, not `any`: the loop has no early exit and vectorizes.
+    let largest = coefficients.iter().map(|c| c.unsigned_abs()).max();
+    if largest.is_some_and(|magnitude| magnitude > MAX_LEVEL) {
         return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
     }
-    code(w, coefficients, tx, ctx, qindex, |_, _| {})
+    let eob = levels::end_of_block(coefficients, tx);
+    code(w, coefficients, eob, tx, ctx, qindex, |_, _| {})
 }
 
 /// Read one transform block into `coefficients` (layout as for [`write()`]).
@@ -90,6 +93,7 @@ pub fn read(
     code(
         r,
         &NO_SOURCE[..tx.coded_len()],
+        0,
         tx,
         ctx,
         qindex,
@@ -139,11 +143,13 @@ struct Block {
     q: usize,
 }
 
-/// Code one block. The writer takes every symbol from `source`; the reader
-/// ignores it (all zeros) and reports each nonzero coefficient to `store`.
+/// Code one block. The writer takes every symbol from `source` and its end
+/// of block `source_eob`; the reader ignores both (all zeros) and reports
+/// each nonzero coefficient to `store`.
 fn code<C: SymbolCoder>(
     coder: &mut C,
     source: &[i32],
+    source_eob: usize,
     tx: TxSize,
     ctx: Context,
     qindex: u8,
@@ -155,10 +161,6 @@ fn code<C: SymbolCoder>(
         q: quantizer_category(qindex),
     };
     let scan = levels::scan(tx);
-    let source_eob = scan
-        .iter()
-        .rposition(|&pos| source[usize::from(pos)] != 0)
-        .map_or(0, |index| index + 1);
     if models::all_zero(coder, usize::from(source_eob == 0), block)? != 0 {
         return Ok(());
     }
