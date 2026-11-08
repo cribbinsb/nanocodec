@@ -36,4 +36,4 @@ hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
 decision.codec_subpel_seed_lambdas = 0.05
 hevc.early_merge_lambdas = 0.03
-hevc.chroma_qp_offset = -6
+hevc.chroma_qp_offset = -3
