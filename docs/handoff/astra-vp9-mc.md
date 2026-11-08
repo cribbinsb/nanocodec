@@ -113,3 +113,28 @@ our earlier widened-input candidate (regular 16×16: 545.93 → 421.13 ns;
 64×64: 9938.89 → 5660.24 ns). Initial and final scalar timings differ for
 some sizes because of generated-code layout, so use the same-binary comparisons
 above for acceptance. Full results: `packed-bench-neon.log`.
+
+SIMD128 under Node 20.20.2 on the same Jetson, regular 2D:
+
+| Size | WASM scalar | SIMD128 |
+| --- | ---: | ---: |
+| 4×4 | 1008.17 | 202.74 |
+| 8×8 | 2588.61 | 281.54 |
+| 16×16 | 6141.50 | 824.43 |
+| 32×32 | 15536.38 | 2881.54 |
+| 64×64 | 46621.25 | 10785.99 |
+
+Bilinear 16×16: 6070.37 → 382.88 ns. Compared with the initial SIMD128
+candidate, byte products improve regular 64×64 (16601.61 → 10785.99 ns),
+but small regular blocks are 4–14% slower (16×16: 778.91 → 824.43 ns).
+The final candidate wins against the replaced scalar in every measured case;
+no claim is made that it is universally faster than the earlier SIMD draft.
+
+Final original libvpx NEON regular 2D timings, same data/phases/core: 4×4
+120.90, 8×8 191.97, 16×16 562.69, 32×32 1910.08, 64×64 7058.75 ns.
+Our final NEON is faster for all these 2D cases. Remaining deficits above 5%
+are identity copies (our row-wise slice copies and safe-call overhead versus
+libvpx's block copy), 4×4 bilinear horizontal/vertical (18.63/24.41 versus
+17.17/16.17), and 8×8 regular vertical (54.47 versus 49.80). These are
+recorded rather than hidden by the large scalar gains. Full paired evidence:
+`packed-bench-{neon,wasm,libvpx}.log`.

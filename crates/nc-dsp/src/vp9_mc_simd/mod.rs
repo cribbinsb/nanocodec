@@ -12,6 +12,8 @@ use crate::vp9_mc::Vp9Filter;
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd128;
 
 pub(crate) const MAX_SIDE: usize = 64;
 
@@ -22,9 +24,14 @@ pub(crate) fn kernel(isa: Isa) -> ConvolveFn {
     match isa {
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::convolve,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::convolve,
         _ => crate::vp9_mc::vp9_convolve,
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 mod driver;
