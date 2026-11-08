@@ -5,6 +5,7 @@ use crate::block_coder::{
     self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, IntraSearch, SplitPolicy,
 };
 use crate::cdef::{self, CdefParams};
+use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
@@ -31,9 +32,10 @@ nc_encoder::param_group! {
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         dc_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's rounding offset for each transform's DC coefficient (1/128 step; positive narrows the DC deadzone)",
-        coeff_trim: 1.0, [0.0, 1.0], "drop trailing +-1 coefficient levels whose estimated rate outweighs their distortion (1) or keep every quantized level (0)",
+        coeff_trim: 0.0, [0.0, 1.0], "drop trailing +-1 coefficient levels whose estimated rate outweighs their distortion (1) or keep every quantized level (0). J_real proxy-6 at 1: -3.4% (BETTER) but VMAF v1 +9.3% on crowd_pp22 and +5.2% on pan_jaad_0223 (texture), so off by default",
         coeff_trim_rate_scale: 1.0, [0.25, 4.0], "scale of the static rate estimate that luma coefficient trimming weighs against distortion (higher trims more)",
         coeff_trim_chroma_rate_scale: 1.0, [0.0, 4.0], "as coeff_trim_rate_scale for chroma transforms (0 never trims chroma)",
+        coeff_trim_max_nonzero: 1024.0, [1.0, 1024.0], "trim only transforms with at most this many nonzero levels (dense transforms carry texture VMAF values); rounded",
         large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
         interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
@@ -399,10 +401,11 @@ impl CodecBackend for Av2Backend {
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             tx_set: self.tx_set,
-            trim_rate_scales: (self.params.coeff_trim >= 0.5).then_some((
-                f64::from(self.params.coeff_trim_rate_scale),
-                f64::from(self.params.coeff_trim_chroma_rate_scale),
-            )),
+            trim: (self.params.coeff_trim >= 0.5).then_some(TrimOptions {
+                luma_rate_scale: f64::from(self.params.coeff_trim_rate_scale),
+                chroma_rate_scale: f64::from(self.params.coeff_trim_chroma_rate_scale),
+                max_nonzero: self.params.coeff_trim_max_nonzero.round() as usize,
+            }),
         };
         self.coder = Some(
             BlockCoder::new(

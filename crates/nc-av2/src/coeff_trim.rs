@@ -15,7 +15,10 @@
 //!
 //! Measured (640×360, 60 frames, q100..210, PSNR-YUV BD vs no trimming):
 //! pan −3.18%, crowd −0.48%, at about +3..8% CPU. Chroma trimming at the
-//! luma rate scale beats none (crowd, Y BD −1.04% vs −0.17%).
+//! luma rate scale beats none (crowd, Y BD −1.04% vs −0.17%). `J_real`
+//! proxy-6: −3.4% (NEG −4.5%, PSNR −2.1%, key pulse −0.41 dB) but VMAF v1
+//! +1.7%, +9.3% on `crowd_pp22` and +5.2% on `pan_jaad_0223`, so it is off by
+//! default (`av2.coeff_trim`) until a gated variant keeps texture.
 
 use crate::coeff;
 use crate::transform;
@@ -32,15 +35,25 @@ const ZERO_BITS: f64 = 0.3;
 /// end-of-block class symbol, against a cheaper all-zero flag.
 const EMPTY_BITS: f64 = 2.0;
 
+/// The tuning of trimming (encoder parameters).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TrimOptions {
+    /// Scale of the luma rate estimate (one is the model above).
+    pub luma_rate_scale: f64,
+    /// Scale of the chroma rate estimate (zero: chroma is never trimmed).
+    pub chroma_rate_scale: f64,
+    /// Only transforms with at most this many nonzero levels are trimmed:
+    /// dense transforms carry texture, whose loss costs VMAF more than
+    /// PSNR (`J_real` proxy-6 without the gate: VMAF v1 +9.3% on `crowd_pp22`).
+    pub max_nonzero: usize,
+}
+
 /// The trimming model of one frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Trim {
     /// Squared pixel error per bit.
     pub lambda: f64,
-    /// Scale of the luma rate estimate (tuning knob; one is the model above).
-    pub luma_rate_scale: f64,
-    /// Scale of the chroma rate estimate (zero: chroma is never trimmed).
-    pub chroma_rate_scale: f64,
+    pub options: TrimOptions,
 }
 
 /// Approximate bits of end-of-block `eob` beyond the first positions: the
@@ -62,10 +75,14 @@ impl Trim {
         levels: &mut [i32],
     ) {
         let rate_scale = if luma {
-            self.luma_rate_scale
+            self.options.luma_rate_scale
         } else {
-            self.chroma_rate_scale
+            self.options.chroma_rate_scale
         };
+        let nonzero = levels.iter().filter(|&&level| level != 0).count();
+        if nonzero > self.options.max_nonzero {
+            return;
+        }
         let scan = coeff::scan(tx);
         let one = i64::from(transform::level_one_magnitude(tx, qindex));
         let error_scale = transform::coefficient_error_scale(tx);
@@ -113,8 +130,11 @@ mod tests {
         let step = f64::from(transform::quantizer_step_q3(QINDEX)) / 64.0;
         Trim {
             lambda: 0.135 * step * step,
-            luma_rate_scale: 1.0,
-            chroma_rate_scale: 0.0,
+            options: TrimOptions {
+                luma_rate_scale: 1.0,
+                chroma_rate_scale: 0.0,
+                max_nonzero: usize::MAX,
+            },
         }
     }
 

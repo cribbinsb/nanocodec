@@ -11,7 +11,7 @@
 use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
-use crate::coeff_trim::Trim;
+use crate::coeff_trim::{Trim, TrimOptions};
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
 use crate::intra_edges::{self, IntraTarget};
@@ -107,9 +107,8 @@ pub(crate) struct CoderOptions {
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
-    /// Rate scales (luma, chroma) of trailing-level trimming ([`Trim`]), or
-    /// `None` for none.
-    pub trim_rate_scales: Option<(f64, f64)>,
+    /// Trailing-level trimming ([`Trim`]), or `None` for none.
+    pub trim: Option<TrimOptions>,
 }
 
 /// The intra mode and transform-layout search of a block.
@@ -341,15 +340,12 @@ impl BlockCoder {
             quantizer: Quantizer::new(
                 qindex,
                 options.rounding,
-                options
-                    .trim_rate_scales
-                    .map(|(luma_rate_scale, chroma_rate_scale)| Trim {
-                        lambda: options.lambda_per_step_squared
-                            * pixel_step(qindex)
-                            * pixel_step(qindex),
-                        luma_rate_scale,
-                        chroma_rate_scale,
-                    }),
+                options.trim.map(|trim| Trim {
+                    lambda: options.lambda_per_step_squared
+                        * pixel_step(qindex)
+                        * pixel_step(qindex),
+                    options: trim,
+                }),
             ),
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],

@@ -305,13 +305,17 @@ avmdec, dav2d and our decoder.
     cheaper. All-intra 640×360 q80..200 PSNR BD −0.45% at +9% CPU (ADST in
     every trial: −1.11% at +80%). J_real vs the previous build: proxy-4
     −0.1%, proxy-6 −0.1% (AMBIGUOUS; one key frame per ladder clip).
-  - Trellis-lite (`coeff_trim.rs`, `av2.coeff_trim=1`): drop trailing ±1
+  - Trellis-lite (`coeff_trim.rs`, `av2.coeff_trim`, default 0): drop trailing ±1
     levels while exact added distortion < λ × a static rate estimate.
     640×360 60 f q100..210 PSNR-YUV BD: pan −3.18%, crowd −0.48%. J_real
     proxy-4 −2.4% (NEG −4.4%, PSNR −1.0%, key pulse −0.38 dB) but VMAF v1
     +1.7% (crowd_pp22 +11.3%, static +4.7%): trimming texture costs VMAF
-    as wide deadzones do. Knobs: `coeff_trim_rate_scale` (2 is +3.7%
-    PSNR), `coeff_trim_chroma_rate_scale`.
+    as wide deadzones do. Proxy-6: J_real −3.4% BETTER (every clip
+    better on J), VMAF v1 +1.7% (crowd_pp22 +9.3%, pan_jaad_0223 +5.2%,
+    crowd_mot20 +2.6%): the class guard (no clip worse than ~+3% VMAF)
+    fails, so it lands off. Knobs: `coeff_trim_rate_scale` (2 is +3.7%
+    PSNR), `coeff_trim_chroma_rate_scale`, `coeff_trim_max_nonzero` (trim
+    only sparse transforms; the texture guard to screen next).
   - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
     `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
     large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.
