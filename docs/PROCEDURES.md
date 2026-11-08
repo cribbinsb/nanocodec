@@ -65,7 +65,10 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   `nceval report` prints the counts. Never report or adopt numbers from a sample run.
 - **Landing: `tools/dev/land.sh` is the only route.** Run it from your own worktree on
   your branch (`tools/dev/land.sh [branch]`, ideally inside a `systemd-run --user --scope
-  -p MemoryMax=8G` scope). It rebases onto the current `variance-integration`, runs
+  -p MemoryMax=8G` scope). It rebases onto the current `variance-integration`, prints
+  the candidate's file list against it, refuses a candidate that undoes recent upstream
+  changes (`tools/dev/land_guard.py`: a stale tree, e.g. squashed with `git reset --soft`,
+  as in 2fae95f; a deliberate revert names the commit as `Reverts: <sha>`), runs
   `tools/ci/check.sh --quick` and the eval pytest suite on exactly that rebased commit
   (building into your own `CARGO_TARGET_DIR`, default `~/nanocodec-data/targets/<branch>`),
   and only then fast-forwards `~/nanocodec-data/worktrees/variance-integration`; if the

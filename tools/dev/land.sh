@@ -7,7 +7,9 @@
 # Twice a branch rebased after it was built broke the integration branch (a
 # red test, a commit that did not compile). This script therefore checks
 # exactly the commit it lands:
-#   1. rebase the branch onto the current integration branch;
+#   1. rebase the branch onto the current integration branch, print its file
+#      list against it, and refuse it if it undoes recent upstream changes
+#      (tools/dev/land_guard.py: a stale tree, e.g. after `git reset --soft`);
 #   2. run tools/ci/check.sh --quick and the eval pytest suite on that exact
 #      commit, building into the agent's own target dir (CARGO_TARGET_DIR,
 #      default ~/nanocodec-data/targets/<branch>);
@@ -40,6 +42,11 @@ for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
     printf '\n== land %s (attempt %d): rebase onto %s %s\n' "$branch" "$attempt" "$target" "${base:0:9}"
     git rebase --quiet "$target" || die "rebase conflict: resolve it, then run land.sh again"
     tested=$(git rev-parse HEAD)
+
+    # A stale tree (e.g. squashed with `git reset --soft`) silently reverts
+    # others' work while every check passes (2fae95f): refuse it by content.
+    python3 "$root/tools/dev/land_guard.py" "$target" ||
+        die "the candidate reverts upstream work (listed above): not landed"
 
     printf '== checks on %s (CARGO_TARGET_DIR=%s)\n' "${tested:0:9}" "$CARGO_TARGET_DIR"
     nice -n 19 "$root/tools/ci/check.sh" --quick || die "checks failed on ${tested:0:9}: not landed"
