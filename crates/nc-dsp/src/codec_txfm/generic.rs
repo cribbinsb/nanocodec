@@ -587,6 +587,16 @@ pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line, const N: usize>(
     unsafe { columns_then_rows::<V, T, N>(coeffs, first, second, out) }
 }
 
+/// Levels are clamped to `±2^16` before scaling: larger ones saturate the
+/// result anyway (module docs).
+pub(crate) const HEVC_DEQUANT_LEVEL_LIMIT: i32 = 1 << 16;
+
+/// Scaled products are clamped to this magnitude before the shift, where
+/// larger ones would saturate anyway: `2^(16 + bdShift) >> per`.
+pub(crate) fn hevc_dequant_product_limit(q: &HevcQuantizer) -> i32 {
+    (1 << (16 + q.bd_shift)) >> q.per
+}
+
 /// HEVC scaling (eq. 8-309, flat scaling factor):
 /// `clamp16((((l · m) << per) + 2^(bd − 1)) >> bd)`, exact for every level:
 /// `l` is first clamped to `±2^16` and `l · m` to `±2^(16 + bd) >> per`,
@@ -602,8 +612,8 @@ pub(crate) unsafe fn hevc_dequantize<V: I32Lanes>(
     out: &mut [i32],
 ) {
     let lanes = V::LANES;
-    let level_limit = 1 << 16;
-    let product_limit = (1 << (16 + q.bd_shift)) >> q.per;
+    let level_limit = HEVC_DEQUANT_LEVEL_LIMIT;
+    let product_limit = hevc_dequant_product_limit(q);
     let done = levels.len() / lanes * lanes;
     for i in (0..done).step_by(lanes) {
         let l = V::load(&levels[i..])

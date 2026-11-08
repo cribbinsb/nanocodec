@@ -30,6 +30,20 @@ wrapper level its own stack slots at every butterfly site (the scalar
 64-point frame grew from 12 to 45 KiB), and an nc-av1 debug test that
 already needs just under 2 MiB of stack overflowed.
 
+## Adopted NEON HEVC dequantise (2026-11-08)
+
+`codec_txfm/neon.rs` replaces the generic 4-lane HEVC scaling. The generic
+loop on A78 was ALU-throughput-bound (9 ops per 4 levels), not
+latency-bound: unrolling alone gained nothing. The kernel now does 16 levels
+per step in 7 ops per vector. A saturating left shift (`sqshl`) replaces the
+product clamp, which is exact because any product past `2^(16+bdShift) >>
+per` still shifts to at least `2^16` in magnitude, which the final clamp
+maps to the same ±32767/−32768. `sqxtn` + `sxtl` does the 16-bit clamp. A
+unit test sweeps ±40 levels around the threshold at every QP and size, plus
+ragged lengths and i32 extremes. HEVC streams are identical on the Jetson
+(4 points, including QP 22). Bench: 4x4 17.9 → 13.2 ns, 8x8 61.8 → 51.3,
+16x16 237 → 204, 32x32 937 → 816. x86 and WASM keep the generic kernel.
+
 ## Adopted 8-lane NEON AV1 quantise (2026-11-08)
 
 `txfm/neon.rs` quantises 8 AC coefficients per step (then 4, then the
