@@ -256,6 +256,34 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
 - Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick
   presets at other trade-offs; k only decides today's default.
 
+## Syntax-coverage stress test (random legal decisions)
+
+Our encoder and decoder share prediction code, so a bug on a path normal mode
+decision rarely takes (AV1's MV-reference scan next to 8x8 inter blocks, fixed
+in 5afca23) agrees with itself and passes every BD run. The stress test makes
+the encoder take those paths and checks the result against the standard
+decoders.
+
+- `--param debug.random_decisions=<seed>` (test only; output is meaningless as
+  compression) replaces the engine's partition, prediction-mode, vector and
+  block-QP choices with seeded random legal ones: every block size down to
+  the codec minimum, intra blocks in inter frames, cheap/random/far/sub-sample
+  vectors, random H.264 sub-block motion and QP offsets. Backends randomise
+  their own syntax choices (vector signalling, transform sizes/splits, skip,
+  loop-filter parameters) in `CodecBackend::enable_random_decisions`; each
+  codec owner adds those. At 0 (the default) nothing changes, byte for byte.
+- `tools/ci/syntax_stress.py --quick` (4 seeds × 3 sizes × 3 codecs, about
+  1 min; part of the full `tools/ci/check.sh`) and
+  `tools/ci/syntax_stress.py --seeds 1-500` (the nightly sweep). The sizes
+  include non-multiples of 16/64. Every stream must match the reconstruction
+  by per-frame hash in both standard decoders and our own. A failure keeps
+  the stream under `$NC_WORK/syntax-stress/` and prints the reproducing command.
+- Validation: with 5afca23 reverted, `--quick --codecs av1` fails 12/12
+  streams (aomdec "corrupt frame", dav1d invalid data). Normal encodes never
+  showed the bug.
+- Run it after any change to syntax, prediction, transforms, loop filters or
+  the decoder, and treat every failure as a conformance bug.
+
 ## Measure speed
 
 - **Instruction counts (load-independent, preferred):**

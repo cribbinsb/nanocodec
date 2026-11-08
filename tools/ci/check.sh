@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Repository checks: formatting, lints, tests, kernel bit-exactness, the WASM
-# build, and the crate layering rule. Run before every commit:
+# build, the crate layering rule and (full run only) the syntax-coverage
+# stress test. Run before every commit:
 #
 #   tools/ci/check.sh            all checks
-#   tools/ci/check.sh --quick    skip the WASM build/run
+#   tools/ci/check.sh --quick    skip the WASM build/run and the syntax stress test
 #
 # Exits non-zero on the first failure.
 set -euo pipefail
@@ -35,6 +36,10 @@ step "crate layering"
 python3 tools/ci/check_layering.py
 
 if ! $quick; then
+    step "syntax stress (random legal decisions vs JM/HM/aomdec/dav1d/ffmpeg)"
+    cargo build --release --quiet -p nc-cli
+    NC_NANOCODEC_BIN="$target_dir/release" python3 tools/ci/syntax_stress.py --quick
+
     step "clippy + build (wasm32, SIMD128)"
     export RUSTFLAGS="-C target-feature=+simd128"
     cargo clippy --workspace --all-targets --target wasm32-wasip1 -- -D warnings
