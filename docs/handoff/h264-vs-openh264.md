@@ -1,5 +1,31 @@
 # H.264 vs openh264-baseline: work budget side by side
 
+## Current scoreboard (2026-11-08, VAL, native VMAF v1)
+
+`nceval sweep --gate full` on VAL, 10 s GOP, structure `ip10s-tl1-vmaf-v1n`,
+H.264 head `d3093a9` (variance-integration `a019f6c` plus an off-by-default
+commit), every stream decoded by the standard decoders. BD-rate vs
+openh264-baseline (negative = fewer bits). bodycam_airport has no anchor in
+this structure, and the noise clips are not in the report.
+
+| Class | PSNR-YUV | VMAF v1 |
+|---|---|---|
+| bodycam (n=1) | −17.4% | −31.5% |
+| crowd | −19.5% | −28.0% |
+| lowlight | −16.2% | −30.0% |
+| pan | −24.1% | −29.2% |
+| static | −51.3% | −52.7% |
+| **overall** | **−29.1%** | **−36.4%** |
+
+Weakest clips on PSNR: crowd_mot20_06 −11.4%, lowlight_bdd_00ce95b0 −13.7%
+(long-GOP drift; see `h264.md`). static_london_bus and static_otw_homes390
+overlap the anchor's rate range only 0.5–0.65.
+
+Native Jetson CPU (head `f2e87a4`, core 3 at 1.728 GHz) vs openh264:
+static 1.16×, bodycam 0.96×, lowlight 1.10×, crowd 1.14× (`h264.md`).
+
+## Work budget (historical analysis)
+
 2026-11-06, branch tip `c55f189`. Analysis only; nothing implemented.
 
 ## Method

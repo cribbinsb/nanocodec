@@ -305,6 +305,19 @@ The historical quick table below uses **legacy VMAF v0.6.1NEG**, not v1.
 The migration passes56 Python tests plus13 subtests. Current AV1/HEVC threshold
 and transform experiments are measuring fresh v1 baselines.
 
+**H.264 vs openh264-baseline, full VAL, native VMAF v1 (2026-11-08,
+head a019f6c):** overall −29.1% PSNR-YUV / −36.4% VMAF v1, every class
+winning (details in `handoff/h264-vs-openh264.md`):
+
+| Class | PSNR-YUV | VMAF v1 |
+|---|---|---|
+| bodycam (n=1) | −17.4% | −31.5% |
+| crowd | −19.5% | −28.0% |
+| lowlight | −16.2% | −30.0% |
+| pan | −24.1% | −29.2% |
+| static | −51.3% | −52.7% |
+| **overall** | **−29.1%** | **−36.4%** |
+
 Fresh default comparison: five natural clips,150 frames,10-second GOP,
 all clips reliable for both metrics, actual source/2 bitrate caps, every stream
 independently decoder-gated. This is a descriptive quick comparison, not full VAL.
