@@ -156,10 +156,54 @@ avmdec, dav2d and our decoder.
     `av2.cdef=0` 371.4M → 372.7M instructions/frame (+0.35%); the choice
     filters a quarter of the units per kept-candidate trial, and skipped
     8×8s cost nothing. No SIMD work was needed (nc-dsp kernels reused).
-  - Next: two strength sets (`nb_cdef_strengths = 2`: per-64×64
-    `cdef_strength_index0_cdf` symbol with `av2_get_cdef_context`, read at the
-    first non-skipped block of each 64×64 inside mode info, after the skip
-    flag); a strength search beyond {off, model}; trying ADAPTIVE on-skip.
+  - Phase 2 (branch `av2-cdef2`): up to eight strength sets with the
+    per-64×64 index (`read_cdef`/`write_cdef`): coded at the first
+    non-skipped block of each filter block, right after `skip_txfm` (intra
+    blocks: after `is_inter`, or first in key frames); "set 0" flag
+    `cdef_strength_index0_cdf[ctx]` then, for 3+ sets, `cdef_cdf[n-3]`.
+    Context: `av2_get_cdef_context` reduces to the left filter block
+    (set 0 → 2, else 0) because our 64×64 superblocks are the filter blocks
+    (the above neighbour only counts inside the same superblock; a const
+    assert guards this). Filter blocks with no non-skipped block code
+    nothing and stay unfiltered (AVM -1). CDFs come from the generator
+    (`tools/codegen/check_av2_cdf_models.py` now also emits `cdef_index0`,
+    `cdef_index3..8`, and the `Copy` `TileCdfs` it had drifted from).
+    - Deferral: the encoder chooses strengths after reconstruction, so the
+      tile writer records its committed operations (`Writer::record`,
+      symbols keep the probabilities they were coded with; checkpoints
+      truncate the record) and `Writer::defer` reserves each index;
+      `BlockCoder::finish` replays the record into a fresh coder, coding the
+      indices with the final (untouched) index models. No block is coded
+      twice; the live coder's rate estimate just omits the ~1 bit/64×64.
+    - Search (`cdef::search_and_filter`, `av2.cdef=2`, the default): luma
+      candidates {0,3,6,10,15}×{sec 0,2} + model, chroma {0,2,5,9} + model,
+      SSE per filter block on every 8th row of 8×8 units
+      (`av2.cdef_search_row_period`, default 8), joint (luma, chroma) pairs, sets and
+      per-block choices by `nc_encoder::select_strength_sets` (new
+      `cdef_search.rs`, codec-independent greedy + one refinement pass, after
+      libaom `joint_strength_search`) with rate = header + index bits ×
+      blocks at the coder's λ; up to `av2.cdef_max_sets` (default 4) sets.
+      `av2.cdef=1` is the old single-set model mode, byte-identical to the
+      previous build (checked on 642×362 q60/120/200/CBR/random7/q0/no-CDF
+      adaptation). Random-decision streams code random set counts 1..8 and
+      random indices (cdef=2).
+    - Gates: recon, our decoder, avmdec and dav2d md5-identical on 640×360
+      and 642×362 at q60/120/200, CBR 300, random seeds 3 and 7, q120 with
+      fixed CDFs, q120 max 8 sets, q120 cdef=1, q0 (recon == source).
+    - Proxy-4 screen vs the previous build (150 f requested, stage runs
+      60 f): PSNR-YUV −4.00%, VMAF-v1 −1.48% (crowd_mot20_02 −3.23/+0.76,
+      crowd_pp22_027 −4.36/−1.31, pan_jaad_0117 −5.36/−3.30, static_cam22
+      −3.04/−2.06); AMBIGUOUS at 2σ, not taken further. Row period 8
+      (adopted default): PSNR-YUV −4.36%, VMAF-v1 −1.75%
+      (−3.13/−0.82, −4.63/−0.11, −6.21/−3.71, −3.49/−2.35).
+    - Callgrind (crowd_mot17_09 360p, q180, 10 frames): previous build
+      168.8M instr/frame; cdef=2 178.1M (+5.5%: trial filtering ≈3M,
+      unit SSE, selection ≈0.7M, recording ≈0.6M/frame); cdef=1 169.6M
+      (+0.5%: one branch per coded symbol for the record check);
+      row period 8 (the default) 175.0M (+3.7%).
+  - Next: cut the search cost further (fewer luma candidates, SIMD SSE
+    over whole sampled rows); tune the candidate grid and max sets;
+    long-GOP single-key check; trying ADAPTIVE on-skip.
 - **I5a (branch `av2-intra`): every intra mode.**
   - Syntax (`intra_modes.rs`): the full 61-entry luma list
     (`get_y_intra_mode_set`: neighbour directions, large-block ±1..±4

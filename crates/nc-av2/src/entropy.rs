@@ -3,6 +3,13 @@
 //! AVM v1.0.0 `avm_dsp/{entenc,entdec,entcode,prob}` is the reference (Clear
 //! BSD + separate AOM patent terms). AV2 differs from AV1 in probability scaling,
 //! true bypass coding and trained CDF adaptation rates. No AV1 coder is reused.
+//!
+//! A writer can also record its committed coding operations and replay them
+//! once the tile is coded, filling in symbols that were deferred because
+//! their value is only chosen after reconstruction (the CDEF strength index,
+//! [`crate::cdef`]). Recorded symbols keep the probabilities they were coded
+//! with, so the replay codes exactly the tile the live writer measured, plus
+//! the deferred symbols, without coding any block twice.
 
 use crate::cdf_models::TileCdfs;
 use nc_common::decode::{DecodeError, Result};
@@ -72,6 +79,23 @@ impl<const N: usize> Cdf<N> {
     }
 }
 
+/// One committed coding operation of a recording [`Writer`].
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    /// A symbol coded with the inverse CDF values at its two edges
+    /// (`upper` is unused for symbol 0, whose upper edge is the range).
+    Symbol {
+        symbol: u8,
+        count: u8,
+        upper: u16,
+        lower: u16,
+    },
+    /// Bypass bits.
+    Literal { value: u32, bits: u8 },
+    /// A symbol whose value is chosen after the tile is coded.
+    Deferred,
+}
+
 /// Per-tile native AV2 entropy writer; no global probability state.
 #[derive(Debug)]
 pub struct Writer {
@@ -80,6 +104,8 @@ pub struct Writer {
     low: u64,
     range: u32,
     pending: i32,
+    /// Committed operations, when recording for [`Writer::replay`].
+    log: Option<Vec<Operation>>,
 }
 
 // Candidate pricing snapshots probabilities once; restores reuse their allocation.
@@ -88,6 +114,7 @@ pub(crate) struct Checkpoint {
     // Bounded <8 KiB inline snapshot: no per-block heap allocation.
     models: Option<TileCdfs>,
     length: usize,
+    log_length: usize,
     low: u64,
     range: u32,
     pending: i32,
@@ -109,7 +136,26 @@ impl Writer {
             low: 0,
             range: TOP,
             pending: -9,
+            log: None,
         }
+    }
+
+    /// Record every committed operation so that [`Self::replay`] can code
+    /// the tile again with deferred symbols filled in. Call before coding
+    /// any symbols.
+    pub(crate) fn record(&mut self) {
+        self.log = Some(Vec::new());
+    }
+
+    /// Reserve a symbol whose value is chosen after the tile is coded: the
+    /// live coder codes nothing here and [`Self::replay`] asks for it.
+    /// Its probability models must not be used by any other syntax, so they
+    /// are still untouched when the replay codes it.
+    pub(crate) fn defer(&mut self) {
+        self.log
+            .as_mut()
+            .expect("deferred symbols need a recording writer")
+            .push(Operation::Deferred);
     }
 
     /// Enable normative within-tile adaptation from fresh frame defaults.
@@ -139,6 +185,7 @@ impl Writer {
         Checkpoint {
             models: self.models.as_deref().copied(),
             length: self.precarry.len(),
+            log_length: self.log.as_ref().map_or(0, Vec::len),
             low: self.low,
             range: self.range,
             pending: self.pending,
@@ -151,6 +198,9 @@ impl Writer {
             (slot, None) => *slot = None,
         }
         self.precarry.truncate(checkpoint.length);
+        if let Some(log) = self.log.as_mut() {
+            log.truncate(checkpoint.log_length);
+        }
         self.low = checkpoint.low;
         self.range = checkpoint.range;
         self.pending = checkpoint.pending;
@@ -164,21 +214,48 @@ impl Writer {
     /// Write a symbol without updating the CDF (`disable_cdf_update = 1`).
     /// # Errors
     /// Rejects an invalid CDF or a symbol outside its alphabet.
+    #[inline]
     pub fn fixed(&mut self, symbol: usize, cdf: &[u16]) -> Result<()> {
         validate_cdf(cdf)?;
         if symbol >= cdf.len() {
             return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
         }
+        let upper = if symbol == 0 { 0 } else { cdf[symbol - 1] };
+        self.code_interval(symbol, cdf.len(), upper, cdf[symbol]);
+        if self.log.is_some() {
+            // Alphabets have at most 16 symbols (`validate_cdf`).
+            self.log_operation(Operation::Symbol {
+                symbol: symbol as u8,
+                count: cdf.len() as u8,
+                upper,
+                lower: cdf[symbol],
+            });
+        }
+        Ok(())
+    }
+
+    /// Append to the recording. Kept out of line so that symbol coding,
+    /// inlined at every call site, stays small when not recording.
+    #[inline(never)]
+    fn log_operation(&mut self, operation: Operation) {
+        if let Some(log) = self.log.as_mut() {
+            log.push(operation);
+        }
+    }
+
+    /// Narrow the interval to `symbol` of `count`, whose inverse CDF edges
+    /// are `upper` (ignored for symbol 0) and `lower`.
+    #[inline]
+    fn code_interval(&mut self, symbol: usize, count: usize, upper: u16, lower: u16) {
         let upper = if symbol == 0 {
             self.range
         } else {
-            scaled(cdf[symbol - 1], self.range, symbol - 1, cdf.len())
+            scaled(upper, self.range, symbol - 1, count)
         };
-        let lower = scaled(cdf[symbol], self.range, symbol, cdf.len());
+        let lower = scaled(lower, self.range, symbol, count);
         self.low += u64::from(self.range - upper);
         self.range = upper - lower;
         self.normalize(0);
-        Ok(())
     }
 
     /// Write a symbol and apply final AV2's trained-rate adaptation.
@@ -196,6 +273,12 @@ impl Writer {
     pub fn literal(&mut self, value: u32, bits: u32) -> Result<()> {
         if bits > 32 || (bits < 32 && value >= (1 << bits)) {
             return Err(DecodeError::Malformed("AV2 bypass literal exceeds width"));
+        }
+        if self.log.is_some() {
+            self.log_operation(Operation::Literal {
+                value,
+                bits: bits as u8,
+            });
         }
         // Range is constant across bypass bits. Compose up to 16 updates before
         // normalizing; the u64 accumulator and two-byte carry flush bound this.
@@ -234,6 +317,39 @@ impl Writer {
         self.low <<= shift;
         self.range <<= shift;
         self.pending = ready;
+    }
+
+    /// Finish a recording writer's tile: code its operations again into a
+    /// fresh writer, calling `fill` at each deferred symbol (in coding
+    /// order) to code it there. `fill` sees this writer's final models, in
+    /// which the deferred symbols' models are still at their defaults. A
+    /// writer that did not record just finishes.
+    /// # Errors
+    /// Propagates errors from `fill`.
+    pub(crate) fn replay(
+        mut self,
+        mut fill: impl FnMut(&mut Self) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        let Some(log) = self.log.take() else {
+            return Ok(self.finish());
+        };
+        let mut replay = Self {
+            models: self.models.take(),
+            ..Self::new()
+        };
+        for operation in log {
+            match operation {
+                Operation::Symbol {
+                    symbol,
+                    count,
+                    upper,
+                    lower,
+                } => replay.code_interval(usize::from(symbol), usize::from(count), upper, lower),
+                Operation::Literal { value, bits } => replay.literal(value, u32::from(bits))?,
+                Operation::Deferred => fill(&mut replay)?,
+            }
+        }
+        Ok(replay.finish())
     }
 
     /// Finish the tile with AV2's minimal interval termination and carry handling.
@@ -488,6 +604,43 @@ mod tests {
             assert_eq!(trial.bits(), before);
         }
         assert_eq!(trial.finish(), baseline.finish());
+    }
+
+    #[test]
+    fn replay_fills_deferred_symbols_and_drops_rewound_trials() {
+        let cdf = [29000, 11000, 0];
+        let mut direct = Writer::new();
+        direct.enable_adaptation(120);
+        let mut recorded = Writer::new();
+        recorded.enable_adaptation(120);
+        recorded.record();
+        for index in 0..300 {
+            let symbol = index % 3;
+            direct.fixed(symbol, &cdf).unwrap();
+            recorded.fixed(symbol, &cdf).unwrap();
+            if index % 7 == 0 {
+                let saved = recorded.checkpoint();
+                recorded.defer();
+                recorded.literal(5, 3).unwrap();
+                recorded.restore(&saved);
+                direct
+                    .model(index % 2, &[16_384, 0], |m| &mut m.cdef_index0[1])
+                    .unwrap();
+                recorded.defer();
+            }
+            direct.literal(index as u32 & 0xff, 8).unwrap();
+            recorded.literal(index as u32 & 0xff, 8).unwrap();
+        }
+        let mut filled = 0;
+        let packet = recorded
+            .replay(|writer| {
+                let symbol = filled % 2;
+                filled += 1;
+                writer.model(symbol, &[16_384, 0], |m| &mut m.cdef_index0[1])
+            })
+            .unwrap();
+        assert_eq!(filled, 300_usize.div_ceil(7));
+        assert_eq!(packet, direct.finish());
     }
 
     #[test]

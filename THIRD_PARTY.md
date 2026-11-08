@@ -43,6 +43,10 @@ Used in `crates/nc-dsp`:
 - `src/deblock/av1.rs`: the loop filter masks and 4/6/8/14-tap filters
   (`aom_dsp/loopfilter.c`).
 
+Used in `crates/nc-encoder`:
+- `src/cdef_search.rs`: the greedy CDEF strength-set selection idea of
+  `joint_strength_search` (`av1/encoder/pickcdef.c`), reimplemented.
+
 > Redistribution and use in source and binary forms, with or without
 > modification, are permitted provided that the following conditions are met:
 >

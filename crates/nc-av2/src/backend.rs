@@ -1,8 +1,8 @@
 //! AV2 on the shared engine: the engine plans frames, partitions and block
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
-use crate::block_coder::{self, BlockCoder, CoderOptions, SplitPolicy};
-use crate::cdef::CdefParams;
+use crate::block_coder::{self, BlockCoder, CdefMode, CoderOptions, SplitPolicy};
+use crate::cdef::{self, CdefParams};
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
@@ -20,7 +20,9 @@ nc_encoder::param_group! {
         tx_split: 1.0, [0.0, 2.0], "lossy luma transforms: one per block (0), one or a 4-way split by rate-distortion (1), always split (2)",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
-        cdef: 1.0, [0.0, 1.0], "apply CDEF with strengths from the quantiser model, each kept where a sampled error check favours it (1), or leave it off (0)",
+        cdef: 2.0, [0.0, 2.0], "CDEF: off (0), the quantiser model's single strength set, each plane kept where a sampled error check favours it (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
+        cdef_max_sets: 4.0, [1.0, 8.0], "most CDEF strength sets a searched frame may code (cdef=2); more sets cost index bits per 64x64 block; rounded",
+        cdef_search_row_period: 8.0, [1.0, 8.0], "CDEF search measures candidates on every n-th row of 8x8 units (cdef=2): higher searches faster on a smaller sample; rounded. Proxy-4 vs single-set: 4 -4.00%/-1.48%, 8 -4.36%/-1.75% PSNR-YUV/VMAF BD at +5.5%/+3.7% instructions",
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
@@ -105,6 +107,20 @@ impl Av2Backend {
             InterpFilter::Regular
         } else {
             InterpFilter::Bilinear
+        }
+    }
+
+    /// The registered CDEF strength choice (unused when CDEF is off).
+    fn cdef_mode(&self) -> CdefMode {
+        /// `cdef` values from which the search runs.
+        const SEARCH: f32 = 1.5;
+        if self.params.cdef >= SEARCH {
+            CdefMode::Search(cdef::SearchOptions {
+                max_sets: self.params.cdef_max_sets.round() as usize,
+                row_period: self.params.cdef_search_row_period.round() as usize,
+            })
+        } else {
+            CdefMode::Model
         }
     }
 
@@ -297,6 +313,7 @@ impl CodecBackend for Av2Backend {
             .round() as i32,
             filter: self.filter(),
             intra_rd_candidates: self.params.intra_rd_candidates.round() as usize,
+            cdef: self.cdef_mode(),
         };
         self.coder = Some(
             BlockCoder::new(

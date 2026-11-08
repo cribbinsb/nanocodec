@@ -15,23 +15,38 @@
 //! before each 64×64 filter block changes them) and marks samples outside
 //! the picture `CDEF_VERY_LARGE`, which the padding reproduces.
 //!
-//! Our subset codes one strength set per frame (`nb_cdef_strengths = 1`),
-//! so no block carries a CDEF index (`read_cdef` in
-//! `av2/decoder/decodemv.c` reads a symbol only for two or more sets), and
-//! the sequence disables CDEF on skipped transforms: an 8×8 block whose four
-//! 4×4 units all skipped their luma transforms is left unfiltered
-//! (`av2_cdef_compute_sb_list`, `is_8x8_block_skip`). Lossless frames have
-//! no CDEF syntax.
+//! A frame codes one to eight strength sets (`nb_cdef_strengths`); with two
+//! or more, each 64×64 filter block (AVM's CDEF unit) codes which set it
+//! uses, at its first non-skipped block, after that block's skip flag
+//! (`read_cdef` in `av2/decoder/decodemv.c`, [`StrengthIndices`]). The sequence disables CDEF on
+//! skipped transforms: an 8×8 block whose four 4×4 units all skipped their
+//! luma transforms is left unfiltered (`av2_cdef_compute_sb_list`,
+//! `is_8x8_block_skip`), and a filter block with no non-skipped block codes
+//! no index and is not filtered (`cdef_strength = -1`). Lossless frames have no CDEF
+//! syntax.
 //!
-//! Strength choice: SVT-AV1's quantiser model ([`nc_encoder::cdef_strengths_from_q`])
-//! proposes a luma and a chroma strength; each is kept only if it lowers the
-//! squared error against the source on a quarter of the filter units.
+//! The encoder chooses the strengths after the frame's reconstruction, but
+//! the indices sit inside the block syntax: the block coder defers them in a
+//! recording entropy writer and codes them when it finishes the tile
+//! ([`crate::entropy::Writer::replay`]).
+//!
+//! Strength choice ([`search_and_filter`]): every candidate luma and chroma
+//! strength around SVT-AV1's quantiser model
+//! ([`nc_encoder::cdef_strengths_from_q`]) is measured per filter block on
+//! sampled rows of 8×8 units, and [`nc_encoder::select_strength_sets`]
+//! picks the frame's sets and each filter block's index by distortion and
+//! index bits. The
+//! fallback ([`choose_and_filter`]) codes the model's single set, each plane
+//! kept only if it lowers the sampled error.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{CdefSource, Dsp};
+use nc_dsp::{BlockSize, CdefSource, Dsp};
 
 use crate::block_state::BlockState;
+use crate::cdf_models::TileCdfs;
+use crate::entropy::{Cdf, Reader, Writer};
+use crate::partition::SUPERBLOCK;
 
 /// Luma side of the unit CDEF filters (`CDEF_BLOCKSIZE` / `CDEF_NBLOCKS`).
 const UNIT: usize = 8;
@@ -56,6 +71,15 @@ const STRENGTH_BITS: u32 = 6;
 const SHORT_STRENGTH_LIMIT: u32 = 4;
 /// Width of a short-form coded strength.
 const SHORT_STRENGTH_BITS: u32 = 2;
+/// Most strength sets a frame codes (`nb_cdef_strengths`, 3 bits plus one).
+pub(crate) const MAX_SETS: usize = 1 << STRENGTH_COUNT_BITS;
+/// Side of a filter block (AVM's CDEF unit), the area one strength index
+/// covers: 64×64 regardless of the superblock size
+/// (`MI_IN_CDEF_LINEAR_LOG2`).
+const FILTER_BLOCK: usize = 64;
+// Our superblocks are filter blocks, which `StrengthIndices::context`
+// relies on.
+const _: () = assert!(SUPERBLOCK == FILTER_BLOCK);
 
 /// One plane type's strength: primary 0..=15, secondary as coded 0..=3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,14 +147,44 @@ impl Strength {
     }
 }
 
-/// The frame's CDEF parameters: off (`cdef_frame_enable = 0`) or one
-/// strength set with its damping.
+/// One strength set: a luma and a chroma strength (`cdef_strengths[i]`,
+/// `cdef_uv_strengths[i]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StrengthSet {
+    /// Luma strength.
+    pub luma: Strength,
+    /// Strength of both chroma planes.
+    pub chroma: Strength,
+}
+
+impl StrengthSet {
+    /// No filtering in either plane type.
+    pub const OFF: Self = Self {
+        luma: Strength::OFF,
+        chroma: Strength::OFF,
+    };
+
+    fn is_off(self) -> bool {
+        self.luma.is_off() && self.chroma.is_off()
+    }
+
+    fn plane(self, plane: PlaneIndex) -> Strength {
+        if plane == PlaneIndex::Y {
+            self.luma
+        } else {
+            self.chroma
+        }
+    }
+}
+
+/// The frame's CDEF parameters: off (`cdef_frame_enable = 0`) or one to
+/// [`MAX_SETS`] strength sets with their damping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CdefParams {
     enabled: bool,
     damping: u8,
-    luma: Strength,
-    chroma: Strength,
+    count: u8,
+    sets: [StrengthSet; MAX_SETS],
 }
 
 impl CdefParams {
@@ -138,8 +192,8 @@ impl CdefParams {
     pub const OFF: Self = Self {
         enabled: false,
         damping: MIN_DAMPING,
-        luma: Strength::OFF,
-        chroma: Strength::OFF,
+        count: 1,
+        sets: [StrengthSet::OFF; MAX_SETS],
     };
 
     /// One strength set with luma damping `damping` (3..=6; chroma uses one
@@ -149,16 +203,31 @@ impl CdefParams {
     ///
     /// Rejects a damping or strength outside its syntax range.
     pub fn new(damping: u8, luma: Strength, chroma: Strength) -> Result<Self> {
-        if !(MIN_DAMPING..=MAX_DAMPING).contains(&damping) || !luma.is_valid() || !chroma.is_valid()
+        Self::with_sets(damping, &[StrengthSet { luma, chroma }])
+    }
+
+    /// One to [`MAX_SETS`] strength sets with luma damping `damping`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a damping, set count or strength outside its syntax range.
+    pub fn with_sets(damping: u8, sets: &[StrengthSet]) -> Result<Self> {
+        if !(MIN_DAMPING..=MAX_DAMPING).contains(&damping)
+            || !(1..=MAX_SETS).contains(&sets.len())
+            || sets
+                .iter()
+                .any(|set| !set.luma.is_valid() || !set.chroma.is_valid())
         {
             return Err(DecodeError::Malformed("AV2 CDEF parameter out of range"));
         }
-        Ok(Self {
+        let mut params = Self {
             enabled: true,
             damping,
-            luma,
-            chroma,
-        })
+            count: sets.len() as u8,
+            ..Self::OFF
+        };
+        params.sets[..sets.len()].copy_from_slice(sets);
+        Ok(params)
     }
 
     /// Whether the frame codes CDEF parameters (`cdef_frame_enable`).
@@ -167,17 +236,38 @@ impl CdefParams {
         self.enabled
     }
 
-    /// Whether filtering can change any sample.
-    fn filters(self) -> bool {
-        self.enabled && !(self.luma.is_off() && self.chroma.is_off())
+    /// The strength sets the frame codes (none when off).
+    #[must_use]
+    pub fn sets(&self) -> &[StrengthSet] {
+        if self.enabled {
+            &self.sets[..usize::from(self.count)]
+        } else {
+            &[]
+        }
     }
 
-    fn strength(self, plane: PlaneIndex) -> Strength {
-        if plane == PlaneIndex::Y {
-            self.luma
-        } else {
-            self.chroma
-        }
+    /// Whether blocks code a strength index (two or more sets).
+    #[must_use]
+    pub fn codes_indices(self) -> bool {
+        self.sets().len() > 1
+    }
+
+    /// Whether filtering can change any sample.
+    fn filters(self) -> bool {
+        self.sets().iter().any(|set| !set.is_off())
+    }
+
+    /// Whether any set filters `plane`.
+    fn filters_plane(self, plane: PlaneIndex) -> bool {
+        self.sets().iter().any(|set| !set.plane(plane).is_off())
+    }
+
+    /// Whether any set filters with a primary strength (which needs the
+    /// units' directions).
+    fn needs_directions(self) -> bool {
+        self.sets()
+            .iter()
+            .any(|set| set.luma.primary != 0 || set.chroma.primary != 0)
     }
 
     /// Write `setup_cdef`'s syntax. A single-picture sequence infers
@@ -197,37 +287,40 @@ impl CdefParams {
             return;
         }
         bits.put_bits(u32::from(coded.damping - MIN_DAMPING), DAMPING_BITS);
-        bits.put_bits(0, STRENGTH_COUNT_BITS); // one strength set
+        bits.put_bits(u32::from(coded.count - 1), STRENGTH_COUNT_BITS);
         if single_picture {
             bits.put_bit(false); // cdef_on_skip_txfm_frame_enable
         }
-        coded.luma.write(bits);
-        coded.chroma.write(bits);
+        for set in coded.sets() {
+            set.luma.write(bits);
+            set.chroma.write(bits);
+        }
     }
 
     /// Read `setup_cdef`'s syntax (see [`Self::write`]).
     ///
     /// # Errors
     ///
-    /// Rejects truncation and syntax outside the subset: several strength
-    /// sets, or CDEF on skipped transforms.
+    /// Rejects truncation and syntax outside the subset (CDEF on skipped
+    /// transforms).
     pub fn read(bits: &mut BitReader<'_>, single_picture: bool) -> Result<Self> {
         if !single_picture && !bits.read_bit()? {
             return Ok(Self::OFF);
         }
         let damping = bits.read_bits(DAMPING_BITS)? as u8 + MIN_DAMPING;
-        if bits.read_bits(STRENGTH_COUNT_BITS)? != 0 {
-            return Err(DecodeError::Unsupported("AV2 several CDEF strength sets"));
-        }
+        let count = bits.read_bits(STRENGTH_COUNT_BITS)? as usize + 1;
         if single_picture && bits.read_bit()? {
             return Err(DecodeError::Unsupported("AV2 CDEF on skipped transforms"));
         }
-        let luma = Strength::read(bits)?;
-        let chroma = Strength::read(bits)?;
-        let params = Self::new(damping, luma, chroma)?;
-        // A single picture's zero strengths are how it codes "off".
+        let mut sets = [StrengthSet::OFF; MAX_SETS];
+        for set in &mut sets[..count] {
+            set.luma = Strength::read(bits)?;
+            set.chroma = Strength::read(bits)?;
+        }
+        let params = Self::with_sets(damping, &sets[..count])?;
+        // A single picture's one zero set is how it codes "off".
         Ok(
-            if single_picture && !params.filters() && damping == MIN_DAMPING {
+            if single_picture && !params.filters() && damping == MIN_DAMPING && count == 1 {
                 Self::OFF
             } else {
                 params
@@ -236,29 +329,216 @@ impl CdefParams {
     }
 }
 
+/// `av2_get_cdef_context` when the left filter block uses set 0.
+const LEFT_INDEX0_CONTEXT: usize = 2;
+/// `av2_get_cdef_context` otherwise (no left block, or another set or none).
+const OTHER_CONTEXT: usize = 0;
+
+/// The strength set index of every 64×64 filter block (`cdef_strength` of
+/// the block's first coding block): `None` until a non-skipped coding block
+/// codes it, and for good when none does (AVM's -1: not filtered).
+#[derive(Debug, Clone)]
+pub(crate) struct StrengthIndices {
+    columns: usize,
+    indices: Vec<Option<u8>>,
+}
+
+impl StrengthIndices {
+    /// No index coded yet in a `width` x `height` picture.
+    pub(crate) fn new(width: usize, height: usize) -> Self {
+        let columns = width.div_ceil(FILTER_BLOCK);
+        Self {
+            columns,
+            indices: vec![None; columns * height.div_ceil(FILTER_BLOCK)],
+        }
+    }
+
+    fn block(&self, x: usize, y: usize) -> usize {
+        y / FILTER_BLOCK * self.columns + x / FILTER_BLOCK
+    }
+
+    /// The index of the filter block holding luma sample (`x`, `y`).
+    pub(crate) fn get(&self, x: usize, y: usize) -> Option<u8> {
+        self.indices[self.block(x, y)]
+    }
+
+    /// Set the index of the filter block holding luma sample (`x`, `y`).
+    pub(crate) fn set(&mut self, x: usize, y: usize, index: Option<u8>) {
+        let block = self.block(x, y);
+        self.indices[block] = index;
+    }
+
+    /// Whether the coding block at (`x`, `y`) codes its filter block's
+    /// index: it is the first non-skipped one (`read_cdef`, with CDEF on
+    /// skipped transforms disabled).
+    pub(crate) fn codes_index(&self, x: usize, y: usize, skip: bool) -> bool {
+        !skip && self.get(x, y).is_none()
+    }
+
+    /// Top-left luma samples of the filter blocks that have an index, in
+    /// coding (raster) order.
+    pub(crate) fn coded_positions(&self) -> Vec<(usize, usize)> {
+        self.indices
+            .iter()
+            .enumerate()
+            .filter(|(_, index)| index.is_some())
+            .map(|(block, _)| {
+                (
+                    block % self.columns * FILTER_BLOCK,
+                    block / self.columns * FILTER_BLOCK,
+                )
+            })
+            .collect()
+    }
+
+    /// `av2_get_cdef_context` for the filter block at (`x`, `y`). The above
+    /// neighbour counts only inside the same superblock; ours are filter
+    /// blocks, so it never does, and the left block decides alone.
+    fn context(&self, x: usize, y: usize) -> usize {
+        if x >= FILTER_BLOCK && self.get(x - FILTER_BLOCK, y) == Some(0) {
+            LEFT_INDEX0_CONTEXT
+        } else {
+            OTHER_CONTEXT
+        }
+    }
+}
+
+/// Code `symbol` with the model `select` picks (fixed at its default from
+/// `defaults` when the tile does not adapt).
+fn write_symbol<const N: usize>(
+    writer: &mut Writer,
+    symbol: usize,
+    defaults: &mut TileCdfs,
+    select: impl Fn(&mut TileCdfs) -> &mut Cdf<N> + Copy,
+) -> Result<()> {
+    let fixed = *select(defaults).inverse();
+    writer.model(symbol, &fixed, select)
+}
+
+/// Read a symbol with the model `select` picks (see [`write_symbol`]).
+fn read_symbol<const N: usize>(
+    reader: &mut Reader<'_>,
+    defaults: &mut TileCdfs,
+    select: impl Fn(&mut TileCdfs) -> &mut Cdf<N> + Copy,
+) -> Result<usize> {
+    let fixed = *select(defaults).inverse();
+    reader.model(&fixed, select)
+}
+
+/// Write the strength index of the filter block at (`x`, `y`) (AVM
+/// `write_cdef`): a "set 0" flag, then for three or more sets the index
+/// less one from the model of that set count. `defaults` supplies fixed
+/// probabilities when the tile does not adapt.
+/// # Errors
+/// Propagates entropy-coder errors.
+pub(crate) fn write_index(
+    writer: &mut Writer,
+    params: CdefParams,
+    indices: &StrengthIndices,
+    (x, y): (usize, usize),
+    defaults: &mut TileCdfs,
+) -> Result<()> {
+    let count = params.sets().len();
+    if count < 2 {
+        return Ok(());
+    }
+    let index = usize::from(
+        indices
+            .get(x, y)
+            .expect("an index for every coded position"),
+    );
+    let context = indices.context(x, y);
+    write_symbol(writer, usize::from(index == 0), defaults, |m| {
+        &mut m.cdef_index0[context]
+    })?;
+    if index == 0 || count == 2 {
+        return Ok(());
+    }
+    let symbol = index - 1;
+    match count {
+        3 => write_symbol(writer, symbol, defaults, |m| &mut m.cdef_index3),
+        4 => write_symbol(writer, symbol, defaults, |m| &mut m.cdef_index4),
+        5 => write_symbol(writer, symbol, defaults, |m| &mut m.cdef_index5),
+        6 => write_symbol(writer, symbol, defaults, |m| &mut m.cdef_index6),
+        7 => write_symbol(writer, symbol, defaults, |m| &mut m.cdef_index7),
+        _ => write_symbol(writer, symbol, defaults, |m| &mut m.cdef_index8),
+    }
+}
+
+/// `read_cdef` for the coding block at (`x`, `y`): when it is its filter
+/// block's first non-skipped block, read the index (0 without syntax for a
+/// single set) into `indices`. `defaults` (needed only when the frame codes
+/// indices) supplies fixed probabilities when the tile does not adapt.
+/// # Errors
+/// Rejects truncated or malformed data.
+pub(crate) fn read_index(
+    reader: &mut Reader<'_>,
+    params: CdefParams,
+    indices: &mut StrengthIndices,
+    (x, y): (usize, usize),
+    skip: bool,
+    defaults: Option<&mut TileCdfs>,
+) -> Result<()> {
+    if !params.is_on() || !indices.codes_index(x, y, skip) {
+        return Ok(());
+    }
+    let count = params.sets().len();
+    let index = match defaults {
+        Some(defaults) if count > 1 => {
+            let context = indices.context(x, y);
+            let index0 = read_symbol(reader, defaults, |m| &mut m.cdef_index0[context])? == 1;
+            if index0 {
+                0
+            } else if count == 2 {
+                1
+            } else {
+                1 + match count {
+                    3 => read_symbol(reader, defaults, |m| &mut m.cdef_index3)?,
+                    4 => read_symbol(reader, defaults, |m| &mut m.cdef_index4)?,
+                    5 => read_symbol(reader, defaults, |m| &mut m.cdef_index5)?,
+                    6 => read_symbol(reader, defaults, |m| &mut m.cdef_index6)?,
+                    7 => read_symbol(reader, defaults, |m| &mut m.cdef_index7)?,
+                    _ => read_symbol(reader, defaults, |m| &mut m.cdef_index8)?,
+                }
+            }
+        }
+        _ if count > 1 => panic!("index models are needed when the frame codes indices"),
+        _ => 0,
+    };
+    indices.set(x, y, Some(index as u8));
+    Ok(())
+}
+
 /// An 8×8 luma unit CDEF filters, at luma sample (`x`, `y`), with its
-/// direction and directional contrast (`var`).
+/// direction, directional contrast (`var`) and its filter block's strength
+/// set.
 #[derive(Debug, Clone, Copy)]
 struct Unit {
     x: usize,
     y: usize,
     dir: u8,
     var: i32,
+    set: u8,
 }
 
 /// The units of a picture CDEF filters, in raster order: every 8×8 block
-/// that is not all skipped (`av2_cdef_compute_sb_list`). Directions come
-/// from the unfiltered luma when `with_directions`, otherwise they are 0,
-/// which is what a zero primary strength uses.
+/// that is not all skipped (`av2_cdef_compute_sb_list`) in a filter block
+/// with an index. Directions come from the unfiltered luma when
+/// `with_directions`, otherwise they are 0, which is what a zero primary
+/// strength uses.
 fn filtered_units(
     dsp: &Dsp,
     luma: &PlaneView<'_>,
     state: &BlockState,
+    indices: &StrengthIndices,
     with_directions: bool,
 ) -> Vec<Unit> {
     let mut units = Vec::new();
     for y in (0..luma.height()).step_by(UNIT) {
         for x in (0..luma.width()).step_by(UNIT) {
+            let Some(set) = indices.get(x, y) else {
+                continue;
+            };
             if state.skips_transform(x, y) {
                 continue;
             }
@@ -267,23 +547,25 @@ fn filtered_units(
             } else {
                 (0, 0)
             };
-            units.push(Unit { x, y, dir, var });
+            units.push(Unit {
+                x,
+                y,
+                dir,
+                var,
+                set,
+            });
         }
     }
     units
 }
 
-/// Whether any plane filters with a primary strength (which needs the
-/// units' directions).
-fn needs_directions(luma: Strength, chroma: Strength) -> bool {
-    luma.primary != 0 || chroma.primary != 0
-}
-
 /// Filter the finished (deblocked) picture in place with `params`, using
-/// the block skip flags recorded in `state`.
+/// the block skip flags recorded in `state` and the filter blocks' strength
+/// sets in `indices`.
 pub(crate) fn filter_picture(
     picture: &mut Picture,
     state: &BlockState,
+    indices: &StrengthIndices,
     params: CdefParams,
     dsp: &Dsp,
     storage: &mut CdefSource,
@@ -295,7 +577,8 @@ pub(crate) fn filter_picture(
         dsp,
         &picture.plane(PlaneIndex::Y).view(),
         state,
-        needs_directions(params.luma, params.chroma),
+        indices,
+        params.needs_directions(),
     );
     apply(picture, &units, params, dsp, storage);
 }
@@ -308,8 +591,7 @@ fn apply(
     storage: &mut CdefSource,
 ) {
     for plane in PlaneIndex::ALL {
-        let strength = params.strength(plane);
-        if strength.is_off() {
+        if !params.filters_plane(plane) {
             continue;
         }
         let mut view = picture.plane_mut(plane).view_mut();
@@ -320,29 +602,31 @@ fn apply(
             &mut view,
             units,
             params.damping,
-            strength,
             plane,
+            |unit| params.sets[usize::from(unit.set)].plane(plane),
         );
     }
 }
 
-/// `av2_cdef_filter_fb` for one plane: filter every listed unit from the
-/// padded unfiltered `input` into `output`.
+/// `av2_cdef_filter_fb` for one plane: filter every listed unit, with the
+/// strength `strength` gives it, from the padded unfiltered `input` into
+/// `output`.
 fn filter_units(
     dsp: &Dsp,
     input: &CdefSource,
     output: &mut PlaneViewMut<'_>,
     units: &[Unit],
     damping: u8,
-    strength: Strength,
     plane: PlaneIndex,
+    strength: impl Fn(&Unit) -> Strength,
 ) {
     let chroma = plane != PlaneIndex::Y;
     let shift = usize::from(chroma);
     let size = UNIT >> shift;
     let damping = damping - u8::from(chroma);
-    let secondary = strength.secondary_value();
     for unit in units {
+        let strength = strength(unit);
+        let secondary = strength.secondary_value();
         let primary = if chroma {
             strength.primary
         } else {
@@ -385,13 +669,42 @@ fn adjust_strength(strength: u8, var: i32) -> u8 {
     ((i32::from(strength) * (BASE_SCALE + class) + 8) >> 4) as u8
 }
 
-/// Every `SEARCH_ROW_PERIOD`-th row of units measures a candidate strength.
+/// Every `SEARCH_ROW_PERIOD`-th row of units measures a candidate strength
+/// in the single-set fallback.
 const SEARCH_ROW_PERIOD: usize = 4;
 /// AC steps (AV1 `ac_qlookup` scale) from which the damping grows by one:
 /// AV1's `3 + (base_q_idx >> 6)` (SVT-AV1 real time) at qindex 64, 128, 192.
 const DAMPING_STEPS: [f32; 3] = [72.0, 177.0, 552.0];
 
-/// The encoder's frame parameters: the quantiser model's luma and chroma
+/// The quantiser model's strength set and damping for AC step `step` (AV1
+/// `ac_qlookup` scale).
+fn model_strengths(step: f32, intra: bool) -> (StrengthSet, u8) {
+    let q = step.min(nc_encoder::CDEF_MODEL_MAX_Q);
+    let (luma, chroma) = nc_encoder::cdef_strengths_from_q(q, intra);
+    let set = StrengthSet {
+        luma: Strength {
+            primary: luma.0,
+            secondary: luma.1,
+        },
+        chroma: Strength {
+            primary: chroma.0,
+            secondary: chroma.1,
+        },
+    };
+    let damping = MIN_DAMPING + DAMPING_STEPS.iter().filter(|&&s| q >= s).count() as u8;
+    (set, damping)
+}
+
+/// The units on every `period`-th row of units.
+fn sampled_units(units: &[Unit], period: usize) -> Vec<Unit> {
+    units
+        .iter()
+        .filter(|unit| (unit.y / UNIT).is_multiple_of(period))
+        .copied()
+        .collect()
+}
+
+/// The single-set fallback: the quantiser model's luma and chroma
 /// strengths, each kept only where it lowers the squared error against
 /// `source` on every [`SEARCH_ROW_PERIOD`]-th row of units; then filter
 /// `picture` (deblocked, it becomes the reference) with them.
@@ -400,130 +713,321 @@ const DAMPING_STEPS: [f32; 3] = [72.0, 177.0, 552.0];
 /// Skipping the search on the other rows saves three quarters of the trial
 /// filtering; whole rows of units keep the sample representative of the
 /// picture's content.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn choose_and_filter(
     source: &Picture,
     picture: &mut Picture,
     state: &BlockState,
+    indices: &StrengthIndices,
     step: f32,
     intra: bool,
     dsp: &Dsp,
     storage: &mut CdefSource,
 ) -> CdefParams {
-    let q = step.min(nc_encoder::CDEF_MODEL_MAX_Q);
-    let (luma, chroma) = nc_encoder::cdef_strengths_from_q(q, intra);
-    let model = (
-        Strength {
-            primary: luma.0,
-            secondary: luma.1,
-        },
-        Strength {
-            primary: chroma.0,
-            secondary: chroma.1,
-        },
-    );
-    if model.0.is_off() && model.1.is_off() {
+    let (model, damping) = model_strengths(step, intra);
+    if model.is_off() {
         return CdefParams::OFF;
     }
-    let damping = MIN_DAMPING + DAMPING_STEPS.iter().filter(|&&s| q >= s).count() as u8;
     let units = filtered_units(
         dsp,
         &picture.plane(PlaneIndex::Y).view(),
         state,
-        needs_directions(model.0, model.1),
+        indices,
+        model.luma.primary != 0 || model.chroma.primary != 0,
     );
-    let sampled: Vec<Unit> = units
-        .iter()
-        .filter(|unit| (unit.y / UNIT).is_multiple_of(SEARCH_ROW_PERIOD))
-        .copied()
-        .collect();
-    let keep = |planes: &[PlaneIndex], strength: Strength, storage: &mut CdefSource| {
-        !strength.is_off()
-            && planes
-                .iter()
-                .map(|&plane| {
-                    trial_gain(
-                        source, picture, &sampled, damping, strength, plane, dsp, storage,
-                    )
-                })
-                .sum::<i64>()
-                > 0
+    let sampled = sampled_units(&units, SEARCH_ROW_PERIOD);
+    let mut keep = |planes: &[PlaneIndex], strength: Strength| {
+        if strength.is_off() {
+            return false;
+        }
+        let errors = unit_errors(
+            (source, &*picture),
+            &sampled,
+            damping,
+            &[Strength::OFF, strength],
+            planes,
+            (1, |_: &Unit| 0),
+            dsp,
+            storage,
+        );
+        errors[1] < errors[0]
     };
-    let luma = if keep(&[PlaneIndex::Y], model.0, storage) {
-        model.0
-    } else {
-        Strength::OFF
+    let set = StrengthSet {
+        luma: if keep(&[PlaneIndex::Y], model.luma) {
+            model.luma
+        } else {
+            Strength::OFF
+        },
+        chroma: if keep(&[PlaneIndex::U, PlaneIndex::V], model.chroma) {
+            model.chroma
+        } else {
+            Strength::OFF
+        },
     };
-    let chroma = if keep(&[PlaneIndex::U, PlaneIndex::V], model.1, storage) {
-        model.1
-    } else {
-        Strength::OFF
-    };
-    if luma.is_off() && chroma.is_off() {
+    if set.is_off() {
         return CdefParams::OFF;
     }
-    let params = CdefParams::new(damping, luma, chroma).expect("strengths within syntax range");
+    let params = CdefParams::with_sets(damping, &[set]).expect("strengths within syntax range");
     apply(picture, &units, params, dsp, storage);
     params
 }
 
+/// Luma primary strengths every search tries, with each of
+/// [`LUMA_SECONDARIES`], besides the quantiser model's set. A coarse grid
+/// over the whole 0..=15 range: the model alone is nearly off at high
+/// quality, where noise then builds up over P frames (see nc-av1's
+/// `cdef_local_strong_luma`).
+const LUMA_PRIMARIES: [u8; 5] = [0, 3, 6, 10, 15];
+/// Coded luma secondary strengths every search tries.
+const LUMA_SECONDARIES: [u8; 2] = [0, 2];
+/// Chroma primary strengths every search tries (secondary off), besides the
+/// model's.
+const CHROMA_PRIMARIES: [u8; 4] = [0, 2, 5, 9];
+/// Coded chroma secondary strengths every search tries.
+const CHROMA_SECONDARIES: [u8; 1] = [0];
+/// Header bits of one strength set, at most (two long-form strengths).
+const SET_HEADER_BITS: f64 = 2.0 * (1 + STRENGTH_BITS) as f64;
+
+/// The candidate strengths of one plane type: the `primaries` x
+/// `secondaries` grid (off first, as both lists start at 0), then `model`
+/// if the grid lacks it.
+fn candidates(model: Strength, primaries: &[u8], secondaries: &[u8]) -> Vec<Strength> {
+    let mut list: Vec<Strength> = primaries
+        .iter()
+        .flat_map(|&primary| {
+            secondaries
+                .iter()
+                .map(move |&secondary| Strength { primary, secondary })
+        })
+        .collect();
+    if !list.contains(&model) {
+        list.push(model);
+    }
+    list
+}
+
+/// Approximate bits of one filter block's index with `count` sets: the
+/// "set 0" flag, plus the index among the other sets for three or more.
+fn index_bits(count: usize) -> f64 {
+    match count {
+        0 | 1 => 0.0,
+        2 => 1.0,
+        _ => 1.0 + ((count - 1) as f64).log2(),
+    }
+}
+
+/// How [`search_and_filter`] searches.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SearchOptions {
+    /// Most strength sets the frame may code (1..=[`MAX_SETS`]).
+    pub max_sets: usize,
+    /// Every `row_period`-th row of 8×8 units measures the candidates.
+    pub row_period: usize,
+}
+
+/// The encoder's strength search: measure every luma and chroma candidate
+/// (around the quantiser model, `step` on AV1's `ac_qlookup` scale) per
+/// filter block on every `row_period`-th row of units, choose up to
+/// `max_sets` sets and each filter block's index (stored in `indices`, whose
+/// coded filter blocks hold placeholders) by distortion plus `lambda`
+/// (squared error per bit) times the index and header bits, and filter `picture` with them.
+///
+/// Sampling rows of units scales the trial filtering down by `row_period`;
+/// whole rows keep each filter block's sample spread over its content.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_and_filter(
+    source: &Picture,
+    picture: &mut Picture,
+    state: &BlockState,
+    indices: &mut StrengthIndices,
+    step: f32,
+    intra: bool,
+    options: SearchOptions,
+    lambda: f64,
+    dsp: &Dsp,
+    storage: &mut CdefSource,
+) -> CdefParams {
+    let (model, damping) = model_strengths(step, intra);
+    let luma = candidates(model.luma, &LUMA_PRIMARIES, &LUMA_SECONDARIES);
+    let chroma = candidates(model.chroma, &CHROMA_PRIMARIES, &CHROMA_SECONDARIES);
+    let mut units = filtered_units(
+        dsp,
+        &picture.plane(PlaneIndex::Y).view(),
+        state,
+        indices,
+        true,
+    );
+    if units.is_empty() {
+        return CdefParams::OFF;
+    }
+    // One error-table row per filter block with an index.
+    let mut rows = vec![usize::MAX; indices.indices.len()];
+    let mut coded = Vec::new();
+    for (block, index) in indices.indices.iter().enumerate() {
+        if index.is_some() {
+            rows[block] = coded.len();
+            coded.push(block);
+        }
+    }
+    let row = |unit: &Unit| rows[indices.block(unit.x, unit.y)];
+    let sampled = sampled_units(&units, options.row_period);
+    let tables = [
+        (&luma, &[PlaneIndex::Y][..]),
+        (&chroma, &[PlaneIndex::U, PlaneIndex::V][..]),
+    ]
+    .map(|(candidates, planes)| {
+        unit_errors(
+            (source, &*picture),
+            &sampled,
+            damping,
+            candidates,
+            planes,
+            (coded.len(), row),
+            dsp,
+            storage,
+        )
+    });
+    let [luma_errors, chroma_errors] = &tables;
+    // Joint candidates: luma `l` with chroma `c` is `l * chroma.len() + c`.
+    let pairs = luma.len() * chroma.len();
+    let scale = options.row_period as u64;
+    let mut errors = Vec::with_capacity(coded.len() * pairs);
+    for block in 0..coded.len() {
+        let luma_row = &luma_errors[block * luma.len()..(block + 1) * luma.len()];
+        let chroma_row = &chroma_errors[block * chroma.len()..(block + 1) * chroma.len()];
+        for &l in luma_row {
+            errors.extend(chroma_row.iter().map(|&c| (l + c) * scale));
+        }
+    }
+    let selection =
+        nc_encoder::select_strength_sets(&errors, pairs, options.max_sets, lambda, |n| {
+            n as f64 * SET_HEADER_BITS + index_bits(n) * coded.len() as f64
+        });
+    let sets: Vec<StrengthSet> = selection
+        .sets
+        .iter()
+        .map(|&pair| StrengthSet {
+            luma: luma[pair / chroma.len()],
+            chroma: chroma[pair % chroma.len()],
+        })
+        .collect();
+    if sets.iter().all(|set| set.is_off()) {
+        return CdefParams::OFF;
+    }
+    for (&block, &choice) in coded.iter().zip(&selection.choices) {
+        indices.indices[block] = Some(choice as u8);
+    }
+    for unit in &mut units {
+        unit.set = indices
+            .get(unit.x, unit.y)
+            .expect("filtered units have an index");
+    }
+    let params = CdefParams::with_sets(damping, &sets).expect("strengths within syntax range");
+    apply(picture, &units, params, dsp, storage);
+    params
+}
+
+/// Squared error against the source of `units` of `planes` filtered with
+/// each candidate strength, summed per row of the error table: row
+/// `row(unit)` of `rows`, `candidates.len()` values per row.
+#[allow(clippy::too_many_arguments)]
+fn unit_errors(
+    (source, picture): (&Picture, &Picture),
+    units: &[Unit],
+    damping: u8,
+    candidates: &[Strength],
+    planes: &[PlaneIndex],
+    (rows, row): (usize, impl Fn(&Unit) -> usize),
+    dsp: &Dsp,
+    storage: &mut CdefSource,
+) -> Vec<u64> {
+    let mut errors = vec![0; rows * candidates.len()];
+    let mut filtered = Vec::new();
+    for &plane in planes {
+        let unfiltered = picture.plane(plane).view();
+        let original = source.plane(plane).view();
+        let (width, height) = (unfiltered.width(), unfiltered.height());
+        storage.fill_from(&unfiltered);
+        let side = UNIT >> usize::from(plane != PlaneIndex::Y);
+        for (index, &candidate) in candidates.iter().enumerate() {
+            let measured = if candidate.is_off() {
+                unfiltered
+            } else {
+                // Units the filter leaves alone must read unfiltered.
+                filtered.clear();
+                for samples in unfiltered.rows() {
+                    filtered.extend_from_slice(samples);
+                }
+                let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
+                    .expect("a plane-sized buffer");
+                filter_units(dsp, storage, &mut out, units, damping, plane, |_| candidate);
+                PlaneView::new(&filtered, width, width, height).expect("a plane-sized buffer")
+            };
+            for unit in units {
+                errors[row(unit) * candidates.len() + index] +=
+                    unit_sse(dsp, (&original, &measured), unit, side, plane);
+            }
+        }
+    }
+    errors
+}
+
+/// Squared error of one unit of `plane` (`side` samples square) between
+/// `original` and `measured`.
+fn unit_sse(
+    dsp: &Dsp,
+    (original, measured): (&PlaneView<'_>, &PlaneView<'_>),
+    unit: &Unit,
+    side: usize,
+    plane: PlaneIndex,
+) -> u64 {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let (x, y) = (unit.x >> shift, unit.y >> shift);
+    let size = BlockSize::new(side, side).expect("CDEF units are 8x8 or 4x4");
+    let inside = "units lie inside the plane";
+    let original = original.sub_view(x, y, side, side).expect(inside);
+    let measured = measured.sub_view(x, y, side, side).expect(inside);
+    u64::from(dsp.variance(size, &original, &measured).sse)
+}
+
 /// Uniformly random parameters (or off), so `debug.random_decisions`
-/// streams exercise every strength and damping.
-pub(crate) fn random_params(random: &mut nc_encoder::DebugRng) -> CdefParams {
+/// streams exercise every strength and damping; with `multiple_sets`, also
+/// every set count (pair with [`random_indices`]).
+pub(crate) fn random_params(random: &mut nc_encoder::DebugRng, multiple_sets: bool) -> CdefParams {
     /// Chance (of 256) that a random frame leaves CDEF off.
     const OFF_CHANCE: u64 = 32;
     if random.chance(OFF_CHANCE) {
         return CdefParams::OFF;
     }
+    let count = if multiple_sets {
+        1 + random.below(MAX_SETS as u64) as usize
+    } else {
+        1
+    };
     let mut strength = || Strength {
         primary: random.below(u64::from(MAX_PRIMARY) + 1) as u8,
         secondary: random.below(u64::from(SECONDARY_STRENGTHS)) as u8,
     };
-    let (luma, chroma) = (strength(), strength());
+    let mut sets = [StrengthSet::OFF; MAX_SETS];
+    for set in &mut sets[..count] {
+        set.luma = strength();
+        set.chroma = strength();
+    }
     let damping = MIN_DAMPING + random.below(u64::from(MAX_DAMPING - MIN_DAMPING) + 1) as u8;
-    CdefParams::new(damping, luma, chroma).expect("strengths within syntax range")
+    CdefParams::with_sets(damping, &sets[..count]).expect("strengths within syntax range")
 }
 
-/// Squared error removed by filtering `units` of `plane` with `strength`
-/// (unfiltered error minus filtered error, against `source`).
-#[allow(clippy::too_many_arguments)]
-fn trial_gain(
-    source: &Picture,
-    picture: &Picture,
-    units: &[Unit],
-    damping: u8,
-    strength: Strength,
-    plane: PlaneIndex,
-    dsp: &Dsp,
-    storage: &mut CdefSource,
-) -> i64 {
-    let unfiltered = picture.plane(plane).view();
-    let (width, height) = (unfiltered.width(), unfiltered.height());
-    let mut filtered = Vec::with_capacity(width * height);
-    for row in unfiltered.rows() {
-        filtered.extend_from_slice(row);
+/// Give every coded filter block a uniformly random index among `params`'
+/// sets.
+pub(crate) fn random_indices(
+    random: &mut nc_encoder::DebugRng,
+    params: CdefParams,
+    indices: &mut StrengthIndices,
+) {
+    let count = params.sets().len().max(1) as u64;
+    for index in indices.indices.iter_mut().flatten() {
+        *index = random.below(count) as u8;
     }
-    storage.fill_from(&unfiltered);
-    let mut out =
-        PlaneViewMut::new(&mut filtered, width, width, height).expect("a plane-sized buffer");
-    filter_units(dsp, storage, &mut out, units, damping, strength, plane);
-    let filtered = out.as_view();
-    let original = source.plane(plane).view();
-    let shift = usize::from(plane != PlaneIndex::Y);
-    let side = UNIT >> shift;
-    let mut gain = 0i64;
-    for unit in units {
-        let (x, y) = (unit.x >> shift, unit.y >> shift);
-        for row in y..y + side {
-            let reference = &original.row(row)[x..x + side];
-            let before = &unfiltered.row(row)[x..x + side];
-            let after = &filtered.row(row)[x..x + side];
-            for ((&s, &b), &a) in reference.iter().zip(before).zip(after) {
-                let (db, da) = (i64::from(b) - i64::from(s), i64::from(a) - i64::from(s));
-                gain += db * db - da * da;
-            }
-        }
-    }
-    gain
 }
 
 #[cfg(test)]
@@ -573,6 +1077,88 @@ mod tests {
                 };
                 assert_eq!(read, expected);
                 assert_eq!(reader.read_bits(3).unwrap(), 0x5);
+            }
+        }
+    }
+
+    fn sets(count: usize) -> Vec<StrengthSet> {
+        (0..count)
+            .map(|i| StrengthSet {
+                luma: Strength {
+                    primary: (i * 2) as u8,
+                    secondary: (i % 4) as u8,
+                },
+                chroma: Strength {
+                    primary: (15 - i) as u8,
+                    secondary: ((i + 1) % 4) as u8,
+                },
+            })
+            .collect()
+    }
+
+    #[test]
+    fn several_strength_sets_roundtrip() {
+        for count in [2, 3, MAX_SETS] {
+            let params = CdefParams::with_sets(4, &sets(count)).unwrap();
+            let mut bits = BitWriter::new();
+            params.write(&mut bits, false);
+            bits.byte_align_zero();
+            let bytes = bits.into_bytes();
+            let read = CdefParams::read(&mut BitReader::new(&bytes), false).unwrap();
+            assert_eq!(read, params);
+            assert_eq!(read.sets(), &sets(count)[..]);
+        }
+        assert!(CdefParams::with_sets(4, &sets(MAX_SETS + 1)).is_err());
+        assert!(CdefParams::with_sets(4, &[]).is_err());
+    }
+
+    #[test]
+    fn strength_indices_roundtrip_with_left_contexts() {
+        const QINDEX: u8 = 120;
+        // 5x3 filter blocks; every third has no index (all skipped).
+        let (width, height) = (5 * FILTER_BLOCK, 3 * FILTER_BLOCK);
+        for count in 1..=MAX_SETS {
+            let params = CdefParams::with_sets(3, &sets(count)).unwrap();
+            for adaptive in [false, true] {
+                let mut written = StrengthIndices::new(width, height);
+                for (i, index) in written.indices.iter_mut().enumerate() {
+                    *index = (i % 3 != 2).then_some(((i * 5 + i / 4) % count) as u8);
+                }
+                let mut writer = Writer::new();
+                let mut reader_models = None;
+                if adaptive {
+                    writer.enable_adaptation(QINDEX);
+                    reader_models = Some(QINDEX);
+                }
+                let mut defaults = TileCdfs::new(QINDEX);
+                for position in written.coded_positions() {
+                    write_index(&mut writer, params, &written, position, &mut defaults).unwrap();
+                }
+                writer.literal(0x2a, 6).unwrap();
+                let bytes = writer.finish();
+                let mut reader = Reader::new(&bytes).unwrap();
+                if let Some(qindex) = reader_models {
+                    reader.enable_adaptation(qindex);
+                }
+                let mut read = StrengthIndices::new(width, height);
+                for y in (0..height).step_by(FILTER_BLOCK) {
+                    for x in (0..width).step_by(FILTER_BLOCK) {
+                        // A skipped block first, then the block that codes.
+                        let skip = written.get(x, y).is_none();
+                        read_index(&mut reader, params, &mut read, (x, y), true, None).unwrap();
+                        read_index(
+                            &mut reader,
+                            params,
+                            &mut read,
+                            (x, y),
+                            skip,
+                            Some(&mut defaults),
+                        )
+                        .unwrap();
+                    }
+                }
+                assert_eq!(reader.literal(6).unwrap(), 0x2a);
+                assert_eq!(read.indices, written.indices);
             }
         }
     }

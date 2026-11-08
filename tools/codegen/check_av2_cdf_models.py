@@ -58,7 +58,11 @@ def specs():
         ('mv_offset', [16], 2, 'default_nmv_context.shell_offset_other_class_cdf[0][a]'),
         ('mv_col_greater', [2], 2, 'default_nmv_context.col_mv_greater_flags_cdf[a]'),
         ('mv_col_index', [4], 2, 'default_nmv_context.col_mv_index_cdf[a]'),
+        ('cdef_index0', [4], 2, 'default_cdef_strength_index0_cdf[a]'),
     ]
+    # cdef_cdf is ragged: row k codes the index of a frame with k + 3
+    # strength sets, an alphabet of k + 2 symbols.
+    additions += [(f'cdef_index{k + 3}', [], k + 2, f'default_cdef_cdf[{k}]') for k in range(6)]
     result.extend((*s, False) for s in additions)
     return result
 

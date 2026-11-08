@@ -9068,10 +9068,52 @@ pub(super) const MV_COL_INDEX: [Initial<2>; 4] = [
         rates: [1, 2, 3],
     },
 ];
+pub(super) const CDEF_INDEX0: [Initial<2>; 4] = [
+    Initial {
+        inverse: [3734, 0],
+        rates: [1, 2, 2],
+    },
+    Initial {
+        inverse: [16296, 0],
+        rates: [1, 2, 2],
+    },
+    Initial {
+        inverse: [27017, 0],
+        rates: [1, 2, 2],
+    },
+    Initial {
+        inverse: [29653, 0],
+        rates: [1, 2, 3],
+    },
+];
+pub(super) const CDEF_INDEX3: Initial<2> = Initial {
+    inverse: [15060, 0],
+    rates: [1, 2, 2],
+};
+pub(super) const CDEF_INDEX4: Initial<3> = Initial {
+    inverse: [19355, 7869, 0],
+    rates: [1, 2, 2],
+};
+pub(super) const CDEF_INDEX5: Initial<4> = Initial {
+    inverse: [22180, 12902, 6104, 0],
+    rates: [2, 2, 3],
+};
+pub(super) const CDEF_INDEX6: Initial<5> = Initial {
+    inverse: [22637, 14894, 8892, 4002, 0],
+    rates: [2, 2, 3],
+};
+pub(super) const CDEF_INDEX7: Initial<6> = Initial {
+    inverse: [24405, 17317, 11957, 7315, 3375, 0],
+    rates: [2, 3, 3],
+};
+pub(super) const CDEF_INDEX8: Initial<7> = Initial {
+    inverse: [25396, 18901, 13799, 9490, 5791, 2612, 0],
+    rates: [2, 3, 3],
+};
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    10_670_979_089_772_985_900,
-    7_104_516_231_033_412_500,
-    16_215_794_801_570_339_390,
-    3_882_056_585_376_928_092,
+    11_664_481_435_630_606_724,
+    821_560_571_113_717_020,
+    13_790_765_689_478_524_410,
+    5_284_897_160_239_545_780,
 ];

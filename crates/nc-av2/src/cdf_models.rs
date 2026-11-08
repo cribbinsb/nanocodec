@@ -113,6 +113,20 @@ pub struct TileCdfs {
     pub mv_col_greater: [Cdf<2>; 2],
     /// AVM `default_nmv_context.col_mv_index_cdf[a]` (q selected at construction; a/b are array axes).
     pub mv_col_index: [Cdf<2>; 4],
+    /// AVM `default_cdef_strength_index0_cdf[a]` (q selected at construction; a/b are array axes).
+    pub cdef_index0: [Cdf<2>; 4],
+    /// AVM `default_cdef_cdf[0]` (q selected at construction; a/b are array axes).
+    pub cdef_index3: Cdf<2>,
+    /// AVM `default_cdef_cdf[1]` (q selected at construction; a/b are array axes).
+    pub cdef_index4: Cdf<3>,
+    /// AVM `default_cdef_cdf[2]` (q selected at construction; a/b are array axes).
+    pub cdef_index5: Cdf<4>,
+    /// AVM `default_cdef_cdf[3]` (q selected at construction; a/b are array axes).
+    pub cdef_index6: Cdf<5>,
+    /// AVM `default_cdef_cdf[4]` (q selected at construction; a/b are array axes).
+    pub cdef_index7: Cdf<6>,
+    /// AVM `default_cdef_cdf[5]` (q selected at construction; a/b are array axes).
+    pub cdef_index8: Cdf<7>,
 }
 impl TileCdfs {
     /// Fresh normative defaults for one tile at the frame base quantizer.
@@ -172,6 +186,13 @@ impl TileCdfs {
             mv_offset: defaults::MV_OFFSET.map(Initial::build),
             mv_col_greater: defaults::MV_COL_GREATER.map(Initial::build),
             mv_col_index: defaults::MV_COL_INDEX.map(Initial::build),
+            cdef_index0: defaults::CDEF_INDEX0.map(Initial::build),
+            cdef_index3: defaults::CDEF_INDEX3.build(),
+            cdef_index4: defaults::CDEF_INDEX4.build(),
+            cdef_index5: defaults::CDEF_INDEX5.build(),
+            cdef_index6: defaults::CDEF_INDEX6.build(),
+            cdef_index7: defaults::CDEF_INDEX7.build(),
+            cdef_index8: defaults::CDEF_INDEX8.build(),
         }
     }
 }
@@ -331,6 +352,15 @@ mod tests {
             for v0 in &mut models.mv_col_index {
                 trace(v0, &mut hash);
             }
+            for v0 in &mut models.cdef_index0 {
+                trace(v0, &mut hash);
+            }
+            trace(&mut models.cdef_index3, &mut hash);
+            trace(&mut models.cdef_index4, &mut hash);
+            trace(&mut models.cdef_index5, &mut hash);
+            trace(&mut models.cdef_index6, &mut hash);
+            trace(&mut models.cdef_index7, &mut hash);
+            trace(&mut models.cdef_index8, &mut hash);
             assert_eq!(hash, expected);
             assert_ne!(models, snapshot);
             assert_eq!(TileCdfs::new(q), snapshot);

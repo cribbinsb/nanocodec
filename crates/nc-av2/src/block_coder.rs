@@ -9,7 +9,8 @@
 //! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
 //! exactly this subset.
 use crate::block_state::{BlockInfo, BlockState};
-use crate::cdef::CdefParams;
+use crate::cdef::{self, CdefParams, StrengthIndices};
+use crate::cdf_models::TileCdfs;
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
 use crate::intra_edges::{self, IntraTarget};
@@ -90,6 +91,19 @@ pub(crate) struct CoderOptions {
     pub filter: InterpFilter,
     /// Intra mode pairs, best by prediction SATD, given full transform RD.
     pub intra_rd_candidates: usize,
+    /// How CDEF strengths are chosen.
+    pub cdef: CdefMode,
+}
+
+/// How the coder chooses the frame's CDEF strengths.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CdefMode {
+    /// The quantiser model's single strength set, each plane kept where it
+    /// lowers a sampled error ([`cdef::choose_and_filter`]).
+    Model,
+    /// The strength search with per-filter-block indices
+    /// ([`cdef::search_and_filter`]).
+    Search(cdef::SearchOptions),
 }
 
 /// One coding of a block: per plane, the levels of each transform
@@ -217,6 +231,11 @@ pub(crate) struct BlockCoder {
     pool: Vec<Coded>,
     /// Test-only random syntax choices (`debug.random_decisions`).
     random: Option<DebugRng>,
+    /// Each filter block's CDEF strength set; coded filter blocks hold a
+    /// placeholder until [`Self::cdef`] chooses.
+    cdef_indices: StrengthIndices,
+    /// The frame's CDEF parameters, once [`Self::cdef`] has chosen them.
+    cdef_params: CdefParams,
 }
 
 impl BlockCoder {
@@ -235,6 +254,10 @@ impl BlockCoder {
         if options.adaptive_cdf {
             writer.enable_adaptation(qindex);
         }
+        // Strength indices are chosen after reconstruction: defer them.
+        if matches!(options.cdef, CdefMode::Search(_)) && qindex != 0 {
+            writer.record();
+        }
         Ok(Self {
             qindex,
             key,
@@ -250,6 +273,8 @@ impl BlockCoder {
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             pool: Vec::new(),
             random,
+            cdef_indices: StrengthIndices::new(width, height),
+            cdef_params: CdefParams::OFF,
         })
     }
 
@@ -664,6 +689,7 @@ impl BlockCoder {
             self.writer
                 .model(0, &IS_INTER[context], |m| &mut m.is_inter[context])?;
         }
+        self.cdef_index((x, y), false);
         let lossless = self.lossless();
         intra_modes::write_block(&mut self.writer, lossless, modes, luma, chroma)?;
         if !lossless {
@@ -867,12 +893,28 @@ impl BlockCoder {
     ) -> Result<f64> {
         let checkpoint = self.writer.checkpoint();
         let saved = self.state.save_coeff_contexts(x, y, size);
+        let cdef_index = self.cdef_indices.get(x, y);
         let before = self.writer.bits();
         write(self)?;
         let bits = self.writer.bits() - before;
         self.writer.restore(&checkpoint);
         self.state.restore_coeff_contexts(&saved);
+        self.cdef_indices.set(x, y, cdef_index);
         Ok(bits)
+    }
+
+    /// `write_cdef` for the block at (`x`, `y`), after its skip flag: the
+    /// first non-skipped block of a filter block holds its CDEF strength
+    /// index, deferred until [`Self::cdef`] has chosen it. Lossless frames
+    /// have no CDEF syntax.
+    fn cdef_index(&mut self, (x, y): (usize, usize), skip: bool) {
+        if self.lossless() || !self.cdef_indices.codes_index(x, y, skip) {
+            return;
+        }
+        self.cdef_indices.set(x, y, Some(0));
+        if matches!(self.options.cdef, CdefMode::Search(_)) {
+            self.writer.defer();
+        }
     }
 
     /// Write an inter block's syntax, with its residual or skipped.
@@ -898,6 +940,7 @@ impl BlockCoder {
             .model(usize::from(residual.is_none()), &SKIP[skip_context], |m| {
                 &mut m.block_skip[skip_context]
             })?;
+        self.cdef_index((x, y), residual.is_none());
         mv_refs::write_inter_mode(&mut self.writer, candidates.mode_context, mode)?;
         if mode.has_drl() {
             mv_refs::write_drl(&mut self.writer, candidates, index)?;
@@ -957,9 +1000,9 @@ impl BlockCoder {
         crate::deblock::filter_picture(recon, &self.state.edges, params, &self.quantizer.dsp);
     }
 
-    /// Choose this tile's CDEF parameters and filter the deblocked
-    /// reconstruction `recon` with them (see [`crate::cdef::choose_and_filter`]).
-    /// Random-decision tiles take random parameters instead.
+    /// Choose this tile's CDEF parameters (and, in search mode, each filter
+    /// block's strength index) and filter the deblocked reconstruction
+    /// `recon` with them. Random-decision tiles take random choices instead.
     pub fn cdef(
         &mut self,
         source: &Picture,
@@ -970,26 +1013,70 @@ impl BlockCoder {
         if self.lossless() {
             return CdefParams::OFF;
         }
-        if let Some(random) = self.random.as_mut() {
-            let params = crate::cdef::random_params(random);
-            crate::cdef::filter_picture(recon, &self.state, params, &self.quantizer.dsp, storage);
-            return params;
-        }
-        crate::cdef::choose_and_filter(
-            source,
-            recon,
-            &self.state,
-            cdef_model_step(self.qindex),
-            intra,
-            &self.quantizer.dsp,
-            storage,
-        )
+        let lambda = self.lambda();
+        let dsp = &self.quantizer.dsp;
+        let step = cdef_model_step(self.qindex);
+        self.cdef_params = match (self.random.as_mut(), self.options.cdef) {
+            (Some(random), mode) => {
+                let search = matches!(mode, CdefMode::Search(_));
+                let params = cdef::random_params(random, search);
+                if search {
+                    cdef::random_indices(random, params, &mut self.cdef_indices);
+                }
+                cdef::filter_picture(recon, &self.state, &self.cdef_indices, params, dsp, storage);
+                params
+            }
+            (None, CdefMode::Model) => cdef::choose_and_filter(
+                source,
+                recon,
+                &self.state,
+                &self.cdef_indices,
+                step,
+                intra,
+                dsp,
+                storage,
+            ),
+            (None, CdefMode::Search(options)) => cdef::search_and_filter(
+                source,
+                recon,
+                &self.state,
+                &mut self.cdef_indices,
+                step,
+                intra,
+                options,
+                lambda,
+                dsp,
+                storage,
+            ),
+        };
+        self.cdef_params
     }
 
-    /// Finish the tile's entropy coding, returning the bytes and the random
+    /// Finish the tile's entropy coding, with the CDEF strength indices
+    /// coded where they were deferred, returning the bytes and the random
     /// source for the next frame.
     pub fn finish(self) -> (Vec<u8>, Option<DebugRng>) {
-        (self.writer.finish(), self.random)
+        let params = self.cdef_params;
+        let mut defaults = params
+            .codes_indices()
+            .then(|| Box::new(TileCdfs::new(self.qindex)));
+        let mut positions = self.cdef_indices.coded_positions().into_iter();
+        let indices = &self.cdef_indices;
+        let bytes = self
+            .writer
+            .replay(|writer| {
+                let position = positions
+                    .next()
+                    .expect("one deferred index per coded filter block");
+                match defaults.as_deref_mut() {
+                    Some(defaults) => {
+                        cdef::write_index(writer, params, indices, position, defaults)
+                    }
+                    None => Ok(()),
+                }
+            })
+            .expect("chosen CDEF indices are codable");
+        (bytes, self.random)
     }
 }
 

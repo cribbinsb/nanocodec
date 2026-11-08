@@ -9,7 +9,8 @@ use crate::block_coder::{
     copy_from_block, lossless_size_group, plane_origin, skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
-use crate::cdef::{self, CdefParams};
+use crate::cdef::{self, CdefParams, StrengthIndices};
+use crate::cdf_models::TileCdfs;
 use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
 use crate::intra_edges::{self, IntraTarget};
@@ -69,6 +70,12 @@ struct TileDecoder<'r> {
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
+    cdef: CdefParams,
+    /// Each filter block's CDEF strength set, as read.
+    cdef_indices: StrengthIndices,
+    /// Default index models, for fixed probabilities when the tile does not
+    /// adapt (present only when blocks code indices).
+    cdef_defaults: Option<Box<TileCdfs>>,
 }
 
 /// Decode one tile of a key (`reference` is `None`) or inter picture and
@@ -99,6 +106,12 @@ pub(crate) fn decode(
         tx_prediction: vec![0; MAX_PLANE_AREA],
         edges: Av2IntraEdges::new(),
         tx_reconstruction: vec![0; MAX_PLANE_AREA],
+        cdef: params.cdef,
+        cdef_indices: StrengthIndices::new(width, height),
+        cdef_defaults: params
+            .cdef
+            .codes_indices()
+            .then(|| Box::new(TileCdfs::new(params.qindex))),
     };
     let mut partitions = PartitionReader::new(width, height)?;
     for y in (0..height).step_by(SUPERBLOCK) {
@@ -124,6 +137,7 @@ pub(crate) fn decode(
     cdef::filter_picture(
         &mut decoder.recon,
         &decoder.state,
+        &decoder.cdef_indices,
         params.cdef,
         &decoder.dsp,
         &mut nc_dsp::CdefSource::new(),
@@ -152,8 +166,26 @@ impl TileDecoder<'_> {
         if is_inter {
             self.inter_block(reader, (x, y), size)
         } else {
+            self.read_cdef_index(reader, (x, y), false)?;
             self.intra_block(reader, (x, y), size)
         }
+    }
+
+    /// `read_cdef`, after the block's skip flag (intra blocks never skip).
+    fn read_cdef_index(
+        &mut self,
+        reader: &mut Reader<'_>,
+        position: (usize, usize),
+        skip: bool,
+    ) -> Result<()> {
+        cdef::read_index(
+            reader,
+            self.cdef,
+            &mut self.cdef_indices,
+            position,
+            skip,
+            self.cdef_defaults.as_deref_mut(),
+        )
     }
 
     fn intra_block(
@@ -211,6 +243,7 @@ impl TileDecoder<'_> {
         let block_log2 = size.ilog2();
         let skip_context = self.state.skip_context(x, y, size);
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
+        self.read_cdef_index(reader, (x, y), skip)?;
         let (mode, mv) = self.read_vector(reader, (x, y), size)?;
         self.predict(reference, (x, y), size, mv)?;
         if skip {
