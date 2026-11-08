@@ -7,12 +7,14 @@
 //! filter width from the transform size (16-wide on 16x16/32x32 edges,
 //! 8-wide on 8x8 edges and every 32-sample boundary, 4-wide otherwise).
 //! Superblocks run in raster order, each plane filtering all vertical edges
-//! before the horizontal ones. One filter level covers the frame
-//! (segmentation and reference/mode deltas are off).
+//! before the horizontal ones. Each block filters with its segment's level
+//! (the frame level without segmentation; reference/mode deltas are off);
+//! a block whose level is 0 filters none of its edges.
 
 use nc_common::{Picture, Plane, PlaneIndex};
 use nc_dsp::{Vp9FilterLimits as Limits, Vp9FilterWidth as Width};
 
+use crate::segmentation::MAX_SEGMENTS;
 use crate::transform::TxSize;
 use crate::types::{MI_PER_SUPERBLOCK, MI_SIZE, ModeInfo, ModeInfoGrid, uv_tx_size};
 
@@ -101,12 +103,20 @@ fn unit_edges(
     }
 }
 
-/// Deblock `recon` in place with frame filter `level`.
-pub(crate) fn apply(dsp: &nc_dsp::Dsp, recon: &mut Picture, grid: &ModeInfoGrid, level: u8) {
+/// Deblock `recon` in place with frame filter `level`, adjusted per block
+/// by `segment_levels` (each segment's level) when segmentation is on.
+pub(crate) fn apply(
+    dsp: &nc_dsp::Dsp,
+    recon: &mut Picture,
+    grid: &ModeInfoGrid,
+    level: u8,
+    segment_levels: Option<[u8; MAX_SEGMENTS]>,
+) {
     if level == 0 {
         return;
     }
-    let limits = Limits::new(level);
+    let levels = segment_levels.unwrap_or([level; MAX_SEGMENTS]);
+    let limits = levels.map(Limits::new);
     for sb_row in (0..grid.rows).step_by(MI_PER_SUPERBLOCK) {
         for sb_col in (0..grid.cols).step_by(MI_PER_SUPERBLOCK) {
             for plane in PlaneIndex::ALL {
@@ -116,7 +126,7 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, recon: &mut Picture, grid: &ModeInfoGrid,
                     plane,
                     grid,
                     (sb_row, sb_col),
-                    limits,
+                    (&levels, &limits),
                 );
             }
         }
@@ -129,7 +139,7 @@ fn filter_superblock(
     index: PlaneIndex,
     grid: &ModeInfoGrid,
     (sb_row, sb_col): (usize, usize),
-    limits: Limits,
+    (levels, limits): (&[u8; MAX_SEGMENTS], &[Limits; MAX_SEGMENTS]),
 ) {
     let ss = usize::from(index != PlaneIndex::Y);
     let step = 1 << ss;
@@ -144,10 +154,17 @@ fn filter_superblock(
     // Masks per (r, c) in mode-info units relative to the superblock.
     let mut vertical = [[UnitEdges::default(); MI_PER_SUPERBLOCK]; MI_PER_SUPERBLOCK];
     let mut horizontal = vertical;
+    let mut segment = [[0u8; MI_PER_SUPERBLOCK]; MI_PER_SUPERBLOCK];
     for r in rows.clone() {
         for c in cols() {
             let (row, col) = (sb_row + r, sb_col + c);
             let info = grid.at(row, col);
+            if levels[usize::from(info.segment_id)] == 0 {
+                // `build_masks` / the non-420 path: a level-0 block filters
+                // none of its edges.
+                continue;
+            }
+            segment[r][c] = info.segment_id;
             let units = 1usize << (info.size_log2 - 3);
             let tx = if ss == 0 {
                 info.tx_size
@@ -170,6 +187,7 @@ fn filter_superblock(
         for c in cols() {
             let (x, y) = (to_plane(sb_col + c), to_plane(sb_row + r));
             let edges = vertical[r][c];
+            let limits = limits[usize::from(segment[r][c])];
             if let Some(width) = edges.edge
                 && x != 0
             {
@@ -184,6 +202,7 @@ fn filter_superblock(
         for c in cols() {
             let (x, y) = (to_plane(sb_col + c), to_plane(sb_row + r));
             let edges = horizontal[r][c];
+            let limits = limits[usize::from(segment[r][c])];
             if let Some(width) = edges.edge
                 && y != 0
             {

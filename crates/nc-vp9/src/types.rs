@@ -134,6 +134,8 @@ pub(crate) struct ModeInfo {
     pub skip: bool,
     /// Luma transform size.
     pub tx_size: TxSize,
+    /// Segment id (0 unless the frame enables segmentation).
+    pub segment_id: u8,
 }
 
 impl Default for ModeInfo {
@@ -145,6 +147,7 @@ impl Default for ModeInfo {
             uv_mode: IntraMode::Dc,
             skip: false,
             tx_size: TxSize::Tx4,
+            segment_id: 0,
         }
     }
 }

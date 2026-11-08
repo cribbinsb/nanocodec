@@ -26,6 +26,7 @@ mod mvref;
 mod probs;
 mod recon;
 mod recorder;
+mod segmentation;
 mod stress;
 mod subexp;
 mod tables;

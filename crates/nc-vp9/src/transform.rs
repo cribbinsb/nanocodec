@@ -209,18 +209,14 @@ pub(crate) fn quantize(
         levels[..area].fill(0);
         return false;
     }
-    let mut nonzero = false;
     let dc = Divider::new(steps.dc, rounding, shift);
     let ac = Divider::new(steps.ac, rounding, shift);
-    for (index, (&c, level)) in coefficients[..area]
-        .iter()
-        .zip(&mut levels[..area])
-        .enumerate()
-    {
-        let divider = if index == 0 { &dc } else { &ac };
-        let capped = divider.level(c.unsigned_abs());
-        *level = if c < 0 { -capped } else { capped };
-        nonzero |= capped != 0;
+    // DC apart, so the AC loop has no per-element branch (it vectorizes).
+    levels[0] = dc.signed_level(coefficients[0]);
+    let mut nonzero = levels[0] != 0;
+    for (&c, level) in coefficients[1..area].iter().zip(&mut levels[1..area]) {
+        *level = ac.signed_level(c);
+        nonzero |= *level != 0;
     }
     nonzero
 }
@@ -243,6 +239,12 @@ impl Divider {
             shift,
             cap: ((MAX_DEQUANTIZED + 1) << shift) / step - 1,
         }
+    }
+
+    /// The level of coefficient `c`, its sign restored.
+    fn signed_level(&self, c: i32) -> i32 {
+        let capped = self.level(c.unsigned_abs());
+        if c < 0 { -capped } else { capped }
     }
 
     /// `(magnitude << shift + offset) / step`, capped for the dequantizer.

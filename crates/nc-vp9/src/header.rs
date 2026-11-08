@@ -7,7 +7,8 @@
 //! Subset: 8-bit 4:2:0 BT.601 studio range, backward probability
 //! adaptation into frame context 0 (not error resilient: previous-frame
 //! vectors enter the reference lists), one interpolation filter per frame, one reference (all three logical references name one slot),
-//! one tile, no segmentation, no loop-filter deltas, per-block transform
+//! one tile, segmentation with an explicit map and per-segment filter
+//! levels only, no loop-filter deltas, per-block transform
 //! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header whose
 //! only probability updates are coefficient models. The parser rejects anything else.
 
@@ -16,6 +17,7 @@ use nc_common::decode::{BitReader, DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
 use crate::probs::CoefUpdates;
+use crate::segmentation::{SegmentFeatures, Segmentation};
 use crate::subexp::{read_update, write_update};
 use crate::tables::BandProbs;
 
@@ -63,6 +65,8 @@ pub(crate) struct FrameHeader {
     pub refresh: u8,
     pub filter_level: u8,
     pub base_q_idx: u8,
+    /// `segmentation_params`.
+    pub segmentation: Segmentation,
     /// `delta_q_uv_dc` and `delta_q_uv_ac` (equal in this subset; -15..=15).
     pub chroma_delta_q: i8,
 }
@@ -128,7 +132,7 @@ impl FrameHeader {
                 bits.put_bit(delta < 0);
             }
         }
-        bits.put_bit(false); // segmentation
+        self.segmentation.write(&mut bits);
         if has_tile_column_bit(self.width) {
             bits.put_bit(false); // one tile column
         }
@@ -141,9 +145,11 @@ impl FrameHeader {
     /// Parse the uncompressed header; returns it with the compressed
     /// header and tile data. `slot_size` gives the size of the picture in a
     /// reference slot, which inter frames inherit.
+    /// `segment_state` holds the segment features before the frame.
     pub(crate) fn parse(
         packet: &[u8],
         slot_size: impl Fn(u8) -> Option<(usize, usize)>,
+        segment_state: SegmentFeatures,
     ) -> Result<(Self, &[u8], &[u8])> {
         let mut bits = BitReader::new(packet);
         expect(bits.read_bits(2)? == FRAME_MARKER, "VP9 frame marker")?;
@@ -203,7 +209,14 @@ impl FrameHeader {
         }
         expect(deltas[0] == deltas[1], "VP9 distinct chroma DC/AC deltas")?;
         let chroma_delta_q = deltas[0];
-        expect(!bits.read_bit()?, "VP9 segmentation")?;
+        let segmentation = Segmentation::parse(
+            &mut bits,
+            if key {
+                SegmentFeatures::default()
+            } else {
+                segment_state
+            },
+        )?;
         if has_tile_column_bit(width) {
             expect(!bits.read_bit()?, "VP9 tile columns")?;
         }
@@ -226,6 +239,7 @@ impl FrameHeader {
             refresh,
             filter_level,
             base_q_idx,
+            segmentation,
             chroma_delta_q,
         };
         Ok((header, compressed, tile))
@@ -373,6 +387,7 @@ mod tests {
                     refresh: if key { ALL_SLOTS } else { 0b100 },
                     filter_level: 17,
                     base_q_idx: 99,
+                    segmentation: Segmentation::disabled(SegmentFeatures::default()),
                     chroma_delta_q: if key { -7 } else { 3 },
                 };
                 let coef = crate::tables::COEFFICIENTS;
@@ -386,8 +401,12 @@ mod tests {
                 let mut packet = header.write(compressed.len());
                 packet.extend(&compressed);
                 packet.push(0x55);
-                let (parsed, c, tile) =
-                    FrameHeader::parse(&packet, |_| Some((width, height))).unwrap();
+                let (parsed, c, tile) = FrameHeader::parse(
+                    &packet,
+                    |_| Some((width, height)),
+                    SegmentFeatures::default(),
+                )
+                .unwrap();
                 assert_eq!(parsed, header);
                 assert_eq!((c, tile), (compressed.as_slice(), [0x55].as_slice()));
                 parsed.read_compressed(c, &mut coef.clone()).unwrap();

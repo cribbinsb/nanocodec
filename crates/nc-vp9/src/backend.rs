@@ -24,6 +24,7 @@ use crate::mvref::{self, MvRefs};
 use crate::probs::{CoefUpdates, Counts, FrameContext};
 use crate::recon::{self, TxBlock};
 use crate::recorder::{self, TileRecorder};
+use crate::segmentation::{self, SegmentFeatures, Segmentation};
 use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
 use crate::transform::{self, Rounding, TxSize};
@@ -69,6 +70,16 @@ const MAX_BLOCK_SAMPLES: usize = 64 * 64 * 3 / 2;
 const MAX_TX_AREA: usize = 32 * 32;
 /// Transform blocks of one coded block: 64x64 luma at 4x4 (lossless) plus chroma.
 const MAX_TX_BLOCKS: usize = 256 + 2 * 64;
+/// The segment of skipped inter blocks under `vp9.skip_filter_off`, its
+/// filter-level delta (down to level 0), and the segment-tree node that
+/// splits it from segment 0 (`vp9_segment_tree`: ids 0/1 differ there).
+const SKIP_SEGMENT: usize = 1;
+const MAX_FILTER_DELTA: i8 = 63;
+const SEGMENT_SPLIT_NODE: usize = 3;
+/// A segment-tree node probability that always codes 0 (never sent).
+const MAX_TREE_PROB: u8 = 255;
+/// Segment-0 share assumed before any segmented frame.
+const INITIAL_SEGMENT0_SHARE: f32 = 0.5;
 
 nc_encoder::param_group! {
     pub(crate) struct Vp9Params ("vp9") {
@@ -88,6 +99,10 @@ nc_encoder::param_group! {
             "intra blocks try this many smaller transforms below the largest",
         inter_tx_depth: 2.0, [0.0, 3.0],
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
+        tx_search_min_levels: 0.0, [0.0, 16.0],
+            "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
+        skip_filter_off: 0.0, [0.0, 1.0],
+            "inter frames put skipped inter blocks in a segment with loop-filter level 0",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
         chroma_sse_weight: 4.0, [0.5, 8.0],
@@ -133,6 +148,11 @@ pub struct Vp9Backend {
     width: usize,
     height: usize,
     params: Vp9Params,
+    /// 8x8 units coded in segments 0 and 1 this frame (the next frame's
+    /// segment-tree probability).
+    segment_counts: [u32; 2],
+    /// Share of units in segment 0 in the last segmented frame.
+    segment0_share: f32,
     quantizer_mode: QuantizerMode,
     header: FrameHeader,
     lossless: bool,
@@ -222,6 +242,8 @@ impl CodecBackend for Vp9Backend {
             width: config.width,
             height: config.height,
             params: Vp9Params::from_overrides(&config.params),
+            segment_counts: [0; 2],
+            segment0_share: INITIAL_SEGMENT0_SHARE,
             quantizer_mode: QuantizerMode::Fixed,
             header: FrameHeader {
                 key: true,
@@ -231,6 +253,7 @@ impl CodecBackend for Vp9Backend {
                 refresh: ALL_SLOTS,
                 filter_level: 0,
                 base_q_idx: qindex,
+                segmentation: Segmentation::disabled(SegmentFeatures::default()),
                 chroma_delta_q: 0,
             },
             lossless: qindex == 0,
@@ -464,6 +487,12 @@ impl CodecBackend for Vp9Backend {
             base
         } as u8;
         self.lossless = qindex == 0;
+        // Segment features in the decoder before this frame.
+        let segment_state = if key {
+            SegmentFeatures::default()
+        } else {
+            self.header.segmentation.features
+        };
         self.header = FrameHeader {
             key,
             width: self.width,
@@ -480,6 +509,7 @@ impl CodecBackend for Vp9Backend {
                 (None, false) => filter_level(qindex, key, self.params.filter_level_scale),
             },
             base_q_idx: qindex,
+            segmentation: Segmentation::disabled(segment_state),
             // Lossless frames need every delta zero.
             chroma_delta_q: if self.lossless {
                 0
@@ -495,6 +525,8 @@ impl CodecBackend for Vp9Backend {
             self.context = FrameContext::default();
         }
         self.mode_costs = ModeCosts::new(&self.context);
+        self.header.segmentation = self.plan_segmentation(segment_state);
+        self.segment_counts = [0; 2];
         self.counts = Counts::default();
     }
 
@@ -591,7 +623,7 @@ impl CodecBackend for Vp9Backend {
             self.drop_unprofitable_residual(block, source, recon);
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
-
+        let segment_id = self.segment_of(inter.is_some() && skip);
         let info = ModeInfo {
             size_log2: block.log2_size,
             inter: inter.map(|(mode, mv, _)| (mode, mv)),
@@ -605,6 +637,7 @@ impl CodecBackend for Vp9Backend {
             } else {
                 tx
             },
+            segment_id,
         };
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs)| refs));
         if skip {
@@ -617,11 +650,23 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        loopfilter::apply(&self.dsp, recon, &self.grid, self.header.filter_level);
+        loopfilter::apply(
+            &self.dsp,
+            recon,
+            &self.grid,
+            self.header.filter_level,
+            self.header
+                .segmentation
+                .active_filter_levels(self.header.filter_level),
+        );
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
         let key = self.header.key;
+        let [in_zero, in_one] = self.segment_counts;
+        if in_zero + in_one > 0 {
+            self.segment0_share = in_zero as f32 / (in_zero + in_one) as f32;
+        }
         // Forward updates of this frame's coefficient models, chosen on
         // its counts; the tile is written with them.
         let sizes = if self.lossless {
@@ -699,6 +744,15 @@ impl Vp9Backend {
     /// frames): skip, then intra modes or the inter reference, mode and
     /// vector difference.
     fn write_mode_info(&mut self, row: usize, col: usize, info: &ModeInfo, refs: Option<MvRefs>) {
+        let segmentation = &self.header.segmentation;
+        if segmentation.enabled {
+            tree::write(
+                &mut self.writer,
+                segmentation::SEGMENT_TREE,
+                &segmentation.tree_probs,
+                usize::from(info.segment_id),
+            );
+        }
         let fc = &self.context;
         let counts = &mut self.counts;
         let skip_ctx = contexts::skip(&self.grid, row, col);
@@ -972,6 +1026,71 @@ impl Vp9Backend {
         copy_block_in(block, &self.scratch.prediction, recon);
     }
 
+    /// Speed heuristic (`vp9.tx_search_min_levels`): the coded block has
+    /// at most that many nonzero levels, so smaller transforms (which pay
+    /// more per coefficient) are not tried.
+    fn sparse_residual(&self, block: &Block) -> bool {
+        let limit = self.params.tx_search_min_levels.round() as usize;
+        if limit == 0 {
+            return false;
+        }
+        let used = block.size() * block.size() * 3 / 2;
+        self.scratch.levels[..used]
+            .iter()
+            .filter(|&&l| l != 0)
+            .count()
+            <= limit
+    }
+
+    /// This frame's segmentation. With `vp9.skip_filter_off`, inter
+    /// frames put skipped inter blocks in segment 1, whose loop-filter
+    /// level is 0: the samples they copy were filtered in the frame they
+    /// come from, and filtering them again every frame smooths texture into
+    /// bands. Off by default: `crowd_pp22_051` q226 gains VMAF 54.3 -> 56.5
+    /// (cambi 0.90 -> 0.58), but the explicit segment map (redundant with
+    /// the skip flag) costs +12% bytes there and +20% on `bodycam_airport`;
+    /// without the map the same filtering change costs only +2%. Temporal
+    /// segment-map prediction could recover it.
+    fn plan_segmentation(&mut self, state: SegmentFeatures) -> Segmentation {
+        if let Some(random) = &mut self.random {
+            return random.segmentation(state, self.header.key);
+        }
+        let header = &self.header;
+        if header.key
+            || header.filter_level == 0
+            || self.lossless
+            || self.params.skip_filter_off < 0.5
+        {
+            return Segmentation::disabled(state);
+        }
+        let mut features = SegmentFeatures::default();
+        features.filter[SKIP_SEGMENT] = Some(-(MAX_FILTER_DELTA));
+        let mut tree_probs = [MAX_TREE_PROB; segmentation::TREE_PROBS];
+        // Node 3 splits segments 0 and 1 (all other nodes always take 0).
+        tree_probs[SEGMENT_SPLIT_NODE] =
+            (self.segment0_share * 256.0).round().clamp(1.0, 255.0) as u8;
+        Segmentation {
+            enabled: true,
+            tree_probs,
+            update_data: features != state,
+            features,
+        }
+    }
+
+    /// The segment of a block (skipped inter blocks to the filter-off
+    /// segment), counted for the next frame's tree probability.
+    fn segment_of(&mut self, skipped_inter: bool) -> u8 {
+        if !self.header.segmentation.enabled {
+            return 0;
+        }
+        if let Some(random) = &mut self.random {
+            return random.segment_id();
+        }
+        let id = usize::from(skipped_inter);
+        self.segment_counts[id] += 1;
+        id as u8
+    }
+
     /// The transform size of an inter block: from the largest down by up to
     /// `vp9.inter_tx_depth` sizes while each is cheaper than the last
     /// (SSE + lambda * token bits); leaves the block coded with it.
@@ -988,7 +1107,7 @@ impl Vp9Backend {
         // keeps it (smaller transforms rarely pay for a residual the larger
         // one rounds away). Measured with the search: see the commit.
         let coded = self.scratch.coded.iter().any(|c| c.eob_nonzero);
-        if self.lossless || depth == 0 || !coded {
+        if self.lossless || depth == 0 || !coded || self.sparse_residual(block) {
             return max;
         }
         let lambda = self.lambda();

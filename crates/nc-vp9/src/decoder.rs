@@ -16,6 +16,7 @@ use crate::header::FrameHeader;
 use crate::inter_pred::BlockPosition;
 use crate::probs::{Counts, FrameContext};
 use crate::recon::{self, TxBlock};
+use crate::segmentation::{self, SegmentFeatures};
 use crate::tables;
 use crate::transform::TxSize;
 use crate::tree;
@@ -38,6 +39,8 @@ pub struct Decoder {
     context: FrameContext,
     /// The previous frame's mode info and whether it was a key frame.
     previous: Option<(ModeInfoGrid, bool)>,
+    /// Segment features after the last decoded frame.
+    segment_features: SegmentFeatures,
     dsp: nc_dsp::Dsp,
 }
 
@@ -61,7 +64,8 @@ impl Decoder {
                 .as_ref()
                 .map(|p| (p.width(), p.height()))
         };
-        let (header, compressed, tile) = FrameHeader::parse(packet, slot_size)?;
+        let (header, compressed, tile) =
+            FrameHeader::parse(packet, slot_size, self.segment_features)?;
         if !header.width.is_multiple_of(MI_SIZE) || !header.height.is_multiple_of(MI_SIZE) {
             return Err(DecodeError::Unsupported(
                 "VP9 dimensions not a multiple of 8",
@@ -108,7 +112,16 @@ impl Decoder {
             counts,
             ..
         } = frame;
-        loopfilter::apply(&self.dsp, &mut recon, &grid, header.filter_level);
+        loopfilter::apply(
+            &self.dsp,
+            &mut recon,
+            &grid,
+            header.filter_level,
+            header
+                .segmentation
+                .active_filter_levels(header.filter_level),
+        );
+        self.segment_features = header.segmentation.features;
         self.context = context.adapted(&counts, !header.key, after_key, !header.lossless());
         self.previous = Some((grid, header.key));
         for (slot, picture) in self.slots.iter_mut().enumerate() {
@@ -222,6 +235,36 @@ impl<'a> FrameDecoder<'a> {
         }
     }
 
+    /// `read_intra_segment_id` / `read_inter_segment_id` with an explicit
+    /// map: the id if the frame codes them, else 0.
+    fn read_segment_id(&mut self) -> Result<u8> {
+        let segmentation = &self.header.segmentation;
+        if !segmentation.enabled {
+            return Ok(0);
+        }
+        Ok(tree::read(
+            &mut self.reader,
+            segmentation::SEGMENT_TREE,
+            &segmentation.tree_probs,
+        )? as u8)
+    }
+
+    /// A coded transform size no larger than `max` (`read_selected_tx_size`).
+    fn read_tx_size(&mut self, row: usize, col: usize, max: TxSize) -> Result<TxSize> {
+        let ctx = contexts::tx_size(&self.grid, row, col, max);
+        let probs = self.context.tx_probs(max, ctx);
+        let mut size = usize::from(self.reader.read(probs[0])?);
+        if size != 0 && max >= TxSize::Tx16 {
+            size += usize::from(self.reader.read(probs[1])?);
+            if size != 1 && max >= TxSize::Tx32 {
+                size += usize::from(self.reader.read(probs[2])?);
+            }
+        }
+        let tx = TxSize::from_log2(size as u8 + 2);
+        self.counts.count_tx(max, ctx, tx);
+        Ok(tx)
+    }
+
     fn decode_block(&mut self, row: usize, col: usize, log2: u8) -> Result<()> {
         let position = BlockPosition {
             row,
@@ -231,6 +274,7 @@ impl<'a> FrameDecoder<'a> {
             cols: self.grid.cols,
         };
         let fc = self.context;
+        let segment_id = self.read_segment_id()?;
         let skip_ctx = contexts::skip(&self.grid, row, col);
         let skip = self.reader.read(fc.skip[skip_ctx])?;
         self.counts.skip[skip_ctx][usize::from(skip)] += 1;
@@ -247,6 +291,7 @@ impl<'a> FrameDecoder<'a> {
             uv_mode: IntraMode::Dc,
             skip,
             tx_size: tx,
+            segment_id,
         };
         let is_inter = !self.header.key && {
             let ctx = contexts::intra_inter(&self.grid, row, col);
@@ -256,17 +301,7 @@ impl<'a> FrameDecoder<'a> {
         };
         // `read_tx_size`: coded unless lossless or a skipped inter block.
         if !lossless && (!skip || !is_inter) && tx != TxSize::Tx4 {
-            let ctx = contexts::tx_size(&self.grid, row, col, tx);
-            let probs = fc.tx_probs(tx, ctx);
-            let mut size = usize::from(self.reader.read(probs[0])?);
-            if size != 0 && tx >= TxSize::Tx16 {
-                size += usize::from(self.reader.read(probs[1])?);
-                if size != 1 && tx >= TxSize::Tx32 {
-                    size += usize::from(self.reader.read(probs[2])?);
-                }
-            }
-            info.tx_size = TxSize::from_log2(size as u8 + 2);
-            self.counts.count_tx(tx, ctx, info.tx_size);
+            info.tx_size = self.read_tx_size(row, col, tx)?;
         }
         if is_inter {
             let reference = contexts::single_ref_p1(&self.grid, row, col);

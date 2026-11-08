@@ -9,7 +9,9 @@
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
 //!   zero difference), whichever denote the engine's vector;
 //! - intra blocks: any coded luma and chroma mode (DC, V, H, TM);
-//! - every block: its residual dropped (`skip`) by chance.
+//! - every block: its residual dropped (`skip`) by chance;
+//! - inter frames: segmentation on by chance, with random tree
+//!   probabilities, per-segment filter data and segment ids.
 //!
 //! Real encodes never construct [`RandomSyntax`].
 
@@ -17,10 +19,14 @@ use nc_encoder::DebugRng;
 
 use crate::loopfilter::MAX_LEVEL;
 use crate::mvref::MvRefs;
+use crate::segmentation::{MAX_SEGMENTS, SegmentFeatures, Segmentation, TREE_PROBS};
 use crate::types::{InterMode, IntraMode, Mv};
 
 /// Chance (in 1/256) of a frame's filter level being zero.
 const ZERO_LEVEL_CHANCE: u64 = 64;
+/// Chance (in 1/256) of an inter frame enabling segmentation, of it
+/// sending new features, and of a segment having filter data.
+const SEGMENTATION_CHANCE: u64 = 128;
 /// Chance (in 1/256) of a block's residual being dropped.
 const DROP_RESIDUAL_CHANCE: u64 = 40;
 
@@ -66,6 +72,40 @@ impl RandomSyntax {
             modes[self.rng.below(len) as usize],
             modes[self.rng.below(len) as usize],
         )
+    }
+
+    /// A legal segmentation for the frame, given the features in force.
+    pub(crate) fn segmentation(&mut self, state: SegmentFeatures, key: bool) -> Segmentation {
+        if key || !self.rng.chance(SEGMENTATION_CHANCE) {
+            return Segmentation::disabled(state);
+        }
+        let mut tree_probs = [0; TREE_PROBS];
+        for prob in &mut tree_probs {
+            *prob = 1 + self.rng.below(255) as u8;
+        }
+        let update_data = self.rng.chance(SEGMENTATION_CHANCE);
+        let mut features = state;
+        if update_data {
+            features.absolute = self.rng.chance(SEGMENTATION_CHANCE);
+            let range = 2 * u64::from(MAX_LEVEL) + 1;
+            for filter in &mut features.filter {
+                *filter = self
+                    .rng
+                    .chance(SEGMENTATION_CHANCE)
+                    .then(|| (self.rng.below(range) as i64 - i64::from(MAX_LEVEL)) as i8);
+            }
+        }
+        Segmentation {
+            enabled: true,
+            tree_probs,
+            update_data,
+            features,
+        }
+    }
+
+    /// Any segment id.
+    pub(crate) fn segment_id(&mut self) -> u8 {
+        self.rng.below(MAX_SEGMENTS as u64) as u8
     }
 
     /// Whether to drop the block's whole residual.
