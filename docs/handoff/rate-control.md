@@ -76,6 +76,28 @@ a P level of about 31). A one-shot startup-refresh P frame was screened and
 rejected (H.264 0, AV1 −1.2% but static +2%); the patch is kept at
 `work/ratecontrol/startup-refresh.patch`.
 
+### keycad adopted as the default (c17aaa2)
+
+Rate-control defaults since c17aaa2: `rate.key_level_offset=6`,
+`key_level_static_scaling=1`, cadence 4 / base −3 / leaf +1 /
+`cadence_static_scaling=1`. Fixed QP stays byte-identical
+(`rate.cadence_fixed_qp=0`). Gated confirmation (streamed, native VMAF v1
+for base and candidate, CBR, GOP 300, 150 frames, 5 TRAIN clips; BD vs
+previous CBR):
+
+| Codec | PSNR-YUV | VMAF | worst-1% PSNR | worst-1% VMAF |
+|---|---:|---:|---:|---:|
+| H.264 | −5.7% | −4.9% | −1.1% | −0.5% |
+| HEVC | −1.7% | −2.2% | +0.9% | −2.1% |
+| AV1 | −5.3% | −5.3% | −0.3% | −0.8% |
+
+Lowlight carries most of the gain (H.264 −13%, AV1 −19%); motion clips are
+within ±1.5%. VAL confirmation follows. A first attempt mixed the 1080p display
+VMAF protocol (cached base) with the native protocol (candidate) and showed
+a spurious −35…−47% VMAF; `cbr.py` now keys scored points on the
+measurement fingerprint. Variance AQ (strength 1) loses on both metrics
+(PSNR +7.0%, VMAF +13.0%) and is rejected.
+
 ### First key and static refinement (screen, vs keycad)
 
 The first key lands on its budget (chirla H.264 81 kbit against 78), so a
