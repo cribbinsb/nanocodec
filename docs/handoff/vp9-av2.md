@@ -1,5 +1,25 @@
 # VP9 / AV2 implementation branch
 
+> **Audit note (2026-11-08, after the c964afc merge).** Read the rest of this
+> file with these corrections:
+>
+> - "Complete" means a standalone v1. `Vp9Backend` and `Av2Backend` set
+>   `OWN_PICTURE_PIPELINE` and encode whole pictures themselves; the shared
+>   engine supplies only frame type, quantizer and reference. Its partition
+>   planning, motion search, mode decision, AQ and loop-filter hooks are
+>   bypassed, not merely "unused analysis". Both codecs are being rewritten onto
+>   the shared engine.
+> - Engine parameters (`planner.*`, `motion.*`, ...) pass validation for
+>   VP9/AV2 but have no effect on them; do not tune them on these codecs.
+> - VP9's rate floor is high: qindex 255 still gives about 1.6 Mb/s on 720p
+>   crowd (AV1: 0.45, AV2: 0.08), so CBR targets below that overshoot (800 kb/s
+>   target measured 2.0 Mb/s over 60 frames).
+> - The worktree and "isolated from main" statements below are historical; the
+>   branch is merged into `variance-integration`.
+> - Verified as stated: the BD-rate table matches `vp9-av2-v1-curves-bd.json`
+>   (full / cached-verified gate), and our streams decode bit-exactly with
+>   vpxdec, FFmpeg native VP9, avmdec and dav2d.
+
 Updated 2026-11-08. Branch **`feature/vp9-av2`**, isolated worktree
 `/home/mark/nanocodec-data/worktrees/vp9-av2`, rebased onto main **`0f9c7d7`**.
 The basic v1 implementation and acceptance checks are complete. The current framework

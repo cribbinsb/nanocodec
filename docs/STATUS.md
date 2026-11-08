@@ -1,11 +1,17 @@
 # Status (updated 2026-11-08)
 
-**Feature branch `feature/vp9-av2`: basic v1 complete.** Native VP9 and AV2 I/P
-encoders and emitted-subset decoders are integrated through CLI and WASM. They currently
-require dimensions divisible by eight and one temporal layer; the any-even-size
-and hierarchical-P statements below apply to H.264/HEVC/AV1. See the
-[VP9/AV2 handoff](handoff/vp9-av2.md) for current validation and performance
-limits. This branch is isolated from ongoing main-branch work.
+**VP9 / AV2 (merged from `feature/vp9-av2` in c964afc; audited 2026-11-08):**
+both are standalone picture encoders behind the `OWN_PICTURE_PIPELINE` hook.
+They take only the frame type, quantizer and reference from the shared engine
+and bypass its partition planning, motion search, mode decision, AQ and
+loop-filter hooks, against the shared-engine requirement. Both are being
+rewritten onto the shared engine; treat their current compression (VP9 +75% to
++230% VMAF BD-rate vs libvpx rt s8, AV2 +103% vs AVM on one clip, 16-48 frame
+prefixes) and CPU numbers as placeholders. Streams decode bit-exactly with
+vpxdec + FFmpeg native VP9, and avmdec + dav2d. They require dimensions
+divisible by eight and one temporal layer; the any-even-size and
+hierarchical-P statements below apply to H.264/HEVC/AV1. Details:
+[VP9/AV2 handoff](handoff/vp9-av2.md).
 
 **Earlier main-branch handover:** experiments were paused at the user’s request;
 checkpoints were preserved. Start with [next-agent handover](handoff/next-agent.md)
