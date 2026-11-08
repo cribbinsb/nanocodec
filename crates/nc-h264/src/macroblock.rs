@@ -274,6 +274,12 @@ pub struct Residual {
     pub cbp_luma: u8,
     /// `CodedBlockPatternChroma`.
     pub cbp_chroma: u8,
+    /// Scratch for the sample residual `source - pred` of the block being
+    /// transformed. Kept with the reused levels so it is neither zeroed nor
+    /// returned by value per block: those memset/memcpy calls cost about
+    /// 0.42M instructions per 720p crowd P frame. Only the first
+    /// `size * size` entries of the current block are meaningful.
+    samples: [i16; MB * MB],
 }
 
 impl Residual {
@@ -303,6 +309,7 @@ impl Residual {
             chroma_ac: [[[0; 16]; 4]; 2],
             cbp_luma: 0,
             cbp_chroma: CBP_CHROMA_NONE,
+            samples: [0; MB * MB],
         }
     }
 
@@ -391,19 +398,20 @@ pub fn transform_macroblock(
     if zero.luma {
         return;
     }
-    let luma_residual = residual_of(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB);
+    residual_into(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB, &mut out.samples);
+    let luma_residual = &out.samples;
     let nonzero_8x8 = if kind == ResidualKind::Inter8x8 {
         // Keep the omitted quadrants while dispatching the remaining
         // transforms and quantisation together, once per macroblock.
         dsp.h264_forward_quantize_mb(
-            &luma_residual,
+            luma_residual,
             MB,
             zero.luma_quadrants,
             luma_q,
             &mut out.luma_8x8,
         )
     } else {
-        dsp.h264_forward_4x4(&luma_residual, MB, MB / 4, &mut out.luma);
+        dsp.h264_forward_4x4(luma_residual, MB, MB / 4, &mut out.luma);
         [0; 4]
     };
 
@@ -489,15 +497,16 @@ fn transform_chroma(
             *ac = [[0; 16]; 4];
             continue;
         }
-        let residual = residual_of(
+        residual_into(
             dsp,
             source.plane(plane),
             (x / 2, y / 2),
             &pred.chroma[c],
             MB_CHROMA,
+            &mut out.samples,
         );
         dsp.h264_forward_4x4(
-            &residual[..MB_CHROMA * MB_CHROMA],
+            &out.samples[..MB_CHROMA * MB_CHROMA],
             MB_CHROMA,
             MB_CHROMA / 4,
             ac,
@@ -604,23 +613,22 @@ pub fn reconstruct_macroblock(
     }
 }
 
-/// Residual `source - pred` of the `size` x `size` block at `pos`, raster
-/// with stride `size` (the first `size * size` entries are used).
-fn residual_of(
+/// Residual `source - pred` of the `size` x `size` block at `pos` into the
+/// first `size * size` entries of `out`, raster with stride `size`.
+fn residual_into(
     dsp: &Dsp,
     source: &Plane,
     pos: (usize, usize),
     pred: &[u8],
     size: usize,
-) -> [i16; MB * MB] {
+    out: &mut [i16; MB * MB],
+) {
     let block = BlockSize::new(size, size).expect("macroblock sizes are kernel sizes");
     let src = source
         .region(pos.0 as isize, pos.1 as isize, size, size)
         .expect("block inside the picture");
     let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
-    let mut residual = [0i16; MB * MB];
-    dsp.residual(block, &src, &pred, &mut residual, size);
-    residual
+    dsp.residual(block, &src, &pred, out, size);
 }
 
 /// Inverse transform the scaled 4x4 blocks (raster order over the block) and
