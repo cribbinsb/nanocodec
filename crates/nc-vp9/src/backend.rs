@@ -1049,15 +1049,17 @@ impl Vp9Backend {
                 let area = plane_tx.area();
                 let side = plane_tx.side();
                 let residual = &mut self.scratch.residual[..area];
-                let src = source.plane(plane).view();
-                let rec = recon.plane(plane).view();
-                for (dy, line) in residual.chunks_exact_mut(side).enumerate() {
-                    let s = &src.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
-                    let p = &rec.row(tx_block.y + dy)[tx_block.x..tx_block.x + side];
-                    for ((r, &s), &p) in line.iter_mut().zip(s).zip(p) {
-                        *r = i16::from(s) - i16::from(p);
-                    }
-                }
+                let (bx, by) = (tx_block.x as isize, tx_block.y as isize);
+                let src = source
+                    .plane(plane)
+                    .region(bx, by, side, side)
+                    .expect("block inside the source");
+                let rec = recon
+                    .plane(plane)
+                    .region(bx, by, side, side)
+                    .expect("block inside the picture");
+                let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
+                let sad = self.dsp.residual_sad(size, &src, &rec, residual, side);
                 let coefficients = &mut self.scratch.coefficients[..area];
                 let steps = self.header.steps(plane);
                 // Chroma of inter blocks keeps the smaller (intra) deadzone
@@ -1069,7 +1071,6 @@ impl Vp9Backend {
                     rounding
                 };
                 let levels = &mut self.scratch.levels[offset..offset + area];
-                let sad = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
                     && transform::dct_levels_are_zero(plane_tx, sad, steps, rounding);
