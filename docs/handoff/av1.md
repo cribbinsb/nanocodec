@@ -36,6 +36,13 @@ Single encodes, k = 0.05:
 
 Most of the cost is the refinement's own bilinear evaluations at every block size; the exact ranking of the extra candidate is about 15%.
 
+**Exact sub-pel savings were tried and closed (2026-11-08):**
+- Scratch refactor: landed (fce47a0), about −0.2% CPU.
+- Per-block refinement memo: exact but a net loss of +0.5% to +0.8%.
+- Half-pel-only pass for small blocks: under 15% of the added cost, so not screened.
+
+**Motion line closed.** The parked branches `av1-subpel-fractional` and `av1-refine-cheap` buy about −1.4% to −2.3% BD for +1.75% to +6% CPU. That is a fair trade for a future quality-first preset (Pareto search), not for Default at J's 0.6 CPU weight.
+
 **Recurring memset/memcpy.** Both this and the no-margin arm add about +92M instructions of memset/memcpy on bc1 (30 f). The largest single source is the zero-initialised `[0u8; AREA]` scratch in `Measurer::predict_and_measure`. Reusing one scratch (an exact refactor) would lower the cost of every prediction-side tweak that adds sub-sample work, so it may be worth doing before revisiting these arms.
 
 ## CDEF default change (2026-11-08)
