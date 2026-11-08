@@ -1,4 +1,4 @@
-//! Guarded eight-lane AV1 inverse DCTs for 32x32 and 64x64 (full and
+//! Guarded eight-lane AV1 inverse DCTs for 16x16, 32x32 and 64x64 (full and
 //! EOB-sparse) on NEON 16-bit lanes.
 //!
 //! At 8-bit depth libaom clamps every inverse stage to 16 bits (AV1
@@ -38,11 +38,11 @@ use crate::simd::neon::I32x4;
 
 /// Transforms per batch: one 16-bit lane each.
 const LANES: usize = 8;
-/// Coefficients are column-major with 32 per column for both sizes (64x64
-/// codes only its top-left 32x32).
+/// Largest coded coefficient stride (64x64 codes only its top-left 32x32).
+/// Smaller transforms use their own side length.
 const COEFF_STRIDE: usize = CODED_64;
-/// Rounding shift after the row pass; libaom `inv_shift_32x32[0]` and
-/// `inv_shift_64x64[0]` are both -2.
+/// Rounding shift after the row pass; libaom inverse shifts for
+/// 16x16, 32x32 and 64x64 are all -2.
 const ROW_SHIFT: i32 = INVERSE_64_ROW_SHIFT as i32;
 const COLUMN_SHIFT: i32 = INVERSE_COLUMN_SHIFT as i32;
 const COS_BIT: i32 = INVERSE_COS_BIT as i32;
@@ -142,11 +142,17 @@ impl InverseLanes for Narrow {
     }
 }
 
-/// The 32- or 64-point inverse graph with inputs `limit..` structurally zero.
+/// The 16-, 32- or 64-point inverse graph with inputs `limit..` structurally zero.
 #[inline(always)]
 fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], limit: usize) {
     let (cospi, bit) = (&COSPI_12, INVERSE_COS_BIT);
     match N {
+        16 => dct::idct16(
+            x.as_slice().try_into().unwrap(),
+            y.as_mut_slice().try_into().unwrap(),
+            cospi,
+            bit,
+        ),
         32 => {
             let (x, y) = (
                 x.as_slice().try_into().unwrap(),
@@ -169,7 +175,7 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], limit: usiz
                 _ => dct::idct64_low32(x, y, cospi, bit),
             }
         }
-        _ => unreachable!("inverse sizes are 32 and 64"),
+        _ => unreachable!("inverse sizes are 16, 32 and 64"),
     }
 }
 
@@ -185,6 +191,18 @@ fn accumulate_l1(l1: uint16x8_t, v: int16x8_t) -> uint16x8_t {
 fn within_limit(l1: uint16x8_t) -> bool {
     // SAFETY: NEON kernels only.
     unsafe { vmaxvq_u16(l1) <= NARROW_INVERSE_L1_LIMIT }
+}
+
+/// The same L1 guard applies to idct16: outward-rounded Q40 intervals in
+/// `range_probe` bound every graph node and equal-weight pre-add by
+/// `L1 * max_coefficient + rounding_error`, below `i16::MAX` through L1 = 23277
+/// (guard: 23000).
+/// Both passes guard independently; saturation on input and the wide fallback
+/// preserve the scalar stage clamps for coefficients outside that envelope.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    // SAFETY: NEON is enabled; the dispatcher checked the buffer sizes.
+    unsafe { inverse::<16>(coeffs, dst, stride, 16) }
 }
 
 #[target_feature(enable = "neon")]
@@ -261,7 +279,7 @@ unsafe fn row_batch<const N: usize>(coeffs: &[i32], r0: usize, limit: usize) -> 
     let mut x = [Narrow::splat(0); N];
     let mut l1 = vdupq_n_u16(0);
     for (c, lane) in x[..limit].iter_mut().enumerate() {
-        let src = &coeffs[c * COEFF_STRIDE + r0..][..LANES];
+        let src = &coeffs[c * N.min(COEFF_STRIDE) + r0..][..LANES];
         // SAFETY: an eight-element checked slice; saturating narrowing is
         // the clamp to 16 bits.
         let v = unsafe {
@@ -299,7 +317,7 @@ unsafe fn wide_row_batch<const N: usize>(
     let mut out = x;
     for half in (0..LANES).step_by(I32x4::LANES) {
         for (c, lane) in x[..limit].iter_mut().enumerate() {
-            *lane = I32Lanes::clamp16(I32x4::load(&coeffs[c * COEFF_STRIDE + r0 + half..]));
+            *lane = I32Lanes::clamp16(I32x4::load(&coeffs[c * N.min(COEFF_STRIDE) + r0 + half..]));
         }
         idct(&x, &mut out, limit);
         for (k, value) in out.iter().enumerate() {

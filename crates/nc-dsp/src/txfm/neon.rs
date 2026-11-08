@@ -30,7 +30,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         inverse_dct_add: [
             inverse_4,
             inverse_8,
-            inverse_16,
+            super::neon_inverse::inverse_16,
             super::neon_inverse::inverse_32,
         ],
         forward_dct_64: super::neon_forward::forward_64,
@@ -62,12 +62,6 @@ macro_rules! neon_sizes {
 }
 
 neon_sizes!(forward_4, inverse_4; forward_8, inverse_8);
-
-#[target_feature(enable = "neon")]
-unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
-    // SAFETY: NEON is enabled for this function.
-    unsafe { generic::inverse_16::<I32x4>(coeffs, dst, dst_stride) }
-}
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 8 AC
