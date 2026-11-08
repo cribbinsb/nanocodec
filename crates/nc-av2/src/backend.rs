@@ -59,7 +59,7 @@ impl CodecBackend for Av2Backend {
         }
         config
             .params
-            .validate(Self::PARAM_SPECS)
+            .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
         if config.key_qp_offset.is_some() {
             return Err(ConfigError::Unsupported(
@@ -283,12 +283,114 @@ mod tests {
     }
 
     #[test]
+    fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
+        let mut baseline = Encoder::<Av2Backend>::new(config()).unwrap();
+        let mut default_packets = Vec::new();
+        for enabled in [false, true] {
+            let mut config = config();
+            config.width = 64;
+            config.height = 64;
+            config.params.set("scene.detect", f32::from(enabled));
+            config.params.set("rate.cadence_fixed_qp", 0.0);
+            assert!(Av2Backend::new(&config).is_ok());
+            if !enabled {
+                let mut plain = config.clone();
+                plain.params = ParamOverrides::default();
+                baseline = Encoder::<Av2Backend>::new(plain).unwrap();
+            }
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            for frame in 0..12 {
+                for plane in PlaneIndex::ALL {
+                    let mut view = encoder.source_mut().plane_mut(plane).view_mut();
+                    for y in 0..view.height() {
+                        view.row_mut(y).fill(if frame < 8 { 40 } else { 210 });
+                    }
+                }
+                let source = encoder.source_mut().clone();
+                if frame == 11 {
+                    encoder.request_keyframe();
+                    baseline.request_keyframe();
+                }
+                let encoded = encoder.encode_written();
+                assert_eq!(
+                    encoded.metadata.frame_type == FrameType::Key,
+                    frame == 0 || frame == 11 || (enabled && frame == 8)
+                );
+                assert_eq!(
+                    bytes(decoder.decode_ref(&encoded.data).unwrap()),
+                    bytes(&source)
+                );
+                if !enabled {
+                    assert_eq!(encoded.data, baseline.encode(&source).data);
+                    default_packets.push(encoded.data);
+                } else if frame < 8 {
+                    assert_eq!(encoded.data, default_packets[frame]);
+                }
+            }
+        }
+        let mut invalid = config();
+        invalid.params.set("scene.detect", 2.0);
+        assert!(Av2Backend::new(&invalid).is_err());
+    }
+
+    #[test]
+    fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
+        let mut config = config();
+        config.width = 64;
+        config.height = 64;
+        config.params.set("scene.detect", 1.0);
+        config.params.set("scene.min_key_interval", 300.0);
+        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+        let mut decoder = crate::Decoder::default();
+        let mut rc = RateControlConfig::new(1_000);
+        rc.frame_drop = true;
+        rc.buffer_ms = 1000;
+        rc.min_quantizer = Some(1);
+        rc.max_quantizer = Some(2);
+        encoder.set_rate_control(rc).unwrap();
+        let mut dropped = 0;
+        let mut previous = Vec::new();
+        for frame in 0..10 {
+            for plane in PlaneIndex::ALL {
+                let mut view = encoder.source_mut().plane_mut(plane).view_mut();
+                for y in 0..view.height() {
+                    for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                        *pixel = (x * 17 + y * 31 + (x * y + 1) * (frame + 1) * 53) as u8;
+                    }
+                }
+            }
+            if frame == 6 {
+                encoder.request_keyframe();
+            }
+            let encoded = encoder.encode_written();
+            if frame == 6 {
+                assert!(!encoded.metadata.dropped);
+                assert_eq!(encoded.metadata.frame_type, FrameType::Key);
+            }
+            if encoded.metadata.dropped {
+                dropped += 1;
+                assert_eq!(encoded.data, [] as [u8; 0]);
+                assert_eq!(bytes(encoder.reconstruction()), previous);
+            } else {
+                let decoded = decoder.decode_ref(&encoded.data).unwrap();
+                assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
+                previous = bytes(decoded);
+            }
+        }
+        assert!(
+            dropped > 0,
+            "fixture must drop frames before forced refresh"
+        );
+    }
+
+    #[test]
     fn rejects_unimplemented_features() {
         let mut config = config();
         config.temporal_layers = 2;
         assert!(Encoder::<Av2Backend>::new(config.clone()).is_err());
         config.temporal_layers = 1;
-        config.params.set("planner.intra_plan", 1.0);
+        config.params.set("av2.unknown_tool", 1.0);
         assert!(Encoder::<Av2Backend>::new(config).is_err());
     }
 }

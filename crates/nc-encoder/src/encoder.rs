@@ -195,7 +195,9 @@ impl<B: CodecBackend> Encoder<B> {
         let aq = VarianceAq::new(&RateParams::from_overrides(&config.params))
             .filter(|_| B::SUPPORTS_BLOCK_QP);
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
-        let analyzer = (backend.supports_inter() && !B::OWN_PICTURE_PIPELINE)
+        let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
+        // Picture-owning codecs need shared motion costs only for opt-in cuts.
+        let analyzer = (backend.supports_inter() && (!B::OWN_PICTURE_PIPELINE || scene.is_some()))
             .then(|| source_analyzer(&config, structure.slot_count()))
             .flatten();
         let input = if analyzer.is_none() {
@@ -208,7 +210,6 @@ impl<B: CodecBackend> Encoder<B> {
             config.temporal_layers,
         );
         let timeline = Timeline::new(config.frame_rate);
-        let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         Ok(Self {
             config,
             backend,
