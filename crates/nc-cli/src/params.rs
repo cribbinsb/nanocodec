@@ -56,8 +56,19 @@ pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
     Ok(overrides)
 }
 
-/// `nanocodec params`: every parameter with its default, range and doc.
-pub fn listing() -> String {
+/// `nanocodec params [--codec C]`: every parameter with its default, range
+/// and doc. With a codec, a default is the value that codec actually encodes
+/// with: its backend's `DEFAULT_PARAMS` layered over the engine defaults.
+pub fn listing(codec: Option<&str>) -> Result<String, String> {
+    let codec_defaults: &[(&str, f32)] = match codec {
+        None => &[],
+        Some("av1") => Av1Backend::DEFAULT_PARAMS,
+        Some("hevc") => HevcBackend::DEFAULT_PARAMS,
+        Some("h264") => H264Backend::DEFAULT_PARAMS,
+        Some("vp9") => nc_vp9::Vp9Backend::DEFAULT_PARAMS,
+        Some("av2") => nc_av2::Av2Backend::DEFAULT_PARAMS,
+        Some(other) => return Err(format!("unknown codec '{other}'")),
+    };
     let mut out = String::from("# name  default  [min, max]  what raising it trades\n");
     let backends = [
         Av1Backend::PARAM_SPECS,
@@ -70,14 +81,18 @@ pub fn listing() -> String {
         .into_iter()
         .chain(backends.into_iter().flatten().copied());
     for spec in groups.flatten() {
+        let default = codec_defaults
+            .iter()
+            .find(|(name, _)| *name == spec.name)
+            .map_or(spec.default, |&(_, value)| value);
         let _ = writeln!(
             out,
             "{}  {}  [{}, {}]  {}",
-            spec.name, spec.default, spec.min, spec.max, spec.doc
+            spec.name, default, spec.min, spec.max, spec.doc
         );
     }
     let _ = writeln!(out, "# presets: {}", preset_names());
-    out
+    Ok(out)
 }
 
 fn preset_names() -> String {
@@ -125,6 +140,21 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn codec_listing_shows_backend_defaults() {
+        let line = |codec| {
+            listing(codec)
+                .unwrap()
+                .lines()
+                .find(|l| l.starts_with("decision.codec_subpel_seed_lambdas  "))
+                .map(str::to_owned)
+                .unwrap()
+        };
+        assert!(line(None).starts_with("decision.codec_subpel_seed_lambdas  0  "));
+        assert!(line(Some("hevc")).starts_with("decision.codec_subpel_seed_lambdas  0.05  "));
+        assert!(listing(Some("mpeg2")).is_err());
     }
 
     #[test]

@@ -871,9 +871,15 @@ def cpu_objective_cost(cost: InstructionCost, gop_period: int) -> float:
 # ------------------------------------------------------------------ search
 
 
-def specs_of(binary: Path) -> dict[str, tuple[float, float, float]]:
-    """name -> (default, min, max), from `nanocodec params`."""
-    out = subprocess.run([str(binary), "params"], capture_output=True, text=True, check=True)
+def specs_of(binary: Path, codec: Codec | None = None) -> dict[str, tuple[float, float, float]]:
+    """name -> (default, min, max), from `nanocodec params`.
+
+    With `codec`, defaults are what that codec encodes with (its backend's
+    DEFAULT_PARAMS over the engine defaults), so the enqueued default trial
+    and seed fill-ins really are the default encoder.
+    """
+    command = [str(binary), "params"] + (["--codec", codec.value] if codec else [])
+    out = subprocess.run(command, capture_output=True, text=True, check=True)
     specs = {}
     for line in out.stdout.splitlines():
         if line.startswith("#") or not line.strip():
@@ -993,7 +999,7 @@ def seed_trials(path: str | None, names: list[str], specs: dict[str, tuple[float
 def search(args: argparse.Namespace) -> None:
     codec = Codec(args.codec)
     binary = Path(args.binary).resolve()
-    specs = specs_of(binary)
+    specs = specs_of(binary, codec)
     names = args.params.split(",")
     for n in names:
         if n not in specs:

@@ -111,14 +111,26 @@ const USAGE: &str = concat!(
     "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
     "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
-    "       nanocodec params"
+    "       nanocodec params [--codec av1|h264|hevc|vp9|av2]"
 );
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("params") {
-        print!("{}", params::listing());
-        return ExitCode::SUCCESS;
+        let codec = args
+            .iter()
+            .position(|a| a == "--codec")
+            .and_then(|i| args.get(i + 1));
+        return match params::listing(codec.map(String::as_str)) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("nanocodec: {message}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if args.first().map(String::as_str) == Some("decode") {
         return match decode::run(&args[1..]) {
