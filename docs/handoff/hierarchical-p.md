@@ -136,7 +136,20 @@ means layered saves bits:
 | HEVC | −8.10% | −6.40% | −11.02% | −7.19% |
 | AV1 | −6.97% | −7.14% | −10.46% | −9.71% |
 
-Per clip:
+**Low-light and slow-pan clips** (same protocol; lowlight_pp22_004,
+lowlight_city_night, pan_jaad_0117, pan_jaad_0223; `screen2.log`):
+
+| Codec | L1T2 PSNR-YUV | L1T2 VMAF v1 | L1T3 PSNR-YUV | L1T3 VMAF v1 |
+|---|---:|---:|---:|---:|
+| H.264 | −9.02% | −7.46% | −13.73% | −10.53% |
+| HEVC | −12.00% | −8.51% | −13.87% | −7.68% |
+| AV1 | −10.15% | −8.78% | −13.17% | −10.53% |
+
+The fast pan pan_jaad_0117 (camera motion about 6.5 px/frame) loses in every
+codec and structure (+2.4 to +11.5% PSNR). The two low-light clips and the
+slow pan pan_jaad_0223 win, lowlight_pp22_004 by 22–35%.
+
+Per clip (static set):
 
 - **static_meva_hospital:** the largest gain, −18 to −37%.
 - **cam22, chirla_s024c2, otw_homes432:** −2 to −8% PSNR. VMAF is mixed
@@ -227,6 +240,57 @@ coordinator's request (finished curves stay cached in `r3/`; `run.py`
 resumes). Restart it on native VMAF when allowed. Clips: handheld_mot17_11, crowd_mot17_09, lowlight_pp22_004,
 pan_jaad_0117, static_meva_hospital. Include ladder 0.6 as a variant. A win
 is most plausible on static/low-motion content, where the T0 cost is small.
+
+## Adaptive structure (`layers.adaptive`, off by default)
+
+With `--temporal-layers N --param layers.adaptive=1`, each mini-GOP is flat
+or the full N-layer pattern (`structure.rs::TemporalStructure::adaptive`),
+switching only at T0 frames.
+
+- **Decision:** layered while the running averages (weight 0.25 per frame) of
+  camera motion and compensable share stay at or under the thresholds:
+  - `layers.adaptive_max_camera_motion` = 1.0 px/frame, measured as global
+    translation plus zoom at the picture edge, per frame of distance;
+  - `layers.adaptive_max_compensable` = 0.7, from
+    `MotionAnalysis::compensable_share`: Σ(zz SAD − best 8x8 SAD) / Σ zz SAD,
+    on distance-1 frames only. It is near 0 for still scenes, even noisy
+    ones, and approaches 1 for motion.
+- **Defaults:** chosen from 60-frame analysis stats of the TRAIN clips (the
+  `analyze` example prints `compensable`). They put every measured win on the
+  layered side and every loss on the flat side:
+
+  | Clip | Camera motion (px/frame) | Compensable share | Measured result |
+  |---|---:|---:|---|
+  | meva | 0.6 | 0.57 | win |
+  | cam22 | 0.0 | 0.49 | win |
+  | otw | 0.0 | 0.12 | win |
+  | chirla | 0.0 | 0.2 | win |
+  | lowlight_pp22_004 | 0.06 | 0.22 | win |
+  | city_night | 0.0 | 0.48 | win |
+  | pan_jaad_0223 | 0.39 | 0.32 | win |
+  | handheld_mot17_11 | 3.0 | 0.81 | loss |
+  | crowd_mot17_09 | 0.52 | 0.78 | loss |
+  | pan_jaad_0117 | 6.5 | 0.74 | loss |
+
+- **Signalling:**
+  - The stream keeps its N-layer signalling.
+  - A flat or L1T2 mini-GOP inside a 3-layer stream labels its leaf T2.
+  - HEVC chooses each picture's reference set by content from the SPS list,
+    which covers T0 distances 1, 2 and 4.
+  - H.264 (sliding window, list modification) and AV1 (slots) are generic.
+- **Mixed TRAIN screen** (adaptive vs flat, 3-layer capacity; meva, cam22,
+  lowlight_pp22_004, crowd_mot17_09, handheld_mot17_11, pan_jaad_0117;
+  `adaptive1.log`):
+  - H.264 −10.99% PSNR / −9.58% VMAF.
+  - HEVC −10.60% / −9.18%.
+  - AV1 −9.90% / −8.89%.
+  - Handheld and the fast pan stay flat: ±0.05%, the extra layer signalling.
+  - crowd_mot17_09 is borderline. It is partly layered, at PSNR ±0.4% and
+    VMAF +2.5–3.2%: its running compensable share hovers near 0.7. A lower
+    threshold or hysteresis would fix it; meva (0.57) bounds it from below.
+- **Tests:** `temporal_layers_conformance.sh` adds still-then-pan adaptive
+  streams. `nanocodec extract --list` gives the per-AU layers. All operating
+  points are bit-exact.
 
 ## Next steps
 
