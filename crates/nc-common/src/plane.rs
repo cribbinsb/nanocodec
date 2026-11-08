@@ -114,13 +114,17 @@ impl Plane {
     }
 
     /// The visible area.
+    // Backends take this view per transform block; out of line it measured
+    // ~66 instructions per call (callgrind, HEVC code_residual).
     #[must_use]
+    #[inline]
     pub fn view(&self) -> PlaneView<'_> {
         self.region(0, 0, self.width, self.height)
             .expect("the visible area is always inside the plane")
     }
 
     /// The visible area, writable.
+    #[inline]
     pub fn view_mut(&mut self) -> PlaneViewMut<'_> {
         let (width, height) = (self.width, self.height);
         self.region_mut(0, 0, width, height)

@@ -76,6 +76,24 @@ impl Grid {
         &self.cells[(y >> LOG2_MIN_CB) * self.cols + (x >> LOG2_MIN_CB)]
     }
 
+    /// Cells per row.
+    #[must_use]
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    /// Rows of cells.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The cells of row `row`, left to right.
+    #[must_use]
+    pub fn row(&self, row: usize) -> &[Cell] {
+        &self.cells[row * self.cols..(row + 1) * self.cols]
+    }
+
     /// Picture width in luma samples.
     #[must_use]
     pub fn width(&self) -> usize {

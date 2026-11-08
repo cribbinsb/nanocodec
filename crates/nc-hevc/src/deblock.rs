@@ -87,43 +87,67 @@ impl Strength {
 pub fn deblock(recon: &mut Picture, grid: &Grid, strength: &Strength) {
     let dsp = Dsp::new();
     for dir in [Direction::Vertical, Direction::Horizontal] {
-        let strengths = boundary_strengths(grid, dir);
-        filter_luma(&dsp, recon, grid, dir, &strengths, strength);
-        filter_chroma(&dsp, recon, grid, dir, &strengths, strength);
+        let strengths = EdgeStrengths::new(grid, dir);
+        if strengths.any_edge {
+            filter_luma(&dsp, recon, dir, &strengths, strength);
+            filter_chroma(&dsp, recon, dir, &strengths, strength);
+        }
     }
 }
 
-/// Boundary strength of every 4-sample segment of every edge on the 8x8
-/// grid, indexed `[(y / 4) * (width / 4) + x / 4]` by the segment's first
-/// sample on the Q side (0 where there is no edge). The grid's cells are
-/// 8x8, so both segments of an 8-sample edge piece share their strength.
-fn boundary_strengths(grid: &Grid, dir: Direction) -> Vec<u8> {
-    let (w, h) = (grid.width(), grid.height());
-    let cols = w / SEGMENT;
-    let mut bs = vec![0u8; cols * (h / SEGMENT)];
-    match dir {
-        Direction::Vertical => {
-            for y in (0..h).step_by(EDGE_SPACING) {
-                let row = (y / SEGMENT) * cols;
-                for x in (EDGE_SPACING..w).step_by(EDGE_SPACING) {
-                    let v = strength(grid.at(x - 1, y), grid.at(x, y));
-                    bs[row + x / SEGMENT] = v;
-                    bs[row + cols + x / SEGMENT] = v;
+/// Boundary strength of every 8-sample edge piece on the 8x8 grid in one
+/// direction. The grid's cells are 8x8, so both 4-sample segments of a
+/// piece share their strength; storing one value per cell (rather than
+/// per segment) lets the filters skip unfiltered pieces with one load.
+struct EdgeStrengths {
+    /// `bS` of the left (vertical) or top (horizontal) edge of each cell,
+    /// indexed `[row * cols + col]`; 0 on the picture boundary.
+    bs: Vec<u8>,
+    cols: usize,
+    rows: usize,
+    /// Some piece has a nonzero strength. Mostly skipped pictures often
+    /// have none, so their filtering passes are skipped outright.
+    any_edge: bool,
+}
+
+impl EdgeStrengths {
+    fn new(grid: &Grid, dir: Direction) -> Self {
+        let (cols, rows) = (grid.cols(), grid.rows());
+        let mut bs = vec![0u8; cols * rows];
+        let mut any = 0;
+        match dir {
+            Direction::Vertical => {
+                for (row, out) in bs.chunks_exact_mut(cols).enumerate() {
+                    let cells = grid.row(row);
+                    for ((v, p), q) in out[1..].iter_mut().zip(cells).zip(&cells[1..]) {
+                        *v = strength(p, q);
+                        any |= *v;
+                    }
+                }
+            }
+            Direction::Horizontal => {
+                for row in 1..rows {
+                    let out = &mut bs[row * cols..(row + 1) * cols];
+                    let (above, below) = (grid.row(row - 1), grid.row(row));
+                    for ((v, p), q) in out.iter_mut().zip(above).zip(below) {
+                        *v = strength(p, q);
+                        any |= *v;
+                    }
                 }
             }
         }
-        Direction::Horizontal => {
-            for y in (EDGE_SPACING..h).step_by(EDGE_SPACING) {
-                let row = (y / SEGMENT) * cols;
-                for x in (0..w).step_by(EDGE_SPACING) {
-                    let v = strength(grid.at(x, y - 1), grid.at(x, y));
-                    bs[row + x / SEGMENT] = v;
-                    bs[row + x / SEGMENT + 1] = v;
-                }
-            }
+        Self {
+            bs,
+            cols,
+            rows,
+            any_edge: any != 0,
         }
     }
-    bs
+
+    /// `bS` of the edge piece of the cell containing luma sample `(x, y)`.
+    fn at(&self, x: usize, y: usize) -> u8 {
+        self.bs[(y / EDGE_SPACING) * self.cols + x / EDGE_SPACING]
+    }
 }
 
 /// `bS` between the blocks containing `p0` and `q0` (§8.7.2.4).
@@ -149,33 +173,23 @@ fn strength(p: &Cell, q: &Cell) -> u8 {
 fn filter_luma(
     dsp: &Dsp,
     recon: &mut Picture,
-    grid: &Grid,
     dir: Direction,
-    bs: &[u8],
+    bs: &EdgeStrengths,
     strength: &Strength,
 ) {
-    let (w, h) = (grid.width(), grid.height());
-    let cols = w / SEGMENT;
     let beta = strength.beta();
-    let qp = strength.qp;
+    // One QP per picture, so tC depends only on bS (0, 1 or 2).
+    let tc_by_bs = [0, 1, 2].map(|b| strength.tc(b, strength.qp));
     let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
-    // Each kernel call covers two segments of one edge: (x, y) and the next
-    // segment along the edge.
-    let (edges, along_edge) = match dir {
-        Direction::Vertical => ((EDGE_SPACING..w, 0..h), (0, SEGMENT)),
-        Direction::Horizontal => ((0..w, EDGE_SPACING..h), (SEGMENT, 0)),
-    };
-    let (xs, ys) = edges;
-    for y in ys.step_by(EDGE_SPACING) {
-        for x in xs.clone().step_by(EDGE_SPACING) {
-            let segment_tc =
-                |x: usize, y: usize| strength.tc(bs[(y / SEGMENT) * cols + x / SEGMENT], qp);
-            let tc = [
-                segment_tc(x, y),
-                segment_tc(x + along_edge.0, y + along_edge.1),
-            ];
-            if tc != [0, 0] {
-                dsp.hevc_deblock_luma_edge(&mut view, (x, y), dir == Direction::Vertical, tc, beta);
+    let vertical = dir == Direction::Vertical;
+    // Each kernel call covers both 4-sample segments of one 8-sample piece.
+    for row in 0..bs.rows {
+        let pieces = &bs.bs[row * bs.cols..(row + 1) * bs.cols];
+        for (col, &b) in pieces.iter().enumerate() {
+            let tc = tc_by_bs[usize::from(b)];
+            if tc != 0 {
+                let at = (col * EDGE_SPACING, row * EDGE_SPACING);
+                dsp.hevc_deblock_luma_edge(&mut view, at, vertical, [tc, tc], beta);
             }
         }
     }
@@ -184,13 +198,11 @@ fn filter_luma(
 fn filter_chroma(
     dsp: &Dsp,
     recon: &mut Picture,
-    grid: &Grid,
     dir: Direction,
-    bs: &[u8],
+    bs: &EdgeStrengths,
     strength: &Strength,
 ) {
-    let (w, h) = (grid.width(), grid.height());
-    let cols = w / SEGMENT;
+    let (w, h) = (bs.cols * EDGE_SPACING, bs.rows * EDGE_SPACING);
     // QpP == QpQ: QpC is the chroma QP of the slice QP plus cQpPicOffset;
     // chroma edges are filtered only at boundary strength 2.
     let tc = strength.tc(2, chroma_qp(strength.qp + strength.chroma_qp_offset));
@@ -221,7 +233,7 @@ fn filter_chroma(
                 } else {
                     (x + s * SEGMENT, y)
                 };
-                if bs[(sy / SEGMENT) * cols + sx / SEGMENT] == CHROMA_BS {
+                if bs.at(sx, sy) == CHROMA_BS {
                     *t = tc;
                 }
             }
