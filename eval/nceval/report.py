@@ -85,8 +85,13 @@ class ClipBd:
 
 
 def compute(db: ResultsDb, clipset: ClipSet, anchor: str, metric: str, structure: str,
-            platform: str, encoders: list[str] | None = None) -> list[ClipBd]:
-    """BD-rate of every encoder (default: all in the database) vs the anchor, per clip."""
+            platform: str, encoders: list[str] | None = None,
+            max_frames: int | None = None) -> list[ClipBd]:
+    """BD-rate of every encoder (default: all in the database) vs the anchor, per clip.
+
+    `max_frames` selects the curves encoded at min(clip length, max_frames)
+    frames; without it every stored length is used (one length per namespace).
+    """
     structure = structure_for_metric(structure, metric)
     rows: list[ClipBd] = []
     for encoder in encoders or db.encoders(structure, platform):
@@ -95,10 +100,11 @@ def compute(db: ResultsDb, clipset: ClipSet, anchor: str, metric: str, structure
         for clip in clipset.clips:
             if clip.content_class in SEPARATE_CLASSES:
                 continue  # no BD-rate for these (see module docstring)
-            a = [(r, q) for r, q in db.rd_points(anchor, structure, clip.name, platform, metric)
-                 if clip.allows_kbps(r)]
-            t = [(r, q) for r, q in db.rd_points(encoder, structure, clip.name, platform, metric)
-                 if clip.allows_kbps(r)]
+            frames = min(clip.frames, max_frames) if max_frames else None
+            a = [(r, q) for r, q in db.rd_points(anchor, structure, clip.name, platform, metric,
+                                                 frames) if clip.allows_kbps(r)]
+            t = [(r, q) for r, q in db.rd_points(encoder, structure, clip.name, platform, metric,
+                                                 frames) if clip.allows_kbps(r)]
             if len(a) < 4 or len(t) < 4:
                 rows.append(ClipBd(encoder, clip.name, clip.content_class, None,
                                    f"points: anchor {len(a)}, test {len(t)}"))

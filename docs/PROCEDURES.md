@@ -120,6 +120,15 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   the curve fingerprint whenever it differs from the original, so AV1 curves
   measured with the old grid are re-measured, never mixed with new ones.
 - **Reference anchors:** `python3 -m nceval reference` (config `eval/configs/reference.json`).
+- **Scoreboard (after each milestone landing):** `python3 -m nceval scoreboard`
+  writes `$NC_DATA_ROOT/reports/scoreboard-<date>.md` and rewrites the scoreboard
+  section of `docs/STATUS.md` (between `<!-- scoreboard:begin/end -->`): per codec
+  and preset (H.264 vs openh264-baseline; HEVC/AV1 Default and Fast vs SVT M12),
+  VAL-150 BD on PSNR-YUV and native VMAF per class and overall (full gate), host
+  callgrind instructions per P/key frame, the latest Jetson ratio from
+  `$NC_DATA_ROOT/results/jetson-timing.jsonl` (timing agents append one JSON line:
+  `{"date","codec","preset","anchor","ratio","binary_sha256"}`) and the worst clip.
+  Cached: only a new binary/preset is encoded, on its previous QP grid.
 - **After a metric change, remeasure; do not re-sweep:** `python3 -m nceval remeasure
   --clipset FILE --split val --encoders ... --source DB:STRUCTURE [--source ...]`
   rescores anchors' kept bitstreams (no encode) and re-encodes our encoders on each

@@ -1,0 +1,61 @@
+"""Scoreboard: Jetson log, cached instruction counts, page and STATUS section."""
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nceval import scoreboard, tune
+from nceval.config import Paths
+from nceval.report import EncoderSummary
+
+
+def paths(tmp_path) -> Paths:
+    return Paths(tmp_path / "data", tmp_path / "anchors", tmp_path / "bin", tmp_path / "work")
+
+
+def test_latest_jetson_record_per_codec_and_preset(tmp_path):
+    p = paths(tmp_path)
+    log = scoreboard.jetson_file(p)
+    log.parent.mkdir(parents=True)
+    log.write_text("\n".join([
+        json.dumps({"date": "2026-11-07", "codec": "av1", "preset": "Fast", "ratio": 1.4}),
+        json.dumps({"date": "2026-11-08", "codec": "av1", "preset": "fast", "ratio": 1.2}),
+        "not json",
+        json.dumps({"date": "2026-11-08", "codec": "h264", "preset": "default", "ratio": 0.9})]))
+    latest = scoreboard.latest_jetson(p)
+    assert latest[("av1", "fast")]["ratio"] == 1.2 and latest[("h264", "default")]["ratio"] == 0.9
+
+
+def test_instruction_counts_are_cached_by_binary_and_params(tmp_path):
+    p = paths(tmp_path)
+    binary = tmp_path / "nanocodec"
+    binary.write_bytes(b"build one")
+    row = scoreboard.ROWS[2]  # HEVC Fast: a preset with overrides
+    with patch.object(scoreboard, "find_tool", return_value=binary), \
+         patch.object(tune, "instruction_cost", return_value=tune.InstructionCost(12.5, 80.0)) as cost:
+        assert scoreboard.instruction_cost(row, p).p == 12.5
+        assert scoreboard.instruction_cost(row, p).key == 80.0
+        assert cost.call_count == 1
+        binary.write_bytes(b"build two")
+        scoreboard.instruction_cost(row, p)
+        assert cost.call_count == 2  # a new binary is measured again
+
+
+def test_page_and_status_section(tmp_path):
+    summary = EncoderSummary({"crowd": -3.0, "static": 1.0}, -1.0, 2, 0)
+    entry = {"metrics": {"PSNR": summary, "VMAF": summary},
+             "clips": {"a": {"PSNR": -3.0, "VMAF": -2.0}, "b": {"PSNR": 2.0, "VMAF": 4.0}}}
+    tables = {scoreboard.ROWS[0]: entry}
+    costs = {scoreboard.ROWS[0]: tune.InstructionCost(10.0, 50.0)}
+    jetson = {("h264", "default"): {"ratio": 1.1, "date": "2026-11-08"}}
+    page = scoreboard.render(tables, costs, jetson, ["crowd", "static"], "2026-11-08 18:00")
+    assert "| h264 | Default | openh264-baseline | -1.0% | -1.0% | -3.0% / -3.0% |" in page
+    assert "10.0 / 50.0 | 1.10x (2026-11-08) | b +3.0% |" in page
+    status = tmp_path / "STATUS.md"
+    status.write_text("# Status\n\nintro\n")
+    scoreboard.rewrite_status(status, page)
+    scoreboard.rewrite_status(status, page.replace("-1.0%", "-2.0%"))
+    text = status.read_text()
+    assert text.count(scoreboard.STATUS_BEGIN) == 1 and "-2.0%" in text and "intro" in text

@@ -13,6 +13,7 @@ The individual steps are also available for ad-hoc work:
     python3 -m nceval speed  --clipset FILE --clip NAME --encoders a,b
     python3 -m nceval sanity [--only measure|checks]   (docs/PROCEDURES.md)
     python3 -m nceval remeasure --clipset FILE --encoders a,b --source DB:STRUCTURE
+    python3 -m nceval scoreboard   (after each milestone landing)
 
 See eval/README.md for the full workflow.
 """
@@ -27,7 +28,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import report, speed
+from . import report, scoreboard, speed
 from .clips import ClipSet, load_clipset
 from .config import load_paths
 from .encoders import ENCODERS, EncoderAdapter, resolve_encoder
@@ -89,11 +90,20 @@ def _cmd_remeasure(args) -> int:
     return 0 if not db.failures([c.name for c in clipset.clips]) else 1
 
 
+def _cmd_scoreboard(args) -> int:
+    paths = load_paths()
+    status = None if args.no_status else Path(args.status)
+    out = scoreboard.run(paths, ResultsDb(paths.results_db), _harness_commit(), status,
+                         args.over_budget)
+    print(f"written {out}" + ("" if status is None else f"; status section in {status}"))
+    return 0
+
+
 def _cmd_report(args) -> int:
     _, db, clipset, cfg = _setup(args)
     for metric in args.metric.split(","):
         rows = report.compute(db, clipset, args.anchor, metric, cfg.structure_tag,
-                              platform.machine())
+                              platform.machine(), max_frames=args.max_frames)
         print(report.format_report(rows, args.anchor, metric, args.per_clip))
         print()
     print(report.format_failures(db, [c.name for c in clipset.clips]))
@@ -252,6 +262,15 @@ def _parser() -> argparse.ArgumentParser:
                      help="for our re-encoded points (anchors' kept streams always get both "
                           "standard decoders)")
     rem.set_defaults(handler=_cmd_remeasure)
+
+    board = sub.add_parser("scoreboard", help="one page: every codec/preset vs its bar "
+                                              "(VAL-150 BD, instructions, Jetson, worst clip)")
+    board.add_argument("--status", default=str(Path(__file__).resolve().parents[2] / "docs" / "STATUS.md"),
+                       help="status file whose scoreboard section is rewritten")
+    board.add_argument("--no-status", action="store_true", help="only write the dated page")
+    board.add_argument("--over-budget", action="store_true",
+                       help="run even if estimated over the 30-min limit (logged)")
+    board.set_defaults(handler=_cmd_scoreboard)
 
     rep = sub.add_parser("report", help="BD-rate tables from the results database")
     common(rep)

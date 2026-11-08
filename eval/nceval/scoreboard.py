@@ -1,0 +1,228 @@
+"""The scoreboard: where each codec and preset stands against its bar, on one page.
+
+    python3 -m nceval scoreboard [--status docs/STATUS.md] [--over-budget]
+
+Rows (CLAUDE.md, ENCODER_PLAN): H.264 vs openh264-baseline; HEVC and AV1,
+Default and Fast, vs SVT-AV1 M12 (rtc). For each row:
+
+  - BD-rate on PSNR-YUV and native VMAF v1, per content class and overall, on
+    VAL-150 (the natural VAL clips, first 150 frames, 10 s intra period),
+    against the anchors' native curves; full conformance gate;
+  - host instructions per P frame and per key frame (callgrind, the two
+    tune.COST_CLIPS), the deterministic CPU measure;
+  - the latest Jetson native-time ratio vs the anchor, read from
+    `JETSON_FILE`, which the timing agents append to (one JSON object per
+    line: {"date", "codec", "preset", "anchor", "ratio", "binary_sha256"?});
+  - the worst clip (highest mean of the two BD-rates).
+
+Everything is cached: the curves are ordinary fingerprinted sweep results
+(`nceval sweep --max-frames 150`), so only a new binary or preset is encoded,
+and then on its previous QP grid when one exists (nceval.remeasure: no rate
+probes). Instruction counts are cached by (binary hash, params, codec).
+Anchors and our encoders are measured as separate budgeted phases. The page is
+written to $NC_DATA_ROOT/reports/scoreboard-<date>.md, and the section between
+STATUS_BEGIN and STATUS_END in the status file is replaced with its tables.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import platform
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import report, tune
+from .clips import ClipSet, load_clipset
+from .codecs import Codec
+from .config import Paths, find_tool
+from .encoders import resolve_encoder
+from .gatepolicy import GatePolicy, file_sha256
+from .results import ResultsDb
+from .remeasure import Remeasure, Source, stored_points
+from .sweep import Sweep, SweepConfig
+
+VAL_FRAMES = 150
+METRICS = (("psnr_yuv", "PSNR"), ("vmaf_v1", "VMAF"))
+STATUS_BEGIN = "<!-- scoreboard:begin -->"
+STATUS_END = "<!-- scoreboard:end -->"
+
+
+@dataclass(frozen=True)
+class Row:
+    codec: Codec
+    preset: str
+    encoder: str  # sweep adapter name
+    anchor: str
+
+
+ROWS = (Row(Codec.H264, "Default", "nanocodec-h264", "openh264-baseline"),
+        Row(Codec.HEVC, "Default", "nanocodec-hevc", "svtav1-m12"),
+        Row(Codec.HEVC, "Fast", "nanocodec-hevc@hevc-fast", "svtav1-m12"),
+        Row(Codec.AV1, "Default", "nanocodec-av1", "svtav1-m12"),
+        Row(Codec.AV1, "Fast", "nanocodec-av1@av1-fast", "svtav1-m12"))
+
+
+def jetson_file(paths: Paths) -> Path:
+    return paths.data_root / "results" / "jetson-timing.jsonl"
+
+
+def latest_jetson(paths: Paths) -> dict[tuple[str, str], dict]:
+    """The newest Jetson record per (codec, preset)."""
+    latest: dict[tuple[str, str], dict] = {}
+    try:
+        lines = jetson_file(paths).read_text().splitlines()
+    except FileNotFoundError:
+        return latest
+    for line in lines:
+        try:
+            record = json.loads(line)
+            key = (record["codec"], record["preset"].lower())
+        except (ValueError, KeyError, AttributeError):
+            continue
+        if key not in latest or record.get("date", "") >= latest[key].get("date", ""):
+            latest[key] = record
+    return latest
+
+
+def instruction_cost(row: Row, paths: Paths) -> tune.InstructionCost:
+    """Callgrind P/key instructions, cached by (binary hash, params, codec)."""
+    adapter = resolve_encoder(row.encoder)
+    binary = find_tool("nanocodec", paths)
+    overrides = dict(getattr(adapter, "overrides", {}))
+    identity = json.dumps([file_sha256(binary), sorted(overrides.items()), row.codec.value,
+                           tune.COST_CLIPS, tune.COST_P_FRAMES])
+    path = (paths.data_root / "screen-cache" / "instructions" /
+            f"{hashlib.sha256(identity.encode()).hexdigest()[:24]}.json")
+    if path.is_file():
+        record = json.loads(path.read_text())
+        return tune.InstructionCost(record["p"], record["key"])
+    paths.work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nc-scoreboard-", dir=paths.work) as work:
+        cost = tune.instruction_cost(binary, row.codec, overrides, Path(work))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
+    return cost
+
+
+def val_150(paths: Paths) -> ClipSet:
+    clipset = load_clipset(paths.clips / "main.json", paths.data_root)
+    return ClipSet(clipset.name, tuple(c for c in clipset.clips if c.split == "val"
+                                       and c.content_class not in report.SEPARATE_CLASSES))
+
+
+def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budget: bool) -> None:
+    """Bring every row's and anchor's VAL-150 curves up to date.
+
+    Anchors: a cached sweep (encoded once per anchor build). Our encoders: a
+    curve measured before (an older binary) is re-encoded on its stored QP
+    grid; only a curve never measured is swept with rate probes.
+    """
+    cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=GatePolicy.FULL,
+                      over_budget=over_budget)
+    sweep = Sweep(paths, db, commit)
+    anchors = [resolve_encoder(e) for e in dict.fromkeys(r.anchor for r in ROWS)]
+    sweep.run(anchors, list(clips.clips), cfg)
+    stale, new = [], []
+    source = [Source(paths.results_db, cfg.structure_tag)]
+    for row in ROWS:
+        encoder = resolve_encoder(row.encoder)
+        for clip in clips.clips:
+            if db.curve_is_current(encoder.name, cfg.structure_tag, clip.name,
+                                   min(clip.frames, VAL_FRAMES), sweep.platform,
+                                   sweep.fingerprint(encoder, cfg, clip)):
+                continue
+            stored = stored_points(source, encoder.name, clip.name)
+            frames = min(clip.frames, VAL_FRAMES)
+            (stale if stored and stored[1][0][1] == frames else new).append((encoder, clip))
+    if stale:
+        runner = Remeasure(sweep, cfg, source)
+        runner.check_budget(stale, over_budget)
+        for encoder, clip in stale:
+            print(runner.curve(encoder, clip), flush=True)
+    for encoder in dict.fromkeys(e for e, _ in new):
+        sweep.run([encoder], [c for e, c in new if e is encoder], cfg)
+
+
+def bd_tables(db: ResultsDb, clips: ClipSet) -> dict:
+    structure = SweepConfig(intra_period_seconds=10).structure_tag
+    tables = {}
+    for row in ROWS:
+        entry = {"metrics": {}, "clips": {}}
+        for metric, label in METRICS:
+            rows = report.compute(db, clips, row.anchor, metric, structure, platform.machine(),
+                                  [row.encoder], max_frames=VAL_FRAMES)
+            summary = report.summarise(rows).get(row.encoder)
+            entry["metrics"][label] = summary
+            for clip_row in rows:
+                if clip_row.result and clip_row.result.reliable:
+                    entry["clips"].setdefault(clip_row.clip, {})[label] = \
+                        clip_row.result.bd_rate_percent
+        tables[row] = entry
+    return tables
+
+
+def worst_clip(entry: dict) -> str:
+    scored = {clip: sum(v.values()) / len(v) for clip, v in entry["clips"].items()
+              if len(v) == len(METRICS)}
+    if not scored:
+        return "n/a"
+    clip = max(scored, key=scored.get)
+    return f"{clip} {scored[clip]:+.1f}%"
+
+
+def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: str) -> str:
+    pct = lambda v: "n/a" if v is None else f"{v:+.1f}%"
+    lines = [f"## Scoreboard ({when}; VAL-150, native VMAF v1, full gate)", "",
+             "| Codec | Preset | Anchor | PSNR | VMAF | " + " | ".join(classes) +
+             " | P / key instr. (M) | Jetson ratio | Worst clip |",
+             "|" + "---|" * (8 + len(classes))]
+    for row, entry in tables.items():
+        psnr, vmaf = entry["metrics"]["PSNR"], entry["metrics"]["VMAF"]
+        per_class = [f"{pct(psnr.by_class.get(c) if psnr else None)} / "
+                     f"{pct(vmaf.by_class.get(c) if vmaf else None)}" for c in classes]
+        cost = costs.get(row)
+        record = jetson.get((row.codec.value, row.preset.lower()))
+        lines.append(
+            f"| {row.codec.value} | {row.preset} | {row.anchor} | "
+            f"{pct(psnr.overall if psnr else None)} | {pct(vmaf.overall if vmaf else None)} | "
+            + " | ".join(per_class) + " | "
+            + (f"{cost.p:.1f} / {cost.key:.1f}" if cost else "n/a") + " | "
+            + (f"{record['ratio']:.2f}x ({record.get('date', '?')})" if record else "n/a")
+            + f" | {worst_clip(entry)} |")
+    lines += ["", "BD-rate is vs the anchor (negative = fewer bits); per-class cells are "
+              "PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on "
+              f"{', '.join(tune.COST_CLIPS)}. Jetson: latest entry of the timing log."]
+    return "\n".join(lines)
+
+
+def rewrite_status(status: Path, section: str) -> None:
+    """Replace the scoreboard section of the status file (appended if absent)."""
+    text = status.read_text() if status.is_file() else ""
+    block = f"{STATUS_BEGIN}\n{section}\n{STATUS_END}"
+    if STATUS_BEGIN in text and STATUS_END in text:
+        head, rest = text.split(STATUS_BEGIN, 1)
+        text = head + block + rest.split(STATUS_END, 1)[1]
+    else:
+        text = text.rstrip("\n") + "\n\n" + block + "\n"
+    status.write_text(text)
+
+
+def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
+        over_budget: bool = False) -> Path:
+    clips = val_150(paths)
+    measure(paths, db, clips, commit, over_budget)
+    tables = bd_tables(db, clips)
+    costs = {row: instruction_cost(row, paths) for row in ROWS}
+    classes = sorted({c.content_class for c in clips.clips})
+    when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    page = render(tables, costs, latest_jetson(paths), classes, when)
+    out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page + "\n")
+    if status is not None:
+        rewrite_status(status, page)
+    print(page)
+    return out

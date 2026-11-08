@@ -229,13 +229,17 @@ class ResultsDb:
                 "AND platform=?", (encoder, structure, clip, frames, platform))
 
     def rd_points(self, encoder: str, structure: str, clip: str, platform: str,
-                  metric: str) -> list[tuple[float, float]]:
-        """(kbps, metric) for every *passing* encode of one curve, by rate."""
+                  metric: str, frames: int | None = None) -> list[tuple[float, float]]:
+        """(kbps, metric) for every *passing* encode of one curve, by rate.
+
+        `frames` selects one encode length when a namespace holds several
+        (e.g. VAL-150 and full-length curves of the same clip).
+        """
         rows = self._query(
             "SELECT e.kbps, m.value FROM encodes e JOIN metrics m ON m.encode_id = e.id "
             "WHERE e.encoder=? AND e.structure=? AND e.clip=? AND e.platform=? "
-            "AND e.conformance='pass' AND m.name=? ORDER BY e.kbps",
-            (encoder, structure, clip, platform, metric))
+            "AND e.conformance='pass' AND m.name=? AND (? IS NULL OR e.frames=?) ORDER BY e.kbps",
+            (encoder, structure, clip, platform, metric, frames, frames))
         return [(float(r), float(q)) for r, q in rows]
 
     def encoders(self, structure: str, platform: str) -> list[str]:
