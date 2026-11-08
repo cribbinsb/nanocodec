@@ -79,8 +79,12 @@ pub(crate) fn read(reader: &mut BoolReader<'_>, tree: &Tree, probs: &[u8]) -> Re
 
 /// Estimated bits of coding `bit` with probability-of-zero `prob` (/256).
 pub(crate) fn bit_cost(bit: bool, prob: u8) -> f32 {
-    let p = f32::from(prob) / 256.0;
-    -(if bit { 1.0 - p } else { p }).log2()
+    let p = if bit {
+        256 - usize::from(prob)
+    } else {
+        usize::from(prob)
+    };
+    crate::tables::BIT_COST[p]
 }
 
 /// Estimated bits of `value` in `tree`.

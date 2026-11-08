@@ -5,6 +5,7 @@ Usage: gen_vp9_tables.py /path/to/libvpx-v1.16.0
 No compiler, full reference build, network or generated object files required.
 """
 import ast
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -39,6 +40,8 @@ def main():
 //! v1.16.0 (BSD-3-Clause). Copyright (c) 2010 The `WebM` Project authors.
 //! See `THIRD_PARTY.md`. Regenerate with `tools/codegen/gen_vp9_tables.py`;
 //! do not edit manually.
+
+#![allow(clippy::unreadable_literal, clippy::excessive_precision)]
 '''
     sizes = ("4x4", "8x8", "16x16", "32x32")
     coefficients = []
@@ -73,6 +76,9 @@ def main():
     text += declaration("INTRA_INTER", "[u8; 4]", array(modes, "default_intra_inter_p"))
     text += declaration("SINGLE_REF", "[[u8; 2]; 5]", array(modes, "default_single_ref_p"))
     text += declaration("MV_REF_BLOCKS", "[[[i8; 2]; 8]; 13]", array(mvref, "mv_ref_blocks"))
+    text += "/// Bits of a symbol of probability `p / 256` (`BIT_COST[p]`, p = 1..=255).\n"
+    costs = [0.0] + [-math.log2(p / 256) for p in range(1, 256)]
+    text += "pub(crate) const BIT_COST: [f32; 256] = [" + ", ".join(f"{c:.7}" for c in costs) + "];\n"
     text += declaration("DC_QUANT", "[i32; 256]", array(quant, "dc_qlookup"))
     text += declaration("AC_QUANT", "[i32; 256]", array(quant, "ac_qlookup"))
     target = Path(__file__).resolve().parents[2] / "crates/nc-vp9/src/tables.rs"
