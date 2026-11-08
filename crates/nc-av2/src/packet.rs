@@ -14,16 +14,35 @@ const ORDER_HINT_BITS: u8 = 8;
 /// Level 31: no level-specific limits are claimed.
 const UNCONSTRAINED_LEVEL: u8 = 31;
 
-/// The video sequence header for `width` x `height` pictures.
+/// Coded frame sizes are whole 8x8 blocks: the subset codes nothing smaller,
+/// and dav2d's deblocking assumes it (`db_apply_tmpl.c`).
+const FRAME_SIZE_MULTIPLE: usize = 8;
+
+/// The frame size coded for a `width` x `height` picture: the next whole
+/// 8x8 blocks; the conformance window crops the padding off again.
+#[must_use]
+pub fn coded_size(width: usize, height: usize) -> (usize, usize) {
+    (
+        width.next_multiple_of(FRAME_SIZE_MULTIPLE),
+        height.next_multiple_of(FRAME_SIZE_MULTIPLE),
+    )
+}
+
+/// The video sequence header for visible `width` x `height` pictures.
 #[must_use]
 pub fn sequence_header(width: usize, height: usize) -> sequence::SequenceHeader {
+    let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
         id: 0,
-        max_width: width as u32,
-        max_height: height as u32,
+        max_width: coded_width as u32,
+        max_height: coded_height as u32,
         level: UNCONSTRAINED_LEVEL,
         single_picture: false,
         order_hint_bits: ORDER_HINT_BITS,
+        crop: sequence::CropWindow {
+            right: (coded_width - width) as u32,
+            bottom: (coded_height - height) as u32,
+        },
     }
 }
 
@@ -47,7 +66,8 @@ fn delimiter(packet: &mut Vec<u8>) -> Result<()> {
     )
 }
 
-/// A closed-loop key picture with its sequence header.
+/// A closed-loop key picture of visible size `width` x `height` with its
+/// sequence header.
 /// # Errors
 /// Propagates header and framing errors.
 pub fn key(
@@ -74,7 +94,7 @@ pub fn key(
     Ok(packet)
 }
 
-/// A forward-predicted picture.
+/// A forward-predicted picture of visible size `width` x `height`.
 /// # Errors
 /// Propagates header and framing errors.
 pub fn inter(

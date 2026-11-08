@@ -400,6 +400,7 @@ fn keyframe_packet(
         level: 31,
         single_picture: false,
         order_hint_bits: 8,
+        crop: sequence::CropWindow::NONE,
     };
     let frame = frame_header::KeyframeHeader {
         order_hint: 0,

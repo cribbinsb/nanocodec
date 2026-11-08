@@ -184,6 +184,7 @@ fn hostile_framing_layers_dimensions_and_post_picture_errors_are_transactional()
             level: 31,
             single_picture: false,
             order_hint_bits: 8,
+            crop: sequence::CropWindow::NONE,
         };
         obu::write(
             obu::Header {

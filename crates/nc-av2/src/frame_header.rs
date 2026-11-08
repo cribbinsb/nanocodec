@@ -404,6 +404,7 @@ mod tests {
             level: 31,
             single_picture: false,
             order_hint_bits: 8,
+            crop: crate::sequence::CropWindow::NONE,
         };
         for quantizer in [0, 90, 191, 255] {
             for adaptive_cdf in [false, true] {
@@ -453,6 +454,7 @@ mod tests {
                 level: 31,
                 single_picture: false,
                 order_hint_bits: 8,
+                crop: crate::sequence::CropWindow::NONE,
             };
             for quantizer in [0, 1, 100, 255] {
                 let frame = InterHeader {
@@ -507,6 +509,7 @@ mod tests {
                     level: 31,
                     single_picture,
                     order_hint_bits: if single_picture { 0 } else { 8 },
+                    crop: crate::sequence::CropWindow::NONE,
                 };
                 for quantizer in [0, 1, 100, 255] {
                     let frame = KeyframeHeader {

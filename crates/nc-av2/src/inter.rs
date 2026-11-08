@@ -697,6 +697,7 @@ fn encode_inter_impl(
         level: 31,
         single_picture: false,
         order_hint_bits: 8,
+        crop: crate::sequence::CropWindow::NONE,
     };
     let header = crate::frame_header::InterHeader {
         order_hint,

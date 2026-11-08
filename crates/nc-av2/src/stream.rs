@@ -2,7 +2,7 @@
 use crate::tile_decoder::{self, TileParams};
 use crate::{frame_header, inter, intra, obu, sequence::SequenceHeader};
 use nc_common::{
-    Picture,
+    Picture, PlaneIndex,
     decode::{DecodeError, Result},
 };
 
@@ -91,9 +91,14 @@ impl Encoder {
 pub struct Decoder {
     sequence: Option<SequenceHeader>,
     reference: Option<Picture>,
+    /// The last picture's conformance window when it crops anything; an
+    /// uncropped picture is output straight from `reference`.
+    cropped: Option<Picture>,
 }
 impl Decoder {
-    /// Decode a packet, returning a borrowed reconstruction to avoid a frame copy.
+    /// Decode a packet, returning the borrowed visible picture (the
+    /// reconstruction inside the sequence's conformance window) to avoid a
+    /// frame copy when nothing is cropped.
     /// The returned picture remains valid until the next mutable decoder operation.
     /// # Errors
     /// Rejects missing references, multiple pictures, unsupported or malformed syntax.
@@ -179,9 +184,21 @@ impl Decoder {
             }
         }
         let picture = picture.ok_or(DecodeError::Malformed("AV2 packet has no picture"))?;
+        let (width, height) = next_sequence
+            .expect("a decoded picture has a sequence")
+            .visible_size();
+        self.cropped = if (width, height) == (picture.width(), picture.height()) {
+            None
+        } else {
+            Some(top_left(&picture, width, height)?)
+        };
         self.sequence = next_sequence;
         self.reference = Some(picture);
-        Ok(self.reference.as_ref().expect("just stored picture"))
+        Ok(self
+            .cropped
+            .as_ref()
+            .or(self.reference.as_ref())
+            .expect("just stored picture"))
     }
 
     /// Decode a packet and return an owned copy; use `decode_ref` to avoid the copy.
@@ -192,10 +209,23 @@ impl Decoder {
     }
 }
 
+/// The top-left `width` x `height` of a decoded picture.
+fn top_left(picture: &Picture, width: usize, height: usize) -> Result<Picture> {
+    let mut out = Picture::new(width, height, 0)?;
+    for plane in PlaneIndex::ALL {
+        let source = picture.plane(plane).view();
+        let mut dest = out.plane_mut(plane).view_mut();
+        for y in 0..dest.height() {
+            let w = dest.width();
+            dest.row_mut(y).copy_from_slice(&source.row(y)[..w]);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::PlaneIndex;
     #[test]
     fn adaptive_fixed_switching_and_rejected_trials_preserve_reference() {
         let mut source = Picture::new(16, 16, 0).unwrap();

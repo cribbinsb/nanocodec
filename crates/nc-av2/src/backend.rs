@@ -50,8 +50,12 @@ const MV_COMPONENT_BASE_BITS: f32 = 2.0;
 /// Native AV2 backend on the shared engine.
 #[derive(Debug)]
 pub struct Av2Backend {
+    /// Visible picture size, signalled through the conformance window.
     width: usize,
     height: usize,
+    /// Coded picture size: the visible size padded to whole 8x8 blocks.
+    coded_width: usize,
+    coded_height: usize,
     params: ToolParams,
     order_hint: u16,
     qindex: u8,
@@ -110,18 +114,19 @@ impl CodecBackend for Av2Backend {
                 "AV2 colour metadata overrides are not yet supported",
             ));
         }
+        let (coded_width, coded_height) = packet::coded_size(config.width, config.height);
+        let superblock = 1 << SUPERBLOCK_LOG2;
         if config.width == 0
             || config.height == 0
-            || config.width > MAX_DIMENSION
-            || config.height > MAX_DIMENSION
-            || !config.width.is_multiple_of(8)
-            || !config.height.is_multiple_of(8)
-            || config.width.div_ceil(64) * config.height.div_ceil(64) > MAX_SUPERBLOCKS
+            || coded_width > MAX_DIMENSION
+            || coded_height > MAX_DIMENSION
+            || coded_width.div_ceil(superblock) * coded_height.div_ceil(superblock)
+                > MAX_SUPERBLOCKS
         {
             return Err(ConfigError::Dimensions {
                 width: config.width,
                 height: config.height,
-                multiple: 8,
+                multiple: 1 << MIN_BLOCK_LOG2,
             });
         }
         if config.quantizer > MAX_QINDEX {
@@ -143,6 +148,8 @@ impl CodecBackend for Av2Backend {
         Ok(Self {
             width: config.width,
             height: config.height,
+            coded_width,
+            coded_height,
             params: ToolParams::from_overrides(&config.params),
             order_hint: 0,
             qindex: 0,
@@ -169,6 +176,10 @@ impl CodecBackend for Av2Backend {
 
     fn supports_inter(&self) -> bool {
         true
+    }
+
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        packet::coded_size(width, height)
     }
 
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
@@ -259,8 +270,8 @@ impl CodecBackend for Av2Backend {
         };
         self.coder = Some(
             BlockCoder::new(
-                self.width,
-                self.height,
+                self.coded_width,
+                self.coded_height,
                 self.qindex,
                 self.key,
                 options,
@@ -619,6 +630,40 @@ mod tests {
             recons.push(bytes(encoder.reconstruction()));
         }
         assert_ne!(recons[0], recons[1], "the filter must change the picture");
+    }
+
+    /// Sizes that are not whole 8x8 blocks are coded padded and cropped back
+    /// by the conformance window; lossless pictures survive exactly.
+    #[test]
+    fn any_even_size_decodes_at_the_visible_size() {
+        for (width, height) in [(66, 34), (18, 10), (2, 2)] {
+            for quantizer in [0, 160] {
+                let mut config = config();
+                config.width = width;
+                config.height = height;
+                config.quantizer = quantizer;
+                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+                let mut decoder = crate::Decoder::default();
+                let mut source = Picture::new(width, height, 0).unwrap();
+                for frame in 0..3 {
+                    for plane in PlaneIndex::ALL {
+                        let mut view = source.plane_mut(plane).view_mut();
+                        for y in 0..view.height() {
+                            for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                                *pixel = ((x + 3 * frame) * 13 + y * 7) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode_ref(&packet.data).unwrap();
+                    assert_eq!((decoded.width(), decoded.height()), (width, height));
+                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
+                    if quantizer == 0 {
+                        assert_eq!(bytes(decoded), bytes(&source));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

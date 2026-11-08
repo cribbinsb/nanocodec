@@ -183,3 +183,8 @@ avmdec, dav2d and our decoder.
 - The audit (2026-11-08) recommends rejecting engine params that do nothing.
   On the engine path, planner/motion params now take effect.
 - dav2d is pinned to a main-branch commit; the conformance claim rests on avmdec.
+- Any even picture size: the backend codes the size rounded up to whole 8x8
+  blocks (`packet::coded_size`) and signals a right/bottom conformance window
+  in the sequence header. avmdec `--rawvideo` crops to it; dav2d 237229e
+  parses it but writes the coded frame, so `nceval.dav2d_crop` crops dav2d's
+  output (manual gates must crop too). Our decoder outputs the visible size.

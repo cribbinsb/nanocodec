@@ -29,10 +29,59 @@ pub struct SequenceHeader {
     pub single_picture: bool,
     /// Order-hint width, 1..16 for video; must be zero for single pictures.
     pub order_hint_bits: u8,
+    /// Luma samples cropped from the right and bottom of each decoded picture.
+    pub crop: CropWindow,
 }
 
+/// The conformance window of AVM `av2_write_conformance_window`, in luma
+/// samples, restricted to the right and bottom edges: frame sizes are whole
+/// 8x8 blocks, so a picture of any even size is coded padded and cropped back.
+/// Offsets are even, which keeps the window on 4:2:0 chroma samples
+/// (`av2_validate_frame_level_conformance`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CropWindow {
+    /// Columns removed at the right edge.
+    pub right: u32,
+    /// Rows removed at the bottom edge.
+    pub bottom: u32,
+}
+
+impl CropWindow {
+    /// No cropping: `conf_win_enabled_flag` is zero.
+    pub const NONE: Self = Self {
+        right: 0,
+        bottom: 0,
+    };
+
+    fn is_enabled(self) -> bool {
+        self != Self::NONE
+    }
+}
+
+/// 4:2:0 subsampling factor a crop offset must be a multiple of.
+const CHROMA_SUBSAMPLING: u32 = 2;
+
 impl SequenceHeader {
+    /// The decoded picture size after the conformance window.
+    #[must_use]
+    pub fn visible_size(self) -> (usize, usize) {
+        (
+            (self.max_width - self.crop.right) as usize,
+            (self.max_height - self.crop.bottom) as usize,
+        )
+    }
+
     pub(crate) fn validate(self) -> Result<()> {
+        // av2_validate_seq_conformance_window: offsets inside the frame.
+        if self.crop.right >= self.max_width
+            || self.crop.bottom >= self.max_height
+            || !self.crop.right.is_multiple_of(CHROMA_SUBSAMPLING)
+            || !self.crop.bottom.is_multiple_of(CHROMA_SUBSAMPLING)
+        {
+            return Err(DecodeError::Malformed(
+                "AV2 conformance window out of range",
+            ));
+        }
         if self.id > 15
             || !(1..=65536).contains(&self.max_width)
             || !(1..=65536).contains(&self.max_height)
@@ -79,6 +128,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             level: 0,
             single_picture: true,
             order_hint_bits: 0,
+            crop: CropWindow::NONE,
         },
     )?;
     let Syntax::Read(mut reader) = syntax else {
@@ -165,7 +215,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     let height_bits = s.field(32 - (h.max_height - 1).leading_zeros().min(31) - 1, 4)? + 1;
     let max_width = s.field(h.max_width - 1, width_bits)? + 1;
     let max_height = s.field(h.max_height - 1, height_bits)? + 1;
-    s.off("AV2 conformance window")?;
+    let crop = conformance_window(s, h.crop)?;
     if !single {
         s.off("AV2 display model")?;
         s.off("AV2 decoder model")?;
@@ -191,7 +241,28 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         level,
         single_picture: single,
         order_hint_bits,
+        crop,
     })
+}
+
+/// AVM `av2_write_conformance_window` / `av2_read_conformance_window`.
+fn conformance_window(s: &mut Syntax<'_>, crop: CropWindow) -> Result<CropWindow> {
+    if s.field(u32::from(crop.is_enabled()), 1)? == 0 {
+        return Ok(CropWindow::NONE);
+    }
+    if s.uvlc(0)? != 0 {
+        return Err(DecodeError::Unsupported(
+            "AV2 conformance window left offset",
+        ));
+    }
+    let right = s.uvlc(crop.right)?;
+    if s.uvlc(0)? != 0 {
+        return Err(DecodeError::Unsupported(
+            "AV2 conformance window top offset",
+        ));
+    }
+    let bottom = s.uvlc(crop.bottom)?;
+    Ok(CropWindow { right, bottom })
 }
 
 fn partition(s: &mut Syntax<'_>) -> Result<()> {
@@ -335,6 +406,7 @@ mod tests {
                     level: 31,
                     single_picture,
                     order_hint_bits: if single_picture { 0 } else { 8 },
+                    crop: CropWindow::NONE,
                 };
                 let payload = write(&h).unwrap();
                 assert_eq!(parse(&payload).unwrap(), h);
@@ -352,6 +424,40 @@ mod tests {
     }
 
     #[test]
+    fn conformance_window_round_trips_and_is_bounded() {
+        let h = SequenceHeader {
+            id: 0,
+            max_width: 1888,
+            max_height: 720,
+            level: 31,
+            single_picture: false,
+            order_hint_bits: 8,
+            crop: CropWindow {
+                right: 4,
+                bottom: 6,
+            },
+        };
+        assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
+        assert_eq!(h.visible_size(), (1884, 714));
+        for crop in [
+            CropWindow {
+                right: 1888,
+                bottom: 0,
+            },
+            CropWindow {
+                right: 0,
+                bottom: 720,
+            },
+            CropWindow {
+                right: 3,
+                bottom: 0,
+            },
+        ] {
+            assert!(write(&SequenceHeader { crop, ..h }).is_err());
+        }
+    }
+
+    #[test]
     fn matches_original_avm_sequence_writer() {
         let mut vectors = include_str!("../tests/data/avm-sequence-headers.hex").lines();
         for single_picture in [false, true] {
@@ -363,6 +469,7 @@ mod tests {
                     level: 31,
                     single_picture,
                     order_hint_bits: if single_picture { 0 } else { 8 },
+                    crop: CropWindow::NONE,
                 };
                 let hex = vectors.next().unwrap();
                 let oracle: Vec<u8> = (0..hex.len())
@@ -385,6 +492,7 @@ mod tests {
             level: 0,
             single_picture: false,
             order_hint_bits: 8,
+            crop: CropWindow::NONE,
         };
         for bad in [
             SequenceHeader { id: 16, ..h },

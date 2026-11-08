@@ -46,7 +46,9 @@ Paeth by transform RD (`av1.keyframe_intra_modes=2`): TRAIN15 −1.28%/−2.19%,
 (e.g. 1884x720, 1916x1076, 642x362). The engine pads the source to the
 backend's coded size by edge replication; H.264 signals frame cropping, HEVC a
 conformance window (8-aligned coding), AV1 the true frame size with 8x8-aligned
-block coding and references clamped to the frame size. Our decoders output the
+block coding and references clamped to the frame size, AV2 a sequence-header
+conformance window over 8-aligned coding (avmdec crops; dav2d 237229e outputs
+the coded frame, so `nceval.dav2d_crop` crops it). Our decoders output the
 visible size; aligned sizes stay byte-identical. The conformance matrix
 covers the odd sizes in all three codecs, now including our own decoder.
 

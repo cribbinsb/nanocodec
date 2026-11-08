@@ -11,6 +11,7 @@ fn main() {
                 level: 31,
                 single_picture,
                 order_hint_bits: if single_picture { 0 } else { 8 },
+                crop: nc_av2::sequence::CropWindow::NONE,
             };
             let payload = write(&header).expect("valid fixture");
             for byte in payload {

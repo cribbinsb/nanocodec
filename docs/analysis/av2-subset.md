@@ -19,7 +19,7 @@ and ten bits despite “10” in its C enum name.
 | Group | Emitted syntax and consequences |
 |---|---|
 | Identification | Sequence ID 0–15, level 0–21 or 31, main tier. Level field validity is checked; picture bitrate/dimensions still require level conformance checks. |
-| Dimensions | Maximum coded dimensions 1–65536; no conformance crop window. Frame implementation imposes smaller resource/tile limits. |
+| Dimensions | Maximum coded dimensions 1–65536, coded as whole 8x8 blocks; a right/bottom conformance window (`av2_write_conformance_window`) crops any even size back. Frame implementation imposes smaller resource/tile limits. |
 | Ordering | One temporal layer, one embedded layer, monotonic output. Video order hints 1–16 bits; no display/decoder timing model or explicit LCR. |
 | Partitions | 64×64 superblocks, shared luma/chroma tree; no extended/uneven partitions; maximum prediction-block aspect ratio 2. Binary partition syntax to uniform 8×8 leaves is implemented. |
 | Intra | DIP, edge filter, multi-reference lines, CfL, MHCCP and IBP disabled. The ordinary baseline intra modes and their syntax remain necessary. CfL downsample filter index 0 is still signalled. |

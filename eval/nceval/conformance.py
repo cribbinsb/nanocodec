@@ -31,7 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import jm_split
+from . import dav2d_crop, jm_split
 from .codecs import Codec
 from .config import Paths, find_tool
 from .slots import cpu_slots
@@ -131,8 +131,12 @@ class _Dav2d(_Decoder):
     tool = "dav2d"
 
     def command(self, bitstream, out_yuv, codec, paths):
-        return [str(self.binary(paths)), "--threads", "1", "--filmgrain", "0",
-                "--muxer", "yuv", "--input", str(bitstream), "--output", str(out_yuv)]
+        # dav2d outputs the coded frame, not the conformance window
+        # (nceval.dav2d_crop crops it to the visible size).
+        if dav2d_crop.needs_crop(Path(bitstream)):
+            return [sys.executable, "-I", dav2d_crop.__file__, str(self.binary(paths)),
+                    str(bitstream), str(out_yuv)]
+        return dav2d_crop.dav2d_command(str(self.binary(paths)), str(bitstream), str(out_yuv))
 
 
 DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {

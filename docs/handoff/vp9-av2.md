@@ -430,5 +430,5 @@ HEVC and AV1 (see PROCEDURES "syntax stress"). VP9/AV2 are not in them yet:
   previous-frame vectors). Random vectors will show whether libvpx agrees.
 - Harness: the decoders are wired already (`nceval/conformance.py`: VP9
   ffmpeg + vpxdec, AV2 avmdec + dav2d). The matrix needs per-codec limits:
-  dimensions multiples of 8 (drop or adjust 1884x64), flat structure only
+  any even dimensions (AV2 since its conformance window), flat structure only
   until layers/LTR/refresh are supported, and quantizer ranges 0..255.
