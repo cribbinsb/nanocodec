@@ -16,6 +16,7 @@ use nc_common::BitWriter;
 
 use crate::tables::{CABAC_INIT_MN, CONTEXT_COUNT, RANGE_TAB_LPS, TRANS_IDX};
 
+mod cost;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
@@ -44,6 +45,53 @@ impl SliceKind {
             Self::P => 1 + cabac_init_idc as usize,
         }
     }
+}
+
+pub use cost::{BinCosts, BitCounter};
+
+/// The part of a macroblock's syntax that the following bins belong to, so
+/// that a [`BitCounter`] can price the parts of a residual separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MbPart {
+    /// Skip flag, type, prediction modes and motion.
+    Header,
+    /// Bins only present when some residual is coded (`mb_qp_delta`,
+    /// `transform_size_8x8_flag`).
+    ResidualShared,
+    /// One luma 8x8 quadrant (raster index): its `coded_block_pattern` bin
+    /// and residual blocks.
+    Luma8x8(u8),
+    /// Chroma `coded_block_pattern` bins and residual blocks.
+    Chroma,
+}
+
+impl MbPart {
+    /// Number of parts.
+    pub(crate) const COUNT: usize = 7;
+
+    /// Index of the part in `0..COUNT`.
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Header => 0,
+            Self::ResidualShared => 1,
+            Self::Luma8x8(b8) => 2 + b8 as usize,
+            Self::Chroma => 6,
+        }
+    }
+}
+
+/// Where the syntax writers put their bins: the arithmetic encoder, or a
+/// [`BitCounter`] that prices them without coding.
+pub trait BinSink {
+    /// A context-coded bin (`EncodeDecision`, §9.3.4.2).
+    fn encode_decision(&mut self, ctx_idx: usize, bin: bool);
+    /// A bypass bin (`EncodeBypass`, §9.3.4.4).
+    fn encode_bypass(&mut self, bin: bool);
+    /// The terminate bin (`EncodeTerminate`, §9.3.4.5).
+    fn encode_terminate(&mut self, bin: bool);
+    /// The bins that follow belong to `part` (only counters care).
+    #[inline]
+    fn begin_part(&mut self, _part: MbPart) {}
 }
 
 /// `codIRange` below this value triggers renormalisation (§9.3.4.3).
@@ -77,6 +125,30 @@ impl Context {
                 val_mps: true,
             }
         }
+    }
+}
+
+impl BinSink for CabacEncoder {
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
+    fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
+        Self::encode_decision(self, ctx_idx, bin);
+    }
+
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
+    fn encode_bypass(&mut self, bin: bool) {
+        Self::encode_bypass(self, bin);
+    }
+
+    fn encode_terminate(&mut self, bin: bool) {
+        Self::encode_terminate(self, bin);
     }
 }
 
@@ -126,6 +198,11 @@ impl CabacEncoder {
             bytes: Vec::with_capacity(4096),
             out,
         }
+    }
+
+    /// A [`BitCounter`] pricing bins with the current context states.
+    pub fn bit_counter<'a>(&'a self, costs: &'a BinCosts) -> BitCounter<'a> {
+        BitCounter::new(&self.contexts, costs)
     }
 
     /// `EncodeDecision` (§9.3.4.2) of `bin` with context `ctx_idx`.

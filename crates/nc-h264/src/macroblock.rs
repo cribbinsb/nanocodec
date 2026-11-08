@@ -367,6 +367,21 @@ impl Residual {
         }
     }
 
+    /// Keep only the inter luma quadrants in `quadrants` (bit per raster
+    /// quadrant); the others become zero.
+    pub fn retain_luma_quadrants(&mut self, quadrants: u8) {
+        debug_assert!(self.kind.is_inter(), "only inter residuals are pruned");
+        for b8 in 0..4 {
+            if quadrants & (1 << b8) == 0 && self.cbp_luma & (1 << b8) != 0 {
+                // 4x4-transform reconstruction reads every block's levels.
+                for blk in blocks_of_8x8(b8) {
+                    self.luma[blk] = [0; 16];
+                }
+            }
+        }
+        self.cbp_luma &= quadrants;
+    }
+
     /// True if nothing at all is coded (a `P_Skip` candidate).
     pub fn is_empty(&self) -> bool {
         self.cbp_luma == 0

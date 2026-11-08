@@ -984,6 +984,7 @@ mod tests {
                 },
                 quantizer: cfg.quantizer,
                 references: nc_encoder::FrameReferences::FLAT,
+                lambda_scale: 1.0,
             });
             let input = source(64, 64, index as usize);
             let mut expected = Picture::new(64, 64, 64).unwrap();
@@ -1079,6 +1080,7 @@ mod tests {
             frame_type: FrameType::Key,
             quantizer: cfg.quantizer,
             references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
         });
         let input = source(128, 64, 0);
         let mut expected = Picture::new(128, 64, 64).unwrap();

@@ -411,6 +411,11 @@ param_group! {
             "1 scales the key level offset by the recent static-block share: higher keeps keys on budget under camera motion",
         key_repay_seconds: 10.0, [0.1, 60.0],
             "rate control: longest time over which a periodic key's extra bits are repaid by the following P frames (the key period if shorter): lower recovers sooner after a key in long or single-key streams",
+        // x264's rate control does the same: its QP may reach 69 for
+        // analysis while the coded QP stops at 51, which is how it reaches
+        // targets our H.264 overshoots by 70% with every P frame at QP 51.
+        lambda_headroom_octaves: 0.0, [0.0, 3.0],
+            "rate control may plan this many octaves of step past the codec's largest quantizer: frames stay coded at the largest, the decision lambda grows with the squared step (0 = off): higher reaches lower targets",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
         recode_overflow: 0.0, [0.0, 1.0],

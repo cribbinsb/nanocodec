@@ -158,6 +158,8 @@ struct Scratch {
 
 /// VP9 encoder backend.
 pub struct Vp9Backend {
+    /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
+    lambda_scale: f32,
     width: usize,
     height: usize,
     params: Vp9Params,
@@ -221,6 +223,10 @@ fn coded_size(width: usize, height: usize) -> (usize, usize) {
 }
 
 impl CodecBackend for Vp9Backend {
+    // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
+    // 150 f, headroom 2 octaves: 309 -> 159 kbps.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -262,6 +268,7 @@ impl CodecBackend for Vp9Backend {
         let (mi_cols, mi_rows) = (coded_width >> MI_LOG2, coded_height >> MI_LOG2);
         let qindex = config.quantizer as u8;
         Ok(Self {
+            lambda_scale: 1.0,
             width: config.width,
             height: config.height,
             params: Vp9Params::from_overrides(&config.params),
@@ -328,7 +335,7 @@ impl CodecBackend for Vp9Backend {
 
     fn lambda(&self) -> f32 {
         let step = AC_QUANT[usize::from(self.header.base_q_idx)] as f32 / AC_Q_PER_SAMPLE_STEP;
-        self.params.lambda_per_step_squared * step * step
+        self.params.lambda_per_step_squared * step * step * self.lambda_scale
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -521,6 +528,7 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        self.lambda_scale = plan.lambda_scale;
         let key = plan.frame_type == FrameType::Key;
         let base = plan.quantizer.min(QINDEX_MAX);
         let qindex = if key && self.quantizer_mode == QuantizerMode::Fixed && base != 0 {

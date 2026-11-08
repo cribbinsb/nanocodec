@@ -2998,6 +2998,7 @@ mod parameter_tests {
             frame_type: FrameType::Key,
             quantizer,
             references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
         };
         backend.begin_frame(&key(120));
         assert_eq!((backend.frame_q_idx, backend.chroma_delta_q()), (30, -12));
@@ -3027,6 +3028,7 @@ mod parameter_tests {
                 },
                 quantizer: 100,
                 references: nc_encoder::FrameReferences::FLAT,
+                lambda_scale: 1.0,
             });
             assert_eq!(backend.chroma_delta_q(), delta);
             assert_eq!(
@@ -3117,6 +3119,7 @@ mod parameter_tests {
                     },
                     quantizer: 100,
                     references: nc_encoder::FrameReferences::FLAT,
+                    lambda_scale: 1.0,
                 });
                 let expected = if enabled > 0.0 && index % 4 != 0 {
                     50.25
@@ -3133,6 +3136,7 @@ mod parameter_tests {
             frame_type: FrameType::Inter,
             quantizer: 100,
             references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
         });
         assert_eq!(backend.pre_tx_score_this_frame, 70.0);
     }
@@ -3176,6 +3180,7 @@ mod parameter_tests {
             frame_type: FrameType::Key,
             quantizer: 100,
             references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
         });
         assert_eq!(backend.cached_luma_stats(&block, &prediction), None);
     }
@@ -3191,6 +3196,7 @@ mod parameter_tests {
             frame_type: FrameType::Key,
             quantizer: 100,
             references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
         });
         let mut source = Picture::new(128, 128, 0).unwrap();
         source.plane_mut(PlaneIndex::Y).view_mut().fill(100);

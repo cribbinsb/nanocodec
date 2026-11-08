@@ -2,7 +2,7 @@
 //! §7.3.5.3.3) with the context index derivations of §9.3.3.1.1.9 and
 //! §9.3.3.1.3.
 
-use crate::cabac::CabacEncoder;
+use crate::cabac::BinSink;
 use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8};
 
 /// `ctxBlockCat` (H.264 Table 9-42) of the block kinds used so far.
@@ -74,7 +74,7 @@ const LEVEL_PREFIX_MAX: u32 = 14;
 /// `cbf_ctx_inc` is the `coded_block_flag` context increment from the
 /// neighbouring blocks (§9.3.3.1.1.9). Returns the `coded_block_flag` written.
 pub fn write_residual_block(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     cat: BlockCat,
     levels: &[i32],
     scan: &[usize],
@@ -110,7 +110,7 @@ const COEFF_ABS_LEVEL_8X8_OFFSET: usize = 426;
 /// Write the significance map and levels of one 8x8 luma block
 /// (`ctxBlockCat` 5). `levels` are its 64 levels in raster order, at least
 /// one of them non-zero; they are coded in `scan` order.
-pub fn write_luma_8x8_block(cabac: &mut CabacEncoder, levels: &[i32; 64], scan: &[usize; 64]) {
+pub fn write_luma_8x8_block(cabac: &mut impl BinSink, levels: &[i32; 64], scan: &[usize; 64]) {
     let last = scan
         .iter()
         .rposition(|&pos| levels[pos] != 0)
@@ -147,7 +147,7 @@ struct LevelContexts {
 /// Significance map (scan order, `last` = index of the last non-zero level)
 /// and then the levels in reverse scan order (§7.3.5.3.3, §9.3.3.1.3).
 fn write_significance_and_levels(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     levels: &[i32],
     scan: &[usize],
     last: usize,
@@ -220,7 +220,7 @@ fn significance_ctx_inc(cat: BlockCat, i: usize) -> usize {
 }
 
 /// The k = 0 exp-Golomb suffix of UEG0, all bypass bins (§9.3.2.3).
-fn write_exp_golomb_bypass(cabac: &mut CabacEncoder, value: u32) {
+fn write_exp_golomb_bypass(cabac: &mut impl BinSink, value: u32) {
     let mut remaining = value;
     let mut k = 0u32;
     while remaining >= (1 << k) {

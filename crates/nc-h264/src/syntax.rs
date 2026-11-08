@@ -10,7 +10,7 @@
 
 use nc_encoder::Mv;
 
-use crate::cabac::{CabacEncoder, SliceKind};
+use crate::cabac::{BinSink, MbPart, SliceKind};
 use crate::intra4x4::block_position;
 use crate::macroblock::{
     CBP_CHROMA_AC, CBP_CHROMA_NONE, IntraModes, Residual, ResidualKind, blocks_of_8x8,
@@ -78,7 +78,7 @@ pub enum CodedMb<'a> {
 /// residual was quantized at `mb_qp`; a macroblock that carries
 /// `mb_qp_delta` signals it, any other keeps `qp`'s prediction.
 pub fn write_macroblock(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     slice: SliceKind,
     mb: &CodedMb<'_>,
     nb: &Neighbours<'_>,
@@ -104,7 +104,8 @@ fn carries_qp_delta(info: &MbInfo) -> bool {
 
 /// `mb_qp_delta` taking the macroblock to `mb_qp` (§7.3.5): unary bins of
 /// the mapped value (§9.3.2.7). Returns the macroblock's `QP_Y`.
-fn write_mb_qp_delta(cabac: &mut CabacEncoder, qp: &mut QpTracker, mb_qp: u8) -> u8 {
+fn write_mb_qp_delta(cabac: &mut impl BinSink, qp: &mut QpTracker, mb_qp: u8) -> u8 {
+    cabac.begin_part(MbPart::ResidualShared);
     let delta = qp.delta_to(mb_qp);
     let mapped = mapped_delta(delta);
     let first_inc = qp.delta_ctx_inc();
@@ -116,13 +117,14 @@ fn write_mb_qp_delta(cabac: &mut CabacEncoder, qp: &mut QpTracker, mb_qp: u8) ->
 
 /// [`write_macroblock`] without the `QP_Y` of macroblocks lacking `mb_qp_delta`.
 fn write_macroblock_layer(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     slice: SliceKind,
     mb: &CodedMb<'_>,
     nb: &Neighbours<'_>,
     qp: &mut QpTracker,
     mb_qp: u8,
 ) -> MbInfo {
+    cabac.begin_part(MbPart::Header);
     if slice == SliceKind::P {
         // mb_skip_flag: ctxIdxInc counts available, non-skipped neighbours.
         let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| !m.is_skip()));
@@ -197,6 +199,7 @@ fn write_macroblock_layer(
                 // macroblocks with luma residual and no sub-8x8 partitions;
                 // ctxIdxInc counts neighbours using it (§9.3.3.1.1.10).
                 info.transform_8x8 = residual.kind == ResidualKind::Inter8x8;
+                cabac.begin_part(MbPart::ResidualShared);
                 let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.transform_8x8));
                 cabac.encode_decision(
                     TRANSFORM_SIZE_8X8_FLAG_CTX + cond(nb.left) + cond(nb.above),
@@ -234,7 +237,7 @@ fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) 
 /// ctxIdxInc counts available neighbours that are not `I_NxN`
 /// (§9.3.3.1.1.3); in P slices it follows the prefix bin "1" and uses the
 /// suffix context 17.
-fn write_mb_type_intra_nxn(cabac: &mut CabacEncoder, slice: SliceKind, nb: &Neighbours<'_>) {
+fn write_mb_type_intra_nxn(cabac: &mut impl BinSink, slice: SliceKind, nb: &Neighbours<'_>) {
     match slice {
         SliceKind::I => cabac.encode_decision(MB_TYPE_I_CTX + i_slice_mb_type_inc(nb), false),
         SliceKind::P => {
@@ -254,7 +257,7 @@ fn i_slice_mb_type_inc(nb: &Neighbours<'_>) -> usize {
 /// `prev_intra4x4_pred_mode_flag` / `rem_intra4x4_pred_mode` of the 16
 /// blocks in decoding order (§7.3.5.1; `rem` is 3 fixed-length bins, least
 /// significant first, §9.3.2.5).
-fn write_intra_4x4_modes(cabac: &mut CabacEncoder, modes: &[u8; 16], nb: &Neighbours<'_>) {
+fn write_intra_4x4_modes(cabac: &mut impl BinSink, modes: &[u8; 16], nb: &Neighbours<'_>) {
     let mut decoded = [2u8; 16];
     for blk_idx in 0..16 {
         let (bx, by) = block_position(blk_idx);
@@ -275,7 +278,7 @@ fn write_intra_4x4_modes(cabac: &mut CabacEncoder, modes: &[u8; 16], nb: &Neighb
 /// `pred_mode` (Table 9-36). In I slices it uses ctxIdxOffset 3; in P slices
 /// it follows the prefix bin "1" and uses the suffix offset 17 (Table 9-39).
 fn write_mb_type_intra16(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     slice: SliceKind,
     res: &Residual,
     pred_mode: u32,
@@ -314,7 +317,7 @@ fn write_mb_type_intra16(
 /// `intra_chroma_pred_mode` (§9.3.2: truncated unary, cMax 3). Bin 0's
 /// ctxIdxInc counts available intra neighbours with a non-DC chroma mode
 /// (§9.3.3.1.1.8); bins 1 and 2 use ctxIdxInc 3.
-fn write_intra_chroma_pred_mode(cabac: &mut CabacEncoder, mode: ChromaMode, nb: &Neighbours<'_>) {
+fn write_intra_chroma_pred_mode(cabac: &mut impl BinSink, mode: ChromaMode, nb: &Neighbours<'_>) {
     let cond = |n: Option<&MbInfo>| {
         usize::from(n.is_some_and(|m| m.is_intra() && m.chroma_pred_mode != ChromaMode::Dc))
     };
@@ -334,7 +337,7 @@ fn write_intra_chroma_pred_mode(cabac: &mut CabacEncoder, mode: ChromaMode, nb: 
 /// `mb_type` of a P-slice inter macroblock (Table 9-37 bin strings "000",
 /// "011", "010", "001"; ctxIdxInc of bin 2 is 2 after a "0" and 3 after a
 /// "1", Table 9-39).
-fn write_mb_type_p(cabac: &mut CabacEncoder, partition: MbPartition) {
+fn write_mb_type_p(cabac: &mut impl BinSink, partition: MbPartition) {
     let (b1, b2) = match partition {
         MbPartition::P16x16 => (false, false),
         MbPartition::P16x8 => (true, true),
@@ -355,7 +358,7 @@ fn write_mb_type_p(cabac: &mut CabacEncoder, partition: MbPartition) {
 /// `mvd_l0` of every partition in order (§7.3.5.1 / §7.3.5.2), each against
 /// its predicted vector; returns `|mvd|` per quadrant for later contexts.
 fn write_motion(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     partition: MbPartition,
     mvs: &[Mv; 4],
     nb: &Neighbours<'_>,
@@ -396,7 +399,7 @@ fn write_motion(
 
 /// `mvd_l0` of one partition, both components (§9.3.2.3 UEG3, signed;
 /// contexts §9.3.3.1.1.7 from the `|mvd|` of neighbours A and B).
-fn write_mvd(cabac: &mut CabacEncoder, mvd: Mv, abs_a: [u16; 2], abs_b: [u16; 2]) {
+fn write_mvd(cabac: &mut impl BinSink, mvd: Mv, abs_a: [u16; 2], abs_b: [u16; 2]) {
     for (comp, value) in [i32::from(mvd.x), i32::from(mvd.y)].into_iter().enumerate() {
         let sum = u32::from(abs_a[comp]) + u32::from(abs_b[comp]);
         let inc0 = if sum < 3 {
@@ -431,7 +434,7 @@ fn write_mvd(cabac: &mut CabacEncoder, mvd: Mv, abs_a: [u16; 2], abs_b: [u16; 2]
 }
 
 /// k-th order Exp-Golomb suffix in bypass bins (§9.3.2.3).
-fn write_exp_golomb_bypass(cabac: &mut CabacEncoder, value: u32, order: u32) {
+fn write_exp_golomb_bypass(cabac: &mut impl BinSink, value: u32, order: u32) {
     let mut remaining = value;
     let mut k = order;
     while remaining >= (1 << k) {
@@ -447,7 +450,7 @@ fn write_exp_golomb_bypass(cabac: &mut CabacEncoder, value: u32, order: u32) {
 
 /// `coded_block_pattern` of a non-`I_16x16` macroblock (§9.3.2.6: four
 /// luma bins, then the chroma value truncated unary; contexts §9.3.3.1.1.4).
-fn write_coded_block_pattern(cabac: &mut CabacEncoder, res: &Residual, nb: &Neighbours<'_>) {
+fn write_coded_block_pattern(cabac: &mut impl BinSink, res: &Residual, nb: &Neighbours<'_>) {
     let cbp = res.cbp_luma;
     for b8 in 0..4usize {
         // condTermFlagN is 1 when the neighbouring 8x8 block exists and has
@@ -458,6 +461,7 @@ fn write_coded_block_pattern(cabac: &mut CabacEncoder, res: &Residual, nb: &Neig
             })
         };
         let current_bit = |nb8: usize| usize::from((cbp >> nb8) & 1 == 0);
+        cabac.begin_part(MbPart::Luma8x8(b8 as u8));
         let a = if b8 % 2 == 1 {
             current_bit(b8 - 1)
         } else {
@@ -476,6 +480,7 @@ fn write_coded_block_pattern(cabac: &mut CabacEncoder, res: &Residual, nb: &Neig
     let nonzero: fn(u8) -> bool = |c| c != CBP_CHROMA_NONE;
     let ac: fn(u8) -> bool = |c| c == CBP_CHROMA_AC;
     let inc = cond(nb.left, nonzero) + 2 * cond(nb.above, nonzero);
+    cabac.begin_part(MbPart::Chroma);
     cabac.encode_decision(CBP_CHROMA_CTX + inc, res.cbp_chroma != CBP_CHROMA_NONE);
     if res.cbp_chroma != CBP_CHROMA_NONE {
         let inc = cond(nb.left, ac) + 2 * cond(nb.above, ac) + 4;
@@ -504,7 +509,7 @@ fn cond_term(
 const CHROMA_DC_SCAN: [usize; 4] = [0, 1, 2, 3];
 
 fn write_residual(
-    cabac: &mut CabacEncoder,
+    cabac: &mut impl BinSink,
     res: &Residual,
     nb: &Neighbours<'_>,
     info: &mut MbInfo,
@@ -527,6 +532,7 @@ fn write_residual(
         if (res.cbp_luma >> b8) & 1 == 0 {
             continue;
         }
+        cabac.begin_part(MbPart::Luma8x8(b8 as u8));
         if res.kind == ResidualKind::Inter8x8 {
             let block = &res.luma_8x8[b8];
             write_luma_8x8_block(cabac, block, &ZIGZAG_8X8);
@@ -562,6 +568,7 @@ fn write_residual(
     if res.cbp_chroma == CBP_CHROMA_NONE {
         return;
     }
+    cabac.begin_part(MbPart::Chroma);
     for c in 0..2 {
         let coded_dc = |m: &MbInfo| m.chroma_dc_coded[c];
         let a = cond_term(nb.left, intra, coded_dc);

@@ -35,7 +35,7 @@ use crate::qp_cadence::{
 use crate::quality_cap::residual_sigma;
 use crate::random_decisions::{DebugRng, RandomDecisions};
 use crate::rate_control::{
-    Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
+    Complexity, RateControlConfig, RateControlError, RateControlStats, RateController, RateModel,
 };
 use crate::references::ReferencePool;
 use crate::refinement_gain::luma_mse;
@@ -128,6 +128,10 @@ pub struct Encoder<B: CodecBackend> {
     last_key_index: u64,
     /// Quantizer step of every native quantizer, for step-domain QP offsets.
     quantizer_steps: Vec<f64>,
+    /// `quantizer_steps` extended past the largest quantizer by
+    /// `rate.lambda_headroom_octaves` (see [`FramePlan::lambda_scale`]):
+    /// the quantizers rate control may plan.
+    rate_steps: Vec<f64>,
     /// Pseudo-layer QP offsets of inter frames.
     cadence: QpCadence,
     /// `rate.cadence_fixed_qp`: the cadence also applies without rate control.
@@ -218,9 +222,7 @@ impl<B: CodecBackend> Encoder<B> {
         });
         let (references, padding) =
             frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
-        let quantizer_steps = (0..=max_quantizer(config.codec))
-            .map(|q| backend.rate_control_quantizer_step(q))
-            .collect();
+        let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = QpCadence::from_params(&RateParams::from_overrides(&config.params));
         let aq = VarianceAq::new(&RateParams::from_overrides(&config.params))
             .filter(|_| B::SUPPORTS_BLOCK_QP);
@@ -264,6 +266,7 @@ impl<B: CodecBackend> Encoder<B> {
             timeline,
             last_key_index: 0,
             quantizer_steps,
+            rate_steps,
             cadence,
             cadence_fixed_qp,
             rate_control: None,
@@ -324,11 +327,17 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(controller) = self.rate_control.as_mut() {
             controller.reconfigure(config)?;
         } else {
-            let steps = self.quantizer_steps.clone();
+            let steps = self.rate_steps.clone();
+            let model = self.backend.rate_model();
+            let headroom = (self.rate_steps.len() - self.quantizer_steps.len()) as u32;
+            let model = RateModel {
+                max_quantizer: model.max_quantizer + headroom,
+                ..model
+            };
             self.rate_control = Some(RateController::new(
                 config,
                 self.config.codec,
-                self.backend.rate_model(),
+                model,
                 self.config.frame_rate,
                 u32::try_from(self.key_period()).unwrap_or(u32::MAX),
                 self.config.quantizer,
@@ -401,12 +410,23 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             self.config.quantizer
         };
+        let (quantizer, lambda_scale) = self.coded_quantizer(quantizer);
         FramePlan {
             index,
             frame_type,
             quantizer,
             references,
+            lambda_scale,
         }
+    }
+
+    /// The coded quantizer and [`FramePlan::lambda_scale`] of a planned
+    /// quantizer: one past the codec's largest is coded at the largest,
+    /// with λ grown by the squared step ratio.
+    fn coded_quantizer(&self, planned: u32) -> (u32, f32) {
+        let coded = planned.min(max_quantizer(self.config.codec));
+        let step_ratio = self.rate_steps[planned as usize] / self.rate_steps[coded as usize];
+        (coded, (step_ratio * step_ratio) as f32)
     }
 
     /// The codec's lossy quantizer range.
@@ -810,8 +830,8 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(quantizer) = self.recode_quantizer(plan.quantizer, bit_count(&data)) {
             // The frame would overflow the buffer: code it once more,
             // coarser (`RateController::recode_quantizer`).
-            plan.quantizer = quantizer;
-            self.frame_quantizer = quantizer;
+            (plan.quantizer, plan.lambda_scale) = self.coded_quantizer(quantizer);
+            self.frame_quantizer = plan.quantizer;
             self.block_offsets.clear();
             let pictures = FramePictures {
                 source: coded_source,
@@ -1594,6 +1614,46 @@ fn copy_visible(src: &Picture, dst: &mut Picture) {
         for y in 0..to.height() {
             to.row_mut(y).copy_from_slice(&from.row(y)[..w]);
         }
+    }
+}
+
+/// The step of every native quantizer, and that table extended by
+/// `rate.lambda_headroom_octaves` for rate control ([`extend_steps`]).
+fn quantizer_step_tables<B: CodecBackend>(
+    backend: &B,
+    config: &EncoderConfig,
+) -> (Vec<f64>, Vec<f64>) {
+    let steps: Vec<f64> = (0..=max_quantizer(config.codec))
+        .map(|q| backend.rate_control_quantizer_step(q))
+        .collect();
+    let headroom = if B::SUPPORTS_LAMBDA_HEADROOM {
+        RateParams::from_overrides(&config.params).lambda_headroom_octaves
+    } else {
+        0.0
+    };
+    let rate_steps = extend_steps(&steps, f64::from(headroom));
+    (steps, rate_steps)
+}
+
+/// Native quantizers used to extrapolate the step table past its end.
+const STEP_EXTRAPOLATION_UNITS: usize = 8;
+
+/// `steps` continued past its last quantizer until the step is `octaves`
+/// octaves larger, at the mean per-unit ratio of its last
+/// [`STEP_EXTRAPOLATION_UNITS`] (exactly `2^(1/6)` for the QP scale; the
+/// AC-table slope for qindex).
+fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
+    let mut extended = steps.to_vec();
+    let last = steps.len() - 1;
+    let ratio = (steps[last] / steps[last - STEP_EXTRAPOLATION_UNITS])
+        .powf(1.0 / STEP_EXTRAPOLATION_UNITS as f64);
+    let limit = steps[last] * 2f64.powf(octaves) * (1.0 + 1e-9);
+    loop {
+        let next = extended[extended.len() - 1] * ratio;
+        if next > limit {
+            break extended;
+        }
+        extended.push(next);
     }
 }
 

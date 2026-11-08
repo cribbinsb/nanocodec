@@ -16,6 +16,7 @@
 //! - `macroblock`: prediction, transform, quantisation, reconstruction
 //!   (transform and quantiser kernels come from nc-dsp);
 //! - `syntax`: macroblock-layer CABAC syntax; `residual`: residual blocks;
+//!   `residual_rd`: rate-distortion pruning of inter residuals;
 //! - `mbinfo`: per-macroblock state and neighbourhoods; `mvpred`: MV prediction;
 //! - `mc`: motion-compensated interpolation; `predict`: intra DC prediction;
 //! - `deblock`: the in-loop deblocking filter;
@@ -42,6 +43,7 @@ mod partition;
 mod predict;
 mod references;
 mod residual;
+mod residual_rd;
 mod syntax;
 mod tables;
 

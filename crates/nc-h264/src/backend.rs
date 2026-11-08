@@ -18,14 +18,14 @@ use nc_encoder::{
     LtrParams, Mv, PredictionMode, RefreshWindow, long_term_slot, reference_slots,
 };
 
-use crate::cabac::{CabacEncoder, SliceKind};
+use crate::cabac::{BinCosts, CabacEncoder, MbPart, SliceKind};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
-    Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
-    inter_residual_skip, intra_4x4_residual, predict_inter, predict_inter_chroma, predict_intra,
-    reconstruct_macroblock, residual_skip_views, residual_skip_within, transform_macroblock,
-    write_prediction, write_prediction_views,
+    CBP_CHROMA_NONE, Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind,
+    ResidualSkip, inter_residual_skip, intra_4x4_residual, predict_inter, predict_inter_chroma,
+    predict_intra, reconstruct_macroblock, residual_skip_views, residual_skip_within,
+    transform_macroblock, write_prediction, write_prediction_views,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
@@ -36,6 +36,7 @@ use crate::params::{
 };
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
+use crate::residual_rd::{choose_quadrants, luma_gains, prunable_quadrants};
 use crate::syntax::{CodedMb, write_macroblock};
 
 mod stress;
@@ -138,6 +139,11 @@ nc_encoder::param_group! {
             "static P_Skip luma 4x4 SAD bound, as a multiple of the inter zero bound: higher skips more",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "static P_Skip chroma 4x4 and DC SAD bounds, as a multiple of the inter zero bounds: higher skips more",
+        /// Rate-distortion pruning of inter luma residuals (`residual_rd`):
+        /// sparse luma quadrants are kept only when the squared error they
+        /// remove exceeds this multiple of λ times their CABAC bits.
+        residual_rd_lambda: 0.0, [0.0, 4.0],
+            "sparse inter luma quadrants kept only if their squared-error gain exceeds this many lambda per CABAC bit (0: off): higher drops more",
     }
 }
 
@@ -173,9 +179,11 @@ pub struct H264Backend {
     base_qp: u8,
     /// QP of the current frame (finer for key frames).
     qp: u8,
-    /// Squared-error and SATD weights at `mb_qp`.
+    /// Squared-error and SATD weights at `mb_qp`, scaled by `lambda_scale`.
     rd_lambda: f32,
     satd_lambda: f32,
+    /// The frame's [`FramePlan::lambda_scale`].
+    lambda_scale: f32,
     /// Quantisers at `mb_qp`.
     quantizers: MbQuantizers,
     /// The QP `rd_lambda`, `satd_lambda` and `quantizers` belong to: the
@@ -200,6 +208,8 @@ pub struct H264Backend {
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
     idr_pic_id: u32,
     cabac: Option<CabacEncoder>,
+    /// CABAC bin costs by probability state, for pricing macroblocks.
+    bin_costs: BinCosts,
     access_unit: Vec<u8>,
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
@@ -527,6 +537,16 @@ impl H264Backend {
             }
         };
         self.transform_residual(&choice, zero, source, &pred, (x, y));
+        let reconstructed = match choice {
+            MbChoice::Inter { partition, mvs }
+                if self.residual_rd_multiplier() > 0.0
+                    && self.random.is_none()
+                    && !self.residual.is_empty() =>
+            {
+                self.prune_inter_residual(block, (partition, mvs), source, &pred, recon)
+            }
+            _ => false,
+        };
         let residual = &*self.residual;
         let coded = match choice {
             MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
@@ -553,7 +573,9 @@ impl H264Backend {
         // Nothing coded: the prediction is the reconstruction. (Intra_4x4
         // luma was reconstructed block by block and `pred` holds the
         // Intra_16x16 prediction, so this only applies to inter.)
-        if residual.kind.is_inter() && residual.is_empty() {
+        if reconstructed {
+            // Pruning left the reconstruction of what is coded.
+        } else if residual.kind.is_inter() && residual.is_empty() {
             write_prediction(recon, &pred, x, y);
         } else {
             reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
@@ -571,30 +593,126 @@ impl H264Backend {
         self.predicted.set(None);
     }
 
+    /// Rate-distortion pruning of the coded inter residual in
+    /// `self.residual` (see `residual_rd`). Returns whether it considered
+    /// any part, in which case `recon` holds the reconstruction of what
+    /// remains.
+    fn prune_inter_residual(
+        &mut self,
+        block: &Block,
+        (partition, mvs): (MbPartition, [Mv; 4]),
+        source: &Picture,
+        pred: &Prediction,
+        recon: &mut Picture,
+    ) -> bool {
+        let skip_mv = self.skip_mv_of(block);
+        let lambda = self.residual_rd_multiplier() * self.rd_lambda;
+        let residual = &mut *self.residual;
+        let considered = prunable_quadrants(residual, self.lambda_scale > 1.0);
+        if considered == 0 {
+            return false;
+        }
+        let (x, y) = (block.x, block.y);
+        let (col, row) = Self::mb_index(block);
+        reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
+        let gains = luma_gains(&self.dsp, source, recon, pred, (x, y), considered);
+        let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let price = |coded: &CodedMb<'_>| {
+            let mut counter = cabac.bit_counter(&self.bin_costs);
+            let mut qp = self.qp_tracker;
+            write_macroblock(&mut counter, self.slice, coded, &nb, &mut qp, self.mb_qp);
+            counter
+        };
+        // Only the considered quadrants are priced: dense quadrants and
+        // chroma are kept whatever they cost (instructions, crowd QP 32:
+        // +6.4% pricing everything, see `residual_rd`).
+        let coded_pattern = (residual.cbp_luma, residual.cbp_chroma);
+        (residual.cbp_luma, residual.cbp_chroma) = (considered, CBP_CHROMA_NONE);
+        let priced = price(&CodedMb::Inter {
+            partition,
+            mvs,
+            residual,
+        });
+        (residual.cbp_luma, residual.cbp_chroma) = coded_pattern;
+        // Without any residual a skip-vector macroblock becomes P_Skip and
+        // saves its header too.
+        let uncoded_saving_bits = if partition == MbPartition::P16x16 && mvs[0] == skip_mv {
+            priced.part_bits(MbPart::Header) - price(&CodedMb::Skip(skip_mv)).bits()
+        } else {
+            0.0
+        };
+        let keep = choose_quadrants(
+            residual,
+            (considered, &gains),
+            &priced,
+            uncoded_saving_bits,
+            lambda,
+        );
+        if keep != residual.cbp_luma {
+            let residual = &mut *self.residual;
+            residual.retain_luma_quadrants(keep);
+            if residual.is_empty() {
+                write_prediction(recon, pred, x, y);
+            } else {
+                reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
+            }
+        }
+        true
+    }
+
     /// Load the weights and quantisers of `qp` (no-op when already loaded).
     /// Inlined: called twice per macroblock, nearly always a no-op.
     #[inline]
     fn use_qp(&mut self, qp: u8) {
         if qp != self.mb_qp {
             self.mb_qp = qp;
-            (self.rd_lambda, self.satd_lambda) = frame_weights(qp);
+            (self.rd_lambda, self.satd_lambda) = self.weights_at(qp);
             self.quantizers = self.quantizers_at(qp);
         }
+    }
+
+    /// The λ multiple of inter residual pruning (`residual_rd`):
+    /// `h264.residual_rd_lambda`, or 1 on frames planned past QP 51
+    /// (`FramePlan::lambda_scale`), where every residual decision follows
+    /// the scaled λ. As a default at every QP it failed `J_real` (staged
+    /// proxy-4: quality -0.3%, +3.9% instructions, worst-1% NEG +3.4%).
+    fn residual_rd_multiplier(&self) -> f32 {
+        if self.tuning.residual_rd_lambda > 0.0 {
+            self.tuning.residual_rd_lambda
+        } else if self.lambda_scale > 1.0 {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The squared-error and SATD weights at `qp`, with the frame's λ scale.
+    fn weights_at(&self, qp: u8) -> (f32, f32) {
+        let (rd, satd) = frame_weights(qp);
+        (rd * self.lambda_scale, satd * self.lambda_scale.sqrt())
     }
 
     /// The quantisers of `qp`, cached.
     fn quantizers_at(&mut self, qp: u8) -> MbQuantizers {
         let tuning = &self.tuning;
-        *self.quantizer_cache[usize::from(qp)].get_or_insert_with(|| {
+        let new = |zero_scale: f32| {
             MbQuantizers::new(
                 qp,
                 tuning.elimination(),
                 tuning.inter_rounding_divisor.round() as u8,
-                tuning.inter_zero_luma_scale,
-                tuning.inter_zero_chroma_scale,
+                tuning.inter_zero_luma_scale * zero_scale,
+                tuning.inter_zero_chroma_scale * zero_scale,
                 tuning.chroma_qp_offset(),
             )
-        })
+        };
+        if self.lambda_scale > 1.0 {
+            // Planned past QP 51 (`FramePlan::lambda_scale`): residual is
+            // proven zero against the planned step, √(λ scale) times the
+            // coded one, as if quantised there. Not cached: rare.
+            return new(self.lambda_scale.sqrt());
+        }
+        *self.quantizer_cache[usize::from(qp)].get_or_insert_with(|| new(1.0))
     }
 
     fn write_coded(&mut self, coded: &CodedMb<'_>, pos: (usize, usize)) {
@@ -696,6 +814,12 @@ impl CodecBackend for H264Backend {
     /// `idr_pic_id`); `commit_frame` advances it.
     const RECODE: bool = true;
 
+    // λ past QP 51 also widens the zero-residual bounds and prunes residual
+    // (`quantizers_at`, `residual_rd_multiplier`). CBR 150 f, headroom 2
+    // octaves: crowd_mot20_06 233 kbps 432 -> 242, pan_jaad_0117 200 kbps
+    // 309 -> 204, handheld_mot17_10 200 kbps 301 -> 207.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
 
     /// The shared decision values of the same joint-search set as the
@@ -758,6 +882,7 @@ impl CodecBackend for H264Backend {
             qp,
             rd_lambda,
             satd_lambda,
+            lambda_scale: 1.0,
             mb_qp: qp,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),
@@ -778,6 +903,7 @@ impl CodecBackend for H264Backend {
             nal_ref_idc: NAL_REF_IDC_IDR,
             idr_pic_id: 0,
             cabac: None,
+            bin_costs: BinCosts::new(),
             access_unit: Vec::new(),
             sub_vectors: None,
             predicted: Cell::new(None),
@@ -971,7 +1097,8 @@ impl CodecBackend for H264Backend {
             _ => self.base_qp,
         };
         self.mb_qp = self.qp;
-        (self.rd_lambda, self.satd_lambda) = frame_weights(self.qp);
+        self.lambda_scale = plan.lambda_scale;
+        (self.rd_lambda, self.satd_lambda) = self.weights_at(self.qp);
         self.quantizers = self.quantizers_at(self.qp);
         self.qp_tracker = QpTracker::new(self.qp);
         let mut next_references = self.references.clone();
@@ -1170,6 +1297,7 @@ mod weight_tests {
                         frame_type,
                         quantizer: u32::from(qp),
                         references: nc_encoder::FrameReferences::FLAT,
+                        lambda_scale: 1.0,
                     });
                     let expected_qp = if frame_type == FrameType::Key {
                         qp.saturating_sub(offset as u8)

@@ -52,7 +52,7 @@ pub enum FrameType {
 }
 
 /// Engine-level decisions for one frame, handed to the backend up front.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FramePlan {
     /// Index of the frame in coding (= display) order.
     pub index: u64,
@@ -64,6 +64,13 @@ pub struct FramePlan {
     /// slots this frame refreshes ([`FrameReferences::FLAT`] in a flat
     /// chain). Backends map these onto their reference syntax.
     pub references: FrameReferences,
+    /// Multiple of the backend's decision λ (1 normally). Rate control
+    /// may plan past the codec's largest quantizer (`rate.lambda_headroom_octaves`):
+    /// the frame is then coded at the largest, with λ grown by the squared
+    /// step ratio of the planned quantizer, so decisions keep trading
+    /// quality for rate (more skip, less residual) where the quantizer
+    /// cannot go further. Backends multiply every λ they use by it.
+    pub lambda_scale: f32,
 }
 
 /// How a block is predicted.
@@ -128,6 +135,14 @@ pub trait CodecBackend {
     /// Whether the backend codes [`BlockDecision::qp_offset`] with block-level
     /// QP syntax. The engine sends non-zero offsets only to backends that do.
     const SUPPORTS_BLOCK_QP: bool = false;
+
+    /// Whether the backend applies [`FramePlan::lambda_scale`]: rate control
+    /// plans past the largest quantizer (`rate.lambda_headroom_octaves`)
+    /// only for backends that do. Scaling λ alone is not enough: residual
+    /// decisions must follow the planned step too, or skipped blocks drift
+    /// until their residual costs more than before (HEVC and AV1 with λ
+    /// alone: `crowd_mot20_06` at 150 kbps, rate +25% and +1%, -2 to -3 dB).
+    const SUPPORTS_LAMBDA_HEADROOM: bool = false;
 
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.

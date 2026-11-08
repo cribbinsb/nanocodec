@@ -347,6 +347,7 @@ mod tests {
                 reference: ReferenceLink { slot, distance: 1 },
                 refresh,
             },
+            lambda_scale: 1.0,
         }
     }
 
@@ -384,6 +385,7 @@ mod tests {
                 },
                 quantizer: 30,
                 references: FrameReferences::FLAT,
+                lambda_scale: 1.0,
             })
         };
         assert_eq!(flat(0, true).frame_num, 0);
