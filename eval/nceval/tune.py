@@ -1441,6 +1441,37 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
                     print(f"       {key}: {json.dumps(t.user_attrs[key], sort_keys=True)}")
 
 
+def search_stats(trials: list[optuna.trial.FrozenTrial]) -> dict:
+    """Throughput and the share of trials the ladder, dedup and surrogate handled."""
+    done = [t for t in trials if t.state == optuna.trial.TrialState.COMPLETE
+            and not t.user_attrs.get(WARM_START_ATTR)]
+    if not done:
+        return {"trials": 0}
+    start = min(t.datetime_start for t in done)
+    end = max(t.datetime_complete for t in done)
+    hours = max((end - start).total_seconds() / 3600, 1e-9)
+    front = {t.number for t in feasible_front(trials)}
+    proposed = [t for t in done if t.user_attrs.get("surrogate")]
+    sampled = [t for t in done if not t.user_attrs.get("surrogate")
+               and not t.user_attrs.get("default") and not t.user_attrs.get("seed")]
+    measured = [t for t in done if ladder.DUPLICATE_ATTR not in t.user_attrs]
+    return {
+        "trials": len(done), "hours": hours, "trials_per_hour": len(done) / hours,
+        "pruned": sum(bool(t.user_attrs.get(ladder.PRUNED_ATTR)) for t in measured),
+        "duplicates": len(done) - len(measured),
+        "front": len(front),
+        "surrogate_trials": len(proposed),
+        "surrogate_on_front": sum(t.number in front for t in proposed),
+        "sampler_trials": len(sampled),
+        "sampler_on_front": sum(t.number in front for t in sampled),
+    }
+
+
+def stats(args: argparse.Namespace) -> None:
+    study = optuna.load_study(study_name=args.study, storage=study_storage(args.study))
+    print(json.dumps(search_stats(study.trials), indent=1, default=str))
+
+
 def front(args: argparse.Namespace) -> None:
     print_front(optuna.load_study(study_name=args.study, storage=study_storage(args.study)),
                 details=getattr(args, "details", False))
@@ -1560,6 +1591,9 @@ def main() -> None:
     f.add_argument("--study", required=True)
     f.add_argument("--details", action="store_true", help="show full class and clean-reference noise deltas")
     f.set_defaults(func=front)
+    st = sub.add_parser("stats", help="throughput, ladder stops, duplicates, surrogate hits")
+    st.add_argument("--study", required=True)
+    st.set_defaults(func=stats)
     w = sub.add_parser("write-presets")
     w.add_argument("--codec", required=True)
     w.add_argument("--study", required=True)

@@ -124,6 +124,11 @@ class LadderSearch(unittest.TestCase):
                 self.assertEqual(t.params, twin.params)
             self.assertEqual([t.number for t in tune.feasible_front(study.trials)],
                              [min(t.number for t in final)])
+            summary = tune.search_stats(study.trials)
+            self.assertEqual(summary["trials"], 9)
+            self.assertEqual(summary["duplicates"], len(duplicates))
+            self.assertEqual(summary["pruned"], len(distinct) - 1)
+            self.assertEqual(summary["front"], 1)
 
 
 if __name__ == "__main__":
