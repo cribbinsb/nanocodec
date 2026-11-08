@@ -51,6 +51,35 @@ sub-block, no transform. Offered to H.264/HEVC static-skip paths next.
   skip SAD is at most the neighbours' median skip SAD or the co-located one;
   relative to context, not to the quantiser.
 
+## AV1 Default CPU, decision side (2026-11-08)
+
+**P-frame profile at 82f3ec5:** bodycam_bc1 720p q229, callgrind 31 f minus 1 f, 73.1M instructions per P frame (84.6M before this day's landings).
+
+| Area | Share | Notes |
+|---|---|---|
+| Transform, quant, prediction (`code_plane`) | 29% | forward_32 8.1%, quantize 5.1%, prediction 5.1%, inverse ~2%; pre_tx_skip territory (rate-cost owner) |
+| CDEF | 28% | filter kernels 16%, direction search 4.8%; owned by the deblocking/CDEF agent |
+| Analysis | 16% | ME 8.8% (sad_grid_best_64x64 4.5%, sad_scan_16x16 3.3%); pre-analysis about 4–5% spread over moments, SAD quads, chroma SADs, pyramid, borders |
+| Decision bilinear `Measurer::measure` | 7.9% | |
+| Exact ranking | 4.0% | |
+| Partition planner | 5.7% | |
+
+**Landed:** `decision.codec_subpel_seed_lambdas` 0.03 as an AV1-only `DEFAULT_PARAMS` entry (82f3ec5).
+- CPU: −7.0% bc1, −4.0% crowd09.
+- Staged proxy-6: +0.59%/+0.52%.
+- Full-TRAIN confirmation: +0.37%/+0.33%, J ≈ −2.95, every class within +0.8%.
+- The 0.1 setting saved −9.6% (J −3.3) but put crowd and pan over +3%.
+
+**Exhausted, with reasons:**
+- **Planner** `depth_removal_qp_scale` 8: −2.0%/−1.8% CPU, but WORSE at proxy-4 (+2.82%/+3.00%, crowd +5% to +6%). `planner.lambda_scale` 4: −1.5%/−1.2% CPU and visibly smaller streams.
+- **ME:** level-0 and full-pel already follow SVT M12. HME L1 off costs +0.4%; mixed_motion off saves only 0.1–0.3%.
+- **Noise estimation:** no pixel work (it reads pre-analysis and the ME 8×8 SADs). Subsampling pre-analysis would save at most about 1–1.5% and would change the static flags.
+- **CDEF search period** (dropped; CDEF belongs to the other agent): period 2 −1.4%/−1.1%, period 4 −2.9%/−1.7%.
+
+**Remaining large shares:** CDEF (28%) and the transform path (29%) belong to other owners.
+
+**Parked quality branches** (motion line, see above): `av1-subpel-fractional` and `av1-refine-cheap`. They are candidates for a future quality-first preset.
+
 ## Motion: sub-pel move margin (2026-11-08)
 
 **Finding.** Our P-frame vectors cluster on integer and half positions.
