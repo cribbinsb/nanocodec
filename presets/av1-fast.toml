@@ -1,3 +1,8 @@
+# Strong-CDEF gate 300 -> 0 (as the Default since 7204ded): on TRAIN the
+# streams are byte-identical except lowlight_bdd_00c497ae (PSNR/V1 BD
+# -0.08%/-0.10%); follow-up VAL on the only clips that change: bodycam_airport
+# -17.93%/-7.70%, lowlight_pp22_049 -6.18%/-2.15% (gate 0 vs 300, same
+# metrics revision). Evidence: work/av1-heldout/land/{screen,val}-fg{300,0}.
 # Modeled strong-luma CDEF cap (scale 3) on top of seed .1 / gated probes:
 # per-superblock CDEF with a strong luma primary capped at 3x the modeled
 # primary. Frozen TRAIN (21 clips) vs previous Fast: natural PSNR/V1 BD
@@ -57,7 +62,7 @@ decision.codec_fullpel_probe_min_lambdas = 0.0094
 av1.cdef_per_superblock = 1
 av1.cdef_local_strong_luma = 1
 av1.cdef_local_strong_primary = 15
-av1.cdef_local_strong_variance_min = 300
+av1.cdef_local_strong_variance_min = 0
 av1.cdef_local_noise_full_search_sigma = 1
 av1.cdef_local_search_period = 4
 av1.cdef_local_strong_model_scale = 3

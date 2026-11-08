@@ -156,7 +156,7 @@ mod tests {
         expected.set("av1.cdef_per_superblock", 1.0);
         expected.set("av1.cdef_local_strong_luma", 1.0);
         expected.set("av1.cdef_local_strong_primary", 15.0);
-        expected.set("av1.cdef_local_strong_variance_min", 300.0);
+        expected.set("av1.cdef_local_strong_variance_min", 0.0);
         expected.set("av1.cdef_local_noise_full_search_sigma", 1.0);
         expected.set("av1.cdef_local_search_period", 4.0);
         expected.set("av1.cdef_local_strong_model_scale", 3.0);
