@@ -151,7 +151,9 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   `nceval remeasure` estimate wall time before starting (points × measured
   per-point cost ÷ the slots available now: a fair share among the processes holding
   or queued for slots, capped by idle cores; `eval/nceval/budget.py`) and refuse runs
-  over 30 min with suggested cuts. `--over-budget` forces one and is logged in
+  over 30 min with suggested cuts (sweeps and screens first split themselves into
+  class-balanced parts that fit; only a single curve/clip that cannot fit is refused).
+  `--over-budget` forces one and is logged in
   `~/nanocodec-data/run/over-budget.log`.
 - **A/B screens: use the shared runner, never a private point loop**
   (`eval/nceval/screen.py`):
