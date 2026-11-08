@@ -65,10 +65,10 @@ const FORWARD_32: ForwardConfig = ForwardConfig {
 };
 
 /// Inverse transforms always use 12-bit cosines (libaom `INV_COS_BIT`).
-const INVERSE_COS_BIT: u32 = 12;
+pub(super) const INVERSE_COS_BIT: u32 = 12;
 /// Rounding shift after the inverse column pass, every square size
 /// (libaom `inv_shift_NxN[1]`).
-const INVERSE_COLUMN_SHIFT: u32 = 4;
+pub(super) const INVERSE_COLUMN_SHIFT: u32 = 4;
 
 /// Store one pass's `n` output vectors (`lanes[k]`: element `k` of the
 /// `V::LANES` transforms at `first..first + LANES`) transposed into `buf`:
@@ -205,9 +205,9 @@ const FORWARD_64: ForwardConfig = ForwardConfig {
 const FORWARD_64_FINAL_SHIFT: u32 = 2;
 /// Coefficients kept by a 64x64 transform: the top-left 32x32
 /// (libaom `av1_get_adjusted_tx_size`).
-const CODED_64: usize = 32;
+pub(super) const CODED_64: usize = 32;
 /// libaom `inv_shift_64x64[0]`, negated.
-const INVERSE_64_ROW_SHIFT: u32 = 2;
+pub(super) const INVERSE_64_ROW_SHIFT: u32 = 2;
 
 /// Forward 64x64 DCT of a residual (row-major at `stride`), keeping the
 /// top-left 32x32 coefficients, column-major, in `out` (libaom

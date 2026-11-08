@@ -383,40 +383,84 @@ fn check_quantize(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut 
     );
 }
 
-/// Sparse kernels always compare against the unchanged full scalar transform.
+/// Coefficient amplitude classes for the large inverse transforms: the
+/// guarded 16-bit NEON graphs run when a transform's input L1 norm is small
+/// (the realistic classes) and fall back to 32-bit arithmetic otherwise.
+#[derive(Debug, Clone, Copy)]
+enum InverseAmplitude {
+    /// Out-of-range and huge values mixed with moderate ones.
+    Extreme,
+    /// Typical dequantised residual coefficients.
+    Small,
+    /// Rows and columns near the 16-bit guard's limit.
+    Medium,
+}
+
+impl InverseAmplitude {
+    const ALL: [Self; 3] = [Self::Extreme, Self::Small, Self::Medium];
+
+    fn sample(self, rng: &mut Rng) -> i32 {
+        match self {
+            Self::Extreme => match rng.below(4) {
+                0 => -32_769,
+                1 => 32_768,
+                2 => rng.below(1 << 22) as i32 - (1 << 21),
+                _ => rng.below(4001) as i32 - 2000,
+            },
+            Self::Small => {
+                if rng.below(3) == 0 {
+                    rng.below(257) as i32 - 128
+                } else {
+                    0
+                }
+            }
+            Self::Medium => rng.below(2801) as i32 - 1400,
+        }
+    }
+}
+
+/// Sparse kernels always compare against the unchanged full scalar
+/// transform; at `limit` 32 the candidate's full transform is checked too.
 fn check_sparse_inverse(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     for side in [32, 64] {
         for limit in [8, 16, 32] {
-            let mut coefficients = vec![0_i32; 1024];
-            for c in 0..limit {
-                for r in 0..limit {
-                    coefficients[c * 32 + r] = match rng.below(4) {
-                        0 => -32_769,
-                        1 => 32_768,
-                        2 => rng.below(1 << 22) as i32 - (1 << 21),
-                        _ => rng.below(4001) as i32 - 2000,
-                    };
+            for amplitude in InverseAmplitude::ALL {
+                let mut coefficients = vec![0_i32; 1024];
+                for c in 0..limit {
+                    for r in 0..limit {
+                        coefficients[c * 32 + r] = amplitude.sample(rng);
+                    }
+                }
+                let (start, stride) = destination(side, side, rng);
+                let full = |dsp: &Dsp| {
+                    let mut out = start.clone();
+                    let mut dst =
+                        PlaneViewMut::new(&mut out, stride, side, side).expect("buffer fits");
+                    if side == 64 {
+                        dsp.av1_inverse_dct_add_64(&coefficients, &mut dst);
+                    } else {
+                        dsp.av1_inverse_dct_add(
+                            DctSize::from_side(side).unwrap(),
+                            &coefficients,
+                            &mut dst,
+                        );
+                    }
+                    out
+                };
+                let expected = full(reference);
+                let mut actual = start.clone();
+                let mut dst =
+                    PlaneViewMut::new(&mut actual, stride, side, side).expect("buffer fits");
+                candidate.av1_inverse_dct_add_sparse(side, &coefficients, limit, &mut dst);
+                record(report, candidate.isa(), actual == expected, || {
+                    format!("av1_inverse_dct_add_sparse {side} low{limit} {amplitude:?}")
+                });
+                if limit == 32 {
+                    record(report, candidate.isa(), full(candidate) == expected, || {
+                        format!("av1_inverse_dct_add {side}x{side} {amplitude:?}")
+                    });
                 }
             }
-            let (start, stride) = destination(side, side, rng);
-            let mut expected = start.clone();
-            let mut dst =
-                PlaneViewMut::new(&mut expected, stride, side, side).expect("buffer fits");
-            if side == 64 {
-                reference.av1_inverse_dct_add_64(&coefficients, &mut dst);
-            } else {
-                reference.av1_inverse_dct_add(
-                    DctSize::from_side(side).unwrap(),
-                    &coefficients,
-                    &mut dst,
-                );
-            }
-            let mut actual = start;
-            let mut dst = PlaneViewMut::new(&mut actual, stride, side, side).expect("buffer fits");
-            candidate.av1_inverse_dct_add_sparse(side, &coefficients, limit, &mut dst);
-            record(report, candidate.isa(), actual == expected, || {
-                format!("av1_inverse_dct_add_sparse {side} low{limit}")
-            });
         }
     }
 }

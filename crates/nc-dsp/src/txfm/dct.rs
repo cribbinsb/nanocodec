@@ -9,8 +9,6 @@
 
 #![allow(clippy::too_many_lines, clippy::inline_always)]
 
-use crate::simd::I32Lanes;
-
 /// libaom `av1_fdct4` on every lane (GENERATED; see module docs).
 #[inline(always)]
 pub(crate) fn fdct4<V: super::forward_lanes::ForwardLanes>(
@@ -1412,7 +1410,7 @@ fn fdct64_impl<V: super::forward_lanes::ForwardLanes, const LOW32: bool>(
 
 /// libaom `av1_idct4` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct4<V: I32Lanes>(
+pub(crate) fn idct4<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 4],
     output: &mut [V; 4],
     cospi: &[i32; 64],
@@ -1439,7 +1437,7 @@ pub(crate) fn idct4<V: I32Lanes>(
 
 /// libaom `av1_idct8` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct8<V: I32Lanes>(
+pub(crate) fn idct8<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 8],
     output: &mut [V; 8],
     cospi: &[i32; 64],
@@ -1496,7 +1494,7 @@ pub(crate) fn idct8<V: I32Lanes>(
 
 /// libaom `av1_idct16` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct16<V: I32Lanes>(
+pub(crate) fn idct16<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 16],
     output: &mut [V; 16],
     cospi: &[i32; 64],
@@ -1627,7 +1625,7 @@ pub(crate) fn idct16<V: I32Lanes>(
 
 /// libaom `av1_idct32` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct32<V: I32Lanes>(
+pub(crate) fn idct32<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 32],
     output: &mut [V; 32],
     cospi: &[i32; 64],
@@ -1936,7 +1934,7 @@ pub(crate) fn idct32<V: I32Lanes>(
 
 /// libaom `av1_idct64` on every lane (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct64<V: I32Lanes>(
+pub(crate) fn idct64<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 64],
     output: &mut [V; 64],
     cospi: &[i32; 64],
@@ -2663,7 +2661,7 @@ pub(crate) fn idct64<V: I32Lanes>(
 
 /// libaom `av1_idct32` with only the first 8 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct32_low8<V: I32Lanes>(
+pub(crate) fn idct32_low8<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 32],
     output: &mut [V; 32],
     cospi: &[i32; 64],
@@ -2685,21 +2683,21 @@ pub(crate) fn idct32_low8<V: I32Lanes>(
     step[4] = output[4];
     step[8] = output[8];
     step[12] = output[12];
-    step[16] = output[16].mul_scalar(cospi[62]).round_shift(cos_bit);
-    step[19] = output[28].mul_scalar(-cospi[50]).round_shift(cos_bit);
-    step[20] = output[20].mul_scalar(cospi[54]).round_shift(cos_bit);
-    step[23] = output[24].mul_scalar(-cospi[58]).round_shift(cos_bit);
-    step[24] = output[24].mul_scalar(cospi[6]).round_shift(cos_bit);
-    step[27] = output[20].mul_scalar(cospi[10]).round_shift(cos_bit);
-    step[28] = output[28].mul_scalar(cospi[14]).round_shift(cos_bit);
-    step[31] = output[16].mul_scalar(cospi[2]).round_shift(cos_bit);
+    step[16] = V::mul_round(cospi[62], output[16], cos_bit);
+    step[19] = V::mul_round(-cospi[50], output[28], cos_bit);
+    step[20] = V::mul_round(cospi[54], output[20], cos_bit);
+    step[23] = V::mul_round(-cospi[58], output[24], cos_bit);
+    step[24] = V::mul_round(cospi[6], output[24], cos_bit);
+    step[27] = V::mul_round(cospi[10], output[20], cos_bit);
+    step[28] = V::mul_round(cospi[14], output[28], cos_bit);
+    step[31] = V::mul_round(cospi[2], output[16], cos_bit);
     // stage 3
     output[0] = step[0];
     output[4] = step[4];
-    output[8] = step[8].mul_scalar(cospi[60]).round_shift(cos_bit);
-    output[11] = step[12].mul_scalar(-cospi[52]).round_shift(cos_bit);
-    output[12] = step[12].mul_scalar(cospi[12]).round_shift(cos_bit);
-    output[15] = step[8].mul_scalar(cospi[4]).round_shift(cos_bit);
+    output[8] = V::mul_round(cospi[60], step[8], cos_bit);
+    output[11] = V::mul_round(-cospi[52], step[12], cos_bit);
+    output[12] = V::mul_round(cospi[12], step[12], cos_bit);
+    output[15] = V::mul_round(cospi[4], step[8], cos_bit);
     output[16] = V::clamp16(step[16]);
     output[17] = V::clamp16(step[16]);
     output[18] = V::clamp16(step[19]);
@@ -2718,8 +2716,8 @@ pub(crate) fn idct32_low8<V: I32Lanes>(
     output[31] = V::clamp16(step[31]);
     // stage 4
     step[0] = output[0];
-    step[4] = output[4].mul_scalar(cospi[56]).round_shift(cos_bit);
-    step[7] = output[4].mul_scalar(cospi[8]).round_shift(cos_bit);
+    step[4] = V::mul_round(cospi[56], output[4], cos_bit);
+    step[7] = V::mul_round(cospi[8], output[4], cos_bit);
     step[8] = V::clamp16(output[8]);
     step[9] = V::clamp16(output[8]);
     step[10] = V::clamp16(output[11]);
@@ -2745,8 +2743,8 @@ pub(crate) fn idct32_low8<V: I32Lanes>(
     step[30] = V::half_btf(cospi[56], output[17], cospi[8], output[30], cos_bit);
     step[31] = output[31];
     // stage 5
-    output[0] = step[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    output[1] = step[0].mul_scalar(cospi[32]).round_shift(cos_bit);
+    output[0] = V::mul_round(cospi[32], step[0], cos_bit);
+    output[1] = V::mul_round(cospi[32], step[0], cos_bit);
     output[4] = V::clamp16(step[4]);
     output[5] = V::clamp16(step[4]);
     output[6] = V::clamp16(step[7]);
@@ -2911,7 +2909,7 @@ pub(crate) fn idct32_low8<V: I32Lanes>(
 
 /// libaom `av1_idct32` with only the first 16 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct32_low16<V: I32Lanes>(
+pub(crate) fn idct32_low16<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 32],
     output: &mut [V; 32],
     cospi: &[i32; 64],
@@ -2945,35 +2943,35 @@ pub(crate) fn idct32_low16<V: I32Lanes>(
     step[10] = output[10];
     step[12] = output[12];
     step[14] = output[14];
-    step[16] = output[16].mul_scalar(cospi[62]).round_shift(cos_bit);
-    step[17] = output[30].mul_scalar(-cospi[34]).round_shift(cos_bit);
-    step[18] = output[18].mul_scalar(cospi[46]).round_shift(cos_bit);
-    step[19] = output[28].mul_scalar(-cospi[50]).round_shift(cos_bit);
-    step[20] = output[20].mul_scalar(cospi[54]).round_shift(cos_bit);
-    step[21] = output[26].mul_scalar(-cospi[42]).round_shift(cos_bit);
-    step[22] = output[22].mul_scalar(cospi[38]).round_shift(cos_bit);
-    step[23] = output[24].mul_scalar(-cospi[58]).round_shift(cos_bit);
-    step[24] = output[24].mul_scalar(cospi[6]).round_shift(cos_bit);
-    step[25] = output[22].mul_scalar(cospi[26]).round_shift(cos_bit);
-    step[26] = output[26].mul_scalar(cospi[22]).round_shift(cos_bit);
-    step[27] = output[20].mul_scalar(cospi[10]).round_shift(cos_bit);
-    step[28] = output[28].mul_scalar(cospi[14]).round_shift(cos_bit);
-    step[29] = output[18].mul_scalar(cospi[18]).round_shift(cos_bit);
-    step[30] = output[30].mul_scalar(cospi[30]).round_shift(cos_bit);
-    step[31] = output[16].mul_scalar(cospi[2]).round_shift(cos_bit);
+    step[16] = V::mul_round(cospi[62], output[16], cos_bit);
+    step[17] = V::mul_round(-cospi[34], output[30], cos_bit);
+    step[18] = V::mul_round(cospi[46], output[18], cos_bit);
+    step[19] = V::mul_round(-cospi[50], output[28], cos_bit);
+    step[20] = V::mul_round(cospi[54], output[20], cos_bit);
+    step[21] = V::mul_round(-cospi[42], output[26], cos_bit);
+    step[22] = V::mul_round(cospi[38], output[22], cos_bit);
+    step[23] = V::mul_round(-cospi[58], output[24], cos_bit);
+    step[24] = V::mul_round(cospi[6], output[24], cos_bit);
+    step[25] = V::mul_round(cospi[26], output[22], cos_bit);
+    step[26] = V::mul_round(cospi[22], output[26], cos_bit);
+    step[27] = V::mul_round(cospi[10], output[20], cos_bit);
+    step[28] = V::mul_round(cospi[14], output[28], cos_bit);
+    step[29] = V::mul_round(cospi[18], output[18], cos_bit);
+    step[30] = V::mul_round(cospi[30], output[30], cos_bit);
+    step[31] = V::mul_round(cospi[2], output[16], cos_bit);
     // stage 3
     output[0] = step[0];
     output[2] = step[2];
     output[4] = step[4];
     output[6] = step[6];
-    output[8] = step[8].mul_scalar(cospi[60]).round_shift(cos_bit);
-    output[9] = step[14].mul_scalar(-cospi[36]).round_shift(cos_bit);
-    output[10] = step[10].mul_scalar(cospi[44]).round_shift(cos_bit);
-    output[11] = step[12].mul_scalar(-cospi[52]).round_shift(cos_bit);
-    output[12] = step[12].mul_scalar(cospi[12]).round_shift(cos_bit);
-    output[13] = step[10].mul_scalar(cospi[20]).round_shift(cos_bit);
-    output[14] = step[14].mul_scalar(cospi[28]).round_shift(cos_bit);
-    output[15] = step[8].mul_scalar(cospi[4]).round_shift(cos_bit);
+    output[8] = V::mul_round(cospi[60], step[8], cos_bit);
+    output[9] = V::mul_round(-cospi[36], step[14], cos_bit);
+    output[10] = V::mul_round(cospi[44], step[10], cos_bit);
+    output[11] = V::mul_round(-cospi[52], step[12], cos_bit);
+    output[12] = V::mul_round(cospi[12], step[12], cos_bit);
+    output[13] = V::mul_round(cospi[20], step[10], cos_bit);
+    output[14] = V::mul_round(cospi[28], step[14], cos_bit);
+    output[15] = V::mul_round(cospi[4], step[8], cos_bit);
     output[16] = V::clamp16(step[16].add(step[17]));
     output[17] = V::clamp16(step[16].sub(step[17]));
     output[18] = V::clamp16(step[19].sub(step[18]));
@@ -2993,10 +2991,10 @@ pub(crate) fn idct32_low16<V: I32Lanes>(
     // stage 4
     step[0] = output[0];
     step[2] = output[2];
-    step[4] = output[4].mul_scalar(cospi[56]).round_shift(cos_bit);
-    step[5] = output[6].mul_scalar(-cospi[40]).round_shift(cos_bit);
-    step[6] = output[6].mul_scalar(cospi[24]).round_shift(cos_bit);
-    step[7] = output[4].mul_scalar(cospi[8]).round_shift(cos_bit);
+    step[4] = V::mul_round(cospi[56], output[4], cos_bit);
+    step[5] = V::mul_round(-cospi[40], output[6], cos_bit);
+    step[6] = V::mul_round(cospi[24], output[6], cos_bit);
+    step[7] = V::mul_round(cospi[8], output[4], cos_bit);
     step[8] = V::clamp16(output[8].add(output[9]));
     step[9] = V::clamp16(output[8].sub(output[9]));
     step[10] = V::clamp16(output[11].sub(output[10]));
@@ -3022,10 +3020,10 @@ pub(crate) fn idct32_low16<V: I32Lanes>(
     step[30] = V::half_btf(cospi[56], output[17], cospi[8], output[30], cos_bit);
     step[31] = output[31];
     // stage 5
-    output[0] = step[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    output[1] = step[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    output[2] = step[2].mul_scalar(cospi[48]).round_shift(cos_bit);
-    output[3] = step[2].mul_scalar(cospi[16]).round_shift(cos_bit);
+    output[0] = V::mul_round(cospi[32], step[0], cos_bit);
+    output[1] = V::mul_round(cospi[32], step[0], cos_bit);
+    output[2] = V::mul_round(cospi[48], step[2], cos_bit);
+    output[3] = V::mul_round(cospi[16], step[2], cos_bit);
     output[4] = V::clamp16(step[4].add(step[5]));
     output[5] = V::clamp16(step[4].sub(step[5]));
     output[6] = V::clamp16(step[7].sub(step[6]));
@@ -3190,7 +3188,7 @@ pub(crate) fn idct32_low16<V: I32Lanes>(
 
 /// libaom `av1_idct64` with only the first 8 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct64_low8<V: I32Lanes>(
+pub(crate) fn idct64_low8<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 64],
     output: &mut [V; 64],
     cospi: &[i32; 64],
@@ -3212,21 +3210,21 @@ pub(crate) fn idct64_low8<V: I32Lanes>(
     step[8] = output[8];
     step[16] = output[16];
     step[24] = output[24];
-    step[32] = output[32].mul_scalar(cospi[63]).round_shift(cos_bit);
-    step[39] = output[56].mul_scalar(-cospi[57]).round_shift(cos_bit);
-    step[40] = output[40].mul_scalar(cospi[59]).round_shift(cos_bit);
-    step[47] = output[48].mul_scalar(-cospi[61]).round_shift(cos_bit);
-    step[48] = output[48].mul_scalar(cospi[3]).round_shift(cos_bit);
-    step[55] = output[40].mul_scalar(cospi[5]).round_shift(cos_bit);
-    step[56] = output[56].mul_scalar(cospi[7]).round_shift(cos_bit);
-    step[63] = output[32].mul_scalar(cospi[1]).round_shift(cos_bit);
+    step[32] = V::mul_round(cospi[63], output[32], cos_bit);
+    step[39] = V::mul_round(-cospi[57], output[56], cos_bit);
+    step[40] = V::mul_round(cospi[59], output[40], cos_bit);
+    step[47] = V::mul_round(-cospi[61], output[48], cos_bit);
+    step[48] = V::mul_round(cospi[3], output[48], cos_bit);
+    step[55] = V::mul_round(cospi[5], output[40], cos_bit);
+    step[56] = V::mul_round(cospi[7], output[56], cos_bit);
+    step[63] = V::mul_round(cospi[1], output[32], cos_bit);
     // stage 3
     output[0] = step[0];
     output[8] = step[8];
-    output[16] = step[16].mul_scalar(cospi[62]).round_shift(cos_bit);
-    output[23] = step[24].mul_scalar(-cospi[58]).round_shift(cos_bit);
-    output[24] = step[24].mul_scalar(cospi[6]).round_shift(cos_bit);
-    output[31] = step[16].mul_scalar(cospi[2]).round_shift(cos_bit);
+    output[16] = V::mul_round(cospi[62], step[16], cos_bit);
+    output[23] = V::mul_round(-cospi[58], step[24], cos_bit);
+    output[24] = V::mul_round(cospi[6], step[24], cos_bit);
+    output[31] = V::mul_round(cospi[2], step[16], cos_bit);
     output[32] = V::clamp16(step[32]);
     output[33] = V::clamp16(step[32]);
     output[38] = V::clamp16(step[39]);
@@ -3245,8 +3243,8 @@ pub(crate) fn idct64_low8<V: I32Lanes>(
     output[63] = V::clamp16(step[63]);
     // stage 4
     step[0] = output[0];
-    step[8] = output[8].mul_scalar(cospi[60]).round_shift(cos_bit);
-    step[15] = output[8].mul_scalar(cospi[4]).round_shift(cos_bit);
+    step[8] = V::mul_round(cospi[60], output[8], cos_bit);
+    step[15] = V::mul_round(cospi[4], output[8], cos_bit);
     step[16] = V::clamp16(output[16]);
     step[17] = V::clamp16(output[16]);
     step[22] = V::clamp16(output[23]);
@@ -3318,8 +3316,8 @@ pub(crate) fn idct64_low8<V: I32Lanes>(
     output[62] = V::clamp16(step[62]);
     output[63] = V::clamp16(step[63]);
     // stage 6
-    step[0] = output[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    step[1] = output[0].mul_scalar(cospi[32]).round_shift(cos_bit);
+    step[0] = V::mul_round(cospi[32], output[0], cos_bit);
+    step[1] = V::mul_round(cospi[32], output[0], cos_bit);
     step[8] = output[8];
     step[9] = V::half_btf(-cospi[16], output[9], cospi[48], output[14], cos_bit);
     step[14] = V::half_btf(cospi[48], output[9], cospi[16], output[14], cos_bit);
@@ -3697,7 +3695,7 @@ pub(crate) fn idct64_low8<V: I32Lanes>(
 
 /// libaom `av1_idct64` with only the first 16 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct64_low16<V: I32Lanes>(
+pub(crate) fn idct64_low16<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 64],
     output: &mut [V; 64],
     cospi: &[i32; 64],
@@ -3731,35 +3729,35 @@ pub(crate) fn idct64_low16<V: I32Lanes>(
     step[20] = output[20];
     step[24] = output[24];
     step[28] = output[28];
-    step[32] = output[32].mul_scalar(cospi[63]).round_shift(cos_bit);
-    step[35] = output[60].mul_scalar(-cospi[49]).round_shift(cos_bit);
-    step[36] = output[36].mul_scalar(cospi[55]).round_shift(cos_bit);
-    step[39] = output[56].mul_scalar(-cospi[57]).round_shift(cos_bit);
-    step[40] = output[40].mul_scalar(cospi[59]).round_shift(cos_bit);
-    step[43] = output[52].mul_scalar(-cospi[53]).round_shift(cos_bit);
-    step[44] = output[44].mul_scalar(cospi[51]).round_shift(cos_bit);
-    step[47] = output[48].mul_scalar(-cospi[61]).round_shift(cos_bit);
-    step[48] = output[48].mul_scalar(cospi[3]).round_shift(cos_bit);
-    step[51] = output[44].mul_scalar(cospi[13]).round_shift(cos_bit);
-    step[52] = output[52].mul_scalar(cospi[11]).round_shift(cos_bit);
-    step[55] = output[40].mul_scalar(cospi[5]).round_shift(cos_bit);
-    step[56] = output[56].mul_scalar(cospi[7]).round_shift(cos_bit);
-    step[59] = output[36].mul_scalar(cospi[9]).round_shift(cos_bit);
-    step[60] = output[60].mul_scalar(cospi[15]).round_shift(cos_bit);
-    step[63] = output[32].mul_scalar(cospi[1]).round_shift(cos_bit);
+    step[32] = V::mul_round(cospi[63], output[32], cos_bit);
+    step[35] = V::mul_round(-cospi[49], output[60], cos_bit);
+    step[36] = V::mul_round(cospi[55], output[36], cos_bit);
+    step[39] = V::mul_round(-cospi[57], output[56], cos_bit);
+    step[40] = V::mul_round(cospi[59], output[40], cos_bit);
+    step[43] = V::mul_round(-cospi[53], output[52], cos_bit);
+    step[44] = V::mul_round(cospi[51], output[44], cos_bit);
+    step[47] = V::mul_round(-cospi[61], output[48], cos_bit);
+    step[48] = V::mul_round(cospi[3], output[48], cos_bit);
+    step[51] = V::mul_round(cospi[13], output[44], cos_bit);
+    step[52] = V::mul_round(cospi[11], output[52], cos_bit);
+    step[55] = V::mul_round(cospi[5], output[40], cos_bit);
+    step[56] = V::mul_round(cospi[7], output[56], cos_bit);
+    step[59] = V::mul_round(cospi[9], output[36], cos_bit);
+    step[60] = V::mul_round(cospi[15], output[60], cos_bit);
+    step[63] = V::mul_round(cospi[1], output[32], cos_bit);
     // stage 3
     output[0] = step[0];
     output[4] = step[4];
     output[8] = step[8];
     output[12] = step[12];
-    output[16] = step[16].mul_scalar(cospi[62]).round_shift(cos_bit);
-    output[19] = step[28].mul_scalar(-cospi[50]).round_shift(cos_bit);
-    output[20] = step[20].mul_scalar(cospi[54]).round_shift(cos_bit);
-    output[23] = step[24].mul_scalar(-cospi[58]).round_shift(cos_bit);
-    output[24] = step[24].mul_scalar(cospi[6]).round_shift(cos_bit);
-    output[27] = step[20].mul_scalar(cospi[10]).round_shift(cos_bit);
-    output[28] = step[28].mul_scalar(cospi[14]).round_shift(cos_bit);
-    output[31] = step[16].mul_scalar(cospi[2]).round_shift(cos_bit);
+    output[16] = V::mul_round(cospi[62], step[16], cos_bit);
+    output[19] = V::mul_round(-cospi[50], step[28], cos_bit);
+    output[20] = V::mul_round(cospi[54], step[20], cos_bit);
+    output[23] = V::mul_round(-cospi[58], step[24], cos_bit);
+    output[24] = V::mul_round(cospi[6], step[24], cos_bit);
+    output[27] = V::mul_round(cospi[10], step[20], cos_bit);
+    output[28] = V::mul_round(cospi[14], step[28], cos_bit);
+    output[31] = V::mul_round(cospi[2], step[16], cos_bit);
     output[32] = V::clamp16(step[32]);
     output[33] = V::clamp16(step[32]);
     output[34] = V::clamp16(step[35]);
@@ -3795,10 +3793,10 @@ pub(crate) fn idct64_low16<V: I32Lanes>(
     // stage 4
     step[0] = output[0];
     step[4] = output[4];
-    step[8] = output[8].mul_scalar(cospi[60]).round_shift(cos_bit);
-    step[11] = output[12].mul_scalar(-cospi[52]).round_shift(cos_bit);
-    step[12] = output[12].mul_scalar(cospi[12]).round_shift(cos_bit);
-    step[15] = output[8].mul_scalar(cospi[4]).round_shift(cos_bit);
+    step[8] = V::mul_round(cospi[60], output[8], cos_bit);
+    step[11] = V::mul_round(-cospi[52], output[12], cos_bit);
+    step[12] = V::mul_round(cospi[12], output[12], cos_bit);
+    step[15] = V::mul_round(cospi[4], output[8], cos_bit);
     step[16] = V::clamp16(output[16]);
     step[17] = V::clamp16(output[16]);
     step[18] = V::clamp16(output[19]);
@@ -3849,8 +3847,8 @@ pub(crate) fn idct64_low16<V: I32Lanes>(
     step[63] = output[63];
     // stage 5
     output[0] = step[0];
-    output[4] = step[4].mul_scalar(cospi[56]).round_shift(cos_bit);
-    output[7] = step[4].mul_scalar(cospi[8]).round_shift(cos_bit);
+    output[4] = V::mul_round(cospi[56], step[4], cos_bit);
+    output[7] = V::mul_round(cospi[8], step[4], cos_bit);
     output[8] = V::clamp16(step[8]);
     output[9] = V::clamp16(step[8]);
     output[10] = V::clamp16(step[11]);
@@ -3908,8 +3906,8 @@ pub(crate) fn idct64_low16<V: I32Lanes>(
     output[62] = V::clamp16(step[61].add(step[62]));
     output[63] = V::clamp16(step[60].add(step[63]));
     // stage 6
-    step[0] = output[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    step[1] = output[0].mul_scalar(cospi[32]).round_shift(cos_bit);
+    step[0] = V::mul_round(cospi[32], output[0], cos_bit);
+    step[1] = V::mul_round(cospi[32], output[0], cos_bit);
     step[4] = V::clamp16(output[4]);
     step[5] = V::clamp16(output[4]);
     step[6] = V::clamp16(output[7]);
@@ -4299,7 +4297,7 @@ pub(crate) fn idct64_low16<V: I32Lanes>(
 
 /// libaom `av1_idct64` with only the first 32 inputs nonzero (GENERATED; see module docs).
 #[inline(always)]
-pub(crate) fn idct64_low32<V: I32Lanes>(
+pub(crate) fn idct64_low32<V: super::inverse_lanes::InverseLanes>(
     input: &[V; 64],
     output: &mut [V; 64],
     cospi: &[i32; 64],
@@ -4357,38 +4355,38 @@ pub(crate) fn idct64_low32<V: I32Lanes>(
     step[26] = output[26];
     step[28] = output[28];
     step[30] = output[30];
-    step[32] = output[32].mul_scalar(cospi[63]).round_shift(cos_bit);
-    step[33] = output[62].mul_scalar(-cospi[33]).round_shift(cos_bit);
-    step[34] = output[34].mul_scalar(cospi[47]).round_shift(cos_bit);
-    step[35] = output[60].mul_scalar(-cospi[49]).round_shift(cos_bit);
-    step[36] = output[36].mul_scalar(cospi[55]).round_shift(cos_bit);
-    step[37] = output[58].mul_scalar(-cospi[41]).round_shift(cos_bit);
-    step[38] = output[38].mul_scalar(cospi[39]).round_shift(cos_bit);
-    step[39] = output[56].mul_scalar(-cospi[57]).round_shift(cos_bit);
-    step[40] = output[40].mul_scalar(cospi[59]).round_shift(cos_bit);
-    step[41] = output[54].mul_scalar(-cospi[37]).round_shift(cos_bit);
-    step[42] = output[42].mul_scalar(cospi[43]).round_shift(cos_bit);
-    step[43] = output[52].mul_scalar(-cospi[53]).round_shift(cos_bit);
-    step[44] = output[44].mul_scalar(cospi[51]).round_shift(cos_bit);
-    step[45] = output[50].mul_scalar(-cospi[45]).round_shift(cos_bit);
-    step[46] = output[46].mul_scalar(cospi[35]).round_shift(cos_bit);
-    step[47] = output[48].mul_scalar(-cospi[61]).round_shift(cos_bit);
-    step[48] = output[48].mul_scalar(cospi[3]).round_shift(cos_bit);
-    step[49] = output[46].mul_scalar(cospi[29]).round_shift(cos_bit);
-    step[50] = output[50].mul_scalar(cospi[19]).round_shift(cos_bit);
-    step[51] = output[44].mul_scalar(cospi[13]).round_shift(cos_bit);
-    step[52] = output[52].mul_scalar(cospi[11]).round_shift(cos_bit);
-    step[53] = output[42].mul_scalar(cospi[21]).round_shift(cos_bit);
-    step[54] = output[54].mul_scalar(cospi[27]).round_shift(cos_bit);
-    step[55] = output[40].mul_scalar(cospi[5]).round_shift(cos_bit);
-    step[56] = output[56].mul_scalar(cospi[7]).round_shift(cos_bit);
-    step[57] = output[38].mul_scalar(cospi[25]).round_shift(cos_bit);
-    step[58] = output[58].mul_scalar(cospi[23]).round_shift(cos_bit);
-    step[59] = output[36].mul_scalar(cospi[9]).round_shift(cos_bit);
-    step[60] = output[60].mul_scalar(cospi[15]).round_shift(cos_bit);
-    step[61] = output[34].mul_scalar(cospi[17]).round_shift(cos_bit);
-    step[62] = output[62].mul_scalar(cospi[31]).round_shift(cos_bit);
-    step[63] = output[32].mul_scalar(cospi[1]).round_shift(cos_bit);
+    step[32] = V::mul_round(cospi[63], output[32], cos_bit);
+    step[33] = V::mul_round(-cospi[33], output[62], cos_bit);
+    step[34] = V::mul_round(cospi[47], output[34], cos_bit);
+    step[35] = V::mul_round(-cospi[49], output[60], cos_bit);
+    step[36] = V::mul_round(cospi[55], output[36], cos_bit);
+    step[37] = V::mul_round(-cospi[41], output[58], cos_bit);
+    step[38] = V::mul_round(cospi[39], output[38], cos_bit);
+    step[39] = V::mul_round(-cospi[57], output[56], cos_bit);
+    step[40] = V::mul_round(cospi[59], output[40], cos_bit);
+    step[41] = V::mul_round(-cospi[37], output[54], cos_bit);
+    step[42] = V::mul_round(cospi[43], output[42], cos_bit);
+    step[43] = V::mul_round(-cospi[53], output[52], cos_bit);
+    step[44] = V::mul_round(cospi[51], output[44], cos_bit);
+    step[45] = V::mul_round(-cospi[45], output[50], cos_bit);
+    step[46] = V::mul_round(cospi[35], output[46], cos_bit);
+    step[47] = V::mul_round(-cospi[61], output[48], cos_bit);
+    step[48] = V::mul_round(cospi[3], output[48], cos_bit);
+    step[49] = V::mul_round(cospi[29], output[46], cos_bit);
+    step[50] = V::mul_round(cospi[19], output[50], cos_bit);
+    step[51] = V::mul_round(cospi[13], output[44], cos_bit);
+    step[52] = V::mul_round(cospi[11], output[52], cos_bit);
+    step[53] = V::mul_round(cospi[21], output[42], cos_bit);
+    step[54] = V::mul_round(cospi[27], output[54], cos_bit);
+    step[55] = V::mul_round(cospi[5], output[40], cos_bit);
+    step[56] = V::mul_round(cospi[7], output[56], cos_bit);
+    step[57] = V::mul_round(cospi[25], output[38], cos_bit);
+    step[58] = V::mul_round(cospi[23], output[58], cos_bit);
+    step[59] = V::mul_round(cospi[9], output[36], cos_bit);
+    step[60] = V::mul_round(cospi[15], output[60], cos_bit);
+    step[61] = V::mul_round(cospi[17], output[34], cos_bit);
+    step[62] = V::mul_round(cospi[31], output[62], cos_bit);
+    step[63] = V::mul_round(cospi[1], output[32], cos_bit);
     // stage 3
     output[0] = step[0];
     output[2] = step[2];
@@ -4398,22 +4396,22 @@ pub(crate) fn idct64_low32<V: I32Lanes>(
     output[10] = step[10];
     output[12] = step[12];
     output[14] = step[14];
-    output[16] = step[16].mul_scalar(cospi[62]).round_shift(cos_bit);
-    output[17] = step[30].mul_scalar(-cospi[34]).round_shift(cos_bit);
-    output[18] = step[18].mul_scalar(cospi[46]).round_shift(cos_bit);
-    output[19] = step[28].mul_scalar(-cospi[50]).round_shift(cos_bit);
-    output[20] = step[20].mul_scalar(cospi[54]).round_shift(cos_bit);
-    output[21] = step[26].mul_scalar(-cospi[42]).round_shift(cos_bit);
-    output[22] = step[22].mul_scalar(cospi[38]).round_shift(cos_bit);
-    output[23] = step[24].mul_scalar(-cospi[58]).round_shift(cos_bit);
-    output[24] = step[24].mul_scalar(cospi[6]).round_shift(cos_bit);
-    output[25] = step[22].mul_scalar(cospi[26]).round_shift(cos_bit);
-    output[26] = step[26].mul_scalar(cospi[22]).round_shift(cos_bit);
-    output[27] = step[20].mul_scalar(cospi[10]).round_shift(cos_bit);
-    output[28] = step[28].mul_scalar(cospi[14]).round_shift(cos_bit);
-    output[29] = step[18].mul_scalar(cospi[18]).round_shift(cos_bit);
-    output[30] = step[30].mul_scalar(cospi[30]).round_shift(cos_bit);
-    output[31] = step[16].mul_scalar(cospi[2]).round_shift(cos_bit);
+    output[16] = V::mul_round(cospi[62], step[16], cos_bit);
+    output[17] = V::mul_round(-cospi[34], step[30], cos_bit);
+    output[18] = V::mul_round(cospi[46], step[18], cos_bit);
+    output[19] = V::mul_round(-cospi[50], step[28], cos_bit);
+    output[20] = V::mul_round(cospi[54], step[20], cos_bit);
+    output[21] = V::mul_round(-cospi[42], step[26], cos_bit);
+    output[22] = V::mul_round(cospi[38], step[22], cos_bit);
+    output[23] = V::mul_round(-cospi[58], step[24], cos_bit);
+    output[24] = V::mul_round(cospi[6], step[24], cos_bit);
+    output[25] = V::mul_round(cospi[26], step[22], cos_bit);
+    output[26] = V::mul_round(cospi[22], step[26], cos_bit);
+    output[27] = V::mul_round(cospi[10], step[20], cos_bit);
+    output[28] = V::mul_round(cospi[14], step[28], cos_bit);
+    output[29] = V::mul_round(cospi[18], step[18], cos_bit);
+    output[30] = V::mul_round(cospi[30], step[30], cos_bit);
+    output[31] = V::mul_round(cospi[2], step[16], cos_bit);
     output[32] = V::clamp16(step[32].add(step[33]));
     output[33] = V::clamp16(step[32].sub(step[33]));
     output[34] = V::clamp16(step[35].sub(step[34]));
@@ -4451,14 +4449,14 @@ pub(crate) fn idct64_low32<V: I32Lanes>(
     step[2] = output[2];
     step[4] = output[4];
     step[6] = output[6];
-    step[8] = output[8].mul_scalar(cospi[60]).round_shift(cos_bit);
-    step[9] = output[14].mul_scalar(-cospi[36]).round_shift(cos_bit);
-    step[10] = output[10].mul_scalar(cospi[44]).round_shift(cos_bit);
-    step[11] = output[12].mul_scalar(-cospi[52]).round_shift(cos_bit);
-    step[12] = output[12].mul_scalar(cospi[12]).round_shift(cos_bit);
-    step[13] = output[10].mul_scalar(cospi[20]).round_shift(cos_bit);
-    step[14] = output[14].mul_scalar(cospi[28]).round_shift(cos_bit);
-    step[15] = output[8].mul_scalar(cospi[4]).round_shift(cos_bit);
+    step[8] = V::mul_round(cospi[60], output[8], cos_bit);
+    step[9] = V::mul_round(-cospi[36], output[14], cos_bit);
+    step[10] = V::mul_round(cospi[44], output[10], cos_bit);
+    step[11] = V::mul_round(-cospi[52], output[12], cos_bit);
+    step[12] = V::mul_round(cospi[12], output[12], cos_bit);
+    step[13] = V::mul_round(cospi[20], output[10], cos_bit);
+    step[14] = V::mul_round(cospi[28], output[14], cos_bit);
+    step[15] = V::mul_round(cospi[4], output[8], cos_bit);
     step[16] = V::clamp16(output[16].add(output[17]));
     step[17] = V::clamp16(output[16].sub(output[17]));
     step[18] = V::clamp16(output[19].sub(output[18]));
@@ -4510,10 +4508,10 @@ pub(crate) fn idct64_low32<V: I32Lanes>(
     // stage 5
     output[0] = step[0];
     output[2] = step[2];
-    output[4] = step[4].mul_scalar(cospi[56]).round_shift(cos_bit);
-    output[5] = step[6].mul_scalar(-cospi[40]).round_shift(cos_bit);
-    output[6] = step[6].mul_scalar(cospi[24]).round_shift(cos_bit);
-    output[7] = step[4].mul_scalar(cospi[8]).round_shift(cos_bit);
+    output[4] = V::mul_round(cospi[56], step[4], cos_bit);
+    output[5] = V::mul_round(-cospi[40], step[6], cos_bit);
+    output[6] = V::mul_round(cospi[24], step[6], cos_bit);
+    output[7] = V::mul_round(cospi[8], step[4], cos_bit);
     output[8] = V::clamp16(step[8].add(step[9]));
     output[9] = V::clamp16(step[8].sub(step[9]));
     output[10] = V::clamp16(step[11].sub(step[10]));
@@ -4571,10 +4569,10 @@ pub(crate) fn idct64_low32<V: I32Lanes>(
     output[62] = V::clamp16(step[61].add(step[62]));
     output[63] = V::clamp16(step[60].add(step[63]));
     // stage 6
-    step[0] = output[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    step[1] = output[0].mul_scalar(cospi[32]).round_shift(cos_bit);
-    step[2] = output[2].mul_scalar(cospi[48]).round_shift(cos_bit);
-    step[3] = output[2].mul_scalar(cospi[16]).round_shift(cos_bit);
+    step[0] = V::mul_round(cospi[32], output[0], cos_bit);
+    step[1] = V::mul_round(cospi[32], output[0], cos_bit);
+    step[2] = V::mul_round(cospi[48], output[2], cos_bit);
+    step[3] = V::mul_round(cospi[16], output[2], cos_bit);
     step[4] = V::clamp16(output[4].add(output[5]));
     step[5] = V::clamp16(output[4].sub(output[5]));
     step[6] = V::clamp16(output[7].sub(output[6]));

@@ -24,9 +24,12 @@
 //! `c * n + r`. Step 0 is the DC coefficient.
 //!
 //! The 1-D butterflies (`dct.rs`) are generated from libaom and generic over
-//! [`I32Lanes`](crate::simd::I32Lanes): each ISA runs them on 4 or 8 columns
-//! at once; the scalar reference runs the same code on one `i32` lane,
-//! computing `half_btf` in 64 bits as libaom does.
+//! small lane traits (`ForwardLanes`, `InverseLanes`) that every
+//! [`I32Lanes`](crate::simd::I32Lanes) type implements: each ISA runs them on
+//! 4 or 8 columns at once; the scalar reference runs the same code on one
+//! `i32` lane, computing `half_btf` in 64 bits as libaom does. The NEON 32-
+//! and 64-point drivers also run them on eight 16-bit lanes, behind input L1
+//! guards whose range proofs are in `range_probe.rs`.
 //!
 //! # Ranges
 //!
@@ -48,6 +51,9 @@ pub(crate) mod dct;
 mod forward_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+mod inverse_lanes;
+#[cfg(test)]
+mod range_probe;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 
@@ -62,6 +68,10 @@ pub(crate) mod neon;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 pub(crate) mod neon_forward;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod neon_inverse;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]

@@ -1,5 +1,7 @@
-//! NEON transform kernels: the generic 2-D DCT drivers on 4 lanes, and
-//! quantisation by exact reciprocal multiplication.
+//! NEON transform kernels: the generic 2-D DCT drivers on 4 lanes up to
+//! 16x16, guarded 16-bit forward (`neon_forward`) and inverse
+//! (`neon_inverse`) drivers for 32x32 and 64x64, and quantisation by exact
+//! reciprocal multiplication.
 //!
 //! Kernel contract: see the `txfm` module docs.
 
@@ -23,10 +25,18 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             forward_16,
             super::neon_forward::forward_32,
         ],
-        inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
+        inverse_dct_add: [
+            inverse_4,
+            inverse_8,
+            inverse_16,
+            super::neon_inverse::inverse_32,
+        ],
         forward_dct_64: super::neon_forward::forward_64,
-        inverse_dct_add_64: inverse_64,
-        inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
+        inverse_dct_add_64: super::neon_inverse::inverse_64,
+        inverse_dct_add_sparse: [
+            super::neon_inverse::inverse_32_sparse,
+            super::neon_inverse::inverse_64_sparse,
+        ],
         coefficient_gain,
         quantize,
         dequantize,
@@ -50,18 +60,6 @@ macro_rules! neon_sizes {
 }
 
 neon_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16);
-
-#[target_feature(enable = "neon")]
-unsafe fn inverse_32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    // SAFETY: NEON is enabled by this entry point.
-    unsafe { generic::inverse_32::<I32x4>(coeffs, dst, stride) }
-}
-
-#[target_feature(enable = "neon")]
-unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    // SAFETY: NEON is enabled by this entry point.
-    unsafe { generic::inverse_64::<I32x4>(coeffs, dst, stride) }
-}
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 4 AC
@@ -134,18 +132,6 @@ fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
 unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
     // SAFETY: NEON is enabled for this function.
     unsafe { generic::dequantize::<I32x4>(levels, q, out) }
-}
-
-#[target_feature(enable = "neon")]
-unsafe fn inverse_32_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
-    // SAFETY: this table is installed only when its ISA is supported.
-    unsafe { generic::inverse_32_sparse::<I32x4>(coeffs, dst, stride, limit) }
-}
-
-#[target_feature(enable = "neon")]
-unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
-    // SAFETY: this table is installed only when its ISA is supported.
-    unsafe { generic::inverse_64_sparse::<I32x4>(coeffs, dst, stride, limit) }
 }
 
 /// `|c| < 2^22`, `d` is signed16-bit: `|2c-d| < 2^24`; the1024-term

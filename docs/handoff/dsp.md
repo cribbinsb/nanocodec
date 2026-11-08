@@ -1,5 +1,28 @@
 # Handoff: nc-dsp (SIMD kernels) and loop filters
 
+## Adopted guarded 16-bit NEON AV1 inverse 32/64 (2026-11-08)
+
+`txfm/neon_inverse.rs` replaces the 4-lane `generic::<I32x4>` inverse
+32x32/64x64, full and EOB-sparse (low8/16/32), on NEON. Both passes run on
+eight i16 lanes: wrapping adds, `vqrdmulh` for single and equal weights, and
+widening `vmull`/`vmlal` with a rounding narrow otherwise. Each 8-transform
+batch sums its input L1 norm while loading; at most 23000 runs narrow, and
+anything above falls back to the exact clamped 32-bit graph.
+`range_probe.rs` proves every node and pre-add fits i16 up to L1
+23135–23185 (idct32/64 and the low8/16/32 graphs). The inverse graphs in
+`dct.rs` are now generic over `InverseLanes` (the generator emits
+`V::mul_round`); the x86 and WASM streams are unchanged.
+
+Jetson core3 bench (`nc-checkasm --bench`, ns, before → after):
+inverse 32x32 6572 → 2799 (2.35x); 64x64 15965 → 7843 (2.04x); sparse 32
+low8 2634 → 1044, low16 4089 → 1437; sparse 64 low8 10967 → 4599, low16
+14893 → 6409. The bench's low32 rows use ±2048 on every coefficient, which
+exceeds the guard: they measure the fallback, about 3–8% slower than before.
+Real encodes never fall back: AV1 Default city/crowd/bodycam 150f at
+q195/228/229 ran 100% of 104K–187K batches narrow (temporary counter, not
+committed). Streams and reconstructions are byte-identical on the Jetson
+(3 clips × 150f) and the PC (4 points).
+
 ## Adopted guarded eight-lane AV1 rows (2026-11-07)
 
 Integrated `0c261f7` (clean source `fe6d3c1`) installs exact guarded NEON

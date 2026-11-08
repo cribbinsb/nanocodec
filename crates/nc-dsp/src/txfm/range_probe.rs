@@ -1,0 +1,235 @@
+//! Range proofs for the guarded 16-bit NEON transform graphs (test only).
+//!
+//! Each graph node is a linear combination of the 1-D transform's inputs
+//! plus accumulated rounding error, so its magnitude is at most
+//! `input L1 * largest coefficient + error`. Running the generated graphs on
+//! [`Gain`], which carries outward-rounded Q40 intervals of every input's
+//! coefficient, gives for each node the largest input L1 that keeps it in
+//! `i16`. Each node also inherits the limits of its ancestors and of the
+//! equal-weight pre-adds that the 16-bit `half_btf` computes first, so the
+//! limit of the outputs covers the whole graph.
+
+use super::forward_lanes::ForwardLanes;
+use super::inverse_lanes::InverseLanes;
+use super::{COSPI_12, cospi, dct};
+
+const SCALE: i128 = 1 << 40;
+/// Most inputs of any probed graph.
+const MAX_INPUTS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct Gain {
+    lo: [i128; MAX_INPUTS],
+    hi: [i128; MAX_INPUTS],
+    error: i128,
+    limit: i128,
+}
+
+impl Gain {
+    /// Input `i` itself: coefficient 1 on input `i`.
+    fn input(i: usize) -> Self {
+        let mut v = Self::zero();
+        v.lo[i] = SCALE;
+        v.hi[i] = SCALE;
+        v
+    }
+
+    fn zero() -> Self {
+        Self {
+            lo: [0; MAX_INPUTS],
+            hi: [0; MAX_INPUTS],
+            error: 0,
+            limit: i128::from(i16::MAX),
+        }
+    }
+
+    fn record(mut self) -> Self {
+        let gain = self
+            .lo
+            .iter()
+            .zip(self.hi)
+            .map(|(&lo, hi)| lo.abs().max(hi.abs()))
+            .max()
+            .unwrap();
+        if gain > 0 {
+            self.limit = self
+                .limit
+                .min((i128::from(i16::MAX) * SCALE - self.error) / gain);
+        }
+        self
+    }
+
+    fn combine(a: Self, aw: i128, b: Self, bw: i128, bit: u32) -> Self {
+        let divisor = 1i128 << bit;
+        let endpoint = |i: usize, upper: bool| {
+            let weighted = |v: Self, w: i128| {
+                if (w >= 0) == upper {
+                    v.hi[i] * w
+                } else {
+                    v.lo[i] * w
+                }
+            };
+            let numerator = weighted(a, aw) + weighted(b, bw);
+            if upper {
+                -(-numerator).div_euclid(divisor)
+            } else {
+                numerator.div_euclid(divisor)
+            }
+        };
+        let error = a.error * aw.abs() + b.error * bw.abs();
+        Self {
+            lo: core::array::from_fn(|i| endpoint(i, false)),
+            hi: core::array::from_fn(|i| endpoint(i, true)),
+            error: -(-error).div_euclid(divisor) + if bit > 0 { SCALE / 2 } else { 0 },
+            limit: a.limit.min(b.limit),
+        }
+        .record()
+    }
+
+    /// `half_btf` as the 16-bit lanes compute it: equal-magnitude weights
+    /// (below `2^bit`) add or subtract first, so that sum must fit too.
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        let preadd_limit = if (w0 == w1 || w0 == -w1) && w0.abs() < (1 << bit) {
+            Self::combine(a, 1, b, if w0 == w1 { 1 } else { -1 }, 0).limit
+        } else {
+            i128::from(i16::MAX)
+        };
+        let mut result = Self::combine(a, i128::from(w0), b, i128::from(w1), bit);
+        result.limit = result.limit.min(preadd_limit);
+        result
+    }
+}
+
+impl ForwardLanes for Gain {
+    fn splat(v: i32) -> Self {
+        assert_eq!(v, 0);
+        Self::zero()
+    }
+    fn add(self, rhs: Self) -> Self {
+        Self::combine(self, 1, rhs, 1, 0)
+    }
+    fn sub(self, rhs: Self) -> Self {
+        Self::combine(self, 1, rhs, -1, 0)
+    }
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        Gain::half_btf(w0, a, w1, b, bit)
+    }
+}
+
+impl InverseLanes for Gain {
+    fn splat(v: i32) -> Self {
+        assert_eq!(v, 0);
+        Self::zero()
+    }
+    fn add(self, rhs: Self) -> Self {
+        Self::combine(self, 1, rhs, 1, 0)
+    }
+    fn sub(self, rhs: Self) -> Self {
+        Self::combine(self, 1, rhs, -1, 0)
+    }
+    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+        Gain::half_btf(w0, a, w1, b, bit)
+    }
+    fn mul_round(w: i32, a: Self, bit: u32) -> Self {
+        Self::combine(a, i128::from(w), Self::zero(), 0, bit)
+    }
+    /// Within the proven limit every node fits 16 bits, so the clamp is the
+    /// identity; the node's own limit was recorded when it was computed.
+    fn clamp16(self) -> Self {
+        self
+    }
+}
+
+/// Run `probe` on a thread whose stack holds the expanded graph temporaries
+/// (each [`Gain`] lane is 2 KiB).
+fn with_large_stack(probe: impl FnOnce() + Send + 'static) {
+    const STACK_BYTES: usize = 16 * 1024 * 1024;
+    std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(probe)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The L1 limit of a graph's outputs, with inputs `0..nonzero` live.
+#[allow(clippy::large_stack_arrays)]
+fn output_limit<const N: usize>(
+    graph: impl Fn(&[Gain; N], &mut [Gain; N]),
+    nonzero: usize,
+) -> i128 {
+    let input: [Gain; N] = core::array::from_fn(|i| {
+        if i < nonzero {
+            Gain::input(i)
+        } else {
+            Gain::zero()
+        }
+    });
+    let mut output = [Gain::zero(); N];
+    graph(&input, &mut output);
+    output.iter().map(|v| v.limit).min().unwrap()
+}
+
+#[test]
+fn forward_row_graphs_fit_i16_for_l1_at_most_the_row_limit() {
+    with_large_stack(|| {
+        let limit32 = output_limit::<32>(|x, y| dct::fdct32(x, y, cospi(12), 12), 32);
+        // Only the 32 retained outputs of the 64-point row are computed.
+        let limit64 = output_limit::<64>(
+            |x, y| {
+                dct::fdct64_low32(x, y, cospi(10), 10);
+                for unused in &mut y[32..] {
+                    *unused = Gain::zero();
+                }
+            },
+            64,
+        );
+        println!("ROW_L1_LIMIT N32 {limit32} N64 {limit64}");
+        let required = i128::from(super::forward_lanes::NARROW_ROW_L1_LIMIT);
+        assert!(limit32 >= required && limit64 >= required);
+    });
+}
+
+#[test]
+fn inverse_graphs_fit_i16_for_l1_at_most_the_inverse_limit() {
+    with_large_stack(|| {
+        let bit = 12;
+        let limits = [
+            (
+                "idct32",
+                output_limit::<32>(|x, y| dct::idct32(x, y, &COSPI_12, bit), 32),
+            ),
+            (
+                "idct32_low8",
+                output_limit::<32>(|x, y| dct::idct32_low8(x, y, &COSPI_12, bit), 8),
+            ),
+            (
+                "idct32_low16",
+                output_limit::<32>(|x, y| dct::idct32_low16(x, y, &COSPI_12, bit), 16),
+            ),
+            (
+                "idct64",
+                output_limit::<64>(|x, y| dct::idct64(x, y, &COSPI_12, bit), 32),
+            ),
+            (
+                "idct64_low8",
+                output_limit::<64>(|x, y| dct::idct64_low8(x, y, &COSPI_12, bit), 8),
+            ),
+            (
+                "idct64_low16",
+                output_limit::<64>(|x, y| dct::idct64_low16(x, y, &COSPI_12, bit), 16),
+            ),
+            (
+                "idct64_low32",
+                output_limit::<64>(|x, y| dct::idct64_low32(x, y, &COSPI_12, bit), 32),
+            ),
+        ];
+        for (name, limit) in limits {
+            println!("INVERSE_L1_LIMIT {name} {limit}");
+            assert!(
+                limit >= i128::from(super::inverse_lanes::NARROW_INVERSE_L1_LIMIT),
+                "{name}: every node and equal-weight pre-add must fit"
+            );
+        }
+    });
+}

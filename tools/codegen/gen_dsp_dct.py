@@ -3,8 +3,10 @@
 
 nc-dsp evaluates each 1-D transform on several columns (or rows) at once:
 the butterfly network is identical for every lane, so it is written once,
-generic over a vector of `i32` lanes (`I32Lanes`), and instantiated per ISA
-(and with a one-lane scalar type as the reference).
+generic over a minimal lane trait (`ForwardLanes` / `InverseLanes`, which
+every `I32Lanes` type implements), and instantiated per ISA (and with a
+one-lane scalar type as the reference). Guarded 16-bit NEON lanes implement
+the same traits.
 
 libaom writes its 1-D DCTs as long, completely regular butterfly listings
 over two ping-pong buffers (`bf1[i] = half_btf(...)`,
@@ -24,6 +26,8 @@ Translation rules:
   - `clamp_value(x, stage_range[stage])` becomes `V::clamp16`: at 8-bit depth
     every inverse stage range is 16 bits (libaom `av1_gen_inv_stage_range`:
     row `bd + 8`, column `max(bd + 6, 16)`);
+  - in the sparse (`_lowN`) inverse graphs, a `half_btf` whose second input is
+    a structural zero becomes `V::mul_round(w, a, cos_bit)`;
   - range checks, stage counters and declarations are dropped.
 
 Usage:
@@ -119,9 +123,9 @@ def translate_sparse_expr(expr: str, alias: dict[str, str | None], zeros: set[st
         if a is None and b is None:
             return None
         if a is None:
-            return f"{b}.mul_scalar({s1}cospi[{k1}]).round_shift(cos_bit)"
+            return f"V::mul_round({s1}cospi[{k1}], {b}, cos_bit)"
         if b is None:
-            return f"{a}.mul_scalar({s0}cospi[{k0}]).round_shift(cos_bit)"
+            return f"V::mul_round({s0}cospi[{k0}], {a}, cos_bit)"
         return f"V::half_btf({s0}cospi[{k0}], {a}, {s1}cospi[{k1}], {b}, cos_bit)"
     if m := SUM.match(expr):
         neg,n0,i0,op,n1,i1 = m.groups()
@@ -165,12 +169,14 @@ def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None =
             body.append(f"    // {line.strip().lstrip('/').strip()}")
     if nonzero is not None:
         body.extend(f"    output[{i}] = V::splat(0);" for i in range(size) if f"output[{i}]" in zeros)
+    lane_trait = ("super::forward_lanes::ForwardLanes" if rust_name.startswith("fdct")
+                  else "super::inverse_lanes::InverseLanes")
     head = [
         f"/// libaom `av1_{rust_name.split('_low')[0]}`"
         + (f" with only the first {nonzero} inputs nonzero" if nonzero else " on every lane")
         + " (GENERATED; see module docs).",
         "#[inline(always)]",
-        f"pub(crate) fn {rust_name}<V: {'super::forward_lanes::ForwardLanes' if rust_name.startswith('fdct') else 'I32Lanes'}>(",
+        f"pub(crate) fn {rust_name}<V: {lane_trait}>(",
         f"    input: &[V; {size}],",
         f"    output: &mut [V; {size}],",
         "    cospi: &[i32; 64],",
@@ -242,8 +248,6 @@ def main() -> None:
         "//! 8-bit stage range.",
         "",
         "#![allow(clippy::too_many_lines, clippy::inline_always)]",
-        "",
-        "use crate::simd::I32Lanes;",
         "",
     ]
     for source, c_name, rust_name, size in FUNCTIONS:

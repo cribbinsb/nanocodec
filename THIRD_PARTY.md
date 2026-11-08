@@ -175,6 +175,16 @@ The pinned source LICENSE.md states:
 > OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 > SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## dav1d — BSD-2-Clause
+
+Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
+Source: https://code.videolan.org/videolan/dav1d
+
+Ideas only, no code: `crates/nc-dsp/src/txfm/neon_inverse.rs` keeps 8-bit
+AV1 inverse-transform intermediates in 16-bit NEON lanes, as dav1d's
+`itx` assembly does. nanocodec adds a proved L1 guard with an exact 32-bit
+fallback instead of relying on the conformance range.
+
 ## wasm-bindgen — MIT OR Apache-2.0
 
 The `nc-web` browser binding crate uses wasm-bindgen0.2.105 and its generated
