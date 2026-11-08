@@ -2,6 +2,7 @@
 //! including temporal-layer extension headers and operating points.
 use crate::{
     cdef::CdefParams,
+    loopfilter::LoopFilterParams,
     obu::{
         FrameHeader, FrameKind, OBU_EXTENSION_FLAG, SlotUse, TEMPORAL_ID_SHIFT, operating_point_idc,
     },
@@ -222,10 +223,7 @@ pub(super) fn frame(
     expect(&mut r, 1, 0)?;
     expect(&mut r, 1, 0)?;
     expect(&mut r, 1, 0)?;
-    expect(&mut r, 6, 0)?;
-    expect(&mut r, 6, 0)?;
-    expect(&mut r, 3, 0)?;
-    expect(&mut r, 1, 0)?;
+    let loop_filter = loop_filter_params(&mut r)?;
     let (cdef, alternate) = cdef_sets(&mut r)?;
     if let Some(other) = alternate
         && (cdef.y_pri != 0
@@ -252,11 +250,29 @@ pub(super) fn frame(
         height,
         base_q_idx: q,
         chroma_delta_q: udc,
+        loop_filter,
         cdef,
         cdef_alternate: alternate,
         references,
     };
     Ok((header, r.remaining_bytes()?))
+}
+
+/// `loop_filter_params()` (AV1 §5.9.11) of a 4:2:0 stream; the subset
+/// has no loop filter deltas.
+fn loop_filter_params(r: &mut BitReader<'_>) -> Result<LoopFilterParams, DecodeError> {
+    let mut params = LoopFilterParams::OFF;
+    params.level[0] = r.read_bits(6)? as u8;
+    params.level[1] = r.read_bits(6)? as u8;
+    if params.is_on() {
+        params.level[2] = r.read_bits(6)? as u8;
+        params.level[3] = r.read_bits(6)? as u8;
+    }
+    params.sharpness = r.read_bits(3)? as u8;
+    if r.read_bits(1)? != 0 {
+        return Err(DecodeError::Unsupported("AV1 loop filter deltas"));
+    }
+    Ok(params)
 }
 
 fn cdef_sets(r: &mut BitReader<'_>) -> Result<(CdefParams, Option<CdefParams>), DecodeError> {

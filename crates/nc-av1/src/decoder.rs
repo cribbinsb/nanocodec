@@ -11,6 +11,7 @@ use super::{
     size_group, skip_context, uv_mode_alphabet,
 };
 use crate::decoder_range::SymbolReader;
+use crate::loopfilter;
 use nc_common::decode::DecodeError;
 use std::rc::Rc;
 #[path = "decoder_headers.rs"]
@@ -142,6 +143,15 @@ impl Decoder {
         )?;
         let mut reader = SymbolReader::new(tile)?;
         state.tiles(&mut reader)?;
+        // Deblocking precedes CDEF (§7.14, §7.15).
+        loopfilter::apply(
+            &self.dsp,
+            &mut state.recon,
+            &state.mode_info,
+            header.loop_filter,
+            header.width,
+            header.height,
+        );
         if let Some(alternate) = header.cdef_alternate {
             cdef::apply_selected(
                 &mut state.recon,

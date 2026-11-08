@@ -20,6 +20,7 @@ use nc_common::{BitWriter, leb128};
 use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 use crate::cdef::CdefParams;
+use crate::loopfilter::LoopFilterParams;
 
 /// OBU types used (AV1 §6.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +202,8 @@ pub struct FrameHeader {
     /// `DeltaQUDc` = `DeltaQUAc` (−64..=63), shared by U and V
     /// (`separate_uv_delta_q = 0`): chroma quantiser offset in qindex units.
     pub chroma_delta_q: i32,
+    /// Deblocking levels and sharpness of the frame.
+    pub loop_filter: LoopFilterParams,
     /// CDEF strengths of the frame.
     pub cdef: CdefParams,
     /// Optional second strength set, selected by one literal per filter block.
@@ -286,11 +289,7 @@ impl FrameHeader {
         w.put_bit(false); // using_qmatrix
         w.put_bit(false); // segmentation_enabled
         w.put_bit(false); // delta_q_present (coded because base_q_idx > 0)
-        // loop_filter_params()
-        w.put_bits(0, 6); // loop_filter_level[0]
-        w.put_bits(0, 6); // loop_filter_level[1] (U/V levels not coded: both zero)
-        w.put_bits(0, 3); // loop_filter_sharpness
-        w.put_bit(false); // loop_filter_delta_enabled
+        self.loop_filter.write(w); // loop_filter_params()
         self.cdef.write(w, self.cdef_alternate); // cdef_params()
         // lr_params(): loop restoration is disabled in the sequence header.
         w.put_bit(false); // tx_mode_select: TX_MODE_LARGEST

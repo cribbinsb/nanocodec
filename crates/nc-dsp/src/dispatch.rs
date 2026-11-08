@@ -20,6 +20,7 @@ use crate::codec_txfm::{
 };
 use crate::convert::{self, ConvertFns};
 use crate::cpu::Isa;
+use crate::deblock::av1::{AV1_EDGE_LINES, Av1EdgeFilter};
 use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
 use crate::mc::{self, ConvolveFn, Filter, McFns};
@@ -1025,6 +1026,39 @@ impl Dsp {
                 rect,
             );
         }
+    }
+
+    /// Filter one AV1 loop-filter edge segment (§7.14.6): the
+    /// [`AV1_EDGE_LINES`] lines across the edge whose first q0 sample is
+    /// (`x`, `y`) of `dst`. `vertical` edges separate horizontally adjacent
+    /// samples. Scalar for now (the loop filter is optional, default off).
+    ///
+    /// # Panics
+    ///
+    /// If a sample the filter reads (its length's reach on each side) lies
+    /// outside the plane.
+    pub fn av1_loop_filter_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        filter: Av1EdgeFilter,
+    ) {
+        let reach = filter.length.reach();
+        let stride = dst.stride();
+        let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+        let (lines_x, lines_y) = if vertical {
+            (x + reach, y + AV1_EDGE_LINES)
+        } else {
+            (x + AV1_EDGE_LINES, y + reach)
+        };
+        assert!(
+            (if vertical { x } else { y }) >= reach
+                && lines_x <= dst.width()
+                && lines_y <= dst.height(),
+            "AV1 loop filter edge at ({x}, {y}) reads outside the plane"
+        );
+        deblock::av1::filter_edge(dst.data_mut(), y * stride + x, across, along, filter);
     }
 
     /// Filter one H.264 luma edge of a macroblock (§8.7.2.3, §8.7.2.4): the

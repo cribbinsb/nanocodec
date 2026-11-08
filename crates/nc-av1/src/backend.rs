@@ -28,6 +28,7 @@ use crate::cdf::{CdfContext, symbol_bits};
 use crate::cfl::ChromaFromLuma;
 use crate::coeff::{PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context};
 use crate::inter;
+use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
@@ -188,6 +189,8 @@ pub struct Av1Backend {
     dsp: Dsp,
     scratch: Scratch,
     params: Av1Params,
+    /// This frame's deblocking levels (`loop_filter_params()`).
+    loop_filter: LoopFilterParams,
 }
 
 nc_encoder::param_group! {
@@ -307,6 +310,8 @@ nc_encoder::param_group! {
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
+        loop_filter: 0.0, [0.0, 1.0],
+            "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
     }
@@ -388,6 +393,7 @@ impl CodecBackend for Av1Backend {
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
+            loop_filter: LoopFilterParams::OFF,
         })
     }
 
@@ -622,6 +628,7 @@ impl CodecBackend for Av1Backend {
             );
         }
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
+        self.loop_filter = self.frame_loop_filter();
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
         );
@@ -792,6 +799,16 @@ impl CodecBackend for Av1Backend {
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+        // Deblocking precedes CDEF (§7.14, §7.15), so CDEF chooses its
+        // strengths on the deblocked picture the decoder will filter.
+        loopfilter::apply(
+            &self.dsp,
+            recon,
+            &self.mode_info,
+            self.loop_filter,
+            self.width,
+            self.height,
+        );
         self.apply_cdef(source, recon);
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
@@ -818,6 +835,7 @@ impl CodecBackend for Av1Backend {
             height: self.height,
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
+            loop_filter: self.loop_filter,
             cdef: self.cdef,
             cdef_alternate: self.cdef_alternate,
             references: SlotUse {
@@ -963,6 +981,20 @@ impl Av1Backend {
             ),
             self.params.cdef_local_strong_secondary.round() as u8,
         )
+    }
+
+    /// This frame's deblocking levels: off, or libaom's pick-from-Q level
+    /// for every plane and direction (`av1.loop_filter`).
+    fn frame_loop_filter(&self) -> LoopFilterParams {
+        if self.params.loop_filter < 0.5 {
+            return LoopFilterParams::OFF;
+        }
+        let ac_q = i32::from(AC_QLOOKUP[self.frame_q_idx as usize]);
+        let level = loopfilter::level_from_q(ac_q, self.kind == FrameKind::Key);
+        LoopFilterParams {
+            level: [level; 4],
+            sharpness: 0,
+        }
     }
 
     /// Choose and apply this frame's CDEF strengths (the in-loop filter).

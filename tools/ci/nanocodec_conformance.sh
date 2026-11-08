@@ -32,9 +32,10 @@ MATRIX=(
 )
 
 # AV1 with inter frames: width height base_q_idx block frames intra_period
-# [intra_refresh]. Intra-refresh columns split superblocks into 8x8 intra and
-# inter blocks next to 16x16/32x32 ones, which exercises the reference-MV
-# scan step rule (AV1 §7.10.2.2, the 2026-11-08 desync).
+# [intra_refresh [loop_filter]]. Intra-refresh columns split superblocks into
+# 8x8 intra and inter blocks next to 16x16/32x32 ones, which exercises the
+# reference-MV scan step rule (AV1 §7.10.2.2, the 2026-11-08 desync).
+# loop_filter 1 enables deblocking (AV1 §7.14) at the pick-from-Q level.
 # The test pattern moves, so inter blocks use non-zero vectors, NEAREST/NEAR
 # from neighbours, and references that reach outside the picture.
 AV1_INTER_MATRIX=(
@@ -49,6 +50,10 @@ AV1_INTER_MATRIX=(
   "1916 1076 120 16 2 30"
   "256 128 120 16 6 1000 7"
   "264 136 120 16 6 1000 7"  # not a multiple of 16, with intra refresh
+  "352 288 120 16 6 3 0 1"     # deblocking: every filter length, key + inter
+  "1280 720 200 16 4 300 0 1"  # deblocking at a coarse quantiser, 64x64 blocks
+  "642 362 140 16 4 3 0 1"     # deblocking, odd-multiple frame size
+  "256 128 120 16 6 1000 7 1"  # deblocking across intra-refresh splits
 )
 
 # HEVC: width height QP block frames (sizes must be multiples of 8).
@@ -124,12 +129,13 @@ for entry in "${MATRIX[@]}"; do
 done
 
 for entry in "${AV1_INTER_MATRIX[@]}"; do
-  read -r w h q block frames period refresh <<<"$entry"
+  read -r w h q block frames period refresh loop_filter <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.ivf recon=$WORK/recon.yuv
   ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=8:allf=t" \
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
   refresh_args=()
-  [[ -n ${refresh:-} ]] && refresh_args=(--intra-refresh "$refresh")
+  [[ ${refresh:-0} != 0 ]] && refresh_args+=(--intra-refresh "$refresh")
+  [[ ${loop_filter:-0} != 0 ]] && refresh_args+=(--param av1.loop_filter=1)
   "$NANOCODEC" encode --codec av1 --input "$src" --width "$w" --height "$h" --fps 30 \
     --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \
     "${refresh_args[@]}" --output "$stream" --recon "$recon"

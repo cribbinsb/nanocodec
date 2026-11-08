@@ -24,6 +24,9 @@ Used in `crates/nc-av1`:
 - `src/predict.rs`: intra prediction formulas, edge extension and smooth
   weights from `aom_dsp/intrapred.c`, `intrapred_common.h` and
   `av1/common/reconintra.c`.
+- `src/loopfilter.rs`: deblocking edge selection, filter length and level
+  thresholds (`av1/common/av1_loopfilter.c`) and the pick-from-Q level fit
+  (`av1/encoder/picklpf.c`).
 
 Used in `crates/nc-dsp`:
 - `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..64`,
@@ -37,6 +40,8 @@ Used in `crates/nc-dsp`:
   direction search (`cdef_find_dir_c`, and the partial-sum formulation of
   its SIMD version) from `av1/common/cdef_block.c` and
   `cdef_block_simd.h`.
+- `src/deblock/av1.rs`: the loop filter masks and 4/6/8/14-tap filters
+  (`aom_dsp/loopfilter.c`).
 
 > Redistribution and use in source and binary forms, with or without
 > modification, are permitted provided that the following conditions are met:

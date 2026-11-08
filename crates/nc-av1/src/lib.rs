@@ -38,6 +38,7 @@ mod coeff;
 mod decoder_range;
 mod inter;
 pub mod ivf;
+mod loopfilter;
 mod mds3;
 mod modeinfo;
 mod mvcoding;

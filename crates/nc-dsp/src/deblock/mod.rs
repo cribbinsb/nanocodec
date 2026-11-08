@@ -23,6 +23,7 @@
 //! chroma) lies inside the plane. Loads and stores index their slices, so a
 //! broken contract panics rather than reads out of bounds.
 
+pub(crate) mod av1;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
 #[allow(unsafe_code)]
