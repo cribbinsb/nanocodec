@@ -63,6 +63,7 @@ fn measure(
         let mut pixels = [0; 16];
         prediction::predict(
             dsp,
+            prediction::NATIVE_FILTER,
             reference.plane(PlaneIndex::ALL[p]),
             bx,
             by,

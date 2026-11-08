@@ -45,9 +45,16 @@ enum Source {
     Inter,
 }
 
+/// An inter picture's reference and the frame's interpolation filter.
+#[derive(Clone, Copy)]
+pub(crate) struct InterReference<'r> {
+    pub picture: &'r Picture,
+    pub filter: prediction::InterpFilter,
+}
+
 struct TileDecoder<'r> {
     qindex: u8,
-    reference: Option<&'r Picture>,
+    reference: Option<InterReference<'r>>,
     state: BlockState,
     recon: Picture,
     dsp: Dsp,
@@ -69,7 +76,7 @@ pub(crate) fn decode(
     width: usize,
     height: usize,
     params: TileParams,
-    reference: Option<&Picture>,
+    reference: Option<InterReference<'_>>,
 ) -> Result<Picture> {
     let mut reader = Reader::new(data)?;
     if params.adaptive_cdf {
@@ -337,10 +344,10 @@ impl TileDecoder<'_> {
         Ok((mode, mv))
     }
 
-    /// Bilinear prediction of every plane of the block into `self.prediction`.
+    /// Prediction of every plane of the block into `self.prediction`.
     fn predict(
         &mut self,
-        reference: &Picture,
+        reference: InterReference<'_>,
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
@@ -353,7 +360,8 @@ impl TileDecoder<'_> {
             samples.resize(side * side, 0);
             prediction::predict(
                 &self.dsp,
-                reference.plane(index),
+                reference.filter,
+                reference.picture.plane(index),
                 px,
                 py,
                 mv,

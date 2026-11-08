@@ -15,6 +15,7 @@ use crate::entropy::Writer;
 use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
+use crate::prediction::InterpFilter;
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::{coeff, motion, prediction, transform};
@@ -81,6 +82,8 @@ pub(crate) struct CoderOptions {
     pub lambda_per_step_squared: f64,
     /// Quantizer rounding offset in 1/128 step ([`transform::quantize`]).
     pub rounding_q7: i32,
+    /// The frame's interpolation filter (inter pictures).
+    pub filter: InterpFilter,
 }
 
 /// One coding of a block: per plane, the levels of each transform
@@ -697,7 +700,7 @@ impl BlockCoder {
         self.write_coefficients(coded, layout, (x, y), true)
     }
 
-    /// Bilinear prediction of every plane of the block into `self.prediction`.
+    /// Prediction of every plane of the block into `self.prediction`.
     fn predict(
         &mut self,
         reference: &Picture,
@@ -713,6 +716,7 @@ impl BlockCoder {
             samples.resize(side * side, 0);
             prediction::predict(
                 &self.quantizer.dsp,
+                self.options.filter,
                 reference.plane(index),
                 px,
                 py,

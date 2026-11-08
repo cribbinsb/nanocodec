@@ -1,34 +1,89 @@
-//! AV2 fixed-bilinear single-reference prediction of square blocks from 4×4
-//! to 64×64, using the existing SIMD kernel.
+//! AV2 single-reference translational prediction of square blocks from 4×4
+//! to 64×64 with the frame-level interpolation filter, on nc-dsp's shared
+//! dispatched kernels (no AVM filter loop is copied).
 //!
-//! Final AVM's Q7 bilinear taps are multiples of eight. At eight-bit depth the
-//! first convolution shift is three, losing no information; the second shift is
-//! eleven. For quarter-pel luma / eighth-pel 4:2:0 chroma, the result is exactly
-//! H.264's Q3×Q3 bilinear interpolation with one final rounding. Thus AV2 reuses
-//! `nc_dsp::Filter::H264Chroma`, including its runtime SIMD dispatch. Independent
-//! AVM convolution goldens verify this equivalence; no AV2 filter loop is copied.
+//! - `EIGHTTAP_REGULAR`: AVM v1.0.0's `av2_sub_pel_filters_8` /
+//!   `av2_sub_pel_filters_4` (`av2/common/filter.h`) equal AV1's regular
+//!   8-tap and 4-tap filters, and `av2_get_interp_filter_params_with_block_size`
+//!   selects the 4-tap variant for a direction whose block edge is at most
+//!   four samples, exactly AV1's rule. Non-compound 8-bit rounding
+//!   (`ROUND0_BITS` 3, then 11) matches too, since AVM's high-bit-depth
+//!   offsets cancel exactly: this is `nc_dsp::Filter::Av1`.
+//! - `BILINEAR`: AVM's Q7 bilinear taps at the even 1/16 positions that
+//!   quarter-pel luma and eighth-pel 4:2:0 chroma reach are multiples of
+//!   sixteen, so the first shift of three loses nothing and the result is
+//!   H.264's Q3×Q3 bilinear interpolation with one final rounding:
+//!   `nc_dsp::Filter::H264Chroma` at eighth positions.
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Plane, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter};
 
+/// The frame-level interpolation filters of the subset (AVM `InterpFilter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterpFilter {
+    /// `EIGHTTAP_REGULAR`.
+    Regular,
+    /// `BILINEAR`.
+    Bilinear,
+}
+
+impl InterpFilter {
+    /// AVM `InterpFilter` value of `EIGHTTAP_REGULAR`.
+    const REGULAR_CODE: u32 = 0;
+    /// AVM `InterpFilter` value of `BILINEAR`.
+    const BILINEAR_CODE: u32 = 3;
+
+    /// The value coded in the frame header.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Regular => Self::REGULAR_CODE,
+            Self::Bilinear => Self::BILINEAR_CODE,
+        }
+    }
+
+    /// The filter a frame header codes, if the subset supports it.
+    #[must_use]
+    pub const fn from_code(code: u32) -> Option<Self> {
+        match code {
+            Self::REGULAR_CODE => Some(Self::Regular),
+            Self::BILINEAR_CODE => Some(Self::Bilinear),
+            _ => None,
+        }
+    }
+
+    /// The shared kernel computing this filter exactly (module docs).
+    #[must_use]
+    pub const fn kernel(self) -> Filter {
+        match self {
+            Self::Regular => Filter::Av1,
+            Self::Bilinear => Filter::H264Chroma,
+        }
+    }
+}
+
+/// Filter of the native 8×8 picture coders (`inter`, `search`).
+pub const NATIVE_FILTER: InterpFilter = InterpFilter::Regular;
 /// Largest prediction side: 64×64 luma blocks.
 const MAX_SIDE: usize = 64;
-/// Bilinear interpolation reads one sample beyond the block in each direction.
-const MAX_WINDOW: usize = MAX_SIDE + 1;
+/// Largest reference window: the block plus the longest filter's extra taps.
+const MAX_WINDOW: usize = MAX_SIDE + Filter::Av1.taps() - 1;
 /// Largest vector component magnitude, in eighth samples.
 const MAX_COMPONENT: i32 = 32766;
-/// Interpolation positions per sample of the shared kernel.
-const KERNEL_POSITIONS: i32 = 8;
+/// Motion vector units per luma sample (eighth-sample vectors).
+const VECTOR_UNITS: i32 = 8;
 
 /// Fill a raster `side`×`side` prediction (`side` is the square root of
 /// `output.len()`: 4, 8, 16, 32 or 64) without allocation.
 /// `x,y` are plane coordinates; the motion vector is in luma eighth-pel units.
 /// `subsample` is zero for luma and one for 4:2:0 chroma. Reference edges extend
-/// their nearest visible sample, independently of any allocated border padding.
+/// their nearest visible sample, independently of any allocated border padding
+/// (AVM `extend_mc_border`).
 /// # Errors
 /// Rejects unsupported block sizes, precision, coordinates or vector ranges.
 pub fn predict(
     dsp: &Dsp,
+    filter: InterpFilter,
     reference: &Plane,
     x: usize,
     y: usize,
@@ -49,66 +104,57 @@ pub fn predict(
             .iter()
             .any(|&v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
     {
-        return Err(DecodeError::Malformed("AV2 bilinear prediction parameters"));
+        return Err(DecodeError::Malformed("AV2 inter prediction parameters"));
     }
-    let denominator = KERNEL_POSITIONS << subsample;
+    // AVM `dec_calc_subpel_params`: a plane position in 1/16 samples (luma
+    // eighth-sample vectors double, 4:2:0 chroma ones are used as is), here
+    // expressed in the kernel's own positions per sample.
+    let kernel = filter.kernel();
+    let denominator = VECTOR_UNITS << subsample;
+    let positions = kernel.positions() as i32;
     let source_x = x as i32 + motion.1.div_euclid(denominator);
     let source_y = y as i32 + motion.0.div_euclid(denominator);
-    let frac_x = (motion.1.rem_euclid(denominator) * KERNEL_POSITIONS / denominator) as usize;
-    let frac_y = (motion.0.rem_euclid(denominator) * KERNEL_POSITIONS / denominator) as usize;
+    let frac_x = (motion.1.rem_euclid(denominator) * positions / denominator) as usize;
+    let frac_y = (motion.0.rem_euclid(denominator) * positions / denominator) as usize;
     let mut destination = PlaneViewMut::new(output, side, side, side).expect("square output block");
-    let extra = usize::from(frac_x != 0 || frac_y != 0);
-    if source_x >= 0
-        && source_y >= 0
-        && source_x as usize + side + extra <= reference.width()
-        && source_y as usize + side + extra <= reference.height()
-    {
-        let window = reference
-            .region(
-                source_x as isize,
-                source_y as isize,
-                side + extra,
-                side + extra,
-            )
-            .expect("visible reference window");
-        if extra == 0 {
-            destination.copy_from(&window);
-        } else {
-            dsp.predict(
-                Filter::H264Chroma,
-                size,
-                &window,
-                frac_x,
-                frac_y,
-                &mut destination,
-            );
-        }
+    let visible = |left: i32, top: i32, length: usize| {
+        left >= 0
+            && top >= 0
+            && left as usize + length <= reference.width()
+            && top as usize + length <= reference.height()
+    };
+    if frac_x == 0 && frac_y == 0 && visible(source_x, source_y, side) {
+        let block = reference
+            .region(source_x as isize, source_y as isize, side, side)
+            .expect("visible reference block");
+        destination.copy_from(&block);
         return Ok(());
     }
-    // Only out-of-picture blocks need a copied window; interpolation itself
-    // still uses the shared dispatched kernel.
+    let before = kernel.before() as i32;
+    let span = side + kernel.taps() - 1;
+    let (window_x, window_y) = (source_x - before, source_y - before);
+    if visible(window_x, window_y, span) {
+        let window = reference
+            .region(window_x as isize, window_y as isize, span, span)
+            .expect("visible reference window");
+        dsp.predict(kernel, size, &window, frac_x, frac_y, &mut destination);
+        return Ok(());
+    }
+    // Only windows reaching outside the picture need a copied window;
+    // interpolation itself still uses the shared dispatched kernel.
     let mut scratch = [0_u8; MAX_WINDOW * MAX_WINDOW];
-    let stride = side + 1;
     let source = reference.view();
-    for row in 0..=side {
-        let source_row = (source_y + row as i32).clamp(0, reference.height() as i32 - 1) as usize;
-        let samples = source.row(source_row);
-        for col in 0..=side {
-            let source_col =
-                (source_x + col as i32).clamp(0, reference.width() as i32 - 1) as usize;
-            scratch[row * stride + col] = samples[source_col];
+    let last_col = reference.width() as i32 - 1;
+    let last_row = reference.height() as i32 - 1;
+    for (row, line) in scratch.chunks_exact_mut(span).take(span).enumerate() {
+        let samples = source.row((window_y + row as i32).clamp(0, last_row) as usize);
+        for (col, sample) in line.iter_mut().enumerate() {
+            *sample = samples[(window_x + col as i32).clamp(0, last_col) as usize];
         }
     }
-    let window = PlaneView::new(&scratch[..stride * stride], stride, stride, stride)
+    let window = PlaneView::new(&scratch[..span * span], span, span, span)
         .expect("reference window fits the scratch");
-    dsp.predict(
-        Filter::H264Chroma,
-        size,
-        &window,
-        frac_x,
-        frac_y,
-        &mut destination,
-    );
+    dsp.predict(kernel, size, &window, frac_x, frac_y, &mut destination);
     Ok(())
 }
 
@@ -116,7 +162,8 @@ pub fn predict(
 mod tests {
     use super::*;
     use nc_dsp::Isa;
-    const REFERENCE_HASHES: [u64; 12] = [
+    /// `BILINEAR` hashes, from independent AVM convolution goldens.
+    const BILINEAR_HASHES: [u64; 12] = [
         6_396_820_888_593_953_854,
         16_810_956_350_860_985_665,
         2_171_647_985_108_975_452,
@@ -130,8 +177,29 @@ mod tests {
         6_686_517_549_857_571_365,
         16_412_718_813_187_182_358,
     ];
+    /// `EIGHTTAP_REGULAR` hashes, pinned from streams that avmdec and dav2d
+    /// decode to our reconstruction.
+    const REGULAR_HASHES: [u64; 12] = [
+        1_663_890_888_722_167_476,
+        5_747_071_902_698_203_367,
+        16_007_576_252_521_259_448,
+        3_208_752_414_308_641_919,
+        11_670_299_181_878_042_093,
+        9_827_726_518_834_135_675,
+        17_680_045_458_563_395_838,
+        18_038_277_641_848_984_337,
+        3_769_667_862_028_320_233,
+        12_959_694_213_367_711_569,
+        15_335_693_718_688_082_483,
+        11_386_102_679_276_639_507,
+    ];
 
-    fn phase_trace<const N: usize>(dsp: &Dsp, subsample: u8, pattern: usize) -> u64 {
+    fn phase_trace<const N: usize>(
+        dsp: &Dsp,
+        filter: InterpFilter,
+        subsample: u8,
+        pattern: usize,
+    ) -> u64 {
         let side = N.isqrt();
         let mut reference = Plane::new(24, 24, 0).unwrap();
         let mut state = 17_u32;
@@ -154,6 +222,7 @@ mod tests {
                     let mut output = [0_u8; N];
                     predict(
                         dsp,
+                        filter,
                         &reference,
                         position,
                         position,
@@ -171,24 +240,146 @@ mod tests {
         hash
     }
 
+    /// Scalar and SIMD kernels reproduce the pinned hashes of both filters.
     #[test]
-    fn shared_scalar_and_simd_match_original_avm_all_phases() {
-        for dsp in [Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()] {
-            let mut index = 0;
-            for side in [4, 8] {
-                for subsample in 0..2 {
-                    for pattern in 0..3 {
-                        let hash = if side == 4 {
-                            phase_trace::<16>(&dsp, subsample, pattern)
-                        } else {
-                            phase_trace::<64>(&dsp, subsample, pattern)
-                        };
-                        assert_eq!(
-                            hash, REFERENCE_HASHES[index],
-                            "side{side} sub{subsample} pattern{pattern}"
-                        );
-                        index += 1;
+    fn scalar_and_simd_match_pinned_hashes_all_phases() {
+        for (filter, hashes) in [
+            (InterpFilter::Bilinear, BILINEAR_HASHES),
+            (InterpFilter::Regular, REGULAR_HASHES),
+        ] {
+            for dsp in [Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()] {
+                let mut index = 0;
+                for side in [4, 8] {
+                    for subsample in 0..2 {
+                        for pattern in 0..3 {
+                            let hash = if side == 4 {
+                                phase_trace::<16>(&dsp, filter, subsample, pattern)
+                            } else {
+                                phase_trace::<64>(&dsp, filter, subsample, pattern)
+                            };
+                            assert_eq!(
+                                hash, hashes[index],
+                                "{filter:?} side{side} sub{subsample} pattern{pattern}"
+                            );
+                            index += 1;
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn header_codes_round_trip() {
+        for filter in [InterpFilter::Regular, InterpFilter::Bilinear] {
+            assert_eq!(InterpFilter::from_code(filter.code()), Some(filter));
+        }
+        assert_eq!(InterpFilter::from_code(1), None);
+    }
+
+    /// The coded prediction equals what the shared engine ranks for the same
+    /// quarter-sample vector (nc-encoder `Measurer::with_exact_prediction`:
+    /// `Filter::Av1` at 1/16 positions over an edge-extended border), for
+    /// every phase, both signs and blocks touching the picture edges.
+    #[test]
+    fn luma_matches_the_engine_ranking_prediction() {
+        const BORDER: usize = 32;
+        const QUARTERS: i32 = 4;
+        let dsp = Dsp::new();
+        let mut reference = Plane::new(40, 24, BORDER).unwrap();
+        let mut state = 99_u32;
+        for y in 0..24 {
+            for x in 0..40 {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                reference.view_mut().row_mut(y)[x] = (state >> 16) as u8;
+            }
+        }
+        reference.extend_borders();
+        let kernel = InterpFilter::Regular.kernel();
+        let positions = kernel.positions() as i32 / QUARTERS;
+        for (x, y) in [(0, 0), (8, 8), (32, 16), (24, 0)] {
+            for qy in -21..=21 {
+                for qx in -21..=21 {
+                    let mut coded = [0_u8; 64];
+                    predict(
+                        &dsp,
+                        InterpFilter::Regular,
+                        &reference,
+                        x,
+                        y,
+                        (2 * qy, 2 * qx),
+                        0,
+                        &mut coded,
+                    )
+                    .unwrap();
+                    let size = BlockSize::new(8, 8).unwrap();
+                    let span = 8 + kernel.taps() - 1;
+                    let before = kernel.before() as isize;
+                    let window = reference
+                        .region(
+                            x as isize + qx.div_euclid(QUARTERS) as isize - before,
+                            y as isize + qy.div_euclid(QUARTERS) as isize - before,
+                            span,
+                            span,
+                        )
+                        .unwrap();
+                    let mut ranked = [0_u8; 64];
+                    let mut view = PlaneViewMut::new(&mut ranked, 8, 8, 8).unwrap();
+                    dsp.predict(
+                        kernel,
+                        size,
+                        &window,
+                        (qx.rem_euclid(QUARTERS) * positions) as usize,
+                        (qy.rem_euclid(QUARTERS) * positions) as usize,
+                        &mut view,
+                    );
+                    assert_eq!(coded, ranked, "block ({x}, {y}) vector ({qx}, {qy})");
+                }
+            }
+        }
+    }
+
+    /// Windows reaching outside the picture read the nearest visible sample:
+    /// the same block inside an explicitly edge-extended copy predicts alike.
+    #[test]
+    fn out_of_picture_windows_extend_the_edges() {
+        const SIDE: usize = 8;
+        const PAD: usize = 24;
+        let dsp = Dsp::new();
+        let mut reference = Plane::new(16, 16, 0).unwrap();
+        let mut padded = Plane::new(16 + 2 * PAD, 16 + 2 * PAD, 0).unwrap();
+        for y in 0..16 {
+            for x in 0..16 {
+                reference.view_mut().row_mut(y)[x] = ((x * 41 + y * 23 + x * y * 5) % 256) as u8;
+            }
+        }
+        for y in 0..padded.height() {
+            for x in 0..padded.width() {
+                let (sx, sy) = (x.saturating_sub(PAD).min(15), y.saturating_sub(PAD).min(15));
+                padded.view_mut().row_mut(y)[x] = reference.view().row(sy)[sx];
+            }
+        }
+        for filter in [InterpFilter::Regular, InterpFilter::Bilinear] {
+            for motion in [(-70, -66), (-4, 90), (86, -2), (70, 74), (-150, 150)] {
+                for subsample in 0..2 {
+                    let mut edge = [0_u8; SIDE * SIDE];
+                    let mut inside = [0_u8; SIDE * SIDE];
+                    predict(&dsp, filter, &reference, 8, 0, motion, subsample, &mut edge).unwrap();
+                    predict(
+                        &dsp,
+                        filter,
+                        &padded,
+                        8 + PAD,
+                        PAD,
+                        motion,
+                        subsample,
+                        &mut inside,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        edge, inside,
+                        "{filter:?} motion {motion:?} subsample {subsample}"
+                    );
                 }
             }
         }
@@ -206,7 +397,20 @@ mod tests {
             (0, 0, (i32::MIN, 0), 0),
             (0, 0, (0, 0), 2),
         ] {
-            assert!(predict(&dsp, &reference, x, y, motion, subsample, &mut output).is_err());
+            let filter = InterpFilter::Regular;
+            assert!(
+                predict(
+                    &dsp,
+                    filter,
+                    &reference,
+                    x,
+                    y,
+                    motion,
+                    subsample,
+                    &mut output
+                )
+                .is_err()
+            );
             assert_eq!(output, [17; 16]);
         }
     }

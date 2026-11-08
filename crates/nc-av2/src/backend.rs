@@ -7,6 +7,7 @@ use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader};
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
+use crate::prediction::InterpFilter;
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
@@ -22,6 +23,7 @@ nc_encoder::param_group! {
         cdef: 1.0, [0.0, 1.0], "apply CDEF with strengths from the quantiser model, each kept where a sampled error check favours it (1), or leave it off (0)",
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
+        interp_filter: 0.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1); with CDEF and the deadzone, regular is +-0.15 dB vs bilinear (crowd/pan CBR)",
         max_leaf_log2: 4.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 16x16 measured best, larger leaves lose at high rates until the planner is tuned for AV2",
     }
 }
@@ -80,6 +82,15 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 }
 
 impl Av2Backend {
+    /// The registered frame-level interpolation filter.
+    fn filter(&self) -> InterpFilter {
+        if self.params.interp_filter >= 0.5 {
+            InterpFilter::Regular
+        } else {
+            InterpFilter::Bilinear
+        }
+    }
+
     fn coder(&mut self) -> &mut BlockCoder {
         self.coder
             .as_mut()
@@ -164,10 +175,9 @@ impl CodecBackend for Av2Backend {
         self.random = Some(rng);
     }
 
-    /// AV2 luma bilinear at quarter samples is the H.264 chroma bilinear at
-    /// eighth positions (see `prediction`).
+    /// The shared kernel that computes the frame's filter exactly.
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
-        Some(nc_dsp::Filter::H264Chroma)
+        Some(self.filter().kernel())
     }
 
     fn lambda(&self) -> f32 {
@@ -245,6 +255,7 @@ impl CodecBackend for Av2Backend {
                 self.params.inter_rounding_q7
             }
             .round() as i32,
+            filter: self.filter(),
         };
         self.coder = Some(
             BlockCoder::new(
@@ -336,6 +347,7 @@ impl CodecBackend for Av2Backend {
                 adaptive_cdf,
                 deblock: self.deblock,
                 cdef: self.cdef,
+                filter: self.filter(),
             };
             self.order_hint = (self.order_hint + 1) & ORDER_HINT_MASK;
             packet::inter(self.width, self.height, header, &tile)

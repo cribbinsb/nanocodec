@@ -3,6 +3,7 @@
 //! Reuses the intra path's transform reconstruction and coefficient contexts.
 //! Every block is predicted from the previous reconstructed picture; a block
 //! whose quantized residuals vanish carries skip syntax and no coefficients.
+use crate::prediction::NATIVE_FILTER;
 use crate::{
     coeff, entropy,
     intra::{self, Tile},
@@ -49,6 +50,7 @@ fn prediction<const N: usize>(
     let mut pixels = [0; N];
     crate::prediction::predict(
         dsp,
+        NATIVE_FILTER,
         reference.plane(PlaneIndex::ALL[plane]),
         x,
         y,
@@ -57,6 +59,30 @@ fn prediction<const N: usize>(
         &mut pixels,
     )?;
     Ok(pixels.map(i32::from))
+}
+
+/// Prediction of an 8×8 block's 4×4 transform blocks in [`intra::blocks`]
+/// order. Luma is predicted as one 8×8 block, as AVM predicts whole
+/// prediction blocks (`av2_init_inter_params`): the filter taps depend on the
+/// block size, so 4×4 luma pieces would select the 4-tap variant.
+fn block_prediction(
+    dsp: &Dsp,
+    reference: &Picture,
+    (x, y): (usize, usize),
+    vector: (i32, i32),
+) -> Result<[[i32; 16]; 6]> {
+    let luma = prediction::<64>(dsp, reference, 0, x, y, vector)?;
+    let quadrant = |left: usize, top: usize| -> [i32; 16] {
+        std::array::from_fn(|i| luma[(top + i / 4) * 8 + left + i % 4])
+    };
+    Ok([
+        quadrant(0, 0),
+        quadrant(4, 0),
+        quadrant(0, 4),
+        quadrant(4, 4),
+        prediction::<16>(dsp, reference, 1, x / 2, y / 2, vector)?,
+        prediction::<16>(dsp, reference, 2, x / 2, y / 2, vector)?,
+    ])
 }
 
 /// Write a single-reference zero-motion tile, returning its reconstruction.
@@ -89,11 +115,12 @@ impl PredictionCache {
             residuals: [[0; 16]; 6],
             distortion: [0; 2],
         };
+        let predictions = block_prediction(dsp, reference, position, vector)?;
         for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
             .into_iter()
             .enumerate()
         {
-            let predicted = prediction::<16>(dsp, reference, plane, x, y, vector)?;
+            let predicted = predictions[index];
             let view = source.plane(PlaneIndex::ALL[plane]).view();
             result.pixels[index] = predicted.map(|v| v as u8);
             result.residuals[index] =
@@ -202,15 +229,16 @@ impl Prepared {
                 ),
             )?;
         }
+        let predictions = match &cached {
+            Some(cache) => cache.pixels.map(|pixels| pixels.map(i32::from)),
+            None => block_prediction(dsp, reference, position, vector)?,
+        };
         for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
             .into_iter()
             .enumerate()
             .skip(if tx8 { 4 } else { 0 })
         {
-            let predicted = match &cached {
-                Some(cache) => cache.pixels[index].map(i32::from),
-                None => prediction::<16>(dsp, reference, plane, x, y, vector)?,
-            };
+            let predicted = predictions[index];
             let view = source.plane(PlaneIndex::ALL[plane]).view();
             let residual = cached.as_ref().map_or_else(
                 || {
@@ -565,9 +593,12 @@ pub(crate) fn decode_tile_with_adaptation(
             )?;
         }
         let mut u_nonzero = false;
-        for (plane, bx, by) in intra::blocks(x, y)
-            .into_iter()
-            .skip(if tx8 { 4 } else { 0 })
+        let predictions = block_prediction(&dsp, reference, (x, y), vector)?;
+        for (index, (plane, bx, by)) in
+            intra::blocks(x, y)
+                .into_iter()
+                .enumerate()
+                .skip(if tx8 { 4 } else { 0 })
         {
             let mut context = tile.context(plane, bx, by, u_nonzero)?;
             context.is_inter = true;
@@ -578,13 +609,7 @@ pub(crate) fn decode_tile_with_adaptation(
             if plane == 1 {
                 u_nonzero = coefficients.iter().any(|&c| c != 0);
             }
-            tile.reconstruct(
-                plane,
-                bx,
-                by,
-                &prediction::<16>(&dsp, reference, plane, bx, by, vector)?,
-                &coefficients,
-            )?;
+            tile.reconstruct(plane, bx, by, &predictions[index], &coefficients)?;
         }
         references.commit(x, y, 8, vector, is_new)?;
         above[x / 8] = skip;
@@ -681,6 +706,7 @@ fn encode_inter_impl(
         adaptive_cdf,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,
+        filter: NATIVE_FILTER,
     };
     let mut payload = crate::frame_header::write_inter(&sequence, header)?;
     payload.extend(tile);

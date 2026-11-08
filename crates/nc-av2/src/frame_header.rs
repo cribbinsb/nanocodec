@@ -7,12 +7,17 @@
 
 use crate::cdef::CdefParams;
 use crate::deblock::DeblockParams;
+use crate::prediction::InterpFilter;
 use crate::sequence::SequenceHeader;
 use nc_common::BitWriter;
 use nc_common::decode::{BitReader, DecodeError, Result};
 
 /// `OBU_CLOSED_LOOP_KEY` in final AV2 (different from AV1 frame OBUs).
 pub const CLOSED_LOOP_KEY: u8 = 4;
+
+/// Bits of a non-switchable frame interpolation filter (AVM
+/// `read_frame_interp_filter`).
+const LOG_SWITCHABLE_FILTERS: u32 = 2;
 
 /// Fields that vary in the initial one-tile keyframe header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +206,8 @@ pub struct InterHeader {
     pub deblock: DeblockParams,
     /// CDEF parameters (off for lossless frames).
     pub cdef: CdefParams,
+    /// The frame's (non-switchable) interpolation filter.
+    pub filter: InterpFilter,
 }
 
 fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
@@ -225,7 +232,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
 
 /// Write a forward inter header referencing the sole previous reconstructed picture.
 /// Requires all reference slots to contain that picture. Uses identity global
-/// motion, quarter-pel precision, bilinear interpolation, optional tile-local CDF updates,
+/// motion, quarter-pel precision, the frame's interpolation filter, optional tile-local CDF updates,
 /// one tile, single-reference prediction, the requested deblocking and no other
 /// in-loop filters.
 /// # Errors
@@ -248,7 +255,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bit(false); // allow_intrabc
     bits.put_bit(true); // quarter-pel precision (no second precision flag)
     bits.put_bit(false); // non-switchable interpolation
-    bits.put_bits(3, 2); // BILINEAR
+    bits.put_bits(frame.filter.code(), LOG_SWITCHABLE_FILTERS);
     bits.put_bit(!frame.adaptive_cdf); // disable CDF update
     bits.put_bit(true); // uniform tile spacing
     if seq.max_width > 64 {
@@ -289,6 +296,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             refresh_flags: 255,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            filter: InterpFilter::Regular,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -310,7 +318,9 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     fixed(&mut bits, 0, 1, "AV2 intra block copy")?;
     fixed(&mut bits, 1, 1, "AV2 non-quarter-pel motion")?;
     fixed(&mut bits, 0, 1, "AV2 switchable interpolation")?;
-    fixed(&mut bits, 3, 2, "AV2 non-bilinear interpolation")?;
+    let filter = InterpFilter::from_code(bits.read_bits(LOG_SWITCHABLE_FILTERS)?).ok_or(
+        DecodeError::Unsupported("AV2 interpolation other than regular or bilinear"),
+    )?;
     let adaptive_cdf = !bits.read_bit()?;
     fixed(&mut bits, 1, 1, "AV2 non-uniform tile spacing")?;
     if seq.max_width > 64 {
@@ -346,6 +356,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         refresh_flags,
         deblock,
         cdef,
+        filter,
     };
     validate_inter(seq, frame)?;
     Ok((frame, bits.position() / 8))
@@ -363,25 +374,25 @@ mod tests {
     use super::*;
 
     const INTER_REFERENCE: [&[u8]; 8] = [
-        &[248, 7, 255, 235, 192, 2],
-        &[248, 7, 255, 235, 192, 64, 144],
-        &[248, 7, 255, 235, 217, 0, 144],
-        &[248, 7, 255, 235, 255, 192, 144],
-        &[248, 7, 255, 235, 192, 1, 0],
-        &[248, 7, 255, 235, 192, 32, 72],
-        &[248, 7, 255, 235, 204, 128, 72],
-        &[248, 7, 255, 235, 223, 224, 72],
+        &[248, 7, 255, 232, 192, 2],
+        &[248, 7, 255, 232, 192, 64, 144],
+        &[248, 7, 255, 232, 217, 0, 144],
+        &[248, 7, 255, 232, 255, 192, 144],
+        &[248, 7, 255, 232, 192, 1, 0],
+        &[248, 7, 255, 232, 192, 32, 72],
+        &[248, 7, 255, 232, 204, 128, 72],
+        &[248, 7, 255, 232, 223, 224, 72],
     ];
 
     const ADAPTIVE_INTER_REFERENCE: [&[u8]; 8] = [
-        &[248, 7, 255, 235, 64, 2],
-        &[248, 7, 255, 235, 64, 64, 144],
-        &[248, 7, 255, 235, 89, 0, 144],
-        &[248, 7, 255, 235, 127, 192, 144],
-        &[248, 7, 255, 235, 64, 1, 0],
-        &[248, 7, 255, 235, 64, 32, 72],
-        &[248, 7, 255, 235, 76, 128, 72],
-        &[248, 7, 255, 235, 95, 224, 72],
+        &[248, 7, 255, 232, 64, 2],
+        &[248, 7, 255, 232, 64, 64, 144],
+        &[248, 7, 255, 232, 89, 0, 144],
+        &[248, 7, 255, 232, 127, 192, 144],
+        &[248, 7, 255, 232, 64, 1, 0],
+        &[248, 7, 255, 232, 64, 32, 72],
+        &[248, 7, 255, 232, 76, 128, 72],
+        &[248, 7, 255, 232, 95, 224, 72],
     ];
 
     #[test]
@@ -417,12 +428,16 @@ mod tests {
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
+                    filter: InterpFilter::Regular,
                 };
-                let bytes = write_inter(&sequence, inter).unwrap();
-                assert_eq!(
-                    parse_inter(&sequence, &bytes).unwrap(),
-                    (inter, bytes.len())
-                );
+                for filter in [InterpFilter::Regular, InterpFilter::Bilinear] {
+                    let inter = InterHeader { filter, ..inter };
+                    let bytes = write_inter(&sequence, inter).unwrap();
+                    assert_eq!(
+                        parse_inter(&sequence, &bytes).unwrap(),
+                        (inter, bytes.len())
+                    );
+                }
             }
         }
     }
@@ -448,6 +463,7 @@ mod tests {
                     refresh_flags: 255,
                     deblock: DeblockParams::OFF,
                     cdef: CdefParams::OFF,
+                    filter: InterpFilter::Regular,
                 };
                 let prefix = write_inter(&seq, frame).unwrap();
                 assert_eq!(prefix, INTER_REFERENCE[index]);

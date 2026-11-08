@@ -1,5 +1,5 @@
 //! Small candidate-first motion search reusing shared SIMD distortion kernels.
-//! Shared SIMD bilinear prediction supplies exact AV2 subpixel samples.
+//! Shared SIMD prediction (the native coder's filter) supplies exact AV2 subpixel samples.
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 
@@ -73,7 +73,17 @@ impl Search {
             self.dsp.variance(size, source, &view).sse
         } else {
             let mut pixels = [0; 64];
-            crate::prediction::predict(&self.dsp, reference, x, y, vector, 0, &mut pixels).ok()?;
+            crate::prediction::predict(
+                &self.dsp,
+                crate::prediction::NATIVE_FILTER,
+                reference,
+                x,
+                y,
+                vector,
+                0,
+                &mut pixels,
+            )
+            .ok()?;
             let view = PlaneView::new(&pixels, 8, 8, 8).expect("fixed prediction");
             self.dsp.variance(size, source, &view).sse
         };

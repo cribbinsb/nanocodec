@@ -168,7 +168,10 @@ impl Decoder {
                             width,
                             height,
                             params,
-                            Some(reference),
+                            Some(tile_decoder::InterReference {
+                                picture: reference,
+                                filter: header.filter,
+                            }),
                         )?
                     });
                 }
