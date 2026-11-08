@@ -44,6 +44,7 @@ TIMING_CASES=(
 # Frame dropping: a target far below the maximum-quantizer rate, so frames
 # must be dropped (checked in the rate log), flat and layered.
 DROP_CASES=(
+  "--bitrate 8 --frame-drop"
   "--bitrate 8 --peak-bitrate 8 --frame-drop"
   "--bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 2"
   "--bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3"

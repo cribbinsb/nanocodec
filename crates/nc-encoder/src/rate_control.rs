@@ -256,6 +256,9 @@ pub(crate) struct RateController {
     scheduled_key_debt: f64,
     last_index: u64,
     occupancy: f64,
+    /// The same leaky bucket drained at the target rather than the peak
+    /// rate: what a strict-CBR receiver holds. Only frame dropping reads it.
+    target_occupancy: f64,
     last_hint: f64,
     /// Complexity hint of the most recent inter frame (drop prediction).
     last_inter_hint: Option<f64>,
@@ -310,6 +313,7 @@ impl RateController {
             scheduled_key_debt: 0.,
             last_index: 0,
             occupancy: 0.,
+            target_occupancy: 0.,
             last_hint: 1.,
             last_inter_hint: None,
             last_budget: 1.,
@@ -344,6 +348,7 @@ impl RateController {
         // A smaller modeled VBV clips excess occupancy after counting overflow;
         // it does not claim to preserve bytes already queued by a transport.
         self.occupancy = self.occupancy.min(s.capacity);
+        self.target_occupancy = self.target_occupancy.min(s.capacity);
         if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
             self.model = [None; MODEL_CLASSES];
         }
@@ -567,7 +572,11 @@ impl RateController {
     /// Whether the next inter frame should be skipped: frame dropping is on
     /// and, even at the maximum quantizer, the frame plus the `protected`
     /// frames that must follow it before the next droppable one (lower
-    /// temporal layers) would overflow the buffer after their drain. Each
+    /// temporal layers) would overflow the buffer after their drain, in
+    /// either the peak-rate bucket or the target-rate one (the tighter
+    /// bound: with the default peak of twice the target, a sustained
+    /// overshoot would otherwise stall a strict-CBR receiver long before
+    /// the peak bucket fills). Each
     /// is predicted with the costliest observed inter model and the last
     /// inter frame's complexity: underestimating would let a frame through
     /// that overflows, and an overflow forgets bits, so the stream would
@@ -588,7 +597,11 @@ impl RateController {
         let s = self.settings;
         let smallest = model * hint / self.steps[s.max as usize].powf(s.config.rate_exponent);
         let frames = f64::from(protected + 1);
-        self.occupancy + frames * (smallest - s.peak / self.frame_fps) > s.capacity
+        let overflows = |occupancy: f64, drain_bps: f64| {
+            occupancy + frames * (smallest - drain_bps / self.frame_fps) > s.capacity
+        };
+        overflows(self.occupancy, s.peak)
+            || overflows(self.target_occupancy, s.config.target_bps as f64)
     }
 
     /// Account for a dropped frame: its interval passes with no bits, so the
@@ -600,6 +613,7 @@ impl RateController {
         self.scheduled_key_debt =
             (self.scheduled_key_debt - (uniform - self.inter_budget())).max(0.);
         self.occupancy = (self.occupancy - self.settings.peak / self.frame_fps).max(0.);
+        self.target_occupancy = (self.target_occupancy - uniform).max(0.);
         self.elapsed += 1. / self.frame_fps;
         self.stats.dropped_frames += 1;
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);
@@ -656,6 +670,8 @@ impl RateController {
             self.stats.target_unreachable_frames += 1;
         }
         self.occupancy = self.occupancy.clamp(0., self.settings.capacity);
+        self.target_occupancy =
+            (self.target_occupancy + bits as f64 - uniform).clamp(0., self.settings.capacity);
         // Keep actual target debt even when it exceeds the physical buffer.
         // Clipping it independently of a large scheduled key loan invents
         // negative excess (and undeserved extra P budget). Response is already
@@ -1054,5 +1070,27 @@ mod tests {
         r.drop_frame();
         assert!((occupancy - r.occupancy - 1_000.).abs() < 1e-6);
         assert_eq!((r.stats().dropped_frames, r.stats().frames), (1, 1));
+    }
+
+    #[test]
+    fn drops_hold_the_target_rate_bucket_under_a_higher_peak() {
+        let mut cfg = RateControlConfig::new(30_000);
+        cfg.frame_drop = true; // default peak: twice the target
+        let mut r = controller(30_000);
+        r.reconfigure(cfg).unwrap();
+        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.feedback(1_500); // 1.5x the target per frame, under the peak
+        let mut index = 2;
+        while !r.should_drop(0) {
+            r.select(false, index, HINT, LayerPosition::FLAT);
+            r.feedback(1_500);
+            index += 1;
+            assert!(index < 100, "never dropped");
+        }
+        assert_eq!(
+            r.stats().buffer_overflows,
+            0,
+            "the peak bucket never filled"
+        );
     }
 }

@@ -77,8 +77,10 @@ reconstruction).
   analysis, `RateController::should_drop(protected)` predicts the frame at
   the maximum quantizer (costliest observed inter model × last inter
   complexity) and drops it when it, plus the `protected` lower-layer frames
-  that must follow before the next droppable one, would overflow the
-  leaky bucket after their drain. Below the maximum quantizer nothing is
+  that must follow before the next droppable one, would overflow either
+  leaky bucket after its drain: the peak-rate one (VBV) or a target-rate
+  one (what a strict-CBR receiver holds; added on the rate-control agent's
+  request, read only by frame dropping). Below the maximum quantizer nothing is
   dropped. Keys (periodic or requested) and referenced frames never are.
 - A drop emits nothing (`metadata.dropped`, empty `data`); `select()` and
   `feedback()` are not called (models untouched); `drop_frame()` drains
@@ -93,7 +95,8 @@ reconstruction).
   5 s run is the 150 kbit initial buffer fill the leaky bucket allows.
   With three temporal layers only top-layer frames can drop: H.264
   347→236 kbps, 118→41 overflows. With the default peak (2× target) the
-  bucket drains at the peak, so drops start only above the peak.
+  target-rate bucket now drives the drops: crowd 150 kbps H.264/HEVC/AV1
+  183/179/180 kbps with 0 peak overflows (before it: no drops at all).
 - Conformance: three dropped-frame cases per codec (flat, L1T2, L1T3) in
   `realuse_conformance.sh`; unit tests in rate control, structure and the
   HEVC decoder.
@@ -129,8 +132,5 @@ reconstruction).
 
 ## Next (priority order)
 
-- Frame dropping follow-up (coordinator/rate-control agent): key the drop
-  rule off the target-rate bucket (or the tighter of target and peak), not
-  only the peak bucket.
 6. Intra refresh + LTR/feedback (design note to the coordinator first).
 7. C API (nc-capi).
