@@ -176,6 +176,17 @@ systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 nice -n 10 \
   set and the `long` reference suite run it by default), so errors that
   accumulate over long P-frame chains are seen.
 
+## Adoption rule (quality vs CPU)
+
+Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-08):
+- dBD: mean of PSNR-YUV and VMAF v1 BD-rate (%) vs the current default, TRAIN then VAL.
+- dCPU: single-core instruction change (%), host callgrind, confirmed on the Jetson.
+- Adopt when J < 0, i.e. at least 0.6% bits saved per 1% CPU added.
+- Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
+  --rtc; no content class worse than about +3% on either metric.
+- Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick
+  presets at other trade-offs; k only decides today's default.
+
 ## Measure speed
 
 - **Instruction counts (load-independent, preferred):**
