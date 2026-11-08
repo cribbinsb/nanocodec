@@ -2,6 +2,8 @@
 //! including temporal sub-layers and per-position reference picture sets.
 use crate::contexts::SliceKind;
 use crate::decoder_dpb::SetEntry;
+use nc_common::ColourInfo;
+use nc_common::colour::read_video_signal_type;
 use nc_common::decode::{BitReader, DecodeError};
 
 /// Most temporal sub-layers emitted (hierarchical P with three layers).
@@ -37,6 +39,8 @@ pub(super) struct Sequence {
     pub visible: (usize, usize),
     reference_sets: [ReferenceSet; MAX_REFERENCE_SETS],
     reference_set_count: usize,
+    /// Colour signalling from the VUI (default when absent).
+    pub colour: ColourInfo,
 }
 impl Sequence {
     /// The SPS reference picture set `index`.
@@ -224,7 +228,11 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     flag(&mut r, false, "long term references")?;
     flag(&mut r, true, "temporal MVP")?;
     flag(&mut r, false, "strong smoothing")?;
-    flag(&mut r, false, "VUI")?;
+    let colour = if r.read_bit()? {
+        vui(&mut r)?
+    } else {
+        ColourInfo::default()
+    };
     flag(&mut r, false, "SPS extension")?;
     r.trailing_bits()?;
     if r.remaining_bits() != 0 {
@@ -239,7 +247,27 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
         visible,
         reference_sets,
         reference_set_count,
+        colour,
     })
+}
+/// The `vui_parameters()` subset the encoder emits (HEVC §E.2.1): only the
+/// video signal type, which is returned.
+fn vui(r: &mut BitReader<'_>) -> Result<ColourInfo, DecodeError> {
+    flag(r, false, "VUI aspect ratio")?;
+    flag(r, false, "VUI overscan")?;
+    let colour = if r.read_bit()? {
+        read_video_signal_type(r)?
+    } else {
+        ColourInfo::default()
+    };
+    flag(r, false, "VUI chroma location")?;
+    flag(r, false, "VUI neutral chroma")?;
+    flag(r, false, "VUI field sequence")?;
+    flag(r, false, "VUI frame/field info")?;
+    flag(r, false, "VUI display window")?;
+    flag(r, false, "VUI timing")?;
+    flag(r, false, "VUI bitstream restriction")?;
+    Ok(colour)
 }
 pub(super) fn parameters(bytes: &[u8]) -> Result<Parameters, DecodeError> {
     let mut r = BitReader::new(bytes);

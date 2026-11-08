@@ -11,6 +11,7 @@ fn config(width: usize, height: usize, qp: u32, params: ParamOverrides) -> Encod
         block_log2: 4,
         key_qp_offset: None,
         temporal_layers: 1,
+        colour: nc_encoder::ColourInfo::default(),
         params,
     }
 }
@@ -369,4 +370,45 @@ fn nv12_input_codes_the_same_stream_as_i420() {
     }
     let wrong = nc_common::RawFrame::packed_i420(&[0; 24], 4, 4).unwrap();
     assert!(camera.encode_raw(&wrong).is_err());
+}
+#[test]
+fn colour_signalling_reaches_the_decoder() {
+    use nc_encoder::{ColourDescription, ColourInfo};
+    for colour in [
+        ColourInfo::default(),
+        ColourInfo {
+            description: Some(ColourDescription::BT709),
+            full_range: true,
+        },
+        ColourInfo {
+            description: None,
+            full_range: true,
+        },
+    ] {
+        let mut cfg = config(32, 32, 30, ParamOverrides::default());
+        cfg.colour = colour;
+        let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+        let mut dec = Decoder::new();
+        for index in 0..3 {
+            let frame = enc.encode(&source(32, 32, index));
+            equal(&dec.decode(&frame.data).unwrap(), enc.reconstruction());
+        }
+        assert_eq!(dec.colour(), Some(colour));
+    }
+}
+#[test]
+fn identity_matrix_is_rejected_for_420_output() {
+    use nc_encoder::{ColourDescription, ColourInfo, ConfigError};
+    let mut cfg = config(32, 32, 30, ParamOverrides::default());
+    cfg.colour = ColourInfo {
+        description: Some(ColourDescription {
+            matrix: nc_common::colour::matrix::IDENTITY,
+            ..ColourDescription::BT709
+        }),
+        full_range: true,
+    };
+    assert_eq!(
+        Encoder::<crate::H264Backend>::new(cfg).err(),
+        Some(ConfigError::Colour)
+    );
 }

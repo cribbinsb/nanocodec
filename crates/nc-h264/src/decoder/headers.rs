@@ -1,4 +1,7 @@
 //! Strict parsing of nanocodec's progressive High-profile parameter sets.
+use nc_common::ColourInfo;
+use nc_common::colour::read_video_signal_type;
+
 use super::bits::Bits;
 use super::dpb::Modification;
 use super::{DecodeError, Result};
@@ -13,6 +16,8 @@ pub(super) struct Sps {
     pub height: usize,
     pub max_num_ref_frames: usize,
     pub frame_num_gaps: bool,
+    /// Colour signalling from the VUI (default when absent).
+    pub colour: ColourInfo,
 }
 /// The slice header fields reconstruction and reference handling need.
 #[derive(Debug, Clone)]
@@ -70,12 +75,18 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
     if left != 0 || top != 0 || right >= 8 || bottom >= 8 {
         return Err(DecodeError::Unsupported("H264 crop"));
     }
-    // VUI is not needed for reconstruction; fully consume the emitted subset.
+    // VUI is not needed for reconstruction; fully consume the emitted
+    // subset (§E.1.1) and keep the colour signalling for the caller.
+    let mut colour = ColourInfo::default();
     if b.bit()? {
-        for _ in 0..4 {
-            if b.bit()? {
-                return Err(DecodeError::Unsupported("H264 VUI"));
-            }
+        if b.bit()? || b.bit()? {
+            return Err(DecodeError::Unsupported("H264 VUI aspect/overscan"));
+        }
+        if b.bit()? {
+            colour = read_video_signal_type(b.reader())?;
+        }
+        if b.bit()? {
+            return Err(DecodeError::Unsupported("H264 VUI chroma location"));
         }
         if b.bit()? {
             b.bits(32)?;
@@ -102,6 +113,7 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
         height: rows * 16 - 2 * bottom,
         max_num_ref_frames: max_num_ref_frames as usize,
         frame_num_gaps,
+        colour,
     })
 }
 pub(super) fn pps(data: &[u8]) -> Result<()> {

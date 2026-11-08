@@ -19,7 +19,7 @@ use dpb::Dpb;
 use headers::{SliceHeader, Sps};
 pub use nc_common::decode::DecodeError;
 use nc_common::decode::{annex_b_units, unescape_rbsp};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{ColourInfo, Picture, PlaneIndex};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 type Result<T> = std::result::Result<T, DecodeError>;
 /// NAL unit header fields (§7.3.1).
@@ -59,6 +59,11 @@ impl Decoder {
             dsp,
             mc,
         }
+    }
+    /// Colour signalling of the active SPS (`None` before the first one).
+    #[must_use]
+    pub fn colour(&self) -> Option<ColourInfo> {
+        self.sps.map(|sps| sps.colour)
     }
     /// Decode a complete emitted access unit into visible-size I420 pixels.
     ///

@@ -15,6 +15,10 @@ nanocodec encode --codec av1 --input input.yuv --width 640 --height 480 \
 point for borrowed I420/YV12/NV12 frames with any stride (`nc_common::RawFrame`),
 and code exactly the same stream as the equivalent I420 input.
 
+`--colour bt709|bt601|bt601-625|P,T,M` and `--range full|limited` signal the
+colour description and sample range (H.264/HEVC VUI, AV1 `color_config`);
+without them nothing is signalled. They do not change the coded pictures.
+
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
 the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).

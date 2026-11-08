@@ -137,6 +137,7 @@ impl BrowserEncoder {
             block_log2: 4,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: preset(codec, fast).map_err(js_error)?,
         };
         let inner = match codec {

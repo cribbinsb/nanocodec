@@ -131,7 +131,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         config.params = config.params.layered_over(B::DEFAULT_PARAMS);
-        validate_timing(&config)?;
+        validate_stream(&config)?;
         config
             .params
             .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
@@ -727,14 +727,17 @@ fn check_dimensions(
     }
 }
 
-/// Check the frame rate, intra period and temporal structure of `config`.
-fn validate_timing(config: &EncoderConfig) -> Result<(), ConfigError> {
+/// Check the frame rate, intra period, temporal structure and colour
+/// signalling of `config`.
+fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
     if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
         Err(ConfigError::FrameRate)
     } else if config.intra_period == 0 {
         Err(ConfigError::IntraPeriod)
     } else if !(1..=MAX_TEMPORAL_LAYERS).contains(&config.temporal_layers) {
         Err(ConfigError::TemporalLayers(config.temporal_layers))
+    } else if !config.colour.is_valid_for_420() {
+        Err(ConfigError::Colour)
     } else {
         Ok(())
     }

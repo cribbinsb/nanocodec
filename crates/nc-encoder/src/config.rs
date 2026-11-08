@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use nc_common::ColourInfo;
+
 use crate::params::{ParamError, ParamOverrides};
 
 /// The output bitstream format.
@@ -54,6 +56,10 @@ pub struct EncoderConfig {
     /// quantiser scale; `None` lets the backend choose. An experiment knob
     /// (backends that do not use it ignore it).
     pub key_qp_offset: Option<i32>,
+    /// Colour signalling written to the sequence headers (H.264/HEVC VUI,
+    /// AV1 `color_config`). The default signals nothing and keeps streams
+    /// byte-identical to an encoder without colour support.
+    pub colour: ColourInfo,
     /// Heuristic parameters set away from their defaults (see
     /// `nc_encoder::engine_specs` and `nanocodec params`).
     pub params: ParamOverrides,
@@ -92,6 +98,9 @@ pub enum ConfigError {
     TemporalLayers(u8),
     /// A parameter override is unknown or out of range.
     Param(ParamError),
+    /// The colour description cannot describe 4:2:0 output (identity
+    /// matrix).
+    Colour,
 }
 
 impl fmt::Display for ConfigError {
@@ -115,6 +124,10 @@ impl fmt::Display for ConfigError {
             Self::IntraPeriod => write!(f, "intra period must be at least 1"),
             Self::TemporalLayers(n) => write!(f, "{n} temporal layers are not supported"),
             Self::Param(e) => write!(f, "{e}"),
+            Self::Colour => write!(
+                f,
+                "the identity colour matrix needs 4:4:4 (output is 4:2:0)"
+            ),
         }
     }
 }

@@ -5,7 +5,8 @@
 //! `ENCODER_PLAN.md` §4.2.1).
 
 use nc_common::BitWriter;
-use nc_encoder::FrameRate;
+use nc_common::colour::write_video_signal_type;
+use nc_encoder::{ColourInfo, FrameRate};
 
 use crate::references::PictureReferences;
 use crate::tables::LEVELS;
@@ -59,6 +60,8 @@ pub struct StreamParams {
     /// `gaps_in_frame_num_value_allowed_flag`: set for three-layer streams
     /// so that their T0 layer alone is a conforming stream (`references.rs`).
     pub frame_num_gaps: bool,
+    /// Colour signalling written in the VUI (nothing by default).
+    pub colour: ColourInfo,
 }
 
 impl StreamParams {
@@ -75,6 +78,7 @@ impl StreamParams {
             level_idc: level_for(mb_cols, mb_rows, frame_rate),
             max_num_ref_frames: 1,
             frame_num_gaps: false,
+            colour: ColourInfo::default(),
         }
     }
 
@@ -87,6 +91,12 @@ impl StreamParams {
             frame_num_gaps: temporal_layers > 2,
             ..self
         }
+    }
+
+    /// These parameters with `colour` signalled in the VUI.
+    #[must_use]
+    pub fn with_colour(self, colour: ColourInfo) -> Self {
+        Self { colour, ..self }
     }
 
     /// Number of macroblocks in a picture.
@@ -146,17 +156,21 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
         w.put_ue(crop_bottom as u32);
     }
     w.put_bit(true); // vui_parameters_present_flag
-    write_vui(&mut w, p.frame_rate, p.max_num_ref_frames);
+    write_vui(&mut w, p);
     w.trailing_bits();
     w.into_bytes()
 }
 
-/// `vui_parameters()` (§E.1.1): timing information and bitstream
-/// restrictions only.
-fn write_vui(w: &mut BitWriter, frame_rate: FrameRate, max_num_ref_frames: u32) {
+/// `vui_parameters()` (§E.1.1): colour signalling when configured, timing
+/// information and bitstream restrictions.
+fn write_vui(w: &mut BitWriter, p: &StreamParams) {
+    let (frame_rate, max_num_ref_frames) = (p.frame_rate, p.max_num_ref_frames);
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
-    w.put_bit(false); // video_signal_type_present_flag
+    w.put_bit(p.colour.is_signalled()); // video_signal_type_present_flag
+    if p.colour.is_signalled() {
+        write_video_signal_type(w, p.colour);
+    }
     w.put_bit(false); // chroma_loc_info_present_flag
     w.put_bit(true); // timing_info_present_flag
     // A frame lasts two ticks (§E.2.1: frame rate = time_scale / (2 * num_units_in_tick)).

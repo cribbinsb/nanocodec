@@ -51,6 +51,7 @@ pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use layer::LayerPosition;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
+pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, DecisionParams, LayerParams, ParamError, ParamOverrides, ParamSpec,
     PlannerParams, RateParams, engine_specs,

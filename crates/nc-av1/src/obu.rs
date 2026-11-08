@@ -15,7 +15,8 @@
 //! refreshes the slots it names (`refresh_frame_flags`; none for the
 //! droppable top layer).
 
-use nc_common::{BitWriter, leb128};
+use nc_common::colour::write_code_points;
+use nc_common::{BitWriter, ColourInfo, leb128};
 
 use crate::cdef::CdefParams;
 
@@ -77,7 +78,12 @@ pub fn operating_point_idc(temporal_layers: u8, op: u8) -> u32 {
 
 /// Sequence header OBU payload (AV1 §5.5).
 #[must_use]
-pub fn sequence_header(width: usize, height: usize, temporal_layers: u8) -> Vec<u8> {
+pub fn sequence_header(
+    width: usize,
+    height: usize,
+    temporal_layers: u8,
+    colour: ColourInfo,
+) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bits(0, 3); // seq_profile: Main (8/10-bit 4:2:0)
     w.put_bit(false); // still_picture
@@ -115,8 +121,13 @@ pub fn sequence_header(width: usize, height: usize, temporal_layers: u8) -> Vec<
     // color_config() (§5.5.2)
     w.put_bit(false); // high_bitdepth
     w.put_bit(false); // mono_chrome
-    w.put_bit(false); // color_description_present_flag
-    w.put_bit(false); // color_range: studio swing
+    w.put_bit(colour.description.is_some()); // color_description_present_flag
+    if let Some(description) = colour.description {
+        // The identity matrix (the sRGB special case, which has no
+        // color_range bit) is rejected for 4:2:0 at configuration.
+        write_code_points(&mut w, description);
+    }
+    w.put_bit(colour.full_range); // color_range
     w.put_bits(CHROMA_SAMPLE_POSITION_UNKNOWN, 2); // chroma_sample_position
     w.put_bit(false); // separate_uv_delta_q
     w.put_bit(false); // film_grain_params_present

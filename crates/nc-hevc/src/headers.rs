@@ -11,8 +11,9 @@
 //! pictures, so sub-bitstream extraction by `TemporalId` (§10) leaves a
 //! conforming stream.
 
-use nc_common::BitWriter;
+use nc_common::colour::write_video_signal_type;
 use nc_common::decode::{DecodeError, annex_b_units};
+use nc_common::{BitWriter, ColourInfo};
 
 /// NAL unit types used (HEVC Table 7-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +130,8 @@ pub struct StreamInfo {
     pub sao: (bool, bool),
     /// Temporal sub-layers (1 for a flat chain).
     pub temporal_layers: u8,
+    /// Colour signalling; when set, the SPS carries a VUI for it.
+    pub colour: ColourInfo,
 }
 
 impl StreamInfo {
@@ -247,10 +250,30 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_bit(false); // long_term_ref_pics_present_flag
     w.put_bit(true); // sps_temporal_mvp_enabled_flag
     w.put_bit(false); // strong_intra_smoothing_enabled_flag
-    w.put_bit(false); // vui_parameters_present_flag
+    // Without colour signalling there is no VUI at all, which keeps
+    // default streams unchanged.
+    w.put_bit(info.colour.is_signalled()); // vui_parameters_present_flag
+    if info.colour.is_signalled() {
+        write_vui(&mut w, info.colour);
+    }
     w.put_bit(false); // sps_extension_present_flag
     w.trailing_bits();
     w.into_bytes()
+}
+
+/// `vui_parameters()` (HEVC §E.2.1) carrying only the video signal type.
+fn write_vui(w: &mut BitWriter, colour: ColourInfo) {
+    w.put_bit(false); // aspect_ratio_info_present_flag
+    w.put_bit(false); // overscan_info_present_flag
+    w.put_bit(true); // video_signal_type_present_flag
+    write_video_signal_type(w, colour);
+    w.put_bit(false); // chroma_loc_info_present_flag
+    w.put_bit(false); // neutral_chroma_indication_flag
+    w.put_bit(false); // field_seq_flag
+    w.put_bit(false); // frame_field_info_present_flag
+    w.put_bit(false); // default_display_window_flag
+    w.put_bit(false); // vui_timing_info_present_flag
+    w.put_bit(false); // bitstream_restriction_flag
 }
 
 /// `pic_parameter_set_rbsp()` (HEVC §7.3.2.3). The deblocking filter is on

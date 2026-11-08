@@ -357,32 +357,9 @@ impl CodecBackend for HevcBackend {
         }
         let fps = f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den.max(1));
         let qp = config.quantizer as i32;
-        // Pictures are coded in whole minimum CUs; a conformance window
-        // crops the visible size back out (§7.4.3.2.1).
-        let (width, height) = coded_picture_size(config.width, config.height);
         let params = HevcParams::from_overrides(&config.params);
-        let info = StreamInfo {
-            width,
-            height,
-            crop: (width - config.width, height - config.height),
-            level_idc: level_idc(width, height, fps),
-            init_qp: qp,
-            max_transform_log2: params.max_transform_log2.round() as u8,
-            inter_transform_depth: if params.max_transform_log2.round() >= 5.0
-                && (params.tu16_chroma_concentration * 65536.0).round() > 0.0
-            {
-                2
-            } else {
-                0
-            },
-            chroma_qp_offset: params.chroma_qp_offset.round() as i32,
-            deblock_offsets_div2: (
-                params.deblock_beta_offset.round() as i32,
-                params.deblock_tc_offset.round() as i32,
-            ),
-            sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
-            temporal_layers: config.temporal_layers,
-        };
+        let info = stream_info(config, &params, fps);
+        let (width, height) = (info.width, info.height);
         let rounding = (
             params.intra_rounding.round() as i32,
             params.inter_rounding.round() as i32,
@@ -1426,6 +1403,36 @@ fn predict_cu(
     }
 }
 
+/// The parameter-set contents of a stream for `config` with `params`.
+fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamInfo {
+    // Pictures are coded in whole minimum CUs; a conformance window
+    // crops the visible size back out (§7.4.3.2.1).
+    let (width, height) = coded_picture_size(config.width, config.height);
+    StreamInfo {
+        width,
+        height,
+        crop: (width - config.width, height - config.height),
+        level_idc: level_idc(width, height, fps),
+        init_qp: config.quantizer as i32,
+        max_transform_log2: params.max_transform_log2.round() as u8,
+        inter_transform_depth: if params.max_transform_log2.round() >= 5.0
+            && (params.tu16_chroma_concentration * 65536.0).round() > 0.0
+        {
+            2
+        } else {
+            0
+        },
+        chroma_qp_offset: params.chroma_qp_offset.round() as i32,
+        deblock_offsets_div2: (
+            params.deblock_beta_offset.round() as i32,
+            params.deblock_tc_offset.round() as i32,
+        ),
+        sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
+        temporal_layers: config.temporal_layers,
+        colour: config.colour,
+    }
+}
+
 #[cfg(test)]
 mod frame_quantization_tests {
     use super::{
@@ -1648,6 +1655,7 @@ mod mixed_transform_tests {
             block_log2: 6,
             key_qp_offset: Some(0),
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params,
         };
         let mut backend = HevcBackend::new(&config).unwrap();
@@ -1740,6 +1748,7 @@ mod exact_prediction_cache_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: ParamOverrides::default(),
         })
         .unwrap()
@@ -1881,6 +1890,7 @@ mod early_merge_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: ParamOverrides::default(),
         })
         .unwrap();

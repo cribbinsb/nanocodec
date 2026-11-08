@@ -57,6 +57,11 @@ impl Decoder {
             dsp: Dsp::new(),
         }
     }
+    /// Colour signalling of the active SPS (`None` before the first one).
+    #[must_use]
+    pub fn colour(&self) -> Option<nc_common::ColourInfo> {
+        self.sequence.as_ref().map(|s| s.colour)
+    }
     /// Parse and reconstruct one packet without consulting encoder decisions.
     /// # Errors
     /// Rejects malformed/truncated packets and syntax outside the supported subset.
@@ -649,6 +654,7 @@ mod tests {
                     block_log2: 6,
                     key_qp_offset: None,
                     temporal_layers: 1,
+                    colour: nc_encoder::ColourInfo::default(),
                     params: ParamOverrides::default(),
                 };
                 let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
@@ -671,6 +677,46 @@ mod tests {
                     compare(&decoded, encoder.reconstruction());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn colour_signalling_reaches_the_decoder() {
+        use nc_encoder::{ColourDescription, ColourInfo};
+        for colour in [
+            ColourInfo::default(),
+            ColourInfo {
+                description: Some(ColourDescription::BT601_525),
+                full_range: false,
+            },
+            ColourInfo {
+                description: None,
+                full_range: true,
+            },
+        ] {
+            let config = EncoderConfig {
+                codec: Codec::Hevc,
+                width: 64,
+                height: 64,
+                frame_rate: FrameRate { num: 30, den: 1 },
+                quantizer: 30,
+                intra_period: 3,
+                block_log2: 6,
+                key_qp_offset: None,
+                temporal_layers: 1,
+                colour,
+                params: ParamOverrides::default(),
+            };
+            let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..3 {
+                let packet = encoder.encode(&moving(64, 64, frame));
+                compare(
+                    &decoder.decode(&packet.data).unwrap(),
+                    encoder.reconstruction(),
+                );
+            }
+            assert_eq!(decoder.colour(), Some(colour));
         }
     }
 
@@ -703,6 +749,7 @@ mod tests {
                 block_log2: 6,
                 key_qp_offset: None,
                 temporal_layers: layers,
+                colour: nc_encoder::ColourInfo::default(),
                 params: ParamOverrides::default(),
             };
             let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
@@ -760,6 +807,7 @@ mod browser_tests {
             block_log2: 6,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: if fast {
                 fast_parameters()
             } else {
@@ -913,6 +961,7 @@ mod skipped_transform_regression {
             block_log2: 4,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: ParamOverrides::default(),
         };
         let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();

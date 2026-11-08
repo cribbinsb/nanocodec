@@ -54,6 +54,12 @@ impl Decoder {
             dsp: Dsp::new(),
         }
     }
+    /// Colour signalling of the active sequence header (`None` before the
+    /// first one).
+    #[must_use]
+    pub fn colour(&self) -> Option<nc_common::ColourInfo> {
+        self.sequence.as_ref().map(|s| s.colour)
+    }
     /// Decode one encoded frame. Unsupported tools and invalid/truncated data
     /// return errors; a failed packet never replaces the previous reference.
     ///
@@ -575,6 +581,7 @@ mod tests {
             block_log2,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: ParamOverrides::default(),
         }
     }
@@ -592,6 +599,34 @@ mod tests {
         }
         p.extend_borders();
         p
+    }
+    #[test]
+    fn colour_signalling_reaches_the_decoder() {
+        use nc_encoder::{ColourDescription, ColourInfo};
+        for colour in [
+            ColourInfo::default(),
+            ColourInfo {
+                description: Some(ColourDescription::BT709),
+                full_range: true,
+            },
+            ColourInfo {
+                description: None,
+                full_range: true,
+            },
+        ] {
+            let mut cfg = config(64, 64, 120, 4);
+            cfg.colour = colour;
+            let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..3 {
+                let packet = encoder.encode(&source(64, 64, frame));
+                assert_picture(
+                    &decoder.decode(&packet.data).unwrap(),
+                    encoder.reconstruction(),
+                );
+            }
+            assert_eq!(decoder.colour(), Some(colour));
+        }
     }
     fn assert_picture(a: &Picture, b: &Picture) {
         assert_eq!((a.width(), a.height()), (b.width(), b.height()));
@@ -875,6 +910,7 @@ mod rate_control_header_tests {
             block_log2: 4,
             key_qp_offset: None,
             temporal_layers: 1,
+            colour: nc_encoder::ColourInfo::default(),
             params: ParamOverrides::default(),
         };
         let mut encoder = Encoder::<Av1Backend>::new(config).unwrap();

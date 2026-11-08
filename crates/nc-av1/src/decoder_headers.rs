@@ -6,6 +6,8 @@ use crate::{
         FrameHeader, FrameKind, OBU_EXTENSION_FLAG, SlotUse, TEMPORAL_ID_SHIFT, operating_point_idc,
     },
 };
+use nc_common::ColourInfo;
+use nc_common::colour::{matrix, read_code_points};
 use nc_common::decode::{BitReader, DecodeError};
 
 /// One OBU: type, `temporal_id` (0 without an extension header) and payload.
@@ -61,6 +63,8 @@ pub(super) struct Sequence {
     pub height: usize,
     /// Temporal layers (1: flat, one operating point decoding everything).
     pub temporal_layers: u8,
+    /// Colour signalling from `color_config()`.
+    pub colour: ColourInfo,
 }
 
 pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
@@ -99,8 +103,21 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
     expect(&mut r, 1, 0)?; // enable_restoration
     expect(&mut r, 1, 0)?; // high_bitdepth
     expect(&mut r, 1, 0)?; // mono_chrome
-    expect(&mut r, 1, 0)?; // color_description_present_flag
-    expect(&mut r, 1, 0)?; // studio-range color
+    let description = if r.read_bit()? {
+        let d = read_code_points(&mut r)?;
+        // The identity matrix implies 4:4:4 without a color_range bit
+        // (AV1 §5.5.2), outside the 4:2:0 subset.
+        if d.matrix == matrix::IDENTITY {
+            return Err(DecodeError::Unsupported("AV1 identity matrix (4:4:4)"));
+        }
+        Some(d)
+    } else {
+        None
+    };
+    let colour = ColourInfo {
+        description,
+        full_range: r.read_bit()?, // color_range
+    };
     expect(&mut r, 2, 0)?; // unspecified chroma sample position
     expect(&mut r, 1, 0)?; // separate_uv_delta_q
     expect(&mut r, 1, 0)?; // film grain
@@ -112,6 +129,7 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
         width,
         height,
         temporal_layers,
+        colour,
     })
 }
 fn expect(r: &mut BitReader<'_>, bits: u32, value: u32) -> Result<(), DecodeError> {

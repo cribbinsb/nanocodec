@@ -22,6 +22,10 @@ impl<'a> Bits<'a> {
     pub fn se(&mut self) -> Result<i32> {
         self.reader.read_se()
     }
+    /// The underlying reader, for syntax shared with other codecs.
+    pub fn reader(&mut self) -> &mut BitReader<'a> {
+        &mut self.reader
+    }
     pub fn position(&self) -> usize {
         self.reader.position()
     }
