@@ -16,6 +16,7 @@ use crate::macroblock::{
     CBP_CHROMA_AC, CBP_CHROMA_NONE, IntraModes, Residual, ResidualKind, blocks_of_8x8,
 };
 use crate::mbinfo::{MbInfo, MbKind, MbPartition, Neighbours};
+use crate::mbqp::{QpTracker, delta_bin_ctx, mapped_delta};
 use crate::mvpred::predict_mv;
 use crate::predict::ChromaMode;
 use crate::residual::{BlockCat, write_luma_8x8_block, write_residual_block};
@@ -28,7 +29,6 @@ const MB_TYPE_P_PREFIX_CTX: usize = 14; // mb_type prefix, P slice
 const MB_TYPE_P_SUFFIX_CTX: usize = 17; // mb_type suffix (intra in P)
 const SUB_MB_TYPE_P_CTX: usize = 21; // sub_mb_type, P slice
 const MVD_CTX: [usize; 2] = [40, 47]; // mvd_l0[][][0], [1]
-const MB_QP_DELTA_CTX: usize = 60;
 const INTRA_CHROMA_PRED_MODE_CTX: usize = 64;
 const CBP_LUMA_CTX: usize = 73;
 const CBP_CHROMA_CTX: usize = 77;
@@ -74,12 +74,54 @@ pub enum CodedMb<'a> {
 }
 
 /// Write one macroblock (`mb_skip_flag` in P slices, then
-/// `macroblock_layer()` unless skipped) and return its [`MbInfo`].
+/// `macroblock_layer()` unless skipped) and return its [`MbInfo`]. The
+/// residual was quantized at `mb_qp`; a macroblock that carries
+/// `mb_qp_delta` signals it, any other keeps `qp`'s prediction.
 pub fn write_macroblock(
     cabac: &mut CabacEncoder,
     slice: SliceKind,
     mb: &CodedMb<'_>,
     nb: &Neighbours<'_>,
+    qp: &mut QpTracker,
+    mb_qp: u8,
+) -> MbInfo {
+    let mut info = write_macroblock_layer(cabac, slice, mb, nb, qp, mb_qp);
+    if !carries_qp_delta(&info) {
+        info.qp = qp.uncoded();
+    }
+    info
+}
+
+/// Whether a written macroblock coded `mb_qp_delta` (§7.3.5: `I_16x16`, or
+/// any other non-skipped macroblock with coded residual).
+fn carries_qp_delta(info: &MbInfo) -> bool {
+    match info.kind {
+        MbKind::Skip => false,
+        MbKind::Intra16x16 => true,
+        _ => info.cbp_luma != 0 || info.cbp_chroma != CBP_CHROMA_NONE,
+    }
+}
+
+/// `mb_qp_delta` taking the macroblock to `mb_qp` (§7.3.5): unary bins of
+/// the mapped value (§9.3.2.7). Returns the macroblock's `QP_Y`.
+fn write_mb_qp_delta(cabac: &mut CabacEncoder, qp: &mut QpTracker, mb_qp: u8) -> u8 {
+    let delta = qp.delta_to(mb_qp);
+    let mapped = mapped_delta(delta);
+    let first_inc = qp.delta_ctx_inc();
+    for bin in 0..=mapped {
+        cabac.encode_decision(delta_bin_ctx(bin, first_inc), bin < mapped);
+    }
+    qp.coded(delta)
+}
+
+/// [`write_macroblock`] without the `QP_Y` of macroblocks lacking `mb_qp_delta`.
+fn write_macroblock_layer(
+    cabac: &mut CabacEncoder,
+    slice: SliceKind,
+    mb: &CodedMb<'_>,
+    nb: &Neighbours<'_>,
+    qp: &mut QpTracker,
+    mb_qp: u8,
 ) -> MbInfo {
     if slice == SliceKind::P {
         // mb_skip_flag: ctxIdxInc counts available, non-skipped neighbours.
@@ -103,6 +145,7 @@ pub fn write_macroblock(
             transform_8x8: false,
             chroma_pred_mode: ChromaMode::Dc,
             intra_4x4_modes: [2; 16],
+            qp: 0,
         },
         CodedMb::Intra4x4 {
             luma_modes,
@@ -123,7 +166,7 @@ pub fn write_macroblock(
             info.intra_4x4_modes = luma_modes;
             write_coded_block_pattern(cabac, res, nb);
             if res.cbp_luma != 0 || res.cbp_chroma != CBP_CHROMA_NONE {
-                cabac.encode_decision(MB_QP_DELTA_CTX, false);
+                info.qp = write_mb_qp_delta(cabac, qp, mb_qp);
                 write_residual(cabac, res, nb, &mut info);
             }
             info
@@ -134,9 +177,8 @@ pub fn write_macroblock(
         } => {
             write_mb_type_intra16(cabac, slice, res, modes.luma as u32, nb);
             write_intra_chroma_pred_mode(cabac, modes.chroma, nb);
-            // mb_qp_delta = 0; the previous macroblock's delta is 0 as well.
-            cabac.encode_decision(MB_QP_DELTA_CTX, false);
             let mut info = new_info(MbKind::Intra16x16, [Mv::ZERO; 4], [[0; 2]; 4], res);
+            info.qp = write_mb_qp_delta(cabac, qp, mb_qp);
             info.chroma_pred_mode = modes.chroma;
             write_residual(cabac, res, nb, &mut info);
             info
@@ -162,7 +204,7 @@ pub fn write_macroblock(
                 );
             }
             if residual.cbp_luma != 0 || residual.cbp_chroma != CBP_CHROMA_NONE {
-                cabac.encode_decision(MB_QP_DELTA_CTX, false);
+                info.qp = write_mb_qp_delta(cabac, qp, mb_qp);
                 write_residual(cabac, residual, nb, &mut info);
             }
             info
@@ -184,6 +226,7 @@ fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) 
         transform_8x8: false,
         chroma_pred_mode: ChromaMode::Dc,
         intra_4x4_modes: [2; 16],
+        qp: 0,
     }
 }
 

@@ -1,0 +1,135 @@
+//! Spatial adaptive quantization: a per-block quantizer offset from the
+//! block's luma variance.
+//!
+//! Detailed (high-variance) blocks mask quantization noise, flat blocks show
+//! it, so moving bits from the first to the second at equal rate improves
+//! perceived quality (x264's and libvpx's variance AQ; the idea, not their
+//! code). The offset of a block is
+//! `strength * (log2(variance) - mean log2 variance of the frame)` in QP
+//! units, clamped to `±MAX_OFFSET_QP`; finer where flatter than average.
+//!
+//! The analysis already has every 8x8 block's sum of squared deviations
+//! (`PreAnalysis`), so no pixel pass is added. Offsets are converted to the
+//! codec's native quantizer through its step table, so a QP unit means the
+//! same step ratio in every codec. Only backends with block-level QP syntax
+//! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
+
+use nc_analysis::preanalysis::PreAnalysis;
+
+use crate::params::RateParams;
+use crate::partition::Block;
+use crate::qp_cadence::{nearest_quantizer, step_ratio};
+
+/// Side of a pre-analysis cell (8x8 luma).
+const CELL_LOG2: u8 = 3;
+/// Samples per cell, the divisor of `sum_sq_dev` for the variance.
+const CELL_SAMPLES: f64 = 64.;
+/// Variance floor, so flat blocks do not dominate the log mean.
+const MIN_VARIANCE: f64 = 1.;
+/// Largest offset either way, in QP units.
+const MAX_OFFSET_QP: f64 = 8.;
+
+/// Per-frame variance AQ state of one encoder.
+#[derive(Debug)]
+pub(crate) struct VarianceAq {
+    strength: f64,
+    cols: usize,
+    /// log2 variance of every cell of the current frame.
+    log_variance: Vec<f64>,
+    mean: f64,
+}
+
+impl VarianceAq {
+    /// `None` when `rate.aq_strength` is 0 (AQ off).
+    pub fn new(params: &RateParams) -> Option<Self> {
+        (params.aq_strength > 0.).then(|| Self {
+            strength: f64::from(params.aq_strength),
+            cols: 0,
+            log_variance: Vec::new(),
+            mean: 0.,
+        })
+    }
+
+    /// Measure the frame from its pre-analysis.
+    pub fn plan(&mut self, pre: &PreAnalysis) {
+        self.cols = pre.blocks.cols();
+        self.log_variance.clear();
+        self.log_variance.extend(pre.blocks.cells().iter().map(|b| {
+            (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
+                .max(MIN_VARIANCE)
+                .log2()
+        }));
+        let count = self.log_variance.len().max(1) as f64;
+        self.mean = self.log_variance.iter().sum::<f64>() / count;
+    }
+
+    /// Offset of `block` in QP units: from the mean log variance of the
+    /// cells it covers inside the picture.
+    pub fn offset_qp(&self, block: &Block) -> f64 {
+        if self.cols == 0 {
+            return 0.;
+        }
+        let rows = self.log_variance.len() / self.cols;
+        let size = (block.size() >> CELL_LOG2).max(1);
+        let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
+        let (mut sum, mut count) = (0., 0.);
+        for row in row0..(row0 + size).min(rows) {
+            for col in col0..(col0 + size).min(self.cols) {
+                sum += self.log_variance[row * self.cols + col];
+                count += 1.;
+            }
+        }
+        if count == 0. {
+            return 0.;
+        }
+        (self.strength * (sum / count - self.mean)).clamp(-MAX_OFFSET_QP, MAX_OFFSET_QP)
+    }
+}
+
+/// A QP-unit offset as a native quantizer offset from `quantizer`, within
+/// `bounds`, through the codec's step table.
+pub(crate) fn native_offset(steps: &[f64], bounds: (u32, u32), quantizer: u32, offset: f64) -> i16 {
+    if offset == 0. {
+        return 0;
+    }
+    let target = steps[quantizer as usize] * step_ratio(offset);
+    (i64::from(nearest_quantizer(steps, bounds, target)) - i64::from(quantizer)) as i16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::ParamOverrides;
+    use nc_analysis::grid::Grid;
+    use nc_analysis::preanalysis::BlockStats;
+
+    #[test]
+    fn flat_blocks_get_finer_and_busy_blocks_coarser() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 1.);
+        let mut aq = VarianceAq::new(&RateParams::from_overrides(&o)).unwrap();
+        // Left half flat (variance 4), right half busy (variance 256).
+        let cells = (0..4)
+            .map(|i| BlockStats {
+                sum_sq_dev: if i % 2 == 0 { 4 * 64 } else { 256 * 64 },
+                ..BlockStats::default()
+            })
+            .collect();
+        aq.plan(&PreAnalysis {
+            blocks: Grid::from_cells(2, 2, cells),
+            static_fraction: 0.,
+            mean_luma: 0.,
+        });
+        let block = |x| Block {
+            x,
+            y: 0,
+            log2_size: 3,
+        };
+        assert!((aq.offset_qp(&block(0)) + 3.).abs() < 1e-9);
+        assert!((aq.offset_qp(&block(8)) - 3.).abs() < 1e-9);
+        let steps: Vec<f64> = (0..52).map(|q| step_ratio(f64::from(q))).collect();
+        assert_eq!(native_offset(&steps, (0, 51), 30, -3.), -3);
+        assert_eq!(native_offset(&steps, (0, 51), 50, 3.), 1);
+        assert!(VarianceAq::new(&RateParams::default()).is_none());
+    }
+}

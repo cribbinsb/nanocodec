@@ -12,6 +12,7 @@ mod tests;
 use crate::cabac::SliceKind;
 use crate::macroblock::{self, Elimination, MbQuantizers, Prediction};
 use crate::mbinfo::{MbKind, Neighbours};
+use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
 use crate::predict::{self, Availability};
 use dpb::Dpb;
@@ -22,6 +23,10 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 type Result<T> = std::result::Result<T, DecodeError>;
 /// NAL unit header fields (§7.3.1).
+/// Number of 8-bit QP values (0..=51).
+const QP_COUNT: usize = 52;
+/// Inter rounding of the dequantising-only quantisers (unused when decoding).
+const DEQUANT_ROUNDING_DIVISOR: u8 = 6;
 const NAL_TYPE_MASK: u8 = 0x1f;
 const NAL_REF_IDC_MASK: u8 = 0x60;
 const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
@@ -139,30 +144,26 @@ impl Decoder {
         let mut c = cabac::Cabac::new(payload, kind, qp)?;
         let mut recon = Picture::new(sps.cols * 16, sps.rows * 16, 64)?;
         let mut mbs = vec![None; sps.cols * sps.rows];
-        let quant = MbQuantizers::new(
-            qp,
-            Elimination {
-                luma_8x8: 0,
-                luma_mb: 0,
-                chroma_ac: 0,
-            },
-            6,
-            1.0,
-            1.0,
-        );
+        // Dequantisation only: the elimination and rounding settings do not matter.
+        let mut quantizers: Vec<Option<MbQuantizers>> = vec![None; QP_COUNT];
+        let mut tracker = QpTracker::new(qp);
         for index in 0..mbs.len() {
             let (col, row) = (index % sps.cols, index / sps.cols);
             let nb = Neighbours::of(&mbs, sps.cols, col, row);
-            let mb = syntax::macroblock(&mut c, kind, &nb)?;
+            let mb = syntax::macroblock(&mut c, kind, &nb, &mut tracker)?;
             let (x, y) = (col * 16, row * 16);
-            self.reconstruct(&mut recon, reference, &mb, x, y, qp, &quant)?;
+            let mb_qp = mb.info.qp;
+            let quant = quantizers[usize::from(mb_qp)].get_or_insert_with(|| {
+                MbQuantizers::new(mb_qp, Elimination::NONE, DEQUANT_ROUNDING_DIVISOR, 1.0, 1.0)
+            });
+            self.reconstruct(&mut recon, reference, &mb, x, y, mb_qp, quant)?;
             mbs[index] = Some(mb.info);
             let end = c.terminate()?;
             if end != (index + 1 == mbs.len()) {
                 return Err(DecodeError::Malformed("slice macroblock count"));
             }
         }
-        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols, qp);
+        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols);
         Ok(recon)
     }
     #[allow(clippy::too_many_arguments)]

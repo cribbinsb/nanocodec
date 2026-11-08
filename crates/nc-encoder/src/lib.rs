@@ -27,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aq;
 mod backend;
 mod config;
 mod decision;

@@ -5,6 +5,7 @@ use super::{DecodeError, Result};
 use crate::cabac::SliceKind;
 use crate::macroblock::{Residual, ResidualKind, blocks_of_8x8};
 use crate::mbinfo::{MbInfo, MbKind, MbPartition, Neighbours};
+use crate::mbqp::{QpTracker, delta_bin_ctx, delta_in_range, unmapped_delta};
 use crate::mvpred::{predict_mv, skip_mv};
 use crate::predict::{ChromaMode, Intra16x16Mode};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
@@ -28,24 +29,62 @@ fn empty(kind: MbKind) -> MbInfo {
         transform_8x8: false,
         chroma_pred_mode: ChromaMode::Dc,
         intra_4x4_modes: [2; 16],
+        qp: 0,
     }
 }
+/// Largest mapped `mb_qp_delta` (delta -26, §7.4.5).
+const MAX_MAPPED_QP_DELTA: u32 = 52;
+
+/// One macroblock; `qp` predicts and receives its `QP_Y`.
 pub(super) fn macroblock(
     c: &mut Cabac<'_>,
     slice: SliceKind,
     nb: &Neighbours<'_>,
+    qp: &mut QpTracker,
 ) -> Result<Macroblock> {
+    let (mut mb, qp_coded) = macroblock_layer(c, slice, nb, qp)?;
+    if !qp_coded {
+        mb.info.qp = qp.uncoded();
+    }
+    Ok(mb)
+}
+
+/// `mb_qp_delta` (§7.3.5, unary bins §9.3.2.7); returns the `QP_Y` it sets.
+fn mb_qp_delta(c: &mut Cabac<'_>, qp: &mut QpTracker) -> Result<u8> {
+    let first_inc = qp.delta_ctx_inc();
+    let mut mapped = 0;
+    while c.decision(delta_bin_ctx(mapped, first_inc))? {
+        mapped += 1;
+        if mapped > MAX_MAPPED_QP_DELTA {
+            return Err(DecodeError::Malformed("mb_qp_delta"));
+        }
+    }
+    let delta = unmapped_delta(mapped);
+    if !delta_in_range(delta) {
+        return Err(DecodeError::Malformed("mb_qp_delta"));
+    }
+    Ok(qp.coded(delta))
+}
+
+/// A macroblock and whether it carried `mb_qp_delta`.
+fn macroblock_layer(
+    c: &mut Cabac<'_>,
+    slice: SliceKind,
+    nb: &Neighbours<'_>,
+    qp: &mut QpTracker,
+) -> Result<(Macroblock, bool)> {
     if slice == SliceKind::P {
         let inc = usize::from(nb.left.is_some_and(|m| !m.is_skip()))
             + usize::from(nb.above.is_some_and(|m| !m.is_skip()));
         if c.decision(11 + inc)? {
             let mut info = empty(MbKind::Skip);
             info.mvs = [skip_mv(nb); 4];
-            return Ok(Macroblock {
+            let mb = Macroblock {
                 info,
                 residual: Residual::empty(ResidualKind::Inter),
                 luma_mode: Intra16x16Mode::Dc,
-            });
+            };
+            return Ok((mb, false));
         }
     }
     let intra = if slice == SliceKind::I {
@@ -79,17 +118,17 @@ pub(super) fn macroblock(
     }
     res.cbp_luma = info.cbp_luma;
     res.cbp_chroma = info.cbp_chroma;
-    if kind == ResidualKind::Intra16x16 || info.cbp_luma != 0 || info.cbp_chroma != 0 {
-        if c.decision(60)? {
-            return Err(DecodeError::Unsupported("nonzero macroblock QP delta"));
-        }
+    let qp_coded = kind == ResidualKind::Intra16x16 || info.cbp_luma != 0 || info.cbp_chroma != 0;
+    if qp_coded {
+        info.qp = mb_qp_delta(c, qp)?;
         read_residual(c, nb, &mut info, &mut res)?;
     }
-    Ok(Macroblock {
+    let mb = Macroblock {
         info,
         residual: res,
         luma_mode,
-    })
+    };
+    Ok((mb, qp_coded))
 }
 fn transform_context(nb: &Neighbours<'_>) -> usize {
     399 + usize::from(nb.left.is_some_and(|m| m.transform_8x8))

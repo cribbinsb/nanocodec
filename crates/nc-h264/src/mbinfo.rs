@@ -82,6 +82,9 @@ pub struct MbInfo {
     /// `Intra4x4PredMode` per 4x4 block, raster (`by * 4 + bx`); only
     /// meaningful for `Intra4x4`.
     pub intra_4x4_modes: [u8; 16],
+    /// `QP_Y` (§7.4.5): the predicted QP when no `mb_qp_delta` was coded.
+    /// Deblocking averages it across each edge (§8.7.2.2).
+    pub qp: u8,
 }
 
 impl MbInfo {

@@ -34,12 +34,10 @@ enum Direction {
     Horizontal,
 }
 
-/// Deblock `recon` (coded size, `mb_cols` x `mb_rows` macroblocks, every
-/// macroblock at luma QP `qp`) using the per-macroblock state `mbs`.
-pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usize, qp: u8) {
+/// Deblock `recon` (coded size, `mb_cols` x `mb_rows` macroblocks) using
+/// the per-macroblock state `mbs`, including each macroblock's `QP_Y`.
+pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usize) {
     let dsp = Dsp::new();
-    let luma = Thresholds::at(qp);
-    let chroma = Thresholds::at(chroma_qp(qp));
     // Boundary strengths of every macroblock first (`None`: all zero), then
     // each plane filtered in one pass with one view. Planes do not interact,
     // and within a plane the order (macroblocks in raster order, vertical
@@ -63,6 +61,8 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
                 if mb.transform_8x8 && edge % 2 == 1 {
                     continue;
                 }
+                let qp = edge_qps(mbs, mb_cols, index, dir, edge);
+                let luma = Thresholds::at(average_qp(qp));
                 filter_luma_edge(&dsp, &mut view, (col, row), dir, edge, edge_bs, luma);
             }
         }
@@ -83,6 +83,9 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
                 // luma segment k / 2.
                 for chroma_edge in 0..2 {
                     let edge_bs = bs[d][2 * chroma_edge];
+                    // Each side's QPc, then averaged (§8.7.2.2, chromaEdgeFlag 1).
+                    let (p, q) = edge_qps(mbs, mb_cols, index, dir, 2 * chroma_edge);
+                    let chroma = Thresholds::at(average_qp((chroma_qp(p), chroma_qp(q))));
                     filter_chroma_edge(
                         &dsp,
                         &mut view,
@@ -96,6 +99,31 @@ pub fn deblock_picture(recon: &mut Picture, mbs: &[Option<MbInfo>], mb_cols: usi
             }
         }
     }
+}
+
+/// `QP_Y` of the p and q sides of luma edge `edge` of macroblock `index`:
+/// the neighbouring macroblock's across the macroblock edge (edge 0), the
+/// macroblock's own inside it.
+fn edge_qps(
+    mbs: &[Option<MbInfo>],
+    mb_cols: usize,
+    index: usize,
+    dir: Direction,
+    edge: usize,
+) -> (u8, u8) {
+    let qp_of = |i: usize| mbs[i].as_ref().map_or(0, |mb| mb.qp);
+    let q = qp_of(index);
+    let p_index = match (edge, dir) {
+        (0, Direction::Vertical) if !index.is_multiple_of(mb_cols) => index - 1,
+        (0, Direction::Horizontal) if index >= mb_cols => index - mb_cols,
+        _ => index, // internal edge, or a picture edge (never filtered)
+    };
+    (qp_of(p_index), q)
+}
+
+/// `qPav = (qPp + qPq + 1) >> 1` (§8.7.2.2).
+fn average_qp((p, q): (u8, u8)) -> u8 {
+    ((u16::from(p) + u16::from(q) + 1) >> 1) as u8
 }
 
 /// Boundary strengths of one macroblock: per direction (vertical edges,
@@ -219,7 +247,7 @@ fn boundary_strength(
     )
 }
 
-/// Thresholds of one edge at the (equal) QP of both sides (§8.7.2.2).
+/// Thresholds of one edge at its average QP `qPav` (§8.7.2.2).
 #[derive(Debug, Clone, Copy)]
 struct Thresholds {
     alpha: u8,
@@ -229,7 +257,7 @@ struct Thresholds {
 
 impl Thresholds {
     fn at(qp: u8) -> Self {
-        // qPav = (qPp + qPq + 1) >> 1 = qp; indexA/B = Clip3(0, 51, qPav + 0).
+        // indexA/B = Clip3(0, 51, qPav + 0): the filter offsets are zero.
         let index = usize::from(qp.min(51));
         Self {
             alpha: DEBLOCK_ALPHA[index],

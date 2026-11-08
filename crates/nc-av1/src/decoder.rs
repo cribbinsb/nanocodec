@@ -658,9 +658,7 @@ mod tests {
             encoder.write_partition(&block, false);
             encoder.encode_block(
                 &block,
-                &BlockDecision {
-                    mode: PredictionMode::IntraDc,
-                },
+                &BlockDecision::new(PredictionMode::IntraDc),
                 &input,
                 previous.as_ref(),
                 &mut expected,
@@ -751,9 +749,7 @@ mod tests {
             encoder.write_partition(&block, false);
             encoder.encode_block(
                 &block,
-                &BlockDecision {
-                    mode: PredictionMode::IntraDc,
-                },
+                &BlockDecision::new(PredictionMode::IntraDc),
                 &input,
                 None,
                 &mut expected,

@@ -34,6 +34,7 @@ mod decoder;
 mod intra4x4;
 mod macroblock;
 mod mbinfo;
+mod mbqp;
 mod mc;
 mod mvpred;
 mod params;

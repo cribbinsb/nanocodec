@@ -154,6 +154,7 @@ mod tests {
             transform_8x8: false,
             chroma_pred_mode: crate::predict::ChromaMode::Dc,
             intra_4x4_modes: [2; 16],
+            qp: 0,
         }
     }
 

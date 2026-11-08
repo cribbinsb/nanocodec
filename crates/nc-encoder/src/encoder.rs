@@ -13,6 +13,7 @@ use nc_analysis::{Analyzer, MotionAnalysis, NoTimer};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
+use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
@@ -94,6 +95,10 @@ pub struct Encoder<B: CodecBackend> {
     /// Pseudo-layer QP offsets of inter frames (flat by default).
     cadence: QpCadence,
     rate_control: Option<RateController>,
+    /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
+    aq: Option<VarianceAq>,
+    /// Quantizer of the frame being coded (block offsets are relative to it).
+    frame_quantizer: u32,
     force_keyframe: bool,
     /// Scratch list of candidate vectors, reused for every inter block.
     mv_candidates: Vec<Mv>,
@@ -177,6 +182,8 @@ impl<B: CodecBackend> Encoder<B> {
             .map(|q| backend.rate_control_quantizer_step(q))
             .collect();
         let cadence = QpCadence::from_params(&RateParams::from_overrides(&config.params));
+        let aq = VarianceAq::new(&RateParams::from_overrides(&config.params))
+            .filter(|_| B::SUPPORTS_BLOCK_QP);
         let analyzer = backend
             .supports_inter()
             .then(|| source_analyzer(&config, structure.slot_count()))
@@ -207,6 +214,8 @@ impl<B: CodecBackend> Encoder<B> {
             quantizer_steps,
             cadence,
             rate_control: None,
+            aq,
+            frame_quantizer: 0,
             force_keyframe: false,
             mv_candidates: Vec::with_capacity(8),
             planner_params,
@@ -438,6 +447,10 @@ impl<B: CodecBackend> Encoder<B> {
         let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
 
         let plan = self.frame_plan(index, frame_type, references, analysis.map(|a| &a.pre));
+        self.frame_quantizer = plan.quantizer;
+        if let (Some(aq), Some(analysis)) = (self.aq.as_mut(), analysis) {
+            aq.plan(&analysis.pre);
+        }
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.padding.take();
@@ -588,9 +601,7 @@ impl<B: CodecBackend> Encoder<B> {
                         .expect("a backend accepting static skips has a skip vector");
                     self.backend.encode_block(
                         &node,
-                        &BlockDecision {
-                            mode: PredictionMode::Inter(skip),
-                        },
+                        &BlockDecision::new(PredictionMode::Inter(skip)),
                         source,
                         Some(reference),
                         recon,
@@ -619,8 +630,18 @@ impl<B: CodecBackend> Encoder<B> {
                 (choice.mode, Some(reference))
             }
         };
+        let qp_offset = self.aq.as_ref().map_or(0, |aq| {
+            let codec = self.config.codec;
+            native_offset(
+                &self.quantizer_steps,
+                (min_quantizer(codec), max_quantizer(codec)),
+                self.frame_quantizer,
+                aq.offset_qp(&node),
+            )
+        });
+        let decision = BlockDecision { mode, qp_offset };
         self.backend
-            .encode_block(&node, &BlockDecision { mode }, source, reference, recon);
+            .encode_block(&node, &decision, source, reference, recon);
     }
 }
 

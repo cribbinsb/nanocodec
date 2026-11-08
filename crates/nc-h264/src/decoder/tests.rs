@@ -290,3 +290,36 @@ fn layered_streams_and_their_lower_layers_decode_exactly() {
         }
     }
 }
+#[test]
+fn roundtrip_per_macroblock_qp_offsets() {
+    // Variance AQ gives flat macroblocks finer and textured ones coarser
+    // QPs: mb_qp_delta with QP prediction, its modulo wrap near the QP
+    // limits, per-macroblock dequantisation and deblocking QP averages.
+    let half_flat = |index: usize| {
+        let mut p = source(48, 32, index + 1);
+        let mut view = p.plane_mut(PlaneIndex::Y).view_mut();
+        for y in 0..view.height() {
+            view.row_mut(y)[..24].fill(100 + index as u8);
+        }
+        p
+    };
+    for qp in [0, 26, 51] {
+        let mut params = ParamOverrides::default();
+        params.set("rate.aq_strength", 3.0);
+        let mut enc = Encoder::<crate::H264Backend>::new(config(48, 32, qp, params)).unwrap();
+        let mut plain =
+            Encoder::<crate::H264Backend>::new(config(48, 32, qp, ParamOverrides::default()))
+                .unwrap();
+        let mut dec = Decoder::new();
+        let mut differs = false;
+        for index in 0..6 {
+            let frame = enc.encode(&half_flat(index));
+            differs |= frame.data != plain.encode(&half_flat(index)).data;
+            let pic = dec
+                .decode(&frame.data)
+                .unwrap_or_else(|e| panic!("qp{qp} frame{index}: {e}"));
+            equal(&pic, enc.reconstruction());
+        }
+        assert!(differs || qp == 0 || qp == 51, "qp{qp}: AQ changed nothing");
+    }
+}

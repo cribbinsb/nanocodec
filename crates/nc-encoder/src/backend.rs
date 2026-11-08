@@ -74,6 +74,18 @@ pub enum PredictionMode {
 pub struct BlockDecision {
     /// Prediction mode.
     pub mode: PredictionMode,
+    /// Quantizer offset of this block from the frame quantizer, in the
+    /// codec's native units (QP; AV1 qindex). Backends signal it with their
+    /// block-level syntax (H.264 `mb_qp_delta`); 0 codes at frame QP.
+    pub qp_offset: i16,
+}
+
+impl BlockDecision {
+    /// A decision for `mode` at the frame quantizer.
+    #[must_use]
+    pub const fn new(mode: PredictionMode) -> Self {
+        Self { mode, qp_offset: 0 }
+    }
 }
 
 /// A codec as seen by the engine.
@@ -88,6 +100,10 @@ pub trait CodecBackend {
     /// for one codec must not silently change the others, so each backend
     /// opts in here with the evidence in a comment.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[];
+
+    /// Whether the backend codes [`BlockDecision::qp_offset`] with block-level
+    /// QP syntax. The engine sends non-zero offsets only to backends that do.
+    const SUPPORTS_BLOCK_QP: bool = false;
 
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.

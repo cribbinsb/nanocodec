@@ -28,6 +28,7 @@ use crate::macroblock::{
     write_prediction, write_prediction_views,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
+use crate::mbqp::QpTracker;
 use crate::mc::{McKernels, whole_sample_macroblock};
 use crate::mvpred::{predict_mv, skip_mv_from};
 use crate::params::{
@@ -151,11 +152,19 @@ pub struct H264Backend {
     base_qp: u8,
     /// QP of the current frame (finer for key frames).
     qp: u8,
-    /// Frame-constant squared-error and SATD weights.
+    /// Squared-error and SATD weights at `mb_qp`.
     rd_lambda: f32,
     satd_lambda: f32,
-    /// Quantisers at the current frame's QP.
+    /// Quantisers at `mb_qp`.
     quantizers: MbQuantizers,
+    /// The QP `rd_lambda`, `satd_lambda` and `quantizers` belong to: the
+    /// frame QP between macroblocks, a macroblock's own QP while it is coded
+    /// (`BlockDecision::qp_offset`).
+    mb_qp: u8,
+    /// Quantisers of every QP used so far (the tuning never changes).
+    quantizer_cache: Vec<Option<MbQuantizers>>,
+    /// `QP_Y` prediction of the current slice (`mbqp.rs`).
+    qp_tracker: QpTracker,
     /// State of every coded macroblock of the current picture.
     mbs: Vec<Option<MbInfo>>,
     slice: SliceKind,
@@ -409,6 +418,113 @@ impl H264Backend {
     }
 
     /// Writes macroblock `(col, row)` as `coded` (see [`write_coded`]).
+    /// Code the macroblock `block` at the QP currently loaded (`use_qp`).
+    fn code_macroblock(
+        &mut self,
+        block: &Block,
+        decision: BlockDecision,
+        source: &Picture,
+        reference: Option<&Picture>,
+        recon: &mut Picture,
+        sub_vectors: Option<[Mv; 4]>,
+    ) {
+        let (x, y) = (block.x, block.y);
+        let (col, row) = Self::mb_index(block);
+        if self.static_skip.take() == Some((col, row))
+            && let PredictionMode::Inter(mv) = decision.mode
+        {
+            // Accepted by `try_static_skip`, which already wrote the
+            // reconstruction: P_Skip (§7.4.4) with nothing else to do.
+            self.write_coded(&CodedMb::Skip(mv), (col, row));
+            return;
+        }
+        let mut pred = Prediction::ZERO;
+        let (choice, zero) = match decision.mode {
+            PredictionMode::IntraDc => {
+                let choice = self.choose_intra(source, recon, (col, row), &mut pred);
+                (choice, ResidualSkip::NONE)
+            }
+            PredictionMode::Inter(mv) => {
+                let reference = reference.expect("inter blocks need a reference picture");
+                let predicted = self.predicted_vectors(block); // still cached
+                self.choose_inter(
+                    source,
+                    reference,
+                    (x, y),
+                    mv,
+                    sub_vectors,
+                    predicted,
+                    &mut pred,
+                )
+            }
+        };
+        self.transform_residual(&choice, zero, source, &pred, (x, y));
+        let residual = &*self.residual;
+        let coded = match choice {
+            MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
+                luma_modes: i4.modes,
+                chroma: modes.chroma,
+                residual,
+            },
+            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 { modes, residual },
+            // P_Skip: the skip vector and nothing to code (§7.4.4).
+            MbChoice::Inter { partition, mvs }
+                if partition == MbPartition::P16x16
+                    && mvs[0] == self.skip_mv_of(block)
+                    && residual.is_empty() =>
+            {
+                CodedMb::Skip(mvs[0])
+            }
+            MbChoice::Inter { partition, mvs } => CodedMb::Inter {
+                partition,
+                mvs,
+                residual,
+            },
+        };
+        // Nothing coded: the prediction is the reconstruction. (Intra_4x4
+        // luma was reconstructed block by block and `pred` holds the
+        // Intra_16x16 prediction, so this only applies to inter.)
+        if residual.kind.is_inter() && residual.is_empty() {
+            write_prediction(recon, &pred, x, y);
+        } else {
+            reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
+        }
+
+        write_coded(
+            self.cabac.as_mut().expect("encode_block outside a frame"),
+            self.slice,
+            &coded,
+            &mut self.mbs,
+            &self.params,
+            (&mut self.qp_tracker, self.mb_qp),
+            (col, row),
+        );
+        self.predicted.set(None);
+    }
+
+    /// Load the weights and quantisers of `qp` (no-op when already loaded).
+    fn use_qp(&mut self, qp: u8) {
+        if qp != self.mb_qp {
+            self.mb_qp = qp;
+            (self.rd_lambda, self.satd_lambda) = frame_weights(qp);
+            self.quantizers = self.quantizers_at(qp);
+        }
+    }
+
+    /// The quantisers of `qp`, cached.
+    fn quantizers_at(&mut self, qp: u8) -> MbQuantizers {
+        let tuning = &self.tuning;
+        *self.quantizer_cache[usize::from(qp)].get_or_insert_with(|| {
+            MbQuantizers::new(
+                qp,
+                tuning.elimination(),
+                tuning.inter_rounding_divisor.round() as u8,
+                tuning.inter_zero_luma_scale,
+                tuning.inter_zero_chroma_scale,
+            )
+        })
+    }
+
     fn write_coded(&mut self, coded: &CodedMb<'_>, pos: (usize, usize)) {
         write_coded(
             self.cabac.as_mut().expect("encode_block outside a frame"),
@@ -416,6 +532,7 @@ impl H264Backend {
             coded,
             &mut self.mbs,
             &self.params,
+            (&mut self.qp_tracker, self.mb_qp),
             pos,
         );
         self.predicted.set(None);
@@ -494,6 +611,9 @@ impl H264Backend {
 }
 
 impl CodecBackend for H264Backend {
+    // mb_qp_delta (§7.3.5) carries `BlockDecision::qp_offset`.
+    const SUPPORTS_BLOCK_QP: bool = true;
+
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
 
     /// The shared decision values of the same joint-search set as the
@@ -543,6 +663,9 @@ impl CodecBackend for H264Backend {
             qp,
             rd_lambda,
             satd_lambda,
+            mb_qp: qp,
+            quantizer_cache: vec![None; QP_MAX as usize + 1],
+            qp_tracker: QpTracker::new(qp),
             quantizers: MbQuantizers::new(
                 qp,
                 tuning.elimination(),
@@ -723,14 +846,10 @@ impl CodecBackend for H264Backend {
                 .saturating_sub(self.tuning.keyframe_qp_offset.round() as u8),
             _ => self.base_qp,
         };
+        self.mb_qp = self.qp;
         (self.rd_lambda, self.satd_lambda) = frame_weights(self.qp);
-        self.quantizers = MbQuantizers::new(
-            self.qp,
-            self.tuning.elimination(),
-            self.tuning.inter_rounding_divisor.round() as u8,
-            self.tuning.inter_zero_luma_scale,
-            self.tuning.inter_zero_chroma_scale,
-        );
+        self.quantizers = self.quantizers_at(self.qp);
+        self.qp_tracker = QpTracker::new(self.qp);
         let refs = self.references.next(plan);
         self.nal_ref_idc = refs.nal_ref_idc;
         let header = match plan.frame_type {
@@ -771,82 +890,15 @@ impl CodecBackend for H264Backend {
         recon: &mut Picture,
     ) {
         debug_assert_eq!(block.log2_size, MB_LOG2);
-        let (x, y) = (block.x, block.y);
-        let (col, row) = Self::mb_index(block);
         let sub_vectors = self.sub_vectors.take();
-        if self.static_skip.take() == Some((col, row))
-            && let PredictionMode::Inter(mv) = decision.mode
-        {
-            // Accepted by `try_static_skip`, which already wrote the
-            // reconstruction: P_Skip (§7.4.4) with nothing else to do.
-            self.write_coded(&CodedMb::Skip(mv), (col, row));
-            return;
-        }
-        let mut pred = Prediction::ZERO;
-        let (choice, zero) = match decision.mode {
-            PredictionMode::IntraDc => {
-                let choice = self.choose_intra(source, recon, (col, row), &mut pred);
-                (choice, ResidualSkip::NONE)
-            }
-            PredictionMode::Inter(mv) => {
-                let reference = reference.expect("inter blocks need a reference picture");
-                let predicted = self.predicted_vectors(block); // still cached
-                self.choose_inter(
-                    source,
-                    reference,
-                    (x, y),
-                    mv,
-                    sub_vectors,
-                    predicted,
-                    &mut pred,
-                )
-            }
-        };
-        self.transform_residual(&choice, zero, source, &pred, (x, y));
-        let residual = &*self.residual;
-        let coded = match choice {
-            MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
-                luma_modes: i4.modes,
-                chroma: modes.chroma,
-                residual,
-            },
-            MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 { modes, residual },
-            // P_Skip: the skip vector and nothing to code (§7.4.4).
-            MbChoice::Inter { partition, mvs }
-                if partition == MbPartition::P16x16
-                    && mvs[0] == self.skip_mv_of(block)
-                    && residual.is_empty() =>
-            {
-                CodedMb::Skip(mvs[0])
-            }
-            MbChoice::Inter { partition, mvs } => CodedMb::Inter {
-                partition,
-                mvs,
-                residual,
-            },
-        };
-        // Nothing coded: the prediction is the reconstruction. (Intra_4x4
-        // luma was reconstructed block by block and `pred` holds the
-        // Intra_16x16 prediction, so this only applies to inter.)
-        if residual.kind.is_inter() && residual.is_empty() {
-            write_prediction(recon, &pred, x, y);
-        } else {
-            reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
-        }
-
-        write_coded(
-            self.cabac.as_mut().expect("encode_block outside a frame"),
-            self.slice,
-            &coded,
-            &mut self.mbs,
-            &self.params,
-            (col, row),
-        );
-        self.predicted.set(None);
+        let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
+        self.use_qp(mb_qp as u8);
+        self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
+        self.use_qp(self.qp);
     }
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        deblock_picture(recon, &self.mbs, self.params.mb_cols, self.qp);
+        deblock_picture(recon, &self.mbs, self.params.mb_cols);
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -870,11 +922,12 @@ fn write_coded(
     coded: &CodedMb<'_>,
     mbs: &mut [Option<MbInfo>],
     params: &StreamParams,
+    (qp, mb_qp): (&mut QpTracker, u8),
     (col, row): (usize, usize),
 ) {
     let index = row * params.mb_cols + col;
     let nb = Neighbours::of(mbs, params.mb_cols, col, row);
-    let info = write_macroblock(cabac, slice, coded, &nb);
+    let info = write_macroblock(cabac, slice, coded, &nb, qp, mb_qp);
     // end_of_slice_flag (§7.3.4): the single slice ends after the last
     // macroblock of the picture.
     cabac.encode_terminate(index + 1 == params.mb_count());
