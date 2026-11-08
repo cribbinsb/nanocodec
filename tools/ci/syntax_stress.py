@@ -14,6 +14,7 @@ hash, with both standard decoders and our own decoder, matching the
 encoder's reconstruction:
 
     H.264  JM + ffmpeg     HEVC  HM + ffmpeg     AV1  aomdec + dav1d (ffmpeg)
+    VP9    vpxdec + ffmpeg (multiple-of-8 sizes, flat structure)
 
 Clip sizes include ones that are not multiples of 16 or 64, and a 1884-wide
 strip (picture-edge and padding paths). Seed n picks one feature
@@ -82,6 +83,15 @@ class Outcome:
     repro: str = ""
 
 
+# VP9 codes dimensions that are multiples of 8 only so far.
+SIZE_MULTIPLE = {Codec.VP9: 8}
+
+
+def codes_size(codec: Codec, size: StressSize) -> bool:
+    multiple = SIZE_MULTIPLE.get(codec, 2)
+    return size.width % multiple == 0 and size.height % multiple == 0
+
+
 def stress_clip(size: StressSize, paths: Paths, directory: Path) -> Path:
     """The crop as a small YUV file (cached; at most a few MB)."""
     path = directory / f"stress_{size.width}x{size.height}_{FRAMES}f.yuv"
@@ -145,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quick", action="store_true", help=f"seeds {QUICK_SEEDS.start}-"
                         f"{QUICK_SEEDS.stop - 1} (the CI target)")
     parser.add_argument("--seeds", default="1-50", help="seed range FIRST-LAST")
-    parser.add_argument("--codecs", default="h264,hevc,av1")
+    parser.add_argument("--codecs", default="h264,hevc,av1,vp9")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--json", type=Path, help="write every outcome here")
     args = parser.parse_args(argv)
@@ -159,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     # Clips are made before the workers start, so no two write the same file.
     clips = {(s.width, s.height): stress_clip(s, paths, work) for s in SIZES}
     cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed)
-             for c in args.codecs.split(",") for s in SIZES for seed in seeds]
+             for c in args.codecs.split(",") for s in SIZES for seed in seeds
+             if codes_size(Codec(c), s)]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         outcomes = list(pool.map(
             lambda case: run_case(case, clips[case.width, case.height], binary, paths, work),

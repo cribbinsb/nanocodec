@@ -24,6 +24,7 @@ mod loopfilter;
 mod motion;
 mod mvref;
 mod recon;
+mod stress;
 mod tables;
 mod transform;
 mod tree;

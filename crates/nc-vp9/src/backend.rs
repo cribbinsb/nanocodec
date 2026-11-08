@@ -22,6 +22,7 @@ use crate::header::{ALL_SLOTS, FrameHeader, MAX_DIMENSION};
 use crate::inter_pred::BlockPosition;
 use crate::mvref::{self, MvRefs};
 use crate::recon::{self, TxBlock};
+use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
 use crate::transform::{self, Rounding, Steps, TxSize};
 use crate::tree;
@@ -98,6 +99,8 @@ pub struct Vp9Backend {
     /// Reference vectors of the block being decided, cached per position.
     refs: Option<((usize, usize, u8), MvRefs)>,
     scratch: Scratch,
+    /// Random syntax for the stress test (`debug.random_decisions`) only.
+    random: Option<RandomSyntax>,
 }
 
 impl std::fmt::Debug for Vp9Backend {
@@ -183,6 +186,7 @@ impl CodecBackend for Vp9Backend {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
                 coded: Vec::with_capacity(MAX_TX_BLOCKS),
             },
+            random: None,
         })
     }
 
@@ -213,6 +217,10 @@ impl CodecBackend for Vp9Backend {
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
         f64::from(AC_QUANT[quantizer.min(QINDEX_MAX) as usize])
+    }
+
+    fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
+        self.random = Some(RandomSyntax::new(rng));
     }
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {
@@ -304,10 +312,10 @@ impl CodecBackend for Vp9Backend {
             } else {
                 plan.references.refresh.0
             },
-            filter_level: if self.lossless {
-                0
-            } else {
-                filter_level(qindex, key)
+            filter_level: match (&mut self.random, self.lossless) {
+                (_, true) => 0,
+                (Some(random), false) => random.filter_level(),
+                (None, false) => filter_level(qindex, key),
             },
             base_q_idx: qindex,
         };
@@ -372,7 +380,10 @@ impl CodecBackend for Vp9Backend {
             PredictionMode::Inter(mv) => {
                 let refs = self.refs_for(block);
                 let mv = to_vp9_mv(mv);
-                let (mode, _) = cheapest_inter_mode(&refs, mv);
+                let mode = match &mut self.random {
+                    Some(random) => random.inter_mode(&refs, mv),
+                    None => cheapest_inter_mode(&refs, mv).0,
+                };
                 recon::predict_inter(
                     recon,
                     reference.expect("inter blocks need a reference"),
@@ -383,72 +394,22 @@ impl CodecBackend for Vp9Backend {
             }
         };
         let intra_mode = inter.is_none().then_some(IntraMode::Dc);
-        self.code_residuals(block, tx, intra_mode, source, recon);
+        let drop_residual = self
+            .random
+            .as_mut()
+            .is_some_and(RandomSyntax::drop_residual);
+        self.code_residuals(block, tx, intra_mode, drop_residual, source, recon);
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
 
-        // Mode info (VP9 §6.4.3 / §6.4.11).
-        let skip_ctx = contexts::skip(&self.grid, row, col);
-        self.writer.write(skip, tables::SKIP[skip_ctx]);
-        let mut info = ModeInfo {
+        let info = ModeInfo {
             size_log2: block.log2_size,
-            inter: None,
+            inter: inter.map(|(mode, mv, _)| (mode, mv)),
             y_mode: IntraMode::Dc,
             uv_mode: IntraMode::Dc,
             skip,
             tx_size: tx,
         };
-        if self.header.key {
-            let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
-            let probs = &tables::KF_Y_MODE[above as usize][left as usize];
-            tree::write(
-                &mut self.writer,
-                tree::INTRA_MODE,
-                probs,
-                info.y_mode as usize,
-            );
-            tree::write(
-                &mut self.writer,
-                tree::INTRA_MODE,
-                &tables::KF_UV_MODE[info.y_mode as usize],
-                info.uv_mode as usize,
-            );
-        } else {
-            let intra_inter = contexts::intra_inter(&self.grid, row, col);
-            self.writer
-                .write(inter.is_some(), tables::INTRA_INTER[intra_inter]);
-            if let Some((mode, mv, refs)) = inter {
-                let reference = contexts::single_ref_p1(&self.grid, row, col);
-                self.writer.write(false, tables::SINGLE_REF[reference][0]); // LAST_FRAME
-                tree::write(
-                    &mut self.writer,
-                    tree::INTER_MODE,
-                    &tables::INTER_MODE[refs.mode_context],
-                    mode as usize,
-                );
-                if mode == InterMode::New {
-                    motion::encode(
-                        &mut self.writer,
-                        mv.row - refs.nearest.row,
-                        mv.col - refs.nearest.col,
-                    )
-                    .expect("engine vectors are within the coded range");
-                }
-                info.inter = Some((mode, mv));
-            } else {
-                tree::write(
-                    &mut self.writer,
-                    tree::INTRA_MODE,
-                    &tables::Y_MODE[size_group(block.log2_size)],
-                    info.y_mode as usize,
-                );
-                tree::write(
-                    &mut self.writer,
-                    tree::INTRA_MODE,
-                    &tables::UV_MODE[info.y_mode as usize],
-                    info.uv_mode as usize,
-                );
-            }
-        }
+        self.write_mode_info(row, col, &info, inter.map(|(_, _, refs)| refs));
         if skip {
             self.contexts.clear_block(block.x, block.y, block.size());
         } else {
@@ -505,14 +466,70 @@ impl Vp9Backend {
         }
     }
 
+    /// Write a block's mode info (VP9 §6.4.3 key frames, §6.4.11 inter
+    /// frames): skip, then intra modes or the inter reference, mode and
+    /// vector difference.
+    fn write_mode_info(&mut self, row: usize, col: usize, info: &ModeInfo, refs: Option<MvRefs>) {
+        let skip_ctx = contexts::skip(&self.grid, row, col);
+        self.writer.write(info.skip, tables::SKIP[skip_ctx]);
+        let (y_probs, uv_probs) = if self.header.key {
+            let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
+            (
+                &tables::KF_Y_MODE[above as usize][left as usize],
+                &tables::KF_UV_MODE[info.y_mode as usize],
+            )
+        } else {
+            let intra_inter = contexts::intra_inter(&self.grid, row, col);
+            self.writer
+                .write(info.is_inter(), tables::INTRA_INTER[intra_inter]);
+            if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
+                let reference = contexts::single_ref_p1(&self.grid, row, col);
+                self.writer.write(false, tables::SINGLE_REF[reference][0]); // LAST_FRAME
+                tree::write(
+                    &mut self.writer,
+                    tree::INTER_MODE,
+                    &tables::INTER_MODE[refs.mode_context],
+                    mode as usize,
+                );
+                if mode == InterMode::New {
+                    motion::encode(
+                        &mut self.writer,
+                        mv.row - refs.nearest.row,
+                        mv.col - refs.nearest.col,
+                    )
+                    .expect("engine vectors are within the coded range");
+                }
+                return;
+            }
+            (
+                &tables::Y_MODE[size_group(info.size_log2)],
+                &tables::UV_MODE[info.y_mode as usize],
+            )
+        };
+        tree::write(
+            &mut self.writer,
+            tree::INTRA_MODE,
+            y_probs,
+            info.y_mode as usize,
+        );
+        tree::write(
+            &mut self.writer,
+            tree::INTRA_MODE,
+            uv_probs,
+            info.uv_mode as usize,
+        );
+    }
+
     /// Transform, quantize and reconstruct every transform block of the
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
+    /// `drop_residual` (stress test) codes none: the block is skipped.
     fn code_residuals(
         &mut self,
         block: &Block,
         tx: TxSize,
         intra: Option<IntraMode>,
+        drop_residual: bool,
         source: &Picture,
         recon: &mut Picture,
     ) {
@@ -551,14 +568,15 @@ impl Vp9Backend {
                 let mut coefficients = [0i32; MAX_TX_AREA];
                 transform::forward(plane_tx, ty, self.lossless, &residual, &mut coefficients);
                 let levels = &mut self.scratch.levels[offset..offset + area];
-                let nonzero = transform::quantize(
-                    plane_tx,
-                    self.lossless,
-                    &coefficients,
-                    self.steps,
-                    rounding,
-                    levels,
-                );
+                let nonzero = !drop_residual
+                    && transform::quantize(
+                        plane_tx,
+                        self.lossless,
+                        &coefficients,
+                        self.steps,
+                        rounding,
+                        levels,
+                    );
                 if nonzero {
                     recon::add_residual(recon, &tx_block, ty, self.lossless, levels, self.steps);
                 }
