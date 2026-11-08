@@ -2,90 +2,124 @@
 
 Updated 2026-11-08. Branch **`feature/vp9-av2`**, isolated worktree
 `/home/mark/nanocodec-data/worktrees/vp9-av2`, based on shared commit `31eeda8`.
-The main branch/shared checkout has not been modified by this implementation.
-The [implementation plan](../analysis/initial-av2-vp9-plan.md) is cherry-picked
-onto this branch (`2388039`). Do not fast-forward the other agent's main work.
+Main/shared checkout remains untouched by this work. The
+[implementation plan](../analysis/initial-av2-vp9-plan.md) is on the branch
+(`2388039`); initial bitstream foundations were committed as `9e76dff`.
 
-## Implemented in the first batch
+## Current implementation
 
-- `nc-vp9`: native Rust boolean arithmetic writer/reader, Profile 0 keyframe
-  uncompressed-header parser/writer, explicit rejection of unsupported profiles,
-  inter frames, segmentation and multi-tile layouts. The parser exposes bounded
-  compressed-header/tile slices for the next implementation stage.
-- `nc-av2`: final-v1.0.0 OBU framing parser/writer, including the length prefix
-  before the header, five-bit type, temporal/embedded/extended-layer fields,
-  inferred global IDs and header-only conformance constraints. Handles concatenated
-  units, legal non-minimal lengths and malformed/truncated input.
-- libvpx realtime evaluator adapters at speeds 6/8/9; fixed quantizer, flat
-  single-thread forward coding. VP9 conformance uses FFmpeg-native plus vpxdec.
-  IVF overhead is excluded from reported payload bitrate.
-- Opt-in libvpx v1.16.0 and AVM v1.0.0 source pins and build recipes. Both
-  annotated tags were resolved and shallow-fetched to the exact pinned commits.
-  Default anchor builds remain unchanged.
-- License/patent notices, small reproducible reference vectors, and an external
-  VP9 header-rewrite correctness script. No external library is linked into the
-  Rust crates.
+**VP9 now encodes and decodes complete native keyframes, both lossless and lossy.**
+It no longer relies on reference-generated tile/coefficient data. The implementation
+is exposed through `nc_vp9::intra::{encode_keyframe, decode_keyframe}` and the
+`intra_frame` example. This is a scalar correctness baseline, not a competitive
+production preset or an implementation of the shared `CodecBackend` yet.
 
-**Neither crate yet encodes or decodes whole pictures.** Do not advertise new
-nanocodec CLI/demo encoder choices or native VP9/AV2 speed/quality results.
-The VP9 rewrite example retains reference-generated coefficients/tile data; it
-validates our headers, not a native frame encoder. AV2 sequence/frame payloads,
-entropy coding, transforms and prediction have not been implemented.
+Supported emitted subset:
 
-## Verified
+- Profile 0, 8-bit planar 4:2:0; dimensions divisible by 8, up to 4096 per axis.
+- Keyframes, one tile, fixed 8×8 coding blocks with DC prediction.
+- 4×4 reversible Walsh-Hadamard at qindex 0, 4×4 DCT at qindex 1..255.
+- Full signed coefficient token categories and default probability models;
+  spatial coefficient contexts and partition contexts, including superblock edges.
+- Simple nearest-integer quantization; zero quantizer deltas; loop filter off.
+- Encoder reconstruction and a bounded own subset decoder. Unsupported tools are
+  rejected explicitly. The decoder is not a general replacement for libvpx.
 
-- Eight new Rust tests pass, including exact output against a pinned libvpx C
-  oracle for 20,000 boolean symbols and bounded parsing of an external keyframe.
+`nc-vp9` additionally provides the boolean entropy coder, keyframe header
+reader/writer and generated default tables from pinned libvpx. There is no native
+inter prediction, rate control, shared planner integration, CLI codec selection,
+SIMD optimization or browser/demo selection yet. Do not report production VP9
+quality/speed comparisons from this baseline.
+
+**AV2 remains at final-v1.0.0 OBU framing**, now checked against the actual final
+AVM C parser. Sequence/frame payloads, entropy coding and pixel reconstruction are
+not implemented. It is not exposed as an encoder or evaluator codec. Header-only
+validation does not replace AVM+independent-decoder picture conformance.
+
+## References and evaluator
+
+- Opt-in libvpx v1.16.0 and AVM v1.0.0 pins/build recipes. Both exact source
+  commits have been shallow-fetched into the private reference prefix.
+- VP9 evaluator anchors `vpx-vp9-rt-s6/s8/s9`: one thread, fixed quantizer, flat
+  forward prediction, zero lag, no automatic alt-ref generation, AQ disabled.
+- VP9 external gate uses FFmpeg's native VP9 decoder plus libvpx `vpxdec`.
+  IVF overhead is excluded from payload bitrate.
+- Notices are in `THIRD_PARTY.md` and `docs/licenses/`; generated tables carry
+  attribution. Reference libraries are not linked into native Rust/WASM code.
+- The pinned reference build recipes are still pending full builds. Native VP9
+  external smoke checks used the installed **libvpx 1.14.1**, explicitly not a
+  claimed 1.16 build. The entropy golden vector uses pinned 1.16 C source.
+
+## Verification completed
+
+- **80 fully native VP9 packets:** 8×8, 16×16, 72×40 and 128×72; black, white,
+  gray, ramp and deterministic noise; native qindex 0, 1, 100 and 255.
+  Encoder reconstruction, own decoder, libvpx and FFmpeg agree byte-for-byte.
+  At qindex 0 they also reproduce the source exactly. Raw scratch is removed.
+- **35 native AV2 framing vectors** agree with AVM v1.0.0's actual OBU parser.
+  Tests include global/inferred/extended layer fields and LEB128 boundary sizes.
+  Only three small original upstream C files are compiled in temporary storage;
+  these are framing-only vectors with opaque payloads, not AV2 picture streams.
+- **13 Rust tests:** entropy golden vector (20,000 symbols), coefficient category
+  boundaries/sparse runs, reversible transform, native keyframe reconstruction,
+  truncation and malformed packet checks, and AV2 framing bounds.
 - New crates pass strict all-target clippy on x86, aarch64 and wasm32-wasip1
-  (SIMD128 target flags). These cross-checks are compilation/lint checks, not
-  ARM/WASM runtime decoder tests.
-- Evaluator tests: 131 passed, 22 subtests passed; only existing Optuna
-  experimental-feature warnings.
-- `vp9_header_smoke.py`: four five-frame streams (64×48 q0/q40, 510×34 q40,
-  514×34 q63), replacing two keyframe headers per stream with our Rust writer.
-  FFmpeg-native and libvpx both reproduce all original decoded pixels exactly.
-  These checks used the installed libvpx **1.14.1**, not a claimed 1.16 build.
-- Formatting, layering (12 crates), shell syntax and diff whitespace checks pass.
+  with SIMD128 target flags. ARM/WASM checks are compile/lint, not runtime tests.
+- Prior batch: 20 external frames with native rewritten keyframe headers match;
+  131 evaluator tests and 22 subtests pass. This batch does not change evaluator
+  code. Formatting, layering and diff whitespace checks pass.
 
-Full `tools/ci/check.sh` and reference-library builds are still pending: the
-shared machine's load remained above the repository's heavy-job threshold
-(roughly 32–44 during this batch). Only small single-job crate checks and tiny
-external correctness runs were performed. No performance timings were taken.
-The AVM recipe has not been build-tested. AV2 has not passed an external decoder
-oracle pair; it is intentionally absent from the evaluator codec registry.
+Full `tools/ci/check.sh`, optimized reference builds, runtime ARM/WASM tests and
+performance measurements remain pending. Host load stayed above the repository's
+heavy-job threshold (roughly 32–50 during the native-frame batch). Only small
+single-job builds, tests and external correctness runs were performed. No speed
+or BD-rate numbers have been collected for native VP9.
 
 ## Paths and reproduction
 
-- Private Cargo target: `/home/mark/nanocodec-data/targets/vp9-av2` (~51 MiB at
-  initial checks).
-- Private pinned references: `/home/mark/nanocodec-data/anchors/vp9-av2` (~420 MiB,
-  source only, mostly AVM; no duplicate video corpus).
-- Temporary generated/decoded YUV, oracle C compiler output and smoke streams
-  are removed automatically. Retained test vectors total under 4 KiB.
+Private Cargo target: `/home/mark/nanocodec-data/targets/vp9-av2`.
+Private reference prefix: `/home/mark/nanocodec-data/anchors/vp9-av2` (~420 MiB
+source, mostly AVM). No copied video corpus or retained reconstructed YUV.
 
 ```sh
 cd /home/mark/nanocodec-data/worktrees/vp9-av2
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/vp9-av2"
 cargo test -j1 -p nc-vp9 -p nc-av2
-cargo build -j1 -p nc-vp9 --example rewrite_keyframe
-python3 tools/dev/vp9_header_smoke.py \
-  --rewriter "$CARGO_TARGET_DIR/debug/examples/rewrite_keyframe"
-python3 -m pytest -q eval/tests
+cargo build -j1 -p nc-vp9 --example intra_frame
+python3 tools/dev/vp9_intra_smoke.py \
+  --encoder "$CARGO_TARGET_DIR/debug/examples/intra_frame"
+cargo build -j1 -p nc-av2 --example obu_vectors
+python3 tools/dev/av2_obu_smoke.py \
+  --source "$HOME/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0" \
+  --vectors "$CARGO_TARGET_DIR/debug/examples/obu_vectors"
 ```
+
+One native picture can be encoded with:
+
+```sh
+"$CARGO_TARGET_DIR/debug/examples/intra_frame" 640 360 input.yuv /tmp/vp9-frame 100
+```
+
+The last argument is **native qindex 0..255**, not libvpx's public 0..63 scale.
+Outputs are a raw `.vp9` packet, `.recon.yuv` and `.decoded.yuv`. The latter two
+should match; delete them after checking. This example reads one frame, not a
+video. The smoke tool supplies proper VP90 IVF framing for external decoders.
 
 ## Next concrete work
 
-1. VP9: default probability tables and compressed-header updates; implement
-   the smallest useful intra residual/transform path and matching reconstruction.
-   Feed it into one-tile keyframe coding, using the existing header and entropy
-   primitives. Check blocks against libvpx before widening intra mode search.
-2. AV2: finalize the 8-bit subset map from the pinned final AVM source. Add
-   sequence/frame syntax and identify mandatory reconstruction operations.
-   Select/pin a final-compatible dav2d revision and verify its COPYING before
-   adapting source; retain AVM versus dav2d as the independent oracle families.
-3. When machine load permits, build the pinned references in the private prefix,
-   run the same smoke cases with libvpx 1.16, then run full workspace CI.
-4. Continue the plan's inter/reference handling, rate-control calibration and
-   WASM/demo milestones. Keep the engine unchanged until a concrete backend
-   requirement needs an extension; merge main updates into this worktree only.
+1. VP9: integrate the valid intra coding path with CLI/engine boundaries without
+   running the entire shared analysis engine only to ignore its decisions.
+   Add ordinary forward inter/reference handling, then rate-control calibration.
+   Use block-by-block external checks as each tool is introduced.
+2. Extend useful intra modes/transform sizes, skip decisions and loop filtering
+   with measured costs. Keep current DC/4×4 path as a simple conformance fixture.
+   Decide partial-edge handling before relaxing the multiple-of-8 constraint.
+3. AV2: complete the 8-bit legal subset map from final AVM and implement sequence/
+   frame payload syntax. Select/pin a final-compatible dav2d revision and verify
+   COPYING; require AVM versus a verified independent decoder family before
+   accepting picture streams. dav2d and rav2d are the same implementation family.
+4. When load permits, build pinned anchors in the private prefix, re-run gates
+   with libvpx 1.16, and run full workspace CI. Then benchmark and proceed to
+   WASM/demo integration. Merge main into this worktree deliberately; never
+   overwrite the other agent's main work.
