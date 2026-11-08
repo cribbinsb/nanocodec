@@ -105,6 +105,22 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     let cheap = candidates.len();
     candidates.push(search_mv);
     let lambda = backend.lambda() * params.lambda_scale;
+    if let (Some(&mv), Some(stats)) = (candidates.get(1), planned) {
+        let cached = if mv == search_mv {
+            Some(stats.search)
+        } else if mv == Mv::ZERO {
+            Some(stats.zero)
+        } else {
+            None
+        };
+        if mv.is_full_pel()
+            && cached.is_some_and(|stats| backend.prefer_cached_inter(block, mv, stats, lambda))
+        {
+            return Choice {
+                mode: PredictionMode::Inter(mv),
+            };
+        }
+    }
     let measurer = Measurer::new(dsp, source, reference, block);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured

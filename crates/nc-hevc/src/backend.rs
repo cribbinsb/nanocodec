@@ -219,12 +219,29 @@ pub struct HevcBackend {
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
+    early_merge_lambdas: f32,
+    early_merge: Option<EarlyMergeHint>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
     scratch: RefCell<Scratch>,
     /// Levels of every coded transform block of the picture, appended in
     /// coding order (cleared per picture, so no per-block allocation).
     level_store: RefCell<Vec<i32>>,
+}
+
+/// A confidence hint belongs to exactly one integer merge prediction.
+#[derive(Debug, Clone, Copy)]
+struct EarlyMergeHint {
+    frame_index: u64,
+    block: Block,
+    mv: Mv,
+    sse_per_sample: f32,
+}
+
+impl EarlyMergeHint {
+    fn matches(self, frame_index: u64, block: &Block, mv: Mv) -> bool {
+        self.frame_index == frame_index && self.block == *block && self.mv == mv
+    }
 }
 
 /// Working buffers of [`HevcBackend::code_residual`].
@@ -288,6 +305,8 @@ nc_encoder::param_group! {
             "encoder-only staged32-point row approximation retaining column zero bound",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN
         // PSNR/V1 BD -0.017%/+0.338%, held-out +0.039%/+0.129%.
+        early_merge_lambdas: 0.0, [0.0, 1.0],
+            "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
         pre_transform_zero_scale: 2.0, [1.0, 4.0],
             "inter residual L1 zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         shave_gap: 8.0, [0.0, 16.0],
@@ -389,6 +408,8 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
             ],
             cached_luma: None,
+            early_merge_lambdas: params.early_merge_lambdas,
+            early_merge: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
         })
@@ -439,6 +460,34 @@ impl CodecBackend for HevcBackend {
 
     fn lambda(&self) -> f32 {
         self.frame_quantization.lambda
+    }
+
+    fn prefer_cached_inter(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        stats: nc_dsp::Variance,
+        lambda: f32,
+    ) -> bool {
+        self.early_merge = None;
+        if self.early_merge_lambdas <= 0.0
+            || self.slice != SliceKind::Predicted
+            || !mv.is_full_pel()
+            || self.current.is_none_or(|p| p.merge[0] != mv)
+        {
+            return false;
+        }
+        let limit = self.early_merge_lambdas * lambda;
+        if stats.sse as f32 > limit * (block.size() * block.size()) as f32 {
+            return false;
+        }
+        self.early_merge = Some(EarlyMergeHint {
+            frame_index: self.frame_index,
+            block: *block,
+            mv,
+            sse_per_sample: limit,
+        });
+        true
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -533,6 +582,7 @@ impl CodecBackend for HevcBackend {
         self.next_cu = 0;
         self.next_tu = 0;
         self.current = None;
+        self.early_merge = None;
     }
 
     fn begin_superblock(&mut self, x: usize, y: usize) {
@@ -560,6 +610,7 @@ impl CodecBackend for HevcBackend {
         }
         self.current = None;
         self.cached_luma = None;
+        self.early_merge = None;
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -804,6 +855,18 @@ impl HevcBackend {
         );
     }
 
+    fn early_merge_chroma_confident(&self, block: &Block, source: &Picture, limit: f32) -> bool {
+        [PlaneIndex::U, PlaneIndex::V].into_iter().all(|plane| {
+            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let source = source.plane(plane).view();
+            let src = source.sub_view(x, y, n, n).expect("CU inside picture");
+            let pred =
+                PlaneView::new(&self.inter_pred[plane as usize], n, n, n).expect("CU prediction");
+            let size = BlockSize::new(n, n).expect("chroma CU size");
+            self.dsp.variance(size, &src, &pred).sse as f32 <= limit * (n * n) as f32
+        })
+    }
+
     /// An inter CU predicted with `mv` from `reference`.
     fn encode_inter_cu(
         &mut self,
@@ -818,6 +881,41 @@ impl HevcBackend {
             .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
             .unwrap_or_else(|| self.predictors(block));
         self.predict_inter_cu(block, mv, reference);
+        let hint = self
+            .early_merge
+            .take()
+            .filter(|hint| hint.matches(self.frame_index, block, mv));
+        if hint.is_some_and(|hint| {
+            self.early_merge_chroma_confident(block, source, hint.sse_per_sample)
+        }) {
+            // Prediction remains normative. Chroma must independently pass:
+            // quiet luma does not imply quiet colour residuals. A failed UV
+            // check retains normal residual coding for the early-selected MV.
+            for plane in PlaneIndex::ALL {
+                let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+                let mut out = recon.plane_mut(plane).view_mut();
+                let pred = &self.inter_pred[plane as usize];
+                for row in 0..n {
+                    out.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
+                }
+            }
+            self.record_cu(
+                block,
+                Cell {
+                    skip: true,
+                    mv,
+                    tu: u32::MAX,
+                    ..Cell::default()
+                },
+                &[],
+            );
+            self.items.push(Item::Cu(CuRecord {
+                block: *block,
+                kind: CuKind::Skip { merge_idx: 0 },
+                tus: TransformUnits::default(),
+            }));
+            return;
+        }
         let mut tus = TransformUnits::default();
         for &(x, y, log2) in self.inter_transform_units(block, source).as_slice() {
             let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
@@ -1685,6 +1783,111 @@ mod exact_prediction_cache_tests {
             });
             assert!(backend.cached_luma.is_none());
             assert_eq!(backend.frame_index, index);
+        }
+    }
+}
+
+#[cfg(test)]
+mod early_merge_tests {
+    use super::*;
+    use nc_encoder::{Codec, FrameRate, ParamOverrides};
+
+    fn backend() -> HevcBackend {
+        let mut backend = HevcBackend::new(&EncoderConfig {
+            codec: Codec::Hevc,
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 28,
+            intra_period: 300,
+            block_log2: 6,
+            key_qp_offset: None,
+            params: ParamOverrides::default(),
+        })
+        .unwrap();
+        backend.begin_frame(&FramePlan {
+            index: 1,
+            frame_type: FrameType::Inter,
+            quantizer: 28,
+        });
+        backend
+    }
+
+    #[test]
+    fn early_merge_cached_sse_boundary_and_prediction_keys() {
+        let mut backend = backend();
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 4,
+        };
+        backend.mv_candidates(&block, &mut Vec::new());
+        let stats = nc_dsp::Variance { sse: 256, sum: 256 };
+        assert!(!backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));
+        backend.early_merge_lambdas = 0.25;
+        assert!(backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));
+        let hint = backend.early_merge.unwrap();
+        assert!(hint.matches(1, &block, Mv::ZERO));
+        assert!(!hint.matches(2, &block, Mv::ZERO));
+        assert!(!hint.matches(1, &Block { x: 16, ..block }, Mv::ZERO));
+        assert!(!hint.matches(1, &block, Mv { x: 4, y: 0 }));
+        assert!(!backend.prefer_cached_inter(
+            &block,
+            Mv::ZERO,
+            nc_dsp::Variance { sse: 257, sum: 0 },
+            4.0
+        ));
+        assert!(!backend.prefer_cached_inter(&block, Mv { x: 1, y: 0 }, stats, 4.0));
+        backend.begin_frame(&FramePlan {
+            index: 2,
+            frame_type: FrameType::Key,
+            quantizer: 28,
+        });
+        assert!(backend.early_merge.is_none());
+        assert!(!backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));
+    }
+
+    #[test]
+    fn chroma_confidence_retains_residuals_and_consumes_hint() {
+        let block = Block {
+            x: 0,
+            y: 0,
+            log2_size: 5,
+        };
+        for chroma_changed in [false, true] {
+            let mut backend = backend();
+            backend.early_merge_lambdas = 0.03;
+            backend.mv_candidates(&block, &mut Vec::new());
+            let mut source = Picture::new(64, 64, 64).unwrap();
+            let mut reference = Picture::new(64, 64, 64).unwrap();
+            for plane in PlaneIndex::ALL {
+                source.plane_mut(plane).view_mut().fill(128);
+                reference.plane_mut(plane).view_mut().fill(128);
+            }
+            reference.extend_borders();
+            if chroma_changed {
+                source.plane_mut(PlaneIndex::U).view_mut().fill(180);
+            }
+            let mut recon = Picture::new(64, 64, 64).unwrap();
+            assert!(backend.prefer_cached_inter(
+                &block,
+                Mv::ZERO,
+                nc_dsp::Variance { sse: 0, sum: 0 },
+                100.0
+            ));
+            backend.encode_inter_cu(&block, Mv::ZERO, &source, &reference, &mut recon);
+            assert!(backend.early_merge.is_none());
+            let Some(Item::Cu(cu)) = backend.items.last() else {
+                panic!("CU recorded")
+            };
+            if chroma_changed {
+                assert!(cu.tus.as_slice().iter().any(|t| t.cb.coded));
+                assert!(!matches!(cu.kind, CuKind::Skip { .. }));
+            } else {
+                assert!(cu.tus.as_slice().is_empty());
+                assert!(matches!(cu.kind, CuKind::Skip { merge_idx: 0 }));
+                assert_eq!(recon.plane(PlaneIndex::Y).view().row(0)[0], 128);
+            }
         }
     }
 }

@@ -163,6 +163,20 @@ pub trait CodecBackend {
         let _ = (block, out);
     }
 
+    /// Optionally accept an integer predicted vector using already measured
+    /// residual statistics, before normal candidate refinement/ranking. The
+    /// default preserves full decisions; a backend owns any approximate
+    /// confidence policy and validates its cached hint again during coding.
+    fn prefer_cached_inter(
+        &mut self,
+        _block: &Block,
+        _mv: Mv,
+        _stats: nc_dsp::Variance,
+        _lambda: f32,
+    ) -> bool {
+        false
+    }
+
     /// The frame's quantiser as a fraction of the codec's range (0 finest,
     /// 1 coarsest: AV1 `base_q_idx / 255`, H.264/HEVC `QP / 51`), for the
     /// engine's quantiser-dependent decision thresholds.
