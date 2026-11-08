@@ -108,32 +108,45 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
     let mut moments = vec![Moments::default(); cols];
     let mut quads = vec![[0u32; 4]; cols];
     let chroma = prev.map(|prev| chroma_sads(dsp, cur, prev, cols, rows));
+    // Counted row by row while the row's stats are still in cache.
+    let (mut static_count, mut luma_sum) = (0usize, 0u64);
     for row in 0..rows {
         let luma = luma_row(cur, row, cols);
         dsp.moments_8x8_row(&luma, &mut moments);
-        if let Some(prev) = prev {
-            dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
-        }
-        let chroma_row = chroma.as_ref().map(|c| c.row_run(0, row, cols));
-        for (col, (m, quad)) in moments.iter().zip(&quads).enumerate() {
-            let mut stats = BlockStats {
+        let start = blocks.len();
+        // `extend` over zipped slices writes the row without a capacity
+        // check per block (a `push` loop kept its state on the stack).
+        match (prev, &chroma) {
+            (Some(prev), Some(chroma)) => {
+                dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
+                let chroma_row = chroma.row_run(0, row, cols);
+                blocks.extend(moments.iter().zip(&quads).zip(chroma_row).map(
+                    |((m, quad), chroma)| {
+                        let sad = quad.iter().sum();
+                        BlockStats {
+                            mean: m.mean_8x8(),
+                            sum_sq_dev: m.sum_sq_dev_8x8(),
+                            sad_prev: Some(sad),
+                            is_static: sad <= limits.block
+                                && quad.iter().all(|&q| q <= limits.sub_block)
+                                && chroma.iter().all(|&c| c <= limits.sub_block),
+                        }
+                    },
+                ));
+            }
+            _ => blocks.extend(moments.iter().map(|m| BlockStats {
                 mean: m.mean_8x8(),
                 sum_sq_dev: m.sum_sq_dev_8x8(),
                 sad_prev: None,
                 is_static: false,
-            };
-            if let Some(chroma_row) = chroma_row {
-                let sad = quad.iter().sum();
-                stats.sad_prev = Some(sad);
-                stats.is_static = sad <= limits.block
-                    && quad.iter().all(|&q| q <= limits.sub_block)
-                    && chroma_row[col].iter().all(|&c| c <= limits.sub_block);
-            }
-            blocks.push(stats);
+            })),
         }
+        let new = &blocks[start..];
+        static_count += new.iter().filter(|b| b.is_static).count();
+        luma_sum += new.iter().map(|b| u64::from(b.mean)).sum::<u64>();
     }
-    let static_count = blocks.iter().filter(|b| b.is_static).count();
-    let mean_luma = blocks.iter().map(|b| f64::from(b.mean)).sum::<f64>() / blocks.len() as f64;
+    // Integer sums convert to `f64` exactly, as the per-block means did.
+    let mean_luma = luma_sum as f64 / blocks.len() as f64;
     PreAnalysis {
         static_fraction: static_count as f32 / blocks.len() as f32,
         blocks: Grid::from_cells(cols, rows, blocks),
