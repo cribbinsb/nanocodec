@@ -13,6 +13,8 @@ from ..config import Paths, find_tool
 from .base import EncodeJob, EncoderAdapter, fps_fraction
 
 PRESETS_DIR = Path(__file__).resolve().parents[3] / "presets"
+#: `nc_encoder::MAX_TEMPORAL_LAYERS`.
+MAX_TEMPORAL_LAYERS = 3
 
 
 class Nanocodec(EncoderAdapter):
@@ -29,6 +31,10 @@ class Nanocodec(EncoderAdapter):
         # --params FILE), so the result fingerprint covers the values.
         self.overrides = read_preset(PRESETS_DIR / f"{preset}.toml") if preset else {}
 
+    def supports_temporal_layers(self, layers: int) -> bool:
+        # Hierarchical-P structures (docs/handoff/hierarchical-p.md).
+        return 1 <= layers <= MAX_TEMPORAL_LAYERS
+
     def supports_recon(self) -> bool:
         return True
 
@@ -42,6 +48,9 @@ class Nanocodec(EncoderAdapter):
                "--fps", f"{num}/{den}", "--qp", str(job.quantizer), "--frames", str(job.frames),
                "--intra-period", str(job.structure.intra_period_frames),
                "--output", str(job.bitstream)]
+        # Flat streams keep their historical command line (and fingerprint).
+        if job.structure.temporal_layers > 1:
+            cmd += ["--temporal-layers", str(job.structure.temporal_layers)]
         if job.recon:
             cmd += ["--recon", str(job.recon)]
         for name, value in sorted(self.overrides.items()):

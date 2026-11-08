@@ -287,15 +287,17 @@ param_group! {
 param_group! {
     /// Per-layer fixed-QP ladder of hierarchical-P structures
     /// (`structure.rs`; only read when `temporal_layers` > 1 and rate
-    /// control is off). Expressed as quantizer-step ratios to the configured
-    /// quantizer so one setting serves every codec; the top layer keeps the
-    /// configured step. Defaults are SVT-AV1's layered CQP ladder
-    /// (`docs/reference/svt-av1-m12-rtc.md` §6: TL0 x0.40, TL1 x0.70).
+    /// control is off; rate control applies the same offsets around its
+    /// level). Expressed as quantizer-step ratios to the top layer's step so
+    /// one setting serves every codec. T0 keeps the configured quantizer and
+    /// upper layers are coarser (`qp_cadence.rs::LayerLadder`). Defaults are
+    /// SVT-AV1's layered CQP ladder (`docs/reference/svt-av1-m12-rtc.md` §6:
+    /// TL0 x0.40, TL1 x0.70 of the top layer).
     pub struct LayerParams ("layers") {
         base_step_ratio: 0.40, [0.1, 1.0],
-            "T0 quantizer step as a fraction of the configured step: lower spends more bits on the frames every other frame predicts from",
+            "T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
         middle_step_ratio: 0.70, [0.1, 1.0],
-            "T1 quantizer step fraction in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
+            "T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
     }
 }
 

@@ -303,9 +303,8 @@ impl<B: CodecBackend> Encoder<B> {
                 references.position,
             )
         } else if frame_type == FrameType::Key {
-            // Keys keep the configured quantizer; backends apply their own
-            // key boost relative to it (as SVT boosts keys from the
-            // configured q, not from the T0 rung).
+            // Keys keep the configured (T0) quantizer; backends apply their
+            // own key boost relative to it.
             self.config.quantizer
         } else if !references.position.is_flat() {
             let step = self.quantizer_steps[self.config.quantizer as usize]

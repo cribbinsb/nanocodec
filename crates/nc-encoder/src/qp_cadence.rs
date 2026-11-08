@@ -127,7 +127,11 @@ impl QpCadence {
 }
 
 /// Per-layer quantizer offsets of a hierarchical-P structure, in QP units,
-/// from the `layers.*` step ratios (the top layer keeps the level step).
+/// from the `layers.*` step ratios. T0 keeps the level (configured)
+/// quantizer and upper layers are coarser. Anchoring the ladder at T0
+/// rather than at the top layer keeps the lowest rates reachable: with the
+/// top layer at the maximum quantizer, T0 would be pinned eight QP finer
+/// (H.264 L1T2 bodycam: 751 kbps at QP 51 vs 319 kbps flat).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LayerLadder {
     offsets: [f64; MAX_TEMPORAL_LAYERS as usize],
@@ -141,11 +145,12 @@ impl LayerLadder {
             _ => [params.base_step_ratio, params.middle_step_ratio, 1.0],
         };
         Self {
-            offsets: ratios.map(|r| QP_UNITS_PER_OCTAVE * f64::from(r).log2()),
+            offsets: ratios
+                .map(|r| QP_UNITS_PER_OCTAVE * (f64::from(r) / f64::from(ratios[0])).log2()),
         }
     }
 
-    /// Offset of the frame at `position` (negative is finer).
+    /// Offset of the frame at `position` (0 for T0, positive is coarser).
     pub fn offset(&self, position: LayerPosition) -> f64 {
         self.offsets[usize::from(position.layer)]
     }
@@ -220,9 +225,9 @@ mod tests {
             position: 0,
             period: 4,
         };
-        assert!((three.offset(at(0)) - 6. * 0.4f64.log2()).abs() < 1e-6);
-        assert!((three.offset(at(1)) - 6. * 0.7f64.log2()).abs() < 1e-6);
-        assert_eq!(three.offset(at(2)), 0.);
+        assert_eq!(three.offset(at(0)), 0.);
+        assert!((three.offset(at(1)) - 6. * (0.7f64 / 0.4).log2()).abs() < 1e-6);
+        assert!((three.offset(at(2)) - 6. * (1f64 / 0.4).log2()).abs() < 1e-6);
         assert_eq!(CadenceRole::of_layer(at(1)), CadenceRole::Middle);
         assert_eq!(CadenceRole::of_layer(at(2)), CadenceRole::Leaf);
     }

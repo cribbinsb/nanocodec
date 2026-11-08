@@ -872,7 +872,7 @@ mod tests {
 
     #[test]
     fn layered_structure_gives_base_frames_finer_quantizers() {
-        let mut r = controller(300_000);
+        let mut r = controller(3_000_000);
         r.ladder = LayerLadder::new(crate::LayerParams::default(), 3);
         let structure = LayerPosition {
             layer: 0,
