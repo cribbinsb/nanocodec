@@ -320,7 +320,9 @@ nc_encoder::param_group! {
             "luma SAO edge offset on (1) or off (0)",
         sao_chroma: 1.0, [0.0, 1.0],
             "chroma SAO edge offset on (1) or off (0)",
-        sao_stats_row_step: 2.0, [1.0, 4.0],
+        // Default 4 (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
+        // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
+        sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
@@ -332,9 +334,11 @@ nc_encoder::param_group! {
             "multiple of HM's λ for mode decisions and SAO: lower codes more residual (fewer skips)",
         column_zero_scale: 1.0, [1.0, 4.0],
             "intermediate-column zero bound multiplier: higher skips more residual detail for speed;1 is exact",
-        fast_forward16: 0.0, [0.0, 1.0],
+        // Default 1 for both (as Fast): TRAIN proxy-6 (150f) PSNR-YUV / VMAF
+        // v1 BD -0.20% / -0.11% vs 0 for -0.9% instructions: J = -0.7.
+        fast_forward16: 1.0, [0.0, 1.0],
             "encoder-only staged16-point row approximation retaining column zero bound",
-        fast_forward32: 0.0, [0.0, 1.0],
+        fast_forward32: 1.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
