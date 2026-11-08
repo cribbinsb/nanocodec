@@ -14,22 +14,24 @@ ported the sweep underneath it).
   by default), `points_per_curve`, optional XPSNR, and a capped AV1 probe grid.
   Changed sampling is fingerprinted.
 
-Run status: paused on the coordinator's order (10:15). The machine is shared
-by 11 jobs on 16 CPU slots, and the run should move to native VMAF once those
-anchors land. The run uses a private NC_WORK/NC_RESULTS_DB
-(`~/nanocodec-data/work/eval-sanity/{sweeps,sanity.sqlite}`, `env.sh`) and
-the frozen binary `work/eval-sanity/bin` (88085da). Restart with
-`work/eval-sanity/launch.sh`: the streamed engine, 4 workers, sets `flagged`,
-`short`, then `long-gop`. Then run
-`python3 -m nceval sanity --only checks` for the report.
-Observed while measuring: a sweep point's metric phase takes several slots
-at once and can starve behind single-slot jobs (reported to the throughput
-agent).
+Run status (12:00): paused by the coordinator (slot contention). The default
+30-minute set is `flagged-val`: the 7 flagged clips plus the natural VAL clips,
+150 frames, 4 points; AV1/HEVC/H.264 defaults, SVT M12, openh264. It is
+measured clip by clip, so a run that is cut short still leaves complete
+comparisons. Stored so far: native-VMAF (`ip10s-tl1-vmaf-v1n`) AV1 curves for 8 clips
+in `~/nanocodec-data/work/eval-sanity/sanity.sqlite`; the frozen binary
+`work/eval-sanity/bin` is 4cad91d. Restart:
+`work/eval-sanity/launch.sh --sets flagged-val`, then
+`python3 -m nceval sanity --only checks --sets flagged-val`. `long-gop` keeps
+one clip (long_bodycam_airport_seg2); `short` (26 clips, Fast presets) is
+over the budget on a shared machine.
+The CDEF fix is now the AV1 default (av1-fast too), so the candidate presets
+were removed.
 
 ## Findings so far (reported to the coordinator)
 
 - AV1 bodycam_airport: Y-PSNR decays −0.028 dB/frame vs SVT's −0.016. The CDEF
-  fix (`presets/candidates/av1-cdef-fix.toml`) brings it to −0.0155.
+  fix (now the AV1 default) brings it to −0.0155.
 - AV1 key frames are ~3.4x SVT's size at the same qindex: I frames use only
   16x16 blocks.
 - AV1 CDEF luma strength is 2–4 vs SVT's 10–15; chroma CDEF is nearly off. Even

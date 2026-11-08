@@ -1,9 +1,0 @@
-# Pending CDEF fix (AV1 agent, 2026-11-08) on top of the AV1 default:
-# per-superblock CDEF with the strong luma primary allowed on all content.
-# The tuned variance gate (cdef_local_strong_variance_min) switched strong
-# CDEF off on held-out static content (VAL bodycam_airport drifted down
-# ~0.5 dB/frame). Measured by the sanity report (eval/nceval/sanity) as the
-# before/after of that fix; not a selected preset.
-av1.cdef_per_superblock = 1
-av1.cdef_local_strong_luma = 1
-av1.cdef_local_strong_variance_min = 0
