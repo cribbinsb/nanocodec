@@ -30,6 +30,20 @@ const SHAPE_BITS: [f32; 4] = [1.0, 10.0, 10.0, 20.0];
 /// Quarter-sample refinement steps around a quadrant's best vector: a cross
 /// at half then quarter sample.
 const REFINE_STEPS: [i16; 2] = [2, 1];
+
+/// How much partition search a macroblock gets (`h264.split_*` params).
+#[derive(Clone, Copy, Debug)]
+pub struct SplitSearch {
+    /// Splitting is only considered when the 16x16 prediction's SATD per
+    /// sample exceeds this.
+    pub gate_satd: f32,
+    /// How many of [`REFINE_STEPS`] refine each quadrant's vector.
+    pub refine_steps: usize,
+    /// Refine a quadrant whose best candidate is the 16x16 vector. That
+    /// vector was already refined by the engine for the whole macroblock,
+    /// so skipping saves the search where the quadrant agrees with it.
+    pub refine_mv16: bool,
+}
 /// Estimated bits of one `mvd` component (UEG3 binarization with sign).
 pub fn mvd_bits(d: i32) -> f32 {
     let a = d.unsigned_abs();
@@ -136,9 +150,7 @@ pub fn choose_partition(
     sub_vectors: &[Mv; 4],
     pred: Mv,
     lambda: f32,
-    // Splitting is only considered when the 16x16 prediction's SATD per
-    // sample exceeds this (`h264.split_gate_satd`).
-    split_gate_satd: f32,
+    search: SplitSearch,
 ) -> (MbPartition, [Mv; 4]) {
     let unsplit = (MbPartition::P16x16, [mv16; 4]);
     let uniform = sub_vectors.iter().all(|v| {
@@ -151,7 +163,7 @@ pub fn choose_partition(
     // and gate the search (a well-predicted macroblock gains nothing from
     // splitting).
     let (cache, total16) = seed_with_16x16(dsp, source, origin, mv16, luma16);
-    if (total16 as f32) < split_gate_satd * 256.0 {
+    if (total16 as f32) < search.gate_satd * 256.0 {
         return unsplit;
     }
     let mut costs = QuadrantCosts {
@@ -173,7 +185,12 @@ pub fn choose_partition(
             .map(|mv| (mv, cost_of(&mut costs, &[q], mv)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .expect("two candidates");
-        for step in REFINE_STEPS {
+        let steps = if best.0 == mv16 && !search.refine_mv16 {
+            0
+        } else {
+            search.refine_steps.min(REFINE_STEPS.len())
+        };
+        for &step in &REFINE_STEPS[..steps] {
             let centre = best.0;
             for (dx, dy) in [(step, 0), (-step, 0), (0, step), (0, -step)] {
                 let mv = Mv {

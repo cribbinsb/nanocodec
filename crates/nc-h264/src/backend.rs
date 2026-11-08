@@ -33,7 +33,7 @@ use crate::params::{
     MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
     sequence_parameter_set,
 };
-use crate::partition::{choose_partition, mvd_bits};
+use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::syntax::{CodedMb, write_macroblock};
 
 /// Macroblock size.
@@ -59,6 +59,20 @@ nc_encoder::param_group! {
             "Intra_4x4 tried only above this Intra_16x16 SATD/sample: higher is faster",
         split_gate_satd: 33.347_725, [0.0, 96.0],
             "16x8/8x16/8x8 tried only above this 16x16 SATD/sample: higher is faster",
+        /// A fixed SATD gate admits the same macroblocks at every QP, but a
+        /// split pays for its extra vector bits more easily at fine
+        /// quantisers (small λ). Positive values replace `split_gate_satd`
+        /// with this multiple of √λ per sample, so the search widens at high
+        /// rates and narrows at low ones.
+        split_gate_lambda: 0.0, [0.0, 4.0],
+            "if > 0, split search gate is this many sqrt(lambda) of 16x16 SATD/sample (replaces split_gate_satd): lower searches more",
+        /// Quarter-sample refinement steps of each quadrant's vector in the
+        /// split search (half then quarter sample). Each step costs four 8x8
+        /// motion-compensated SATDs per quadrant.
+        split_refine_steps: 2.0, [0.0, 2.0],
+            "split search refinement steps per quadrant (rounded): 2 half+quarter sample, 1 quarter only, 0 none; lower is faster",
+        split_refine_mv16: 1.0, [0.0, 1.0],
+            "1 also refines quadrants whose best vector is the (already refined) 16x16 one; 0 skips them: faster",
         subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
@@ -252,7 +266,15 @@ impl H264Backend {
             &sub_vectors,
             predict_16x16(nb),
             self.satd_lambda,
-            self.tuning.split_gate_satd,
+            SplitSearch {
+                gate_satd: if self.tuning.split_gate_lambda > 0.0 {
+                    self.tuning.split_gate_lambda * self.satd_lambda
+                } else {
+                    self.tuning.split_gate_satd
+                },
+                refine_steps: self.tuning.split_refine_steps.round() as usize,
+                refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
+            },
         );
         if partition == MbPartition::P16x16 {
             return (unsplit, zero16);
