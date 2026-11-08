@@ -50,6 +50,7 @@ from .conformance import gate_stream
 from .gatepolicy import GateLevel, GatePolicy, combination_key, standard_decoders_needed
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
+from .fingerprint import measurement_fingerprint
 from .framestats import probe_frames
 from .metrics import MetricSession, PsnrMetric, StreamSpec, VmafV1Metric
 from .point import run_point
@@ -162,6 +163,9 @@ class Bench:
     work: Path
     tool_hashes: dict[Path, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)  # shared caches
+    #: The metric protocol's fingerprint (nceval.fingerprint), part of every
+    #: scored point's identity.
+    measurement: str = field(default_factory=measurement_fingerprint)
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -170,12 +174,18 @@ class Bench:
                     family.tool.read_bytes()).hexdigest()
             return self.tool_hashes[family.tool]
 
-    def identity(self, family: Family, clip: Clip, label: str) -> str:
-        """Cache key: binary content, settings and input; never file paths."""
-        text = json.dumps([self.tool_hash(family), family.extra, clip.name,
-                           clip.yuv.stat().st_size, self.frames, self.intra, label,
-                           BUFFER_MS, SVT_BUFFER_LEVEL_MS])
-        return hashlib.sha256(text.encode()).hexdigest()[:16]
+    def identity(self, family: Family, clip: Clip, label: str, scored: bool = True) -> str:
+        """Cache key: binary content, settings and input; never file paths.
+
+        Scored points also key on the metric protocol (nceval's measurement
+        fingerprint), so results from a changed VMAF protocol are never
+        compared with older ones; rate probes carry no metrics.
+        """
+        parts = [self.tool_hash(family), family.extra, clip.name, clip.yuv.stat().st_size,
+                 self.frames, self.intra, label, BUFFER_MS, SVT_BUFFER_LEVEL_MS]
+        if scored:
+            parts.append(self.measurement)
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
     def point_dir(self, family: Family, clip: Clip) -> Path:
         directory = self.work / clip.name / family.name
@@ -203,7 +213,7 @@ class Bench:
         """Achieved rate of one fixed-QP encode, without gating or scoring."""
         point = Point(family, clip, qp=qp)
         cache = self.point_dir(family, clip) / f"rate-{point.label}-" \
-            f"{self.identity(family, clip, point.label)}.json"
+            f"{self.identity(family, clip, point.label, scored=False)}.json"
         if cache.is_file():
             return json.loads(cache.read_text())["kbps"]
         out = cache.with_suffix(SUFFIX[family.codec])
@@ -331,9 +341,9 @@ def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
     for codec in (Codec(c) for c in args.codecs.split(",")):
         if variant:
             chosen.append(Family(f"nanocodec-{codec.value}", codec, Path(args.baseline_binary),
-                                 own=True))
+                                 own=True, cqp=args.cqp))
         chosen.append(Family(f"nanocodec-{codec.value}{suffix}", codec, binary, extra, own=True,
-                             variant=variant))
+                             variant=variant, cqp=args.cqp))
         if args.anchors and codec is Codec.AV1:
             chosen.append(Family("svtav1-m12", codec, find_tool("SvtAv1EncApp", paths),
                                  cqp=args.anchor_cqp))
@@ -512,6 +522,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--gate", choices=[g.value for g in GatePolicy], default="sample",
                         help="standard decoders on every point (full: adoption runs) or a "
                              "sample (screens); our decoder checks every point either way")
+    parser.add_argument("--cqp", action=argparse.BooleanOptionalAction, default=True,
+                        help="measure our encoder's fixed-QP curves (controller cost)")
     parser.add_argument("--anchor-cqp", action=argparse.BooleanOptionalAction, default=False,
                         help="also measure the anchors' fixed-QP curves (diagnostic)")
     parser.add_argument("--openh264-harness", default=str(
