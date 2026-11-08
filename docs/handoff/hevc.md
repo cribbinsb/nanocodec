@@ -66,6 +66,56 @@ offset is already 15 QP at that period.
   block-QP offset feed the CBR model, with feedback normalised by the
   effective step (recorded in the branch's commit message).
 
+## HEVC Default CPU, chroma offsets and homes390 (2026-11-08, late)
+
+**HEVC Default CPU** (cap: ≤1× SVT M12 native; was 1.33×). Fast settings moved
+to the defaults, each judged by J = dBD + 0.6·dCPU (host callgrind, crowd09 Q47
+/ city Q42); landed via `tools/dev/land.sh`:
+
+| Change | BD PSNR / V1 | Instructions | J | Confirmation |
+|---|---|---|---|---|
+| `decision.codec_subpel_seed_lambdas` .05 (HEVC `DEFAULT_PARAMS`) | +0.87 / +0.97% (full TRAIN) | −6.7% | −3.1 | VAL +0.91/+0.99, long-GOP +0.99/+0.52 |
+| `hevc.sao_stats_row_step` 4 | +0.51 / +0.75% (proxy-6) | −2.7% | −1.0 | VAL (with fwd) +1.24/+0.94, J −1.07; static class ≈+2.5% |
+| `hevc.fast_forward16/32` 1 | +0.00 / −0.18% (full TRAIN) | −0.9% | −0.6 | long-GOP −0.01/+0.12 |
+| `hevc.coarse_inter_intra` 1 (P intra: planar/DC/H/V + MPMs) | +0.09 / +0.35% (full TRAIN) | −2.1% | −1.0 | — |
+
+Default host instructions fell from 75.5/59.8M to about 65/54M per frame
+(≈−14%); not yet timed natively. Early merge .03 on Default (J −4.2) was
+rejected: crowd class ≈+4.4% (crowd027 +6.2/+8.0%) breaks the class cap.
+Coarse intra exists because the DC-aware intra test with gate 0 made the full
+angular P-frame intra search ~9M instr/frame on crowd09.
+
+**Chroma QP offsets** (VMAF v1 includes a chroma feature, so V1 gains are
+real): HEVC Fast −6, HEVC Default −6, H.264 −3 (new `h264.chroma_qp_offset`,
+PPS §7.4.2.2, JM/ffmpeg bit-exact), AV1 `chroma_delta_q` −32. Steps (proxy-6 /
+VAL-150 PSNR/V1 BD): HEVC Fast 0→−3 −4.84/−4.71 (VAL −4.50/−5.03), −3→−6
+−2.82/−2.00; Default 0→−3 −4.97/−4.87, −3→−6 −3.25/−2.45; H.264 0→−3
+−2.56/−2.17 (VAL −4.71/−7.24, +1.15% instr); AV1 −24→−32 −2.10/−1.50 (VAL
+−1.34/−1.92). Fast −9 reverted (full TRAIN J −0.26; bodycam_airport spends
++29% bits at matched QP and leaves the legal range). No adaptive chroma rule:
+no source statistic predicted per-clip gains (`work/hevc-outliers/screens/`).
+
+**homes390 vs our VP9 (−31% PSNR / −12% V1 for VP9).** Bit accounting (Default
+Q39 P frame): SAO 16 B, splits 16, CU syntax 107, residual 367 (VP9 378 total).
+Luma SAO off saves 2.5% with +0.31 dB late frames, but the costly offsets sit
+in coded CTBs (skip-gated SAO and skip-scaled SAO λ do nothing). Inter rounding
+85 saves 17% on homes390 at equal quality, but globally loses TRAIN V1 +4.25%
+(texture). The analyser noise σ is 0 on homes390 and the pre-analysis static
+map flags almost none of it, so a still-block dead zone does not fire.
+**Candidate signal if revisited:** the rate-control still-block σ (median
+zero-vector SAD, rate log) reads 1.7 on homes390 vs ≤0.9 elsewhere. Shelved
+patches in `work/hevc-outliers/`: `still-dead-zone.patch` (BlockDecision
+`still` + `hevc.still_inter_rounding`), `sao-skip-lambda.patch`,
+`bits-acct.patch` (scratch syntax bit accounting), `coarse-inter-intra.patch`
+(landed version differs).
+
+**Other outliers:** handheld_mot17_10 now beats SVT on native VMAF (+2–4
+points at matched rate). bodycam_airport still trails SVT ~1.2 dB luma at
+equal rate (motion-segment luma deficit; texture retention 0.89 vs SVT 0.93
+on frames 100+; not a skip freeze, not re-interpolation; dead zone and integer
+probe screens rejected). Tools: `work/hevc-outliers/airport/{trend,retain,skipmap}.py`,
+`work/hevc-outliers/static/cmp.py`.
+
 ## DC-aware intra test, default on (2026-11-08)
 
 Root cause of the `bodycam_antare_0815` outlier (+30% PSNR BD vs SVT, also

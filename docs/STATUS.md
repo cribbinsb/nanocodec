@@ -65,6 +65,12 @@ heavy motion); VAL-150 vs flat: H.264 −11.5%/−9.0%, HEVC −6.9%/−10.9%, A
 −5.3%/−2.2% PSNR/VMAF. Flat (one layer) stays the overall default pending
 layered CBR. See the hierarchical-P handoff.
 
+**2026-11-08 (HEVC Default CPU, chroma):** HEVC Default adopts Fast's subpel
+seed gate, SAO row step 4 and packed forward transforms, plus coarse P-frame
+intra search: ≈−14% host instructions (native timing pending). Chroma offsets
+now HEVC −6 (Default and Fast), H.264 −3, AV1 −32, all VAL-confirmed. homes390
+vs VP9 diagnosed (residual-coding texture trade; no safe fix). See the HEVC handoff.
+
 **2026-11-08 (engine):** DC-aware intra test on by default for H.264 and HEVC
 (HEVC also tries intra on every inter block); fixes the antare outlier. VAL-150
 PSNR/V1 BD: H.264 −6.07/−3.69%, HEVC Fast −3.76/−0.84%. AV1 lost V1 on VAL and
