@@ -95,9 +95,9 @@ class ScreeningTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'source cap'):
                     tune.instructions(w/'encoder',tune.Codec.HEVC,c,49,{},w,40,enforce_rate_cap=True)
                 self.assertEqual(len(encode.calls),1);callgrind.assert_not_called()
-            with patch.object(tune,'load_clips',return_value=[c]),patch.object(tune,'COST_CLIPS',('one',)),patch.object(tune,'instructions',side_effect=[100,4900]) as calls:
+            with patch.object(tune,'load_clips',return_value=[c]),patch.object(tune,'COST_CLIPS',('one',)),patch.object(tune,'instructions',side_effect=[[100]+[100]*48]) as calls:
                 cost=tune.instruction_cost(w/'encoder',tune.Codec.HEVC,{},w,{'one':40},p_frames=48)
-                self.assertEqual([x.args[3] for x in calls.call_args_list],[1,49])
+                self.assertEqual([x.args[3] for x in calls.call_args_list],[49])
                 self.assertTrue(all(x.kwargs['enforce_rate_cap'] for x in calls.call_args_list))
                 self.assertAlmostEqual(cost.p,.0001)
 

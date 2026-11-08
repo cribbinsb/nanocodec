@@ -586,8 +586,9 @@ class TuningGuards(unittest.TestCase):
         clips = [SimpleNamespace(name=name) for name in tune.COST_CLIPS]
         # Two clips: I/P costs 200/100M and 400/200M, respectively.
         with patch.object(tune, 'load_clips', return_value=clips), \
-             patch.object(tune, 'instructions', side_effect=[200_000_000, 1_400_000_000,
-                                                            400_000_000, 2_800_000_000]):
+             patch.object(tune, 'instructions', side_effect=[
+                 [200_000_000] + [100_000_000] * tune.COST_P_FRAMES,
+                 [400_000_000] + [200_000_000] * tune.COST_P_FRAMES]):
             cost = tune.instruction_cost(Path('/binary'), tune.Codec.H264, {}, Path('/work'))
         self.assertEqual(cost.p, 150)
         self.assertEqual(cost.key, 300)

@@ -635,10 +635,18 @@ def measure_fixed_grid(binary: Path, codec: Codec, jobs: list[FixedGridJob],
     return {name: results[name] for name in names}
 
 
+#: Callgrind writes one profile after each call of this symbol: one per coded frame.
+FRAME_SYMBOL = "*Encoder*encode_frame"
+
+
 def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                  overrides: dict[str, float], work: Path, quantizer: int | None = None,
-                 enforce_rate_cap: bool = False) -> int:
-    """Instructions executed encoding `frames` frames (callgrind; deterministic)."""
+                 enforce_rate_cap: bool = False, per_frame: bool = False) -> int | list[int]:
+    """Instructions executed encoding `frames` frames (callgrind; deterministic).
+
+    `per_frame` returns each coded frame's count from the same single run
+    (`--dump-after` FRAME_SYMBOL); the first includes the encoder's start-up.
+    """
     out = work / f"cg.{clip.name}.{frames}"
     stream = work / f"cost_{clip.name}{SUFFIX[codec]}"
     q = quantizer if quantizer is not None else QUANTIZERS[codec][2]
@@ -651,20 +659,28 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             if frames > 1 and rate > clip.max_test_kbps:
                 raise ValueError(f"{clip.name}: cost probe exceeds source cap; increase --cost-p-frames")
             certificate = hashlib.sha256(stream.read_bytes()).hexdigest()
-        run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
+        dump = [f"--dump-after={FRAME_SYMBOL}"] if per_frame else []
+        run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", *dump,
              *encode_command(binary, codec, clip, quantizer if quantizer is not None else QUANTIZERS[codec][2], frames, overrides,
                              stream, None)])
         if certificate is None:
             verify_stream(stream, codec, clip, frames)
         elif hashlib.sha256(stream.read_bytes()).hexdigest() != certificate:
             raise ValueError("profiled stream differs from independently gated reconstruction certificate")
-        for line in out.read_text().splitlines():
-            if line.startswith(("summary:", "totals:")):
-                return int(line.split()[1])
-        raise RuntimeError(f"no instruction total in {out}")
+        if per_frame:
+            return [_callgrind_total(out.with_name(f"{out.name}.{i}")) for i in range(1, frames + 1)]
+        return _callgrind_total(out)
     finally:
-        out.unlink(missing_ok=True)
+        for f in [out, *out.parent.glob(f"{out.name}.*")]:
+            f.unlink(missing_ok=True)
         stream.unlink(missing_ok=True)
+
+
+def _callgrind_total(path: Path) -> int:
+    for line in path.read_text().splitlines():
+        if line.startswith(("summary:", "totals:")):
+            return int(line.split()[1])
+    raise RuntimeError(f"no instruction total in {path}")
 
 
 @dataclass
@@ -681,7 +697,7 @@ class InstructionCost:
 def instruction_cost(binary: Path, codec: Codec, overrides: dict[str, float],
                      work: Path, quantizers: dict[str, int] | None = None,
                      p_frames: int | None = None) -> InstructionCost:
-    """Separate I/P costs using the same two gated runs as the P objective."""
+    """Separate I/P costs from one gated callgrind run per cost clip (per-frame profiles)."""
     strict_cost = p_frames is not None
     p_frames = COST_P_FRAMES if p_frames is None else p_frames
     if p_frames < 1:
@@ -693,10 +709,12 @@ def instruction_cost(binary: Path, codec: Codec, overrides: dict[str, float],
         clip = by_name[name]
         q = quantizers[name] if quantizers else None
         options = {"enforce_rate_cap": True} if strict_cost else {}
-        key = instructions(binary, codec, clip, 1, overrides, work, q, **options)
-        total = instructions(binary, codec, clip, 1 + p_frames, overrides, work, q, **options)
-        per_frame.append((total - key) / p_frames / 1e6)
-        keys.append(key / 1e6)
+        # One run, one profile per frame: the key frame (with start-up, as a
+        # one-frame run counts it) and the P frames after it.
+        counts = instructions(binary, codec, clip, 1 + p_frames, overrides, work, q,
+                              per_frame=True, **options)
+        per_frame.append(sum(counts[1:]) / p_frames / 1e6)
+        keys.append(counts[0] / 1e6)
     return InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
 
 
