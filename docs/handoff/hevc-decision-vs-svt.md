@@ -94,6 +94,34 @@ TU-plane of every CU (6.8K) and row-transform ~1.5K of them.
 - **Decision measurement** (3.0K `measure` calls, sub-pel refinement) is
   spent on CUs that then end as skip with the merge vector.
 
+## Result: skip-first built and rejected (2026-11-08)
+
+The proposal below was built with Mark's requested analysis inputs:
+- the pre-analysis static run length (new `BlockStats::static_run`);
+- the noise σ and the frame compensable share;
+- per-plane SSE limits and a texture guard.
+
+It was built as an engine `try_skip_first` hook with `skip_first.*` params.
+It fails J at every setting (6 TRAIN clips, 150f, vs hevc-fast):
+
+| Setting | city / crowd instructions | BD PSNR / VMAF v1 |
+|---|---|---|
+| static 0.12λ+(2σ)², non-static 0.06λ, texture 0.5 | −5.8% / +2.6% | +6.4% / +4.9% |
+| static 0.12λ, non-static 0.1λ | −18.5% / −6.1% | +15.4% / +12.4% |
+| static 0.25λ, non-static 0.2λ, texture 0.5 | −22.8% / −5.1% | +31.6% / +32.0% |
+
+**The estimate below (−35%) was wrong.**
+- Static CUs are already cheap. Accepting about 65% of CUs as static skip
+  saves almost nothing, because the planner and early merge already make
+  them cheap.
+- City's cost sits in the non-static 20–30% of the area. Skipping those CUs
+  with merge[0] gives up motion search and residual, which costs up to 1 dB.
+- Every failed test also adds 2–3M per frame (prediction plus variances).
+
+The patch is kept at `work/hevc-struct/skip-first.patch` (byte-identical
+with defaults). The next lever is per-CU cost on non-static CUs, not skip
+area.
+
 ## Proposal: skip-first CU decision (prediction-domain, λ-gated; SVT's `lpd1_should_perform_tx` + `zero_y_coeff_exit` analogue)
 
 For each inter CU, before mode decision:
