@@ -47,6 +47,7 @@ pub struct Dsp {
     sao: SaoFns,
     deblock: DeblockFns,
     convert: ConvertFns,
+    vp9_mc: crate::vp9_mc_simd::ConvolveFn,
 }
 
 impl Default for Dsp {
@@ -153,7 +154,6 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        let av2_txfm = av2_txfm_fns(isa);
         // SAFETY: support for `isa` was checked above.
         let convert = unsafe { convert_fns(isa) };
         Some(Self {
@@ -162,13 +162,14 @@ impl Dsp {
             sample,
             txfm,
             codec_txfm,
-            av2_txfm,
+            av2_txfm: av2_txfm_fns(isa),
             mc,
             diff,
             cdef,
             sao,
             deblock,
             convert,
+            vp9_mc: crate::vp9_mc_simd::kernel(isa),
         })
     }
 
@@ -2357,6 +2358,41 @@ impl Dsp {
                 w,
                 h,
             );
+        }
+    }
+}
+
+impl Dsp {
+    /// VP9 interpolation with byte rounding and clipping after each pass.
+    /// `window` begins three samples above and left of the integer position.
+    /// Sizes are at most 64, phases are in 0..16, and the source includes seven
+    /// extra samples on each axis. Output rows are tightly packed.
+    pub fn vp9_convolve(
+        &self,
+        kind: crate::Vp9Filter,
+        window: &[u8],
+        stride: usize,
+        phase: (usize, usize),
+        (width, height): (usize, usize),
+        dst: &mut [u8],
+    ) {
+        assert!(
+            width <= crate::vp9_mc_simd::MAX_SIDE
+                && height <= crate::vp9_mc_simd::MAX_SIDE
+                && phase.0 < crate::vp9_mc::VP9_POSITIONS
+                && phase.1 < crate::vp9_mc::VP9_POSITIONS
+        );
+        assert!(stride >= width + crate::VP9_TAPS - 1);
+        let rows = height + crate::VP9_TAPS - 1;
+        let footprint = (rows - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(width + crate::VP9_TAPS - 1))
+            .expect("VP9 source size overflow");
+        assert!(window.len() >= footprint && dst.len() >= width * height);
+        // SAFETY: the dispatch table matches this CPU. The assertions cover
+        // every source tap and destination store, including exact final rows.
+        unsafe {
+            (self.vp9_mc)(kind, window, stride, phase, (width, height), dst);
         }
     }
 }

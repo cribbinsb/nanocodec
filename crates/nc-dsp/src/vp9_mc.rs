@@ -16,7 +16,7 @@ pub const VP9_TAPS_BEFORE: usize = 3;
 /// Sub-sample positions per sample.
 pub const VP9_POSITIONS: usize = 16;
 /// Filter output precision (`FILTER_BITS`).
-const FILTER_BITS: u32 = 7;
+pub(crate) const FILTER_BITS: u32 = 7;
 
 type Kernel = [[i16; VP9_TAPS]; VP9_POSITIONS];
 
@@ -62,7 +62,7 @@ pub enum Vp9Filter {
 }
 
 impl Vp9Filter {
-    fn kernel(self) -> &'static Kernel {
+    pub(crate) fn kernel(self) -> &'static Kernel {
         match self {
             Self::Regular => &REGULAR,
             Self::Bilinear => &BILINEAR,
