@@ -1,7 +1,7 @@
 //! AVX2 CDEF kernels: the generic filter with two block rows per vector
 //! (16 lanes for 8x8 luma blocks, 8 for 4x4 chroma).
 
-use super::{CdefArgs, CdefFns, direction, generic};
+use super::{CdefArgs, CdefFns, direction, generic, scalar};
 use crate::simd::avx2::{I16x8, I16x16};
 
 /// The AVX2 table.
@@ -14,6 +14,9 @@ pub(crate) unsafe fn cdef_fns() -> CdefFns {
         find_dir,
         block8,
         block4,
+        // 8-bit SIMD kernels to come; the scalar reference meanwhile.
+        block8_interior: scalar::block8_interior,
+        block4_interior: scalar::block4_interior,
     }
 }
 

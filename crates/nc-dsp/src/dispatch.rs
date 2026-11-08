@@ -898,6 +898,67 @@ impl Dsp {
         }
     }
 
+    /// [`Dsp::cdef_filter`] reading the unfiltered 8-bit plane `src`
+    /// directly, for a block whose taps all lie inside it: at least
+    /// [`crate::CDEF_PADDING`] samples from every edge of `src`. Bit-exact
+    /// with [`Dsp::cdef_filter`] on such blocks.
+    ///
+    /// # Panics
+    ///
+    /// If `size` is not 4 or 8, a strength is out of range, the block is
+    /// closer than [`crate::CDEF_PADDING`] to an edge of `src`, or `dst` is
+    /// smaller than `src`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cdef_filter_interior(
+        &self,
+        size: usize,
+        src: &PlaneView<'_>,
+        (x, y): (usize, usize),
+        (pri, sec): (u8, u8),
+        dir: u8,
+        damping: u8,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let kernel = match size {
+            8 => self.cdef.block8_interior,
+            4 => self.cdef.block4_interior,
+            _ => panic!("CDEF blocks are 8x8 or 4x4, not {size}"),
+        };
+        assert!(
+            pri <= 15 && matches!(sec, 0 | 1 | 2 | 4),
+            "CDEF strength out of range"
+        );
+        let reach = crate::CDEF_PADDING;
+        assert!(
+            x >= reach
+                && y >= reach
+                && x + size + reach <= src.width()
+                && y + size + reach <= src.height(),
+            "CDEF block within {reach} samples of the plane's edge"
+        );
+        assert!(
+            dst.width() >= src.width() && dst.height() >= src.height(),
+            "CDEF destination smaller than the plane"
+        );
+        let args = CdefArgs::new(pri, sec, dir, damping);
+        let dst_stride = dst.stride();
+        let dst_data = &mut dst.data_mut()[y * dst_stride + x..];
+        // SAFETY: the table matches this CPU (built after `is_supported`);
+        // every tap of the block lies inside `src` (checked above), and
+        // `dst_data` starts at the block, which lies inside the plane `dst`
+        // views.
+        unsafe {
+            kernel(
+                src.data(),
+                src.stride(),
+                y * src.stride() + x,
+                &args,
+                dst_data,
+                dst_stride,
+            );
+        }
+    }
+
     /// HEVC SAO edge-offset statistics (`sao` module docs) of class `class`
     /// (0..=3) over the samples `x0..x1` x `y0..y1` of the reconstruction
     /// `rec`, against `src`. Both views are whole planes of equal size.

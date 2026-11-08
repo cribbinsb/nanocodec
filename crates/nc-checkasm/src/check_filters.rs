@@ -11,7 +11,7 @@
 //! and random classes and offsets.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{CdefSource, Dsp, SAO_EO_NEIGHBOURS};
+use nc_dsp::{CDEF_PADDING, CdefSource, Dsp, SAO_EO_NEIGHBOURS};
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
@@ -79,6 +79,31 @@ fn check_cdef(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
     record(report, candidate.isa(), outputs[0] == outputs[1], || {
         format!("cdef {size}x{size} pri {pri} sec {sec} dir {dir} damping {damping}")
     });
+    // The 8-bit interior kernels, the reference's included, must match the
+    // padded 16-bit reference on blocks away from the plane's edges. Every
+    // block uses the same filter, so a sample's output does not depend on
+    // the block grid: the interior blocks start CDEF_PADDING from the edge.
+    let starts = |extent: usize| (CDEF_PADDING..=extent - size - CDEF_PADDING).step_by(size);
+    let covered = |extent: usize| CDEF_PADDING..CDEF_PADDING + starts(extent).count() * size;
+    for dsp in [candidate, reference] {
+        let mut interior = samples.clone();
+        let mut dst = PlaneViewMut::new(&mut interior, PLANE_W, PLANE_W, PLANE_H).expect("plane");
+        for y in starts(PLANE_H) {
+            for x in starts(PLANE_W) {
+                dsp.cdef_filter_interior(size, &view, (x, y), (pri, sec), dir, damping, &mut dst);
+            }
+        }
+        let inside = |i: usize| {
+            covered(PLANE_W).contains(&(i % PLANE_W)) && covered(PLANE_H).contains(&(i / PLANE_W))
+        };
+        let matches = interior
+            .iter()
+            .enumerate()
+            .all(|(i, &v)| v == if inside(i) { outputs[1][i] } else { samples[i] });
+        record(report, dsp.isa(), matches, || {
+            format!("cdef interior {size}x{size} pri {pri} sec {sec} dir {dir} damping {damping}")
+        });
+    }
 }
 
 /// Direction-search planes: room for an 8x8 block at any offset 0..8.

@@ -126,6 +126,20 @@ pub(crate) type CdefFn = unsafe fn(
     dst_stride: usize,
 );
 
+/// An 8-bit CDEF kernel: filter the `n`x`n` block whose top-left sample is
+/// at `src[origin]` (row stride `stride`) into `dst` (row stride
+/// `dst_stride`), reading the unfiltered 8-bit plane directly. Every tap
+/// must lie inside the plane (the block is at least [`CDEF_PADDING`]
+/// samples from each edge), so no sample is unavailable.
+pub(crate) type CdefFn8 = unsafe fn(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+);
+
 /// A direction-search kernel: libaom `cdef_find_dir` on the 8x8 block of
 /// 8-bit samples at the start of `src` (row stride `stride`), giving the
 /// direction (0..=7) and the directional contrast (`var`).
@@ -140,6 +154,10 @@ pub(crate) struct CdefFns {
     pub block8: CdefFn,
     /// 4x4 blocks (4:2:0 chroma).
     pub block4: CdefFn,
+    /// 8x8 blocks away from the plane's edges, read from 8-bit samples.
+    pub block8_interior: CdefFn8,
+    /// 4x4 blocks away from the plane's edges, read from 8-bit samples.
+    pub block4_interior: CdefFn8,
 }
 
 /// A plane's unfiltered samples as 16-bit values, padded by

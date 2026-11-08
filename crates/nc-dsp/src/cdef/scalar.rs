@@ -5,12 +5,18 @@
 
 use super::{CDEF_UNAVAILABLE, CdefArgs, CdefFns, DIRECTIONS, SEC_TAPS};
 
+// The tables of SIMD builds use the 8-bit reference until their own
+// kernels exist.
+pub(crate) use self::interior::{block4_interior, block8_interior};
+
 /// The scalar table.
 pub(crate) fn cdef_fns() -> CdefFns {
     CdefFns {
         find_dir,
         block8,
         block4,
+        block8_interior,
+        block4_interior,
     }
 }
 
@@ -159,6 +165,91 @@ fn block4(
     dst_stride: usize,
 ) {
     filter(4, src, stride, origin, args, dst, dst_stride);
+}
+
+/// The 8-bit references: the same filter on the unpadded plane, for blocks
+/// whose taps all lie inside it (so no tap is unavailable and the clipping
+/// range takes every tap).
+mod interior {
+    use super::{CdefArgs, DIRECTIONS, SEC_TAPS, constrain};
+
+    #[allow(clippy::needless_range_loop)] // mirrors libaom's indexing
+    fn filter(
+        n: usize,
+        src: &[u8],
+        stride: usize,
+        origin: usize,
+        args: &CdefArgs,
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        let (use_pri, use_sec) = (args.pri != 0, args.sec != 0);
+        let offset = |d: usize, k: usize| {
+            let (dr, dc) = DIRECTIONS[d & 7][k];
+            dr * stride as isize + dc
+        };
+        let pri_off = [offset(args.dir, 0), offset(args.dir, 1)];
+        let sec_off = [
+            [offset(args.dir + 2, 0), offset(args.dir + 6, 0)],
+            [offset(args.dir + 2, 1), offset(args.dir + 6, 1)],
+        ];
+        for r in 0..n {
+            for c in 0..n {
+                let base = origin + r * stride + c;
+                let x = i32::from(src[base]);
+                let (mut sum, mut lo, mut hi) = (0i32, x, x);
+                let mut take = |offset: isize, strength: i16, shift: u32, weight: i16| {
+                    for o in [offset, -offset] {
+                        let p = i32::from(
+                            src[base.checked_add_signed(o).expect("tap inside the plane")],
+                        );
+                        sum += i32::from(weight) * constrain(p - x, i32::from(strength), shift);
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                };
+                for k in 0..2 {
+                    if use_pri {
+                        take(pri_off[k], args.pri, args.pri_shift, args.pri_taps[k]);
+                    }
+                    if use_sec {
+                        for &offset in &sec_off[k] {
+                            take(offset, args.sec, args.sec_shift, SEC_TAPS[k]);
+                        }
+                    }
+                }
+                let mut y = x + ((8 + sum - i32::from(sum < 0)) >> 4);
+                if use_pri && use_sec {
+                    y = y.clamp(lo, hi);
+                }
+                dst[r * dst_stride + c] = y as u8;
+            }
+        }
+    }
+
+    /// 8x8 blocks.
+    pub(crate) fn block8_interior(
+        src: &[u8],
+        stride: usize,
+        origin: usize,
+        args: &CdefArgs,
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        filter(8, src, stride, origin, args, dst, dst_stride);
+    }
+
+    /// 4x4 blocks.
+    pub(crate) fn block4_interior(
+        src: &[u8],
+        stride: usize,
+        origin: usize,
+        args: &CdefArgs,
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        filter(4, src, stride, origin, args, dst, dst_stride);
+    }
 }
 
 #[cfg(test)]
