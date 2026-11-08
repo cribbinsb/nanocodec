@@ -1,8 +1,9 @@
-//! NEON CDEF kernels: the generic filter on 8 lanes, one row of an 8x8
+//! NEON CDEF kernels: the generic 16-bit filter on 8 lanes (one row of an 8x8
 //! luma block or two rows of a 4x4 chroma block per vector.
 
-use super::{CdefArgs, CdefFns, direction, generic, scalar};
+use super::{CdefArgs, CdefFns, direction, generic, narrow};
 use crate::simd::neon::I16x8;
+use crate::simd::neon_u8::U8x16;
 
 /// The NEON table (NEON is always present on `AArch64`).
 pub(crate) fn cdef_fns() -> CdefFns {
@@ -10,9 +11,8 @@ pub(crate) fn cdef_fns() -> CdefFns {
         find_dir,
         block8,
         block4,
-        // 8-bit SIMD kernels to come; the scalar reference meanwhile.
-        block8_interior: scalar::block8_interior,
-        block4_interior: scalar::block4_interior,
+        block8_interior,
+        block4_interior,
     }
 }
 
@@ -46,4 +46,30 @@ unsafe fn block4(
 ) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
     unsafe { generic::filter_any_dir::<I16x8, 2, 8>(src, stride, origin, args, dst, dst_stride) }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn block8_interior(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    // SAFETY: NEON is enabled for this function (dispatch contract).
+    unsafe { narrow::filter_any::<U8x16, 8, 12>(src, stride, origin, args, dst, dst_stride) }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn block4_interior(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    // SAFETY: NEON is enabled for this function (dispatch contract).
+    unsafe { narrow::filter_any::<U8x16, 4, 8>(src, stride, origin, args, dst, dst_stride) }
 }

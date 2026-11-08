@@ -42,6 +42,10 @@ pub(crate) mod neon;
 #[allow(unsafe_code)]
 pub(crate) mod simd128;
 
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod neon_u8;
+
 /// A vector of `LANES` signed 32-bit lanes (transform arithmetic).
 pub(crate) trait I32Lanes: Copy {
     /// Lanes per vector.
@@ -279,4 +283,47 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
     fn madd(self, other: Self) -> Self::Wide;
     /// Lane `k` of the result is the sum of the lanes of `x[k]` (wrapping).
     fn sum_lanes4(x: [Self::Wide; 4]) -> Self::Wide;
+}
+
+/// Sixteen unsigned 8-bit lanes and two eight-lane 16-bit accumulators: the
+/// operations of the 8-bit CDEF kernel (`cdef::narrow`), which holds two
+/// 8-sample rows or four 4-sample rows of a block per vector.
+// Implemented by ISAs with an 8-bit CDEF kernel (NEON so far).
+#[cfg(target_arch = "aarch64")]
+pub(crate) trait U8FilterLanes: Copy {
+    /// Sixteen 16-bit sums, one per byte lane.
+    type Acc: Copy;
+
+    /// Bytes `0..8` from the start of `top`, bytes `8..16` from `bottom`.
+    fn load_8x2(top: &[u8], bottom: &[u8]) -> Self;
+    /// Bytes `4r..4r + 4` from the start of `rows[r]`.
+    fn load_4x4(rows: [&[u8]; 4]) -> Self;
+    /// Inverse of [`Self::load_8x2`].
+    fn store_8x2(self, top: &mut [u8], bottom: &mut [u8]);
+    /// Inverse of [`Self::load_4x4`], into rows `stride` apart in `dst`.
+    fn store_4x4(self, dst: &mut [u8], stride: usize);
+    /// Every lane `value`.
+    fn splat(value: u8) -> Self;
+    /// `|self - other|`.
+    fn abs_diff(self, other: Self) -> Self;
+    /// All bits set in the lanes where `self > other`, else 0.
+    fn gt(self, other: Self) -> Self;
+    /// Logical shift right by `shift` (below 8).
+    fn shr(self, shift: u32) -> Self;
+    /// `max(self - other, 0)`.
+    fn sub_sat(self, other: Self) -> Self;
+    /// Lane-wise minimum.
+    fn min(self, other: Self) -> Self;
+    /// Lane-wise maximum.
+    fn max(self, other: Self) -> Self;
+    /// Two's-complement negation of the lanes (as `i8`) where `mask` is all
+    /// ones; the others unchanged.
+    fn negate_where(self, mask: Self) -> Self;
+    /// All sums zero.
+    fn acc_zero() -> Self::Acc;
+    /// `acc + weight * self`, the lanes read as `i8`.
+    fn acc_mla(acc: Self::Acc, values: Self, weight: i8) -> Self::Acc;
+    /// `clamp(self + ((8 + sum - (sum < 0)) >> 4), 0, 255)` per lane: libaom's
+    /// rounding of the CDEF sum onto the centre sample.
+    fn add_rounded(self, acc: Self::Acc) -> Self;
 }

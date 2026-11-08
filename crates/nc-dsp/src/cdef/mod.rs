@@ -1,8 +1,10 @@
 //! AV1 CDEF block filter (AV1 §7.15.2), bit-exact with libaom's
 //! `cdef_filter_block_internal` for 8-bit video.
 //!
-//! The filter reads a **padded 16-bit copy** of the unfiltered plane rather
-//! than the plane itself: every sample outside the frame holds
+//! Blocks at least [`CDEF_PADDING`] samples from every edge read an 8-bit
+//! copy of the unfiltered plane ([`CdefSource`]) with the `narrow` kernels:
+//! no tap is unavailable there. Blocks near an edge read a **padded 16-bit
+//! window** of it instead: every sample outside the frame holds
 //! [`CDEF_UNAVAILABLE`], `i16::MIN` (`0x8000`; libaom uses
 //! `CDEF_VERY_LARGE` and tests for it). Like dav1d's padding, that value
 //! can never influence the result, with no test:
@@ -14,9 +16,8 @@
 //! - as an unsigned value (32768) it never wins the clipping minimum;
 //! - as a signed value it never wins the clipping maximum.
 //!
-//! So the kernels need no per-sample bounds tests, and every tap of a row is
-//! one contiguous load. The caller supplies a copy padded by at least
-//! [`CDEF_PADDING`] samples on every side.
+//! So the 16-bit kernels need no per-sample bounds tests, and every tap of a
+//! row is one contiguous load.
 //!
 //! The SIMD kernels take the block's direction as a constant parameter, so
 //! every tap is a fixed row and column of a `(n + 4)`-square window that is
@@ -37,6 +38,10 @@
 pub(crate) mod direction;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+// The 8-bit interior filter over `U8FilterLanes`; ISAs with that lane type.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod narrow;
 pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]
@@ -160,13 +165,40 @@ pub(crate) struct CdefFns {
     pub block4_interior: CdefFn8,
 }
 
-/// A plane's unfiltered samples as 16-bit values, padded by
-/// [`CDEF_PADDING`] samples of [`CDEF_UNAVAILABLE`] on every side: the input
-/// [`crate::Dsp::cdef_filter`] reads. Reusable across frames.
+/// Samples in the largest padded window [`CdefSource::padded_window`]
+/// builds: an 8x8 block plus [`CDEF_PADDING`] on every side.
+pub(crate) const MAX_WINDOW: usize = (8 + 2 * CDEF_PADDING) * (8 + 2 * CDEF_PADDING);
+
+/// The interior block at `src[origin]` (row stride `stride`) and its
+/// [`CDEF_PADDING`] margin as a 16-bit window of side `size + 2 *
+/// CDEF_PADDING`: lets an ISA without an 8-bit kernel run its 16-bit one on
+/// interior blocks.
+#[allow(dead_code)] // unused by ISAs that have 8-bit kernels
+#[inline]
+pub(crate) fn interior_window(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    size: usize,
+) -> [i16; MAX_WINDOW] {
+    let side = size + 2 * CDEF_PADDING;
+    let top = origin - CDEF_PADDING * stride - CDEF_PADDING;
+    let mut window = [0; MAX_WINDOW];
+    for (r, out) in window[..side * side].chunks_exact_mut(side).enumerate() {
+        for (o, &v) in out.iter_mut().zip(&src[top + r * stride..][..side]) {
+            *o = i16::from(v);
+        }
+    }
+    window
+}
+
+/// A plane's unfiltered 8-bit samples: the input [`crate::Dsp::cdef_filter`]
+/// reads while the plane itself is overwritten. Blocks away from the edges
+/// read it directly; the others get a padded 16-bit window of it (module
+/// docs). Reusable across frames.
 #[derive(Debug, Clone, Default)]
 pub struct CdefSource {
-    data: Vec<i16>,
-    stride: usize,
+    data: Vec<u8>,
     width: usize,
     height: usize,
 }
@@ -178,34 +210,15 @@ impl CdefSource {
         Self::default()
     }
 
-    /// Copy `plane` in, padded. Every active sample and border is rewritten.
-    /// Initialized storage beyond this plane stays allocated for later reuse
-    /// and is excluded from the slice exposed to filter kernels.
+    /// Copy `plane` in. Storage only grows, for reuse across planes.
     pub fn fill_from(&mut self, plane: &nc_common::PlaneView<'_>) {
         let (width, height) = (plane.width(), plane.height());
-        let stride = width + 2 * CDEF_PADDING;
-        let rows = height + 2 * CDEF_PADDING;
-        let active_len = stride * rows;
-        if self.data.len() < active_len {
-            self.data.resize(active_len, CDEF_UNAVAILABLE);
+        self.data.clear();
+        self.data.reserve(width * height);
+        for row in plane.rows() {
+            self.data.extend_from_slice(row);
         }
-        // Retain initialized tail storage when switching Y -> UV -> Y. Only
-        // the active rectangle belongs to this plane and needs rewriting.
-        let active = &mut self.data[..active_len];
-        let (top, rest) = active.split_at_mut(CDEF_PADDING * stride);
-        top.fill(CDEF_UNAVAILABLE);
-        let (body, bottom) = rest.split_at_mut(height * stride);
-        bottom.fill(CDEF_UNAVAILABLE);
-        for (line, row) in body.chunks_exact_mut(stride).zip(plane.rows()) {
-            let (left, inner) = line.split_at_mut(CDEF_PADDING);
-            let (inner, right) = inner.split_at_mut(width);
-            left.fill(CDEF_UNAVAILABLE);
-            right.fill(CDEF_UNAVAILABLE);
-            for (d, &s) in inner.iter_mut().zip(row) {
-                *d = i16::from(s);
-            }
-        }
-        (self.stride, self.width, self.height) = (stride, width, height);
+        (self.width, self.height) = (width, height);
     }
 
     /// Plane width in samples.
@@ -227,22 +240,38 @@ impl CdefSource {
             x < self.width && y < self.height,
             "sample outside the plane"
         );
-        self.data[(y + CDEF_PADDING) * self.stride + x + CDEF_PADDING] as u8
+        self.data[y * self.width + x]
     }
 
-    pub(crate) fn data(&self) -> &[i16] {
-        // Keep the kernel slice contract unchanged even when backing storage
-        // belongs to an earlier, larger plane.
-        &self.data[..self.stride * (self.height + 2 * CDEF_PADDING)]
+    /// The samples, row after row (stride = width).
+    pub(crate) fn samples(&self) -> &[u8] {
+        &self.data
     }
 
-    pub(crate) fn stride(&self) -> usize {
-        self.stride
-    }
-
-    /// Index of the sample at (`x`, `y`).
-    pub(crate) fn index(&self, x: usize, y: usize) -> usize {
-        (y + CDEF_PADDING) * self.stride + x + CDEF_PADDING
+    /// The `size`-square block at (`x`, `y`) plus [`CDEF_PADDING`] samples
+    /// on every side, as 16-bit values with [`CDEF_UNAVAILABLE`] outside the
+    /// plane; row stride `size + 2 * CDEF_PADDING`.
+    pub(crate) fn padded_window(&self, x: usize, y: usize, size: usize) -> [i16; MAX_WINDOW] {
+        let side = size + 2 * CDEF_PADDING;
+        let mut window = [CDEF_UNAVAILABLE; MAX_WINDOW];
+        for (r, out) in window[..side * side].chunks_exact_mut(side).enumerate() {
+            let Some(row) = (y + r)
+                .checked_sub(CDEF_PADDING)
+                .filter(|&row| row < self.height)
+            else {
+                continue;
+            };
+            let line = &self.data[row * self.width..(row + 1) * self.width];
+            for (c, value) in out.iter_mut().enumerate() {
+                if let Some(col) = (x + c)
+                    .checked_sub(CDEF_PADDING)
+                    .filter(|&col| col < self.width)
+                {
+                    *value = i16::from(line[col]);
+                }
+            }
+        }
+        window
     }
 }
 
@@ -252,47 +281,27 @@ mod tests {
     use nc_common::PlaneView;
 
     #[test]
-    fn grow_only_source_rewrites_active_samples_and_every_border() {
+    fn padded_windows_mark_samples_outside_the_plane() {
+        let (width, height) = (10, 6);
+        let pixels: Vec<u8> = (0..width * height).map(|i| (i * 31) as u8).collect();
         let mut source = CdefSource::new();
-        let mut largest = 0;
-        let mut pointer = core::ptr::null();
-        for (frame, (width, height)) in [
-            (64, 64),
-            (32, 32),
-            (64, 64),
-            (8, 8),
-            (128, 96),
-            (16, 96),
-            (64, 64),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let pixels: Vec<u8> = (0..width * height)
-                .map(|i| (i * 31 + frame * 47) as u8)
-                .collect();
-            let view = PlaneView::new(&pixels, width, width, height).unwrap();
-            let active_len = (width + 4) * (height + 4);
-            let grew = active_len > largest;
-            source.fill_from(&view);
-            if !grew {
-                assert_eq!(source.data.as_ptr(), pointer);
-            }
-            pointer = source.data.as_ptr();
-            largest = largest.max(active_len);
-            assert_eq!(source.data.len(), largest);
-            assert_eq!(source.data().len(), active_len);
-            let mut fresh = CdefSource::new();
-            fresh.fill_from(&view);
-            assert_eq!(source.data(), fresh.data());
-            for y in 0..height + 4 {
-                for x in 0..width + 4 {
-                    let expected = if (2..width + 2).contains(&x) && (2..height + 2).contains(&y) {
-                        i16::from(pixels[(y - 2) * width + x - 2])
-                    } else {
-                        CDEF_UNAVAILABLE
-                    };
-                    assert_eq!(source.data()[y * source.stride + x], expected);
+        source.fill_from(&PlaneView::new(&pixels, width, width, height).unwrap());
+        for size in [4, 8] {
+            let side = size + 2 * CDEF_PADDING;
+            for (x, y) in [(0, 0), (2, 0), (width - size, height - 4)] {
+                let window = source.padded_window(x, y, size);
+                for r in 0..side {
+                    for c in 0..side {
+                        let (px, py) = ((x + c) as isize - 2, (y + r) as isize - 2);
+                        let inside =
+                            (0..width as isize).contains(&px) && (0..height as isize).contains(&py);
+                        let expected = if inside {
+                            i16::from(pixels[py as usize * width + px as usize])
+                        } else {
+                            CDEF_UNAVAILABLE
+                        };
+                        assert_eq!(window[r * side + c], expected);
+                    }
                 }
             }
         }

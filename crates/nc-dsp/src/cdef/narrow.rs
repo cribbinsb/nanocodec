@@ -1,0 +1,240 @@
+//! The 8-bit CDEF block filter for interior blocks, written once over
+//! [`U8FilterLanes`]: sixteen samples per vector, two rows of an 8x8 luma
+//! block or all four rows of a 4x4 chroma block.
+//!
+//! Every tap lies inside the plane (the kernel contract), so there is no
+//! unavailable sample and the clipping range takes every tap. The
+//! arithmetic follows dav1d's 8-bit approach (ideas only): the constraint is
+//! computed on unsigned bytes, `min(|d|, strength - (|d| >> shift))` with a
+//! saturating subtraction, which is at most 15; its sign is applied in the
+//! byte (as `i8`); and only the weighted accumulation widens to 16 bits.
+//! That equals libaom's `constrain` for every 8-bit difference, so the
+//! result is bit-exact with the padded 16-bit filter (checkasm).
+
+use super::{CDEF_PADDING, CdefArgs, DIRECTIONS};
+use crate::simd::U8FilterLanes;
+
+/// Secondary tap weights as bytes (`SEC_TAPS`).
+const SEC_WEIGHTS: [i8; 2] = [2, 1];
+
+/// A block's source window: `S` rows of `S` samples, the block plus
+/// [`CDEF_PADDING`] on every side.
+type Window<'a, const S: usize> = [&'a [u8; S]; S];
+
+/// The vector of block rows starting at window row `row`, from window
+/// column `col`: two rows of 8 (`N` = 8) or four rows of 4 (`N` = 4).
+#[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
+#[inline(always)]
+fn load<V: U8FilterLanes, const N: usize, const S: usize>(
+    window: &Window<'_, S>,
+    row: usize,
+    col: usize,
+) -> V {
+    if N == 8 {
+        V::load_8x2(&window[row][col..], &window[row + 1][col..])
+    } else {
+        V::load_4x4([
+            &window[row][col..],
+            &window[row + 1][col..],
+            &window[row + 2][col..],
+            &window[row + 3][col..],
+        ])
+    }
+}
+
+/// `constrain(p - x)` of libaom for a non-zero `strength`, signed, as `i8`
+/// lanes.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn constrain<V: U8FilterLanes>(p: V, x: V, strength: V, shift: u32) -> V {
+    let magnitude = p.abs_diff(x);
+    magnitude
+        .min(strength.sub_sat(magnitude.shr(shift)))
+        .negate_where(x.gt(p))
+}
+
+/// The two taps at `±(dr, dc)` from the rows at window row `row`: their
+/// weighted constrained differences added to `acc`, and the clipping range
+/// widened.
+#[allow(
+    clippy::inline_always,
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value
+)]
+#[inline(always)]
+fn tap_pair<V: U8FilterLanes, const N: usize, const S: usize>(
+    window: &Window<'_, S>,
+    row: usize,
+    (dr, dc): (isize, isize),
+    x: V,
+    strength: V,
+    shift: u32,
+    weight: i8,
+    acc: V::Acc,
+    range: Option<&mut (V, V)>,
+) -> V::Acc {
+    let at = |r: isize, c: isize| {
+        (
+            row.wrapping_add_signed(r),
+            CDEF_PADDING.wrapping_add_signed(c),
+        )
+    };
+    let (r0, c0) = at(dr, dc);
+    let (r1, c1) = at(-dr, -dc);
+    let p0 = load::<V, N, S>(window, r0, c0);
+    let p1 = load::<V, N, S>(window, r1, c1);
+    if let Some((lo, hi)) = range {
+        *lo = lo.min(p0).min(p1);
+        *hi = hi.max(p0).max(p1);
+    }
+    let acc = V::acc_mla(acc, constrain(p0, x, strength, shift), weight);
+    V::acc_mla(acc, constrain(p1, x, strength, shift), weight)
+}
+
+/// Filter one `N`-square interior block in direction `DIR`. `origin`
+/// indexes the block's top-left sample in `src`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) unsafe fn filter<
+    V: U8FilterLanes,
+    const N: usize,
+    const S: usize,
+    const DIR: usize,
+    const USE_PRI: bool,
+    const USE_SEC: bool,
+>(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    let rows_per_vector = 16 / N;
+    let top = origin
+        .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
+        .expect("CDEF window inside the plane");
+    let window: Window<'_, S> = core::array::from_fn(|r| {
+        src[top + r * stride..][..S]
+            .try_into()
+            .expect("an S-sample slice")
+    });
+    let clip = USE_PRI && USE_SEC;
+    let pri = V::splat(args.pri as u8);
+    let sec = V::splat(args.sec as u8);
+    let pri_weights = [args.pri_taps[0] as i8, args.pri_taps[1] as i8];
+    let pri_dir = DIRECTIONS[DIR];
+    let sec_dirs = [DIRECTIONS[(DIR + 2) & 7], DIRECTIONS[(DIR + 6) & 7]];
+    for r in (0..N).step_by(rows_per_vector) {
+        let row = r + CDEF_PADDING;
+        let x = load::<V, N, S>(&window, row, CDEF_PADDING);
+        let mut range = (x, x);
+        let mut acc = V::acc_zero();
+        if USE_PRI {
+            for k in 0..2 {
+                acc = tap_pair::<V, N, S>(
+                    &window,
+                    row,
+                    pri_dir[k],
+                    x,
+                    pri,
+                    args.pri_shift,
+                    pri_weights[k],
+                    acc,
+                    clip.then_some(&mut range),
+                );
+            }
+        }
+        if USE_SEC {
+            for (k, &weight) in SEC_WEIGHTS.iter().enumerate() {
+                for dirs in &sec_dirs {
+                    acc = tap_pair::<V, N, S>(
+                        &window,
+                        row,
+                        dirs[k],
+                        x,
+                        sec,
+                        args.sec_shift,
+                        weight,
+                        acc,
+                        clip.then_some(&mut range),
+                    );
+                }
+            }
+        }
+        let mut y = x.add_rounded(acc);
+        if clip {
+            y = y.max(range.0).min(range.1);
+        }
+        let out = &mut dst[r * dst_stride..];
+        if N == 8 {
+            let (top, bottom) = out.split_at_mut(dst_stride);
+            y.store_8x2(top, bottom);
+        } else {
+            y.store_4x4(out, dst_stride);
+        }
+    }
+}
+
+/// [`filter`] for the block's direction and active strengths.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) unsafe fn filter_any<V: U8FilterLanes, const N: usize, const S: usize>(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    // SAFETY: each case forwards the caller's slice and SIMD contracts.
+    unsafe {
+        match (args.pri != 0, args.sec != 0) {
+            (true, true) => {
+                filter_dirs::<V, N, S, true, true>(src, stride, origin, args, dst, dst_stride);
+            }
+            (true, false) => {
+                filter_dirs::<V, N, S, true, false>(src, stride, origin, args, dst, dst_stride);
+            }
+            (false, true) => {
+                filter_dirs::<V, N, S, false, true>(src, stride, origin, args, dst, dst_stride);
+            }
+            (false, false) => {
+                filter_dirs::<V, N, S, false, false>(src, stride, origin, args, dst, dst_stride);
+            }
+        }
+    }
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+unsafe fn filter_dirs<
+    V: U8FilterLanes,
+    const N: usize,
+    const S: usize,
+    const USE_PRI: bool,
+    const USE_SEC: bool,
+>(
+    src: &[u8],
+    stride: usize,
+    origin: usize,
+    args: &CdefArgs,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    // Direct calls, not function pointers: each body must inline into the
+    // caller's `#[target_feature]` function.
+    // SAFETY: every arm forwards the caller's contract unchanged.
+    unsafe {
+        match args.dir {
+            0 => filter::<V, N, S, 0, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            1 => filter::<V, N, S, 1, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            2 => filter::<V, N, S, 2, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            3 => filter::<V, N, S, 3, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            4 => filter::<V, N, S, 4, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            5 => filter::<V, N, S, 5, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            6 => filter::<V, N, S, 6, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+            _ => filter::<V, N, S, 7, USE_PRI, USE_SEC>(src, stride, origin, args, dst, dst_stride),
+        }
+    }
+}
