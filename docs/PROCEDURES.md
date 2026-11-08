@@ -200,6 +200,9 @@ Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-
 - dBD: mean of PSNR-YUV and VMAF v1 BD-rate (%) vs the current default, TRAIN then VAL.
 - dCPU: single-core instruction change (%), host callgrind, confirmed on the Jetson.
 - Adopt when J < 0, i.e. at least 0.6% bits saved per 1% CPU added.
+- Land fast: once a gated TRAIN screen (both metrics, 150 frames, >= 6 clips) gives J < 0 with
+  no class worse than about +3%, land it as the default immediately. VAL (full gate) and one
+  long-GOP run follow as confirmation; revert at once if either fails.
 - Hard caps first: H.264 <= 1.2x openh264 native CPU per class; HEVC/AV1 Fast <= SVT M12
   --rtc; no content class worse than about +3% on either metric.
 - Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick
