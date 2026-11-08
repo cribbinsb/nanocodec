@@ -125,6 +125,11 @@ pub struct AdaptiveRule {
     /// Largest compensable share of the frame difference
     /// (`MotionAnalysis::compensable_share`) of a layered mini-GOP.
     pub max_compensable: f32,
+    /// A flat stream switches to layering only below this fraction of both
+    /// limits (hysteresis): the averages of borderline scenes hover around
+    /// a single threshold and would otherwise flip structure every few
+    /// mini-GOPs (`crowd_mot17_09`, compensable share 0.51–0.80).
+    pub enter_ratio: f32,
 }
 
 /// One frame's motion, as the adaptive rule reads it.
@@ -146,8 +151,11 @@ struct MotionTrend {
     seen: bool,
 }
 
-/// Weight of the newest frame in the motion trend.
-const TREND_WEIGHT: f32 = 0.25;
+/// Weight of the newest frame in the motion trend. A slow average (about a
+/// 10-frame time constant) separates scene classes better than the
+/// per-frame values: the global-motion fit of noisy still scenes jumps to
+/// 3 px/frame on single frames (`static_meva_hospital`).
+const TREND_WEIGHT: f32 = 0.1;
 
 /// The reference/GOP manager for one stream.
 #[derive(Debug, Clone)]
@@ -230,14 +238,19 @@ impl TemporalStructure {
     fn choose_pattern(&self) -> u8 {
         match self.adaptive {
             None => self.layers,
-            Some(rule)
-                if self.trend.seen
-                    && self.trend.camera_motion <= rule.max_camera_motion
-                    && self.trend.compensable <= rule.max_compensable =>
-            {
-                self.layers
+            Some(rule) => {
+                // Staying layered uses the limits; switching to it needs
+                // margin (`enter_ratio`).
+                let scale = if self.pattern_layers > 1 {
+                    1.0
+                } else {
+                    rule.enter_ratio
+                };
+                let still = self.trend.seen
+                    && self.trend.camera_motion <= rule.max_camera_motion * scale
+                    && self.trend.compensable <= rule.max_compensable * scale;
+                if still { self.layers } else { 1 }
             }
-            Some(_) => 1,
         }
     }
 
@@ -434,6 +447,7 @@ mod tests {
         let rule = AdaptiveRule {
             max_camera_motion: 1.0,
             max_compensable: 0.5,
+            enter_ratio: 0.9,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
@@ -456,7 +470,34 @@ mod tests {
         // still, flat again once the pan has moved the trend; changes
         // happen at T0 frames only.
         assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
-        assert!(layers[16..].iter().all(|&l| l == 0));
+        assert!(layers[20..].iter().all(|&l| l == 0));
+    }
+
+    #[test]
+    fn adaptive_hysteresis_holds_borderline_scenes() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 2.0,
+            max_compensable: 0.68,
+            enter_ratio: 0.9,
+        };
+        let signal = |compensable| MotionSignal {
+            camera_motion: 0.0,
+            compensable: Some(compensable),
+        };
+        // Between the enter (0.612) and stay (0.68) limits: a flat stream
+        // stays flat, a layered one stays layered.
+        let mut flat = TemporalStructure::adaptive(3, rule);
+        flat.observe(signal(0.65));
+        assert_eq!(flat.choose_pattern(), 1);
+        let mut layered = TemporalStructure::adaptive(3, rule);
+        layered.observe(signal(0.3));
+        layered.next(0, true);
+        layered.next(1, false);
+        assert_eq!(layered.pattern_layers, 3);
+        for _ in 0..40 {
+            layered.observe(signal(0.65));
+        }
+        assert_eq!(layered.choose_pattern(), 3);
     }
 
     #[test]
