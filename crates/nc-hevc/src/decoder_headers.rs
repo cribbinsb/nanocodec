@@ -33,6 +33,8 @@ pub(super) struct Sequence {
     pub inter_depth: u8,
     /// `sps_max_sub_layers_minus1 + 1`.
     pub sub_layers: u32,
+    /// Display size after the conformance window (§7.4.3.2.1).
+    pub visible: (usize, usize),
     reference_sets: [ReferenceSet; MAX_REFERENCE_SETS],
     reference_set_count: usize,
 }
@@ -177,7 +179,17 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
     {
         return Err(DecodeError::Unsupported("picture dimensions"));
     }
-    flag(&mut r, false, "conformance crop")?;
+    let mut visible = (width, height);
+    if r.read_bit()? {
+        // Offsets count chroma samples (SubWidthC = SubHeightC = 2); only
+        // right/bottom cropping of less than one minimum CU is emitted.
+        let mut offset = || -> Result<usize, DecodeError> { Ok(r.read_ue()? as usize * 2) };
+        let (left, right, top, bottom) = (offset()?, offset()?, offset()?, offset()?);
+        if left != 0 || top != 0 || right >= 8 || bottom >= 8 {
+            return Err(DecodeError::Unsupported("conformance window"));
+        }
+        visible = (width - right, height - bottom);
+    }
     ue(&mut r, 0, "luma bitdepth")?;
     ue(&mut r, 0, "chroma bitdepth")?;
     ue(&mut r, 4, "POC width")?;
@@ -224,6 +236,7 @@ pub(super) fn sequence(bytes: &[u8]) -> Result<Sequence, DecodeError> {
         max_tu: max_tu as u8,
         inter_depth: inter_depth as u8,
         sub_layers: sub_layers_minus1 + 1,
+        visible,
         reference_sets,
         reference_set_count,
     })

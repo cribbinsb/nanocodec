@@ -110,6 +110,13 @@ enum QuantizerMode {
     RateControlled,
 }
 
+/// The area coded for a `width` x `height` frame: whole 8x8 luma units, as
+/// the mode-info grid covers (§7.21). Headers carry the true frame size;
+/// decoders output only that.
+pub(crate) fn coded_picture_size(width: usize, height: usize) -> (usize, usize) {
+    (width.next_multiple_of(8), height.next_multiple_of(8))
+}
+
 /// The AV1 backend.
 #[derive(Debug)]
 pub struct Av1Backend {
@@ -312,8 +319,11 @@ impl CodecBackend for Av1Backend {
         }
         let params = Av1Params::from_overrides(&config.params);
         let base_period = (params.base_period.round() as u64).max(1);
-        let mi_cols = config.width >> MI_LOG2;
-        let mi_rows = config.height >> MI_LOG2;
+        // The mode-info grid covers whole 8x8 luma units
+        // (MiCols = 2 * ((frame_width + 7) >> 3), §7.21).
+        let (coded_width, coded_height) = coded_picture_size(config.width, config.height);
+        let mi_cols = coded_width >> MI_LOG2;
+        let mi_rows = coded_height >> MI_LOG2;
         let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
         Ok(Self {
             width: config.width,
@@ -339,7 +349,7 @@ impl CodecBackend for Av1Backend {
             cdef: CdefParams::default(),
             cdef_input: CdefSource::default(),
             cdef_alternate: None,
-            cdef_slots: vec![None; config.width.div_ceil(64) * config.height.div_ceil(64)],
+            cdef_slots: vec![None; coded_width.div_ceil(64) * coded_height.div_ceil(64)],
             cdef_per_sb_active: false,
             cdef_cached_selection: Vec::new(),
             cdef_search_this_frame: true,
@@ -373,6 +383,10 @@ impl CodecBackend for Av1Backend {
 
     fn supports_inter(&self) -> bool {
         true
+    }
+
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        coded_picture_size(width, height)
     }
 
     fn supports_temporal_layers(&self) -> bool {
@@ -743,95 +757,12 @@ impl CodecBackend for Av1Backend {
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
-        let q = AC_QLOOKUP[self.frame_q_idx as usize];
-        let (luma_model, chroma) =
-            cdef::strengths_from_q(f32::from(q), self.kind == FrameKind::Key);
-        let mut params = CdefParams {
-            damping_minus_3: (self.frame_q_idx >> 6) as u8,
-            y_pri: self.cdef_luma.0,
-            y_sec: self.cdef_luma.1,
-            uv_pri: chroma.0,
-            uv_sec: chroma.1,
-        };
-        if self.cdef_per_sb_active {
-            let strong_enabled = self.params.cdef_local_strong_luma >= 0.5;
-            let noise_limit = self.params.cdef_local_noise_full_search_sigma;
-            let strong = strong_enabled
-                && self.kind == FrameKind::Inter
-                && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
-                && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) as f32
-                    >= self.params.cdef_local_strong_variance_min;
-            let candidate = if strong {
-                (
-                    strong_luma_primary(
-                        self.params.cdef_local_strong_primary,
-                        luma_model.0,
-                        self.params.cdef_local_strong_model_scale,
-                    ),
-                    self.params.cdef_local_strong_secondary.round() as u8,
-                )
-            } else {
-                luma_model
-            };
-            (params.y_pri, params.y_sec) = candidate;
-            let must_search = self.cdef_search_this_frame
-                || (strong_enabled && !strong)
-                || self.cdef_previous_candidate != Some(candidate);
-            self.cdef_previous_candidate = Some(candidate);
-            (params.uv_pri, params.uv_sec) =
-                self.chroma_strength(source, recon, params, chroma, must_search);
-            let selected = if must_search {
-                cdef::choose_superblocks(
-                    source,
-                    recon,
-                    &self.mode_info,
-                    params,
-                    self.params.cdef_search_row_step.round() as usize,
-                    &mut self.cdef_input,
-                )
-            } else {
-                cdef::apply_selected_with_source(
-                    recon,
-                    &self.mode_info,
-                    params,
-                    &self.cdef_cached_selection,
-                    &mut self.cdef_input,
-                );
-                self.cdef_cached_selection.clone()
-            };
-            self.cdef_cached_selection.clone_from(&selected);
-            self.finish_cdef_indices(params, &selected);
-            return;
+        self.apply_cdef(source, recon);
+        // Motion compensation clamps reference positions to the frame size
+        // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
+        if (recon.width(), recon.height()) != (self.width, self.height) {
+            recon.replicate_beyond(self.width, self.height);
         }
-        let mut search = None;
-        if self.kind == FrameKind::Key || self.is_base_frame {
-            let key_primary = self.params.cdef_key_primary.round() as u8;
-            let candidate = if self.kind == FrameKind::Key && key_primary > 0 {
-                (key_primary, luma_model.1)
-            } else {
-                luma_model
-            };
-            let found = cdef::choose_luma(
-                source,
-                recon,
-                &self.mode_info,
-                params,
-                candidate,
-                self.params.cdef_search_row_step.round() as usize,
-                &mut self.cdef_input,
-            );
-            self.cdef_luma = found.strength;
-            (params.y_pri, params.y_sec) = found.strength;
-            search = Some(found);
-        }
-        cdef::apply_with_source(
-            recon,
-            &self.mode_info,
-            params,
-            search.as_ref(),
-            &mut self.cdef_input,
-        );
-        self.cdef = params;
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -967,6 +898,99 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// Choose and apply this frame's CDEF strengths (the in-loop filter).
+    fn apply_cdef(&mut self, source: &Picture, recon: &mut Picture) {
+        let q = AC_QLOOKUP[self.frame_q_idx as usize];
+        let (luma_model, chroma) =
+            cdef::strengths_from_q(f32::from(q), self.kind == FrameKind::Key);
+        let mut params = CdefParams {
+            damping_minus_3: (self.frame_q_idx >> 6) as u8,
+            y_pri: self.cdef_luma.0,
+            y_sec: self.cdef_luma.1,
+            uv_pri: chroma.0,
+            uv_sec: chroma.1,
+        };
+        if self.cdef_per_sb_active {
+            let strong_enabled = self.params.cdef_local_strong_luma >= 0.5;
+            let noise_limit = self.params.cdef_local_noise_full_search_sigma;
+            let strong = strong_enabled
+                && self.kind == FrameKind::Inter
+                && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
+                && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) as f32
+                    >= self.params.cdef_local_strong_variance_min;
+            let candidate = if strong {
+                (
+                    strong_luma_primary(
+                        self.params.cdef_local_strong_primary,
+                        luma_model.0,
+                        self.params.cdef_local_strong_model_scale,
+                    ),
+                    self.params.cdef_local_strong_secondary.round() as u8,
+                )
+            } else {
+                luma_model
+            };
+            (params.y_pri, params.y_sec) = candidate;
+            let must_search = self.cdef_search_this_frame
+                || (strong_enabled && !strong)
+                || self.cdef_previous_candidate != Some(candidate);
+            self.cdef_previous_candidate = Some(candidate);
+            (params.uv_pri, params.uv_sec) =
+                self.chroma_strength(source, recon, params, chroma, must_search);
+            let selected = if must_search {
+                cdef::choose_superblocks(
+                    source,
+                    recon,
+                    &self.mode_info,
+                    params,
+                    self.params.cdef_search_row_step.round() as usize,
+                    &mut self.cdef_input,
+                )
+            } else {
+                cdef::apply_selected_with_source(
+                    recon,
+                    &self.mode_info,
+                    params,
+                    &self.cdef_cached_selection,
+                    &mut self.cdef_input,
+                );
+                self.cdef_cached_selection.clone()
+            };
+            self.cdef_cached_selection.clone_from(&selected);
+            self.finish_cdef_indices(params, &selected);
+            return;
+        }
+        let mut search = None;
+        if self.kind == FrameKind::Key || self.is_base_frame {
+            let key_primary = self.params.cdef_key_primary.round() as u8;
+            let candidate = if self.kind == FrameKind::Key && key_primary > 0 {
+                (key_primary, luma_model.1)
+            } else {
+                luma_model
+            };
+            let found = cdef::choose_luma(
+                source,
+                recon,
+                &self.mode_info,
+                params,
+                candidate,
+                self.params.cdef_search_row_step.round() as usize,
+                &mut self.cdef_input,
+            );
+            self.cdef_luma = found.strength;
+            (params.y_pri, params.y_sec) = found.strength;
+            search = Some(found);
+        }
+        cdef::apply_with_source(
+            recon,
+            &self.mode_info,
+            params,
+            search.as_ref(),
+            &mut self.cdef_input,
+        );
+        self.cdef = params;
+    }
+
     /// The chroma CDEF strength of a per-superblock frame: the QP model, or
     /// with `cdef_uv_search_primary` the best of off / model / that primary,
     /// searched with the luma choices and reused between searched frames.

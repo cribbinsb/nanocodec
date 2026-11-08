@@ -13,6 +13,14 @@ TRAIN6 150f PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better; +110–215M
 instructions per 720p key frame. VAL + long-GOP confirmation pending. See the
 AV1 handoff.
 
+**2026-11-08 (any even size):** every codec accepts any even picture size
+(e.g. 1884x720, 1916x1076, 642x362). The engine pads the source to the
+backend's coded size by edge replication; H.264 signals frame cropping, HEVC a
+conformance window (8-aligned coding), AV1 the true frame size with 8x8-aligned
+block coding and references clamped to the frame size. Our decoders output the
+visible size; aligned sizes stay byte-identical. The conformance matrix
+covers the odd sizes in all three codecs, now including our own decoder.
+
 **2026-11-08 (hierarchical P):** `--temporal-layers 2|3` codes dyadic
 L1T2/L1T3 hierarchical-P in all three codecs and decoders (native + WASM):
 H.264 nal_ref_idc/sliding window, HEVC TemporalId sub-layers + RPS, AV1

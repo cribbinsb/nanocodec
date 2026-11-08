@@ -6,7 +6,7 @@
 # requires the encoder's reconstruction to be bit-identical to the output of
 # every standard decoder: aomdec, dav1d and ffmpeg (libdav1d) for AV1; the
 # HM reference decoder and ffmpeg for HEVC; the JM reference decoder and
-# ffmpeg for H.264.
+# ffmpeg for H.264; and nanocodec's own decoder.
 #
 # Needs the pinned decoders from tools/anchors/build_anchors.sh and a release
 # build of nanocodec (cargo build --release -p nc-cli).
@@ -41,6 +41,9 @@ AV1_INTER_MATRIX=(
   "64 64 50 8 6 3"
   "640 360 200 16 10 10"
   "1280 720 120 16 6 6"
+  "642 362 100 16 4 3"  # odd-multiple sizes: 8x8-aligned coding, true frame size
+  "1884 720 120 16 3 30"
+  "1916 1076 120 16 2 30"
 )
 
 # HEVC: width height QP block frames (sizes must be multiples of 8).
@@ -68,6 +71,9 @@ HEVC_INTER_MATRIX=(
   "640 360 51 16 6 30" # highest QP
   "1280 720 34 16 6 30"
   "1920 1080 30 64 3 30"
+  "642 362 30 16 4 3"   # not multiples of 8: conformance window
+  "1884 720 34 16 3 30"
+  "1916 1076 30 32 2 30"
 )
 
 # H.264: width height QP frames intra_period (16x16 macroblocks only; other
@@ -84,6 +90,9 @@ H264_MATRIX=(
   "16 16 26 6 3"       # a single macroblock
   "1280 720 34 6 30"
   "1920 1080 28 4 2"   # 1080 is not a multiple of 16
+  "642 362 30 4 3"
+  "1884 720 34 3 30"
+  "1916 1076 30 2 30"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -101,7 +110,8 @@ for entry in "${MATRIX[@]}"; do
   ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
   want=$(md5 "$recon")
   status=PASS
-  for dec in aomdec dav1d ffmpeg; do
+  "$NANOCODEC" decode --codec av1 --input "$stream" --output "$WORK/own.yuv"
+  for dec in own aomdec dav1d ffmpeg; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
@@ -121,7 +131,8 @@ for entry in "${AV1_INTER_MATRIX[@]}"; do
   ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
   want=$(md5 "$recon")
   status=PASS
-  for dec in aomdec dav1d ffmpeg; do
+  "$NANOCODEC" decode --codec av1 --input "$stream" --output "$WORK/own.yuv"
+  for dec in own aomdec dav1d ffmpeg; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
@@ -140,7 +151,8 @@ for entry in "${HEVC_MATRIX[@]}"; do
     -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
   want=$(md5 "$recon")
   status=PASS
-  for dec in hm ffmpeg; do
+  "$NANOCODEC" decode --codec hevc --input "$stream" --output "$WORK/own.yuv"
+  for dec in own hm ffmpeg; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
@@ -160,7 +172,8 @@ for entry in "${HEVC_INTER_MATRIX[@]}"; do
     -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
   want=$(md5 "$recon")
   status=PASS
-  for dec in hm ffmpeg; do
+  "$NANOCODEC" decode --codec hevc --input "$stream" --output "$WORK/own.yuv"
+  for dec in own hm ffmpeg; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
@@ -181,7 +194,8 @@ for entry in "${H264_MATRIX[@]}"; do
     -pix_fmt yuv420p "$WORK/ffmpeg.yuv"
   want=$(md5 "$recon")
   status=PASS
-  for dec in jm ffmpeg; do
+  "$NANOCODEC" decode --codec h264 --input "$stream" --output "$WORK/own.yuv"
+  for dec in own jm ffmpeg; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))

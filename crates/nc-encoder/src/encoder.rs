@@ -36,6 +36,8 @@ use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 /// coordinates itself, so this only needs to cover the codecs' own
 /// interpolation reach when they read borders directly.
 const RECON_BORDER: usize = 64;
+/// 4:2:0 chroma subsampling: visible sizes must be multiples of this.
+const CHROMA_SUBSAMPLING: usize = 2;
 
 /// What the encoder knows about a frame it produced, without parsing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,18 +147,7 @@ impl<B: CodecBackend> Encoder<B> {
         let structure = TemporalStructure::new(config.temporal_layers);
         let multiple = 1usize << backend.min_block_log2();
         let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
-        let dims_ok = |d: usize| d > 0 && d.is_multiple_of(multiple);
-        if config.width == 0
-            || config.height == 0
-            || !dims_ok(coded_width)
-            || !dims_ok(coded_height)
-        {
-            return Err(ConfigError::Dimensions {
-                width: config.width,
-                height: config.height,
-                multiple,
-            });
-        }
+        check_dimensions(&config, (coded_width, coded_height), multiple)?;
         if config.block_log2 < backend.min_block_log2()
             || config.block_log2 > backend.superblock_log2()
         {
@@ -712,6 +703,28 @@ struct FramePictures<'a> {
     reference: &'a Picture,
     /// The reconstruction being written.
     recon: &'a mut Picture,
+}
+
+/// Check the visible size (even for 4:2:0) and the backend's coded size
+/// (whole minimum blocks; backends pad to it, the engine replicates edges).
+fn check_dimensions(
+    config: &EncoderConfig,
+    (coded_width, coded_height): (usize, usize),
+    multiple: usize,
+) -> Result<(), ConfigError> {
+    let fits = |d: usize, m: usize| d > 0 && d.is_multiple_of(m);
+    let error = |multiple| ConfigError::Dimensions {
+        width: config.width,
+        height: config.height,
+        multiple,
+    };
+    if !fits(config.width, CHROMA_SUBSAMPLING) || !fits(config.height, CHROMA_SUBSAMPLING) {
+        Err(error(CHROMA_SUBSAMPLING))
+    } else if !fits(coded_width, multiple) || !fits(coded_height, multiple) {
+        Err(error(multiple))
+    } else {
+        Ok(())
+    }
 }
 
 /// Check the frame rate, intra period and temporal structure of `config`.

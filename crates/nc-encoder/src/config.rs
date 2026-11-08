@@ -62,8 +62,8 @@ pub struct EncoderConfig {
 /// Why an [`EncoderConfig`] was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    /// Width or height is zero, odd, or not a multiple of the codec's
-    /// minimum block size.
+    /// Width or height is zero or odd (4:2:0), or the backend's coded size
+    /// is not a multiple of its minimum block size.
     Dimensions {
         /// Requested width.
         width: usize,

@@ -77,6 +77,9 @@ pub const REFERENCE_SETS: [&[ReferenceSet]; 3] = [
     ],
 ];
 
+/// `SubWidthC` = `SubHeightC` of 4:2:0 (Table 6-1): conformance window
+/// offsets count chroma samples.
+const CHROMA_SUBSAMPLING: usize = 2;
 /// Coding geometry signalled in the SPS.
 pub const LOG2_MIN_CB: u32 = 3;
 /// CTU size 64.
@@ -102,10 +105,13 @@ const PROFILE_MAIN10: u32 = 2;
 /// Stream-level properties needed by the parameter sets.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamInfo {
-    /// Luma width (a multiple of the minimum CU size).
+    /// Coded luma width (a multiple of the minimum CU size).
     pub width: usize,
-    /// Luma height.
+    /// Coded luma height.
     pub height: usize,
+    /// Luma samples cropped from the right and bottom of the coded picture
+    /// for display (the conformance window; even for 4:2:0).
+    pub crop: (usize, usize),
     /// `general_level_idc` (30 × level number).
     pub level_idc: u32,
     /// Initial QP signalled in the PPS (`init_qp_minus26 + 26`).
@@ -207,9 +213,17 @@ pub fn sps(info: &StreamInfo) -> Vec<u8> {
     w.put_ue(1); // chroma_format_idc: 4:2:0
     w.put_ue(info.width as u32); // pic_width_in_luma_samples
     w.put_ue(info.height as u32); // pic_height_in_luma_samples
-    // The engine only accepts sizes that are multiples of the minimum CU,
-    // so no cropping is needed.
-    w.put_bit(false); // conformance_window_flag
+    // Pictures are coded in whole minimum CUs; the conformance window
+    // (in chroma sample units, SubWidthC = SubHeightC = 2) crops the
+    // display size back out (§7.4.3.2.1).
+    let cropped = info.crop != (0, 0);
+    w.put_bit(cropped); // conformance_window_flag
+    if cropped {
+        w.put_ue(0); // conf_win_left_offset
+        w.put_ue((info.crop.0 / CHROMA_SUBSAMPLING) as u32); // conf_win_right_offset
+        w.put_ue(0); // conf_win_top_offset
+        w.put_ue((info.crop.1 / CHROMA_SUBSAMPLING) as u32); // conf_win_bottom_offset
+    }
     w.put_ue(0); // bit_depth_luma_minus8
     w.put_ue(0); // bit_depth_chroma_minus8
     w.put_ue(LOG2_MAX_POC_LSB_MINUS4);

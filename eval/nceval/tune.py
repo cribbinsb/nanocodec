@@ -100,8 +100,8 @@ from .yuv import YuvFormat
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TUNING_DIR = load_paths().data_root / "tuning"
 
-# Class-balanced TRAIN proxy: three clips per class, distinct sources, sizes
-# that are multiples of 8 (HEVC accepts no others yet).
+# Class-balanced TRAIN proxy: three clips per class, distinct sources. Any
+# even size codes in every codec (padded and cropped inside the encoder).
 PROXY_CLIPS = (
     "bodycam_bc1", "bodycam_antare_0815", "handheld_mot17_11",
     "crowd_pp22_027", "crowd_mot17_09", "crowd_mot20_02",

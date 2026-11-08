@@ -103,11 +103,55 @@ impl Picture {
             plane.extend_borders();
         }
     }
+
+    /// Overwrite everything right of and below the top-left `width` x
+    /// `height` luma area (4:2:0: half that in chroma) with copies of its
+    /// last column and row. Codecs whose motion compensation clamps to the
+    /// frame size (AV1 §7.11.3.3) while coding a larger block-aligned area
+    /// use this before the picture serves as a reference.
+    ///
+    /// # Panics
+    ///
+    /// If the area is empty or larger than the picture.
+    pub fn replicate_beyond(&mut self, width: usize, height: usize) {
+        for (index, plane) in self.planes.iter_mut().enumerate() {
+            let shift = usize::from(index > 0);
+            let (keep_w, keep_h) = (width >> shift, height >> shift);
+            let mut view = plane.view_mut();
+            assert!(keep_w > 0 && keep_h > 0 && keep_w <= view.width() && keep_h <= view.height());
+            for y in 0..keep_h {
+                let row = view.row_mut(y);
+                let edge = row[keep_w - 1];
+                row[keep_w..].fill(edge);
+            }
+            if keep_h < view.height() {
+                let last = view.row_mut(keep_h - 1).to_vec();
+                for y in keep_h..view.height() {
+                    view.row_mut(y).copy_from_slice(&last);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Picture, PlaneIndex};
+
+    #[test]
+    fn replicate_beyond_copies_the_last_column_and_row() {
+        let mut pic = Picture::new(8, 8, 0).unwrap();
+        let mut y = pic.plane_mut(PlaneIndex::Y).view_mut();
+        for row in 0..8 {
+            for (col, s) in y.row_mut(row).iter_mut().enumerate() {
+                *s = (row * 8 + col) as u8;
+            }
+        }
+        pic.replicate_beyond(6, 4);
+        let y = pic.plane(PlaneIndex::Y).view();
+        assert_eq!(y.row(1), &[8, 9, 10, 11, 12, 13, 13, 13]);
+        assert_eq!(y.row(7), &[24, 25, 26, 27, 28, 29, 29, 29]);
+    }
 
     #[test]
     fn plane_sizes_follow_420() {

@@ -74,7 +74,7 @@ quality claims.
 
 - **Old protocol:** 4 TRAIN clips × 60 frames, PSNR only, CPU cost.
 - **Parameters:** 9 (planner ×7, decision intra gate and sub-pel bias); 100 trials.
-- **Validation:** full harness on VAL (12 clips; `crowd_mot20_06` is 1884 wide, so HEVC rejects it), 10 s intra period. BD-rate vs nanocodec-hevc defaults:
+- **Validation:** full harness on VAL (12 clips; `crowd_mot20_06` is 1884 wide, which HEVC rejected before odd-size support on 2026-11-08), 10 s intra period. BD-rate vs nanocodec-hevc defaults:
 
 | Point | Train proxy (PSNR) | VAL PSNR-YUV | VAL VMAF-NEG | VAL XPSNR-Y | Instructions/P frame |
 |---|---|---|---|---|---|

@@ -85,9 +85,9 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
     let hb = r.read_bits(4)? + 1;
     let width = r.read_bits(wb)? as usize + 1;
     let height = r.read_bits(hb)? as usize + 1;
-    if width > 4096 || height > 2304 || !width.is_multiple_of(8) || !height.is_multiple_of(8) {
+    if width > 4096 || height > 2304 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         return Err(DecodeError::Unsupported(
-            "AV1 dimensions must be multiples of 8 within 4096x2304",
+            "AV1 dimensions must be even within 4096x2304",
         ));
     }
     // Frame IDs, 128x128 SBs, filter/edge intra, compound/warped/dual

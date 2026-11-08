@@ -105,8 +105,15 @@ impl Decoder {
             None => CdfContext::new(coeff_cdf_q_ctx(header.base_q_idx)),
             Some(saved) => saved.cdfs.clone(),
         };
+        // Blocks cover whole 8x8 units beyond the frame size (§7.21).
+        let (coded_width, coded_height) = super::coded_picture_size(header.width, header.height);
+        let coded = FrameHeader {
+            width: coded_width,
+            height: coded_height,
+            ..header
+        };
         let mut state = FrameDecoder::new(
-            header,
+            coded,
             cdfs,
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
@@ -123,8 +130,13 @@ impl Decoder {
         } else {
             cdef::apply(&mut state.recon, &state.mode_info, header.cdef, None);
         }
+        // References clamp to the frame size (§7.11.3.3).
+        if (coded_width, coded_height) != (header.width, header.height) {
+            state.recon.replicate_beyond(header.width, header.height);
+        }
         state.recon.extend_borders();
         let FrameDecoder { recon, cdfs, .. } = state;
+        let output = visible(&recon, header.width, header.height)?;
         // Key frames refresh every slot (refresh_frame_flags = 0xFF implied).
         let refresh = if header.kind == FrameKind::Key {
             u8::MAX
@@ -143,8 +155,25 @@ impl Decoder {
             }
         }
         self.sequence = sequence;
-        Ok(recon)
+        Ok(output)
     }
+}
+
+/// The top-left `width` x `height` of a decoded picture.
+fn visible(picture: &Picture, width: usize, height: usize) -> Result<Picture, DecodeError> {
+    if (picture.width(), picture.height()) == (width, height) {
+        return Ok(picture.clone());
+    }
+    let mut out = Picture::new(width, height, 0)?;
+    for plane in PlaneIndex::ALL {
+        let source = picture.plane(plane).view();
+        let mut dest = out.plane_mut(plane).view_mut();
+        for y in 0..dest.height() {
+            let w = dest.width();
+            dest.row_mut(y).copy_from_slice(&source.row(y)[..w]);
+        }
+    }
+    Ok(out)
 }
 
 /// The temporal layer of an emitted temporal unit: its frame OBU's

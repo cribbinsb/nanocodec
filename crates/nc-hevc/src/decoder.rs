@@ -150,12 +150,26 @@ impl Decoder {
         };
         let (mut recon, grid) = decoded;
         recon.extend_borders();
-        let output = recon.clone();
+        let output = cropped(&recon, sequence.visible)?;
         self.dpb
             .store(poc, slice.poc_lsb, (recon, grid), motion_distance, tid0);
         Ok(output)
     }
 }
+/// The display window of a decoded picture (its top-left `visible` part).
+fn cropped(picture: &Picture, (width, height): (usize, usize)) -> Result<Picture, DecodeError> {
+    let mut out = Picture::new(width, height, 0)?;
+    for plane in PlaneIndex::ALL {
+        let source = picture.plane(plane).view();
+        let mut dest = out.plane_mut(plane).view_mut();
+        for y in 0..dest.height() {
+            let w = dest.width();
+            dest.row_mut(y).copy_from_slice(&source.row(y)[..w]);
+        }
+    }
+    Ok(out)
+}
+
 struct Frame<'a> {
     seq: headers::Sequence,
     pps: headers::Parameters,

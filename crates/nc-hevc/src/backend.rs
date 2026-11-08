@@ -169,6 +169,17 @@ struct CachedLuma {
     frame_index: u64,
 }
 
+/// The coded picture size for a visible `width` x `height`: whole minimum
+/// coding blocks (`pic_width_in_luma_samples` must be a multiple of
+/// `MinCbSizeY`, §7.4.3.2.1).
+fn coded_picture_size(width: usize, height: usize) -> (usize, usize) {
+    let min_cb = 1usize << LOG2_MIN_CB;
+    (
+        width.next_multiple_of(min_cb),
+        height.next_multiple_of(min_cb),
+    )
+}
+
 /// The HEVC backend.
 #[derive(Debug)]
 pub struct HevcBackend {
@@ -346,11 +357,15 @@ impl CodecBackend for HevcBackend {
         }
         let fps = f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den.max(1));
         let qp = config.quantizer as i32;
+        // Pictures are coded in whole minimum CUs; a conformance window
+        // crops the visible size back out (§7.4.3.2.1).
+        let (width, height) = coded_picture_size(config.width, config.height);
         let params = HevcParams::from_overrides(&config.params);
         let info = StreamInfo {
-            width: config.width,
-            height: config.height,
-            level_idc: level_idc(config.width, config.height, fps),
+            width,
+            height,
+            crop: (width - config.width, height - config.height),
+            level_idc: level_idc(width, height, fps),
             init_qp: qp,
             max_transform_log2: params.max_transform_log2.round() as u8,
             inter_transform_depth: if params.max_transform_log2.round() >= 5.0
@@ -391,12 +406,8 @@ impl CodecBackend for HevcBackend {
             items: Vec::new(),
             sao: None,
             sao_classes: Vec::new(),
-            grid: Grid::new(config.width, config.height),
-            motion: MotionStore::new(
-                config.width,
-                config.height,
-                reference_slots(config.temporal_layers),
-            ),
+            grid: Grid::new(width, height),
+            motion: MotionStore::new(width, height, reference_slots(config.temporal_layers)),
             references: FrameReferences::FLAT,
             slot_poc: [0; MAX_REFERENCE_SLOTS],
             next_cu: 0,
@@ -446,6 +457,10 @@ impl CodecBackend for HevcBackend {
 
     fn supports_inter(&self) -> bool {
         true
+    }
+
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
+        coded_picture_size(width, height)
     }
 
     fn supports_temporal_layers(&self) -> bool {
