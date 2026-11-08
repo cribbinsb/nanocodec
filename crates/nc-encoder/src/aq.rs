@@ -63,6 +63,14 @@ impl VarianceAq {
         self.mean = self.log_variance.iter().sum::<f64>() / count;
     }
 
+    /// Offset of every cell in QP units (each cell a 64-sample block): the
+    /// frame's planned block offsets, for rate control's budgeting.
+    pub fn cell_offsets_qp(&self) -> impl Iterator<Item = f64> + '_ {
+        self.log_variance
+            .iter()
+            .map(|lv| (self.strength * (lv - self.mean)).clamp(-MAX_OFFSET_QP, MAX_OFFSET_QP))
+    }
+
     /// Offset of `block` in QP units: from the mean log variance of the
     /// cells it covers inside the picture.
     pub fn offset_qp(&self, block: &Block) -> f64 {

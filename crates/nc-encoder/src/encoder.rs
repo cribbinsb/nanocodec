@@ -27,7 +27,9 @@ use crate::params::{
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
-use crate::qp_cadence::{LayerLadder, QpCadence, nearest_quantizer, step_ratio};
+use crate::qp_cadence::{
+    LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, step_ratio,
+};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
@@ -122,6 +124,9 @@ pub struct Encoder<B: CodecBackend> {
     rate_control: Option<RateController>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
     aq: Option<VarianceAq>,
+    /// `(area, offset in QP units)` of every block coded with AQ this frame:
+    /// the realised offsets rate control normalizes its model with.
+    block_offsets: Vec<(f64, f64)>,
     /// Quantizer of the frame being coded (block offsets are relative to it).
     frame_quantizer: u32,
     force_keyframe: bool,
@@ -234,6 +239,7 @@ impl<B: CodecBackend> Encoder<B> {
             cadence_fixed_qp,
             rate_control: None,
             aq,
+            block_offsets: Vec::new(),
             frame_quantizer: 0,
             force_keyframe: false,
             ltr,
@@ -330,7 +336,11 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> FramePlan {
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
-            let hint = Complexity::from_preanalysis(pre);
+            let mut hint = Complexity::from_preanalysis(pre);
+            if let Some(aq) = self.aq.as_ref() {
+                let cells = aq.cell_offsets_qp().map(|offset| (1., offset));
+                hint.block_qp_offset = controller.effective_block_offset(cells);
+            }
             controller.select(
                 frame_type == FrameType::Key,
                 index,
@@ -627,11 +637,12 @@ impl<B: CodecBackend> Encoder<B> {
         // means nothing on the first frame.
         let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
 
-        let plan = self.frame_plan(index, frame_type, references, analysis.map(|a| &a.pre));
-        self.frame_quantizer = plan.quantizer;
         if let (Some(aq), Some(analysis)) = (self.aq.as_mut(), analysis) {
             aq.plan(&analysis.pre);
         }
+        self.block_offsets.clear();
+        let plan = self.frame_plan(index, frame_type, references, analysis.map(|a| &a.pre));
+        self.frame_quantizer = plan.quantizer;
 
         // The coded source: the input itself, or a padded copy of it.
         let mut padding = self.padding.take();
@@ -719,6 +730,11 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend.filter_frame(coded_source, recon);
         let data = self.backend.end_frame();
         if let Some(controller) = self.rate_control.as_mut() {
+            if self.aq.is_some() {
+                let realised =
+                    controller.effective_block_offset(self.block_offsets.iter().copied());
+                controller.set_realised_block_offset(realised);
+            }
             controller.feedback((data.len() as u64).saturating_mul(8));
         }
         self.analyzer = analyzer;
@@ -1014,10 +1030,16 @@ impl<B: CodecBackend> Encoder<B> {
                     recon: &mut *recon,
                 };
                 let clean = region == RefreshRegion::Clean;
-                match self.decide_inter_leaf(&node, planned, frame, pictures, clean) {
-                    Some(mode) => (mode, Some(reference)),
-                    None => return,
-                }
+                let Some(mode) = self.decide_inter_leaf(&node, planned, frame, pictures, clean)
+                else {
+                    // A static skip: coded at the frame quantizer.
+                    if self.aq.is_some() {
+                        self.block_offsets
+                            .push(((node.size() * node.size()) as f64, 0.));
+                    }
+                    return;
+                };
+                (mode, Some(reference))
             }
         };
         let qp_offset = self.aq.as_ref().map_or(0, |aq| {
@@ -1029,6 +1051,13 @@ impl<B: CodecBackend> Encoder<B> {
                 aq.offset_qp(&node),
             )
         });
+        if self.aq.is_some() {
+            let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
+            let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
+            let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
+            self.block_offsets
+                .push(((node.size() * node.size()) as f64, offset));
+        }
         let decision = BlockDecision { mode, qp_offset };
         self.backend
             .encode_block(&node, &decision, source, reference, recon);

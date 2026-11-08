@@ -7,7 +7,8 @@
 use crate::layer::LayerPosition;
 use crate::params::RateParams;
 use crate::qp_cadence::{
-    CadenceRole, LayerLadder, QpCadence, nearest_quantizer, static_strength, step_ratio,
+    CadenceRole, LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, static_strength,
+    step_ratio,
 };
 use crate::{Codec, FrameRate};
 use std::fmt;
@@ -170,6 +171,10 @@ pub(crate) struct Complexity {
     pub temporal: f64,
     /// Share of 8x8 blocks unchanged since the previous source frame.
     pub static_fraction: f64,
+    /// Planned block-level quantizer offsets of the frame, as one effective
+    /// offset in QP units (`RateController::effective_block_offset`); 0 when
+    /// every block is coded at the frame quantizer.
+    pub block_qp_offset: f64,
 }
 impl Complexity {
     pub fn from_preanalysis(pre: Option<&nc_analysis::preanalysis::PreAnalysis>) -> Self {
@@ -178,6 +183,7 @@ impl Complexity {
                 spatial: 1.,
                 temporal: 1.,
                 static_fraction: 0.,
+                block_qp_offset: 0.,
             },
             |pre| {
                 pre.blocks.cells().iter().fold(
@@ -185,6 +191,7 @@ impl Complexity {
                         spatial: 0.,
                         temporal: 0.,
                         static_fraction: f64::from(pre.static_fraction),
+                        block_qp_offset: 0.,
                     },
                     |mut sum, b| {
                         sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
@@ -248,6 +255,9 @@ pub(crate) struct RateController {
     last_static_fraction: f64,
     /// Frames coded since the last periodic key (the loan repayment phase).
     frames_since_key: u32,
+    /// Effective step ratio of the frame's block-level offsets (planned at
+    /// `select`, replaced by the realised one before `feedback`); 1 without.
+    block_ratio: f64,
     /// `rate.key_repay_seconds`.
     key_repay_seconds: f64,
     last_key_index: u64,
@@ -311,6 +321,7 @@ impl RateController {
             key_level_static_scaling: f64::from(params.key_level_static_scaling),
             last_static_fraction: 0.,
             frames_since_key: 0,
+            block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
             ladder,
             last_key_index: 0,
@@ -547,6 +558,11 @@ impl RateController {
             self.inter_level_step(h, budget, strength, layer)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
+        // Block-level offsets change the frame's effective step: the frame
+        // quantizer is chosen so that the effective step meets the budget,
+        // and the bits of finer blocks are budgeted, not read as complexity.
+        self.block_ratio = step_ratio(hint.block_qp_offset);
+        let level_step = level_step / self.block_ratio;
         let goal = self.quantizer_for(if key {
             self.key_step_floor(level_step, h)
         } else {
@@ -587,8 +603,9 @@ impl RateController {
         self.last_budget = budget;
         self.last_peak =
             self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy);
-        self.last_predicted =
-            self.model[slot].map_or(budget, |m| m * h / self.steps[q as usize].powf(exponent));
+        self.last_predicted = self.model[slot].map_or(budget, |m| {
+            m * h / (self.steps[q as usize] * self.block_ratio).powf(exponent)
+        });
         q
     }
     /// Frames between scheduled key frames from now on (`u32::MAX`: none,
@@ -638,6 +655,28 @@ impl RateController {
             || overflows(self.target_occupancy, s.config.target_bps as f64)
     }
 
+    /// The single offset, in QP units, whose step gives a frame the same
+    /// bits as its blocks' `(area, offset)` mix: bits scale as
+    /// step^-exponent, so the mean of `ratio^-exponent` is what matters.
+    pub fn effective_block_offset(&self, blocks: impl Iterator<Item = (f64, f64)>) -> f64 {
+        let exponent = self.settings.config.rate_exponent;
+        let (mut weighted, mut area) = (0., 0.);
+        for (block_area, offset) in blocks {
+            weighted += block_area * step_ratio(offset).powf(-exponent);
+            area += block_area;
+        }
+        if area <= 0. || weighted <= 0. {
+            return 0.;
+        }
+        -QP_UNITS_PER_OCTAVE / exponent * (weighted / area).log2()
+    }
+
+    /// Replace the planned block offset with the one the frame realised
+    /// (what the blocks were actually coded with), before `feedback`.
+    pub fn set_realised_block_offset(&mut self, offset_qp: f64) {
+        self.block_ratio = step_ratio(offset_qp);
+    }
+
     /// Account for a dropped frame: its interval passes with no bits, so the
     /// buffer drains and the target debt falls by an under-spent inter
     /// budget. The models are untouched (nothing was coded).
@@ -657,7 +696,8 @@ impl RateController {
     pub fn feedback(&mut self, bits: u64) {
         let class = self.current_slot;
         let value = bits as f64
-            * self.steps[self.current as usize].powf(self.settings.config.rate_exponent)
+            * (self.steps[self.current as usize] * self.block_ratio)
+                .powf(self.settings.config.rate_exponent)
             / self.last_hint;
         let ratio = (bits as f64 / self.last_predicted.max(1.))
             .max(self.last_predicted / bits.max(1) as f64);
@@ -752,6 +792,7 @@ mod tests {
         spatial: 460_800.,
         temporal: 460_800.,
         static_fraction: 0.,
+        block_qp_offset: 0.,
     };
     #[test]
     fn tiny_buffer_large_key_loan_does_not_invent_credit() {
