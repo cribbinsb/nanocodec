@@ -53,6 +53,9 @@ pub struct ModeInfo {
     pub intra_mode: u8,
     /// The block's vector (inter blocks only).
     pub mv: Av1Mv,
+    /// log2 of the luma transform side covering this cell (the block's own
+    /// side unless an inter transform tree split it).
+    pub tx_log2: u8,
 }
 
 impl ModeInfo {
@@ -106,6 +109,15 @@ impl ModeInfoGrid {
     #[must_use]
     pub fn at(&self, row: usize, col: usize) -> &ModeInfo {
         &self.cells[row * self.mi_cols + col]
+    }
+
+    /// Record `info` for the `side` x `side` cells from (`row`, `col`),
+    /// clipped to the frame (a transform inside a larger block).
+    pub fn fill_square(&mut self, row: usize, col: usize, side: usize, info: ModeInfo) {
+        for r in row..(row + side).min(self.mi_rows) {
+            let start = r * self.mi_cols;
+            self.cells[start + col..start + (col + side).min(self.mi_cols)].fill(info);
+        }
     }
 
     /// Record `info` for the square block of `1 << info.size_log2_mi` cells
