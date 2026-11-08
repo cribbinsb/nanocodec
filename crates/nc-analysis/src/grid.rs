@@ -78,6 +78,16 @@ impl<T> Grid<T> {
         &self.cells[start..start + len.min(self.cols - col)]
     }
 
+    /// The cells of `row`, writable.
+    ///
+    /// # Panics
+    ///
+    /// If `row` is outside the grid.
+    pub fn row_mut(&mut self, row: usize) -> &mut [T] {
+        assert!(row < self.rows, "grid row out of range");
+        &mut self.cells[row * self.cols..(row + 1) * self.cols]
+    }
+
     /// The cell at (`col`, `row`), writable.
     pub fn get_mut(&mut self, col: usize, row: usize) -> &mut T {
         assert!(

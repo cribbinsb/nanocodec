@@ -114,19 +114,20 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
         if let Some(prev) = prev {
             dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
         }
-        for col in 0..cols {
+        let chroma_row = chroma.as_ref().map(|c| c.row_run(0, row, cols));
+        for (col, (m, quad)) in moments.iter().zip(&quads).enumerate() {
             let mut stats = BlockStats {
-                mean: moments[col].mean_8x8(),
-                sum_sq_dev: moments[col].sum_sq_dev_8x8(),
+                mean: m.mean_8x8(),
+                sum_sq_dev: m.sum_sq_dev_8x8(),
                 sad_prev: None,
                 is_static: false,
             };
-            if let Some(chroma) = &chroma {
-                let sad = quads[col].iter().sum();
+            if let Some(chroma_row) = chroma_row {
+                let sad = quad.iter().sum();
                 stats.sad_prev = Some(sad);
                 stats.is_static = sad <= limits.block
-                    && quads[col].iter().all(|&q| q <= limits.sub_block)
-                    && chroma.get(col, row).iter().all(|&c| c <= limits.sub_block);
+                    && quad.iter().all(|&q| q <= limits.sub_block)
+                    && chroma_row[col].iter().all(|&c| c <= limits.sub_block);
             }
             blocks.push(stats);
         }
@@ -179,12 +180,18 @@ fn chroma_sads(
                 b.expect("chroma block row inside padded plane"),
             );
             dsp.sad_quads_8x8_row(&a, &b, &mut quads);
-            for (chroma_col, q) in quads.iter().enumerate() {
-                for (quadrant, (dc, dr)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate()
-                {
-                    let (col, row) = (PAIR * chroma_col + dc, PAIR * chroma_row + dr);
-                    if col < cols && row < rows {
-                        sads.get_mut(col, row)[index] = q[quadrant];
+            // Quadrants are raster order: the top pair belongs to luma block
+            // row 2r, the bottom pair to 2r + 1. Whole grid rows at a time (a
+            // checked `get_mut` per quadrant cost ~0.4M instructions per
+            // 1080x720 frame).
+            for dr in 0..PAIR {
+                let row = PAIR * chroma_row + dr;
+                if row >= rows {
+                    break;
+                }
+                for (pair, q) in sads.row_mut(row).chunks_mut(PAIR).zip(&quads) {
+                    for (cell, &sad) in pair.iter_mut().zip(&q[PAIR * dr..PAIR * (dr + 1)]) {
+                        cell[index] = sad;
                     }
                 }
             }

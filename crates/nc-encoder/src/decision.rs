@@ -62,12 +62,11 @@ pub(crate) fn is_static(pre: &PreAnalysis, block: &Block) -> bool {
         block.x >> PRE_ANALYSIS_BLOCK_LOG2,
         block.y >> PRE_ANALYSIS_BLOCK_LOG2,
     );
+    // Whole rows of the grid at a time (a per-cell `try_get` cost ~47
+    // instructions); a row clipped by the grid edge is not static.
     (0..cells).all(|r| {
-        (0..cells).all(|c| {
-            pre.blocks
-                .try_get((col0 + c) as isize, (row0 + r) as isize)
-                .is_some_and(|b| b.is_static)
-        })
+        let run = pre.blocks.row_run(col0, row0 + r, cells);
+        run.len() == cells && run.iter().all(|b| b.is_static)
     })
 }
 

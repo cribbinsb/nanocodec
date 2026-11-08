@@ -295,7 +295,13 @@ pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -
             sb_col,
             sb_row,
             neighbours: fields.neighbour_vectors(sb_col, sb_row),
-            mixed: mixed_candidates(inputs.last_16x16, &fields, sb_col, sb_row),
+            // Only read by the mixed-motion step (`full_pel`); gathering
+            // them costs ~1K instructions per SB.
+            mixed: if inputs.config.mixed_motion {
+                mixed_candidates(inputs.last_16x16, &fields, sb_col, sb_row)
+            } else {
+                [None; 20]
+            },
             temporal: inputs.last_32x32.map_or([None; 4], |f| {
                 [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
                     f.blocks
