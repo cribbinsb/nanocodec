@@ -939,7 +939,11 @@ impl Vp9Backend {
     ) -> TxSize {
         self.code_residuals(block, max, None, false, source, recon);
         let depth = self.params.inter_tx_depth.round() as u8;
-        if self.lossless || depth == 0 {
+        // Speed heuristic: a block whose largest transform codes nothing
+        // keeps it (smaller transforms rarely pay for a residual the larger
+        // one rounds away). Measured with the search: see the commit.
+        let coded = self.scratch.coded.iter().any(|c| c.eob_nonzero);
+        if self.lossless || depth == 0 || !coded {
             return max;
         }
         let lambda = self.lambda();
