@@ -15,9 +15,14 @@
 //!   ([`CodecBackend::loop_filter_reach`](crate::CodecBackend::loop_filter_reach)):
 //!   deblocking, SAO and CDEF across the clean/dirty boundary leave dirty
 //!   samples just inside it;
-//! - so the intra range starts that far plus the interpolation reach before
-//!   the previous frame's range ended, which keeps the zero vector legal for
-//!   every clean block;
+//! - so the intra range starts that far before the previous frame's range
+//!   ended, which keeps the zero vector (a copy, without interpolation
+//!   reach) legal for every clean block: re-coding more than that as intra
+//!   only adds intra area;
+//! - a sweep takes exactly `period` frames (fewer only when the picture has
+//!   fewer superblock columns), its column boundaries spread evenly: a
+//!   sweep that finished early would start the next one early, coding more
+//!   intra area per frame than the period asks for.
 //! - intra blocks on the range's right edge must not read above-right
 //!   samples, which are dirty ([`RefreshWindow::on_dirty_edge`]);
 //! - backends must not use motion predicted from the reference's motion
@@ -47,8 +52,8 @@ pub const MIN_REFRESH_PERIOD: u32 = 2;
 pub struct IntraRefresh {
     /// Frames one sweep across the picture takes (at least
     /// [`MIN_REFRESH_PERIOD`]): a decoder recovers at most this many frames
-    /// after a loss. Each frame refreshes `ceil(superblock columns /
-    /// period)` superblock columns.
+    /// after a loss. The sweep's superblock-column boundaries are spread
+    /// evenly over the period.
     pub period: u32,
 }
 
@@ -139,9 +144,9 @@ pub(crate) struct RefreshSweep {
     settings: IntraRefresh,
     width: usize,
     superblock: usize,
-    /// Superblock columns refreshed per frame.
-    step: usize,
-    /// Superblock columns refreshed so far in this sweep.
+    /// Frames one sweep takes.
+    frames: usize,
+    /// Frames of this sweep coded so far.
     done: usize,
     /// Luma samples the intra range starts before the previous range's end.
     overlap: usize,
@@ -160,12 +165,12 @@ impl RefreshSweep {
     ) -> Self {
         let columns = width.div_ceil(superblock);
         let period = settings.period.max(MIN_REFRESH_PERIOD) as usize;
-        let overlap = (filter_reach + MAX_INTERPOLATION_REACH).next_multiple_of(RANGE_ALIGNMENT);
+        let overlap = filter_reach.next_multiple_of(RANGE_ALIGNMENT);
         Self {
             settings,
             width,
             superblock,
-            step: columns.div_ceil(period),
+            frames: period.min(columns),
             done: 0,
             overlap,
             filter_reach,
@@ -184,13 +189,15 @@ impl RefreshSweep {
 
     /// The window of the next inter frame, advancing the sweep.
     pub fn next_window(&mut self) -> RefreshWindow {
-        let columns = self.width.div_ceil(self.superblock);
-        if self.done >= columns {
+        if self.done >= self.frames {
             self.done = 0;
         }
-        let previous_end = self.done * self.superblock;
-        self.done += self.step;
-        let end = (self.done * self.superblock).min(self.width);
+        let columns = self.width.div_ceil(self.superblock);
+        // Superblock columns refreshed after `frames` frames of the sweep.
+        let boundary = |frames: usize| (frames * columns).div_ceil(self.frames) * self.superblock;
+        let previous_end = boundary(self.done);
+        self.done += 1;
+        let end = boundary(self.done).min(self.width);
         let start = if previous_end == 0 {
             0
         } else {
@@ -221,10 +228,27 @@ mod tests {
         let first = sweep.next_window();
         assert_eq!((first.intra.clone(), first.sweep_start), (0..128, true));
         let second = sweep.next_window();
-        // Starts 16 + 8 = 24 samples before 128, aligned down to 8.
-        assert_eq!((second.intra.clone(), second.clean_limit), (104..256, 112));
+        // Starts the filter reach (16) before 128.
+        assert_eq!((second.intra.clone(), second.clean_limit), (112..256, 112));
         let third = sweep.next_window();
-        assert_eq!(third.intra, 232..320);
+        assert_eq!(third.intra, 240..320);
+        assert!(sweep.next_window().sweep_start);
+    }
+
+    #[test]
+    fn sweeps_take_exactly_the_period() {
+        // 80 macroblock columns in 30 frames: 2 or 3 per frame, never ending
+        // early (which would start the next sweep early).
+        let mut sweep = RefreshSweep::new(IntraRefresh { period: 30 }, 1280, 16, 8);
+        let mut end = 0;
+        for frame in 0..30 {
+            let window = sweep.next_window();
+            assert_eq!(window.sweep_start, frame == 0);
+            let advance = window.intra.end - end;
+            assert!(advance == 32 || advance == 48, "frame {frame}: {advance}");
+            end = window.intra.end;
+        }
+        assert_eq!(end, 1280);
         assert!(sweep.next_window().sweep_start);
     }
 
@@ -232,14 +256,14 @@ mod tests {
     fn clean_blocks_keep_their_footprint_left_of_the_limit() {
         let mut sweep = RefreshSweep::new(IntraRefresh { period: 3 }, 320, 64, 16);
         sweep.next_window();
-        let window = sweep.next_window(); // intra 104..256, limit 112
+        let window = sweep.next_window(); // intra 112..256, limit 112
         let block = |x| Block {
             x,
             y: 0,
             log2_size: 4,
         };
         assert_eq!(window.region(&block(80)), RefreshRegion::Clean);
-        assert_eq!(window.region(&block(96)), RefreshRegion::Intra);
+        assert_eq!(window.region(&block(104)), RefreshRegion::Intra);
         assert_eq!(window.region(&block(256)), RefreshRegion::Dirty);
         // Zero is always legal for a clean block: 96 + 0 <= 112.
         assert!(window.allows(&block(80), Mv::ZERO));

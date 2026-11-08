@@ -138,9 +138,13 @@ reconstruction).
   control gets `set_key_period(u32::MAX)`). Flat structures only
   (`ConfigError::IntraRefresh` with temporal layers).
 - `refresh.rs`: each inter frame codes an intra range sweeping left to
-  right, `ceil(superblock columns / period)` superblocks per frame. It
-  starts `loop_filter_reach + 8` samples (aligned to 8) before the previous
-  range's end, so the zero vector is always legal for clean blocks.
+  right; a sweep takes exactly `period` frames (boundary k at
+  `ceil(k × superblock columns / period)` superblocks). The range starts
+  `loop_filter_reach` samples (aligned to 8) before the previous range's
+  end, so the zero vector (a copy) is always legal for clean blocks.
+  Until 2026-11-08 it refreshed `ceil(columns / period)` per frame (a
+  period-30 720p H.264 sweep finished in 27 frames) with an extra 8-sample
+  interpolation margin in the overlap: 1.5× an IDR's intra area per period.
   Clean blocks (left of the range) must keep their whole prediction
   footprint (8 samples of interpolation reach unless the vector is whole-
   sample in luma and chroma) left of `previous end − loop_filter_reach`.
