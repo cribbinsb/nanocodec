@@ -187,6 +187,26 @@ accumulates over frames (off: homes390 PSNR 32.3 -> 33.2 -> 33.6 by thirds),
 so a bit's value lies in later frames, which an in-frame PSNR-vs-QP slope
 cannot see; the cap stops that build-up while the in-frame slope reads flat.
 A usable measure would need the temporal quality trend at the current spend.
+Trend variant (patch `quality-cap-trend-wip.patch`: plateau when the last 16
+inter frames gain < 0.05 dB PSNR over the 16 before, plus the guards above)
+also fails: homes390 H.264 150 kbps last thirds VMAF 82.6/85.1 -> 79.7/79.2 at
+64 instead of 149 kbps (HEVC/AV1 -1.1..-1.3 in one third), chirla never
+engages. **Parked (coordinator, 2026-11-08).** Conclusion: at our target
+rates the bits still buy slow, real refinement on static content (homes390
+keeps gaining ~0.06 dB per 16 frames, below what a 16-vs-16 test resolves),
+so a bit-saving cap costs quality there; the "noise-coding" waste only
+appears at much higher rates, where `rate.max_quality_qp` is the simple cap.
+
+### Content-adaptive periodic key boost (rejected, 2026-11-08)
+
+A periodic key's boost scaled by (intra/inter cost ratio / 10)^0.5, the ratio
+predicted by the key and inter rate models (measured H.264 GOP 60: static and
+lowlight 11-140, crowd/pan/bodycam 1-9), bounded to x0.25..x4. CBR GOP 60,
+240 f, PSNR/VMAF BD vs fixed boost: static set H.264 -0.8/-1.0%, HEVC
++0.35/+1.38% (chirla_s000c3 +3.4/+10.5%), AV1 -0.3/-0.4%; TRAIN staged
+proxy-6 H.264 +0.1/0.0%, HEVC +1.1/+1.1%, AV1 +0.7/+0.5%. No gain: the
+static-scaled key-level floor (`rate.key_level_offset`) already sizes later
+keys on static content. Patch `work/ratecontrol/content-key-boost-v2.patch`.
 Rejected on the way: inter frames >= key + K (K=6: homes390 −61% but cam22
 +2.5/+8.8% H.264); a step floor k·sigma (the analyzer's sensor sigma is ~0 on
 homes390; a still-block sigma needs k≈30-50, i.e. 25 sigma, and caps
