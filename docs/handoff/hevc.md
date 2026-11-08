@@ -377,3 +377,19 @@ size grows2780bytes. Production restricts specialization to measured AArch64;
 x86/WASM retain their prior code. Production conditional wrapper not separately
 retimed. Host46HEVCtests and strict host/ARM all-target lint pass. Evidence:
 `work/overnight/hevc-copy-fixed-native/`. No threshold or quality change.
+
+## Cached-inter early merge pilot — 2026-11-08
+
+Private source34f2b47 adds registered `early_merge_lambdas`, default0. At .03,
+the cached integer candidate can bypass remaining motion ranking; full-plane
+prediction and U/V SSE checks then decide whether to bypass TU/residual work.
+A failed chroma check follows normal residual coding. This is empirical and
+can change the selected MV; it is not an exact-zero proof.
+
+Three 150-frame TRAIN points pass own/FFmpeg/HM reconstruction checks. Native
+three paired rounds save1.518% PP22,3.829% MEVA,5.764% crowd; all nine pairs
+are faster. Rates change +.109/−.148/−.561%; matched-rate point V1 differences
+are −.304/−.355/−.617, PSNR −.0167/−.0068/−.0352dB. Default-off outputs match
+cached Fast. Six warmups and18 timed packet hashes pass. Source remains private;
+four-QP curves for these three clips are the next selection check, reusing the
+three certified pilot points. Evidence `work/overnight/hevc-early-merge-pilot/`.

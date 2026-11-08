@@ -1,4 +1,4 @@
-# Status (updated 2026-11-07)
+# Status (updated 2026-11-08)
 
 AV1 Fast now uses the .1 subpel seed gate alongside .0094 gated integer probes.
 The seed update saves2.69%body/3.91%crowd CPU in four native rounds; incremental
@@ -49,10 +49,19 @@ whole-suite parity. Evidence:
 
 The experimental HEVC seed .2/ranking-cap1 policy is not adopted: full21 TRAIN
 costs+7.48%PSNR/+8.58%V1 BD for5–8% native CPU savings; MEVA V1 costs25.52%.
-Smaller seed thresholds also expose losses from cap pruning itself. HEVC work
-now targets excessive small CUs using the existing parent-cost bias. AV1 joint
-UV/luma CDEF passed full TRAIN: PSNR/V1 BD−0.356%/−3.525%, all V1 class
-means improve. Held-out validation and expanded CPU coverage are running.
+Smaller seed thresholds also expose losses from cap pruning itself. The parent
+bias pilot is also unselected. HEVC now tests a cached-inter early exit that
+avoids motion ranking and transform work after checking all three planes.
+Fixed .03 saves 1.52% / 3.83% / 5.76% CPU on PP22 / MEVA / crowd (all nine
+native pairs faster); three-point V1 costs are .304 / .355 / .617 points.
+Four-QP TRAIN curves are next; the control remains private and default off.
+
+The AV1 joint UV/luma CDEF candidate is **not selected for promotion**.
+TRAIN PSNR/V1 BD improves .356% / 3.525%, but held-out PSNR worsens 11.525%
+while V1 improves 1.857%. A static clip has substantial accumulating chroma
+error and sampled LPIPS worsens 18.06% despite nearly unchanged V1. The
+accepted preset and demo remain unchanged. A fixed four-variant, 300-frame
+TRAIN experiment isolates the UV model from the stronger luma filtering.
 
 ## Rust decoders and browser demo
 

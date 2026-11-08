@@ -247,13 +247,13 @@ PP22−.0381dB/−.1497V1. Both150f own/two-standard/recon checks and full-frame
 pass. No wider sweep/native timing/preset change: extra key bits alone do not
 produce a useful sequence gain. Evidence `work/av1-post-demo-speed/key200-pilot/`.
 
-## Joint CDEF candidate under validation — 2026-11-08
+## Joint CDEF candidate not selected — 2026-11-08
 
 Private source986df16 adds default-off chroma quantizer blend; endpoint1 uses
 actual chroma AC step for the UV strength model, preserving the Y model. It
 combines with existing per-SB strong-luma controls (primary15, variance_min300,
 noise guard1, period4) and current Fast seed .1. All controls were frozen before
-full21 TRAIN, now running via motion's fixed-grid runner:90points,7pilot reuses,
+full21 TRAIN, completed via motion's fixed-grid runner:90points,7pilot reuses,
 83fresh. Evidence `work/av1-post-demo-speed/cdef-joint-seed010-train21/`.
 
 Six natural150f pilot points pass all gates. Actual-rate interpolated V1 deltas
@@ -266,5 +266,34 @@ Joint native .1 baseline/candidate, three pairs each: BC1 CPU−5.826%, pan−7.
 PP22+.407% (near neutral), noise+2.611%. All8warmups match host certificates and
 fresh own decode; all24 timed packet hashes exact. Noise disables strong15 but
 retains per-SB modeled search, so neither quality nor CPU is inherited unchanged.
-Evidence `work/overnight/cdef-agent/av1-cdef-joint-{pilot,native}/`. No adoption
-or held-out result yet; expanded15natural CPU selection is being prepared.
+Evidence `work/overnight/cdef-agent/av1-cdef-joint-{pilot,native}/`.
+
+Full TRAIN incremental PSNR/V1 BD: −.3565% / −3.5251%. Held-out completed
+67 legal scored points plus one over-cap point retained without quality scores;
+all ten natural curves are complete and reliable. Incremental PSNR/V1 BD:
++11.5248% / −1.8566%. Static OTW390 PSNR BD is +108.38%; report it rather than
+excluding it from the headline. At Q126 its identical keyframe diverges over
+subsequent frames: Y/U/V PSNR loses .316/.864/1.848 dB, YUV .5756 dB. Six fixed
+frames show LPIPS .045686 → .053936 (+18.06%, worse), at 8.934% less bitrate.
+This is a spatial diagnostic at the same QP, not matched-rate downstream accuracy.
+V1 is nearly unchanged (88.285 → 88.335), so V1 alone misses this failure.
+
+Expanded native TRAIN coverage: joint/baseline CPU geometric mean .96215 over
+15 sources. Fourteen nearby-rate sources give baseline/SVT 1.08316 and joint/SVT
+1.03848; most have only one balanced round, so these are provisional. Homes432
+is retained in the report but excluded from the nearby-rate headline (11.63%
+rate mismatch). This speed gain does not settle the conflicting quality results.
+
+No joint preset or optional UV model was promoted. Provisional integration
+preset edits were removed; main and browser retain accepted seed .1. Private
+integration source fa6f759 retains only the default-off UV-model implementation.
+Next: fixed 2×2 on TRAIN homes432, Q126, 300 frames: baseline, UV only, strong
+luma only, joint. This diagnoses causality without tuning the VAL failure.
+The per-SB luma-off alternative retains UV filtering; do not assume it disables
+both. Actual chroma quantizer alone may miss inherited reference error, but
+this remains a hypothesis until the factorial results arrive.
+
+Evidence: `work/av1-post-demo-speed/cdef-joint-seed010-{train21,val12}/`,
+`work/av1-post-demo-speed/cdef-joint-integration/decision.json`, and
+`work/overnight/cdef-agent/{otw390-val-audit,av1-cdef-joint-native15}/`.
+
