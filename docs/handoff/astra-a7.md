@@ -77,3 +77,6 @@ binaries, no other heavy jobs. Nanoseconds include the public DSP call.
 Logs: `~/nanocodec-data/work/astra-a7/final-{before,after}.log`.
 The initial AVX2/SIMD128 scalar baseline was deliberately discarded when the
 integration branch replaced it with the faster i16 SIMD fallback.
+
+Final native AVX2, native NEON and Node SIMD128 checkasm each pass 332,172
+cases; full all-target clippy passes on x86_64, aarch64 and wasm32-wasip1.
