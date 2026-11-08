@@ -53,7 +53,7 @@ from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_byt
 from .yuv import YuvFormat
 
 #: Target bitrates for a 1280x720 30 fps clip; other clips scale by pixel rate.
-REFERENCE_TARGETS_KBPS = (200, 350, 600, 1000)
+REFERENCE_TARGETS_KBPS = (200, 350, 600, 1000, 1500)
 #: Receiver buffer for every encoder, and the strict-CBR replay.
 BUFFER_MS = 1000
 #: SVT's starting and steady-state buffer levels (its RTC CBR examples use 60%).
@@ -70,6 +70,11 @@ SVT_QP_GRID = range(20, 64, 3)
 #: curve covers the whole CBR curve for BD-rate.
 CQP_SPAN_MARGIN = 1.25
 CQP_POINTS = 4
+#: A CBR point more than this far above its target did not reach it (the
+#: encoder ran out of quantizer range): it is reported as unreachable and
+#: left out of that family's BD curves, so controller cost is not confused
+#: with an encoder's rate floor.
+UNREACHABLE_RATE_ERROR = 0.10
 SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
 WORK_SUBDIR = "ratecontrol/cbr"
 #: On-disk scratch for VMAF v1 display copies: each clip's reference is
@@ -247,7 +252,7 @@ class Bench:
         self.encode(point, out, None)
         kbps = self.rate_kbps(point, out)
         out.unlink()
-        cache.write_text(json.dumps({"kbps": kbps}))
+        write_atomic(cache, json.dumps({"kbps": kbps}))
         return kbps
 
     def measure(self, point: Point) -> dict:
@@ -286,7 +291,7 @@ class Bench:
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
                            quality_psnr.summary["psnr_yuv"], quality_psnr.per_frame,
                            vmaf_mean, vmaf_frames)
-        result_path.write_text(json.dumps(result, indent=1))
+        write_atomic(result_path, json.dumps(result, indent=1))
         return result
 
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
@@ -294,6 +299,17 @@ class Bench:
             raise RuntimeError(f"{point.family.name} {point.clip.name}: ffprobe saw "
                                f"{len(sizes)} packets, expected {self.frames}")
         return sum(sizes) * point.clip.fps / self.frames / 1000.0
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write a cache file whole or not at all (runs may be interrupted)."""
+    partial = path.with_suffix(".tmp")
+    partial.write_text(text)
+    partial.rename(path)
+
+
+def reachable(point: dict) -> bool:
+    return point.get("rate_error", 0.0) <= UNREACHABLE_RATE_ERROR
 
 
 def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
@@ -421,7 +437,8 @@ def bd(anchor: list[dict], test: list[dict]) -> dict[str, float | None]:
 def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) -> dict:
     """BD-rate comparisons per clip plus CBR behaviour means per family."""
     def points(table: dict, family: str, clip: str) -> list[dict]:
-        return [v for (f, c, _), v in table.items() if f == family and c == clip]
+        return [v for (f, c, _), v in table.items()
+                if f == family and c == clip and reachable(v)]
 
     comparisons = []
     for codec in {f.codec for f in fams}:
@@ -441,8 +458,11 @@ def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) ->
                                 "per_clip": per_clip, "mean": mean_bd(per_clip)})
     behaviour = {}
     for f in fams:
-        rows = [v for (name, _, _), v in cbr.items() if name == f.name]
+        rows = [v for (name, _, _), v in cbr.items() if name == f.name and reachable(v)]
+        unreachable = sorted(f"{c} {t}" for (name, c, t), v in cbr.items()
+                             if name == f.name and not reachable(v))
         behaviour[f.name] = {
+            "unreachable": unreachable,
             "mean_abs_rate_error": sum(abs(r["rate_error"]) for r in rows) / len(rows),
             "max_rate_error": max(r["rate_error"] for r in rows),
             "overruns": sum(r["overruns"] for r in rows),
@@ -482,6 +502,9 @@ def print_report(report: dict) -> None:
               f"{b['overruns']:7d} {b['max_fullness']:7.2f} {b['max_window_ratio']:7.2f} "
               f"{b['flicker_psnr_y']:7.3f} {b['flicker_vmaf_v1']:7.3f} "
               f"{(b['cqp_flicker_psnr_y'] or 0):7.3f}")
+        if b["unreachable"]:
+            print(f"   unreachable (>{UNREACHABLE_RATE_ERROR:.0%} over target): "
+                  + ", ".join(b["unreachable"]))
 
 
 def main(argv: list[str] | None = None) -> None:

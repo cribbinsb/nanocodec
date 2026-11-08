@@ -1,4 +1,85 @@
-# Realtime bitrate control — 2026-11-07
+# Realtime bitrate control
+
+## Rate-control agent, 2026-11-08: protocol, diagnosis, candidates
+
+### Measurement protocol (`eval/nceval/cbr.py`)
+
+`python3 -m nceval.cbr run --binary BIN [--label L --baseline-binary BASE]`
+(from `eval/`, inside `systemd-run --user --scope -p MemoryMax=8G
+-p MemorySwapMax=0 nice -n 10`, ≤ 4 workers). Each clip is coded at targets
+200/350/600/1000/1500 kbps (720p30, scaled by pixel rate^0.75, capped at 50%
+of the source rate), 150 frames, GOP 300, 1000 ms buffer. The achieved rate
+is the x axis; sequence PSNR-YUV, VMAF v1, worst-1% frame PSNR-YUV and
+worst-1% VMAF are the y axes for BD-rate. It reports BD-rate against our own
+fixed-QP curve (four QPs spanning the CBR curve) and against SVT-AV1 M12
+`--rtc` CBR (AV1) and openh264 bitrate mode (H.264). Per point it also
+reports the rate error, strict-CBR leaky-bucket overruns (drain = target),
+the worst 1-s window and the flicker (mean |ΔPSNR-Y|, |ΔVMAF| frame to frame).
+Points more than 10% over target are "unreachable" (the encoder ran out of
+QP range) and are excluded from BD.
+Every stream passes the two-standard-decoder gate plus our own
+reconstruction. Point JSONs are cached by binary hash and settings under
+`work/ratecontrol/cbr/`; VMAF display copies go on disk (never /dev/shm) and
+are deleted per run. With `--baseline-binary`, a candidate is coded in CBR
+only and judged against the baseline build's cached curves.
+
+The openh264 anchor uses `tools/openh264-harness --bitrate` (built against
+pinned v2.7.0 into `work/ratecontrol/bin/`). Gotcha: a zero `iMinQp`/`iMaxQp`
+makes openh264 silently replace the range with 12..42 (`MAX_LOW_BR_QP`), which
+capped its rate control. The harness uses 1..51. openh264 cannot go below
+its QP-51 rate either (pan: 399 kbps at fixed QP 51).
+
+Screening (`FASTBD`-style, not acceptance): own-recon PSNR-YUV BD of a
+candidate's CBR curve against the base at the same four targets, 5 TRAIN clips
+(crowd_mot17_09, pan_jaad_0117, static_meva_hospital, lowlight_city_night,
+handheld_mot17_11), 150 frames.
+
+### Diagnosis (base 679530a/972f14d controller)
+
+- Overruns happen only at unreachable targets: at 200 kbps on crowd,
+  handheld and pan, every H.264 P frame is already at QP 51 (rate +42% to
+  +107%). Below the maximum QP there are no overruns, and the rate error is
+  +1% to +8% (part of the excess is the GOP-300 key loan not repaid in 150
+  frames). Frame dropping, like SVT's skip credits, is future work.
+- Controller cost against our own CQP (PSNR BD, screen): mixed/motion clips
+  −3% to +6%; lowlight +31% (H.264) / +112% (AV1). Cause: **key sizing**. The
+  key's fixed budget (8× an inter frame) leaves it coarser than the following
+  P frames on cheap static content (AV1 lowlight key qindex 224, P frames
+  ~195), and every later frame inherits the poor key.
+- Flicker: period-2 QP oscillation on static content (frame sizes alternate
+  ~5×), because frame N's bits depend on frame N−1's reconstruction. Damping
+  alone (`--max-qp-step 2`) lowers flicker 0.32 → 0.23 dB but costs +1.8%
+  PSNR BD: the oscillation acts as an accidental base-frame cadence.
+
+### Controller structure added
+
+- `select(is_key, index, hint, LayerPosition)`: the hierarchical-P interface
+  (`layer.rs`); flat only for now.
+- One rate model per cadence role (base/middle/leaf) plus the key model. The
+  inter *level* quantizer is solved so that the cycle-average predicted bits
+  meet the budget; frame QPs are level + role offset (step-ratio units, all
+  codecs). Smoothing (`max_step`) limits the level, not the offsets. Real
+  temporal layers should map onto the same slots.
+- Registered params (`rate.*`, all default off, which is byte-identical):
+  `cadence_period/base_boost/leaf_penalty/static_scaling`,
+  `first_key_boost_scale`, `key_level_offset`, `key_level_static_scaling`.
+  Fixed QP applies the cadence offsets too; the key params act only under
+  rate control.
+
+### Screen results (PSNR-YUV BD vs base CBR; negative is better)
+
+| Candidate | H.264 | HEVC | AV1 | Notes |
+|---|---:|---:|---:|---|
+| cadence 4/3/1, CQP (fixed QP) | −5.7% | −6.8% | −3.1% | flicker 0.1 → 0.6 dB |
+| cadence 4/3/1, CBR | −3.8% | −8.4% | −6.0% | worst-1% worse on pan/handheld |
+| cadence 4/3/1 static-scaled, CBR | −4.3% | −5.1% | – | worst-1% −2.5/−1.9%; motion ≈ 0 |
+| key boost 8 → 20 (GOP 300) | −3.2% | – | −6.4% | motion clips +2–3% |
+| key_level_offset 3, GOP 60 | −5.9% | −4.3% | −7.1% | motion ≈ 0 |
+| key_level_offset 6, GOP 60 | −6.3% | – | −9.4% | pan/handheld +1.3% |
+| max-qp-step 2 | +1.8% | – | – | flicker down |
+| model scene reset off | +0.3% | – | – | neutral |
+
+## Original controller — 2026-11-07
 
 ## Implementation
 
