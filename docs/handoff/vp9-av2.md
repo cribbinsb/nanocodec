@@ -338,6 +338,18 @@ content/long-GOP evaluation. The failed search-fallback experiment rules out one
 hypothesis on the measured static point; it is not a complete profile. Retain
 all conformance, browser and resource tests as these paths change.
 
+## AV2 transforms (av2-tx branch)
+
+`nc-av2::transform` is size-generic over `tx_size::TxSize` (TX4..TX64): `forward`,
+`quantize`, `quantize_residual`, `dequantize` (with AVM `av2_get_tx_scale`) and
+`reconstruct`. DCT kernels are `nc-dsp`'s `av2_txfm` (`Dsp::av2_forward` /
+`av2_inverse`; scalar, AVX2, NEON, SIMD128, all checkasm-clean). AVM's 64x64 inverse
+is the 32-point inverse of the coded 32x32 repeated 2x2, not a 64-point DCT. Oracle:
+`python3 tools/codegen/check_av2_dct.py --source <avm-v1.0.0>` (replaces
+`check_av2_tx8.py`). Inter DCT_DCT >= 16x16 may signal a secondary transform in AVM;
+the subset must code it as none. Speed: AV2 32x32 inverse NEON ~9 us vs HEVC ~5 us
+(Jetson, approximate): the level loops are not fully unrolled yet.
+
 ## References and reproduction
 
 Private anchors: `/home/mark/nanocodec-data/anchors/vp9-av2`.
