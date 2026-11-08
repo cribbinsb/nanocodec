@@ -4,6 +4,11 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo_root"
 export PATH="$HOME/.cargo/bin:$PATH"
+# The pinned binary under the data root is used when none is on PATH.
+pinned_bindgen=${NC_DATA_ROOT:-$HOME/nanocodec-data}/tools/browser-demo/wasm-bindgen-0.2.105-x86_64-unknown-linux-musl/wasm-bindgen
+if [[ -z "${WASM_BINDGEN:-}" ]] && ! command -v wasm-bindgen >/dev/null 2>&1 && [[ -x "$pinned_bindgen" ]]; then
+  WASM_BINDGEN=$pinned_bindgen
+fi
 bindgen=${WASM_BINDGEN:-wasm-bindgen}
 if ! command -v "$bindgen" >/dev/null 2>&1; then
   echo 'Install wasm-bindgen-cli 0.2.105, or set WASM_BINDGEN to its executable.' >&2

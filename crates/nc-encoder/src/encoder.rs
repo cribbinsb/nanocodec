@@ -372,9 +372,11 @@ impl<B: CodecBackend> Encoder<B> {
                 hint,
                 references.position,
             )
-        } else if frame_type == FrameType::Key {
+        } else if frame_type == FrameType::Key || self.config.quantizer < self.quantizer_bounds().0
+        {
             // Keys keep the configured (T0) quantizer; backends apply their
-            // own key boost relative to it.
+            // own key boost relative to it. A quantizer below the lossy range
+            // (qindex 0: lossless in VP9 and AV2) is never offset.
             self.config.quantizer
         } else if !references.position.is_flat() {
             let step = self.quantizer_steps[self.config.quantizer as usize]
@@ -1457,10 +1459,10 @@ const fn max_quantizer(codec: Codec) -> u32 {
     }
 }
 
-/// Smallest lossy native quantizer (AV1 qindex 0 is lossless coding).
+/// Smallest lossy native quantizer (AV1, VP9 and AV2 qindex 0 is lossless coding).
 const fn min_quantizer(codec: Codec) -> u32 {
     match codec {
-        Codec::Av1 => 1,
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => 1,
         _ => 0,
     }
 }

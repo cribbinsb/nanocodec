@@ -4,7 +4,8 @@
 # stress test. Run before every commit:
 #
 #   tools/ci/check.sh            all checks
-#   tools/ci/check.sh --quick    skip the WASM build/run and the syntax stress test
+#   tools/ci/check.sh --quick    skip the WASM build/run (checkasm and the VP9/AV2
+#                                browser-module smoke tests) and the syntax stress test
 #
 # Exits non-zero on the first failure.
 set -euo pipefail
@@ -49,6 +50,11 @@ if ! $quick; then
 
     step "checkasm (SIMD128 under node)"
     node --no-warnings tools/ci/wasi-run.mjs "$target_dir"/wasm32-wasip1/release/nc-checkasm.wasm
+
+    step "browser module (VP9/AV2 WASM smoke tests under node)"
+    BUILD_JOBS=8 tools/web/build.sh
+    node --no-warnings web/tests/vp9-wasm-smoke.mjs
+    node --no-warnings web/tests/av2-wasm-smoke.mjs
 
     step "clippy (aarch64 cross-check)"
     cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
