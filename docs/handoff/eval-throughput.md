@@ -49,6 +49,19 @@ have none. Streamed, the model features cost ~3 CPU-s and the two bicubic
 upscales ~6 CPU-s per point; scale_cuda is not bit-identical. Not worth a
 re-baseline.
 
+## Later landings
+
+- 4dda6fe: every harness subprocess at nice 19; 16 slots by default.
+- 88085da: slots acquired before a point spawns its metric processes; one
+  process holds at most max(2, pool/4) slots (FIFO among its threads).
+- 7297311: gate policy (`gatepolicy.py`): `--gate full|sample`, the
+  verified-stream cache (`~/nanocodec-data/run/verified`), gate level stored
+  per result (`encodes.gate_level`, curve `gate_levels`, manifests, fastbd).
+- Native VMAF v1 (METRICS_REVISION 5, `-vmaf-v1n` namespace): libvmaf on
+  recon/reference at encoded geometry, no ffmpeg. `--vmaf-display` keeps the
+  1080p protocol (revision 4, old namespace, identical numbers). XPSNR opt-in
+  for native runs.
+
 ## Next
 
 - Shared screen runner (`nceval screen`) so agents stop copying point loops.

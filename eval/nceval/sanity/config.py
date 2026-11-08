@@ -91,7 +91,7 @@ def _parse_set(raw: dict, data_root: Path, workers: int) -> MeasuredSet:
                         workers=workers,
                         points_per_curve=int(raw.get("points_per_curve",
                                                      SweepConfig.points_per_curve)),
-                        include_xpsnr=bool(raw.get("include_xpsnr", True)))
+                        include_xpsnr=raw.get("include_xpsnr"))
     clipset = Path(raw["clipset"])
     return MeasuredSet(name=raw["name"],
                        clipset=clipset if clipset.is_absolute() else data_root / clipset,

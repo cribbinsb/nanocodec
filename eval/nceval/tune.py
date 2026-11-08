@@ -8,7 +8,7 @@ TPE sampler and reports the Pareto front of three objectives, all relative
 to the encoder's *default* parameters:
 
   1. BD-rate on PSNR-YUV (6:1:1), from our own reconstruction;
-  2. BD-rate on VMAF v1.0.16_3d0h (1080 display,10-bit, every frame);
+  2. BD-rate on VMAF v1.0.16_3d0h (native geometry, 8-bit, every frame);
   3. instructions per P frame — a deterministic cost (callgrind), not CPU
      time, which on this shared machine varied ×0.68–×1.15 for identical
      settings. --cost-gop 300 instead optimizes amortized GOP300 instructions,
@@ -229,7 +229,8 @@ def study_vmaf_metric(study) -> str:
 
 
 def vmaf_label(metric: str) -> str:
-    return "VMAF v1.0.16_3d0h" if metric == "vmaf_v1" else "VMAF v0.6.1neg (legacy)"
+    return ("VMAF v1.0.16_3d0h (native geometry, internal)" if metric == "vmaf_v1"
+            else "VMAF v0.6.1neg (legacy)")
 
 
 @dataclass

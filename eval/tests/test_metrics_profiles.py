@@ -44,13 +44,30 @@ class RecordingProcesses:
         return SimpleNamespace(stdin=io.BytesIO())
 
 
-def test_v1_streams_display_10bit_upscales_with_original_encode_cambi_hints(tmp_path):
-    paths, _ = model_paths(tmp_path)
+def test_native_v1_feeds_libvmaf_directly_at_encoded_geometry(tmp_path):
+    paths, model = model_paths(tmp_path)
     reference = tmp_path / 'clip.yuv'
     spec = metrics.StreamSpec(reference, YuvFormat(1280, 720), 150, 30, paths)
     processes = RecordingProcesses()
     with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name):
         sinks = metrics.VmafV1Metric(spec).start(processes, tmp_path)
+    assert len(sinks) == 1
+    ((vmaf, label, kwargs),) = processes.calls  # libvmaf only: no ffmpeg
+    assert Path(vmaf[0]).name == 'vmaf' and label == 'vmaf_v1'
+    assert vmaf[vmaf.index('-r') + 1] == str(reference) and vmaf[vmaf.index('-d') + 1] == '/dev/stdin'
+    assert [vmaf[vmaf.index(o) + 1] for o in ('-w', '-h', '-b', '--frame_cnt', '--subsample')] == \
+        ['1280', '720', '8', '150', '1']
+    assert f'path={model}:name=vmaf_v1:cambi.enc_width=1280:cambi.enc_height=720:cambi.enc_bitdepth=8' \
+        == vmaf[vmaf.index('--model') + 1]
+
+
+def test_v1_display_streams_10bit_upscales_with_original_encode_cambi_hints(tmp_path):
+    paths, _ = model_paths(tmp_path)
+    reference = tmp_path / 'clip.yuv'
+    spec = metrics.StreamSpec(reference, YuvFormat(1280, 720), 150, 30, paths)
+    processes = RecordingProcesses()
+    with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name):
+        sinks = metrics.VmafV1DisplayMetric(spec).start(processes, tmp_path)
     assert len(sinks) == 1
     (ref_up, _, ref_kw), (dist_up, _, dist_kw), (vmaf, _, vmaf_kw) = processes.calls
     # The reference upscale reads only the encoded prefix of the clip itself.
@@ -80,14 +97,18 @@ def test_v1_report_is_sorted_by_frame(tmp_path):
 
 def test_model_bytes_and_preprocessing_revision_change_v1_not_legacy_identity(tmp_path):
     paths, model = model_paths(tmp_path)
-    a = fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths)
-    legacy = fingerprint.measurement_fingerprint(metrics.LEGACY_PROFILE, paths)
-    model.write_text('{"test_model":2}')
-    b = fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths)
-    assert a != b
-    with patch.object(metrics, 'VMAF_V1_PREPROCESS_REVISION', 2):
-        assert fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths) != b
-    assert fingerprint.measurement_fingerprint(metrics.LEGACY_PROFILE, paths) == legacy
+    with patch.object(metrics, 'find_tool', return_value=model), \
+         patch.object(metrics.subprocess, 'run', return_value=SimpleNamespace(stdout='ffmpeg')):
+        fp = lambda profile: fingerprint.measurement_fingerprint(profile, paths)
+        native, display, legacy = fp(metrics.V1_PROFILE), fp(metrics.DISPLAY_PROFILE), fp(metrics.LEGACY_PROFILE)
+        assert len({native, display, legacy}) == 3  # profiles never share results
+        model.write_text('{"test_model":2}')
+        assert fp(metrics.V1_PROFILE) != native and fp(metrics.DISPLAY_PROFILE) != display
+        native, display = fp(metrics.V1_PROFILE), fp(metrics.DISPLAY_PROFILE)
+        with patch.object(metrics, 'VMAF_V1_PREPROCESS_REVISION', 2):
+            assert fp(metrics.DISPLAY_PROFILE) != display
+            assert fp(metrics.V1_PROFILE) == native  # native has no preprocessing
+        assert fp(metrics.LEGACY_PROFILE) == legacy
 
 
 def record(structure):
@@ -112,7 +133,8 @@ def test_old_database_keeps_legacy_values_and_migrates_per_frame_v1_fields(tmp_p
 
 
 def test_namespace_and_legacy_metric_report_lookup_do_not_mix(tmp_path):
-    assert SweepConfig(10).structure_tag == 'ip10s-tl1-vmaf-v1'
+    assert SweepConfig(10).structure_tag == 'ip10s-tl1-vmaf-v1n'
+    assert SweepConfig(10, measurement_profile='vmaf-v1-display').structure_tag == 'ip10s-tl1-vmaf-v1'
     assert SweepConfig(10, measurement_profile='legacy').structure_tag == 'ip10s-tl1'
     db = ResultsDb(tmp_path / 'results.sqlite')
     for encoder in ['anchor', 'candidate']:
@@ -144,7 +166,9 @@ def test_ms_ssim_is_explicit_not_default_sweep_work(tmp_path):
     paths, _ = model_paths(tmp_path)
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(320, 240), 2, 30, paths)
     kinds = lambda components: [type(c).__name__ for c in components]
-    assert kinds(metrics.profile_metrics(spec)) == ['PsnrMetric', 'XpsnrMetric', 'VmafV1Metric']
+    assert kinds(metrics.profile_metrics(spec)) == ['PsnrMetric', 'VmafV1Metric']  # XPSNR opt-in
+    assert kinds(metrics.profile_metrics(spec, include_xpsnr=True)) == ['PsnrMetric', 'XpsnrMetric', 'VmafV1Metric']
+    assert kinds(metrics.profile_metrics(spec, metrics.DISPLAY_PROFILE)) == ['PsnrMetric', 'XpsnrMetric', 'VmafV1DisplayMetric']
     explicit = metrics.profile_metrics(spec, include_ms_ssim=True)
     assert kinds(explicit)[-1] == 'NativeVmafMetric' and explicit[-1]._label == 'ms_ssim'
     legacy = metrics.profile_metrics(spec, metrics.LEGACY_PROFILE)
@@ -166,7 +190,8 @@ def test_tuner_calls_shared_v1_protocol_and_legacy_labels_remain_explicit(tmp_pa
 def test_cli_defaults_new_namespace_and_autodetects_explicit_legacy_metric(tmp_path):
     from nceval import __main__ as cli
     paths, _ = model_paths(tmp_path)
-    for extra, expected in [([], 'ip10s-tl1-vmaf-v1'),
+    for extra, expected in [([], 'ip10s-tl1-vmaf-v1n'),
+                            (['--vmaf-display'], 'ip10s-tl1-vmaf-v1'),
                             (['--metric', 'vmaf_neg'], 'ip10s-tl1'),
                             (['--legacy-metrics', '--metric', 'psnr_yuv'], 'ip10s-tl1')]:
         args = cli._parser().parse_args(['report', '--clipset', '/clips'] + extra)
@@ -183,10 +208,10 @@ def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path)
     tool.write_bytes(b"binary-one")
     with patch.object(metrics, "find_tool", return_value=tool), \
          patch.object(metrics.subprocess, "run", return_value=SimpleNamespace(stdout="build and libs one")):
-        first = metrics.vmaf_v1_protocol(paths)
+        first = metrics.vmaf_v1_protocol(paths, display=True)
         tool.write_bytes(b"binary-two")
-        assert metrics.vmaf_v1_protocol(paths) != first
-        second = metrics.vmaf_v1_protocol(paths)
+        assert metrics.vmaf_v1_protocol(paths, display=True) != first
+        second = metrics.vmaf_v1_protocol(paths, display=True)
     with patch.object(metrics, "find_tool", return_value=tool), \
          patch.object(metrics.subprocess, "run", return_value=SimpleNamespace(stdout="build and libs two")):
-        assert metrics.vmaf_v1_protocol(paths) != second
+        assert metrics.vmaf_v1_protocol(paths, display=True) != second

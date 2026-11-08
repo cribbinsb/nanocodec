@@ -230,7 +230,7 @@ def test_single_keyframe_structure_spans_the_clip():
     from pathlib import Path
     clip = Clip("c", Path("/c.yuv"), 64, 64, 25.0, 1500, 1000.0, "static", "train")
     cfg = SweepConfig(intra_period_seconds=0, single_keyframe=True)
-    assert cfg.structure_tag == "ip1key-tl1-vmaf-v1"
+    assert cfg.structure_tag == "ip1key-tl1-vmaf-v1n"
     assert cfg.structure_for(clip).intra_period_frames == 1500
     assert SweepConfig(intra_period_seconds=10).structure_for(clip).intra_period_frames == 250
 

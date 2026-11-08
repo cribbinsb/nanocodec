@@ -34,9 +34,9 @@ from .sanity.config import DEFAULT_CONFIG as SANITY_CONFIG
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
 from .gatepolicy import GatePolicy
-from .metrics import V1_PROFILE, LEGACY_PROFILE
+from .metrics import DISPLAY_PROFILE, LEGACY_PROFILE, V1_PROFILE
 
-PRIMARY_METRICS = ("psnr_yuv", "vmaf_v1", "xpsnr_y")
+PRIMARY_METRICS = ("psnr_yuv", "vmaf_v1")  # xpsnr_y is opt-in (metrics.default_xpsnr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -128,10 +128,17 @@ def _setup(args):
                       workers=getattr(args, "workers", 1),
                       retry_failed=getattr(args, "retry_failed", False),
                       gate=GatePolicy(getattr(args, "gate", GatePolicy.FULL.value)),
-                      measurement_profile=LEGACY_PROFILE if getattr(args, "legacy_metrics", False)
-                      or any(m in ("vmaf_neg", "vmaf") for m in getattr(args, "metric", "").split(","))
-                      else V1_PROFILE)
+                      measurement_profile=_profile(args))
     return paths, db, clipset, cfg
+
+
+def _profile(args) -> str:
+    """Legacy if asked for (or a legacy metric is reported), the opt-in 1080p
+    display protocol with --vmaf-display, else native VMAF v1."""
+    if getattr(args, "legacy_metrics", False) or any(
+            m in ("vmaf_neg", "vmaf") for m in getattr(args, "metric", "").split(",")):
+        return LEGACY_PROFILE
+    return DISPLAY_PROFILE if getattr(args, "vmaf_display", False) else V1_PROFILE
 
 
 def _encoders(names: str) -> list[EncoderAdapter]:
@@ -195,6 +202,9 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument("--split", help="comma-separated splits (train,val,test)")
         sp.add_argument("--legacy-metrics", action="store_true",
                         help="use legacy v0.6.1neg measurement namespace; vmaf_neg reports autodetect it")
+        sp.add_argument("--vmaf-display", action="store_true",
+                        help="VMAF v1 on Netflix's 1080p display protocol (ffmpeg upscale), for "
+                             "external comparison; default is native geometry (internal)")
 
     sweep = sub.add_parser("sweep", help="fixed-QP RD sweep + conformance + metrics")
     common(sweep)

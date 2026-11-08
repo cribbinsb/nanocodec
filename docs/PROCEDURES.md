@@ -33,10 +33,17 @@ and the handoff note for its area in `docs/handoff/`.
   Check usage with `python3 -c "from nceval.slots import slots_in_use; print(slots_in_use())"`.
 - **Points stream, nothing is written** (`eval/nceval/point.py`): the encoder's
   `--recon` and every decoder's output go to `/dev/fd/N` pipes; frames are hashed
-  (gate) and scored (PSNR in Python, xpsnr/upscaler/libvmaf through pipes) on the
-  fly; the reference is read straight from the clip prefix. A point leaves only its
+  (gate) and scored (PSNR in Python, libvmaf through a pipe) on the fly; the
+  reference is read straight from the clip prefix. A point leaves only its
   bitstream. Never write decoded/recon/display YUV files or per-point reference
   copies in new runners; use `nceval.point.run_point` (or `tune.encode_point`).
+- **VMAF v1 is scored at native geometry** (profile `vmaf-v1`, METRICS_REVISION 5,
+  structure suffix `-vmaf-v1n`): libvmaf reads recon and reference at their own
+  8-bit size, no upscale, no ffmpeg. It is an internal relative metric, not
+  comparable with published 1080p-protocol VMAF. For external comparison use
+  `--vmaf-display` (profile `vmaf-v1-display`, the old `-vmaf-v1` namespace and
+  numbers: ffmpeg bicubic 1080p 10-bit). XPSNR is opt-in for native runs
+  (`include_xpsnr`); display and legacy runs keep it.
 - **Gate level** (`eval/nceval/gatepolicy.py`): `--gate full` (default for
   `nceval sweep`, VAL, presets, anything reported or adopted) decodes every stream
   with both standard decoders and our own; `--gate sample` (default for

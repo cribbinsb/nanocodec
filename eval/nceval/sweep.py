@@ -50,7 +50,8 @@ from .fingerprint import curve_fingerprint, encoder_fingerprint
 from .framestats import probe_frames
 from .framepipe import Md5Sink
 from .gatepolicy import GatePolicy, combination_key, standard_decoders_needed
-from .metrics import MetricSession, StreamSpec, V1_PROFILE, profile_metrics, structure_for_profile
+from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, profile_metrics,
+                      structure_for_profile)
 from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
 from .slots import cpu_slots, low_priority
@@ -107,11 +108,16 @@ class SweepConfig:
     # Scored points per curve; fewer than the nominal targets keeps the same
     # rate span with wider spacing (a cheaper sanity run). BD-rate needs 4.
     points_per_curve: int = len(REFERENCE_TARGETS_KBPS)
-    # XPSNR is optional for runs that only need PSNR-YUV and VMAF (sanity).
-    include_xpsnr: bool = True
+    # XPSNR on/off; None takes the profile's default (metrics.default_xpsnr).
+    include_xpsnr: bool | None = None
     # Standard decoders on every point (adoption, reporting) or a sample
     # with our own decoder on every point (nceval.gatepolicy).
     gate: GatePolicy = GatePolicy.FULL
+
+    @property
+    def xpsnr(self) -> bool:
+        return (default_xpsnr(self.measurement_profile) if self.include_xpsnr is None
+                else self.include_xpsnr)
 
     @property
     def structure_tag(self) -> str:
@@ -191,7 +197,7 @@ class Sweep:
         encoder_fp = encoder_fingerprint(encoder, cfg.template_structure(), self.paths,
                                          cfg.measurement_profile)
         sampling = sampling_identity(encoder.quantizer_range, cfg.points_per_curve,
-                                     cfg.include_xpsnr)
+                                     cfg.xpsnr)
         if sampling:
             encoder_fp = hashlib.sha256(f"{encoder_fp}\n{sampling}".encode()).hexdigest()[:16]
         return curve_fingerprint(encoder_fp, clip)
@@ -359,7 +365,7 @@ class Sweep:
         # reconstruction), and a failing gate discards them.
         spec = StreamSpec(clip.metric_reference, fmt, frames, clip.fps, self.paths)
         components = profile_metrics(spec, cfg.measurement_profile,
-                                     include_xpsnr=cfg.include_xpsnr)
+                                     include_xpsnr=cfg.xpsnr)
         # Standard decoders + our own + the metrics. Slots first: an idle
         # metric pipeline waiting for slots would hold memory.
         slots = len(DECODERS[encoder.codec]) + 1 + sum(c.cpu_threads for c in components)

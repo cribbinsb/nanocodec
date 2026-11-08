@@ -1,11 +1,24 @@
 """Quality metrics for a verified decode (ENCODER_PLAN.md §4.3).
 
-Primary:   psnr_yuv (6:1:1), vmaf_v1 (v1.0.16_3d0h), xpsnr_y
-Secondary: psnr_y, vmaf, xpsnr_yuv (6:1:1)
+Primary:   psnr_yuv (6:1:1), vmaf_v1 (v1.0.16_3d0h at native geometry)
+Secondary: psnr_y; opt-in xpsnr_y/xpsnr_yuv (ffmpeg) and float_ms_ssim
 
-Native-geometry float_ms_ssim is an explicit shortlist-only secondary metric;
-it is not run by default during V1 sweeps.
-Legacy profiles retain the old v0.6.1/v0.6.1neg calls without relabelling them.
+Measurement profiles (each has its own structure namespace and fingerprint,
+so their results are never mixed):
+
+  vmaf-v1          default. libvmaf scores the reconstruction against the
+                   clip at their own 8-bit geometry: no upscale, no ffmpeg.
+                   An INTERNAL relative metric: the 3d0h model is calibrated
+                   for a 1080p display, so these values are not comparable
+                   with published (Netflix/AOM CTC) 1080p-protocol VMAF.
+  vmaf-v1-display  opt-in, for external comparison: Netflix's documented
+                   protocol, bicubic upscale to 1080p 10-bit (ffmpeg) with
+                   the encode-side CAMBI hints. Same values as before
+                   METRICS_REVISION 5 (it keeps revision 4).
+  legacy           the old v0.6.1/v0.6.1neg calls, never relabelled.
+
+XPSNR (ffmpeg's xpsnr filter) is opt-in for vmaf-v1 runs (shortlists);
+display and legacy runs keep it on by default, as before.
 
 PSNR is computed here directly from the frames, so its definition is
 exact and under our control: per-frame PSNR per plane (MSE 0 is capped at
@@ -44,33 +57,53 @@ from .yuv import YuvFormat, frame_count
 
 # Bump when a metric's definition or invocation changes: results measured
 # with an older revision become stale (see nceval.fingerprint).
-METRICS_REVISION = 4  # VMAF v1 preprocessing/model, explicit MS-SSIM secondary.
+METRICS_REVISION = 5  # VMAF v1 at native geometry; XPSNR opt-in.
+DISPLAY_METRICS_REVISION = 4  # 1080p display upscale, explicit MS-SSIM secondary.
 LEGACY_METRICS_REVISION = 3
 V1_PROFILE = "vmaf-v1"
+DISPLAY_PROFILE = "vmaf-v1-display"
 LEGACY_PROFILE = "legacy"
+PROFILES = (V1_PROFILE, DISPLAY_PROFILE, LEGACY_PROFILE)
+# Structure-tag suffix per profile; the display profile keeps the namespace
+# its results were stored under before native scoring existed.
+_STRUCTURE_SUFFIX = {V1_PROFILE: "-vmaf-v1n", DISPLAY_PROFILE: "-vmaf-v1", LEGACY_PROFILE: ""}
 VMAF_V1_MODEL = Path("share/vmaf/model/vmaf_v1.0.16/vmaf_v1.0.16_3d0h.json")
 VMAF_V1_PREPROCESS_REVISION = 1
 
 
 def structure_for_profile(tag: str, profile: str) -> str:
-    base = tag.removesuffix("-vmaf-v1")
-    if profile == LEGACY_PROFILE:
-        return base
-    if profile != V1_PROFILE:
+    if profile not in PROFILES:
         raise ValueError(f"unknown measurement profile {profile!r}")
-    return base + "-vmaf-v1"
+    return _structure_base(tag) + _STRUCTURE_SUFFIX[profile]
 
 
-def structure_for_metric(tag: str, metric: str) -> str:
-    if metric in ("vmaf", "vmaf_neg"):
-        return structure_for_profile(tag, LEGACY_PROFILE)
-    if metric == "vmaf_v1":
-        return structure_for_profile(tag, V1_PROFILE)
+def _structure_base(tag: str) -> str:
+    for suffix in sorted(filter(None, _STRUCTURE_SUFFIX.values()), key=len, reverse=True):
+        if tag.endswith(suffix):
+            return tag.removesuffix(suffix)
     return tag
 
 
-def vmaf_v1_protocol(paths: Paths, subsample: int = 1) -> dict:
+def structure_for_metric(tag: str, metric: str) -> str:
+    """The namespace holding `metric`: legacy VMAF lives in the legacy one;
+    vmaf_v1 in the display namespace if `tag` names it, else the native one."""
+    if metric in ("vmaf", "vmaf_neg"):
+        return structure_for_profile(tag, LEGACY_PROFILE)
+    if metric == "vmaf_v1":
+        display = tag == structure_for_profile(tag, DISPLAY_PROFILE)
+        return structure_for_profile(tag, DISPLAY_PROFILE if display else V1_PROFILE)
+    return tag
+
+
+def vmaf_v1_protocol(paths: Paths, subsample: int = 1, display: bool = False) -> dict:
+    """The identity of a VMAF v1 measurement, for fingerprints."""
     model = paths.anchors / VMAF_V1_MODEL
+    if not display:
+        return {"metric": "vmaf_v1", "model": "v1.0.16_3d0h",
+                "model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+                "geometry": "native encoded width/height", "preprocessing": "none",
+                "pixel_format": "yuv420p", "bitdepth": 8,
+                "cambi": "encoded width/height/8-bit", "subsample": subsample}
     ffmpeg = find_tool("ffmpeg", paths).resolve()
     version = subprocess.run([str(ffmpeg), "-version"], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, check=True).stdout.strip()
@@ -90,9 +123,9 @@ def vmaf_v1_geometry(fmt: YuvFormat) -> tuple[int, int]:
             (1080, even(fmt.height * 1080, fmt.width)))
 
 VMAF_THREADS = 2  # sweeps run ~14 points in parallel
-# Two single-threaded upscalers plus a 2-thread libvmaf, paced by the stream:
-# measured ~2 busy cores per streamed 720p point.
-VMAF_V1_SLOT_WEIGHT = 2
+# Display protocol: two single-threaded upscalers plus a 2-thread libvmaf,
+# paced by the stream: measured ~2 busy cores per streamed 720p point.
+VMAF_V1_DISPLAY_SLOT_WEIGHT = 2
 METRIC_TIMEOUT_SECONDS = 1800
 
 _XPSNR_LINE = re.compile(r"XPSNR\s+y:\s*([\d.inf]+)\s+u:\s*([\d.inf]+)\s+v:\s*([\d.inf]+)")
@@ -186,15 +219,15 @@ class XpsnrMetric:
         return Measurement({"xpsnr_y": y, "xpsnr_yuv": weighted_yuv(y, u, v)})
 
 
-class VmafV1Metric:
-    """VMAF v1.0.16_3d0h on the 10-bit display upscale, entirely through pipes.
+class VmafV1DisplayMetric:
+    """VMAF v1.0.16_3d0h on the 10-bit 1080p display upscale (opt-in profile).
 
     Two ffmpeg upscalers (reference prefix from the clip; distorted frames
     from our stdin) feed libvmaf through anonymous pipes named /dev/fd/N.
     The upscale command is exactly `vmaf_v1_display_copy`'s.
     """
 
-    cpu_threads = VMAF_V1_SLOT_WEIGHT
+    cpu_threads = VMAF_V1_DISPLAY_SLOT_WEIGHT
 
     def __init__(self, spec: StreamSpec, subsample: int = 1):
         if subsample < 1:
@@ -256,6 +289,28 @@ class NativeVmafMetric:
         return self._parse(json.loads(self._json.read_text()))
 
 
+class VmafV1Metric(NativeVmafMetric):
+    """VMAF v1.0.16_3d0h at the clip's own 8-bit geometry (the default profile).
+
+    libvmaf reads the reference prefix from the clip and the distorted frames
+    from its stdin; nothing is rescaled. CAMBI's encode-side options are the
+    native ones, stated explicitly.
+    """
+
+    def __init__(self, spec: StreamSpec, subsample: int = 1):
+        if subsample < 1:
+            raise ValueError("VMAF subsample must be positive")
+        model = spec.paths.anchors / VMAF_V1_MODEL
+        if not model.is_file():
+            raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
+        self._subsample = subsample
+        fmt = spec.fmt
+        super().__init__(spec, "vmaf_v1", [
+            "--model", f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}"
+                       f":cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
+            "--threads", str(VMAF_THREADS), "--subsample", str(subsample)], _parse_vmaf_v1_report)
+
+
 def legacy_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
     """VMAF v0.6.1 and v0.6.1neg (legacy profile; values are never relabelled)."""
     models = spec.paths.anchors / "share" / "vmaf" / "model"
@@ -282,17 +337,22 @@ def ms_ssim_metric(spec: StreamSpec) -> NativeVmafMetric:
                                               "--threads", str(VMAF_THREADS)], parse)
 
 
+def default_xpsnr(profile: str) -> bool:
+    """XPSNR is opt-in for native VMAF v1 runs and on by default otherwise."""
+    return profile != V1_PROFILE
+
+
 def profile_metrics(spec: StreamSpec, profile: str = V1_PROFILE,
                     include_ms_ssim: bool = False,
-                    include_xpsnr: bool = True) -> list[MetricComponent]:
+                    include_xpsnr: bool | None = None) -> list[MetricComponent]:
     """The metric set of a sweep point (see the module docstring)."""
-    if profile not in (V1_PROFILE, LEGACY_PROFILE):
+    if profile not in PROFILES:
         raise ValueError(f"unknown measurement profile {profile!r}")
     components: list[MetricComponent] = [PsnrMetric(spec)]
-    if include_xpsnr:
+    if default_xpsnr(profile) if include_xpsnr is None else include_xpsnr:
         components.append(XpsnrMetric(spec))
-    components.append(legacy_vmaf_metric(spec) if profile == LEGACY_PROFILE
-                      else VmafV1Metric(spec))
+    components.append({V1_PROFILE: VmafV1Metric, DISPLAY_PROFILE: VmafV1DisplayMetric,
+                       LEGACY_PROFILE: legacy_vmaf_metric}[profile](spec))
     if include_ms_ssim:
         components.append(ms_ssim_metric(spec))
     return components
@@ -390,14 +450,12 @@ def vmaf(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Meas
 
 
 def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
-            subsample: int = 1) -> Measurement:
-    """Pinned 1080p 3H v1 model, 10-bit bicubic display preprocessing, native CAMBI hints.
-
-    Netflix's pinned resource/doc/models_v1.md specifies the encode-side
-    CAMBI options. Nothing is written: both display upscales are piped.
-    """
+            subsample: int = 1, display: bool = False) -> Measurement:
+    """The pinned v1.0.16_3d0h model at native geometry, or with `display` on
+    Netflix's 1080p 10-bit bicubic display protocol (models_v1.md)."""
+    metric = VmafV1DisplayMetric if display else VmafV1Metric
     return score_files(reference, distorted, fmt, 0.0, paths,
-                       lambda spec: [VmafV1Metric(spec, subsample)])
+                       lambda spec: [metric(spec, subsample)])
 
 
 def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
@@ -406,7 +464,7 @@ def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> M
 
 def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
                 paths: Paths, profile: str = V1_PROFILE,
-                include_ms_ssim: bool = False, include_xpsnr: bool = True) -> Measurement:
+                include_ms_ssim: bool = False, include_xpsnr: bool | None = None) -> Measurement:
     return score_files(reference, distorted, fmt, fps, paths,
                        lambda spec: profile_metrics(spec, profile, include_ms_ssim,
                                                     include_xpsnr))
@@ -437,7 +495,10 @@ def _vmaf_v1_command(reference_display: str, distorted_display: str, fmt: YuvFor
 
 
 def _parse_vmaf_v1(report_path: Path) -> Measurement:
-    data = json.loads(report_path.read_text())
+    return _parse_vmaf_v1_report(json.loads(report_path.read_text()))
+
+
+def _parse_vmaf_v1_report(data: dict) -> Measurement:
     frames = sorted(data["frames"], key=lambda f: f["frameNum"])
     return Measurement({"vmaf_v1": float(data["pooled_metrics"]["vmaf_v1"]["mean"])},
                        [{"vmaf_v1": float(f["metrics"]["vmaf_v1"])} for f in frames])

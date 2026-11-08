@@ -21,14 +21,15 @@ fingerprint, so a stale bitstream is never reused either.
 from __future__ import annotations
 
 import hashlib
+import json
 from functools import lru_cache
 from pathlib import Path
 
 from .clips import Clip
-from .config import Paths, find_tool
+from .config import Paths, find_tool, load_paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
-from .metrics import (METRICS_REVISION, LEGACY_METRICS_REVISION, V1_PROFILE, LEGACY_PROFILE,
-                      vmaf_v1_protocol)
+from .metrics import (DISPLAY_METRICS_REVISION, DISPLAY_PROFILE, LEGACY_METRICS_REVISION,
+                      LEGACY_PROFILE, METRICS_REVISION, V1_PROFILE, vmaf_v1_protocol)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERSIONS_FILE = REPO_ROOT / "tools" / "anchors" / "versions.env"
@@ -64,12 +65,16 @@ def measurement_fingerprint(profile: str = V1_PROFILE, paths: Paths | None = Non
     parts = [f"{k}={commits.get(k, '?')}" for k in _MEASUREMENT_KEYS]
     if profile == LEGACY_PROFILE:
         parts.append(f"metrics={LEGACY_METRICS_REVISION}")
+    elif profile == DISPLAY_PROFILE:
+        # Exactly the pre-native V1 fingerprint: display results stay current.
+        parts.append(f"metrics={DISPLAY_METRICS_REVISION}")
+        parts.append(json.dumps(vmaf_v1_protocol(paths or load_paths(), display=True),
+                                sort_keys=True))
+        parts.append("default_secondary=psnr-xpsnr;float_ms_ssim=explicit-shortlist-only")
     elif profile == V1_PROFILE:
-        import json
-        from .config import load_paths
         parts.append(f"metrics={METRICS_REVISION}")
         parts.append(json.dumps(vmaf_v1_protocol(paths or load_paths()), sort_keys=True))
-        parts.append("default_secondary=psnr-xpsnr;float_ms_ssim=explicit-shortlist-only")
+        parts.append("default_secondary=psnr;xpsnr=opt-in;float_ms_ssim=explicit-shortlist-only")
     else:
         raise ValueError(f"unknown measurement profile {profile!r}")
     return _digest(parts)

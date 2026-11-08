@@ -127,8 +127,7 @@
   ],
   "metrics": [
     "psnr_yuv",
-    "vmaf_v1",
-    "xpsnr_y"
+    "vmaf_v1"
   ],
   "report_anchors": [
     "openh264-baseline",
