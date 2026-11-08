@@ -145,3 +145,26 @@ harness does not do these yet either):
   every CMake build passes `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`.
 - **libvmaf** is the CPU build; a CUDA build (`-Denable_cuda=true`) is not
   set up.
+
+
+## Experimental VP9 / AV2 anchors (opt-in)
+
+The `feature/vp9-av2` branch adds pinned libvpx v1.16.0 and AVM v1.0.0.
+They are deliberately excluded from the default all-tools build. Use an isolated
+prefix while developing these recipes so existing performance runs are unaffected:
+
+```sh
+tools/anchors/build_anchors.sh --prefix "$HOME/nanocodec-data/anchors/vp9-av2" --jobs 2 libvpx avm
+```
+
+libvpx installs `vpxenc` and `vpxdec`; AVM installs `avmenc` and `avmdec` only.
+The new evaluator anchors are `vpx-vp9-rt-s6`, `vpx-vp9-rt-s8`, and
+`vpx-vp9-rt-s9`. They use flat, forward-predicted Profile 0 at fixed quantizer,
+with one thread, no lag, no alternate-reference generation and no AQ. VP9
+streams pass FFmpeg-native VP9 plus vpxdec, not two wrappers of libvpx.
+
+AVM's build recipe/pin is present, but AV2 is not yet registered as an evaluator
+codec: a final-compatible second decoder and validated encoder flags are still
+required. Do not treat an AVM-only decode as a passed production conformance gate.
+Current source/build validation and native implementation state are recorded in
+[`docs/handoff/vp9-av2.md`](../../docs/handoff/vp9-av2.md).

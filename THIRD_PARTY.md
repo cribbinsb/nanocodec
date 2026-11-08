@@ -181,3 +181,36 @@ The `nc-web` browser binding crate uses wasm-bindgen0.2.105 and its generated
 JavaScript/WASM interoperability code. Source and license texts:
 https://github.com/wasm-bindgen/wasm-bindgen/tree/0.2.105
 The encoder and decoder algorithms remain in the nanocodec Rust crates.
+
+
+## libvpx — BSD-3-Clause
+
+Copyright (c) 2010 The WebM Project authors. All rights reserved.
+Source: https://github.com/webmproject/libvpx, v1.16.0,
+commit `1024874c5919305883187e2953de8fcb4c3d7fa6`.
+
+`crates/nc-vp9/src/bool_coder.rs` reimplements the byte-emission algorithm
+from `vpx_dsp/bitwriter.h` and `bitwriter.c`. Its bounded reader follows the
+VP9 boolean decoding specification. Keyframe header syntax was checked
+against `vp9/decoder/vp9_decodeframe.c`.
+`tools/codegen/gen_vp9_bool_vector.py` compiles original upstream C routines
+as a temporary external oracle; the resulting test vector is retained.
+
+Full notices: [LICENSE](docs/licenses/libvpx/LICENSE) and
+[separate patent grant](docs/licenses/libvpx/PATENTS). Preserve these with
+source and binary distributions that include the derived implementation.
+
+## AVM — BSD-3-Clause-Clear; AOM Patent License 1.0
+
+Copyright (c) 2021, Alliance for Open Media. All rights reserved.
+Source: https://github.com/AOMediaCodec/avm, v1.0.0,
+commit `966a7d7cd6fcf60360caf5dc413b2aeeb65e144d`.
+
+`crates/nc-av2/src/obu.rs` implements final AV2 framing from specification
+§5.2 / §6.2, cross-checked against `av2/common/obu_util.c` and the OBU header
+writer in `av2/encoder/bitstream.c`. AVM remains an external reference tool,
+not a linked nanocodec dependency.
+
+Full notices: [LICENSE](docs/licenses/avm/LICENSE) and
+[separate patent license](docs/licenses/avm/PATENTS). The Clear BSD software
+license does not itself provide a patent grant.

@@ -7,7 +7,7 @@ database, so renaming one orphans its history.
 
 from __future__ import annotations
 
-from .anchors import X264, X265, Kvazaar, LibaomRealtime, SvtAv1
+from .anchors import X264, X265, Kvazaar, LibaomRealtime, LibvpxRealtime, SvtAv1
 from .base import CodingStructure, EncodeJob, EncoderAdapter
 from .nanocodec import nanocodec_encoders, nanocodec_with_preset
 from .openh264 import openh264_anchors
@@ -21,6 +21,7 @@ def _build_registry() -> dict[str, EncoderAdapter]:
         Kvazaar("ultrafast"), Kvazaar("superfast"),
         *(SvtAv1(preset) for preset in (10, 11, 12, 13)),
         *(LibaomRealtime(speed) for speed in (8, 10, 11)),
+        *(LibvpxRealtime(speed) for speed in (6, 8, 9)),
     ]
     return {adapter.name: adapter for adapter in adapters}
 

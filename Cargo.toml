@@ -9,6 +9,8 @@ members = [
     "crates/nc-checkasm",
     "crates/nc-encoder",
     "crates/nc-av1",
+    "crates/nc-vp9",
+    "crates/nc-av2",
     "crates/nc-h264",
     "crates/nc-hevc",
     "crates/nc-cli",

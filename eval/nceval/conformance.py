@@ -5,6 +5,7 @@ For each codec two independent decoders are run (CLAUDE.md "Testing"):
     H.264  ffmpeg (libavcodec)  +  JM ldecod (reference)
     HEVC   ffmpeg (libavcodec)  +  HM TAppDecoder (reference)
     AV1    ffmpeg (libdav1d)    +  libaom aomdec (reference)
+    VP9    ffmpeg (native vp9)  +  libvpx vpxdec (reference)
 
 The reference decoders are strict and catch syntax errors that ffmpeg would
 silently conceal; ffmpeg is run with error concealment disabled as well.
@@ -69,8 +70,9 @@ class _Ffmpeg(_Decoder):
     tool = "ffmpeg"
 
     def command(self, bitstream, out_yuv, codec, paths):
-        demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf"}[codec]
-        decoder = ["-c:v", "libdav1d"] if codec is Codec.AV1 else []
+        demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
+        decoder = ({Codec.AV1: ["-c:v", "libdav1d"],
+                    Codec.VP9: ["-c:v", "vp9"]}.get(codec, []))
         return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
                 "-err_detect", "explode", "-filter_threads", "1",
                 "-threads", str(FFMPEG_DECODE_THREADS), "-f", demuxer, *decoder, "-i", str(bitstream),
@@ -101,10 +103,17 @@ class _Aomdec(_Decoder):
                 "-o", str(out_yuv), str(bitstream)]
 
 
+class _Vpxdec(_Decoder):
+    def command(self, bitstream, out_yuv, codec, paths):
+        return [str(find_tool("vpxdec", paths)), "--codec=vp9", "--rawvideo", "--i420",
+                "--threads=1", "-o", str(out_yuv), str(bitstream)]
+
+
 DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {
     Codec.H264: (_Ffmpeg("ffmpeg"), _Jm("jm")),
     Codec.HEVC: (_Ffmpeg("ffmpeg"), _Hm("hm")),
     Codec.AV1: (_Ffmpeg("ffmpeg-dav1d"), _Aomdec("aomdec")),
+    Codec.VP9: (_Ffmpeg("ffmpeg-native-vp9"), _Vpxdec("vpxdec")),
 }
 
 

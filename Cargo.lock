@@ -32,6 +32,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nc-av2"
+version = "0.1.0"
+dependencies = [
+ "nc-common",
+]
+
+[[package]]
 name = "nc-checkasm"
 version = "0.1.0"
 dependencies = [
@@ -86,6 +93,13 @@ dependencies = [
  "nc-common",
  "nc-dsp",
  "nc-encoder",
+]
+
+[[package]]
+name = "nc-vp9"
+version = "0.1.0"
+dependencies = [
+ "nc-common",
 ]
 
 [[package]]
