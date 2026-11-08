@@ -537,6 +537,32 @@ decoders.
   - VAL is slightly contaminated (bodycam_airport is in the quick suite).
 - Studies and anchors live in `~/nanocodec-data/tuning/`, and resume where
   they stopped. Details and results: `docs/handoff/tuning.md`.
+- **Cheaper searches** (`docs/handoff/search.md` has the method and numbers):
+  - `--ladder 30x3,60x4` measures each trial at 30 frames on the outer three
+    QPs first and stops it there when a finished trial beats it by 2 sigma
+    on every objective (or a class guard is exceeded by 2 sigma); the last
+    rung must equal `--frames` x4. Rung sigmas live in
+    `nceval/ladder.py::RUNG_SIGMAS` (provisional until the fidelity study);
+    a rung without one is refused. Stopped trials complete with their rung
+    values (marked `pruned_at_rung`) and never enter a front or a preset.
+  - The ladder also dedups: a trial whose first-rung streams are
+    byte-identical to an earlier trial's reuses its result
+    (`duplicate_of`). The first rung must exercise every searched parameter:
+    a parameter acting only after its frame count (GOP, key, ladder
+    parameters) needs a first rung of full length.
+  - `--surrogate-every 3`: every third trial (after 20 finished) is the
+    surrogate model's proposal instead of TPE's (`nceval/surrogate.py`;
+    `python3 -m nceval.surrogate validate --study NAME` reports its held-out
+    error on any study).
+  - `--warm-start STUDY,...` seeds the sampler with earlier studies'
+    finished trials (marked `warm_start`, never on a front).
+  - Fidelity study: `python3 -m nceval.fidelity measure|cost|analyse` measures
+    configurations once at 150 frames with per-frame data and derives every
+    cheaper fidelity (30/60 frames, 3/4 QPs, clip subsets, VMAF subsampling)
+    from the same encodes: our encoder is prefix-causal at fixed QP (the
+    first N frames of a longer encode are byte-identical to an N-frame
+    encode), and callgrind `--dump-after` on `Encoder::encode_frame` gives
+    every frame's instructions from one run.
 
 ## Inspect a stream (standard stats map)
 

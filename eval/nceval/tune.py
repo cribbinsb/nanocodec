@@ -96,6 +96,7 @@ from .conformance import gate_stream
 from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .gatepolicy import GatePolicy, combination_key, file_sha256, standard_decoders_needed
+from . import ladder, surrogate
 from . import metrics as metric_api
 from .metrics import StreamSpec
 from .point import PointResult, run_point
@@ -250,6 +251,8 @@ class Curve:
     vmaf_v1: list[float] = field(default_factory=list)
     ms_ssim: list[float] = field(default_factory=list)
     gate_levels: list[str] = field(default_factory=list)  # nceval.gatepolicy.GateLevel
+    # SHA-256 of each scored point's stream (nceval.ladder identity dedup).
+    stream_sha256: list[str] = field(default_factory=list)
 
 
 def quality_metric(metric_profile: str) -> str:
@@ -500,6 +503,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             getattr(curve, metric).append(float(score))
             curve.quantizers.append(q)
             curve.gate_levels.append(point.gate.level)
+            curve.stream_sha256.append(hashlib.sha256(stream.read_bytes()).hexdigest())
             if keep_streams:
                 retain_point(stream, point.recon_sha256, point.gate.level, q, kbps,
                              {"psnr_yuv": curve.psnr[-1], metric: float(score)})
@@ -510,7 +514,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     if not fixed_grid and len(curve.kbps) < MIN_POINTS:
         raise ValueError(f"{clip.name}: fewer than four scored points below source ceiling")
     order = sorted(range(len(curve.quantizers)), key=curve.quantizers.__getitem__)
-    for name in ("quantizers", "kbps", "psnr", metric, "gate_levels"):
+    for name in ("quantizers", "kbps", "psnr", metric, "gate_levels", "stream_sha256"):
         values = getattr(curve, name)
         setattr(curve, name, [values[i] for i in order])
     return curve
@@ -730,7 +734,8 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
                        keep_streams: bool = False,
                        identity: dict | None = None,
                        gate: GatePolicy = GatePolicy.SAMPLE,
-                       frames: int = PROXY_FRAMES) -> Curve:
+                       frames: int = PROXY_FRAMES,
+                       fixed_grid: bool = False) -> Curve:
     """Existing curve measurement with an atomic, independently reusable checkpoint.
 
     An anchor adapter may call this helper in parallel for distinct clips.
@@ -744,7 +749,8 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
            "clip": clip_fingerprint(clip), "reference": clip_fingerprint(reference),
            "overrides": overrides, "frames": frames, "quantizers": quantizers,
            "metric_profile": metric_profile, "keep_streams": keep_streams,
-           "extend_noise_range": extend_noise_range}
+           "extend_noise_range": extend_noise_range,
+           **({"fixed_grid": True} if fixed_grid else {})}
     if checkpoint.exists():
         cached = json.loads(checkpoint.read_text())
         if cached["identity"] != key:
@@ -754,7 +760,8 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
         return curve
     curve = measure_curve(binary, codec, clip, frames, overrides, work, quantizers,
                           extend_noise_range=extend_noise_range,
-                          metric_profile=metric_profile, keep_streams=keep_streams, gate=gate)
+                          metric_profile=metric_profile, keep_streams=keep_streams, gate=gate,
+                          fixed_grid=fixed_grid)
     pending = checkpoint.with_suffix(".pending")
     pending.write_text(json.dumps({"identity": key,
         "curve": curve_record(curve, metric_profile)}, indent=2) + "\n")
@@ -770,8 +777,15 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              keep_streams: bool = False,
              cost_p_frames: int | None = None,
              gate: GatePolicy = GatePolicy.SAMPLE,
-             frames: int = PROXY_FRAMES) -> Evaluation:
-    """Curves on `clips` (`frames` each: lower is a cheaper, coarser fidelity) and the cost."""
+             frames: int = PROXY_FRAMES,
+             fixed_grid: bool = False,
+             cost: InstructionCost | None = None) -> Evaluation:
+    """Curves on `clips` (`frames` each: lower is a cheaper, coarser fidelity) and the cost.
+
+    `fixed_grid` measures exactly the given quantizers (a ladder rung's
+    subset); a known `cost` (an earlier rung measured it: it does not depend
+    on the curves' frames) is not measured again.
+    """
     work.mkdir(parents=True, exist_ok=True)
     try:
         curves = {}
@@ -781,15 +795,19 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
             qs = quantizers.get(c.name) if quantizers else None
             if identity is None:
                 curves[c.name] = measure_curve(binary, codec, c, frames, overrides, work,
-                                              qs, extend_noise_range=extend_noise_range, gate=gate)
+                                              qs, extend_noise_range=extend_noise_range, gate=gate,
+                                              fixed_grid=fixed_grid)
             else:
                 curves[c.name] = checkpointed_curve(binary, codec, c, overrides, work, qs,
                     extend_noise_range=extend_noise_range, metric_profile=metric_profile,
-                    keep_streams=keep_streams, identity=identity, gate=gate, frames=frames)
-        cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
-        cost = (instruction_cost(binary, codec, overrides, work, cost_qs)
-                if cost_p_frames is None else
-                instruction_cost(binary, codec, overrides, work, cost_qs, p_frames=cost_p_frames))
+                    keep_streams=keep_streams, identity=identity, gate=gate, frames=frames,
+                    fixed_grid=fixed_grid)
+        if cost is None:
+            cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
+            cost = (instruction_cost(binary, codec, overrides, work, cost_qs)
+                    if cost_p_frames is None else
+                    instruction_cost(binary, codec, overrides, work, cost_qs,
+                                     p_frames=cost_p_frames))
         return Evaluation(curves, cost.p, cost.key)
     finally:
         for f in work.iterdir():
@@ -799,12 +817,17 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
             work.rmdir()
 
 
+def rung_quantizers(anchor: dict[str, Curve], rung: "ladder.Rung") -> dict[str, list[int]]:
+    """Each clip's anchor quantizers at the rung's indices (all four on the last rung)."""
+    return {name: [c.quantizers[i] for i in rung.qp_indices] for name, c in anchor.items()}
+
+
 def bd_by_clip(test: dict[str, Curve], anchor: dict[str, Curve],
-               metric: str) -> dict[str, float]:
+               metric: str, min_points: int = MIN_POINTS) -> dict[str, float]:
     out = {}
     for name, a in anchor.items():
         t = test[name]
-        r = bd_rate(a.kbps, getattr(a, metric), t.kbps, getattr(t, metric))
+        r = bd_rate(a.kbps, getattr(a, metric), t.kbps, getattr(t, metric), min_points)
         if r.bd_rate_percent is None or not r.reliable:
             # Silently excluding this clip would also weaken its class guard
             # and could promote a trial with an unmeasured regression.
@@ -996,6 +1019,43 @@ def seed_trials(path: str | None, names: list[str], specs: dict[str, tuple[float
     return out
 
 
+WARM_START_ATTR = "warm_start"
+
+
+def distribution_of(domain: dict) -> optuna.distributions.BaseDistribution:
+    if "choices" in domain:
+        return optuna.distributions.CategoricalDistribution(domain["choices"])
+    return optuna.distributions.FloatDistribution(domain["low"], domain["high"], log=domain["log"])
+
+
+def warm_start(study: optuna.Study, sources: list[str], names: list[str],
+               specs: dict[str, tuple[float, float, float]], domains: dict[str, dict]) -> int:
+    """Copy earlier studies' finished trials into `study` as prior knowledge.
+
+    TPE and the surrogate learn from them as from any finished trial, but
+    they were measured with another build or protocol, so they are marked
+    (`WARM_START_ATTR`) and never enter a front or a preset. Parameters the
+    source did not search take their defaults; trials outside this space
+    are skipped.
+    """
+    added = 0
+    distributions = {n: distribution_of(domains[n]) for n in names}
+    for source in sources:
+        old = optuna.load_study(study_name=source, storage=study_storage(source))
+        for t in surrogate.training_trials(old.trials):
+            if t.user_attrs.get(WARM_START_ATTR) or len(t.values) != 3 or set(t.params) - set(names):
+                continue
+            params = {n: t.params.get(n, specs[n][0]) for n in names}
+            if not all(domain_contains(domains[n], v) for n, v in params.items()):
+                continue
+            study.add_trial(optuna.trial.create_trial(
+                params=params, distributions=distributions, values=t.values,
+                user_attrs={WARM_START_ATTR: f"{source}#{t.number}",
+                            "constraint": t.user_attrs.get("constraint", [0.0, 0.0])}))
+            added += 1
+    return added
+
+
 def search(args: argparse.Namespace) -> None:
     codec = Codec(args.codec)
     binary = Path(args.binary).resolve()
@@ -1047,6 +1107,14 @@ def search(args: argparse.Namespace) -> None:
     if frames != PROXY_FRAMES:
         evaluation_options["frames"] = frames
     class_guard = getattr(args, "class_guard", MAX_CLASS_REGRESSION)
+    rungs = None
+    if getattr(args, "ladder", None):
+        if include_noise:
+            raise SystemExit("--ladder screens natural clips only: drop the noise options")
+        try:
+            rungs = ladder.parse_ladder(args.ladder, frames, ladder.RUNG_SIGMAS)
+        except ValueError as error:
+            raise SystemExit(f"invalid --ladder: {error}") from error
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     # A path is not a build identity: rebuilding it must never reuse an old
     # anchor or mix old trials with new ones. Include the measurement protocol
@@ -1080,6 +1148,7 @@ def search(args: argparse.Namespace) -> None:
         # studies started before these options existed still resume.
         **({"frames": frames} if frames != PROXY_FRAMES else {}),
         **({"class_guard": class_guard} if class_guard != MAX_CLASS_REGRESSION else {}),
+        **({"ladder": [[r.label, r.sigma, r.sigma_cpu] for r in rungs]} if rungs else {}),
         "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
         "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
                              for c in clips if c.clean_reference},
@@ -1100,6 +1169,19 @@ def search(args: argparse.Namespace) -> None:
     anchor = {k: Curve(**v) for k, v in data["curves"].items()}
     natural_anchor = {c.name: anchor[c.name] for c in clips
                       if c.content_class != "synthetic_noise"}
+    rung_options = {k: v for k, v in evaluation_options.items() if k != "frames"}
+    rung_anchors = {}
+    for rung in (rungs or ())[:-1]:
+        stored = data.setdefault("rungs", {})
+        if rung.label not in stored:
+            base = evaluate(binary, codec, {}, TUNING_DIR / "work" / f"{study_name}-anchor-{rung.label}",
+                            rung_quantizers(anchor, rung), clips=clips, frames=rung.frames,
+                            fixed_grid=True, cost=InstructionCost(data["p_instructions"],
+                                                                  data["key_instructions"]),
+                            **rung_options)
+            stored[rung.label] = {k: curve_record(v, metric_profile) for k, v in base.curves.items()}
+            anchor_file.write_text(json.dumps(data, indent=1))
+        rung_anchors[rung.label] = {k: Curve(**v) for k, v in stored[rung.label].items()}
     # Do not launch a study whose own baseline cannot produce valid BD curves.
     for metric in ("psnr", secondary_metric):
         bd_by_clip(natural_anchor, natural_anchor, metric)
@@ -1112,6 +1194,9 @@ def search(args: argparse.Namespace) -> None:
 
     sampler = optuna.samplers.TPESampler(multivariate=True, seed=args.seed,
                                          constraints_func=constraints)
+    surrogate_every = getattr(args, "surrogate_every", 0)
+    if surrogate_every:
+        sampler = surrogate.SurrogateSampler(sampler, surrogate_every, args.seed)
     study = serialize_trial_acquisition(optuna.create_study(
         study_name=study_name, storage=study_storage(study_name), load_if_exists=True,
         directions=["minimize", "minimize", "minimize"], sampler=sampler))
@@ -1136,12 +1221,84 @@ def search(args: argparse.Namespace) -> None:
             study.enqueue_trial(seed, user_attrs={"seed": True})
         study.set_user_attr("seeded", True)
 
+    def rung_objectives(curves: dict[str, Curve], rung_anchor: dict[str, Curve],
+                        cost: InstructionCost, min_points: int
+                        ) -> tuple[tuple[float, float, float], list[float]]:
+        bd_p = bd_by_clip(curves, rung_anchor, "psnr", min_points)
+        bd_v = bd_by_clip(curves, rung_anchor, secondary_metric, min_points)
+        guards = [max(class_means(bd_p).values()) - class_guard,
+                  max(class_means(bd_v).values()) - class_guard]
+        return ((mean(bd_p.values()), mean(bd_v.values()),
+                 cpu_objective_cost(cost, cost_gop) / base_objective_cost), guards)
+
+    def climb(trial: optuna.Trial, overrides: dict[str, float]):
+        """Measure `trial` up the ladder (nceval.ladder).
+
+        Returns the last rung's Evaluation, or the objective values to
+        record when the trial stops early (pruned, or a duplicate).
+        """
+        cost = None
+        reached = {}
+        for rung in rungs:
+            final = rung is rungs[-1]
+            result = evaluate(binary, codec, overrides,
+                              TUNING_DIR / "work" / f"{study_name}-{trial.number}-{rung.label}",
+                              rung_quantizers(anchor, rung), clips=clips, frames=rung.frames,
+                              fixed_grid=not final, cost=cost, **rung_options)
+            cost = InstructionCost(result.p_instructions, result.key_instructions)
+            if rung is rungs[0]:
+                twin = duplicate_of(trial, result.curves)
+                if twin is not None:
+                    return twin
+            if final:
+                return result
+            values, guards = rung_objectives(result.curves, rung_anchors[rung.label], cost,
+                                             len(rung.qp_indices))
+            reached[rung.label] = list(values)
+            trial.set_user_attr(ladder.RUNG_VALUES_ATTR, reached)
+            finished = [t.user_attrs[ladder.RUNG_VALUES_ATTR][rung.label]
+                        for t in trial.study.get_trials(deepcopy=False,
+                                                        states=(optuna.trial.TrialState.COMPLETE,))
+                        if not t.user_attrs.get(ladder.PRUNED_ATTR)
+                        and rung.label in t.user_attrs.get(ladder.RUNG_VALUES_ATTR, {})
+                        and max(constraints(t)) <= 0]
+            if (ladder.clearly_infeasible(guards, rung)
+                    or ladder.clearly_dominated(values, finished, rung)):
+                trial.set_user_attr(ladder.PRUNED_ATTR, rung.label)
+                trial.set_user_attr("constraint", guards)
+                return values
+        raise AssertionError("a ladder ends with its final rung")
+
+    def duplicate_of(trial: optuna.Trial, curves: dict[str, Curve]):
+        """An earlier trial's values when this trial's first-rung streams equal its own."""
+        if any(len(c.stream_sha256) != len(c.quantizers) for c in curves.values()):
+            return None
+        key = ladder.stream_key(identity["binary"], {
+            name: list(zip(c.quantizers, c.stream_sha256)) for name, c in curves.items()})
+        trial.set_user_attr(ladder.RUNG_KEY_ATTR, key)
+        for other in trial.study.get_trials(deepcopy=False,
+                                            states=(optuna.trial.TrialState.COMPLETE,)):
+            if other.user_attrs.get(ladder.RUNG_KEY_ATTR) == key:
+                for name, value in other.user_attrs.items():
+                    if name not in ("default", "seed", ladder.RUNG_KEY_ATTR):
+                        trial.set_user_attr(name, value)
+                trial.set_user_attr(ladder.DUPLICATE_ATTR, other.number)
+                return tuple(other.values)
+        return None
+
     def objective(trial: optuna.Trial) -> tuple[float, float, float]:
         overrides = suggest_parameters(trial, domains)
+        if surrogate_every and trial.number in sampler.proposed:
+            trial.set_user_attr("surrogate", True)
         if (metric_profile == SCREEN_METRIC_PROFILE
                 and all(overrides[n] == specs[n][0] for n in names)):
             result = Evaluation(anchor, base_cost.p, base_cost.key)
             trial.set_user_attr("anchor_reused", str(anchor_file))
+        elif rungs:
+            outcome = climb(trial, overrides)
+            if isinstance(outcome, tuple):
+                return outcome
+            result = outcome
         else:
             result = evaluate(binary, codec, overrides,
                               TUNING_DIR / "work" / f"{study_name}-{trial.number}",
@@ -1185,7 +1342,12 @@ def search(args: argparse.Namespace) -> None:
         return mean(bd_p.values()), mean(bd_v.values()), cpu_objective_cost(cost, cost_gop) / base_objective_cost
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
-    completed = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
+    if getattr(args, "warm_start", None) and not study.user_attrs.get("warm_started"):
+        added = warm_start(study, args.warm_start.split(","), names, specs, domains)
+        study.set_user_attr("warm_started", args.warm_start)
+        print(f"warm start: {added} finished trials from {args.warm_start}", flush=True)
+    completed = sum(t.state == optuna.trial.TrialState.COMPLETE
+                    and not t.user_attrs.get(WARM_START_ATTR) for t in study.trials)
     # A failing trial (e.g. an encoder crash at an extreme setting) is
     # recorded as failed; the search carries on.
     # --timeout keeps one run inside the 30-minute budget; the study resumes.
@@ -1199,11 +1361,17 @@ def search(args: argparse.Namespace) -> None:
 def feasible_front(trials: list[optuna.trial.FrozenTrial]) -> list[optuna.trial.FrozenTrial]:
     """Nondominated completed trials after applying the class guards.
 
+    Trials a ladder stopped early (measured only at a cheap rung) and
+    duplicates of an earlier trial are left out (nceval.ladder).
+
     All three study objectives are minimised. Filtering an unconstrained
     front afterwards can hide useful trials behind infeasible dominators.
     """
     feasible = [t for t in trials if t.state == optuna.trial.TrialState.COMPLETE
-                and t.values is not None and max(constraints(t)) <= 0]
+                and t.values is not None and max(constraints(t)) <= 0
+                and not t.user_attrs.get(ladder.PRUNED_ATTR)
+                and ladder.DUPLICATE_ATTR not in t.user_attrs
+                and not t.user_attrs.get(WARM_START_ATTR)]
     return [t for t in feasible if not any(
         all(a <= b for a, b in zip(other.values, t.values))
         and any(a < b for a, b in zip(other.values, t.values))
@@ -1351,6 +1519,11 @@ def main() -> None:
                    help="largest allowed per-class BD regression (percent, either metric)")
     s.add_argument("--seed-trials", help="JSON list of {param: value} points enqueued in a new study")
     s.add_argument("--timeout", type=float, help="stop starting trials after this many minutes (resume later)")
+    s.add_argument("--surrogate-every", type=int, default=0,
+                   help="every Nth trial is the surrogate model's proposal (nceval.surrogate); 0 = TPE only")
+    s.add_argument("--warm-start", help="comma-separated earlier studies whose finished trials seed the sampler")
+    s.add_argument("--ladder", help="multi-fidelity rungs FRAMESxQPS,... ending at --frames x4, e.g. 30x3,60x4 "
+                   "(nceval.ladder: stop clearly dominated trials early, reuse identical ones)")
     s.set_defaults(func=search)
     f = sub.add_parser("front")
     f.add_argument("--study", required=True)
