@@ -443,6 +443,6 @@ on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
 
 ## Gotchas
 
-- **Never touch the shared working tree.** No checkout/restore/reset/stash there; work in your worktree and land with `git update-ref refs/heads/phase0-harness <new> <old>`. A checkout there wiped another agent's edits once.
+- **Never touch the shared working tree.** No checkout/restore/reset/stash there; work in your worktree and land on variance-integration with `merge --ff-only` from its worktree (see PROCEDURES). A checkout there wiped another agent's edits once.
 - **The results DB keys curves by encoder name.** Sweeping a different nanocodec build overwrites the "nanocodec-av1" curves. Re-sweep the tip build after experiments.
 - **`inspect` needs `-D_FORTIFY_SOURCE=0`.**

@@ -189,7 +189,7 @@ explicit optional speed/quality tradeoff, especially costly on bodycam.
 ## Where things are
 
 - **Worktree:** `/home/mark/nanocodec-data/worktrees/hevc-r2` (detached; rebase on
-  `phase0-harness`, land with `git update-ref refs/heads/phase0-harness <new> <old>`).
+  `phase0-harness`, land on variance-integration with `merge --ff-only` from its worktree (see PROCEDURES)).
   The old `work/hevc-wt3` is removed.
 - **Builds:**
   - `CARGO_TARGET_DIR=/home/mark/nanocodec-data/targets/hevc` is the measured binary
@@ -399,7 +399,7 @@ Every non-default combination tried is bit-exact with HM and ffmpeg.
 
 ## Gotchas
 
-- The shared tree is never checked out or reset; land with update-ref only.
+- The shared tree is never checked out or reset; land with `merge --ff-only` into the variance-integration worktree only.
 - `pkill -f` patterns can match your own shell (exit 144). Use exact process matches.
 - `targets/hevc/release` is the measured binary. Don't rebuild it while a sweep that uses it is running.
 - `cargo` is not on PATH: `export PATH=$HOME/.cargo/bin:$PATH`.
