@@ -495,7 +495,7 @@ param_group! {
         random_decisions: 0.0, [0.0, 16_777_215.0],
             "nonzero: seed for random legal partition/mode/vector/block-QP choices (syntax-coverage stress test; compression is meaningless); 0 = normal decisions",
         recode_identity: 0.0, [0.0, 1.0],
-            "1 codes every frame of a backend that supports re-coding twice at the same quantizer, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
+            "1 codes every frame of a backend that supports re-coding twice, first at the other end of the quantizer range, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
     }
 }
 

@@ -948,7 +948,7 @@ mod tests {
             if frame == 9 {
                 encoder.request_keyframe();
             }
-            packets.push(encoder.encode(&moving(width, height, frame)).data);
+            packets.push(encoder.encode(&source(width, height, frame)).data);
             recons.push(encoder.reconstruction().clone());
         }
         (packets, recons, encoder.rate_control_stats())
@@ -969,8 +969,12 @@ mod tests {
         ];
         for (layers, ltr_interval, bitrate) in cases {
             let coded = |identity: f32| {
-                // A coarse quantizer, so per-superblock CDEF is on.
-                let mut settings = config(128, 64, 200, 4);
+                // A coarse quantizer, so per-superblock CDEF is on, with
+                // its choices reused between searched frames.
+                let mut settings = config(256, 128, 200, 4);
+                settings.params.set("av1.cdef_local_search_period", 4.);
+                settings.params.set("av1.cdef_uv_search_primary", 7.);
+                settings.params.set("av1.cdef_local_strong_luma", 0.);
                 settings.params.set("debug.recode_identity", identity);
                 settings.params.set("ltr.interval", ltr_interval);
                 settings.intra_period = 7;

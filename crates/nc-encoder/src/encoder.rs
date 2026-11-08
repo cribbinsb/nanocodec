@@ -826,7 +826,9 @@ impl<B: CodecBackend> Encoder<B> {
             reference,
             recon,
         };
-        let mut data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
+        let first = self.identity_trial(plan).unwrap_or(plan);
+        self.frame_quantizer = first.quantizer;
+        let mut data = self.code_picture(&first, pictures, inter.as_ref(), &planner_params);
         if let Some(recode) = self.recode_plan(plan, bit_count(&data)) {
             // The frame would overflow the buffer: code it once more,
             // coarser (`RateController::recode_quantizer`).
@@ -880,9 +882,27 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Under `debug.recode_identity`, the plan of a throw-away first coding
+    /// of the frame: at the other end of the quantizer range, so every
+    /// choice it makes and state it touches differs from the real coding,
+    /// and any of it leaking into the re-code (state not restored from the
+    /// committed copy) changes the stream.
+    fn identity_trial(&self, plan: FramePlan) -> Option<FramePlan> {
+        if !self.recode_identity || !B::RECODE || self.random.is_some() {
+            return None;
+        }
+        let (lowest, highest) = self.quantizer_bounds();
+        let quantizer = if plan.quantizer < highest {
+            highest
+        } else {
+            lowest
+        };
+        Some(FramePlan { quantizer, ..plan })
+    }
+
     /// The quantizer to code the current frame at once more, if any: a
     /// coarser one when rate control finds that its `bits` would overflow
-    /// the buffer, or the same `plan` under `debug.recode_identity`.
+    /// the buffer, or the real `plan` after `identity_trial`.
     /// Only backends that honour the recode contract are re-coded, and
     /// never under random decisions (whose generator has moved on).
     fn recode_plan(&mut self, plan: FramePlan, bits: u64) -> Option<FramePlan> {
