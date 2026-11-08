@@ -209,13 +209,16 @@ pub(crate) fn source_dc(plane: &nc_common::Plane, x: usize, y: usize, n: usize) 
 pub(crate) struct ResidualBuffers {
     dequantized: [i32; 32 * 32],
     residual: [i32; 32 * 32],
+    /// The instance's kernels (the dispatched inverse transform).
+    dsp: nc_dsp::Dsp,
 }
 
 impl ResidualBuffers {
-    pub(crate) fn new() -> Box<Self> {
+    pub(crate) fn new(dsp: &nc_dsp::Dsp) -> Box<Self> {
         Box::new(Self {
             dequantized: [0; 32 * 32],
             residual: [0; 32 * 32],
+            dsp: *dsp,
         })
     }
 
@@ -234,7 +237,14 @@ impl ResidualBuffers {
         {
             *value = transform::dequantize_level(tx, index, level, steps);
         }
-        transform::inverse(tx, ty, lossless, &self.dequantized, &mut self.residual);
+        transform::inverse(
+            &self.dsp,
+            tx,
+            ty,
+            lossless,
+            &self.dequantized,
+            &mut self.residual,
+        );
         &self.residual[..area]
     }
 

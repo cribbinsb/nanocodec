@@ -243,7 +243,7 @@ impl CodecBackend for Vp9Backend {
                 prediction: vec![0; MAX_BLOCK_SAMPLES],
             },
             random: None,
-            buffers: recon::ResidualBuffers::new(),
+            buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
             dsp: nc_dsp::Dsp::new(),
         })
     }

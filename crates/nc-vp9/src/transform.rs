@@ -263,6 +263,7 @@ pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i32, steps: Step
 /// Normative inverse transform of dequantized raster coefficients into a
 /// residual, before adding the prediction and clipping.
 pub(crate) fn inverse(
+    dsp: &nc_dsp::Dsp,
     tx: TxSize,
     ty: TxType,
     lossless: bool,
@@ -283,7 +284,7 @@ pub(crate) fn inverse(
         return;
     }
     let (columns, rows) = passes(ty);
-    nc_dsp::vp9_inverse_transform(
+    dsp.vp9_inverse_transform(
         tx.log2(),
         columns,
         rows,
@@ -326,7 +327,14 @@ mod tests {
                 .map(|(i, &l)| dequantize_level(tx, i, l, steps))
                 .collect();
             let mut output = vec![0; area];
-            inverse(tx, TxType::DctDct, false, &dequantized, &mut output);
+            inverse(
+                &nc_dsp::Dsp::new(),
+                tx,
+                TxType::DctDct,
+                false,
+                &dequantized,
+                &mut output,
+            );
             assert!(
                 output.iter().all(|&r| (r - 37).abs() <= 1),
                 "{tx:?}: {output:?}"
@@ -401,7 +409,14 @@ mod tests {
         );
         let dequantized: Vec<i32> = levels.iter().map(|&l| l * 4).collect();
         let mut output = [0; 16];
-        inverse(TxSize::Tx4, TxType::DctDct, true, &dequantized, &mut output);
+        inverse(
+            &nc_dsp::Dsp::new(),
+            TxSize::Tx4,
+            TxType::DctDct,
+            true,
+            &dequantized,
+            &mut output,
+        );
         assert_eq!(
             output.to_vec(),
             residual.iter().map(|&r| i32::from(r)).collect::<Vec<_>>()

@@ -158,7 +158,7 @@ impl<'a> FrameDecoder<'a> {
             grid: ModeInfoGrid::new(cols, rows),
             contexts: EntropyContexts::new(cols),
             levels: [0; 32 * 32],
-            buffers: recon::ResidualBuffers::new(),
+            buffers: recon::ResidualBuffers::new(dsp),
         })
     }
 
