@@ -57,6 +57,11 @@ grid 0.6, quads 0.49, 16x16 scan 0.34, borders 0.31, downscale 0.22). Exact
 batch (global-fit integer texture test, lazy mixed-motion candidates,
 row-wise field stores): 7.20M / 5.81M / 7.67M, all codecs byte-identical
 (`work/analysis-speed/ident.sh`, `ainstr.sh`).
+Effort knobs (total instructions H.264/HEVC/AV1; fixed-QP bytes): mixed_motion=0
+−0.06/+0.35/−0.01% (+0/+0.1/+0.3%); hme_level1=0 −0.4/+0.16/+0.01%
+(+0.8/+0.1/+0.6%); window_half_height=0 −0.6/−0.06/−0.27% (+1.8/+0.5/+2.2%);
+window_half_width=2 −0.5/−0.26/−0.55% (+0.8/+0.9/+1.4%). Analysis is only
+10–14% of total and worse vectors cost more downstream: not a CPU lever.
 
 **Screened and rejected (decision-changing):** all ~1% PSNR-BD per 2–3%
 instructions (fixed-QP points vs the cached fulltrain21 Fast curves at equal
