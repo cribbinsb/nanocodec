@@ -975,7 +975,7 @@ impl Av1Backend {
             let strong = strong_enabled
                 && self.kind == FrameKind::Inter
                 && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
-                && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) as f32
+                && cdef::picture_variance(&self.dsp, &source.plane(PlaneIndex::Y).view()) as f32
                     >= self.params.cdef_local_strong_variance_min;
             let candidate = if strong {
                 self.strong_luma_candidate(luma_model)

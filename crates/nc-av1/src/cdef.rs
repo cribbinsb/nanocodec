@@ -24,7 +24,7 @@
 //! `3 + (base_q_idx >> 6)`.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{CdefSource, Dsp};
+use nc_dsp::{CdefSource, Dsp, Moments};
 
 use crate::modeinfo::ModeInfoGrid;
 
@@ -570,38 +570,56 @@ fn adjust_strength(strength: i32, var: i32) -> i32 {
     (strength * (4 + i) + 8) >> 4
 }
 
+/// Superblock side of the picture-variance estimate.
+const VARIANCE_BLOCK: usize = 64;
+/// Side of the quadrants whose means the estimate averages.
+const VARIANCE_QUADRANT: usize = 32;
+/// Side of the blocks `Dsp::moments_8x8_row` sums.
+const MOMENTS_BLOCK: usize = 8;
+
+/// Sum and sum of squares of one quadrant's sampled (even-row) samples. A
+/// quadrant's 16 x 32 samples sum to at most 2^17 and their squares to at
+/// most 2^25, so 32 bits are exact.
+#[derive(Debug, Clone, Copy, Default)]
+struct QuadrantSums {
+    sum: u32,
+    square_sum: u32,
+}
+
 /// Exact RTC `BLOCK_MEAN_PREC_SUB` picture variance, in 8-bit sample squared units.
 /// Preserve all three levels of fixed-point truncation and edge replication.
-pub fn picture_variance(luma: &PlaneView<'_>) -> u32 {
+///
+/// Only even rows are sampled. Superblocks inside the picture sum them with
+/// `Dsp::moments_8x8_row` over a view of the even rows; superblocks that
+/// cross the right or bottom edge replicate edge samples and use
+/// [`edge_quadrant_sums`].
+pub fn picture_variance(dsp: &Dsp, luma: &PlaneView<'_>) -> u32 {
+    let (width, height) = (luma.width(), luma.height());
+    let even_rows = PlaneView::new(luma.data(), 2 * luma.stride(), width, height.div_ceil(2))
+        .expect("even rows of a valid view");
+    let inner_columns = width / VARIANCE_BLOCK * VARIANCE_BLOCK;
+    let mut moments = vec![Moments::default(); inner_columns / MOMENTS_BLOCK];
+    let mut row_sums = vec![[QuadrantSums::default(); 4]; inner_columns / VARIANCE_BLOCK];
     let mut total = 0_u64;
     let mut count = 0;
-    for top in (0..luma.height()).step_by(64) {
-        for left in (0..luma.width()).step_by(64) {
+    for top in (0..height).step_by(VARIANCE_BLOCK) {
+        let inner_row = top + VARIANCE_BLOCK <= height;
+        if inner_row {
+            inner_row_sums(dsp, &even_rows, top, &mut moments, &mut row_sums);
+        }
+        for left in (0..width).step_by(VARIANCE_BLOCK) {
+            let quadrants = if inner_row && left + VARIANCE_BLOCK <= width {
+                row_sums[left / VARIANCE_BLOCK]
+            } else {
+                std::array::from_fn(|q| edge_quadrant_sums(luma, left, top, q))
+            };
             let mut mean = 0_u64;
             let mut square_sum = 0_u64;
-            for quadrant in 0..4 {
-                let qx = left + (quadrant % 2) * 32;
-                let qy = top + (quadrant / 2) * 32;
-                let mut sum = 0_u64;
-                for dy in (0..32).step_by(2) {
-                    let row = luma.row((qy + dy).min(luma.height() - 1));
-                    if qx + 32 <= luma.width() {
-                        for &value in &row[qx..qx + 32] {
-                            let value = u64::from(value);
-                            sum += value;
-                            square_sum += value * value;
-                        }
-                    } else {
-                        for dx in 0..32 {
-                            let value = u64::from(row[(qx + dx).min(luma.width() - 1)]);
-                            sum += value;
-                            square_sum += value * value;
-                        }
-                    }
-                }
+            for quadrant in quadrants {
+                square_sum += u64::from(quadrant.square_sum);
                 // 8x8 Q8 means are sum<<3; 16x16 averaging is exact.
                 // The 32x32 truncation leaves floor(quadrant_sum/2).
-                mean += sum >> 1;
+                mean += u64::from(quadrant.sum >> 1);
             }
             mean >>= 2;
             // All three Q16 square-mean averages are exact: sum<<11 /64.
@@ -610,6 +628,60 @@ pub fn picture_variance(luma: &PlaneView<'_>) -> u32 {
         }
     }
     (total / count) as u32
+}
+
+/// Quadrant sums of every inner superblock in the superblock row at `top`:
+/// four rows of 8x8 moments over the even rows (16 picture rows each pair).
+fn inner_row_sums(
+    dsp: &Dsp,
+    even_rows: &PlaneView<'_>,
+    top: usize,
+    moments: &mut [Moments],
+    row_sums: &mut [[QuadrantSums; 4]],
+) {
+    const BLOCKS_PER_QUADRANT: usize = VARIANCE_QUADRANT / MOMENTS_BLOCK;
+    row_sums.fill([QuadrantSums::default(); 4]);
+    let block_rows = VARIANCE_BLOCK / 2 / MOMENTS_BLOCK;
+    for block_row in 0..block_rows {
+        let rows = even_rows
+            .sub_view(
+                0,
+                top / 2 + block_row * MOMENTS_BLOCK,
+                moments.len() * MOMENTS_BLOCK,
+                MOMENTS_BLOCK,
+            )
+            .expect("inner superblock rows lie inside the picture");
+        dsp.moments_8x8_row(&rows, moments);
+        let lower = block_row / (block_rows / 2);
+        for (i, m) in moments.iter().enumerate() {
+            let column = i % (2 * BLOCKS_PER_QUADRANT) / BLOCKS_PER_QUADRANT;
+            let sums = &mut row_sums[i / (2 * BLOCKS_PER_QUADRANT)][2 * lower + column];
+            sums.sum += m.sum;
+            sums.square_sum += m.sum_sq;
+        }
+    }
+}
+
+/// Quadrant `quadrant` (raster order) of the superblock at `left`, `top`,
+/// replicating the last column and row past the picture's edge.
+fn edge_quadrant_sums(
+    luma: &PlaneView<'_>,
+    left: usize,
+    top: usize,
+    quadrant: usize,
+) -> QuadrantSums {
+    let qx = left + (quadrant % 2) * VARIANCE_QUADRANT;
+    let qy = top + (quadrant / 2) * VARIANCE_QUADRANT;
+    let mut sums = QuadrantSums::default();
+    for dy in (0..VARIANCE_QUADRANT).step_by(2) {
+        let row = luma.row((qy + dy).min(luma.height() - 1));
+        for dx in 0..VARIANCE_QUADRANT {
+            let value = u32::from(row[(qx + dx).min(luma.width() - 1)]);
+            sums.sum += value;
+            sums.square_sum += value * value;
+        }
+    }
+    sums
 }
 
 #[cfg(test)]
@@ -773,7 +845,7 @@ mod tests {
                     .collect();
                 let view = PlaneView::new(&pixels, width, width, height).unwrap();
                 assert_eq!(
-                    picture_variance(&view),
+                    picture_variance(&Dsp::new(), &view),
                     hierarchical_variance_oracle(&view),
                     "{width}x{height}, seed{seed}"
                 );
@@ -788,13 +860,13 @@ mod tests {
                 .map(|i| if i % 2 == 0 { 0 } else { amplitude })
                 .collect();
             let view = PlaneView::new(&pixels, 64, 64, 64).unwrap();
-            assert_eq!(picture_variance(&view), expected);
+            assert_eq!(picture_variance(&Dsp::new(), &view), expected);
         }
         let edge: Vec<u8> = (0..72 * 72)
             .map(|i| if i % 72 % 2 == 0 { 0 } else { 40 })
             .collect();
         assert_eq!(
-            picture_variance(&PlaneView::new(&edge, 72, 72, 72).unwrap()),
+            picture_variance(&Dsp::new(), &PlaneView::new(&edge, 72, 72, 72).unwrap()),
             246
         );
     }
