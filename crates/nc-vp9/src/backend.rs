@@ -53,6 +53,8 @@ const FILTER_FROM_Q_SLOPE: i32 = 20_723;
 const FILTER_FROM_Q_OFFSET: i32 = 1_015_158;
 const FILTER_FROM_Q_SHIFT: u32 = 18;
 const KEY_FILTER_REDUCTION: i32 = 4;
+/// Samples of the largest block in all planes (64x64 luma, 4:2:0).
+const MAX_BLOCK_SAMPLES: usize = 64 * 64 * 3 / 2;
 /// Largest transform block area.
 const MAX_TX_AREA: usize = 32 * 32;
 /// Transform blocks of one coded block: 64x64 luma at 4x4 (lossless) plus chroma.
@@ -66,6 +68,8 @@ nc_encoder::param_group! {
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
         chroma_delta_q: 0.0, [-15.0, 15.0],
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
+        residual_rd: 1.0, [0.0, 1.0],
+            "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
     }
 }
 
@@ -93,6 +97,8 @@ struct Scratch {
     /// area is used; reused, not zeroed).
     residual: Vec<i16>,
     coefficients: Vec<i32>,
+    /// The current inter block's prediction, all planes packed.
+    prediction: Vec<u8>,
 }
 
 /// VP9 encoder backend.
@@ -212,6 +218,7 @@ impl CodecBackend for Vp9Backend {
                 coded: Vec::with_capacity(MAX_TX_BLOCKS),
                 residual: vec![0; MAX_TX_AREA],
                 coefficients: vec![0; MAX_TX_AREA],
+                prediction: vec![0; MAX_BLOCK_SAMPLES],
             },
             random: None,
             buffers: recon::ResidualBuffers::new(),
@@ -536,7 +543,13 @@ impl CodecBackend for Vp9Backend {
             .random
             .as_mut()
             .is_some_and(RandomSyntax::drop_residual);
+        if inter.is_some() {
+            self.save_prediction(block, recon);
+        }
         self.code_residuals(block, tx, intra_modes, drop_residual, source, recon);
+        if inter.is_some() && self.params.residual_rd >= 0.5 {
+            self.drop_unprofitable_residual(block, source, recon);
+        }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
 
         let info = ModeInfo {
@@ -728,6 +741,92 @@ impl Vp9Backend {
         let y = pick(PlaneIndex::Y, tx, &y_probs);
         let uv = pick(PlaneIndex::U, uv_tx, &uv_probs[y as usize]);
         (y, uv)
+    }
+
+    /// Keep the block's inter prediction (all planes) for
+    /// [`Vp9Backend::drop_unprofitable_residual`].
+    fn save_prediction(&mut self, block: &Block, recon: &Picture) {
+        let mut offset = 0;
+        for plane in PlaneIndex::ALL {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+            let view = recon.plane(plane).view();
+            for dy in 0..n {
+                self.scratch.prediction[offset..offset + n]
+                    .copy_from_slice(&view.row(y + dy)[x..x + n]);
+                offset += n;
+            }
+        }
+    }
+
+    /// Residual RD for an inter block: when the prediction alone costs no
+    /// more than the coded residual (SSE + lambda * bits, with token bits at
+    /// the current contexts and the skip flag), restore the prediction and
+    /// code the block as skipped.
+    fn drop_unprofitable_residual(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
+        if self.scratch.coded.iter().all(|c| !c.eob_nonzero) {
+            return;
+        }
+        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        let mut token_bits = 0.0;
+        for coded in self.scratch.coded.iter().filter(|c| c.eob_nonzero) {
+            let b = coded.block;
+            let model = Model {
+                tx: b.tx,
+                ty: coded.ty,
+                plane: if b.plane == PlaneIndex::Y {
+                    PlaneType::Y
+                } else {
+                    PlaneType::Uv
+                },
+                inter: true,
+            };
+            let probs = &self.context.coef[b.tx as usize][model.plane as usize][1];
+            let ctx = self.contexts.coefficient(b.plane, b.x >> 2, b.y >> 2, b.tx);
+            let levels =
+                &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
+            token_bits += coeff::cost(levels, model, probs, ctx);
+        }
+        let skip_prob = self.context.skip[contexts::skip(&self.grid, row, col)];
+        let lambda = self.lambda();
+        let (mut coded_sse, mut skipped_sse) = (0u64, 0u64);
+        let mut offset = 0;
+        for plane in PlaneIndex::ALL {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+            let (src, rec) = (source.plane(plane).view(), recon.plane(plane).view());
+            for dy in 0..n {
+                let source_row = &src.row(y + dy)[x..x + n];
+                let coded_row = &rec.row(y + dy)[x..x + n];
+                let predicted_row = &self.scratch.prediction[offset..offset + n];
+                for ((&original, &coded), &predicted) in
+                    source_row.iter().zip(coded_row).zip(predicted_row)
+                {
+                    coded_sse += u64::from(original.abs_diff(coded)).pow(2);
+                    skipped_sse += u64::from(original.abs_diff(predicted)).pow(2);
+                }
+                offset += n;
+            }
+        }
+        let coded = coded_sse as f32 + lambda * (token_bits + tree::bit_cost(false, skip_prob));
+        let skipped = skipped_sse as f32 + lambda * tree::bit_cost(true, skip_prob);
+        if skipped > coded {
+            return;
+        }
+        let mut offset = 0;
+        for plane in PlaneIndex::ALL {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+            let mut view = recon.plane_mut(plane).view_mut();
+            for dy in 0..n {
+                view.row_mut(y + dy)[x..x + n]
+                    .copy_from_slice(&self.scratch.prediction[offset..offset + n]);
+                offset += n;
+            }
+        }
+        for coded in &mut self.scratch.coded {
+            coded.eob_nonzero = false;
+        }
     }
 
     /// Transform, quantize and reconstruct every transform block of the
