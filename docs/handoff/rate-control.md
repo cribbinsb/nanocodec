@@ -297,6 +297,48 @@ workers.
 | key6s + cadence scaled, long GOP 1200 f | −3.6% | −8.9% | −3.9% | 3 long TRAIN clips |
 | + startup refresh, GOP 300 | −4.2% | – | −6.0% | rejected (mixed) |
 
+## VP9/AV2 calibration and static-burst overshoot (2026-11-08, rc-vp9av2 agent)
+
+- **Per-codec rate model (e86fac6):** `CodecBackend::rate_model()` returns a
+  `RateModel` (quantizer range, default inter step limit, bootstrap bits/pixel):
+  `RateModel::QP` (H.264/HEVC default), `RateModel::AC_LOOKUP_QINDEX` (AV1, VP9),
+  `nc-av2` `RATE_MODEL` (bootstrap 0.016). No codec matches remain in
+  `rate_control.rs`. Byte-identical.
+- **HEAD rate behaviour** (rate-only probe, 150-1500 kbps, 720p + 360p, GOP 30 and
+  single key, 150 f; scratch `probe.py`): VP9 tracks AV1 frame for frame (same AC
+  table): GOP 30 within ±1%, single key loan-adjusted ±0.6%. AV2 is similar. The only
+  unreachable points are 720p crowd/pan at 150 kbps (max q; AV1 and HEVC too). The old
+  VP9 2 Mb/s floor is gone.
+- **AV2 max step 13** (AV2's step doubles every 24 qindex, so 20 qindex is 0.83 octave
+  per frame vs AV1's 0.5): no gain. Motion is identical; static has lower QP spread but
+  mixed rate error (hospital 150 kbps GOP 30 +3.3 -> +9.4%). Not landed.
+- **Static overshoot diagnosis** (`static_chirla_s000c3_360p`, every codec +10-22%
+  raw): the hint is not the cause (it is flat, about 13k). The per-frame step limit
+  lets the level fall a whole step every frame, so a period-4 base frame lands up to 4
+  steps finer than the previous base frame (VP9 q177 -> 92, 74 B -> 12 KB). Static
+  bits grow far faster than step^-1.1 below the observed step.
+- **Tried, not landed** (patch `work/ratecontrol/vp9av2/role-limit-buffer-ceiling-keycap-wip.patch`):
+  - per-role refinement limit (`rate.role_refine_limit`, a frame at most N steps finer
+    than the previous frame of its role). At N=1, strict-CBR overruns fall a lot
+    (VP9 89 -> 6, HEVC 82 -> 9, AV1 73 -> 6, H.264 251 -> 61) and flicker falls 10-20%,
+    but achieved-rate BD worsens (VP9 +1.7/+0.8%, AV2 +6.4/+6.1%, chirla 360p H.264
+    +21/+12%, AV1 +12/+10%). N=2/3: H.264 chirla still +5..8% PSNR and overruns barely
+    move. The bursts buy real refinement.
+  - buffer ceiling (`rate.buffer_ceiling`: coarsen a frame whose pessimistic price,
+    a decaying peak of its role's model, would overflow the target-drained bucket).
+    The role models from near-skipped frames underprice the bursts by 2-10x, so 1-3
+    overruns remain. Pricing finer-than-key frames by the key model clamps every frame
+    at the key step and collapses rate (-40..-70%).
+  - key-floor GOP-share cap (`rate.key_floor_gop_share`): a real bug. With a 1 s GOP
+    the key-level floor (`key_level_offset`) is bounded only by the physical buffer,
+    and static keys take 141-150 kbit of a 150 kbit GOP (all codecs +13..+26% at GOP
+    30/60). A 0.25-0.5 share cap removes the key part, but the burst overshoot remains
+    (+3..+17%). Screen it together with whatever fixes the bursts.
+- **Next:** a burst fix that keeps refinement, e.g. re-code a frame once at a
+  coarser q when its actual size overflows the strict bucket (one extra encode only on
+  overflow), or a static-aware rate exponent learned from the role's own (q, bits)
+  pairs.
+
 ## Original controller — 2026-11-07
 
 ## Implementation
