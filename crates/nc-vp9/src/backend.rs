@@ -72,8 +72,8 @@ const MAX_TX_BLOCKS: usize = 256 + 2 * 64;
 
 nc_encoder::param_group! {
     pub(crate) struct Vp9Params ("vp9") {
-        lambda_per_step_squared: 0.135, [0.01, 1.0],
-            "mode-decision lambda per squared sample-domain AC step (AV1's value)",
+        lambda_per_step_squared: 0.09, [0.01, 1.0],
+            "mode-decision lambda per squared sample-domain AC step (TRAIN screen; AV1 uses 0.135)",
         keyframe_step_permille: 240.0, [100.0, 1000.0],
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
         chroma_delta_q: -8.0, [-15.0, 15.0],

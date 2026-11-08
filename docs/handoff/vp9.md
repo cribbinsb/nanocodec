@@ -42,7 +42,7 @@ prediction SSE + mode bits; transform size per block by RD (inter: down two
 sizes, skipped when the largest codes nothing; intra: down two sizes);
 inter residual dropped when skipping costs less; deadzone quantization
 (1/3 intra and inter chroma, 1/6 inter luma). Parameters (all registered):
-`vp9.lambda_per_step_squared` 0.135, `vp9.keyframe_step_permille` 240,
+`vp9.lambda_per_step_squared` 0.09, `vp9.keyframe_step_permille` 240,
 `vp9.chroma_delta_q` -8, `vp9.chroma_rounding` 2 (nearest),
 `vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
 `vp9.intra_tx_depth` 2, `vp9.coef_updates` 1, `vp9.chroma_sse_weight` 4.
