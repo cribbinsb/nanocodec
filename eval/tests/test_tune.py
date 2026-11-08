@@ -700,3 +700,27 @@ class TuningGuards(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SeedTrialsTest(unittest.TestCase):
+    """--seed-trials points: defaults fill unlisted names; bad seeds are refused."""
+
+    specs = {"a.x": (1.0, 0.0, 2.0), "a.y": (0.5, 0.0, 1.0)}
+    domains = {"a.x": {"low": 0.0, "high": 2.0}, "a.y": {"choices": [0.0, 0.5, 1.0]}}
+
+    def seeds(self, content):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(content, f)
+        return tune.seed_trials(f.name, ["a.x", "a.y"], self.specs, self.domains)
+
+    def test_unlisted_parameters_take_defaults(self):
+        self.assertEqual(self.seeds([{"a.x": 1.5}]), [{"a.x": 1.5, "a.y": 0.5}])
+
+    def test_refuses_unknown_names_and_values_outside_the_space(self):
+        with self.assertRaises(SystemExit):
+            self.seeds([{"a.z": 1.0}])
+        with self.assertRaises(SystemExit):
+            self.seeds([{"a.y": 0.7}])
+
+    def test_no_file_means_no_seeds(self):
+        self.assertEqual(tune.seed_trials(None, ["a.x"], self.specs, self.domains), [])

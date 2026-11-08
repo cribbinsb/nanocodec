@@ -32,6 +32,13 @@ changing registered encoder limits; domain contents are part of study identity.
 --extend-noise-range appends gated coarser noise QPs when needed to reach the
 scaled200 kbps report point, stopping at the codec maximum rather than
 extrapolating. The original grid remains intact; this protocol flag is recorded.
+--frames N explores at a cheaper fidelity (e.g. 60 frames on a 6-clip
+--train-clips subset); promoted front candidates are re-measured at full
+fidelity (nceval.screen proxy-6 / TRAIN) before selection. --class-guard sets
+the per-class allowance (a speed point may accept more than the default 3%).
+--seed-trials enqueues known-good settings once per study, and --timeout stops
+launching trials so each run stays inside the 30-minute budget (the study
+resumes on the next run).
 
 Held-out discipline (Mark, 2026-11-06), strictly:
 
@@ -722,7 +729,8 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
                        metric_profile: str = V1_METRIC_PROFILE,
                        keep_streams: bool = False,
                        identity: dict | None = None,
-                       gate: GatePolicy = GatePolicy.SAMPLE) -> Curve:
+                       gate: GatePolicy = GatePolicy.SAMPLE,
+                       frames: int = PROXY_FRAMES) -> Curve:
     """Existing curve measurement with an atomic, independently reusable checkpoint.
 
     An anchor adapter may call this helper in parallel for distinct clips.
@@ -734,7 +742,7 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
     reference = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
     key = {"evaluation": identity or evaluation_identity(binary, metric_profile),
            "clip": clip_fingerprint(clip), "reference": clip_fingerprint(reference),
-           "overrides": overrides, "frames": PROXY_FRAMES, "quantizers": quantizers,
+           "overrides": overrides, "frames": frames, "quantizers": quantizers,
            "metric_profile": metric_profile, "keep_streams": keep_streams,
            "extend_noise_range": extend_noise_range}
     if checkpoint.exists():
@@ -744,7 +752,7 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
         curve = Curve(**cached["curve"])
         curve_record(curve, metric_profile)
         return curve
-    curve = measure_curve(binary, codec, clip, PROXY_FRAMES, overrides, work, quantizers,
+    curve = measure_curve(binary, codec, clip, frames, overrides, work, quantizers,
                           extend_noise_range=extend_noise_range,
                           metric_profile=metric_profile, keep_streams=keep_streams, gate=gate)
     pending = checkpoint.with_suffix(".pending")
@@ -761,7 +769,9 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              metric_profile: str = V1_METRIC_PROFILE,
              keep_streams: bool = False,
              cost_p_frames: int | None = None,
-             gate: GatePolicy = GatePolicy.SAMPLE) -> Evaluation:
+             gate: GatePolicy = GatePolicy.SAMPLE,
+             frames: int = PROXY_FRAMES) -> Evaluation:
+    """Curves on `clips` (`frames` each: lower is a cheaper, coarser fidelity) and the cost."""
     work.mkdir(parents=True, exist_ok=True)
     try:
         curves = {}
@@ -770,12 +780,12 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
         for c in (clips if clips is not None else proxy_clips()):
             qs = quantizers.get(c.name) if quantizers else None
             if identity is None:
-                curves[c.name] = measure_curve(binary, codec, c, PROXY_FRAMES, overrides, work,
+                curves[c.name] = measure_curve(binary, codec, c, frames, overrides, work,
                                               qs, extend_noise_range=extend_noise_range, gate=gate)
             else:
                 curves[c.name] = checkpointed_curve(binary, codec, c, overrides, work, qs,
                     extend_noise_range=extend_noise_range, metric_profile=metric_profile,
-                    keep_streams=keep_streams, identity=identity, gate=gate)
+                    keep_streams=keep_streams, identity=identity, gate=gate, frames=frames)
         cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
         cost = (instruction_cost(binary, codec, overrides, work, cost_qs)
                 if cost_p_frames is None else
@@ -958,6 +968,28 @@ def domain_contains(domain: dict, value: float) -> bool:
     return value in domain["choices"] if "choices" in domain else domain["low"] <= value <= domain["high"]
 
 
+def seed_trials(path: str | None, names: list[str], specs: dict[str, tuple[float, float, float]],
+                domains: dict[str, dict]) -> list[dict[str, float]]:
+    """Known-good settings to enqueue first (JSON list of {name: value}).
+
+    Unlisted parameters take their defaults, so a seed found with a smaller
+    parameter set still names a complete point of this space.
+    """
+    if not path:
+        return []
+    seeds = json.loads(Path(path).read_text())
+    out = []
+    for seed in seeds:
+        unknown = set(seed) - set(names)
+        if unknown:
+            raise SystemExit(f"seed names parameters outside --params: {sorted(unknown)}")
+        point = {n: float(seed.get(n, specs[n][0])) for n in names}
+        if not all(domain_contains(domains[n], v) for n, v in point.items()):
+            raise SystemExit(f"seed outside the search space: {seed}")
+        out.append(point)
+    return out
+
+
 def search(args: argparse.Namespace) -> None:
     codec = Codec(args.codec)
     binary = Path(args.binary).resolve()
@@ -1003,6 +1035,12 @@ def search(args: argparse.Namespace) -> None:
                           if metric_profile != V1_METRIC_PROFILE or keep_streams else {})
     if cost_p_frames != COST_P_FRAMES:
         evaluation_options["cost_p_frames"] = cost_p_frames
+    # Multi-fidelity: a shorter proxy explores cheaply; promoted candidates
+    # are re-measured at PROXY_FRAMES (or by nceval.screen) before selection.
+    frames = getattr(args, "frames", PROXY_FRAMES)
+    if frames != PROXY_FRAMES:
+        evaluation_options["frames"] = frames
+    class_guard = getattr(args, "class_guard", MAX_CLASS_REGRESSION)
     anchor_file = TUNING_DIR / f"{study_name}.anchor.json"
     # A path is not a build identity: rebuilding it must never reuse an old
     # anchor or mix old trials with new ones. Include the measurement protocol
@@ -1032,6 +1070,10 @@ def search(args: argparse.Namespace) -> None:
         "search_space": domains,
         "cost_gop_period": cost_gop,
         "extend_noise_range": extend_noise_range,
+        # Only non-default fidelity/guard settings enter the identity, so
+        # studies started before these options existed still resume.
+        **({"frames": frames} if frames != PROXY_FRAMES else {}),
+        **({"class_guard": class_guard} if class_guard != MAX_CLASS_REGRESSION else {}),
         "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
         "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
                              for c in clips if c.clean_reference},
@@ -1078,9 +1120,15 @@ def search(args: argparse.Namespace) -> None:
     study.set_user_attr("search_space", domains)
     study.set_user_attr("cost_gop_period", cost_gop)
     study.set_user_attr("extend_noise_range", extend_noise_range)
+    study.set_user_attr("frames", frames)
+    study.set_user_attr("class_guard", class_guard)
     if (metric_profile == V1_METRIC_PROFILE and len(study.trials) == 0
             and all(domain_contains(domains[n], specs[n][0]) for n in names)):
         study.enqueue_trial({n: specs[n][0] for n in names}, user_attrs={"default": True})
+    if not study.user_attrs.get("seeded"):
+        for seed in seed_trials(getattr(args, "seed_trials", None), names, specs, domains):
+            study.enqueue_trial(seed, user_attrs={"seed": True})
+        study.set_user_attr("seeded", True)
 
     def objective(trial: optuna.Trial) -> tuple[float, float, float]:
         overrides = suggest_parameters(trial, domains)
@@ -1115,8 +1163,8 @@ def search(args: argparse.Namespace) -> None:
             "objective_gop_period": cost_gop,
             "objective_ratio": cpu_objective_cost(cost, cost_gop) / base_objective_cost,
         })
-        guards = [max(class_p.values()) - MAX_CLASS_REGRESSION,
-                  max(class_v.values()) - MAX_CLASS_REGRESSION]
+        guards = [max(class_p.values()) - class_guard,
+                  max(class_v.values()) - class_guard]
         if include_noise:
             noise_constraints = []
             for metric in ("psnr", secondary_metric):
@@ -1134,7 +1182,10 @@ def search(args: argparse.Namespace) -> None:
     completed = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
     # A failing trial (e.g. an encoder crash at an extreme setting) is
     # recorded as failed; the search carries on.
+    # --timeout keeps one run inside the 30-minute budget; the study resumes.
+    timeout = getattr(args, "timeout", None)
     study.optimize(objective, n_trials=max(0, args.trials - completed),
+                   timeout=timeout * 60 if timeout else None,
                    n_jobs=min(args.workers, MAX_WORKERS), catch=(RuntimeError, ValueError))
     print_front(study)
 
@@ -1163,7 +1214,7 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
                   "; noise measured/reported, not constrained" if study.user_attrs.get("noise_report") else "")
     print(f"study {study.study_name}: {len(done)} trials; feasible Pareto front "
           f"(train proxy, BD vs default parameters; worst class within "
-          f"+{MAX_CLASS_REGRESSION}% on both metrics{noise_note}):")
+          f"+{study.user_attrs.get('class_guard', MAX_CLASS_REGRESSION)}% on both metrics{noise_note}):")
     cost_gop = study.user_attrs.get("cost_gop_period", 0)
     metric = ("ms_ssim" if study.user_attrs.get("metric_profile") == SCREEN_METRIC_PROFILE
               else study_vmaf_metric(study))
@@ -1288,6 +1339,12 @@ def main() -> None:
                    help="standard decoders on every point (full) or a per-curve sample, with our own decoder on every point (sample; default for screens)")
     s.add_argument("--keep-streams", action="store_true", help="retain gated compressed streams and hash manifests for shortlist rescoring, never raw reconstructions")
     s.add_argument("--search-space", help="JSON domains for exactly --params: {low,high,log?} or {choices:[...]}")
+    s.add_argument("--frames", type=int, default=PROXY_FRAMES,
+                   help="frames per clip: fewer is a cheaper exploration fidelity (re-measure promoted trials)")
+    s.add_argument("--class-guard", type=float, default=MAX_CLASS_REGRESSION,
+                   help="largest allowed per-class BD regression (percent, either metric)")
+    s.add_argument("--seed-trials", help="JSON list of {param: value} points enqueued in a new study")
+    s.add_argument("--timeout", type=float, help="stop starting trials after this many minutes (resume later)")
     s.set_defaults(func=search)
     f = sub.add_parser("front")
     f.add_argument("--study", required=True)
