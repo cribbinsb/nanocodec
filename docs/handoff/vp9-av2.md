@@ -9,6 +9,11 @@ See the [v1 contract](../analysis/vp9-av2-v1.md),
 [initial plan](../analysis/initial-av2-vp9-plan.md) and
 [AV2 subset details](../analysis/av2-subset.md).
 
+Validated implementation checkpoint: `e561e10`. Subsequent motion RD work is
+tracked in [the diagnostic](../analysis/av2-motion-rd.md); entropy exploration
+and model-state prerequisites are in
+[the paper/source audit](../analysis/av2-entropy-exploration.md).
+
 Both codecs now have native Rust picture encoders and matching emitted-subset
 decoders. **Neither has demonstrated speed or BD-rate parity with a reference.**
 VP9 product integration has earlier CLI/WASM evidence; AV2 shared forward backend
@@ -177,6 +182,10 @@ cross-compiled/linted. That historical pass does not cover all current changes.
 ## References and reproduction
 
 Private anchors: `/home/mark/nanocodec-data/anchors/vp9-av2`.
+The evaluator now registers `avm-ld-s9`: pinned AVM, single thread, no lookahead
+or alternate-reference frames, fixed native 0..255 quantizer. This is a low-delay
+reference configuration, not a claimed realtime preset. Its three-frame 16×16
+smoke passes both AVM and dav2d, with raw input/decoded frames kept in pipes.
 Shared feature build cache: `/home/mark/nanocodec-data/targets/vp9-av2`;
 agent caches use separate directories beneath `targets/`. Avoid simultaneous
 builds into the same target, and note that both codecs have an `intra_frame`

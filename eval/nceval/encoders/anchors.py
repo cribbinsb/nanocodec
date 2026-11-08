@@ -207,3 +207,33 @@ class LibvpxRealtime(EncoderAdapter):
                 f"--width={clip.width}", f"--height={clip.height}", "--i420",
                 f"--fps={num}/{den}", f"--limit={job.frames}",
                 "--ivf", "-o", str(job.bitstream), str(clip.yuv)]
+
+
+class AvmLowDelay(EncoderAdapter):
+    """Final AV2 reference in single-thread low-delay mode, not an RTC preset."""
+
+    codec = Codec.AV2
+    quantizer_range = (0, 255)
+
+    def __init__(self, cpu_used: int):
+        if not 0 <= cpu_used <= 9:
+            raise ValueError("AVM speed must be in 0..9")
+        self.cpu_used = cpu_used
+        self.name = f"avm-ld-s{cpu_used}"
+
+    def command(self, job: EncodeJob, paths: Paths) -> list[str]:
+        self.check_job(job)
+        clip = job.clip
+        num, den = fps_fraction(clip.fps)
+        q = str(job.quantizer)
+        return [str(find_tool("avmenc", paths)), "--good", "--passes=1",
+                f"--cpu-used={self.cpu_used}", "--threads=1", "--row-mt=0",
+                "--tile-columns=0", "--lag-in-frames=0", "--auto-alt-ref=0",
+                "--enable-fwd-kf=0", "--aq-mode=0", "--deltaq-mode=0",
+                "--end-usage=q", f"--qp={q}", f"--min-qp={q}", f"--max-qp={q}",
+                "--disable-warning-prompt", "--bit-depth=8", "--input-bit-depth=8",
+                f"--kf-min-dist={job.structure.intra_period_frames}",
+                f"--kf-max-dist={job.structure.intra_period_frames}",
+                f"--width={clip.width}", f"--height={clip.height}", "--i420",
+                f"--fps={num}/{den}", f"--limit={job.frames}",
+                "--ivf", "-o", str(job.bitstream), str(clip.yuv)]
