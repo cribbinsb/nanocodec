@@ -43,8 +43,14 @@ All runs are single-threaded, low-latency (`--tune zerolatency`) and use no B-fr
 | HEVC | x264 `veryfast` | **−35.9%** | **−39.2%** | |
 | AV1 | x265 `superfast` | **−6.9%** | **−11.0%** | |
 
-Our H.264 uses fewer bits than x264 `veryfast` while running faster. Our HEVC beats x265 `superfast` while using
-**about a fifth of its CPU**.
+Our H.264 matches x264 `veryfast` on moving content and wins by a wide margin on static scenes (the median clip is
+about even), while using less CPU. Our HEVC is likewise close to x265 `superfast` on moving content and ahead on static
+scenes, at **about a fifth of its CPU**. The averages above are pulled down by large wins on two static clips.
+
+These are fixed-QP comparisons. Our encoders vary QP across frames (a temporal QP cadence) while x264 and openh264 at
+fixed QP do not, which favours us somewhat; SVT-AV1 uses a similar cadence, so the SVT comparisons are like for like. A
+real-use CBR comparison and an independent adversarial review (new clips, metrics and methods) are under way; results
+will replace these numbers where they differ.
 
 Methodology, per-clip results and how to reproduce them are in [docs/STATUS.md](docs/STATUS.md) and the
 [procedures](docs/PROCEDURES.md). Anchor versions and command lines are in
