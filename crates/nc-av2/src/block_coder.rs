@@ -486,7 +486,14 @@ impl BlockCoder {
                 if result.is_err() {
                     break;
                 }
-                distortion += sse(source, index, position, side, reconstructed);
+                distortion += sse(
+                    &self.quantizer.dsp,
+                    source,
+                    index,
+                    position,
+                    side,
+                    reconstructed,
+                );
             }
         }
         let bits = self.writer.bits() - before;
@@ -665,7 +672,8 @@ impl BlockCoder {
                 );
             }
         }
-        coded.distortion = block_distortion(source, (x, y), layout, &coded.pixels);
+        coded.distortion =
+            block_distortion(&self.quantizer.dsp, source, (x, y), layout, &coded.pixels);
         Ok(())
     }
 
@@ -753,7 +761,8 @@ impl BlockCoder {
         };
         self.predict(reference, (x, y), size, mv)?;
         let block_log2 = size.ilog2();
-        let skipped = prediction_distortion(source, (x, y), size, &self.prediction);
+        let skipped =
+            prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
         let mut best: Option<(f64, Coded, Layout)> = None;
         let skip_cost = if self.lossless() || random_skip == Some(false) {
@@ -874,7 +883,8 @@ impl BlockCoder {
                 );
             }
         }
-        coded.distortion = block_distortion(source, (x, y), layout, &coded.pixels);
+        coded.distortion =
+            block_distortion(&self.quantizer.dsp, source, (x, y), layout, &coded.pixels);
         Ok(())
     }
 
@@ -1234,28 +1244,26 @@ pub(crate) fn copy_from_block(
 
 /// Squared error of a `side`×`side` raster against `plane` of `source` at `(x, y)`.
 fn sse(
+    dsp: &Dsp,
     source: &Picture,
     plane: PlaneIndex,
     (x, y): (usize, usize),
     side: usize,
     samples: &[u8],
 ) -> u64 {
-    let view = source.plane(plane).view();
-    samples
-        .chunks_exact(side)
-        .enumerate()
-        .map(|(row, values)| {
-            view.row(y + row)[x..x + side]
-                .iter()
-                .zip(values)
-                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
-                .sum::<u64>()
-        })
-        .sum()
+    let size = BlockSize::new(side, side).expect("square block sizes are kernel sizes");
+    let source = source
+        .plane(plane)
+        .view()
+        .sub_view(x, y, side, side)
+        .expect("blocks lie inside the picture");
+    let samples = PlaneView::new(samples, side, side, side).expect("square raster");
+    u64::from(dsp.variance(size, &source, &samples).sse)
 }
 
 /// Squared error of a coded block's reconstruction over all planes.
 fn block_distortion(
+    dsp: &Dsp,
     source: &Picture,
     (x, y): (usize, usize),
     layout: Layout,
@@ -1266,6 +1274,7 @@ fn block_distortion(
         .enumerate()
         .map(|(plane, index)| {
             sse(
+                dsp,
                 source,
                 index,
                 plane_origin(plane, (x, y)),
@@ -1278,6 +1287,7 @@ fn block_distortion(
 
 /// Squared error of the prediction alone (the skipped block) over all planes.
 fn prediction_distortion(
+    dsp: &Dsp,
     source: &Picture,
     (x, y): (usize, usize),
     size: usize,
@@ -1288,6 +1298,7 @@ fn prediction_distortion(
         .enumerate()
         .map(|(plane, index)| {
             sse(
+                dsp,
                 source,
                 index,
                 plane_origin(plane, (x, y)),
