@@ -1,7 +1,9 @@
-# Chroma QP offset -3: staged TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
-# -4.84% / -4.71%, every clip better on both; host instructions +0.3%
-# (crowd09) / +0.5% (city): J = -4.5. Found on lowlight_bdd_00ce95b0 (U
-# -0.4dB vs SVT). Evidence: work/hevc-outliers/screens/cqp3.json.
+# Chroma QP offset -6. -3 vs 0: TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
+# -4.84% / -4.71% (VAL-150 -4.50% / -5.03%, long-GOP -1.25% / -3.30%;
+# bodycam_airport PSNR +5.05% disclosed). -6 vs -3: -2.82% / -2.00%
+# (antare +0.69% / +1.46%); each step costs ~+0.3% instructions, J < 0.
+# Found on lowlight_bdd_00ce95b0 (U -0.4dB vs SVT).
+# Evidence: work/hevc-outliers/screens/cqp{3,6}*.json.
 # Cached integer early merge .03: native CPU -1.19% body / -5.76% crowd /
 # -1.52% lowlight / -3.09% pan / -3.83% MEVA, three paired150f rounds each.
 # Incremental full21 TRAIN PSNR/V1 BD +1.525%/+1.161%; held-out12
@@ -32,4 +34,4 @@ hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
 decision.codec_subpel_seed_lambdas = 0.05
 hevc.early_merge_lambdas = 0.03
-hevc.chroma_qp_offset = -3
+hevc.chroma_qp_offset = -6
