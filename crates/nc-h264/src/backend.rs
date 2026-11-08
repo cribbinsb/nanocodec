@@ -28,7 +28,7 @@ use crate::macroblock::{
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mc::McKernels;
-use crate::mvpred::{predict_mv, skip_mv};
+use crate::mvpred::{predict_mv, skip_mv_with};
 use crate::params::{
     MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
     sequence_parameter_set,
@@ -295,9 +295,10 @@ impl H264Backend {
             return vectors;
         }
         let nb = self.neighbours(block);
+        let mvp = predict_16x16(&nb);
         let vectors = PredictedVectors {
-            skip: skip_mv(&nb),
-            mvp: predict_16x16(&nb),
+            skip: skip_mv_with(&nb, mvp),
+            mvp,
         };
         self.predicted.set(Some((index, vectors)));
         vectors
@@ -515,7 +516,15 @@ impl CodecBackend for H264Backend {
                 // The engine's cached skip and 16x16 predicted vectors of
                 // this macroblock (its neighbours have not changed since).
                 let predicted = self.predicted_vectors(block);
-                self.choose_inter(source, reference, (x, y), mv, sub_vectors, predicted, &mut pred)
+                self.choose_inter(
+                    source,
+                    reference,
+                    (x, y),
+                    mv,
+                    sub_vectors,
+                    predicted,
+                    &mut pred,
+                )
             }
         };
         let residual = &mut *self.residual;

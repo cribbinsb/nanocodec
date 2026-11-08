@@ -116,6 +116,16 @@ pub fn predict_mv(
 /// next to a stationary inter neighbour (A: left of the top-left block, B:
 /// above it), otherwise the 16x16 predicted vector.
 pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
+    skip_mv_from(nb, || predict_mv(nb, &[None; 4], MbPartition::P16x16, 0))
+}
+
+/// [`skip_mv`] for an encoder that already has the 16x16 predicted vector
+/// `mvp16` of the macroblock: the same result without predicting it twice.
+pub fn skip_mv_with(nb: &Neighbours<'_>, mvp16: Mv) -> Mv {
+    skip_mv_from(nb, || mvp16)
+}
+
+fn skip_mv_from(nb: &Neighbours<'_>, mvp16: impl FnOnce() -> Mv) -> Mv {
     let none = [None; 4];
     let a = neighbour_at(nb, &none, -1, 0);
     let b = neighbour_at(nb, &none, 0, -1);
@@ -125,7 +135,7 @@ pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
     if a == Neighbour::Inter(Mv::ZERO) || b == Neighbour::Inter(Mv::ZERO) {
         return Mv::ZERO;
     }
-    predict_mv(nb, &none, MbPartition::P16x16, 0)
+    mvp16()
 }
 
 #[cfg(test)]

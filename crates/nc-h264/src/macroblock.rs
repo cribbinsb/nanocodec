@@ -398,7 +398,14 @@ pub fn transform_macroblock(
     if zero.luma {
         return;
     }
-    residual_into(dsp, source.plane(PlaneIndex::Y), (x, y), &pred.luma, MB, &mut out.samples);
+    residual_into(
+        dsp,
+        source.plane(PlaneIndex::Y),
+        (x, y),
+        &pred.luma,
+        MB,
+        &mut out.samples,
+    );
     let luma_residual = &out.samples;
     let nonzero_8x8 = if kind == ResidualKind::Inter8x8 {
         // Keep the omitted quadrants while dispatching the remaining
