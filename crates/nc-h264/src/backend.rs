@@ -500,16 +500,11 @@ impl CodecBackend for H264Backend {
         let index = row * self.params.mb_cols + col;
         let sub_vectors = self.sub_vectors.take();
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        let no_zero = ResidualSkip {
-            luma: false,
-            luma_quadrants: 0,
-            chroma: [false; 2],
-        };
         let mut pred = Prediction::ZERO;
         let (choice, zero) = match decision.mode {
             PredictionMode::IntraDc => {
                 let choice = self.choose_intra(source, recon, (col, row), &nb, &mut pred);
-                (choice, no_zero)
+                (choice, ResidualSkip::NONE)
             }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
@@ -547,32 +542,20 @@ impl CodecBackend for H264Backend {
                 y,
                 ResidualKind::Intra16x16,
                 &self.quantizers,
-                no_zero,
+                ResidualSkip::NONE,
                 residual,
             ),
             MbChoice::Inter { .. } => {
                 if zero.all() {
                     residual.reset(ResidualKind::Inter);
                 } else {
-                    // Coded inter luma always uses the 8x8 transform: on the
-                    // quick clips choosing per macroblock by 4x4- vs
-                    // 8x8-Hadamard SATD gave -8.0% BD-rate against
-                    // openh264-baseline and always-8x8 -8.1% (always-4x4
-                    // +1.6%), so the two SATDs (about 5M instructions per
-                    // 720p frame) buy nothing. Proven-zero luma is coded
-                    // empty (the 4x4 kind, no levels).
-                    let kind = if zero.luma {
-                        ResidualKind::Inter
-                    } else {
-                        ResidualKind::Inter8x8
-                    };
                     transform_macroblock(
                         &self.dsp,
                         source,
                         &pred,
                         x,
                         y,
-                        kind,
+                        inter_residual_kind(zero),
                         &self.quantizers,
                         zero,
                         residual,
@@ -633,6 +616,20 @@ impl CodecBackend for H264Backend {
         };
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
+    }
+}
+
+/// The residual kind of a coded inter macroblock. Coded inter luma always
+/// uses the 8x8 transform: on the quick clips choosing per macroblock by 4x4-
+/// vs 8x8-Hadamard SATD gave -8.0% BD-rate against openh264-baseline and
+/// always-8x8 -8.1% (always-4x4 +1.6%), so the two SATDs (about 5M
+/// instructions per 720p frame) buy nothing. Proven-zero luma is coded empty
+/// (the 4x4 kind, no levels).
+fn inter_residual_kind(zero: ResidualSkip) -> ResidualKind {
+    if zero.luma {
+        ResidualKind::Inter
+    } else {
+        ResidualKind::Inter8x8
     }
 }
 

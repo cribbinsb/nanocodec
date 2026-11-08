@@ -176,6 +176,13 @@ pub struct ResidualSkip {
 }
 
 impl ResidualSkip {
+    /// Nothing proven zero: every block is transformed.
+    pub const NONE: Self = Self {
+        luma: false,
+        luma_quadrants: 0,
+        chroma: [false; 2],
+    };
+
     /// Nothing at all needs coding.
     pub fn all(self) -> bool {
         self.luma && self.chroma[0] && self.chroma[1]
