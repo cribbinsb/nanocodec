@@ -24,11 +24,16 @@ fn forward_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
     ]
 }
 
-fn inverse_1d([a, b, c, d]: [i32; 4]) -> [i32; 4] {
-    let even0 = wrap(round_dct((a + c) * COS16));
-    let even1 = wrap(round_dct((a - c) * COS16));
-    let odd0 = wrap(round_dct(b * COS24 - d * COS8));
-    let odd1 = wrap(round_dct(b * COS8 + d * COS24));
+/// Products are formed in 64 bits: coefficients of a corrupt stream can
+/// be far outside the 16-bit range of valid ones (the results then wrap as
+/// libvpx's `WRAPLOW` does, and valid streams are unaffected).
+fn inverse_1d(input: [i32; 4]) -> [i32; 4] {
+    let [a, b, c, d] = input.map(i64::from);
+    let [cos8, cos16, cos24] = [COS8, COS16, COS24].map(i64::from);
+    let even0 = wrap(round((a + c) * cos16));
+    let even1 = wrap(round((a - c) * cos16));
+    let odd0 = wrap(round(b * cos24 - d * cos8));
+    let odd1 = wrap(round(b * cos8 + d * cos24));
     [
         wrap(even0 + odd1),
         wrap(even1 + odd0),
@@ -163,6 +168,23 @@ pub(crate) fn inverse(input: &[i32; 16], transform: Transform) -> [i32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Corrupt streams can carry any 32-bit coefficient: the inverse must
+    /// wrap, not overflow (fuzzing found the overflow).
+    #[test]
+    fn inverse_wraps_extreme_coefficients() {
+        for value in [i32::MAX, i32::MIN, 1 << 20, -(1 << 24)] {
+            for transform in [
+                Transform::DctDct,
+                Transform::AdstDct,
+                Transform::DctAdst,
+                Transform::AdstAdst,
+            ] {
+                let output = inverse(&[value; 16], transform);
+                assert!(output.iter().all(|v| (-(1 << 12)..1 << 12).contains(v)));
+            }
+        }
+    }
 
     #[test]
     fn matches_original_libvpx_forward_and_inverse() {

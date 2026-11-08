@@ -10,3 +10,13 @@ symbol. SHA-256:
 
 It is synthetic test data, not performance measurements. Reference software
 notices are retained in `docs/licenses/libvpx/` and `THIRD_PARTY.md`.
+
+## Fuzz regressions
+
+`fuzz-4x4-idct-overflow.ivf` (1662 bytes) is libFuzzer artifact
+`crash-55628c130652583e3faadd14889415818743cdf1` from Astra's seeded VP9
+decoder campaign (`~/nanocodec-data/work/astra-fuzz-seeded/runs/vp9`): an
+IVF stream whose corrupt coefficients overflowed the 4x4 inverse DCT's
+32-bit products (a debug-build panic; 123 of the campaign's 125 artifacts).
+`tests/malformed.rs` decodes it and requires no panic. SHA-256:
+`b7c281ef0d776e8550e105e363fddd1a09f40008f866fa5e2507ac4085f21c79`.
