@@ -190,29 +190,6 @@ pub(crate) struct CdefFns {
 /// builds: an 8x8 block plus [`CDEF_PADDING`] on every side.
 pub(crate) const MAX_WINDOW: usize = (8 + 2 * CDEF_PADDING) * (8 + 2 * CDEF_PADDING);
 
-/// The interior block at `src[origin]` (row stride `stride`) and its
-/// [`CDEF_PADDING`] margin as a 16-bit window of side `size + 2 *
-/// CDEF_PADDING`: lets an ISA without an 8-bit kernel run its 16-bit one on
-/// interior blocks.
-#[allow(dead_code)] // unused by ISAs that have 8-bit kernels
-#[inline]
-pub(crate) fn interior_window(
-    src: &[u8],
-    stride: usize,
-    origin: usize,
-    size: usize,
-) -> [i16; MAX_WINDOW] {
-    let side = size + 2 * CDEF_PADDING;
-    let top = origin - CDEF_PADDING * stride - CDEF_PADDING;
-    let mut window = [0; MAX_WINDOW];
-    for (r, out) in window[..side * side].chunks_exact_mut(side).enumerate() {
-        for (o, &v) in out.iter_mut().zip(&src[top + r * stride..][..side]) {
-            *o = i16::from(v);
-        }
-    }
-    window
-}
-
 /// A plane's unfiltered 8-bit samples: the input [`crate::Dsp::cdef_filter`]
 /// reads while the plane itself is overwritten. Blocks away from the edges
 /// read it directly; the others get a padded 16-bit window of it (module
@@ -329,6 +306,9 @@ mod tests {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx2_interior;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 pub(crate) mod simd128_interior;
