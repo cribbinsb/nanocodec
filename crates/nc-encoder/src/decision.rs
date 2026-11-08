@@ -176,7 +176,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             _ => stats_of(mv),
         };
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
-        let (inter_cost, inter_distortion, inter_mv) = if B::CACHE_EXACT_LUMA {
+        let ((inter_cost, inter_distortion, inter_mv), inter_stats) = if B::CACHE_EXACT_LUMA {
             rank_cached_exact(
                 backend,
                 block,
@@ -189,7 +189,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 stats_of,
             )
         } else {
-            rank(candidates, |mv| {
+            rank_with_stats(candidates, |mv| {
                 // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
                 // (zero BD-rate change).
                 // Integer prediction is identical under every codec filter. Reuse
@@ -207,20 +207,16 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 } else {
                     new_rate_scale
                 };
-                (distortion + lambda * scale * bits, distortion)
+                (distortion + lambda * scale * bits, distortion, stats)
             })
         };
-        return intra_or_inter(
-            backend,
-            dsp,
-            source,
-            block,
-            lambda,
-            params.intra_gate_variance,
-            inter_cost,
-            inter_distortion,
-            inter_mv,
-        );
+        let inter = InterChoice {
+            cost: inter_cost,
+            distortion: inter_distortion,
+            dc: dc_error(params, inter_stats, block),
+            mv: inter_mv,
+        };
+        return intra_or_inter(backend, dsp, source, block, lambda, params, inter);
     }
 
     let mut cost_of = |mv: Mv| -> (f32, f32) {
@@ -248,17 +244,20 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             )
         };
 
-    intra_or_inter(
-        backend,
-        dsp,
-        source,
-        block,
-        lambda,
-        params.intra_gate_variance,
-        inter_cost,
-        inter_distortion,
-        inter_mv,
-    )
+    // Only the DC-aware intra decision needs the winner's residual mean:
+    // the planner's vectors are cached, others are measured once more.
+    let dc = if params.intra_test_dc >= 0.5 {
+        dc_error(params, stats_of(inter_mv), block)
+    } else {
+        0.0
+    };
+    let inter = InterChoice {
+        cost: inter_cost,
+        distortion: inter_distortion,
+        dc,
+        mv: inter_mv,
+    };
+    intra_or_inter(backend, dsp, source, block, lambda, params, inter)
 }
 
 /// Optional work/quality tradeoff, using already measured seed variance.
@@ -409,14 +408,27 @@ fn refine_codec_subpel(
 /// The cheapest of `candidates` (duplicates measured once) by `cost`, which
 /// gives (cost, distortion) of a vector. Returns (cost, distortion, vector).
 fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32, Mv) {
-    let mut best: Option<(f32, f32, Mv)> = None;
+    rank_with_stats(candidates, |mv| {
+        let (c, d) = cost(mv);
+        (c, d, Variance::default())
+    })
+    .0
+}
+
+/// [`rank`] for costs that also report the vector's residual statistics;
+/// returns the winner and its statistics.
+fn rank_with_stats(
+    candidates: &[Mv],
+    mut cost: impl FnMut(Mv) -> (f32, f32, Variance),
+) -> ((f32, f32, Mv), Variance) {
+    let mut best: Option<((f32, f32, Mv), Variance)> = None;
     for (i, &mv) in candidates.iter().enumerate() {
         if candidates[..i].contains(&mv) {
             continue;
         }
-        let (c, d) = cost(mv);
-        if best.is_none_or(|(b, _, _)| c < b) {
-            best = Some((c, d, mv));
+        let (c, d, stats) = cost(mv);
+        if best.is_none_or(|((b, _, _), _)| c < b) {
+            best = Some(((c, d, mv), stats));
         }
     }
     best.expect("the zero vector is always a candidate")
@@ -434,9 +446,9 @@ fn rank_cached_exact<B: CodecBackend>(
     lambda: f32,
     new_rate_scale: f32,
     mut stats_of: impl FnMut(Mv) -> Variance,
-) -> (f32, f32, Mv) {
+) -> ((f32, f32, Mv), Variance) {
     let mut cached_best_cost = None;
-    rank(candidates, |mv| {
+    rank_with_stats(candidates, |mv| {
         let mut consider = |stats: Variance, pixels: Option<&[u8]>| {
             let distortion = n_variance(stats, block) as f32;
             let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
@@ -454,7 +466,7 @@ fn rank_cached_exact<B: CodecBackend>(
                     backend.cache_exact_luma(block, mv, filter, pixels, stats);
                 }
             }
-            (cost, distortion)
+            (cost, distortion, stats)
         };
         if mv.is_full_pel() {
             consider(stats_of(mv), None)
@@ -465,32 +477,61 @@ fn rank_cached_exact<B: CodecBackend>(
     })
 }
 
+/// The best inter candidate, as intra is compared against it.
+#[derive(Debug, Clone, Copy)]
+struct InterChoice {
+    /// Distortion + λ · bits.
+    cost: f32,
+    /// Mean-removed residual distortion (`n_variance`).
+    distortion: f32,
+    /// The residual's mean (DC) error, `sse - n_variance`, when
+    /// `decision.intra_test_dc` is on (else 0).
+    dc: f32,
+    mv: Mv,
+}
+
+/// The residual DC error of `stats` over `block` (`sse - n_variance`, the
+/// part mean-removed ranking ignores), or 0 unless `decision.intra_test_dc`.
+fn dc_error(params: &DecisionParams, stats: Variance, block: &Block) -> f32 {
+    if params.intra_test_dc >= 0.5 {
+        (u64::from(stats.sse) - n_variance(stats, block)) as f32
+    } else {
+        0.0
+    }
+}
+
 /// DC intra when the best inter vector predicts badly and intra costs less,
 /// otherwise that vector.
+///
+/// Inter candidates are ranked by mean-removed variance, which is right
+/// between inter vectors but blind to a brightness change (exposure jump,
+/// flash, fade): the residual is then mostly DC, so its variance stays small
+/// and intra is never tried. With `decision.intra_test_dc` the gate and the
+/// comparison add the winner's DC error. On `bodycam_antare_0815` (exposure
+/// jumps; SVT codes 40-64% intra on those frames) HEVC Fast Q41 rate -5.8% at
+/// +0.35dB PSNR-YUV; crowd09 Q47 -1.2% rate at +0.20dB.
 fn intra_or_inter<B: CodecBackend>(
     backend: &B,
     dsp: &Dsp,
     source: &Picture,
     block: &Block,
     lambda: f32,
-    intra_gate_variance: f32,
-    inter_cost: f32,
-    inter_distortion: f32,
-    inter_mv: Mv,
+    params: &DecisionParams,
+    inter: InterChoice,
 ) -> Choice {
     let area = (block.size() * block.size()) as f32;
-    if inter_distortion > intra_gate_variance * area {
+    if inter.distortion + inter.dc > params.intra_gate_variance * area {
         let intra_distortion = source_variance(dsp, source, block) as f32;
         let intra_cost =
             intra_distortion + lambda * backend.mode_bits(block, &PredictionMode::IntraDc);
-        if intra_cost < inter_cost {
+        if intra_cost < inter.cost + inter.dc {
             return Choice {
                 mode: PredictionMode::IntraDc,
             };
         }
     }
     Choice {
-        mode: PredictionMode::Inter(inter_mv),
+        mode: PredictionMode::Inter(inter.mv),
     }
 }
 
