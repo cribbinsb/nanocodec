@@ -52,7 +52,7 @@ lambda for SATD mode screening. Neither supports blindly multiplying AV2's
 current lambda to fix missing coefficient costs. At lossless qindex zero, use
 rate alone rather than extrapolating a lossy quantizer model.
 
-## Bounded remedy to implement after checkpoint
+## Implemented bounded remedy
 
 1. Retain three finalists: GLOBAL zero vector, integer-search winner, subpixel
    winner. Deduplicate identical vectors. Keep spatial predictor seeding and
@@ -82,5 +82,46 @@ CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=~/nanocodec-data/targets/vp9-av2-sequence \
 The example processes 64×64 source/reference pairs entirely in memory and prints
 27 CSV rows. Patterns are stress texture, translated texture and static gradient;
 quantizers are 0, 100 and 200. It is a diagnostic, not a broad quality benchmark.
-Strict clippy passes for this example. No production search behavior was changed
-for this investigation.
+Strict clippy passes for this example. The diagnostic now additionally reports complete zero-motion and finalist-RD
+P-packet bytes and reconstruction SSE on stderr. Production motion remains
+opt-in; the finalist implementation is used when it is enabled.
+
+## Finalist result
+
+The fixed-CDF arithmetic writer now supports scalar checkpoint/rewind and
+fractional-bit measurement from the actual interval. Candidate pricing emits
+normal block/motion/transform/coefficient syntax, then restores the writer and
+12 bytes of touched coefficient-edge context. No full tile/picture clone is
+needed. Selected quantized coefficients and reconstructed pixels are retained;
+final emission repeats syntax coding but no transforms or prediction. Distortion
+accumulation is omitted for the default zero-motion path and lossless rate-only
+selection. Runtime parameters are `av2.rd_lambda_scale` (default 0.135) and
+`av2.chroma_weight` (default 1), alongside existing bounded search controls.
+
+Complete single-P packets against the same reconstructed reference:
+
+| Pattern / q | Zero bytes | RD bytes | Zero reconstruction SSE | RD reconstruction SSE |
+|---|---:|---:|---:|---:|
+| stress / 0 | 3,553 | 3,044 | 0 | 0 |
+| stress / 100 | 2,369 | 1,986 | 51,158 | 50,625 |
+| stress / 200 | 734 | 668 | 13,231,581 | 13,058,545 |
+| translated texture / 0 | 8,368 | 4,524 | 0 | 0 |
+| translated texture / 100 | 5,778 | 2,979 | 54,027 | 50,135 |
+| translated texture / 200 | 1,743 | 1,014 | 12,971,765 | 12,441,867 |
+
+Static gradient packets and reconstruction are unchanged at all three tested
+quantizers. These synthetic checks establish a useful improvement over zero
+motion on these examples, not broad clip performance or reference parity.
+
+The combined 125-frame AVM+dav2d gate passes after finalist integration. Compared
+with the preceding subpixel-only decision, total stream bytes change:
+8×8 1,575→1,469; 16×16 4,078→4,006; 64×64 53,099→47,886;
+72×40 52,416→46,281; 128×136 241,116→229,667. This recovers part of the initial
+subpixel regression. Historical coarse-search totals have different motion
+candidates and cannot establish equal-distortion superiority.
+
+Native tests include 512 arithmetic checkpoint/carry rewinds with byte-exact
+baseline recovery, exact bypass-bit accounting, and a lossless texture regression
+requiring fewer bytes and exact source pixels. Forty library tests and strict
+all-target clippy pass. Broader real-clip RD and CPU measurements remain pending;
+three finalists can cost more CPU than a single prediction-energy winner.

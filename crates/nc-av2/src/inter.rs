@@ -7,7 +7,7 @@ use crate::{
     coeff, entropy,
     intra::{self, Tile},
     motion, mv_refs, partition,
-    search::Search,
+    search::{Search, SearchParams},
     transform,
 };
 use nc_common::decode::{DecodeError, Result};
@@ -64,14 +64,143 @@ pub fn encode_tile(
     reference: &Picture,
     qindex: u8,
 ) -> Result<(Vec<u8>, Picture)> {
-    encode_tile_impl(source, reference, qindex, false)
+    encode_tile_impl(source, reference, qindex, None)
+}
+
+struct Prepared {
+    vector: (i32, i32),
+    coefficients: [[i32; 16]; 6],
+    pixels: [[u8; 16]; 6],
+    distortion: [u64; 2],
+    skip: bool,
+}
+impl Prepared {
+    fn new(
+        source: &Picture,
+        reference: &Picture,
+        qindex: u8,
+        position: (usize, usize),
+        vector: (i32, i32),
+        dsp: &Dsp,
+        measure_distortion: bool,
+    ) -> Result<Self> {
+        let mut result = Self {
+            vector,
+            coefficients: [[0; 16]; 6],
+            pixels: [[0; 16]; 6],
+            distortion: [0; 2],
+            skip: true,
+        };
+        for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
+            .into_iter()
+            .enumerate()
+        {
+            let predicted = prediction(dsp, reference, plane, x, y, vector)?;
+            let view = source.plane(PlaneIndex::ALL[plane]).view();
+            let residual =
+                std::array::from_fn(|i| i32::from(view.row(y + i / 4)[x + i % 4]) - predicted[i]);
+            let coefficients = if residual.iter().all(|&v| v == 0) {
+                [0; 16]
+            } else {
+                transform::quantize(&residual, qindex)?
+            };
+            let zero = coefficients.iter().all(|&v| v == 0);
+            let inverse = if zero {
+                [0; 16]
+            } else {
+                transform::reconstruct(&coefficients, qindex)?
+            };
+            result.skip &= zero;
+            for i in 0..16 {
+                let value = (predicted[i] + inverse[i]).clamp(0, 255) as u8;
+                result.pixels[index][i] = value;
+            }
+            if measure_distortion {
+                for i in 0..16 {
+                    let error = i64::from(view.row(y + i / 4)[x + i % 4])
+                        - i64::from(result.pixels[index][i]);
+                    result.distortion[usize::from(plane != 0)] += (error * error) as u64;
+                }
+            }
+            result.coefficients[index] = coefficients;
+        }
+        Ok(result)
+    }
+    fn cost(&self, bits: f64, qindex: u8, params: SearchParams) -> f64 {
+        if qindex == 0 {
+            return bits;
+        }
+        let pixel_step = f64::from(transform::quantizer_step_q3(qindex)) / 64.0;
+        self.distortion[0] as f64
+            + f64::from(params.chroma_weight) * self.distortion[1] as f64
+            + f64::from(params.rd_lambda_scale) * pixel_step * pixel_step * bits
+    }
+    fn store_pixels(&self, tile: &mut Tile, x: usize, y: usize) {
+        for (index, (plane, bx, by)) in intra::blocks(x, y).into_iter().enumerate() {
+            let mut view = tile
+                .reconstruction
+                .plane_mut(PlaneIndex::ALL[plane])
+                .view_mut();
+            for row in 0..4 {
+                view.row_mut(by + row)[bx..bx + 4]
+                    .copy_from_slice(&self.pixels[index][row * 4..row * 4 + 4]);
+            }
+        }
+    }
+}
+
+fn write_block(
+    writer: &mut entropy::Writer,
+    tile: &mut Tile,
+    prepared: &Prepared,
+    candidates: mv_refs::Candidates,
+    position: (usize, usize),
+    qindex: u8,
+    skip_context: usize,
+) -> Result<()> {
+    let is_new = prepared.vector != (0, 0);
+    writer.fixed(1, &IS_INTER)?;
+    writer.fixed(usize::from(prepared.skip), &SKIP[skip_context])?;
+    mv_refs::write_mode(writer, candidates.mode_context, is_new)?;
+    if is_new {
+        mv_refs::write_drl(writer, candidates, 0)?;
+        motion::write_mv(
+            writer,
+            prepared.vector.0 - candidates.vectors[0].0,
+            prepared.vector.1 - candidates.vectors[0].1,
+        )?;
+    }
+    if !prepared.skip {
+        if qindex == 0 {
+            writer.fixed(0, &[16384, 0])?;
+        } else {
+            partition::write_inter_tx4_partition(writer)?;
+        }
+    }
+    let mut u_nonzero = false;
+    for (index, (plane, x, y)) in intra::blocks(position.0, position.1)
+        .into_iter()
+        .enumerate()
+    {
+        let coefficients = &prepared.coefficients[index];
+        if !prepared.skip {
+            let mut context = tile.context(plane, x, y, u_nonzero);
+            context.is_inter = true;
+            coeff::write(writer, coefficients, qindex, context)?;
+        }
+        if plane == 1 {
+            u_nonzero = coefficients.iter().any(|&c| c != 0);
+        }
+        tile.update_context(plane, x, y, coefficients);
+    }
+    Ok(())
 }
 
 fn encode_tile_impl(
     source: &Picture,
     reference: &Picture,
     qindex: u8,
-    use_motion: bool,
+    params: Option<SearchParams>,
 ) -> Result<(Vec<u8>, Picture)> {
     check_reference(source, reference)?;
     let (width, height) = (source.width(), source.height());
@@ -79,65 +208,88 @@ fn encode_tile_impl(
     let dsp = Dsp::new();
     let mut writer = entropy::Writer::new();
     let mut references = mv_refs::ReferenceGrid::new(width, height)?;
-    let search = use_motion.then(|| Search::new(qindex));
+    let search = params.map(|params| {
+        let mut search = Search::new(qindex);
+        search.set_params(params);
+        search
+    });
     let mut above = vec![false; width / 8];
     let mut left = vec![false; height / 8];
     partition::write_8x8(&mut writer, width, height, |writer, x, y| {
         let candidates = references.candidates(x, y)?;
-        let vector = search.as_ref().map_or((0, 0), |search| {
-            search.find(source, reference, x, y, candidates.vectors)
-        });
-        let is_new = vector != (0, 0);
-        let blocks = intra::blocks(x, y);
-        let mut coefficients = [[0; 16]; 6];
-        let mut predictions = [[0; 16]; 6];
-        for (index, &(plane, bx, by)) in blocks.iter().enumerate() {
-            predictions[index] = prediction(&dsp, reference, plane, bx, by, vector)?;
-            let view = source.plane(PlaneIndex::ALL[plane]).view();
-            let residual = std::array::from_fn(|i| {
-                i32::from(view.row(by + i / 4)[bx + i % 4]) - predictions[index][i]
-            });
-            coefficients[index] = if residual.iter().all(|&v| v == 0) {
-                [0; 16]
-            } else {
-                transform::quantize(&residual, qindex)?
-            };
-        }
-        let skip = coefficients.iter().flatten().all(|&c| c == 0);
         let skip_context = skip_context(&above, &left, x, y);
-        writer.fixed(1, &IS_INTER)?;
-        writer.fixed(usize::from(skip), &SKIP[skip_context])?;
-        mv_refs::write_mode(writer, candidates.mode_context, is_new)?;
-        if is_new {
-            mv_refs::write_drl(writer, candidates, 0)?;
-            motion::write_mv(
-                writer,
-                vector.0 - candidates.vectors[0].0,
-                vector.1 - candidates.vectors[0].1,
-            )?;
-        }
-        if !skip {
-            if qindex == 0 {
-                writer.fixed(0, &[16384, 0])?;
-            } else {
-                partition::write_inter_tx4_partition(writer)?;
+        let mut best = Prepared::new(
+            source,
+            reference,
+            qindex,
+            (x, y),
+            (0, 0),
+            &dsp,
+            params.is_some() && qindex != 0,
+        )?;
+        if let (Some(search), Some(params)) = (&search, params) {
+            let finalists = search.find(source, reference, x, y, candidates.vectors);
+            if finalists != [(0, 0); 2] {
+                let entropy_state = writer.checkpoint();
+                let contexts = tile.save_contexts(x, y);
+                let before = writer.bits();
+                write_block(
+                    writer,
+                    &mut tile,
+                    &best,
+                    candidates,
+                    (x, y),
+                    qindex,
+                    skip_context,
+                )?;
+                let mut best_cost = best.cost(writer.bits() - before, qindex, params);
+                writer.restore(entropy_state);
+                tile.restore_contexts(x, y, contexts);
+                for (index, vector) in finalists.into_iter().enumerate() {
+                    if vector == (0, 0) || (index == 1 && vector == finalists[0]) {
+                        continue;
+                    }
+                    let candidate = Prepared::new(
+                        source,
+                        reference,
+                        qindex,
+                        (x, y),
+                        vector,
+                        &dsp,
+                        qindex != 0,
+                    )?;
+                    write_block(
+                        writer,
+                        &mut tile,
+                        &candidate,
+                        candidates,
+                        (x, y),
+                        qindex,
+                        skip_context,
+                    )?;
+                    let cost = candidate.cost(writer.bits() - before, qindex, params);
+                    writer.restore(entropy_state);
+                    tile.restore_contexts(x, y, contexts);
+                    if cost < best_cost {
+                        best_cost = cost;
+                        best = candidate;
+                    }
+                }
             }
         }
-        let mut u_nonzero = false;
-        for (index, &(plane, bx, by)) in blocks.iter().enumerate() {
-            if !skip {
-                let mut context = tile.context(plane, bx, by, u_nonzero);
-                context.is_inter = true;
-                coeff::write(writer, &coefficients[index], qindex, context)?;
-            }
-            if plane == 1 {
-                u_nonzero = coefficients[index].iter().any(|&c| c != 0);
-            }
-            tile.reconstruct(plane, bx, by, &predictions[index], &coefficients[index])?;
-        }
-        references.commit(x, y, vector, is_new)?;
-        above[x / 8] = skip;
-        left[y / 8] = skip;
+        write_block(
+            writer,
+            &mut tile,
+            &best,
+            candidates,
+            (x, y),
+            qindex,
+            skip_context,
+        )?;
+        best.store_pixels(&mut tile, x, y);
+        references.commit(x, y, best.vector, best.vector != (0, 0))?;
+        above[x / 8] = best.skip;
+        left[y / 8] = best.skip;
         Ok(())
     })?;
     Ok((writer.finish(), tile.reconstruction))
@@ -222,10 +374,10 @@ pub fn encode_inter(
     qindex: u8,
     order_hint: u16,
 ) -> Result<intra::EncodedFrame> {
-    encode_inter_impl(source, reference, qindex, order_hint, false)
+    encode_inter_impl(source, reference, qindex, order_hint, None)
 }
 
-/// Encode a forward packet using bounded even-pixel motion search.
+/// Encode a forward packet using bounded quarter-pel search and finalist rate–distortion selection.
 /// # Errors
 /// Rejects incompatible pictures or unsupported syntax constraints.
 pub fn encode_inter_motion(
@@ -234,16 +386,31 @@ pub fn encode_inter_motion(
     qindex: u8,
     order_hint: u16,
 ) -> Result<intra::EncodedFrame> {
-    encode_inter_impl(source, reference, qindex, order_hint, true)
+    encode_inter_with_params(
+        source,
+        reference,
+        qindex,
+        order_hint,
+        SearchParams::default(),
+    )
+}
+pub(crate) fn encode_inter_with_params(
+    source: &Picture,
+    reference: &Picture,
+    qindex: u8,
+    order_hint: u16,
+    params: SearchParams,
+) -> Result<intra::EncodedFrame> {
+    encode_inter_impl(source, reference, qindex, order_hint, Some(params))
 }
 fn encode_inter_impl(
     source: &Picture,
     reference: &Picture,
     qindex: u8,
     order_hint: u16,
-    use_motion: bool,
+    params: Option<SearchParams>,
 ) -> Result<intra::EncodedFrame> {
-    let (tile, reconstruction) = encode_tile_impl(source, reference, qindex, use_motion)?;
+    let (tile, reconstruction) = encode_tile_impl(source, reference, qindex, params)?;
 
     let sequence = crate::sequence::SequenceHeader {
         id: 0,
@@ -291,6 +458,43 @@ fn encode_inter_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lossless_finalists_reduce_texture_bytes_and_preserve_pixels() {
+        let mut reference = Picture::new(64, 64, 0).unwrap();
+        let mut source = reference.clone();
+        for p in PlaneIndex::ALL {
+            let mut reference = reference.plane_mut(p).view_mut();
+            let mut source = source.plane_mut(p).view_mut();
+            for y in 0..reference.height() {
+                for x in 0..reference.width() {
+                    let i = y * reference.width() + x;
+                    reference.row_mut(y)[x] = ((i * 37 + i / 64 * 11 + 19) % 256) as u8;
+                    source.row_mut(y)[x] =
+                        ((i * 37 + i / 64 * 11 + 19 + 23 * ((i / 8) % 2)) % 256) as u8;
+                }
+            }
+        }
+        let (baseline, _) = encode_tile_impl(&source, &reference, 0, None).unwrap();
+        let (selected, reconstruction) =
+            encode_tile_impl(&source, &reference, 0, Some(SearchParams::default())).unwrap();
+        assert!(
+            selected.len() < baseline.len(),
+            "{} >= {}",
+            selected.len(),
+            baseline.len()
+        );
+        let decoded = decode_tile(&selected, &reference, 0).unwrap();
+        for p in PlaneIndex::ALL {
+            let source = source.plane(p).view();
+            let reconstruction = reconstruction.plane(p).view();
+            let decoded = decoded.plane(p).view();
+            for y in 0..source.height() {
+                assert_eq!(source.row(y), reconstruction.row(y));
+                assert_eq!(source.row(y), decoded.row(y));
+            }
+        }
+    }
+
     #[test]
     fn forward_tiles_reconstruct_changed_and_skipped_blocks() {
         for (width, height) in [(8, 8), (64, 64), (72, 40)] {

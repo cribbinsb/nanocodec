@@ -135,6 +135,34 @@ fn main() {
                 .unwrap()
                 .reconstruction;
             let source = source(kind, true);
+            for (path, encoded) in [
+                (
+                    "zero",
+                    nc_av2::inter::encode_inter(&source, &reference, q, 1).unwrap(),
+                ),
+                (
+                    "finalist_rd",
+                    nc_av2::inter::encode_inter_motion(&source, &reference, q, 1).unwrap(),
+                ),
+            ] {
+                let mut error = 0_u64;
+                for plane in PlaneIndex::ALL {
+                    let original = source.plane(plane).view();
+                    let reconstructed = encoded.reconstruction.plane(plane).view();
+                    for row in 0..original.height() {
+                        error += original
+                            .row(row)
+                            .iter()
+                            .zip(reconstructed.row(row))
+                            .map(|(&a, &b)| (i64::from(a) - i64::from(b)).pow(2) as u64)
+                            .sum::<u64>();
+                    }
+                }
+                eprintln!(
+                    "packet,{name},{q},{path},bytes={},reconstruction_sse={error}",
+                    encoded.packet.len()
+                );
+            }
             for (path, subpel) in [("zero", 0.0), ("integer", 0.0), ("subpel", 2.0)] {
                 let mut search = search::Search::new(q);
                 search.set_params(search::SearchParams {
@@ -149,7 +177,7 @@ fn main() {
                     let vector = if path == "zero" {
                         (0, 0)
                     } else {
-                        search.find(&source, &reference, x, y, candidates.vectors)
+                        search.find(&source, &reference, x, y, candidates.vectors)[1]
                     };
                     let result = measure(
                         &source,

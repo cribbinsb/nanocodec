@@ -7,6 +7,8 @@ nc_encoder::param_group! {
     pub(crate) struct SearchParams ("av2") {
         early_sse_per_lambda: 0.125, [0.0,8.0], "per-pixel SSE threshold relative to motion lambda",
         diamond_passes: 2.0, [0.0,8.0], "integer diamond refinements after zero and spatial candidates",
+        rd_lambda_scale: 0.135, [0.01,4.0], "pixel-step squared multiplier for finalist RD bits",
+        chroma_weight: 1.0, [0.0,4.0], "chroma SSE weight for motion finalist reconstruction",
         subpel_steps: 2.0, [0.0,2.0], "half/quarter-pel refinement levels after integer search",
     }
 }
@@ -75,7 +77,7 @@ impl Search {
         x: usize,
         y: usize,
         predictors: [(i32, i32); 2],
-    ) -> (i32, i32) {
+    ) -> [(i32, i32); 2] {
         let source = source
             .plane(PlaneIndex::Y)
             .region(x as isize, y as isize, 8, 8)
@@ -106,7 +108,7 @@ impl Search {
         let mut best = (0, 0);
         let (mut best_cost, mut best_sse) = cost(best).expect("zeroMVwithinpicture");
         if best_sse <= self.early_sse {
-            return best;
+            return [best; 2];
         }
         for candidate in predictors.map(|(row, col)| (row.div_euclid(2) * 2, col.div_euclid(2) * 2))
         {
@@ -122,7 +124,7 @@ impl Search {
             }
         }
         if best_sse <= self.early_sse {
-            return best;
+            return [best; 2];
         }
         for _ in 0..self.passes {
             let center = best;
@@ -140,6 +142,7 @@ impl Search {
                 break;
             }
         }
+        let integer = best;
         if best_sse > self.early_sse {
             for step in [4, 2].into_iter().take(self.subpel_steps) {
                 let center = best;
@@ -167,6 +170,6 @@ impl Search {
                 }
             }
         }
-        best
+        [integer, best]
     }
 }

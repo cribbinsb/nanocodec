@@ -5,14 +5,24 @@ use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
 };
 
+nc_encoder::param_group! {
+    struct ToolParams ("av2") {
+        motion_search: 0.0, [0.0, 1.0], "enable experimental motion search instead of zero-motion prediction",
+    }
+}
+
 /// Native AV2 forward-video backend. The shared engine owns realtime controls.
 #[derive(Debug)]
 pub struct Av2Backend {
     order_hint: u16,
+    motion: bool,
+    search: crate::search::SearchParams,
 }
 
 impl CodecBackend for Av2Backend {
     const OWN_PICTURE_PIPELINE: bool = true;
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
+        &[ToolParams::SPECS, crate::search::SearchParams::SPECS];
 
     fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
         if config.codec != Codec::Av2 {
@@ -42,12 +52,20 @@ impl CodecBackend for Av2Backend {
         if config.block_log2 != 3 {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
-        if !config.params.is_empty() || config.key_qp_offset.is_some() {
+        config
+            .params
+            .validate(Self::PARAM_SPECS)
+            .map_err(ConfigError::Param)?;
+        if config.key_qp_offset.is_some() {
             return Err(ConfigError::Unsupported(
-                "AV2 does not yet support parameter or key-QP overrides",
+                "AV2 does not yet support key-QP overrides",
             ));
         }
-        Ok(Self { order_hint: 0 })
+        Ok(Self {
+            order_hint: 0,
+            motion: ToolParams::from_overrides(&config.params).motion_search >= 0.5,
+            search: crate::search::SearchParams::from_overrides(&config.params),
+        })
     }
 
     fn superblock_log2(&self) -> u8 {
@@ -74,6 +92,14 @@ impl CodecBackend for Av2Backend {
     ) -> Vec<u8> {
         let encoded = if plan.frame_type == FrameType::Key {
             crate::intra::encode_keyframe(source, plan.quantizer as u8)
+        } else if self.motion {
+            crate::inter::encode_inter_with_params(
+                source,
+                reference.expect("planned inter reference"),
+                plan.quantizer as u8,
+                self.order_hint,
+                self.search,
+            )
         } else {
             crate::inter::encode_inter(
                 source,
@@ -219,6 +245,35 @@ mod tests {
         assert_eq!(encoder.encode(&source).metadata.quantizer, 0);
         assert!(encoder.rate_control_stats().is_none());
     }
+    #[test]
+    fn motion_search_parameters_work_through_shared_engine() {
+        let mut config = config();
+        config.params.set("av2.motion_search", 1.0);
+        config.params.set("av2.early_sse_per_lambda", 0.0);
+        config.params.set("av2.subpel_steps", 2.0);
+        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+        let mut decoder = crate::Decoder::default();
+        let mut source = Picture::new(16, 16, 0).unwrap();
+        for frame in 0..3 {
+            for y in 0..16 {
+                for (x, pixel) in source
+                    .plane_mut(PlaneIndex::Y)
+                    .view_mut()
+                    .row_mut(y)
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *pixel = ((x + frame) * 17 + y * 11) as u8;
+                }
+            }
+            let packet = encoder.encode(&source);
+            assert_eq!(
+                bytes(decoder.decode_ref(&packet.data).unwrap()),
+                bytes(&source)
+            );
+        }
+    }
+
     #[test]
     fn rejects_unimplemented_features() {
         let mut config = config();

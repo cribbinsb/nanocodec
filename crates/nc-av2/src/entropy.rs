@@ -79,6 +79,15 @@ pub struct Writer {
     pending: i32,
 }
 
+// Fixed-CDF candidate pricing rewinds only append-only carry bytes and scalars.
+#[derive(Clone, Copy)]
+pub(crate) struct Checkpoint {
+    length: usize,
+    low: u64,
+    range: u32,
+    pending: i32,
+}
+
 impl Default for Writer {
     fn default() -> Self {
         Self::new()
@@ -95,6 +104,26 @@ impl Writer {
             range: TOP,
             pending: -9,
         }
+    }
+
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            length: self.precarry.len(),
+            low: self.low,
+            range: self.range,
+            pending: self.pending,
+        }
+    }
+    pub(crate) fn restore(&mut self, checkpoint: Checkpoint) {
+        self.precarry.truncate(checkpoint.length);
+        self.low = checkpoint.low;
+        self.range = checkpoint.range;
+        self.pending = checkpoint.pending;
+    }
+    // Fractional bits consumed, including buffered arithmetic interval precision.
+    pub(crate) fn bits(&self) -> f64 {
+        (self.precarry.len() * 8) as f64 + f64::from(self.pending + 24)
+            - f64::from(self.range).log2()
     }
 
     /// Write a symbol without updating the CDF (`disable_cdf_update = 1`).
@@ -292,6 +321,29 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_rewind_preserves_carries_and_fractional_rate() {
+        let cdf = [29000, 11000, 0];
+        let mut baseline = Writer::new();
+        let mut trial = Writer::new();
+        assert_eq!(trial.bits(), 0.0);
+        for index in 0..512 {
+            baseline.fixed(index % 3, &cdf).unwrap();
+            trial.fixed(index % 3, &cdf).unwrap();
+            let saved = trial.checkpoint();
+            let before = trial.bits();
+            trial.literal(0x1234_5678, 32).unwrap();
+            assert!((trial.bits() - before - 32.0).abs() < 1e-10);
+            for symbol in 0..32 {
+                trial.fixed(symbol % 3, &cdf).unwrap();
+            }
+            assert!(trial.bits() > before + 32.0);
+            trial.restore(saved);
+            assert_eq!(trial.bits(), before);
+        }
+        assert_eq!(trial.finish(), baseline.finish());
+    }
 
     #[test]
     fn mixed_symbols_and_bypass_roundtrip() {

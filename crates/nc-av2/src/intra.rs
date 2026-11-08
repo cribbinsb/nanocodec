@@ -102,6 +102,16 @@ impl Tile {
                     (prediction[row * 4 + col] + residual[row * 4 + col]).clamp(0, 255) as u8;
             }
         }
+        self.update_context(p, x, y, coefficients);
+        Ok(())
+    }
+    pub(crate) fn update_context(
+        &mut self,
+        p: usize,
+        x: usize,
+        y: usize,
+        coefficients: &[i32; 16],
+    ) {
         let context = coefficients
             .iter()
             .map(|c| c.unsigned_abs())
@@ -115,7 +125,34 @@ impl Tile {
         let plane = &mut self.planes[p];
         plane.above[x / 4] = context;
         plane.left[y / 4] = context;
-        Ok(())
+    }
+    pub(crate) fn save_contexts(&self, x: usize, y: usize) -> [[u8; 4]; 3] {
+        std::array::from_fn(|p| {
+            let (px, py, extra) = if p == 0 {
+                (x / 4, y / 4, 1)
+            } else {
+                (x / 8, y / 8, 0)
+            };
+            [
+                self.planes[p].above[px],
+                self.planes[p].above[px + extra],
+                self.planes[p].left[py],
+                self.planes[p].left[py + extra],
+            ]
+        })
+    }
+    pub(crate) fn restore_contexts(&mut self, x: usize, y: usize, saved: [[u8; 4]; 3]) {
+        for (p, values) in saved.into_iter().enumerate() {
+            let (px, py, extra) = if p == 0 {
+                (x / 4, y / 4, 1)
+            } else {
+                (x / 8, y / 8, 0)
+            };
+            self.planes[p].above[px] = values[0];
+            self.planes[p].above[px + extra] = values[1];
+            self.planes[p].left[py] = values[2];
+            self.planes[p].left[py + extra] = values[3];
+        }
     }
 }
 pub(crate) fn blocks(x: usize, y: usize) -> [(usize, usize, usize); 6] {
