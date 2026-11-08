@@ -236,6 +236,15 @@ nc_encoder::param_group! {
         /// `work/av1-heldout/cdefsearch/{sec1,sec2v1}.{txt,json}`.
         cdef_local_strong_secondary: 2.0, [0.0, 3.0],
             "coded secondary strength (0..3, 3 means 4) of the strong local CDEF candidate: 0 keeps primary only; rounded to an integer",
+        /// SVT M12 level 9 filters every coded block with one frame strength:
+        /// base frames choose off or strong (pri 15) for the whole frame, the
+        /// others reuse it scaled (SVT: the midpoint, pri 7), where our
+        /// per-superblock search leaves most blocks unfiltered. Used only
+        /// with `cdef_per_superblock=0`; 0 keeps the QP-model candidate.
+        cdef_frame_strong: 0.0, [0.0, 1.0],
+            "frame-level CDEF path: 1 searches off/the strong luma candidate on base inter frames and applies it to every coded block; 0 keeps the QP model",
+        cdef_frame_nonbase_scale: 1.0, [0.0, 1.0],
+            "with cdef_frame_strong, non-base inter frames use the searched luma primary times this (SVT: 0.5, the midpoint with off); rounded",
         /// SVT level 7 searches chroma strengths where the QP model is off at
         /// high quality; 0 keeps the QP model.
         cdef_uv_search_primary: 0.0, [0.0, 15.0],
@@ -914,6 +923,19 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// The strong luma CDEF candidate: the configured primary (optionally
+    /// capped by the model, `cdef_local_strong_model_scale`) and secondary.
+    fn strong_luma_candidate(&self, model: (u8, u8)) -> (u8, u8) {
+        (
+            strong_luma_primary(
+                self.params.cdef_local_strong_primary,
+                model.0,
+                self.params.cdef_local_strong_model_scale,
+            ),
+            self.params.cdef_local_strong_secondary.round() as u8,
+        )
+    }
+
     /// The luma CDEF candidate tested against off: on key frames
     /// `cdef_key_primary` when set (SVT level 5 tries stronger primaries on
     /// I frames), otherwise the QP model's strength.
@@ -947,14 +969,7 @@ impl Av1Backend {
                 && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) as f32
                     >= self.params.cdef_local_strong_variance_min;
             let candidate = if strong {
-                (
-                    strong_luma_primary(
-                        self.params.cdef_local_strong_primary,
-                        luma_model.0,
-                        self.params.cdef_local_strong_model_scale,
-                    ),
-                    self.params.cdef_local_strong_secondary.round() as u8,
-                )
+                self.strong_luma_candidate(luma_model)
             } else {
                 self.key_luma_candidate(luma_model)
             };
@@ -989,8 +1004,13 @@ impl Av1Backend {
             return;
         }
         let mut search = None;
+        let frame_strong = self.params.cdef_frame_strong >= 0.5 && self.kind == FrameKind::Inter;
         if self.kind == FrameKind::Key || self.is_base_frame {
-            let candidate = self.key_luma_candidate(luma_model);
+            let candidate = if frame_strong {
+                self.strong_luma_candidate(luma_model)
+            } else {
+                self.key_luma_candidate(luma_model)
+            };
             let found = cdef::choose_luma(
                 source,
                 recon,
@@ -1003,6 +1023,11 @@ impl Av1Backend {
             self.cdef_luma = found.strength;
             (params.y_pri, params.y_sec) = found.strength;
             search = Some(found);
+        } else if frame_strong {
+            // SVT level 9: non-base frames do not search; they take the
+            // midpoint of the reference's strengths (off and the searched one).
+            let scale = self.params.cdef_frame_nonbase_scale;
+            params.y_pri = (f32::from(self.cdef_luma.0) * scale).round() as u8;
         }
         cdef::apply_with_source(
             recon,
