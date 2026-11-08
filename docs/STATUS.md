@@ -5,6 +5,14 @@ checkpoints are preserved. Start with [next-agent handover](handoff/next-agent.m
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 
+**2026-11-08 (AV1 key frames):** key frames are now partition-planned by a
+transform-based leaf cost (`planner.intra_plan=2`, AV1 only; was a fixed 16x16
+DC grid) and keep the inter chroma/luma step ratio (`av1.keyframe_chroma_scaled`;
+the −24 chroma offset had clamped key chroma qindex to 0 at high quality).
+TRAIN6 150f PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better; +110–215M
+instructions per 720p key frame. VAL + long-GOP confirmation pending. See the
+AV1 handoff.
+
 **2026-11-08 (hierarchical P):** `--temporal-layers 2|3` codes dyadic
 L1T2/L1T3 hierarchical-P in all three codecs and decoders (native + WASM):
 H.264 nal_ref_idc/sliding window, HEVC TemporalId sub-layers + RPS, AV1

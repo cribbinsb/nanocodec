@@ -38,6 +38,49 @@ display geometry) for both anchor and candidate. Callgrind cost: +2.3% to +5.9%.
 - Against SVT on bodycam_airport at matched quality we still need +28% rate: key frame about 45%, P frames about 55%.
 - Next here: CDEF strength selection. SVT M12 searches more on low-variance P frames (level 7: secondary pass and UV search), and on key frames (level 5: primaries 0/7/15).
 
+## Key frames: partition planning and chroma (2026-11-08, av1-partitions agent)
+
+Default since this landing: `planner.intra_plan = 2` and
+`av1.keyframe_chroma_scaled = 1`.
+
+- **Why key frames were weak.** They coded the CLI's fixed 16x16 DC grid
+  (`DEFAULT_BLOCK_LOG2`). SVT's M12 RTC key frames are DC + CfL too, but
+  32x32/64x64 where flat. The old variance planner (`intra_plan = 1`) was
+  worse than the fixed grid: source variance ignores coefficient cost and the
+  fact that TX_64X64 never codes the upper 32 frequencies (text superblocks at
+  `--block 64` reach MSE ~280; that is the transform's definition, not a bug).
+- **Transform planner** (`nc-encoder/src/key_plan.rs`,
+  `CodecBackend::intra_leaf_cost`): each 64/32/16/8 leaf is costed by DC
+  prediction from the source neighbours, forward transform, quantisation,
+  CDF coefficient bits and the distortion left (`coefficient_gain`, which keeps
+  uncoded 64x64 energy), plus λ · mode and partition bits (SVT I-frame
+  PD0_LVL_5). HEVC/H.264 have no leaf cost and keep the fixed size.
+- **Key chroma.** `chroma_delta_q` (−24) was subtracted from the boosted key
+  qindex, where the AC table is steep: key chroma step 0.13–0.35× luma
+  (0.68× on P frames); at q108 chroma qindex clamped to 0 and the airport key
+  was 70.6 KB vs 26.2 KB without the offset (same luma PSNR). The key now keeps
+  the inter chroma/luma step ratio, under fixed QP and rate control.
+- **Numbers** (bodycam_airport key, q120): old 30.2 KB Y 53.26; +chroma
+  24.4 KB; +planner 19.5 KB Y 53.46 / UV 56.75. SVT q28: 20.95 KB Y 53.68 /
+  UV 56.0. TRAIN6 150f screen (calibrated QPs, gated, CDEF-fix params on):
+  chroma alone PSNR-YUV/V1 BD −0.01%/+0.26% (high-q grid on pp22 −0.57/−0.52);
+  chroma + planner −3.78%/−5.04%, every clip better on both (meva −8.2/−10.9,
+  pan −7.2/−7.2, pp22 −3.2/−6.7, crowd −1.5/−2.1, bc1 −1.5/−1.3, handheld
+  −1.1/−2.0). Cost: +110–215M instructions per 720p key frame (key ~2.2–3.4×).
+  VAL (12 clips, full gate) and a single-key long-GOP run
+  (long_bodycam_airport_seg2) were launched as confirmation; see STATUS.
+- **Key intra modes** (`av1.keyframe_intra_modes`, off) now rank modes by the
+  same transform estimate (SATD picked SMOOTH/PAETH at +7% bytes, −1.6 dB).
+  Still mixed (airport −1% bytes −0.26 dB, pp22 −1.4% bytes +0.01 dB); CfL
+  adds nothing on airport. Not adopted.
+- **Next:** planner CPU (CDF coefficient cost 20%, quantise 11%; an exact
+  child lower bound or dropping chroma from the leaf cost are candidates);
+  P-frame partitions (ours ~68% 64x64 vs SVT 92% on airport; half of our
+  split superblocks end with four identical child vectors).
+- Tools: `work/av1-partitions/kp.py` (key/P split per encode, dav1d-gated),
+  `ksum.py` (aom-inspect key-frame summary), `screen.py` (curve screen over
+  `tune.measure_curve`).
+
 ## Current continuation state (2026-11-07 evening)
 
 Use [overnight.md](overnight.md) for live process ownership and frozen evidence.
