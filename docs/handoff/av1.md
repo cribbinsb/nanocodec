@@ -83,6 +83,31 @@ display geometry) for both anchor and candidate. Callgrind cost: +2.3% to +5.9%.
 - Against SVT on bodycam_airport at matched quality we still need +28% rate: key frame about 45%, P frames about 55%.
 - Next here: CDEF strength selection. SVT M12 searches more on low-variance P frames (level 7: secondary pass and UV search), and on key frames (level 5: primaries 0/7/15).
 
+## Deblocking loop filter (2026-11-08, av1-partitions agent)
+
+`av1.loop_filter` (default 0) enables the AV1 loop filter (AV1 §7.14):
+nc-dsp `deblock/av1.rs` (4/6/8/14-tap filters, batched 16-lane portable
+kernel, per-line test reference), nc-av1 `loopfilter.rs` (edge walk, filter
+length, thresholds, header syntax) in the encoder and our decoder, before
+CDEF. Levels: libaom pick-from-Q, `av1.loop_filter_level_scale`,
+`av1.loop_filter_sharpness`. Bit-exact with aomdec/dav1d/our decoder; four
+conformance cases. Cost: about +20% instructions (crowd 720p q200).
+
+Not adopted: it wins PSNR everywhere but loses VMAF on textured/noisy clips
+at every strength. Staged TRAIN 60f PSNR-YUV/V1 BD: full level −5.46/+1.53,
+×0.5 −4.64/+1.85, sharpness 4 −3.94/+2.37, ×0.5+sharp4 −3.36/+2.10; meva
++8 to +12% V1, pan0223/pp22_004/bdd_c497 +5 to +8%. ×0.25 on meva+pp22 still
++7.0%; with strong CDEF off or per-SB CDEF off +8.9/+8.7% (so not CDEF
+stacking). Level 0 with the flag on is byte-identical (no side effect).
+Analysed noise sigma does not separate winners from losers (crowd_mot17_09
+0.20 wins, meva 0.15 loses). An AVX2 kernel is parked until a variant is
+worth adopting.
+
+Earlier diagnosis that led here (meva, AV1 q200 vs our HEVC q44 at matched
+rate, PSNR equal): AV1 shows block-edge excess at 16/32 boundaries and
+smoother interiors; HEVC deblocks and keeps more interior texture. The
+VMAF result says interior texture, not edges, is what V1 rewards there.
+
 ## Key frames: partition planning and chroma (2026-11-08, av1-partitions agent)
 
 Default since this landing: `planner.intra_plan = 2` and
