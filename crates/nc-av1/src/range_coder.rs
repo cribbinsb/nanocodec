@@ -9,7 +9,7 @@
 //! Symbols coded with a [`Cdf`] adapt it afterwards (`disable_cdf_update =
 //! 0`); booleans and literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
 
-use crate::cdf::Cdf;
+use crate::cdf::{COST_UNITS_PER_BIT, Cdf};
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
 const PROB_TOP: u32 = 1 << 15;
@@ -45,21 +45,30 @@ pub trait SymbolSink {
     }
 }
 
-/// A [`SymbolSink`] that adds up the cost in bits of what would be coded,
-/// leaving the CDFs untouched.
+/// A [`SymbolSink`] that adds up the cost of what would be coded, leaving the
+/// CDFs untouched: integer 1/512-bit symbol costs from each CDF's cache
+/// ([`Cdf::cost_q9`]), so the sum has no floating-point dependency chain.
 #[derive(Debug, Default)]
 pub struct BitCounter {
-    /// Bits so far.
-    pub bits: f32,
+    /// Cost so far, in 1/512 bit.
+    cost_q9: u32,
+}
+
+impl BitCounter {
+    /// The cost so far in bits.
+    #[must_use]
+    pub fn bits(&self) -> f32 {
+        self.cost_q9 as f32 / COST_UNITS_PER_BIT as f32
+    }
 }
 
 impl SymbolSink for BitCounter {
     fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, _nsyms: usize) {
-        self.bits += cdf.bits(s);
+        self.cost_q9 += cdf.cost_q9(s);
     }
 
     fn write_literal_bit(&mut self, _bit: bool) {
-        self.bits += 1.0;
+        self.cost_q9 += COST_UNITS_PER_BIT;
     }
 }
 

@@ -31,20 +31,59 @@ const RATE_BASE: u32 = 3;
 /// Cap on the alphabet-size term of the rate (`Min(FloorLog2(N), 2)`).
 const RATE_ALPHABET_MAX: u32 = 2;
 
+/// Cost units per bit of [`Cdf::cost_q9`] (libaom `AV1_PROB_COST_SHIFT`).
+pub const COST_UNITS_PER_BIT: u32 = 1 << 9;
+
 /// One adaptive CDF of up to `N` symbols, with its counter (the spec's
-/// extra last array entry).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// extra last array entry) and a cache of its symbol costs.
+///
+/// Rate estimation prices far more symbols than are coded, so the cost of
+/// every symbol is computed once per CDF state, as integers in 1/512 bit
+/// (libaom `av1_cost_tokens_from_cdf`, SVT-AV1's per-context rate tables),
+/// and dropped whenever the CDF adapts. Equality ignores the cache.
+#[derive(Debug, Clone, Copy)]
 pub struct Cdf<const N: usize> {
     /// Inverse CDF; entries past the alphabet in use are zero padding.
     pub icdf: [u16; N],
     count: u8,
+    /// Whether `costs` matches `icdf`.
+    costed: bool,
+    /// [`Cdf::bits`] of each symbol in 1/512 bit, when `costed`.
+    costs: [u16; N],
 }
+
+impl<const N: usize> PartialEq for Cdf<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.icdf == other.icdf && self.count == other.count
+    }
+}
+
+impl<const N: usize> Eq for Cdf<N> {}
 
 impl<const N: usize> Cdf<N> {
     /// A fresh CDF (counter 0) with inverse CDF `icdf`.
     #[must_use]
     pub const fn new(icdf: [u16; N]) -> Self {
-        Self { icdf, count: 0 }
+        Self {
+            icdf,
+            count: 0,
+            costed: false,
+            costs: [0; N],
+        }
+    }
+
+    /// Cost of coding `symbol` with this CDF as it stands, in 1/512 bit
+    /// ([`COST_UNITS_PER_BIT`]): [`Cdf::bits`] rounded, computed once per
+    /// CDF state.
+    pub fn cost_q9(&mut self, symbol: usize) -> u32 {
+        if !self.costed {
+            for (s, cost) in self.costs.iter_mut().enumerate() {
+                let bits = symbol_bits(&self.icdf, s);
+                *cost = (bits * COST_UNITS_PER_BIT as f32).round() as u16;
+            }
+            self.costed = true;
+        }
+        u32::from(self.costs[symbol])
     }
 
     /// Move the CDF towards `symbol` of an `nsyms`-symbol alphabet (AV1
@@ -64,6 +103,7 @@ impl<const N: usize> Cdf<N> {
             }
         }
         self.count += u8::from(self.count < COUNT_MAX);
+        self.costed = false;
     }
 
     /// Cost in bits of coding `symbol` with this CDF as it stands.

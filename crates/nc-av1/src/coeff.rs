@@ -347,7 +347,7 @@ impl CoeffCdfs {
             levels,
             eob,
         );
-        counter.bits
+        counter.bits()
     }
 
     /// Current nonzero-vs-zero transform skip-flag rate, in literal bits.
