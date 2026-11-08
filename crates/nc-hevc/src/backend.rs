@@ -166,6 +166,20 @@ impl FrameQuantization {
     }
 }
 
+/// Which forward transform sizes use the staged row approximation
+/// (`hevc.fast_forward16`, `hevc.fast_forward32`).
+#[derive(Debug, Clone, Copy)]
+struct FastForward {
+    rows16: bool,
+    rows32: bool,
+}
+
+impl FastForward {
+    fn applies(self, n: usize) -> bool {
+        (n == 16 && self.rows16) || (n == 32 && self.rows32)
+    }
+}
+
 /// Exact engine prediction stored directly in the reusable luma CU buffer.
 #[derive(Debug, Clone, Copy)]
 struct CachedLuma {
@@ -232,8 +246,7 @@ pub struct HevcBackend {
     lambda_scale: f32,
     frame_quantization: FrameQuantization,
     column_zero_scale: f32,
-    fast_forward16: bool,
-    fast_forward32: bool,
+    fast_forward: FastForward,
     pre_transform_zero_scale: f32,
     tu16_chroma_concentration_q16: u32,
     /// Minimum scan gap before a trailing ±1 level is dropped (0: never).
@@ -246,6 +259,8 @@ pub struct HevcBackend {
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
     early_merge_lambdas: f32,
+    /// P-frame intra CUs search only planar, DC, pure H/V and the MPMs.
+    coarse_inter_intra: bool,
     early_merge: Option<EarlyMergeHint>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
@@ -347,6 +362,11 @@ nc_encoder::param_group! {
         // Full21 TRAIN PSNR/V1 BD+1.525%/+1.161%; held-out+.771%/+.011%.
         // TRAIN crowd027 V1+7.976%; crowd-low noise -2.476V1 at200kbps.
         // Default off; Fast selects .03. See HEVC handoff for full evidence.
+        // Default 1: HEVC Default TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
+        // +0.24% / +0.56% for -3.7% (crowd09) / -0.6% (city) instructions:
+        // J = -0.86. Full TRAIN confirmation follows.
+        coarse_inter_intra: 1.0, [0.0, 1.0],
+            "1 limits P-frame intra CUs to planar, DC, pure horizontal/vertical and the MPMs (no angular sweep): faster, coarser intra",
         early_merge_lambdas: 0.0, [0.0, 1.0],
             "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN
@@ -442,8 +462,10 @@ impl CodecBackend for HevcBackend {
             rounding,
             frame_quantization,
             column_zero_scale: params.column_zero_scale,
-            fast_forward16: params.fast_forward16 >= 0.5,
-            fast_forward32: params.fast_forward32 >= 0.5,
+            fast_forward: FastForward {
+                rows16: params.fast_forward16 >= 0.5,
+                rows32: params.fast_forward32 >= 0.5,
+            },
             pre_transform_zero_scale: params.pre_transform_zero_scale,
             tu16_chroma_concentration_q16: (params.tu16_chroma_concentration * 65536.0).round()
                 as u32,
@@ -463,6 +485,7 @@ impl CodecBackend for HevcBackend {
             ],
             cached_luma: None,
             early_merge_lambdas: params.early_merge_lambdas,
+            coarse_inter_intra: params.coarse_inter_intra >= 0.5,
             early_merge: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
@@ -971,6 +994,23 @@ impl HevcBackend {
             }
         };
         let mut best = (f32::MAX, predict::DC);
+        if self.coarse_inter_intra && self.slice == SliceKind::Predicted {
+            // P-frame intra mostly repairs brightness changes and occlusions,
+            // where a smooth prediction does most of the work; the angular
+            // sweep (about 16 SATD evaluations) is kept for key frames.
+            for mode in [
+                predict::PLANAR,
+                predict::DC,
+                predict::HORIZONTAL,
+                predict::VERTICAL,
+            ]
+            .into_iter()
+            .chain(mpm)
+            {
+                cost(mode, &mut best);
+            }
+            return best.1;
+        }
         for mode in [predict::PLANAR, predict::DC]
             .into_iter()
             .chain((2..predict::MODES).step_by(4))
@@ -1249,7 +1289,7 @@ impl HevcBackend {
         out: &mut [i32],
     ) -> bool {
         let n = transform.side();
-        if (n == 16 && self.fast_forward16) || (n == 32 && self.fast_forward32) {
+        if self.fast_forward.applies(n) {
             self.dsp
                 .hevc_forward_approx_rows_unless_zero(transform, residual, n, limit, out)
         } else if n >= 16 {
