@@ -18,9 +18,7 @@ MAX_TEMPORAL_LAYERS = 3
 
 
 class Nanocodec(EncoderAdapter):
-    """nanocodec. Key frames every intra period; inter frames in between for
-    codecs whose backend supports them (AV1 so far; H.264 and HEVC still code
-    every frame intra)."""
+    """Native low-delay encoder; VP9/AV2 currently support one temporal layer."""
 
     def __init__(self, codec: Codec, quantizer_range: tuple[int, int],
                  preset: str | None = None):
@@ -33,7 +31,7 @@ class Nanocodec(EncoderAdapter):
 
     def supports_temporal_layers(self, layers: int) -> bool:
         # Hierarchical-P structures (docs/handoff/hierarchical-p.md).
-        return 1 <= layers <= MAX_TEMPORAL_LAYERS
+        return layers == 1 if self.codec in (Codec.VP9, Codec.AV2) else 1 <= layers <= MAX_TEMPORAL_LAYERS
 
     def supports_recon(self) -> bool:
         return True
@@ -45,6 +43,8 @@ class Nanocodec(EncoderAdapter):
         return find_tool("nanocodec", paths)
 
     def command(self, job: EncodeJob, paths: Paths) -> list[str]:
+        if not self.supports_temporal_layers(job.structure.temporal_layers):
+            raise ValueError(f"{self.name} does not support requested temporal layers")
         clip, (num, den) = job.clip, fps_fraction(job.clip.fps)
         cmd = [str(find_tool("nanocodec", paths)), "encode", "--codec", self.codec.value,
                "--input", str(clip.yuv), "--width", str(clip.width), "--height", str(clip.height),
@@ -90,4 +90,6 @@ def nanocodec_encoders() -> list[Nanocodec]:
         Nanocodec(Codec.AV1, (40, 255)),
         Nanocodec(Codec.H264, (10, 51)),
         Nanocodec(Codec.HEVC, (10, 51)),
+        Nanocodec(Codec.VP9, (1, 255)),
+        Nanocodec(Codec.AV2, (1, 255)),
     ]

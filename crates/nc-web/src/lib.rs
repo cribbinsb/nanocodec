@@ -18,6 +18,8 @@ enum EncoderKind {
     H264(Box<Encoder<nc_h264::H264Backend>>),
     Hevc(Box<Encoder<nc_hevc::HevcBackend>>),
     Av1(Box<Encoder<nc_av1::Av1Backend>>),
+    Vp9(Box<Encoder<nc_vp9::Vp9Backend>>),
+    Av2(Box<Encoder<nc_av2::Av2Backend>>),
 }
 
 impl EncoderKind {
@@ -26,6 +28,8 @@ impl EncoderKind {
             Self::H264(e) => e.set_rate_control(config),
             Self::Hevc(e) => e.set_rate_control(config),
             Self::Av1(e) => e.set_rate_control(config),
+            Self::Vp9(e) => e.set_rate_control(config),
+            Self::Av2(e) => e.set_rate_control(config),
         }
     }
 
@@ -34,6 +38,8 @@ impl EncoderKind {
             Self::H264(e) => e.request_keyframe(),
             Self::Hevc(e) => e.request_keyframe(),
             Self::Av1(e) => e.request_keyframe(),
+            Self::Vp9(e) => e.request_keyframe(),
+            Self::Av2(e) => e.request_keyframe(),
         }
     }
 
@@ -42,6 +48,8 @@ impl EncoderKind {
             Self::H264(e) => e.disable_rate_control(),
             Self::Hevc(e) => e.disable_rate_control(),
             Self::Av1(e) => e.disable_rate_control(),
+            Self::Vp9(e) => e.disable_rate_control(),
+            Self::Av2(e) => e.disable_rate_control(),
         }
     }
 
@@ -50,6 +58,8 @@ impl EncoderKind {
             Self::H264(e) => e.rate_control_stats(),
             Self::Hevc(e) => e.rate_control_stats(),
             Self::Av1(e) => e.rate_control_stats(),
+            Self::Vp9(e) => e.rate_control_stats(),
+            Self::Av2(e) => e.rate_control_stats(),
         }
     }
 
@@ -58,6 +68,8 @@ impl EncoderKind {
             Self::H264(e) => e.encode(source),
             Self::Hevc(e) => e.encode(source),
             Self::Av1(e) => e.encode(source),
+            Self::Vp9(e) => e.encode(source),
+            Self::Av2(e) => e.encode(source),
         }
     }
 }
@@ -85,6 +97,7 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
         Codec::H264 => include_str!("../../../presets/candidates/h264-joint-fast.toml"),
         Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
         Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
+        Codec::Vp9 | Codec::Av2 => "",
     };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -118,13 +131,15 @@ impl BrowserEncoder {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
             return Err(js_error("Use dimensions between64x64 and1920x1080"));
         }
-        if fps == 0 || fps > 60 || key_interval == 0 || key_interval > 600 {
+        if fps == 0 || fps > 60 || key_interval == 0 || key_interval > fps.saturating_mul(30) {
             return Err(js_error("Invalid frame rate or keyframe interval"));
         }
         let codec = match codec {
             "h264" => Codec::H264,
             "hevc" => Codec::Hevc,
             "av1" => Codec::Av1,
+            "vp9" => Codec::Vp9,
+            "av2" => Codec::Av2,
             _ => return Err(js_error("Unknown codec")),
         };
         let config = EncoderConfig {
@@ -134,7 +149,11 @@ impl BrowserEncoder {
             frame_rate: FrameRate { num: fps, den: 1 },
             quantizer: qp,
             intra_period: key_interval,
-            block_log2: 4,
+            block_log2: if matches!(codec, Codec::Vp9 | Codec::Av2) {
+                3
+            } else {
+                4
+            },
             key_qp_offset: None,
             temporal_layers: 1,
             signal: nc_encoder::StreamSignal::default(),
@@ -144,6 +163,8 @@ impl BrowserEncoder {
             Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Hevc => EncoderKind::Hevc(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Av1 => EncoderKind::Av1(Box::new(Encoder::new(config).map_err(js_error)?)),
+            Codec::Vp9 => EncoderKind::Vp9(Box::new(Encoder::new(config).map_err(js_error)?)),
+            Codec::Av2 => EncoderKind::Av2(Box::new(Encoder::new(config).map_err(js_error)?)),
         };
         Ok(Self {
             inner,
@@ -232,6 +253,8 @@ enum DecoderKind {
     H264(Box<nc_h264::Decoder>),
     Hevc(Box<nc_hevc::Decoder>),
     Av1(Box<nc_av1::Decoder>),
+    Vp9(Box<nc_vp9::stream::Decoder>),
+    Av2(Box<nc_av2::Decoder>),
 }
 
 /// An independent subset decoder; no encoder instance or reconstruction is needed.
@@ -246,13 +269,15 @@ pub struct BrowserDecoder {
 impl BrowserDecoder {
     /// Create a decoder for per-frame Annex-B or raw AV1 OBU packets.
     /// # Errors
-    /// Rejects codec names other than h264, hevc and av1.
+    /// Rejects codec names other than h264, hevc, av1, vp9 and av2.
     #[wasm_bindgen(constructor)]
     pub fn new(codec: &str) -> Result<Self, JsValue> {
         let inner = match codec {
             "h264" => DecoderKind::H264(Box::default()),
             "hevc" => DecoderKind::Hevc(Box::default()),
             "av1" => DecoderKind::Av1(Box::default()),
+            "vp9" => DecoderKind::Vp9(Box::default()),
+            "av2" => DecoderKind::Av2(Box::default()),
             _ => return Err(js_error("Unknown codec")),
         };
         Ok(Self { inner, last: None })
@@ -269,6 +294,8 @@ impl BrowserDecoder {
             DecoderKind::H264(d) => d.decode(packet),
             DecoderKind::Hevc(d) => d.decode(packet),
             DecoderKind::Av1(d) => d.decode(packet),
+            DecoderKind::Vp9(d) => d.decode(packet),
+            DecoderKind::Av2(d) => d.decode(packet),
         }
         .map_err(js_error)?;
         let rgba = pixels::to_rgba(&picture);

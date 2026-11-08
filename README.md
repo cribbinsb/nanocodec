@@ -1,6 +1,6 @@
 # nanocodec
 
-Low-latency H.264, HEVC and AV1 encoders with independent Rust subset decoders.
+Low-latency H.264, HEVC, AV1, VP9 and AV2 encoders with independent Rust subset decoders.
 The codecs share analysis and DSP kernels and build natively or for WebAssembly.
 
 ## Browser comparison demo
@@ -25,7 +25,7 @@ Generated `web/pkg/` files are excluded from git; rebuild after Rust changes.
 For an existing matching bindgen executable, set `WASM_BINDGEN=/path/to/wasm-bindgen`.
 
 These decoders support the syntax emitted by nanocodec, not arbitrary H.264,
-HEVC or AV1 files. Input video files in the demo are opened by the browser,
+HEVC, AV1, VP9 or AV2 files. Input video files in the demo are opened by the browser,
 then their frames are re-encoded by nanocodec. See [the demo guide](web/README.md)
 for controls, timing interpretation and development checks.
 
@@ -36,7 +36,7 @@ cargo build --release
 cargo test --workspace
 ```
 
-The command-line encoder reads raw I420. Realtime rate control uses packet-size
+The command-line encoder reads raw I420, YV12 or NV12. Realtime rate control uses packet-size
 feedback, current-frame complexity and a configurable buffer, with no lookahead:
 
 ```sh
@@ -45,16 +45,22 @@ nanocodec encode --codec av1 --input input.yuv --width 640 --height 360 \
   --output video.ivf
 ```
 
-The command-line encoder reads raw I420. The native decoder writes raw I420:
+The native decoder writes raw I420:
 
 ```sh
 nanocodec decode --codec av1 --input video.ivf --output decoded.yuv
 ```
 
 H.264 and HEVC accept Annex-B input; see [CLI usage](crates/nc-cli/README.md).
-Codec libraries expose
-`Decoder::new()` and `Decoder::decode(packet)` returning `nc_common::Picture`.
+Codec libraries expose `Decoder::decode(packet)` returning `nc_common::Picture`;
+AV2 uses `Decoder::default()` for construction.
 See [project status](docs/STATUS.md), [procedures](docs/PROCEDURES.md), and
 [design notes](DESIGN_NOTES.md) for formats, conformance checks and performance
 work. Reference benchmarks and native CPU measurements are separate from browser
 wall-time measurements.
+
+VP9 and AV2 are initial native subsets on `feature/vp9-av2`: 8-bit 4:2:0,
+image dimensions divisible by eight, and one temporal layer. Both support
+forward pictures, realtime rate control and browser decoding. Their compression
+and speed are still being developed; see the [implementation handoff](docs/handoff/vp9-av2.md)
+for supported tools, limits and independently checked results.

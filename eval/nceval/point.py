@@ -76,7 +76,8 @@ def encode_streamed(command: EncodeCommand, fmt: YuvFormat, sinks: list[FrameSin
 def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: StreamSpec,
               paths: Paths, metrics: list[MetricComponent] | None = None,
               own_decoder: Path | None = None,
-              env: dict[str, str] | None = None, standard: bool = True) -> PointResult:
+              env: dict[str, str] | None = None, standard: bool = True,
+              serial_gate: bool = False) -> PointResult:
     """Encode (scoring the reconstruction with `metrics`), then gate the stream.
 
     `spec.reference` is the metric reference clip, read only for its first
@@ -100,5 +101,5 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
         raise ProcessFailed(f"encoder reconstructed {frames} frames, expected {spec.frames}")
     gate = gate_stream(bitstream, codec, spec.fmt, spec.frames, paths,
                        expected_md5s=recon_md5s.digests, own_decoder=own_decoder,
-                       standard=standard)
+                       standard=standard, serial=serial_gate)
     return PointResult(gate, recon_sha.hexdigest(), measurement if gate.passed else None)

@@ -9,7 +9,7 @@ engine can never reach a codec (and codecs never depend on each other).
     1  nc-dsp
     2  nc-analysis
     3  nc-encoder
-    4  nc-h264, nc-hevc, nc-av1
+    4  nc-h264, nc-hevc, nc-av1, nc-vp9, nc-av2
     5  nc-capi, nc-cli, nc-checkasm   (front ends and tools)
 
 A new crate must be added to LAYERS, or this check fails, so the layering is
@@ -28,6 +28,8 @@ LAYERS = {
     "nc-h264": 4,
     "nc-hevc": 4,
     "nc-av1": 4,
+    "nc-vp9": 4,
+    "nc-av2": 4,
     "nc-capi": 5,
     "nc-cli": 5,
     "nc-web": 5,

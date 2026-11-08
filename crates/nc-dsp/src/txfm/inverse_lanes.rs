@@ -1,8 +1,14 @@
 //! Minimal inverse-butterfly operations: what the generated inverse DCT
-//! graphs (`dct.rs`) need from a lane type. Every [`I32Lanes`] type provides
-//! them with libaom's exact 32-bit arithmetic; the guarded NEON inverse
-//! (`neon_inverse.rs`) provides them on 16-bit lanes for blocks whose input
-//! L1 norm proves that no stage leaves the 16-bit range.
+//! graphs (`dct.rs`) need from a lane type. The graph topology is generated
+//! once; the lane type supplies the arithmetic policy:
+//!
+//! - every [`I32Lanes`] type: libaom's exact 32-bit AV1 arithmetic, whose
+//!   stage clamps saturate to 16 bits;
+//! - the guarded NEON inverse (`neon_inverse.rs`): the same results on 16-bit
+//!   lanes, for blocks whose input L1 norm proves no stage leaves the 16-bit
+//!   range;
+//! - VP9's scalar adapter (`vp9_txfm.rs`): libvpx's normative arithmetic,
+//!   which wraps intermediates to 16 bits instead of saturating.
 
 use crate::simd::I32Lanes;
 
@@ -56,5 +62,32 @@ impl<V: I32Lanes> InverseLanes for V {
     #[inline]
     fn clamp16(self) -> Self {
         I32Lanes::clamp16(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn av1_policy_matches_original_libaom_inverse8() {
+        // Original libaom v3.15.3 av1_idct8, cos_bit=12, stage_range=16.
+        // Full i16 inputs exercise clamps that must not become VP9 wrapping.
+        let mut state = 17u32;
+        let mut hash = 14_695_981_039_346_656_037u64;
+        for _ in 0..200 {
+            let input = std::array::from_fn(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state & 65535) as i32 - 32768
+            });
+            let mut output = [0; 8];
+            crate::txfm::dct::idct8(&input, &mut output, &crate::txfm::COSPI_12, 12);
+            for value in output {
+                for byte in value.to_le_bytes() {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211);
+                }
+            }
+        }
+        assert_eq!(hash, 0x4d22_0565_b03a_1ed4);
     }
 }

@@ -1,11 +1,11 @@
-// Container writing is separate from the codec: AV1 downloads use IVF timestamps.
+// Container writing is separate from the codec: AV1/VP9 downloads use IVF timestamps.
 export const MAX_RECORDING_BYTES = 16 * 1024 * 1024;
 export function streamBlob(codec, width, height, frames) {
-  if (codec !== 'av1') return new Blob(frames.map(f => f.data), { type: 'application/octet-stream' });
+  if (!['av1', 'vp9', 'av2'].includes(codec)) return new Blob(frames.map(f => f.data), { type: 'application/octet-stream' });
   const header = new ArrayBuffer(32), view = new DataView(header);
   new Uint8Array(header).set([68, 75, 73, 70], 0); // DKIF
   view.setUint16(6, 32, true);
-  new Uint8Array(header).set([65, 86, 48, 49], 8); // AV01
+  new Uint8Array(header).set(codec === 'vp9' ? [86, 80, 57, 48] : [65, 86, 48, codec === 'av2' ? 50 : 49], 8); // VP90 / AV01 / AV02
   view.setUint16(12, width, true); view.setUint16(14, height, true);
   view.setUint32(16, 1_000_000, true); view.setUint32(20, 1, true);
   view.setUint32(24, frames.length, true);

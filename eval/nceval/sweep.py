@@ -285,8 +285,11 @@ class Sweep:
         """
         grid = _coarse_grid(encoder.quantizer_range)
         probe_frames = min(frames, max(1, round(PROBE_SECONDS * clip.fps)))
+        # Full-length probes are final encodes already: share their cache path.
+        # Short excerpts stay separate from the calibrated/full-length points.
+        probe_work = work if probe_frames == frames else work / f"probe-{probe_frames}f"
         probe = {q: self._rate_probe(encoder, clip, cfg, q, probe_frames,
-                                     work / f"probe-{probe_frames}f") for q in grid}
+                                     probe_work) for q in grid}
         if probe_frames == frames:
             return probe
         nominal = nominal_targets(clip)
@@ -459,7 +462,7 @@ def payload_bytes(bitstream: Path, codec: Codec, frames: int) -> int:
     are part of the H.264/HEVC byte stream format.
     """
     size = bitstream.stat().st_size
-    if codec is Codec.AV1:
+    if codec in (Codec.AV1, Codec.VP9, Codec.AV2):
         size -= IVF_FILE_HEADER_BYTES + IVF_FRAME_HEADER_BYTES * frames
     return size
 

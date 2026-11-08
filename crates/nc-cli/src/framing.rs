@@ -1,11 +1,11 @@
-//! Container framing of our streams: IVF frames (AV1) and Annex-B access
+//! Container framing of our streams: IVF frames (AV1/VP9) and Annex-B access
 //! units (H.264, HEVC), read with bounded memory per frame.
 //!
 //! Annex-B parameter sets are attached to the following VCL NAL: the emitted
 //! subset has exactly one slice per picture and needs no frame-number
 //! heuristics.
 
-use std::io::BufRead;
+use std::io::{self, BufRead, Write};
 
 use nc_encoder::Codec;
 
@@ -36,7 +36,7 @@ pub(crate) struct IvfFrame<'a> {
     pub packet: &'a [u8],
 }
 
-/// Read an AV1 IVF file, calling `visit` with the header and every frame;
+/// Read an AV1 or VP9 IVF file, calling `visit` with the header and every frame;
 /// returns the number of frames.
 pub(crate) fn read_ivf<R: BufRead>(
     input: &mut R,
@@ -49,9 +49,9 @@ pub(crate) fn read_ivf<R: BufRead>(
     if &header[..4] != b"DKIF"
         || header[4..6] != [0, 0]
         || u16::from_le_bytes([header[6], header[7]]) as usize != IVF_HEADER_BYTES
-        || &header[8..12] != b"AV01"
+        || !matches!(&header[8..12], b"AV01" | b"VP90" | b"AV02")
     {
-        return Err("unsupported IVF header (expected version 0 AV01)".into());
+        return Err("unsupported IVF header (expected version 0 AV01, AV02 or VP90)".into());
     }
     let width = usize::from(u16::from_le_bytes([header[12], header[13]]));
     let height = usize::from(u16::from_le_bytes([header[14], header[15]]));
@@ -126,7 +126,9 @@ pub(crate) fn read_annex_b<R: BufRead>(
                     _ => return Err("unsupported HEVC NAL type outside emitted subset".into()),
                 }
             }
-            Codec::Av1 => return Err("AV1 input must be IVF".into()),
+            Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
+                return Err("AV1/AV2/VP9 input must be IVF".into());
+            }
         };
         if packet.len() > MAX_PACKET_BYTES - ANNEX_B_PREFIX.len()
             || nal.len() > MAX_PACKET_BYTES - ANNEX_B_PREFIX.len() - packet.len()
@@ -234,6 +236,48 @@ impl<R: BufRead> AnnexBReader<R> {
             return Err("empty Annex-B NAL".into());
         }
         Ok(Some(nal))
+    }
+}
+
+/// IVF writer shared by CLI AV1 and VP9, with an explicit codec identifier.
+pub(crate) struct IvfWriter<W: Write> {
+    out: W,
+}
+impl<W: Write> IvfWriter<W> {
+    pub fn new(
+        mut out: W,
+        codec: Codec,
+        width: u16,
+        height: u16,
+        fps_num: u32,
+        fps_den: u32,
+        count: u32,
+    ) -> io::Result<Self> {
+        let fourcc = match codec {
+            Codec::Av1 => b"AV01",
+            Codec::Vp9 => b"VP90",
+            Codec::Av2 => b"AV02",
+            _ => return Err(io::Error::other("codec does not use IVF")),
+        };
+        out.write_all(b"DKIF\x00\x00\x20\x00")?;
+        out.write_all(fourcc)?;
+        out.write_all(&width.to_le_bytes())?;
+        out.write_all(&height.to_le_bytes())?;
+        for value in [fps_num, fps_den, count, 0] {
+            out.write_all(&value.to_le_bytes())?;
+        }
+        Ok(Self { out })
+    }
+    pub fn write_frame(&mut self, data: &[u8], pts: u64) -> io::Result<()> {
+        let size =
+            u32::try_from(data.len()).map_err(|_| io::Error::other("IVF frame exceeds 4GiB"))?;
+        self.out.write_all(&size.to_le_bytes())?;
+        self.out.write_all(&pts.to_le_bytes())?;
+        self.out.write_all(data)
+    }
+    pub fn finish(mut self) -> io::Result<W> {
+        self.out.flush()?;
+        Ok(self.out)
     }
 }
 

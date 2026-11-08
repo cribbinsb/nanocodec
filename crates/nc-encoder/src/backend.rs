@@ -96,6 +96,24 @@ impl BlockDecision {
 
 /// A codec as seen by the engine.
 pub trait CodecBackend {
+    /// Whether the codec owns picture-level analysis and block traversal.
+    /// Such codecs still use shared GOP planning, rate control and reference
+    /// storage, but must not pay for a second unused motion/partition analysis.
+    const OWN_PICTURE_PIPELINE: bool = false;
+
+    /// Encode the whole picture for codecs opting into `OWN_PICTURE_PIPELINE`.
+    /// The engine supplies its planned quantizer/reference and owns feedback.
+    /// Other codecs use the ordinary block callbacks and never call this hook.
+    fn encode_picture(
+        &mut self,
+        _plan: &FramePlan,
+        _source: &Picture,
+        _reference: Option<&Picture>,
+        _recon: &mut Picture,
+    ) -> Vec<u8> {
+        unreachable!("picture pipeline requires an implementation")
+    }
+
     /// The backend's own tunable parameters (declared with
     /// [`param_group!`](crate::param_group), read from `config.params` in
     /// [`CodecBackend::new`]). Validated by the engine together with its own.

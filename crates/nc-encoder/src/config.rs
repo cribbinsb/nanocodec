@@ -15,6 +15,10 @@ pub enum Codec {
     Hevc,
     /// AV1.
     Av1,
+    /// VP9 Profile 0.
+    Vp9,
+    /// AV2 final v1.0.0 (experimental native subset).
+    Av2,
 }
 
 /// A frame rate as an exact rational number (e.g. 30000/1001).
@@ -64,7 +68,7 @@ pub struct EncoderConfig {
     /// Nominal frame rate (signalled in containers and timing info).
     pub frame_rate: FrameRate,
     /// Fixed quantiser in the codec's native scale: QP 0–51 for H.264 and
-    /// HEVC, `base_q_idx` 1–255 for AV1.
+    /// HEVC, `base_q_idx` 1–255 for AV1, qindex 0–255 for VP9.
     pub quantizer: u32,
     /// Frames between intra (key/IDR) frames: frame `i` is a key frame when
     /// `i % intra_period == 0`, otherwise an inter frame (if the backend
@@ -131,6 +135,8 @@ pub enum ConfigError {
     IntraRefresh(&'static str),
     /// A long-term reference cannot be used with these settings.
     LongTermReference(&'static str),
+    /// A codec-specific unsupported configuration.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -153,6 +159,7 @@ impl fmt::Display for ConfigError {
             Self::FrameRate => write!(f, "frame rate must be a non-zero fraction"),
             Self::IntraPeriod => write!(f, "intra period must be at least 1"),
             Self::TemporalLayers(n) => write!(f, "{n} temporal layers are not supported"),
+            Self::Unsupported(message) => f.write_str(message),
             Self::Param(e) => write!(f, "{e}"),
             Self::IntraRefresh(why) => write!(f, "intra refresh: {why}"),
             Self::LongTermReference(why) => write!(f, "long-term reference: {why}"),

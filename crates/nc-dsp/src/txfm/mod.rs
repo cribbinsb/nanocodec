@@ -51,7 +51,7 @@ pub(crate) mod dct;
 mod forward_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
-mod inverse_lanes;
+pub(crate) mod inverse_lanes;
 #[cfg(test)]
 mod range_probe;
 #[allow(unsafe_code)]

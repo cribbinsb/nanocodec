@@ -424,3 +424,13 @@ def test_contending_owners_sees_holders_and_queued_waiters(monkeypatch):
     finally:
         child.kill()
         child.wait()
+
+@pytest.mark.parametrize("serial", [False, True])
+def test_serial_gate_retains_every_decoder_check(tmp_path, serial):
+    # Sequential mode changes scheduling only; a disagreeing second decoder
+    # must still fail and no mismatching stream may enter the verified cache.
+    with patch.object(conformance, "_run_decoders", wraps=conformance._run_decoders) as run:
+        result = gate(tmp_path, frames(1, 2), frames(1, 3), serial=serial)
+    assert not result.passed and "differ at frame 1" in result.reason
+    assert run.call_count == (2 if serial else 1)
+    assert [call.args[-1] for call in run.call_args_list] == ([1, 1] if serial else [2])

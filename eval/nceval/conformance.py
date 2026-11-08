@@ -5,6 +5,7 @@ For each codec two independent decoders are run (CLAUDE.md "Testing"):
     H.264  ffmpeg (libavcodec)  +  JM ldecod (reference)
     HEVC   ffmpeg (libavcodec)  +  HM TAppDecoder (reference)
     AV1    ffmpeg (libdav1d)    +  libaom aomdec (reference)
+    VP9    ffmpeg (native vp9)  +  libvpx vpxdec (reference)
 
 The reference decoders are strict and catch syntax errors that ffmpeg would
 silently conceal; ffmpeg is run with error concealment disabled as well.
@@ -69,8 +70,9 @@ class _Ffmpeg(_Decoder):
     tool = "ffmpeg"
 
     def command(self, bitstream, out_yuv, codec, paths):
-        demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf"}[codec]
-        decoder = ["-c:v", "libdav1d"] if codec is Codec.AV1 else []
+        demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
+        decoder = ({Codec.AV1: ["-c:v", "libdav1d"],
+                    Codec.VP9: ["-c:v", "vp9"]}.get(codec, []))
         return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
                 "-err_detect", "explode", "-filter_threads", "1",
                 "-threads", str(FFMPEG_DECODE_THREADS), "-f", demuxer, *decoder, "-i", str(bitstream),
@@ -101,10 +103,36 @@ class _Aomdec(_Decoder):
                 "-o", str(out_yuv), str(bitstream)]
 
 
+class _Vpxdec(_Decoder):
+    tool = "vpxdec"
+
+    def command(self, bitstream, out_yuv, codec, paths):
+        return [str(self.binary(paths)), "--codec=vp9", "--rawvideo", "--i420",
+                "--threads=1", "-o", str(out_yuv), str(bitstream)]
+
+
+class _Avmdec(_Decoder):
+    tool = "avmdec"
+
+    def command(self, bitstream, out_yuv, codec, paths):
+        return [str(self.binary(paths)), "--rawvideo", "--i420", "--threads=1",
+                "-o", str(out_yuv), str(bitstream)]
+
+
+class _Dav2d(_Decoder):
+    tool = "dav2d"
+
+    def command(self, bitstream, out_yuv, codec, paths):
+        return [str(self.binary(paths)), "--threads", "1", "--filmgrain", "0",
+                "--muxer", "yuv", "--input", str(bitstream), "--output", str(out_yuv)]
+
+
 DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {
     Codec.H264: (_Ffmpeg("ffmpeg"), _Jm("jm")),
     Codec.HEVC: (_Ffmpeg("ffmpeg"), _Hm("hm")),
     Codec.AV1: (_Ffmpeg("ffmpeg-dav1d"), _Aomdec("aomdec")),
+    Codec.VP9: (_Ffmpeg("ffmpeg-native-vp9"), _Vpxdec("vpxdec")),
+    Codec.AV2: (_Avmdec("avmdec"), _Dav2d("dav2d")),
 }
 
 
@@ -115,7 +143,8 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
                 paths: Paths, *, expected_md5s: list[str] | None = None,
                 own_decoder: Path | None = None,
                 extra_sinks: list[FrameSink] = (), extra_threads: int = 0,
-                standard: bool = True, hold_slots: bool = True) -> GateResult:
+                standard: bool = True, hold_slots: bool = True,
+                serial: bool = False) -> GateResult:
     """Decode `bitstream` and compare every decode's per-frame hashes.
 
     Every decoder writes into a pipe that is hashed frame by frame; no
@@ -128,6 +157,8 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     `extra_sinks` (e.g. a MetricSession's) receive the frames of the first
     standard decoder, which then always runs; they must be discarded if the
     gate fails. The check holds one CPU slot per decoder plus `extra_threads`.
+    `serial=True` checks decoders one at a time, useful for tiny conformance
+    packets when only one shared slot is available. All checks still run.
     `hold_slots=False` when the caller already holds them (it must acquire
     them before starting the sinks' processes).
     """
@@ -151,8 +182,11 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         hashes[OWN_DECODER_NAME] = Md5Sink()
         decoders.append((OWN_DECODER_NAME, own_decoder, [hashes[OWN_DECODER_NAME]]))
 
-    errors = _run_decoders(bitstream, codec, fmt, paths, decoders,
-                           len(decoders) + extra_threads if hold_slots else 0)
+    errors = {}
+    groups = [[decoder] for decoder in decoders] if serial else [decoders]
+    for group in groups:
+        errors.update(_run_decoders(bitstream, codec, fmt, paths, group,
+                                   len(group) + extra_threads if hold_slots else 0))
     decoded = {name: sink.digests for name, sink in hashes.items()}
     for name, md5s in decoded.items():
         if errors.get(name):

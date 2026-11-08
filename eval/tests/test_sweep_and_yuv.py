@@ -3,7 +3,9 @@ accounting and the YUV MD5 helpers."""
 
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -11,7 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nceval.clips import Clip  # noqa: E402
 from nceval.codecs import Codec  # noqa: E402
-from nceval.sweep import (SweepConfig, _coarse_grid, fit_targets, payload_bytes,  # noqa: E402
+from nceval.config import Paths  # noqa: E402
+from nceval.conformance import GateResult  # noqa: E402
+from nceval.encoders.base import EncoderAdapter  # noqa: E402
+from nceval.sweep import (Sweep, SweepConfig, PROBE_SECONDS, _coarse_grid, fit_targets, payload_bytes,  # noqa: E402
                           pick_quantizers)
 from nceval.yuv import YuvFormat, first_mismatch, frame_md5s  # noqa: E402
 
@@ -79,6 +84,74 @@ def test_payload_bytes_strips_ivf_framing_only():
         stream.write_bytes(b"\0" * 1000)
         assert payload_bytes(stream, Codec.AV1, 10) == 1000 - 32 - 12 * 10
         assert payload_bytes(stream, Codec.HEVC, 10) == 1000
+
+
+def _check_probe_encode_reuse(frames: int, verify_recon: bool) -> None:
+    class FakeEncoder(EncoderAdapter):
+        name = "fake-cache-probe"
+        codec = Codec.HEVC
+        quantizer_range = (10, 51)
+
+        def verify_recon(self):
+            return verify_recon
+
+        def command(self, job, paths):
+            return [str(job.bitstream), str(job.frames), str(job.quantizer)]
+
+    calls = []
+
+    def fake_run(command, label):
+        path, count, quantizer = Path(command[0]), int(command[1]), int(command[2])
+        calls.append((path, count, quantizer))
+        path.write_bytes(b"x" * count * (64 - quantizer))
+
+    def fake_streamed(command, fmt, sinks):
+        args = command("/unused-reconstruction-pipe")
+        fake_run(args, "streamed")
+        for _ in range(int(args[1])):
+            for sink in sinks:
+                sink.consume(b"fake reconstruction")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        sweep = Sweep(Paths(root, root, root), None, "test")
+        encoder, clip, cfg = FakeEncoder(), _clip(30.0), SweepConfig(intra_period_seconds=10)
+        work = root / "curve"
+        probe_frames = min(frames, round(PROBE_SECONDS * clip.fps))
+        with patch("nceval.sweep._run", side_effect=fake_run), \
+                patch("nceval.sweep.encode_streamed", side_effect=fake_streamed), \
+                patch("nceval.sweep.cpu_slots", side_effect=lambda _: nullcontext()), \
+                patch.object(sweep, "_gate", return_value=GateResult(True)), \
+                patch.object(sweep, "_check_and_measure", return_value=True):
+            rates = sweep._estimate_rates(encoder, clip, cfg, frames, work)
+            grid = _coarse_grid(encoder.quantizer_range)
+            assert set(rates) == set(grid)
+            if frames == probe_frames:
+                assert len(calls) == len(grid)
+                assert all(path.parent == work for path, _, _ in calls)
+                selected = grid[0]
+            else:
+                assert len(calls) == len(grid) + 1  # excerpts plus one calibration
+                assert all(path.parent == work / f"probe-{probe_frames}f"
+                           and count == probe_frames for path, count, _ in calls[:-1])
+                assert calls[-1][0].parent == work and calls[-1][1] == frames
+                selected = next(q for q in grid if q != calls[-1][2])
+            before = len(calls)
+            assert sweep._measure_point(encoder, clip, cfg, selected, frames, work, "test")
+            # Exercise the real on-disk _encode cache, including reconstruction
+            # hashes for native adapters, rather than mocking the cache itself.
+            assert len(calls) == before + int(frames != probe_frames)
+
+
+def test_full_length_rate_probes_reuse_final_encode_cache():
+    for verify_recon in (False, True):
+        _check_probe_encode_reuse(16, verify_recon)
+        _check_probe_encode_reuse(60, verify_recon)  # exact excerpt boundary
+
+
+def test_short_rate_probes_do_not_replace_full_length_encodes():
+    for verify_recon in (False, True):
+        _check_probe_encode_reuse(90, verify_recon)
 
 
 if __name__ == "__main__":

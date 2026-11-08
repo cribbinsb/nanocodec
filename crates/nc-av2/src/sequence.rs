@@ -1,0 +1,410 @@
+//! Final AV2 v1.0.0 sequence-header payloads for the native basic subset.
+//!
+//! Syntax follows `sequence_header_obu` and the grouped tool syntax in AVM
+//! v1.0.0 `av2/encoder/bitstream.c` and `av2/decoder/{obu,decodeframe}.c`.
+//! Reference license: BSD-3-Clause-Clear plus separate AOM patent terms (see
+//! `docs/licenses/avm`). This module codes sequence configuration, not pictures.
+
+use nc_common::BitWriter;
+use nc_common::decode::{BitReader, DecodeError, Result};
+
+/// Sequence configuration for 8-bit 4:2:0, Main 4:2:0 IP0, one layer.
+///
+/// The emitted tool contract uses 64x64 superblocks, shared luma/chroma
+/// partitions, simple translational motion, reduced transform partitions,
+/// chroma DCT only, and equal AC/DC quantization. Optional enhancement tools
+/// are disabled. Frame/tile syntax must still implement the normative baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SequenceHeader {
+    /// Sequence header identifier, 0..15.
+    pub id: u8,
+    /// Maximum coded picture width, 1..65536.
+    pub max_width: u32,
+    /// Maximum coded picture height, 1..65536.
+    pub max_height: u32,
+    /// AV2 level index: 0..21 or 31 (maximum level).
+    /// Choosing a level does not itself prove level conformance of pictures.
+    pub level: u8,
+    /// A single-picture sequence omits inter-picture configuration.
+    pub single_picture: bool,
+    /// Order-hint width, 1..16 for video; must be zero for single pictures.
+    pub order_hint_bits: u8,
+}
+
+impl SequenceHeader {
+    pub(crate) fn validate(self) -> Result<()> {
+        if self.id > 15
+            || !(1..=65536).contains(&self.max_width)
+            || !(1..=65536).contains(&self.max_height)
+            || !(self.level <= 21 || self.level == 31)
+            || if self.single_picture {
+                self.order_hint_bits != 0
+            } else {
+                !(1..=16).contains(&self.order_hint_bits)
+            }
+        {
+            return Err(DecodeError::Malformed(
+                "AV2 basic sequence field out of range",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Encode a complete sequence-header payload, including trailing bits.
+/// # Errors
+/// Rejects invalid dimensions, identifiers, levels and order-hint widths.
+pub fn write(header: &SequenceHeader) -> Result<Vec<u8>> {
+    header.validate()?;
+    let mut syntax = Syntax::Write(BitWriter::new());
+    sequence(&mut syntax, *header)?;
+    let Syntax::Write(mut writer) = syntax else {
+        unreachable!()
+    };
+    writer.trailing_bits();
+    Ok(writer.into_bytes())
+}
+
+/// Parse the emitted basic sequence subset without allocating picture storage.
+/// # Errors
+/// Rejects truncation, unsupported tools, invalid fields and trailing garbage.
+pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
+    let mut syntax = Syntax::Read(BitReader::new(payload));
+    let header = sequence(
+        &mut syntax,
+        SequenceHeader {
+            id: 0,
+            max_width: 1,
+            max_height: 1,
+            level: 0,
+            single_picture: true,
+            order_hint_bits: 0,
+        },
+    )?;
+    let Syntax::Read(mut reader) = syntax else {
+        unreachable!()
+    };
+    if !reader.read_bit()? {
+        return Err(DecodeError::Malformed("AV2 sequence trailing one bit"));
+    }
+    while !reader.is_byte_aligned() {
+        if reader.read_bit()? {
+            return Err(DecodeError::Malformed("AV2 sequence trailing zero bits"));
+        }
+    }
+    if reader.remaining_bits() != 0 {
+        return Err(DecodeError::Malformed("AV2 sequence trailing bytes"));
+    }
+    header.validate()?;
+    Ok(header)
+}
+
+enum Syntax<'a> {
+    Write(BitWriter),
+    Read(BitReader<'a>),
+}
+
+impl Syntax<'_> {
+    fn field(&mut self, value: u32, bits: u32) -> Result<u32> {
+        match self {
+            Self::Write(writer) => {
+                writer.put_bits(value, bits);
+                Ok(value)
+            }
+            Self::Read(reader) => reader.read_bits(bits),
+        }
+    }
+
+    fn uvlc(&mut self, value: u32) -> Result<u32> {
+        match self {
+            Self::Write(writer) => {
+                writer.put_uvlc(value);
+                Ok(value)
+            }
+            Self::Read(reader) => reader.read_uvlc(),
+        }
+    }
+
+    fn fixed(&mut self, value: u32, bits: u32, name: &'static str) -> Result<()> {
+        if self.field(value, bits)? != value {
+            return Err(DecodeError::Unsupported(name));
+        }
+        Ok(())
+    }
+
+    fn off(&mut self, name: &'static str) -> Result<()> {
+        self.fixed(0, 1, name)
+    }
+}
+
+fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
+    let id = s.uvlc(u32::from(h.id))?;
+    if id > 15 {
+        return Err(DecodeError::Malformed("AV2 sequence id exceeds 15"));
+    }
+    s.fixed(0, 5, "AV2 profile other than Main 420 IP0")?;
+    let single = s.field(u32::from(h.single_picture), 1)? != 0;
+    let level = s.field(u32::from(h.level), 5)? as u8;
+    if level >= 4 && !single {
+        s.off("AV2 high tier")?;
+    }
+    if s.uvlc(0)? != 0 {
+        return Err(DecodeError::Unsupported("AV2 chroma format other than 420"));
+    }
+    if s.uvlc(1)? != 1 {
+        return Err(DecodeError::Unsupported("AV2 bit depth other than eight"));
+    }
+    if !single {
+        s.fixed(0, 3, "AV2 explicit level conformance record")?;
+        s.off("AV2 still picture without single-picture header")?;
+        s.fixed(0, 2, "AV2 temporal layers")?;
+        s.fixed(0, 3, "AV2 embedded layers")?;
+        s.fixed(1, 1, "AV2 non-monotonic output order")?;
+    }
+    let width_bits = s.field(32 - (h.max_width - 1).leading_zeros().min(31) - 1, 4)? + 1;
+    let height_bits = s.field(32 - (h.max_height - 1).leading_zeros().min(31) - 1, 4)? + 1;
+    let max_width = s.field(h.max_width - 1, width_bits)? + 1;
+    let max_height = s.field(h.max_height - 1, height_bits)? + 1;
+    s.off("AV2 conformance window")?;
+    if !single {
+        s.off("AV2 display model")?;
+        s.off("AV2 decoder model")?;
+    }
+    partition(s)?;
+    s.off("AV2 extended segmentation")?;
+    s.off("AV2 sequence segmentation data")?;
+    intra(s)?;
+    let order_hint_bits = inter(s, single, h.order_hint_bits)?;
+    if !single {
+        s.off("AV2 adaptive screen-content tools")?;
+        s.off("AV2 screen-content tools")?;
+    }
+    transform(s, single)?;
+    filters(s, single)?;
+    s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
+    s.off("AV2 film grain")?;
+    s.off("AV2 sequence extension")?;
+    Ok(SequenceHeader {
+        id: id as u8,
+        max_width,
+        max_height,
+        level,
+        single_picture: single,
+        order_hint_bits,
+    })
+}
+
+fn partition(s: &mut Syntax<'_>) -> Result<()> {
+    s.off("AV2 256x256 superblocks")?;
+    s.off("AV2 128x128 superblocks")?;
+    s.off("AV2 separate chroma partitions")?;
+    s.off("AV2 extended partitions")?;
+    s.fixed(1, 1, "AV2 unrestricted partition aspect ratio")?;
+    s.fixed(0, 1, "AV2 partition aspect ratio above 2")
+}
+
+fn intra(s: &mut Syntax<'_>) -> Result<()> {
+    for name in [
+        "AV2 intra DIP",
+        "AV2 intra edge filter",
+        "AV2 multiple reference lines",
+        "AV2 chroma from luma",
+    ] {
+        s.off(name)?;
+    }
+    s.fixed(0, 2, "AV2 alternate CfL downsample filter")?;
+    s.off("AV2 multi-hypothesis chroma prediction")?;
+    s.off("AV2 intra bi-prediction")
+}
+
+fn inter(s: &mut Syntax<'_>, single: bool, order_hint_bits: u8) -> Result<u8> {
+    let order_hint_bits = if single {
+        0
+    } else {
+        for name in [
+            "AV2 inter-intra",
+            "AV2 causal warp",
+            "AV2 warp delta",
+            "AV2 warp extension",
+            "AV2 masked compound",
+            "AV2 reference motion fields",
+        ] {
+            s.off(name)?;
+        }
+        (s.field(u32::from(order_hint_bits.saturating_sub(1)), 4)? + 1) as u8
+    };
+    s.off("AV2 reference MV bank")?;
+    s.fixed(1, 1, "AV2 DRL reordering")?;
+    if !single {
+        s.off("AV2 explicit reference map")?;
+        s.off("AV2 non-default reference buffer size")?; // default eight slots
+        s.fixed(0, 3, "AV2 long-term frame IDs")?;
+        s.fixed(0, 2, "AV2 DRL count above one")?; // quniform(5, 0) = 00
+        s.off("AV2 per-frame DRL count")?;
+    }
+    s.fixed(0, 1, "AV2 IBC DRL count above one")?; // quniform(3, 0) = 0
+    s.off("AV2 per-frame IBC DRL count")?;
+    if !single {
+        s.fixed(0, 2, "AV2 same-reference compound")?;
+        s.off("AV2 temporal interpolated prediction")?;
+        s.off("AV2 motion trajectories")?;
+    }
+    s.off("AV2 block adaptive weighted prediction")?;
+    if !single {
+        for name in [
+            "AV2 compound weights",
+            "AV2 implicit masked blending",
+            "AV2 sub-PU filter",
+        ] {
+            s.off(name)?;
+        }
+        s.fixed(0, 2, "AV2 optical flow refinement")?;
+        for name in [
+            "AV2 MV refinement",
+            "AV2 reference upsampling",
+            "AV2 adaptive MVD",
+            "AV2 MVD sign derivation",
+            "AV2 flexible MV resolution",
+            "AV2 global motion",
+            "AV2 short refresh flags",
+        ] {
+            s.off(name)?;
+        }
+    }
+    Ok(order_hint_bits)
+}
+
+fn transform(s: &mut Syntax<'_>, single: bool) -> Result<()> {
+    for name in [
+        "AV2 forward skip coding",
+        "AV2 intra identity transform",
+        "AV2 intra secondary transform",
+        "AV2 inter secondary transform",
+    ] {
+        s.off(name)?;
+    }
+    s.fixed(1, 1, "AV2 non-DCT chroma transforms")?;
+    if !single {
+        s.off("AV2 inter DDT")?;
+    }
+    s.fixed(1, 1, "AV2 full transform partition set")?;
+    s.off("AV2 cross-component transform")?;
+    s.off("AV2 trellis coded quantization")?;
+    s.off("AV2 parity hiding")?;
+    if !single {
+        s.off("AV2 average CDF")?;
+    }
+    // Single pictures infer enable_avg_cdf=avg_cdf_type=1, not zero.
+    s.off("AV2 separate UV delta quantizers")?;
+    s.fixed(1, 1, "AV2 unequal AC/DC quantizers")?;
+    s.fixed(23, 5, "AV2 base UV AC quantizer delta")?; // DELTA_DCQUANT_MIN = -23
+    s.off("AV2 UV AC quantizer delta updates")
+}
+
+fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
+    for name in [
+        "AV2 disabled tile-boundary filtering",
+        "AV2 CDEF",
+        "AV2 guided directional filter",
+        "AV2 restoration",
+        "AV2 cross-component sample offset",
+    ] {
+        s.off(name)?;
+    }
+    if !single {
+        s.off("AV2 always-on CDEF for skipped transforms")?;
+        s.fixed(1, 1, "AV2 adaptive CDEF for skipped transforms")?;
+    }
+    s.fixed(0, 2, "AV2 deblocking parameter width above two")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn still_and_video_sequences_and_bounds() {
+        for single_picture in [false, true] {
+            for (max_width, max_height) in [(1, 1), (64, 48), (1920, 1080), (65536, 65536)] {
+                let h = SequenceHeader {
+                    id: 15,
+                    max_width,
+                    max_height,
+                    level: 31,
+                    single_picture,
+                    order_hint_bits: if single_picture { 0 } else { 8 },
+                };
+                let payload = write(&h).unwrap();
+                assert_eq!(parse(&payload).unwrap(), h);
+                for len in 0..payload.len() {
+                    assert!(parse(&payload[..len]).is_err());
+                }
+                let mut extended = payload.clone();
+                extended.push(0);
+                assert!(parse(&extended).is_err());
+                let mut bad_stop = payload;
+                *bad_stop.last_mut().unwrap() = 0;
+                assert!(parse(&bad_stop).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn matches_original_avm_sequence_writer() {
+        let mut vectors = include_str!("../tests/data/avm-sequence-headers.hex").lines();
+        for single_picture in [false, true] {
+            for (max_width, max_height) in [(1, 1), (64, 48), (1920, 1080), (65536, 65536)] {
+                let h = SequenceHeader {
+                    id: 15,
+                    max_width,
+                    max_height,
+                    level: 31,
+                    single_picture,
+                    order_hint_bits: if single_picture { 0 } else { 8 },
+                };
+                let hex = vectors.next().unwrap();
+                let oracle: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect();
+                assert_eq!(write(&h).unwrap(), oracle);
+                assert_eq!(parse(&oracle).unwrap(), h);
+            }
+        }
+        assert!(vectors.next().is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_fields_and_hostile_payloads() {
+        let h = SequenceHeader {
+            id: 0,
+            max_width: 64,
+            max_height: 64,
+            level: 0,
+            single_picture: false,
+            order_hint_bits: 8,
+        };
+        for bad in [
+            SequenceHeader { id: 16, ..h },
+            SequenceHeader { max_width: 0, ..h },
+            SequenceHeader {
+                max_height: 65537,
+                ..h
+            },
+            SequenceHeader { level: 22, ..h },
+            SequenceHeader {
+                order_hint_bits: 0,
+                ..h
+            },
+            SequenceHeader {
+                single_picture: true,
+                ..h
+            },
+        ] {
+            assert!(write(&bad).is_err());
+        }
+        for value in 0..=255 {
+            assert!(parse(&[value; 64]).is_err());
+        }
+    }
+}

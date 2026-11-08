@@ -63,6 +63,8 @@ pub fn listing() -> String {
         Av1Backend::PARAM_SPECS,
         HevcBackend::PARAM_SPECS,
         H264Backend::PARAM_SPECS,
+        nc_vp9::Vp9Backend::PARAM_SPECS,
+        nc_av2::Av2Backend::PARAM_SPECS,
     ];
     let groups = engine_specs()
         .into_iter()

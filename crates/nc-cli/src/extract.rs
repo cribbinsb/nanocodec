@@ -80,6 +80,9 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
     })
 }
 
+/// VP9 and AV2 streams are single-layer (`docs/handoff/vp9-av2.md`).
+const NO_VP9_AV2_LAYERS: &str = "VP9/AV2 temporal layer extraction is not supported";
+
 /// Run `nanocodec extract`.
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
@@ -104,6 +107,9 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
         Codec::H264 => nc_h264::access_unit_layer(unit, temporal_layers),
         Codec::Hevc => nc_hevc::access_unit_layer(unit),
         Codec::Av1 => nc_av1::temporal_unit_layer(unit),
+        Codec::Vp9 | Codec::Av2 => {
+            return Err(NO_VP9_AV2_LAYERS.into());
+        }
     }
     .map_err(|e| e.to_string())
 }
@@ -118,6 +124,7 @@ fn layers(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
     match args.codec {
         Codec::Av1 => read_ivf(&mut Cursor::new(input), |_, frame| add(frame.packet))?,
         Codec::H264 | Codec::Hevc => read_annex_b(args.codec, &mut Cursor::new(input), add)?,
+        Codec::Vp9 | Codec::Av2 => return Err(NO_VP9_AV2_LAYERS.into()),
     };
     Ok(layers)
 }
@@ -128,9 +135,15 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
         Ok(layer_of(args.codec, unit, args.temporal_layers)? <= max_layer)
     };
     match args.codec {
+        Codec::Vp9 | Codec::Av2 => {
+            return Err(NO_VP9_AV2_LAYERS.into());
+        }
         Codec::Av1 => {
             let mut kept = 0u32;
             read_ivf(&mut Cursor::new(input), |header, frame| {
+                if &header.bytes[8..12] != b"AV01" {
+                    return Err("AV1 extraction requires AV01 IVF".into());
+                }
                 if output.is_empty() {
                     output.extend_from_slice(&header.bytes);
                 }

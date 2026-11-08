@@ -12,7 +12,9 @@ name = "nanocodec"
 path = "src/main.rs"
 
 [dependencies]
+nc-av2.workspace = true
 nc-common.workspace = true
+nc-vp9 = { path = "../nc-vp9" }
 nc-encoder.workspace = true
 nc-av1.workspace = true
 nc-h264.workspace = true

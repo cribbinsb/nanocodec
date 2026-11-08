@@ -1,7 +1,14 @@
 # Status (updated 2026-11-08)
 
-**Paused at the user’s request for agent handover.** Experiments are stopped;
-checkpoints are preserved. Start with [next-agent handover](handoff/next-agent.md)
+**Feature branch `feature/vp9-av2`: basic v1 complete.** Native VP9 and AV2 I/P
+encoders and emitted-subset decoders are integrated through CLI and WASM. They currently
+require dimensions divisible by eight and one temporal layer; the any-even-size
+and hierarchical-P statements below apply to H.264/HEVC/AV1. See the
+[VP9/AV2 handoff](handoff/vp9-av2.md) for current validation and performance
+limits. This branch is isolated from ongoing main-branch work.
+
+**Earlier main-branch handover:** experiments were paused at the user’s request;
+checkpoints were preserved. Start with [next-agent handover](handoff/next-agent.md)
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 

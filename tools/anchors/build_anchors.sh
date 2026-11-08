@@ -24,12 +24,14 @@
 #   bin/aom-inspect: per-block modes/MVs/tx/qindex/skip and per-symbol bit
 #   accounting for any AV1 stream (eval/nceval/streamstats.py). Kept separate
 #   so the normal libaom library and tools stay a plain release build.
+#   Opt-in tools: libvpx avm (not built by the default all-tools invocation).
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -89,7 +91,7 @@ parse_args() {
     ((${#tools[@]})) || tools=("${ALL_TOOLS[@]}")
     local t
     for t in "${tools[@]}"; do
-        [[ " ${ALL_TOOLS[*]} " == *" $t "* ]] || die "unknown tool: $t"
+        [[ " ${ALL_TOOLS[*]} ${OPTIONAL_TOOLS[*]} " == *" $t "* ]] || die "unknown tool: $t"
     done
     SELECTED_TOOLS=("${tools[@]}")
 }
@@ -251,6 +253,23 @@ build_libaom() {
     cmake_build_install
 }
 
+build_libvpx() {
+    (cd "$BLD" && run "$SRC/configure" --prefix="$PREFIX" \
+        --disable-shared --enable-static --disable-vp8 --enable-vp9 \
+        --disable-unit-tests --disable-docs --disable-webm-io)
+    run make -C "$BLD" -j "$JOBS"
+    run make -C "$BLD" install
+}
+
+build_avm() {
+    cmake_configure "$SRC" -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTS=OFF \
+        -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=ON -DENABLE_TOOLS=OFF
+    # Install tools only: the reference library is not a nanocodec dependency.
+    run cmake --build "$BLD" -j "$JOBS" --target avmenc avmdec
+    mkdir -p "$PREFIX/bin"
+    install -m 755 "$BLD/avmenc" "$BLD/avmdec" "$PREFIX/bin/"
+}
+
 build_aominspect() {
     # Inspection and accounting slow the decoder down and change its build,
     # so only the example binary is installed, never the library.
@@ -266,6 +285,13 @@ build_aominspect() {
 
 build_dav1d() {
     meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true
+}
+
+build_dav2d() {
+    # Initial independent final-AV2 conformance oracle: scalar 8-bit, not a
+    # production decoder-speed anchor. Keep flags identical to validated build.
+    meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true \
+        -Denable_asm=false -Dbitdepths=8
 }
 
 build_jm() {
