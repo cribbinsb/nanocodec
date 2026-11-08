@@ -910,6 +910,17 @@ struct Scratch {
     original_coefficients: Vec<i32>,
     /// Constant DC prediction for key-frame partition planning.
     flat_prediction: Vec<u8>,
+    /// Quantised luma levels of the intra mode search's winner.
+    intra_levels: Vec<i32>,
+    cached_intra: Option<CachedIntraLevels>,
+}
+
+/// Which block and mode [`Scratch::intra_levels`] belong to.
+#[derive(Debug, Clone, Copy)]
+struct CachedIntraLevels {
+    block: Block,
+    mode: IntraMode,
+    nonzero: u32,
 }
 
 /// Largest block and largest coded coefficient array.
@@ -926,6 +937,8 @@ impl Scratch {
             dequant: vec![0; MAX_CODED_AREA],
             original_coefficients: Vec::new(),
             flat_prediction: vec![0; MAX_BLOCK_AREA],
+            intra_levels: vec![0; MAX_CODED_AREA],
+            cached_intra: None,
         }
     }
 }
@@ -1166,7 +1179,7 @@ impl Av1Backend {
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.residual, n);
         let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
-        self.residual_rd_cost(block, plane, DC_PRED, sse)
+        self.residual_rd_cost(block, plane, DC_PRED, sse).0
     }
 
     /// Estimated cost of coding the residual in `scratch.residual` (row-major,
@@ -1182,7 +1195,7 @@ impl Av1Backend {
         plane: PlaneIndex,
         intra_mode: usize,
         sse: u64,
-    ) -> f32 {
+    ) -> (f32, u32) {
         let shift = u8::from(plane != PlaneIndex::Y);
         let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
         let n = tx.size();
@@ -1224,7 +1237,10 @@ impl Av1Backend {
                 .av1_dequantize(&levels[..dequant_area], &quantizer, dequant);
             crate::transform::coefficient_gain(&self.dsp, tx, &original[..dequant_area], dequant)
         };
-        (sse as f64 - gain).max(0.0) as f32 + self.lambda() * bits
+        (
+            (sse as f64 - gain).max(0.0) as f32 + self.lambda() * bits,
+            nonzero,
+        )
     }
 
     /// Prediction-SSE search with syntax pricing before either chroma transform.
@@ -1278,13 +1294,12 @@ impl Av1Backend {
         } else {
             &IntraMode::EXTENDED[..]
         };
-        let n = block.size();
-        let (above, left) = self.key_mode_context(block);
-        let (cfl, _) = uv_mode_alphabet(block);
         let lambda = self.lambda() * self.params.intra_rate_scale;
         let mut best = (f32::INFINITY, IntraMode::Dc);
         for &mode in modes {
             self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(mode), recon);
+            let n = block.size();
+            let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
             let src = source
                 .plane(PlaneIndex::Y)
                 .region(block.x as isize, block.y as isize, n, n)
@@ -1293,25 +1308,43 @@ impl Av1Backend {
                 .plane(PlaneIndex::Y)
                 .region(block.x as isize, block.y as isize, n, n)
                 .expect("block inside reconstruction");
-            let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
             self.dsp
                 .residual(size, &src, &pred, &mut self.scratch.residual, n);
-            let sse = self.scratch.residual[..n * n]
-                .iter()
-                .map(|&r| u64::from((i32::from(r) * i32::from(r)).unsigned_abs()))
-                .sum();
-            let mut bits = self.cdfs.kf_y_mode[above][left].bits(mode.symbol())
-                + self.cdfs.uv_mode[cfl][mode.symbol()].bits(UV_DC_PRED);
-            if let Some(ctx) = mode.angle_context() {
-                bits += self.cdfs.angle_delta[ctx].bits(ZERO_ANGLE_SYMBOL);
-            }
-            let cost =
-                self.residual_rd_cost(block, PlaneIndex::Y, mode.symbol(), sse) + lambda * bits;
+            let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
+            let (coefficient_cost, nonzero) =
+                self.residual_rd_cost(block, PlaneIndex::Y, mode.symbol(), sse);
+            let cost = coefficient_cost + lambda * self.key_mode_bits(block, mode);
             if cost < best.0 {
                 best = (cost, mode);
+                // `code_plane` reuses the winner's levels instead of
+                // transforming and quantising the same residual again.
+                let coded = TxSize::from_log2(block.log2_size)
+                    .expect("supported transform size")
+                    .coded_size();
+                let scratch = &mut self.scratch;
+                scratch.intra_levels[..coded * coded]
+                    .copy_from_slice(&scratch.levels[0][..coded * coded]);
+                scratch.cached_intra = Some(CachedIntraLevels {
+                    block: *block,
+                    mode,
+                    nonzero,
+                });
             }
         }
         best.1
+    }
+
+    /// Key-frame luma mode bits: `y_mode`, a zero angle delta and `uv_mode`
+    /// DC under this mode.
+    fn key_mode_bits(&self, block: &Block, mode: IntraMode) -> f32 {
+        let (above, left) = self.key_mode_context(block);
+        let (cfl, _) = uv_mode_alphabet(block);
+        let mut bits = self.cdfs.kf_y_mode[above][left].bits(mode.symbol())
+            + self.cdfs.uv_mode[cfl][mode.symbol()].bits(UV_DC_PRED);
+        if let Some(ctx) = mode.angle_context() {
+            bits += self.cdfs.angle_delta[ctx].bits(ZERO_ANGLE_SYMBOL);
+        }
+        bits
     }
 
     /// Statistics for the exact cached prediction, if its key matches.
@@ -1503,34 +1536,47 @@ impl Av1Backend {
         if pre_tx_skip {
             return uncoded;
         }
-        self.dsp
-            .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
-        // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
-        if inter
-            && plane != PlaneIndex::Y
-            && mds3::skip_chroma_residual(&scratch.residual, n, self.chroma_skip_sad_num)
-        {
-            return uncoded;
-        }
-        forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
-        if transform_rd_context.is_some() {
-            if scratch.original_coefficients.is_empty() {
-                scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
-            }
-            scratch.original_coefficients[..coded_area].copy_from_slice(levels);
-        }
         let steps = if plane == PlaneIndex::Y {
             self.steps
         } else {
             self.chroma_steps
         };
         let quantizer = steps.quantizer(tx, self.rounding_q7);
-        // Quantization already counts every nonzero level. Avoid walking the
-        // diagonal scan again for all-zero and DC-only coefficient blocks.
-        let nonzero = self.dsp.av1_quantize(levels, &quantizer);
+        let cached = match (plane, prediction) {
+            (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
+                .cached_intra
+                .take()
+                .filter(|c| c.block == *block && c.mode == *mode),
+            _ => None,
+        };
+        let nonzero = if let Some(cached) = cached {
+            levels.copy_from_slice(&scratch.intra_levels[..coded_area]);
+            cached.nonzero
+        } else {
+            self.dsp
+                .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
+            // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
+            if inter
+                && plane != PlaneIndex::Y
+                && mds3::skip_chroma_residual(&scratch.residual, n, self.chroma_skip_sad_num)
+            {
+                return uncoded;
+            }
+            forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
+            if transform_rd_context.is_some() {
+                if scratch.original_coefficients.is_empty() {
+                    scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
+                }
+                scratch.original_coefficients[..coded_area].copy_from_slice(levels);
+            }
+            // Quantization already counts every nonzero level. Avoid walking
+            // the diagonal scan again for all-zero and DC-only blocks.
+            self.dsp.av1_quantize(levels, &quantizer)
+        };
         if nonzero == 0 {
             return uncoded;
         }
+
         let mut eob = quantized_eob(tx, levels, nonzero);
         if inter && eob > 0 {
             eob = mds3::shave_trailing_ones(

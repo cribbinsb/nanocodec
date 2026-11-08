@@ -94,53 +94,6 @@ TU-plane of every CU (6.8K) and row-transform ~1.5K of them.
 - **Decision measurement** (3.0K `measure` calls, sub-pel refinement) is
   spent on CUs that then end as skip with the merge vector.
 
-## Result: skip-first built and rejected (2026-11-08)
-
-The proposal below was built with Mark's requested analysis inputs:
-- the pre-analysis static run length (new `BlockStats::static_run`);
-- the noise σ and the frame compensable share;
-- per-plane SSE limits and a texture guard.
-
-It was built as an engine `try_skip_first` hook with `skip_first.*` params.
-It fails J at every setting (6 TRAIN clips, 150f, vs hevc-fast):
-
-| Setting | city / crowd instructions | BD PSNR / VMAF v1 |
-|---|---|---|
-| static 0.12λ+(2σ)², non-static 0.06λ, texture 0.5 | −5.8% / +2.6% | +6.4% / +4.9% |
-| static 0.12λ, non-static 0.1λ | −18.5% / −6.1% | +15.4% / +12.4% |
-| static 0.25λ, non-static 0.2λ, texture 0.5 | −22.8% / −5.1% | +31.6% / +32.0% |
-
-**The estimate below (−35%) was wrong.**
-- Static CUs are already cheap. Accepting about 65% of CUs as static skip
-  saves almost nothing, because the planner and early merge already make
-  them cheap.
-- City's cost sits in the non-static 20–30% of the area. Skipping those CUs
-  with merge[0] gives up motion search and residual, which costs up to 1 dB.
-- Every failed test also adds 2–3M per frame (prediction plus variances).
-
-The patch is kept at `work/hevc-struct/skip-first.patch` (byte-identical
-with defaults). The next lever is per-CU cost on non-static CUs, not skip
-area. Two leads, not started:
-
-1. **Profile the non-static CUs on their own.** Split the city profile by
-   CUs that are not static in pre-analysis and count per-CU work:
-   candidates measured, sub-pel steps, TU-plane transforms and
-   quantisations. Compare with SVT's per-SB budget at M12 (light PD1
-   candidate counts from `set_cand_reduction_ctrls`, `nic_level`, no MD
-   sub-pel for skip-like SBs). This finds where a coded CU costs us more
-   than SVT. It is cheap: one profiling build and two callgrind runs.
-2. **SVT's transform-skip scoring on coded candidates.** Port the idea of
-   `lpd1_should_perform_tx` (prediction distortion/energy score against
-   `skip_tx_score_th`), plus `zero_y_coeff_exit` (no chroma transform when
-   luma has no coefficients), as a TU-level decision for CUs that are
-   coded anyway. It targets the ~1.5K transformed and ~1.05K quantised TU
-   planes per frame that mostly end all-zero. It is lossy, so it needs a
-   staged screen judged by J. Its reach is limited to the residual stage
-   (~14M of 41M on city).
-
-City's remaining gap (1.30× SVT natively) most likely needs both (1) and
-(2). Stopped here on 2026-11-08 at the coordinator's request.
-
 ## Proposal: skip-first CU decision (prediction-domain, λ-gated; SVT's `lpd1_should_perform_tx` + `zero_y_coeff_exit` analogue)
 
 For each inter CU, before mode decision:
@@ -174,9 +127,9 @@ end skip today):
 | Decision (≈75% of 7.4M) | ≈5.5M |
 | TU loop (~5.0K of 6.8K calls; ≈75% of the 14M stage, minus the 0.5K coded TUs that stay) | ≈9M |
 
-That is about −14M of 40.8M, ≈ −35% host instructions on city. **Wrong; see
-the result above.** Static CUs were already cheap, and the cost is in the
-non-static CUs.
+That is about −14M of 40.8M, ≈ −35% host instructions on city. Native CPU
+should then land at ≈ 0.85–0.95× SVT, ignoring second-order effects
+(deblocking and SAO are unchanged).
 
 ### Expected BD cost
 

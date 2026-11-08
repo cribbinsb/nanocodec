@@ -1,3 +1,8 @@
+# Gated integer-neighbour probe (min .3 lambda/sample seed variance): TRAIN
+# proxy-6 150f PSNR/V1 BD -0.18%/-0.52%, every clip V1 <= +0.6%; host
+# instructions +0.02% crowd09 / +0.61% city, so J = dBD + 0.6 dCPU = -0.16.
+# Ungated it gains -1.44%/-1.60% but costs +3.1% (J +0.34); .01/.03/.1 also
+# fail J. Evidence: work/hevc-outliers/screens/fpp*.json.
 # Cached integer early merge .03: native CPU -1.19% body / -5.76% crowd /
 # -1.52% lowlight / -3.09% pan / -3.83% MEVA, three paired150f rounds each.
 # Incremental full21 TRAIN PSNR/V1 BD +1.525%/+1.161%; held-out12
@@ -28,3 +33,5 @@ hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
 decision.codec_subpel_seed_lambdas = 0.05
 hevc.early_merge_lambdas = 0.03
+decision.codec_fullpel_probe = 1
+decision.codec_fullpel_probe_min_lambdas = 0.3
