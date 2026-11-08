@@ -226,16 +226,16 @@ pub struct Av1Backend {
     cdef_alternate: Option<CdefParams>,
     cdef_slots: Vec<Option<LiteralSlot>>,
     cdef_per_sb_active: bool,
-    cdef_cached_selection: Vec<bool>,
     cdef_search_this_frame: bool,
     noise_sigma: f32,
-    cdef_previous_candidate: Option<(u8, u8)>,
-    /// Chroma strength chosen on the last searched frame (`cdef_uv_search_primary`).
-    cdef_uv_choice: Option<(u8, u8)>,
-    /// Luma CDEF strength chosen on the last searched frame, reused until
-    /// the next (SVT level 9).
-    cdef_luma: (u8, u8),
+    /// CDEF choices the current frame reuses from earlier frames and updates.
+    cdef_memory: CdefMemory,
+    /// `cdef_memory` as the last committed frame left it (the recode
+    /// contract: each coding of a frame starts from it).
+    committed_cdef_memory: CdefMemory,
     kind: FrameKind,
+    /// The kind of the last committed frame.
+    committed_kind: FrameKind,
     mode_info: ModeInfoGrid,
     contexts: CoeffContexts,
     current: Option<CurrentBlock>,
@@ -418,6 +418,9 @@ nc_encoder::param_group! {
 
 impl CodecBackend for Av1Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
+    /// `begin_frame` starts from committed state (slot CDFs, CDEF memory,
+    /// the previous frame's kind); `commit_frame` advances it.
+    const RECODE: bool = true;
 
     /// The DC-aware intra test stays off for AV1: on VAL-150 (full gate) it
     /// loses VMAF v1 although PSNR gains. With every block also trying intra
@@ -501,12 +504,12 @@ impl CodecBackend for Av1Backend {
             cdef_alternate: None,
             cdef_slots: vec![None; coded_width.div_ceil(64) * coded_height.div_ceil(64)],
             cdef_per_sb_active: false,
-            cdef_cached_selection: Vec::new(),
+
             cdef_search_this_frame: true,
             noise_sigma: 0.0,
-            cdef_previous_candidate: None,
-            cdef_uv_choice: None,
-            cdef_luma: (0, 0),
+            cdef_memory: CdefMemory::default(),
+            committed_cdef_memory: CdefMemory::default(),
+            committed_kind: FrameKind::Key,
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
             contexts: CoeffContexts {
@@ -705,7 +708,8 @@ impl CodecBackend for Av1Backend {
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
         // crosses frames (no temporal vectors).
-        let previous_was_key = self.kind == FrameKind::Key;
+        let previous_was_key = self.committed_kind == FrameKind::Key;
+        self.cdef_memory.clone_from(&self.committed_cdef_memory);
         self.kind = match plan.frame_type {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
@@ -739,7 +743,7 @@ impl CodecBackend for Av1Backend {
             || plan.index.is_multiple_of(local_period.max(1))
             || previous_was_key
             || (noise_limit > 0.0 && self.noise_sigma >= noise_limit)
-            || self.cdef_cached_selection.is_empty();
+            || self.cdef_memory.cached_selection.is_empty();
         self.set_rounding();
 
         self.frame_chroma_delta_q = noise_adapted_chroma_delta(
@@ -951,14 +955,6 @@ impl CodecBackend for Av1Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
-        // key frames refresh every slot.
-        let saved = Rc::new(self.cdfs.saved());
-        for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
-            if self.kind == FrameKind::Key || self.references.refresh.contains(slot) {
-                *cdfs = Some(Rc::clone(&saved));
-            }
-        }
         let refs = self.references;
         let tile = std::mem::take(&mut self.writer).finish();
         let mut frame = BitWriter::new();
@@ -1002,6 +998,34 @@ impl CodecBackend for Av1Backend {
         write_obu(&mut unit, ObuType::Frame, temporal_id, &frame.into_bytes());
         unit
     }
+
+    fn commit_frame(&mut self) {
+        // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
+        // key frames refresh every slot.
+        let saved = Rc::new(self.cdfs.saved());
+        for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
+            if self.kind == FrameKind::Key || self.references.refresh.contains(slot) {
+                *cdfs = Some(Rc::clone(&saved));
+            }
+        }
+        std::mem::swap(&mut self.cdef_memory, &mut self.committed_cdef_memory);
+        self.committed_kind = self.kind;
+    }
+}
+
+/// CDEF choices carried from frame to frame: the per-superblock selection
+/// and strengths of the last searched frame, reused until the next search.
+#[derive(Debug, Clone, Default)]
+struct CdefMemory {
+    /// Per-filter-block on/off of the last per-superblock search.
+    cached_selection: Vec<bool>,
+    /// Luma candidate of the previous per-superblock frame.
+    previous_candidate: Option<(u8, u8)>,
+    /// Chroma strength chosen on the last searched frame (`cdef_uv_search_primary`).
+    uv_choice: Option<(u8, u8)>,
+    /// Luma CDEF strength chosen on the last searched frame, reused until
+    /// the next (SVT level 9).
+    luma: (u8, u8),
 }
 
 /// How one plane of a block is predicted.
@@ -1195,8 +1219,8 @@ impl Av1Backend {
             cdef::strengths_from_q(f32::from(q), self.kind == FrameKind::Key);
         let mut params = CdefParams {
             damping_minus_3: (self.frame_q_idx >> 6) as u8,
-            y_pri: self.cdef_luma.0,
-            y_sec: self.cdef_luma.1,
+            y_pri: self.cdef_memory.luma.0,
+            y_sec: self.cdef_memory.luma.1,
             uv_pri: chroma.0,
             uv_sec: chroma.1,
         };
@@ -1216,8 +1240,8 @@ impl Av1Backend {
             (params.y_pri, params.y_sec) = candidate;
             let must_search = self.cdef_search_this_frame
                 || (strong_enabled && !strong)
-                || self.cdef_previous_candidate != Some(candidate);
-            self.cdef_previous_candidate = Some(candidate);
+                || self.cdef_memory.previous_candidate != Some(candidate);
+            self.cdef_memory.previous_candidate = Some(candidate);
             (params.uv_pri, params.uv_sec) =
                 self.chroma_strength(source, recon, params, chroma, must_search);
             let selected = if must_search {
@@ -1234,12 +1258,12 @@ impl Av1Backend {
                     recon,
                     &self.mode_info,
                     params,
-                    &self.cdef_cached_selection,
+                    &self.cdef_memory.cached_selection,
                     &mut self.cdef_input,
                 );
-                self.cdef_cached_selection.clone()
+                self.cdef_memory.cached_selection.clone()
             };
-            self.cdef_cached_selection.clone_from(&selected);
+            self.cdef_memory.cached_selection.clone_from(&selected);
             self.finish_cdef_indices(params, &selected);
             return;
         }
@@ -1255,7 +1279,7 @@ impl Av1Backend {
                 self.params.cdef_search_row_step.round() as usize,
                 &mut self.cdef_input,
             );
-            self.cdef_luma = found.strength;
+            self.cdef_memory.luma = found.strength;
             (params.y_pri, params.y_sec) = found.strength;
             search = Some(found);
         }
@@ -1284,8 +1308,8 @@ impl Av1Backend {
         if primary == 0 {
             return model;
         }
-        if searched_frame || self.cdef_uv_choice.is_none() {
-            self.cdef_uv_choice = Some(cdef::choose_chroma(
+        if searched_frame || self.cdef_memory.uv_choice.is_none() {
+            self.cdef_memory.uv_choice = Some(cdef::choose_chroma(
                 source,
                 recon,
                 &self.mode_info,
@@ -1295,7 +1319,7 @@ impl Av1Backend {
                 &mut self.cdef_input,
             ));
         }
-        self.cdef_uv_choice.unwrap_or(model)
+        self.cdef_memory.uv_choice.unwrap_or(model)
     }
 
     /// Uniform choices need no per-block syntax: discard the reserved bits
@@ -3003,6 +3027,7 @@ mod parameter_tests {
         backend.begin_frame(&key(120));
         assert_eq!((backend.frame_q_idx, backend.chroma_delta_q()), (30, -12));
         let _ = backend.end_frame();
+        backend.commit_frame();
         // Rate control picks the key qindex directly; its inter equivalent
         // (the first qindex at or above step 37 / 0.24) is 121, one above.
         backend.set_rate_control_enabled(true);
@@ -3039,6 +3064,7 @@ mod parameter_tests {
             backend.set_noise_sigma(100.0);
             assert_eq!(backend.chroma_delta_q(), delta);
             let _ = backend.end_frame();
+            backend.commit_frame();
         }
     }
 
@@ -3128,6 +3154,7 @@ mod parameter_tests {
                 };
                 assert_eq!(backend.pre_tx_score_this_frame, expected);
                 let _ = backend.end_frame();
+                backend.commit_frame();
             }
         }
         backend.params.pre_tx_skip_score_nonbase = 0.0;
