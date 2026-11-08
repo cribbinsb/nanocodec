@@ -61,6 +61,9 @@ const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// Per-mille representation keeps the default key-step scale exactly equal
 /// to the original f64 0.24 when converting the registered f32 parameter.
 const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
+/// Range of a coded `delta_q` value (AV1 §5.9.13: `su(1+6)`).
+const DELTA_Q_MIN: i32 = -64;
+const DELTA_Q_MAX: i32 = 63;
 /// `angle_delta_y = 0` is symbol 3 of the seven-symbol alphabet (−3..=3).
 const ZERO_ANGLE_SYMBOL: usize = 3;
 const ANGLE_DELTA_SYMBOLS: usize = 7;
@@ -219,6 +222,11 @@ nc_encoder::param_group! {
             "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
+        /// TRAIN6 150f calibrated QPs vs 0: PSNR-YUV/V1 BD −0.01%/+0.26%
+        /// (all within ±0.8%); high-quality grid (pp22_004) −0.57%/−0.52%.
+        /// A consistency fix: 0 sent key chroma to qindex 0 at inter q108.
+        keyframe_chroma_scaled: 1.0, [0.0, 1.0],
+            "key-frame chroma offset: 1 keeps the inter chroma/luma step ratio on key frames (fixed QP and rate control), 0 subtracts the inter qindex offset from the key qindex (much finer key chroma)",
         keyframe_intra_modes: 0.0, [0.0, 2.0],
             "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
         intra_rate_scale: 1.0, [0.25, 4.0],
@@ -483,12 +491,11 @@ impl CodecBackend for Av1Backend {
             FrameType::Inter => FrameKind::Inter,
         };
         self.base_q_idx = plan.quantizer;
-        self.frame_q_idx = match self.kind {
-            FrameKind::Key if self.quantizer_mode == QuantizerMode::Fixed => scaled_qindex(
-                self.base_q_idx,
-                f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR,
-            ),
-            _ => self.base_q_idx,
+        let fixed_key = self.kind == FrameKind::Key && self.quantizer_mode == QuantizerMode::Fixed;
+        self.frame_q_idx = if fixed_key {
+            scaled_qindex(self.base_q_idx, self.key_step_scale())
+        } else {
+            self.base_q_idx
         };
         self.references = plan.references;
         // With real temporal layers the base frames are the T0 frames.
@@ -523,6 +530,21 @@ impl CodecBackend for Av1Backend {
             self.noise_sigma,
             self.params.chroma_noise_scale,
         );
+        if self.kind == FrameKind::Key && self.params.keyframe_chroma_scaled >= 0.5 {
+            // Under rate control the controller picks the key qindex itself;
+            // its inter equivalent undoes the key-frame step factor.
+            let inter_q_idx = if fixed_key {
+                self.base_q_idx
+            } else {
+                scaled_qindex(self.frame_q_idx, 1.0 / self.key_step_scale())
+            };
+            self.frame_chroma_delta_q = key_chroma_delta(
+                inter_q_idx,
+                self.frame_q_idx,
+                self.frame_chroma_delta_q,
+                self.key_step_scale(),
+            );
+        }
         self.steps = QuantSteps::for_qindex(self.frame_q_idx);
         self.chroma_steps = QuantSteps::for_qindex(
             (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
@@ -947,6 +969,11 @@ impl Av1Backend {
     /// syntax, in the range of `delta_q` (su(1+6)).
     fn chroma_delta_q(&self) -> i32 {
         self.frame_chroma_delta_q
+    }
+
+    /// Fixed-QP key-frame quantiser step relative to the inter step.
+    fn key_step_scale(&self) -> f64 {
+        f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR
     }
 
     /// The reference list of `block`, built once per block and kept until
@@ -1896,13 +1923,29 @@ fn strong_luma_primary(configured: f32, modeled: u8, scale: f32) -> u8 {
 /// trades some clean-content gain for avoiding chroma allocation to noise.
 /// Native 360p CBR CPU changes are within noise (-0.14% body, +0.09% crowd).
 /// See docs/handoff/av1.md for the scope, reuse proofs and held-out validation.
+/// Chroma offset for a key frame that keeps the inter frames'
+/// chroma-to-luma step ratio: the chroma qindex inter frames use at the
+/// equivalent inter quality (`inter_q_idx + inter_delta`) scaled by the same key-frame step factor as
+/// luma, expressed relative to the key frame's own qindex. Subtracting
+/// `inter_delta` from the boosted key qindex instead lands where the AC table
+/// is steep: at inter q120 the key chroma step became 0.35x the key luma
+/// step (0.68x on inter frames), and at q108 chroma qindex clamped to 0
+/// (`bodycam_airport` key 70.6 KB against 26.2 KB with no chroma offset, same
+/// luma PSNR).
+fn key_chroma_delta(inter_q_idx: u32, key_q_idx: u32, inter_delta: i32, key_scale: f64) -> i32 {
+    let inter_chroma =
+        (inter_q_idx as i32 + inter_delta).clamp(QINDEX_MIN as i32, QINDEX_MAX as i32);
+    let key_chroma = scaled_qindex(inter_chroma as u32, key_scale);
+    (key_chroma as i32 - key_q_idx as i32).clamp(DELTA_Q_MIN, DELTA_Q_MAX)
+}
+
 fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
     let attenuation = if scale > 0.0 {
         (1.0 - sigma.max(0.0) / scale).clamp(0.0, 1.0)
     } else {
         1.0
     };
-    ((base * attenuation).round() as i32).clamp(-64, 63)
+    ((base * attenuation).round() as i32).clamp(DELTA_Q_MIN, DELTA_Q_MAX)
 }
 
 #[cfg(test)]
@@ -1961,9 +2004,38 @@ mod parameter_tests {
     }
 
     #[test]
+    fn scaled_key_chroma_keeps_the_inter_step_ratio() {
+        // Inter q120: chroma qindex 96. Key luma 30; scaling chroma 96 by the
+        // same 0.24 gives qindex 18 (delta -12), not 30 - 24 = 6.
+        assert_eq!(key_chroma_delta(120, 30, -24, 0.24), -12);
+        // q108: the unscaled offset would clamp chroma to qindex 0.
+        assert_eq!(key_chroma_delta(108, 24, -24, 0.24), -9);
+        assert_eq!(key_chroma_delta(120, 30, 0, 0.24), 0);
+        let mut backend = prediction_backend();
+        backend.params.chroma_delta_q = -24.0;
+        backend.params.keyframe_chroma_scaled = 1.0;
+        let key = |quantizer| FramePlan {
+            index: 0,
+            frame_type: FrameType::Key,
+            quantizer,
+            references: nc_encoder::FrameReferences::FLAT,
+        };
+        backend.begin_frame(&key(120));
+        assert_eq!((backend.frame_q_idx, backend.chroma_delta_q()), (30, -12));
+        let _ = backend.end_frame();
+        // Rate control picks the key qindex directly; its inter equivalent
+        // (the first qindex at or above step 37 / 0.24) is 121, one above.
+        backend.set_rate_control_enabled(true);
+        backend.begin_frame(&key(30));
+        assert_eq!((backend.frame_q_idx, backend.chroma_delta_q()), (30, -11));
+    }
+
+    #[test]
     fn chroma_quantization_and_header_keep_one_frame_offset() {
         let mut backend = prediction_backend();
         backend.params.chroma_delta_q = -24.0;
+        // The unscaled key offset, so every frame carries the noise offset.
+        backend.params.keyframe_chroma_scaled = 0.0;
         backend.params.chroma_noise_scale = 2.0;
         for (index, sigma, delta) in [(0, 0.0, -24), (1, 1.0, -12), (2, 5.0, 0)] {
             backend.set_noise_sigma(sigma);

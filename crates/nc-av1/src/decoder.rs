@@ -632,6 +632,8 @@ mod tests {
         let mut cfg = config(64, 64, 190, 6);
         cfg.params.set("av1.chroma_delta_q", -24.0);
         cfg.params.set("av1.chroma_noise_scale", 2.0);
+        // The unscaled key offset, so the key frame carries the noise offset.
+        cfg.params.set("av1.keyframe_chroma_scaled", 0.0);
         // This test drives blocks by hand and never calls `filter_frame`, so
         // per-superblock CDEF (whose choices are made there) stays off.
         cfg.params.set("av1.cdef_per_superblock", 0.0);
