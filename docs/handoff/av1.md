@@ -67,8 +67,20 @@ Default since this landing: `planner.intra_plan = 2` and
   chroma + planner −3.78%/−5.04%, every clip better on both (meva −8.2/−10.9,
   pan −7.2/−7.2, pp22 −3.2/−6.7, crowd −1.5/−2.1, bc1 −1.5/−1.3, handheld
   −1.1/−2.0). Cost: +110–215M instructions per 720p key frame (key ~2.2–3.4×).
-  VAL (12 clips, full gate) and a single-key long-GOP run
-  (long_bodycam_airport_seg2) were launched as confirmation; see STATUS.
+  **VAL confirms** (12 clips, 150f, full gate, native VMAF rev 5; defaults
+  vs both off): PSNR-YUV/V1 BD −6.75%/−5.82%, 11/12 better on both (airport
+  −20.0/−21.4, cam29 −7.6/−8.0, london_bus −5.9/−9.4); the one loss is
+  pan_bdd_00cef86b +1.85/+1.31. Long GOP (long_bodycam_airport_seg2, 811f,
+  one key): +0.41/−0.50, no drift. (The TRAIN VMAF above is the older
+  display protocol.)
+- **P-frame partitions (not landed).** Half our split superblocks keep four
+  children at the parent's own vector: variance removes each quadrant's mean,
+  and the adapted partition CDF then prices NONE at 64x64 ~3.2 bits vs ~0.3
+  for SPLIT. Tried on branch `av1-partitions-p-wip`: a same-vector merge with
+  an energy gate (proxy-6 −0.6%/−0.6%, within sigma) and default-CDF
+  partition pricing (proxy-6 +0.15%/+1.24%, rejected). The bigger P-frame
+  gap is coefficient-block overhead: airport `coeffs_txb` 1159 vs SVT 647
+  bits/frame against level bits 722 vs 886, i.e. many tiny residual blocks.
 - **Key intra modes** (`av1.keyframe_intra_modes`, off) now rank modes by the
   same transform estimate (SATD picked SMOOTH/PAETH at +7% bytes, −1.6 dB).
   Still mixed (airport −1% bytes −0.26 dB, pp22 −1.4% bytes +0.01 dB); CfL

@@ -10,8 +10,8 @@ transform-based leaf cost (`planner.intra_plan=2`, AV1 only; was a fixed 16x16
 DC grid) and keep the inter chroma/luma step ratio (`av1.keyframe_chroma_scaled`;
 the −24 chroma offset had clamped key chroma qindex to 0 at high quality).
 TRAIN6 150f PSNR-YUV/V1 BD −3.78%/−5.04%, every clip better; +110–215M
-instructions per 720p key frame. VAL + long-GOP confirmation pending. See the
-AV1 handoff.
+instructions per 720p key frame. VAL confirms: −6.75%/−5.82% (native V1),
+11/12 clips better; long GOP neutral. See the AV1 handoff.
 
 **2026-11-08 (any even size):** every codec accepts any even picture size
 (e.g. 1884x720, 1916x1076, 642x362). The engine pads the source to the
