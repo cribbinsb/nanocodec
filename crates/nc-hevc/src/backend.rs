@@ -305,7 +305,9 @@ nc_encoder::param_group! {
             "encoder-only staged32-point row approximation retaining column zero bound",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
-        // mean0.576% PSNR/2.049% V1 BD-rate; full21/noise pending. Not default.
+        // Full21 TRAIN PSNR/V1 BD+1.525%/+1.161%; held-out+.771%/+.011%.
+        // TRAIN crowd027 V1+7.976%; crowd-low noise -2.476V1 at200kbps.
+        // Default off; Fast selects .03. See HEVC handoff for full evidence.
         early_merge_lambdas: 0.0, [0.0, 1.0],
             "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN

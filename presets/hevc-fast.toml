@@ -1,3 +1,9 @@
+# Cached integer early merge .03: native CPU -1.19% body / -5.76% crowd /
+# -1.52% lowlight / -3.09% pan / -3.83% MEVA, three paired150f rounds each.
+# Incremental full21 TRAIN PSNR/V1 BD +1.525%/+1.161%; held-out12
+# +0.771%/+0.011%. All70 held-out points legal and conformant; noise no loss.
+# TRAIN crowd027 costs7.976% V1 BD, crowd-low noise loses2.476V1 at200kbps.
+# Evidence: work/overnight/hevc-early-merge-pilot/{fulltrain21,val12,native*}.
 # Faster HEVC: packed transforms, sampled SAO, pre-transform and subpel gates.
 # Subpel seed .05 adds native CPU savings of 6.94% bodycam / 8.73% crowd
 # versus the previous Fast below (three paired150f runs, same QP).
@@ -21,3 +27,4 @@ hevc.fast_forward16 = 1
 hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
 decision.codec_subpel_seed_lambdas = 0.05
+hevc.early_merge_lambdas = 0.03
