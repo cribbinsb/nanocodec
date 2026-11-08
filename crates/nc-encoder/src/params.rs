@@ -241,7 +241,11 @@ param_group! {
     pub struct DecisionParams ("decision") {
         intra_gate_variance: 64.0, [0.0, 1024.0],
             "residual variance/sample above which DC intra is tried: lower tries intra more (slower)",
-        intra_test_dc: 0.0, [0.0, 1.0],
+        // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
+        // H.264 -5.96%/-3.07% (+4.6% instructions), HEVC Fast -3.94%/-3.19%
+        // (+0.7%), AV1 Fast -1.99%/-0.50% (-0.5%); antare -14% PSNR on HEVC.
+        // Holds over whole single-key clips. See docs/handoff/hevc.md.
+        intra_test_dc: 1.0, [0.0, 1.0],
             "1 adds the best inter residual's DC error to the intra gate and the intra-vs-inter cost (brightness changes, flashes, fades): more intra",
         skip_no_refine_lambdas: 0.25, [0.0, 1.0],
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
