@@ -3,6 +3,69 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## homes390 key sizing, key offsets and parked reuse QP (2026-11-08)
+
+Scoreboard outlier `static_otw_homes390` (VAL): HEVC trails SVT M12 by
++11.3% (Default) and +23.3% (Fast). Work dir
+`~/nanocodec-data/work/homes390/`.
+
+**Diagnosis** (VAL-150 per-frame data in results.sqlite):
+- The scene is still and noisy. P frames are 60–700 bytes and sit at a
+  ~33 dB luma noise floor whatever the QP. The key frame carries 60–76% of
+  all bits.
+- At the same QP SVT's key is bigger and better (QP 42: 117 KB / 40.0 dB vs
+  ours 87 KB / 38.1 dB). Per-bit key efficiency is about equal.
+- SVT's P frames stay ~0.25 dB higher on half the bits, because they
+  inherit a better key.
+
+**Fast's +23% predates the chroma QP change.**
+- Bisecting the Fast overrides at head c7ee085 (vs Default): chroma QP −3
+  makes Fast beat Default on homes390, −6.4% / −15.3%. Without it Fast is
+  +8.7% / +0.2%.
+- `sao_stats_row_step` 4 costs ~7.5% on this clip.
+- The other overrides are within ~1%.
+
+**SAO row step 2 for Fast: rejected.** Staged TRAIN gave −0.45% / −0.75%
+(ambiguous at proxy-4) for +4.7% city / +3.3% crowd instructions, so
+J ≈ +1.8.
+
+**Key offsets**, all at fixed QP with a 10 s intra period. HEVC's key
+offset is already 15 QP at that period.
+
+| Change | 150f staged TRAIN, PSNR / VMAF v1 | Full length (300f single key, 6 clips) |
+|---|---|---|
+| homes390 alone, Default +2 / +4 | −23.3% / −20.3%, −46.8% / −25.3% | — |
+| Default `key_qp_offset_delta` +2 / +4 | +1.73 / +2.96, +4.70 / +7.00 | — |
+| Fast +2 / +4 | +5.70 / +6.15, +5.62 / +7.86 | — |
+| Default −2 | −0.41 / −1.55 | +0.30 / −1.37 (worse) |
+| Fast −2 | −3.50 / −5.00 | −0.36 / −1.49 |
+| AV1 `keyframe_step_permille` 191 / 151 / 300 (default 240) | +0.82 / +1.56, +2.60 / +3.82, +0.48 / +0.06 | — |
+
+- Finer keys help only the noisy-static homes390 and hurt every TRAIN
+  clip.
+- At full length, coarser keys help low-motion lowlight/pan but cost
+  static and city 1.5–4.7% PSNR.
+- 150f screens are biased towards coarser keys: one key amortised over half
+  a real GOP. The Fast −2 gain mostly evaporates at 300f.
+- Nothing landed. Key sizing should be content-adaptive (key share, noise
+  floor, motion), which the rate-control agent took on under CBR.
+- AV1's default key step is near-optimal on average.
+
+**Temporal-reuse block QP: parked on branch `reuse-qp-parked`
+(fdc006a), not integrated.**
+- `nc-encoder/src/reuse_qp.rs` with `reuse.*` params.
+- Blocks that have just become still get a finer block QP once. "Still"
+  means pre-analysis static, or motion search no better than zero under a
+  noise SAD cap: pre-analysis calls only 36% of homes390 static.
+- H.264 only, since HEVC/AV1 lack block QP.
+- homes390: strength 6 gave −0.2% / −1.6% at +3.9% bits; 10–12 was worse.
+  Staged TRAIN strength 6: +0.26% / +1.03%.
+- H.264's key is already ~11 QP finer than its P frames, so refinement adds
+  little.
+- If revived, the rate-control agent asks that the expected area-weighted
+  block-QP offset feed the CBR model, with feedback normalised by the
+  effective step (recorded in the branch's commit message).
+
 ## DC-aware intra test, default on (2026-11-08)
 
 Root cause of the `bodycam_antare_0815` outlier (+30% PSNR BD vs SVT, also
