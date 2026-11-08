@@ -246,3 +246,25 @@ the remaining quality gap: at candidate actual rate, MEVA PSNR−.0163dB/V1+.054
 PP22−.0381dB/−.1497V1. Both150f own/two-standard/recon checks and full-frame V1
 pass. No wider sweep/native timing/preset change: extra key bits alone do not
 produce a useful sequence gain. Evidence `work/av1-post-demo-speed/key200-pilot/`.
+
+## Joint CDEF candidate under validation — 2026-11-08
+
+Private source986df16 adds default-off chroma quantizer blend; endpoint1 uses
+actual chroma AC step for the UV strength model, preserving the Y model. It
+combines with existing per-SB strong-luma controls (primary15, variance_min300,
+noise guard1, period4) and current Fast seed .1. All controls were frozen before
+full21 TRAIN, now running via motion's fixed-grid runner:90points,7pilot reuses,
+83fresh. Evidence `work/av1-post-demo-speed/cdef-joint-seed010-train21/`.
+
+Six natural150f pilot points pass all gates. Actual-rate interpolated V1 deltas
+versus current Fast: PP22+.941, MEVA+1.633, BC1−.387, crowd+.988, pan+3.043,
+static+.647. Noise pan-low at250.2kbps loses.0300dB/.3747V1; an initial wrong
+noisy-reference score was quarantined and replaced by a clean-reference rescore
+of the same certified retained stream. No additional encode or conformance run.
+
+Joint native .1 baseline/candidate, three pairs each: BC1 CPU−5.826%, pan−7.732%,
+PP22+.407% (near neutral), noise+2.611%. All8warmups match host certificates and
+fresh own decode; all24 timed packet hashes exact. Noise disables strong15 but
+retains per-SB modeled search, so neither quality nor CPU is inherited unchanged.
+Evidence `work/overnight/cdef-agent/av1-cdef-joint-{pilot,native}/`. No adoption
+or held-out result yet; expanded15natural CPU selection is being prepared.
