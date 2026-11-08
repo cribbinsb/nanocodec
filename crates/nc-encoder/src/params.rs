@@ -399,6 +399,8 @@ param_group! {
             "rate control: longest time over which a periodic key's extra bits are repaid by the following P frames (the key period if shorter): lower recovers sooner after a key in long or single-key streams",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
+        aq_max_offset: 8.0, [1.0, 12.0],
+            "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],
             "variance AQ: QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks",
         cadence_static_scaling: 1.0, [0.0, 1.0],

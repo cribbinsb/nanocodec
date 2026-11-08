@@ -6,7 +6,7 @@
 //! perceived quality (x264's and libvpx's variance AQ; the idea, not their
 //! code). The offset of a block is
 //! `strength * (log2(variance) - mean log2 variance of the frame)` in QP
-//! units, clamped to `±MAX_OFFSET_QP`; finer where flatter than average.
+//! units, clamped to `±rate.aq_max_offset`; finer where flatter than average.
 //!
 //! The analysis already has every 8x8 block's sum of squared deviations
 //! (`PreAnalysis`), so no pixel pass is added. Offsets are converted to the
@@ -26,13 +26,13 @@ const CELL_LOG2: u8 = 3;
 const CELL_SAMPLES: f64 = 64.;
 /// Variance floor, so flat blocks do not dominate the log mean.
 const MIN_VARIANCE: f64 = 1.;
-/// Largest offset either way, in QP units.
-const MAX_OFFSET_QP: f64 = 8.;
 
 /// Per-frame variance AQ state of one encoder.
 #[derive(Debug)]
 pub(crate) struct VarianceAq {
     strength: f64,
+    /// Largest offset either way, in QP units (`rate.aq_max_offset`).
+    max_offset: f64,
     cols: usize,
     /// log2 variance of every cell of the current frame.
     log_variance: Vec<f64>,
@@ -48,6 +48,7 @@ impl VarianceAq {
     pub fn new(params: &RateParams) -> Option<Self> {
         (params.aq_strength > 0.).then(|| Self {
             strength: f64::from(params.aq_strength),
+            max_offset: f64::from(params.aq_max_offset),
             cols: 0,
             log_variance: Vec::new(),
             bit_weight: Vec::new(),
@@ -86,7 +87,7 @@ impl VarianceAq {
             .map(|(&w, lv)| {
                 (
                     w,
-                    (self.strength * (lv - self.mean)).clamp(-MAX_OFFSET_QP, MAX_OFFSET_QP),
+                    (self.strength * (lv - self.mean)).clamp(-self.max_offset, self.max_offset),
                 )
             })
     }
@@ -124,7 +125,7 @@ impl VarianceAq {
         if count == 0. {
             return 0.;
         }
-        (self.strength * (sum / count - self.mean)).clamp(-MAX_OFFSET_QP, MAX_OFFSET_QP)
+        (self.strength * (sum / count - self.mean)).clamp(-self.max_offset, self.max_offset)
     }
 }
 
