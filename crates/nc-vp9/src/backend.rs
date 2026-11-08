@@ -102,6 +102,8 @@ nc_encoder::param_group! {
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
+        leaf_cost_transform_domain: 1.0, [0.0, 1.0],
+            "key-frame planning measures a leaf's distortion on its coefficients (no inverse transform)",
         skip_filter_off: 0.0, [0.0, 1.0],
             "inter frames put skipped inter blocks in a segment with loop-filter level 0",
         residual_rd: 1.0, [0.0, 1.0],
@@ -371,6 +373,11 @@ impl CodecBackend for Vp9Backend {
             IntraMode::Dc as usize,
         );
         let mut sse = 0u64;
+        // Speed heuristic (`vp9.leaf_cost_transform_domain`): the planner
+        // only ranks leaves, and the coefficient-domain error (Parseval)
+        // differs from the reconstruction's by transform rounding alone;
+        // it skips the inverse transform of every planned leaf.
+        let transform_domain = self.params.leaf_cost_transform_domain >= 0.5 && !self.lossless;
         for plane in PlaneIndex::ALL {
             let plane_tx = if plane == PlaneIndex::Y || self.lossless {
                 tx
@@ -423,6 +430,10 @@ impl CodecBackend for Vp9Backend {
                     levels,
                 );
                 bits += coeff::cost(levels, model, probs, 0);
+                if transform_domain {
+                    sse += transform::coefficient_sse(plane_tx, coefficients, levels, steps);
+                    continue;
+                }
                 let reconstructed =
                     self.buffers
                         .residual_of(plane_tx, model.ty, self.lossless, levels, steps);

@@ -262,6 +262,51 @@ pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i32, steps: Step
     if level < 0 { -magnitude } else { magnitude }
 }
 
+/// Squared error of quantizing `coefficients` to `levels`, in residual
+/// sample units: coefficients are 8x orthonormal (32x32: 4x and quantized
+/// at twice their value), so the error divides by the squared scale.
+pub(crate) fn coefficient_sse(
+    tx: TxSize,
+    coefficients: &[i32],
+    levels: &[i32],
+    steps: Steps,
+) -> u64 {
+    let area = tx.area();
+    let error: u64 = coefficients[..area]
+        .iter()
+        .zip(&levels[..area])
+        .enumerate()
+        .map(|(index, (&c, &level))| {
+            let d = i64::from(dequantize_level(tx, index, level, steps));
+            (i64::from(c) - d).unsigned_abs().pow(2)
+        })
+        .sum();
+    let scale_log2 = if tx == TxSize::Tx32 { 2 } else { 3 };
+    error >> (2 * scale_log2)
+}
+
+/// `cospi_16_64` and the DCT's 14-bit fixed point.
+const COSPI_16_64: i64 = 11_585;
+const DCT_ROUND_BITS: u32 = 14;
+
+/// The constant residual of a DCT block whose only coefficient is DC
+/// (libvpx `vpx_idctNxN_1_add`): every stage of both passes carries the
+/// DC product unchanged, so the full transform gives this value
+/// everywhere. Exact; most coded blocks at low rates are DC-only.
+fn dc_only_residual(tx: TxSize, dc: i32) -> i32 {
+    let round = |value: i64| ((value + (1 << (DCT_ROUND_BITS - 1))) >> DCT_ROUND_BITS) as i32;
+    let wrap = |value: i32| i32::from(value as i16);
+    let rows = wrap(round(i64::from(dc as i16) * COSPI_16_64));
+    let columns = wrap(round(i64::from(rows) * COSPI_16_64));
+    let shift = inverse_output_shift(tx);
+    (columns + (1 << (shift - 1))) >> shift
+}
+
+/// Final rounding shift of the 8x8 (5) and larger (6) inverse transforms.
+fn inverse_output_shift(tx: TxSize) -> u32 {
+    if tx == TxSize::Tx8 { 5 } else { 6 }
+}
+
 /// Normative inverse transform of dequantized raster coefficients into a
 /// residual, before adding the prediction and clipping.
 pub(crate) fn inverse(
@@ -285,6 +330,10 @@ pub(crate) fn inverse(
         residual[..16].copy_from_slice(&hybrid::inverse(&input, ty));
         return;
     }
+    if ty == TxType::DctDct && dequantized[1..area].iter().all(|&c| c == 0) {
+        residual[..area].fill(dc_only_residual(tx, dequantized[0]));
+        return;
+    }
     let (columns, rows) = passes(ty);
     dsp.vp9_inverse_transform(
         tx.log2(),
@@ -298,6 +347,30 @@ pub(crate) fn inverse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dc_only_shortcut_equals_the_full_inverse() {
+        let dsp = nc_dsp::Dsp::new();
+        for tx in [TxSize::Tx8, TxSize::Tx16, TxSize::Tx32] {
+            let area = tx.area();
+            for dc in (i32::from(i16::MIN)..=i32::from(i16::MAX)).step_by(13) {
+                let mut input = vec![0; area];
+                input[0] = dc;
+                let mut full = vec![0; area];
+                dsp.vp9_inverse_transform(
+                    tx.log2(),
+                    nc_dsp::Vp9Pass::Dct,
+                    nc_dsp::Vp9Pass::Dct,
+                    &input,
+                    &mut full,
+                );
+                assert!(
+                    full.iter().all(|&r| r == dc_only_residual(tx, dc)),
+                    "{tx:?} {dc}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn dc_only_blocks_round_trip_close_to_the_residual() {
