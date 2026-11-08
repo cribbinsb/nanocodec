@@ -1,6 +1,8 @@
 //! Eight-line packed-byte filter schedule shared by the enabled SIMD kernels.
 #![allow(clippy::inline_always)]
 use crate::{Vp9FilterLimits, Vp9FilterWidth};
+#[cfg(target_arch = "x86_64")]
+pub(super) mod avx2;
 #[cfg(target_arch = "aarch64")]
 pub(super) mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
