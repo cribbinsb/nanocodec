@@ -136,8 +136,6 @@ impl TemporalStructure {
             .map_or(1, |s| s + 1)
     }
 
-    /// The references of frame `index` (coding order), which is a key frame
-    /// if `key`. Must be called once per frame, in order.
     /// Whether the next inter frame may be skipped without disturbing the
     /// structure: any frame of a flat chain (the chain simply continues from
     /// the last coded frame), or a top-layer frame of a layered one, which
@@ -164,12 +162,15 @@ impl TemporalStructure {
         self.layers == 1 || self.pattern[position].layer + 1 == self.layers
     }
 
-    pub fn next(&mut self, index: u64, key: bool) -> FrameReferences {
-        if key {
-            self.since_key = 0;
-        }
+    /// The references frame `index` (coding order) would have as a key
+    /// frame (`key`) or an inter frame, without committing to either: the
+    /// encoder may analyse a frame as inter and then code it as a key
+    /// (scene cut).
+    #[must_use]
+    pub fn peek(&self, index: u64, key: bool) -> FrameReferences {
+        let since_key = if key { 0 } else { self.since_key };
         let period = self.pattern.len() as u64;
-        let position = (self.since_key % period) as usize;
+        let position = (since_key % period) as usize;
         let entry = self.pattern[position];
         let reference = ReferenceLink {
             slot: entry.reference_slot,
@@ -177,13 +178,6 @@ impl TemporalStructure {
                 .unwrap_or(u32::MAX)
                 .max(1),
         };
-        let refresh = if key { SlotMask::ALL } else { entry.refresh };
-        for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
-            if refresh.contains(slot) {
-                *frame = index;
-            }
-        }
-        self.since_key += 1;
         FrameReferences {
             position: LayerPosition {
                 layer: entry.layer,
@@ -192,8 +186,21 @@ impl TemporalStructure {
                 period: period as u8,
             },
             reference,
-            refresh,
+            refresh: if key { SlotMask::ALL } else { entry.refresh },
         }
+    }
+
+    /// The references of frame `index` (coding order), which is a key frame
+    /// if `key`. Must be called once per coded frame, in order.
+    pub fn next(&mut self, index: u64, key: bool) -> FrameReferences {
+        let references = self.peek(index, key);
+        for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
+            if references.refresh.contains(slot) {
+                *frame = index;
+            }
+        }
+        self.since_key = if key { 1 } else { self.since_key + 1 };
+        references
     }
 }
 

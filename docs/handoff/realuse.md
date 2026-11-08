@@ -98,8 +98,39 @@ reconstruction).
   `realuse_conformance.sh`; unit tests in rate control, structure and the
   HEVC decoder.
 
+## Scene-cut key frames (landed)
+
+- `scene.*` params (`scene.rs`; off by default, `--param scene.detect=1`).
+  A scheduled inter frame becomes a key when motion-compensated SAD per
+  pixel (analysis `fine` 8x8 field) exceeds `scene.cut_ratio` (1.8) × the
+  intra-activity estimate (pre-analysis deviation as a SAD against block
+  means) and jumps `scene.history_ratio` (3) × above the running average
+  for the same reference distance, at least `scene.min_key_interval` (8)
+  frames after the last key. No extra analysis pass.
+- The frame type is now decided after analysis: `TemporalStructure::peek`
+  gives the inter link for analysis, and a cut re-plans the frame as a key
+  (`Analyzer::refresh_current` makes its source every slot's reference).
+- False positives (39 cut-free TRAIN+VAL clips, 11,001 frames, flat and
+  L1T3): two fires, both in `bodycam_antare_0815` (frames 47 and 140: an
+  abrupt exposure change and a whip pan, motion SAD 3.6–9.8× intra);
+  every other clip none.
+- Detection (32 pairs of different 720p clips joined at frame 60): flat
+  32/32 on the cut frame, no other fires. L1T3 with the cut at frame
+  60–63 (every layer position, 8 pairs): 31/32; the miss is a pan → night
+  cut landing on a T0 frame predicted 4 frames back, whose history is
+  already high on panning content (the next frames reference the new
+  scene, so it is never seen).
+- Effect at fixed QP 32 (4 pairs, flat): +1.6–14% bytes for +0.12–1.43 dB
+  sequence PSNR and +0.9–5.6 dB over the 15 frames after the cut (the key
+  carries the key QP boost). Not tuned for BD-rate; this is the feature,
+  default off.
+- Conformance: a synthetic cut (scrolling pattern → colour bars) gets its
+  key exactly at the cut, flat and L1T3, all decoders bit-exact.
+
 ## Next (priority order)
 
-5. Scene-change keyframes.
+- Frame dropping follow-up (coordinator/rate-control agent): key the drop
+  rule off the target-rate bucket (or the tighter of target and peak), not
+  only the peak bucket.
 6. Intra refresh + LTR/feedback (design note to the coordinator first).
 7. C API (nc-capi).

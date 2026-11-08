@@ -13,7 +13,7 @@ use nc_dsp::Dsp;
 use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
-use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS};
+use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::{
     self, AggregatedField, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
 };
@@ -231,6 +231,21 @@ impl Analyzer {
     /// [`Analyzer::analyze_written`]. Its border is the analyzer's business.
     pub fn next_frame_mut(&mut self) -> &mut Picture {
         &mut self.frames[self.next].picture
+    }
+
+    /// Make the most recently analysed frame the reference source of every
+    /// slot in `refresh` as well: a frame analysed as an inter frame and then
+    /// coded as a key frame (a scene cut) refreshes every slot.
+    pub fn refresh_current(&mut self, refresh: SlotMask) {
+        let slot_count = self.frames.len() - 1;
+        for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
+            if refresh.contains(slot) {
+                *held = Some(self.current);
+            }
+        }
+        self.next = (0..self.frames.len())
+            .find(|i| !self.slots.contains(&Some(*i)))
+            .expect("one frame more than slots, so one is always free");
     }
 
     /// The most recently analysed frame (its border extended).

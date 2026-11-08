@@ -351,6 +351,21 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Scene-cut detection (`scene.rs`): a key frame where motion
+    /// prediction stops working. Off by default.
+    pub struct SceneParams ("scene") {
+        detect: 0.0, [0.0, 1.0],
+            "1 inserts a key frame at a detected scene cut; 0 codes cuts as inter frames (default streams unchanged)",
+        cut_ratio: 1.8, [0.2, 8.0],
+            "motion-compensated SAD over the intra-activity estimate above which a frame counts as a cut: higher fires only on cuts with nothing predictable left",
+        history_ratio: 3.0, [1.0, 20.0],
+            "jump in motion-compensated SAD per pixel over the recent average needed as well: higher ignores sustained hard content (noise, fast motion) more",
+        min_key_interval: 8.0, [1.0, 300.0],
+            "fewest frames after any key frame before a cut may insert another: higher avoids key bursts on flashes and strobes",
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
@@ -360,6 +375,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         AnalysisParams::SPECS,
         RateParams::SPECS,
         LayerParams::SPECS,
+        SceneParams::SPECS,
     ]
 }
 

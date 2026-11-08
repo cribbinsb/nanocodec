@@ -21,7 +21,8 @@ use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::mv::Mv;
 use crate::params::{
-    AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, engine_specs,
+    AnalysisParams, DecisionParams, LayerParams, PlannerParams, RateParams, SceneParams,
+    engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{Partition, Planner};
@@ -30,6 +31,7 @@ use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
 use crate::references::ReferencePool;
+use crate::scene::{FrameCosts, SceneDetector};
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
 
@@ -117,6 +119,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Quantizer of the frame being coded (block offsets are relative to it).
     frame_quantizer: u32,
     force_keyframe: bool,
+    /// Scene-cut detection (`scene.detect`), when enabled.
+    scene: Option<SceneDetector>,
     /// Scratch list of candidate vectors, reused for every inter block.
     mv_candidates: Vec<Mv>,
     /// Tunable partition-planner parameters.
@@ -205,6 +209,7 @@ impl<B: CodecBackend> Encoder<B> {
             config.temporal_layers,
         );
         let timeline = Timeline::new(config.frame_rate);
+        let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         Ok(Self {
             config,
             backend,
@@ -227,6 +232,7 @@ impl<B: CodecBackend> Encoder<B> {
             aq,
             frame_quantizer: 0,
             force_keyframe: false,
+            scene,
             mv_candidates: Vec::with_capacity(8),
             planner_params,
             decision_params,
@@ -487,11 +493,8 @@ impl<B: CodecBackend> Encoder<B> {
             return self.drop_frame(index, time);
         }
         self.next_index += 1;
-        let frame_type = self.frame_type(index);
-        if frame_type == FrameType::Key {
-            self.last_key_index = index;
-        }
-        let references = self.structure.next(index, frame_type == FrameType::Key);
+        let scheduled = self.frame_type(index);
+        let planned = self.structure.peek(index, scheduled == FrameType::Key);
         // Analysis runs on every frame (key frames included) so that the
         // next frame always has its reference's source to search against.
         // The analyzer is moved out of `self` for the frame so its results
@@ -500,9 +503,24 @@ impl<B: CodecBackend> Encoder<B> {
         let own_input = self.input.take();
         if let Some(a) = analyzer.as_mut() {
             match input {
-                Some(source) => a.analyze_linked(source, references.link()),
-                None => a.analyze_written_timed(references.link(), &mut NoTimer),
+                Some(source) => a.analyze_linked(source, planned.link()),
+                None => a.analyze_written_timed(planned.link(), &mut NoTimer),
             };
+        }
+        // A scene cut turns a scheduled inter frame into a key frame, which
+        // refreshes every reference slot (the analyzer's sources too).
+        let cut =
+            scheduled == FrameType::Inter && self.is_scene_cut(index, &planned, analyzer.as_ref());
+        let frame_type = if cut { FrameType::Key } else { scheduled };
+        if frame_type == FrameType::Key {
+            self.last_key_index = index;
+            if let Some(scene) = self.scene.as_mut() {
+                scene.reset();
+            }
+        }
+        let references = self.structure.next(index, frame_type == FrameType::Key);
+        if let (true, Some(a)) = (cut, analyzer.as_mut()) {
+            a.refresh_current(references.refresh);
         }
         let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
         // With an analyzer the source is its copy of the frame (the same
@@ -622,6 +640,27 @@ impl<B: CodecBackend> Encoder<B> {
                 dropped: false,
                 quantizer: plan.quantizer,
             },
+        }
+    }
+
+    /// Whether inter frame `index` (analysed against `planned`'s reference)
+    /// is a scene cut (`scene.rs`).
+    fn is_scene_cut(
+        &mut self,
+        index: u64,
+        planned: &FrameReferences,
+        analyzer: Option<&Analyzer>,
+    ) -> bool {
+        let costs = analyzer
+            .and_then(Analyzer::analysis)
+            .and_then(FrameCosts::of);
+        match (self.scene.as_mut(), costs) {
+            (Some(scene), Some(costs)) => scene.is_cut(
+                costs,
+                planned.reference.distance,
+                index - self.last_key_index,
+            ),
+            _ => false,
         }
     }
 

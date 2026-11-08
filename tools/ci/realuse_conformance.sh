@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Conformance of the opt-in deployment features (docs/handoff/realuse.md):
-# colour signalling (H.264/HEVC VUI, AV1 color_config) and frame timing
-# (VUI / timing_info, camera timestamps with variable frame rate).
+# colour signalling (H.264/HEVC VUI, AV1 color_config), frame timing
+# (VUI / timing_info, camera timestamps with variable frame rate),
+# encoder-side frame dropping at an unreachable target, and scene-cut key
+# frames.
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
@@ -47,6 +49,14 @@ DROP_CASES=(
   "--bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3"
 )
 
+# Scene cuts: the source cuts to different content at CUT_AT; the key
+# frame must land there (flat and layered).
+CUT_AT=14
+SCENE_CASES=(
+  "--param scene.detect=1 --bitrate 400"
+  "--param scene.detect=1 --bitrate 400 --temporal-layers 3"
+)
+
 md5() { md5sum <"$1" | cut -d' ' -f1; }
 
 {
@@ -60,6 +70,12 @@ md5() { md5sum <"$1" | cut -d' ' -f1; }
 ffmpeg -v error -y -f lavfi \
   -i "testsrc2=s=${W}x${H}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
   -frames:v "$FRAMES" -pix_fmt yuv420p -f rawvideo "$WORK/src.yuv"
+# Scene-cut source: a slowly scrolling pattern, then colour bars.
+ffmpeg -v error -y -f lavfi \
+  -i "testsrc2=s=${W}x${H}:r=30,scroll=horizontal=0.004,noise=alls=2:allf=t" \
+  -f lavfi -i "smptebars=s=${W}x${H}:r=30,noise=alls=2:allf=t" \
+  -filter_complex "[0]trim=end_frame=$CUT_AT[a];[1]trim=end_frame=$((FRAMES - CUT_AT))[b];[a][b]concat" \
+  -pix_fmt yuv420p -f rawvideo "$WORK/cut.yuv"
 
 # Decode $2 (codec $1) with every standard decoder into $WORK/<decoder>.yuv
 # and print the decoder names. ffmpeg writes its native pixel format, so a
@@ -97,7 +113,7 @@ encode_and_check() {
   local q stream
   case $codec in h264) q=30 ;; hevc) q=32 ;; av1) q=120 ;; esac
   stream=$(stream_path "$codec")
-  "$NANOCODEC" encode --codec "$codec" --input "$WORK/src.yuv" --width "$W" --height "$H" \
+  "$NANOCODEC" encode --codec "$codec" --input "${SRC:-$WORK/src.yuv}" --width "$W" --height "$H" \
     --fps 30 --qp "$q" --frames "$FRAMES" --intra-period "$PERIOD" "$@" \
     --output "$stream" --recon "$WORK/recon.yuv"
   local want status=PASS
@@ -143,6 +159,15 @@ for codec in h264 hevc av1; do
     [[ $status != PASS || $dropped -gt 0 ]] || status="FAIL(nothing dropped)"
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s %2d dropped %s\n' "$codec" "$flags" "$dropped" "$status"
+  done
+  for flags in "${SCENE_CASES[@]}"; do
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(PERIOD=1000 SRC=$WORK/cut.yuv encode_and_check "$codec" $flags \
+      --rate-log "$WORK/rate.csv")
+    keys=$(awk -F, '$2 == "Key" { printf "%s ", $1 }' "$WORK/rate.csv")
+    [[ $status != PASS || $keys == "0 $CUT_AT " ]] || status="FAIL(keys at $keys)"
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-65s keys %-8s %s\n' "$codec" "$flags" "$keys" "$status"
   done
 done
 
