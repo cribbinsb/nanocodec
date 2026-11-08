@@ -467,15 +467,15 @@ historical results; the overnight log records the current continuation.
 - Instruction counts are the reliable speed proxy on a loaded PC. Timing goes on the idle Jetson.
 
 <!-- scoreboard:begin -->
-## Scoreboard (2026-11-08 14:49; VAL-150, native VMAF v1, full gate)
+## Scoreboard (2026-11-08 16:26; VAL-150, native VMAF v1, full gate)
 
 | Codec | Preset | Anchor | PSNR | VMAF | bodycam | crowd | lowlight | pan | static | P / key instr. (M) | Jetson ratio | Worst clip |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| h264 | Default | openh264-baseline | -28.4% | -31.6% | -13.0% / -36.3% | -19.6% / -26.6% | -15.6% / -28.4% | -24.8% / -27.3% | -55.5% / -39.6% | 62.7 / 212.7 | 1.20x (2026-11-08) | crowd_mot20_06 -16.5% |
-| hevc | Default | svtav1-m12 | -7.9% | -7.9% | -13.5% / +6.8% | -10.5% / -19.0% | -7.1% / -10.8% | -10.0% / -16.6% | -1.6% / -2.7% | 106.9 / 363.1 | n/a | static_otw_homes390 +11.3% |
-| hevc | Fast | svtav1-m12 | -4.2% | -7.1% | -12.4% / +5.4% | -8.2% / -16.4% | -1.3% / -10.5% | -9.2% / -16.0% | +5.2% / -0.9% | 95.3 / 355.4 | n/a | static_otw_homes390 +23.3% |
-| av1 | Default | svtav1-m12 | -11.1% | -14.5% | -12.3% / -7.0% | -11.2% / -10.3% | -4.2% / -15.1% | -20.2% / -18.4% | -8.7% / -16.7% | 96.3 / 541.4 | n/a | static_london_bus -6.8% |
-| av1 | Fast | svtav1-m12 | -6.1% | -13.7% | -4.8% / -12.4% | -2.5% / -7.4% | +8.7% / -11.2% | -18.0% / -19.0% | -11.3% / -17.0% | 79.4 / 541.5 | n/a | crowd_pp22_051 +0.4% |
+| h264 | Default | openh264-baseline | -25.5% | -32.3% | -14.4% / -30.9% | -21.6% / -27.8% | -17.3% / -30.4% | -26.8% / -29.8% | -47.7% / -42.0% | 63.8 / 216.2 | 1.15x (4 clips, 2026-11-08) | crowd_mot20_06 -17.8% |
+| hevc | Default | svtav1-m12 | -12.9% | -14.7% | -15.1% / -0.6% | -14.0% / -22.9% | -9.6% / -13.3% | -16.8% / -23.3% | -10.3% / -14.0% | 106.8 / 368.9 | 1.33x (3 clips, 2026-11-08) | bodycam_airport -2.6% |
+| hevc | Fast | svtav1-m12 | -12.2% | -17.8% | -11.5% / -2.1% | -13.2% / -22.6% | -5.4% / -15.5% | -20.1% / -24.8% | -11.4% / -21.9% | 95.9 / 363.1 | 1.15x (3 clips, 2026-11-08) | bodycam_airport +0.5% |
+| av1 | Default | svtav1-m12 | -12.4% | -17.5% | -11.2% / -8.8% | -13.3% / -13.2% | -6.3% / -16.9% | -21.4% / -20.0% | -10.7% / -21.9% | 93.7 / 912.5 | 1.44x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -10.1% |
+| av1 | Fast | svtav1-m12 | -10.8% | -13.5% | -7.7% / +5.2% | -7.0% / -10.6% | +1.3% / -14.7% | -20.8% / -21.2% | -16.9% / -22.0% | 79.0 / 912.7 | 1.21x (3 clips, 2026-11-08) | bodycam_airport +8.7% |
 
-BD-rate is vs the anchor (negative = fewer bits); per-class cells are PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on crowd_mot17_09, bodycam_bc1. Jetson: latest entry of the timing log.
+BD-rate is vs the anchor (negative = fewer bits); per-class cells are PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on crowd_mot17_09, bodycam_bc1. Jetson: geometric mean of the latest batch of per-clip native-time ratios in the timing log.
 <!-- scoreboard:end -->
