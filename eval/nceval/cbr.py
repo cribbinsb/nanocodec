@@ -23,6 +23,11 @@ usage (from eval/):
   python3 -m nceval.cbr run --binary BIN [--codecs h264,hevc,av1] [--frames 150]
       [--clips a,b] [--intra-period 300] [--workers 4] [--param name=value ...]
       [--label NAME [--baseline-binary BASE]] [--anchors | --no-anchors]
+      [--clipset FILE] [--extra-anchors x264-veryfast,x265-superfast]
+
+--extra-anchors adds x264 veryfast (H.264) and x265 superfast (HEVC) in their
+own real-time ABR+VBV mode with their default AQ (contributed by the
+adversarial review). SVT's CBR is also compared with our HEVC.
 
 With --baseline-binary, --binary is a candidate: it is coded in CBR only and
 judged against the baseline build's (cached) CBR and fixed-QP curves.
@@ -53,7 +58,8 @@ from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .fingerprint import measurement_fingerprint
 from .framestats import probe_frames
-from .metrics import MetricSession, PsnrMetric, StreamSpec, VmafV1Metric
+from .metrics import (REAL_METRICS_REVISION, MetricSession, PsnrMetric, StreamSpec,
+                      VmafV1Metric, real_metrics)
 from .point import run_point
 from .screen import STAGES, decide
 from .slots import cpu_slots
@@ -84,7 +90,8 @@ CQP_POINTS = 4
 #: left out of that family's BD curves, so controller cost is not confused
 #: with an encoder's rate floor.
 UNREACHABLE_RATE_ERROR = 0.10
-SUFFIX = {codec: codec.bitstream_suffix for codec in Codec}
+#: Anchor programs (Family.kind); "" is our own encoder.
+ANCHOR_KINDS = ("svt", "openh264", "x264", "x265")
 WORK_SUBDIR = "ratecontrol/cbr"
 METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
 #: The metrics a staged verdict needs to agree on (nceval.screen.decide).
@@ -106,6 +113,10 @@ class Family:
     variant: bool = False
     #: Measure this family's fixed-QP curve (anchors: only on request).
     cqp: bool = True
+    #: Anchors: which program (ANCHOR_KINDS) and which of our codecs it is a
+    #: bar for. Empty for our own encoder.
+    kind: str = ""
+    compares: tuple[Codec, ...] = ()
 
     def command(self, clip: Clip, frames: int, intra: int, out: Path, recon: Path | None,
                 *, kbps: int | None = None, qp: int | None = None,
@@ -121,7 +132,9 @@ class Family:
                    str(intra), "--temporal-layers", str(layers), "--output", str(out), *mode,
                    *self.extra]
             return cmd + (["--recon", str(recon)] if recon else [])
-        if self.codec is Codec.AV1:
+        if self.kind in ("x264", "x265"):
+            return self._x26x_command(clip, frames, intra, out, kbps, qp, layers)
+        if self.kind == "svt":
             # Fixed QP mirrors the svtav1-m12 sweep adapter (AQ off); CBR keeps
             # SVT's own RTC CBR defaults (AQ included): that is the bar.
             mode = ["--rc", "2", "--tbr", str(kbps), "--buf-sz", str(BUFFER_MS),
@@ -144,10 +157,35 @@ class Family:
                 "--adaptive-quant", "0", "--scene-change", "0", "--background-detection", "1",
                 "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
 
+    def _x26x_command(self, clip: Clip, frames: int, intra: int, out: Path,
+                      kbps: int | None, qp: int | None, layers: int) -> list[str]:
+        """x264 veryfast / x265 superfast, zero latency, flat P.
+
+        CBR is their ABR with a VBV of the shared buffer (their usual
+        real-time CBR), AQ at its default; fixed QP mirrors the sweep
+        adapters (encoders/anchors.py).
+        """
+        if layers != 1:
+            raise ValueError(f"{self.name}: only flat P is configured")
+        num, den = fps_fraction(clip.fps)
+        mode = (["--bitrate", str(kbps), "--vbv-maxrate", str(kbps),
+                 "--vbv-bufsize", str(round(kbps * BUFFER_MS / 1000))] if kbps
+                else ["--qp", str(qp)])
+        common = ["--tune", "zerolatency", "--bframes", "0", "--rc-lookahead", "0",
+                  "--no-scenecut", "--keyint", str(intra), "--min-keyint", str(intra),
+                  *mode, "--input-res", f"{clip.width}x{clip.height}",
+                  "--fps", f"{num}/{den}", "--frames", str(frames)]
+        if self.kind == "x264":
+            return [str(self.tool), "--preset", "veryfast", *common, "--threads", "1",
+                    "--output", str(out), str(clip.yuv)]
+        return [str(self.tool), "--preset", "superfast", *common, "--frame-threads", "1",
+                "--pools", "none", "--no-wpp", "--input-depth", "8",
+                "--input", str(clip.yuv), "--output", str(out)]
+
     @property
     def quantizer_grid(self) -> range:
         return COARSE_GRIDS[self.codec] if self.own else (
-            SVT_QP_GRID if self.codec is Codec.AV1 else COARSE_GRIDS[Codec.H264])
+            SVT_QP_GRID if self.kind == "svt" else COARSE_GRIDS[Codec.H264])
 
 
 @dataclass(frozen=True)
@@ -178,6 +216,9 @@ class Bench:
     #: The metric protocol's fingerprint (nceval.fingerprint), part of every
     #: scored point's identity.
     measurement: str = field(default_factory=measurement_fingerprint)
+    #: "classic" (PSNR + VMAF v1) or "real" (nceval.realuse: + VMAF NEG,
+    #: MS-SSIM and the per-frame series J_real's temporal terms need).
+    metric_set: str = "classic"
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -199,6 +240,8 @@ class Bench:
             parts.append(f"layers={self.layers}")
         if scored:
             parts.append(self.measurement)
+            if self.metric_set != "classic":  # classic points keep their identities
+                parts.append(f"metrics={self.metric_set}-{REAL_METRICS_REVISION}")
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
     def point_dir(self, family: Family, clip: Clip) -> Path:
@@ -232,12 +275,23 @@ class Bench:
             f"{self.identity(family, clip, point.label, scored=False)}.json"
         if cache.is_file():
             return json.loads(cache.read_text())["kbps"]
-        out = cache.with_suffix(SUFFIX[family.codec])
+        out = cache.with_suffix(family.codec.bitstream_suffix)
         self.encode(point, out)
         kbps = self.rate_kbps(point, out)
         out.unlink()
         write_atomic(cache, json.dumps({"kbps": kbps}))
         return kbps
+
+    def result_path(self, point: Point) -> Path:
+        return self.point_dir(point.family, point.clip) / \
+            f"{point.label}-{self.identity(point.family, point.clip, point.label)}.json"
+
+    def cached(self, point: Point) -> bool:
+        """Whether `point` is already measured (for pricing a run)."""
+        return self.result_path(point).is_file()
+
+    def components(self, spec: StreamSpec) -> list:
+        return real_metrics(spec) if self.metric_set == "real" else metric_components(spec)
 
     def measure(self, point: Point) -> dict:
         """Encode, gate, score and summarize one point (cached by identity).
@@ -249,8 +303,7 @@ class Bench:
         written, and it is deleted once its packet sizes are read.
         """
         family, clip = point.family, point.clip
-        result_path = self.point_dir(family, clip) / \
-            f"{point.label}-{self.identity(family, clip, point.label)}.json"
+        result_path = self.result_path(point)
         if result_path.is_file():
             cached = json.loads(result_path.read_text())
             # A sample-gated point is re-gated when this run needs the standard decoders.
@@ -259,19 +312,19 @@ class Bench:
         check_disk(self.paths.work)
         fmt = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
-        stream = result_path.with_suffix(SUFFIX[family.codec])
+        stream = result_path.with_suffix(family.codec.bitstream_suffix)
         # Our CBR encodes log the key loan still outstanding at the end.
         rate_log = result_path.with_suffix(".rate.csv") if family.own and point.kbps else None
         try:
             if family.own:
                 outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log),
                                     stream,
-                                    family.codec, spec, self.paths, metric_components(spec),
+                                    family.codec, spec, self.paths, self.components(spec),
                                     own_decoder=family.tool, standard=point.standard)
                 gate, measured = outcome.gate, outcome.measurement
             else:
                 self.encode(point, stream)
-                with MetricSession(spec, metric_components(spec)) as session:
+                with MetricSession(spec, self.components(spec)) as session:
                     gate = gate_stream(stream, family.codec, fmt, self.frames, self.paths,
                                        extra_sinks=session.sinks,
                                        extra_threads=session.cpu_threads)
@@ -279,7 +332,8 @@ class Bench:
             if not gate.passed or measured is None:
                 raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
                                    f"{point.label}: {gate.reason}")
-            sizes = [f.bytes * 8 for f in probe_frames(stream, self.paths)]
+            frames = probe_frames(stream, self.paths)
+            sizes = [f.bytes * 8 for f in frames]
             loan_bits = final_key_loan_bits(rate_log) if rate_log else None
         finally:
             stream.unlink(missing_ok=True)
@@ -291,6 +345,8 @@ class Bench:
                            [f["vmaf_v1"] for f in measured.per_frame])
         if loan_bits is not None:
             add_loan_adjusted_rate(result, loan_bits, point.clip.fps)
+        if self.metric_set == "real":
+            add_real_series(result, measured, [f.frame_type == "I" for f in frames])
         result["gate_level"] = gate.level
         write_atomic(result_path, json.dumps(result, indent=1))
         return result
@@ -350,6 +406,15 @@ def overshoot(point: dict) -> float:
 def metric_components(spec: StreamSpec) -> list:
     """Per-frame PSNR and every-frame VMAF v1 (worst-1% needs every frame)."""
     return [PsnrMetric(spec), VmafV1Metric(spec)]
+
+
+def add_real_series(result: dict, measured, keys: list[bool]) -> None:
+    """The real-use metrics (nceval.realuse): NEG, MS-SSIM, per-frame Y and NEG, keys."""
+    if len(keys) != len(measured.per_frame):
+        raise RuntimeError(f"{len(keys)} frame types for {len(measured.per_frame)} frames")
+    result.update(vmaf_neg=measured.summary["vmaf_neg"], ms_ssim=measured.summary["ms_ssim"],
+                  frame_psnr_y=[f["psnr_y"] for f in measured.per_frame],
+                  frame_vmaf_neg=[f["vmaf_neg"] for f in measured.per_frame], frame_key=keys)
 
 
 def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
@@ -412,13 +477,32 @@ def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
                                  base_extra, own=True, cqp=args.cqp))
         chosen.append(Family(f"nanocodec-{codec.value}{suffix}", codec, binary, extra, own=True,
                              variant=variant, cqp=args.cqp))
-        if args.anchors and codec is Codec.AV1:
-            chosen.append(Family("svtav1-m12", codec, find_tool("SvtAv1EncApp", paths),
-                                 cqp=args.anchor_cqp))
-        if args.anchors and codec is Codec.H264:
-            chosen.append(Family("openh264-baseline", codec, Path(args.openh264_harness),
-                                 cqp=args.anchor_cqp))
+    if args.anchors:
+        ours = {Codec(c) for c in args.codecs.split(",")}
+        chosen += [f for f in anchor_families(paths, Path(args.openh264_harness),
+                                              args.anchor_cqp, args.extra_anchors.split(","))
+                   if ours & set(f.compares)]
     return chosen
+
+
+def anchor_families(paths: Paths, openh264_harness: Path, cqp: bool = False,
+                    extra: list[str] = ()) -> list[Family]:
+    """The anchors' own real-time rate control: SVT M12 --rtc CBR (the AV1 and
+    HEVC bar), openh264 RC (the H.264 bar) and, in `extra`, x264-veryfast /
+    x265-superfast (context)."""
+    families = [
+        Family("svtav1-m12", Codec.AV1, find_tool("SvtAv1EncApp", paths), cqp=cqp, kind="svt",
+               compares=(Codec.AV1, Codec.HEVC)),
+        Family("openh264-baseline", Codec.H264, openh264_harness, cqp=cqp, kind="openh264",
+               compares=(Codec.H264,)),
+    ]
+    if "x264-veryfast" in extra:
+        families.append(Family("x264-veryfast", Codec.H264, find_tool("x264", paths), cqp=cqp,
+                               kind="x264", compares=(Codec.H264,)))
+    if "x265-superfast" in extra:
+        families.append(Family("x265-superfast", Codec.HEVC, find_tool("x265", paths), cqp=cqp,
+                               kind="x265", compares=(Codec.HEVC,)))
+    return families
 
 
 def curve_points(bench: Bench, family: Family, clip: Clip, policy: GatePolicy, *,
@@ -466,7 +550,8 @@ def run(args: argparse.Namespace) -> dict:
     layers = f"-L{args.temporal_layers}" if args.temporal_layers != 1 else ""
     work = paths.work / WORK_SUBDIR / f"f{args.frames}-ip{args.intra_period}{layers}"
     bench = Bench(paths, args.frames, args.intra_period, work, args.temporal_layers)
-    clipset = load_clipset(paths.clips / "main.json", paths.data_root)
+    clipset = load_clipset(Path(args.clipset) if args.clipset else paths.clips / "main.json",
+                           paths.data_root)
     by_name = {c.name: c for c in clipset.clips}
     fams = families(args, paths)
     targets = tuple(int(t) for t in args.targets.split(","))
@@ -558,7 +643,7 @@ def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict,
     for codec in {f.codec for f in fams}:
         own = [f for f in fams if f.codec is codec and f.own and not f.variant]
         variants = [f for f in fams if f.codec is codec and f.variant]
-        anchors = [f for f in fams if f.codec is codec and not f.own]
+        anchors = [f for f in fams if not f.own and codec in f.compares]
         pairs = [(f"{f.name} cqp", f.name, cqp, f.name, cbr) for f in own + anchors if f.cqp]
         pairs += [(f"{a.name} cbr", a.name, cbr, f.name, cbr) for f in own for a in anchors]
         for v in variants:
@@ -649,6 +734,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--baseline-binary",
                         help="judge --binary (CBR only) against this build's cached curves")
     parser.add_argument("--anchors", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--extra-anchors", default="",
+                        help="comma-separated: x264-veryfast, x265-superfast")
+    parser.add_argument("--clipset", help="clip set JSON (default: the main set)")
     parser.add_argument("--gate", choices=[g.value for g in GatePolicy], default="sample",
                         help="standard decoders on every point (full: adoption runs) or a "
                              "sample (screens); our decoder checks every point either way")
