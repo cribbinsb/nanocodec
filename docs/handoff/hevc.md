@@ -3,6 +3,28 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## DC-aware intra test, default on (2026-11-08)
+
+Root cause of the `bodycam_antare_0815` outlier (+30% PSNR BD vs SVT, also
+bad on AV1): the engine compared intra against the inter residual's
+*mean-removed* variance. Under exposure jumps, flashes and fades (antare mean
+luma 73→43→97, 110→144→69, fades 56→28) the residual is mostly DC, its
+variance stays small, intra is never tried; SVT codes 40–64% intra there.
+Per-frame evidence: we match SVT on steady frames, lose 1–2 dB luma on jump
+frames; chroma decays (U 45→40.5 vs SVT 45→43). The H.264 agent found the
+same cause (long-skipped areas drifting by a DC offset below the inter dead
+zone: our DC error 8× openh264's). SAO, early merge, chroma QP, dead-zone
+knobs, larger HME range and pure SSE ranking were ruled out.
+
+`decision.intra_test_dc` (default 1) adds the winner's DC error
+(`sse − n_variance`) to the intra gate and cost; ranking returns the winner's
+statistics (no re-measure on the exact path). HEVC/AV1 also default
+`decision.intra_gate_variance` 0. TRAIN screen (6 clips × 4 QPs, 150f,
+streamed engine, PSNR/V1 BD vs off): H.264 −5.96/−3.07% (+4.6% instr), HEVC
+Fast −5.46/−3.67% (+2.2%), AV1 Fast −4.68/−0.92% (−0.4%); antare HEVC
+−20.4/−12.3%. Whole single-key clips hold (results in
+`work/hevc-outliers/{dcscreen,longgop}/`). VAL not yet run.
+
 ## HEVC speed agent (2026-11-08, worktree `hevc-speed`)
 
 Goal: HEVC Fast ≤1.0× SVT M12 RTC CPU (native15: geomean 1.117×, worst

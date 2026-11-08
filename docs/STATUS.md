@@ -14,6 +14,11 @@ decoder and JM/HM/ffmpeg/aomdec/dav1d (`tools/ci/temporal_layers_conformance.sh`
 Rate control is layer-aware. Flat stays the default: partial H.264 BD on
 moving content costs +2–10% PSNR / +6–12% VMAF. See the hierarchical-P handoff.
 
+**2026-11-08 (engine):** DC-aware intra test on by default (all codecs; HEVC/AV1
+also try intra on every inter block): TRAIN 150f PSNR/V1 BD H.264 −6.0/−3.1%,
+HEVC Fast −5.5/−3.7%, AV1 Fast −4.7/−0.9%; fixes the antare outlier. See the
+HEVC handoff.
+
 **2026-11-08 (HEVC speed):** exact HEVC savings (deblocking strengths,
 residual bookkeeping) cut host instructions 5.9% on low-light city / 4.7% on
 crowd with identical streams (now −7.4%/−6.6% with a second exact batch,
