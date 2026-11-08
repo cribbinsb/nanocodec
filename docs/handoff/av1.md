@@ -1,5 +1,28 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Motion: sub-pel move margin (2026-11-08)
+
+**Finding.** Our P-frame vectors cluster on integer and half positions.
+- Ours (int/¼/½/¾): 0.66/0.07/0.21/0.06. SVT: 0.53/0.17/0.16/0.14.
+- NEWMV share: ours 13%, SVT 35%.
+- Cause: the legacy sub-pel cross needs every half- and quarter-step to win by 10% (`decision.subpel_move_bias*` 1.1).
+
+**Arms** (all staged; J = mean BD + 0.6·dCPU):
+
+| Arm | Proxy-6 PSNR / VMAF | CPU | J | Verdict |
+|---|---|---|---|---|
+| no margin (`subpel_move_bias=1`, `subpel_move_bias_nonzero=1`) | −2.28% / −1.26% | +6.4% | ≈ +2.1 | rejected |
+| SVT walk (`subpel_walk=2`) | −1.19% / −0.46% | +1.75% | ≈ +0.2 | rejected |
+| exact 8-tap refinement | — | +30% | — | dropped |
+| `new_rate_scale=0.5` | +0.24% / +0.80% | — | > 0 | rejected |
+| fractional-only margin 1.0 (`subpel_fractional_bias`) | −0.83% / −0.39% | +1.0% | ≈ −0.01 | parked on branch `av1-subpel-fractional` (6f6a24f), not landed |
+
+Where the CPU goes:
+- **No-margin arm:** the extra cost is 8-tap MC of more fractional predictions (+184M instructions in `av1_w32` on bodycam_bc1, 30 f), not extra candidate evaluations.
+- **memset/memcpy:** only about 3.5% of all instructions, and less than 1% of it is avoidable.
+
+**Conclusion.** The quality is there (about −1.8% BD without the margin), but at our J weight it doesn't pay for the MC cost.
+
 ## CDEF default change (2026-11-08)
 
 Strong per-64x64 luma CDEF is now the default:
