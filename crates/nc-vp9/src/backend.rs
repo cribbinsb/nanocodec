@@ -34,10 +34,19 @@ use crate::types::{
 };
 use crate::{loopfilter, motion};
 
-/// Intra modes the encoder chooses from (the directional ones need
-/// above-right edges and are not coded).
-const CODED_INTRA_MODES: [IntraMode; 4] =
-    [IntraMode::Dc, IntraMode::V, IntraMode::H, IntraMode::Tm];
+/// Intra modes the encoder chooses from: all ten.
+const CODED_INTRA_MODES: [IntraMode; 10] = [
+    IntraMode::Dc,
+    IntraMode::V,
+    IntraMode::H,
+    IntraMode::D45,
+    IntraMode::D135,
+    IntraMode::D117,
+    IntraMode::D153,
+    IntraMode::D207,
+    IntraMode::D63,
+    IntraMode::Tm,
+];
 /// Lowest and highest `base_q_idx`.
 const QINDEX_MAX: u32 = 255;
 /// VP9 vectors are in 1/8 samples, the engine's in 1/4.
@@ -755,7 +764,7 @@ impl Vp9Backend {
         );
     }
 
-    /// Luma and chroma modes of an intra block: of DC, V, H and TM, the one
+    /// Luma and chroma modes of an intra block: of the ten modes, the one
     /// whose prediction of the plane's first transform block has the least
     /// SSE plus lambda-weighted mode bits (chroma conditioned on luma).
     fn choose_intra_modes(

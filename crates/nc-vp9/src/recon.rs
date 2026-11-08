@@ -28,6 +28,21 @@ pub(crate) struct TxBlock {
     /// intra edge availability uses them).
     pub offset_x: usize,
     pub offset_y: usize,
+    /// Side of the coded block in plane samples.
+    pub block_side: usize,
+}
+
+impl TxBlock {
+    /// Edge availability: inner transform blocks always have the edges
+    /// above and to the left; above-right lies inside the block unless the
+    /// transform block is in its rightmost column (`have_right`).
+    fn edges(&self, top: bool, left: bool) -> Edges {
+        Edges {
+            top: top || self.offset_y > 0,
+            left: left || self.offset_x > 0,
+            right: self.offset_x + self.tx.side() < self.block_side,
+        }
+    }
 }
 
 /// Transform blocks of `plane` in a square block at luma `(x, y)` of side
@@ -50,6 +65,7 @@ pub(crate) fn tx_blocks(
             tx,
             offset_x: dx,
             offset_y: dy,
+            block_side: side,
         })
     })
 }
@@ -66,10 +82,7 @@ pub(crate) fn predict_intra(
 ) {
     let side = block.tx.side();
     let mut prediction = [0u8; 32 * 32];
-    let edges = Edges {
-        top: top || block.offset_y > 0,
-        left: left || block.offset_x > 0,
-    };
+    let edges = block.edges(top, left);
     intra_pred::predict(
         &recon.plane(block.plane).view(),
         block.x,
@@ -101,10 +114,7 @@ pub(crate) fn intra_prediction_sse(
 ) -> u64 {
     let side = block.tx.side();
     let mut prediction = [0u8; 32 * 32];
-    let edges = Edges {
-        top: top || block.offset_y > 0,
-        left: left || block.offset_x > 0,
-    };
+    let edges = block.edges(top, left);
     intra_pred::predict(
         &recon.plane(block.plane).view(),
         block.x,

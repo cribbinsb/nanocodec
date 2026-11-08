@@ -22,7 +22,7 @@ the backend writes VP9 syntax.
 | Contexts | `contexts.rs` | coefficient, partition, skip, intra/inter, single-ref, tx-size, key-frame mode contexts |
 | Tokens | `coeff.rs` | every transform size and scan; writer, reader and bit cost share one emitter |
 | Transforms | `transform.rs`, `hybrid.rs`, nc-dsp `vp9_txfm.rs` (+ generated `vp9_txfm/adst.rs`) | 4x4 DCT/ADST/WHT; 8/16/32 DCT and 8/16 ADST; forward DCT on the AV1 SIMD kernels |
-| Prediction | `intra_pred.rs`, `inter_pred.rs`, `recon.rs`, nc-dsp `vp9_mc.rs` | DC/V/H/TM intra; 8-tap regular inter with VP9's vector clamp |
+| Prediction | `intra_pred.rs`, `inter_pred.rs`, `recon.rs`, nc-dsp `vp9_mc.rs` | all ten intra modes (libvpx above-right rule); 8-tap regular inter with VP9's vector clamp |
 | Loop filter | `loopfilter.rs`, nc-dsp `vp9_deblock.rs` | masks of libvpx `vp9_filter_block_plane_non420`; filter4/8/16 kernels in nc-dsp |
 | Stress | `stress.rs` | `debug.random_decisions`: filter level, inter-mode representation, intra modes, residual drop |
 | Tables | `tables.rs` | generated: `tools/codegen/gen_vp9_tables.py` |
@@ -31,7 +31,7 @@ Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, dimensions that
 are multiples of 8 up to 4096, one tile, not error resilient (backward
 adaptation into context 0, previous-frame vectors), forward coefficient
 updates (nodes 0/1), 64x64 superblocks with NONE/SPLIT partitions to 8x8,
-`TX_MODE_SELECT` (4x4 WHT when lossless), DC/V/H/TM intra in key and inter
+`TX_MODE_SELECT` (4x4 WHT when lossless), all ten intra modes in key and inter
 frames, LAST-only inter prediction with NEAREST/NEAR/ZERO/NEW and the 8-tap
 regular filter, skip, one frame loop-filter level from the quantizer
 (libvpx `LPF_PICK_FROM_Q`, key frames 4 lower), optional chroma delta-q.
@@ -119,7 +119,7 @@ transform searches.
    offset that does not blow up bodycam_airport could take the -15 gain;
    tune lambda and the filter-level scale; find the crowd VMAF gap.
 3. Cheaper transform search (model-based ranking instead of full coding).
-4. Directional intra modes (above-right edge rules), 1/8-pel vectors,
+4. 1/8-pel vectors,
    switchable filters.
 5. Temporal layers, LTR and resolution changes (refresh flags, frame size
    with refs); any even size; segmentation for block QP.
@@ -148,5 +148,5 @@ over the P frames. Probes: deblocking off cuts the chroma feature to 14.3
 but costs luma (BD +18% PSNR, -2.7% VMAF); no deblocking on zero-motion
 blocks changes little; residual_rd 0 and HEVC SAO off are neutral for
 VMAF; lambda 0.07 helps crowd (-1.8% PSNR, -3.2% VMAF). Candidates left:
-directional intra modes (key-frame chroma/luma), chroma-aware RD in the
+chroma-aware RD in the
 transform searches, lambda.

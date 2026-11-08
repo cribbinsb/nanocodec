@@ -403,15 +403,10 @@ impl<'a> FrameDecoder<'a> {
     }
 }
 
-/// An intra mode of the implemented set (DC, V, H, TM).
 fn read_intra_mode(reader: &mut BoolReader<'_>, probs: &[u8]) -> Result<IntraMode> {
-    let mode = IntraMode::from_index(tree::read(reader, tree::INTRA_MODE, probs)?);
-    if matches!(
-        mode,
-        IntraMode::Dc | IntraMode::V | IntraMode::H | IntraMode::Tm
-    ) {
-        Ok(mode)
-    } else {
-        Err(DecodeError::Unsupported("VP9 directional intra mode"))
-    }
+    Ok(IntraMode::from_index(tree::read(
+        reader,
+        tree::INTRA_MODE,
+        probs,
+    )?))
 }
