@@ -18,6 +18,94 @@ The scene-cut-to-noise 74 dB at 20 Mb/s is not this bug: it is unchanged by
 the fix, and is AV1's finest lossy step (qindex 1, step 8; qindex 0 is
 lossless and not offered), about 53 dB on the noise frames.
 
+## AV1 CPU, ME and analysis vs SVT on the Jetson (2026-11-08, av1-cpu2 agent)
+
+**Current ratios** (ours/SVT M12 `--rtc`, native, core 3, 150 f, 3 rotated
+rounds, native15 QPs; rows in `jetson-timing.jsonl`):
+- 0c9c76d (integer CDF costs) vs da03ef9: city 1.612 → 1.592, crowd 1.204 →
+  1.204, bodycam 1.038 → 1.034.
+- 2d825c4 (landed, exact): city 1.592, crowd 1.199, bodycam 1.034 (within
+  noise of 25d0986).
+
+**Jetson category profile at 0c9c76d** (perf `cycles:u`, Gc, ours / SVT; the
+previous agent's `cat.py`, its regex fixed for perf output without the
+`- -` columns; copy and data in `~/nanocodec-data/work/av1-cpu2/prof0`, Jetson
+`~/nanocodec-data/work/av1cpu2/prof0`, script `prof.sh` beside it):
+
+| Category | city ours | city SVT | crowd ours | crowd SVT |
+|---|---|---|---|---|
+| Entropy/rate | 0.445 | 0.137 | 0.353 | 0.196 |
+| ME | 0.577 | 0.302 | 0.696 | 0.572 |
+| CDEF | 0.339 | 0.148 | 0.550 | 0.296 |
+| Transform/quant | 0.825 | 0.657 | 0.770 | 0.867 |
+| Mode decision | 0.595 | 0.474 | 0.752 | 0.655 |
+| Analysis | 0.147 | 0.054 | 0.151 | 0.044 |
+| memcpy/memset | 0.199 | 0.114 | 0.223 | 0.149 |
+| total | 3.64 | 2.30 | 4.09 | 3.43 |
+
+**Where the ME category's gap really is.** It is not the motion search:
+- Our analyzer's search (`sad_grid_best_64x64` 0.066, `motion::search`
+  0.038, `sad_scan_16x16` 0.027, `keep_min` 0.016 Gc on city) costs about the
+  same as SVT's ME (`all_sad_calculation_8x8_16x16` 0.060, `nxm_sad_kernel`
+  0.051, `motion_estimation_b64` 0.037, `sad_loop` 0.013).
+- The gap is the **decision-side bilinear sub-pel variance**
+  (`Measurer::measure` → `neon_dotprod::subpel::<64|32|16>`): 0.235 Gc vs
+  SVT's `fused_subpel_variance_*` ≈ 0.07 Gc on city, about 6% of our CPU.
+  Per P frame (host callgrind, city q195) that is 431 64x64, 897 32x32 and
+  1264 16x16 calls, from `code_node` (≈2/3) and the planner (≈1/3).
+  It is algorithmic: the kernel already specialises the 2/4/6 offsets and
+  runs about 1000 ns per 64x64 call. The next agent should cut the
+  evaluation count, e.g. per-size refinement gates. The motion line's
+  parked branches go the other way (more sub-pel).
+
+**Analysis stage times** (Jetson, `nc-analysis --example analyze`, core 3,
+ms/frame, city / crowd): ingest 0.09 / 0.09, pyramid 0.125 / 0.129,
+pre-analysis 0.52 / 0.54, motion 0.60 / 1.16, global 0.04 / 0.04.
+- Pre-analysis is the part SVT does not have. Disabling pieces one at a
+  time on city: chroma SADs 0.136 ms, luma SADs 0.138, moments 0.043 (it
+  only looks cheap because the SAD pass then pays the cold reads), the rest
+  0.127.
+- It is memory-bound. Software prefetch (`prfm` 512 B ahead) was slower
+  (+0.02 ms). A `udot` quadrant-SAD kernel was no faster. A second
+  cache-warm pass cost as much as the first (the frames, about 2.8 MB, do
+  not fit in cache).
+- Only fewer bytes will help: even-row pre-analysis SADs (approximate:
+  static flags change); ME's zz SAD and the static-SB zero grid derived
+  from pre-analysis (exact only if pre-analysis also uses even rows);
+  chroma SADs only for luma-static blocks (exact, but small on static
+  content). Ceiling about 0.2–0.25 ms/frame (1.5%).
+
+**Landed (exact, byte-identical: 6 clips on the host, 3 timing clips on the
+Jetson; NEON checkasm and the nc-dsp/nc-analysis tests pass on the Jetson):**
+- 70389b7 pre-analysis rows built with `extend` over zipped slices, with
+  static count and integer luma sum per row. Pre-analysis 0.522 → 0.498
+  ms/frame (city).
+- 2d825c4 `cost_variance_8x8` in integers. The f64 value is provably the
+  same (every term of both forms is exact for SADs below 2^14), and a test
+  checks bit equality. Motion 0.603 → 0.598 ms.
+- End to end both are within noise (Jetson after/before 1.004 / 0.998 /
+  1.002).
+
+**Rejected:**
+- Per-column `udot` accumulators in `neon_dotprod::block` (branch
+  `av1-cpu2-percol`). checkasm was 2–7% faster (variance 64x64 312 → 303
+  ns), but the encoder was 0.8–1.0% slower on all three clips.
+  Dot-product latency is not the bound there.
+- Software prefetch and the `udot` SAD in pre-analysis (above).
+
+**Next:**
+1. Sub-pel evaluation count (biggest ME item, about 6% of city CPU),
+   screened by J.
+2. Entropy/rate on key frames (city 0.31 Gc gap, `CoeffCdfs::cost`).
+3. CDEF (0.19–0.25 Gc).
+4. Pre-analysis byte reduction (≤1.5%).
+
+Gotchas:
+- An `std::env::var_os` inside a kernel loop costs more than the kernel.
+  Hoist experiment switches out of the loop.
+- `perf report --sort srcline` on the Jetson takes more than 10 minutes on
+  a 20 kHz profile. Use `perf annotate` instead.
+
 ## AV1 CPU vs SVT on the Jetson; CDEF and rate-estimation speed (2026-11-08, av1-ratecost agent)
 
 **Where the Jetson gap is.** perf `cycles:u` on core 3 (1.728 GHz), 150
