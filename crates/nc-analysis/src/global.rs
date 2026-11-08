@@ -147,17 +147,16 @@ pub fn fit(
 /// Whether the 8x8 blocks covered by block (`c`, `r`) (`per` 8x8 blocks
 /// per edge) are textured enough on average.
 fn is_textured(stats: &Grid<BlockStats>, c: usize, r: usize, per: usize) -> bool {
-    let mut sum = 0.0;
-    let mut count = 0.0;
+    // Integer sums: every per-block variance is a multiple of 1/64, so the
+    // mean compares exactly as it would in floating point.
+    let (mut sum_sq_dev, mut count) = (0u64, 0u64);
     for row in r * per..(r + 1) * per {
-        for col in c * per..(c + 1) * per {
-            if let Some(b) = stats.try_get(col as isize, row as isize) {
-                sum += f64::from(b.sum_sq_dev) / 64.0;
-                count += 1.0;
-            }
+        for b in stats.row_run(c * per, row, per) {
+            sum_sq_dev += u64::from(b.sum_sq_dev);
+            count += 1;
         }
     }
-    count > 0.0 && sum / count >= MIN_TEXTURE_VARIANCE
+    count > 0 && sum_sq_dev as f64 >= MIN_TEXTURE_VARIANCE * 64.0 * count as f64
 }
 
 /// Least-squares (tx, ty, zoom). From the normal equations: with

@@ -295,13 +295,7 @@ pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -
             sb_col,
             sb_row,
             neighbours: fields.neighbour_vectors(sb_col, sb_row),
-            // Only read by the mixed-motion step (`full_pel`); gathering
-            // them costs ~1K instructions per SB.
-            mixed: if inputs.config.mixed_motion {
-                mixed_candidates(inputs.last_16x16, &fields, sb_col, sb_row)
-            } else {
-                [None; 20]
-            },
+            fields: &fields,
             temporal: inputs.last_32x32.map_or([None; 4], |f| {
                 [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
                     f.blocks
@@ -425,10 +419,10 @@ struct SbSearchContext<'a, 'b> {
     neighbours: [Option<Mv>; 3],
     /// Last frame's 32x32 vectors of this SB.
     temporal: [Option<Mv>; 4],
-    /// Candidates for SBs with mixed motion: last frame's 16x16 vectors of
-    /// this SB and this frame's 32x32 vectors next to it (left SB's right
-    /// column, top SB's bottom row).
-    mixed: [Option<Mv>; 20],
+    /// This frame's fields so far, for the mixed-motion candidates. These
+    /// are gathered only for SBs that take that step (~1K instructions
+    /// each otherwise spent on every SB).
+    fields: &'a Fields,
 }
 
 impl SbSearchContext<'_, '_> {
@@ -693,7 +687,13 @@ impl SbSearchContext<'_, '_> {
             effort.mixed_sbs += 1;
             let mut more = [Mv::ZERO; 20];
             let mut extra = 0;
-            for mv in self.mixed.into_iter().flatten() {
+            let mixed = mixed_candidates(
+                self.inputs.last_16x16,
+                self.fields,
+                self.sb_col,
+                self.sb_row,
+            );
+            for mv in mixed.into_iter().flatten() {
                 let mv = mv.clamped(FINE_LIMIT);
                 let in_window = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y));
                 if in_window || tried[..count].contains(&mv) || more[..extra].contains(&mv) {
@@ -710,7 +710,9 @@ impl SbSearchContext<'_, '_> {
     }
 }
 
-/// Candidate vectors for an SB with mixed motion (see `SbSearchContext`).
+/// Candidate vectors for an SB with mixed motion: last frame's 16x16 vectors
+/// of this SB and this frame's 32x32 vectors next to it (left SB's right
+/// column, top SB's bottom row).
 fn mixed_candidates(
     last_16x16: Option<&AggregatedField>,
     fields: &Fields,
@@ -777,26 +779,25 @@ impl Fields {
     /// Copy one SB's bests into the frame fields (blocks outside the
     /// picture are dropped).
     fn store(&mut self, sb_col: usize, sb_row: usize, best: &SbBest) {
-        for i in 0..AT_16 {
-            set(
-                &mut self.b8,
-                sb_col * 8 + i % 8,
-                sb_row * 8 + i / 8,
-                best.block(i),
-            );
+        // Whole rows of each block size at a time: one bounds check per row
+        // rather than per block (~20K blocks per 720p frame).
+        for r in 0..BLOCKS_PER_SB {
+            store_row(&mut self.b8, (sb_col * 8, sb_row * 8 + r), 8, |c| {
+                best.block(r * 8 + c)
+            });
         }
         let split = |kids: [usize; 4]| kids.iter().map(|&k| best.0.sad[k]).sum();
-        for i in 0..16 {
-            let (c, r) = (i % 4, i / 4);
-            let kids = [0, 1, 8, 9].map(|k| (2 * r) * 8 + 2 * c + k);
-            let block = aggregated(best.block(AT_16 + i), split(kids));
-            set(&mut self.agg[0], sb_col * 4 + c, sb_row * 4 + r, block);
+        for r in 0..4 {
+            store_row(&mut self.agg[0], (sb_col * 4, sb_row * 4 + r), 4, |c| {
+                let kids = [0, 1, 8, 9].map(|k| (2 * r) * 8 + 2 * c + k);
+                aggregated(best.block(AT_16 + r * 4 + c), split(kids))
+            });
         }
-        for i in 0..4 {
-            let (c, r) = (i % 2, i / 2);
-            let kids = [0, 1, 4, 5].map(|k| AT_16 + (2 * r) * 4 + 2 * c + k);
-            let block = aggregated(best.block(AT_32 + i), split(kids));
-            set(&mut self.agg[1], sb_col * 2 + c, sb_row * 2 + r, block);
+        for r in 0..2 {
+            store_row(&mut self.agg[1], (sb_col * 2, sb_row * 2 + r), 2, |c| {
+                let kids = [0, 1, 4, 5].map(|k| AT_16 + (2 * r) * 4 + 2 * c + k);
+                aggregated(best.block(AT_32 + r * 2 + c), split(kids))
+            });
         }
         let kids = [0, 1, 2, 3].map(|k| AT_32 + k);
         set(
@@ -841,6 +842,22 @@ fn aggregated(block: MotionBlock, split_sad: u32) -> AggregatedBlock {
         mv: block.mv,
         whole_sad: block.sad,
         split_sad,
+    }
+}
+
+/// Set `count` cells of `row` from `col` on to `value(i)` for the `i`-th,
+/// keeping only those inside the grid.
+fn store_row<T>(
+    grid: &mut Grid<T>,
+    (col, row): (usize, usize),
+    count: usize,
+    value: impl Fn(usize) -> T,
+) {
+    if row >= grid.rows() || col >= grid.cols() {
+        return;
+    }
+    for (i, cell) in grid.row_mut(row)[col..].iter_mut().take(count).enumerate() {
+        *cell = value(i);
     }
 }
 
