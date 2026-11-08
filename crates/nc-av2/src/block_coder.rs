@@ -117,14 +117,13 @@ struct Coded {
 }
 
 impl Coded {
-    /// Size the buffers for `layout`, zeroed.
+    /// Size the buffers for `layout`. Old contents are kept: coding a layout
+    /// overwrites every level and sample, so clearing them would be wasted.
     fn reset(&mut self, layout: Layout) {
         for plane in 0..3 {
             let tx = layout.tx(plane);
             let count = 1 << (2 * (layout.plane_log2(plane) - tx.log2()));
-            self.levels[plane].clear();
             self.levels[plane].resize(count * tx.coded_len(), 0);
-            self.pixels[plane].clear();
             self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
         }
         self.distortion = 0;
@@ -192,12 +191,12 @@ impl Quantizer {
             (self.qindex, self.rounding_q7),
             levels,
         )?;
-        let inverse = &mut self.inverse[..area];
-        if levels.iter().any(|&c| c != 0) {
-            transform::reconstruct(&self.dsp, tx, levels, self.qindex, inverse)?;
-        } else {
-            inverse.fill(0);
+        if levels.iter().all(|&c| c == 0) {
+            reconstructed.copy_from_slice(predicted);
+            return Ok(());
         }
+        let inverse = &mut self.inverse[..area];
+        transform::reconstruct(&self.dsp, tx, levels, self.qindex, inverse)?;
         add_residual(predicted, inverse, reconstructed);
         Ok(())
     }
