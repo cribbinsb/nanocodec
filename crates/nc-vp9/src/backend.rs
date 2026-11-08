@@ -878,17 +878,26 @@ impl Vp9Backend {
                     }
                 }
                 let coefficients = &mut self.scratch.coefficients[..area];
-                transform::forward(
-                    &self.dsp,
-                    plane_tx,
-                    ty,
-                    self.lossless,
-                    residual,
-                    coefficients,
-                );
                 let steps = self.header.steps(plane);
                 let levels = &mut self.scratch.levels[offset..offset + area];
+                let sad = residual.iter().map(|r| u32::from(r.unsigned_abs())).sum();
+                let certainly_zero = ty == transform::TxType::DctDct
+                    && !self.lossless
+                    && transform::dct_levels_are_zero(plane_tx, sad, steps, rounding);
+                if drop_residual || certainly_zero {
+                    levels.fill(0);
+                } else {
+                    transform::forward(
+                        &self.dsp,
+                        plane_tx,
+                        ty,
+                        self.lossless,
+                        residual,
+                        coefficients,
+                    );
+                }
                 let nonzero = !drop_residual
+                    && !certainly_zero
                     && transform::quantize(
                         plane_tx,
                         self.lossless,

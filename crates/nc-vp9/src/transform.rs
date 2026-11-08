@@ -162,6 +162,21 @@ pub(crate) fn forward(
     );
 }
 
+/// Margin for the forward transform's integer rounding in
+/// [`dct_levels_are_zero`] (each stage rounds; a few units at most).
+const ROUNDING_MARGIN: u32 = 16;
+
+/// Whether a DCT block with residual absolute sum `sad` certainly quantizes
+/// to all zeros, so the transform can be skipped. Every 2-D DCT basis
+/// function is at most 2/N in magnitude, and coefficients are 8x the
+/// orthonormal transform (32x32: 4x, but quantized at twice the value), so
+/// no coefficient exceeds 16 * sad / N (plus rounding).
+pub(crate) fn dct_levels_are_zero(tx: TxSize, sad: u32, steps: Steps, rounding: Rounding) -> bool {
+    let step = steps.dc.min(steps.ac);
+    let threshold = (step - step / rounding.divisor()) as u32;
+    16 * sad / tx.side() as u32 + ROUNDING_MARGIN < threshold
+}
+
 /// Quantize raster coefficients into `levels`; returns whether any is
 /// nonzero. Lossless coefficients are copied (already quantized).
 pub(crate) fn quantize(
@@ -192,20 +207,47 @@ pub(crate) fn quantize(
         return false;
     }
     let mut nonzero = false;
+    let dc = Divider::new(steps.dc, rounding, shift);
+    let ac = Divider::new(steps.ac, rounding, shift);
     for (index, (&c, level)) in coefficients[..area]
         .iter()
         .zip(&mut levels[..area])
         .enumerate()
     {
-        let step = steps.step(index);
-        // 32x32 coefficients are at half scale: quantize 2c with the step.
-        let magnitude = c.unsigned_abs() as i32 * (1 << shift);
-        let quantized = (magnitude + step / rounding.divisor()) / step;
-        let capped = quantized.min(((MAX_DEQUANTIZED + 1) << shift) / step - 1);
+        let divider = if index == 0 { &dc } else { &ac };
+        let capped = divider.level(c.unsigned_abs());
         *level = if c < 0 { -capped } else { capped };
         nonzero |= capped != 0;
     }
     nonzero
+}
+
+/// One step's deadzone quantization by reciprocal multiplication. Exact:
+/// numerators stay below 2^17 and steps below 2^11, so the reciprocal's
+/// rounding error (under one step per 2^32) never reaches an integer.
+struct Divider {
+    reciprocal: u64,
+    offset: u32,
+    shift: u32,
+    cap: i32,
+}
+
+impl Divider {
+    fn new(step: i32, rounding: Rounding, shift: u32) -> Self {
+        Self {
+            reciprocal: (1u64 << 32).div_ceil(step as u64),
+            offset: (step / rounding.divisor()) as u32,
+            shift,
+            cap: ((MAX_DEQUANTIZED + 1) << shift) / step - 1,
+        }
+    }
+
+    /// `(magnitude << shift + offset) / step`, capped for the dequantizer.
+    fn level(&self, magnitude: u32) -> i32 {
+        // 32x32 coefficients are at half scale: quantize 2c with the step.
+        let numerator = u64::from((magnitude << self.shift) + self.offset);
+        (((numerator * self.reciprocal) >> 32) as i32).min(self.cap)
+    }
 }
 
 /// Dequantize one coefficient level as the reference decoder does
@@ -313,6 +355,23 @@ mod tests {
                 &mut levels,
             );
             assert!(dequantize_level(tx, 0, levels[0], steps) <= MAX_DEQUANTIZED);
+        }
+    }
+
+    #[test]
+    fn reciprocal_quantization_equals_division() {
+        for qindex in [1u8, 37, 120, 200, 255] {
+            let step = crate::tables::AC_QUANT[usize::from(qindex)];
+            for rounding in [Rounding::Intra, Rounding::Inter] {
+                for shift in [0, 1] {
+                    let divider = Divider::new(step, rounding, shift);
+                    for magnitude in (0..70_000u32).step_by(7) {
+                        let exact =
+                            ((magnitude << shift) as i32 + step / rounding.divisor()) / step;
+                        assert_eq!(divider.level(magnitude), exact.min(divider.cap));
+                    }
+                }
+            }
         }
     }
 
