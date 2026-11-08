@@ -31,6 +31,16 @@ H.264 BETTER −6.07/−3.69% (no clip loses); HEVC Fast BETTER −3.76/−0.84%
 AV1 WORSE on V1 in both arms (dc+gate0 val-proxy-5 −8.20/+6.06%, airport
 +24.5% V1; dc alone −0.92/+0.26%), so AV1 defaults the test off.
 
+## Rejected: dead zone re-check and gated integer probe (2026-11-08)
+
+`hevc.inter_rounding` 150/171 re-checked under VMAF v1 (TRAIN proxy-6, 150f):
+WORSE (+0.72/−1.18% and +2.50/−1.41% PSNR/V1). `decision.codec_fullpel_probe`
+on HEVC Fast: ungated −1.44/−1.60% for +3.1% instructions (J +0.34); only
+min_lambdas .3 passed J on TRAIN (−0.18/−0.52%, +0.3%, J −0.16) and landed
+briefly (7afd9d5), but the long-GOP confirmation was WORSE (crowd027 +0.35/
++0.96%, antare +0.07/−0.04%) and val-proxy-5 slightly worse (+0.15/+0.24%), so
+it was reverted. Airport texture analysis: `work/hevc-outliers/airport/`.
+
 ## HEVC speed agent (2026-11-08, worktree `hevc-speed`)
 
 Goal: HEVC Fast ≤1.0× SVT M12 RTC CPU (native15: geomean 1.117×, worst
