@@ -123,17 +123,22 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   ```
   python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 [--param ...] \
       [--anchor-binary BIN0] [--anchor-param ...] [--clips train|val|a,b] \
-      [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
+      [--no-staged] [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
   ```
 
-  Candidate vs anchor (default anchor: the same binary with default params),
-  BD-rate per clip on PSNR-YUV and native VMAF v1, class means and the mean.
-  `--clips train` is the class-balanced TRAIN proxy at 150 frames. Every curve
-  goes through the streamed point engine and is cached in
-  `~/nanocodec-data/screen-cache` keyed by (binary hash, params, clip, frames,
-  QPs, gate, measurement fingerprint): the anchor is measured once for all
-  candidates. Over-cap points are gated but excluded; a clip with fewer than
-  four legal points reports n/a instead of a guess. Screens decide what to try;
+  Candidate vs anchor (default anchor: the same binary with default params).
+  By default the TRAIN screen is **staged** and stops when the answer is clear:
+  proxy-4 (4 clips, the outer 3 of 4 QPs, sigma 2.3 %) → proxy-6 (6 clips,
+  4 QPs, sigma 1.0 %) → the 15-clip TRAIN proxy. A stage says BETTER when every
+  metric's BD + 2 sigma < 0, WORSE when any metric's BD − 2 sigma > 0, else it
+  moves on. The clip sets and sigmas come from 288 historical tune A/B
+  comparisons (leave-one-study-out error against the 15-clip BD; see the module
+  docstring). Each stage prints per-clip BD (PSNR-YUV, native VMAF v1), the
+  paired matched-QP signal (Δbits, ΔPSNR, ΔVMAF at the two middle QPs) and the
+  decision with its margin. QP grids are calibrated once per (anchor, clip,
+  frames) to four legal points; every point is cached in
+  `~/nanocodec-data/screen-cache`, so stages, reruns and other candidates
+  against the same anchor only encode what is new. Screens decide what to try;
   adoption numbers come from `nceval sweep --gate full` on VAL.
 - **Historical fast check (legacy NEG; not current acceptance evidence):** `python3 -I tools/dev/fastbd.py <codec> <anchor> <binary> [ENV=VAL | param=value ...]` (e.g. `av1 svtav1-m12 ...`).
   - Prints PSNR-YUV **and** VMAF-NEG BD-rate from one set of encodes (our verified reconstruction against the anchor points already in the DB).

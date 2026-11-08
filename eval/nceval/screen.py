@@ -1,23 +1,43 @@
-"""The shared A/B screen: candidate vs anchor encoder settings, BD-rate per clip.
+"""The shared A/B screen: candidate vs anchor encoder settings, staged and cached.
 
 Every agent used to keep a private screen.py/tr.py/ab.py with its own point
 loop, gates, caching and BD code. This is the one runner:
 
-    python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 \
-        [--anchor-binary BIN0] [--anchor-param ...] [--clips train|val|a,b,c] \
-        [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
+    python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 \\
+        [--anchor-binary BIN0] [--anchor-param ...] [--clips train|val|a,b,c] \\
+        [--no-staged] [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
 
-  - Each (binary, params, clip, frames, QP grid, gate, measurement
-    fingerprint) curve is measured once through the streamed point engine
-    (tune.measure_curve with a fixed grid: our own decoder on every point,
-    standard decoders per the gate policy, no video files) and cached in
-    ~/nanocodec-data/screen-cache, so the anchor is measured once and reused
-    by every candidate screened against it.
-  - BD-rate on PSNR-YUV and native VMAF v1 per clip (over-cap points are
-    gated but excluded), class means and the mean, printed and as JSON.
-  - Workers run curves in parallel; CPU use is bounded by the shared slots.
+Staged (the default for `--clips train`): the 15-clip TRAIN-proxy BD-rate is
+estimated hierarchically, stopping as soon as the answer is clear:
 
-Screens are for deciding what to try; reported or adopted numbers come from
+    stage    clips  QPs per clip      sigma of the estimate of the 15-clip BD
+    proxy-4  4      3 (outer)         2.3 %
+    proxy-6  6      4                 1.0 %
+    train    15     4                 exact (this is the screen's target)
+
+A stage decides "better" when every metric's BD + MARGIN_SIGMAS*sigma < 0,
+"worse" when any metric's BD - MARGIN_SIGMAS*sigma > 0, and otherwise moves
+on. The clip sets and sigmas are learned from history (2026-11-08): 288
+(candidate, metric) A/B comparisons from five tune studies (h264, hevc, av1;
+PSNR-YUV and VMAF-NEG; 150 frames, 4 QPs on each clip's anchor grid); the
+sigma is the leave-one-study-out RMSE of the subset mean against the
+15-clip mean (sd of that target across candidates: 7.4 %). Keeping the
+outer three of four QPs costs nothing measurable on the 4-clip set (RMSE
+1.39 vs 1.35 % in-sample). Stages are nested, and every point is cached, so
+moving to the next stage only encodes what is new.
+
+Points: each (binary, params, clip, frames, QP, gate) point is encoded once
+through the streamed engine (tune.encode_point: our own decoder on every
+point; standard decoders on the first QP of each curve under the sample
+gate, every point under full) and cached in ~/nanocodec-data/screen-cache.
+The QP grid is calibrated once per (anchor, clip, frames) to four legal
+points (tune.calibrate_quantizers), unless --qps gives a fixed grid.
+
+Besides BD-rate, each clip reports the paired matched-QP signal: Delta-bits
+and Delta-PSNR / Delta-VMAF at the two middle measured QPs, which often
+shows a clear win or loss on its own.
+
+Screens decide what to try; reported or adopted numbers come from
 `nceval sweep --gate full` on VAL (docs/PROCEDURES.md).
 """
 
@@ -28,7 +48,7 @@ import hashlib
 import json
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import tune
@@ -37,69 +57,139 @@ from .codecs import Codec
 from .config import load_paths
 from .fingerprint import measurement_fingerprint
 from .gatepolicy import GatePolicy, file_sha256
+from .sweep import payload_bytes
 
-DEFAULT_QPS = {Codec.H264: (22, 26, 30, 34, 38, 42, 46, 50),
-               Codec.HEVC: (22, 26, 30, 34, 38, 42, 46, 50),
-               Codec.AV1: (40, 65, 90, 115, 140, 165, 190, 215, 240, 255)}
 METRICS = ("psnr", "vmaf_v1")
-MIN_POINTS = 4
 MAX_WORKERS = 8
+MARGIN_SIGMAS = 2.0
+OUTER_THREE = (0, 1, 3)  # of four QPs in ascending order: drop the third
+ALL_FOUR = (0, 1, 2, 3)
+PROXY_4 = ("crowd_mot20_02", "crowd_pp22_027", "pan_jaad_0117", "static_cam22")
+PROXY_6 = PROXY_4 + ("bodycam_antare_0815", "pan_jaad_0223")
+
+
+@dataclass(frozen=True)
+class Stage:
+    name: str
+    clips: tuple[str, ...] | None  # None: the whole TRAIN proxy
+    qp_indices: tuple[int, ...]
+    sigma: float  # percent; 0 for the exact target
+
+
+STAGES = (Stage("proxy-4", PROXY_4, OUTER_THREE, 2.3),
+          Stage("proxy-6", PROXY_6, ALL_FOUR, 1.0),
+          Stage("train", None, ALL_FOUR, 0.0))
+
+
+@dataclass(frozen=True)
+class Side:
+    """One encoder configuration of the A/B."""
+    binary: Path
+    overrides: dict
+
+    def key(self) -> list:
+        return [file_sha256(self.binary), sorted(self.overrides.items())]
 
 
 def cache_root() -> Path:
     return load_paths().data_root / "screen-cache"
 
 
-def curve_identity(binary: Path, codec: Codec, overrides: dict[str, float], clip: tune.ClipRef,
-                   frames: int, qps: tuple[int, ...], gate: GatePolicy) -> dict:
-    reference = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
-    return {"binary_sha256": file_sha256(binary), "codec": codec.value,
-            "overrides": sorted(overrides.items()), "clip": tune.clip_fingerprint(clip),
-            "reference": tune.clip_fingerprint(reference), "frames": frames,
-            "quantizers": list(qps), "gate": gate.value,
-            "intra_period_seconds": tune.INTRA_PERIOD_SECONDS,
-            "measurement": measurement_fingerprint()}
-
-
-def cached_curve(binary: Path, codec: Codec, overrides: dict[str, float], clip: tune.ClipRef,
-                 frames: int, qps: tuple[int, ...], gate: GatePolicy) -> tune.Curve:
-    """The curve from the cache, or measured (streamed, gated) and cached."""
-    # Round-trip through JSON so the comparison with a stored identity is exact.
-    identity = json.loads(json.dumps(curve_identity(binary, codec, overrides, clip, frames,
-                                                    qps, gate), sort_keys=True))
+def _cached(kind: str, codec: Codec, clip: tune.ClipRef, identity: dict, compute):
+    """A small JSON result cached by its identity (round-tripped for exact comparison)."""
+    identity = json.loads(json.dumps(identity, sort_keys=True))
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    path = cache_root() / codec.value / f"{clip.name}-{key[:20]}.json"
+    path = cache_root() / codec.value / f"{kind}-{clip.name}-{key[:20]}.json"
     if path.is_file():
         record = json.loads(path.read_text())
         if record["identity"] == identity:
-            return tune.Curve(**record["curve"])
-    work_root = load_paths().work
-    work_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="nc-screen-", dir=work_root) as work:
-        try:
-            curve = tune.measure_curve(binary, codec, clip, frames, overrides, Path(work),
-                                       list(qps), fixed_grid=True, gate=gate)
-        except ValueError as error:  # no grid point under the source-rate cap
-            print(f"{clip.name}: {error}", flush=True)
-            curve = tune.Curve(kbps=[], psnr=[], vmaf_v1=[])
+            return record["value"]
+    value = compute()
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_suffix(".pending")
-    pending.write_text(json.dumps({"identity": identity, "curve": asdict(curve)}))
+    pending.write_text(json.dumps({"identity": identity, "value": value}))
     pending.replace(path)
-    return curve
+    return value
 
 
-def bd_rates(test: tune.Curve, anchor: tune.Curve) -> dict[str, float | None]:
-    """BD-rate % per metric, None when either curve or the overlap is too small."""
-    result: dict[str, float | None] = {}
+def _clip_identity(clip: tune.ClipRef, frames: int) -> dict:
+    reference = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
+    return {"clip": tune.clip_fingerprint(clip), "reference": tune.clip_fingerprint(reference),
+            "frames": frames, "intra_period_seconds": tune.INTRA_PERIOD_SECONDS}
+
+
+def _scratch():
+    work = load_paths().work
+    work.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="nc-screen-", dir=work)
+
+
+def calibrated_grid(side: Side, codec: Codec, clip: tune.ClipRef, frames: int,
+                    gate: GatePolicy) -> list[int]:
+    """Four legal QPs for this clip, calibrated once on the anchor and cached."""
+    def calibrate():
+        with _scratch() as work:
+            return sorted(tune.calibrate_quantizers(side.binary, codec, clip, frames,
+                                                    side.overrides, Path(work), gate))
+    return _cached("grid", codec, clip, {"side": side.key(), "codec": codec.value,
+                                         **_clip_identity(clip, frames)}, calibrate)
+
+
+def cached_point(side: Side, codec: Codec, clip: tune.ClipRef, frames: int, quantizer: int,
+                 standard: bool) -> dict:
+    """One gated, scored point: {"q", "kbps", "psnr", "vmaf_v1", "gate"} or excluded."""
+    def measure():
+        with _scratch() as work:
+            stream = Path(work) / f"q{quantizer}{tune.SUFFIX[codec]}"
+            point = tune.encode_point(side.binary, codec, clip, quantizer, frames,
+                                      side.overrides, stream,
+                                      tune.point_metrics(tune.V1_METRIC_PROFILE),
+                                      own_decoder=side.binary, standard=standard)
+            kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
+        if kbps > clip.max_test_kbps:
+            return {"q": quantizer, "kbps": kbps, "excluded": True, "gate": point.gate.level}
+        summary = point.measurement.summary
+        return {"q": quantizer, "kbps": kbps, "psnr": summary["psnr_yuv"],
+                "vmaf_v1": summary["vmaf_v1"], "gate": point.gate.level}
+    identity = {"side": side.key(), "codec": codec.value, "q": quantizer,
+                "standard_decoders": standard, "measurement": measurement_fingerprint(),
+                **_clip_identity(clip, frames)}
+    return _cached("point", codec, clip, identity, measure)
+
+
+def clip_result(anchor: list[dict], test: list[dict]) -> dict:
+    """BD-rate per metric (None if unusable) and the matched-QP paired signal."""
+    legal = lambda points: [p for p in points if not p.get("excluded")]
+    a, t = legal(anchor), legal(test)
+    result: dict = {"points": [len(a), len(t)],
+                    "gate_levels": sorted({p["gate"] for p in test})}
     for metric in METRICS:
-        a, t = getattr(anchor, metric), getattr(test, metric)
-        if len(a) < MIN_POINTS or len(t) < MIN_POINTS:
-            result[metric] = None
-            continue
-        bd = bd_rate(anchor.kbps, a, test.kbps, t)
-        result[metric] = bd.bd_rate_percent if bd.reliable else None
+        bd = (bd_rate([p["kbps"] for p in a], [p[metric] for p in a],
+                      [p["kbps"] for p in t], [p[metric] for p in t], min_points=3)
+              if len(a) >= 3 and len(t) >= 3 else None)
+        result[metric] = bd.bd_rate_percent if bd is not None and bd.reliable else None
+    common = sorted({p["q"] for p in a} & {p["q"] for p in t})
+    middle = common[len(common) // 2 - 1: len(common) // 2 + 1] if len(common) >= 2 else []
+    by_q = lambda points: {p["q"]: p for p in points}
+    pa, pt = by_q(a), by_q(t)
+    result["matched"] = ({"qps": middle,
+                          "bits_pct": 100 * sum(pt[q]["kbps"] / pa[q]["kbps"] - 1
+                                                for q in middle) / len(middle),
+                          **{f"d_{m}": sum(pt[q][m] - pa[q][m] for q in middle) / len(middle)
+                             for m in METRICS}} if middle else None)
     return result
+
+
+def decide(means: dict[str, float | None], sigma: float) -> str:
+    """better / worse / ambiguous for one stage (see the module docstring)."""
+    if any(v is None for v in means.values()):
+        return "ambiguous"
+    margin = MARGIN_SIGMAS * sigma
+    if all(v + margin < 0 for v in means.values()):
+        return "better"
+    if any(v - margin > 0 for v in means.values()):
+        return "worse"
+    return "ambiguous" if sigma > 0 else "neutral"
 
 
 def select_clips(spec: str) -> list[tune.ClipRef]:
@@ -125,31 +215,44 @@ def parse_params(pairs: list[str]) -> dict[str, float]:
     return overrides
 
 
-def screen(args: argparse.Namespace) -> dict:
-    codec = Codec(args.codec)
-    binary = Path(args.binary).resolve()
-    anchor_binary = Path(args.anchor_binary).resolve() if args.anchor_binary else binary
-    candidate, anchor = parse_params(args.param), parse_params(args.anchor_param)
-    if (binary, candidate) == (anchor_binary, anchor):
-        raise SystemExit("candidate and anchor are identical")
-    clips = select_clips(args.clips)
-    qps = tuple(int(q) for q in args.qps.split(",")) if args.qps else DEFAULT_QPS[codec]
-    gate = GatePolicy(args.gate)
+class Screen:
+    def __init__(self, codec: Codec, anchor: Side, test: Side, frames: str,
+                 fixed_qps: tuple[int, ...] | None, gate: GatePolicy, workers: int):
+        self.codec, self.anchor, self.test = codec, anchor, test
+        self.frames, self.fixed_qps, self.gate = frames, fixed_qps, gate
+        self.workers = min(workers, MAX_WORKERS)
 
-    def frames_of(clip: tune.ClipRef) -> int:
-        return clip.frames if args.frames == "full" else min(clip.frames, int(args.frames))
+    def frames_of(self, clip: tune.ClipRef) -> int:
+        return clip.frames if self.frames == "full" else min(clip.frames, int(self.frames))
 
-    jobs = [(side, b, o, c) for c in clips
-            for side, b, o in (("anchor", anchor_binary, anchor), ("test", binary, candidate))]
-    with ThreadPoolExecutor(min(args.workers, MAX_WORKERS)) as pool:
-        curves = list(pool.map(lambda j: cached_curve(j[1], codec, j[2], j[3], frames_of(j[3]),
-                                                      qps, gate), jobs))
-    by_clip: dict[str, dict] = {}
-    for (side, _, _, clip), curve in zip(jobs, curves):
-        by_clip.setdefault(clip.name, {"class": clip.content_class})[side] = curve
-    rows = {name: {"class": entry["class"], **bd_rates(entry["test"], entry["anchor"]),
-                   "gate_levels": sorted(set(entry["test"].gate_levels))}
-            for name, entry in by_clip.items()}
+    def grid(self, clip: tune.ClipRef) -> list[int]:
+        if self.fixed_qps:
+            return sorted(self.fixed_qps)
+        return calibrated_grid(self.anchor, self.codec, clip, self.frames_of(clip), self.gate)
+
+    def run(self, clips: list[tune.ClipRef], qp_indices: tuple[int, ...] | None) -> dict:
+        """Per-clip results for these clips (QPs: all of the grid, or these indices of it)."""
+        with ThreadPoolExecutor(self.workers) as pool:
+            grids = dict(zip((c.name for c in clips), pool.map(self.grid, clips)))
+            jobs = []
+            for clip in clips:
+                grid = grids[clip.name]
+                chosen = grid if qp_indices is None or len(grid) != 4 else [grid[i] for i in qp_indices]
+                for index, q in enumerate(chosen):
+                    standard = self.gate is GatePolicy.FULL or index == 0
+                    jobs += [(side, clip, q, standard) for side in ("anchor", "test")]
+            points = list(pool.map(
+                lambda j: cached_point(getattr(self, j[0]), self.codec, j[1],
+                                       self.frames_of(j[1]), j[2], j[3]), jobs))
+        curves: dict[str, dict] = {}
+        for (side, clip, _, _), point in zip(jobs, points):
+            curves.setdefault(clip.name, {"anchor": [], "test": [], "class": clip.content_class})
+            curves[clip.name][side].append(point)
+        return {name: {"class": c["class"], **clip_result(c["anchor"], c["test"])}
+                for name, c in curves.items()}
+
+
+def summarise(rows: dict) -> dict:
     summary = {}
     for metric in METRICS:
         values = [r[metric] for r in rows.values() if r[metric] is not None]
@@ -157,26 +260,57 @@ def screen(args: argparse.Namespace) -> dict:
         for r in rows.values():
             if r[metric] is not None:
                 classes.setdefault(r["class"], []).append(r[metric])
-        summary[metric] = {"mean": sum(values) / len(values) if values else None,
+        complete = len(values) == len(rows)
+        summary[metric] = {"mean": sum(values) / len(values) if values and complete else None,
                            "classes": {k: sum(v) / len(v) for k, v in sorted(classes.items())},
                            "clips_scored": len(values), "clips": len(rows)}
-    return {"codec": codec.value, "binary": str(binary), "params": candidate,
-            "anchor_binary": str(anchor_binary), "anchor_params": anchor,
-            "clips": args.clips, "frames": args.frames, "quantizers": list(qps),
-            "gate": gate.value, "per_clip": rows, "summary": summary}
+    return summary
 
 
-def format_result(result: dict) -> str:
-    fmt = lambda v: "   n/a" if v is None else f"{v:+6.2f}%"
-    lines = [f"{'clip':28s} {'class':10s} {'PSNR-YUV':>8s} {'VMAFv1n':>8s}"]
-    for name, row in sorted(result["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
-        lines.append(f"{name:28s} {row['class']:10s} {fmt(row['psnr']):>8s} {fmt(row['vmaf_v1']):>8s}")
-    for metric, label in (("psnr", "PSNR-YUV"), ("vmaf_v1", "VMAF v1 native")):
-        s = result["summary"][metric]
-        classes = ", ".join(f"{k} {fmt(v)}" for k, v in s["classes"].items())
-        lines.append(f"{label}: mean {fmt(s['mean'])} over {s['clips_scored']}/{s['clips']} "
-                     f"clips; {classes}")
-    lines.append(f"gate: {result['gate']} (screen numbers are not for reporting)")
+def screen(args: argparse.Namespace) -> dict:
+    codec = Codec(args.codec)
+    test = Side(Path(args.binary).resolve(), parse_params(args.param))
+    anchor = Side(Path(args.anchor_binary).resolve() if args.anchor_binary else test.binary,
+                  parse_params(args.anchor_param))
+    if (test.binary, test.overrides) == (anchor.binary, anchor.overrides):
+        raise SystemExit("candidate and anchor are identical")
+    fixed = tuple(int(q) for q in args.qps.split(",")) if args.qps else None
+    runner = Screen(codec, anchor, test, args.frames, fixed, GatePolicy(args.gate), args.workers)
+    clips = select_clips(args.clips)
+    staged = args.staged and args.clips == "train"
+    stages = []
+    for stage in (STAGES if staged else (Stage("all", None, ALL_FOUR, 0.0),)):
+        chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
+        rows = runner.run(chosen, stage.qp_indices if staged else None)
+        summary = summarise(rows)
+        decision = decide({m: summary[m]["mean"] for m in METRICS}, stage.sigma)
+        stages.append({"stage": stage.name, "sigma": stage.sigma, "decision": decision,
+                       "per_clip": rows, "summary": summary})
+        print(format_stage(stages[-1]), flush=True)
+        if decision in ("better", "worse"):
+            break
+    return {"codec": codec.value, "binary": str(test.binary), "params": test.overrides,
+            "anchor_binary": str(anchor.binary), "anchor_params": anchor.overrides,
+            "clips": args.clips, "frames": args.frames, "gate": args.gate,
+            "staged": staged, "decision": stages[-1]["decision"], "stages": stages}
+
+
+def format_stage(stage: dict) -> str:
+    pct = lambda v: "   n/a" if v is None else f"{v:+6.2f}%"
+    lines = [f"== stage {stage['stage']} (sigma {stage['sigma']:.1f}%)",
+             f"{'clip':26s} {'class':9s} {'PSNR-YUV':>8s} {'VMAFv1n':>8s}  matched-QP: bits  dPSNR  dVMAF"]
+    for name, row in sorted(stage["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
+        m = row["matched"]
+        paired = (f"{m['bits_pct']:+6.2f}% {m['d_psnr']:+.3f} {m['d_vmaf_v1']:+.3f}"
+                  if m else "n/a")
+        lines.append(f"{name:26s} {row['class']:9s} {pct(row['psnr']):>8s} "
+                     f"{pct(row['vmaf_v1']):>8s}  {paired}")
+    summary = stage["summary"]
+    lines.append("mean: " + ", ".join(f"{m} {pct(summary[m]['mean'])}" for m in METRICS))
+    margin = MARGIN_SIGMAS * stage["sigma"]
+    lines.append(f"decision: {stage['decision'].upper()}"
+                 + (f" (margin {margin:.1f}% = {MARGIN_SIGMAS:g} sigma)" if margin else
+                    " (full TRAIN proxy)"))
     return "\n".join(lines)
 
 
@@ -190,14 +324,15 @@ def main() -> None:
     p.add_argument("--anchor-param", action="append", default=[], help="anchor name=value")
     p.add_argument("--clips", default="train",
                    help="train (class-balanced proxy), val, or comma-separated TRAIN/VAL names")
+    p.add_argument("--no-staged", dest="staged", action="store_false",
+                   help="measure every clip at once instead of the staged TRAIN screen")
     p.add_argument("--frames", default=str(tune.PROXY_FRAMES), help="frames per clip, or 'full'")
-    p.add_argument("--qps", help="comma-separated fixed quantizer grid (default per codec)")
+    p.add_argument("--qps", help="fixed quantizer grid (default: 4 QPs calibrated per clip)")
     p.add_argument("--gate", choices=[g.value for g in GatePolicy], default=GatePolicy.SAMPLE.value)
     p.add_argument("--workers", type=int, default=MAX_WORKERS)
     p.add_argument("--json", help="also write the result here")
     args = p.parse_args()
     result = screen(args)
-    print(format_result(result))
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
 

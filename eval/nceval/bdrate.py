@@ -36,10 +36,16 @@ class BdResult:
     reliable: bool
 
 
+# Reported BD-rates use four or more points. Staged screens use three outer
+# points in their first stage; the error that adds was measured (nceval.screen).
+MIN_POINTS = 4
+
+
 def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
-            test_kbps: Sequence[float], test_quality: Sequence[float]) -> BdResult:
-    a_q, a_lr = _sorted_curve(anchor_kbps, anchor_quality)
-    t_q, t_lr = _sorted_curve(test_kbps, test_quality)
+            test_kbps: Sequence[float], test_quality: Sequence[float],
+            min_points: int = MIN_POINTS) -> BdResult:
+    a_q, a_lr = _sorted_curve(anchor_kbps, anchor_quality, min_points)
+    t_q, t_lr = _sorted_curve(test_kbps, test_quality, min_points)
 
     lo = max(a_q[0], t_q[0])
     hi = min(a_q[-1], t_q[-1])
@@ -56,12 +62,13 @@ def bd_rate(anchor_kbps: Sequence[float], anchor_quality: Sequence[float],
                     reliable=overlap >= MIN_OVERLAP_FRACTION)
 
 
-def _sorted_curve(kbps: Sequence[float], quality: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:
+def _sorted_curve(kbps: Sequence[float], quality: Sequence[float],
+                  min_points: int = MIN_POINTS) -> tuple[np.ndarray, np.ndarray]:
     """Return (quality, log10 rate) sorted by quality, requiring a usable curve."""
     if len(kbps) != len(quality):
         raise ValueError("rate and quality lists differ in length")
-    if len(kbps) < 4:
-        raise ValueError("BD-rate needs at least 4 RD points per curve")
+    if len(kbps) < min_points:
+        raise ValueError(f"BD-rate needs at least {min_points} RD points per curve")
     q = np.asarray(quality, dtype=float)
     r = np.asarray(kbps, dtype=float)
     if np.any(r <= 0):
