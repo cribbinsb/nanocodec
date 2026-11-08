@@ -395,9 +395,13 @@ nc_encoder::param_group! {
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
-        inter_tx_split: 0.0, [0.0, 1.0],
+        // Default 1 with energy 0.25 (part of the quality-first Default,
+        // 2026-11-08): alone, proxy-6 150f PSNR-YUV / VMAF v1 -2.32% /
+        // -1.95% for +11.2% P instructions (crowd09 + bc1, q180; +5.5% at
+        // q220). AV1 Fast keeps 0.
+        inter_tx_split: 1.0, [0.0, 1.0],
             "inter transform split: 1 codes inter frames with TX_MODE_SELECT and splits an inter block's transform into four where an RD estimate prefers it (AV1 §5.11.17)",
-        inter_tx_split_energy: 0.0, [0.0, 4.0],
+        inter_tx_split_energy: 0.25, [0.0, 4.0],
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
         inter_tx_split_concentration: 0.0, [0.0, 4.0],
             "try the transform split only where the largest quarter's prediction error exceeds this multiple of the quarters' mean (0 tries every block): higher is faster",
@@ -428,9 +432,25 @@ impl CodecBackend for Av1Backend {
     /// instructions; staged TRAIN screen proxy-6 PSNR-YUV/VMAF-v1 BD
     /// +0.59%/+0.52%, every class within +1.2% (0.1 saved -9.6% but cost
     /// crowd/pan over +3%). Evidence `work/av1-heldout/cpu/seed003.txt`.
+    ///
+    /// Default is the quality point of the preset pair (docs/PROCEDURES.md,
+    /// "Preset roles"); AV1 Fast pins the engine values back. Measured
+    /// alone on proxy-6 (150f, PSNR-YUV / VMAF v1 BD, P instructions
+    /// crowd09 + bc1 at q180):
+    /// - sub-pel move margins 1 (no 10% margin for half/quarter moves):
+    ///   -1.17% / -1.03%, +3.4%;
+    /// - the four-neighbour integer probe, ungated: -1.76% / -2.10%, +2.6%;
+    /// - refining the best cheap (NEAREST/NEAR) vector as a NEW candidate,
+    ///   gate 0.05 λ: -1.41% / -0.82%, +10.1%.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.intra_test_dc", 0.0),
         ("decision.codec_subpel_seed_lambdas", 0.03),
+        ("decision.subpel_move_bias", 1.0),
+        ("decision.subpel_move_bias_nonzero", 1.0),
+        ("decision.subpel_fractional_bias", 1.0),
+        ("decision.codec_fullpel_probe", 1.0),
+        ("decision.refine_cheap_vector", 1.0),
+        ("decision.refine_cheap_min_lambdas", 0.05),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

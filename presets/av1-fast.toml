@@ -48,6 +48,14 @@
 # crowd versus current adaptive default, rates -0.77%/-0.58%; not matched-quality.
 # Evidence: external cdef-agent/fast-adaptive-{train21,val12}/summary.json
 # and fast-adaptive-val12/report-final.json. Historical candidates stay0/0.
+# The quality-first Default (2026-11-08) adds sub-pel margins 1, the
+# cheap-vector refinement and inter transform splits; Fast keeps the
+# engine values (its probe stays gated below).
+decision.subpel_move_bias = 1.1
+decision.subpel_move_bias_nonzero = 1.1
+decision.subpel_fractional_bias = 1.1
+decision.refine_cheap_vector = 0
+av1.inter_tx_split = 0
 av1.pre_tx_luma_dominant = 1
 av1.pre_tx_skip = 1
 # SVT's fixed coded-cost guess in the RD signal (Default uses the
