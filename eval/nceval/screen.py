@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -62,7 +63,8 @@ from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
 from .fingerprint import measurement_fingerprint
-from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
+from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes,
+                     point_cpu_seconds)
 from .gatepolicy import GatePolicy, file_sha256
 from .sweep import payload_bytes
 
@@ -369,31 +371,38 @@ def worst_case_cpu(clips: list[tune.ClipRef], plan, runner: "Screen",
     return cpu  # nested stages share points, so this over-counts slightly
 
 
-def halves(clips: list[tune.ClipRef]) -> tuple[list[tune.ClipRef], list[tune.ClipRef]]:
-    """Two class-balanced halves (alternating within each class)."""
+# A part is sized to fill at most this fraction of the limit: the estimate
+# moves with contention while a part runs.
+PART_FILL = 0.8
+
+
+def balanced_parts(clips: list[tune.ClipRef], count: int) -> list[list[tune.ClipRef]]:
+    """`count` class-balanced parts (dealt round-robin within each class)."""
     ordered = sorted(clips, key=lambda c: (c.content_class, c.name))
-    return ordered[0::2], ordered[1::2]
+    return [ordered[index::count] for index in range(count) if ordered[index::count]]
 
 
 def run_stage(runner: "Screen", stage: Stage, chosen: list[tune.ClipRef], staged: bool,
               fixed: tuple[int, ...] | None, over_budget: bool) -> dict:
-    """Price the stage, then run it; a whole-set stage over budget runs as two halves.
+    """Price the stage, then run it; a whole-set stage over budget runs in parts.
 
     Each stage is priced before it runs, so a clear early stage never pays for
-    the later ones (cached points make the price an upper bound). A full-set
-    stage that does not fit runs as two class-balanced halves, each priced and
-    run on its own (PROCEDURES: halves of 15 minutes or less), instead of
-    being refused.
+    the later ones (cached points make the price an upper bound). A whole-set
+    stage (TRAIN or VAL) that does not fit runs as the fewest class-balanced
+    parts that each fit, each priced and run on its own, instead of being
+    refused.
     """
     qps = stage.qp_indices if staged else None
     cuts = "--clips with fewer clips, --frames 60, --qps with fewer QPs, or staged mode"
     cost = worst_case_cpu(chosen, (stage,), runner, fixed)
-    if stage.clips is None and len(chosen) > 1 and estimate_minutes(cost) > MAX_MINUTES:
+    minutes = estimate_minutes(cost)
+    if stage.clips is None and len(chosen) > 1 and minutes > MAX_MINUTES:
+        count = min(len(chosen), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
         rows = {}
-        for index, half in enumerate(halves(chosen), 1):
-            check_budget(f"screen stage {stage.name} half {index} ({len(half)} clips)",
-                         worst_case_cpu(half, (stage,), runner, fixed), cuts, over_budget)
-            rows.update(runner.run(half, qps, stage.frames))
+        for index, part in enumerate(balanced_parts(chosen, count), 1):
+            check_budget(f"screen stage {stage.name} part {index}/{count} ({len(part)} clips)",
+                         worst_case_cpu(part, (stage,), runner, fixed), cuts, over_budget)
+            rows.update(runner.run(part, qps, stage.frames))
         return rows
     check_budget(f"screen stage {stage.name} ({len(chosen)} clips)", cost, cuts, over_budget)
     return runner.run(chosen, qps, stage.frames)
@@ -478,9 +487,18 @@ def main() -> None:
                    help="run even if estimated over the 30-min limit (logged)")
     p.add_argument("--json", help="also write the result here")
     args = p.parse_args()
-    result = screen(args)
-    if args.json:
-        Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
+    write = lambda result: (Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
+                            if args.json else None)
+    # The JSON is always written, so a waiter keyed on it never hangs.
+    try:
+        result = screen(args)
+    except OverBudget as refusal:
+        write({"status": "refused", "reason": str(refusal)})
+        raise
+    except BaseException as error:
+        write({"status": "error", "reason": f"{type(error).__name__}: {error}"})
+        raise
+    write({"status": "done", **result})
 
 
 if __name__ == "__main__":
