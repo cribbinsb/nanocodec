@@ -371,28 +371,45 @@ Further checks:
   crowd_pp22_027): +0.88% / +0.34%. crowd_pp22_027 loses 2.9%;
   static_meva_hospital wins 1.1%.
 
-Over long GOPs a finer T0 pays back, so the fixed-QP default stays 0.40.
+- **0.35 vs 0.4, full-length single-key** (same clips): +0.44% / +0.51%.
+  crowd_pp22_027 −0.3%, static_meva_hospital +1.2%.
+
+So 0.40 is bracketed at full length too. Over long GOPs a finer T0 pays
+back up to a point, and the fixed-QP default stays 0.40.
 The 0.5 default was landed briefly and then reverted. Short 60-frame
 screens favour a milder ladder; trust full-length runs for ladder
 decisions.
 
 ## Next steps
 
-- Rate control: the controller is layer-aware, but untested on layered CBR
-  in the nceval CBR matrix; add `--temporal-layers 2/3` cases there (RC agent).
-- The nceval nanocodec adapter accepts `CodingStructure.temporal_layers`
-  2/3, so sweeps can compare against SVT `--hierarchical-levels` and
-  openh264 temporal layers.
-- Tuning: the ladder ratios are registered params (`layers.*`), so the
-  joint tuner can search them per codec.
-- The motion search window (±64 x ±16 at quarter-res HME + seeds) does not
-  scale with distance. On fast motion, T0 at d=4 relies on seeds.
+- **Overall default:** layering as the overall default is Mark's call. It
+  waits for the rate-control agent's layered-CBR fix; L3 CBR lost to L1 CBR
+  on static clips in steady state. Layered CBR is the RC agent's area: it
+  owns `layers.cbr_*` and the `--temporal-layers` cases in its CBR matrix.
+- **Adaptive misses:** bodycam_airport and static_cam29 have new,
+  non-compensable content. The written lead is the bits-based T0/leaf rule
+  under "Adaptive structure".
+- **Sweeps:** the nceval nanocodec adapter accepts
+  `CodingStructure.temporal_layers` 2/3, so sweeps can compare against SVT
+  `--hierarchical-levels` and openh264 temporal layers.
+- **Tuning:** `layers.*` (ladders, adaptive thresholds, `enter_ratio`) are
+  registered params that the joint tuner can search. Judge ladder changes on
+  full-length single-key runs.
+- **Motion search reach:** the window (±64 x ±16 at quarter-res HME, plus
+  seeds) does not scale with distance. On fast motion, T0 at d=4 relies on
+  the seeds; adaptive keeps such content flat.
 
 ## Gotchas
 
 - `CodecBackend::supports_temporal_layers` gates layered configs. A new
   backend must map `FramePlan::references` before opting in.
-- HEVC `REFERENCE_SETS` must match `structure.rs`. A debug assertion in the
-  HEVC backend checks the used delta against the slot POCs.
+- HEVC picks each picture's reference set by content from the SPS list
+  (`reference_set_index`). A structure change that creates a new set panics
+  there until `REFERENCE_SETS` lists it.
 - The H.264 layer convention (`nal_ref_idc` 2/1/0) is informative only (all
   non-zero values mean "reference"). `access_unit_layer` relies on it.
+- Adaptive streams keep the N-layer signalling even in flat mini-GOPs. AV1
+  pays about +0.05% for the extension headers and operating points.
+- Rate-control frame dropping (`drop_next`) skips a flat mini-GOP frame
+  without consuming its index, and a layered top-layer frame by keeping its
+  place.
