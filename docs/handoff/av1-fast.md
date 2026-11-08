@@ -247,99 +247,83 @@ PP22−.0381dB/−.1497V1. Both150f own/two-standard/recon checks and full-frame
 pass. No wider sweep/native timing/preset change: extra key bits alone do not
 produce a useful sequence gain. Evidence `work/av1-post-demo-speed/key200-pilot/`.
 
-## Joint CDEF candidate not selected — 2026-11-08
+## CDEF research checkpoint — 2026-11-08
 
-Private source986df16 adds default-off chroma quantizer blend; endpoint1 uses
-actual chroma AC step for the UV strength model, preserving the Y model. It
-combines with existing per-SB strong-luma controls (primary15, variance_min300,
-noise guard1, period4) and current Fast seed .1. All controls were frozen before
-full21 TRAIN, completed via motion's fixed-grid runner:90points,7pilot reuses,
-83fresh. Evidence `work/av1-post-demo-speed/cdef-joint-seed010-train21/`.
+Accepted Fast remains seed.1; none of the following CDEF policies is adopted.
+All experiments use the pinned full-frame V1 protocol, own/two-standard/recon
+checks and original source caps. TEST remains sealed.
 
-Six natural150f pilot points pass all gates. Actual-rate interpolated V1 deltas
-versus current Fast: PP22+.941, MEVA+1.633, BC1−.387, crowd+.988, pan+3.043,
-static+.647. Noise pan-low at250.2kbps loses.0300dB/.3747V1; an initial wrong
-noisy-reference score was quarantined and replaced by a clean-reference rescore
-of the same certified retained stream. No additional encode or conformance run.
-
-Joint native .1 baseline/candidate, three pairs each: BC1 CPU−5.826%, pan−7.732%,
-PP22+.407% (near neutral), noise+2.611%. All8warmups match host certificates and
-fresh own decode; all24 timed packet hashes exact. Noise disables strong15 but
-retains per-SB modeled search, so neither quality nor CPU is inherited unchanged.
-Evidence `work/overnight/cdef-agent/av1-cdef-joint-{pilot,native}/`.
-
-Full TRAIN incremental PSNR/V1 BD: −.3565% / −3.5251%. Held-out completed
-67 legal scored points plus one over-cap point retained without quality scores;
-all ten natural curves are complete and reliable. Incremental PSNR/V1 BD:
-+11.5248% / −1.8566%. Static OTW390 PSNR BD is +108.38%; report it rather than
-excluding it from the headline. At Q126 its identical keyframe diverges over
-subsequent frames: Y/U/V PSNR loses .316/.864/1.848 dB, YUV .5756 dB. Six fixed
-frames show LPIPS .045686 → .053936 (+18.06%, worse), at 8.934% less bitrate.
-This is a spatial diagnostic at the same QP, not matched-rate downstream accuracy.
-V1 is nearly unchanged (88.285 → 88.335), so V1 alone misses this failure.
-
-Expanded native TRAIN coverage: joint/baseline CPU geometric mean .96215 over
-15 sources. Fourteen nearby-rate sources give baseline/SVT 1.08316 and joint/SVT
-1.03848; most have only one balanced round, so these are provisional. Homes432
-is retained in the report but excluded from the nearby-rate headline (11.63%
-rate mismatch). This speed gain does not settle the conflicting quality results.
-
-No joint preset or optional UV model was promoted. Provisional integration
-preset edits were removed; main and browser retain accepted seed .1. Private
-integration source fa6f759 retains only the default-off UV-model implementation.
-Next: fixed 2×2 on TRAIN homes432, Q126, 300 frames: baseline, UV only, strong
-luma only, joint. This diagnoses causality without tuning the VAL failure.
-The per-SB luma-off alternative retains UV filtering; do not assume it disables
-both. Actual chroma quantizer alone may miss inherited reference error, but
-this remains a hypothesis until the factorial results arrive.
+**Joint UV-model/strong-luma candidate (private986df16):** UV quantizer blend1,
+per-SB strong primary15, variance_min300, noise guard1, period4. Full21 TRAIN:
+90 points (83 fresh,7 exact pilot reuses), PSNR/V1 BD−.3565%/−3.5251% versus
+seed.1. Follow-up12 VAL:67 legal scored points and one original over-cap point
+retained without quality scores; natural10 PSNR+11.5248%/V1−1.8566%.
+OTW390 PSNR BD+108.38% is a real reliable-curve loss. At Q126 the identical
+keyframe develops Y/U/V PSNR losses .316/.864/1.848dB; YUV−.5756dB.
+Six fixed-frame LPIPS worsens18.06% at8.934% less bitrate; V1 nearly unchanged.
+Held back despite native15 joint/baseline CPU mean .96215 and provisional
+14-nearby-rate joint/SVT mean1.03848. Most broader timings have one round;
+not whole-suite parity. Root's provisional integration preset edits were removed.
 
 Evidence: `work/av1-post-demo-speed/cdef-joint-seed010-{train21,val12}/`,
-`work/av1-post-demo-speed/cdef-joint-integration/decision.json`, and
+`cdef-joint-integration/decision.json`, and
 `work/overnight/cdef-agent/{otw390-val-audit,av1-cdef-joint-native15}/`.
 
-The 300-frame TRAIN factorial completed (four fresh gated points, Q126).
-UV-only uses .4205% more bits yet loses .2129/.3384 dB U/V; losses grow to
-.2952/.4494 dB in the last150 frames. Strong-luma-only uses3.5424% fewer bits,
-with U/V differences−.0055/−.0087dB and V1+.1466. Joint loses.2304/.3263dB U/V.
-This isolates the UV-model change as the principal chroma problem on this TRAIN
-source; it does not prove the policy safe on every source. Root independently
-verified all four retained packet/frame/rate/identity/certificate records.
-Evidence `work/av1-post-demo-speed/otw432-long-cdef-factorial/`.
-Next fixed full21 TRAIN candidate retains legacy UV and the same strong-luma
-controls; no new threshold search. Its 150-frame curves do not reuse300-frame
-metrics. Held-out outcomes already informed this direction and must remain
-explicitly disclosed on subsequent validation.
+**Causal TRAIN factorial:** homes432 Q126,300frames, baseline/UV-only/strong-only/
+joint, four fresh gated points. UV-only uses .4205% more bits but loses.213/.338dB
+U/V, growing to.295/.449dB in the last150frames. Strong-only uses3.542% fewer
+bits, U/V−.0055/−.0087dB, V1+.147. Root verified all packets, rates and references.
+At this QP legacy UV strength is(1,0); blend1 turns it off in every P-frame.
+SVT nearbyQ27 also models UV off but periodically searches and actually chooses
+UV15. Quantizer-only UV modeling misses this periodic correction; inherited
+reference error is a plausible missing input, not a header-proven sole cause.
 
+Six fixed TRAIN LPIPS frames: baseline .01662218; UV-only .01661435 (−.047%);
+strong-only .01757437 (+5.728%, absolute+.000952); joint .01784160 (+7.336%).
+These are same-QP diagnostics, not matched-rate downstream accuracy. The
+UV model explains chroma drift here but not all joint spatial perceptual loss.
+Evidence: `work/av1-post-demo-speed/otw432-long-cdef-{factorial,lpips}/` and
+`work/overnight/cdef-agent/train-uv-transition-audit/`.
 
-A fixed six-frame LPIPS check of the same300-frame TRAIN factorial is more
-mixed than its chroma PSNR: baseline .01662218; UV-only .01661435 (−.047%);
-strong-only .01757437 (+.00095219, +5.728%); joint .01784160 (+7.336%).
-Strong-only/joint use3.54/3.57% fewer bits, so this is not matched-rate LPIPS.
-The UV model explains accumulating chroma PSNR loss here, but cannot alone
-explain the joint spatial LPIPS loss. Fixed frames0,1,59,119,199,299, CPU
-AlexNet calibratedv0.1, native-resolution BT709 limited-I420 to full RGB;
-all decoded hashes match certified reconstructions. No encodes or V1 repeats.
-Evidence `work/av1-post-demo-speed/otw432-long-cdef-lpips/`.
+**Strong-luma-only, legacy UV retained:** full21 TRAIN90 fresh150f encodes,
+45 complete packet+recon matches reuse certified joint metrics/gates,45 fresh
+gates/scores, zero exclusions. Mean PSNR/V1 BD−1.5262%/−.9512%; body V1+.9723%,
+other class means improve. Worst fixed/best noise V1−.61333/−.50388points;
+PSNR−.03378/−.04655dB. Native three paired rounds: body CPU−5.634%, pan−4.017%,
+all pairs faster. Longer homes432 Q126 costs1.785% CPU (mixed pair directions).
+All warmups and timed packet hashes match certified host results.
 
+Follow-up12 VAL completes68 fresh encodes:28 full-hash score/gate reuses,
+39 fresh legal scores and one over-cap original London-noise Q145 (1248.8747
+versus1248.2kbps), gated/retained/unscored. Natural10 PSNR/V1 BD+.96739%/−.23301%,
+medians−.5704%/+.0703%, all reliable. Body/lowlight V1 costs1.326%/1.431%;
+crowd improves4.851%. Both noise families improve best/fixed quality. OTW390
+still costs23.8245% PSNR BD/2.1104% V1. Prior joint VAL informed UV removal;
+this follow-up is explicitly not untouched validation. No further VAL tuning.
 
-Strong-only legacy-UV Q126/300f homes432 native: median CPU+1.785% (individual
-pairs−.301/+1.785/+2.079%), 10.0627→10.2424ms/frame, bitrate−3.542%.
-Both warmups match factorial host packet/recon certificates and fresh own decode;
-all six timed packet hashes match. Existing986 native binary reused, no build or
-quality scoring. This case does not preserve the high-QP joint CPU gains.
-Evidence `work/overnight/cdef-agent/strong-only-homes432-native/`.
+OTW390 Q126 strong-only uses9.90% fewer bits, Y/U/V PSNR−.2971/+.0069/−.0283dB;
+UV drift is fixed but sampled LPIPS still worsens15.52%. Two certified baseline
+points bracket3555.24kbps: log-rate interpolated LPIPS .0475306 versus strong
+.0527786 (+11.04%, absolute+.005248). This is six-frame interpolation, not BD
+or a measured equal-rate encode. Candidate remains unselected pending a better
+low-quantizer policy. Root independently audited all68 packets/rates/clean refs
+and original reuse certificates, including the unscored exclusion.
+Evidence: `work/av1-post-demo-speed/cdef-strong-only-seed010-{train21,val12}/`,
+`work/overnight/cdef-agent/strong-only-{homes432,body-pan}-native/`, and
+`otw390-{strong-only-val-audit,matched-rate-lpips}/` under the same cdef directory.
 
+**Periodic UV source-error prototype (privatebc7ae2b, docsaf3371b):** default-off
+periodic off/model/15 UV search, max-noise sigma1 guard, reused chroma scratch.
+60 AV1 tests/strict lint pass; default-off stream exact. Fixed TRAIN pilot versus
+strong-only: MEVA+.474V1, PP22−.365, homes432−.203; guarded noise packet/recon
+exact. No wider sweep/promotion: source-SSE selection is not consistently better.
+Evidence `work/overnight/cdef-agent/uv-periodic-search/`.
 
-Strong-only full21 TRAIN completed:90 fresh150-frame encodes;45 complete
-packet+recon matches reuse certified joint metrics/gates,45 fresh gates/scores,
-zero excluded points. Root audited every packet/frame/rate/clean-reference and
-original reused certificate. Mean PSNR/V1 BD versus seed.1:−1.5262%/−.9512%.
-V1 body class+ .9723%; crowd−1.2875%, lowlight−1.8375%, pan−.8385%,
-static−1.7648%. Worst fixed noise V1−.61333points, best−.50388; worst fixed/best
-PSNR−.03378/−.04655dB. Direct TRAIN versus SVT−.8134%PSNR/−2.6109%V1.
-MEVA still costs21.399% V1 versus SVT: cached UV1-vs-strongUV0 comparison on
-MEVA improves V1 BD9.704% at almost unchanged bitrate and PSNR. Thus UV
-modeling has content-dependent benefits; this is not a uniform UV-off fix.
-Evidence `work/av1-post-demo-speed/cdef-strong-only-seed010-train21/`.
-A disclosed follow-up68-point VAL plan is prepared but awaits body/pan native
-results. Prior joint VAL informed UV removal; future validation is not untouched.
+**Next TRAIN-only prototype:** registered continuous model-based cap on strong
+primary. Actual legacy modeled Y strengths: homes432Q126(1,0), PP22Q152(2,0),
+MEVAQ222(4,1), bodyQ241/panQ238(5,1). Fixed strong15 replaces all with(15,0).
+Model scale3 is derived from retaining measured body/pan primary15; caps homes
+at3, PP22 at6, MEVA at12, without extra filter passes/bits/buffers. Default0
+inherits current uncapped behavior. Pilot uses TRAIN homes300f/PP22/MEVA and
+exact body/pan parity; no threshold chosen from VAL. Design evidence:
+`work/overnight/cdef-agent/strong-model-cap-design/audit.json`.

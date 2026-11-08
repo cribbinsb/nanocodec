@@ -470,3 +470,11 @@ Thus early MV choice dominates that loss. Body V1 improves+.744/+ .446 versus
 +.221 at scale1; MEVA−.127 versus−.355. Three scale1 streams/recons are exactly
 prior certified.03; three focused tests/strict host lint pass. No native result,
 full curves or promotion. Evidence `work/overnight/hevc-early-merge-residual/`.
+
+
+Browser20cdd65 is deployed (tree exactly acceptedddb8305). Eight CPU-only
+AV1/HEVC × Default/Fast × CQP/CBR cases reproduce native packets and pass
+WASM/native own plus two-standard reconstruction checks. Served HTML/JS/WASM
+hashes match verified artifacts; Pause and30-second keyframe control remain.
+No GPU/browser automation or experimental thresholds. Evidence
+`work/overnight/hevc-early-merge-browser/{identity,verified,served}.json`.

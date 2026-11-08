@@ -5,8 +5,8 @@ The seed update saves2.69%body/3.91%crowd CPU in four native rounds; incremental
 held-out PSNR/V1 BD+1.018%/+1.109%, worst crowd V1+4.035%. All68 fresh VAL
 points pass own/two-standard reconstruction checks. Direct current Fast VAL
 versus SVT: PSNR+12.600%/V1−.690%; uniform parity remains unfinished.
-See [AV1 Fast handoff](handoff/av1-fast.md). Browserfeefca5 includes the exact
-CDEF buffer reuse and seed update; eight WASM/native/standard CQP+CBR checks pass.
+See [AV1 Fast handoff](handoff/av1-fast.md). Browser20cdd65 includes the accepted HEVC early merge plus AV1 seed.1;
+eight WASM/native/standard CQP+CBR checks and served-byte verification pass.
 
 Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
@@ -61,7 +61,7 @@ are legal and gated. Direct candidate TRAIN versus SVT retains −9.97% V1 BD.
 Five native clips now save1.2–5.8% CPU (mean clip median3.08%, all15 pairs
 faster). Fixed.03 held-out validation completed70 legal/gated points: PSNR/V1 BD
 +.771%/+.011%, no held-out noise loss. Adopted in HEVC Fast as ddb8305;
-Default remains off. The CPU-only browser update is being checked.
+Default remains off. Browser20cdd65 is deployed and verified.
 
 The AV1 joint UV/luma CDEF candidate is **not selected for promotion**.
 TRAIN PSNR/V1 BD improves .356% / 3.525%, but held-out PSNR worsens 11.525%
@@ -72,8 +72,9 @@ TRAIN experiment isolates the UV model as the main chroma-PSNR problem there.
 Strong luma with legacy UV completes full21 TRAIN:−1.53%PSNR/−.95%V1 BD;
 body V1+ .97%, worst fixed noise−.61points. Native moderate-QP static costs
 1.79% more CPU; body/pan save5.63%/4.02%. Follow-up VAL completed67 legal
-points plus one over-cap exclusion: PSNR+.967%/V1−.233%. The remaining
-OTW390 quality tradeoff is being checked with the same fixed LPIPS diagnostic.
+points plus one over-cap exclusion: PSNR+.967%/V1−.233%. OTW390 sampled LPIPS remains11.04% worse against a two-point equal-rate
+interpolation, so this CDEF policy remains unselected. A TRAIN-only model-scaled
+strength cap is the next prototype; accepted AV1 Fast is unchanged.
 
 ## Rust decoders and browser demo
 
