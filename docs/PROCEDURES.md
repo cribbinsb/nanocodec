@@ -111,6 +111,14 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   (`loan_adjusted_rate_error`). CBR comparisons are achieved-rate BD, so a
   lower rate at the same quality counts as a win (`nceval.cbr`, its
   `over`/`maxover` columns). Buffer/VBV overruns are still errors.
+- **Ceiling/underspend features need an absolute quality check, not BD alone**
+  (coordinator, 2026-11-08): BD rewards a rate collapse that lands on a lower
+  point of a similar curve. At each CBR target, on long-GOP single-key clips
+  (e.g. `long_static_chirla_s024c2` 1800 f, `static_otw_homes390` 300 f), the
+  per-third VMAF v1 and PSNR must not drop more than about 1 VMAF point (and the
+  PSNR equivalent) versus the feature off at the same target. Rate saved only
+  counts where quality holds. (The first refinement-gain cap passed TRAIN and
+  VAL on BD and still lost 20 VMAF points on chirla at 150 kbps.)
 
 - **Harness:** run from `eval/`.
 

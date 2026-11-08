@@ -177,6 +177,16 @@ climb runs to the maximum QP; the per-frame slope also sits near 0.1 dB/QP on
 homes390, so engagement is borderline. Next: bound the climb (key + N QP,
 patch `quality-cap-smooth-guards.patch` has it with a motion-onset release)
 and judge on long-GOP VMAF trends before re-enabling.
+Guarded variant (patch `quality-cap-guarded-wip.patch`: gradual floor, climb
+bound key + 12 QP, motion-onset release against a decaying hint peak, PSNR
+may drop at most 0.3 dB below its level when capping began): chirla 1800 f
+never engages (identical to off), but homes390 300 f still fails the absolute
+check (H.264 150 kbps VMAF 81.9 -> 74.8, AV1 400 kbps 87.7 -> 83.0). Diagnosis:
+the per-frame slope is the wrong measure on static content. There, quality
+accumulates over frames (off: homes390 PSNR 32.3 -> 33.2 -> 33.6 by thirds),
+so a bit's value lies in later frames, which an in-frame PSNR-vs-QP slope
+cannot see; the cap stops that build-up while the in-frame slope reads flat.
+A usable measure would need the temporal quality trend at the current spend.
 Rejected on the way: inter frames >= key + K (K=6: homes390 −61% but cam22
 +2.5/+8.8% H.264); a step floor k·sigma (the analyzer's sensor sigma is ~0 on
 homes390; a still-block sigma needs k≈30-50, i.e. 25 sigma, and caps
