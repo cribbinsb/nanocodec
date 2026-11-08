@@ -1019,6 +1019,15 @@ impl<B: CodecBackend> Encoder<B> {
             .window
             .as_ref()
             .map_or(RefreshRegion::Dirty, |w| w.region(&node));
+        let qp_offset = self.aq.as_ref().map_or(0, |aq| {
+            let codec = self.config.codec;
+            native_offset(
+                &self.quantizer_steps,
+                (min_quantizer(codec), max_quantizer(codec)),
+                self.frame_quantizer,
+                aq.offset_qp(&node),
+            )
+        });
         let (mode, reference) = match inter {
             None => (PredictionMode::IntraDc, None),
             Some(_) if region == RefreshRegion::Intra => (PredictionMode::IntraDc, Some(reference)),
@@ -1029,8 +1038,16 @@ impl<B: CodecBackend> Encoder<B> {
                     recon: &mut *recon,
                 };
                 let clean = region == RefreshRegion::Clean;
-                let Some(mode) = self.decide_inter_leaf(&node, planned, frame, pictures, clean)
-                else {
+                // Rank modes with the λ of the quantizer the block is coded
+                // at: λ scales with the squared step (one frame λ would rank
+                // a block coded 8 QP finer as if residual bits cost 6x more).
+                let frame_params = self.frame_decision_params;
+                if qp_offset != 0 {
+                    self.frame_decision_params.lambda_scale *= self.block_lambda_ratio(qp_offset);
+                }
+                let decided = self.decide_inter_leaf(&node, planned, frame, pictures, clean);
+                self.frame_decision_params = frame_params;
+                let Some(mode) = decided else {
                     // A static skip: coded at the frame quantizer.
                     if self.aq.is_some() {
                         let weight = self.aq.as_ref().map_or(0., |aq| aq.block_weight(&node));
@@ -1041,15 +1058,6 @@ impl<B: CodecBackend> Encoder<B> {
                 (mode, Some(reference))
             }
         };
-        let qp_offset = self.aq.as_ref().map_or(0, |aq| {
-            let codec = self.config.codec;
-            native_offset(
-                &self.quantizer_steps,
-                (min_quantizer(codec), max_quantizer(codec)),
-                self.frame_quantizer,
-                aq.offset_qp(&node),
-            )
-        });
         if let Some(aq) = self.aq.as_ref() {
             let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
             let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
@@ -1059,6 +1067,18 @@ impl<B: CodecBackend> Encoder<B> {
         let decision = BlockDecision { mode, qp_offset };
         self.backend
             .encode_block(&node, &decision, source, reference, recon);
+    }
+}
+
+impl<B: CodecBackend> Encoder<B> {
+    /// λ of a block coded `qp_offset` native quantizer steps from the
+    /// frame's, relative to the frame λ: λ is proportional to the squared
+    /// quantizer step in every codec.
+    fn block_lambda_ratio(&self, qp_offset: i16) -> f32 {
+        let frame = self.quantizer_steps[self.frame_quantizer as usize];
+        let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
+        let ratio = self.quantizer_steps[coded] / frame;
+        (ratio * ratio) as f32
     }
 }
 
