@@ -14,11 +14,12 @@ use super::{
 use crate::simd::I32Lanes;
 use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
-    int16x8_t, vabsq_s32, vaddq_s16, vaddq_s32, vcombine_s16, vdupq_n_s16, vdupq_n_s32,
-    vget_high_s16, vget_low_s16, vld1q_s16, vmaxvq_s32, vmlal_n_s16, vmovl_s16, vmovn_s32,
-    vmull_n_s16, vmulq_n_s32, vqrdmulhq_n_s16, vreinterpretq_s16_s64, vreinterpretq_s32_s16,
-    vreinterpretq_s64_s32, vrshlq_s32, vrshrq_n_s16, vrshrq_n_s32, vshlq_n_s16, vst1q_s16,
-    vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+    int16x8_t, int32x4_t, vabsq_s16, vaddq_s16, vcombine_s16, vdupq_n_s16, vdupq_n_s32,
+    vdupq_n_u16, vget_high_s16, vget_low_s16, vld1q_s16, vmaxvq_u16, vmlal_n_s16, vmovl_s16,
+    vmovn_s32, vmull_n_s16, vmulq_n_s32, vqaddq_u16, vqrdmulhq_n_s16, vreinterpretq_s16_s64,
+    vreinterpretq_s32_s16, vreinterpretq_s64_s32, vreinterpretq_u16_s16, vrshlq_s32,
+    vrshrn_high_n_s32, vrshrn_n_s32, vrshrq_n_s16, vrshrq_n_s32, vshlq_n_s16, vst1q_s16, vst1q_s32,
+    vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
 };
 use core::mem::MaybeUninit;
 
@@ -68,11 +69,31 @@ impl ForwardLanes for Column {
                 vget_high_s16(b.0),
                 w1 as i16,
             );
-            let shift = vdupq_n_s32(-(bit as i32));
-            Self(vcombine_s16(
-                vmovn_s32(vrshlq_s32(low, shift)),
-                vmovn_s32(vrshlq_s32(high, shift)),
-            ))
+            Self(round_narrow(low, high, bit))
+        }
+    }
+}
+
+/// libaom `round_shift(.., bit)` of two `i32` halves, narrowed to one
+/// `i16` vector (the caller's range keeps the results in 16 bits). The
+/// forward cosine bits 10, 12 and 13 use one immediate rounding-narrow
+/// instruction per half; `bit` is a constant once the graphs are inlined,
+/// so the match folds away.
+#[inline(always)]
+fn round_narrow(low: int32x4_t, high: int32x4_t, bit: u32) -> int16x8_t {
+    // SAFETY: NEON kernels only; register arithmetic.
+    unsafe {
+        match bit {
+            10 => vrshrn_high_n_s32::<10>(vrshrn_n_s32::<10>(low), high),
+            12 => vrshrn_high_n_s32::<12>(vrshrn_n_s32::<12>(low), high),
+            13 => vrshrn_high_n_s32::<13>(vrshrn_n_s32::<13>(low), high),
+            _ => {
+                let shift = vdupq_n_s32(-(bit as i32));
+                vcombine_s16(
+                    vmovn_s32(vrshlq_s32(low, shift)),
+                    vmovn_s32(vrshlq_s32(high, shift)),
+                )
+            }
         }
     }
 }
@@ -346,17 +367,18 @@ unsafe fn narrow_rows<const N: usize>(buf: &[i16], out: &mut [i32]) -> u32 {
     let mut output = input;
     let mut narrow_batches = 0;
     for r0 in (0..32).step_by(8) {
-        let mut low = vdupq_n_s32(0);
-        let mut high = low;
+        // Per-lane L1 norms, saturating in u16: the limit is below
+        // `u16::MAX`, so a saturated norm still fails the test, and
+        // `|i16::MIN|` reads correctly as unsigned.
+        let mut l1 = vdupq_n_u16(0);
         for c in 0..N {
             let values = &buf[c * 32 + r0..][..8];
             // SAFETY: complete eight-element checked slice and NEON enabled.
             let row = unsafe { vld1q_s16(values.as_ptr()) };
             input[c] = Column(row);
-            low = vaddq_s32(low, vabsq_s32(vmovl_s16(vget_low_s16(row))));
-            high = vaddq_s32(high, vabsq_s32(vmovl_s16(vget_high_s16(row))));
+            l1 = vqaddq_u16(l1, vreinterpretq_u16_s16(vabsq_s16(row)));
         }
-        if std::cmp::max(vmaxvq_s32(low), vmaxvq_s32(high)) <= NARROW_ROW_L1_LIMIT {
+        if i32::from(vmaxvq_u16(l1)) <= NARROW_ROW_L1_LIMIT {
             narrow_batches += 1;
             if N == 32 {
                 dct::fdct32(
