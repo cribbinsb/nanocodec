@@ -1,5 +1,81 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## AV1 CPU vs SVT on the Jetson; CDEF and rate-estimation speed (2026-11-08, av1-ratecost agent)
+
+**Where the Jetson gap is.** perf `cycles:u` on core 3 (1.728 GHz), 150
+frames, IP300, the native15 QPs of `~/nanocodec-data/work/neon-tx-timing.py`
+(ours qindex / SVT M12 `--rtc` qp: city 195/47, crowd 228/56, bodycam
+229/56), symbols mapped to categories by
+`~/nanocodec-data/work/av1-ratecost/jetson/cat.py` (host; `EO`/`ES` = event
+counts, `PFX` = file prefix). Gcycles, ours vs SVT:
+
+| Category | crowd ours | crowd SVT | city ours | city SVT |
+|---|---|---|---|---|
+| CDEF | 0.768 | 0.290 | 0.347 | 0.153 |
+| Entropy/rate | 0.364 | 0.201 | 0.509 | 0.143 |
+| ME | 0.666 | 0.521 | 0.551 | 0.321 |
+| Mode decision | 0.769 | 0.650 | 0.581 | 0.456 |
+| Analysis | 0.143 | 0.055 | 0.149 | 0.046 |
+| Transform/quant | 0.778 | 0.928 | 0.833 | 0.671 |
+| MC | 0.391 | 0.450 | 0.305 | 0.283 |
+| memcpy/memset | 0.138 | 0.151 | 0.211 | 0.132 |
+| total | 4.22 | 3.41 | 3.68 | 2.30 |
+
+(crowd before the CDEF work, city after it.) City's entropy/rate is
+`CoeffCdfs::cost`, 97% of it key-frame `residual_rd_cost` (planner and key
+mode search; ~600M host instructions per 720p key frame at q195). On host
+P frames `cost` is only ~3.5%.
+
+**Landed (exact, byte-identical streams, own decoder + dav1d):**
+- 0d89d2e padded level map for coefficient contexts (host city −10.4%).
+- 0a7016f pruned AVX2/SIMD128 forward 64x64; f59a506 picture variance from
+  the moments kernel; eca6008 boxed CDF contexts (debug stack ≤192 KiB).
+- 844e423 8-bit CDEF interior signature + scalar reference
+  (`Dsp::cdef_filter_interior`, `CdefFns.block{8,4}_interior`, checkasm
+  against the padded 16-bit reference).
+- 9af86b2 NEON 8-bit CDEF (`cdef::narrow` over `U8FilterLanes`: u8
+  saturating constraint, sign in the byte, `vmlal_s8` accumulation) and
+  `CdefSource` as an 8-bit plane copy (edge blocks: padded 16-bit window).
+  AVX2/SIMD128 still run the 16-bit kernel on a per-block window (Astra is
+  writing their 8-bit kernels). Jetson CDEF 0.764 → 0.578 Gc on crowd.
+- 4587ad1 `Dsp::cdef_filter_blocks` (one dispatch per plane) and a row-wise
+  unit list.
+- Integer per-context symbol costs (approximate, landed by J): each `Cdf`
+  caches 1/512-bit costs, dropped on adapt; `BitCounter` sums integers.
+  Full TRAIN −0.02% / −0.06%; host city key frame −3.1%, 13 frames −2.2%.
+  Not yet timed on the Jetson (the f32 add chain it removes is latency-bound
+  there, so the native gain may be larger).
+
+Jetson native CPU vs SVT, AV1 Default: city 1.653 → 1.601, crowd 1.248 →
+1.197, bodycam 1.103 → 1.032 (9af86b2 then 4587ad1, 3 rotated rounds each).
+
+**Tried and rejected / parked:** sampled-row luma CDEF trial (the strong
+candidate wins ~70–90% of units at q180, so the trial is not waste); chroma
+CDEF from the luma decision (small); frame-level BILINEAR interpolation
+(TRAIN proxy-4 +12.8% PSNR / +23.2% V1, crowd +21–35%; plumbing on branch
+`av1-bilinear`); a vectorised all-contexts coefficient pass (cost unchanged:
+context derivation is no longer the cost); the detector on HEVC (+3.35% /
++8.13%; patch `~/nanocodec-data/work/av1-ratecost/parked/`).
+
+**Next (for the next agent):**
+- ME: 1.28× (crowd) to 1.7× (city) SVT. Our SAD grid / subpel variance /
+  mv-stack symbols vs SVT's `svt_ext_all_sad_calculation_8x8_16x16`,
+  `svt_aom_variance*`, `md_subpel_search_fixed_stage`.
+- Analysis: 2.6–3.3× SVT (`Analyzer::analyze_written_timed`,
+  `moments_8x8_row`, `downscale_2x`, `quality_cap::residual_sigma`).
+- CDEF remaining 2×: luma is algorithmic (strong-15 on most units);
+  chroma 4x4 per-call setup; the AVX2/SIMD128 8-bit kernels.
+
+**Profiling setup.** Jetson: perf at
+`~/nanocodec-tools/profiling/perf/extracted/usr/lib/linux-tools-5.15.0-203/perf`;
+clips `~/nanocodec-data/work/{adopted-fast-reference-native,av1-cdef-joint-native15}/*-150f.yuv`;
+work dir `~/nanocodec-data/work/av1-ratecost-prof` (perf data, symbol lists);
+native A/B timing `python3 ~/nanocodec-data/work/neon-tx-timing.py BEFORE
+AFTER OUT.json av1`. Build on the Jetson from an rsync of the worktree into
+`~/nanocodec-tools/src/<name>` with `CARGO_TARGET_DIR=~/nanocodec-tools/targets/<name>`.
+Gotcha: never wait with `pgrep -f <pattern>` inside an ssh/bash command
+line that contains the same pattern (it matches itself).
+
 ## Pre-transform skip on Default; zero-residual detector (2026-11-08, av1-ratecost agent)
 
 **Landed.** Default runs the light-PD1 luma pre-transform skip (`pre_tx_skip`
