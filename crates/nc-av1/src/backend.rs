@@ -191,6 +191,12 @@ nc_encoder::param_group! {
             "local CDEF high-variance low-noise P-frame search: 1 tests off/the configured primary at its cadence, retaining QP-model UV",
         cdef_local_strong_primary: 15.0, [0.0, 15.0],
             "primary strength for strong local CDEF trials: lower uses a gentler luma candidate; rounded to an integer",
+        /// Optional empirical cap, without another filter pass or palette entry.
+        /// TRAIN model primaries homes432/PP22/MEVA/body/pan are1/2/4/5/5;
+        /// scale3 retains measured body/pan15 while limiting lower-QP filtering.
+        /// Quality/CPU effects need measurement;0 preserves fixed-primary policy.
+        cdef_local_strong_model_scale: 0.0, [0.0, 16.0],
+            "cap strong primary by rounded modeled primary times this scale: 0 retains configured fixed primary; secondary stays0",
         cdef_local_strong_variance_min: 350.0, [0.0, 16384.0],
             "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
@@ -669,7 +675,14 @@ impl CodecBackend for Av1Backend {
                 && cdef::picture_variance(&source.plane(PlaneIndex::Y).view()) as f32
                     >= self.params.cdef_local_strong_variance_min;
             let candidate = if strong {
-                (self.params.cdef_local_strong_primary.round() as u8, 0)
+                (
+                    strong_luma_primary(
+                        self.params.cdef_local_strong_primary,
+                        luma_model.0,
+                        self.params.cdef_local_strong_model_scale,
+                    ),
+                    0,
+                )
             } else {
                 luma_model
             };
@@ -1817,6 +1830,17 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
 #[path = "decoder.rs"]
 pub(crate) mod decoder;
 
+/// A cap only: preserve the configured candidate when the optional scale is0.
+/// Applied only after the existing strong-P-frame content guards have passed.
+fn strong_luma_primary(configured: f32, modeled: u8, scale: f32) -> u8 {
+    let configured = configured.round() as u8;
+    if scale > 0.0 {
+        configured.min((f32::from(modeled) * scale).round() as u8)
+    } else {
+        configured
+    }
+}
+
 /// Retain the chroma allocation on clean input, without spending it on noise.
 /// Scale 2 puts five TRAIN noise families above the cutoff; natural lowlight
 /// is 0.22–0.49, though natural motion can also cause high spikes. Reuses frame
@@ -1838,6 +1862,31 @@ fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
 mod parameter_tests {
     use super::*;
     use nc_encoder::ParamOverrides;
+
+    #[test]
+    fn strong_model_cap_preserves_default_and_accepts_fractional_scales() {
+        assert_eq!(Av1Params::default().cdef_local_strong_model_scale, 0.0);
+        for model in 0..=15 {
+            assert_eq!(strong_luma_primary(15.0, model, 0.0), 15);
+            assert!(strong_luma_primary(9.0, model, 3.0) <= 9);
+        }
+        assert_eq!(strong_luma_primary(15.0, 1, 3.0), 3);
+        assert_eq!(strong_luma_primary(15.0, 2, 3.0), 6);
+        assert_eq!(strong_luma_primary(15.0, 4, 3.0), 12);
+        assert_eq!(strong_luma_primary(15.0, 5, 3.0), 15);
+        assert_eq!(strong_luma_primary(15.0, 1, 2.5), 3);
+        assert_eq!(strong_luma_primary(15.0, 0, 3.0), 0);
+        for value in [0.0, 0.125, 2.5, 3.0, 16.0] {
+            let mut overrides = ParamOverrides::default();
+            overrides.set("av1.cdef_local_strong_model_scale", value);
+            assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_ok());
+        }
+        for value in [-0.1, 16.1, f32::NAN, f32::INFINITY] {
+            let mut overrides = ParamOverrides::default();
+            overrides.set("av1.cdef_local_strong_model_scale", value);
+            assert!(overrides.validate(Av1Backend::PARAM_SPECS).is_err());
+        }
+    }
 
     #[test]
     fn noise_chroma_defaults_and_scale_are_range_checked() {
