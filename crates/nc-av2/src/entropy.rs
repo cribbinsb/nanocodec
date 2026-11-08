@@ -196,9 +196,15 @@ impl Writer {
         if bits > 32 || (bits < 32 && value >= (1 << bits)) {
             return Err(DecodeError::Malformed("AV2 bypass literal exceeds width"));
         }
-        for index in (0..bits).rev() {
-            self.low = (self.low << 1) + u64::from(self.range) * u64::from((value >> index) & 1);
-            self.normalize(1);
+        // Range is constant across bypass bits. Compose up to 16 updates before
+        // normalizing; the u64 accumulator and two-byte carry flush bound this.
+        let mut remaining = bits;
+        while remaining != 0 {
+            let count = remaining.min(16);
+            let chunk = (value >> (remaining - count)) & ((1 << count) - 1);
+            self.low = (self.low << count) + u64::from(self.range) * u64::from(chunk);
+            self.normalize(count as i32);
+            remaining -= count;
         }
         Ok(())
     }
@@ -378,6 +384,36 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_literals_match_single_bits_at_carry_boundaries() {
+        for bits in 0..=32 {
+            let maximum = if bits == 32 {
+                u32::MAX
+            } else {
+                (1 << bits) - 1
+            };
+            for value in [0, maximum, maximum / 2] {
+                for prefix in 0..16 {
+                    let mut grouped = Writer::new();
+                    let mut scalar = Writer::new();
+                    grouped.literal(0, prefix).unwrap();
+                    for _ in 0..prefix {
+                        scalar.literal(0, 1).unwrap();
+                    }
+                    assert!(grouped.literal(0, 33).is_err());
+                    if bits < 32 {
+                        assert!(grouped.literal(maximum + 1, bits).is_err());
+                    }
+                    grouped.literal(value, bits).unwrap();
+                    for bit in (0..bits).rev() {
+                        scalar.literal((value >> bit) & 1, 1).unwrap();
+                    }
+                    assert_eq!(grouped.finish(), scalar.finish());
+                }
+            }
+        }
+    }
 
     #[test]
     fn adaptive_trials_restore_models_without_changing_final_bytes() {
