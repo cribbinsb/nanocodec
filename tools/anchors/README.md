@@ -89,6 +89,21 @@ The plan requires every anchor to run on one thread, pinned with
 | ldecod, TAppDecoder | single-threaded already; HM may link OpenMP, so set `OMP_NUM_THREADS=1` |
 | vmaf | `--threads 1` |
 
+### x264 / x265 context anchors (Mark, 2026-11-08)
+
+One-time context comparisons on VAL-150 and in the scoreboard; GPL tools run
+as external binaries only (no code is copied). Pinned standalone builds from
+`versions.env`: x264 stable @ b35605a (reports `0.165.x`, core 165) and x265
+4.2 @ e444744 (8-bit, AVX2). Adapters in `eval/nceval/encoders/anchors.py`:
+
+| Anchor | Command (per point; fixed QP, keyint = our intra period) |
+|---|---|
+| x264-ultrafast, x264-veryfast (also x264-superfast) | `x264 --preset <p> --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint N --min-keyint N --threads 1 --qp Q --input-res WxH --fps F --frames n --output out.264 in.yuv` |
+| x265-ultrafast, x265-superfast | `x265 --preset <p> --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint N --min-keyint N --frame-threads 1 --pools none --no-wpp --qp Q --input-res WxH --input-depth 8 --fps F --frames n --input in.yuv --output out.hevc` |
+
+Curves are fingerprinted by the pinned commit and the command, so they only
+re-run if the anchor build or flags change.
+
 ## openh264 CLI coverage
 
 `h264enc` (command line or cfg file) can set everything the "mid" and

@@ -98,3 +98,10 @@ def test_unchanged_canonical_probe_rekeys_curves_instead_of_encoding(tmp_path):
     assert db.curve_is_current(row.encoder, cfg.structure_tag, clip.name, 150, host.machine(),
                                "new-binary")
     db.conn.close()
+
+
+def test_context_table_and_anchor_costs_render():
+    context = {scoreboard.ROWS[0]: {a: {"PSNR": -5.0, "VMAF": 2.5} for a in scoreboard.CONTEXT_ANCHORS}}
+    text = scoreboard.render_context(context, {"x264-veryfast": tune.InstructionCost(30.0, 90.0)})
+    assert "| h264 | Default | -5.0% / +2.5% | -5.0% / +2.5% |" in text
+    assert "| x264-veryfast | 30.0 / 90.0 |" in text

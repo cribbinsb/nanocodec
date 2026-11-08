@@ -17,6 +17,13 @@ and BD <= 0 against those rows). For each row:
     line: {"date", "codec", "preset", "anchor", "ratio", "binary_sha256"?});
   - the worst clip (highest mean of the two BD-rates).
 
+Context comparisons (Mark, 2026-11-08; GPL tools run as external binaries
+only): every row is also compared with x264 ultrafast/veryfast and x265
+ultrafast/superfast (single-threaded, zerolatency, no B-frames, fixed QP;
+encoders/anchors.py), and every anchor's callgrind instructions per frame on
+the same cost clips are listed, so CPU can be read against the bars.
+openh264/SVT stay the primary bars.
+
 Everything is cached: the curves are ordinary fingerprinted sweep results
 (`nceval sweep --max-frames 150`). A new binary changes every row's
 fingerprint, so each row first runs a canonical probe: 30-frame encodes of
@@ -57,6 +64,7 @@ from .remeasure import Remeasure, Source, stored_points
 from .sweep import Sweep, SweepConfig
 
 VAL_FRAMES = 150
+CONTEXT_ANCHORS = ("x264-ultrafast", "x264-veryfast", "x265-ultrafast", "x265-superfast")
 CANONICAL_CLIPS = ("static_cam29", "pan_jaad_0101")  # one static, one motion (VAL)
 CANONICAL_FRAMES = 30
 CANONICAL_QPS = {Codec.H264: (30, 42), Codec.HEVC: (30, 42), Codec.AV1: (100, 200),
@@ -249,7 +257,8 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
     # External anchors are swept here; our own encoders used as anchors (VP9
     # vs HEVC, AV2 vs AV1) are rows themselves and measured below.
     ours = {r.encoder for r in ROWS}
-    for anchor in dict.fromkeys(r.anchor for r in ROWS if r.anchor not in ours):
+    external = [r.anchor for r in ROWS if r.anchor not in ours] + list(CONTEXT_ANCHORS)
+    for anchor in dict.fromkeys(external):
         sweep.run([resolve_encoder(anchor)], list(clips.clips), cfg)
     source = [Source(paths.results_db, cfg.structure_tag)]
     for row in rows:  # one budgeted phase per row
@@ -294,6 +303,85 @@ def bd_tables(db: ResultsDb, clips: ClipSet) -> dict:
                         clip_row.result.bd_rate_percent
         tables[row] = entry
     return tables
+
+
+def context_tables(db: ResultsDb, clips: ClipSet) -> dict:
+    """{row: {context anchor: {"PSNR": overall, "VMAF": overall}}} (None if unusable)."""
+    structure = SweepConfig(intra_period_seconds=10).structure_tag
+    tables = {}
+    for row in ROWS:
+        tables[row] = {}
+        for anchor in CONTEXT_ANCHORS:
+            cell = {}
+            for metric, label in METRICS:
+                rows = report.compute(db, clips, anchor, metric, structure, platform.machine(),
+                                      [row.encoder], max_frames=VAL_FRAMES)
+                summary = report.summarise(rows).get(row.encoder)
+                cell[label] = summary.overall if summary else None
+            tables[row][anchor] = cell
+    return tables
+
+
+def anchor_instruction_cost(name: str, paths: Paths) -> tune.InstructionCost:
+    """Callgrind P/key instructions of an external anchor on the cost clips, cached.
+
+    Same method as our rows (tune.instruction_cost): one key frame, then
+    COST_P_FRAMES more, at the middle of the anchor's quantizer range.
+    """
+    adapter = resolve_encoder(name)
+    sample = adapter.command(EncodeJob(clip=_cost_clips(paths)[0], quantizer=0,
+                                       structure=SweepConfig(10).template_structure(),
+                                       frames=1, bitstream=Path("/x")), paths)
+    identity = json.dumps([name, file_sha256(Path(sample[0])), tune.COST_CLIPS,
+                           tune.COST_P_FRAMES])
+    path = (paths.data_root / "screen-cache" / "anchor-instructions" /
+            f"{hashlib.sha256(identity.encode()).hexdigest()[:24]}.json")
+    if path.is_file():
+        record = json.loads(path.read_text())
+        return tune.InstructionCost(record["p"], record["key"])
+    lo, hi = adapter.quantizer_range
+    per_frame, keys = [], []
+    paths.work.mkdir(parents=True, exist_ok=True)
+    for clip in _cost_clips(paths):
+        totals = []
+        for frames in (1, 1 + tune.COST_P_FRAMES):
+            with tempfile.TemporaryDirectory(prefix="nc-anchor-cg-", dir=paths.work) as work:
+                out = Path(work) / "callgrind.out"
+                job = EncodeJob(clip=clip, quantizer=(lo + hi) // 2,
+                                structure=SweepConfig(10).structure_for(clip), frames=frames,
+                                bitstream=Path(work) / f"s{adapter.codec.bitstream_suffix}")
+                with cpu_slots(1):
+                    subprocess.run(low_priority(["valgrind", "--tool=callgrind",
+                                                 f"--callgrind-out-file={out}",
+                                                 *adapter.command(job, paths)]),
+                                   stdin=subprocess.DEVNULL, capture_output=True, check=True)
+                totals.append(next(int(line.split()[1]) for line in out.read_text().splitlines()
+                                   if line.startswith(("summary:", "totals:"))))
+        keys.append(totals[0] / 1e6)
+        per_frame.append((totals[1] - totals[0]) / tune.COST_P_FRAMES / 1e6)
+    cost = tune.InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
+    return cost
+
+
+def _cost_clips(paths: Paths) -> list:
+    clipset = load_clipset(paths.clips / "main.json", paths.data_root)
+    by_name = {c.name: c for c in clipset.clips}
+    return [by_name[name] for name in tune.COST_CLIPS]
+
+
+def render_context(context: dict, anchor_costs: dict) -> str:
+    pct = lambda v: "n/a" if v is None else f"{v:+.1f}%"
+    lines = ["", "### Context: vs x264 / x265 (PSNR / VMAF BD, VAL-150; not the bars)", "",
+             "| Codec | Preset | " + " | ".join(CONTEXT_ANCHORS) + " |",
+             "|" + "---|" * (2 + len(CONTEXT_ANCHORS))]
+    for row, cells in context.items():
+        lines.append(f"| {row.codec.value} | {row.preset} | " + " | ".join(
+            f"{pct(cells[a]['PSNR'])} / {pct(cells[a]['VMAF'])}" for a in CONTEXT_ANCHORS) + " |")
+    lines += ["", "| Anchor | P / key instr. (M) |", "|---|---|"]
+    lines += [f"| {name} | {cost.p:.1f} / {cost.key:.1f} |" for name, cost in anchor_costs.items()]
+    return "\n".join(lines)
 
 
 def worst_clip(entry: dict) -> str:
@@ -371,6 +459,11 @@ def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
     classes = sorted({c.content_class for c in clips.clips})
     when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     page = render(tables, costs, latest_jetson(paths), classes, when, pending)
+    anchors = list(dict.fromkeys([r.anchor for r in ROWS if r.anchor not in
+                                  {x.encoder for x in ROWS}] + list(CONTEXT_ANCHORS)))
+    anchor_costs = {name: anchor_instruction_cost(name, paths) for name in anchors} \
+        if measure_rows else {}
+    page += "\n" + render_context(context_tables(db, clips), anchor_costs)
     out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page + "\n")

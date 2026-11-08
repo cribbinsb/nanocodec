@@ -16,8 +16,8 @@ from .openh264 import openh264_anchors
 def _build_registry() -> dict[str, EncoderAdapter]:
     adapters: list[EncoderAdapter] = [
         *openh264_anchors(),
-        X264("superfast"), X264("veryfast"),
-        X265("ultrafast"),
+        X264("ultrafast"), X264("superfast"), X264("veryfast"),
+        X265("ultrafast"), X265("superfast"),
         Kvazaar("ultrafast"), Kvazaar("superfast"),
         *(SvtAv1(preset) for preset in (10, 11, 12, 13)),
         *(LibaomRealtime(speed) for speed in (8, 10, 11)),
