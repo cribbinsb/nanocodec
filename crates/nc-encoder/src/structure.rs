@@ -89,6 +89,13 @@ const PATTERNS: [&[PatternEntry]; MAX_TEMPORAL_LAYERS as usize] = [
     ],
 ];
 
+/// Reference slots a structure of `temporal_layers` layers keeps (codecs
+/// size their reference buffers from it).
+#[must_use]
+pub fn reference_slots(temporal_layers: u8) -> usize {
+    TemporalStructure::new(temporal_layers).slot_count()
+}
+
 /// The reference/GOP manager for one stream.
 #[derive(Debug, Clone)]
 pub struct TemporalStructure {

@@ -26,6 +26,8 @@
 #![forbid(unsafe_code)]
 
 mod decode;
+mod extract;
+mod framing;
 mod params;
 mod rate_control;
 
@@ -77,6 +79,8 @@ const USAGE: &str = concat!(
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv]\n",
     "       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n",
+    "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
+    "                 --input stream --output substream\n",
     "       nanocodec params"
 );
 
@@ -88,6 +92,15 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("decode") {
         return match decode::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("nanocodec: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("extract") {
+        return match extract::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("nanocodec: {message}");

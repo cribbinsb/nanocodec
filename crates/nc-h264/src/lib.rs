@@ -1,7 +1,8 @@
 //! nanocodec's H.264 backend.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for H.264 High profile, 8-bit
-//! 4:2:0, CABAC, one slice per picture, one reference picture. Key frames
+//! 4:2:0, CABAC, one slice per picture, one active reference picture (from
+//! up to two kept for hierarchical-P structures). Key frames
 //! are IDR pictures of `I_16x16` DC macroblocks; inter frames are P pictures
 //! of `P_L0_16x16` (quarter-sample vectors), `P_Skip` and `I_16x16`
 //! macroblocks, at a fixed QP. The deblocking filter is on. Pictures that
@@ -10,6 +11,8 @@
 //! Module map:
 //! - `backend`: access units, slice loop, mode signalling costs — [`H264Backend`];
 //! - `params`: SPS, PPS, slice headers, level selection;
+//! - `references`: temporal layers as `nal_ref_idc`, `frame_num`, sliding
+//!   window and reference list modification;
 //! - `macroblock`: prediction, transform, quantisation, reconstruction
 //!   (transform and quantiser kernels come from nc-dsp);
 //! - `syntax`: macroblock-layer CABAC syntax; `residual`: residual blocks;
@@ -36,9 +39,11 @@ mod mvpred;
 mod params;
 mod partition;
 mod predict;
+mod references;
 mod residual;
 mod syntax;
 mod tables;
 
 pub use backend::{H264Backend, H264Params};
 pub use decoder::Decoder;
+pub use references::access_unit_layer;

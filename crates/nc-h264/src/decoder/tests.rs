@@ -231,3 +231,62 @@ fn continuous_gop300_reference_chain_crosses_two_frame_num_wraps() {
         }
     }
 }
+
+/// A moving pattern, so inter frames carry real vectors.
+fn moving(width: usize, height: usize, frame: usize) -> Picture {
+    let mut p = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = p.plane_mut(plane).view_mut();
+        let (w, h) = (view.width(), view.height());
+        for row in 0..h {
+            for (col, value) in view.row_mut(row).iter_mut().enumerate() {
+                *value = ((((col + 2 * frame) % w) * 13 + ((row + frame) % h) * 7 + col * row % 5)
+                    % 256) as u8;
+            }
+        }
+    }
+    p
+}
+
+#[test]
+fn layered_streams_and_their_lower_layers_decode_exactly() {
+    for layers in [2u8, 3] {
+        let mut settings = config(64, 48, 30, ParamOverrides::default());
+        settings.intra_period = 11; // keys interrupt mini-GOPs mid-way
+        settings.temporal_layers = layers;
+        let mut encoder = Encoder::<crate::H264Backend>::new(settings).unwrap();
+        let mut packets = Vec::new();
+        for frame in 0..30 {
+            if frame == 17 {
+                encoder.request_keyframe();
+            }
+            let packet = encoder.encode(&moving(64, 48, frame));
+            let layer = crate::access_unit_layer(&packet.data, layers).unwrap();
+            assert_eq!(layer, packet.metadata.temporal_layer);
+            packets.push((packet, encoder.reconstruction().clone()));
+        }
+        // Every operating point: all layers, then without the top layer(s).
+        for max_layer in (0..layers).rev() {
+            let mut decoder = Decoder::new();
+            let mut decoded = 0;
+            for (packet, recon) in &packets {
+                if packet.metadata.temporal_layer > max_layer {
+                    continue;
+                }
+                let picture = decoder.decode(&packet.data).unwrap_or_else(|e| {
+                    panic!(
+                        "layers {layers} max {max_layer} frame {}: {e}",
+                        packet.metadata.index
+                    )
+                });
+                equal(&picture, recon);
+                decoded += 1;
+            }
+            if max_layer + 1 == layers {
+                assert_eq!(decoded, packets.len());
+            } else {
+                assert!((1..packets.len()).contains(&decoded));
+            }
+        }
+    }
+}

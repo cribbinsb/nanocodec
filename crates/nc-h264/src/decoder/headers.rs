@@ -1,14 +1,30 @@
 //! Strict parsing of nanocodec's progressive High-profile parameter sets.
 use super::bits::Bits;
+use super::dpb::Modification;
 use super::{DecodeError, Result};
 use crate::cabac::SliceKind;
+/// `max_num_ref_frames` the emitted structures use (flat/L1T2: 1, L1T3: 2).
+const MAX_REFERENCE_FRAMES: u32 = 2;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sps {
     pub cols: usize,
     pub rows: usize,
     pub width: usize,
     pub height: usize,
+    pub max_num_ref_frames: usize,
+    pub frame_num_gaps: bool,
 }
+/// The slice header fields reconstruction and reference handling need.
+#[derive(Debug, Clone)]
+pub(super) struct SliceHeader {
+    pub kind: SliceKind,
+    pub qp: u8,
+    pub frame_num: u32,
+    /// `ref_pic_list_modification()` commands of a P slice (§7.3.3.1).
+    pub modifications: Vec<Modification>,
+}
+/// Most modification commands accepted per slice (one list entry is active).
+const MAX_MODIFICATIONS: usize = 4;
 pub(super) fn sps(data: &[u8]) -> Result<Sps> {
     let mut b = Bits::new(data);
     if b.bits(8)? != 100 {
@@ -25,10 +41,11 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
     }
     b.expect(0)?;
     b.expect(2)?;
-    b.expect(1)?;
-    if b.bit()? {
-        return Err(DecodeError::Unsupported("frame gaps"));
+    let max_num_ref_frames = b.ue()?;
+    if !(1..=MAX_REFERENCE_FRAMES).contains(&max_num_ref_frames) {
+        return Err(DecodeError::Unsupported("H264 reference frame count"));
     }
+    let frame_num_gaps = b.bit()?;
     let cols = b
         .ue()?
         .checked_add(1)
@@ -83,6 +100,8 @@ pub(super) fn sps(data: &[u8]) -> Result<Sps> {
         rows,
         width: cols * 16 - 2 * right,
         height: rows * 16 - 2 * bottom,
+        max_num_ref_frames: max_num_ref_frames as usize,
+        frame_num_gaps,
     })
 }
 pub(super) fn pps(data: &[u8]) -> Result<()> {
@@ -109,7 +128,9 @@ pub(super) fn pps(data: &[u8]) -> Result<()> {
     b.trailing()?;
     Ok(())
 }
-pub(super) fn slice(data: &[u8], idr: bool) -> Result<(SliceKind, u8, &[u8])> {
+/// Parse a slice header; `reference` is whether `nal_ref_idc` is non-zero
+/// (§7.3.3: `dec_ref_pic_marking()` is present only then).
+pub(super) fn slice(data: &[u8], idr: bool, reference: bool) -> Result<(SliceHeader, &[u8])> {
     let mut b = Bits::new(data);
     b.expect(0)?;
     let kind = match b.ue()? {
@@ -118,15 +139,22 @@ pub(super) fn slice(data: &[u8], idr: bool) -> Result<(SliceKind, u8, &[u8])> {
         _ => return Err(DecodeError::Unsupported("H264 slice type")),
     };
     b.expect(0)?;
-    b.bits(4)?;
+    let frame_num = b.bits(4)?;
+    let mut modifications = Vec::new();
     if idr {
         b.ue()?;
         if b.bit()? || b.bit()? {
             return Err(DecodeError::Unsupported("IDR marking"));
         }
     } else {
-        if b.bit()? || b.bit()? || b.bit()? {
-            return Err(DecodeError::Unsupported("P reference lists"));
+        if b.bit()? {
+            return Err(DecodeError::Unsupported("P reference count override"));
+        }
+        if b.bit()? {
+            modifications = list_modifications(&mut b)?;
+        }
+        if reference && b.bit()? {
+            return Err(DecodeError::Unsupported("memory management operations"));
         }
         b.expect(0)?;
     }
@@ -139,5 +167,28 @@ pub(super) fn slice(data: &[u8], idr: bool) -> Result<(SliceKind, u8, &[u8])> {
         return Err(DecodeError::Unsupported("deblock offsets"));
     }
     b.align_cabac()?;
-    Ok((kind, qp as u8, &data[b.position() / 8..]))
+    let header = SliceHeader {
+        kind,
+        qp: qp as u8,
+        frame_num,
+        modifications,
+    };
+    Ok((header, &data[b.position() / 8..]))
+}
+/// The `ref_pic_list_modification()` loop of list 0 (§7.3.3.1), after its flag.
+fn list_modifications(b: &mut Bits<'_>) -> Result<Vec<Modification>> {
+    let mut commands = Vec::new();
+    loop {
+        let command = match b.ue()? {
+            0 => Modification::Subtract(b.ue()?),
+            1 => Modification::Add(b.ue()?),
+            3 => return Ok(commands),
+            2 => return Err(DecodeError::Unsupported("long-term references")),
+            _ => return Err(DecodeError::Malformed("modification_of_pic_nums_idc")),
+        };
+        if commands.len() == MAX_MODIFICATIONS {
+            return Err(DecodeError::Unsupported("H264 list modification count"));
+        }
+        commands.push(command);
+    }
 }

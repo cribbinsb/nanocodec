@@ -1,6 +1,9 @@
-//! Safe decoder for the progressive, one-reference CABAC subset emitted here.
+//! Safe decoder for the progressive, one-reference CABAC subset emitted here,
+//! including the layered (hierarchical-P) reference structures and streams
+//! with their upper temporal layers removed.
 mod bits;
 mod cabac;
+mod dpb;
 mod headers;
 mod residual;
 mod syntax;
@@ -11,19 +14,25 @@ use crate::macroblock::{self, Elimination, MbQuantizers, Prediction};
 use crate::mbinfo::{MbKind, Neighbours};
 use crate::mc::McKernels;
 use crate::predict::{self, Availability};
-use headers::Sps;
+use dpb::Dpb;
+use headers::{SliceHeader, Sps};
 pub use nc_common::decode::DecodeError;
 use nc_common::decode::{annex_b_units, unescape_rbsp};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 type Result<T> = std::result::Result<T, DecodeError>;
-/// Decode one emitted Annex-B access unit per call, retaining the last reference.
+/// NAL unit header fields (§7.3.1).
+const NAL_TYPE_MASK: u8 = 0x1f;
+const NAL_REF_IDC_MASK: u8 = 0x60;
+const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
+const NAL_TYPE_IDR_SLICE: u8 = 5;
+/// Decode one emitted Annex-B access unit per call, retaining the reference frames.
 /// Other H.264 profiles/tools are rejected rather than silently misdecoded.
 #[derive(Debug)]
 pub struct Decoder {
     sps: Option<Sps>,
     pps: bool,
-    reference: Option<Picture>,
+    dpb: Dpb,
     dsp: Dsp,
     mc: McKernels,
 }
@@ -41,7 +50,7 @@ impl Decoder {
         Self {
             sps: None,
             pps: false,
-            reference: None,
+            dpb: Dpb::default(),
             dsp,
             mc,
         }
@@ -55,19 +64,23 @@ impl Decoder {
             return Err(DecodeError::Unsupported("H264 packet allocation limit"));
         }
         let mut frame = None;
+        let mut reference_frame_num = None;
         for unit in annex_b_units(packet)? {
             if frame.is_some() {
                 return Err(DecodeError::Unsupported("NAL after picture"));
             }
             let (&header, payload) = unit.split_first().ok_or(DecodeError::Truncated)?;
-            if header & 0x60 == 0 {
+            let nal_type = header & NAL_TYPE_MASK;
+            let reference = header & NAL_REF_IDC_MASK != 0;
+            // Only P slices of the top temporal layer are non-reference.
+            if !reference && nal_type != NAL_TYPE_NON_IDR_SLICE {
                 return Err(DecodeError::Unsupported("non-reference NAL"));
             }
             if header & 0x80 != 0 {
                 return Err(DecodeError::Malformed("forbidden NAL bit"));
             }
             let data = unescape_rbsp(payload)?;
-            match header & 31 {
+            match nal_type {
                 7 => {
                     self.sps = Some(headers::sps(&data)?);
                 }
@@ -83,7 +96,16 @@ impl Decoder {
                     if !self.pps {
                         return Err(DecodeError::Malformed("missing PPS"));
                     }
-                    frame = Some(self.picture(&data, header & 31 == 5, sps)?);
+                    let idr = nal_type == NAL_TYPE_IDR_SLICE;
+                    let (slice, payload) = headers::slice(&data, idr, reference)?;
+                    if idr {
+                        self.dpb
+                            .start_idr(sps.max_num_ref_frames, sps.frame_num_gaps);
+                    } else {
+                        self.dpb.fill_gap(slice.frame_num)?;
+                    }
+                    frame = Some(self.picture(&slice, payload, sps)?);
+                    reference_frame_num = reference.then_some(slice.frame_num);
                 }
                 _ => return Err(DecodeError::Unsupported("NAL type outside emitted subset")),
             }
@@ -99,18 +121,19 @@ impl Decoder {
                 dest.row_mut(y).copy_from_slice(&source.row(y)[..width]);
             }
         }
-        recon.extend_borders();
-        self.reference = Some(recon);
+        if let Some(frame_num) = reference_frame_num {
+            recon.extend_borders();
+            self.dpb.store_reference(frame_num, recon);
+        }
         Ok(visible)
     }
-    fn picture(&self, data: &[u8], idr: bool, sps: Sps) -> Result<Picture> {
-        let (kind, qp, payload) = headers::slice(data, idr)?;
-        if kind == SliceKind::P
-            && self
-                .reference
-                .as_ref()
-                .is_none_or(|r| r.width() != sps.cols * 16 || r.height() != sps.rows * 16)
-        {
+    fn picture(&self, slice: &SliceHeader, payload: &[u8], sps: Sps) -> Result<Picture> {
+        let (kind, qp) = (slice.kind, slice.qp);
+        let reference = match kind {
+            SliceKind::P => Some(self.dpb.reference(slice.frame_num, &slice.modifications)?),
+            SliceKind::I => None,
+        };
+        if reference.is_some_and(|r| r.width() != sps.cols * 16 || r.height() != sps.rows * 16) {
             return Err(DecodeError::Malformed("missing compatible reference"));
         }
         let mut c = cabac::Cabac::new(payload, kind, qp)?;
@@ -132,7 +155,7 @@ impl Decoder {
             let nb = Neighbours::of(&mbs, sps.cols, col, row);
             let mb = syntax::macroblock(&mut c, kind, &nb)?;
             let (x, y) = (col * 16, row * 16);
-            self.reconstruct(&mut recon, &mb, x, y, qp, &quant)?;
+            self.reconstruct(&mut recon, reference, &mb, x, y, qp, &quant)?;
             mbs[index] = Some(mb.info);
             let end = c.terminate()?;
             if end != (index + 1 == mbs.len()) {
@@ -142,9 +165,11 @@ impl Decoder {
         crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols, qp);
         Ok(recon)
     }
+    #[allow(clippy::too_many_arguments)]
     fn reconstruct(
         &self,
         recon: &mut Picture,
+        reference: Option<&Picture>,
         mb: &syntax::Macroblock,
         x: usize,
         y: usize,
@@ -177,9 +202,7 @@ impl Decoder {
         } else {
             macroblock::predict_inter(
                 &self.mc,
-                self.reference
-                    .as_ref()
-                    .ok_or(DecodeError::Malformed("missing reference"))?,
+                reference.ok_or(DecodeError::Malformed("missing reference"))?,
                 x,
                 y,
                 &mb.info.mvs,

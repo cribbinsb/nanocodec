@@ -7,6 +7,7 @@
 use nc_common::BitWriter;
 use nc_encoder::FrameRate;
 
+use crate::references::PictureReferences;
 use crate::tables::LEVELS;
 
 /// High profile (H.264 §A.2.4): CABAC plus 8x8 transforms.
@@ -30,6 +31,11 @@ const SLICE_TYPE_P_ALL: u32 = 5;
 /// `disable_deblocking_filter_idc` 0: the loop filter runs on every edge,
 /// including across slice boundaries (§8.7), with zero alpha/beta offsets.
 const DEBLOCKING_ON: u32 = 0;
+/// `modification_of_pic_nums_idc` 0: subtract from the predicted picture
+/// number (Table 7-7).
+const MODIFICATION_SUBTRACT: u32 = 0;
+/// `modification_of_pic_nums_idc` 3: end of the modification loop.
+const MODIFICATION_END: u32 = 3;
 /// Chroma cropping unit for 4:2:0 progressive video (§7.4.2.1.1, eq. 7-19/7-20).
 const CROP_UNIT: usize = 2;
 
@@ -48,6 +54,11 @@ pub struct StreamParams {
     pub frame_rate: FrameRate,
     /// `level_idc` (Table A-1).
     pub level_idc: u8,
+    /// `max_num_ref_frames`: the engine's reference slot count (§7.4.2.1.1).
+    pub max_num_ref_frames: u32,
+    /// `gaps_in_frame_num_value_allowed_flag`: set for three-layer streams
+    /// so that their T0 layer alone is a conforming stream (`references.rs`).
+    pub frame_num_gaps: bool,
 }
 
 impl StreamParams {
@@ -62,6 +73,19 @@ impl StreamParams {
             mb_rows,
             frame_rate,
             level_idc: level_for(mb_cols, mb_rows, frame_rate),
+            max_num_ref_frames: 1,
+            frame_num_gaps: false,
+        }
+    }
+
+    /// These parameters for a structure of `temporal_layers` layers keeping
+    /// `reference_slots` references.
+    #[must_use]
+    pub fn with_structure(self, temporal_layers: u8, reference_slots: usize) -> Self {
+        Self {
+            max_num_ref_frames: reference_slots as u32,
+            frame_num_gaps: temporal_layers > 2,
+            ..self
         }
     }
 
@@ -105,8 +129,8 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
     w.put_bit(false); // seq_scaling_matrix_present_flag
     w.put_ue(LOG2_MAX_FRAME_NUM_MINUS4);
     w.put_ue(PIC_ORDER_CNT_TYPE);
-    w.put_ue(1); // max_num_ref_frames
-    w.put_bit(false); // gaps_in_frame_num_value_allowed_flag
+    w.put_ue(p.max_num_ref_frames);
+    w.put_bit(p.frame_num_gaps); // gaps_in_frame_num_value_allowed_flag
     w.put_ue(p.mb_cols as u32 - 1); // pic_width_in_mbs_minus1
     w.put_ue(p.mb_rows as u32 - 1); // pic_height_in_map_units_minus1
     w.put_bit(true); // frame_mbs_only_flag
@@ -122,14 +146,14 @@ pub fn sequence_parameter_set(p: &StreamParams) -> Vec<u8> {
         w.put_ue(crop_bottom as u32);
     }
     w.put_bit(true); // vui_parameters_present_flag
-    write_vui(&mut w, p.frame_rate);
+    write_vui(&mut w, p.frame_rate, p.max_num_ref_frames);
     w.trailing_bits();
     w.into_bytes()
 }
 
 /// `vui_parameters()` (§E.1.1): timing information and bitstream
 /// restrictions only.
-fn write_vui(w: &mut BitWriter, frame_rate: FrameRate) {
+fn write_vui(w: &mut BitWriter, frame_rate: FrameRate, max_num_ref_frames: u32) {
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
     w.put_bit(false); // video_signal_type_present_flag
@@ -149,7 +173,7 @@ fn write_vui(w: &mut BitWriter, frame_rate: FrameRate) {
     w.put_ue(16); // log2_max_mv_length_horizontal
     w.put_ue(16); // log2_max_mv_length_vertical
     w.put_ue(0); // max_num_reorder_frames: zero-latency output
-    w.put_ue(1); // max_dec_frame_buffering
+    w.put_ue(max_num_ref_frames); // max_dec_frame_buffering
 }
 
 /// `pic_parameter_set_rbsp()` (§7.3.2.2): CABAC, no 8x8 transform yet, no
@@ -197,19 +221,29 @@ pub fn idr_slice_header(idr_pic_id: u32, slice_qp: u8) -> BitWriter {
     w
 }
 
-/// `slice_header()` of the single P slice of a reference picture predicted
-/// from the previous picture: one active reference (the PPS default), no
-/// list modification, sliding-window marking, `cabac_init_idc` 0.
-pub fn p_slice_header(frame_num: u32, slice_qp: u8) -> BitWriter {
-    debug_assert!(frame_num < MAX_FRAME_NUM);
+/// `slice_header()` of the single P slice of a picture with one active
+/// reference (the PPS default), moved to index 0 by a list modification if
+/// needed (see `references.rs`); sliding-window marking for reference
+/// pictures, `cabac_init_idc` 0.
+pub fn p_slice_header(refs: &PictureReferences, slice_qp: u8) -> BitWriter {
+    debug_assert!(refs.frame_num < MAX_FRAME_NUM);
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
     w.put_ue(SLICE_TYPE_P_ALL);
     w.put_ue(0); // pic_parameter_set_id
-    w.put_bits(frame_num, FRAME_NUM_BITS);
+    w.put_bits(refs.frame_num, FRAME_NUM_BITS);
     w.put_bit(false); // num_ref_idx_active_override_flag
-    w.put_bit(false); // ref_pic_list_modification_flag_l0 (§7.3.3.1)
-    w.put_bit(false); // adaptive_ref_pic_marking_mode_flag (§7.3.3.3)
+    // ref_pic_list_modification() (§7.3.3.1).
+    w.put_bit(refs.list_modification.is_some()); // ref_pic_list_modification_flag_l0
+    if let Some(abs_diff_pic_num_minus1) = refs.list_modification {
+        w.put_ue(MODIFICATION_SUBTRACT);
+        w.put_ue(abs_diff_pic_num_minus1);
+        w.put_ue(MODIFICATION_END);
+    }
+    // dec_ref_pic_marking() (§7.3.3.3) is present only for reference pictures.
+    if refs.is_reference() {
+        w.put_bit(false); // adaptive_ref_pic_marking_mode_flag: sliding window
+    }
     w.put_ue(0); // cabac_init_idc
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
     write_deblocking_control(&mut w);

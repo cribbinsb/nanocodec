@@ -15,7 +15,7 @@ use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode,
+    PredictionMode, reference_slots,
 };
 
 use crate::cabac::{CabacEncoder, SliceKind};
@@ -31,10 +31,10 @@ use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mc::{McKernels, whole_sample_macroblock};
 use crate::mvpred::{predict_mv, skip_mv_from};
 use crate::params::{
-    MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
-    sequence_parameter_set,
+    StreamParams, idr_slice_header, p_slice_header, picture_parameter_set, sequence_parameter_set,
 };
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
+use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::syntax::{CodedMb, write_macroblock};
 
 /// Macroblock size.
@@ -106,12 +106,14 @@ nc_encoder::param_group! {
     }
 }
 
-/// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type. Every
-/// picture is a reference picture.
+/// NAL unit headers (§7.3.1): `nal_ref_idc` and the unit type.
 const NAL_SPS: u8 = 0x67;
 const NAL_PPS: u8 = 0x68;
-const NAL_IDR_SLICE: u8 = 0x65;
-const NAL_NON_IDR_SLICE: u8 = 0x41;
+/// `nal_unit_type` of IDR and non-IDR slices (Table 7-1).
+const NAL_TYPE_IDR_SLICE: u8 = 5;
+const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
+/// Position of `nal_ref_idc` in the NAL unit header byte.
+const NAL_REF_IDC_SHIFT: u8 = 5;
 
 /// The reference encoder's mode-decision multiplier for squared error,
 /// `λ = 0.85 · 2^((QP − 12) / 3)`.
@@ -144,9 +146,10 @@ pub struct H264Backend {
     /// State of every coded macroblock of the current picture.
     mbs: Vec<Option<MbInfo>>,
     slice: SliceKind,
-    /// `frame_num` of the next P picture (0 after an IDR picture has
-    /// `frame_num` 0, so the first P picture is 1).
-    next_frame_num: u32,
+    /// `frame_num` and reference slot bookkeeping (`references.rs`).
+    references: ReferenceTracker,
+    /// `nal_ref_idc` of the current picture.
+    nal_ref_idc: u8,
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
     idr_pic_id: u32,
     cabac: Option<CabacEncoder>,
@@ -487,7 +490,11 @@ impl CodecBackend for H264Backend {
         let qp = config.quantizer as u8;
         let tuning = H264Params::from_overrides(&config.params);
         let (rd_lambda, satd_lambda) = frame_weights(qp);
-        let params = StreamParams::new(config.width, config.height, config.frame_rate);
+        let params = StreamParams::new(config.width, config.height, config.frame_rate)
+            .with_structure(
+                config.temporal_layers,
+                reference_slots(config.temporal_layers),
+            );
         let dsp = Dsp::new();
         Ok(Self {
             tuning,
@@ -508,7 +515,8 @@ impl CodecBackend for H264Backend {
                 tuning.inter_zero_chroma_scale,
             ),
             slice: SliceKind::I,
-            next_frame_num: 0,
+            references: ReferenceTracker::new(),
+            nal_ref_idc: NAL_REF_IDC_IDR,
             idr_pic_id: 0,
             cabac: None,
             access_unit: Vec::new(),
@@ -538,6 +546,10 @@ impl CodecBackend for H264Backend {
     }
 
     fn supports_inter(&self) -> bool {
+        true
+    }
+
+    fn supports_temporal_layers(&self) -> bool {
         true
     }
 
@@ -648,6 +660,8 @@ impl CodecBackend for H264Backend {
             self.tuning.inter_zero_luma_scale,
             self.tuning.inter_zero_chroma_scale,
         );
+        let refs = self.references.next(plan);
+        self.nal_ref_idc = refs.nal_ref_idc;
         let header = match plan.frame_type {
             FrameType::Key => {
                 write_nal_unit(
@@ -658,13 +672,11 @@ impl CodecBackend for H264Backend {
                 write_nal_unit(&[NAL_PPS], &picture_parameter_set(), &mut self.access_unit);
                 let header = idr_slice_header(self.idr_pic_id, self.qp);
                 self.idr_pic_id ^= 1;
-                self.next_frame_num = 1;
                 self.slice = SliceKind::I;
                 header
             }
             FrameType::Inter => {
-                let header = p_slice_header(self.next_frame_num, self.qp);
-                self.next_frame_num = (self.next_frame_num + 1) % MAX_FRAME_NUM;
+                let header = p_slice_header(&refs, self.qp);
                 self.slice = SliceKind::P;
                 header
             }
@@ -768,11 +780,12 @@ impl CodecBackend for H264Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         let cabac = self.cabac.take().expect("end_frame without begin_frame");
-        let nal = if self.slice == SliceKind::I {
-            NAL_IDR_SLICE
+        let nal_type = if self.slice == SliceKind::I {
+            NAL_TYPE_IDR_SLICE
         } else {
-            NAL_NON_IDR_SLICE
+            NAL_TYPE_NON_IDR_SLICE
         };
+        let nal = (self.nal_ref_idc << NAL_REF_IDC_SHIFT) | nal_type;
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }

@@ -53,6 +53,6 @@ pub use params::{
     PlannerParams, RateParams, engine_specs,
 };
 pub use partition::Block;
-pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS};
+pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats};
