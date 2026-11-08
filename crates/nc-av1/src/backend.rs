@@ -230,8 +230,11 @@ nc_encoder::param_group! {
         cdef_local_strong_model_scale: 0.0, [0.0, 16.0],
             "cap strong primary by rounded modeled primary times this scale: 0 retains configured fixed primary; secondary stays0",
         /// Coded secondary strength of the strong candidate (SVT level 7 adds
-        /// a secondary pass); 0 keeps the primary-only candidate.
-        cdef_local_strong_secondary: 0.0, [0.0, 3.0],
+        /// a secondary pass). Default 1: staged TRAIN screen (full 15-clip
+        /// TRAIN proxy) vs 0, PSNR-YUV/VMAF-v1 BD -1.89%/-1.45% (proxy-4
+        /// -2.16/-2.21, proxy-6 -2.03/-1.72). Evidence
+        /// `work/av1-heldout/cdefsearch/sec1.{txt,json}`.
+        cdef_local_strong_secondary: 1.0, [0.0, 3.0],
             "coded secondary strength (0..3, 3 means 4) of the strong local CDEF candidate: 0 keeps primary only; rounded to an integer",
         /// SVT level 7 searches chroma strengths where the QP model is off at
         /// high quality; 0 keeps the QP model.
