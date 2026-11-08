@@ -167,6 +167,16 @@ not spent. Implemented:
 - `nceval.cbr`: only overshoot counts (`over`, `maxover`).
 Results (CBR 240 f single key, PSNR-YUV/VMAF BD, g=0.1): static set H.264
 −5.3/−2.8%, HEVC −16.1/−11.9%, AV1 −11.1/−7.1%; TRAIN proxy-6 neutral.
+VAL (11 clips, full gate): H.264 −10.1/−8.4%, HEVC −9.5/−9.2%, AV1 −5.6/−6.6%
+(homes390 −31..−42%, london_bus −21..−27%, no clip worse). **Long-GOP check
+failed, default reverted to 0:** long_static_chirla_s024c2 (1800 f, single key)
+at 150 kbps codes 20-23 kbps at VMAF 66-71 against 92 off (all codecs);
+homes390 300 f H.264 400 kbps: 55 kbps, VMAF 87 -> 81. Inter frames that
+inherit the key read as a flat in-stream slope at any QP, so the unbounded
+climb runs to the maximum QP; the per-frame slope also sits near 0.1 dB/QP on
+homes390, so engagement is borderline. Next: bound the climb (key + N QP,
+patch `quality-cap-smooth-guards.patch` has it with a motion-onset release)
+and judge on long-GOP VMAF trends before re-enabling.
 Rejected on the way: inter frames >= key + K (K=6: homes390 −61% but cam22
 +2.5/+8.8% H.264); a step floor k·sigma (the analyzer's sensor sigma is ~0 on
 homes390; a still-block sigma needs k≈30-50, i.e. 25 sigma, and caps

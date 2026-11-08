@@ -208,7 +208,8 @@ maps a QP to a bitrate (demo presets, QP grids calibrated before this change)
 sees more bits; `rate.cadence_fixed_qp=0` restores the old flat behaviour.
 
 CBR targets are now ceilings (Mark: "we don't want to waste bits encoding
-noise"). `rate.min_refinement_gain` 0.1 (default on) measures online whether
+noise"). `rate.min_refinement_gain` (0.1 screened; reverted to off after the
+long-GOP check: unbounded climb, chirla 1800 f VMAF 92 -> 71) measures online whether
 finer inter frames still buy luma PSNR (regression over the QP cadence) and
 stops refining when they do not; the underspend is banked for at most one
 buffer. Static/lowlight CBR set BD (PSNR/VMAF): H.264 −5.3/−2.8%, HEVC

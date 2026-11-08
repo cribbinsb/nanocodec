@@ -409,8 +409,13 @@ param_group! {
         // the same quality wins; the target is a ceiling): static/lowlight
         // set H.264 -5.3/-2.8%, HEVC -16.1/-11.9%, AV1 -11.1/-7.1%
         // (static_otw_homes390 -31..-46%, worst-1% -19..-27%); TRAIN staged
-        // proxy-6 neutral (+0.1..-0.6%; moving clips never engage it).
-        min_refinement_gain: 0.1, [0.0, 1.0],
+        // proxy-6 neutral (+0.1..-0.6%; moving clips never engage it); VAL
+        // H.264 -10.1/-8.4%, HEVC -9.5/-9.2%, AV1 -5.6/-6.6%. Off by default:
+        // the long-GOP check failed. With no bound on the climb, inter frames
+        // that inherit their key read as a flat slope at any QP, so the level
+        // climbs to the maximum (long_static_chirla_s024c2 1800 f at 150 kbps:
+        // 20 kbps, VMAF 92 -> 71).
+        min_refinement_gain: 0.0, [0.0, 1.0],
             "rate control quality ceiling: luma PSNR (dB) per finer QP below which inter frames stop getting finer, measured online over the cadence (0 = off): higher underspends sooner on content whose quality has stopped improving",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
