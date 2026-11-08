@@ -14,6 +14,7 @@ use nc_dsp::Dsp;
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::{choose_inter_mode, is_static};
+use crate::layer::LayerPosition;
 use crate::mv::Mv;
 use crate::params::{AnalysisParams, DecisionParams, PlannerParams, RateParams, engine_specs};
 use crate::partition::{Block, should_split};
@@ -264,11 +265,19 @@ impl<B: CodecBackend> Encoder<B> {
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let hint = Complexity::from_preanalysis(pre);
-            controller.select(frame_type == FrameType::Key, index, hint)
+            controller.select(
+                frame_type == FrameType::Key,
+                index,
+                hint,
+                LayerPosition::FLAT,
+            )
         } else if frame_type == FrameType::Inter && !self.cadence.is_flat() {
             let role = self.cadence.role(index - self.last_key_index);
+            let strength = self
+                .cadence
+                .strength(pre.map_or(0., |p| f64::from(p.static_fraction)));
             let step = self.quantizer_steps[self.config.quantizer as usize]
-                * step_ratio(self.cadence.offset(role));
+                * step_ratio(self.cadence.offset(role, strength));
             let bounds = (
                 min_quantizer(self.config.codec),
                 max_quantizer(self.config.codec),

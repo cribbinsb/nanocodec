@@ -29,6 +29,7 @@ mod backend;
 mod config;
 mod decision;
 mod encoder;
+mod layer;
 mod mv;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;
@@ -40,6 +41,7 @@ mod rate_control;
 pub use backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
+pub use layer::LayerPosition;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use params::{
     AnalysisParams, DecisionParams, ParamError, ParamOverrides, ParamSpec, PlannerParams,

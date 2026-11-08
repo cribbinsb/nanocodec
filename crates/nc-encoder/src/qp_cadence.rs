@@ -54,6 +54,8 @@ pub(crate) struct QpCadence {
     base_boost: f64,
     /// QP units added on leaf frames.
     leaf_penalty: f64,
+    /// 0: full offsets on every frame; 1: offsets scaled by the static share.
+    static_scaling: f64,
 }
 
 impl QpCadence {
@@ -62,6 +64,7 @@ impl QpCadence {
             period: (params.cadence_period.round() as u64).max(1),
             base_boost: f64::from(params.cadence_base_boost),
             leaf_penalty: f64::from(params.cadence_leaf_penalty),
+            static_scaling: f64::from(params.cadence_static_scaling),
         }
     }
 
@@ -81,16 +84,24 @@ impl QpCadence {
         }
     }
 
-    /// Quantizer offset of `role`, in QP units (negative is finer).
-    pub fn offset(&self, role: CadenceRole) -> f64 {
+    /// Offset strength (0..1) for a frame with this share of static blocks.
+    /// A finer base frame pays off only where later frames inherit it by
+    /// copying; under camera motion every frame re-codes the picture.
+    pub fn strength(&self, static_fraction: f64) -> f64 {
+        1. - self.static_scaling * (1. - static_fraction.clamp(0., 1.))
+    }
+
+    /// Quantizer offset of `role` at `strength`, in QP units (negative is finer).
+    pub fn offset(&self, role: CadenceRole, strength: f64) -> f64 {
         if self.is_flat() {
             return 0.;
         }
-        match role {
-            CadenceRole::Base => -self.base_boost,
-            CadenceRole::Middle => 0.,
-            CadenceRole::Leaf => self.leaf_penalty,
-        }
+        strength
+            * match role {
+                CadenceRole::Base => -self.base_boost,
+                CadenceRole::Middle => 0.,
+                CadenceRole::Leaf => self.leaf_penalty,
+            }
     }
 
     /// The roles of one full cadence cycle, in coding order.
@@ -132,7 +143,7 @@ mod tests {
     fn defaults_are_flat() {
         let c = QpCadence::from_params(&RateParams::default());
         assert!(c.is_flat());
-        assert!((1..9).all(|d| c.offset(c.role(d)) == 0.));
+        assert!((1..9).all(|d| c.offset(c.role(d), 1.) == 0.));
     }
 
     #[test]
@@ -140,9 +151,19 @@ mod tests {
         use CadenceRole::{Base, Leaf, Middle};
         let c = cadence(4., 3., 1.);
         assert_eq!(c.cycle(), [Leaf, Middle, Leaf, Base]);
-        assert_eq!(c.offset(Base), -3.);
-        assert_eq!(c.offset(Leaf), 1.);
-        assert_eq!(c.offset(Middle), 0.);
+        assert_eq!(c.offset(Base, 1.), -3.);
+        assert_eq!(c.offset(Leaf, 1.), 1.);
+        assert_eq!(c.offset(Middle, 1.), 0.);
+        assert_eq!(c.offset(Base, 0.5), -1.5);
+    }
+
+    #[test]
+    fn static_scaling_fades_offsets_under_motion() {
+        let mut c = cadence(4., 3., 1.);
+        assert_eq!(c.strength(0.2), 1.);
+        c.static_scaling = 1.;
+        assert!((c.strength(0.2) - 0.2).abs() < 1e-12);
+        assert_eq!(c.strength(1.), 1.);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //!
 //! No padding, frame dropping, lookahead or re-encoding is performed. Bounds and
 //! scene cuts can make a requested rate unattainable; counters expose that fact.
+use crate::layer::LayerPosition;
 use crate::qp_cadence::{CadenceRole, QpCadence, nearest_quantizer, step_ratio};
 use crate::{Codec, FrameRate};
 use std::fmt;
@@ -155,6 +156,8 @@ impl Settings {
 pub(crate) struct Complexity {
     pub spatial: f64,
     pub temporal: f64,
+    /// Share of 8x8 blocks unchanged since the previous source frame.
+    pub static_fraction: f64,
 }
 impl Complexity {
     pub fn from_preanalysis(pre: Option<&nc_analysis::preanalysis::PreAnalysis>) -> Self {
@@ -162,12 +165,14 @@ impl Complexity {
             Self {
                 spatial: 1.,
                 temporal: 1.,
+                static_fraction: 0.,
             },
             |pre| {
                 pre.blocks.cells().iter().fold(
                     Self {
                         spatial: 0.,
                         temporal: 0.,
+                        static_fraction: f64::from(pre.static_fraction),
                     },
                     |mut sum, b| {
                         sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
@@ -347,7 +352,7 @@ impl RateController {
     /// Inter level step that spends `budget` per frame on average over one
     /// cadence cycle: `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
     /// A role not yet observed borrows the mean of the observed roles.
-    fn inter_level_step(&self, hint: f64, budget: f64) -> Option<f64> {
+    fn inter_level_step(&self, hint: f64, budget: f64, strength: f64) -> Option<f64> {
         let exponent = self.settings.config.rate_exponent;
         if self.cadence.is_flat() {
             return self.model[INTER_MODEL].map(|m| (m * hint / budget).powf(1. / exponent));
@@ -364,7 +369,7 @@ impl RateController {
         let (mut weighted, mut frames) = (0., 0.);
         for role in self.cadence.cycle() {
             let model = self.model[INTER_MODEL + role.index()].unwrap_or(fallback);
-            weighted += model * step_ratio(self.cadence.offset(role)).powf(-exponent);
+            weighted += model * step_ratio(self.cadence.offset(role, strength)).powf(-exponent);
             frames += 1.;
         }
         Some((weighted * hint / (frames * budget)).powf(1. / exponent))
@@ -391,18 +396,25 @@ impl RateController {
         self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
     }
 
-    pub fn select(&mut self, key: bool, index: u64, hint: Complexity) -> u32 {
+    /// Choose the quantizer of the next frame. Only flat structures are
+    /// modelled so far; layered positions arrive with hierarchical P.
+    pub fn select(&mut self, key: bool, index: u64, hint: Complexity, layer: LayerPosition) -> u32 {
+        debug_assert!(
+            layer.is_flat(),
+            "layer-aware rate control is not implemented yet"
+        );
         if key {
             self.last_key_index = index;
         }
         let h = hint.value(key);
         let budget = self.budget(key);
         let slot = self.model_slot(key, index);
+        let strength = self.cadence.strength(hint.static_fraction);
         let exponent = self.settings.config.rate_exponent;
         let level_step = if key {
             self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))
         } else {
-            self.inter_level_step(h, budget)
+            self.inter_level_step(h, budget, strength)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
         let goal = self.quantizer_for(level_step);
@@ -422,7 +434,7 @@ impl RateController {
             level
         } else {
             let role = self.cadence.role(index - self.last_key_index);
-            let step = self.steps[level as usize] * step_ratio(self.cadence.offset(role));
+            let step = self.steps[level as usize] * step_ratio(self.cadence.offset(role, strength));
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
         if !key {
@@ -514,6 +526,7 @@ mod tests {
     const HINT: Complexity = Complexity {
         spatial: 460_800.,
         temporal: 460_800.,
+        static_fraction: 0.,
     };
     #[test]
     fn tiny_buffer_large_key_loan_does_not_invent_credit() {
@@ -524,14 +537,14 @@ mod tests {
         r.period = 300;
         r.reconfigure(cfg).unwrap();
         let key = r.inter_budget() * 64.;
-        r.select(true, 0, HINT);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
         r.feedback(key.round() as u64);
         assert!(r.scheduled_key_debt > r.settings.capacity * 100.);
         // A nominally sized key has no excess: it must not double P budgets
         // just because its actual target debt exceeds the buffer-size clamp.
         assert!((r.budget(false) / r.inter_budget() - 1.).abs() < 0.01);
         for i in 1..900 {
-            r.select(i % 300 == 0, i, HINT);
+            r.select(i % 300 == 0, i, HINT, LayerPosition::FLAT);
             r.feedback(r.last_budget.round() as u64);
             let expected = r.stats.total_bits as f64 - r.uniform_budget() * (i + 1) as f64;
             assert!((r.fullness - r.settings.capacity / 2. - expected).abs() < 0.001);
@@ -551,7 +564,7 @@ mod tests {
             let nominal = r.inter_budget() * if key { 8. } else { 1. };
             // Rounded packet lengths accumulate less than one bit per frame.
             assert!((r.budget(key) / nominal - 1.).abs() < 0.001, "frame{i}");
-            r.select(key, i, HINT);
+            r.select(key, i, HINT, LayerPosition::FLAT);
             r.feedback(nominal.round() as u64);
             if key {
                 assert!(r.scheduled_key_debt > r.uniform_budget() * 5.);
@@ -565,14 +578,14 @@ mod tests {
         let mut r = controller(500_000);
         let p = r.inter_budget();
         let key = p * 8.;
-        r.select(true, 0, HINT);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
         r.feedback((key + 10_000.).round() as u64);
         assert!((r.budget(false) / p - 0.96).abs() < 0.001);
-        r.select(false, 1, HINT);
+        r.select(false, 1, HINT, LayerPosition::FLAT);
         r.feedback(p.round() as u64);
         let loan = r.scheduled_key_debt;
         let error = r.fullness - r.settings.capacity / 2. - loan;
-        r.select(true, 2, HINT); // Explicit refresh, not the periodic key.
+        r.select(true, 2, HINT, LayerPosition::FLAT); // Explicit refresh, not the periodic key.
         r.feedback(key.round() as u64);
         assert!((r.scheduled_key_debt - (loan - (r.uniform_budget() - p))).abs() < 0.001);
         let after = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
@@ -587,7 +600,7 @@ mod tests {
         for i in 0..12 {
             let nominal = r.uniform_budget();
             assert!((r.budget(true) / nominal - 1.).abs() < 0.001);
-            r.select(true, i, HINT);
+            r.select(true, i, HINT, LayerPosition::FLAT);
             r.feedback(nominal.round() as u64);
             assert!(r.scheduled_key_debt < 0.001);
         }
@@ -597,10 +610,10 @@ mod tests {
     fn live_target_change_preserves_real_debt_and_limits_planned_loan() {
         let mut r = controller(500_000);
         let p = r.inter_budget();
-        r.select(true, 0, HINT);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
         r.feedback((p * 8.).round() as u64);
         for i in 1..5 {
-            r.select(false, i, HINT);
+            r.select(false, i, HINT, LayerPosition::FLAT);
             r.feedback(p.round() as u64);
         }
         let actual_debt = r.fullness - r.settings.capacity / 2.;
@@ -617,7 +630,7 @@ mod tests {
     #[test]
     fn enabling_mid_gop_does_not_invent_a_previous_key_reservation() {
         let mut r = controller(500_000);
-        r.select(false, 15, HINT);
+        r.select(false, 15, HINT, LayerPosition::FLAT);
         r.feedback(r.inter_budget().round() as u64);
         assert_eq!(r.scheduled_key_debt, 0.);
     }
@@ -626,7 +639,10 @@ mod tests {
     fn first_key_responds_to_target_and_current_complexity() {
         let mut low = controller(100_000);
         let mut high = controller(2_000_000);
-        assert!(low.select(true, 0, HINT) > high.select(true, 0, HINT));
+        assert!(
+            low.select(true, 0, HINT, LayerPosition::FLAT)
+                > high.select(true, 0, HINT, LayerPosition::FLAT)
+        );
         let mut flat = controller(500_000);
         let mut busy = controller(500_000);
         assert!(
@@ -636,8 +652,9 @@ mod tests {
                 Complexity {
                     spatial: HINT.spatial * 4.,
                     ..HINT
-                }
-            ) > flat.select(true, 0, HINT)
+                },
+                LayerPosition::FLAT,
+            ) > flat.select(true, 0, HINT, LayerPosition::FLAT)
         );
     }
     #[test]
@@ -651,8 +668,9 @@ mod tests {
             let hint = Complexity {
                 spatial: HINT.spatial * multiplier,
                 temporal: HINT.temporal * multiplier,
+                ..HINT
             };
-            let q = r.select(key, i, hint);
+            let q = r.select(key, i, hint, LayerPosition::FLAT);
             let class = usize::from(key);
             if !key && let Some(old) = previous[class] {
                 assert!(q.abs_diff(old) <= 4);
@@ -678,7 +696,7 @@ mod tests {
         let mut r = controller(500_000);
         r.fullness = -r.settings.capacity;
         r.occupancy = 0.;
-        r.select(true, 0, HINT);
+        r.select(true, 0, HINT, LayerPosition::FLAT);
         assert!(r.last_peak <= r.settings.capacity + r.settings.peak / r.fps);
         r.feedback(20_000);
         let old = r.stats();
@@ -703,12 +721,12 @@ mod tests {
         r.model[INTER_MODEL] = Some(
             r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
         );
-        let inter = r.select(false, 1, HINT);
+        let inter = r.select(false, 1, HINT, LayerPosition::FLAT);
         assert!(inter >= 36);
         r.model[KEY_MODEL] =
             Some(r.steps[10].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
         assert!(
-            r.select(true, 30, HINT) <= 11,
+            r.select(true, 30, HINT, LayerPosition::FLAT) <= 11,
             "key budget must not wait for inter-QP ramps"
         );
         assert_eq!(r.last_inter_quantizer, Some(inter));
@@ -731,7 +749,7 @@ mod tests {
         )
         .unwrap();
         for i in 0..5 {
-            assert_eq!(r.select(i == 0, i, HINT), 51);
+            assert_eq!(r.select(i == 0, i, HINT, LayerPosition::FLAT), 51);
             r.feedback(100_000);
         }
         assert_eq!(r.stats().frames, 5);

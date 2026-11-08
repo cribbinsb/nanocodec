@@ -308,6 +308,8 @@ param_group! {
             "QP units finer on every period-th P frame: higher refines inherited background more but spends more there",
         cadence_leaf_penalty: 0.0, [0.0, 6.0],
             "QP units coarser on odd-position P frames: higher saves bits on frames nothing at base level refers back to",
+        cadence_static_scaling: 0.0, [0.0, 1.0],
+            "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
     }
 }
 
