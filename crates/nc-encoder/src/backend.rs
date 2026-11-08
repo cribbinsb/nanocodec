@@ -173,6 +173,14 @@ pub trait CodecBackend {
         false
     }
 
+    /// Test only (`debug.random_decisions`, the syntax-coverage stress test):
+    /// randomise the backend's own syntax choices with `rng` (how a vector
+    /// is signalled, transform sizes and splits, skip, loop-filter
+    /// parameters), keeping every stream legal. Called once, right after
+    /// [`CodecBackend::new`], and only when the parameter is set; real
+    /// encodes never call it. The default keeps the normal choices.
+    fn enable_random_decisions(&mut self, _rng: crate::DebugRng) {}
+
     /// Whether this backend signals layered reference structures
     /// (`EncoderConfig::temporal_layers` above 1). If not, the engine
     /// rejects such configurations.

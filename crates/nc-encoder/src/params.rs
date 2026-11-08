@@ -444,6 +444,14 @@ param_group! {
     }
 }
 
+param_group! {
+    /// Test-only modes (`random_decisions.rs`); never set in real encodes.
+    pub struct DebugParams ("debug") {
+        random_decisions: 0.0, [0.0, 16_777_215.0],
+            "nonzero: seed for random legal partition/mode/vector/block-QP choices (syntax-coverage stress test; compression is meaningless); 0 = normal decisions",
+    }
+}
+
 /// Every engine parameter group's specs.
 #[must_use]
 pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
@@ -456,6 +464,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         SceneParams::SPECS,
         RefreshParams::SPECS,
         LtrParams::SPECS,
+        DebugParams::SPECS,
     ]
 }
 

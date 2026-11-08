@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Syntax-coverage stress test: random legal decisions vs every decoder.
+
+Normal encodes exercise only the syntax their mode decision likes, and our
+encoder and decoder share prediction code, so a bug on a rarely chosen path
+(e.g. AV1's MV-reference scan next to 8x8 inter blocks) agrees with itself
+and passes our own checks. This test encodes small clips with
+`debug.random_decisions=<seed>` (random partitions down to the minimum
+block, intra/inter mix, cheap/random/far/sub-sample vectors, block QP
+offsets) and requires every stream to decode bit-exactly, by per-frame
+hash, with both standard decoders and our own decoder, matching the
+encoder's reconstruction:
+
+    H.264  JM + ffmpeg     HEVC  HM + ffmpeg     AV1  aomdec + dav1d (ffmpeg)
+
+Clip sizes include ones that are not multiples of 16 or 64 (picture-edge
+and padding paths). Each (codec, size, seed) uses a seed-derived quantizer
+and a short intra period, so key and inter frames both occur.
+
+    tools/ci/syntax_stress.py --quick            # CI: a few seeds per codec
+    tools/ci/syntax_stress.py --seeds 1-500      # nightly sweep
+
+The encoder binary comes from NC_NANOCODEC_BIN (default target/release).
+A failure keeps its bitstream under the work directory and prints the
+command that reproduces it; the exit status is non-zero.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "eval"))
+
+from nceval.codecs import Codec  # noqa: E402
+from nceval.config import Paths, find_tool, load_paths  # noqa: E402
+from nceval.framepipe import ProcessFailed  # noqa: E402
+from nceval.metrics import StreamSpec  # noqa: E402
+from nceval.point import run_point  # noqa: E402
+from nceval.yuv import YuvFormat  # noqa: E402
+
+# Source for the stress clips: a crowd scene, so motion search and the
+# codecs' predicted vectors see real motion; every third frame for more.
+SOURCE_CLIP = "clips/main/crowd_mot17_09.yuv"
+SOURCE_SIZE = (1280, 720)
+SOURCE_STEP = 3
+CROP_ORIGIN = (400, 300)
+CROP_DRIFT = (8, 4)  # per output frame: a slow pan on top of the scene motion
+FRAMES = 8
+INTRA_PERIOD = 5  # a second key frame inside the clip
+SIZES = ((128, 96), (136, 104), (200, 120))
+QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.AV1: (40, 230)}
+QUICK_SEEDS = range(1, 5)
+MAX_WORKERS = 8
+
+
+@dataclass(frozen=True)
+class Case:
+    codec: Codec
+    width: int
+    height: int
+    seed: int
+
+    @property
+    def quantizer(self) -> int:
+        lo, hi = QUANTIZERS[self.codec]
+        return lo + (self.seed * 7919) % (hi - lo + 1)
+
+    @property
+    def name(self) -> str:
+        return f"{self.codec.value}-{self.width}x{self.height}-seed{self.seed}-q{self.quantizer}"
+
+
+@dataclass
+class Outcome:
+    case: str
+    passed: bool
+    reason: str = ""
+    repro: str = ""
+
+
+def stress_clip(width: int, height: int, paths: Paths, directory: Path) -> Path:
+    """A small crop of the source clip (cached; about 0.2 MB)."""
+    path = directory / f"stress_{width}x{height}_{FRAMES}f.yuv"
+    if path.is_file():
+        return path
+    sw, sh = SOURCE_SIZE
+    luma, frame = sw * sh, sw * sh * 3 // 2
+    out = bytearray()
+    with (paths.data_root / SOURCE_CLIP).open("rb") as src:
+        for i in range(FRAMES):
+            src.seek(i * SOURCE_STEP * frame)
+            data = src.read(frame)
+            x0, y0 = CROP_ORIGIN[0] + CROP_DRIFT[0] * i, CROP_ORIGIN[1] + CROP_DRIFT[1] * i
+            for r in range(height):
+                start = (y0 + r) * sw + x0
+                out += data[start:start + width]
+            for plane in (luma, luma + luma // 4):
+                for r in range(height // 2):
+                    start = plane + (y0 // 2 + r) * (sw // 2) + x0 // 2
+                    out += data[start:start + width // 2]
+    temporary = path.with_suffix(".partial")
+    temporary.write_bytes(bytes(out))
+    temporary.replace(path)
+    return path
+
+
+def encode_command(binary: Path, case: Case, clip: Path, stream: Path):
+    def command(recon: str) -> list[str]:
+        return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
+                "--width", str(case.width), "--height", str(case.height), "--fps", "30",
+                "--qp", str(case.quantizer), "--frames", str(FRAMES),
+                "--intra-period", str(INTRA_PERIOD),
+                "--param", f"debug.random_decisions={case.seed}",
+                "--output", str(stream), "--recon", recon]
+    return command
+
+
+def run_case(case: Case, clip: Path, binary: Path, paths: Paths, work: Path) -> Outcome:
+    stream = work / f"{case.name}{case.codec.bitstream_suffix}"
+    command = encode_command(binary, case, clip, stream)
+    repro = " ".join(command("recon.yuv"))
+    spec = StreamSpec(reference=clip, fmt=YuvFormat(case.width, case.height), frames=FRAMES,
+                      fps=30.0, paths=None)
+    try:
+        result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary)
+    except ProcessFailed as err:
+        return Outcome(case.name, False, f"encode: {err}", repro)
+    if result.gate.passed:
+        stream.unlink(missing_ok=True)
+        return Outcome(case.name, True)
+    return Outcome(case.name, False, result.gate.reason, repro)
+
+
+def parse_seeds(text: str) -> range:
+    first, _, last = text.partition("-")
+    return range(int(first), int(last or first) + 1)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--quick", action="store_true", help=f"seeds {QUICK_SEEDS.start}-"
+                        f"{QUICK_SEEDS.stop - 1} (the CI target)")
+    parser.add_argument("--seeds", default="1-50", help="seed range FIRST-LAST")
+    parser.add_argument("--codecs", default="h264,hevc,av1")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--json", type=Path, help="write every outcome here")
+    args = parser.parse_args(argv)
+    if not 1 <= args.workers <= MAX_WORKERS:
+        parser.error(f"--workers must be 1..{MAX_WORKERS}")
+    paths = load_paths()
+    binary = find_tool("nanocodec", paths)
+    work = paths.work / "syntax-stress"
+    work.mkdir(parents=True, exist_ok=True)
+    seeds = QUICK_SEEDS if args.quick else parse_seeds(args.seeds)
+    cases = [Case(Codec(c), w, h, s) for c in args.codecs.split(",") for (w, h) in SIZES
+             for s in seeds]
+    # Clips are made before the workers start, so no two write the same file.
+    clips = {(w, h): stress_clip(w, h, paths, work) for (w, h) in SIZES}
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        outcomes = list(pool.map(
+            lambda case: run_case(case, clips[case.width, case.height], binary, paths, work),
+            cases))
+    failures = [o for o in outcomes if not o.passed]
+    for failure in failures:
+        print(f"FAIL {failure.case}: {failure.reason}\n  repro: {failure.repro}")
+    print(f"syntax stress: {len(outcomes) - len(failures)}/{len(outcomes)} streams match "
+          f"every decoder ({binary})")
+    if args.json:
+        args.json.write_text(json.dumps([asdict(o) for o in outcomes], indent=1) + "\n")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

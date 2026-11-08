@@ -22,7 +22,7 @@ use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::ltr::{LONG_TERM_SLOT, LongTermReference, LtrAction};
 use crate::mv::Mv;
 use crate::params::{
-    AnalysisParams, DecisionParams, LayerParams, LtrParams, PlannerParams, RateParams,
+    AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, PlannerParams, RateParams,
     RefreshParams, SceneParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
@@ -30,6 +30,7 @@ use crate::partition_plan::{LeafStats, Partition, Planner};
 use crate::qp_cadence::{
     LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, step_ratio,
 };
+use crate::random_decisions::{DebugRng, RandomDecisions};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController,
 };
@@ -146,6 +147,9 @@ pub struct Encoder<B: CodecBackend> {
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).
     frame_decision_params: DecisionParams,
+    /// `debug.random_decisions`: random legal decisions replace the normal
+    /// ones (syntax-coverage stress test). `None` in every real encode.
+    random: Option<RandomDecisions>,
 }
 
 /// Buffers needed when the codec codes a padded picture.
@@ -218,6 +222,13 @@ impl<B: CodecBackend> Encoder<B> {
         let rate_control_ladder = layer_params.rate_control_ladder(config.temporal_layers);
         let timeline = Timeline::new(config.frame_rate);
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
+        let random = RandomDecisions::from_seed(
+            DebugParams::from_overrides(&config.params).random_decisions,
+        );
+        let mut backend = backend;
+        if let Some(random) = &random {
+            backend.enable_random_decisions(DebugRng::new(random.backend_seed()));
+        }
         let encoder = Self {
             config,
             backend,
@@ -250,6 +261,7 @@ impl<B: CodecBackend> Encoder<B> {
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
+            random,
         };
         encoder.with_parameter_refresh()
     }
@@ -703,6 +715,8 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 let key_mode = KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
                 let plan = match inter.as_ref() {
+                    // Random decisions choose every split themselves.
+                    _ if self.random.is_some() => None,
                     Some(frame) if splittable => Some(planner(frame.motion, frame.pre).plan(sb)),
                     None if splittable && key_mode != KeyPlanMode::Fixed => Some(
                         KeyPlanner {
@@ -876,7 +890,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// range splits where it can, so its clean or dirty part is not coded
     /// intra as well.
     fn children<'p>(
-        &self,
+        &mut self,
         node: &Block,
         plan: Option<&'p Partition>,
         inter: bool,
@@ -887,9 +901,18 @@ impl<B: CodecBackend> Encoder<B> {
                 .window
                 .as_ref()
                 .is_some_and(|w| w.straddles_intra_edge(node));
+        let splittable = node.log2_size > self.backend.min_block_log2();
         let split = match plan {
             Some(Partition::Split(children)) => return NodeSplit::Split(Some(children)),
             Some(Partition::Leaf(_)) => straddles,
+            // Outside the picture or across the refresh edge the split is
+            // forced; elsewhere any legal size, chosen at random.
+            None if self.random.is_some() => {
+                splittable
+                    && (straddles
+                        || !node.is_inside(self.coded_width, self.coded_height)
+                        || self.random.as_mut().is_some_and(RandomDecisions::split))
+            }
             None => {
                 straddles
                     || should_split(
@@ -927,6 +950,17 @@ impl<B: CodecBackend> Encoder<B> {
         } = pictures;
         let window = self.window.take();
         let refresh = window.as_ref().filter(|_| clean);
+        if let Some(random) = self.random.as_mut() {
+            let mode = random_inter_leaf(
+                &mut self.backend,
+                random,
+                node,
+                &mut self.mv_candidates,
+                refresh,
+            );
+            self.window = window;
+            return Some(mode);
+        }
         let skip_allowed = refresh.is_none_or(|w| {
             self.backend
                 .skip_vector(node)
@@ -1019,14 +1053,27 @@ impl<B: CodecBackend> Encoder<B> {
             .window
             .as_ref()
             .map_or(RefreshRegion::Dirty, |w| w.region(&node));
-        let qp_offset = self.aq.as_ref().map_or(0, |aq| {
-            let codec = self.config.codec;
-            native_offset(
-                &self.quantizer_steps,
-                (min_quantizer(codec), max_quantizer(codec)),
-                self.frame_quantizer,
-                aq.offset_qp(&node),
-            )
+        let random_qp = self
+            .random
+            .as_mut()
+            .filter(|_| B::SUPPORTS_BLOCK_QP)
+            .map(|random| {
+                let codec = self.config.codec;
+                random.qp_offset(
+                    self.frame_quantizer,
+                    (min_quantizer(codec), max_quantizer(codec)),
+                )
+            });
+        let qp_offset = random_qp.unwrap_or_else(|| {
+            self.aq.as_ref().map_or(0, |aq| {
+                let codec = self.config.codec;
+                native_offset(
+                    &self.quantizer_steps,
+                    (min_quantizer(codec), max_quantizer(codec)),
+                    self.frame_quantizer,
+                    aq.offset_qp(&node),
+                )
+            })
         });
         let (mode, reference) = match inter {
             None => (PredictionMode::IntraDc, None),
@@ -1080,6 +1127,33 @@ impl<B: CodecBackend> Encoder<B> {
         let ratio = self.quantizer_steps[coded] / frame;
         (ratio * ratio) as f32
     }
+}
+
+/// A random legal mode for inter-frame leaf `node`
+/// (`debug.random_decisions`). The backend sees the same calls as in a normal
+/// decision (`mv_candidates`, `sub_block_motion`) so its per-block state is
+/// prepared exactly as for a real encode.
+fn random_inter_leaf<B: CodecBackend>(
+    backend: &mut B,
+    random: &mut RandomDecisions,
+    node: &Block,
+    candidates: &mut Vec<Mv>,
+    refresh: Option<&RefreshWindow>,
+) -> PredictionMode {
+    candidates.clear();
+    candidates.push(Mv::ZERO);
+    backend.mv_candidates(node, candidates);
+    let mode = random.inter_mode(candidates, |mv| refresh.is_none_or(|w| w.allows(node, mv)));
+    if node.log2_size > SUB_BLOCK_LOG2 {
+        let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
+        let count = (node.size() >> SUB_BLOCK_LOG2).pow(2);
+        random.sub_block_vectors(&mut vectors[..count]);
+        if let Some(window) = refresh {
+            forbid_sub_block_vectors(window, node, &mut vectors[..count]);
+        }
+        backend.sub_block_motion(node, &vectors[..count]);
+    }
+    mode
 }
 
 /// log2 of the sub-blocks whose search vectors
