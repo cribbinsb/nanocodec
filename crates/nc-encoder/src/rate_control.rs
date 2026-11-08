@@ -246,6 +246,10 @@ pub(crate) struct RateController {
     key_level_static_scaling: f64,
     /// Static-block share of the most recent inter frame.
     last_static_fraction: f64,
+    /// Frames coded since the last periodic key (the loan repayment phase).
+    frames_since_key: u32,
+    /// `rate.key_repay_seconds`.
+    key_repay_seconds: f64,
     last_key_index: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
@@ -306,6 +310,8 @@ impl RateController {
             key_level_offset: f64::from(params.key_level_offset),
             key_level_static_scaling: f64::from(params.key_level_static_scaling),
             last_static_fraction: 0.,
+            frames_since_key: 0,
+            key_repay_seconds: f64::from(params.key_repay_seconds),
             ladder,
             last_key_index: 0,
             current_slot: KEY_MODEL,
@@ -362,9 +368,9 @@ impl RateController {
         let remaining = if self.stats.frames == 0 {
             0
         } else {
-            u64::from(self.period.max(1) - 1) - self.last_index % u64::from(self.period.max(1))
+            u64::from(self.repay_frames().saturating_sub(self.frames_since_key))
         };
-        let repayment = (self.uniform_budget() - self.inter_budget()).max(0.);
+        let repayment = (self.uniform_budget() - self.loan_inter_budget()).max(0.);
         self.scheduled_key_debt = self.scheduled_key_debt.min(remaining as f64 * repayment);
         self.current = self.current.clamp(s.min, s.max);
         self.last_inter_quantizer = self.last_inter_quantizer.map(|q| q.clamp(s.min, s.max));
@@ -381,14 +387,36 @@ impl RateController {
     fn uniform_budget(&self) -> f64 {
         self.settings.config.target_bps as f64 / self.frame_fps
     }
-    fn inter_budget(&self) -> f64 {
-        let frames = f64::from(self.period.max(1));
+    /// Frames over which a periodic key's loan is repaid: the key period,
+    /// capped at `rate.key_repay_seconds` so very long or infinite periods
+    /// (single-key streams, intra refresh) still repay the first key.
+    fn repay_frames(&self) -> u32 {
+        let horizon = (self.key_repay_seconds * self.frame_fps).ceil().max(1.);
+        self.period.max(1).min(horizon as u32)
+    }
+    /// Inter-frame budget of the key's repayment phase: one key at
+    /// `gop_key_boost` times this plus `repay_frames - 1` inter frames at it
+    /// spend exactly the uniform budget over the phase.
+    fn loan_inter_budget(&self) -> f64 {
+        let frames = f64::from(self.repay_frames());
         self.uniform_budget() * frames / (frames - 1. + self.gop_key_boost)
+    }
+    /// Budget of the next inter frame: the repayment-phase budget, then the
+    /// uniform budget once the phase is over.
+    fn inter_budget(&self) -> f64 {
+        if self.frames_since_key >= self.repay_frames() {
+            self.uniform_budget()
+        } else {
+            self.loan_inter_budget()
+        }
     }
     fn budget(&self, key: bool) -> f64 {
         let s = self.settings;
-        let p = self.inter_budget();
-        let scheduled = if key { p * self.gop_key_boost } else { p };
+        let scheduled = if key {
+            self.loan_inter_budget() * self.gop_key_boost
+        } else {
+            self.inter_budget()
+        };
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
         let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
         (scheduled * correction)
@@ -612,6 +640,7 @@ impl RateController {
         self.fullness -= uniform;
         self.scheduled_key_debt =
             (self.scheduled_key_debt - (uniform - self.inter_budget())).max(0.);
+        self.frames_since_key = self.frames_since_key.saturating_add(1);
         self.occupancy = (self.occupancy - self.settings.peak / self.frame_fps).max(0.);
         self.target_occupancy = (self.target_occupancy - uniform).max(0.);
         self.elapsed += 1. / self.frame_fps;
@@ -655,10 +684,13 @@ impl RateController {
                 .last_index
                 .is_multiple_of(u64::from(self.period.max(1)))
         {
-            self.scheduled_key_debt = (p * self.gop_key_boost - uniform).max(0.);
+            self.frames_since_key = 0;
+            self.scheduled_key_debt =
+                (self.loan_inter_budget() * self.gop_key_boost - uniform).max(0.);
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
+        self.frames_since_key = self.frames_since_key.saturating_add(1);
         self.occupancy += bits as f64 - self.settings.peak / self.frame_fps;
         if self.occupancy > self.settings.capacity {
             self.stats.buffer_overflows += 1;
@@ -744,7 +776,11 @@ mod tests {
         let mut r = controller(500_000);
         for i in 0..90 {
             let key = i % 30 == 0;
-            let nominal = r.inter_budget() * if key { 8. } else { 1. };
+            let nominal = if key {
+                r.loan_inter_budget() * 8.
+            } else {
+                r.inter_budget()
+            };
             // Rounded packet lengths accumulate less than one bit per frame.
             assert!((r.budget(key) / nominal - 1.).abs() < 0.001, "frame{i}");
             r.select(key, i, HINT, LayerPosition::FLAT);
@@ -977,6 +1013,26 @@ mod tests {
         let before = r.model[slot];
         r.feedback(1_000_000);
         assert!(r.model[slot] > before.map(|m| m * 4.));
+    }
+
+    #[test]
+    fn an_infinite_key_period_repays_the_key_within_the_horizon() {
+        let mut r = controller(500_000);
+        r.period = u32::MAX;
+        let horizon = r.repay_frames();
+        assert_eq!(horizon, 300); // rate.key_repay_seconds 10 at 30 fps
+        let key = r.loan_inter_budget() * 8.;
+        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.feedback(key.round() as u64);
+        assert!(r.scheduled_key_debt > r.uniform_budget() * 5.);
+        for i in 1..u64::from(horizon) {
+            let p = r.inter_budget();
+            r.select(false, i, HINT, LayerPosition::FLAT);
+            r.feedback(p.round() as u64);
+        }
+        assert!(r.scheduled_key_debt < 1.);
+        // After the phase, inter frames get the uniform budget again.
+        assert!((r.inter_budget() / r.uniform_budget() - 1.).abs() < 1e-9);
     }
 
     #[test]
