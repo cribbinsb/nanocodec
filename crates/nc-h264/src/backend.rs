@@ -240,7 +240,7 @@ impl H264Backend {
         (x, y): (usize, usize),
         mv: Mv,
         sub_vectors: Option<[Mv; 4]>,
-        nb: &Neighbours<'_>,
+        predicted: PredictedVectors,
         pred: &mut Prediction,
     ) -> (MbChoice, ResidualSkip) {
         let unsplit = MbChoice::Inter {
@@ -252,7 +252,7 @@ impl H264Backend {
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
         // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
-        if zero16.all() && mv == skip_mv(nb) {
+        if zero16.all() && mv == predicted.skip {
             return (unsplit, zero16);
         }
         let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
@@ -264,7 +264,7 @@ impl H264Backend {
             (x, y),
             (mv, &pred.luma),
             &sub_vectors,
-            predict_16x16(nb),
+            predicted.mvp,
             self.satd_lambda,
             SplitSearch {
                 gate_satd: if self.tuning.split_gate_lambda > 0.0 {
@@ -512,7 +512,10 @@ impl CodecBackend for H264Backend {
             }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
-                self.choose_inter(source, reference, (x, y), mv, sub_vectors, &nb, &mut pred)
+                // The engine's cached skip and 16x16 predicted vectors of
+                // this macroblock (its neighbours have not changed since).
+                let predicted = self.predicted_vectors(block);
+                self.choose_inter(source, reference, (x, y), mv, sub_vectors, predicted, &mut pred)
             }
         };
         let residual = &mut *self.residual;
@@ -579,7 +582,7 @@ impl CodecBackend for H264Backend {
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             MbChoice::Inter { partition, mvs }
                 if partition == MbPartition::P16x16
-                    && mvs[0] == skip_mv(&nb)
+                    && mvs[0] == self.predicted_vectors(block).skip
                     && residual.is_empty() =>
             {
                 CodedMb::Skip(mvs[0])
