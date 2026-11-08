@@ -1,123 +1,40 @@
-//! Final AV2 8-bit 4×4 WHT/DCT and 8×8 DCT, quantization and reconstruction.
+//! Final AV2 8-bit transforms, quantization and reconstruction: square
+//! `DCT_DCT` from 4×4 to 64×64 and the 4×4 lossless WHT.
 //!
 //! Audited against AVM v1.0.0 `hybrid_fwd_txfm.c`, `idct.c`,
 //! `av2_inv_txfm2d.c`, `common_data.h`, `txb_common.c`, `quant_common.c` and
 //! `decodetxb.c` (Alliance for Open Media, BSD-3-Clause-Clear and separate
-//! AOM patent terms; see `THIRD_PARTY.md`). These are final AV2 processes,
-//! with shared lifting only where exact equivalence is independently verified. Only `DCT_DCT` (WHT at qindex zero),
-//! equal AC/DC steps, zero component deltas, no matrices, TCQ or secondary
-//! transforms are supported. Quantization is nearest-step, not an RD search.
+//! AOM patent terms; see `THIRD_PARTY.md`). The DCT kernels live in `nc-dsp`
+//! (`Dsp::av2_forward` / `Dsp::av2_inverse`, module `av2_txfm`); this module
+//! adds the lossless path, quantization and dequantization. Only `DCT_DCT`
+//! (WHT at qindex zero, 4×4 only), equal AC/DC steps, zero component deltas,
+//! no matrices, TCQ or secondary transforms are supported. Quantization is
+//! nearest-step, not an RD search.
+//!
+//! Coefficient blocks are row-major at the coded side
+//! ([`TxSize::coded_side`]): a 64×64 transform codes only its top-left 32×32
+//! coefficients. Residual blocks are row-major at the full side.
 
 use nc_common::decode::{DecodeError, Result};
+use nc_dsp::Dsp;
 
-const BLOCK: usize = 4;
+pub use nc_dsp::Av2TxSize as TxSize;
+
 const QUANT_BITS: u32 = 3;
 const UNIT_QUANT: i32 = 1 << QUANT_BITS;
 const MAX_LEVEL: i32 = (1 << 20) - 1;
 const DEQUANT_MASK: i64 = 0x00ff_ffff;
 const COEFF_MIN: i32 = -32768;
 const COEFF_MAX: i32 = 32767;
+/// Largest residual magnitude: the difference of two 8-bit samples.
+const RESIDUAL_LIMIT: i32 = 255;
+const MAX_SIDE: usize = 64;
+const MAX_CODED_AREA: usize = 32 * 32;
+const WHT_AREA: usize = 16;
 const QUANT_BASE: [u16; 25] = [
     64, 40, 41, 43, 44, 45, 47, 48, 49, 51, 52, 54, 55, 57, 59, 60, 62, 64, 66, 68, 70, 72, 74, 76,
     78,
 ];
-const DCT: [[i32; BLOCK]; BLOCK] = [
-    [64, 64, 64, 64],
-    [83, 35, -35, -83],
-    [64, -64, -64, 64],
-    [35, -83, 83, -35],
-];
-
-// AV2's even TX8 subtransform is exactly its existing TX4 matrix. HEVC's
-// even subtransform uses 36 instead of 35, so its kernel cannot be substituted.
-const DCT8_ODD: [[i32; 4]; 4] = [
-    [89, 75, 50, 18],
-    [75, -18, -89, -50],
-    [50, -89, 18, 75],
-    [18, -50, 75, -89],
-];
-
-fn dct8_forward_1d(input: [i32; 8]) -> [i32; 8] {
-    let even: [i32; 4] = std::array::from_fn(|i| input[i] + input[7 - i]);
-    let odd: [i32; 4] = std::array::from_fn(|i| input[i] - input[7 - i]);
-    let mut output = [0; 8];
-    for i in 0..4 {
-        output[2 * i] = DCT[i].iter().zip(even).map(|(&a, b)| a * b).sum();
-        output[2 * i + 1] = DCT8_ODD[i].iter().zip(odd).map(|(&a, b)| a * b).sum();
-    }
-    output
-}
-
-fn dct8_inverse_1d(input: [i32; 8]) -> [i32; 8] {
-    let mut output = [0; 8];
-    for i in 0..4 {
-        let even: i32 = (0..4).map(|k| DCT[k][i] * input[2 * k]).sum();
-        let odd: i32 = (0..4).map(|k| DCT8_ODD[k][i] * input[2 * k + 1]).sum();
-        output[i] = even + odd;
-        output[7 - i] = even - odd;
-    }
-    output
-}
-
-fn dct8_forward(input: &[i32; 64]) -> [i32; 64] {
-    let mut columns = [0; 64];
-    for x in 0..8 {
-        let output = dct8_forward_1d(std::array::from_fn(|y| input[y * 8 + x]));
-        for y in 0..8 {
-            columns[y * 8 + x] = (output[y] + 2) >> 2;
-        }
-    }
-    let mut output = [0; 64];
-    for y in 0..8 {
-        let row = dct8_forward_1d(std::array::from_fn(|x| columns[y * 8 + x]));
-        for x in 0..8 {
-            output[y * 8 + x] = (row[x] + 512) >> 10;
-        }
-    }
-    output
-}
-
-fn dct8_inverse(input: &[i32; 64]) -> [i32; 64] {
-    let mut rows = [0; 64];
-    for y in 0..8 {
-        let row = dct8_inverse_1d(std::array::from_fn(|x| input[y * 8 + x]));
-        for x in 0..8 {
-            rows[y * 8 + x] = ((row[x] + 64) >> 7).clamp(COEFF_MIN, COEFF_MAX);
-        }
-    }
-    let mut output = [0; 64];
-    for x in 0..8 {
-        let column = dct8_inverse_1d(std::array::from_fn(|y| rows[y * 8 + x]));
-        for y in 0..8 {
-            output[y * 8 + x] = ((column[y] + 1024) >> 11).clamp(-256, 255);
-        }
-    }
-    output
-}
-
-/// Quantize an 8×8 lossy DCT residual; lossless coding uses the 4×4 WHT API.
-/// # Errors
-/// Rejects qindex zero or residuals outside the 8-bit difference range.
-pub fn quantize8(residual: &[i32; 64], qindex: u8) -> Result<[i32; 64]> {
-    if qindex == 0 || residual.iter().any(|v| !(-255..=255).contains(v)) {
-        return Err(DecodeError::Unsupported(
-            "AV2 TX8 requires lossy 8-bit residuals",
-        ));
-    }
-    let step = quantizer_step_q3(qindex);
-    Ok(dct8_forward(residual)
-        .map(|value| value.signum() * ((value.abs() * UNIT_QUANT + step / 2) / step)))
-}
-
-/// Reconstruct an 8×8 lossy DCT residual with normative per-pass clipping.
-/// # Errors
-/// Rejects qindex zero and coefficient magnitudes above the 20-bit limit.
-pub fn reconstruct8(coefficients: &[i32; 64], qindex: u8) -> Result<[i32; 64]> {
-    if qindex == 0 {
-        return Err(DecodeError::Unsupported("AV2 lossless TX8 DCT"));
-    }
-    Ok(dct8_inverse(&dequantize(coefficients, qindex)?))
-}
 
 /// Native equal-DC/AC quantizer in Q3 units for an 8-bit frame without deltas.
 /// Qindex zero is the special lossless value 64, not the curve extrapolation.
@@ -131,97 +48,131 @@ pub fn quantizer_step_q3(qindex: u8) -> i32 {
     }
 }
 
+/// AVM `av2_get_tx_scale`: the extra dequantization shift of transforms
+/// above 256 samples (one bit) and above 1024 samples (two bits), which
+/// compensates their smaller forward scaling.
+fn dequant_shift(size: TxSize) -> u32 {
+    match size {
+        TxSize::Tx4 | TxSize::Tx8 | TxSize::Tx16 => 0,
+        TxSize::Tx32 => 1,
+        TxSize::Tx64 => 2,
+    }
+}
+
+/// Whether `qindex` selects the lossless WHT, which exists only at 4×4.
+fn is_lossless(size: TxSize, qindex: u8) -> Result<bool> {
+    match (qindex, size) {
+        (0, TxSize::Tx4) => Ok(true),
+        (0, _) => Err(DecodeError::Unsupported(
+            "AV2 lossless coding uses only the 4x4 WHT",
+        )),
+        _ => Ok(false),
+    }
+}
+
 // The unscaled lifting stages are shared with VP9. AV2's normative forward
 // factor is eight, and its inverse discards those three fractional bits.
-fn wht_forward(input: &[i32; 16]) -> [i32; 16] {
+fn wht_forward(input: &[i32; WHT_AREA]) -> [i32; WHT_AREA] {
     nc_dsp::reversible_wht4::forward(input).map(|value| value * UNIT_QUANT)
 }
 
-fn wht_inverse(input: &[i32; 16]) -> [i32; 16] {
+fn wht_inverse(input: &[i32; WHT_AREA]) -> [i32; WHT_AREA] {
     nc_dsp::reversible_wht4::inverse(&input.map(|value| value >> QUANT_BITS))
 }
 
-fn dct_forward(input: &[i32; 16]) -> [i32; 16] {
-    let mut columns = [0; 16];
-    for x in 0..BLOCK {
-        for (frequency, basis) in DCT.iter().enumerate() {
-            let sum: i32 = basis
-                .iter()
-                .enumerate()
-                .map(|(y, &weight)| input[y * BLOCK + x] * weight)
-                .sum();
-            // Final AV2 TX4 first pass has shift 1, second pass shift 10.
-            columns[frequency * BLOCK + x] = (sum + 1) >> 1;
-        }
-    }
-    let mut output = [0; 16];
-    for y in 0..BLOCK {
-        for (frequency, basis) in DCT.iter().enumerate() {
-            let sum: i32 = basis
-                .iter()
-                .enumerate()
-                .map(|(x, &weight)| columns[y * BLOCK + x] * weight)
-                .sum();
-            output[y * BLOCK + frequency] = (sum + 512) >> 10;
-        }
-    }
-    output
+fn wht_block(values: &[i32]) -> &[i32; WHT_AREA] {
+    values[..WHT_AREA]
+        .try_into()
+        .expect("slice has the 4x4 length")
 }
 
-fn dct_inverse(input: &[i32; 16]) -> [i32; 16] {
-    let mut rows = [0; 16];
-    for y in 0..BLOCK {
-        for x in 0..BLOCK {
-            let sum: i32 = DCT
-                .iter()
-                .enumerate()
-                .map(|(frequency, basis)| input[y * BLOCK + frequency] * basis[x])
-                .sum();
-            // AV2 clips after each pass; it does not wrap to i16 as VP9 does.
-            rows[y * BLOCK + x] = ((sum + 64) >> 7).clamp(COEFF_MIN, COEFF_MAX);
-        }
-    }
-    let mut output = [0; 16];
-    for y in 0..BLOCK {
-        for x in 0..BLOCK {
-            let sum: i32 = DCT
-                .iter()
-                .enumerate()
-                .map(|(frequency, basis)| rows[frequency * BLOCK + x] * basis[y])
-                .sum();
-            output[y * BLOCK + x] = ((sum + 512) >> 10).clamp(-256, 255);
-        }
-    }
-    output
-}
-
-/// Encode a raster-order 4×4 8-bit residual into signed quantized coefficients.
-/// Uses reversible WHT for zero qindex and `DCT_DCT` otherwise.
-/// # Errors
-/// Rejects residuals outside the difference range of two 8-bit samples.
-pub fn quantize(residual: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
-    if residual.iter().any(|value| !(-255..=255).contains(value)) {
-        return Err(DecodeError::Unsupported(
-            "AV2 transform requires an 8-bit residual",
-        ));
-    }
-    let transformed = if qindex == 0 {
-        wht_forward(residual)
-    } else {
-        dct_forward(residual)
-    };
-    let step = quantizer_step_q3(qindex);
-    Ok(transformed.map(|value| value.signum() * ((value.abs() * UNIT_QUANT + step / 2) / step)))
-}
-
-/// Apply AV2's no-TCQ, no-matrix dequantization to raster-order coefficients.
+/// Forward transform of a row-major `side × side` 8-bit residual into the
+/// coded coefficients: the reversible WHT at qindex zero (4×4 only),
+/// otherwise AVM's forward `DCT_DCT`.
 ///
-/// Magnitudes are multiplied, masked to 24 bits and rounded from Q3 before
-/// restoring signs and clipping to the normative 8-bit coefficient range.
+/// # Errors
+/// Rejects residuals outside the difference range of two 8-bit samples and
+/// lossless coding above 4×4.
+///
+/// # Panics
+/// If `residual` holds fewer than `side²` or `coefficients` fewer than
+/// `size.coded_area()` values.
+pub fn forward(
+    dsp: &Dsp,
+    size: TxSize,
+    residual: &[i32],
+    qindex: u8,
+    coefficients: &mut [i32],
+) -> Result<()> {
+    let area = size.side() * size.side();
+    let mut samples = [0i16; MAX_SIDE * MAX_SIDE];
+    for (sample, &value) in samples.iter_mut().zip(&residual[..area]) {
+        *sample = i16::try_from(value)
+            .ok()
+            .filter(|v| i32::from(*v).abs() <= RESIDUAL_LIMIT)
+            .ok_or(DecodeError::Unsupported(
+                "AV2 transform requires an 8-bit residual",
+            ))?;
+    }
+    if is_lossless(size, qindex)? {
+        coefficients[..WHT_AREA].copy_from_slice(&wht_forward(wht_block(residual)));
+    } else {
+        dsp.av2_forward(size, &samples[..area], size.side(), coefficients);
+    }
+    Ok(())
+}
+
+/// Nearest-step quantization of coded coefficients into signed levels, the
+/// inverse of [`dequantize`]'s scaling (`|c| · 2^(3 + shift) / step`, with
+/// the size's dequantization shift), capped at the 20-bit level limit.
+///
+/// # Panics
+/// If `coefficients` or `levels` holds fewer than `size.coded_area()` values.
+pub fn quantize(size: TxSize, coefficients: &[i32], qindex: u8, levels: &mut [i32]) {
+    let step = i64::from(quantizer_step_q3(qindex));
+    let shift = QUANT_BITS + dequant_shift(size);
+    let area = size.coded_area();
+    for (level, &value) in levels[..area].iter_mut().zip(&coefficients[..area]) {
+        let magnitude = ((i64::from(value.unsigned_abs()) << shift) + step / 2) / step;
+        *level = magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum();
+    }
+}
+
+/// [`forward`] then [`quantize`]: the coded levels of a residual.
+///
+/// # Errors
+/// As [`forward`].
+///
+/// # Panics
+/// As [`forward`], with `levels` in place of `coefficients`.
+pub fn quantize_residual(
+    dsp: &Dsp,
+    size: TxSize,
+    residual: &[i32],
+    qindex: u8,
+    levels: &mut [i32],
+) -> Result<()> {
+    let mut coefficients = [0; MAX_CODED_AREA];
+    forward(dsp, size, residual, qindex, &mut coefficients)?;
+    quantize(size, &coefficients, qindex, levels);
+    Ok(())
+}
+
+/// Apply AV2's no-TCQ, no-matrix dequantization to coded levels.
+///
+/// Magnitudes are multiplied, masked to 24 bits, rounded from Q3, shifted by
+/// the size's dequantization shift (AVM `av2_read_coeffs_txb`) and clipped
+/// with their sign to the normative 8-bit coefficient range.
+///
 /// # Errors
 /// Rejects coded levels exceeding AV2's 20-bit limit, including `i32::MIN`.
-pub fn dequantize<const N: usize>(coefficients: &[i32; N], qindex: u8) -> Result<[i32; N]> {
-    if coefficients
+///
+/// # Panics
+/// If `levels` or `out` holds fewer than `size.coded_area()` values.
+pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> Result<()> {
+    let area = size.coded_area();
+    let levels = &levels[..area];
+    if levels
         .iter()
         .any(|value| !(-MAX_LEVEL..=MAX_LEVEL).contains(value))
     {
@@ -230,98 +181,183 @@ pub fn dequantize<const N: usize>(coefficients: &[i32; N], qindex: u8) -> Result
         ));
     }
     let step = i64::from(quantizer_step_q3(qindex));
-    Ok(coefficients.map(|value| {
+    let shift = dequant_shift(size);
+    for (coefficient, &value) in out[..area].iter_mut().zip(levels) {
         let product = (i64::from(value.abs()) * step) & DEQUANT_MASK;
-        let magnitude = ((product + 4) >> QUANT_BITS) as i32;
-        (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX)
-    }))
+        let magnitude = (((product + 4) >> QUANT_BITS) >> shift) as i32;
+        *coefficient = (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX);
+    }
+    Ok(())
 }
 
-/// Reconstruct a 4×4 residual; the caller adds its predictor and clips to 0..255.
+/// Reconstruct the row-major `side × side` residual of coded levels; the
+/// caller adds its predictor and clips to 0..255.
+///
 /// # Errors
-/// Rejects coded levels outside the normative bounded range.
-pub fn reconstruct(coefficients: &[i32; 16], qindex: u8) -> Result<[i32; 16]> {
-    let dequantized = dequantize(coefficients, qindex)?;
-    Ok(if qindex == 0 {
-        wht_inverse(&dequantized)
+/// Rejects coded levels outside the normative bounded range and lossless
+/// coding above 4×4.
+///
+/// # Panics
+/// If `levels` holds fewer than `size.coded_area()` or `residual` fewer than
+/// `side²` values.
+pub fn reconstruct(
+    dsp: &Dsp,
+    size: TxSize,
+    levels: &[i32],
+    qindex: u8,
+    residual: &mut [i32],
+) -> Result<()> {
+    let lossless = is_lossless(size, qindex)?;
+    let mut coefficients = [0; MAX_CODED_AREA];
+    dequantize(size, levels, qindex, &mut coefficients)?;
+    if lossless {
+        residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(&coefficients)));
     } else {
-        dct_inverse(&dequantized)
-    })
+        dsp.av2_inverse(size, &coefficients, residual);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_dsp::Isa;
 
-    const TX8_HASHES: [u64; 5] = [
-        7_394_461_545_706_306_953,
-        13_470_341_489_985_369_725,
-        17_945_927_254_867_994_320,
-        834_658_859_093_866_737,
-        11_172_653_938_983_297_178,
-    ];
-    fn hash8(hash: &mut u64, values: &[i32; 64]) {
+    /// Every kernel set this machine runs: the scalar reference and the best.
+    fn dsps() -> [Dsp; 2] {
+        [Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()]
+    }
+
+    fn levels_of(dsp: &Dsp, size: TxSize, residual: &[i32], qindex: u8) -> Vec<i32> {
+        let mut levels = vec![0; size.coded_area()];
+        quantize_residual(dsp, size, residual, qindex, &mut levels).unwrap();
+        levels
+    }
+
+    fn reconstruct_of(dsp: &Dsp, size: TxSize, levels: &[i32], qindex: u8) -> Vec<i32> {
+        let mut residual = vec![0; size.side() * size.side()];
+        reconstruct(dsp, size, levels, qindex, &mut residual).unwrap();
+        residual
+    }
+
+    fn hash(hash: &mut u64, values: &[i32]) {
         for &value in values {
             *hash = (*hash ^ u64::from(value as u32)).wrapping_mul(1_099_511_628_211);
         }
     }
+
+    const FNV_OFFSET: u64 = 14_695_981_039_346_656_037;
+
+    /// `tools/codegen/check_av2_dct.py` (original AVM `fwd_txfm_c`,
+    /// `inv_txfm_c` and decoder dequant), by size: forward, levels, dequant,
+    /// reconstruction, clipped extreme levels, all-qindex dequant. The 8×8
+    /// row equals the earlier standalone TX8 oracle's hashes.
+    const DCT_HASHES: [[u64; 6]; 5] = [
+        [
+            9_102_275_776_819_511_632,
+            15_382_130_019_203_076_871,
+            14_976_315_994_595_328_546,
+            5_848_680_624_197_813_388,
+            5_455_307_702_738_382_849,
+            530_158_922_434_143_729,
+        ],
+        [
+            7_394_461_545_706_306_953,
+            13_470_341_489_985_369_725,
+            17_945_927_254_867_994_320,
+            834_658_859_093_866_737,
+            11_172_653_938_983_297_178,
+            530_158_922_434_143_729,
+        ],
+        [
+            8_949_498_047_874_491_295,
+            926_883_795_850_287_007,
+            10_146_913_358_275_822_781,
+            2_519_957_390_725_468_903,
+            3_602_894_678_082_665_994,
+            530_158_922_434_143_729,
+        ],
+        [
+            5_327_027_826_085_476_935,
+            12_288_279_349_139_452_451,
+            5_432_341_847_771_408_680,
+            13_584_179_198_312_964_650,
+            2_348_052_779_513_892_033,
+            2_331_820_005_946_854_674,
+        ],
+        [
+            4_068_628_199_328_138_521,
+            4_519_847_499_956_397_172,
+            959_808_737_485_194_618,
+            460_946_408_838_823_053,
+            2_704_284_973_351_323_761,
+            6_701_961_739_401_030_818,
+        ],
+    ];
+
+    /// The oracle's residual patterns: zero, ±255 flat, a ±255 alternation,
+    /// single first/last impulses and LCG noise.
+    fn pattern(n: usize, qindex: u8, kind: u32) -> Vec<i32> {
+        let mut state = u32::from(qindex) * 7919 + kind * 104_729;
+        (0..n * n)
+            .map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                match kind {
+                    1 => 255,
+                    2 => -255,
+                    3 => [-255, 255][i % 2],
+                    4 => i32::from(i == 0) * 255,
+                    5 => i32::from(i == n * n - 1) * -255,
+                    6 | 7 => (state % 511) as i32 - 255,
+                    _ => 0,
+                }
+            })
+            .collect()
+    }
+
     #[test]
-    fn tx8_matches_original_c_all_quantizers_and_clipping() {
-        let mut hashes = [14_695_981_039_346_656_037; 5];
-        for q in 1..=255u8 {
-            for kind in 0..8 {
-                let mut state = u32::from(q) * 7919 + kind * 104_729;
-                let residual = std::array::from_fn(|i| {
-                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    match kind {
-                        0 => 0,
-                        1 => 255,
-                        2 => -255,
-                        3 => {
-                            if i % 2 == 1 {
-                                255
-                            } else {
-                                -255
-                            }
-                        }
-                        4 => {
-                            if i == 0 {
-                                255
-                            } else {
-                                0
-                            }
-                        }
-                        5 => {
-                            if i == 63 {
-                                -255
-                            } else {
-                                0
-                            }
-                        }
-                        _ => (state % 511) as i32 - 255,
+    fn dct_matches_original_avm_all_sizes_and_quantizers() {
+        for dsp in dsps() {
+            for (size, expected) in TxSize::ALL.into_iter().zip(DCT_HASHES) {
+                let (n, area) = (size.side(), size.coded_area());
+                let mut hashes = [FNV_OFFSET; 6];
+                let mut coefficients = vec![0; area];
+                let mut dequantized = vec![0; area];
+                for q in 1..=255u8 {
+                    for kind in 0..8 {
+                        let residual = pattern(n, q, kind);
+                        forward(&dsp, size, &residual, q, &mut coefficients).unwrap();
+                        hash(&mut hashes[0], &coefficients);
+                        let levels = levels_of(&dsp, size, &residual, q);
+                        hash(&mut hashes[1], &levels);
+                        dequantize(size, &levels, q, &mut dequantized).unwrap();
+                        hash(&mut hashes[2], &dequantized);
+                        hash(&mut hashes[3], &reconstruct_of(&dsp, size, &levels, q));
                     }
-                });
-                hash8(&mut hashes[0], &dct8_forward(&residual));
-                let coefficients = quantize8(&residual, q).unwrap();
-                hash8(&mut hashes[1], &coefficients);
-                hash8(&mut hashes[2], &dequantize(&coefficients, q).unwrap());
-                hash8(&mut hashes[3], &reconstruct8(&coefficients, q).unwrap());
+                    let extreme: Vec<i32> = (0..area)
+                        .map(|i| {
+                            let magnitude = [1_048_575, 32767, 1][i % 3];
+                            if i % 2 == 1 { -magnitude } else { magnitude }
+                        })
+                        .collect();
+                    hash(&mut hashes[4], &reconstruct_of(&dsp, size, &extreme, q));
+                }
+                let mut one = [0];
+                for q in 0..=255u8 {
+                    for i in 0..16 {
+                        let magnitude = [0, 1, 2, 17, 1023, 32767, 65535, 1_048_575][i / 2];
+                        let level = if i % 2 == 1 { -magnitude } else { magnitude };
+                        let mut levels = [0; MAX_CODED_AREA];
+                        levels[0] = level;
+                        let mut out = [0; MAX_CODED_AREA];
+                        dequantize(size, &levels, q, &mut out).unwrap();
+                        one[0] = out[0];
+                        hash(&mut hashes[5], &one);
+                    }
+                }
+                assert_eq!(hashes, expected, "{size:?} on {:?}", dsp.isa());
             }
-            let extreme = std::array::from_fn(|i| {
-                let magnitude = match i % 3 {
-                    0 => 1_048_575,
-                    1 => 32767,
-                    _ => 1,
-                };
-                if i % 2 == 1 { -magnitude } else { magnitude }
-            });
-            hash8(&mut hashes[4], &reconstruct8(&extreme, q).unwrap());
         }
-        assert_eq!(hashes, TX8_HASHES);
-        assert!(quantize8(&[0; 64], 0).is_err());
-        assert!(reconstruct8(&[0; 64], 0).is_err());
-        assert!(quantize8(&[256; 64], 100).is_err());
-        assert!(reconstruct8(&[i32::MIN; 64], 100).is_err());
     }
 
     const SOURCE: [i32; 16] = [
@@ -413,23 +449,31 @@ mod tests {
     #[test]
     fn matches_original_avm_transforms_and_dequantization() {
         assert_eq!(wht_forward(&SOURCE), WHT_FORWARD);
-        assert_eq!(dct_forward(&SOURCE), DCT_FORWARD);
-        for (index, qindex) in [0, 1, 2, 24, 25, 100, 255].into_iter().enumerate() {
-            assert_eq!(quantize(&SOURCE, qindex).unwrap(), LEVELS[index]);
-            assert_eq!(dequantize(&LEVELS[index], qindex).unwrap(), DEQUANT[index]);
-            assert_eq!(reconstruct(&LEVELS[index], qindex).unwrap(), RECON[index]);
+        for dsp in dsps() {
+            let mut coefficients = [0; 16];
+            forward(&dsp, TxSize::Tx4, &SOURCE, 1, &mut coefficients).unwrap();
+            assert_eq!(coefficients, DCT_FORWARD);
+            for (index, qindex) in [0, 1, 2, 24, 25, 100, 255].into_iter().enumerate() {
+                assert_eq!(levels_of(&dsp, TxSize::Tx4, &SOURCE, qindex), LEVELS[index]);
+                let mut dequantized = [0; 16];
+                dequantize(TxSize::Tx4, &LEVELS[index], qindex, &mut dequantized).unwrap();
+                assert_eq!(dequantized, DEQUANT[index]);
+                assert_eq!(
+                    reconstruct_of(&dsp, TxSize::Tx4, &LEVELS[index], qindex),
+                    RECON[index]
+                );
+            }
         }
         let extremes = [
             0, 1, -1, 2, -2, 17, -17, 1023, -1023, 32767, -32767, 65535, -65535, 1_048_575,
             -1_048_575, 123_456,
         ];
         for (index, qindex) in [0, 2, 255].into_iter().enumerate() {
-            assert_eq!(
-                dequantize(&extremes, qindex).unwrap(),
-                EXTREME_DEQUANT[index]
-            );
+            let mut dequantized = [0; 16];
+            dequantize(TxSize::Tx4, &extremes, qindex, &mut dequantized).unwrap();
+            assert_eq!(dequantized, EXTREME_DEQUANT[index]);
         }
-        let mut hash = 14_695_981_039_346_656_037_u64;
+        let mut hash = FNV_OFFSET;
         for qindex in 0..=255 {
             for byte in quantizer_step_q3(qindex).to_le_bytes() {
                 hash = (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211);
@@ -440,12 +484,17 @@ mod tests {
 
     #[test]
     fn lossless_is_exact_for_extremes_and_texture() {
+        let dsp = Dsp::new();
+        let round_trip = |source: &[i32; 16]| {
+            reconstruct_of(
+                &dsp,
+                TxSize::Tx4,
+                &levels_of(&dsp, TxSize::Tx4, source, 0),
+                0,
+            )
+        };
         for value in [-255, 0, 255] {
-            let source = [value; 16];
-            assert_eq!(
-                reconstruct(&quantize(&source, 0).unwrap(), 0).unwrap(),
-                source
-            );
+            assert_eq!(round_trip(&[value; 16]), [value; 16]);
         }
         let mut state = 0x7a15_3b91u32;
         for _ in 0..2048 {
@@ -455,22 +504,30 @@ mod tests {
                 state ^= state << 5;
                 (state % 511) as i32 - 255
             });
-            assert_eq!(
-                reconstruct(&quantize(&source, 0).unwrap(), 0).unwrap(),
-                source
-            );
+            assert_eq!(round_trip(&source), source);
         }
     }
 
     #[test]
     fn rejects_hostile_ranges_before_arithmetic() {
-        assert!(quantize(&[256; 16], 1).is_err());
-        assert!(quantize(&[i32::MIN; 16], 0).is_err());
-        for value in [i32::MIN, i32::MAX, MAX_LEVEL + 1, -MAX_LEVEL - 1] {
-            assert!(reconstruct(&[value; 16], 255).is_err());
+        let dsp = Dsp::new();
+        let mut out = [0; 4096];
+        assert!(forward(&dsp, TxSize::Tx4, &[256; 16], 1, &mut out).is_err());
+        assert!(forward(&dsp, TxSize::Tx4, &[i32::MIN; 16], 0, &mut out).is_err());
+        assert!(forward(&dsp, TxSize::Tx64, &[-256; 4096], 9, &mut out).is_err());
+        for size in TxSize::ALL {
+            for value in [i32::MIN, i32::MAX, MAX_LEVEL + 1, -MAX_LEVEL - 1] {
+                assert!(reconstruct(&dsp, size, &[value; 1024], 255, &mut out).is_err());
+            }
+            for qindex in 1..=255 {
+                reconstruct(&dsp, size, &[0; 1024], qindex, &mut out).unwrap();
+                assert!(out.iter().all(|&v| v == 0));
+            }
         }
-        for qindex in 0..=255 {
-            assert_eq!(reconstruct(&[0; 16], qindex).unwrap(), [0; 16]);
+        for size in [TxSize::Tx8, TxSize::Tx16, TxSize::Tx32, TxSize::Tx64] {
+            assert!(forward(&dsp, size, &[0; 4096], 0, &mut out).is_err());
+            assert!(reconstruct(&dsp, size, &[0; 1024], 0, &mut out).is_err());
         }
+        assert_eq!(reconstruct_of(&dsp, TxSize::Tx4, &[0; 16], 0), [0; 16]);
     }
 }

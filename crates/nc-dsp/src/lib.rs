@@ -15,6 +15,7 @@
 //!   [`Dsp::with_isa`] (used by tests and benchmarks).
 //! - SIMD modules contain kernels only, never control logic.
 
+mod av2_txfm;
 mod block;
 mod cdef;
 mod codec_txfm;
@@ -33,6 +34,7 @@ mod txfm;
 mod vp9_txfm;
 pub use vp9_txfm::{vp9_forward_dct, vp9_forward_dct8, vp9_inverse_dct, vp9_inverse_dct8};
 
+pub use av2_txfm::Av2TxSize;
 pub use block::BlockSize;
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefSource};
 pub use codec_txfm::{H264Quantizer, HevcQuantizer, HevcTransform};

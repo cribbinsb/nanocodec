@@ -296,6 +296,12 @@ Additional native AV2 modules reference the same pinned release:
   `tools/codegen/check_av2_*.py` drivers compile original C routines as external
   differential oracles. Compatible prediction and reversible-transform kernels
   are shared through `nc-dsp`; AV2-specific rounding remains explicit.
+- `nc-dsp/src/av2_txfm/`: the square `DCT_DCT` kernels (4×4..64×64) of
+  `av2/common/idct.c` (`inv_txfm_c`), `av2/encoder/hybrid_fwd_txfm.c`
+  (`fwd_txfm_c`), `av2/common/txb_common.c` and `av2/common/common_data.h`,
+  restructured as one even/odd butterfly generated from a 64-entry cosine
+  table. `tools/codegen/check_av2_dct.py` compiles the original 2-D drivers,
+  kernels and decoder dequantization as the differential oracle.
 
 Full notices: [LICENSE](docs/licenses/avm/LICENSE) and
 [separate patent license](docs/licenses/avm/PATENTS). The Clear BSD software

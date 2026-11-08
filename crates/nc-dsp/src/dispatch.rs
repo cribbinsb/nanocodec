@@ -12,6 +12,7 @@
 
 use nc_common::{PlaneView, PlaneViewMut};
 
+use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefFns, CdefSource};
 use crate::codec_txfm::{
@@ -38,6 +39,7 @@ pub struct Dsp {
     sample: SampleFns,
     txfm: TxfmFns,
     codec_txfm: CodecTxfmFns,
+    av2_txfm: Av2TxfmFns,
     mc: McFns,
     diff: DiffFns,
     cdef: CdefFns,
@@ -150,6 +152,9 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
+        // SIMD AV2 kernels are not written yet: every ISA uses the scalar
+        // reference.
+        let av2_txfm = av2_txfm::scalar::av2_txfm_fns();
         // SAFETY: support for `isa` was checked above.
         let convert = unsafe { convert_fns(isa) };
         Some(Self {
@@ -158,6 +163,7 @@ impl Dsp {
             sample,
             txfm,
             codec_txfm,
+            av2_txfm,
             mc,
             diff,
             cdef,
@@ -1482,6 +1488,41 @@ impl Dsp {
         );
         // SAFETY: as for `av1_forward_dct`.
         unsafe { (self.txfm.dequantize)(levels, q, out) }
+    }
+}
+
+/// AV2 (AVM v1.0.0) square DCTs (`av2_txfm` module docs for the exact
+/// definitions and input ranges).
+impl Dsp {
+    /// AV2 forward DCT (AVM's encoder scaling) of the `n`x`n` residual at
+    /// `residual` (row-major, `stride`) into the coded row-major coefficients
+    /// (`size.coded_area()`; a 64x64 transform keeps the top-left 32x32).
+    /// Residuals must be differences of 8-bit samples (`|r| <= 255`).
+    ///
+    /// # Panics
+    ///
+    /// If `residual` does not cover `n` rows at `stride >= n`, or
+    /// `out.len() < size.coded_area()`.
+    pub fn av2_forward(&self, size: Av2TxSize, residual: &[i16], stride: usize, out: &mut [i32]) {
+        check_square_i16(size.side(), residual.len(), stride);
+        check_coeffs(size.coded_side(), out.len());
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`);
+        // the kernel bounds-checks its slices.
+        unsafe { (self.av2_txfm.forward[size as usize])(residual, stride, out) }
+    }
+
+    /// AV2 normative inverse DCT (AVM `inv_txfm_c`) of the coded row-major
+    /// `coeffs` (clamped to 16 bits on load) into the row-major `n`x`n`
+    /// residual `out`, each sample within `-256..=255`.
+    ///
+    /// # Panics
+    ///
+    /// If `coeffs.len() < size.coded_area()` or `out.len() < n * n`.
+    pub fn av2_inverse(&self, size: Av2TxSize, coeffs: &[i32], out: &mut [i32]) {
+        check_coeffs(size.coded_side(), coeffs.len());
+        check_coeffs(size.side(), out.len());
+        // SAFETY: as for `av2_forward`.
+        unsafe { (self.av2_txfm.inverse[size as usize])(coeffs, out) }
     }
 }
 

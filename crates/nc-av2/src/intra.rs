@@ -9,6 +9,8 @@ use coeff::TxSize;
 use intra_modes::Mode;
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
+use transform::TxSize;
 
 /// Encoded packet and encoder reconstruction for external conformance checks.
 #[derive(Debug)]
@@ -29,6 +31,7 @@ pub(crate) struct Tile {
     qindex: u8,
     planes: [Plane; 3],
     pub(crate) reconstruction: Picture,
+    pub(crate) dsp: Dsp,
 }
 impl Tile {
     pub(crate) fn new(width: usize, height: usize, qindex: u8) -> Result<Self> {
@@ -59,6 +62,7 @@ impl Tile {
             planes,
             reconstruction: Picture::new(width, height, 0)
                 .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
+            dsp: Dsp::new(),
         })
     }
 
@@ -117,7 +121,14 @@ impl Tile {
         prediction: &[i32; 64],
         coefficients: &[i32; 64],
     ) -> Result<()> {
-        let residual = transform::reconstruct8(coefficients, self.qindex)?;
+        let mut residual = [0; 64];
+        transform::reconstruct(
+            &self.dsp,
+            TxSize::Tx8,
+            coefficients,
+            self.qindex,
+            &mut residual,
+        )?;
         let mut view = self.reconstruction.plane_mut(PlaneIndex::Y).view_mut();
         for i in 0..64 {
             view.row_mut(y + i / 8)[x + i % 8] = (prediction[i] + residual[i]).clamp(0, 255) as u8;
@@ -133,11 +144,16 @@ impl Tile {
         prediction: &[i32; 16],
         coefficients: &[i32; 16],
     ) -> Result<()> {
-        let residual = if coefficients.iter().all(|&c| c == 0) {
-            [0; 16]
-        } else {
-            transform::reconstruct(coefficients, self.qindex)?
-        };
+        let mut residual = [0; 16];
+        if coefficients.iter().any(|&c| c != 0) {
+            transform::reconstruct(
+                &self.dsp,
+                TxSize::Tx4,
+                coefficients,
+                self.qindex,
+                &mut residual,
+            )?;
+        }
         let mut view = self.reconstruction.plane_mut(PlaneIndex::ALL[p]).view_mut();
         for row in 0..4 {
             for col in 0..4 {
@@ -314,9 +330,16 @@ pub fn encode_keyframe_with_options(
             let prediction =
                 intra_modes::predict8(picture.reconstruction.plane(PlaneIndex::Y), x, y, luma);
             let view = source.plane(PlaneIndex::Y).view();
-            let residual =
+            let residual: [i32; 64] =
                 std::array::from_fn(|i| i32::from(view.row(y + i / 8)[x + i % 8]) - prediction[i]);
-            let coefficients = transform::quantize8(&residual, qindex)?;
+            let mut coefficients = [0; 64];
+            transform::quantize_residual(
+                &picture.dsp,
+                TxSize::Tx8,
+                &residual,
+                qindex,
+                &mut coefficients,
+            )?;
             coeff::write(
                 writer,
                 &coefficients,
@@ -335,9 +358,16 @@ pub fn encode_keyframe_with_options(
                 if p == 0 { luma } else { chroma },
             );
             let view = source.plane(PlaneIndex::ALL[p]).view();
-            let residual =
+            let residual: [i32; 16] =
                 std::array::from_fn(|i| i32::from(view.row(y + i / 4)[x + i % 4]) - prediction[i]);
-            let coefficients = transform::quantize(&residual, qindex)?;
+            let mut coefficients = [0; 16];
+            transform::quantize_residual(
+                &picture.dsp,
+                TxSize::Tx4,
+                &residual,
+                qindex,
+                &mut coefficients,
+            )?;
             coeff::write(
                 writer,
                 &coefficients,

@@ -1,4 +1,5 @@
 //! Bounded native motion diagnostic; isolated coefficient bytes include coder termination.
+use nc_av2::transform::TxSize;
 use nc_av2::{coeff, entropy, intra, motion, mv_refs, partition, prediction, transform};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
@@ -71,7 +72,7 @@ fn measure(
         )
         .unwrap();
         let view = source.plane(PlaneIndex::ALL[p]).view();
-        let residual = std::array::from_fn(|i| {
+        let residual: [i32; 16] = std::array::from_fn(|i| {
             i32::from(view.row(by + i / 4)[bx + i % 4]) - i32::from(pixels[i])
         });
         let sse = residual
@@ -83,8 +84,10 @@ fn measure(
         } else {
             result.uv += sse;
         }
-        let levels = transform::quantize(&residual, q).unwrap();
-        let reconstructed = transform::reconstruct(&levels, q).unwrap();
+        let mut levels = [0; 16];
+        transform::quantize_residual(dsp, TxSize::Tx4, &residual, q, &mut levels).unwrap();
+        let mut reconstructed = [0; 16];
+        transform::reconstruct(dsp, TxSize::Tx4, &levels, q, &mut reconstructed).unwrap();
         for i in 0..16 {
             let value = (i32::from(pixels[i]) + reconstructed[i]).clamp(0, 255);
             result.recon +=

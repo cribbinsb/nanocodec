@@ -85,7 +85,7 @@ impl Element for i32 {
 ///
 /// Every element of `buf[..len]` must have been written.
 #[inline(always)]
-unsafe fn written(buf: &[MaybeUninit<i32>], len: usize) -> &[i32] {
+pub(crate) unsafe fn written(buf: &[MaybeUninit<i32>], len: usize) -> &[i32] {
     debug_assert!(len <= buf.len());
     // SAFETY: the caller wrote `buf[..len]`; `MaybeUninit<i32>` has the
     // layout of `i32`.
@@ -96,7 +96,7 @@ unsafe fn written(buf: &[MaybeUninit<i32>], len: usize) -> &[i32] {
 /// `store_transposed` can write into it. Sound: writes through the view only
 /// ever store initialised `i32`s.
 #[inline(always)]
-fn as_uninit(out: &mut [i32]) -> &mut [MaybeUninit<i32>] {
+pub(crate) fn as_uninit(out: &mut [i32]) -> &mut [MaybeUninit<i32>] {
     // SAFETY: `MaybeUninit<i32>` has the layout of `i32`, the view borrows
     // `out` mutably for its lifetime, and nothing de-initialises elements.
     unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len()) }

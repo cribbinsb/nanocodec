@@ -14,6 +14,7 @@ use coeff::TxSize;
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
+use transform::TxSize;
 
 const IS_INTER: [u16; 2] = [31246, 0];
 const PERCENT_DENOMINATOR: f64 = 100.0;
@@ -218,17 +219,8 @@ impl Prepared {
                 },
                 |cache| cache.residuals[index],
             );
-            let coefficients = if residual.iter().all(|&v| v == 0) {
-                [0; 16]
-            } else {
-                transform::quantize(&residual, qindex)?
-            };
+            let (coefficients, inverse) = code_residual(dsp, TxSize::Tx4, &residual, qindex)?;
             let zero = coefficients.iter().all(|&v| v == 0);
-            let inverse = if zero {
-                [0; 16]
-            } else {
-                transform::reconstruct(&coefficients, qindex)?
-            };
             result.skip &= zero;
             for i in 0..16 {
                 let value = (predicted[i] + inverse[i]).clamp(0, 255) as u8;
@@ -271,17 +263,9 @@ impl Prepared {
                 std::array::from_fn(|i| i32::from(view.row(y + i / 8)[x + i % 8]) - predicted[i]);
             (predicted, residual)
         };
-        self.coefficients8 = if residual.iter().all(|&v| v == 0) {
-            [0; 64]
-        } else {
-            transform::quantize8(&residual, qindex)?
-        };
-        self.skip = self.coefficients8.iter().all(|&v| v == 0);
-        let inverse = if self.skip {
-            [0; 64]
-        } else {
-            transform::reconstruct8(&self.coefficients8, qindex)?
-        };
+        let (levels, inverse) = code_residual(dsp, TxSize::Tx8, &residual, qindex)?;
+        self.coefficients8 = levels;
+        self.skip = levels.iter().all(|&v| v == 0);
         for i in 0..64 {
             let (row, col) = (i / 8, i % 8);
             let block = (row / 4) * 2 + col / 4;
@@ -724,6 +708,25 @@ fn encode_inter_impl(
         packet,
         reconstruction,
     })
+}
+
+/// Levels and reconstructed residual of an `N`-sample residual block coded
+/// with `size`; zero residuals and all-zero levels skip the arithmetic.
+fn code_residual<const N: usize>(
+    dsp: &Dsp,
+    size: TxSize,
+    residual: &[i32; N],
+    qindex: u8,
+) -> Result<([i32; N], [i32; N])> {
+    let mut levels = [0; N];
+    let mut inverse = [0; N];
+    if residual.iter().any(|&v| v != 0) {
+        transform::quantize_residual(dsp, size, residual, qindex, &mut levels)?;
+        if levels.iter().any(|&v| v != 0) {
+            transform::reconstruct(dsp, size, &levels, qindex, &mut inverse)?;
+        }
+    }
+    Ok((levels, inverse))
 }
 
 #[cfg(test)]
