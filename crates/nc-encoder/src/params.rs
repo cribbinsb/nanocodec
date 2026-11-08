@@ -312,7 +312,12 @@ param_group! {
             "fixed QP: T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
         middle_step_ratio: 0.70, [0.1, 1.0],
             "fixed QP: T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
-        cbr_base_step_ratio: 0.40, [0.1, 1.0],
+        // CBR, L1T3, single key, 240 frames, staged proxy-6 vs 0.40 (PSNR /
+        // VMAF BD, worst-1% PSNR / VMAF): AV1 -2.2% / -1.7% (+0.1% / +0.6%),
+        // H.264 -2.1% / -1.6% (-0.3% / +1.7%), HEVC -3.4% / -2.1% (-0.2% /
+        // +0.3%). 0.30 gains more on the mean
+        // (AV1 -3.5% / -2.3%) but costs worst-1% VMAF up to +5.5% (flicker).
+        cbr_base_step_ratio: 0.35, [0.1, 1.0],
             "rate control: T0 step fraction of the top layer's around the controller's level (CBR prefers more T0 boost than fixed QP)",
         cbr_middle_step_ratio: 0.70, [0.1, 1.0],
             "rate control: T1 step fraction of the top layer's in 3-layer structures",
