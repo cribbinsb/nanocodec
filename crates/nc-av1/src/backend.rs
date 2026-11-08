@@ -254,7 +254,10 @@ nc_encoder::param_group! {
         /// A consistency fix: 0 sent key chroma to qindex 0 at inter q108.
         keyframe_chroma_scaled: 1.0, [0.0, 1.0],
             "key-frame chroma offset: 1 keeps the inter chroma/luma step ratio on key frames (fixed QP and rate control), 0 subtracts the inter qindex offset from the key qindex (much finer key chroma)",
-        keyframe_intra_modes: 0.0, [0.0, 2.0],
+        /// 2 vs 0 (transform-RD mode ranking), staged screen, full TRAIN15
+        /// 60f: PSNR-YUV/V1 BD −1.28%/−2.19%, 13/15 clips better on both;
+        /// +172M instructions per 720p key frame at q200 (key ~1.9x).
+        keyframe_intra_modes: 2.0, [0.0, 2.0],
             "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
         intra_rate_scale: 1.0, [0.25, 4.0],
             "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
