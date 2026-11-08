@@ -48,6 +48,11 @@ impl Timeline {
         }
     }
 
+    /// Untimed frames from now on are one nominal frame of `rate` apart.
+    pub fn set_rate(&mut self, rate: FrameRate) {
+        self.nominal_us = Self::new(rate).nominal_us;
+    }
+
     /// Time the next frame: `given` is its capture time, if known.
     pub fn next(&mut self, given: Option<i64>) -> FrameTime {
         let time = match (given, self.last_us) {

@@ -119,6 +119,10 @@ nc_status nc_encoder_report_loss(nc_encoder *encoder, uint64_t index);
  * sets / sequence header); later frames must have the new size. */
 nc_status nc_encoder_set_resolution(nc_encoder *encoder, uint32_t width, uint32_t height);
 
+/* Untimed frames from the next one on are den/num seconds apart (frames
+ * with timestamps follow their own times; a rate change needs nothing). */
+nc_status nc_encoder_set_frame_rate(nc_encoder *encoder, uint32_t num, uint32_t den);
+
 /* Intra refresh: period >= 2 frames per sweep, 0 = off. */
 nc_status nc_encoder_set_intra_refresh(nc_encoder *encoder, uint32_t period);
 

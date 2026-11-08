@@ -35,11 +35,13 @@ COLOUR_CASES=(
 )
 
 # Timing settings (flags; files are relative to $WORK). The timestamps
-# simulate a 30 fps camera that drops two frames in every ten.
+# simulate a 30 fps camera that drops two frames in every ten (ts.txt) and
+# one switching from 30 to 15 fps (ts-rate.txt).
 TIMING_CASES=(
   "--timing constant"
   "--timing variable"
   "--timestamps $WORK/ts.txt --bitrate 300"
+  "--timestamps $WORK/ts-rate.txt --bitrate 300"
 )
 
 # Frame dropping: a target far below the maximum-quantizer rate, so frames
@@ -116,6 +118,14 @@ md5() { md5sum <"$1" | cut -d' ' -f1; }
     t=$((t + (i % 10 == 9 ? 100000 : 33333)))
   done
 } >"$WORK/ts.txt"
+# A camera switching from 30 to 15 fps at frame 12 (a frame-rate change).
+{
+  echo "# timestamp format v2"
+  for ((i = 0, t = 0; i < FRAMES; i++)); do
+    echo "$((t / 1000)).$(printf '%03d' $((t % 1000)))"
+    t=$((t + (i < 12 ? 33333 : 66667)))
+  done
+} >"$WORK/ts-rate.txt"
 
 ffmpeg -v error -y -f lavfi \
   -i "testsrc2=s=${W}x${H}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
@@ -228,7 +238,8 @@ for codec in h264 hevc av1; do
       # IVF packet times (microsecond time base) must equal the input file's.
       got=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 \
         "$stream" | awk '{printf "%.3f\n", $1 * 1000}')
-      [[ $got == "$(tail -n +2 "$WORK/ts.txt")" ]] || status="FAIL(ivf timestamps)"
+      ts_file=$(sed -n 's/.*--timestamps \([^ ]*\).*/\1/p' <<<"$flags")
+      [[ $got == "$(tail -n +2 "$ts_file")" ]] || status="FAIL(ivf timestamps)"
     fi
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-77s %s\n' "$codec" "${flags//$WORK\//}" "$status"

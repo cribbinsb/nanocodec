@@ -17,7 +17,7 @@ use nc_dsp::Dsp;
 
 use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
-use crate::config::{Codec, ConfigError, EncoderConfig};
+use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::decision::{DecisionScratch, choose_inter_mode, is_static};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
@@ -438,6 +438,28 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             u64::from(self.config.intra_period)
         }
+    }
+
+    /// Untimed frames from the next one on are one frame of `rate` apart
+    /// (a camera changing its rate without passing timestamps): rate
+    /// control budgets each for that time and `FrameMetadata::timestamp_us`
+    /// advances by it. Timestamped frames ([`Encoder::encode_at`]) follow
+    /// their own intervals, so a rate change needs nothing there. The
+    /// signalled timing is unchanged; streams whose rate changes should use
+    /// `TimingSignal::Variable`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::FrameRate`] for a zero numerator or denominator.
+    pub fn set_frame_rate(&mut self, rate: FrameRate) -> Result<(), ConfigError> {
+        if rate.num == 0 || rate.den == 0 {
+            return Err(ConfigError::FrameRate);
+        }
+        self.timeline.set_rate(rate);
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.set_nominal_rate(f64::from(rate.num) / f64::from(rate.den));
+        }
+        Ok(())
     }
 
     /// Code the next frame at `width` x `height` (visible size): a key frame

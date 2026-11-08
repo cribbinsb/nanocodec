@@ -336,6 +336,17 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.set_resolution(width, height))?;
         Ok(())
     }
+
+    /// Untimed frames from the next one on are `den / num` seconds apart
+    /// (`Encoder::set_frame_rate`); timestamped frames need nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Config`] for a zero numerator or denominator.
+    pub fn set_frame_rate(&mut self, num: u32, den: u32) -> Result<(), SessionError> {
+        dispatch!(&mut self.encoder, e => e.set_frame_rate(FrameRate { num, den }))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +411,23 @@ mod tests {
             let old = RawFrame::packed_nv12(&frame, w, h).unwrap();
             assert!(session.encode(&old, None).is_err(), "old-size frame");
         }
+    }
+
+    #[test]
+    fn frame_rate_change_spaces_untimed_frames() {
+        let (w, h) = (64, 48);
+        let frame = vec![50u8; w * h * 3 / 2];
+        let mut session = Session::new(&SessionConfig::new(Codec::H264, w, h)).unwrap();
+        let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
+        let mut times = Vec::new();
+        for index in 0..4 {
+            if index == 2 {
+                session.set_frame_rate(15, 1).unwrap();
+            }
+            times.push(session.encode(&raw, None).unwrap().metadata.timestamp_us);
+        }
+        assert_eq!(times, [0, 33_333, 100_000, 166_667]);
+        assert!(session.set_frame_rate(0, 1).is_err());
     }
 
     #[test]

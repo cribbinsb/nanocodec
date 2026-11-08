@@ -327,6 +327,16 @@ reconstruction).
     step, no overflow.
   - The ≈−6% after a change is the pre-change overspend (first key) being
     repaid; with an IDR every 30 the post-change segment is +4–5%.
+- Frame rate (2026-11-08): timestamped input already follows its real
+  intervals (`set_frame_interval`); measured (`step/fps_step.py`,
+  pan_jaad_0117 720p, 600 kbps, 30 → 15 fps and 15 → 30 at frame 150,
+  all codecs): bytes per frame double / halve, QP settles within 15 frames
+  (frames 0–15 after the change equal 15–45), per-second rates stay at
+  550–650 kbps, no overflow after the change. For untimed input,
+  `Encoder::set_frame_rate` / C API `nc_encoder_set_frame_rate` change the
+  nominal interval (timeline and rate control; signalled timing unchanged,
+  use `TimingSignal::Variable`). Conformance: a 30 → 15 fps timestamp file
+  (`ts-rate.txt`).
 - Conformance: rate-change cases (flat and L1T3) and resolution-change
   cases (fixed QP, CBR, L1T3, LTR) bit-exact everywhere;
   stress matrix rate variant `cbr-step` (generous → starved at frame 6).

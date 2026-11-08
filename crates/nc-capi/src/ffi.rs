@@ -487,6 +487,29 @@ pub unsafe extern "C" fn nc_encoder_set_intra_refresh(
     })
 }
 
+/// Untimed frames from the next one on are `den / num` seconds apart (a
+/// camera changing its rate without timestamps; timestamped frames follow
+/// their own times).
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_frame_rate(
+    encoder: *mut NcEncoder,
+    num: u32,
+    den: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| match encoder.0.set_frame_rate(num, den) {
+        Ok(()) => NcStatus::Ok,
+        Err(e) => e.into(),
+    })
+}
+
 fn codec_from(code: u32) -> Option<Codec> {
     match code {
         NC_CODEC_H264 => Some(Codec::H264),

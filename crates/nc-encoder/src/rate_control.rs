@@ -773,6 +773,11 @@ impl RateController {
     /// Time the next frame covers: the seconds since the previous frame's
     /// capture, or `None` for the nominal `1 / fps` (whose arithmetic is
     /// exactly that of a controller without timestamps).
+    /// Untimed frames from now on are `1 / fps` apart (a camera's new
+    /// nominal rate; timestamped frames follow their own intervals).
+    pub fn set_nominal_rate(&mut self, fps: f64) {
+        self.fps = fps;
+    }
     pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
         self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
     }
