@@ -31,7 +31,10 @@ MATRIX=(
   "1920 1080 120 16 1"
 )
 
-# AV1 with inter frames: width height base_q_idx block frames intra_period.
+# AV1 with inter frames: width height base_q_idx block frames intra_period
+# [intra_refresh]. Intra-refresh columns split superblocks into 8x8 intra and
+# inter blocks next to 16x16/32x32 ones, which exercises the reference-MV
+# scan step rule (AV1 §7.10.2.2, the 2026-11-08 desync).
 # The test pattern moves, so inter blocks use non-zero vectors, NEAREST/NEAR
 # from neighbours, and references that reach outside the picture.
 AV1_INTER_MATRIX=(
@@ -44,6 +47,8 @@ AV1_INTER_MATRIX=(
   "642 362 100 16 4 3"  # odd-multiple sizes: 8x8-aligned coding, true frame size
   "1884 720 120 16 3 30"
   "1916 1076 120 16 2 30"
+  "256 128 120 16 6 1000 7"
+  "264 136 120 16 6 1000 7"  # not a multiple of 16, with intra refresh
 )
 
 # HEVC: width height QP block frames (sizes must be multiples of 8).
@@ -119,13 +124,15 @@ for entry in "${MATRIX[@]}"; do
 done
 
 for entry in "${AV1_INTER_MATRIX[@]}"; do
-  read -r w h q block frames period <<<"$entry"
+  read -r w h q block frames period refresh <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.ivf recon=$WORK/recon.yuv
   ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=8:allf=t" \
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  refresh_args=()
+  [[ -n ${refresh:-} ]] && refresh_args=(--intra-refresh "$refresh")
   "$NANOCODEC" encode --codec av1 --input "$src" --width "$w" --height "$h" --fps 30 \
     --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \
-    --output "$stream" --recon "$recon"
+    "${refresh_args[@]}" --output "$stream" --recon "$recon"
   "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
   "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
   ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -f rawvideo -pix_fmt yuv420p "$WORK/ffmpeg.yuv"

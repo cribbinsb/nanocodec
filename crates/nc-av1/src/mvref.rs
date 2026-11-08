@@ -32,6 +32,10 @@ const SB_MI: i32 = 16;
 /// 8x8 / 16x16 block sides in 4x4 units.
 const MI_8X8: i32 = 2;
 const MI_16X16: i32 = 4;
+/// Blocks at least this wide (tall) in 4x4 units, i.e. 64x64, scan the
+/// neighbouring row (column) in steps of at least 16x16 (AV1 §7.10.2.2/3
+/// `useStep16 = bw4 >= 16`); smaller blocks step by the candidates' size.
+const STEP_16_MIN_MI: i32 = 16;
 /// Bit positions of the sub-contexts packed into `mode_context` (libaom
 /// `GLOBALMV_OFFSET`, `REFMV_OFFSET`, `NEWMV_CTX_MASK`, `REFMV_CTX_MASK`).
 const GLOBALMV_OFFSET: u32 = 3;
@@ -219,7 +223,7 @@ impl Scan<'_> {
         let end = size.min(self.grid.mi_cols as i32 - mi_col).min(SB_MI);
         // Rows beyond the nearest look one 4x4 column to the right.
         let col_offset = i32::from(row_offset.abs() > 1);
-        let use_step_16 = size >= MI_16X16;
+        let use_step_16 = size >= STEP_16_MIN_MI;
         let mut matches = 0;
         let mut i = 0;
         while i < end {
@@ -262,7 +266,7 @@ impl Scan<'_> {
         } = self.target;
         let end = size.min(self.grid.mi_rows as i32 - mi_row).min(SB_MI);
         let row_offset = i32::from(col_offset.abs() > 1);
-        let use_step_16 = size >= MI_16X16;
+        let use_step_16 = size >= STEP_16_MIN_MI;
         let mut matches = 0;
         let mut i = 0;
         while i < end {
@@ -496,6 +500,25 @@ mod tests {
         // Both nearest row and column match, with NEWMV neighbours.
         assert_eq!(stack.new_mv_context(), 4);
         assert_eq!(stack.ref_mv_context(), 5);
+    }
+
+    /// A 32x32 block steps through 8x8 neighbours one by one: only 64-wide
+    /// blocks step by 16x16 (AV1 §7.10.2.2 `useStep16 = bw4 >= 16`). With
+    /// the old 16x16 threshold, the 8x8 candidates at cells 2 and 6 were
+    /// skipped and the stack disagreed with libaom and dav1d.
+    #[test]
+    fn blocks_below_64_scan_every_8x8_neighbour() {
+        let mut grid = ModeInfoGrid::new(32, 32);
+        // Four 8x8 blocks (2x2 cells) above the 32x32 block at luma (0, 32),
+        // each with its own vector.
+        for i in 0..4 {
+            grid.fill(6, 2 * i, inter(1, 8 * (i as i32 + 1), 0, false));
+        }
+        let stack = find_mv_stack(&grid, 0, 32, 5);
+        assert_eq!(stack.count, 4);
+        let mut found: Vec<i32> = stack.mvs[..stack.count].iter().map(|m| m.row).collect();
+        found.sort_unstable();
+        assert_eq!(found, [8, 16, 24, 32]);
     }
 
     #[test]
