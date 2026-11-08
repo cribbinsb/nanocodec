@@ -4,13 +4,16 @@
 //!
 //! The vector is first clamped so that the block stays within a margin of
 //! the frame (`clamp_mv_to_umv_border_sb`); the reference is read with edge
-//! replication. Interpolation is VP9's `BILINEAR` filter.
+//! replication. Interpolation is the frame's filter ([`FILTER`]).
 
 use nc_common::{Picture, PlaneIndex};
 
-use crate::motion;
 use crate::types::{MI_SIZE, Mv};
 
+/// The interpolation filter of every inter frame (signalled in the header).
+pub(crate) const FILTER: nc_dsp::Vp9Filter = nc_dsp::Vp9Filter::Regular;
+/// Window side for the largest block: 64 plus the filter support.
+const MAX_WINDOW: usize = 64 + nc_dsp::VP9_TAPS - 1;
 /// Samples of filter support kept around the block (`VP9_INTERP_EXTEND`).
 const INTERP_EXTEND: i32 = 4;
 /// Sub-sample bits of the 1/16-sample plane positions (`SUBPEL_BITS`).
@@ -69,5 +72,21 @@ pub(crate) fn predict(
     let (row, col) = clamped_plane_mv(mv, position, subsampling, side as i32);
     let x = ((position.col * MI_SIZE) >> subsampling) as i32;
     let y = ((position.row * MI_SIZE) >> subsampling) as i32;
-    motion::predict_sixteenths(reference.plane(plane), x, y, row, col, side, side, out);
+    let (x16, y16) = (x * 16 + col, y * 16 + row);
+    let (ix, iy) = (x16.div_euclid(16), y16.div_euclid(16));
+    let frac = (x16.rem_euclid(16) as usize, y16.rem_euclid(16) as usize);
+    // The window, with samples beyond the plane replicating its edges.
+    let plane = reference.plane(plane);
+    let view = plane.view();
+    let (max_x, max_y) = (plane.width() as i32 - 1, plane.height() as i32 - 1);
+    let before = nc_dsp::VP9_TAPS_BEFORE as i32;
+    let span = side + nc_dsp::VP9_TAPS - 1;
+    let mut window = [0u8; MAX_WINDOW * MAX_WINDOW];
+    for (wy, line) in window.chunks_exact_mut(span).take(span).enumerate() {
+        let source = view.row((iy - before + wy as i32).clamp(0, max_y) as usize);
+        for (wx, sample) in line.iter_mut().enumerate() {
+            *sample = source[(ix - before + wx as i32).clamp(0, max_x) as usize];
+        }
+    }
+    nc_dsp::vp9_convolve(FILTER, &window, span, frac, (side, side), out);
 }

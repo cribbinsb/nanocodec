@@ -1,5 +1,4 @@
-//! VP9 NEWMV differences, their bit costs and scalar bilinear motion
-//! compensation (§6.4/§8.5).
+//! VP9 NEWMV differences and their bit costs (§6.4.19).
 //!
 //! Default probability tables and syntax are reimplemented from libvpx v1.16.0
 //! `vp9_entropymv.c`, `vp9_encodemv.c`, `vp9_decodemv.c`, and `vp9_filter.c`
@@ -7,7 +6,6 @@
 //! quarter-sample motion (even eighth-sample components), no probability updates,
 //! and no reference scaling. Frame code owns reference-vector prediction.
 
-use nc_common::Plane;
 use nc_common::decode::{DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
@@ -185,45 +183,6 @@ pub(crate) fn decode(reader: &mut BoolReader<'_>) -> Result<(i32, i32)> {
     Ok((row, col))
 }
 
-/// Predict a tightly packed `width`x`height` block with VP9's `BILINEAR`
-/// filter at plane position `(x, y)` displaced by `(row, col)` in 1/16
-/// plane samples (the clamped vector). Each separable pass rounds to 8 bits
-/// (libvpx `vpx_convolve8_c` with `bilinear_filters`); samples outside the
-/// plane replicate its edges.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn predict_sixteenths(
-    reference: &Plane,
-    x: i32,
-    y: i32,
-    row: i32,
-    col: i32,
-    width: usize,
-    height: usize,
-    output: &mut [u8],
-) {
-    let x_q4 = i64::from(x) * 16 + i64::from(col);
-    let y_q4 = i64::from(y) * 16 + i64::from(row);
-    let ix = x_q4.div_euclid(16);
-    let iy = y_q4.div_euclid(16);
-    let fx = x_q4.rem_euclid(16) as u32;
-    let fy = y_q4.rem_euclid(16) as u32;
-    let view = reference.view();
-    let max_x = reference.width() as i64 - 1;
-    let max_y = reference.height() as i64 - 1;
-    let sample = |sx: i64, sy: i64| {
-        u32::from(view.row(sy.clamp(0, max_y) as usize)[sx.clamp(0, max_x) as usize])
-    };
-    for dy in 0..height {
-        for dx in 0..width {
-            let sx = ix + dx as i64;
-            let sy = iy + dy as i64;
-            let top = (sample(sx, sy) * (16 - fx) + sample(sx + 1, sy) * fx + 8) >> 4;
-            let bottom = (sample(sx, sy + 1) * (16 - fx) + sample(sx + 1, sy + 1) * fx + 8) >> 4;
-            output[dy * width + dx] = ((top * (16 - fy) + bottom * fy + 8) >> 4) as u8;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,23 +232,5 @@ mod tests {
             assert!(encode(&mut writer, 0, value).is_err());
         }
         assert_eq!(writer.finish(), BoolWriter::new().finish());
-    }
-
-    #[test]
-    fn bilinear_rounds_each_pass_and_extends_edges() {
-        let mut plane = Plane::new(2, 2, 0).unwrap();
-        plane.view_mut().row_mut(0).copy_from_slice(&[0, 1]);
-        plane.view_mut().row_mut(1).copy_from_slice(&[1, 2]);
-        let mut output = [0; 4];
-        predict_sixteenths(&plane, 0, 0, 8, 8, 1, 1, &mut output);
-        // Horizontal rounding yields [1, 2], then vertical rounding gives 2.
-        // One combined two-dimensional rounding would incorrectly give 1.
-        assert_eq!(output[0], 2);
-        predict_sixteenths(&plane, 0, 0, -16, -16, 2, 2, &mut output);
-        assert_eq!(output, [0, 0, 0, 0]);
-        predict_sixteenths(&plane, 0, 0, 16, 16, 2, 2, &mut output);
-        assert_eq!(output, [2, 2, 2, 2]);
-        predict_sixteenths(&plane, 0, 0, 0, 0, 2, 2, &mut output);
-        assert_eq!(output, [0, 1, 1, 2]);
     }
 }

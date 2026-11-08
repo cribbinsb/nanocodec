@@ -1,0 +1,151 @@
+//! VP9 sub-sample motion-compensation kernel (VP9 §8.5.2.3; libvpx
+//! `vpx_convolve8_c` with the `vp9_filter.c` kernels, BSD-3-Clause, see
+//! `THIRD_PARTY.md`): 8-tap filters at 1/16-sample positions, a horizontal
+//! pass rounded and clipped to 8 bits, then a vertical pass likewise.
+//! Identity phases (position 0) make the corresponding pass a copy, so
+//! always running both passes equals libvpx's copy/horizontal/vertical/2-D
+//! dispatch.
+//!
+//! Scalar reference; SIMD versions belong beside it with a bit-exactness
+//! test in nc-checkasm.
+
+/// Filter taps.
+pub const VP9_TAPS: usize = 8;
+/// Taps before the centre sample: the window starts this far up and left.
+pub const VP9_TAPS_BEFORE: usize = 3;
+/// Sub-sample positions per sample.
+pub const VP9_POSITIONS: usize = 16;
+/// Filter output precision (`FILTER_BITS`).
+const FILTER_BITS: u32 = 7;
+
+type Kernel = [[i16; VP9_TAPS]; VP9_POSITIONS];
+
+/// `sub_pel_filters_8` (`EIGHTTAP`, "regular").
+const REGULAR: Kernel = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [0, 1, -5, 126, 8, -3, 1, 0],
+    [-1, 3, -10, 122, 18, -6, 2, 0],
+    [-1, 4, -13, 118, 27, -9, 3, -1],
+    [-1, 4, -16, 112, 37, -11, 4, -1],
+    [-1, 5, -18, 105, 48, -14, 4, -1],
+    [-1, 5, -19, 97, 58, -16, 5, -1],
+    [-1, 6, -19, 88, 68, -18, 5, -1],
+    [-1, 6, -19, 78, 78, -19, 6, -1],
+    [-1, 5, -18, 68, 88, -19, 6, -1],
+    [-1, 5, -16, 58, 97, -19, 5, -1],
+    [-1, 4, -14, 48, 105, -18, 5, -1],
+    [-1, 4, -11, 37, 112, -16, 4, -1],
+    [-1, 3, -9, 27, 118, -13, 4, -1],
+    [0, 2, -6, 18, 122, -10, 3, -1],
+    [0, 1, -3, 8, 126, -5, 1, 0],
+];
+
+/// `bilinear_filters` (`BILINEAR`).
+const BILINEAR: Kernel = {
+    let mut kernel = [[0; VP9_TAPS]; VP9_POSITIONS];
+    let mut phase = 0;
+    while phase < VP9_POSITIONS {
+        kernel[phase][3] = 128 - 8 * phase as i16;
+        kernel[phase][4] = 8 * phase as i16;
+        phase += 1;
+    }
+    kernel
+};
+
+/// VP9 interpolation filters used by this encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vp9Filter {
+    /// `EIGHTTAP` (regular).
+    Regular,
+    /// `BILINEAR`.
+    Bilinear,
+}
+
+impl Vp9Filter {
+    fn kernel(self) -> &'static Kernel {
+        match self {
+            Self::Regular => &REGULAR,
+            Self::Bilinear => &BILINEAR,
+        }
+    }
+}
+
+fn filter(samples: &[u8], taps: &[i16; VP9_TAPS], step: usize) -> u8 {
+    let sum: i32 = taps
+        .iter()
+        .enumerate()
+        .map(|(k, &t)| i32::from(t) * i32::from(samples[k * step]))
+        .sum();
+    ((sum + (1 << (FILTER_BITS - 1))) >> FILTER_BITS).clamp(0, 255) as u8
+}
+
+/// Predict a `width`x`height` block (each at most 64) at sub-sample phase
+/// `(frac_x, frac_y)` (1/16) from `window`, whose top-left sample lies
+/// [`VP9_TAPS_BEFORE`] up and left of the block's integer position and
+/// which covers `height + 7` rows of `width + 7` samples at `stride`.
+///
+/// # Panics
+///
+/// If the window or `dst` is too small, a size exceeds 64 or a phase 15.
+pub fn vp9_convolve(
+    filter_kind: Vp9Filter,
+    window: &[u8],
+    stride: usize,
+    (frac_x, frac_y): (usize, usize),
+    (width, height): (usize, usize),
+    dst: &mut [u8],
+) {
+    const MAX: usize = 64 + VP9_TAPS - 1;
+    assert!(width <= 64 && height <= 64);
+    let kernel = filter_kind.kernel();
+    let mut temp = [0u8; MAX * 64];
+    // Horizontal pass over every window row the vertical filter reads.
+    for row in 0..height + VP9_TAPS - 1 {
+        let line = &window[row * stride..];
+        for x in 0..width {
+            temp[row * width + x] = filter(&line[x..], &kernel[frac_x], 1);
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            dst[y * width + x] = filter(&temp[y * width + x..], &kernel[frac_y], width);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kernel_phase_sums_to_unity() {
+        for kernel in [&REGULAR, &BILINEAR] {
+            for taps in kernel {
+                assert_eq!(taps.iter().map(|&t| i32::from(t)).sum::<i32>(), 128);
+            }
+        }
+    }
+
+    #[test]
+    fn whole_sample_positions_copy_and_passes_round_separately() {
+        let window: Vec<u8> = (0..15 * 15).map(|i| (i * 37 % 251) as u8).collect();
+        let mut out = [0u8; 64];
+        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out);
+        for y in 0..8 {
+            assert_eq!(
+                &out[y * 8..y * 8 + 8],
+                &window[(y + 3) * 15 + 3..(y + 3) * 15 + 11]
+            );
+        }
+        // Bilinear half-sample in both directions on [[0, 1], [1, 2]]:
+        // horizontal rounding gives [1, 2], then vertical rounding 2.
+        let mut tiny = vec![0u8; 8 * 8];
+        tiny[3 * 8 + 3] = 0;
+        tiny[3 * 8 + 4] = 1;
+        tiny[4 * 8 + 3] = 1;
+        tiny[4 * 8 + 4] = 2;
+        let mut one = [0u8; 1];
+        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one);
+        assert_eq!(one[0], 2);
+    }
+}

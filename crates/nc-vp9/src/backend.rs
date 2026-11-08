@@ -5,7 +5,7 @@
 //!
 //! Coding tools: 64x64 superblocks with square partitions down to 8x8,
 //! the largest transform of each block (`ALLOW_32X32`), DC intra, single
-//! reference inter prediction (NEAREST/NEAR/ZERO/NEW, bilinear), skip,
+//! reference inter prediction (NEAREST/NEAR/ZERO/NEW, 8-tap regular), skip,
 //! deadzone quantization and the deblocking filter with a quantizer-derived
 //! level. Frames are error resilient with default probabilities.
 

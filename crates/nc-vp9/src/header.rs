@@ -5,8 +5,8 @@
 //! `THIRD_PARTY.md`).
 //!
 //! Subset: 8-bit 4:2:0 BT.601 studio range, error-resilient frames (no
-//! probability adaptation or previous-frame vectors), a fixed `BILINEAR`
-//! filter, one reference (all three logical references name one slot),
+//! probability adaptation or previous-frame vectors), one interpolation
+//! filter per frame, one reference (all three logical references name one slot),
 //! one tile, no segmentation, no loop-filter deltas, and a compressed
 //! header without probability updates. The parser rejects anything else.
 
@@ -21,8 +21,12 @@ const SYNC_CODE: u32 = 0x49_83_42;
 const COLOR_SPACE_BT601: u32 = 1;
 /// Logical references of an inter frame (LAST, GOLDEN, ALTREF).
 const REFS_PER_FRAME: usize = 3;
-/// `literal_to_filter` index of `BILINEAR`.
-const BILINEAR_LITERAL: u32 = 3;
+/// `literal_to_filter` index of the frame filter: `EIGHTTAP` (regular) is 1,
+/// `BILINEAR` 3.
+const FILTER_LITERAL: u32 = match crate::inter_pred::FILTER {
+    nc_dsp::Vp9Filter::Regular => 1,
+    nc_dsp::Vp9Filter::Bilinear => 3,
+};
 /// Every slot: key frames refresh all eight.
 pub(crate) const ALL_SLOTS: u8 = 0xff;
 /// Largest picture side this one-tile subset codes.
@@ -86,7 +90,7 @@ impl FrameHeader {
             bits.put_bit(false); // render size equals frame size
             bits.put_bit(false); // allow_high_precision_mv
             bits.put_bit(false); // not switchable
-            bits.put_bits(BILINEAR_LITERAL, 2);
+            bits.put_bits(FILTER_LITERAL, 2);
         }
         bits.put_bits(0, 2); // frame_context_idx
         bits.put_bits(u32::from(self.filter_level), 6);
@@ -144,7 +148,7 @@ impl FrameHeader {
             expect(!bits.read_bit()?, "VP9 high-precision vectors")?;
             expect(!bits.read_bit()?, "VP9 switchable filter")?;
             expect(
-                bits.read_bits(2)? == BILINEAR_LITERAL,
+                bits.read_bits(2)? == FILTER_LITERAL,
                 "VP9 interpolation filter",
             )?;
             (width, height, refresh, slot)
