@@ -1,6 +1,12 @@
 # Handoff: real-deployment features ("realuse")
 
 Out-of-band features a live-camera deployment needs, beyond compression.
+Status 2026-11-08 (second realuse agent): LTR + loss feedback in all three
+codecs, with flat, L1T2 and L1T3 structures; intra-refresh geometry fixed
+(exact-period sweeps, smallest-block columns; refresh itself is low
+priority now); mid-stream reconfiguration of rate, resolution and frame
+rate (Rust API, C API, CLI). Details in the sections below.
+
 Every feature is opt-in: with default settings streams are byte-identical to
 before (checked against the previous build on crowd 720p, all codecs, with
 intra period 10, two temporal layers, CBR 800k and the Fast presets).
@@ -339,7 +345,11 @@ reconstruction).
   (`ts-rate.txt`).
 - Conformance: rate-change cases (flat and L1T3) and resolution-change
   cases (fixed QP, CBR, L1T3, LTR) bit-exact everywhere;
-  stress matrix rate variant `cbr-step` (generous → starved at frame 6).
+  stress matrix rate variant `cbr-step` (generous → starved at frame 6)
+  and structure `resize` (half size at frame 5, back at 9). The harness
+  takes switched streams: `nceval.yuv.SwitchedFormat` (per-frame sizes in
+  `pump_frames`), JM via `nceval/jm_split.py` when a stream has more than
+  one distinct SPS, ffmpeg with `-noautoscale`.
 - Resolution (2026-11-08): `Encoder::set_resolution(w, h)`, C API
   `nc_encoder_set_resolution`, CLI `--resize FRAME:WxH` (repeatable; the
   input file's frames change size there). The encoder is rebuilt for the
@@ -377,13 +387,25 @@ reconstruction).
    refresh is low priority (Mark).
 2. A second LTR candidate slot so marking never waits for an
    acknowledgement.
-3. Intra refresh is parked (Mark, 2026-11-08: low priority): AV1 column
+3. Reconfiguration follow-ups: resolution changes for VP9/AV2 (rejected
+   now); a frame-rate change under `TimingSignal::Nominal` still signals
+   the original rate until the next key (use Variable timing); after a
+   switch up in resolution the first ~10 P frames run 3–5 QP above their
+   settled level while the inter model re-learns.
+4. Intra refresh is parked (Mark, 2026-11-08: low priority): AV1 column
    blocks with the key-frame intra mode search and key planner gave fixed-QP
    −5.8% PSNR-YUV / −4.5% VMAF-NEG at +16% instructions (mode search alone
    +11.6%), branch `realuse2-av1intra`, not landed; HEVC column blocks
    already use the full intra mode search (DC on the dirty edge only).
 
 ## Gotchas
+
+- The pinned JM cannot decode a picture-size change mid-stream (x264's
+  neither): decode per coded video sequence (`nceval/jm_split.py`,
+  `JM_SPLIT=1` in `realuse_conformance.sh`).
+- `tools/dev/land_guard.py` can flag a false "revert" when a new block is
+  appended next to text an upstream commit also appended (a test at the
+  end of a file, a C function before the same anchor): move the insertion.
 
 - Byte-identity checks: `identity.sh`-style A/B of the CLI (crowd 720p, 12
   frames; GOP 10, two layers, CBR 800k, the Fast presets) against a build

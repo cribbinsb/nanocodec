@@ -35,7 +35,7 @@ import argparse
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +46,8 @@ from nceval.config import Paths, find_tool, load_paths  # noqa: E402
 from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
-from nceval.stress_matrix import FRAMES, INTRA_PERIOD, StressCase  # noqa: E402
+from nceval.stress_matrix import (  # noqa: E402
+    FRAMES, INTRA_PERIOD, RESIZE_DOWN, RESIZE_UP, StressCase)
 from nceval.yuv import YuvFormat  # noqa: E402
 
 QUICK_SEEDS = range(1, 17)
@@ -119,6 +120,28 @@ def stress_clip(size: StressSize, paths: Paths, directory: Path) -> Path:
     return path
 
 
+def switched_clip(size: StressSize, small: tuple[int, int], paths: Paths, directory: Path) -> Path:
+    """The crop with its frames from RESIZE_DOWN to RESIZE_UP replaced by a
+    `small` crop (the "resize" structure's source; cached)."""
+    path = directory / f"stress_{size.width}x{size.height}_to_{small[0]}x{small[1]}_{FRAMES}f.yuv"
+    if path.is_file():
+        return path
+    full = stress_clip(size, paths, directory).read_bytes()
+    reduced = stress_clip(replace(size, width=small[0], height=small[1]), paths, directory).read_bytes()
+    full_bytes = YuvFormat(size.width, size.height).frame_size
+    small_bytes = YuvFormat(*small).frame_size
+    out = bytearray()
+    for i in range(FRAMES):
+        if RESIZE_DOWN <= i < RESIZE_UP:
+            out += reduced[i * small_bytes:(i + 1) * small_bytes]
+        else:
+            out += full[i * full_bytes:(i + 1) * full_bytes]
+    temporary = path.with_suffix(".partial")
+    temporary.write_bytes(bytes(out))
+    temporary.replace(path)
+    return path
+
+
 def encode_command(binary: Path, case: StressCase, clip: Path, stream: Path):
     def command(recon: str) -> list[str]:
         return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
@@ -133,7 +156,7 @@ def run_case(case: StressCase, clip: Path, binary: Path, paths: Paths, work: Pat
     stream = work / f"{case.name}{case.codec.bitstream_suffix}"
     command = encode_command(binary, case, clip, stream)
     repro = " ".join(command("recon.yuv"))
-    spec = StreamSpec(reference=clip, fmt=YuvFormat(case.width, case.height),
+    spec = StreamSpec(reference=clip, fmt=case.frame_format,
                       frames=case.coded_frames, fps=case.fps, paths=None)
     try:
         result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary)
@@ -168,12 +191,17 @@ def main(argv: list[str] | None = None) -> int:
     seeds = QUICK_SEEDS if args.quick else parse_seeds(args.seeds)
     # Clips are made before the workers start, so no two write the same file.
     clips = {(s.width, s.height): stress_clip(s, paths, work) for s in SIZES}
+    switched = {(s.width, s.height): switched_clip(s, StressCase(Codec.H264, s.width, s.height,
+                                                                 s.fps, 0).resized, paths, work)
+                for s in SIZES}
     cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed)
              for c in args.codecs.split(",") for s in SIZES for seed in seeds
              if codes_size(Codec(c), s)]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         outcomes = list(pool.map(
-            lambda case: run_case(case, clips[case.width, case.height], binary, paths, work),
+            lambda case: run_case(case, (switched if case.features.structure == "resize"
+                                         else clips)[case.width, case.height],
+                                  binary, paths, work),
             cases))
     failures = [o for o in outcomes if not o.passed]
     for failure in failures:

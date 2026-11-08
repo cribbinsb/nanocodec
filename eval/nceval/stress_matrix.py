@@ -9,7 +9,9 @@ combination has to be decoded by the standard decoders too:
               out of the stream, the encoder recovers from the LTR), flat and
               with 2 or 3 fixed layers (a lost top-layer frame needs no
               recovery),
-              intra refresh at periods 7 and 4 (no periodic key frames)
+              intra refresh at periods 7 and 4 (no periodic key frames),
+              resolution switches down to half size at RESIZE_DOWN and back
+              at RESIZE_UP (--resize: key frames with new headers)
   rate        fixed QP, CBR at a low or a high bitrate, or CBR stepping from
               the high to the low bitrate mid-clip (--rate-change)
   loop filter AV1 only: av1.loop_filter 0 or 1
@@ -30,6 +32,7 @@ from itertools import product
 from math import gcd
 
 from .codecs import Codec
+from .yuv import SwitchedFormat, YuvFormat
 
 FRAMES = 12
 INTRA_PERIOD = 8  # a second key frame inside the clip (flat and layered structures)
@@ -38,7 +41,10 @@ LTR_INTERVAL = 3
 # or the last frame (whose loss would leave nothing to recover).
 LOSS_CANDIDATES = (2, 3, 4, 5, 6, 7, 9, 10)
 STRUCTURES = ("flat", "layers2", "layers3", "layers3-fixed", "ltr-loss", "layers2-fixed-ltr-loss",
-              "layers3-fixed-ltr-loss", "refresh7", "refresh4")
+              "layers3-fixed-ltr-loss", "refresh7", "refresh4", "resize")
+# Resolution switches of the "resize" structure: to half size (even
+# dimensions) and back, away from the key frames at 0 and INTRA_PERIOD.
+RESIZE_DOWN, RESIZE_UP = 5, 9
 # CBR bitrates in bits per pixel per frame: starved (rate control at its QP
 # ceiling) and generous (near its floor); a step goes from the generous to the
 # starved one at RATE_STEP_FRAME.
@@ -102,6 +108,19 @@ class StressCase:
         return FRAMES - (self.lost_frame is not None)
 
     @property
+    def resized(self) -> tuple[int, int]:
+        """The half size the "resize" structure switches to."""
+        return (self.width // 4 * 2, self.height // 4 * 2)
+
+    @property
+    def frame_format(self) -> YuvFormat | SwitchedFormat:
+        """The size of every frame of the source and the reconstruction."""
+        full = YuvFormat(self.width, self.height)
+        if self.features.structure != "resize":
+            return full
+        return SwitchedFormat(full, ((RESIZE_DOWN, YuvFormat(*self.resized)), (RESIZE_UP, full)))
+
+    @property
     def name(self) -> str:
         return (f"{self.codec.value}-{self.width}x{self.height}-seed{self.seed}-"
                 f"q{self.quantizer}-{self.features.label()}")
@@ -117,6 +136,10 @@ class StressCase:
             flags += ["--ltr-interval", str(LTR_INTERVAL), "--simulate-loss", str(self.lost_frame)]
         if f.structure.startswith("refresh"):
             flags += ["--intra-refresh", f.structure[len("refresh"):]]
+        if f.structure == "resize":
+            small = "x".join(map(str, self.resized))
+            flags += ["--resize", f"{RESIZE_DOWN}:{small}",
+                      "--resize", f"{RESIZE_UP}:{self.width}x{self.height}"]
         def kbps(bits_per_pixel: float) -> str:
             return f"{max(1, round(bits_per_pixel * self.width * self.height * self.fps / 1000))}"
 

@@ -31,6 +31,36 @@ class YuvFormat:
         return self.luma_size + 2 * self.chroma_size
 
 
+
+@dataclass(frozen=True)
+class SwitchedFormat:
+    """Frames whose size changes mid-stream (an encoder resolution switch):
+    `first` until the first switch, then each `(frame index, format)` from
+    that frame on. Its `width` and `height` are the first format's."""
+    first: YuvFormat
+    switches: tuple[tuple[int, YuvFormat], ...]
+
+    @property
+    def width(self) -> int:
+        return self.first.width
+
+    @property
+    def height(self) -> int:
+        return self.first.height
+
+    def at(self, index: int) -> YuvFormat:
+        """The format of frame `index`."""
+        fmt = self.first
+        for start, switched in self.switches:
+            if index >= start:
+                fmt = switched
+        return fmt
+
+
+def frame_format_at(fmt: YuvFormat | SwitchedFormat, index: int) -> YuvFormat:
+    """The format of frame `index` of a fixed or switched stream."""
+    return fmt.at(index) if isinstance(fmt, SwitchedFormat) else fmt
+
 def frame_count(path: Path, fmt: YuvFormat) -> int:
     size = path.stat().st_size
     if size % fmt.frame_size:

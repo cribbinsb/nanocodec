@@ -31,7 +31,7 @@ from typing import BinaryIO, Protocol
 import numpy as np
 
 from .slots import low_priority
-from .yuv import YuvFormat
+from .yuv import YuvFormat, frame_format_at
 
 PSNR_CAP_DB = 100.0
 _PEAK_SQUARED = 255.0 ** 2
@@ -151,15 +151,16 @@ def pump_frames(source: BinaryIO, fmt: YuvFormat, sinks: list[FrameSink]) -> int
     live = list(sinks)
     errors: list[BaseException] = []
     frames = 0
-    buffer = bytearray(fmt.frame_size)
-    view = memoryview(buffer)
     while True:
-        filled = _read_full(source, view)
+        # A switched stream (SwitchedFormat) changes frame size mid-stream.
+        size = frame_format_at(fmt, frames).frame_size
+        buffer = bytearray(size)
+        filled = _read_full(source, memoryview(buffer))
         if filled == 0:
             break
-        if filled != fmt.frame_size:
+        if filled != size:
             errors.append(FrameStreamError(
-                f"stream ends with a partial frame ({filled} of {fmt.frame_size} bytes)"))
+                f"stream ends with a partial frame ({filled} of {size} bytes)"))
             break
         frame = bytes(buffer)
         frames += 1

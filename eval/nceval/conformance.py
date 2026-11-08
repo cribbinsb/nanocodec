@@ -26,10 +26,12 @@ did not pass.
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import jm_split
 from .codecs import Codec
 from .config import Paths, find_tool
 from .slots import cpu_slots
@@ -76,7 +78,8 @@ class _Ffmpeg(_Decoder):
         return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
                 "-err_detect", "explode", "-filter_threads", "1",
                 "-threads", str(FFMPEG_DECODE_THREADS), "-f", demuxer, *decoder, "-i", str(bitstream),
-                "-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                "-fps_mode", "passthrough", "-threads", "1", "-noautoscale",
+                "-f", "rawvideo", "-pix_fmt", "yuv420p",
                 "-y", str(out_yuv)]
 
 
@@ -84,6 +87,11 @@ class _Jm(_Decoder):
     tool = "ldecod"
 
     def command(self, bitstream, out_yuv, codec, paths):
+        # A stream that changes picture size is decoded per coded video
+        # sequence (nceval.jm_split: the pinned JM cannot switch sizes).
+        if jm_split.distinct_sps_count(Path(bitstream).read_bytes()) > 1:
+            return [sys.executable, "-I", jm_split.__file__, str(self.binary(paths)),
+                    str(bitstream), str(out_yuv)]
         return [str(self.binary(paths)), "-i", str(bitstream), "-o", str(out_yuv)]
 
 
