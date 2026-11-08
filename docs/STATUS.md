@@ -167,6 +167,11 @@ key-level floor (`rate.key_level_offset`), first-key scale, and the
 4-frame cadence) vs base CBR, PSNR BD: GOP 60 −7.4/−6.0/−8.6%, GOP 300
 −4.2/−5.1/−4.8%, single-key 1200 frames −3.6/−8.9/−3.9% (H.264/HEVC/AV1).
 Gated VMAF confirmation is pending (eval throughput).
+Since then (all landed): keycad default, first-key scale 2.5, CBR layer
+ladder 0.35, block-QP accounting hook + per-block λ (exact), loan-aware CBR
+rate error (`loan_adjusted_rate_error`). Variance AQ and drift refinement
+were rejected. L3 vs flat CBR on static content is a tie, because flat CBR
+already carries the QP cadence. Details: docs/handoff/rate-control.md.
 
 ## Noise-aware AV1 chroma allocation
 

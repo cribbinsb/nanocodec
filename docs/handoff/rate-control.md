@@ -126,6 +126,50 @@ measurement fingerprint. Variance AQ (strength 1) loses on both metrics
   `--staged`, `--targets`, `--baseline-param`, `--no-cqp`. All runs sized
   under 30 min.
 
+### Landed since keycad (2026-11-08 evening)
+
+- `rate.first_key_boost_scale` 2.5 (single-key 240 f, PSNR/VMAF BD: H.264
+  −4.4/−2.6%, HEVC −5.7/−4.1%, AV1 −10.5/−5.8%; this supersedes the 1.75
+  trade-off note below, which was measured at GOP 300).
+- `layers.cbr_base_step_ratio` 0.35 (CBR L1T3, separate from the fixed-QP
+  0.40; numbers in the params.rs comment). Middle stays at 0.70.
+- Block-QP accounting hook (8c641f5): the frame quantizer is solved so that
+  the *effective* step, i.e. the frame step times the block offsets weighted by
+  expected bits, meets the budget; feedback uses the realised offset. Per-block
+  λ (1fd7e4e): mode ranking uses the block's own λ (squared step ratio).
+  Both are byte-identical without offsets. Intra refresh (realuse2) builds its
+  column offset on them.
+- Variance AQ finally rejected: ±4 clamp (`rate.aq_max_offset`) + per-block λ,
+  proxy-4 H.264 PSNR +10.6% / VMAF +15.2%.
+- Loan-aware rate error: `RateControlStats::key_loan_bits` is the
+  `key_loan_bits` column of `--rate-log`. `nceval.cbr` stores `key_loan_bits` and
+  `loan_adjusted_rate_error` for our CBR points (d7d1cc0). Short runs end
+  with part of the key loan unpaid, by design: static_cam22 60 f shows raw
+  +23.2% and adjusted +0.8%. The sanity check uses the adjusted value for our
+  families.
+- Intra refresh under CBR: the refresh column costs about 17% of each
+  frame's bits. That is a structural gap, not a budgeting bug.
+
+### L3 vs flat CBR on static content (diagnosis, static_cam22 AV1 240 f single key)
+
+PSNR-Y BD, negative means L3 is better:
+- Fixed QP: L3 −7.7% vs plain flat. Flat with the CBR cadence
+  (`rate.cadence_fixed_qp=1`) gains −4.8% by itself, so the structure's own
+  gain is −3.9%.
+- CBR (1 s buffer): L3 +0.8% (`layers.adaptive=0`) / −0.6% (adaptive).
+- CBR (4 s buffer): L3 +0.5%; steady state (frames 120+) −1.1%.
+
+Flat CBR already runs the 4-frame pseudo-layer cadence, so most of what
+layering buys at fixed QP (the QP ladder) is in flat CBR too. That is why
+"L3 loses to flat CBR" while L3 wins against flat fixed QP, whose default has no
+cadence. The per-layer split is sane: T0 q191 / T1 221 / T2 230 at 450 kbps,
+T0 holds 66% of the inter bits (fixed QP: 69%), and positions 1 and 3 get the
+same q, so there is no phase modulation from the fullness correction. It is
+not buffer-bound either (the 4 s buffer gives the same tie). The remaining ~3%
+structure gain that fixed QP shows has not appeared under CBR; no cause
+identified yet. Note for per-layer diagnostics: with `layers.adaptive=1` the
+T0 phase moves after flat mini-GOPs, so `index % 4` is not the layer.
+
 ### First key and static refinement (screen, vs keycad)
 
 The first key lands on its budget (chirla H.264 81 kbit against 78), so a
