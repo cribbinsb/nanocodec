@@ -860,6 +860,12 @@ mod tests {
     }
 
     #[test]
+    fn long_term_reference_recovers_with_three_layers() {
+        // Frame 10 is T1 (recovered from the LTR marked at 8); 14 is T2.
+        long_term_recovery(3, &[10, 14], 20);
+    }
+
+    #[test]
     fn intra_refresh_recovers_from_wrong_references() {
         const PERIOD: u32 = 3;
         let config = EncoderConfig {

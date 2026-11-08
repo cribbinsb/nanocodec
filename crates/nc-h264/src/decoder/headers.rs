@@ -7,9 +7,9 @@ use super::dpb::{Marking, Mmco, Modification};
 use super::{DecodeError, Result};
 use crate::cabac::{CABAC_INIT_IDC_COUNT, SliceKind};
 use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DEBLOCK_OFFSET_DIV2_MAX, DeblockControl};
-/// `max_num_ref_frames` the emitted structures use (flat/L1T2: 1, L1T3 and
-/// long-term reference: 2).
-const MAX_REFERENCE_FRAMES: u32 = 2;
+/// `max_num_ref_frames` the emitted structures use (flat/L1T2: 1, L1T3: 2,
+/// one more with a long-term reference).
+const MAX_REFERENCE_FRAMES: u32 = 3;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sps {
     pub cols: usize,

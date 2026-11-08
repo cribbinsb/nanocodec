@@ -19,7 +19,7 @@ use crate::motion::AggregatedField;
 use crate::mv::Mv;
 
 /// Most reference slots the analyzer keeps a source frame for.
-pub const MAX_REFERENCE_SLOTS: usize = 2;
+pub const MAX_REFERENCE_SLOTS: usize = 3;
 
 /// A set of reference slots, one bit per slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

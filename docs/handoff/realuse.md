@@ -248,10 +248,12 @@ reconstruction).
   slot 1 if its frame is acknowledged and older than the loss (recovery
   frame, refreshes slot 0 only); otherwise a key frame. Marked frames are
   never dropped. Not with intra refresh.
-- With temporal layers (2026-11-08; L1T2, fixed or adaptive): the LTR slot
-  is the one after the structure's (`long_term_slot(layers)` =
-  `reference_slots(layers)`: slot 1 for flat and L1T2; L1T3 would need
-  slot 2 and `MAX_REFERENCE_SLOTS` 3, so it is still rejected). Only T0
+- With temporal layers (2026-11-08; L1T2 and L1T3, fixed or adaptive):
+  the LTR slot is the one after the structure's (`long_term_slot(layers)`
+  = `reference_slots(layers)`: slot 1 for flat and L1T2, slot 2 for L1T3;
+  `MAX_REFERENCE_SLOTS` is 3, H.264 decoder `max_num_ref_frames` ≤ 3,
+  HEVC decoder sets of up to 3 pictures and `max_dec_pic_buffering` ≤ 4).
+  Only T0
   frames are marked (every sub-stream keeps the LTR); a recovery frame
   restarts the layer pattern as a T0 frame (`TemporalStructure::next(index,
   restart)`, like a key) predicting from the LTR and refreshing every
@@ -296,16 +298,17 @@ reconstruction).
   checked on crowd 720p, 60 frames across `frame_num` wraps). HEVC decoder unit test as
   for AV1, on a panning texture. H.264: two losses across a `frame_num`
   wrap, plus DPB unit tests (window keeps the long-term frame, MMCO ranges).
-  Layered: each decoder's test loses a T0 frame (recovered from the LTR)
-  and a T1 frame (nothing to recover) with two fixed layers; conformance
-  cases L1T2 fixed and adaptive with LTR and a T0 loss, and a T1 loss
-  without LTR (inter, no key); stress matrix structure
-  `layers2-fixed-ltr-loss`.
+  Layered: each decoder's tests lose a reference frame (recovered from the
+  LTR) and a top-layer frame (nothing to recover) with two and three fixed
+  layers; conformance cases L1T2 fixed and adaptive and L1T3 fixed with
+  LTR and a reference-frame loss, and a T1 loss without LTR (inter, no
+  key); stress matrix structures `layers2-fixed-ltr-loss`,
+  `layers3-fixed-ltr-loss`.
 
 ## Next (priority order) — for the next agent
 
-1. LTR with three temporal layers (raise `MAX_REFERENCE_SLOTS` to 3 for
-   the LTR slot) and LTR with intra refresh (rejected with a ConfigError).
+1. LTR with intra refresh stays rejected (ConfigError): skipped, intra
+   refresh is low priority (Mark).
 2. A second LTR candidate slot so marking never waits for an
    acknowledgement.
 3. Intra refresh is parked (Mark, 2026-11-08: low priority): AV1 column

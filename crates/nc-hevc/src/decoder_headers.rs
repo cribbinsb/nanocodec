@@ -13,14 +13,16 @@ const MAX_REFERENCE_SETS: usize = 4;
 /// Largest `max_transform_hierarchy_depth_intra`: a 64x64 CU down to 8x8
 /// transforms (4x4 luma transforms are outside the subset).
 const MAX_TRANSFORM_DEPTH: u32 = 3;
-/// Most pictures in one emitted reference picture set.
-const MAX_SET_PICTURES: usize = 2;
+/// Most pictures in one emitted reference picture set (L1T3 with a
+/// long-term reference: the reference, slot 0's T0 picture and the LTR).
+const MAX_SET_PICTURES: usize = 3;
 /// Largest POC distance a reference set entry can name
 /// (`delta_poc_s0_minus1` is at most 2^15 − 1, §7.4.8): a long-term
 /// reference can be that old.
 const MAX_REFERENCE_DISTANCE: u32 = 1 << 15;
-/// Largest DPB the emitted structures need (`max_dec_pic_buffering_minus1`).
-const MAX_DPB_MINUS1: u32 = 2;
+/// Largest DPB the emitted structures need (`max_dec_pic_buffering_minus1`):
+/// L1T3 with a long-term reference holds three pictures beside the current.
+const MAX_DPB_MINUS1: u32 = 3;
 
 /// One short-term reference picture set (negative pictures only).
 #[derive(Debug, Clone, Copy, Default)]

@@ -871,6 +871,11 @@ mod tests {
         // Frame 10 is T0 (recovered from the LTR marked at 8); 14 is T1.
         long_term_recovery(2, &[10, 14], 20);
     }
+    #[test]
+    fn long_term_reference_recovers_with_three_layers() {
+        // Frame 10 is T1 (recovered from the LTR marked at 8); 14 is T2.
+        long_term_recovery(3, &[10, 14], 20);
+    }
     fn assert_picture(a: &Picture, b: &Picture) {
         assert_eq!((a.width(), a.height()), (b.width(), b.height()));
         for plane in PlaneIndex::ALL {

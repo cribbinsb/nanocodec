@@ -74,14 +74,17 @@ REFRESH_CASES=(
 # With a long-term reference the recovery frame is an inter frame. With two
 # fixed temporal layers frame 10 is a T0 frame (recovered from the LTR
 # marked at frame 8) and frame 9 a T1 frame, whose loss needs no recovery
-# at all; the adaptive structure (the default) may code either flat.
+# at all; the adaptive structure (the default) may code either flat. With
+# three fixed layers frame 10 is a T1 frame, also recovered from the LTR.
 LOST=9
 L1T2="--temporal-layers 2 --param layers.adaptive=0"
+L1T3="--temporal-layers 3 --param layers.adaptive=0"
 LOSS_CASES=(
   "all|--simulate-loss $LOST --bitrate 300|Key"
   "h264 hevc av1|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
   "h264 hevc av1|$L1T2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "h264 hevc av1|--temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
+  "h264 hevc av1|$L1T3 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter"
 )
 

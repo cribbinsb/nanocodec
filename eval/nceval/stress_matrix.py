@@ -7,13 +7,14 @@ combination has to be decoded by the standard decoders too:
   structure   flat, 2 layers, 3 layers adaptive, 3 layers fixed,
               long-term reference with a reported loss (the lost frame is left
               out of the stream, the encoder recovers from the LTR), flat and
-              with 2 fixed layers (a lost T1 frame needs no recovery),
+              with 2 or 3 fixed layers (a lost top-layer frame needs no
+              recovery),
               intra refresh at periods 7 and 4 (no periodic key frames)
   rate        fixed QP or CBR at a low or a high bitrate
   loop filter AV1 only: av1.loop_filter 0 or 1
 
 The structures are mutually exclusive in the encoder (intra refresh is
-flat-only and excludes LTR; LTR takes at most 2 layers). Seed n takes combination
+flat-only and excludes LTR). Seed n takes combination
 `(n * STRIDE) mod count`, a stride coprime with the count, so any `count`
 consecutive seeds cover every combination exactly once and a short run
 (--quick) still spreads over the matrix.
@@ -34,7 +35,7 @@ LTR_INTERVAL = 3
 # or the last frame (whose loss would leave nothing to recover).
 LOSS_CANDIDATES = (2, 3, 4, 5, 6, 7, 9, 10)
 STRUCTURES = ("flat", "layers2", "layers3", "layers3-fixed", "ltr-loss", "layers2-fixed-ltr-loss",
-              "refresh7", "refresh4")
+              "layers3-fixed-ltr-loss", "refresh7", "refresh4")
 # CBR bitrates in bits per pixel per frame: starved (rate control at its QP
 # ceiling) and generous (near its floor).
 CBR_BITS_PER_PIXEL = (None, 0.04, 0.4)

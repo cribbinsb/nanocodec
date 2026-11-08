@@ -538,3 +538,10 @@ fn long_term_reference_recovers_lost_frames_with_two_layers() {
     // pattern at 11); frame 14 is T1, whose loss needs nothing.
     long_term_recovery(2, &[10, 14], 40);
 }
+#[test]
+fn long_term_reference_recovers_lost_frames_with_three_layers() {
+    // Frame 10 is T1 (a reference, recovered from the LTR marked at 8,
+    // restarting the pattern at 11); frame 14 is T2, whose loss needs
+    // nothing.
+    long_term_recovery(3, &[10, 14], 40);
+}
