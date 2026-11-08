@@ -81,6 +81,8 @@ nc_encoder::param_group! {
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
+        chroma_sse_weight: 4.0, [0.5, 8.0],
+            "weight of chroma squared error against luma in the residual-drop decision",
     }
 }
 
@@ -830,9 +832,8 @@ impl Vp9Backend {
         let skip_prob = self.context.skip[contexts::skip(&self.grid, row, col)];
         let lambda = self.lambda();
         let (coded_sse, skipped_sse) = self.block_sse(block, source, recon);
-        let coded =
-            coded_sse as f32 + lambda * (self.token_bits(true) + tree::bit_cost(false, skip_prob));
-        let skipped = skipped_sse as f32 + lambda * tree::bit_cost(true, skip_prob);
+        let coded = coded_sse + lambda * (self.token_bits(true) + tree::bit_cost(false, skip_prob));
+        let skipped = skipped_sse + lambda * tree::bit_cost(true, skip_prob);
         if skipped <= coded {
             self.restore_prediction(block, recon);
             for coded in &mut self.scratch.coded {
@@ -890,10 +891,12 @@ impl Vp9Backend {
 
     /// SSE of the block's reconstruction and of its saved prediction
     /// against the source, all planes.
-    fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (u64, u64) {
-        let (mut coded_sse, mut predicted_sse) = (0u64, 0u64);
+    /// Chroma is weighted by `vp9.chroma_sse_weight`.
+    fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (f32, f32) {
+        let (mut coded_total, mut predicted_total) = (0f32, 0f32);
         let mut offset = 0;
         for plane in PlaneIndex::ALL {
+            let (mut coded_sse, mut predicted_sse) = (0u64, 0u64);
             let ss = usize::from(plane != PlaneIndex::Y);
             let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
             let (src, rec) = (source.plane(plane).view(), recon.plane(plane).view());
@@ -909,8 +912,15 @@ impl Vp9Backend {
                 }
                 offset += n;
             }
+            let weight = if plane == PlaneIndex::Y {
+                1.0
+            } else {
+                self.params.chroma_sse_weight
+            };
+            coded_total += weight * coded_sse as f32;
+            predicted_total += weight * predicted_sse as f32;
         }
-        (coded_sse, predicted_sse)
+        (coded_total, predicted_total)
     }
 
     /// Put the saved inter prediction back into `recon`.

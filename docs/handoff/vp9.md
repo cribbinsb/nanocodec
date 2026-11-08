@@ -45,7 +45,7 @@ inter residual dropped when skipping costs less; deadzone quantization
 `vp9.lambda_per_step_squared` 0.135, `vp9.keyframe_step_permille` 240,
 `vp9.chroma_delta_q` -8, `vp9.chroma_intra_deadzone` 1,
 `vp9.filter_level_scale` 1, `vp9.residual_rd` 1, `vp9.inter_tx_depth` 2,
-`vp9.intra_tx_depth` 2, `vp9.coef_updates` 1.
+`vp9.intra_tx_depth` 2, `vp9.coef_updates` 1, `vp9.chroma_sse_weight` 4.
 
 Every stream checked decodes bit-exactly in vpxdec 1.16.0, FFmpeg's
 native VP9 decoder and our decoder; `tools/ci/syntax_stress.py --codecs
@@ -94,6 +94,7 @@ Later steps, on crowd 360p (30 frames) unless noted:
 | key-frame planning | -6% key bytes, +0.1-0.36 dB |
 | chroma_delta_q -8 (proxy-6 TRAIN screen, BETTER) | -1.7% PSNR-YUV, -1.0% VMAF BD |
 | chroma_delta_q -15 (proxy-4 TRAIN screen, BETTER vs 0) | -3.4% PSNR-YUV, -3.6% VMAF BD |
+| chroma_sse_weight 4 (crowd x2 + bodycam_airport, 60 f) | -2.5% PSNR-YUV, -1.3% VMAF BD (airport -4.5% / -1.9%) |
 | chroma_delta_q -15 on bodycam (3 clips, 150 f) | airport +14.8% bits at matched QP, +10.3% PSNR-YUV BD: reverted to -8 |
 
 Demo scene at 300 kb/s, VP9 vs HEVC at equal bytes: PSNR-Y 38.25 vs
@@ -134,3 +135,18 @@ transform searches.
   16-bit dequantized value never overflows.
 - Partition syntax at the frame edge: SPLIT versus HORZ/VERT is one bit with
   `probs[1]` / `probs[2]`; 8x8 nodes always code the full tree.
+
+## Crowd VMAF diagnosis (2026-11-08)
+
+crowd_pp22_051 at matched rate (VP9 q219 123 kb/s, HEVC q47 124 kb/s at
+8ca06ee, chroma offset -3): equal luma PSNR (31.2), VMAF 50.5 vs 61.4.
+VMAF v1 (3d0h) features: speed_chroma_uv 18.4 vs 10.3, adm3 0.875 vs
+0.891, cambi 0.79 vs 0.63. Swapping planes between the decodes (against
+HEVC at -6) put about two thirds of the gap in chroma. Per frame, the key
+frame already trails (VMAF 80 vs 84, chroma 8.4 vs 5.3) and the gap grows
+over the P frames. Probes: deblocking off cuts the chroma feature to 14.3
+but costs luma (BD +18% PSNR, -2.7% VMAF); no deblocking on zero-motion
+blocks changes little; residual_rd 0 and HEVC SAO off are neutral for
+VMAF; lambda 0.07 helps crowd (-1.8% PSNR, -3.2% VMAF). Candidates left:
+directional intra modes (key-frame chroma/luma), chroma-aware RD in the
+transform searches, lambda.
