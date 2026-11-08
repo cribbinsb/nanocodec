@@ -124,3 +124,9 @@ improving fast:
 
 See [docs/STATUS.md](docs/STATUS.md) for current numbers, [DESIGN_NOTES.md](DESIGN_NOTES.md) for the architecture,
 and [docs/handoff/](docs/handoff/) for per-area notes.
+
+## License
+
+BSD 3-Clause; see [LICENSE](LICENSE). Third-party attributions (ideas and code reimplemented from BSD-licensed
+projects) are in [THIRD_PARTY.md](THIRD_PARTY.md). GPL tools (x264, x265, FFmpeg) are used only as external
+comparison and verification binaries; no GPL code is included.
