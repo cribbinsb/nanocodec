@@ -1,5 +1,10 @@
 # Status (updated 2026-11-08)
 
+**Paused at the user’s request for agent handover.** Experiments are stopped;
+checkpoints are preserved. Start with [next-agent handover](handoff/next-agent.md)
+for accepted state, experimental branches and exact resume instructions. Historical
+“running” statements below are superseded by that handover.
+
 AV1 Fast now uses the .1 subpel seed gate alongside .0094 gated integer probes.
 The seed update saves2.69%body/3.91%crowd CPU in four native rounds; incremental
 held-out PSNR/V1 BD+1.018%/+1.109%, worst crowd V1+4.035%. All68 fresh VAL
