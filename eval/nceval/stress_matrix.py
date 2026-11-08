@@ -10,7 +10,8 @@ combination has to be decoded by the standard decoders too:
               with 2 or 3 fixed layers (a lost top-layer frame needs no
               recovery),
               intra refresh at periods 7 and 4 (no periodic key frames)
-  rate        fixed QP or CBR at a low or a high bitrate
+  rate        fixed QP, CBR at a low or a high bitrate, or CBR stepping from
+              the high to the low bitrate mid-clip (--rate-change)
   loop filter AV1 only: av1.loop_filter 0 or 1
 
 The structures are mutually exclusive in the encoder (intra refresh is
@@ -37,8 +38,11 @@ LOSS_CANDIDATES = (2, 3, 4, 5, 6, 7, 9, 10)
 STRUCTURES = ("flat", "layers2", "layers3", "layers3-fixed", "ltr-loss", "layers2-fixed-ltr-loss",
               "layers3-fixed-ltr-loss", "refresh7", "refresh4")
 # CBR bitrates in bits per pixel per frame: starved (rate control at its QP
-# ceiling) and generous (near its floor).
-CBR_BITS_PER_PIXEL = (None, 0.04, 0.4)
+# ceiling) and generous (near its floor); a step goes from the generous to the
+# starved one at RATE_STEP_FRAME.
+CBR_LOW, CBR_HIGH = 0.04, 0.4
+RATES = ("cqp", "cbr-low", "cbr-high", "cbr-step")
+RATE_STEP_FRAME = FRAMES // 2
 LOOP_FILTER = {Codec.AV1: (0, 1)}
 QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.AV1: (40, 230)}
 STRIDE = 37
@@ -47,17 +51,16 @@ STRIDE = 37
 @dataclass(frozen=True)
 class Features:
     structure: str
-    cbr_bits_per_pixel: float | None
+    rate: str
     loop_filter: int
 
     def label(self) -> str:
-        rate = "cqp" if self.cbr_bits_per_pixel is None else f"cbr{self.cbr_bits_per_pixel:g}"
-        return f"{self.structure}-{rate}" + ("-lf" if self.loop_filter else "")
+        return f"{self.structure}-{self.rate}" + ("-lf" if self.loop_filter else "")
 
 
 def combinations(codec: Codec) -> list[Features]:
     return [Features(s, r, lf) for s, r, lf in
-            product(STRUCTURES, CBR_BITS_PER_PIXEL, LOOP_FILTER.get(codec, (0,)))]
+            product(STRUCTURES, RATES, LOOP_FILTER.get(codec, (0,)))]
 
 
 def features_for(codec: Codec, seed: int) -> Features:
@@ -110,11 +113,15 @@ class StressCase:
             flags += ["--ltr-interval", str(LTR_INTERVAL), "--simulate-loss", str(self.lost_frame)]
         if f.structure.startswith("refresh"):
             flags += ["--intra-refresh", f.structure[len("refresh"):]]
-        if f.cbr_bits_per_pixel is not None:
-            kbps = f.cbr_bits_per_pixel * self.width * self.height * self.fps / 1000
-            flags += ["--bitrate", f"{max(1, round(kbps))}"]
-        else:
+        def kbps(bits_per_pixel: float) -> str:
+            return f"{max(1, round(bits_per_pixel * self.width * self.height * self.fps / 1000))}"
+
+        if f.rate == "cqp":
             flags += ["--qp", str(self.quantizer)]
+        elif f.rate == "cbr-step":
+            flags += ["--bitrate", kbps(CBR_HIGH), "--rate-change", f"{RATE_STEP_FRAME}:{kbps(CBR_LOW)}"]
+        else:
+            flags += ["--bitrate", kbps(CBR_LOW if f.rate == "cbr-low" else CBR_HIGH)]
         if f.loop_filter:
             flags += ["--param", "av1.loop_filter=1"]
         return flags

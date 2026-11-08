@@ -305,6 +305,31 @@ reconstruction).
   key); stress matrix structures `layers2-fixed-ltr-loss`,
   `layers3-fixed-ltr-loss`.
 
+## Mid-stream reconfiguration (2026-11-08)
+
+- Rate (landed): `Encoder::set_rate_control` at any frame (it existed);
+  C API `nc_encoder_set_rate(target, peak, buffer_ms)` beside
+  `nc_encoder_set_bitrate`; CLI `--rate-change FRAME:KBPS[:PEAK[:BUFFER_MS]]`
+  (repeatable). `RateController::reconfigure` now scales the target debt
+  and the key loan with the target (debt kept as time at the target rate;
+  a buffer change alone keeps it in bits). Before, the debt stayed in bits
+  and a 2x down step corrected twice as hard.
+- Step response (`work/realuse2/step/step.py`: 300 frames, change at 150,
+  single key, crowd_mot20_02 and pan_jaad_0117 720p, all codecs):
+  - 2x up (600→1200): the first full 1 s window after the change is within
+    10% of the target, QP settles within 10 frames, no overflow;
+    the 5 s after code 1124–1151 kbps.
+  - 2x down (1200→600), before → after the debt scaling: convergence
+    55–67 → 30 frames (the first window), QP overshoot +3 (H.264) → none,
+    first-10-frame PSNR dip 0.7–1.6 dB below settled → none, 509–534 →
+    562–565 kbps over the next 5 s.
+  - Buffer 1000→250 ms and peak 1200→600 + buffer 500→2000 ms: no QP
+    step, no overflow.
+  - The ≈−6% after a change is the pre-change overspend (first key) being
+    repaid; with an IDR every 30 the post-change segment is +4–5%.
+- Conformance: rate-change cases (flat and L1T3) bit-exact everywhere;
+  stress matrix rate variant `cbr-step` (generous → starved at frame 6).
+
 ## Next (priority order) — for the next agent
 
 1. LTR with intra refresh stays rejected (ConfigError): skipped, intra

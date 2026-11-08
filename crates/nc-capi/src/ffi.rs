@@ -415,6 +415,32 @@ pub unsafe extern "C" fn nc_encoder_set_bitrate(
     })
 }
 
+/// Change the target bitrate, peak (0 = twice the target) and buffer
+/// (`buffer_ms`, 0 = unchanged) from the next frame on, without restarting;
+/// also switches a fixed-quantizer encoder to rate control.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_rate(
+    encoder: *mut NcEncoder,
+    target_kbps: u32,
+    peak_kbps: u32,
+    buffer_ms: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(
+        || match encoder.0.set_rate(target_kbps, peak_kbps, buffer_ms) {
+            Ok(()) => NcStatus::Ok,
+            Err(e) => e.into(),
+        },
+    )
+}
+
 /// Enable (`period` ≥ 2 frames per sweep), change or disable (0) intra
 /// refresh from the next frame on.
 ///

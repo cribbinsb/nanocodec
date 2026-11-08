@@ -1,5 +1,17 @@
 //! CLI bitrate/VBV options; omitted bitrate preserves the fixed-QP path.
+//! `--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]` (repeatable) changes
+//! the target, peak and buffer before coding frame FRAME, as a transport
+//! reacting to a bandwidth estimate would (`Encoder::set_rate_control`).
 use nc_encoder::RateControlConfig;
+
+/// A mid-stream rate-control change (`--rate-change`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RateChange {
+    /// The frame (input index) the change applies before.
+    pub frame: u32,
+    /// The configuration from that frame on.
+    pub config: RateControlConfig,
+}
 
 const RATE_FLAGS: &[&str] = &[
     "--buffer-ms",
@@ -9,6 +21,7 @@ const RATE_FLAGS: &[&str] = &[
     "--max-qp-step",
     "--rate-log",
     "--frame-drop",
+    "--rate-change",
 ];
 
 fn value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
@@ -62,6 +75,47 @@ pub(super) fn parse(args: &[String]) -> Result<Option<RateControlConfig>, String
     Ok(Some(config))
 }
 
+/// Every `--rate-change`, in frame order, each applied on top of the
+/// configuration before it (starting from `initial`).
+pub(super) fn changes(
+    args: &[String],
+    initial: Option<RateControlConfig>,
+) -> Result<Vec<RateChange>, String> {
+    let mut specs: Vec<&str> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--rate-change")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut config = initial.ok_or("--rate-change requires --bitrate")?;
+    let bad = |spec: &str| format!("bad --rate-change {spec} (FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]])");
+    let frame_of = |spec: &str| spec.split(':').next().and_then(|f| f.parse::<u32>().ok());
+    specs.sort_by_key(|spec| frame_of(spec));
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let mut fields = spec.split(':');
+        let frame = fields
+            .next()
+            .and_then(|f| f.parse().ok())
+            .ok_or_else(|| bad(spec))?;
+        let target = fields.next().ok_or_else(|| bad(spec))?;
+        config.target_bps = bitrate(target, "--rate-change")?;
+        if let Some(peak) = fields.next() {
+            config.peak_bps = Some(bitrate(peak, "--rate-change")?);
+        }
+        if let Some(buffer) = fields.next() {
+            config.buffer_ms = buffer.parse().map_err(|_| bad(spec))?;
+        }
+        if fields.next().is_some() {
+            return Err(bad(spec));
+        }
+        out.push(RateChange { frame, config });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +158,38 @@ mod tests {
         assert_eq!(config.min_quantizer, Some(12));
         assert_eq!(config.max_quantizer, Some(48));
         assert_eq!(config.max_step, Some(3));
+    }
+
+    #[test]
+    fn rate_changes_accumulate_in_frame_order() {
+        let a = args(&[
+            "--bitrate",
+            "500",
+            "--rate-change",
+            "90:250:500:300",
+            "--rate-change",
+            "30:1000",
+        ]);
+        let initial = parse(&a).unwrap();
+        let parsed = changes(&a, initial).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            (parsed[0].frame, parsed[0].config.target_bps),
+            (30, 1_000_000)
+        );
+        assert_eq!(parsed[0].config.peak_bps, None);
+        let later = parsed[1].config;
+        assert_eq!(
+            (later.target_bps, later.peak_bps, later.buffer_ms),
+            (250_000, Some(500_000), 300)
+        );
+        assert!(changes(&args(&["--qp", "30", "--rate-change", "5:100"]), None).is_err());
+        assert!(
+            changes(
+                &args(&["--bitrate", "5", "--rate-change", "x:100"]),
+                initial
+            )
+            .is_err()
+        );
     }
 }

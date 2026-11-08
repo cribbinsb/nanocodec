@@ -3,8 +3,8 @@
 # colour signalling (H.264/HEVC VUI, AV1 color_config), frame timing
 # (VUI / timing_info, camera timestamps with variable frame rate),
 # encoder-side frame dropping at an unreachable target, scene-cut key
-# frames, intra refresh, and loss recovery (key frame, or long-term
-# reference where the codec supports it).
+# frames, intra refresh, loss recovery (key frame, or long-term reference
+# where the codec supports it) and mid-stream rate changes.
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
@@ -66,6 +66,13 @@ REFRESH_CASES=(
   "--intra-refresh 4"
   "--intra-refresh 3 --bitrate 300"
   "--intra-refresh 7"
+)
+
+# Mid-stream reconfiguration: rate changes (target, peak, buffer) at given
+# frames; the rate log must show each new target from its frame on.
+RECONFIG_CASES=(
+  "--bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250|8:150000 16:600000"
+  "--bitrate 300 --temporal-layers 3 --rate-change 5:900|5:900000"
 )
 
 # Loss recovery: the frame given to --simulate-loss is reported lost and
@@ -182,6 +189,18 @@ for codec in h264 hevc av1; do
     fi
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-77s %s\n' "$codec" "${flags//$WORK\//}" "$status"
+  done
+  for entry in "${RECONFIG_CASES[@]}"; do
+    flags=${entry%%|*} expected=${entry##*|}
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
+    for check in $expected; do
+      got=$(awk -F, -v f="${check%%:*}" '$1 == f { print $10 }' "$WORK/rate.csv")
+      [[ $status != PASS || $got == "${check##*:}" ]] || status="FAIL(target at ${check%%:*}: $got)"
+    done
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-77s %s
+' "$codec" "$flags" "$status"
   done
   for flags in "${DROP_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split

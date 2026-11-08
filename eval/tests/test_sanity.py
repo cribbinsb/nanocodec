@@ -323,4 +323,5 @@ def test_stress_case_flags_and_lost_frame():
         else:
             assert case.coded_frames == FRAMES and "--simulate-loss" not in flags
         assert ("--temporal-layers" in flags) == structure.startswith("layers")
+        assert ("--rate-change" in flags) == (features_for(Codec.AV1, seed).rate == "cbr-step")
         assert ("--intra-refresh" in flags) == structure.startswith("refresh")

@@ -274,10 +274,29 @@ impl Session {
     ///
     /// [`SessionError::RateControl`] for an invalid target.
     pub fn set_bitrate(&mut self, target_kbps: u32, peak_kbps: u32) -> Result<(), SessionError> {
+        self.set_rate(target_kbps, peak_kbps, 0)
+    }
+
+    /// [`Session::set_bitrate`] with a new buffer size too (`buffer_ms`;
+    /// 0 keeps the current one): a transport's new bandwidth estimate,
+    /// applied from the next frame on (`RateController::reconfigure`).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::RateControl`] for an invalid target or buffer.
+    pub fn set_rate(
+        &mut self,
+        target_kbps: u32,
+        peak_kbps: u32,
+        buffer_ms: u32,
+    ) -> Result<(), SessionError> {
         let target = u64::from(target_kbps) * BPS_PER_KBPS;
         let mut config = self.rate.unwrap_or_else(|| RateControlConfig::new(target));
         config.target_bps = target;
         config.peak_bps = (peak_kbps > 0).then(|| u64::from(peak_kbps) * BPS_PER_KBPS);
+        if buffer_ms > 0 {
+            config.buffer_ms = buffer_ms;
+        }
         dispatch!(&mut self.encoder, e => e.set_rate_control(config))?;
         self.rate = Some(config);
         Ok(())
@@ -332,6 +351,8 @@ mod tests {
                 assert_ne!(packet.data.len(), 0);
             }
             session.set_bitrate(100, 0).unwrap();
+            session.set_rate(80, 160, 250).unwrap();
+            assert!(session.set_rate(0, 0, 0).is_err());
             session.set_intra_refresh(5).unwrap();
             session.request_keyframe();
             let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();

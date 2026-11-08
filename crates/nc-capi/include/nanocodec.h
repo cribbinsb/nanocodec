@@ -105,6 +105,11 @@ nc_status nc_encoder_request_keyframe(nc_encoder *encoder);
 /* Live bitrate change (also switches fixed-quantizer encoders to rate control). */
 nc_status nc_encoder_set_bitrate(nc_encoder *encoder, uint32_t target_kbps, uint32_t peak_kbps);
 
+/* Live target, peak (0 = twice the target) and buffer (ms; 0 = unchanged)
+ * change from the next frame on, e.g. a new bandwidth estimate. */
+nc_status nc_encoder_set_rate(nc_encoder *encoder, uint32_t target_kbps, uint32_t peak_kbps,
+                              uint32_t buffer_ms);
+
 /* Receiver feedback, by nc_packet.index: decoded, or lost (the next frame
  * then recovers from the acknowledged long-term reference, or is a key). */
 nc_status nc_encoder_acknowledge(nc_encoder *encoder, uint64_t index);

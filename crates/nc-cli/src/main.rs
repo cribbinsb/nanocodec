@@ -79,6 +79,8 @@ struct EncodeArgs {
     signal: StreamSignal,
     params: ParamOverrides,
     rate_control: Option<RateControlConfig>,
+    /// Mid-stream rate-control changes (`--rate-change`), in frame order.
+    rate_changes: Vec<rate_control::RateChange>,
     rate_log: Option<PathBuf>,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
@@ -102,6 +104,7 @@ const USAGE: &str = concat!(
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
+    "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]...\n",
     "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
     "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
@@ -169,6 +172,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         }
     };
     let rate_control = rate_control::parse(args)?;
+    let rate_changes = rate_control::changes(args, rate_control)?;
     let timestamps = get("--timestamps")
         .map(|path| {
             let file = File::open(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -235,6 +239,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             params
         },
         rate_control,
+        rate_changes,
         rate_log: get("--rate-log").map(PathBuf::from),
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
@@ -436,7 +441,13 @@ fn run<B: CodecBackend, S: FrameSink>(
         )),
         None => None,
     };
+    let mut rate_changes = args.rate_changes.iter().peekable();
     for index in 0..args.frames {
+        while let Some(change) = rate_changes.next_if(|change| change.frame <= index) {
+            encoder
+                .set_rate_control(change.config)
+                .map_err(|error| error.to_string())?;
+        }
         let timestamp = match &args.timestamps {
             Some(times) => Some(*times.get(index as usize).ok_or_else(|| {
                 format!(

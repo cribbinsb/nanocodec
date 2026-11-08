@@ -359,13 +359,31 @@ impl RateController {
             },
         })
     }
+    /// Apply a changed target, peak or buffer mid-stream (a transport's
+    /// new bandwidth estimate), keeping the models.
+    ///
+    /// The target debt (and the key loan inside it) scales with the target:
+    /// it is kept as time at the target rate. The correction reads debt
+    /// relative to the buffer (target × buffer time), so a debt kept in bits
+    /// would correct twice as hard after halving the target, repaying bits
+    /// the old, faster channel already carried; a changed buffer alone
+    /// keeps the debt in bits (a larger buffer corrects it more gently).
+    /// Measured (2x down at frame 150 of 300, single key, `crowd_mot20` and
+    /// `pan_jaad` 720p, H.264/HEVC/AV1): with the debt kept in bits the first
+    /// 1 s window reached ±10% of the new target only after 55–67 frames,
+    /// QP overshot its settled level by 3 (H.264) for the first 10 frames
+    /// with a 0.7–1.6 dB dip, and the 5 s after the change coded 509–534
+    /// kbps for 600; scaled, the first window is within 10%, there is no
+    /// overshoot or dip, and they code 562–564 kbps. 2x up is unchanged.
     pub fn reconfigure(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
         let s = Settings::new(config, self.codec)?;
         if self.steps.len() <= s.max as usize {
             return Err(RateControlError("quantizer table too short"));
         }
         let debt = self.fullness - self.settings.capacity / 2.;
-        self.fullness = s.capacity / 2. + debt;
+        let scale = config.target_bps as f64 / self.settings.config.target_bps as f64;
+        self.fullness = s.capacity / 2. + debt * scale;
+        self.scheduled_key_debt *= scale;
         if self.occupancy > s.capacity {
             self.stats.buffer_overflows += 1;
         }
@@ -831,7 +849,8 @@ mod tests {
         let before = r.fullness - r.settings.capacity / 2.;
         cfg.target_bps = 100_000;
         r.reconfigure(cfg).unwrap();
-        assert!((r.fullness - r.settings.capacity / 2. - before).abs() < 0.001);
+        // The debt follows the halved target.
+        assert!((r.fullness - r.settings.capacity / 2. - before / 2.).abs() < 0.001);
     }
 
     #[test]
@@ -889,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn live_target_change_preserves_real_debt_and_limits_planned_loan() {
+    fn live_target_change_scales_the_debt_with_the_target() {
         let mut r = controller(500_000);
         let p = r.inter_budget();
         r.select(true, 0, HINT, LayerPosition::FLAT);
@@ -898,15 +917,21 @@ mod tests {
             r.select(false, i, HINT, LayerPosition::FLAT);
             r.feedback(p.round() as u64);
         }
+        let share = |r: &RateController| {
+            let s = r.settings;
+            (r.fullness - s.capacity / 2. - r.scheduled_key_debt) / s.capacity
+        };
+        let (debt_share, correction) = (share(&r), r.budget(false) / r.inter_budget());
         let actual_debt = r.fullness - r.settings.capacity / 2.;
-        let loan = r.scheduled_key_debt;
         r.reconfigure(RateControlConfig::new(250_000)).unwrap();
-        assert!((r.fullness - r.settings.capacity / 2. - actual_debt).abs() < 0.001);
-        assert!((r.scheduled_key_debt - loan / 2.).abs() < 0.001);
+        assert!((r.fullness - r.settings.capacity / 2. - actual_debt / 2.).abs() < 0.001);
+        assert!((share(&r) - debt_share).abs() < 1e-9);
+        // The same relative correction, not a doubled one.
+        assert!((r.budget(false) / r.inter_budget() - correction).abs() < 1e-6);
         assert!(r.budget(false) < r.inter_budget());
-        let loan = r.scheduled_key_debt;
         r.reconfigure(RateControlConfig::new(1_000_000)).unwrap();
-        assert_eq!(r.scheduled_key_debt, loan); // No fabricated key credit.
+        // No fabricated key credit: the excess keeps its share.
+        assert!((share(&r) - debt_share).abs() < 1e-9);
     }
 
     #[test]
