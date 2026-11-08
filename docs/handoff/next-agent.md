@@ -271,3 +271,21 @@ cases merely because the controller was interrupted.
 5. Maintain clear accepted/experimental distinctions and update both metrics,
    actual speed, and worst losses. Don't rerun already-certified metrics merely
    to reformat a report. Keep TEST sealed until a deliberate milestone decision.
+
+## Coordinator resumption log (2026-11-08)
+
+- 01:21Z both checkpointed studies resumed with the recorded commands.
+- **AV1 cap3 full21 TRAIN COMPLETE** (90/90). Coordinator audit
+  `$A/cdef-model-cap3-seed010-train21/coordinator-audit.{py,json}`: natural15 BD vs
+  accepted Fast seed.1 PSNR −0.711% / V1 −0.454% (worst MEVA +2.6, jaad0223 +2.0,
+  BC1 +1.9 PSNR); vs fixed strong15 +0.85/+0.51. Noise: statics gain 0.2–0.35 dB /
+  0.6–1.2 V1; pan_jaad_0147 noise loses ≈0.03 dB / 0.2–0.6 V1. Follow-up VAL and
+  root audit handed to an AV1-cap3 agent (see av1 handoff when it reports).
+- **Accepted HEVC Fast vs SVT, native15 COMPLETE** (Jetson core3, 3 paired rounds):
+  12 rate-matched sources (±10%) geomean CPU ratio **1.117×**, median 1.128×
+  (range 0.942 Antare … 1.359 city_night; lowlight 1.07/1.23/1.36 worst class).
+  Excluded for rate mismatch: MOT20 (1.161, rate 1.18), cam22 (1.110, 1.12),
+  homes432 (1.494, rate 0.83). Results `$L/hevc-accepted-native15/` (copied).
+- New owners: H.264 agent (crowd speed vs OpenH264, default promotion; owns the
+  Jetson after native15), AV1 held-out-gap agent (diagnosis, TRAIN-only fixes),
+  AV1 cap3 VAL/adoption agent.
