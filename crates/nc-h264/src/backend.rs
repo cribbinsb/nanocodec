@@ -24,7 +24,7 @@ use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
     Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
     inter_residual_skip, intra_4x4_residual, predict_inter, predict_intra, reconstruct_macroblock,
-    transform_macroblock, write_prediction,
+    residual_skip_within, transform_macroblock, write_prediction,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mc::McKernels;
@@ -91,6 +91,17 @@ nc_encoder::param_group! {
             "drop all inter luma below this macroblock cost: higher drops more",
         eliminate_chroma_ac: 3.915_538, [0.0, 10.0],
             "drop inter chroma AC costing less: higher drops more",
+        /// Static macroblocks (pre-analysis, noise-aware) are offered
+        /// `P_Skip` before the engine's mode decision; accepted only when
+        /// the skip prediction passes the zero-residual SAD test below, so
+        /// a declined block takes the normal decision. Saves the candidate
+        /// measurements on still backgrounds.
+        static_skip: 1.0, [0.0, 1.0],
+            "1 offers static macroblocks P_Skip before mode decision (accepted only if the skip prediction's residual quantises to zero); 0 never: faster with 1",
+        static_skip_luma_scale: 1.0, [0.25, 4.0],
+            "static P_Skip luma 4x4 SAD bound, as a multiple of the inter zero bound: higher skips more",
+        static_skip_chroma_scale: 1.0, [0.25, 4.0],
+            "static P_Skip chroma 4x4 and DC SAD bounds, as a multiple of the inter zero bounds: higher skips more",
     }
 }
 
@@ -148,6 +159,10 @@ pub struct H264Backend {
     /// The levels of the macroblock being coded, reused across macroblocks
     /// (see [`Residual::reset`]).
     residual: Box<Residual>,
+    /// The macroblock accepted by `try_static_skip` and its skip
+    /// prediction, consumed by its `encode_block`.
+    static_skip: Option<(usize, usize)>,
+    static_pred: Box<Prediction>,
     /// Tunable heuristics.
     tuning: H264Params,
 }
@@ -198,10 +213,10 @@ impl H264Backend {
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
-        nb: &Neighbours<'_>,
         pred: &mut Prediction,
     ) -> MbChoice {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let (intra_pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
         *pred = intra_pred;
         // Lambda is in the squared-error domain, SATD is not.
@@ -286,6 +301,60 @@ impl H264Backend {
         predict_inter(&self.mc, reference, x, y, &mvs, pred);
         let zero = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         (MbChoice::Inter { partition, mvs }, zero)
+    }
+
+    /// Transforms and quantises the residual of the chosen macroblock mode
+    /// into `self.residual` (`Intra_4x4` luma against the reconstruction
+    /// built block by block in `choose_intra`).
+    fn transform_residual(
+        &mut self,
+        choice: &MbChoice,
+        zero: ResidualSkip,
+        source: &Picture,
+        pred: &Prediction,
+        (x, y): (usize, usize),
+    ) {
+        let residual = &mut *self.residual;
+        match choice {
+            MbChoice::Intra4x4 { i4, .. } => intra_4x4_residual(
+                &self.dsp,
+                source,
+                pred,
+                x,
+                y,
+                &self.quantizers,
+                &i4.levels,
+                residual,
+            ),
+            MbChoice::Intra16x16(_) => transform_macroblock(
+                &self.dsp,
+                source,
+                pred,
+                x,
+                y,
+                ResidualKind::Intra16x16,
+                &self.quantizers,
+                ResidualSkip::NONE,
+                residual,
+            ),
+            MbChoice::Inter { .. } => {
+                if zero.all() {
+                    residual.reset(ResidualKind::Inter);
+                } else {
+                    transform_macroblock(
+                        &self.dsp,
+                        source,
+                        pred,
+                        x,
+                        y,
+                        inter_residual_kind(zero),
+                        &self.quantizers,
+                        zero,
+                        residual,
+                    );
+                }
+            }
+        }
     }
 
     /// The skip and 16x16 predicted vectors of `block`. The engine asks for
@@ -382,6 +451,8 @@ impl CodecBackend for H264Backend {
             sub_vectors: None,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
+            static_skip: None,
+            static_pred: Box::new(Prediction::ZERO),
         })
     }
 
@@ -429,6 +500,37 @@ impl CodecBackend for H264Backend {
 
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         Some(self.predicted_vectors(block).skip)
+    }
+
+    fn try_static_skip(&mut self, block: &Block, source: &Picture, reference: &Picture) -> bool {
+        if self.tuning.static_skip < 0.5 {
+            return false;
+        }
+        let skip = self.predicted_vectors(block).skip;
+        predict_inter(
+            &self.mc,
+            reference,
+            block.x,
+            block.y,
+            &[skip; 4],
+            &mut self.static_pred,
+        );
+        let limits = self.quantizers.inter_zero_limits_scaled(
+            self.tuning.static_skip_luma_scale,
+            self.tuning.static_skip_chroma_scale,
+        );
+        let zero = residual_skip_within(
+            &self.dsp,
+            source,
+            &self.static_pred,
+            block.x,
+            block.y,
+            limits,
+        );
+        if zero.all() {
+            self.static_skip = Some(Self::mb_index(block));
+        }
+        zero.all()
     }
 
     fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
@@ -517,18 +619,19 @@ impl CodecBackend for H264Backend {
         let (col, row) = Self::mb_index(block);
         let index = row * self.params.mb_cols + col;
         let sub_vectors = self.sub_vectors.take();
-        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let static_hit = self.static_skip.take() == Some((col, row));
         let mut pred = Prediction::ZERO;
         let (choice, zero) = match decision.mode {
             PredictionMode::IntraDc => {
-                let choice = self.choose_intra(source, recon, (col, row), &nb, &mut pred);
+                let choice = self.choose_intra(source, recon, (col, row), &mut pred);
                 (choice, ResidualSkip::NONE)
+            }
+            PredictionMode::Inter(mv) if static_hit => {
+                static_skip_choice(mv, &mut self.static_pred, &mut pred)
             }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
-                // The engine's cached skip and 16x16 predicted vectors of
-                // this macroblock (its neighbours have not changed since).
-                let predicted = self.predicted_vectors(block);
+                let predicted = self.predicted_vectors(block); // still cached
                 self.choose_inter(
                     source,
                     reference,
@@ -540,47 +643,7 @@ impl CodecBackend for H264Backend {
                 )
             }
         };
-        let residual = &mut *self.residual;
-        match &choice {
-            MbChoice::Intra4x4 { i4, .. } => intra_4x4_residual(
-                &self.dsp,
-                source,
-                &pred,
-                x,
-                y,
-                &self.quantizers,
-                &i4.levels,
-                residual,
-            ),
-            MbChoice::Intra16x16(_) => transform_macroblock(
-                &self.dsp,
-                source,
-                &pred,
-                x,
-                y,
-                ResidualKind::Intra16x16,
-                &self.quantizers,
-                ResidualSkip::NONE,
-                residual,
-            ),
-            MbChoice::Inter { .. } => {
-                if zero.all() {
-                    residual.reset(ResidualKind::Inter);
-                } else {
-                    transform_macroblock(
-                        &self.dsp,
-                        source,
-                        &pred,
-                        x,
-                        y,
-                        inter_residual_kind(zero),
-                        &self.quantizers,
-                        zero,
-                        residual,
-                    );
-                }
-            }
-        }
+        self.transform_residual(&choice, zero, source, &pred, (x, y));
         let residual = &*self.residual;
         let coded = match choice {
             MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
@@ -612,6 +675,7 @@ impl CodecBackend for H264Backend {
             reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
         }
 
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let cabac = self.cabac.as_mut().expect("encode_block outside a frame");
         let info = write_macroblock(cabac, self.slice, &coded, &nb);
         // end_of_slice_flag (§7.3.4): the single slice ends after the last
@@ -635,6 +699,22 @@ impl CodecBackend for H264Backend {
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }
+}
+
+/// The choice of a macroblock accepted by `try_static_skip`: `P_Skip` with
+/// the skip vector `mv`, whose prediction (moved into `pred`) has no
+/// residual to code.
+fn static_skip_choice(
+    mv: Mv,
+    static_pred: &mut Prediction,
+    pred: &mut Prediction,
+) -> (MbChoice, ResidualSkip) {
+    core::mem::swap(pred, static_pred);
+    let choice = MbChoice::Inter {
+        partition: MbPartition::P16x16,
+        mvs: [mv; 4],
+    };
+    (choice, ResidualSkip::ALL)
 }
 
 /// The residual kind of a coded inter macroblock. Coded inter luma always

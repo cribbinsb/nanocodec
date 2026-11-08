@@ -13,7 +13,7 @@ use nc_dsp::Dsp;
 
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{ConfigError, EncoderConfig};
-use crate::decision::choose_inter_mode;
+use crate::decision::{choose_inter_mode, is_static};
 use crate::mv::Mv;
 use crate::params::{AnalysisParams, DecisionParams, PlannerParams, engine_specs};
 use crate::partition::{Block, should_split};
@@ -419,6 +419,21 @@ impl<B: CodecBackend> Encoder<B> {
             None => (PredictionMode::IntraDc, None),
             Some(frame) => {
                 let skip_vector = self.backend.skip_vector(&node);
+                if let Some(skip) = skip_vector
+                    && frame.pre.is_some_and(|pre| is_static(pre, &node))
+                    && self.backend.try_static_skip(&node, source, &self.reference)
+                {
+                    self.backend.encode_block(
+                        &node,
+                        &BlockDecision {
+                            mode: PredictionMode::Inter(skip),
+                        },
+                        source,
+                        Some(&self.reference),
+                        &mut self.recon,
+                    );
+                    return;
+                }
                 let search_mv = search_vector(frame.motion, &node);
                 let choice = choose_inter_mode(
                     &self.dsp,

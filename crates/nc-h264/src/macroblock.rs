@@ -183,6 +183,13 @@ impl ResidualSkip {
         chroma: [false; 2],
     };
 
+    /// Everything proven zero: nothing to code.
+    pub const ALL: Self = Self {
+        luma: true,
+        luma_quadrants: ALL_QUADRANTS,
+        chroma: [true; 2],
+    };
+
     /// Nothing at all needs coding.
     pub fn all(self) -> bool {
         self.luma && self.chroma[0] && self.chroma[1]
@@ -201,7 +208,19 @@ pub fn inter_residual_skip(
     y: usize,
     quantizers: &MbQuantizers,
 ) -> ResidualSkip {
-    let [luma_limit, ac_limit, dc_limit] = quantizers.inter_zero_limits;
+    residual_skip_within(dsp, source, pred, x, y, quantizers.inter_zero_limits)
+}
+
+/// [`inter_residual_skip`] against explicit `[luma 4x4, chroma 4x4,
+/// chroma DC]` SAD bounds.
+pub fn residual_skip_within(
+    dsp: &Dsp,
+    source: &Picture,
+    pred: &Prediction,
+    x: usize,
+    y: usize,
+    [luma_limit, ac_limit, dc_limit]: [u32; 3],
+) -> ResidualSkip {
     // Luma: every 4x4 SAD of the macroblock in one kernel call; a quadrant
     // is selected when its four 4x4 SADs are within the configured bound.
     let src = source
@@ -339,6 +358,15 @@ pub struct MbQuantizers {
 }
 
 impl MbQuantizers {
+    /// The inter zero-residual SAD bounds (`[luma 4x4, chroma 4x4, chroma
+    /// DC]`, see [`inter_residual_skip`]) with the luma and chroma bounds
+    /// scaled by `luma` and `chroma`.
+    pub fn inter_zero_limits_scaled(&self, luma: f32, chroma: f32) -> [u32; 3] {
+        let [l, ac, dc] = self.inter_zero_limits;
+        let scale = |v: u32, by: f32| (v as f32 * by) as u32;
+        [scale(l, luma), scale(ac, chroma), scale(dc, chroma)]
+    }
+
     /// Quantisers for luma QP `qp`, with sparse-residual elimination
     /// thresholds `elimination` and inter rounding `1 / inter_rounding_divisor`.
     pub fn new(

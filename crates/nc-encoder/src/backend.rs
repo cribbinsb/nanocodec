@@ -208,6 +208,21 @@ pub trait CodecBackend {
         None
     }
 
+    /// Offered for inter blocks that pre-analysis marks static (unchanged
+    /// since the previous source frame, against a noise-aware bound), before
+    /// any mode decision: return true to code `block` in the codec's skip
+    /// mode with its [`CodecBackend::skip_vector`], which the engine then
+    /// passes to [`CodecBackend::encode_block`] as the inter vector without
+    /// measuring candidates. A backend should accept only when its own
+    /// residual test of the skip prediction passes, so the shortcut saves
+    /// decision work without forcing skips on blocks that need a residual
+    /// (the forced static skip removed in `ac3cd9d` hurt clean content).
+    /// The default declines, leaving the normal decision.
+    fn try_static_skip(&mut self, block: &Block, source: &Picture, reference: &Picture) -> bool {
+        let _ = (block, source, reference);
+        false
+    }
+
     /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an
     /// inter `block` (at least 16x16), raster order within the block
     /// (`(size / 8)²` entries; zero where the search has no result). Called
