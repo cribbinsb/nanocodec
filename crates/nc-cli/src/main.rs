@@ -55,6 +55,8 @@ use nc_vp9::Vp9Backend;
 
 /// Default leaf block size during bring-up: 16x16.
 const DEFAULT_BLOCK_LOG2: u8 = 4;
+/// The VP9 and AV2 backends accept only 8x8 leaves (`docs/handoff/vp9-av2.md`).
+const VP9_AV2_BLOCK_LOG2: u8 = 3;
 /// Default intra period: every frame a key frame.
 const DEFAULT_INTRA_PERIOD: u32 = 1;
 
@@ -100,12 +102,9 @@ const USAGE: &str = concat!(
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
-    "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv
-",
-    "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M
-",
-    "                 --input stream (--output substream | --list)
-",
+    "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
+    "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
+    "                 --input stream (--output substream | --list)\n",
     "       nanocodec params"
 );
 
@@ -177,13 +176,8 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         })
         .transpose()?;
     let block_log2 = match get("--block").as_deref() {
-        None => {
-            if matches!(codec, Codec::Vp9 | Codec::Av2) {
-                3
-            } else {
-                DEFAULT_BLOCK_LOG2
-            }
-        }
+        None if matches!(codec, Codec::Vp9 | Codec::Av2) => VP9_AV2_BLOCK_LOG2,
+        None => DEFAULT_BLOCK_LOG2,
         Some("8") => 3,
         Some("16") => 4,
         Some("32") => 5,
