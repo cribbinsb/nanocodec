@@ -70,8 +70,8 @@ nc_encoder::param_group! {
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
-        inter_tx_select: 1.0, [0.0, 1.0],
-            "inter blocks try the next smaller transform too (TX_MODE_SELECT)",
+        inter_tx_depth: 2.0, [0.0, 3.0],
+            "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
     }
@@ -886,9 +886,9 @@ impl Vp9Backend {
         }
     }
 
-    /// The transform size of an inter block: the largest or the next
-    /// smaller, whichever costs less (SSE + lambda * token bits); leaves the
-    /// block coded with it.
+    /// The transform size of an inter block: from the largest down by up to
+    /// `vp9.inter_tx_depth` sizes while each is cheaper than the last
+    /// (SSE + lambda * token bits); leaves the block coded with it.
     fn code_inter_residuals(
         &mut self,
         block: &Block,
@@ -897,23 +897,33 @@ impl Vp9Backend {
         recon: &mut Picture,
     ) -> TxSize {
         self.code_residuals(block, max, None, false, source, recon);
-        if max == TxSize::Tx4 || self.lossless || self.params.inter_tx_select < 0.5 {
+        let depth = self.params.inter_tx_depth.round() as u8;
+        if self.lossless || depth == 0 {
             return max;
         }
         let lambda = self.lambda();
         let cost = |backend: &Self, recon: &Picture| {
             backend.block_sse(block, source, recon).0 as f32 + lambda * backend.token_bits()
         };
-        let largest = cost(self, recon);
-        let smaller = TxSize::from_log2(max.log2() - 1);
-        self.restore_prediction(block, recon);
-        self.code_residuals(block, smaller, None, false, source, recon);
-        if cost(self, recon) < largest {
-            return smaller;
+        let (mut best, mut best_cost) = (max, cost(self, recon));
+        let mut last = max;
+        let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
+        for log2 in (smallest..max.log2()).rev() {
+            let candidate = TxSize::from_log2(log2);
+            self.restore_prediction(block, recon);
+            self.code_residuals(block, candidate, None, false, source, recon);
+            last = candidate;
+            let candidate_cost = cost(self, recon);
+            if candidate_cost >= best_cost {
+                break;
+            }
+            (best, best_cost) = (candidate, candidate_cost);
         }
-        self.restore_prediction(block, recon);
-        self.code_residuals(block, max, None, false, source, recon);
-        max
+        if last != best {
+            self.restore_prediction(block, recon);
+            self.code_residuals(block, best, None, false, source, recon);
+        }
+        best
     }
 
     /// Transform, quantize and reconstruct every transform block of the
