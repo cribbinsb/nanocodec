@@ -217,9 +217,17 @@ pub trait CodecBackend {
     /// residual test of the skip prediction passes, so the shortcut saves
     /// decision work without forcing skips on blocks that need a residual
     /// (the forced static skip removed in `ac3cd9d` hurt clean content).
-    /// The default declines, leaving the normal decision.
-    fn try_static_skip(&mut self, block: &Block, source: &Picture, reference: &Picture) -> bool {
-        let _ = (block, source, reference);
+    /// An accepting backend writes the block's reconstruction into `recon`
+    /// here; a declining one may also have written it (the normal path then
+    /// overwrites it). The default declines, leaving the normal decision.
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+    ) -> bool {
+        let _ = (block, source, reference, recon);
         false
     }
 

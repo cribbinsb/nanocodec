@@ -12,7 +12,7 @@
 #[cfg(test)]
 mod reference;
 
-use nc_common::{Plane, PlaneView};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor};
 use nc_encoder::Mv;
 
@@ -114,6 +114,39 @@ impl McKernels {
             out,
         );
     }
+}
+
+/// The prediction of macroblock `(x, y)` with `mv` when it needs no
+/// interpolation: the reference picture's own 16x16 luma and 8x8 chroma
+/// blocks. That holds when `mv` is a whole chroma sample (and so a whole luma
+/// sample): both components multiples of 8 quarter-luma units. `None` for
+/// other vectors, or blocks reaching beyond the reference's padded area (its
+/// border is an edge extension, so reading inside it equals the decoder's
+/// clamping).
+pub fn whole_sample_macroblock(
+    reference: &Picture,
+    (x, y): (usize, usize),
+    mv: Mv,
+) -> Option<(PlaneView<'_>, [PlaneView<'_>; 2])> {
+    let whole = 1 << CHROMA_FRAC_BITS;
+    if mv.x % whole != 0 || mv.y % whole != 0 {
+        return None;
+    }
+    let (dx, dy) = (
+        isize::from(mv.x) >> LUMA_FRAC_BITS,
+        isize::from(mv.y) >> LUMA_FRAC_BITS,
+    );
+    let luma = reference
+        .plane(PlaneIndex::Y)
+        .region(x as isize + dx, y as isize + dy, MB, MB)?;
+    let (cx, cy) = ((x / 2) as isize + dx / 2, (y / 2) as isize + dy / 2);
+    let u = reference
+        .plane(PlaneIndex::U)
+        .region(cx, cy, MB_CHROMA, MB_CHROMA)?;
+    let v = reference
+        .plane(PlaneIndex::V)
+        .region(cx, cy, MB_CHROMA, MB_CHROMA)?;
+    Some((luma, [u, v]))
 }
 
 /// One square `size` prediction with `predictor` (`filter`'s kernel for that

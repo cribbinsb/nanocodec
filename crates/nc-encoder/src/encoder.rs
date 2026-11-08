@@ -421,7 +421,9 @@ impl<B: CodecBackend> Encoder<B> {
                 let skip_vector = self.backend.skip_vector(&node);
                 if let Some(skip) = skip_vector
                     && frame.pre.is_some_and(|pre| is_static(pre, &node))
-                    && self.backend.try_static_skip(&node, source, &self.reference)
+                    && self
+                        .backend
+                        .try_static_skip(&node, source, &self.reference, &mut self.recon)
                 {
                     self.backend.encode_block(
                         &node,

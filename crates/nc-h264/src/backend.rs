@@ -24,10 +24,11 @@ use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
     Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
     inter_residual_skip, intra_4x4_residual, predict_inter, predict_intra, reconstruct_macroblock,
-    residual_skip_within, transform_macroblock, write_prediction,
+    residual_skip_views, residual_skip_within, transform_macroblock, write_prediction,
+    write_prediction_views,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
-use crate::mc::McKernels;
+use crate::mc::{McKernels, whole_sample_macroblock};
 use crate::mvpred::{predict_mv, skip_mv_with};
 use crate::params::{
     MAX_FRAME_NUM, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
@@ -502,35 +503,44 @@ impl CodecBackend for H264Backend {
         Some(self.predicted_vectors(block).skip)
     }
 
-    fn try_static_skip(&mut self, block: &Block, source: &Picture, reference: &Picture) -> bool {
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+    ) -> bool {
         if self.tuning.static_skip < 0.5 {
             return false;
         }
+        let pos = (block.x, block.y);
         let skip = self.predicted_vectors(block).skip;
-        predict_inter(
-            &self.mc,
-            reference,
-            block.x,
-            block.y,
-            &[skip; 4],
-            &mut self.static_pred,
-        );
         let limits = self.quantizers.inter_zero_limits_scaled(
             self.tuning.static_skip_luma_scale,
             self.tuning.static_skip_chroma_scale,
         );
-        let zero = residual_skip_within(
-            &self.dsp,
-            source,
-            &self.static_pred,
-            block.x,
-            block.y,
-            limits,
-        );
-        if zero.all() {
+        // A whole-sample skip vector (nearly always zero on still content)
+        // is tested and copied straight from the reference: no prediction
+        // buffer, one copy instead of two.
+        let accepted = if let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip) {
+            let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
+            if zero.all() {
+                write_prediction_views(recon, pos, &luma, &chroma);
+            }
+            zero.all()
+        } else {
+            let pred = &mut self.static_pred;
+            predict_inter(&self.mc, reference, pos.0, pos.1, &[skip; 4], pred);
+            let zero = residual_skip_within(&self.dsp, source, pred, pos.0, pos.1, limits);
+            if zero.all() {
+                write_prediction(recon, pred, pos.0, pos.1);
+            }
+            zero.all()
+        };
+        if accepted {
             self.static_skip = Some(Self::mb_index(block));
         }
-        zero.all()
+        accepted
     }
 
     fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
@@ -626,9 +636,15 @@ impl CodecBackend for H264Backend {
                 let choice = self.choose_intra(source, recon, (col, row), &mut pred);
                 (choice, ResidualSkip::NONE)
             }
-            PredictionMode::Inter(mv) if static_hit => {
-                static_skip_choice(mv, &mut self.static_pred, &mut pred)
-            }
+            // Accepted by `try_static_skip`, which already wrote the
+            // reconstruction: P_Skip with nothing to code.
+            PredictionMode::Inter(mv) if static_hit => (
+                MbChoice::Inter {
+                    partition: MbPartition::P16x16,
+                    mvs: [mv; 4],
+                },
+                ResidualSkip::ALL,
+            ),
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 let predicted = self.predicted_vectors(block); // still cached
@@ -669,7 +685,9 @@ impl CodecBackend for H264Backend {
         // Nothing coded: the prediction is the reconstruction. (Intra_4x4
         // luma was reconstructed block by block and `pred` holds the
         // Intra_16x16 prediction, so this only applies to inter.)
-        if residual.kind.is_inter() && residual.is_empty() {
+        if static_hit {
+            // Reconstructed by `try_static_skip`.
+        } else if residual.kind.is_inter() && residual.is_empty() {
             write_prediction(recon, &pred, x, y);
         } else {
             reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
@@ -699,22 +717,6 @@ impl CodecBackend for H264Backend {
         write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }
-}
-
-/// The choice of a macroblock accepted by `try_static_skip`: `P_Skip` with
-/// the skip vector `mv`, whose prediction (moved into `pred`) has no
-/// residual to code.
-fn static_skip_choice(
-    mv: Mv,
-    static_pred: &mut Prediction,
-    pred: &mut Prediction,
-) -> (MbChoice, ResidualSkip) {
-    core::mem::swap(pred, static_pred);
-    let choice = MbChoice::Inter {
-        partition: MbPartition::P16x16,
-        mvs: [mv; 4],
-    };
-    (choice, ResidualSkip::ALL)
 }
 
 /// The residual kind of a coded inter macroblock. Coded inter luma always

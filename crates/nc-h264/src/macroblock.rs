@@ -219,6 +219,24 @@ pub fn residual_skip_within(
     pred: &Prediction,
     x: usize,
     y: usize,
+    limits: [u32; 3],
+) -> ResidualSkip {
+    let luma = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the block");
+    let chroma = [0, 1].map(|c| {
+        PlaneView::new(&pred.chroma[c], MB_CHROMA, MB_CHROMA, MB_CHROMA)
+            .expect("prediction covers the block")
+    });
+    residual_skip_views(dsp, source, (x, y), &luma, &chroma, limits)
+}
+
+/// [`residual_skip_within`] for a prediction given as views (16x16 luma,
+/// 8x8 chroma), e.g. blocks of the reference picture itself.
+pub fn residual_skip_views(
+    dsp: &Dsp,
+    source: &Picture,
+    (x, y): (usize, usize),
+    pred_luma: &PlaneView<'_>,
+    pred_chroma: &[PlaneView<'_>; 2],
     [luma_limit, ac_limit, dc_limit]: [u32; 3],
 ) -> ResidualSkip {
     // Luma: every 4x4 SAD of the macroblock in one kernel call; a quadrant
@@ -227,9 +245,8 @@ pub fn residual_skip_within(
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
         .expect("block inside the picture");
-    let pred_luma = PlaneView::new(&pred.luma, MB, MB, MB).expect("prediction covers the block");
     let mut luma_quadrants = 0;
-    for (b8, sads) in dsp.sad_quads_16x16(&src, &pred_luma).iter().enumerate() {
+    for (b8, sads) in dsp.sad_quads_16x16(&src, pred_luma).iter().enumerate() {
         if sads.iter().all(|&sad| sad <= luma_limit) {
             luma_quadrants |= 1 << b8;
         }
@@ -243,9 +260,7 @@ pub fn residual_skip_within(
             .plane(plane)
             .region((x / 2) as isize, (y / 2) as isize, MB_CHROMA, MB_CHROMA)
             .expect("block inside the picture");
-        let pred = PlaneView::new(&pred.chroma[c], MB_CHROMA, MB_CHROMA, MB_CHROMA)
-            .expect("prediction covers the block");
-        let sads = dsp.sad_quads_8x8(&src, &pred);
+        let sads = dsp.sad_quads_8x8(&src, &pred_chroma[c]);
         sads.iter().all(|&sad| sad <= ac_limit) && sads.iter().sum::<u32>() <= dc_limit
     });
     ResidualSkip {
@@ -736,6 +751,42 @@ fn add_residual<const N: usize>(
 /// `plane` at `pos`. Rows are fixed-size arrays: inline moves, not a
 /// `memcpy` call per row.
 fn copy_prediction<const N: usize>(plane: &mut Plane, pos: (usize, usize), pred: &[u8]) {
+    copy_rows::<N>(plane, pos, pred, N);
+}
+
+/// Copy the 16x16 luma and 8x8 chroma blocks `src` (e.g. reference picture
+/// blocks: a whole-sample skip's prediction) into `recon` at macroblock
+/// `(x, y)`.
+pub fn write_prediction_views(
+    recon: &mut Picture,
+    (x, y): (usize, usize),
+    luma: &PlaneView<'_>,
+    chroma: &[PlaneView<'_>; 2],
+) {
+    copy_rows::<MB>(
+        recon.plane_mut(PlaneIndex::Y),
+        (x, y),
+        luma.data(),
+        luma.stride(),
+    );
+    for (src, plane) in chroma.iter().zip([PlaneIndex::U, PlaneIndex::V]) {
+        copy_rows::<MB_CHROMA>(
+            recon.plane_mut(plane),
+            (x / 2, y / 2),
+            src.data(),
+            src.stride(),
+        );
+    }
+}
+
+/// Copy `N` rows of `N` samples (`src` rows `src_stride` apart) into the
+/// block of `plane` at `pos`.
+fn copy_rows<const N: usize>(
+    plane: &mut Plane,
+    pos: (usize, usize),
+    src: &[u8],
+    src_stride: usize,
+) {
     let mut dst = plane
         .region_mut(pos.0 as isize, pos.1 as isize, N, N)
         .expect("block inside the picture");
@@ -743,12 +794,14 @@ fn copy_prediction<const N: usize>(plane: &mut Plane, pos: (usize, usize), pred:
     // One bounds check for the whole block, then fixed-size row moves (a
     // per-row view access cost ~20 instructions per 8-sample row).
     let data = &mut dst.data_mut()[..(N - 1) * stride + N];
-    let rows = pred.as_chunks::<N>().0;
-    for (r, src) in rows[..N].iter().enumerate() {
+    let src = &src[..(N - 1) * src_stride + N];
+    for r in 0..N {
         let row: &mut [u8; N] = (&mut data[r * stride..r * stride + N])
             .try_into()
             .expect("row of N samples");
-        *row = *src;
+        *row = src[r * src_stride..r * src_stride + N]
+            .try_into()
+            .expect("row of N samples");
     }
 }
 
