@@ -357,11 +357,20 @@ nc_encoder::param_group! {
 impl CodecBackend for HevcBackend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
 
-    /// With the DC-aware intra test, trying intra on every inter block
-    /// (gate 0) adds to its gain: TRAIN 150f PSNR-YUV/VMAF v1 BD vs the
-    /// test alone HEVC Fast -1.6%/-0.5% (+1.5% instructions), AV1 Fast
-    /// -2.7%/-0.4% (+0.1%). See docs/handoff/hevc.md.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_gate_variance", 0.0)];
+    /// Shared decision values for HEVC:
+    /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra
+    ///   on every inter block adds to its gain (TRAIN 150f PSNR-YUV/VMAF v1
+    ///   BD vs the test alone -1.6%/-0.5%, +1.5% instructions).
+    /// - `codec_subpel_seed_lambdas` 0.05 (as HEVC Fast): skips NEW sub-pel
+    ///   refinement when the seed residual is already small. On Default,
+    ///   full TRAIN 150f +0.87%/+0.97% BD for -6.7% instructions (crowd09
+    ///   Q47 / city Q42): J = -3.1.
+    ///
+    /// See docs/handoff/hevc.md.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.intra_gate_variance", 0.0),
+        ("decision.codec_subpel_seed_lambdas", 0.05),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QP_MIN..=QP_MAX).contains(&config.quantizer) {
