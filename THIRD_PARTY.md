@@ -193,6 +193,16 @@ commit `1024874c5919305883187e2953de8fcb4c3d7fa6`.
 from `vpx_dsp/bitwriter.h` and `bitwriter.c`. Its bounded reader follows the
 VP9 boolean decoding specification. Keyframe header syntax was checked
 against `vp9/decoder/vp9_decodeframe.c`.
+`crates/nc-vp9/src/tables.rs` contains generated default intra coefficient,
+partition/mode probabilities, scan/context tables, Pareto token models and
+8-bit quantizer lookup tables from `vp9/common/`. Regenerate using
+`tools/codegen/gen_vp9_tables.py` against the pinned source.
+`coeff.rs` implements coefficient token processes cross-checked against
+`vp9/decoder/vp9_detokenize.c`. `lossless.rs` and `dct.rs` reimplement the
+4x4 Walsh-Hadamard/DCT transforms from `vp9/encoder/vp9_dct.c`,
+`vpx_dsp/fwd_txfm.c` and `vpx_dsp/inv_txfm.c`. `intra.rs` implements
+partition/intra syntax and context evolution checked against
+`vp9/encoder/vp9_bitstream.c` and the decoder.
 `tools/codegen/gen_vp9_bool_vector.py` compiles original upstream C routines
 as a temporary external oracle; the resulting test vector is retained.
 
@@ -209,7 +219,10 @@ commit `966a7d7cd6fcf60360caf5dc413b2aeeb65e144d`.
 `crates/nc-av2/src/obu.rs` implements final AV2 framing from specification
 §5.2 / §6.2, cross-checked against `av2/common/obu_util.c` and the OBU header
 writer in `av2/encoder/bitstream.c`. AVM remains an external reference tool,
-not a linked nanocodec dependency.
+not a linked nanocodec dependency. `tools/dev/av2_obu_smoke.py` compiles the
+original OBU parser, bit-buffer reader and integer/LEB128 helpers in temporary
+storage as an external differential oracle; no compiled reference code is shipped
+in the Rust implementation.
 
 Full notices: [LICENSE](docs/licenses/avm/LICENSE) and
 [separate patent license](docs/licenses/avm/PATENTS). The Clear BSD software

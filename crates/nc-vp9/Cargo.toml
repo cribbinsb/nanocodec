@@ -1,6 +1,6 @@
 [package]
 name = "nc-vp9"
-description = "nanocodec VP9 bitstream and entropy primitives"
+description = "nanocodec VP9 intra encoder, subset decoder and bitstream primitives"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,8 +1,13 @@
-//! VP9 bitstream and entropy primitives.
+//! Native VP9 intra keyframes, matching subset decoding and bitstream primitives.
 //!
-//! Experimental foundation; this crate does not yet encode or decode pictures.
+//! Experimental: DC prediction, 4x4 transforms, one tile and no loop filter.
 #![forbid(unsafe_code)]
 
 pub mod bool_coder;
-
 pub mod header;
+pub mod intra;
+
+mod coeff;
+mod dct;
+mod lossless;
+mod tables;
