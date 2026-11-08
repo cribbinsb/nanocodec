@@ -270,6 +270,18 @@ avmdec, dav2d and our decoder.
     J_real proxy-4 of {zero exit, chroma 7, plan luma-only} (dCPU −0.5%, the
     150-frame ladder has one key frame): +0.2%, AMBIGUOUS. Key-frame-only
     savings barely register in J_real's whole-sequence dCPU.
+  - `av2.intra_zero_exit=1` alone: J_real −0.1% (VMAF v1 +1.7%), AMBIGUOUS;
+    not adopted.
+  - P frames (264M/frame at 720p q180; about 100M of it intra blocks):
+    `av2.inter_split_min_nonzero` (new, default 4): an inter block tries the
+    split luma layout only when its unsplit luma coding has ≥ 4 nonzero
+    levels. 10-frame instructions −8.4% (P frames −13%); J_real proxy-4 vs
+    0: −7.4% BETTER (full +0.3%, low +0.2%, dCPU −12.8%). Value 1 (only
+    when the unsplit luma is all zero): −3.0% / BD ±0.
+    `av2.p_intra_{rd_candidates,delta_search,chroma_candidates}` (defaults
+    = key-frame search): {1, 1, 7} saves 4.7% of a P frame at +0.2% BD (pan),
+    unscreened. An early skip without residual trials when the prediction
+    error is below k·λ saved under 1% and was dropped.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);

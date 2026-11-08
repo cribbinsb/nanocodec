@@ -97,6 +97,9 @@ pub(crate) struct CoderOptions {
     pub intra: IntraSearch,
     /// Key-frame planning costs chroma as well as luma.
     pub plan_chroma: bool,
+    /// An inter block tries the split luma layout only when its unsplit
+    /// luma coding has at least this many nonzero levels (0: always).
+    pub inter_split_min_nonzero: usize,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
 }
@@ -257,6 +260,8 @@ pub(crate) struct BlockCoder {
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
+    /// Nonzero luma levels of the most recent inter coding (split gate).
+    last_luma_nonzero: usize,
     /// Reusable codings, so trials do not allocate.
     pool: Vec<Coded>,
     /// Test-only random syntax choices (`debug.random_decisions`).
@@ -301,6 +306,7 @@ impl BlockCoder {
             mode_trial: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
+            last_luma_nonzero: 0,
             pool: Vec::new(),
             random,
             cdef_indices: StrengthIndices::new(width, height),
@@ -985,9 +991,14 @@ impl BlockCoder {
         let first = layouts[0].expect("at least one layout");
         let chroma = self.code_inter_chroma(first, (x, y), source)?;
         let mut best: Option<(f64, Coded, Layout)> = None;
-        for layout in layouts.into_iter().flatten() {
+        for (i, layout) in layouts.into_iter().enumerate() {
+            let Some(layout) = layout else { continue };
+            if i > 0 && self.split_pointless() {
+                break;
+            }
             let mut coded = self.take_coded(layout);
             self.code_inter(&mut coded, layout, (x, y), source, &chroma)?;
+            self.last_luma_nonzero = coded.levels[LUMA].iter().filter(|&&l| l != 0).count();
             if coded.is_zero() && !keep_zero {
                 self.recycle(coded);
                 continue;
@@ -1007,6 +1018,14 @@ impl BlockCoder {
         }
         self.recycle(chroma);
         Ok(best)
+    }
+
+    /// Whether the split luma layout is not worth a trial after the unsplit
+    /// one: its luma residual was (nearly) empty, so smaller transforms would
+    /// mostly add syntax. Skips a quantization, reconstruction and trial
+    /// write per inter block; see `av2.inter_split_min_nonzero`.
+    fn split_pointless(&self) -> bool {
+        self.random.is_none() && self.last_luma_nonzero < self.options.inter_split_min_nonzero
     }
 
     /// Quantize and reconstruct the residual of the current inter prediction
