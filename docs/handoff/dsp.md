@@ -30,6 +30,22 @@ wrapper level its own stack slots at every butterfly site (the scalar
 64-point frame grew from 12 to 45 KiB), and an nc-av1 debug test that
 already needs just under 2 MiB of stack overflowed.
 
+## Adopted 8-lane NEON AV1 quantise (2026-11-08)
+
+`txfm/neon.rs` quantises 8 AC coefficients per step (then 4, then the
+scalar tail). The all-below-divisor skip tests both vectors with one
+horizontal max. The reciprocal division takes the high halves of both
+64-bit products with one `vuzp2`, then shifts right by `shift - 32`, which
+equals `>> shift`. The nonzero count is kept in a vector and reduced once.
+Exact; streams identical on the Jetson. Jetson bench: 4x4 36.1 → 32.0 ns,
+8x8 117 → 100, 16x16 436–440 → 373, 32x32 1683–1703 → 1463–1484.
+
+Rejected: a dedicated 8-lane dequantiser with an all-zero-octet skip and a
+`vqmovn` clamp was 7–16% slower on the bench's dense levels (8x8 66 → 73,
+32x32 840 → 977), so dequantise stays on `generic::<I32x4>`. nc-checkasm now
+benches `av1_dequantize` too. Real levels are sparser; a skip could still
+win in encodes, but it was not timed.
+
 ## Adopted NEON forward 16x16 on 16-bit lanes, cheaper 32/64 rounding (2026-11-08)
 
 `neon_forward.rs` now drives 16x16 as well as 32x32 and 64x64 through one

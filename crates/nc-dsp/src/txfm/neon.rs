@@ -5,12 +5,14 @@
 //!
 //! Kernel contract: see the `txfm` module docs.
 
+#![allow(clippy::inline_always)]
+
 use core::arch::aarch64::{
-    vabsq_s32, vaddq_s64, vaddq_u32, vaddvq_s64, vaddvq_u32, vceqzq_s32, vcombine_u32, vdupq_n_s32,
-    vdupq_n_s64, vdupq_n_u32, veorq_s32, vget_low_s32, vget_low_u32, vld1q_s32, vmaxvq_u32,
-    vminq_u32, vmlal_high_s32, vmlal_s32, vmovn_u64, vmull_high_u32, vmull_u32,
-    vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_n_s32, vshlq_u32, vshlq_u64, vshrq_n_s32,
-    vshrq_n_u32, vst1q_s32, vsubq_s32,
+    int32x4_t, uint32x4_t, vabsq_s32, vaddq_s64, vaddq_u32, vaddvq_s64, vaddvq_u32, vdupq_n_s32,
+    vdupq_n_s64, vdupq_n_u32, veorq_s32, vget_low_s32, vget_low_u32, vld1q_s32, vmaxq_u32,
+    vmaxvq_u32, vminq_u32, vmlal_high_s32, vmlal_s32, vmull_high_u32, vmull_u32,
+    vreinterpretq_s32_u32, vreinterpretq_u32_s32, vreinterpretq_u32_u64, vshlq_n_s32, vshlq_u32,
+    vshrq_n_s32, vst1q_s32, vsubq_s32, vsubq_u32, vtstq_s32, vuzp2q_u32,
 };
 
 use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
@@ -68,60 +70,138 @@ unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
 }
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
-/// and an exact multiply-and-shift division (`Reciprocal`) on 4 AC
-/// coefficients at a time.
+/// and an exact multiply-and-shift division (`Reciprocal`) on 8 AC
+/// coefficients at a time (then 4).
 #[target_feature(enable = "neon")]
 unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
     if coeffs.is_empty() {
         return 0;
     }
-    let mut nonzero = 0;
     coeffs[0] = quantize_one(coeffs[0], 0, q);
-    nonzero += u32::from(coeffs[0] != 0);
+    let dc_nonzero = u32::from(coeffs[0] != 0);
     let (offset, divisor) = quant_terms(q, q.ac_step);
     let Some(reciprocal) = Reciprocal::new(divisor) else {
-        return nonzero + quantize_tail(coeffs, 1, q);
+        return dc_nonzero + quantize_tail(coeffs, 1, q);
     };
-    let input_shift = vdupq_n_s32(7 + q.log_scale as i32);
-    let result_shift = vdupq_n_s64(-i64::from(reciprocal.shift));
-    let multiplier = vdupq_n_u32(reciprocal.multiplier);
-    let offset = vdupq_n_u32(offset);
-    let max_level = vdupq_n_u32(q.max_level as u32);
-    let done = 1 + (coeffs.len() - 1) / 4 * 4;
-    for chunk in coeffs[1..done].as_chunks_mut::<4>().0 {
-        // SAFETY: `chunk` holds 4 values.
-        let c = unsafe { vld1q_s32(chunk.as_ptr()) };
-        let numerator = vaddq_u32(
-            vshlq_u32(vreinterpretq_u32_s32(vabsq_s32(c)), input_shift),
-            offset,
-        );
-        // A vector below one quantizer divisor produces four zero levels.
-        // Avoid both widening reciprocal products and nonzero counting;
-        // the scalar reference still defines the exact threshold and rounding.
-        // Isolated native AV1 CPU falls2.14% bodycam/2.92% crowd with
-        // identical streams; combined sparse-transform gains are timed separately.
-        if vmaxvq_u32(numerator) < divisor {
-            // SAFETY: `chunk` holds four writable values.
-            unsafe { vst1q_s32(chunk.as_mut_ptr(), vdupq_n_s32(0)) };
+    let ac = AcQuantizer::new(q, offset, divisor, reciprocal);
+    let mut nonzero_lanes = vdupq_n_u32(0);
+    let (octets, rest) = coeffs[1..].as_chunks_mut::<8>();
+    let mut done = 1 + octets.len() * 8;
+    for chunk in octets {
+        // SAFETY: `chunk` holds 8 values.
+        let (c0, c1) = unsafe { (vld1q_s32(chunk.as_ptr()), vld1q_s32(chunk.as_ptr().add(4))) };
+        let (n0, n1) = (ac.numerator(c0), ac.numerator(c1));
+        // Coefficients below one quantizer divisor all produce zero levels:
+        // skip the reciprocal products and the nonzero count. Exact (the
+        // scalar reference defines the threshold). Isolated native AV1 CPU
+        // fell 2.14% bodycam / 2.92% crowd with identical streams when this
+        // skip was introduced on 4 lanes.
+        if vmaxvq_u32(vmaxq_u32(n0, n1)) < divisor {
+            // SAFETY: `chunk` holds 8 writable values.
+            unsafe {
+                vst1q_s32(chunk.as_mut_ptr(), vdupq_n_s32(0));
+                vst1q_s32(chunk.as_mut_ptr().add(4), vdupq_n_s32(0));
+            }
             continue;
         }
-        let low = vshlq_u64(
-            vmull_u32(vget_low_u32(numerator), vget_low_u32(multiplier)),
-            result_shift,
-        );
-        let high = vshlq_u64(vmull_high_u32(numerator, multiplier), result_shift);
-        let level = vreinterpretq_s32_u32(vminq_u32(
-            vcombine_u32(vmovn_u64(low), vmovn_u64(high)),
-            max_level,
-        ));
-        // Negate where c < 0: (level ^ m) - m with m = c >> 31.
-        let sign = vshrq_n_s32::<31>(c);
-        let signed = vsubq_s32(veorq_s32(level, sign), sign);
+        let (l0, l1) = (ac.level(n0, c0), ac.level(n1, c1));
         // SAFETY: as above.
-        unsafe { vst1q_s32(chunk.as_mut_ptr(), signed) };
-        nonzero += 4 - vaddvq_u32(vshrq_n_u32::<31>(vceqzq_s32(signed)));
+        unsafe {
+            vst1q_s32(chunk.as_mut_ptr(), l0);
+            vst1q_s32(chunk.as_mut_ptr().add(4), l1);
+        }
+        nonzero_lanes = count_nonzero(count_nonzero(nonzero_lanes, l0), l1);
     }
-    nonzero + quantize_tail(coeffs, done, q)
+    if let Some(chunk) = rest.first_chunk_mut::<4>() {
+        // SAFETY: `chunk` holds 4 values.
+        let c = unsafe { vld1q_s32(chunk.as_ptr()) };
+        let n = ac.numerator(c);
+        let level = if vmaxvq_u32(n) < divisor {
+            vdupq_n_s32(0)
+        } else {
+            ac.level(n, c)
+        };
+        // SAFETY: as above.
+        unsafe { vst1q_s32(chunk.as_mut_ptr(), level) };
+        nonzero_lanes = count_nonzero(nonzero_lanes, level);
+        done += 4;
+    }
+    dc_nonzero + vaddvq_u32(nonzero_lanes) + quantize_tail(coeffs, done, q)
+}
+
+/// Add 1 to each lane of `counts` where `levels` is nonzero.
+#[inline(always)]
+fn count_nonzero(counts: uint32x4_t, levels: int32x4_t) -> uint32x4_t {
+    // SAFETY: NEON kernels only. `vtst` gives all ones (-1) for a nonzero
+    // lane, so subtracting it adds 1.
+    unsafe { vsubq_u32(counts, vtstq_s32(levels, levels)) }
+}
+
+/// The AC quantiser as lane constants: `level = min(numerator / divisor,
+/// max_level)`, signed like the coefficient, with the division done by the
+/// exact reciprocal.
+struct AcQuantizer {
+    input_shift: int32x4_t,
+    offset: uint32x4_t,
+    multiplier: uint32x4_t,
+    /// Right shift that remains after taking the high 32 bits of the
+    /// 64-bit product (negative: `vshl` shifts right).
+    high_shift: int32x4_t,
+    max_level: uint32x4_t,
+}
+
+impl AcQuantizer {
+    /// Bits dropped by taking the high half of a 64-bit product.
+    const HALF_BITS: u32 = 32;
+
+    #[inline(always)]
+    fn new(q: &Av1Quantizer, offset: u32, divisor: u32, reciprocal: Reciprocal) -> Self {
+        debug_assert!(reciprocal.shift >= Self::HALF_BITS);
+        debug_assert!(divisor > 0);
+        // SAFETY: NEON kernels only.
+        unsafe {
+            Self {
+                input_shift: vdupq_n_s32(7 + q.log_scale as i32),
+                offset: vdupq_n_u32(offset),
+                multiplier: vdupq_n_u32(reciprocal.multiplier),
+                high_shift: vdupq_n_s32(-((reciprocal.shift - Self::HALF_BITS) as i32)),
+                max_level: vdupq_n_u32(q.max_level as u32),
+            }
+        }
+    }
+
+    /// `|c| * 2^log_scale * 128 + step * rounding_q7` (below 2^31 under
+    /// the coefficient contract).
+    #[inline(always)]
+    fn numerator(&self, c: int32x4_t) -> uint32x4_t {
+        // SAFETY: NEON kernels only.
+        unsafe {
+            vaddq_u32(
+                vshlq_u32(vreinterpretq_u32_s32(vabsq_s32(c)), self.input_shift),
+                self.offset,
+            )
+        }
+    }
+
+    /// The signed level of `c` from its numerator. `(n * m) >> shift`
+    /// equals `((n * m) >> 32) >> (shift - 32)`: the high halves of both
+    /// products come out of one unzip.
+    #[inline(always)]
+    fn level(&self, numerator: uint32x4_t, c: int32x4_t) -> int32x4_t {
+        // SAFETY: NEON kernels only.
+        unsafe {
+            let low = vreinterpretq_u32_u64(vmull_u32(
+                vget_low_u32(numerator),
+                vget_low_u32(self.multiplier),
+            ));
+            let high = vreinterpretq_u32_u64(vmull_high_u32(numerator, self.multiplier));
+            let quotient = vshlq_u32(vuzp2q_u32(low, high), self.high_shift);
+            let level = vreinterpretq_s32_u32(vminq_u32(quotient, self.max_level));
+            // Negate where c < 0: (level ^ m) - m with m = c >> 31.
+            let sign = vshrq_n_s32::<31>(c);
+            vsubq_s32(veorq_s32(level, sign), sign)
+        }
+    }
 }
 
 /// The reference quantiser on `coeffs[first..]`; returns the non-zero count.

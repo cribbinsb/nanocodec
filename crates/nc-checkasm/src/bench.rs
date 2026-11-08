@@ -170,6 +170,20 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             time(|| dsp.sub_pixel_variance(size, &window, 3, 5, &s).sse),
         );
     }
+    bench_av1_transforms(dsp, src, &mut push);
+    bench_av1_64(dsp, src, &mut push);
+    bench_av1_sparse(dsp, src, &mut push);
+    bench_hevc(dsp, src, &mut push);
+    bench_h264(dsp, src, &mut push);
+}
+
+/// The AV1 transforms 4x4 to 32x32 and the quantisers, chained on one
+/// residual: forward, quantise, dequantise, gain, inverse.
+fn bench_av1_transforms(
+    dsp: &Dsp,
+    src: &[u8],
+    push: &mut impl FnMut(&'static str, BlockSize, f64),
+) {
     let q = Av1Quantizer {
         dc_step: 120,
         ac_step: 140,
@@ -200,7 +214,14 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             }),
         );
         let mut dequantized = vec![0i32; n * n];
-        dsp.av1_dequantize(&levels, &q, &mut dequantized);
+        push(
+            "av1_dequantize",
+            size,
+            time(|| {
+                dsp.av1_dequantize(&levels, &q, &mut dequantized);
+                dequantized[0] as u32
+            }),
+        );
         push(
             "av1_coefficient_gain",
             size,
@@ -217,10 +238,6 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             }),
         );
     }
-    bench_av1_64(dsp, src, &mut push);
-    bench_av1_sparse(dsp, src, &mut push);
-    bench_hevc(dsp, src, &mut push);
-    bench_h264(dsp, src, &mut push);
 }
 
 /// HEVC transforms and quantisers: DST 4x4 is reported as `hevc_*_dst`.
