@@ -5,7 +5,7 @@ Plan: `/home/mark/nanocodec-data/astra-donkeywork.md`. Section B remains deferre
 until coordinator confirmation. Scalar references and tolerances are unchanged.
 Evidence directory: `~/nanocodec-data/work/astra-simd` on host and Jetson.
 
-## A1 — AV1 inverse 16x16, NEON (landing pending)
+## A1 — AV1 inverse 16x16, NEON (landed `18459ea`)
 
 The existing eight-lane inverse driver now supports 16x16, including its
 16-element coefficient stride and independent L1 guards for both passes.
@@ -38,3 +38,17 @@ workspace clippy pass with warnings denied; Node SIMD128 checkasm passes
 - A3 already has a documented rejected explicit implementation: scalar
   auto-vectorisation previously measured 12.5 ns vs explicit SIMD128 16.3 ns.
   A new implementation must beat the selected scalar baseline.
+
+## A2 — AV1 forward 8x8, NEON
+
+The existing narrow arithmetic now drives both eight-point passes entirely in
+registers. The intermediate transpose stays in registers too. Q40 intervals
+prove column inputs <= 1020 and row inputs <= 2886 against a per-node and
+pre-add amplitude limit of 4095, eliminating the row L1 guard for this size.
+Jetson core 3: 109.16 → 77.30 ns/call (29.2% reduction).
+NEON and Node SIMD128 checkasm pass 275820 cases, including full-range residuals.
+AArch64/WASM workspace clippy passes with warnings denied. The same 12 ARM
+streams/reconstructions are identical to A1 and pass both standard decoders.
+Evidence: `arm-a2.log`, `a2-proof.log`, `a2-cross-check.log`, `identity-a2/`.
+The identity snapshots isolate DSP changes on the initial encoder base; the
+landing script separately tests the rebased integration commit.

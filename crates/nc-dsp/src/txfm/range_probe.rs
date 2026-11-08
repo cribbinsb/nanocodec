@@ -277,3 +277,36 @@ fn forward_16_columns_fit_i16_for_8bit_residuals() {
         assert!(limit >= FORWARD_16_COLUMN_INPUT_MAX);
     });
 }
+
+/// Bound the actual column outputs before checking the row graph, rather
+/// than assuming independent full-range i16 row inputs.
+#[test]
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "runs on the dedicated proof stack"
+)]
+fn forward_8_both_passes_fit_i16_for_8bit_residuals() {
+    const SIDE: usize = 8;
+    const INPUT_MAX: i128 = 255 << 2;
+    const COS_BIT: u32 = 13;
+    with_large_stack(|| {
+        let input = core::array::from_fn(Gain::input);
+        let mut columns = [Gain::zero(); SIDE];
+        dct::fdct8(&input, &mut columns, cospi(COS_BIT), COS_BIT);
+        let (_, amplitude_limit) =
+            output_limits::<SIDE>(|x, y| dct::fdct8(x, y, cospi(COS_BIT), COS_BIT), SIDE);
+        assert!(INPUT_MAX <= amplitude_limit);
+        let row_input_max = columns
+            .iter()
+            .map(|v| {
+                let (_, gain_sum) = v.gains();
+                let column_bound = (INPUT_MAX * gain_sum + v.error + SCALE - 1) / SCALE;
+                // AV1's between-pass rounded right shift by one.
+                (column_bound + 1) / 2
+            })
+            .max()
+            .unwrap();
+        println!("FORWARD8 amplitude limit {amplitude_limit}, row input bound {row_input_max}");
+        assert!(row_input_max <= amplitude_limit);
+    });
+}

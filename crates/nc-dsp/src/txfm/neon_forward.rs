@@ -296,6 +296,40 @@ pub(crate) unsafe fn forward_16(residual: &[i16], stride: usize, out: &mut [i32]
     }
 }
 
+/// Eight-point DCT entirely in registers, including the inter-pass transpose.
+/// The Q40 proof in `range_probe` bounds both passes including equal-weight
+/// pre-adds: column inputs are at most 255 << 2, and shifted column outputs
+/// fit the row graph's amplitude envelope. No runtime row guard is needed.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_8(residual: &[i16], stride: usize, out: &mut [i32]) {
+    const SIDE: usize = 8;
+    const INPUT_SHIFT: i32 = 2;
+    const MID_SHIFT: i32 = 1;
+    const COS_BIT: u32 = 13;
+    let mut input = [Column::splat(0); SIDE];
+    let mut output = input;
+    // SAFETY: the dispatcher guarantees NEON and complete 8-bit residual
+    // rows. Each checked slice covers one vector load or two half stores.
+    unsafe {
+        for (row, lane) in input.iter_mut().enumerate() {
+            let src = &residual[row * stride..][..SIDE];
+            *lane = Column(vshlq_n_s16::<INPUT_SHIFT>(vld1q_s16(src.as_ptr())));
+        }
+        dct::fdct8(&input, &mut output, cospi(COS_BIT), COS_BIT);
+        let rows = transpose(output.map(|v| vrshrq_n_s16::<MID_SHIFT>(v.0)));
+        input = rows.map(Column);
+        dct::fdct8(&input, &mut output, cospi(COS_BIT), COS_BIT);
+        for (column, lane) in output.iter().enumerate() {
+            let dst = &mut out[column * SIDE..][..SIDE];
+            vst1q_s32(dst.as_mut_ptr(), vmovl_s16(vget_low_s16(lane.0)));
+            vst1q_s32(
+                dst.as_mut_ptr().add(SIDE / 2),
+                vmovl_s16(vget_high_s16(lane.0)),
+            );
+        }
+    }
+}
+
 /// Exact guarded eight-lane AV1 forward rows; high-range batches retain
 /// the wide graph. Guard accumulation shares the required row-input loads.
 #[target_feature(enable = "neon")]
