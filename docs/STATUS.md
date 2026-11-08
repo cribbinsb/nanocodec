@@ -548,31 +548,35 @@ historical results; the overnight log records the current continuation.
   now and are not in the C ABI.
 
 <!-- scoreboard:begin -->
-## Scoreboard (2026-11-08 19:41; VAL-150, native VMAF v1, full gate)
+## Scoreboard (2026-11-08 23:50; VAL-150, native VMAF v1, full gate)
 
 | Codec | Preset | Anchor | PSNR | VMAF | bodycam | crowd | lowlight | pan | static | P / key instr. (M) | Jetson ratio | Worst clip |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| h264 | Default | openh264-baseline | -25.5% | -32.3% | -14.4% / -30.9% | -21.6% / -27.8% | -17.3% / -30.4% | -26.8% / -29.8% | -47.7% / -42.0% | 64.2 / 216.9 (older binary) | 1.15x (4 clips, 2026-11-08) | crowd_mot20_06 -17.8% |
-| hevc | Default | svtav1-m12 | -13.3% | -17.9% | -14.4% / -8.9% | -14.3% / -23.6% | -13.2% / -17.2% | -18.3% / -23.6% | -8.6% / -16.9% | 106.8 / 369.1 (older binary) | 1.20x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -6.4% |
-| hevc | Fast | svtav1-m12 | -12.2% | -17.8% | -11.5% / -2.1% | -13.2% / -22.6% | -5.4% / -15.5% | -20.1% / -24.8% | -11.4% / -21.9% | 96.0 / 363.0 (older binary) | 1.15x (3 clips, 2026-11-08) | bodycam_airport +0.5% |
-| av1 | Default | svtav1-m12 | -13.5% | -19.2% | -10.2% / -9.7% | -14.8% / -14.3% | -7.2% / -18.6% | -23.1% / -21.1% | -12.5% / -24.9% | 93.8 / 936.4 (older binary) | 1.44x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -11.1% |
-| av1 | Fast | svtav1-m12 | -10.8% | -13.5% | -7.7% / +5.2% | -7.0% / -10.6% | +1.3% / -14.7% | -20.8% / -21.2% | -16.9% / -22.0% | n/a | 1.21x (3 clips, 2026-11-08) | bodycam_airport +8.7% |
-| vp9 | Default | nanocodec-hevc | +41.9% | +134.1% | +125.9% / +10.1% | +40.2% / +107.3% | +43.3% / +321.7% | +27.1% / +36.2% | -26.8% / +7.5% | 462.8 / 796.2 (older binary) | n/a | crowd_pp22_051 +73.8% |
-| av2 | Default | nanocodec-av1 | pending: being rebuilt on the engine (measured once motion search is the default) | | | | | | | | | | |
+| h264 | Default | openh264-baseline | -27.3% | -33.9% | -18.8% / -31.0% | -22.3% / -29.4% | -20.1% / -32.7% | -26.3% / -30.0% | -48.8% / -44.9% | 64.8 / 216.7 | 1.15x (4 clips, 2026-11-08) | crowd_mot20_06 -18.6% |
+| hevc | Default | svtav1-m12 | -12.9% | -16.5% | -17.4% / -7.5% | -13.8% / -21.8% | -12.3% / -14.4% | -16.4% / -22.1% | -7.5% / -16.5% | 96.7 / 361.8 | 1.20x (3 clips, 2026-11-08) | static_otw_homes390 +0.5% |
+| hevc | Fast | svtav1-m12 | -12.1% | -16.1% | -17.0% / -9.1% | -12.8% / -21.4% | -9.7% / -16.5% | -16.6% / -22.8% | -6.9% / -12.6% | 94.1 / 362.0 | 1.15x (3 clips, 2026-11-08) | static_otw_homes390 +7.6% |
+| av1 | Default | svtav1-m12 | -13.4% | -20.3% | -8.1% / -11.0% | -14.6% / -16.1% | -7.5% / -19.9% | -22.1% / -19.6% | -14.1% / -27.0% | 84.3 / 925.1 | 1.25x (3 clips, 2026-11-08) | lowlight_bdd_00ce95b0 -10.7% |
+| av1 | Fast | svtav1-m12 | -11.6% | -17.6% | -0.5% / -9.4% | -8.4% / -12.2% | -2.5% / -17.4% | -21.5% / -21.5% | -20.7% / -24.0% | 82.3 / 902.3 | 1.21x (3 clips, 2026-11-08) | bodycam_airport +2.1% |
+| vp9 | Default | nanocodec-hevc | +5.1% | +7.3% | +17.1% / +18.3% | +8.4% / +34.0% | +2.6% / +7.0% | +1.2% / +12.7% | -2.0% / -12.5% | 379.4 / 1651.5 | n/a | bodycam_airport +30.1% |
+| av2 | Default | nanocodec-av1 | +39.6% | +69.9% | +4.3% / +13.4% | +30.8% / +58.1% | -0.0% / +16.2% | +38.0% / +50.0% | +84.2% / +158.0% | 304.4 / 1811.5 | n/a | static_otw_homes390 +249.4% |
 
 BD-rate is vs the anchor (negative = fewer bits); per-class cells are PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on crowd_mot17_09, bodycam_bc1. Jetson: geometric mean of the latest batch of per-clip native-time ratios in the timing log.
+
+Build: variance-integration 40b21e1 (includes AV2 any-even-size d19688b and the 64x64 largest-leaf default 4f9f766). Every point passed the full standard-decoder gate. Instruction counts were measured on this binary.
+- VP9: 10/11 clips. crowd_mot20_06 (1884x720) was not encodable at 40b21e1. f10ebac (any even size) landed later, so the next refresh will include the 11th clip. AV2: all 11 clips.
+- Jetson ratios all predate today's default changes; none was measured at 40b21e1. h264: 124ab2a, before the zero-residual detector and QP cadence. HEVC Default: 4cc75ce, before coarse P-frame intra search (486898d) and chroma -3 (8ca06ee). HEVC Fast: bf9d72f, before the seed gate, SAO step, chroma changes and 486898d. AV1 Default: f3aba27, before the CDEF per-plane dispatch and the transform-split gate. AV1 Fast: 003c6fa, before the pre-transform skip and the NEW sub-pel skip. x264/x265 context ratios: 2de4680. VP9/AV2: not timed.
 
 ### Context: vs x264 / x265 (PSNR / VMAF BD, VAL-150, and our/their Jetson CPU time where measured; not the bars)
 
 | Codec | Preset | x264-ultrafast | x264-veryfast | x265-ultrafast | x265-superfast |
 |---|---|---|---|---|---|
-| h264 | Default | -45.3% / -33.8%; Jetson 1.89x | -9.4% / -11.5%; Jetson 0.83x | +32.8% / +34.9% | +46.3% / +37.7% |
-| hevc | Default | -64.6% / -52.8% | -35.9% / -39.2% | -17.4% / -12.8%; Jetson 0.28x | -7.0% / -7.8%; Jetson 0.20x |
-| hevc | Fast | -61.5% / -53.8% | -34.2% / -38.1% | -14.5% / -13.2%; Jetson 0.26x | -4.7% / -6.8%; Jetson 0.19x |
-| av1 | Default | -61.0% / -54.0% | -37.5% / -39.8% | -18.7% / -11.1% | -6.9% / -11.0% |
-| av1 | Fast | -64.7% / -54.4% | -36.5% / -37.4% | -12.9% / -8.8% | -2.7% / -3.1% |
-| vp9 | Default | +52.5% / -6.6% | +46.1% / +38.3% | +10.0% / +162.5% | +4.3% / +116.4% |
-| av2 | Default | n/a / n/a | n/a / n/a | n/a / n/a | n/a / n/a |
+| h264 | Default | -45.8% / -36.8%; Jetson 1.89x | -11.2% / -14.8%; Jetson 0.83x | +26.2% / +21.3% | +41.5% / +32.9% |
+| hevc | Default | -60.5% / -52.9% | -36.5% / -38.4% | -21.1% / -17.8%; Jetson 0.28x | -7.9% / -7.0%; Jetson 0.20x |
+| hevc | Fast | -60.5% / -53.6% | -34.9% / -38.3% | -15.6% / -13.0%; Jetson 0.26x | -6.2% / -7.2%; Jetson 0.19x |
+| av1 | Default | -63.8% / -54.0% | -36.5% / -40.7% | -19.4% / -21.7% | -6.1% / -12.4% |
+| av1 | Fast | -65.3% / -54.8% | -34.7% / -40.0% | -16.0% / -17.6% | -2.3% / -7.5% |
+| vp9 | Default | -62.5% / -52.5% | -36.4% / -35.6% | -17.5% / -2.6% | -3.9% / -0.2% |
+| av2 | Default | -51.6% / -42.5% | -25.4% / -15.5% | -2.1% / +15.4% | +10.5% / +28.9% |
 
 | Anchor | P / key instr. (M) |
 |---|---|
