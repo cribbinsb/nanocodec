@@ -1,0 +1,22 @@
+//! Emit sequence payload hex vectors for comparison with pinned AVM's writer.
+use nc_av2::sequence::{SequenceHeader, write};
+
+fn main() {
+    for single_picture in [false, true] {
+        for (max_width, max_height) in [(1, 1), (64, 48), (1920, 1080), (65536, 65536)] {
+            let header = SequenceHeader {
+                id: 15,
+                max_width,
+                max_height,
+                level: 31,
+                single_picture,
+                order_hint_bits: if single_picture { 0 } else { 8 },
+            };
+            let payload = write(&header).expect("valid fixture");
+            for byte in payload {
+                print!("{byte:02x}");
+            }
+            println!();
+        }
+    }
+}

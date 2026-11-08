@@ -1,0 +1,359 @@
+//! AV2 multi-symbol range coding and bypass bits, with bounded native decoding.
+//!
+//! AVM v1.0.0 `avm_dsp/{entenc,entdec,entcode,prob}` is the reference (Clear
+//! BSD + separate AOM patent terms). AV2 differs from AV1 in probability scaling,
+//! true bypass coding and trained CDF adaptation rates. No AV1 coder is reused.
+
+use nc_common::decode::{DecodeError, Result};
+
+const TOP: u32 = 32768;
+
+fn validate_cdf(cdf: &[u16]) -> Result<()> {
+    if !(2..=16).contains(&cdf.len())
+        || cdf.last() != Some(&0)
+        || u32::from(cdf[0]) >= TOP
+        || cdf.windows(2).any(|p| p[0] < p[1])
+    {
+        return Err(DecodeError::Malformed("AV2 invalid inverse CDF"));
+    }
+    Ok(())
+}
+
+fn scaled(probability: u16, range: u32, symbol: usize, count: usize) -> u32 {
+    // AVM's av2_prob_inc_tbl[n-2][s] is floor(16*(n-1-s)/n).
+    let increment = (16 * (count - 1 - symbol) / count) as u32;
+    let adjusted = ((u32::from(probability) >> 7) << 4) + increment;
+    (((range >> 8) * adjusted) >> 7) << 3
+}
+
+/// An inverse CDF and its three trained adaptation-rate offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cdf<const N: usize> {
+    inverse: [u16; N],
+    count: u8,
+    rate_offsets: [u8; 3],
+}
+
+impl<const N: usize> Cdf<N> {
+    /// Construct a 2..16-symbol CDF with AVM's stored rate offsets (not raw PARA).
+    /// # Errors
+    /// Rejects malformed probabilities or rates that cannot update 15-bit CDFs.
+    pub fn new(inverse: [u16; N], rate_offsets: [u8; 3]) -> Result<Self> {
+        validate_cdf(&inverse)?;
+        if rate_offsets.iter().any(|&r| r > 13) {
+            return Err(DecodeError::Malformed("AV2 CDF adaptation rate"));
+        }
+        Ok(Self {
+            inverse,
+            count: 0,
+            rate_offsets,
+        })
+    }
+
+    /// Current inverse probabilities, including the final zero boundary.
+    #[must_use]
+    pub const fn inverse(&self) -> &[u16; N] {
+        &self.inverse
+    }
+
+    fn adapt(&mut self, symbol: usize) {
+        let interval = usize::from(self.count > 15) + usize::from(self.count > 31);
+        let rate = 2 + self.rate_offsets[interval];
+        for (i, value) in self.inverse[..N - 1].iter_mut().enumerate() {
+            if i < symbol {
+                *value += ((TOP - u32::from(*value)) >> rate) as u16;
+            } else {
+                *value -= *value >> rate;
+            }
+        }
+        self.count = (self.count + 1).min(32);
+    }
+}
+
+/// Per-tile native AV2 entropy writer; no global probability state.
+#[derive(Debug)]
+pub struct Writer {
+    precarry: Vec<u16>,
+    low: u64,
+    range: u32,
+    pending: i32,
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Writer {
+    /// Start a new independent entropy tile.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            precarry: Vec::new(),
+            low: 0,
+            range: TOP,
+            pending: -9,
+        }
+    }
+
+    /// Write a symbol without updating the CDF (`disable_cdf_update = 1`).
+    /// # Errors
+    /// Rejects an invalid CDF or a symbol outside its alphabet.
+    pub fn fixed(&mut self, symbol: usize, cdf: &[u16]) -> Result<()> {
+        validate_cdf(cdf)?;
+        if symbol >= cdf.len() {
+            return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
+        }
+        let upper = if symbol == 0 {
+            self.range
+        } else {
+            scaled(cdf[symbol - 1], self.range, symbol - 1, cdf.len())
+        };
+        let lower = scaled(cdf[symbol], self.range, symbol, cdf.len());
+        self.low += u64::from(self.range - upper);
+        self.range = upper - lower;
+        self.normalize(0);
+        Ok(())
+    }
+
+    /// Write a symbol and apply final AV2's trained-rate adaptation.
+    /// # Errors
+    /// Rejects symbols outside the alphabet.
+    pub fn symbol<const N: usize>(&mut self, symbol: usize, cdf: &mut Cdf<N>) -> Result<()> {
+        self.fixed(symbol, &cdf.inverse)?;
+        cdf.adapt(symbol);
+        Ok(())
+    }
+
+    /// Write true bypass bits, most significant first, without changing range.
+    /// # Errors
+    /// Rejects widths above 32 and values that exceed their declared width.
+    pub fn literal(&mut self, value: u32, bits: u32) -> Result<()> {
+        if bits > 32 || (bits < 32 && value >= (1 << bits)) {
+            return Err(DecodeError::Malformed("AV2 bypass literal exceeds width"));
+        }
+        for index in (0..bits).rev() {
+            self.low = (self.low << 1) + u64::from(self.range) * u64::from((value >> index) & 1);
+            self.normalize(1);
+        }
+        Ok(())
+    }
+
+    fn normalize(&mut self, bypass: i32) {
+        let shift = if bypass != 0 {
+            0
+        } else {
+            self.range.leading_zeros() as i32 - 16
+        };
+        let mut pending = self.pending + bypass;
+        let mut ready = pending + shift;
+        if ready >= 0 {
+            pending += 16;
+            let mut mask = (1_u64 << pending) - 1;
+            if ready >= 8 {
+                self.precarry.push((self.low >> pending) as u16);
+                self.low &= mask;
+                pending -= 8;
+                mask >>= 8;
+            }
+            self.precarry.push((self.low >> pending) as u16);
+            self.low &= mask;
+            ready = pending + shift - 24;
+        }
+        self.low <<= shift;
+        self.range <<= shift;
+        self.pending = ready;
+    }
+
+    /// Finish the tile with AV2's minimal interval termination and carry handling.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
+        let mut remaining = self.pending + 10;
+        let mut shift = self.pending + 16;
+        let mut end = ((self.low + 0x3fff) & !0x3fff_u64) | 0x4000;
+        while remaining > 0 {
+            self.precarry.push((end >> shift) as u16);
+            end &= (1_u64 << shift) - 1;
+            remaining -= 8;
+            shift -= 8;
+        }
+        let mut bytes = vec![0; self.precarry.len()];
+        let mut carry = 0_u32;
+        for (byte, pending) in bytes.iter_mut().zip(self.precarry).rev() {
+            carry += u32::from(pending);
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        bytes
+    }
+}
+
+/// Bounded AV2 entropy reader using a direct 15-bit arithmetic interval.
+#[derive(Debug)]
+pub struct Reader<'a> {
+    data: &'a [u8],
+    position: usize,
+    range: u32,
+    value: u32,
+}
+
+impl<'a> Reader<'a> {
+    /// Start one tile. At most 15 implicit zero bits may follow its final byte.
+    /// # Errors
+    /// Rejects empty input.
+    pub fn new(data: &'a [u8]) -> Result<Self> {
+        if data.is_empty() {
+            return Err(DecodeError::Truncated);
+        }
+        let mut reader = Self {
+            data,
+            position: 0,
+            range: TOP,
+            value: 0,
+        };
+        for _ in 0..15 {
+            reader.value = (reader.value << 1) | reader.bit()?;
+        }
+        Ok(reader)
+    }
+
+    fn bit(&mut self) -> Result<u32> {
+        if self.position >= self.data.len().saturating_mul(8).saturating_add(15) {
+            return Err(DecodeError::Truncated);
+        }
+        let value = self
+            .data
+            .get(self.position / 8)
+            .map_or(0, |byte| u32::from((byte >> (7 - self.position % 8)) & 1));
+        self.position += 1;
+        Ok(value)
+    }
+
+    fn normalize(&mut self) -> Result<()> {
+        while self.range < TOP {
+            self.range <<= 1;
+            self.value = (self.value << 1) | self.bit()?;
+        }
+        if self.value >= self.range {
+            return Err(DecodeError::Malformed("AV2 entropy interval"));
+        }
+        Ok(())
+    }
+
+    /// Read one symbol with fixed probabilities.
+    /// # Errors
+    /// Rejects malformed CDFs, invalid intervals and exhausted input.
+    pub fn fixed(&mut self, cdf: &[u16]) -> Result<usize> {
+        validate_cdf(cdf)?;
+        let mut lower = 0;
+        for (symbol, &probability) in cdf.iter().enumerate() {
+            let upper = self.range - scaled(probability, self.range, symbol, cdf.len());
+            if self.value < upper {
+                self.value -= lower;
+                self.range = upper - lower;
+                self.normalize()?;
+                return Ok(symbol);
+            }
+            lower = upper;
+        }
+        Err(DecodeError::Malformed("AV2 entropy symbol"))
+    }
+
+    /// Read a symbol and apply final AV2's trained-rate adaptation.
+    /// # Errors
+    /// Rejects invalid intervals and exhausted input.
+    pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
+        let symbol = self.fixed(&cdf.inverse)?;
+        cdf.adapt(symbol);
+        Ok(symbol)
+    }
+
+    /// Read true bypass bits with no probability scaling or adaptation.
+    /// # Errors
+    /// Rejects widths above 32 and exhausted input.
+    pub fn literal(&mut self, bits: u32) -> Result<u32> {
+        if bits > 32 {
+            return Err(DecodeError::Malformed("AV2 bypass width exceeds 32"));
+        }
+        let mut result = 0;
+        for _ in 0..bits {
+            self.value = (self.value << 1) | self.bit()?;
+            let bit = self.value >= self.range;
+            if bit {
+                self.value -= self.range;
+            }
+            result = (result << 1) | u32::from(bit);
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_symbols_and_bypass_roundtrip() {
+        let mut writer = Writer::new();
+        let mut cdf = Cdf::new([30000, 16000, 5000, 0], [2, 3, 4]).unwrap();
+        let mut state = 12345_u32;
+        let mut values = Vec::new();
+        for _ in 0..20000 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let symbol = (state >> 30) as usize;
+            let bits = state % 17;
+            let literal = (state >> 8) & ((1 << bits) - 1);
+            writer.symbol(symbol, &mut cdf).unwrap();
+            writer.literal(literal, bits).unwrap();
+            values.push((symbol, literal, bits));
+        }
+        let packet = writer.finish();
+        assert_eq!(
+            packet,
+            include_bytes!("../tests/data/avm-entropy.bin").as_slice()
+        );
+        let mut reader = Reader::new(&packet).unwrap();
+        let mut decoded_cdf = Cdf::new([30000, 16000, 5000, 0], [2, 3, 4]).unwrap();
+        for (symbol, literal, bits) in values {
+            assert_eq!(reader.symbol(&mut decoded_cdf).unwrap(), symbol);
+            assert_eq!(reader.literal(bits).unwrap(), literal);
+        }
+        assert_eq!(cdf, decoded_cdf);
+    }
+
+    #[test]
+    fn all_alphabets_and_full_width_bypass() {
+        for size in 2..=16 {
+            let cdf: Vec<u16> = (0..size)
+                .map(|i| (TOP as usize * (size - 1 - i) / size) as u16)
+                .collect();
+            let mut writer = Writer::new();
+            for symbol in 0..size {
+                writer.fixed(symbol, &cdf).unwrap();
+                writer.literal(u32::MAX, 32).unwrap();
+                writer.literal(0, 32).unwrap();
+            }
+            let packet = writer.finish();
+            let mut reader = Reader::new(&packet).unwrap();
+            for symbol in 0..size {
+                assert_eq!(reader.fixed(&cdf).unwrap(), symbol);
+                assert_eq!(reader.literal(32).unwrap(), u32::MAX);
+                assert_eq!(reader.literal(32).unwrap(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_bad_cdfs_and_exhausted_packets() {
+        let mut writer = Writer::new();
+        for cdf in [&[][..], &[0], &[32768, 0], &[1, 2, 0], &[100, 1]] {
+            assert!(writer.fixed(0, cdf).is_err());
+        }
+        assert!(writer.fixed(2, &[16000, 0]).is_err());
+        assert!(writer.literal(4, 2).is_err());
+        assert!(Reader::new(&[]).is_err());
+        let mut reader = Reader::new(&[0]).unwrap();
+        assert!(reader.literal(32).is_err());
+    }
+}
