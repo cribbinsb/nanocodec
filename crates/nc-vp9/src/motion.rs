@@ -8,7 +8,9 @@
 
 use nc_common::decode::{DecodeError, Result};
 
-use crate::bool_coder::{BoolReader, BoolWriter};
+#[cfg(test)]
+use crate::bool_coder::BoolWriter;
+use crate::bool_coder::{BitSink, BoolReader};
 use crate::probs::{
     Counts, FrameContext, MV_CLASS, MV_CLASS0, MV_FP, MV_JOINT, MvComponentCounts, MvComponentProbs,
 };
@@ -58,7 +60,7 @@ trait Sink {
     fn symbol(&mut self, tree: &Tree, probs: &[u8], value: usize);
 }
 
-impl Sink for BoolWriter {
+impl<W: BitSink> Sink for W {
     fn bit(&mut self, bit: bool, prob: u8) {
         self.write(bit, prob);
     }
@@ -146,7 +148,7 @@ fn check(row: i32, col: i32) -> Result<()> {
 /// Rejects odd components and differences outside the coded range, before
 /// writing anything.
 pub(crate) fn encode(
-    writer: &mut BoolWriter,
+    writer: &mut impl BitSink,
     row: i32,
     col: i32,
     context: &FrameContext,

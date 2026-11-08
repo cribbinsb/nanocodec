@@ -8,13 +8,16 @@
 //! adaptation into frame context 0 (not error resilient: previous-frame
 //! vectors enter the reference lists), one interpolation filter per frame, one reference (all three logical references name one slot),
 //! one tile, no segmentation, no loop-filter deltas, per-block transform
-//! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed
-//! header without probability updates. The parser rejects anything else.
+//! sizes (`TX_MODE_SELECT`; lossless: 4x4), and a compressed header whose
+//! only probability updates are coefficient models. The parser rejects anything else.
 
 use nc_common::BitWriter;
 use nc_common::decode::{BitReader, DecodeError, Result};
 
 use crate::bool_coder::{BoolReader, BoolWriter};
+use crate::probs::CoefUpdates;
+use crate::subexp::{read_update, write_update};
+use crate::tables::BandProbs;
 
 const FRAME_MARKER: u32 = 2;
 const SYNC_CODE: u32 = 0x49_83_42;
@@ -229,7 +232,13 @@ impl FrameHeader {
     }
 
     /// The compressed header: transform mode and "no update" flags.
-    pub(crate) fn write_compressed(&self) -> Vec<u8> {
+    /// `updates` are the coefficient tables chosen for the frame against
+    /// the context's `coef` (forward probability updates).
+    pub(crate) fn write_compressed(
+        &self,
+        coef: &[[[BandProbs; 2]; 2]; 4],
+        updates: &CoefUpdates,
+    ) -> Vec<u8> {
         let mut writer = BoolWriter::new();
         if !self.lossless() {
             writer.write(true, 128);
@@ -239,8 +248,14 @@ impl FrameHeader {
                 writer.write(false, UPDATE_PROB); // tx_probs: no update
             }
         }
-        for _ in 0..self.coefficient_sizes() {
-            writer.write(false, 128); // no coefficient probability update
+        let tables = coef.iter().zip(&updates.coef).zip(updates.sent);
+        for ((old, new), sent) in tables.take(self.coefficient_sizes()) {
+            writer.write(sent, 128);
+            if sent {
+                for_each_node(|p, r, b, c, node| {
+                    write_update(&mut writer, old[p][r][b][c][node], new[p][r][b][c][node]);
+                });
+            }
         }
         let flags = SKIP_UPDATE_FLAGS + if self.key { 0 } else { INTER_UPDATE_FLAGS };
         for _ in 0..flags {
@@ -249,8 +264,13 @@ impl FrameHeader {
         writer.finish()
     }
 
-    /// Check a compressed header against [`FrameHeader::write_compressed`].
-    pub(crate) fn check_compressed(&self, data: &[u8]) -> Result<()> {
+    /// Parse a compressed header of the emitted subset, applying its
+    /// coefficient probability updates to `coef`.
+    pub(crate) fn read_compressed(
+        &self,
+        data: &[u8],
+        coef: &mut [[[BandProbs; 2]; 2]; 4],
+    ) -> Result<()> {
         let mut reader = BoolReader::new(data)?;
         if !self.lossless() {
             let mode = 2 * u32::from(reader.read(128)?) + u32::from(reader.read(128)?);
@@ -265,8 +285,16 @@ impl FrameHeader {
                 )?;
             }
         }
-        for _ in 0..self.coefficient_sizes() {
-            expect(!reader.read(128)?, "VP9 coefficient probability update")?;
+        for table in coef.iter_mut().take(self.coefficient_sizes()) {
+            if reader.read(128)? {
+                let mut result = Ok(());
+                for_each_node(|p, r, b, c, node| {
+                    if result.is_ok() {
+                        result = read_update(&mut reader, &mut table[p][r][b][c][node]);
+                    }
+                });
+                result?;
+            }
         }
         let flags = SKIP_UPDATE_FLAGS + if self.key { 0 } else { INTER_UPDATE_FLAGS };
         for _ in 0..flags {
@@ -278,6 +306,22 @@ impl FrameHeader {
     /// Coefficient models present: up to the largest allowed transform.
     fn coefficient_sizes(&self) -> usize {
         if self.lossless() { 1 } else { TX_SIZES }
+    }
+}
+
+/// Every updatable node of one transform size's coefficient table, in
+/// bitstream order (`read_coef_probs_common`).
+fn for_each_node(mut f: impl FnMut(usize, usize, usize, usize, usize)) {
+    for p in 0..2 {
+        for r in 0..2 {
+            for b in 0..6 {
+                for c in 0..if b == 0 { 3 } else { 6 } {
+                    for node in 0..3 {
+                        f(p, r, b, c, node);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -331,7 +375,14 @@ mod tests {
                     base_q_idx: 99,
                     chroma_delta_q: if key { -7 } else { 3 },
                 };
-                let compressed = header.write_compressed();
+                let coef = crate::tables::COEFFICIENTS;
+                let compressed = header.write_compressed(
+                    &coef,
+                    &CoefUpdates {
+                        coef,
+                        sent: [false; 4],
+                    },
+                );
                 let mut packet = header.write(compressed.len());
                 packet.extend(&compressed);
                 packet.push(0x55);
@@ -339,7 +390,7 @@ mod tests {
                     FrameHeader::parse(&packet, |_| Some((width, height))).unwrap();
                 assert_eq!(parsed, header);
                 assert_eq!((c, tile), (compressed.as_slice(), [0x55].as_slice()));
-                parsed.check_compressed(c).unwrap();
+                parsed.read_compressed(c, &mut coef.clone()).unwrap();
             }
         }
     }

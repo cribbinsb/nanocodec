@@ -61,7 +61,6 @@ impl Decoder {
                 .map(|p| (p.width(), p.height()))
         };
         let (header, compressed, tile) = FrameHeader::parse(packet, slot_size)?;
-        header.check_compressed(compressed)?;
         if !header.width.is_multiple_of(MI_SIZE) || !header.height.is_multiple_of(MI_SIZE) {
             return Err(DecodeError::Unsupported(
                 "VP9 dimensions not a multiple of 8",
@@ -82,6 +81,10 @@ impl Decoder {
         } else {
             &self.context
         };
+        // The frame decodes with the forward updates; adaptation starts from
+        // the context before them.
+        let mut frame_context = context.clone();
+        header.read_compressed(compressed, &mut frame_context.coef)?;
         // `use_prev_frame_mvs`: an inter frame after an inter frame.
         let previous = self
             .previous
@@ -89,7 +92,7 @@ impl Decoder {
             .filter(|(_, key)| !header.key && !key)
             .map(|(grid, _)| grid);
         let after_key = !header.key && self.previous.as_ref().is_some_and(|(_, key)| *key);
-        let mut frame = FrameDecoder::new(&header, reference, context, previous, tile)?;
+        let mut frame = FrameDecoder::new(&header, reference, &frame_context, previous, tile)?;
         frame.decode_tile()?;
         let FrameDecoder {
             mut recon,

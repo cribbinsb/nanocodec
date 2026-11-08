@@ -15,14 +15,15 @@ use nc_encoder::{
     Mv as EngineMv, PredictionMode,
 };
 
-use crate::bool_coder::BoolWriter;
+use crate::bool_coder::BitSink;
 use crate::coeff::{self, Model, PlaneType};
 use crate::contexts::{self, EntropyContexts};
 use crate::header::{ALL_SLOTS, FrameHeader, MAX_DIMENSION};
 use crate::inter_pred::BlockPosition;
 use crate::mvref::{self, MvRefs};
-use crate::probs::{Counts, FrameContext};
+use crate::probs::{CoefUpdates, Counts, FrameContext};
 use crate::recon::{self, TxBlock};
+use crate::recorder::{self, TileRecorder};
 use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
 use crate::transform::{self, Rounding, TxSize};
@@ -72,6 +73,8 @@ nc_encoder::param_group! {
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
         chroma_intra_deadzone: 1.0, [0.0, 1.0],
             "inter chroma quantizes with the intra (smaller) deadzone",
+        coef_updates: 1.0, [0.0, 1.0],
+            "forward coefficient probability updates in the compressed header",
         intra_tx_depth: 2.0, [0.0, 3.0],
             "intra blocks try this many smaller transforms below the largest",
         inter_tx_depth: 2.0, [0.0, 3.0],
@@ -127,7 +130,7 @@ pub struct Vp9Backend {
     /// Symbols coded in the current frame.
     counts: Counts,
     contexts: EntropyContexts,
-    writer: BoolWriter,
+    writer: TileRecorder,
     /// Reference vectors of the block being decided, cached per position.
     refs: Option<((usize, usize, u8), MvRefs)>,
     scratch: Scratch,
@@ -219,7 +222,7 @@ impl CodecBackend for Vp9Backend {
             context: FrameContext::default(),
             counts: Counts::default(),
             contexts: EntropyContexts::new(mi_cols),
-            writer: BoolWriter::new(),
+            writer: TileRecorder::default(),
             refs: None,
             scratch: Scratch {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
@@ -466,7 +469,7 @@ impl CodecBackend for Vp9Backend {
             },
         };
         self.contexts.reset_frame();
-        self.writer = BoolWriter::new();
+        self.writer = TileRecorder::default();
         self.refs = None;
         if key {
             // Key frames reset every context (`vp9_setup_past_independence`).
@@ -598,13 +601,26 @@ impl CodecBackend for Vp9Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         let key = self.header.key;
+        // Forward updates of this frame's coefficient models, chosen on
+        // its counts; the tile is written with them.
+        let sizes = if self.lossless {
+            1
+        } else {
+            TxSize::Tx32 as usize + 1
+        };
+        let updates = if self.params.coef_updates >= 0.5 {
+            CoefUpdates::choose(&self.context, &self.counts, sizes)
+        } else {
+            CoefUpdates::none(&self.context)
+        };
+        let compressed = self.header.write_compressed(&self.context.coef, &updates);
+        let tile = std::mem::take(&mut self.writer).finish(&recorder::slot_probs(&updates.coef));
+        // Backward adaptation starts from the context before the updates.
         self.context =
             self.context
                 .adapted(&self.counts, !key, !key && self.last_key, !self.lossless);
         self.last_key = key;
         self.previous = Some(self.grid.clone());
-        let tile = std::mem::take(&mut self.writer).finish();
-        let compressed = self.header.write_compressed();
         let mut packet = self.header.write(compressed.len());
         packet.extend(compressed);
         packet.extend(tile);
@@ -1123,7 +1139,7 @@ fn reconstruction_sse(block: &Block, source: &Picture, recon: &Picture) -> u64 {
 /// block, which take the largest.
 #[allow(clippy::too_many_arguments)]
 fn write_tx_size(
-    writer: &mut BoolWriter,
+    writer: &mut impl BitSink,
     fc: &FrameContext,
     counts: &mut Counts,
     grid: &ModeInfoGrid,

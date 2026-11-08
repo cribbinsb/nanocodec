@@ -9,7 +9,9 @@
 
 use nc_common::decode::{DecodeError, Result};
 
-use crate::bool_coder::{BoolReader, BoolWriter};
+#[cfg(test)]
+use crate::bool_coder::BoolWriter;
+use crate::bool_coder::{BitSink, BoolReader};
 
 /// A coding tree.
 pub(crate) type Tree = [i8];
@@ -56,7 +58,7 @@ fn path(tree: &Tree, value: usize) -> impl Iterator<Item = (usize, bool)> + '_ {
 }
 
 /// Write `value` with node probabilities `probs`.
-pub(crate) fn write(writer: &mut BoolWriter, tree: &Tree, probs: &[u8], value: usize) {
+pub(crate) fn write(writer: &mut impl BitSink, tree: &Tree, probs: &[u8], value: usize) {
     for (node, bit) in path(tree, value) {
         writer.write(bit, probs[node]);
     }

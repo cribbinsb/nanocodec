@@ -84,6 +84,19 @@ impl BoolWriter {
     }
 }
 
+/// Anything that takes boolean-coded bits: the writer itself, or a tile
+/// recorder that writes them later.
+pub(crate) trait BitSink {
+    /// Encode `bit` with probability-of-zero `prob` (/256).
+    fn write(&mut self, bit: bool, prob: u8);
+}
+
+impl BitSink for BoolWriter {
+    fn write(&mut self, bit: bool, prob: u8) {
+        BoolWriter::write(self, bit, prob);
+    }
+}
+
 /// Bounded VP9 boolean decoder. Each instance reads exactly one partition slice.
 #[derive(Debug, Clone)]
 pub struct BoolReader<'a> {

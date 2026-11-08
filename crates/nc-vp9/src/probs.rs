@@ -392,6 +392,101 @@ impl FrameContext {
     }
 }
 
+/// Coefficient probabilities chosen for one frame by forward updates.
+#[derive(Debug, Clone)]
+pub(crate) struct CoefUpdates {
+    /// The frame's coefficient table (the context's, with updates).
+    pub coef: [[[BandProbs; 2]; 2]; 4],
+    /// Transform sizes whose table is sent (`update_coef_probs_common`).
+    pub sent: [bool; 4],
+}
+
+impl CoefUpdates {
+    /// No updates: the context's table.
+    pub(crate) fn none(context: &FrameContext) -> Self {
+        Self {
+            coef: context.coef,
+            sent: [false; 4],
+        }
+    }
+
+    /// Updates of nodes 0 and 1 that pay for themselves on this frame's
+    /// counts (libvpx `vp9_prob_diff_update_savings_search`: from the
+    /// frame's own probability towards the old one, keep the best saving);
+    /// a size is sent when its savings exceed the cost of its "no update"
+    /// flags. The pivot node keeps its probability (it also shapes the
+    /// Pareto tail).
+    pub(crate) fn choose(context: &FrameContext, counts: &Counts, sizes: usize) -> Self {
+        let mut updates = Self::none(context);
+        let flag_cost = crate::tree::bit_cost(false, crate::subexp::DIFF_UPDATE_PROB);
+        let tables = context.coef.iter().zip(counts.coef.iter()).enumerate();
+        for (t, (table, table_counts)) in tables.take(sizes) {
+            let mut candidate = *table;
+            let (mut savings, mut nodes) = (0.0, 0u32);
+            for (planes, plane_counts) in candidate.iter_mut().zip(table_counts.iter()) {
+                for (references, reference_counts) in planes.iter_mut().zip(plane_counts) {
+                    for (b, (bands, band_counts)) in
+                        references.iter_mut().zip(reference_counts).enumerate()
+                    {
+                        let contexts = if b == 0 { 3 } else { 6 };
+                        for (probs, count) in bands.iter_mut().zip(band_counts).take(contexts) {
+                            let [n0, n1, n2, neob] = count.tokens;
+                            let branches = [[neob, count.eob_branch - neob], [n0, n1 + n2]];
+                            for (prob, branch) in probs.iter_mut().zip(branches) {
+                                let (new, saving) = best_update(branch, *prob);
+                                *prob = new;
+                                savings += saving;
+                            }
+                            nodes += 3;
+                        }
+                    }
+                }
+            }
+            if savings > nodes as f32 * flag_cost {
+                updates.coef[t] = candidate;
+                updates.sent[t] = true;
+            }
+        }
+        updates
+    }
+}
+
+/// Bits of `branch` (zeros, ones) coded with probability-of-zero `prob`.
+fn branch_bits([zeros, ones]: [u32; 2], prob: u8) -> f32 {
+    zeros as f32 * crate::tree::bit_cost(false, prob)
+        + ones as f32 * crate::tree::bit_cost(true, prob)
+}
+
+/// The update of `old` that saves most on `branch` (after its own cost),
+/// or `old` with no saving.
+fn best_update(branch: [u32; 2], old: u8) -> (u8, f32) {
+    let total = branch[0] + branch[1];
+    if total == 0 {
+        return (old, 0.0);
+    }
+    let target = probability(branch[0], total) as u8;
+    let before = branch_bits(branch, old);
+    // Candidates from the frame's own probability towards the old one, in
+    // up to `UPDATE_SEARCH_STEPS` even steps (libvpx walks every value).
+    let distance = i32::from(target) - i32::from(old);
+    let step = (distance.abs() / UPDATE_SEARCH_STEPS).max(1) * distance.signum();
+    let mut best = (old, 0.0);
+    let mut prob = i32::from(target);
+    while prob != i32::from(old) && (prob - i32::from(old)).signum() == distance.signum() {
+        let candidate = prob as u8;
+        let saving =
+            before - branch_bits(branch, candidate) - crate::subexp::update_cost(old, candidate);
+        if saving > best.1 {
+            best = (candidate, saving);
+        }
+        prob -= step;
+    }
+    best
+}
+
+/// Candidate probabilities [`best_update`] evaluates per node.
+const UPDATE_SEARCH_STEPS: i32 = 8;
+
 #[cfg(test)]
 mod tests {
     use super::*;

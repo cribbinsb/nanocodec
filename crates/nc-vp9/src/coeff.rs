@@ -8,8 +8,9 @@
 
 use nc_common::decode::{DecodeError, Result};
 
-use crate::bool_coder::{BoolReader, BoolWriter};
+use crate::bool_coder::{BitSink, BoolReader};
 use crate::probs::{BandCounts, Counts, EOB_MODEL_TOKEN, FrameContext};
+use crate::recorder::{TileRecorder, coef_slot};
 use crate::tables::{self, BandProbs};
 use crate::transform::{TxSize, TxType};
 
@@ -200,7 +201,7 @@ fn emit_tokens(
     probs: &BandProbs,
     mut counts: Option<&mut BandCounts>,
     initial: usize,
-    emit: &mut impl FnMut(bool, u8),
+    emit: &mut impl FnMut(bool, u8, Option<Node>),
 ) -> usize {
     let order = scan_order(model.tx, model.ty);
     let eob = order
@@ -224,7 +225,15 @@ fn emit_tokens(
                     count.tokens[EOB_MODEL_TOKEN] += 1;
                 }
             }
-            emit(c < eob, probs[0]);
+            emit(
+                c < eob,
+                probs[0],
+                Some(Node {
+                    band: b,
+                    ctx,
+                    index: 0,
+                }),
+            );
             if c == eob {
                 break;
             }
@@ -235,37 +244,60 @@ fn emit_tokens(
         if let Some(count) = count {
             count.tokens[magnitude.min(2) as usize] += 1;
         }
-        emit(magnitude != 0, probs[1]);
+        emit(
+            magnitude != 0,
+            probs[1],
+            Some(Node {
+                band: b,
+                ctx,
+                index: 1,
+            }),
+        );
         needs_eob = magnitude != 0;
         if magnitude != 0 {
-            emit(magnitude > 1, probs[2]);
+            emit(magnitude > 1, probs[2], None);
             if magnitude > 1 {
-                write_magnitude(emit, magnitude, probs[2]);
+                write_magnitude(&mut |bit, prob| emit(bit, prob, None), magnitude, probs[2]);
             }
-            emit(value < 0, 128);
+            emit(value < 0, 128, None);
         }
         cache[usize::from(position)] = energy(magnitude);
     }
     eob
 }
 
-/// Write and count raster-order `levels` with neighbour context
-/// `initial`; returns the end of block.
+/// A node decision of one band/context model (nodes 0 and 1 may take
+/// forward probability updates).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Node {
+    pub band: usize,
+    pub ctx: usize,
+    pub index: usize,
+}
+
+/// Write (into the tile recorder) and count raster-order `levels` with
+/// neighbour context `initial`; returns the end of block.
 pub(crate) fn write(
-    writer: &mut BoolWriter,
+    recorder: &mut TileRecorder,
     levels: &[i32],
     model: Model,
     coder: &mut Coder<'_>,
     initial: usize,
 ) -> usize {
+    let (plane, reference) = (model.plane as usize, usize::from(model.inter));
     emit_tokens(
         levels,
         model,
         coder.probs,
         Some(coder.counts),
         initial,
-        &mut |bit, prob| {
-            writer.write(bit, prob);
+        &mut |bit, prob, node| match node {
+            Some(n) => recorder.write_coef(
+                bit,
+                prob,
+                coef_slot(model.tx, plane, reference, n.band, n.ctx, n.index),
+            ),
+            None => recorder.write(bit, prob),
         },
     )
 }
@@ -273,7 +305,7 @@ pub(crate) fn write(
 /// Estimated bits of coding `levels` (as [`write`], without counting).
 pub(crate) fn cost(levels: &[i32], model: Model, probs: &BandProbs, initial: usize) -> f32 {
     let mut bits = 0.0;
-    emit_tokens(levels, model, probs, None, initial, &mut |bit, prob| {
+    emit_tokens(levels, model, probs, None, initial, &mut |bit, prob, _| {
         bits += crate::tree::bit_cost(bit, prob);
     });
     bits
@@ -357,7 +389,7 @@ mod tests {
                         (0..area).map(|i| i32::from(i == area - 1) * 3).collect(),
                     ];
                     for initial in 0..3 {
-                        let mut writer = BoolWriter::new();
+                        let mut writer = crate::recorder::TileRecorder::default();
                         let (context, mut counts) = (FrameContext::default(), Counts::default());
                         let eobs: Vec<usize> = cases
                             .iter()
@@ -366,7 +398,7 @@ mod tests {
                                 write(&mut writer, l, model, &mut coder, initial)
                             })
                             .collect();
-                        let packet = writer.finish();
+                        let packet = writer.finish(&crate::recorder::slot_probs(&context.coef));
                         let mut reader = BoolReader::new(&packet).unwrap();
                         for (levels, eob) in cases.iter().zip(eobs) {
                             let mut decoded = vec![0; area];
