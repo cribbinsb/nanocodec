@@ -13,9 +13,11 @@ are compared by BD-rate against
 Each CBR point also reports its rate error, strict-CBR buffer overruns,
 worst-1% frame quality and frame-to-frame quality flicker (cbr_stats.py).
 
-Every stream passes the two-decoder conformance gate (plus our own encoder's
-reconstruction) before it is scored. Only per-point JSON results are kept;
-bitstreams and decoded pictures are deleted once scored.
+Every point is streamed (nceval.point): metrics are computed from the
+encoder's reconstruction (or, for anchors, the first standard decoder) while
+both standard decoders and our own decoder are hash-checked against it.
+No video is written; each bitstream is deleted once its packet sizes are
+read, and only per-point JSON results are kept.
 
 usage (from eval/):
   python3 -m nceval.cbr run --binary BIN [--codecs h264,hevc,av1] [--frames 150]
@@ -44,11 +46,13 @@ from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_qua
 from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
-from .conformance import check_stream
+from .conformance import gate_stream
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .framestats import probe_frames
-from .metrics import psnr, vmaf_v1_display_copy, vmaf_v1_score
+from .metrics import MetricSession, PsnrMetric, StreamSpec, VmafV1Metric
+from .point import run_point
+from .slots import cpu_slots
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
 from .yuv import YuvFormat
 
@@ -77,11 +81,6 @@ CQP_POINTS = 4
 UNREACHABLE_RATE_ERROR = 0.10
 SUFFIX = {Codec.H264: ".264", Codec.HEVC: ".hevc", Codec.AV1: ".ivf"}
 WORK_SUBDIR = "ratecontrol/cbr"
-#: On-disk scratch for VMAF v1 display copies: each clip's reference is
-#: converted once per run instead of once per point (identical scores, half
-#: the conversion work). Never RAM-backed: tmpfs sits outside the agents'
-#: memory budget (a /dev/shm copy contributed to an OOM on 2026-11-08).
-DISPLAY_SUBDIR = "ratecontrol/display"
 METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
 
 
@@ -159,45 +158,6 @@ class Bench:
     work: Path
     tool_hashes: dict[Path, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)  # shared caches
-    clip_locks: dict[str, threading.Lock] = field(default_factory=dict)
-
-    @property
-    def display_root(self) -> Path:
-        return self.paths.work / DISPLAY_SUBDIR
-
-    def clip_lock(self, clip: Clip) -> threading.Lock:
-        with self.lock:
-            return self.clip_locks.setdefault(clip.name, threading.Lock())
-
-    def display_copy(self, source: Path, clip: Clip, dest: Path) -> None:
-        fmt = YuvFormat(clip.width, clip.height)
-        self.display_root.mkdir(parents=True, exist_ok=True)
-        check_disk(self.paths.work)
-        vmaf_v1_display_copy(source, fmt, dest, self.paths)
-
-    def vmaf(self, clip: Clip, decoded: Path) -> tuple[float, list[float]]:
-        """VMAF v1 of one decode against the clip's cached display reference."""
-        reference = self.display_root / f"{clip.name}_{self.frames}f.reference.yuv"
-        with self.clip_lock(clip):
-            if not reference.is_file():
-                partial = reference.with_suffix(".partial")
-                self.display_copy(self.reference(clip), clip, partial)
-                partial.rename(reference)
-        distorted = self.display_root / f"{decoded.stem}.{threading.get_ident()}.yuv"
-        try:
-            self.display_copy(decoded, clip, distorted)
-            scored = vmaf_v1_score(reference, distorted, YuvFormat(clip.width, clip.height),
-                                   self.paths, self.display_root)
-        finally:
-            distorted.unlink(missing_ok=True)
-        return scored.summary["vmaf_v1"], [f["vmaf_v1"] for f in scored.per_frame]
-
-    def release_scratch(self) -> None:
-        """Delete the per-run reference copies (display and trimmed)."""
-        for reference in self.display_root.glob(f"*_{self.frames}f.reference.yuv"):
-            reference.unlink()
-        for reference in (self.work / "references").glob("*.yuv"):
-            reference.unlink()
 
     def identity(self, family: Family, clip: Clip, label: str) -> str:
         """Cache key: binary content, settings and input; never file paths."""
@@ -215,24 +175,15 @@ class Bench:
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 
-    def reference(self, clip: Clip) -> Path:
-        """The metric reference restricted to the coded frames (cached)."""
-        fmt = YuvFormat(clip.width, clip.height)
-        source = clip.metric_reference
-        if source.stat().st_size == self.frames * fmt.frame_size:
-            return source
-        trimmed = self.work / "references" / f"{clip.name}_{self.frames}f.yuv"
-        with self.lock:
-            if not trimmed.is_file():
-                trimmed.parent.mkdir(parents=True, exist_ok=True)
-                with source.open("rb") as src, trimmed.open("wb") as dst:
-                    dst.write(src.read(self.frames * fmt.frame_size))
-        return trimmed
+    def command(self, point: Point, out: Path, recon: str | None) -> list[str]:
+        return point.family.command(point.clip, self.frames, self.intra, out, recon,
+                                    kbps=point.kbps, qp=point.qp)
 
-    def encode(self, point: Point, out: Path, recon: Path | None) -> None:
-        cmd = point.family.command(point.clip, self.frames, self.intra, out, recon,
-                                   kbps=point.kbps, qp=point.qp)
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    def encode(self, point: Point, out: Path) -> None:
+        """Encode without a reconstruction (rate probes and anchors)."""
+        cmd = self.command(point, out, None)
+        with cpu_slots(1):
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if proc.returncode != 0:
             tail = " | ".join((proc.stderr or proc.stdout).strip().splitlines()[-3:])
             raise RuntimeError(f"{point.family.name} {point.clip.name} {point.label}: {tail}")
@@ -249,14 +200,21 @@ class Bench:
         if cache.is_file():
             return json.loads(cache.read_text())["kbps"]
         out = cache.with_suffix(SUFFIX[family.codec])
-        self.encode(point, out, None)
+        self.encode(point, out)
         kbps = self.rate_kbps(point, out)
         out.unlink()
         write_atomic(cache, json.dumps({"kbps": kbps}))
         return kbps
 
     def measure(self, point: Point) -> dict:
-        """Encode, gate, score and summarize one point (cached by identity)."""
+        """Encode, gate, score and summarize one point (cached by identity).
+
+        Streamed (nceval.point): our encoder's reconstruction is scored while
+        it encodes and hash-checked against both standard decoders and our
+        own decoder; anchors, which output no reconstruction, are scored from
+        the first standard decoder during the gate. Only the bitstream is
+        written, and it is deleted once its packet sizes are read.
+        """
         family, clip = point.family, point.clip
         result_path = self.point_dir(family, clip) / \
             f"{point.label}-{self.identity(family, clip, point.label)}.json"
@@ -264,33 +222,31 @@ class Bench:
             return json.loads(result_path.read_text())
         check_disk(self.paths.work)
         fmt = YuvFormat(clip.width, clip.height)
+        spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
         stream = result_path.with_suffix(SUFFIX[family.codec])
-        recon = result_path.with_suffix(".recon.yuv") if family.own else None
-        self.encode(point, stream, recon)
-        decoded = None
         try:
-            gate = check_stream(stream, family.codec, fmt, self.frames,
-                                result_path.parent / f"{point.label}-decoded", self.paths,
-                                recon)
-            if not gate.passed:
+            if family.own:
+                outcome = run_point(lambda recon: self.command(point, stream, recon), stream,
+                                    family.codec, spec, self.paths, metric_components(spec),
+                                    own_decoder=family.tool)
+                gate, measured = outcome.gate, outcome.measurement
+            else:
+                self.encode(point, stream)
+                with MetricSession(spec, metric_components(spec)) as session:
+                    gate = gate_stream(stream, family.codec, fmt, self.frames, self.paths,
+                                       extra_sinks=session.sinks,
+                                       extra_threads=session.cpu_threads)
+                    measured = session.result(self.frames) if gate.passed else None
+            if not gate.passed or measured is None:
                 raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
                                    f"{point.label}: {gate.reason}")
-            decoded = gate.decoded_yuv
-            reference = self.reference(clip)
-            quality_psnr = psnr(reference, decoded, fmt)
-            vmaf_mean, vmaf_frames = self.vmaf(clip, decoded)
             sizes = [f.bytes * 8 for f in probe_frames(stream, self.paths)]
         finally:
-            for scratch in (decoded, recon):
-                if scratch is not None and scratch.exists():
-                    scratch.unlink()
             stream.unlink(missing_ok=True)
-            decode_dir = result_path.parent / f"{point.label}-decoded"
-            if decode_dir.is_dir() and not any(decode_dir.iterdir()):
-                decode_dir.rmdir()
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
-                           quality_psnr.summary["psnr_yuv"], quality_psnr.per_frame,
-                           vmaf_mean, vmaf_frames)
+                           measured.summary["psnr_yuv"], measured.per_frame,
+                           measured.summary["vmaf_v1"],
+                           [f["vmaf_v1"] for f in measured.per_frame])
         write_atomic(result_path, json.dumps(result, indent=1))
         return result
 
@@ -310,6 +266,11 @@ def write_atomic(path: Path, text: str) -> None:
 
 def reachable(point: dict) -> bool:
     return point.get("rate_error", 0.0) <= UNREACHABLE_RATE_ERROR
+
+
+def metric_components(spec: StreamSpec) -> list:
+    """Per-frame PSNR and every-frame VMAF v1 (worst-1% needs every frame)."""
+    return [PsnrMetric(spec), VmafV1Metric(spec)]
 
 
 def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,
@@ -404,10 +365,7 @@ def run(args: argparse.Namespace) -> dict:
         if clip.split == "test":
             raise ValueError(f"{clip.name} is a sealed TEST clip")
     fams = families(args, paths)
-    try:
-        cbr, cqp = measure_all(bench, fams, clips, args.workers)
-    finally:
-        bench.release_scratch()
+    cbr, cqp = measure_all(bench, fams, clips, args.workers)
     report = build_report(fams, clips, cbr, cqp)
     out = work / f"report{'-' + args.label if args.label else ''}.json"
     out.write_text(json.dumps(report, indent=1))
@@ -463,13 +421,13 @@ def build_report(fams: list[Family], clips: list[Clip], cbr: dict, cqp: dict) ->
                              if name == f.name and not reachable(v))
         behaviour[f.name] = {
             "unreachable": unreachable,
-            "mean_abs_rate_error": sum(abs(r["rate_error"]) for r in rows) / len(rows),
-            "max_rate_error": max(r["rate_error"] for r in rows),
+            "mean_abs_rate_error": mean([abs(r["rate_error"]) for r in rows]),
+            "max_rate_error": max((r["rate_error"] for r in rows), default=None),
             "overruns": sum(r["overruns"] for r in rows),
-            "max_fullness": max(r["max_fullness"] for r in rows),
-            "max_window_ratio": max(r["max_window_ratio"] for r in rows),
-            "flicker_psnr_y": sum(r["flicker_psnr_y"] for r in rows) / len(rows),
-            "flicker_vmaf_v1": sum(r["flicker_vmaf_v1"] for r in rows) / len(rows),
+            "max_fullness": max((r["max_fullness"] for r in rows), default=None),
+            "max_window_ratio": max((r["max_window_ratio"] for r in rows), default=None),
+            "flicker_psnr_y": mean([r["flicker_psnr_y"] for r in rows]),
+            "flicker_vmaf_v1": mean([r["flicker_vmaf_v1"] for r in rows]),
             "cqp_flicker_psnr_y": mean([v["flicker_psnr_y"] for (n, _, _), v in cqp.items()
                                         if n == f.name]),
         }
@@ -498,10 +456,12 @@ def print_report(report: dict) -> None:
     print(f"\n{'family':28} {'|err|':>7} {'maxerr':>7} {'overrun':>7} {'maxfull':>7} "
           f"{'win/tgt':>7} {'flkPSNR':>7} {'flkVMAF':>7} {'cqpFlk':>7}")
     for name, b in report["behaviour"].items():
-        print(f"{name:28} {b['mean_abs_rate_error']:7.3f} {b['max_rate_error']:+7.3f} "
-              f"{b['overruns']:7d} {b['max_fullness']:7.2f} {b['max_window_ratio']:7.2f} "
-              f"{b['flicker_psnr_y']:7.3f} {b['flicker_vmaf_v1']:7.3f} "
-              f"{(b['cqp_flicker_psnr_y'] or 0):7.3f}")
+        def num(key: str, spec: str) -> str:
+            return format(b[key], spec) if b[key] is not None else "    n/a"
+        print(f"{name:28} {num('mean_abs_rate_error', '7.3f')} {num('max_rate_error', '+7.3f')} "
+              f"{b['overruns']:7d} {num('max_fullness', '7.2f')} "
+              f"{num('max_window_ratio', '7.2f')} {num('flicker_psnr_y', '7.3f')} "
+              f"{num('flicker_vmaf_v1', '7.3f')} {num('cqp_flicker_psnr_y', '7.3f')}")
         if b["unreachable"]:
             print(f"   unreachable (>{UNREACHABLE_RATE_ERROR:.0%} over target): "
                   + ", ".join(b["unreachable"]))
