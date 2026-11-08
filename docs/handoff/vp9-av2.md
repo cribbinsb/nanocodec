@@ -90,11 +90,15 @@ wrapper. Implemented tools:
   `av2.cdf_adaptation=0` available for comparisons. In-loop filters and optional
   advanced tools are disabled explicitly.
 
-**Motion remains selectable** through `av2.motion_search=1` or
-`stream::Encoder::with_motion()`. Its calibrated screening settings are
-lambda scale 0.135, early SSE/lambda 0.025 and one subpixel step. Motion improves
-pan compression but adds roughly 80% P-picture instructions in the short probe,
-so the shared default uses zero-motion forward prediction. Residual-skip RD and
+**Motion search is the shared default** (`av2.motion_search=1`, 2026-11-08;
+zero selects the old zero-motion forward prediction). Its calibrated settings are
+lambda scale 0.135, early SSE/lambda 0.025 and one subpixel step. It adds roughly
+80% P-picture instructions, but zero motion made every moving block a residual:
+CBR 300 kb/s, 90 frames at 15 fps, PSNR-YUV zero-motion → motion: demo scene
+640x360 25.6 → 28.6 dB, 720p 24.9 → 28.4, crowd 25.3 → 27.4, pan 22.3 → 27.4,
+static unchanged (AV1 Default: 30.6 / 32.2 / 31.4 / 29.4 / 44.1). This is a
+stopgap; the port of AV2 onto the shared engine (STATUS, AV2 objective) replaces
+this search. Residual-skip RD and
 pre-transform energy screening are enabled (`av2.residual_skip_rd=1`,
 `av2.pre_tx_skip_energy=30`). These are measured heuristics, not exact shortcuts.
 

@@ -7,7 +7,7 @@ use nc_encoder::{
 
 nc_encoder::param_group! {
     struct ToolParams ("av2") {
-        motion_search: 0.0, [0.0, 1.0], "enable experimental motion search instead of zero-motion prediction",
+        motion_search: 1.0, [0.0, 1.0], "motion search (1, default) or zero-motion forward prediction (0)",
     }
 }
 
