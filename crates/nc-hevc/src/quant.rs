@@ -97,18 +97,13 @@ pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
 /// mostly noise). Returns whether any level remains.
 pub fn shave_isolated_ones(levels: &mut [i32], scan: &Scan, min_gap: usize) -> bool {
     let positions = &scan.positions;
-    // Scan indices of the non-zero levels, from the last backwards.
-    let mut nonzero = (0..positions.len())
-        .rev()
-        .filter(|&i| levels[positions[i]] != 0);
-    let Some(mut last) = nonzero.next() else {
+    let Some(block_last) = previous_nonzero(levels, scan, positions.len()) else {
         return false;
     };
-    let block_last = last;
     // `last` is dropped while it is an isolated ±1; the first level kept
     // ends the block. The first non-zero level of the block is always kept.
-    let mut keep = last;
-    for previous in nonzero {
+    let (mut last, mut keep) = (block_last, block_last);
+    while let Some(previous) = previous_nonzero(levels, scan, last) {
         if levels[positions[last]].abs() == 1 && last - previous >= min_gap {
             keep = previous;
             last = previous;
@@ -121,6 +116,29 @@ pub fn shave_isolated_ones(levels: &mut [i32], scan: &Scan, min_gap: usize) -> b
         levels[p] = 0;
     }
     true
+}
+
+/// The highest scan index below `end` whose level is non-zero. Whole empty
+/// sub-blocks are skipped by testing their four raster rows, which is much
+/// cheaper than visiting their sixteen scan positions one by one.
+fn previous_nonzero(levels: &[i32], scan: &Scan, end: usize) -> Option<usize> {
+    let size = 1usize << scan.log2;
+    let mut end = end;
+    while end > 0 {
+        let sub_block = (end - 1) / SUB_BLOCK_COEFFS;
+        let (xs, ys) = scan.sub_blocks[sub_block];
+        let origin = 4 * ys * size + 4 * xs;
+        let empty = (0..4).all(|r| {
+            let row = origin + r * size;
+            levels[row..row + 4].iter().all(|&l| l == 0)
+        });
+        let start = sub_block * SUB_BLOCK_COEFFS;
+        if !empty && let Some(i) = (start..end).rev().find(|&i| levels[scan.positions[i]] != 0) {
+            return Some(i);
+        }
+        end = start;
+    }
+    None
 }
 
 /// Make every sub-block that hides a sign (`SIGN_HIDING_THRESHOLD`) carry

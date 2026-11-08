@@ -72,7 +72,10 @@ impl<'a> PlaneView<'a> {
     }
 
     /// Row `y` (exactly `width` samples).
+    // Per-row accessors measured out of line on AArch64 (3% of HEVC encode
+    // samples on low-light content); inlining lets the bounds check fold.
     #[must_use]
+    #[inline]
     pub fn row(&self, y: usize) -> &'a [u8] {
         assert!(
             y < self.height,
@@ -165,6 +168,7 @@ impl<'a> PlaneViewMut<'a> {
     }
 
     /// Row `y` (exactly `width` samples), writable.
+    #[inline]
     pub fn row_mut(&mut self, y: usize) -> &mut [u8] {
         assert!(
             y < self.height,
