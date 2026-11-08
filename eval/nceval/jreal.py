@@ -13,7 +13,10 @@ Per point (one CBR encode), from per-frame quality and the key-frame flags:
   key_pulse_psnr_y              mean key-frame PSNR-Y minus the median P-frame
                                 PSNR-Y (steady state)
 
-Per clip (test curve vs anchor curve, achieved kbps on the rate axis):
+Per clip (test curve vs anchor curve, achieved kbps on the rate axis; every
+ladder point counts, including targets an encoder overshot (its rate floor),
+but a point with no more quality than a cheaper one of the same curve is
+dropped from that metric's curve):
 
   bd_<m>, low_<m>      BD-rate on metric m over the full overlap and over its
                        lower-rate half (bdrate.bd_rate low_half), for PSNR-YUV,
@@ -108,7 +111,13 @@ def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool =
 
     def axes(points: list[dict]) -> tuple[list[float], list[float]]:
         usable = sorted((p for p in points if p.get(metric) is not None), key=lambda p: p["kbps"])
-        return [p["kbps"] for p in usable], [transform(p[metric]) for p in usable]
+        rates, qualities = [], []
+        for point in usable:  # dominated points (more bits, no more quality) say nothing
+            quality = transform(point[metric])
+            if not qualities or quality > qualities[-1]:
+                rates.append(point["kbps"])
+                qualities.append(quality)
+        return rates, qualities
     a_rate, a_q = axes(anchor)
     t_rate, t_q = axes(test)
     try:

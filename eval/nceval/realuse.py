@@ -1,0 +1,444 @@
+"""Real-use evaluation: rate-controlled curves judged by J_real (the default screen).
+
+Our encoders are used in CBR, so that is how they are judged. Each clip is
+coded at a target ladder (LADDER_KBPS at 720p30, scaled by pixel rate and
+capped at half the source bitrate, cbr.clip_targets); the anchors run their
+own best real-time rate control at the same targets (cbr.anchor_families:
+openh264 RC, SVT M12 --rtc CBR, x264 veryfast / x265 superfast ABR+VBV with
+--tune zerolatency, no B-frames, their default AQ). BD-rate is over the
+achieved-rate curves, so fixed-QP cadence tricks earn nothing. A target an
+encoder overshoots by more than 10% (cbr.reachable; ours net of the key
+loan) is a rate-control failure and is reported as such, but its point stays
+on the curve: it is a real (rate, quality) point, usually the encoder's rate
+floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p pans).
+
+Every point is streamed through cbr.Bench (no YUV written; bitstream deleted
+after its packet sizes are read) with the real-use metric set
+(metrics.real_metrics: PSNR, VMAF v1 + NEG per frame, MS-SSIM subsampled)
+and cached by binary, flags, clip, target and metric protocol, so anchor
+curves are measured once per anchor build. The terms and the objective are
+nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.
+
+    # candidate vs baseline (nceval.screen's default mode calls this)
+    python3 -m nceval.screen --codec h264 --binary BIN --param a.b=1 [--dcpu PCT]
+    # the J_real scoreboard: one row per run keeps each run under 30 min
+    python3 -m nceval.realuse board --binary BIN --rows nanocodec-h264 [--phase anchors]
+
+Staging is nceval.screen's (proxy-4 at 60 frames on the outer three
+targets, proxy-6, the 15-clip TRAIN proxy; VAL: val-proxy-5, then all
+natural VAL clips). Its sigmas are the fixed-QP ones, PROVISIONAL for J_real
+until `--all-stages` screens in screen-cache/history-real.jsonl re-derive
+them (nceval.screen.calibrated_plan). Any run over budget splits into
+class-balanced parts; only uncached points are priced.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import jreal, tune
+from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
+    point_cpu_seconds
+from .cbr import (DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families, clip_targets,
+                  curve_points, reachable)
+from .clips import Clip, load_clipset
+from .codecs import Codec
+from .config import Paths, find_tool, load_paths
+from .encoders.nanocodec import PRESETS_DIR, read_preset
+from .gatepolicy import GatePolicy
+from .scoreboard import ROWS, Row
+from .screen import (ALL_FOUR, PART_FILL, STAGES, VAL_STAGES, Stage, balanced_parts,
+                     calibrated_plan, cache_root)
+
+#: Target ladder at 720p30 (kbps): the low-bitrate region we are built for.
+LADDER_KBPS = (150, 300, 600, 1200)
+#: CPU of a real-use point relative to budget.point_cpu_seconds (a VMAF v1
+#: point). The metrics alone add ~40% (VMAF NEG ~2, MS-SSIM at 1/4 frames ~2
+#: CPU-s per 60 720p frames on top of ~10), but the first board seeding
+#: (2026-11-08, load ~35 on 32 threads: 84 full-gate anchor points, 150
+#: frames, ~50 min where 22 were estimated) ran ~2.3x the model: anchors
+#: decode in two standard decoders on every point, and the slot estimate
+#: was optimistic under that load.
+REAL_COST_FACTOR = 3.0
+WORK_SUBDIR = "realuse"
+DEFAULT_FRAMES = 150
+DEFAULT_WORKERS = 8
+OPENH264_HARNESS = Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"
+#: Context anchors per codec on the board (the bars are the scoreboard rows').
+CONTEXT_ANCHORS = {Codec.H264: ("x264-veryfast",), Codec.HEVC: ("x265-superfast",)}
+STAGE_TERMS = ("j_real",)
+
+
+def history_path() -> Path:
+    return cache_root() / "history-real.jsonl"
+
+
+class Runner:
+    """Benches per frame count, budgeted measurement, curves and comparisons."""
+
+    def __init__(self, paths: Paths, policy: GatePolicy, workers: int, over_budget: bool):
+        self.paths, self.policy = paths, policy
+        self.workers, self.over_budget = min(workers, DEFAULT_WORKERS), over_budget
+        self._benches: dict[int, Bench] = {}
+        #: Targets the encoder overshot by more than cbr.UNREACHABLE_RATE_ERROR
+        #: (a rate floor, e.g. openh264 RC on fast pans), per family.
+        self.unreachable: dict[str, set[str]] = {}
+
+    def bench(self, frames: int) -> Bench:
+        if frames not in self._benches:
+            work = self.paths.work / WORK_SUBDIR / f"f{frames}-ip{DEFAULT_INTRA_PERIOD}"
+            self._benches[frames] = Bench(self.paths, frames, DEFAULT_INTRA_PERIOD, work,
+                                          metric_set="real")
+        return self._benches[frames]
+
+    def points(self, families: list[Family], clips: list[Clip], frames: int,
+               indices: tuple[int, ...] | None) -> list[tuple[Bench, Point]]:
+        jobs = []
+        for clip in clips:
+            bench = self.bench(min(frames, clip.frames))
+            targets = clip_targets(clip, LADDER_KBPS, indices)
+            for family in families:
+                jobs += [(bench, p) for p in curve_points(bench, family, clip, self.policy,
+                                                          targets=targets)]
+        return jobs
+
+    def price(self, jobs: list[tuple[Bench, Point]]) -> float:
+        """CPU-seconds of the points not yet cached."""
+        return sum(point_cpu_seconds(p.clip.width, p.clip.height, bench.frames)
+                   * REAL_COST_FACTOR for bench, p in jobs if not bench.cached(p))
+
+    def measure(self, label: str, families: list[Family], clips: list[Clip], frames: int,
+                indices: tuple[int, ...] | None = None) -> dict:
+        """{(family, clip): [point terms]}, run in class-balanced parts if over budget."""
+        jobs = self.points(families, clips, frames, indices)
+        minutes = estimate_minutes(self.price(jobs))
+        if len(clips) > 1 and minutes > MAX_MINUTES:
+            count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
+            curves: dict = {}
+            for index, part in enumerate(balanced_parts(clips, count), 1):
+                print(f"{label}: part {index}/{count} ({len(part)} clips)", flush=True)
+                curves.update(self.measure(label, families, part, frames, indices))
+            return curves
+        check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
+                     "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+        with ThreadPoolExecutor(self.workers) as pool:
+            results = list(pool.map(lambda job: job[0].measure(job[1]), jobs))
+        curves = {(f.name, c.name): [] for f in families for c in clips}
+        for (_, point), result in zip(jobs, results):
+            curves[(point.family.name, point.clip.name)].append(point_terms(result))
+            if not reachable(result):
+                self.unreachable.setdefault(point.family.name, set()).add(
+                    f"{point.clip.name}@{point.kbps}")
+        return curves
+
+
+def point_terms(result: dict) -> dict:
+    """One CBR point as J_real sees it: achieved rate, sequence and temporal quality."""
+    terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "vmaf_neg", "ms_ssim")}
+    terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_neg"],
+                                      result["frame_key"]))
+    return terms
+
+
+def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
+            min_points: int = jreal.BD_MIN_POINTS) -> dict[str, dict]:
+    return {c.name: {"class": c.content_class,
+                     "points": [len(curves[(anchor, c.name)]), len(curves[(test, c.name)])],
+                     **jreal.compare_clip(curves[(anchor, c.name)], curves[(test, c.name)],
+                                          min_points)}
+            for c in clips}
+
+
+def param_args(pairs: list[str]) -> tuple[str, ...]:
+    for pair in pairs:
+        if "=" not in pair:
+            raise SystemExit(f"--param needs name=value, got {pair!r}")
+    return tuple(x for pair in pairs for x in ("--param", pair))
+
+
+def own_family(encoder: str, binary: Path) -> Family:
+    """`nanocodec-<codec>[@preset]` in CBR; a preset's values become --param pairs."""
+    base, _, preset = encoder.partition("@")
+    codec = Codec(base.removeprefix("nanocodec-"))
+    overrides = read_preset(PRESETS_DIR / f"{preset}.toml") if preset else {}
+    extra = param_args([f"{k}={v:g}" for k, v in sorted(overrides.items())])
+    return Family(encoder, codec, binary, extra, own=True, cqp=False)
+
+
+def main_clips(paths: Paths) -> dict[str, Clip]:
+    return {c.name: c for c in load_clipset(paths.clips / "main.json", paths.data_root).clips}
+
+
+def natural_val(paths: Paths) -> list[Clip]:
+    return [c for c in main_clips(paths).values() if c.split == "val" and c.clean_reference is None]
+
+
+def screen_clips(spec: str, paths: Paths) -> list[Clip]:
+    by_name = main_clips(paths)
+    if spec == "train":
+        return [by_name[n] for n in tune.PROXY_CLIPS]
+    if spec == "val":
+        return natural_val(paths)
+    names = spec.split(",")
+    unknown = [n for n in names if n not in by_name or by_name[n].split == "test"]
+    if unknown:
+        raise SystemExit(f"unknown or sealed clips: {', '.join(unknown)}")
+    return [by_name[n] for n in names]
+
+
+# --- the screen (candidate vs baseline) -----------------------------------------------
+
+def screen(args: argparse.Namespace) -> dict:
+    """Candidate vs anchor build, both in CBR on the ladder, staged, decided by J_real."""
+    paths = load_paths()
+    codec = Codec(args.codec)
+    binary = Path(args.binary).resolve()
+    anchor_binary = Path(args.anchor_binary).resolve() if args.anchor_binary else binary
+    test = Family(f"nanocodec-{codec.value}@candidate", codec, binary, param_args(args.param),
+                  own=True, cqp=False)
+    anchor = Family(f"nanocodec-{codec.value}", codec, anchor_binary,
+                    param_args(args.anchor_param), own=True, cqp=False)
+    if (test.tool, test.extra) == (anchor.tool, anchor.extra):
+        raise SystemExit("candidate and anchor are identical")
+    if args.frames == "full":
+        raise SystemExit("real-use screens take a frame count (e.g. --frames 150)")
+    gate = GatePolicy(args.gate or (GatePolicy.FULL.value if args.clips == "val"
+                                    else GatePolicy.SAMPLE.value))
+    runner = Runner(paths, gate, args.workers, args.over_budget)
+    clips = screen_clips(args.clips, paths)
+    plan = {"train": STAGES, "val": VAL_STAGES}.get(args.clips) if args.staged else None
+    if plan:
+        plan, note = calibrated_plan(args.clips, plan, history_path(), STAGE_TERMS)
+        print(f"stages (real-use CBR ladder, J_real): {note}", flush=True)
+    stages = []
+    for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
+        chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
+        frames = min(int(args.frames), stage.frames or int(args.frames))
+        indices = stage.qp_indices if plan else None
+        curves = runner.measure(f"real-use stage {stage.name}", [anchor, test], chosen, frames,
+                                indices)
+        per_clip = compare(curves, anchor.name, test.name, chosen)
+        summary = jreal.summarise(per_clip)
+        verdict = jreal.objective(summary, args.dcpu, stage.sigma)
+        stages.append({"stage": stage.name, "sigma": stage.sigma, "frames": frames,
+                       "decision": verdict["decision"], "verdict": verdict,
+                       "per_clip": per_clip, "summary": summary})
+        print(format_stage(stages[-1]), flush=True)
+        if verdict["decision"] in ("better", "worse") and not args.all_stages:
+            break
+    if plan:
+        record_history(args.clips, codec, stages)
+    return {"mode": "real", "codec": codec.value, "binary": str(binary), "params": args.param,
+            "anchor_binary": str(anchor_binary), "anchor_params": args.anchor_param,
+            "clips": args.clips, "frames": args.frames, "gate": gate.value,
+            "ladder_kbps": LADDER_KBPS, "staged": plan is not None,
+            "decision": stages[-1]["decision"], "stages": stages}
+
+
+def record_history(clip_set: str, codec: Codec, stages: list[dict]) -> None:
+    entry = {"set": clip_set, "codec": codec.value,
+             "stages": {s["stage"]: {"j_real": s["verdict"]["j_real"]} for s in stages}}
+    path = history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as out:
+        out.write(json.dumps(entry) + "\n")
+
+
+def pct(value: float | None, unit: str = "%") -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:+.2f}{unit}" if unit == "dB" else f"{value:+.1f}%"
+
+
+CLIP_COLUMNS = (("quality", "J-full"), ("quality_low", "J-low"), ("bd_psnr_yuv", "PSNR"),
+                ("bd_vmaf_neg", "NEG"), ("bd_ms_ssim", "MSSSIM"), ("bd_vmaf_v1", "VMAFv1"),
+                ("bd_worst_psnr_y", "w1%Y"), ("bd_worst_vmaf_neg", "w1%NEG"))
+
+
+def format_stage(stage: dict) -> str:
+    verdict = stage["verdict"]
+    lines = [f"== stage {stage['stage']} (sigma {stage['sigma']:.1f}%, {stage['frames']} frames;"
+             " real-use CBR ladder)",
+             f"{'clip':26s} {'class':9s} " + " ".join(f"{h:>7s}" for _, h in CLIP_COLUMNS)
+             + f" {'dFlk':>6s} {'dPulse':>6s}"]
+    for name, row in sorted(stage["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
+        lines.append(f"{name:26s} {row['class'][:9]:9s} "
+                     + " ".join(f"{pct(row[t]):>7s}" for t, _ in CLIP_COLUMNS)
+                     + f" {pct(row['d_flicker_psnr_y'], 'dB'):>6s}"
+                     f" {pct(row['d_pulse_psnr_y'], 'dB'):>6s}")
+    lines.append(format_summary(stage["summary"]))
+    lines.append(f"J_real {pct(verdict['j_real'])} (full {pct(verdict['quality_full'])}, "
+                 f"low {pct(verdict['quality_low'])}, dCPU "
+                 f"{'not given' if verdict['dcpu_pct'] is None else pct(verdict['dcpu_pct'])})"
+                 f"; guards: {'; '.join(verdict['guards']) or 'none'}")
+    lines.append(f"decision: {verdict['decision'].upper()}")
+    return "\n".join(lines)
+
+
+def format_summary(summary: dict) -> str:
+    rows = []
+    for term, label in CLIP_COLUMNS + (("d_flicker_psnr_y", "dFlicker"),
+                                       ("d_pulse_psnr_y", "dPulse")):
+        agg = summary[term]
+        unit = "dB" if term.startswith("d_") else "%"
+        classes = ", ".join(f"{k} {pct(v, unit)}" for k, v in agg["classes"].items())
+        missing = f"; missing {','.join(agg['missing'])}" if agg["missing"] else ""
+        rows.append(f"  {label:8s} balanced {pct(agg['balanced'], unit):>8s}  median "
+                    f"{pct(agg['median'], unit):>8s}  worse {agg['worse']}/{agg['scored']}  "
+                    f"[{classes}]{missing}")
+    return "\n".join(rows)
+
+
+# --- the J_real scoreboard -------------------------------------------------------------
+
+def row_families(row: Row, binary: Path, paths: Paths) -> tuple[Family, Family, list[Family]]:
+    """(ours, the bar, context anchors) for one scoreboard row."""
+    anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS,
+                                                  extra=["x264-veryfast", "x265-superfast"])}
+    ours = own_family(row.encoder, binary)
+    bar = anchors.get(row.anchor) or own_family(row.anchor, binary)
+    context = [anchors[n] for n in CONTEXT_ANCHORS.get(row.codec, ())]
+    return ours, bar, context
+
+
+def board_dir(paths: Paths) -> Path:
+    return paths.work / WORK_SUBDIR / "board"
+
+
+def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
+              clips: list[Clip]) -> dict | None:
+    ours, bar, context = row_families(row, Path(args.binary).resolve(), paths)
+    label = f"{row.codec.value} {row.preset}"
+    runner.measure(f"board {label} anchors", [bar, *context], clips, args.frames)
+    if args.phase == "anchors":
+        return None
+    curves = runner.measure(f"board {label} ours", [ours, bar, *context], clips, args.frames)
+    record = {"codec": row.codec.value, "preset": row.preset, "encoder": row.encoder,
+              "binary": str(args.binary), "frames": args.frames, "ladder_kbps": LADDER_KBPS,
+              "date": datetime.datetime.now().isoformat(timespec="minutes"), "anchors": {},
+              "unreachable": {f.name: sorted(runner.unreachable.get(f.name, ()))
+                              for f in (ours, bar, *context)}}
+    for anchor in (bar, *context):
+        per_clip = compare(curves, anchor.name, ours.name, clips)
+        summary = jreal.summarise(per_clip)
+        record["anchors"][anchor.name] = {
+            "bar": anchor is bar, "per_clip": per_clip, "summary": summary,
+            "verdict": jreal.objective(summary), "weaknesses": jreal.weaknesses(summary)}
+        print(f"== {label} vs {anchor.name}\n{format_summary(summary)}", flush=True)
+    out = board_dir(paths) / f"{row.encoder}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, indent=1))
+    return record
+
+
+def board(args: argparse.Namespace) -> Path | None:
+    paths = load_paths()
+    wanted = set(args.rows.split(",")) if args.rows else None
+    rows = [r for r in ROWS if wanted is None or r.encoder in wanted]
+    runner = Runner(paths, GatePolicy.FULL, args.workers, args.over_budget)
+    clips = natural_val(paths)
+    for row in rows:
+        board_row(args, row, paths, runner, clips)
+    if args.phase == "anchors":
+        return None
+    page = render_board(paths)
+    print(f"page: {page}")
+    return page
+
+
+BOARD_COLUMNS = (("quality", "J full", "%"), ("quality_low", "J low", "%"),
+                 ("bd_psnr_yuv", "PSNR-YUV", "%"), ("bd_vmaf_neg", "VMAF NEG", "%"),
+                 ("bd_ms_ssim", "MS-SSIM", "%"), ("bd_vmaf_v1", "VMAF v1", "%"),
+                 ("bd_worst_psnr_y", "worst-1% Y", "%"), ("bd_worst_vmaf_neg", "worst-1% NEG", "%"),
+                 ("d_flicker_psnr_y", "Δflicker", "dB"), ("d_pulse_psnr_y", "Δ|key pulse|", "dB"))
+
+
+def render_board(paths: Paths) -> Path:
+    """reports/realboard-<date>.md from every stored row (one-row runs accumulate)."""
+    records = [json.loads(p.read_text()) for p in sorted(board_dir(paths).glob("*.json"))]
+    order = {r.encoder: i for i, r in enumerate(ROWS)}
+    records.sort(key=lambda r: order.get(r["encoder"], len(order)))
+    now = datetime.datetime.now()
+    lines = [f"## J_real scoreboard ({now:%Y-%m-%d %H:%M}; VAL natural, 150 frames, CBR ladder "
+             f"{'/'.join(map(str, LADDER_KBPS))} kbps at 720p30, full gate)", "",
+             "Class-balanced BD-rate on achieved-rate curves (negative = fewer bits than the "
+             "anchor), median clip in brackets. J = mean of PSNR-YUV, VMAF NEG and MS-SSIM BD; "
+             "J_real = (J full + J low) / 2. Worst-1%: lowest 1% of P frames. Δflicker / "
+             "Δ|key pulse|: ours minus anchor, PSNR-Y dB. A target overshot by more than 10% "
+             "is a rate-control failure (overshoot column) but stays on the curve as a real "
+             "rate-quality point; clips without a reliable BD are listed under the weaknesses. Definitions: docs/PROCEDURES.md.", "",
+             "| Codec | Preset | Anchor | J_real | " + " | ".join(h for _, h, _ in BOARD_COLUMNS)
+             + " | worse clips (J full) | guards | overshot targets >10% (ours / anchor) |",
+             "|---|---|---|---|" + "---|" * len(BOARD_COLUMNS) + "---|---|---|"]
+    for record in records:
+        dropped = record.get("unreachable", {})
+        for name, cmp in record["anchors"].items():
+            s, v = cmp["summary"], cmp["verdict"]
+            cells = [f"{pct(s[t]['balanced'], u)} [{pct(s[t]['median'], u)}]"
+                     for t, _, u in BOARD_COLUMNS]
+            anchor = name if cmp["bar"] else f"{name} (context)"
+            lines.append(f"| {record['codec']} | {record['preset']} | {anchor} | "
+                         f"{pct(v['quality'])} | " + " | ".join(cells)
+                         + f" | {s['quality']['worse']}/{s['quality']['scored']} | "
+                         f"{len(v['guards'])} | {len(dropped.get(record['encoder'], []))} / "
+                         f"{len(dropped.get(name, []))} |")
+    lines += ["", "### Per class (bar anchor): J full / J low / worst-1% Y / Δflicker dB", ""]
+    classes = sorted({k for r in records for c in r["anchors"].values()
+                      for k in c["summary"]["quality"]["classes"]})
+    lines += ["| Codec | Preset | " + " | ".join(classes) + " |",
+              "|---|---|" + "---|" * len(classes)]
+    for record in records:
+        s = next(c for c in record["anchors"].values() if c["bar"])["summary"]
+        cell = lambda k: " / ".join(pct(s[t]["classes"].get(k), u) for t, u in (
+            ("quality", "%"), ("quality_low", "%"), ("bd_worst_psnr_y", "%"),
+            ("d_flicker_psnr_y", "dB")))
+        lines.append(f"| {record['codec']} | {record['preset']} | "
+                     + " | ".join(cell(k) for k in classes) + " |")
+    lines += ["", "### Biggest weaknesses (bar anchor; class, term, value)", ""]
+    for record in records:
+        cmp = next(c for c in record["anchors"].values() if c["bar"])
+        worst = "; ".join(f"{k} {t} {pct(v, 'dB' if t.startswith('d_') else '%')}"
+                          for k, t, v in cmp["weaknesses"]) or "none"
+        missing = sorted({m for t in ("quality", "quality_low") for m in cmp["summary"][t]["missing"]})
+        lines.append(f"- {record['codec']} {record['preset']}: {worst}"
+                     + (f" (no J for: {', '.join(missing)})" if missing else ""))
+    page = paths.data_root / "reports" / f"realboard-{now:%Y-%m-%d-%H%M}.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("\n".join(lines) + "\n")
+    return page
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python3 -m nceval.realuse",
+                                     description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    b = sub.add_parser("board", help="the J_real scoreboard (VAL natural, 150 frames)")
+    b.add_argument("--binary", default=None, help="our nanocodec (default: find_tool)")
+    b.add_argument("--rows", help="comma-separated row encoders, e.g. nanocodec-h264")
+    b.add_argument("--phase", choices=("all", "anchors"), default="all",
+                   help="anchors: only measure (and cache) the rows' anchor curves")
+    b.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
+    b.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    b.add_argument("--over-budget", action="store_true")
+    sub.add_parser("render", help="rewrite the page from the stored rows")
+    args = parser.parse_args(argv)
+    if args.command == "render":
+        print(render_board(load_paths()))
+        return
+    if args.binary is None:
+        args.binary = str(find_tool("nanocodec", load_paths()))
+    try:
+        board(args)
+    except OverBudget as refusal:
+        print(refusal, file=sys.stderr)
+        raise
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

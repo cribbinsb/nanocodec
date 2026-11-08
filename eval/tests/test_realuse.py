@@ -1,0 +1,165 @@
+"""Real-use screen and board: CBR ladder curves, staging and J_real decisions (no tools run)."""
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nceval import cbr, realuse, screen, tune  # noqa: E402
+from nceval.clips import Clip  # noqa: E402
+from nceval.config import Paths  # noqa: E402
+
+CLASSES = ("bodycam", "crowd", "lowlight", "pan", "static")
+
+
+def make_clips(tmp_path):
+    names = list(tune.PROXY_CLIPS) + list(screen.VAL_PROXY)
+    clips = {}
+    for index, name in enumerate(names):
+        yuv = tmp_path / f"{name}.yuv"
+        yuv.write_bytes(b"x")
+        clips[name] = Clip(name, yuv, 1280, 720, 30.0, 300, 10000.0,
+                           name.split("_")[0] if name.split("_")[0] in CLASSES else
+                           CLASSES[index % len(CLASSES)],
+                           "val" if name in screen.VAL_PROXY else "train")
+    return clips
+
+
+class FakeMeasure:
+    """Achieved rate = target * factor(family); PSNR rises 3 dB per doubling."""
+
+    def __init__(self, factors, flicker=None):
+        self.factors, self.flicker, self.calls = factors, flicker or {}, []
+
+    def __call__(self, bench, point):
+        self.calls.append((point.family.name, point.clip.name, point.kbps, bench.frames))
+        kbps = point.kbps * self.factors.get(point.family.name, 1.0)
+        q = 30 + 3 * math.log2(point.kbps / 100)
+        step = self.flicker.get(point.family.name, 0.3)
+        psnr_y = [q + 5] + [q + (step if i % 2 else 0) for i in range(bench.frames - 1)]
+        return {"kbps": kbps, "rate_error": 0.0, "psnr_yuv": q, "vmaf_v1": 2 * q,
+                "vmaf_neg": 2 * q - 5, "ms_ssim": 1 - 10 ** (-q / 20),
+                "frame_psnr_y": psnr_y, "frame_vmaf_neg": [2 * q - 5] * bench.frames,
+                "frame_key": [True] + [False] * (bench.frames - 1)}
+
+
+@pytest.fixture
+def world(tmp_path):
+    clips = make_clips(tmp_path)
+    paths = Paths(tmp_path / "data", tmp_path / "anchors", tmp_path / "bin", tmp_path / "work")
+    with patch.object(realuse, "load_paths", return_value=paths), \
+         patch.object(screen, "load_paths", return_value=paths), \
+         patch.object(realuse, "main_clips", return_value=clips), \
+         patch.object(cbr.Bench, "cached", return_value=False), \
+         patch.object(realuse, "estimate_minutes", return_value=1.0), \
+         patch.object(realuse, "check_budget", return_value=1.0):
+        yield tmp_path
+
+
+def run(tmp_path, measure, **changes):
+    binary = tmp_path / "nanocodec"
+    binary.write_bytes(b"encoder")
+    args = dict(codec="h264", binary=str(binary), param=["decision.lambda_scale=1.2"],
+                anchor_binary=None, anchor_param=[], clips="train", staged=True, frames="150",
+                gate="sample", workers=2, over_budget=False, all_stages=False, dcpu=None)
+    args.update(changes)
+    with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure):
+        return realuse.screen(argparse.Namespace(**args))
+
+
+def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
+    result = run(world, fake)
+    assert [s["stage"] for s in result["stages"]] == ["proxy-4"]
+    assert result["decision"] == "better"
+    clips = {c for _, c, _, _ in fake.calls}
+    assert clips == set(screen.PROXY_4)
+    assert {f for _, _, _, f in fake.calls} == {60}
+    assert len(fake.calls) == 4 * 3 * 2  # clips x outer three ladder targets x sides
+    assert result["stages"][0]["verdict"]["j_real"] == pytest.approx(-15.0, abs=0.5)
+
+
+def test_mean_gain_with_more_flicker_is_rejected_on_the_whole_set(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.95},
+                       flicker={"nanocodec-h264@candidate": 1.5})
+    result = run(world, fake, clips="pan_jaad_0117,crowd_mot20_02", staged=False)
+    verdict = result["stages"][-1]["verdict"]
+    assert verdict["j_real"] < 0
+    assert result["decision"] == "worse"
+    assert any("flicker" in g for g in verdict["guards"])
+
+
+def test_cpu_cost_is_folded_into_j_real(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.98})
+    result = run(world, fake, clips="pan_jaad_0117", staged=False, dcpu=10.0)
+    assert result["stages"][-1]["verdict"]["j_real"] == pytest.approx(-2.0 + 6.0, abs=0.3)
+    assert result["decision"] == "worse"
+
+
+def test_identical_sides_are_refused(world):
+    with pytest.raises(SystemExit):
+        run(world, FakeMeasure({}), param=[])
+
+
+def test_overshot_targets_stay_on_the_curve_and_are_reported(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.9})
+    original = fake.__call__
+
+    def overshoot(bench, point):
+        result = original(bench, point)
+        if point.kbps == min(cbr.clip_targets(point.clip, realuse.LADDER_KBPS)):
+            result["rate_error"] = 0.5  # a rate floor
+        return result
+    result = run(world, overshoot, clips="pan_jaad_0117", staged=False)
+    row = result["stages"][-1]["per_clip"]["pan_jaad_0117"]
+    assert row["points"] == [4, 4] and row["bd_psnr_yuv"] == pytest.approx(-10.0, abs=0.5)
+
+
+def test_dominated_points_leave_only_that_metric_curve():
+    from nceval import jreal
+    floor = [{"kbps": 400.0, "psnr_yuv": 30.0}, {"kbps": 420.0, "psnr_yuv": 30.0},
+             {"kbps": 600.0, "psnr_yuv": 32.0}, {"kbps": 1200.0, "psnr_yuv": 35.0}]
+    other = [dict(p, kbps=p["kbps"] * 0.9) for p in floor]
+    assert jreal.curve_bd(floor, other, "psnr_yuv") == pytest.approx(-10.0, abs=0.01)
+
+
+def test_own_family_turns_a_preset_into_params(tmp_path):
+    family = realuse.own_family("nanocodec-hevc@hevc-fast", tmp_path / "nc")
+    assert family.own and family.codec.value == "hevc" and not family.cqp
+    assert family.extra[0] == "--param" and len(family.extra) % 2 == 0
+
+
+def test_x264_cbr_anchor_runs_abr_with_a_one_second_vbv(tmp_path):
+    clip = make_clips(tmp_path)["pan_jaad_0117"]
+    family = cbr.Family("x264-veryfast", cbr.Codec.H264, Path("/x264"), kind="x264",
+                        compares=(cbr.Codec.H264,))
+    cmd = family.command(clip, 150, 300, Path("o.264"), None, kbps=600)
+    assert cmd[cmd.index("--vbv-bufsize") + 1] == "600" and "zerolatency" in cmd
+    assert cmd[cmd.index("--bframes") + 1] == "0"
+
+
+def test_board_row_compares_with_bar_and_context_and_renders_a_page(world):
+    tool = world / "tool"
+    tool.write_bytes(b"anchor")
+    fake = FakeMeasure({"nanocodec-h264": 1.05, "x264-veryfast": 0.9},
+                       flicker={"nanocodec-h264": 0.8})
+    args = argparse.Namespace(binary=str(world / "nanocodec"), rows="nanocodec-h264",
+                              phase="all", frames=150, workers=2, over_budget=False)
+    (world / "nanocodec").write_bytes(b"encoder")
+    with patch.object(cbr, "find_tool", return_value=tool), \
+         patch.object(realuse, "OPENH264_HARNESS", tool), \
+         patch.object(cbr.Bench, "measure", autospec=True, side_effect=fake):
+        page = realuse.board(args)
+    record = json.loads((realuse.board_dir(realuse.load_paths()) / "nanocodec-h264.json")
+                        .read_text())
+    bar = record["anchors"]["openh264-baseline"]
+    assert bar["bar"] and not record["anchors"]["x264-veryfast"]["bar"]
+    assert bar["summary"]["quality"]["balanced"] == pytest.approx(5.0, abs=0.3)
+    assert bar["summary"]["d_flicker_psnr_y"]["balanced"] > 0.2
+    text = page.read_text()
+    assert "x264-veryfast (context)" in text and "Biggest weaknesses" in text
+    assert "d_flicker_psnr_y" in text

@@ -177,7 +177,10 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   `--over-budget` forces one and is logged in
   `~/nanocodec-data/run/over-budget.log`.
 - **A/B screens: use the shared runner, never a private point loop**
-  (`eval/nceval/screen.py`):
+  (`eval/nceval/screen.py`). Its default mode (`--mode real`) is the real-use
+  CBR-ladder screen judged by J_real ("Adoption rule: J_real" below). What
+  follows describes `--mode cqp`, the fixed-QP proxy, which shares the stages,
+  caching and budget splitting:
 
   ```
   python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 [--param ...] \
@@ -267,9 +270,104 @@ systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 nice -n 10 \
   set and the `long` reference suite run it by default), so errors that
   accumulate over long P-frame chains are seen.
 
-## Adoption rule (quality vs CPU)
+## Adoption rule: J_real (default since 2026-11-08)
 
-Default-preset changes minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-08):
+Mark asked us to optimise for real quality, not metric artefacts. An
+adversarial review found that the fixed-QP J below rewards our temporal QP
+cadence (openh264/x264 at fixed QP are flat), is carried by two static clips,
+covers the whole rate range while we target low rates, and ignores worst
+frames, flicker and the key-frame pulse. J_real replaces it as the default
+screening objective. Code: `eval/nceval/jreal.py` (terms, aggregation,
+objective) and `eval/nceval/realuse.py` (runner, board). Change the code and
+this section together.
+
+- **Mode: real-use rate control.** Both sides run in CBR at the target ladder
+  150/300/600/1200 kbps at 720p30, scaled by pixel rate (`cbr.clip_targets`:
+  exponent `sweep.PIXEL_RATE_EXPONENT`) and capped at half the source bitrate;
+  1 s buffer, intra period 300, 150 frames. A target overshot by more than
+  10 % (our key loan excluded; `cbr.reachable`) is reported as a rate-control
+  failure but stays on the curve: it is a real (rate, quality) point, usually
+  a rate floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p
+  pans). Within a curve, a point with no more quality than a cheaper one is
+  dropped for that metric. Anchors
+  use their own real-time rate control at the same targets:
+  - openh264 (H.264 bar): openh264-harness `--bitrate K`, realtime, medium
+    complexity, CAVLC, frame skip off;
+  - SVT-AV1 M12 (AV1 and HEVC bar): `--rtc 1 --preset 12 --rc 2 --tbr K
+    --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600`, its own AQ;
+  - x264 veryfast (H.264 context) and x265 superfast (HEVC context):
+    `--tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --bitrate K
+    --vbv-maxrate K --vbv-bufsize K`, default AQ, one thread;
+  - VP9 and AV2 rows: our own HEVC / AV1 in CBR (their bars).
+- **Metrics per point** (`metrics.real_metrics`, streamed, no YUV on disk):
+  PSNR per plane per frame; VMAF v1 (native) and VMAF v0.6.1 NEG per frame in
+  one libvmaf pass; float MS-SSIM on every 4th frame (sequence mean only).
+  XPSNR is not in J_real.
+- **Point terms** (key frames = the frames the bitstream marks as key):
+  - worst-1 %: mean of the lowest ⌈1 %⌉ of P-frame PSNR-Y and VMAF NEG
+    (150 frames: the single worst P frame);
+  - flicker: mean |PSNR-Y(i) − PSNR-Y(i−1)| over consecutive pairs with no key
+    frame;
+  - key pulse: mean key-frame PSNR-Y − median P-frame PSNR-Y.
+- **Clip terms** (test vs anchor, achieved kbps on the rate axis, PCHIP BD with
+  the reliable-overlap rule, ≥ 3 points):
+  - `bd_m` full-overlap BD-rate and `low_m` lower-rate-half BD-rate (the
+    half of the overlap below the anchor's log-rate midpoint;
+    `bdrate.bd_rate(low_half=True)`) for m in PSNR-YUV, VMAF NEG, MS-SSIM
+    (as −10·log10(1 − x)); VMAF v1 is reported, not used;
+  - `bd_worst_psnr_y`, `bd_worst_vmaf_neg`: BD-rate on the worst-1 % curves;
+  - `d_flicker`, `d_pulse`: test − anchor flicker and |key pulse| (dB),
+    interpolated in log rate and averaged over the rate overlap;
+  - Q_full = mean(bd_PSNR-YUV, bd_NEG, bd_MS-SSIM); Q_low likewise on `low_m`.
+- **Aggregation:** every term is reported as its **class-balanced mean**
+  (mean over content classes of the mean over that class's clips; the
+  headline), the plain mean, the **median clip**, per-class means, the count
+  of clips worse than the anchor, and the clips with no value (listed, never
+  dropped silently).
+- **Objective:**
+
+  J_real = (CB(Q_full) + CB(Q_low)) / 2 + 0.6 · dCPU
+
+  CB = class-balanced mean; dCPU = callgrind instruction change (%), as in
+  the fixed-QP rule (`nceval.screen --dcpu PCT`; omitted = 0, say so).
+- **Guards** (reject whatever J_real says; class-balanced):
+  - any class's Q_full or Q_low > +3 %;
+  - bd_worst_psnr_y or bd_worst_vmaf_neg > +2 %;
+  - d_flicker > +0.05 dB;
+  - d_pulse > +0.25 dB.
+- **Decision per stage** (sigma = the stage's error, margin = 2 sigma): WORSE when
+  J_real − margin > 0 or a BD guard exceeds its limit by more than the margin;
+  BETTER when J_real + margin < 0 and no guard trips; otherwise move on. The
+  flicker/pulse guards decide only on the whole set. On the whole set
+  (sigma 0): any guard → WORSE, else J_real < 0 → BETTER.
+- **Staging and cost:** the screen stages (proxy-4 at 60 frames on the outer
+  three targets → proxy-6 → the 15-clip TRAIN proxy; `--clips val`:
+  val-proxy-5 → all natural VAL clips, full gate) with the fixed-QP stage
+  sigmas, **provisional** until 20 `--all-stages` real screens in
+  `screen-cache/history-real.jsonl` re-derive them. Every point is cached by
+  binary, flags, clip, target and metric protocol (`work/realuse/`), so
+  anchor curves are encoded once per anchor build; only uncached points are
+  priced (`realuse.REAL_COST_FACTOR`: a full-gate real point costs about 3×
+  the fixed-QP model), and an over-budget stage splits into class-balanced
+  parts.
+- **Adopt** on a BETTER TRAIN screen (≥ proxy-6), confirmed by the VAL screen
+  and the long-GOP check as before. Targeted features keep their rule, judged
+  on J_real terms.
+- **Fixed-QP proxy:** `nceval.screen --mode cqp` is the old fast screen. It is
+  labelled FIXED-QP PROXY in its output and JSON (`"mode": "cqp-proxy"`): use it
+  to rank many ideas, never as adoption evidence.
+- **J_real scoreboard:** `python3 -m nceval.realuse board --binary BIN --rows
+  nanocodec-h264 [--phase anchors]` (one row per run keeps it under 30 min;
+  `--phase anchors` measures and caches a row's anchors first). It writes
+  `work/realuse/board/<row>.json` and the page
+  `$NC_DATA_ROOT/reports/realboard-<date>.md` from every stored row
+  (`python3 -m nceval.realuse render` rewrites it).
+
+## Adoption rule (quality vs CPU): fixed-QP proxy J
+
+Superseded as the default by J_real (above); kept for `--mode cqp` proxy
+screens, the hard caps and the per-codec bars, which still apply. Default-preset
+changes used to minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-08):
 - dBD: mean of PSNR-YUV and VMAF v1 BD-rate (%) vs the current default, TRAIN then VAL.
 - dCPU: single-core instruction change (%), host callgrind, confirmed on the Jetson.
 - Adopt when J < 0, i.e. at least 0.6% bits saved per 1% CPU added.

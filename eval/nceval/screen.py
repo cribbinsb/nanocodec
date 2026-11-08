@@ -1,5 +1,18 @@
 """The shared A/B screen: candidate vs anchor encoder settings, staged and cached.
 
+Two modes (`--mode`):
+
+  real  (default) real-use rate control: both builds in CBR on a target
+        ladder, achieved-rate curves, decided by J_real (nceval.realuse,
+        nceval.jreal; docs/PROCEDURES.md "Adoption rule: J_real").
+  cqp   the FIXED-QP PROXY described below: fast, but it credits temporal
+        QP cadence that real rate control does not, measures only PSNR-YUV
+        and VMAF v1, and the full curve rather than the low-rate region.
+        Use it to rank many ideas quickly; never as adoption evidence.
+
+The rest of this docstring describes the fixed-QP proxy; the real mode uses
+the same stages, sigmas, caching and budget splitting.
+
 Every agent used to keep a private screen.py/tr.py/ab.py with its own point
 loop, gates, caching and BD code. This is the one runner:
 
@@ -221,7 +234,8 @@ def record_history(clip_set: str, codec: Codec, stages: list[dict]) -> None:
         out.write(json.dumps(entry) + "\n")
 
 
-def learned_sigmas(clip_set: str, plan: tuple[Stage, ...]) -> dict[str, tuple[float, int]]:
+def learned_sigmas(clip_set: str, plan: tuple[Stage, ...], path: Path | None = None,
+                   metrics: tuple[str, ...] = METRICS) -> dict[str, tuple[float, int]]:
     """RMSE of each proxy stage's mean against the final stage's, from history.
 
     Only screens that ran every stage count (early-stopped screens would bias
@@ -231,7 +245,7 @@ def learned_sigmas(clip_set: str, plan: tuple[Stage, ...]) -> dict[str, tuple[fl
     final = plan[-1].name
     errors: dict[str, list[float]] = {s.name: [] for s in plan[:-1]}
     try:
-        lines = history_path().read_text().splitlines()
+        lines = (path or history_path()).read_text().splitlines()
     except FileNotFoundError:
         return {}
     for line in lines:
@@ -242,7 +256,7 @@ def learned_sigmas(clip_set: str, plan: tuple[Stage, ...]) -> dict[str, tuple[fl
             proxy = entry["stages"].get(stage)
             if proxy is None:
                 continue
-            for metric in METRICS:
+            for metric in metrics:
                 p, t = proxy.get(metric), entry["stages"][final].get(metric)
                 if p is not None and t is not None:
                     values.append(p - t)
@@ -250,18 +264,19 @@ def learned_sigmas(clip_set: str, plan: tuple[Stage, ...]) -> dict[str, tuple[fl
             for stage, values in errors.items() if values}
 
 
-def calibrated_plan(clip_set: str, plan: tuple[Stage, ...]) -> tuple[tuple[Stage, ...], str]:
+def calibrated_plan(clip_set: str, plan: tuple[Stage, ...], path: Path | None = None,
+                    metrics: tuple[str, ...] = METRICS) -> tuple[tuple[Stage, ...], str]:
     """The plan with sigmas re-derived where enough history exists, and a note."""
-    learned = learned_sigmas(clip_set, plan)
+    learned = learned_sigmas(clip_set, plan, path, metrics)
     stages, notes = [], []
     for stage in plan:
         rmse, n = learned.get(stage.name, (None, 0))
-        if rmse is not None and n >= MIN_HISTORY * len(METRICS):
+        if rmse is not None and n >= MIN_HISTORY * len(metrics):
             stage = replace(stage, sigma=round(rmse, 2))
-            notes.append(f"{stage.name} sigma {rmse:.2f}% learned (n={n // len(METRICS)})")
+            notes.append(f"{stage.name} sigma {rmse:.2f}% learned (n={n // len(metrics)})")
         elif stage.sigma:
             notes.append(f"{stage.name} sigma {stage.sigma:.1f}% prior "
-                         f"({n // len(METRICS)}/{MIN_HISTORY} complete screens)")
+                         f"({n // len(metrics)}/{MIN_HISTORY} complete screens)")
         stages.append(stage)
     return tuple(stages), "; ".join(notes)
 
@@ -488,12 +503,22 @@ def main() -> None:
     p.add_argument("--over-budget", action="store_true",
                    help="run even if estimated over the 30-min limit (logged)")
     p.add_argument("--json", help="also write the result here")
+    p.add_argument("--mode", choices=("real", "cqp"), default="real",
+                   help="real: CBR ladder judged by J_real (default); cqp: the fixed-QP proxy")
+    p.add_argument("--dcpu", type=float,
+                   help="real mode: the candidate's CPU change in %% (callgrind), folded "
+                        "into J_real as K_CPU * dCPU")
     args = p.parse_args()
     write = lambda result: (Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
                             if args.json else None)
     # The JSON is always written, so a waiter keyed on it never hangs.
     try:
-        result = screen(args)
+        if args.mode == "real":
+            from . import realuse  # realuse builds on this module's stages
+            result = realuse.screen(args)
+        else:
+            print("mode: FIXED-QP PROXY (not adoption evidence; see --mode real)", flush=True)
+            result = {"mode": "cqp-proxy", **screen(args)}
     except OverBudget as refusal:
         write({"status": "refused", "reason": str(refusal)})
         raise

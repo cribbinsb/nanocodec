@@ -196,7 +196,7 @@ def test_over_budget_whole_stage_runs_in_as_many_balanced_parts_as_needed(world)
 def test_refusal_still_writes_the_result_json(world, tmp_path, monkeypatch):
     out = tmp_path / "result.json"
     monkeypatch.setattr(sys, "argv", ["screen", "--codec", "h264", "--binary", str(tmp_path / "b"),
-                                      "--param", "x=1", "--json", str(out)])
+                                      "--param", "x=1", "--json", str(out), "--mode", "cqp"])
     with patch.object(screen, "screen", side_effect=screen.OverBudget("refused: too big")):
         with pytest.raises(SystemExit):
             screen.main()
