@@ -29,7 +29,7 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   - commit from your own worktree (`~/nanocodec-data/worktrees/<area>`), or with a private `GIT_INDEX_FILE`;
   - never `git add` in the shared index;
   - one logical change per commit, with the attribution lines.
-- **The main checkout** (`/home/mark/stuff/cribbinsb/nanocodec`) is a read-only mirror of HEAD, refreshed by the coordinator. Agents never edit, stage or reset it; they work in their own worktrees and land on `variance-integration` only with `git -C ~/nanocodec-data/worktrees/variance-integration merge --ff-only <branch>` (never `update-ref`, `branch -f` or push: those move the ref without updating that worktree, which then shows the landing reversed as staged changes).
+- **The main checkout** (`/home/mark/stuff/cribbinsb/nanocodec`) is a read-only mirror of HEAD, refreshed by the coordinator. Agents never edit, stage or reset it; they work in their own worktrees and land on `variance-integration` only with `tools/dev/land.sh` (below).
 - **Load:** one sweep or heavy job at a time per agent, at most 8 workers. Do not
   sleep on `uptime`: every nceval subprocess group (encode + streamed metrics, a
   point's decoders, an anchor encode) holds machine-wide CPU slots
@@ -63,6 +63,15 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   decoder binaries) as `cached-verified`. Each result records its level (DB column
   `encodes.gate_level`, curve `gate_levels`, manifest `gate_level`, fastbd JSON);
   `nceval report` prints the counts. Never report or adopt numbers from a sample run.
+- **Landing: `tools/dev/land.sh` is the only route.** Run it from your own worktree on
+  your branch (`tools/dev/land.sh [branch]`, ideally inside a `systemd-run --user --scope
+  -p MemoryMax=8G` scope). It rebases onto the current `variance-integration`, runs
+  `tools/ci/check.sh --quick` and the eval pytest suite on exactly that rebased commit
+  (building into your own `CARGO_TARGET_DIR`, default `~/nanocodec-data/targets/<branch>`),
+  and only then fast-forwards `~/nanocodec-data/worktrees/variance-integration`; if the
+  branch moved meanwhile it rebases and checks again. Never `merge --ff-only` by hand,
+  `update-ref`, `branch -f` or push: a commit rebased after it was checked has broken the
+  integration branch twice (a red test in c5d38a4, a non-compiling fce47a0).
 - **Processes:** stop only your own processes, by PID. Never `pkill -f <pattern>`: it kills other agents' runs (and your own shell).
 - **Timing:** only on a quiet machine. Check `uptime` and others' encoder processes first; otherwise use callgrind instruction counts.
 - **Disk:**
