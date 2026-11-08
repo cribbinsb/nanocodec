@@ -307,10 +307,10 @@ nc_encoder::param_group! {
             "largest luma transform log2:4 uses16x16,5 uses32x32; smaller trades compression for transform speed",
         tu16_chroma_concentration: 0.5, [0.0, 1.0],
             "optional inter TU16 when chroma low-frequency energy fraction is below threshold;0 disables",
-        // Default -3: staged TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD
-        // -4.97% / -4.87% vs 0, every clip better; ~+0.3% instructions. Fast
-        // uses -6 (see presets/hevc-fast.toml).
-        chroma_qp_offset: -3.0, [-12.0, 12.0],
+        // Default -6. Staged TRAIN proxy-6 (150f) PSNR-YUV / VMAF v1 BD: -3 vs
+        // 0 -4.97% / -4.87% (VAL-150 -3.88% / -7.24%, long-GOP -1.80% /
+        // -1.49%); -6 vs -3 -3.25% / -2.45%. Each step ~+0.3% instructions.
+        chroma_qp_offset: -6.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
