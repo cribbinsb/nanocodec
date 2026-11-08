@@ -761,21 +761,13 @@ mod tests {
                 cfg.params.set("av1.cdef_local_strong_secondary", 2.0);
                 cfg.params.set("av1.cdef_key_primary", 7.0);
             }
-            if variant == 5 {
-                // SVT-style frame-level strong CDEF instead of per-superblock.
-                cfg.params.set("av1.cdef_frame_strong", 1.0);
-                cfg.params.set("av1.cdef_frame_nonbase_scale", 0.5);
-            }
             cfg.params.set("av1.keyframe_intra_modes", 2.0);
             cfg.params.set("av1.keyframe_cfl", 1.0);
             cfg.params.set(
                 "av1.chroma_delta_q",
                 if variant % 2 == 0 { -12.0 } else { 11.0 },
             );
-            cfg.params.set(
-                "av1.cdef_per_superblock",
-                if variant == 5 { 0.0 } else { 1.0 },
-            );
+            cfg.params.set("av1.cdef_per_superblock", 1.0);
             if variant >= 2 {
                 cfg.params.set("av1.pre_tx_skip", 1.0);
                 cfg.params.set("av1.pre_tx_skip_score", 70.0);

@@ -196,3 +196,23 @@ certified Default VAL curves):
 - About 55% are P frames: +22% bytes per frame.
 - The keyframe and P-frame partition work has moved to another agent.
 - Next here: CDEF strength selection. SVT's header luma primaries are about 10–14 and its chroma 4–7; ours are 1–4 and 0–2.
+
+## 7. CDEF strength selection (2026-11-08)
+
+Staged screens with `nceval.screen`, BD vs the default at the time, PSNR-YUV/VMAF v1:
+
+| Change | Result | PSNR | VMAF v1 | Outcome |
+|---|---|---|---|---|
+| strong secondary 1 vs 0 | BETTER (full TRAIN proxy) | −1.89% | −1.45% | landed a019f6c |
+| strong secondary 2 vs 1 | BETTER | −0.97% | −0.53% | landed 3a1f8a4 (default 2) |
+| chroma strength search, primary 4 | WORSE | −0.08% | +1.05% | — |
+| chroma strength search, primary 8 | cut | | | — |
+| frame-level CDEF on every block, SVT level 9 style, staged TRAIN | WORSE (proxy-6) | +2.50% | +1.47% | — |
+| same, static set (meva, homes432, cam22, PP22 low light) | WORSE | +11.2% | +8.1% | — |
+
+Notes:
+- **Secondary 2:** the default now applies a secondary strength of 2 to the strong per-superblock luma candidate.
+- **Chroma search:** the option stays (`av1.cdef_uv_search_primary`, default off).
+- **Why frame-level CDEF was tried:** aom-inspect shows SVT M12 filtering about 90% of blocks with one frame strength: (15,0) on base frames and the midpoint (7,2) elsewhere. Our per-superblock search leaves about 64% unfiltered on meva.
+- **Frame-level CDEF result:** it was worse everywhere, worst on static content, and cheaper (−4% to −6% instructions). The option was removed. Our per-superblock strong selection beats SVT's frame policy on our encoder.
+- **meva VMAF gap vs our HEVC** (AV1 about −3.4 VMAF at equal rate, equal PSNR): this is texture loss. Luma Laplacian energy, recon/source: AV1 0.375 (0.413 without strong CDEF) vs HEVC 0.482. Most of the gap is already present on the key frame and early P frames, so it is a partition and transform-size question rather than CDEF.
