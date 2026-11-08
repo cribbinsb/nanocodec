@@ -348,6 +348,34 @@ switching only at T0 frames.
   streams. `nanocodec extract --list` gives the per-AU layers. All operating
   points are bit-exact.
 
+## Layer QP ladders (fixed QP vs rate control)
+
+The ladder is now split:
+
+- fixed QP: `layers.base_step_ratio` / `layers.middle_step_ratio`;
+- rate control: `layers.cbr_base_step_ratio` / `layers.cbr_middle_step_ratio`.
+
+The rate-control agent sets the CBR ratio (its CBR data favours 0.35).
+
+Fixed-QP screens vs 0.40 (adaptive 3 layers, 4 TRAIN clips × 60 frames):
+
+| Ratio | H.264 PSNR / VMAF | HEVC PSNR / VMAF | AV1 PSNR / VMAF |
+|---|---:|---:|---:|
+| 0.3 | +2.24% / +2.67% | +0.99% / +1.05% | +1.37% / +2.00% |
+| 0.5 | −0.75% / −1.55% | −0.10% / −0.81% | +0.00% / −0.94% |
+
+Further checks:
+
+- **0.6 vs 0.5:** H.264 +1.30% / +0.41%.
+- **0.5 vs 0.4, full-length single-key** (H.264, static_meva_hospital and
+  crowd_pp22_027): +0.88% / +0.34%. crowd_pp22_027 loses 2.9%;
+  static_meva_hospital wins 1.1%.
+
+Over long GOPs a finer T0 pays back, so the fixed-QP default stays 0.40.
+The 0.5 default was landed briefly and then reverted. Short 60-frame
+screens favour a milder ladder; trust full-length runs for ladder
+decisions.
+
 ## Next steps
 
 - Rate control: the controller is layer-aware, but untested on layered CBR

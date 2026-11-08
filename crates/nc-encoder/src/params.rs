@@ -305,10 +305,13 @@ param_group! {
     /// x0.40, TL1 x0.70 of the top layer); fixed QP and rate control are
     /// tuned separately since they prefer different T0 boosts.
     pub struct LayerParams ("layers") {
-        // Fixed-QP screen (4 TRAIN clips x 60 frames, adaptive 3 layers) vs
-        // SVT's 0.40: 0.5 gives H.264 -0.75% PSNR / -1.55% VMAF, HEVC -0.10%
-        // / -0.81%, AV1 +0.00% / -0.94%; 0.3 is worse in all three codecs.
-        base_step_ratio: 0.50, [0.1, 1.0],
+        // SVT's 0.40. Fixed-QP screens (adaptive 3 layers): 0.3 is worse in
+        // all three codecs (4 TRAIN clips x 60 frames). 0.5 looked better
+        // at 60 frames (H.264 -0.75% PSNR / -1.55% VMAF), but loses in
+        // full-length single-key runs (H.264 meva + crowd_pp22_027: +0.88% /
+        // +0.34%; crowd +2.9%): over long GOPs a finer T0 pays back. 0.6 is
+        // worse still.
+        base_step_ratio: 0.40, [0.1, 1.0],
             "fixed QP: T0 quantizer step as a fraction of the top layer's: lower codes the upper layers coarser relative to T0, spending fewer bits on frames nothing references",
         middle_step_ratio: 0.70, [0.1, 1.0],
             "fixed QP: T1 quantizer step as a fraction of the top layer's in 3-layer structures: lower spends more bits on the frames the top layer predicts from",
