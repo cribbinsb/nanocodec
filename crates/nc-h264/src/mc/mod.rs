@@ -56,10 +56,9 @@ impl McKernels {
     /// Predict the 16x16 luma block at `(x, y)` of `reference` displaced by
     /// `mv` (quarter samples), into `out` (raster).
     pub fn luma_16x16(&self, reference: &Plane, x: usize, y: usize, mv: Mv, out: &mut [u8; 256]) {
-        predict(
+        predict::<MB>(
             &self.luma_16,
             Filter::H264Luma,
-            MB,
             LUMA_FRAC_BITS,
             reference,
             (x, y),
@@ -71,10 +70,9 @@ impl McKernels {
     /// Predict the 8x8 chroma block at chroma position `(x, y)` with the
     /// luma vector `mv`, into `out` (raster).
     pub fn chroma_8x8(&self, reference: &Plane, x: usize, y: usize, mv: Mv, out: &mut [u8; 64]) {
-        predict(
+        predict::<MB_CHROMA>(
             &self.chroma_8,
             Filter::H264Chroma,
-            MB_CHROMA,
             CHROMA_FRAC_BITS,
             reference,
             (x, y),
@@ -86,10 +84,9 @@ impl McKernels {
     /// Predict the 8x8 luma quadrant at `(x, y)` displaced by `mv`, into
     /// `out` (raster, stride 8).
     pub fn luma_8x8(&self, reference: &Plane, (x, y): (usize, usize), mv: Mv, out: &mut [u8; 64]) {
-        predict(
+        predict::<{ MB / 2 }>(
             &self.luma_8,
             Filter::H264Luma,
-            MB / 2,
             LUMA_FRAC_BITS,
             reference,
             (x, y),
@@ -107,10 +104,9 @@ impl McKernels {
         mv: Mv,
         out: &mut [u8; 16],
     ) {
-        predict(
+        predict::<{ MB_CHROMA / 2 }>(
             &self.chroma_4,
             Filter::H264Chroma,
-            MB_CHROMA / 2,
             CHROMA_FRAC_BITS,
             reference,
             (x, y),
@@ -128,18 +124,28 @@ impl McKernels {
 )]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn predict(
+fn predict<const N: usize>(
     predictor: &H264Predictor,
     filter: Filter,
-    size: usize,
     frac_bits: i32,
     reference: &Plane,
     (x, y): (usize, usize),
     mv: Mv,
     out: &mut [u8],
 ) {
+    let size = N;
     let (mvx, mvy) = (i32::from(mv.x), i32::from(mv.y));
     let frac_mask = (1 << frac_bits) - 1;
+    if (mvx | mvy) & frac_mask == 0
+        && copy_whole_sample::<N>(
+            reference,
+            x as isize + (mvx >> frac_bits) as isize,
+            y as isize + (mvy >> frac_bits) as isize,
+            out,
+        )
+    {
+        return;
+    }
     let side = size + filter.taps() - 1;
     let left = x as isize + (mvx >> frac_bits) as isize - filter.before() as isize;
     let top = y as isize + (mvy >> frac_bits) as isize - filter.before() as isize;
@@ -151,6 +157,33 @@ fn predict(
         let window = clamped_window(reference, left, top, side, &mut buf);
         predictor.predict(window.data(), window.stride(), frac_x, frac_y, out, size);
     }
+}
+
+/// A whole-sample vector predicts the reference block itself (every filter
+/// phase 0 is the identity: §8.4.2.2.1 eq. 8-241, §8.4.2.2.2 eq. 8-266 with
+/// weight 64). Copied directly when the block lies inside the reference's
+/// padded area: the chroma kernels spent ~164 instructions per 8x8 block at
+/// phase 0, about 0.7M per static 1080x720 P frame (mostly zero-vector
+/// skips). Returns false, leaving `out` alone, when the block leaves the
+/// padded area.
+fn copy_whole_sample<const N: usize>(
+    reference: &Plane,
+    left: isize,
+    top: isize,
+    out: &mut [u8],
+) -> bool {
+    let Some(block) = reference.region(left, top, N, N) else {
+        return false;
+    };
+    let stride = block.stride();
+    // One bounds check for the whole block, then fixed-size row moves.
+    let data = &block.data()[..(N - 1) * stride + N];
+    for (r, row) in out.as_chunks_mut::<N>().0[..N].iter_mut().enumerate() {
+        *row = data[r * stride..r * stride + N]
+            .try_into()
+            .expect("row of N samples");
+    }
+    true
 }
 
 fn clamped_window<'a>(
