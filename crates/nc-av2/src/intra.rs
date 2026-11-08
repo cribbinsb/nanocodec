@@ -334,7 +334,7 @@ pub fn encode_keyframe_with_options(
                 &picture.dsp,
                 TxSize::Tx8,
                 &residual,
-                qindex,
+                (qindex, transform::NEAREST_ROUNDING_Q7),
                 &mut coefficients,
             )?;
             coeff::write(
@@ -362,7 +362,7 @@ pub fn encode_keyframe_with_options(
                 &picture.dsp,
                 TxSize::Tx4,
                 &residual,
-                qindex,
+                (qindex, transform::NEAREST_ROUNDING_Q7),
                 &mut coefficients,
             )?;
             coeff::write(

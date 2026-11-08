@@ -79,6 +79,8 @@ pub(crate) struct CoderOptions {
     pub split: SplitPolicy,
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
+    /// Quantizer rounding offset in 1/128 step ([`transform::quantize`]).
+    pub rounding_q7: i32,
 }
 
 /// One coding of a block: per plane, the levels of each transform
@@ -120,15 +122,17 @@ impl Coded {
 struct Quantizer {
     dsp: Dsp,
     qindex: u8,
+    rounding_q7: i32,
     residual: Vec<i32>,
     inverse: Vec<i32>,
 }
 
 impl Quantizer {
-    fn new(qindex: u8) -> Self {
+    fn new(qindex: u8, rounding_q7: i32) -> Self {
         Self {
             dsp: Dsp::new(),
             qindex,
+            rounding_q7,
             residual: vec![0; MAX_PLANE_AREA],
             inverse: vec![0; MAX_PLANE_AREA],
         }
@@ -163,7 +167,13 @@ impl Quantizer {
                 *d = i32::from(s) - i32::from(p);
             }
         }
-        transform::quantize_residual(&self.dsp, tx, residual, self.qindex, levels)?;
+        transform::quantize_residual(
+            &self.dsp,
+            tx,
+            residual,
+            (self.qindex, self.rounding_q7),
+            levels,
+        )?;
         let inverse = &mut self.inverse[..area];
         if levels.iter().any(|&c| c != 0) {
             transform::reconstruct(&self.dsp, tx, levels, self.qindex, inverse)?;
@@ -221,7 +231,7 @@ impl BlockCoder {
             writer,
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
-            quantizer: Quantizer::new(qindex),
+            quantizer: Quantizer::new(qindex, options.rounding_q7),
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
             mode_trial: vec![0; MAX_PLANE_AREA],

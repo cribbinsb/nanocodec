@@ -85,7 +85,14 @@ fn measure(
             result.uv += sse;
         }
         let mut levels = [0; 16];
-        transform::quantize_residual(dsp, TxSize::Tx4, &residual, q, &mut levels).unwrap();
+        transform::quantize_residual(
+            dsp,
+            TxSize::Tx4,
+            &residual,
+            (q, transform::NEAREST_ROUNDING_Q7),
+            &mut levels,
+        )
+        .unwrap();
         let mut reconstructed = [0; 16];
         transform::reconstruct(dsp, TxSize::Tx4, &levels, q, &mut reconstructed).unwrap();
         for i in 0..16 {

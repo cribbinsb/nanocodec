@@ -20,6 +20,8 @@ nc_encoder::param_group! {
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         cdef: 1.0, [0.0, 1.0], "apply CDEF with strengths from the quantiser model, each kept where a sampled error check favours it (1), or leave it off (0)",
+        key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
+        inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         max_leaf_log2: 4.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 16x16 measured best, larger leaves lose at high rates until the planner is tuned for AV2",
     }
 }
@@ -237,6 +239,12 @@ impl CodecBackend for Av2Backend {
             adaptive_cdf: self.params.cdf_adaptation >= 0.5,
             split,
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
+            rounding_q7: if self.key {
+                self.params.key_rounding_q7
+            } else {
+                self.params.inter_rounding_q7
+            }
+            .round() as i32,
         };
         self.coder = Some(
             BlockCoder::new(

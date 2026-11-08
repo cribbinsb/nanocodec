@@ -21,6 +21,10 @@ use nc_dsp::{Av2TxSize, Dsp};
 pub use crate::tx_size::TxSize;
 
 const QUANT_BITS: u32 = 3;
+/// One quantizer step in [`quantize`]'s rounding offsets (1/128 step).
+pub const ROUNDING_Q7_ONE: i32 = 128;
+/// Round-to-nearest offset: no deadzone.
+pub const NEAREST_ROUNDING_Q7: i32 = ROUNDING_Q7_ONE / 2;
 const UNIT_QUANT: i32 = 1 << QUANT_BITS;
 const MAX_LEVEL: i32 = (1 << 20) - 1;
 const DEQUANT_MASK: i64 = 0x00ff_ffff;
@@ -147,18 +151,33 @@ fn with_scratch<T: Copy + Default, R>(len: usize, body: impl FnOnce(&mut [T]) ->
     }
 }
 
-/// Nearest-step quantization of coded coefficients into signed levels, the
-/// inverse of [`dequantize`]'s scaling (`|c| · 2^(3 + shift) / step`, with
-/// the size's dequantization shift), capped at the 20-bit level limit.
+/// Quantization of coded coefficients into signed levels, the inverse of
+/// [`dequantize`]'s scaling (`|c| · 2^(3 + shift) / step`, with the size's
+/// dequantization shift), capped at the 20-bit level limit.
+///
+/// `rounding_q7` (in 1/128 step, below one step) is added before truncation:
+/// [`NEAREST_ROUNDING_Q7`] rounds to nearest, smaller values form an
+/// encoder-side deadzone (as libaom's / nc-av1's rounding offset). The
+/// choice is not normative. Lossless magnitudes are exact multiples of the
+/// step, so any offset keeps them exact.
 ///
 /// # Panics
 /// If `coefficients` or `levels` holds fewer than `size.coded_len()` values.
-pub fn quantize(size: TxSize, coefficients: &[i32], qindex: u8, levels: &mut [i32]) {
+pub fn quantize(
+    size: TxSize,
+    coefficients: &[i32],
+    (qindex, rounding_q7): (u8, i32),
+    levels: &mut [i32],
+) {
+    debug_assert!((0..ROUNDING_Q7_ONE).contains(&rounding_q7));
     let step = i64::from(quantizer_step_q3(qindex));
+    let divisor = step * i64::from(ROUNDING_Q7_ONE);
+    let offset = step * i64::from(rounding_q7);
     let shift = QUANT_BITS + dequant_shift(size);
     let area = size.coded_len();
     for (level, &value) in levels[..area].iter_mut().zip(&coefficients[..area]) {
-        let magnitude = ((i64::from(value.unsigned_abs()) << shift) + step / 2) / step;
+        let scaled = (i64::from(value.unsigned_abs()) << shift) * i64::from(ROUNDING_Q7_ONE);
+        let magnitude = (scaled + offset) / divisor;
         *level = magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum();
     }
 }
@@ -174,12 +193,12 @@ pub fn quantize_residual(
     dsp: &Dsp,
     size: TxSize,
     residual: &[i32],
-    qindex: u8,
+    (qindex, rounding_q7): (u8, i32),
     levels: &mut [i32],
 ) -> Result<()> {
     with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
         forward(dsp, size, residual, qindex, coefficients)?;
-        quantize(size, coefficients, qindex, levels);
+        quantize(size, coefficients, (qindex, rounding_q7), levels);
         Ok(())
     })
 }
@@ -259,7 +278,14 @@ mod tests {
 
     fn levels_of(dsp: &Dsp, size: TxSize, residual: &[i32], qindex: u8) -> Vec<i32> {
         let mut levels = vec![0; size.coded_len()];
-        quantize_residual(dsp, size, residual, qindex, &mut levels).unwrap();
+        quantize_residual(
+            dsp,
+            size,
+            residual,
+            (qindex, NEAREST_ROUNDING_Q7),
+            &mut levels,
+        )
+        .unwrap();
         levels
     }
 

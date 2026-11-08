@@ -722,7 +722,13 @@ fn code_residual<const N: usize>(
     let mut levels = [0; N];
     let mut inverse = [0; N];
     if residual.iter().any(|&v| v != 0) {
-        transform::quantize_residual(dsp, size, residual, qindex, &mut levels)?;
+        transform::quantize_residual(
+            dsp,
+            size,
+            residual,
+            (qindex, transform::NEAREST_ROUNDING_Q7),
+            &mut levels,
+        )?;
         if levels.iter().any(|&v| v != 0) {
             transform::reconstruct(dsp, size, &levels, qindex, &mut inverse)?;
         }
