@@ -138,6 +138,32 @@ impl TemporalStructure {
 
     /// The references of frame `index` (coding order), which is a key frame
     /// if `key`. Must be called once per frame, in order.
+    /// Whether the next inter frame may be skipped without disturbing the
+    /// structure: any frame of a flat chain (the chain simply continues from
+    /// the last coded frame), or a top-layer frame of a layered one, which
+    /// no frame references (skipping it is partial sub-stream extraction).
+    #[must_use]
+    pub fn next_is_droppable(&self) -> bool {
+        self.droppable_at(self.since_key)
+    }
+
+    /// Frames after the next one that cannot be dropped before the next
+    /// droppable one: 0 in a flat chain, the lower-layer frames between
+    /// two top-layer frames otherwise.
+    #[must_use]
+    pub fn protected_after_next(&self) -> u32 {
+        let period = self.pattern.len() as u64;
+        (1..period)
+            .take_while(|&ahead| !self.droppable_at(self.since_key + ahead))
+            .count() as u32
+    }
+
+    /// Whether the frame `since_key` frames after the last key is droppable.
+    fn droppable_at(&self, since_key: u64) -> bool {
+        let position = (since_key % self.pattern.len() as u64) as usize;
+        self.layers == 1 || self.pattern[position].layer + 1 == self.layers
+    }
+
     pub fn next(&mut self, index: u64, key: bool) -> FrameReferences {
         if key {
             self.since_key = 0;
@@ -174,6 +200,27 @@ impl TemporalStructure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_top_layer_frames_are_droppable() {
+        for (layers, droppable, protected) in [
+            (1u8, [true; 4], [0u32; 4]),
+            // A top-layer frame is followed by one lower-layer frame.
+            (2, [false, true, false, true], [0, 1, 0, 1]),
+            (3, [false, true, false, true], [0, 1, 0, 1]),
+        ] {
+            let mut s = TemporalStructure::new(layers);
+            for frame in 0..4u64 {
+                assert_eq!(
+                    s.next_is_droppable(),
+                    droppable[frame as usize],
+                    "{layers} {frame}"
+                );
+                assert_eq!(s.protected_after_next(), protected[frame as usize]);
+                s.next(frame, frame == 0);
+            }
+        }
+    }
 
     fn run(layers: u8, keys: &[u64], frames: u64) -> Vec<FrameReferences> {
         let mut s = TemporalStructure::new(layers);

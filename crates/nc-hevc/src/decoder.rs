@@ -723,6 +723,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn streams_with_dropped_frames_decode_exactly() {
+        for layers in [1u8, 2, 3] {
+            let config = EncoderConfig {
+                codec: Codec::Hevc,
+                width: 64,
+                height: 64,
+                frame_rate: FrameRate { num: 30, den: 1 },
+                quantizer: 30,
+                intra_period: 30,
+                block_log2: 6,
+                key_qp_offset: None,
+                temporal_layers: layers,
+                signal: nc_encoder::StreamSignal::default(),
+                params: ParamOverrides::default(),
+            };
+            let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+            let mut rate = nc_encoder::RateControlConfig::new(2_000);
+            rate.peak_bps = Some(2_000);
+            rate.frame_drop = true;
+            encoder.set_rate_control(rate).unwrap();
+            let mut decoder = Decoder::new();
+            let mut dropped = 0;
+            for frame in 0..16 {
+                let packet = encoder.encode(&moving(64, 64, frame));
+                if packet.metadata.dropped {
+                    assert_eq!(packet.data, Vec::<u8>::new());
+                    dropped += 1;
+                    continue;
+                }
+                let decoded = decoder
+                    .decode(&packet.data)
+                    .unwrap_or_else(|e| panic!("{layers} layers, frame {frame}: {e}"));
+                compare(&decoded, encoder.reconstruction());
+            }
+            assert!(dropped > 0, "{layers} layers: nothing dropped");
+        }
+    }
+
     fn moving(width: usize, height: usize, frame: usize) -> Picture {
         let mut picture = Picture::new(width, height, 0).unwrap();
         for plane in PlaneIndex::ALL {

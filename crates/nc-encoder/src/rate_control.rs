@@ -1,7 +1,9 @@
 //! Low-delay frame-level rate control: actual packet feedback and a virtual VBV.
 //!
-//! No padding, frame dropping, lookahead or re-encoding is performed. Bounds and
-//! scene cuts can make a requested rate unattainable; counters expose that fact.
+//! No padding, lookahead or re-encoding is performed. Bounds and scene cuts can
+//! make a requested rate unattainable; counters expose that fact. With
+//! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
+//! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
 use crate::layer::LayerPosition;
 use crate::params::RateParams;
 use crate::qp_cadence::{
@@ -39,6 +41,10 @@ pub struct RateControlConfig {
     pub initial_key_complexity: f64,
     /// Bootstrap inter-frame bits/pixel at the configured seed quantizer; codec default if None.
     pub initial_bits_per_pixel: Option<f64>,
+    /// Skip (emit nothing for) an inter frame whose predicted size at the
+    /// maximum quantizer would overflow the buffer: the only way to hold an
+    /// unreachable target. Off by default.
+    pub frame_drop: bool,
 }
 impl RateControlConfig {
     /// Construct a practical500ms low-delay target; all settings remain adjustable.
@@ -57,6 +63,7 @@ impl RateControlConfig {
             rate_exponent: 1.1,
             initial_key_complexity: 8.,
             initial_bits_per_pixel: None,
+            frame_drop: false,
         }
     }
 }
@@ -93,6 +100,8 @@ pub struct RateControlStats {
     pub peak_overflows: u64,
     /// Frames at maximum QP that still exceeded their assigned frame budget.
     pub target_unreachable_frames: u64,
+    /// Input frames skipped by [`RateControlConfig::frame_drop`] (not in `frames`).
+    pub dropped_frames: u64,
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -244,6 +253,8 @@ pub(crate) struct RateController {
     last_index: u64,
     occupancy: f64,
     last_hint: f64,
+    /// Complexity hint of the most recent inter frame (drop prediction).
+    last_inter_hint: Option<f64>,
     last_budget: f64,
     last_peak: f64,
     last_key: bool,
@@ -294,6 +305,7 @@ impl RateController {
             last_index: 0,
             occupancy: 0.,
             last_hint: 1.,
+            last_inter_hint: None,
             last_budget: 1.,
             last_peak: 1.,
             last_key: false,
@@ -309,6 +321,7 @@ impl RateController {
                 max_frame_bits: 0,
                 peak_overflows: 0,
                 target_unreachable_frames: 0,
+                dropped_frames: 0,
             },
         })
     }
@@ -525,6 +538,7 @@ impl RateController {
         if !key {
             self.last_inter_quantizer = Some(level);
             self.last_static_fraction = hint.static_fraction;
+            self.last_inter_hint = Some(h);
         }
         self.current = q;
         self.current_slot = slot;
@@ -543,6 +557,47 @@ impl RateController {
     /// exactly that of a controller without timestamps).
     pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
         self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
+    }
+    /// Whether the next inter frame should be skipped: frame dropping is on
+    /// and, even at the maximum quantizer, the frame plus the `protected`
+    /// frames that must follow it before the next droppable one (lower
+    /// temporal layers) would overflow the buffer after their drain. Each
+    /// is predicted with the costliest observed inter model and the last
+    /// inter frame's complexity: underestimating would let a frame through
+    /// that overflows, and an overflow forgets bits, so the stream would
+    /// exceed the target. Below the maximum quantizer rate control itself
+    /// can still shrink frames, so nothing is dropped there.
+    pub fn should_drop(&self, protected: u32) -> bool {
+        if !self.settings.config.frame_drop {
+            return false;
+        }
+        let costliest = self.model[INTER_MODEL..]
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(f64::max);
+        let (Some(model), Some(hint)) = (costliest, self.last_inter_hint) else {
+            return false;
+        };
+        let s = self.settings;
+        let smallest = model * hint / self.steps[s.max as usize].powf(s.config.rate_exponent);
+        let frames = f64::from(protected + 1);
+        self.occupancy + frames * (smallest - s.peak / self.frame_fps) > s.capacity
+    }
+
+    /// Account for a dropped frame: its interval passes with no bits, so the
+    /// buffer drains and the target debt falls by an under-spent inter
+    /// budget. The models are untouched (nothing was coded).
+    pub fn drop_frame(&mut self) {
+        let uniform = self.uniform_budget();
+        self.fullness -= uniform;
+        self.scheduled_key_debt =
+            (self.scheduled_key_debt - (uniform - self.inter_budget())).max(0.);
+        self.occupancy = (self.occupancy - self.settings.peak / self.frame_fps).max(0.);
+        self.elapsed += 1. / self.frame_fps;
+        self.stats.dropped_frames += 1;
+        self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);
+        self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
     }
     pub fn feedback(&mut self, bits: u64) {
         let class = self.current_slot;
@@ -937,5 +992,23 @@ mod tests {
         assert!((r.stats().actual_bps - 300_000.).abs() < 1e-6);
         r.set_frame_interval(None);
         assert_eq!(r.uniform_budget().to_bits(), nominal.to_bits());
+    }
+
+    #[test]
+    fn drops_only_when_the_maximum_quantizer_overflows() {
+        let mut cfg = RateControlConfig::new(30_000);
+        cfg.peak_bps = Some(30_000);
+        let mut r = controller(30_000);
+        r.reconfigure(cfg).unwrap();
+        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.feedback(200_000); // far above the 1000-bit drain, even at max QP
+        assert!(!r.should_drop(0), "frame dropping is off by default");
+        cfg.frame_drop = true;
+        r.reconfigure(cfg).unwrap();
+        assert!(r.should_drop(0));
+        let occupancy = r.occupancy;
+        r.drop_frame();
+        assert!((occupancy - r.occupancy - 1_000.).abs() < 1e-6);
+        assert_eq!((r.stats().dropped_frames, r.stats().frames), (1, 1));
     }
 }

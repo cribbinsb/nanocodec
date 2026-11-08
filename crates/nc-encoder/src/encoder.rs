@@ -31,7 +31,7 @@ use crate::rate_control::{
 };
 use crate::references::ReferencePool;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
-use crate::timeline::Timeline;
+use crate::timeline::{FrameTime, Timeline};
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -43,7 +43,8 @@ const CHROMA_SUBSAMPLING: usize = 2;
 /// What the encoder knows about a frame it produced, without parsing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameMetadata {
-    /// Index in coding (= display) order.
+    /// Index in coding (= display) order among coded frames: a frame
+    /// dropped from a flat chain does not take an index.
     pub index: u64,
     /// Frame type.
     pub frame_type: FrameType,
@@ -53,6 +54,10 @@ pub struct FrameMetadata {
     /// Capture time in microseconds: as given to an `encode_*_at` method,
     /// otherwise one nominal frame duration after the previous frame.
     pub timestamp_us: i64,
+    /// The frame was dropped by rate control
+    /// ([`RateControlConfig::frame_drop`]): `data` is empty and nothing
+    /// must be sent; the decoder keeps showing the previous frame.
+    pub dropped: bool,
     /// Requested frame quantizer in the codec's native scale. Fixed-QP keys
     /// may apply a backend quality boost; under rate control this is actual QP.
     pub quantizer: u32,
@@ -474,11 +479,14 @@ impl<B: CodecBackend> Encoder<B> {
     #[allow(clippy::too_many_lines)]
     fn encode_frame(&mut self, input: Option<&Picture>, timestamp_us: Option<i64>) -> EncodedFrame {
         let index = self.next_index;
-        self.next_index += 1;
         let time = self.timeline.next(timestamp_us);
         if let Some(controller) = self.rate_control.as_mut() {
             controller.set_frame_interval(time.interval);
         }
+        if self.drop_due(index) {
+            return self.drop_frame(index, time);
+        }
+        self.next_index += 1;
         let frame_type = self.frame_type(index);
         if frame_type == FrameType::Key {
             self.last_key_index = index;
@@ -611,7 +619,53 @@ impl<B: CodecBackend> Encoder<B> {
                 frame_type: plan.frame_type,
                 temporal_layer: references.position.layer,
                 timestamp_us: time.timestamp_us,
+                dropped: false,
                 quantizer: plan.quantizer,
+            },
+        }
+    }
+
+    /// Whether rate control drops the next frame (see
+    /// [`RateControlConfig::frame_drop`]). Key frames, periodic or
+    /// requested, are never dropped, nor are frames other frames reference.
+    fn drop_due(&self, index: u64) -> bool {
+        let inter = self.backend.supports_inter()
+            && !self.force_keyframe
+            && !index.is_multiple_of(u64::from(self.config.intra_period));
+        let protected = self.structure.protected_after_next();
+        inter
+            && self.structure.next_is_droppable()
+            && self
+                .rate_control
+                .as_ref()
+                .is_some_and(|rc| rc.should_drop(protected))
+    }
+
+    /// Skip frame `index`: nothing is coded and no reference, analysis or
+    /// backend state changes. A flat chain's next frame takes the same
+    /// index (frame numbers and POCs stay contiguous); in a layered
+    /// structure the dropped top-layer frame keeps its place, so the
+    /// pattern continues unchanged.
+    fn drop_frame(&mut self, index: u64, time: FrameTime) -> EncodedFrame {
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.drop_frame();
+        }
+        let layer = if self.config.temporal_layers > 1 {
+            let references = self.structure.next(index, false);
+            self.next_index += 1;
+            references.position.layer
+        } else {
+            0
+        };
+        EncodedFrame {
+            data: Vec::new(),
+            metadata: FrameMetadata {
+                index,
+                frame_type: FrameType::Inter,
+                temporal_layer: layer,
+                timestamp_us: time.timestamp_us,
+                dropped: true,
+                quantizer: 0,
             },
         }
     }

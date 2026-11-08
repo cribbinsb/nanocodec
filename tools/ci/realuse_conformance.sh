@@ -21,7 +21,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 # 202x98 is not a block multiple in any codec, so cropping is exercised too.
-W=202 H=98 FRAMES=12 PERIOD=6
+W=202 H=98 FRAMES=24 PERIOD=12
 
 # Colour settings: nanocodec flags | expected ffprobe "range,primaries,transfer,space".
 COLOUR_CASES=(
@@ -37,6 +37,14 @@ TIMING_CASES=(
   "--timing constant"
   "--timing variable"
   "--timestamps $WORK/ts.txt --bitrate 300"
+)
+
+# Frame dropping: a target far below the maximum-quantizer rate, so frames
+# must be dropped (checked in the rate log), flat and layered.
+DROP_CASES=(
+  "--bitrate 8 --peak-bitrate 8 --frame-drop"
+  "--bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 2"
+  "--bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -127,6 +135,14 @@ for codec in h264 hevc av1; do
     fi
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-77s %s\n' "$codec" "${flags//$WORK\//}" "$status"
+  done
+  for flags in "${DROP_CASES[@]}"; do
+    # shellcheck disable=SC2086 # flags are intentionally word-split
+    status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
+    dropped=$(grep -c ',Dropped,' "$WORK/rate.csv" || true)
+    [[ $status != PASS || $dropped -gt 0 ]] || status="FAIL(nothing dropped)"
+    [[ $status == PASS ]] || failures=$((failures + 1))
+    printf '%-5s %-65s %2d dropped %s\n' "$codec" "$flags" "$dropped" "$status"
   done
 done
 

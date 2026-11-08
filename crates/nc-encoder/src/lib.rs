@@ -23,7 +23,8 @@
 //! - [`RateControlConfig`]: optional runtime target/peak/buffer control, enabled
 //!   by [`Encoder::set_rate_control`], with measured [`RateControlStats`].
 //!   Fixed-QP remains the default. Targets are best-effort at quantizer limits
-//!   and scene cuts; no padding or frame dropping conceals missed budgets.
+//!   and scene cuts; no padding conceals missed budgets, and frames are
+//!   dropped only with the opt-in `RateControlConfig::frame_drop`.
 
 #![forbid(unsafe_code)]
 

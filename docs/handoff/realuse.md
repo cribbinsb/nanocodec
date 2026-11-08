@@ -71,9 +71,35 @@ reconstruction).
 - Gotcha: ffmpeg decodes a VFR stream as CFR unless `-fps_mode
   passthrough` (it duplicates frames into timestamp gaps).
 
+## Encoder-side frame dropping (landed)
+
+- `RateControlConfig::frame_drop` (default off; CLI `--frame-drop`). Before
+  analysis, `RateController::should_drop(protected)` predicts the frame at
+  the maximum quantizer (costliest observed inter model × last inter
+  complexity) and drops it when it, plus the `protected` lower-layer frames
+  that must follow before the next droppable one, would overflow the
+  leaky bucket after their drain. Below the maximum quantizer nothing is
+  dropped. Keys (periodic or requested) and referenced frames never are.
+- A drop emits nothing (`metadata.dropped`, empty `data`); `select()` and
+  `feedback()` are not called (models untouched); `drop_frame()` drains
+  the buffer and target debt for the interval. Flat chain: the coded index
+  does not advance (frame_num/POC contiguous). Layered: only top-layer
+  (non-reference) frames drop and the index advances, so the pattern is
+  kept: it is partial sub-stream extraction. HEVC POC is now derived from
+  the frame index (was a picture counter; identical without drops).
+- Measured (crowd/pan 720p, 150 frames, 150 kbps target = peak, 1 s
+  buffer): flat H.264 302→183 kbps, overflows 111→10, 71 frames dropped;
+  HEVC 243→179 / 84→4; AV1 258→180 / 89→8. The remaining excess over the
+  5 s run is the 150 kbit initial buffer fill the leaky bucket allows.
+  With three temporal layers only top-layer frames can drop: H.264
+  347→236 kbps, 118→41 overflows. With the default peak (2× target) the
+  bucket drains at the peak, so drops start only above the peak.
+- Conformance: three dropped-frame cases per codec (flat, L1T2, L1T3) in
+  `realuse_conformance.sh`; unit tests in rate control, structure and the
+  HEVC decoder.
+
 ## Next (priority order)
 
-4. Encoder-side frame dropping (rate-control option, default off).
 5. Scene-change keyframes.
 6. Intra refresh + LTR/feedback (design note to the coordinator first).
 7. C API (nc-capi).

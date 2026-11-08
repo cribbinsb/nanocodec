@@ -92,7 +92,7 @@ const USAGE: &str = concat!(
     "       [--timing nominal|constant|variable]\n",
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
-    "       [--max-qp-step N] [--rate-log frames.csv]\n",
+    "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
     "       nanocodec decode --codec av1|h264|hevc --input stream --output decoded.yuv\n",
     "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream --output substream\n",
@@ -393,8 +393,12 @@ fn run<B: CodecBackend, S: FrameSink>(
             (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
             _ => u64::from(index),
         };
-        sink.write_frame(&frame.data, pts)?;
-        if let Some(out) = timestamps_out.as_mut() {
+        // A dropped frame (--frame-drop) leaves nothing in any output.
+        let coded = !frame.metadata.dropped;
+        if coded {
+            sink.write_frame(&frame.data, pts)?;
+        }
+        if let (true, Some(out)) = (coded, timestamps_out.as_mut()) {
             out.write(frame.metadata.timestamp_us)
                 .map_err(|e| e.to_string())?;
         }
@@ -404,8 +408,12 @@ fn run<B: CodecBackend, S: FrameSink>(
                 .ok_or("rate statistics unavailable")?;
             writeln!(
                 log,
-                "{index},{:?},{},{},{},{:.6},{},{},{},{}",
-                frame.metadata.frame_type,
+                "{index},{},{},{},{},{:.6},{},{},{},{}",
+                if coded {
+                    format!("{:?}", frame.metadata.frame_type)
+                } else {
+                    "Dropped".to_string()
+                },
                 frame.metadata.quantizer,
                 stats.current_quantizer,
                 frame.data.len(),
@@ -417,7 +425,7 @@ fn run<B: CodecBackend, S: FrameSink>(
             )
             .map_err(|error| error.to_string())?;
         }
-        if let Some(out) = recon_out.as_mut() {
+        if let (true, Some(out)) = (coded, recon_out.as_mut()) {
             yuv::write_frame(out, encoder.reconstruction()).map_err(|e| e.to_string())?;
         }
     }

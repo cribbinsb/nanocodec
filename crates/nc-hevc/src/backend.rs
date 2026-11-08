@@ -189,6 +189,8 @@ pub struct HevcBackend {
     qp: i32,
     /// Picture order count of the current picture (0 at each IDR).
     poc: u32,
+    /// Frame index of the most recent IDR picture (POC origin).
+    key_index: u64,
     frame_index: u64,
     scans: Scans,
     /// Context states used for rate estimates during decisions (the slice's
@@ -377,6 +379,7 @@ impl CodecBackend for HevcBackend {
             slice: SliceKind::Intra,
             qp,
             poc: 0,
+            key_index: 0,
             frame_index: 0,
             scans: Scans::new(),
             contexts: Contexts::for_slice(SliceKind::Intra, qp),
@@ -574,10 +577,16 @@ impl CodecBackend for HevcBackend {
             FrameType::Key => {
                 self.slice = SliceKind::Intra;
                 self.poc = 0;
+                self.key_index = plan.index;
             }
             FrameType::Inter => {
+                // POC follows the frame index, not a count of coded
+                // pictures: when rate control drops a top-layer picture its
+                // POC is simply absent, and the SPS reference sets (POC
+                // deltas of the structure) stay valid.
                 self.slice = SliceKind::Predicted;
-                self.poc += 1;
+                self.poc = u32::try_from(plan.index - self.key_index)
+                    .expect("a coded video sequence is shorter than 2^32 frames");
             }
         }
         self.qp = match plan.frame_type {

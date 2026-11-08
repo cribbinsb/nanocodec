@@ -8,6 +8,7 @@ const RATE_FLAGS: &[&str] = &[
     "--max-qp",
     "--max-qp-step",
     "--rate-log",
+    "--frame-drop",
 ];
 
 fn value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
@@ -57,6 +58,7 @@ pub(super) fn parse(args: &[String]) -> Result<Option<RateControlConfig>, String
     config.min_quantizer = number(args, "--min-qp")?;
     config.max_quantizer = number(args, "--max-qp")?;
     config.max_step = number(args, "--max-qp-step")?;
+    config.frame_drop = args.iter().any(|arg| arg == "--frame-drop");
     Ok(Some(config))
 }
 
