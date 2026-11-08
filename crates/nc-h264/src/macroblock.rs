@@ -127,15 +127,13 @@ pub fn predict_inter(
     mvs: &[Mv; 4],
     out: &mut Prediction,
 ) {
-    let Prediction { luma, chroma } = out;
-    let planes = [PlaneIndex::U, PlaneIndex::V];
     if mvs.iter().all(|&mv| mv == mvs[0]) {
-        mc.luma_16x16(reference.plane(PlaneIndex::Y), x, y, mvs[0], luma);
-        for (out, plane) in chroma.iter_mut().zip(planes) {
-            mc.chroma_8x8(reference.plane(plane), x / 2, y / 2, mvs[0], out);
-        }
+        mc.luma_16x16(reference.plane(PlaneIndex::Y), x, y, mvs[0], &mut out.luma);
+        predict_inter_chroma(mc, reference, x, y, mvs[0], out);
         return;
     }
+    let Prediction { luma, chroma } = out;
+    let planes = [PlaneIndex::U, PlaneIndex::V];
     for (q, &mv) in mvs.iter().enumerate() {
         let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
         let mut block = [0u8; 64];
@@ -156,6 +154,21 @@ pub fn predict_inter(
                 out[(qy / 2 + r) * MB_CHROMA + qx / 2..][..4].copy_from_slice(row);
             }
         }
+    }
+}
+
+/// The chroma prediction of the unsplit macroblock at `(x, y)` with the luma
+/// vector `mv`; the luma prediction is left as it is.
+pub fn predict_inter_chroma(
+    mc: &McKernels,
+    reference: &Picture,
+    x: usize,
+    y: usize,
+    mv: Mv,
+    out: &mut Prediction,
+) {
+    for (out, plane) in out.chroma.iter_mut().zip([PlaneIndex::U, PlaneIndex::V]) {
+        mc.chroma_8x8(reference.plane(plane), x / 2, y / 2, mv, out);
     }
 }
 

@@ -23,9 +23,9 @@ use crate::deblock::deblock_picture;
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
     Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip,
-    inter_residual_skip, intra_4x4_residual, predict_inter, predict_intra, reconstruct_macroblock,
-    residual_skip_views, residual_skip_within, transform_macroblock, write_prediction,
-    write_prediction_views,
+    inter_residual_skip, intra_4x4_residual, predict_inter, predict_inter_chroma, predict_intra,
+    reconstruct_macroblock, residual_skip_views, residual_skip_within, transform_macroblock,
+    write_prediction, write_prediction_views,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mc::{McKernels, whole_sample_macroblock};
@@ -88,6 +88,11 @@ nc_encoder::param_group! {
         /// per sample, so refinement widens at high rates only.
         subpel_skip_lambda: 0.0, [0.0, 1.0],
             "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
+        /// Ranks candidate vectors with the exact H.264 6-tap prediction
+        /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
+        /// libaom's bilinear sub-pixel variance.
+        exact_ranking: 0.0, [0.0, 1.0],
+            "1 ranks inter candidates on exact 6-tap predictions (engine light-PD1 flow): slower, decides on the coded prediction",
         inter_zero_luma_scale: 1.0, [1.0, 4.0],
             "inter luma SAD zero-bound multiplier: higher skips more residual and partition work",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
@@ -175,6 +180,9 @@ pub struct H264Backend {
     /// prediction, consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
     static_pred: Box<Prediction>,
+    /// The exact 16x16 luma prediction of the engine's winning fractional
+    /// candidate (`h264.exact_ranking`), taken when that macroblock is coded.
+    exact_luma: Cell<Option<ExactLuma>>,
     /// Tunable heuristics.
     tuning: H264Params,
 }
@@ -188,6 +196,15 @@ struct PredictionCache {
     index: (usize, usize),
     skip: Mv,
     mvp: Option<Mv>,
+}
+
+/// An exact 6-tap luma prediction the engine already computed while ranking:
+/// the macroblock at `origin` predicted at `mv`.
+#[derive(Debug, Clone, Copy)]
+struct ExactLuma {
+    origin: (usize, usize),
+    mv: Mv,
+    pixels: [u8; MB_SIZE * MB_SIZE],
 }
 
 /// The vectors a macroblock can signal most cheaply.
@@ -289,7 +306,18 @@ impl H264Backend {
             partition: MbPartition::P16x16,
             mvs: [mv; 4],
         };
-        predict_inter(&self.mc, reference, x, y, &[mv; 4], pred);
+        // A cached prediction belongs to one macroblock of this frame (the
+        // cache is cleared per frame), so position and vector identify it.
+        let exact = self
+            .exact_luma
+            .take()
+            .filter(|cached| cached.origin == (x, y) && cached.mv == mv);
+        if let Some(exact) = exact {
+            pred.luma = exact.pixels;
+            predict_inter_chroma(&self.mc, reference, x, y, mv, pred);
+        } else {
+            predict_inter(&self.mc, reference, x, y, &[mv; 4], pred);
+        }
         let zero16 = inter_residual_skip(&self.dsp, source, pred, x, y, &self.quantizers);
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
@@ -533,6 +561,7 @@ impl CodecBackend for H264Backend {
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
+            exact_luma: Cell::new(None),
         })
     }
 
@@ -571,6 +600,34 @@ impl CodecBackend for H264Backend {
         } else {
             fixed
         }
+    }
+
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        (self.tuning.exact_ranking >= 0.5).then_some(nc_dsp::Filter::H264Luma)
+    }
+
+    // Exact ranking has already filtered the winning fractional luma; the
+    // macroblock reuses it instead of predicting it again. Only the
+    // `luma_filter` flow calls `cache_exact_luma`, so bilinear ranking is
+    // unaffected.
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        debug_assert_eq!(filter, nc_dsp::Filter::H264Luma);
+        let mut pixels = [0; MB_SIZE * MB_SIZE];
+        pixels.copy_from_slice(prediction);
+        self.exact_luma.set(Some(ExactLuma {
+            origin: (block.x, block.y),
+            mv,
+            pixels,
+        }));
     }
 
     fn lambda(&self) -> f32 {
@@ -658,6 +715,7 @@ impl CodecBackend for H264Backend {
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.access_unit.clear();
         self.predicted.set(None);
+        self.exact_luma.set(None);
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
             FrameType::Key if !self.rate_control_enabled => self
