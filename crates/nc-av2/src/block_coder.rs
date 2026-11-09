@@ -22,7 +22,7 @@ use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::{LumaBlock, PreTxSkip};
 use crate::prediction::InterpFilter;
-use crate::transform::{PlaneQindex, QuantDeltas};
+use crate::transform::{PlaneQindex, Qindices, QuantDeltas};
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
@@ -234,6 +234,38 @@ struct RateSource<'a> {
     set: TxSetMode,
 }
 
+/// What an inter coding knows of one transform's forward transform. The
+/// final coding of the winning block ([`Quantisation::Final`]) requantizes
+/// what its trial kept instead of forming the residual and transforming
+/// again: the same source, prediction and type give the same coefficients.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Forward {
+    /// Not transformed yet.
+    #[default]
+    Missing,
+    /// Settled as all-zero by the zero test, for this type.
+    Zero(TxType),
+    /// Transformed with this type; the coefficients are kept.
+    Transformed(TxType),
+}
+
+impl Forward {
+    /// The type this transform was settled or transformed with.
+    fn tx_type(self) -> Option<TxType> {
+        match self {
+            Self::Missing => None,
+            Self::Zero(tx_type) | Self::Transformed(tx_type) => Some(tx_type),
+        }
+    }
+}
+
+/// One transform's place in a coding's forward cache: its [`Forward`]
+/// state and its coefficient storage ([`TxSize::coded_len`] values).
+struct ForwardSlot<'a> {
+    state: &'a mut Forward,
+    coefficients: &'a mut [i32],
+}
+
 /// The per-block filter choice of a switchable frame: each inter block's
 /// luma is predicted with `EIGHTTAP_REGULAR` and then with each candidate,
 /// and the filter with the least prediction error plus the psychovisual
@@ -323,6 +355,10 @@ struct Coded {
     levels: [Vec<i32>; 3],
     luma_types: Vec<TxType>,
     pixels: [Vec<u8>; 3],
+    /// Per plane, each transform's forward transform as the inter trials
+    /// left it, and the coefficients (laid out as `levels`).
+    forward: [Vec<Forward>; 3],
+    coefficients: [Vec<i32>; 3],
     distortion: u64,
     /// The layout the buffers are sized for.
     layout: Option<Layout>,
@@ -337,6 +373,9 @@ impl Coded {
             let count = 1 << (2 * (layout.plane_log2(plane) - tx.log2()));
             self.levels[plane].resize(count * tx.coded_len(), 0);
             self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
+            self.coefficients[plane].resize(count * tx.coded_len(), 0);
+            self.forward[plane].clear();
+            self.forward[plane].resize(count, Forward::Missing);
         }
         let luma_count = 1 << (2 * (layout.plane_log2(LUMA) - layout.tx(LUMA).log2()));
         self.luma_types.clear();
@@ -380,9 +419,11 @@ struct Quantizer {
     /// `None` for none (`av2.zero_test_texture_scale`).
     texture_zero_scale: Option<f32>,
     residual: Vec<i16>,
-    /// Unquantized coefficients of the current transform, then its
-    /// dequantized ones for the reconstruction.
+    /// Unquantized coefficients of a transform coded without a
+    /// [`ForwardSlot`].
     coefficients: Vec<i32>,
+    /// Dequantized coefficients for the reconstruction.
+    dequantized: Vec<i32>,
     inverse: Vec<i32>,
 }
 
@@ -405,6 +446,7 @@ impl Quantizer {
             texture_zero_scale,
             residual: vec![0; MAX_PLANE_AREA],
             coefficients: vec![0; TxSize::Tx64.coded_len()],
+            dequantized: vec![0; TxSize::Tx64.coded_len()],
             inverse: vec![0; MAX_PLANE_AREA],
         }
     }
@@ -413,7 +455,9 @@ impl Quantizer {
     /// `predicted` for one transform of type `tx_type` into `levels`, and
     /// reconstruct it into `reconstructed`. With a `rate` source the
     /// frame's trellis chooses the levels of a trellised plane; otherwise
-    /// the plain quantiser does, followed by trimming where it is on.
+    /// the plain quantiser does, followed by trimming where it is on. A
+    /// `forward` slot keeps the forward transform, or supplies it when it
+    /// already holds this type's.
     fn code(
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
@@ -421,11 +465,12 @@ impl Quantizer {
         predicted: &[u8],
         (levels, reconstructed): (&mut [i32], &mut [u8]),
         rate: Option<RateSource<'_>>,
+        forward: Option<ForwardSlot<'_>>,
     ) -> Result<()> {
         let (picture, plane, (x, y)) = source;
         let qindex = self.qindex.of(plane);
+        let rounding = self.rounding[tx.index()];
         let side = tx.width();
-        let area = side * side;
         let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
         let source = picture
             .plane(plane)
@@ -433,38 +478,47 @@ impl Quantizer {
             .sub_view(x, y, side, side)
             .expect("transforms lie inside the picture");
         let prediction = PlaneView::new(predicted, side, side, side).expect("square prediction");
-        let rounding = self.rounding[tx.index()];
-        if self.zero_test && tx_type == TxType::DctDct && qindex.ac != 0 {
-            // One SSE pass settles transforms that provably quantize to
-            // zero, skipping the residual, forward transform and quantizer.
-            let sse = self.dsp.variance(block, &source, &prediction).sse;
-            if transform::dct_quantizes_to_zero(tx, qindex, rounding, u64::from(sse)) {
-                levels.fill(0);
-                reconstructed.copy_from_slice(predicted);
-                return Ok(());
+        let known = forward
+            .as_ref()
+            .map(|slot| *slot.state)
+            .filter(|state| state.tx_type() == Some(tx_type));
+        let zero = match known {
+            Some(state) => state == Forward::Zero(tx_type),
+            None => {
+                self.zero_test
+                    && tx_type == TxType::DctDct
+                    && qindex.ac != 0
+                    && self.settles_zero(tx, (qindex, rounding), &source, &prediction)
             }
-            if let Some(scale) = self
-                .texture_zero_scale
-                .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
-                && residual_quantises_to_zero(
-                    &self.dsp,
-                    side,
-                    &source,
-                    &prediction,
-                    crate::pre_tx_skip::zero_limits(qindex, rounding),
-                    scale,
-                )
-            {
-                levels.fill(0);
-                reconstructed.copy_from_slice(predicted);
-                return Ok(());
-            }
+        };
+        let (state, coefficients) = match forward {
+            Some(slot) => (Some(slot.state), slot.coefficients),
+            None => (None, &mut self.coefficients[..tx.coded_len()]),
+        };
+        if known.is_none() && !zero {
+            let residual = &mut self.residual[..side * side];
+            self.dsp
+                .residual(block, &source, &prediction, residual, side);
+            transform::forward_samples(
+                &self.dsp,
+                (tx, tx_type),
+                residual,
+                qindex.ac,
+                coefficients,
+            )?;
         }
-        let residual = &mut self.residual[..area];
-        self.dsp
-            .residual(block, &source, &prediction, residual, side);
-        let coefficients = &mut self.coefficients[..tx.coded_len()];
-        transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex.ac, coefficients)?;
+        if let Some(state) = state {
+            *state = if zero {
+                Forward::Zero(tx_type)
+            } else {
+                Forward::Transformed(tx_type)
+            };
+        }
+        if zero {
+            levels.fill(0);
+            reconstructed.copy_from_slice(predicted);
+            return Ok(());
+        }
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
         let trellis = self
             .trellis
@@ -490,17 +544,48 @@ impl Quantizer {
             reconstructed.copy_from_slice(predicted);
             return Ok(());
         }
-        let inverse = &mut self.inverse[..area];
+        let inverse = &mut self.inverse[..tx.width() * tx.width()];
         transform::reconstruct_into(
             &self.dsp,
             (tx, tx_type),
             levels,
             qindex,
-            &mut self.coefficients,
+            &mut self.dequantized,
             inverse,
         )?;
         add_residual(predicted, inverse, reconstructed);
         Ok(())
+    }
+
+    /// Whether the residual between `source` and `prediction` provably
+    /// quantizes to zero under a `DCT_DCT` transform of size `tx`: one SSE
+    /// pass, then the texture-aware test on large transforms. Either settles
+    /// the transform without the residual, forward transform and quantizer.
+    fn settles_zero(
+        &self,
+        tx: TxSize,
+        (qindex, rounding): (Qindices, transform::Rounding),
+        source: &PlaneView<'_>,
+        prediction: &PlaneView<'_>,
+    ) -> bool {
+        let side = tx.width();
+        let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
+        let sse = self.dsp.variance(block, source, prediction).sse;
+        if transform::dct_quantizes_to_zero(tx, qindex, rounding, u64::from(sse)) {
+            return true;
+        }
+        self.texture_zero_scale
+            .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
+            .is_some_and(|scale| {
+                residual_quantises_to_zero(
+                    &self.dsp,
+                    side,
+                    source,
+                    prediction,
+                    crate::pre_tx_skip::zero_limits(qindex, rounding),
+                    scale,
+                )
+            })
     }
 }
 
@@ -885,6 +970,7 @@ impl BlockCoder {
                         predicted,
                         (levels, reconstructed),
                         None,
+                        None,
                     )
                     .and_then(|()| {
                         let context = coeff::Context::derive(
@@ -1108,6 +1194,7 @@ impl BlockCoder {
             (tx, TxType::DctDct),
             predicted,
             (&mut self.rank_levels, reconstructed),
+            None,
             None,
         );
         let context = self
@@ -1366,6 +1453,7 @@ impl BlockCoder {
                     context,
                     set,
                 }),
+                None,
             )?;
             if tx_type != TxType::DctDct && levels[1..].iter().all(|&c| c == 0) {
                 tx_type = TxType::DctDct;
@@ -1379,6 +1467,7 @@ impl BlockCoder {
                         context,
                         set,
                     }),
+                    None,
                 )?;
             }
             if saved.is_some() {
@@ -1948,6 +2037,7 @@ impl BlockCoder {
                     predicted,
                     (trial_levels, reconstructed),
                     None,
+                    None,
                 )?;
                 if trial_levels.iter().all(|&l| l == 0) {
                     continue;
@@ -2103,6 +2193,10 @@ impl BlockCoder {
             copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
             let reconstructed = &mut self.tx_reconstruction[..area];
+            let forward = ForwardSlot {
+                state: &mut coded.forward[plane][i],
+                coefficients: &mut coded.coefficients[plane][i * len..(i + 1) * len],
+            };
             self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
@@ -2113,6 +2207,7 @@ impl BlockCoder {
                     context,
                     set,
                 }),
+                Some(forward),
             )?;
             if saved.is_some() {
                 self.state.update_coeff_context(plane, position, tx, levels);
@@ -2757,10 +2852,13 @@ fn prediction_distortion(
     })
 }
 
-/// Copy the chroma levels and samples of `chroma` into `coded`.
+/// Copy the chroma levels, samples and forward transforms of `chroma` into
+/// `coded`.
 fn copy_chroma(coded: &mut Coded, chroma: &Coded) {
     for plane in CHROMA {
         coded.levels[plane].clone_from(&chroma.levels[plane]);
         coded.pixels[plane].clone_from(&chroma.pixels[plane]);
+        coded.forward[plane].clone_from(&chroma.forward[plane]);
+        coded.coefficients[plane].clone_from(&chroma.coefficients[plane]);
     }
 }

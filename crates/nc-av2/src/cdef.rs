@@ -949,14 +949,19 @@ fn unit_errors(
         let (width, height) = (unfiltered.width(), unfiltered.height());
         storage.fill_from(&unfiltered);
         let side = UNIT >> usize::from(plane != PlaneIndex::Y);
+        filtered.clear();
+        filtered.resize(width * height, 0);
+        let measured_rows = unit_rows(units, plane, side);
         for (index, &candidate) in candidates.iter().enumerate() {
             let measured = if candidate.is_off() {
                 unfiltered
             } else {
-                // Units the filter leaves alone must read unfiltered.
-                filtered.clear();
-                for samples in unfiltered.rows() {
-                    filtered.extend_from_slice(samples);
+                // Units the filter leaves alone must read unfiltered. Only
+                // the units' rows are measured, so only they are refreshed
+                // (a whole-plane copy per candidate was ~0.6% of the
+                // encoder's instructions at the default row period 8).
+                for &y in &measured_rows {
+                    filtered[y * width..(y + 1) * width].copy_from_slice(unfiltered.row(y));
                 }
                 let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
                     .expect("a plane-sized buffer");
@@ -970,6 +975,20 @@ fn unit_errors(
         }
     }
     errors
+}
+
+/// The rows of `plane` that the blocks of `units` (raster order, `side`
+/// samples square in that plane) cover, ascending.
+fn unit_rows(units: &[Unit], plane: PlaneIndex, side: usize) -> Vec<usize> {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let mut rows: Vec<usize> = Vec::new();
+    for unit in units {
+        let top = unit.y >> shift;
+        if rows.last().is_none_or(|&last| last < top) {
+            rows.extend(top..top + side);
+        }
+    }
+    rows
 }
 
 /// Squared error of one unit of `plane` (`side` samples square) between
