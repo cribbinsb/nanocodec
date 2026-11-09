@@ -972,13 +972,12 @@ impl Vp9Backend {
     }
 
     /// With 1/8 precision allowed near the block's reference vector, the
-    /// engine's vector (quarter-sample) or one of its eight 1/8 neighbours,
+    /// engine's vector (quarter-sample) or one of its 1/8 neighbours,
     /// whichever predicts luma best (SSE plus lambda-weighted mode and
     /// vector bits; regular filter). Off by default
     /// (`vp9.high_precision_qindex` 0): 30 frames with it below qindex 200
-    /// gave crowd q120 +0.2 dB at -1.6% bytes and lowlight +0.2 dB, but
-    /// `bodycam_airport` q160 -0.1 dB at +4.5%, for 30-70% more encode time
-    /// (nine luma predictions per block).
+    /// gave crowd q120 +0.1 dB at -0.75% bytes, but `bodycam_airport` q160
+    /// -0.14 dB at +4.9%, for +1-4% instructions.
     fn refine_high_precision(
         &mut self,
         source: &Picture,
@@ -1004,33 +1003,51 @@ impl Vp9Backend {
             .region(x, y, side, side)
             .expect("block inside the source");
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
-        let mut best = (f32::INFINITY, mv);
-        for dr in -1..=1 {
-            for dc in -1..=1 {
-                let candidate = Mv {
-                    row: mv.row + dr,
-                    col: mv.col + dc,
-                };
-                let bits =
-                    cheapest_inter_mode(&self.mode_costs, &self.context, refs, candidate, true).1;
-                if !bits.is_finite() {
-                    continue;
-                }
-                let prediction = &mut self.scratch.filter_trial[..side * side];
-                inter_pred::predict(
-                    &self.dsp,
-                    reference,
-                    PlaneIndex::Y,
-                    position,
-                    candidate,
-                    nc_dsp::Vp9Filter::Regular,
-                    prediction,
-                );
-                let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
-                let cost = self.dsp.variance(size, &src, &pred).sse as f32 + lambda * bits;
-                if cost < best.0 {
-                    best = (cost, candidate);
-                }
+        // Speed heuristic: a vector a cheaper mode already signals stays
+        // (an eighth step would turn it into NEWMV), and the search walks the
+        // rows, then the columns of the best row: five predictions, not nine.
+        if [Mv::ZERO, refs.nearest, refs.near].contains(&mv) {
+            return mv;
+        }
+        let cost_of = |backend: &mut Self, candidate: Mv| {
+            let bits =
+                cheapest_inter_mode(&backend.mode_costs, &backend.context, refs, candidate, true).1;
+            if !bits.is_finite() {
+                return f32::INFINITY;
+            }
+            let prediction = &mut backend.scratch.filter_trial[..side * side];
+            inter_pred::predict(
+                &backend.dsp,
+                reference,
+                PlaneIndex::Y,
+                position,
+                candidate,
+                nc_dsp::Vp9Filter::Regular,
+                prediction,
+            );
+            let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+            backend.dsp.variance(size, &src, &pred).sse as f32 + lambda * bits
+        };
+        let mut best = (cost_of(self, mv), mv);
+        for (dr, dc) in [(-1, 0), (1, 0)] {
+            let candidate = Mv {
+                row: mv.row + dr,
+                col: mv.col + dc,
+            };
+            let cost = cost_of(self, candidate);
+            if cost < best.0 {
+                best = (cost, candidate);
+            }
+        }
+        let row_best = best.1;
+        for dc in [-1, 1] {
+            let candidate = Mv {
+                row: row_best.row,
+                col: row_best.col + dc,
+            };
+            let cost = cost_of(self, candidate);
+            if cost < best.0 {
+                best = (cost, candidate);
             }
         }
         best.1
