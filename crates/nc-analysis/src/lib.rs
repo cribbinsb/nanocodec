@@ -9,6 +9,8 @@
 //!   the best vector of every square block from 8x8 to 64x64.
 //! - [`global`]: camera motion (translation + zoom) fitted to the 16x16 field.
 //! - [`noise`]: sensor-noise level from flat blocks' best matches.
+//! - [`still`]: persistent stillness (static runs plus a calm
+//!   neighbourhood) for the static-content levers.
 //! - [`link`]: which earlier source frame a frame is searched against.
 //! - [`Analyzer`]: runs all of the above frame by frame.
 //!
@@ -28,6 +30,7 @@ pub mod mv;
 pub mod noise;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod still;
 
 pub use analyzer::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer, Stage, StageTimer};
 pub use grid::Grid;

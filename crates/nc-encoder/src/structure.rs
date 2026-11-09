@@ -125,8 +125,11 @@ pub struct AdaptiveRule {
     /// Largest compensable share of the frame difference
     /// (`MotionAnalysis::compensable_share`) of a layered mini-GOP.
     pub max_compensable: f32,
+    /// Smallest still-block fraction (`nc_analysis::still`) of a layered
+    /// mini-GOP; 0 disables the gate.
+    pub min_still: f32,
     /// A flat stream switches to layering only below this fraction of both
-    /// limits (hysteresis): the averages of borderline scenes hover around
+    /// motion limits, and above the still minimum divided by it (hysteresis): the averages of borderline scenes hover around
     /// a single threshold and would otherwise flip structure every few
     /// mini-GOPs (`crowd_mot17_09`, compensable share 0.51–0.80).
     pub enter_ratio: f32,
@@ -141,6 +144,8 @@ pub struct MotionSignal {
     /// immediate predecessor (`None` over longer distances, where it is not
     /// comparable).
     pub compensable: Option<f32>,
+    /// Fraction of the frame's blocks that are still.
+    pub still_fraction: f32,
 }
 
 /// Running averages of the motion signal.
@@ -148,6 +153,7 @@ pub struct MotionSignal {
 struct MotionTrend {
     camera_motion: f32,
     compensable: f32,
+    still_fraction: f32,
     seen: bool,
 }
 
@@ -228,6 +234,7 @@ impl TemporalStructure {
             }
         };
         trend.camera_motion = blend(trend.camera_motion, signal.camera_motion);
+        trend.still_fraction = blend(trend.still_fraction, signal.still_fraction);
         if let Some(share) = signal.compensable {
             trend.compensable = blend(trend.compensable, share);
         }
@@ -248,7 +255,8 @@ impl TemporalStructure {
                 };
                 let still = self.trend.seen
                     && self.trend.camera_motion <= rule.max_camera_motion * scale
-                    && self.trend.compensable <= rule.max_compensable * scale;
+                    && self.trend.compensable <= rule.max_compensable * scale
+                    && self.trend.still_fraction * scale >= rule.min_still;
                 if still { self.layers } else { 1 }
             }
         }
@@ -332,7 +340,13 @@ impl TemporalStructure {
         FrameReferences {
             position: LayerPosition {
                 layer: entry.layer,
-                layers: self.layers,
+                // A flat mini-GOP of an adaptive stream is coded as a flat
+                // stream (QP cadence, rate model, decision base cadence);
+                // only its signalling keeps the stream's layers. Reporting
+                // the stream's layers made every such frame a T0 "base":
+                // HEVC Fast on crowd, flat throughout, lost 4-8% J_real
+                // against a flat stream (static-detect, 2026-11-09).
+                layers: if pattern_layers == 1 { 1 } else { self.layers },
                 position: position as u8,
                 period: PATTERNS[usize::from(pattern_layers - 1)].len() as u8,
             },
@@ -453,15 +467,18 @@ mod tests {
         let rule = AdaptiveRule {
             max_camera_motion: 1.0,
             max_compensable: 0.5,
+            min_still: 0.0,
             enter_ratio: 0.9,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.1),
+            still_fraction: 0.0,
         };
         let panning = MotionSignal {
             camera_motion: 8.0,
             compensable: Some(0.9),
+            still_fraction: 0.0,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut layers = Vec::new();
@@ -484,11 +501,13 @@ mod tests {
         let rule = AdaptiveRule {
             max_camera_motion: 2.0,
             max_compensable: 0.68,
+            min_still: 0.0,
             enter_ratio: 0.9,
         };
         let signal = |compensable| MotionSignal {
             camera_motion: 0.0,
             compensable: Some(compensable),
+            still_fraction: 0.0,
         };
         // Between the enter (0.612) and stay (0.68) limits: a flat stream
         // stays flat, a layered one stays layered.
@@ -504,6 +523,39 @@ mod tests {
             layered.observe(signal(0.65));
         }
         assert_eq!(layered.choose_pattern(), 3);
+    }
+
+    #[test]
+    fn adaptive_layers_only_still_scenes_when_gated() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 2.0,
+            max_compensable: 0.68,
+            min_still: 0.5,
+            enter_ratio: 0.9,
+        };
+        // A fixed camera over a crowd: little compensable motion on
+        // average, but few still blocks.
+        let crowd = MotionSignal {
+            camera_motion: 0.0,
+            compensable: Some(0.3),
+            still_fraction: 0.3,
+        };
+        let mut s = TemporalStructure::adaptive(2, rule);
+        s.observe(crowd);
+        assert_eq!(s.choose_pattern(), 1);
+        s.observe(MotionSignal {
+            still_fraction: 0.9,
+            ..crowd
+        });
+        // The running average (0.36) is still below the minimum.
+        assert_eq!(s.choose_pattern(), 1);
+        for _ in 0..40 {
+            s.observe(MotionSignal {
+                still_fraction: 0.9,
+                ..crowd
+            });
+        }
+        assert_eq!(s.choose_pattern(), 2);
     }
 
     #[test]

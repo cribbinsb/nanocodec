@@ -11,6 +11,7 @@
 use std::collections::VecDeque;
 
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::still::StillMap;
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_dsp::Dsp;
@@ -18,7 +19,7 @@ use nc_dsp::Dsp;
 use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
-use crate::decision::{DecisionScratch, choose_inter_mode, is_static};
+use crate::decision::{DecisionScratch, choose_inter_mode, is_static, is_still};
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
@@ -27,7 +28,7 @@ use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::mv::Mv;
 use crate::params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamOverrides,
-    PlannerParams, RateParams, RefreshParams, SceneParams, engine_specs,
+    PlannerParams, RateParams, RefreshParams, SceneParams, StillParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
@@ -867,10 +868,16 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
         // The motion was measured against the planned reference.
-        if let Some(motion) = analysis.and_then(|a| a.motion.as_ref()) {
+        if let Some(analysis) = analysis
+            && let Some(motion) = &analysis.motion
+        {
             let distance = planned.reference.distance;
-            self.structure
-                .observe(motion_signal(motion, distance, self.config.width));
+            self.structure.observe(motion_signal(
+                motion,
+                analysis.still.fraction,
+                distance,
+                self.config.width,
+            ));
         }
         // With an analyzer the source is its copy of the frame (the same
         // visible samples as `input`).
@@ -890,6 +897,7 @@ impl<B: CodecBackend> Encoder<B> {
         // Static detection compares with the reference's source frame, so it
         // means nothing on the first frame.
         let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
+        let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
 
         if let (Some(aq), Some(analysis)) = (self.aq.as_mut(), analysis) {
             aq.plan(&analysis.pre);
@@ -913,7 +921,7 @@ impl<B: CodecBackend> Encoder<B> {
             }
             None => source,
         };
-        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
+        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre, still });
         let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
             self.frame_params(index, &references, role, analysis);
@@ -1345,11 +1353,12 @@ impl<B: CodecBackend> Encoder<B> {
             );
             None
         } else if self.frame_decision_params.static_zero_vector >= 0.5
-            && frame.pre.is_some_and(|pre| is_static(pre, node))
+            && frame.still.is_some_and(|still| is_still(still, node))
             && refresh.is_none_or(|w| w.allows(node, Mv::ZERO))
         {
-            // A block pre-analysis finds unchanged since the reference's
-            // source: the zero vector, with no candidate or intra trials.
+            // A reliably still block (static for several frames, away from
+            // motion; `still.*`): the zero vector, with no candidate or
+            // intra trials.
             Some(PredictionMode::Inter(Mv::ZERO))
         } else {
             let skip_vector = self.backend.skip_vector(node);
@@ -1624,15 +1633,22 @@ fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
 
 /// What the adaptive temporal structure reads from one frame's motion:
 /// camera motion per frame (global translation plus zoom at the picture
-/// edge, over the reference distance) and, for distance-1 frames, the
-/// compensable share of the frame difference.
-fn motion_signal(motion: &MotionAnalysis, distance: u32, width: usize) -> MotionSignal {
+/// edge, over the reference distance), for distance-1 frames the
+/// compensable share of the frame difference, and the still-block fraction
+/// (`still_fraction`, from the frame's analysis).
+fn motion_signal(
+    motion: &MotionAnalysis,
+    still_fraction: f32,
+    distance: u32,
+    width: usize,
+) -> MotionSignal {
     let global = &motion.global;
     let translation = global.tx.hypot(global.ty);
     let zoom_at_edge = global.zoom.abs() * width as f32 / 2.0;
     MotionSignal {
         camera_motion: (translation + zoom_at_edge) / distance.max(1) as f32,
         compensable: (distance == 1).then(|| motion.compensable_share()),
+        still_fraction,
     }
 }
 
@@ -1719,6 +1735,7 @@ fn source_analyzer(config: &EncoderConfig, slots: usize) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
     analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
+    analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     Some(analyzer)
 }
 
@@ -1731,6 +1748,8 @@ struct FrameInputs<'a> {
     /// Pre-analysis (static map) against the reference's source frame;
     /// `None` on the first frame or without an analyzer.
     pre: Option<&'a PreAnalysis>,
+    /// Reliably static blocks (`nc_analysis::still`); `None` as `pre`.
+    still: Option<&'a StillMap>,
 }
 
 /// The motion search's whole-sample vector for `block`: the field matching

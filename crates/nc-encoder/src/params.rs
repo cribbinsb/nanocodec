@@ -360,11 +360,14 @@ param_group! {
         intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
             "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
         // A Fast lever (default off): static content should cost almost
-        // nothing to decide. Pre-analysis' static test is noise-aware
-        // (`nc_analysis::preanalysis`); the residual is still coded, so
-        // the backend's own skip tests decide whether anything is sent.
+        // nothing to decide. Since 2026-11-09 it reads the stillness
+        // detector (`still.*`: static for several frames, away from
+        // motion), not the one-frame pre-analysis test, which also fired on
+        // crowd backgrounds next to moving people (AV1 Fast train6 crowd
+        // +7.3 J points). The residual is still coded, so the backend's own
+        // skip tests decide whether anything is sent.
         static_zero_vector: 0.0, [0.0, 1.0],
-            "1 codes inter blocks pre-analysis finds static with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
+            "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the
         // ranking only needs relative distortions, and image rows are
         // strongly correlated. Sub-sample bilinear measurements keep every
@@ -415,6 +418,33 @@ param_group! {
 }
 
 param_group! {
+    /// The stillness detector (`nc_analysis::still`) the static-content
+    /// levers read (`decision.static_zero_vector`,
+    /// `layers.adaptive_min_still`). It changes nothing on its own.
+    /// Classifier measurements against a long-horizon oracle (TRAIN, 150
+    /// frames; `docs/handoff/static-detect.md`): per-frame pre-analysis
+    /// static (run 1, guard 0) has precision 0.45 (crowd 0.31), run 8 with
+    /// guard 1 0.82 (crowd 0.56, static 0.97) at recall 0.80.
+    pub struct StillParams ("still") {
+        min_run: nc_analysis::still::DEFAULT_MIN_RUN as f32, [1.0, 32.0],
+            "consecutive static frames before a block counts as still: higher is stricter",
+        guard: nc_analysis::still::DEFAULT_GUARD as f32, [0.0, 3.0],
+            "radius in 8x8 blocks that must also be static this frame: higher keeps further from motion",
+    }
+}
+
+impl StillParams {
+    /// The analysis crate's stillness configuration for these values.
+    #[must_use]
+    pub fn still_config(&self) -> nc_analysis::still::StillConfig {
+        nc_analysis::still::StillConfig {
+            min_run: self.min_run.round().clamp(1.0, f32::from(u8::MAX)) as u8,
+            guard: self.guard.round().clamp(0.0, f32::from(u8::MAX)) as u8,
+        }
+    }
+}
+
+param_group! {
     /// Per-layer fixed-QP ladder of hierarchical-P structures
     /// (`structure.rs`; only read when `temporal_layers` > 1 and rate
     /// control is off; rate control applies its own `cbr_*` ladder around
@@ -456,6 +486,11 @@ param_group! {
             "adaptive: largest compensable share of the frame difference still layered: higher layers more scene motion",
         adaptive_enter_ratio: 0.9, [0.5, 1.0],
             "adaptive: switch from flat to layered only below this fraction of both limits: lower switches less often (hysteresis)",
+        // Static-content gate (static-detect agent): crowd scenes pass the
+        // motion limits part of the time and then flicker in the coarse top
+        // layer; few of their blocks are still (`still.*`).
+        adaptive_min_still: 0.0, [0.0, 1.0],
+            "adaptive: smallest still-block fraction (`still.*`, a running average) of a layered mini-GOP (0 = no gate): higher layers only more static scenes",
     }
 }
 
@@ -481,6 +516,7 @@ impl LayerParams {
         (self.adaptive >= 0.5).then_some(crate::structure::AdaptiveRule {
             max_camera_motion: self.adaptive_max_camera_motion,
             max_compensable: self.adaptive_max_compensable,
+            min_still: self.adaptive_min_still,
             enter_ratio: self.adaptive_enter_ratio,
         })
     }
@@ -673,6 +709,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         DecisionParams::SPECS,
         PlannerParams::SPECS,
         AnalysisParams::SPECS,
+        StillParams::SPECS,
         RateParams::SPECS,
         LayerParams::SPECS,
         SceneParams::SPECS,

@@ -1,6 +1,6 @@
 //! The per-frame analysis pipeline: ingest, pyramid, pre-analysis, motion
 //! search (zero-vector gates, quarter-resolution HME, full-pel window),
-//! global motion, noise.
+//! global motion, noise, stillness.
 //!
 //! [`Analyzer`] keeps everything carried between frames (the source frame
 //! and pyramid of each reference slot, the previous motion fields, the
@@ -21,6 +21,7 @@ use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::Pyramid;
+use crate::still::{StillConfig, StillMap, StillTracker};
 
 /// Luma border of the internal frame copies: the fine search reach plus the
 /// largest aggregated block.
@@ -140,6 +141,9 @@ pub struct FrameAnalysis {
     /// sample units (see `noise`). Already-compressed sources read close to
     /// zero.
     pub noise_sigma: f32,
+    /// Blocks that are reliably static (see `still`): static for several
+    /// frames, with a static neighbourhood.
+    pub still: StillMap,
 }
 
 /// One retained source frame: full-resolution picture and its pyramid.
@@ -174,6 +178,8 @@ pub struct Analyzer {
     /// Reference distance the last frame's motion was measured over.
     last_distance: u32,
     search: SearchConfig,
+    still: StillTracker,
+    still_config: StillConfig,
 }
 
 impl Analyzer {
@@ -220,6 +226,11 @@ impl Analyzer {
             last: None,
             last_distance: 1,
             search: SearchConfig::default(),
+            still: StillTracker::new(
+                width.div_ceil(preanalysis::BLOCK),
+                height.div_ceil(preanalysis::BLOCK),
+            ),
+            still_config: StillConfig::default(),
         })
     }
 
@@ -227,6 +238,12 @@ impl Analyzer {
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {
         self.search = config.clamped();
+    }
+
+    /// Set how strict the stillness test is (default
+    /// [`StillConfig::default`]).
+    pub fn set_still_config(&mut self, config: StillConfig) {
+        self.still_config = config;
     }
 
     /// Analyse the next frame against the previous one.
@@ -391,6 +408,7 @@ impl Analyzer {
             Some(_) => noise_hint,
             None => noise::first_frame(&pre.blocks),
         };
+        let still = self.still.update(&pre, self.still_config);
         for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
             if link.refresh.contains(slot) {
                 *held = Some(index);
@@ -405,6 +423,7 @@ impl Analyzer {
             pre,
             motion,
             noise_sigma,
+            still,
         })
     }
 }

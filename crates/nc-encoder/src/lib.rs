@@ -84,7 +84,7 @@ pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
     ParamOverrides, ParamSpec, PlannerParams, QuantParams, RateParams, RefreshParams, SceneParams,
-    engine_specs,
+    StillParams, engine_specs,
 };
 pub use partition::Block;
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};

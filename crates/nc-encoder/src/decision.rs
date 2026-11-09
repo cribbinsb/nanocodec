@@ -16,7 +16,9 @@
 //! the codec's interpolation filters) happens in the backend once the mode
 //! is chosen.
 
+use nc_analysis::Grid;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::still::StillMap;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
 use std::cell::RefCell;
@@ -112,16 +114,29 @@ const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
 /// are never static.
 pub(crate) fn is_static(pre: &PreAnalysis, block: &Block) -> bool {
+    covers_all(&pre.blocks, block, |b| b.is_static)
+}
+
+/// Whether every 8x8 block covered by `block` is still (static for several
+/// frames with a static neighbourhood; see `nc_analysis::still`). Blocks
+/// reaching outside the analysed picture are never still.
+pub(crate) fn is_still(still: &StillMap, block: &Block) -> bool {
+    covers_all(&still.blocks, block, |&b| b)
+}
+
+/// Whether `test` holds for every cell of the 8x8 analysis `grid` that
+/// `block` covers (false if `block` reaches outside the grid).
+fn covers_all<T>(grid: &Grid<T>, block: &Block, test: impl Fn(&T) -> bool) -> bool {
     let cells = 1usize << (block.log2_size.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
     let (col0, row0) = (
         block.x >> PRE_ANALYSIS_BLOCK_LOG2,
         block.y >> PRE_ANALYSIS_BLOCK_LOG2,
     );
     // Whole rows of the grid at a time (a per-cell `try_get` cost ~47
-    // instructions); a row clipped by the grid edge is not static.
+    // instructions); a row clipped by the grid edge fails.
     (0..cells).all(|r| {
-        let run = pre.blocks.row_run(col0, row0 + r, cells);
-        run.len() == cells && run.iter().all(|b| b.is_static)
+        let run = grid.row_run(col0, row0 + r, cells);
+        run.len() == cells && run.iter().all(&test)
     })
 }
 
