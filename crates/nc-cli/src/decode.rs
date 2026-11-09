@@ -1,4 +1,5 @@
-//! Native streaming decode of our IVF and single-slice Annex-B output.
+//! Native streaming decode of our IVF and Annex-B output, and of any HEVC
+//! Main-profile Annex-B stream (pictures written in output order).
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 use nc_common::{Picture, decode::DecodeError, yuv};
 use nc_encoder::Codec;
 
-use crate::framing::{ivf_fourcc, read_annex_b, read_ivf};
+use crate::framing::{ivf_fourcc, read_annex_b, read_ivf, read_nal_units};
 
 #[derive(Debug)]
 struct DecodeArgs {
@@ -114,7 +115,27 @@ fn decode_stream<R: BufRead, W: Write>(
             let picture = decoder.decode(frame.packet)?;
             yuv::write_frame(output, &picture).map_err(|error| error.to_string())
         })?,
-        Codec::H264 | Codec::Hevc => read_annex_b(codec, input, |packet| {
+        Codec::Hevc => {
+            let Decoder::Hevc(hevc) = &mut decoder else {
+                unreachable!("HEVC decoder for HEVC input");
+            };
+            let mut pictures = 0u64;
+            let mut write = |hevc: &mut nc_hevc::Decoder| -> Result<(), String> {
+                while let Some(picture) = hevc.next_output() {
+                    yuv::write_frame(output, &picture).map_err(|error| error.to_string())?;
+                    pictures += 1;
+                }
+                Ok(())
+            };
+            read_nal_units(input, |nal| {
+                hevc.push_nal(nal).map_err(|error| error.to_string())?;
+                write(hevc)
+            })?;
+            hevc.flush().map_err(|error| error.to_string())?;
+            write(hevc)?;
+            pictures
+        }
+        Codec::H264 => read_annex_b(codec, input, |packet| {
             let picture = decoder.decode(packet)?;
             yuv::write_frame(output, &picture).map_err(|error| error.to_string())
         })?,

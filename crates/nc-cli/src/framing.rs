@@ -171,6 +171,21 @@ pub(crate) fn read_annex_b<R: BufRead>(
     Ok(count)
 }
 
+/// Visit every NAL unit of an Annex-B stream (without start codes), for
+/// decoders that take NAL units one at a time. Returns the count.
+pub(crate) fn read_nal_units<R: BufRead>(
+    input: &mut R,
+    mut visit: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, String> {
+    let mut reader = AnnexBReader::new(input, MAX_PACKET_BYTES);
+    let mut count = 0;
+    while let Some(nal) = reader.next_nal()? {
+        visit(&nal)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Keeps only one bounded NAL. Pending zeros allow start codes to straddle
 /// arbitrary reader chunks and exclude Annex-B `trailing_zero_8bits`.
 struct AnnexBReader<R> {

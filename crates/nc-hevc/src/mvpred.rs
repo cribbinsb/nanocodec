@@ -81,34 +81,6 @@ pub fn temporal_candidate(
     bottom_right.or_else(|| at(x + size / 2, y + size / 2))
 }
 
-/// The merge candidate list of the 2Nx2N PU at `(x, y)` (see [`merge_list`]).
-#[must_use]
-pub fn merge_candidates(
-    grid: &Grid,
-    col: Option<&Collocated<'_>>,
-    x: usize,
-    y: usize,
-    size: usize,
-) -> [Mv; MAX_MERGE_CANDIDATES] {
-    merge_list(&Spatial::of(grid, x, y, size), || {
-        temporal_candidate(col, x, y, size)
-    })
-}
-
-/// The AMVP list of the 2Nx2N PU at `(x, y)` (see [`amvp_list`]).
-#[must_use]
-pub fn amvp_candidates(
-    grid: &Grid,
-    col: Option<&Collocated<'_>>,
-    x: usize,
-    y: usize,
-    size: usize,
-) -> [Mv; AMVP_CANDIDATES] {
-    amvp_list(&Spatial::of(grid, x, y, size), || {
-        temporal_candidate(col, x, y, size)
-    })
-}
-
 /// The merge and AMVP lists of the 2Nx2N PU at `(x, y)`, sharing one
 /// derivation of the spatial neighbours and of the temporal candidate.
 /// Exact; with region availability in `Spatial::of`, HEVC Fast P frames
@@ -214,7 +186,7 @@ mod tests {
         // Left and above neighbours with the same vector: only one entry.
         g.fill(0, 8, 8, inter(v));
         g.fill(8, 0, 8, inter(v));
-        assert_eq!(merge_candidates(&g, None, 8, 8, 8), [v, Mv::ZERO]);
+        assert_eq!(candidate_lists(&g, None, 8, 8, 8).0, [v, Mv::ZERO]);
     }
 
     #[test]
@@ -224,7 +196,7 @@ mod tests {
         g.fill(0, 0, 16, inter(v));
         // Block (0, 8): no left neighbours, B0 = B1 = v; A takes B's vector
         // and the duplicate is removed.
-        assert_eq!(amvp_candidates(&g, None, 0, 8, 8), [v, Mv::ZERO]);
+        assert_eq!(candidate_lists(&g, None, 0, 8, 8).1, [v, Mv::ZERO]);
     }
 
     #[test]
@@ -239,6 +211,6 @@ mod tests {
                 ..Cell::default()
             },
         );
-        assert_eq!(merge_candidates(&g, None, 8, 8, 8), [Mv::ZERO; 2]);
+        assert_eq!(candidate_lists(&g, None, 8, 8, 8).0, [Mv::ZERO; 2]);
     }
 }

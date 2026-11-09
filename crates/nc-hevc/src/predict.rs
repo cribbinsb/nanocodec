@@ -8,8 +8,9 @@
 //! [`Refs::left`] and [`Refs::top`] index it the way the specification does.
 //!
 //! Main profile, 4:2:0: filtering and the DC / pure horizontal and vertical
-//! edge filters apply to luma only; `strong_intra_smoothing_enabled_flag`
-//! is 0.
+//! edge filters apply to luma only. The encoder never sets
+//! `strong_intra_smoothing_enabled_flag`; the decoder's
+//! [`predict_smoothed`] honours it.
 
 use nc_dsp::{Dsp, HevcPlanarEdges};
 
@@ -19,6 +20,11 @@ const NO_NEIGHBOURS: u8 = 128;
 const MAX_SIZE: usize = crate::transform::MAX_SIZE;
 /// Reference samples of the largest block.
 const MAX_REFS: usize = 4 * MAX_SIZE + 1;
+/// Strong smoothing applies to luma blocks of this side only (§8.4.4.2.3).
+const STRONG_SMOOTHING_SIZE: usize = 32;
+/// `1 << (BitDepthY - 5)`: the largest deviation from a straight line of
+/// either reference edge that still allows strong smoothing (8-bit).
+const STRONG_SMOOTHING_THRESHOLD: i32 = 1 << 3;
 /// DC and pure horizontal / vertical edge filters apply below this size.
 const EDGE_FILTER_MAX_SIZE: usize = 32;
 
@@ -158,6 +164,39 @@ impl Refs {
     }
 }
 
+impl Refs {
+    /// The bilinear references of `strong_intra_smoothing_enabled_flag`
+    /// (§8.4.4.2.3, equations 8-50 to 8-54) when both edges are close to
+    /// straight lines, `None` otherwise.
+    fn strongly_smoothed(&self) -> Option<Self> {
+        let n = self.n;
+        if n != STRONG_SMOOTHING_SIZE {
+            return None;
+        }
+        let corner = self.top(-1);
+        let (top_end, left_end) = (self.top(2 * n as isize - 1), self.left(2 * n as isize - 1));
+        let straight =
+            |end: i32, middle: i32| (corner + end - 2 * middle).abs() < STRONG_SMOOTHING_THRESHOLD;
+        if !straight(top_end, self.top(n as isize - 1))
+            || !straight(left_end, self.left(n as isize - 1))
+        {
+            return None;
+        }
+        let mut samples = self.samples;
+        let span = 2 * n as i32;
+        for i in 0..2 * n - 1 {
+            let k = i as i32 + 1;
+            // Left column bottom-up and top row left to right, both
+            // interpolated between the corner and their far end.
+            let left = ((span - k) * corner + k * left_end + n as i32) >> 6;
+            let top = ((span - k) * corner + k * top_end + n as i32) >> 6;
+            samples[2 * n - 1 - i] = left as u8;
+            samples[2 * n + 1 + i] = top as u8;
+        }
+        Some(Self { n, samples })
+    }
+}
+
 /// `filterFlag` of §8.4.4.2.3 for a luma block of side `n`.
 fn needs_filter(mode: u8, n: usize) -> bool {
     if mode == DC || n == 4 {
@@ -192,10 +231,35 @@ pub fn predict(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) {
 /// can compare against a transposed source instead of transposing every
 /// candidate.
 pub fn predict_oriented(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) -> bool {
+    oriented(dsp, refs, mode, luma, false, out)
+}
+
+/// [`predict`] with `strong_intra_smoothing_enabled_flag` = `strong`.
+pub fn predict_smoothed(
+    dsp: &Dsp,
+    refs: &Refs,
+    mode: u8,
+    luma: bool,
+    strong: bool,
+    out: &mut [u8],
+) {
+    let n = refs.n;
+    if oriented(dsp, refs, mode, luma, strong, out) {
+        let mut lines = [0u8; MAX_SIZE * MAX_SIZE];
+        lines[..n * n].copy_from_slice(&out[..n * n]);
+        transpose(&lines[..n * n], n, &mut out[..n * n]);
+    }
+}
+
+/// [`predict_oriented`] with optional strong smoothing.
+fn oriented(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, strong: bool, out: &mut [u8]) -> bool {
     let n = refs.n;
     let filtered;
     let p = if luma && needs_filter(mode, n) {
-        filtered = refs.filtered();
+        filtered = strong
+            .then(|| refs.strongly_smoothed())
+            .flatten()
+            .unwrap_or_else(|| refs.filtered());
         &filtered
     } else {
         refs

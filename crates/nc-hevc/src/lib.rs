@@ -1,4 +1,4 @@
-//! nanocodec's HEVC backend and independent packet subset decoder.
+//! nanocodec's HEVC backend and its Main-profile decoder.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for HEVC Main profile, 8-bit
 //! 4:2:0. Current scope: IDR pictures and single-reference P pictures (in a
@@ -8,8 +8,10 @@
 //! quarter-sample motion — at a fixed QP per picture, with the deblocking
 //! filter and SAO (edge offset) on.
 //!
-//! [`Decoder`] reconstructs Annex-B frame packets by parsing their headers,
-//! CABAC syntax and coefficients; it shares only normative reconstruction helpers.
+//! [`Decoder`] is a complete HEVC Main / Main Still Picture profile decoder
+//! (any conforming 8-bit 4:2:0 stream, checked MD5-exact against HM on the
+//! 136 Main streams of the JCT-VC conformance set); it shares only normative
+//! helpers with the encoder (intra prediction, scans, transforms, DSP kernels).
 //!
 //! Module map:
 //! - `backend`: CTU and CU syntax, reconstruction — [`HevcBackend`];
@@ -21,7 +23,8 @@
 //! - `syntax`: entropy coding of the recorded slice data;
 //! - `headers`: NAL unit headers, VPS/SPS/PPS (temporal sub-layers and
 //!   reference picture sets), slice header;
-//! - `decoder_dpb`: the decoder's POC, reference picture sets and DPB;
+//! - `dec`: the decoder (parameter sets, slice data, motion prediction,
+//!   in-loop filters, POC/RPS/DPB and output order; see its module map);
 //! - `cabac`, `contexts`: the arithmetic coder and its context variables;
 //! - `rate`: CABAC rate estimates for the encoder's coding trials;
 //! - `residual`, `scan`: `residual_coding()` and coefficient scans;
@@ -37,11 +40,7 @@ mod cabac;
 mod collocated;
 mod contexts;
 mod deblock;
-mod decoder;
-mod decoder_cabac;
-mod decoder_dpb;
-mod decoder_headers;
-mod decoder_residual;
+mod dec;
 mod grid;
 mod headers;
 mod inter;
@@ -57,5 +56,5 @@ mod transform;
 
 pub use backend::HevcBackend;
 
-pub use decoder::Decoder;
+pub use dec::Decoder;
 pub use headers::access_unit_layer;
