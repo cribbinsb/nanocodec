@@ -232,6 +232,14 @@ x86 P ratio fell from 1.67 / 1.47 with the commits in between, the key
 intra adds only ~1% to a 150-frame Default run on the Jetson). q220 is
 still under 1.5x.
 
+Under the new CPU-cost protocol (57a13e74: COST_CLIPS adds static_cam22,
+geometric mean per clip), same HEAD: static_cam22 Default/Fast is 2.80x
+(q180) / 1.75x (q220) on x86 P instructions and 2.02x / 1.59x on the
+Jetson (150 f). Three-clip geomeans: x86 1.93x / 1.53x, Jetson (crowd09,
+bodycam_airport, static_cam22) 1.66x / 1.48x; combined 2:1 **1.75x
+(q180) / 1.50x (q220)**. The static clip is where Default spends most
+over Fast at q180.
+
 ## H.264 Fast (2026-11-09, presets3 agent)
 
 `presets/h264-fast.toml` = today's H.264 Default with `quant.trellis` 0 (the
