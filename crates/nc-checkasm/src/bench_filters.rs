@@ -2,7 +2,7 @@
 //! cannot turn an active edge into a converged no-op.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{Av1EdgeFilter, Av1FilterLength, BlockSize, CdefSource, Dsp};
+use nc_dsp::{Av1EdgeFilter, Av1FilterLength, Av2EdgeFilter, BlockSize, CdefSource, Dsp};
 
 use crate::bench::time;
 
@@ -75,6 +75,7 @@ pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, Block
         }),
     );
     bench_edges(dsp, &input, push);
+    bench_av2_lines(dsp, push);
 }
 
 fn bench_edges(dsp: &Dsp, input: &[u8; AREA], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
@@ -162,6 +163,49 @@ fn bench_edges(dsp: &Dsp, input: &[u8; AREA], push: &mut impl FnMut(&'static str
                     let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
                     dsp.av1_loop_filter_edge(&mut dst, EDGE, vertical, 8, filter);
                     u32::from(output[EDGE.1 * SIDE + EDGE.0])
+                }),
+            );
+        }
+    }
+}
+
+/// Edge position of the AV2 edge-line benchmark: eight segments of four
+/// lines span the plane, with the decision's reach of 8 on each side.
+const AV2_COORDINATE: usize = SIDE / 2;
+/// Step across the AV2 benchmark edge and the amplitude of its noise:
+/// smooth sides take the widest ramps, rough ones (curvature above the
+/// side threshold) exit the decision at its first test.
+const AV2_CONTENTS: [(&str, &str, u8, u8); 2] = [
+    ("av2_deblock_line_h", "av2_deblock_line_v", 6, 3),
+    ("av2_deblock_rough_h", "av2_deblock_rough_v", 12, 48),
+];
+
+/// One whole AV2 edge line (8 segments, one batched decision and chunk of
+/// ramps) per call, both orientations.
+fn bench_av2_lines(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    let line = BlockSize::new(SIDE, SIDE).expect("block");
+    let filter = Av2EdgeFilter {
+        length_neg: 18,
+        length_pos: 18,
+        q_threshold: 40,
+        side_threshold: 60,
+    };
+    let filters = [Some(filter); SIDE / 4];
+    for (name_h, name_v, step, noise) in AV2_CONTENTS {
+        for vertical in [false, true] {
+            let input: [u8; AREA] = core::array::from_fn(|i| {
+                let across = if vertical { i % SIDE } else { i / SIDE };
+                100 + u8::from(across >= AV2_COORDINATE) * step + (i * 37 % 61) as u8 % noise
+            });
+            let mut output = input;
+            push(
+                if vertical { name_v } else { name_h },
+                line,
+                time(|| {
+                    output.copy_from_slice(&input);
+                    let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                    dsp.av2_deblock_line(&mut dst, AV2_COORDINATE, vertical, &filters);
+                    u32::from(output[AV2_COORDINATE * SIDE + AV2_COORDINATE])
                 }),
             );
         }
