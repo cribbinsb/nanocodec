@@ -2076,6 +2076,54 @@ impl Dsp {
     }
 }
 
+impl Dsp {
+    /// Convert packed RGBA rows (`4 * luma.width()` bytes each, alpha
+    /// ignored) into limited-range BT.601 I420: every luma sample, and the
+    /// chroma of each whole 2x2 group (`convert` module docs).
+    ///
+    /// # Panics
+    ///
+    /// If `rgba` is not exactly `4 * width * height` bytes, the chroma
+    /// windows differ in stride or do not cover `width / 2` by `height / 2`.
+    pub fn rgba_to_i420(
+        &self,
+        rgba: &[u8],
+        luma: &mut PlaneViewMut<'_>,
+        cb: &mut PlaneViewMut<'_>,
+        cr: &mut PlaneViewMut<'_>,
+    ) {
+        let (w, h) = (luma.width(), luma.height());
+        assert_eq!(rgba.len(), 4 * w * h, "rgba_to_i420: RGBA buffer size");
+        assert!(
+            cb.stride() == cr.stride()
+                && cb.width() >= w / 2
+                && cr.width() >= w / 2
+                && cb.height() >= h / 2
+                && cr.height() >= h / 2,
+            "rgba_to_i420: chroma windows do not cover {w}x{h} luma"
+        );
+        if w == 0 || h == 0 {
+            return;
+        }
+        let (luma_stride, chroma_stride) = (luma.stride(), cb.stride());
+        // SAFETY: the views cover the regions the kernel contract requires
+        // (checked above and by the view constructors) and the table matches
+        // a supported ISA.
+        unsafe {
+            (self.convert.rgba_to_i420)(
+                rgba,
+                luma.data_mut(),
+                luma_stride,
+                cb.data_mut(),
+                cr.data_mut(),
+                chroma_stride,
+                w,
+                h,
+            );
+        }
+    }
+}
+
 /// HEVC and H.264 transforms and quantisers (`codec_txfm` module docs for
 /// the exact definitions and input ranges). Every method is bit-exact with
 /// the scalar code of `nc-hevc` / `nc-h264`.

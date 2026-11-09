@@ -9,6 +9,12 @@
 //!   demo's display conversion, `nc-web`), one output row per call, alpha
 //!   opaque. Every result is clamped to 0..=255, so SIMD versions may narrow
 //!   with saturation.
+//! - **RGBA to I420:** the inverse (the browser demo's encoder input):
+//!   limited-range BT.601 luma per pixel, chroma from the rounded mean of
+//!   each whole 2x2 group (a trailing odd row or column gets no chroma).
+//!   Every intermediate fits 16 bits: luma sums are at most 56228 (unsigned),
+//!   chroma sums lie in -28177..=28688, and every result is already inside
+//!   16..=240, so the scalar clamps never bind.
 //!
 //! # Kernel contract
 //!
@@ -20,7 +26,10 @@
 //!    their strides, with `w, h >= 1`;
 //! 2. `i420_to_rgba_row`: `luma` holds `w >= 1` samples, `cb` and `cr` at
 //!    least `w.div_ceil(2)`, and `rgba` exactly `4 * w` bytes;
-//! 3. the CPU supports the kernel's ISA.
+//! 3. `rgba_to_i420`: `rgba` holds `h` rows of `4 * w` bytes (packed),
+//!    `luma` covers `h` rows of `w` samples at `luma_stride`, and `cb`, `cr`
+//!    cover `h / 2` rows of `w / 2` samples at `chroma_stride`, `w, h >= 1`;
+//! 4. the CPU supports the kernel's ISA.
 
 pub(crate) mod scalar;
 
@@ -51,6 +60,39 @@ pub(crate) type DeinterleaveUvFn = unsafe fn(
 /// Convert one row of `luma.len()` pixels, sharing each `cb`/`cr` sample
 /// between two horizontal neighbours, into opaque RGBA.
 pub(crate) type I420ToRgbaRowFn = unsafe fn(luma: &[u8], cb: &[u8], cr: &[u8], rgba: &mut [u8]);
+
+/// Convert `h` packed RGBA rows of `w` pixels into I420 planes.
+pub(crate) type RgbaToI420Fn = unsafe fn(
+    rgba: &[u8],
+    luma: &mut [u8],
+    luma_stride: usize,
+    cb: &mut [u8],
+    cr: &mut [u8],
+    chroma_stride: usize,
+    w: usize,
+    h: usize,
+);
+
+/// Limited-range BT.601 RGB to YCbCr in 8.8 fixed point:
+/// `Y = 16 + ((66 R + 129 G + 25 B + 128) >> 8)`,
+/// `Cb = 128 + ((-38 R - 74 G + 112 B + 128) >> 8)`,
+/// `Cr = 128 + ((112 R - 94 G - 18 B + 128) >> 8)`.
+pub(crate) mod bt601_forward {
+    /// Luma weights of R, G, B.
+    pub(crate) const Y: [i32; 3] = [66, 129, 25];
+    /// Cb weights of R, G, B.
+    pub(crate) const CB: [i32; 3] = [-38, -74, 112];
+    /// Cr weights of R, G, B.
+    pub(crate) const CR: [i32; 3] = [112, -94, -18];
+    /// Rounding of the 8-bit shift.
+    pub(crate) const ROUND: i32 = 128;
+    /// Fraction bits of the weights.
+    pub(crate) const SHIFT: u32 = 8;
+    /// Luma black level.
+    pub(crate) const LUMA_OFFSET: i32 = 16;
+    /// Chroma zero level.
+    pub(crate) const CHROMA_OFFSET: i32 = 128;
+}
 
 /// Limited-range BT.601 YCbCr to RGB in 8.8 fixed point:
 /// `R = (Y' * 298 + Cr' * 409 + 128) >> 8` and so on, with `Y' = Y - 16`,
@@ -85,4 +127,5 @@ pub(crate) const ALPHA_OPAQUE: u8 = 255;
 pub(crate) struct ConvertFns {
     pub deinterleave_uv: DeinterleaveUvFn,
     pub i420_to_rgba_row: I420ToRgbaRowFn,
+    pub rgba_to_i420: RgbaToI420Fn,
 }

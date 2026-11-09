@@ -1,8 +1,9 @@
-//! Display conversion (I420 to RGBA, the browser demo's canvas path) against
-//! the scalar kernel: odd sizes, strides and both clamps.
+//! The browser demo's pixel conversions against the scalar kernels: I420 to
+//! RGBA (canvas path) and RGBA to I420 (encoder input), with odd sizes,
+//! strides and extreme samples.
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
 use crate::rng::Rng;
-use nc_common::PlaneView;
+use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
 
 pub(crate) fn check(
@@ -14,6 +15,7 @@ pub(crate) fn check(
 ) {
     for _ in 0..iterations {
         check_i420_to_rgba(candidate, reference, rng, report);
+        check_rgba_to_i420(candidate, reference, rng, report);
     }
 }
 
@@ -62,6 +64,38 @@ fn check_i420_to_rgba(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
     if run(candidate) != run(reference) {
         report.failures.push(format!(
             "{} i420_to_rgba {w}x{h} stride={stride} chroma_stride={chroma_stride}: outputs differ",
+            candidate.isa()
+        ));
+    }
+}
+
+fn check_rgba_to_i420(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let (w, h) = (
+        1 + rng.below(MAX_RGBA_WIDTH),
+        1 + rng.below(MAX_RGBA_HEIGHT),
+    );
+    let (cw, ch) = (w / 2, h / 2);
+    let stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    let chroma_stride = cw.max(1) + rng.below(MAX_EXTRA_STRIDE + 1);
+    let rgba: Vec<u8> = (0..4 * w * h).map(|_| extreme_byte(rng)).collect();
+    let run = |dsp: &Dsp| {
+        // 0xA5 shows writes outside the converted samples (and between rows).
+        let mut luma = vec![0xA5u8; (h - 1) * stride + w];
+        let chroma_len = ch.saturating_sub(1) * chroma_stride + cw;
+        let (mut cb, mut cr) = (vec![0xA5u8; chroma_len], vec![0xA5u8; chroma_len]);
+        let view = |data, stride, w, h| PlaneViewMut::new(data, stride, w, h).expect("fits");
+        dsp.rgba_to_i420(
+            &rgba,
+            &mut view(&mut luma, stride, w, h),
+            &mut view(&mut cb, chroma_stride, cw, ch),
+            &mut view(&mut cr, chroma_stride, cw, ch),
+        );
+        (luma, cb, cr)
+    };
+    report.cases += 1;
+    if run(candidate) != run(reference) {
+        report.failures.push(format!(
+            "{} rgba_to_i420 {w}x{h} stride={stride} chroma_stride={chroma_stride}: outputs differ",
             candidate.isa()
         ));
     }

@@ -85,6 +85,8 @@ impl EncoderKind {
 pub struct BrowserEncoder {
     inner: EncoderKind,
     source: Picture,
+    /// Input conversion kernels.
+    dsp: nc_dsp::Dsp,
     key: bool,
     quantizer: u32,
 }
@@ -182,6 +184,7 @@ impl BrowserEncoder {
         Ok(Self {
             inner,
             source: Picture::new(width, height, 64).map_err(js_error)?,
+            dsp: nc_dsp::Dsp::new(),
             key: false,
             quantizer: qp,
         })
@@ -196,7 +199,7 @@ impl BrowserEncoder {
                 "RGBA frame length does not match the configuration",
             ));
         }
-        pixels::from_rgba(rgba, &mut self.source);
+        pixels::from_rgba(&self.dsp, rgba, &mut self.source);
         let frame = self.inner.encode(&self.source);
         self.key = frame.metadata.frame_type == FrameType::Key;
         self.quantizer = frame.metadata.quantizer;

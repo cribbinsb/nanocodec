@@ -21,6 +21,7 @@ pub(crate) fn convert_fns() -> ConvertFns {
         deinterleave_uv,
         // Display conversion only matters for the browser build.
         i420_to_rgba_row: scalar::i420_to_rgba_row,
+        rgba_to_i420: scalar::rgba_to_i420,
     }
 }
 

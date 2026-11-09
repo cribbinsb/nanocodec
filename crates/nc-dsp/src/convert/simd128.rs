@@ -12,15 +12,27 @@
 //! narrows (i32 to i16, then i16 to unsigned u8) are the scalar clamp to
 //! 0..=255. Three shuffle levels interleave R, G, B and opaque alpha.
 //!
+//! RGBA to I420: 16 pixels of two rows per iteration. Four shuffles gather
+//! each row's R, G and B bytes. Luma sums are formed in unsigned 16-bit
+//! lanes (`extmul` by the positive weights, at most 56228, so no wrap) and
+//! shifted logically; the chroma 2x2 sums come from pairwise byte additions
+//! of both rows, and their weighted sums fit signed 16-bit lanes
+//! (-28177..=28688, `convert` module docs), so an arithmetic shift matches
+//! the scalar `i32` code. Results lie inside 16..=240: the final saturating
+//! narrow never clamps.
+//!
 //! Kernel contract: see the `convert` module docs.
 
 use core::arch::wasm32::{
-    i8x16_shuffle, i16x8_narrow_i32x4, i16x8_splat, i16x8_sub, i32x4_add, i32x4_extmul_high_i16x8,
-    i32x4_extmul_low_i16x8, i32x4_shr, i32x4_splat, i32x4_sub, u8x16_narrow_i16x8, u8x16_splat,
-    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, v128, v128_load, v128_load64_zero, v128_store,
+    i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_narrow_i32x4, i16x8_shr, i16x8_splat, i16x8_sub,
+    i32x4_add, i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_shr, i32x4_splat, i32x4_sub,
+    u8x16_narrow_i16x8, u8x16_splat, u16x8_add, u16x8_extadd_pairwise_u8x16,
+    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_extmul_high_u8x16,
+    u16x8_extmul_low_u8x16, u16x8_shr, u16x8_splat, u64x2_extract_lane, v128, v128_load,
+    v128_load64_zero, v128_store,
 };
 
-use super::{ALPHA_OPAQUE, ConvertFns, bt601, scalar};
+use super::{ALPHA_OPAQUE, ConvertFns, bt601, bt601_forward, scalar};
 
 /// Pairs split per iteration of the deinterleave loop.
 const DEINTERLEAVE_STEP: usize = 16;
@@ -33,8 +45,12 @@ pub(crate) fn convert_fns() -> ConvertFns {
     ConvertFns {
         deinterleave_uv,
         i420_to_rgba_row,
+        rgba_to_i420,
     }
 }
+
+/// Pixels converted per iteration of the RGBA to I420 loop.
+const I420_STEP: usize = 16;
 
 /// # Safety
 ///
@@ -195,4 +211,159 @@ fn rgb4(luma: v128, cb: v128, cr: v128, upper: bool) -> [v128; 3] {
     let green = i32x4_sub(i32x4_sub(base, mul(cb, bt601::G_CB)), mul(cr, bt601::G_CR));
     let blue = i32x4_add(base, mul(cb, bt601::B_CB));
     [red, green, blue].map(|c| i32x4_shr(c, bt601::SHIFT))
+}
+
+/// # Safety
+///
+/// Kernel contract (`convert` module docs).
+#[allow(clippy::too_many_arguments, reason = "matches RgbaToI420Fn")]
+#[target_feature(enable = "simd128")]
+unsafe fn rgba_to_i420(
+    rgba: &[u8],
+    luma: &mut [u8],
+    luma_stride: usize,
+    cb: &mut [u8],
+    cr: &mut [u8],
+    chroma_stride: usize,
+    w: usize,
+    h: usize,
+) {
+    let simd_width = w - w % I420_STEP;
+    for y in 0..h {
+        let row = &rgba[4 * w * y..][..4 * w];
+        let out = &mut luma[luma_stride * y..][..w];
+        for x in (0..simd_width).step_by(I420_STEP) {
+            // SAFETY: x + 16 <= w: RGBA bytes 4x .. 4x + 64 and luma samples
+            // x .. x + 16 lie inside the row (kernel contract).
+            unsafe {
+                let rgb = load_rgb(row.as_ptr().add(4 * x));
+                v128_store(out.as_mut_ptr().add(x).cast(), luma16(rgb));
+            }
+        }
+        scalar::rgba_to_luma_row(&row[4 * simd_width..], &mut out[simd_width..]);
+    }
+    let groups = w / 2;
+    let simd_groups = simd_width / 2;
+    for y in 0..h / 2 {
+        let rows = &rgba[8 * w * y..][..8 * w];
+        let (top, bottom) = rows.split_at(4 * w);
+        let cb_row = &mut cb[chroma_stride * y..][..groups];
+        let cr_row = &mut cr[chroma_stride * y..][..groups];
+        for x in (0..simd_width).step_by(I420_STEP) {
+            // SAFETY: x + 16 <= w: RGBA bytes 4x .. 4x + 64 of both rows and
+            // chroma samples x / 2 .. x / 2 + 8 (inside w / 2) are in bounds.
+            unsafe {
+                let upper = load_rgb(top.as_ptr().add(4 * x));
+                let lower = load_rgb(bottom.as_ptr().add(4 * x));
+                let mean = [0, 1, 2].map(|c| {
+                    let sum = u16x8_add(
+                        u16x8_extadd_pairwise_u8x16(upper[c]),
+                        u16x8_extadd_pairwise_u8x16(lower[c]),
+                    );
+                    u16x8_shr(u16x8_add(sum, u16x8_splat(2)), 2)
+                });
+                store8(
+                    cb_row.as_mut_ptr().add(x / 2),
+                    chroma8(mean, bt601_forward::CB),
+                );
+                store8(
+                    cr_row.as_mut_ptr().add(x / 2),
+                    chroma8(mean, bt601_forward::CR),
+                );
+            }
+        }
+        scalar::rgba_to_chroma_row(
+            rows,
+            simd_groups,
+            &mut cb_row[simd_groups..],
+            &mut cr_row[simd_groups..],
+        );
+    }
+}
+
+/// R, G and B bytes of the 16 packed RGBA pixels at `src`.
+///
+/// # Safety
+///
+/// `src` must be valid for reading 64 bytes.
+#[inline]
+#[target_feature(enable = "simd128")]
+unsafe fn load_rgb(src: *const u8) -> [v128; 3] {
+    // SAFETY: the caller guarantees 64 readable bytes.
+    let [p0, p1, p2, p3] = [0, 16, 32, 48].map(|o| unsafe { v128_load(src.add(o).cast()) });
+    let gather = |c: usize| {
+        let (low, high) = match c {
+            0 => (
+                i8x16_shuffle::<0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0>(p0, p1),
+                i8x16_shuffle::<0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0>(p2, p3),
+            ),
+            1 => (
+                i8x16_shuffle::<1, 5, 9, 13, 17, 21, 25, 29, 0, 0, 0, 0, 0, 0, 0, 0>(p0, p1),
+                i8x16_shuffle::<1, 5, 9, 13, 17, 21, 25, 29, 0, 0, 0, 0, 0, 0, 0, 0>(p2, p3),
+            ),
+            _ => (
+                i8x16_shuffle::<2, 6, 10, 14, 18, 22, 26, 30, 0, 0, 0, 0, 0, 0, 0, 0>(p0, p1),
+                i8x16_shuffle::<2, 6, 10, 14, 18, 22, 26, 30, 0, 0, 0, 0, 0, 0, 0, 0>(p2, p3),
+            ),
+        };
+        i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23>(low, high)
+    };
+    [gather(0), gather(1), gather(2)]
+}
+
+/// Luma bytes of 16 pixels from their R, G and B bytes.
+#[inline]
+#[target_feature(enable = "simd128")]
+fn luma16([red, green, blue]: [v128; 3]) -> v128 {
+    let [w_red, w_green, w_blue] = bt601_forward::Y.map(|w| u8x16_splat(w as u8));
+    let half = |upper: bool| {
+        let mul = |v: v128, w: v128| {
+            if upper {
+                u16x8_extmul_high_u8x16(v, w)
+            } else {
+                u16x8_extmul_low_u8x16(v, w)
+            }
+        };
+        let sum = u16x8_add(
+            u16x8_add(mul(red, w_red), mul(green, w_green)),
+            u16x8_add(mul(blue, w_blue), u16x8_splat(bt601_forward::ROUND as u16)),
+        );
+        u16x8_add(
+            u16x8_shr(sum, bt601_forward::SHIFT),
+            u16x8_splat(bt601_forward::LUMA_OFFSET as u16),
+        )
+    };
+    u8x16_narrow_i16x8(half(false), half(true))
+}
+
+/// Chroma of 8 groups (in the low 8 bytes) from their mean R, G and B in
+/// 16-bit lanes, with `weights` (Cb or Cr).
+#[inline]
+#[target_feature(enable = "simd128")]
+fn chroma8(mean: [v128; 3], weights: [i32; 3]) -> v128 {
+    let term = |c: usize| i16x8_mul(mean[c], i16x8_splat(weights[c] as i16));
+    let sum = i16x8_add(
+        i16x8_add(term(0), term(1)),
+        i16x8_add(term(2), i16x8_splat(bt601_forward::ROUND as i16)),
+    );
+    let value = i16x8_add(
+        i16x8_shr(sum, bt601_forward::SHIFT),
+        i16x8_splat(bt601_forward::CHROMA_OFFSET as i16),
+    );
+    u8x16_narrow_i16x8(value, value)
+}
+
+/// Store the low 8 bytes of `v` at `dst`.
+///
+/// # Safety
+///
+/// `dst` must be valid for writing 8 bytes.
+#[inline]
+#[target_feature(enable = "simd128")]
+unsafe fn store8(dst: *mut u8, v: v128) {
+    // SAFETY: the caller guarantees 8 writable bytes.
+    unsafe {
+        dst.cast::<u64>()
+            .write_unaligned(u64x2_extract_lane::<0>(v));
+    }
 }

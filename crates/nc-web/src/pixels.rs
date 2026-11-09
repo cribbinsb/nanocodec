@@ -3,48 +3,17 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
-fn sample(value: i32) -> u8 {
-    value.clamp(0, 255) as u8
-}
-
-/// Fill visible samples, averaging chroma over each 2x2 group before subsampling.
-pub(crate) fn from_rgba(rgba: &[u8], picture: &mut Picture) {
-    let width = picture.width();
-    let height = picture.height();
-    {
-        let mut luma = picture.plane_mut(PlaneIndex::Y).view_mut();
-        for y in 0..height {
-            let row = luma.row_mut(y);
-            for (x, pixel) in row.iter_mut().enumerate() {
-                let p = &rgba[4 * (y * width + x)..][..3];
-                *pixel = sample(
-                    16 + ((66 * i32::from(p[0])
-                        + 129 * i32::from(p[1])
-                        + 25 * i32::from(p[2])
-                        + 128)
-                        >> 8),
-                );
-            }
-        }
-    }
-    for y in 0..height / 2 {
-        for x in 0..width / 2 {
-            let mut rgb = [0; 3];
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let offset = 4 * ((2 * y + dy) * width + 2 * x + dx);
-                    for c in 0..3 {
-                        rgb[c] += i32::from(rgba[offset + c]);
-                    }
-                }
-            }
-            let [r, g, b] = rgb.map(|v| (v + 2) / 4);
-            picture.plane_mut(PlaneIndex::U).view_mut().row_mut(y)[x] =
-                sample(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
-            picture.plane_mut(PlaneIndex::V).view_mut().row_mut(y)[x] =
-                sample(128 + ((112 * r - 94 * g - 18 * b + 128) >> 8));
-        }
-    }
+/// Fill the visible samples of `picture` from packed RGBA (limited-range
+/// BT.601, chroma from each 2x2 group's mean) with this instance's SIMD
+/// kernels, then extend the borders.
+pub(crate) fn from_rgba(dsp: &Dsp, rgba: &[u8], picture: &mut Picture) {
+    let [luma, cb, cr] = picture.planes_mut();
+    dsp.rgba_to_i420(
+        rgba,
+        &mut luma.view_mut(),
+        &mut cb.view_mut(),
+        &mut cr.view_mut(),
+    );
     picture.extend_borders();
 }
 
@@ -90,13 +59,13 @@ mod tests {
     #[test]
     fn neutral_extremes_and_psnr() {
         let mut p = Picture::new(4, 4, 0).unwrap();
-        from_rgba(&[0; 64], &mut p);
+        from_rgba(&Dsp::new(), &[0; 64], &mut p);
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [16; 4]);
         assert_eq!(p.plane(PlaneIndex::U).view().row(0), [128; 2]);
         let mut rgba = [0; 64];
         to_rgba(&Dsp::new(), &p, &mut rgba);
         assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [0, 0, 0, 255]));
-        from_rgba(&[255; 64], &mut p);
+        from_rgba(&Dsp::new(), &[255; 64], &mut p);
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [235; 4]);
         to_rgba(&Dsp::new(), &p, &mut rgba);
         assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [255; 4]));
