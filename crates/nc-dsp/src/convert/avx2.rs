@@ -23,7 +23,11 @@ const DEINTERLEAVE_STEP: usize = 32;
 ///
 /// The CPU must support AVX2.
 pub(crate) unsafe fn convert_fns() -> ConvertFns {
-    ConvertFns { deinterleave_uv }
+    ConvertFns {
+        deinterleave_uv,
+        // Display conversion only matters for the browser build.
+        i420_to_rgba_row: scalar::i420_to_rgba_row,
+    }
 }
 
 /// # Safety

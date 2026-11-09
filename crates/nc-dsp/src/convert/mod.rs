@@ -1,10 +1,14 @@
-//! Input-format conversion kernels: camera layouts into the encoder's planar
-//! 4:2:0 source buffer.
+//! Pixel-format conversion kernels: camera layouts into the encoder's planar
+//! 4:2:0 source buffer, and decoded pictures into display RGBA.
 //!
 //! - **Deinterleave:** split a semi-planar (NV12) chroma plane of Cb, Cr
 //!   byte pairs into separate Cb and Cr planes. Planar layouts (I420, YV12)
 //!   need only row copies, which `copy_from_slice` already does at memory
 //!   speed, so they have no kernel here.
+//! - **I420 to RGBA:** limited-range BT.601 in 8.8 fixed point (the browser
+//!   demo's display conversion, `nc-web`), one output row per call, alpha
+//!   opaque. Every result is clamped to 0..=255, so SIMD versions may narrow
+//!   with saturation.
 //!
 //! # Kernel contract
 //!
@@ -14,7 +18,9 @@
 //! 1. `deinterleave_uv`: `src` covers `h` rows of `2 * w` bytes at
 //!    `src_stride`; `dst_u` and `dst_v` cover `h` rows of `w` samples at
 //!    their strides, with `w, h >= 1`;
-//! 2. the CPU supports the kernel's ISA.
+//! 2. `i420_to_rgba_row`: `luma` holds `w >= 1` samples, `cb` and `cr` at
+//!    least `w.div_ceil(2)`, and `rgba` exactly `4 * w` bytes;
+//! 3. the CPU supports the kernel's ISA.
 
 pub(crate) mod scalar;
 
@@ -42,8 +48,41 @@ pub(crate) type DeinterleaveUvFn = unsafe fn(
     h: usize,
 );
 
+/// Convert one row of `luma.len()` pixels, sharing each `cb`/`cr` sample
+/// between two horizontal neighbours, into opaque RGBA.
+pub(crate) type I420ToRgbaRowFn = unsafe fn(luma: &[u8], cb: &[u8], cr: &[u8], rgba: &mut [u8]);
+
+/// Limited-range BT.601 YCbCr to RGB in 8.8 fixed point:
+/// `R = (Y' * 298 + Cr' * 409 + 128) >> 8` and so on, with `Y' = Y - 16`,
+/// `Cb' = Cb - 128`, `Cr' = Cr - 128` (Rec. ITU-R BT.601 matrix scaled by
+/// 255/219 and 255/224).
+pub(crate) mod bt601 {
+    /// Luma black level.
+    pub(crate) const LUMA_OFFSET: i32 = 16;
+    /// Chroma zero level.
+    pub(crate) const CHROMA_OFFSET: i32 = 128;
+    /// Luma weight, shared by all three outputs.
+    pub(crate) const Y: i32 = 298;
+    /// Cr weight in R.
+    pub(crate) const R_CR: i32 = 409;
+    /// Cb weight in G (subtracted).
+    pub(crate) const G_CB: i32 = 100;
+    /// Cr weight in G (subtracted).
+    pub(crate) const G_CR: i32 = 208;
+    /// Cb weight in B.
+    pub(crate) const B_CB: i32 = 516;
+    /// Rounding of the final shift.
+    pub(crate) const ROUND: i32 = 128;
+    /// Fraction bits of the weights.
+    pub(crate) const SHIFT: u32 = 8;
+}
+
+/// Opaque alpha.
+pub(crate) const ALPHA_OPAQUE: u8 = 255;
+
 /// One ISA's implementations of every conversion kernel.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ConvertFns {
     pub deinterleave_uv: DeinterleaveUvFn,
+    pub i420_to_rgba_row: I420ToRgbaRowFn,
 }

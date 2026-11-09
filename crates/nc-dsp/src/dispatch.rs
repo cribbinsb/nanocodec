@@ -2743,6 +2743,48 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// Convert a decoded 4:2:0 picture (`luma` and its half-size `cb`, `cr`
+    /// planes) into packed, opaque RGBA rows of `4 * luma.width()` bytes
+    /// (limited-range BT.601, `convert` module docs).
+    ///
+    /// # Panics
+    ///
+    /// If the chroma planes do not cover `luma.width().div_ceil(2)` by
+    /// `luma.height().div_ceil(2)` samples, or `rgba` is not exactly
+    /// `4 * luma.width() * luma.height()` bytes.
+    pub fn i420_to_rgba(
+        &self,
+        luma: &PlaneView<'_>,
+        cb: &PlaneView<'_>,
+        cr: &PlaneView<'_>,
+        rgba: &mut [u8],
+    ) {
+        let (w, h) = (luma.width(), luma.height());
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        assert!(
+            cb.width() >= cw && cr.width() >= cw && cb.height() >= ch && cr.height() >= ch,
+            "i420_to_rgba: chroma planes do not cover {w}x{h} luma"
+        );
+        assert_eq!(rgba.len(), 4 * w * h, "i420_to_rgba: RGBA buffer size");
+        if w == 0 {
+            return;
+        }
+        for (row, out) in rgba.chunks_exact_mut(4 * w).enumerate() {
+            // SAFETY: the rows have the lengths the kernel contract requires
+            // (checked above) and the table matches a supported ISA.
+            unsafe {
+                (self.convert.i420_to_rgba_row)(
+                    luma.row(row),
+                    &cb.row(row / 2)[..cw],
+                    &cr.row(row / 2)[..cw],
+                    out,
+                );
+            }
+        }
+    }
+}
+
+impl Dsp {
     /// VP9 quantization of `coefficients` into `levels`: index 0 at `dc`,
     /// the rest at `ac` (`vp9_quant` module docs). Returns whether any level
     /// is nonzero. Coefficients must satisfy `|c| < 2^16`; larger values give

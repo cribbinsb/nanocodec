@@ -25,6 +25,7 @@ mod check_av2_typed;
 mod check_cdef_interior;
 mod check_codec;
 mod check_codec_txfm;
+mod check_display;
 mod check_filters;
 mod check_hevc_intra;
 mod check_transpose;
