@@ -261,9 +261,15 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 /// plus lowlight, bodycam and crowd, 150 f, `J_real` vs 1: mean |dPSNR| -0.08
 /// dB, `J_real` +1.8%, no guard tripped), traded against AV2's 9% `J_real` lead
 /// over our AV1 to pass the flicker guard (it was +0.07 dB vs AV1).
+///
+/// Start-up lookahead first-key cap (`rate.first_key_lookahead`) 0.5
+/// buffers under camera motion, looser than AV1's 0.3 as for HEVC. `J_real`
+/// TRAIN, 150 f, vs off: 0.5 -0.2% (pan -0.6%, worst-1% Y -0.6%, no clip
+/// worse); 0.3 -0.1% with 5/18 clips worse at low rate (texture +0.5%).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     bootstrap_bits_per_pixel: 0.016,
     cadence_scale: 0.7,
+    first_key_lookahead: 0.5,
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
 

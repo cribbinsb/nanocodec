@@ -163,7 +163,8 @@ picture corners (`GlobalMotion::peak_displacement`); at >= 1 sample/frame
 moving 1.3-12) the first GOP's key is capped at `rate.first_key_lookahead`
 buffers via `key_bits_cap`. Backend defaults (`RateModel::first_key_lookahead`,
 0 = backend's, `rate.first_key_lookahead_off=1` forces off): H.264 0.3,
-AV1 0.3, HEVC 0.5, VP9 0.3, AV2 off (0.5 being screened, as for HEVC).
+AV1 0.3, HEVC 0.5, VP9 0.3, AV2 0.5 (fewer losing clips than 0.3, as for
+HEVC).
 
 J_real TRAIN (18 clips, 150 f) vs off; crowd and static byte-identical,
 no guard tripped anywhere:
@@ -176,6 +177,7 @@ no guard tripped anywhere:
 | HEVC 0.5 | -0.1% | -0.6% | -0.1% | -0.2% | 0.0% | -0.5% (0/18 worse) |
 | VP9 0.3 | -0.2% | -0.9% | -0.5% | -0.9% | +0.3% | -1.2% (2/18 worse) |
 | AV2 0.3 | -0.1% | -0.7% | -0.2% | -0.8% | +0.5% | -1.1% (5/18 worse at low rate; VMAF v1 +3% on the capped pans) |
+| AV2 0.5 | -0.2% | -0.6% | -0.2% | -0.2% | 0.0% | -0.6% (0/18 worse) |
 
 The first-key pulse drops ~3.7 dB on every clip it fires on (H.264/AV1).
 H.264 vs x264-veryfast on VAL bodycam+pan (airport, handheld_mot17_10,
@@ -183,8 +185,8 @@ pan_bdd_00cef86b, pan_jaad_0101), J full: off +0.8% (bodycam +3.2%, pan
 -1.6%) -> on -3.2% (bodycam -1.0%, pan -5.3%); bodycam worst-1% Y +7.4% ->
 +5.4%; first-key pulse vs x264 on pan +5.25 -> +1.57 dB. Long GOP
 (long_pan_bdd_00c12bd0, 1206 f, one key, 300/600 kbps, all three codecs):
-per-third VMAF within 0.3 of off, per-third rate identical; VP9 within
-0.4.
+per-third VMAF within 0.3 of off, per-third rate identical; VP9 and AV2
+(0.5) within 0.4.
 
 Cost: one extra source analysis once per stream (callgrind, H.264 720p
 2-frame encode: +6.4 M instructions, ~10% of one P frame) and one frame of
