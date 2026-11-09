@@ -162,7 +162,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     let measurer = Measurer::new(dsp, source, reference, block)
         .with_refresh(refresh)
         .with_prediction_scratch(prediction)
-        .with_prediction_energy(params.psy_strength > 0.0);
+        .with_prediction_energy(params.psy_strength > 0.0)
+        .with_row_step(params.distortion_row_step);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
@@ -820,6 +821,10 @@ pub(crate) struct Measurer<'a> {
     /// Exact predictions also report their AC energy ([`crate::psy`]),
     /// measured in the residual variance pass.
     energy: bool,
+    /// `decision.distortion_row_step` 2: whole-sample and exact
+    /// distortions are measured on the even rows only, at this half-height
+    /// size (`None`: every row).
+    even_rows: Option<BlockSize>,
 }
 
 /// Statistics of a vector intra refresh forbids: a larger distortion than
@@ -856,6 +861,34 @@ impl<'a> Measurer<'a> {
             refresh: None,
             prediction: None,
             energy: false,
+            even_rows: None,
+        }
+    }
+
+    /// Whole-sample and exact distortions on every `row_step`th row only
+    /// (1 or 2; blocks below 8x8 keep every row).
+    pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
+        let n = self.block.size();
+        self.even_rows = (row_step >= 1.5)
+            .then(|| BlockSize::new(n, n / 2))
+            .flatten();
+        self
+    }
+
+    /// Residual statistics of `pred` against the source: over every row,
+    /// or over the even rows scaled to the whole block.
+    fn residual_stats(&self, pred: &PlaneView<'_>) -> Variance {
+        match self.even_rows {
+            None => self.dsp.variance(self.size, &self.src, pred),
+            Some(half) => {
+                let stats = self
+                    .dsp
+                    .variance(half, &even_rows(&self.src), &even_rows(pred));
+                Variance {
+                    sse: stats.sse * 2,
+                    sum: stats.sum * 2,
+                }
+            }
         }
     }
 
@@ -968,10 +1001,7 @@ impl<'a> Measurer<'a> {
                 Some(u64::from(measured.prediction.n_variance(area))),
             )
         } else {
-            (
-                self.dsp.variance(self.size, &self.src, &dst.as_view()),
-                None,
-            )
+            (self.residual_stats(&dst.as_view()), None)
         }
     }
 
@@ -1027,7 +1057,14 @@ impl<'a> Measurer<'a> {
             && y >= 0
             && (x as usize) + span <= self.padded.width()
             && (y as usize) + span <= self.padded.height();
-        if inside {
+        if inside && fx == 0 && fy == 0 && self.even_rows.is_some() {
+            let n = self.block.size();
+            let window = self
+                .padded
+                .sub_view(x as usize, y as usize, n, n)
+                .expect("inside the padded plane");
+            self.residual_stats(&window)
+        } else if inside {
             self.dsp.prediction_variance(
                 self.size,
                 &self.padded,
@@ -1049,6 +1086,17 @@ impl<'a> Measurer<'a> {
                 .prediction_variance(self.size, &window, 0, 0, fx, fy, &self.src)
         }
     }
+}
+
+/// The even rows of `view` (0, 2, …): twice the stride, half the height.
+fn even_rows<'v>(view: &PlaneView<'v>) -> PlaneView<'v> {
+    PlaneView::new(
+        view.data(),
+        2 * view.stride(),
+        view.width(),
+        view.height() / 2,
+    )
+    .expect("a view's even rows lie inside it")
 }
 
 /// A `span`x`span` copy of `plane` at (`x0`, `y0`) with coordinates clamped

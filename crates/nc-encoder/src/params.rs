@@ -359,6 +359,12 @@ param_group! {
         // SAD per sample). A Fast lever; default off.
         intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
             "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
+        // Encoder-side approximation (a Fast lever; default exact): the
+        // ranking only needs relative distortions, and image rows are
+        // strongly correlated. Sub-sample bilinear measurements keep every
+        // row (their vertical filter needs adjacent rows).
+        distortion_row_step: 1.0, [1.0, 2.0],
+            "mode decision measures whole-sample and exact-filter candidate distortion on every Nth luma row (1 or 2, rounded): 2 halves that work, coarser ranking",
         psy_strength: 0.0, [0.0, 2.0],
             "psychovisual term: inter candidates pay this multiple of the AC energy their prediction loses (or adds) against the source, DC intra its whole energy (x264/x265 psy-rd; exact-filter codecs; 0 = off): higher keeps texture",
     }
