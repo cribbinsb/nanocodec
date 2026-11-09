@@ -295,6 +295,28 @@ guard), and the filter choice on a centred 16x16 sample (x86 -2.5%, Jetson
 -0.2%, quality +0.9%). No exact shared pass exists for the switchable filter
 trials (each filter has its own taps in both passes).
 
+## VP9 vs our HEVC (2026-11-09, 7f6308f, HEVC with its trellis)
+
+J_real board: J -0.2% full / -1.3% low, so VP9 is about equal to our HEVC on
+average (bodycam -6.3%, static -8.3%, pan -0.5%), but it fails the crowd
+(+5.7 / +4.0%) and lowlight (+8.2 / +5.0%) class guards, with VMAF v1
++15-21% and MS-SSIM +8-16% there. Page:
+reports/realboard-2026-11-09-1352.md.
+
+Diagnosis at matched rate (300 kbps, 90 frames, one key): VP9 P frames trail
+HEVC by about 0.27 dB on crowd_pp22_027 and lowlight_pp22_004 and are
+visibly smoother (mean Laplacian of the reconstruction 3.05 vs 4.06 on
+crowd, source 4.2). No VP9 decision knob moves P frames by more than about
+0.08 dB or restores the detail: loop-filter level and sharpness, planner
+leaf bits / lambda / parent bias (64x64 share 63% -> 39% changes nothing),
+8x8 inter blocks, shaving, rounding, mode lambda, residual RD, and the
+engine psy term (0.5, 1). The gap is the format: HEVC's within-frame CABAC
+adaptation (VP9 probabilities are fixed per frame), SAO edge/band offsets
+after deblocking, and RD inter transform trees, plus HEVC's trellis share
+(the VP9 trellis is being re-screened by the trellis agent) and VP9's first
+key, about 30% larger than HEVC's at the same rate even with the 0.3
+lookahead (handed to the RC agent). Not decision tuning.
+
 ## Next steps
 
 1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth

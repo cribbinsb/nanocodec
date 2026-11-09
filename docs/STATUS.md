@@ -639,6 +639,12 @@ historical results; the overnight log records the current continuation.
   choice, VP9's wider loop filter, key-frame search), not missing SIMD: VP9
   MC, loop filter and transforms all have AVX2/NEON kernels. Fast bar under
   review with Mark (docs/handoff/vp9.md).
+- VP9 quality vs our HEVC (7f6308f, HEVC with its trellis): J_real -0.2% full /
+  -1.3% low, so VP9 meets "about equal to our HEVC" on average, but it fails the
+  crowd (+5.7 / +4.0%) and lowlight (+8.2 / +5.0%) class guards. That gap is the
+  format (HEVC's within-frame CABAC adaptation, SAO, RD inter transform trees),
+  plus the trellis (re-screen pending) and VP9's ~30% larger first key (RC
+  agent); no VP9 decision tuning closes it (docs/handoff/vp9.md).
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
 
