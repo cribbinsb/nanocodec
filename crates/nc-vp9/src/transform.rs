@@ -213,20 +213,8 @@ pub(crate) fn quantize(
         levels[..area].copy_from_slice(&coefficients[..area]);
         return levels[..area].iter().any(|&l| l != 0);
     }
+    // No all-zero pre-scan: it cost more than the vector kernel.
     let shift = tx.dequant_shift();
-    // Exact shortcut: below the smallest magnitude that rounds to one
-    // with the smaller step, every level is zero.
-    let step = steps.dc.min(steps.ac);
-    let threshold = step - step / rounding.divisor();
-    let largest = coefficients[..area]
-        .iter()
-        .map(|c| c.unsigned_abs())
-        .max()
-        .unwrap_or(0);
-    if ((largest as i32) << shift) < threshold {
-        levels[..area].fill(0);
-        return false;
-    }
     let dc = nc_dsp::Vp9QuantStep::new(steps.dc, rounding.divisor(), shift);
     let ac = nc_dsp::Vp9QuantStep::new(steps.ac, rounding.divisor(), shift);
     dsp.vp9_quantize(&coefficients[..area], &dc, &ac, &mut levels[..area])
