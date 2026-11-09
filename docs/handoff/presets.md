@@ -80,6 +80,31 @@ starvation; not yet diagnosed). Every Fast candidate must pass it.
 adds hevc.deblock_inter; warm start from -e/-f) start when the -f slices exit
 (`chain_g.sh`).
 
+## Inter transform split: regression, fix, status (2026-11-09)
+
+ad3a648 enabled `av1.inter_tx_split` (energy 0.25) in the AV1 Default; the
+scoreboard agent bisected a static regression to it (homes390 q146: P frames
+4.45x for +0.6 dB; static class vs SVT -14% -> +38%). f408226 turned it off.
+Cause: the split compared four coded quarters only against the *coded* whole
+block, and its leaves bypassed `code_plane`'s residual drops, so noise the
+unsplit path drops got coded. b41273d: a block the pre-transform skip drops
+is never split, and a split must beat min(coded, uncoded = prediction SSE).
+Re-screen (cqp 150f, proxy-6 + homes390): -1.38% / -0.90%, every clip
+<= +0.30% (homes390 -0.50 / +0.30), +10.3% / +5.0% P instructions (q180 /
+q220): J at k 0.2 about +0.9 / -0.1, so it stays off; it is a seed in the
+AV1 study. homes390 is in every screening set from now on.
+
+## Study infrastructure
+
+Any change to `eval/nceval/tune.py` changes the study protocol hash and a
+resumed study refuses to run ("anchor does not match"). Studies therefore
+run from a frozen worktree, `~/nanocodec-data/worktrees/presets2-frozen`
+(detached at ea7d7a3), with binary `targets/presets2-j`; `run_study.sh`
+points there. Current studies: `presets2-av1-h` (running),
+`presets2-hevc-h` (starts after the last HEVC-g slice; `chain_h.sh`). New
+levers since then (analysis.* in 50aa8fd, `hevc.deblock_inter` is in
+`hevc_space2.json`) need a new frozen build and study name.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
