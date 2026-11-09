@@ -196,15 +196,15 @@ fn decode_external_standard_fixture() {
 
 #[test]
 fn independent_cabac_decodes_decisions_bypass_and_termination() {
-    use crate::cabac::CabacEncoder;
+    use crate::cabac::{CabacEncoder, SliceKind};
     use nc_common::BitWriter;
     let kinds = [
-        (SliceKind::I, 0),
-        (SliceKind::P, 0),
-        (SliceKind::P, 1),
-        (SliceKind::P, 2),
+        (SliceKind::I, SliceType::I, 0),
+        (SliceKind::P, SliceType::P, 0),
+        (SliceKind::P, SliceType::P, 1),
+        (SliceKind::P, SliceType::P, 2),
     ];
-    for (kind, init_idc) in kinds {
+    for (kind, slice_type, init_idc) in kinds {
         for qp in [0, 24, 51] {
             let mut encoder = CabacEncoder::new(BitWriter::new(), kind, init_idc, qp);
             let mut bins = Vec::new();
@@ -223,16 +223,17 @@ fn independent_cabac_decodes_decisions_bypass_and_termination() {
             }
             encoder.encode_terminate(true);
             let bytes = encoder.finish();
-            let mut decoder = cabac::Cabac::new(&bytes, kind, init_idc, qp).unwrap();
+            let mut decoder =
+                cabac::Cabac::new(&bytes, slice_type, init_idc, i32::from(qp)).unwrap();
             for (context, value) in bins {
                 let actual = if let Some(context) = context {
                     decoder.decision(context)
                 } else {
                     decoder.bypass()
                 };
-                assert_eq!(actual.unwrap(), value);
+                assert_eq!(actual, value);
             }
-            assert!(decoder.terminate().unwrap());
+            assert!(decoder.terminate());
         }
     }
 }

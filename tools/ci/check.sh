@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Repository checks: formatting, lints, tests, kernel bit-exactness, the WASM
 # build, the crate layering rule and (full run only) the syntax-coverage
-# stress test. Run before every commit:
+# stress test and the H.264 decoder conformance streams. Run before every commit:
 #
 #   tools/ci/check.sh            all checks
-#   tools/ci/check.sh --quick    skip the WASM checkasm run and the syntax stress test
+#   tools/ci/check.sh --quick    skip the WASM checkasm run, the syntax stress test and
+#                                the H.264 conformance streams
 #                                (the VP9/AV2 browser-module smoke tests always run)
 #
 # Exits non-zero on the first failure.
@@ -65,6 +66,9 @@ if ! $quick; then
 
     step "clippy (aarch64 cross-check)"
     cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
+
+    step "H.264 decoder conformance (skipped without the downloaded streams)"
+    tools/ci/h264_conformance.sh
 fi
 
 printf '\nall checks passed\n'

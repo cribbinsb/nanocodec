@@ -1,298 +1,471 @@
-//! Safe decoder for the progressive, one-reference CABAC subset emitted here,
-//! including the layered (hierarchical-P) reference structures, streams
-//! with their upper temporal layers removed, and long-term references
-//! (streams with lost frames recover from them).
-mod bits;
+//! H.264 decoder for the Constrained High profile (Annex A.2.4.2), 8-bit:
+//! progressive I and P slices in 4:2:0 or 4:0:0, CAVLC and CABAC, 8x8
+//! transforms and intra prediction, scaling matrices, explicit weighted
+//! prediction, any number of slices per picture (in raster order),
+//! long-term references, memory management operations and `frame_num`
+//! gaps. That covers the Constrained Baseline and Main-without-B streams a
+//! Constrained High decoder must also accept. Everything else (B, SP/SI
+//! slices, interlace, FMO/ASO, redundant pictures, data partitioning,
+//! other chroma formats and bit depths) is rejected as unsupported.
+//!
+//! Module map:
+//! - parameter sets and headers: `sps`, `pps`, `scaling`, `slice`, `poc`;
+//! - reference handling: `dpb` (marking, lists) and `output` (output order);
+//! - slice data: `slice_data` (macroblock loop), `mb` (macroblock layer),
+//!   `syntax` (the entropy interface) with `cavlc` / `vlc` and
+//!   `cabac_syntax` / `cabac`, `mbstate` (neighbour state), `mvpred`;
+//! - reconstruction: `recon`, `intra`, `inter`, `transform`, `deblock`;
+//! - `reader`: the RBSP bit reader.
+//!
+//! [`Decoder::decode_nal`] takes NAL units one at a time and returns each
+//! picture when its last macroblock is decoded; [`OutputQueue`] puts them
+//! in output order. [`Decoder::decode`] takes one access unit per call and
+//! returns its picture directly (decoding order: low delay).
+
 mod cabac;
+mod cabac_syntax;
+mod cavlc;
+mod deblock;
 mod dpb;
-mod headers;
-mod residual;
+mod inter;
+mod intra;
+mod mb;
+mod mbstate;
+mod mvpred;
+mod output;
+mod poc;
+mod pps;
+mod reader;
+mod recon;
+mod scaling;
+mod slice;
+mod slice_data;
+mod sps;
 mod syntax;
 #[cfg(test)]
 mod tests;
-use crate::cabac::SliceKind;
-use crate::macroblock::{self, Elimination, MbQuantizers, Prediction, Residual, ResidualKind};
-use crate::mbinfo::{MbKind, Neighbours};
-use crate::mbqp::QpTracker;
-use crate::mc::McKernels;
-use crate::predict::{self, Availability};
-use dpb::Dpb;
-use headers::{SliceHeader, Sps};
+mod transform;
+mod vlc;
+
+use std::sync::Arc;
+
 pub use nc_common::decode::DecodeError;
 use nc_common::decode::{annex_b_units, unescape_rbsp};
 use nc_common::{ColourInfo, Picture, PlaneIndex};
-use nc_dsp::{BlockSize, Dsp, H264Quantizer};
+use nc_dsp::Dsp;
+
+use cabac::Cabac;
+use cabac_syntax::CabacSyntax;
+use cavlc::{CavlcSyntax, CavlcTables};
+use deblock::SliceFilter;
+use dpb::{Dpb, RefPicture};
+use inter::{InterContext, InterKernels};
+use mb::SliceParams;
+use mbstate::MbState;
+pub use output::{DecodedFrame, OutputQueue};
+use poc::{FramePoc, PocState};
+use pps::Pps;
+use reader::Reader;
+use recon::ReconContext;
+use scaling::LevelScale;
+use slice::{SliceHeader, SliceType};
+use slice_data::SliceDecoder;
+use sps::Sps;
+use transform::{Dequantiser, Residual};
+
 type Result<T> = std::result::Result<T, DecodeError>;
+
+/// Largest packet [`Decoder::decode`] accepts.
+const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
 /// NAL unit header fields (§7.3.1).
-/// Number of 8-bit QP values (0..=51).
-const QP_COUNT: usize = 52;
-/// Inter rounding of the dequantising-only quantisers (unused when decoding).
-const DEQUANT_ROUNDING_DIVISOR: u8 = 6;
+const FORBIDDEN_ZERO_BIT: u8 = 0x80;
+const NAL_REF_IDC_SHIFT: u8 = 5;
+const NAL_REF_IDC_MASK: u8 = 0x03;
 const NAL_TYPE_MASK: u8 = 0x1f;
-const NAL_REF_IDC_MASK: u8 = 0x60;
-const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
-const NAL_TYPE_IDR_SLICE: u8 = 5;
-/// Decode one emitted Annex-B access unit per call, retaining the reference frames.
-/// Other H.264 profiles/tools are rejected rather than silently misdecoded.
+/// `nal_unit_type` values (Table 7-1).
+const NAL_SLICE: u8 = 1;
+const NAL_PARTITION_A: u8 = 2;
+const NAL_PARTITION_C: u8 = 4;
+const NAL_IDR_SLICE: u8 = 5;
+const NAL_SPS: u8 = 7;
+const NAL_PPS: u8 = 8;
+/// Number of SPS and PPS ids (§7.4.2.1.1, §7.4.2.2).
+const SPS_IDS: usize = sps::MAX_SPS_ID as usize + 1;
+const PPS_IDS: usize = pps::MAX_PPS_ID as usize + 1;
+/// Picture border kept for motion compensation (whole-window reads).
+const REFERENCE_BORDER: usize = 64;
+/// Chroma value of 4:0:0 output (`1 << (BitDepthC - 1)`).
+const MONOCHROME_CHROMA: u8 = 128;
+
+/// The picture being decoded.
+#[derive(Debug)]
+struct CurrentPicture {
+    sps: Arc<Sps>,
+    /// The first slice's header (`frame_num`, marking and order count fields
+    /// are the same in every slice of a picture).
+    header: SliceHeader,
+    poc: FramePoc,
+    id: u32,
+    picture: Picture,
+    /// Deblocking control of each slice, by `MbState::slice - 1`.
+    slices: Vec<SliceFilter>,
+    decoded: usize,
+}
+
+/// A Constrained High decoder.
 #[derive(Debug)]
 pub struct Decoder {
-    sps: Option<Sps>,
-    /// The active PPS, once one is seen.
-    pps: Option<headers::Pps>,
+    sps: Vec<Option<Arc<Sps>>>,
+    pps: Vec<Option<Arc<Pps>>>,
+    /// The SPS activated by the latest IDR picture.
+    active_sps: Option<Arc<Sps>>,
     dpb: Dpb,
+    poc: PocState,
+    current: Option<CurrentPicture>,
+    /// Per-macroblock state of the current picture (reused).
+    mbs: Vec<MbState>,
+    residual: Box<Residual>,
     dsp: Dsp,
-    mc: McKernels,
+    kernels: InterKernels,
+    cavlc: CavlcTables,
+    /// Identity of the next decoded picture.
+    next_id: u32,
 }
+
 impl Default for Decoder {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl Decoder {
+    /// An empty decoder; the stream must start with parameter sets and an
+    /// IDR picture.
+    #[must_use]
+    pub fn new() -> Self {
+        let dsp = Dsp::new();
+        let kernels = InterKernels::new(&dsp);
+        Self {
+            sps: vec![None; SPS_IDS],
+            pps: vec![None; PPS_IDS],
+            active_sps: None,
+            dpb: Dpb::default(),
+            poc: PocState::default(),
+            current: None,
+            mbs: Vec::new(),
+            residual: Box::new(Residual::new()),
+            dsp,
+            kernels,
+            cavlc: CavlcTables::new(),
+            next_id: 1,
+        }
+    }
+
     /// Test hook: overwrite every reference picture with `value`, as a
     /// decoder that lost a frame would hold wrong references.
     #[cfg(test)]
     pub(crate) fn corrupt_references(&mut self, value: u8) {
         self.dpb.corrupt_pictures(value);
     }
-    /// Create an empty decoder. The first packet must include SPS/PPS and IDR.
-    #[must_use]
-    pub fn new() -> Self {
-        let dsp = Dsp::new();
-        let mc = McKernels::new(&dsp);
-        Self {
-            sps: None,
-            pps: None,
-            dpb: Dpb::default(),
-            dsp,
-            mc,
-        }
-    }
+
     /// Colour signalling of the active SPS (`None` before the first one).
     #[must_use]
     pub fn colour(&self) -> Option<ColourInfo> {
-        self.sps.map(|sps| sps.colour)
+        self.active_sps.as_ref().map(|sps| sps.colour)
     }
-    /// Decode a complete emitted access unit into visible-size I420 pixels.
+
+    /// Decode one access unit (Annex-B, one picture) and return its visible
+    /// samples, in decoding order.
     ///
     /// # Errors
-    /// Rejects truncated, malformed, unsupported or excessively large input.
+    ///
+    /// Rejects truncated, malformed, unsupported or excessively large input,
+    /// and packets that do not complete exactly one picture.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
-        if packet.len() > 64 * 1024 * 1024 {
+        if packet.len() > MAX_PACKET_BYTES {
             return Err(DecodeError::Unsupported("H264 packet allocation limit"));
         }
         let mut frame = None;
-        let mut reference_marking = None;
         for unit in annex_b_units(packet)? {
-            if frame.is_some() {
-                return Err(DecodeError::Unsupported("NAL after picture"));
-            }
-            let (&header, payload) = unit.split_first().ok_or(DecodeError::Truncated)?;
-            let nal_type = header & NAL_TYPE_MASK;
-            let reference = header & NAL_REF_IDC_MASK != 0;
-            // Only P slices of the top temporal layer are non-reference.
-            if !reference && nal_type != NAL_TYPE_NON_IDR_SLICE {
-                return Err(DecodeError::Unsupported("non-reference NAL"));
-            }
-            if header & 0x80 != 0 {
-                return Err(DecodeError::Malformed("forbidden NAL bit"));
-            }
-            let data = unescape_rbsp(payload)?;
-            match nal_type {
-                7 => {
-                    self.sps = Some(headers::sps(&data)?);
+            if let Some(decoded) = self.decode_nal(unit)? {
+                if frame.is_some() {
+                    return Err(DecodeError::Unsupported("several pictures in one packet"));
                 }
-                8 => {
-                    self.pps = Some(headers::pps(&data)?);
-                }
-                1 | 5 => {
-                    if frame.is_some() {
-                        return Err(DecodeError::Unsupported("multiple slices per packet"));
-                    }
-                    let sps = self.sps.ok_or(DecodeError::Malformed("missing SPS"))?;
-                    let pps = self.pps.ok_or(DecodeError::Malformed("missing PPS"))?;
-                    let idr = nal_type == NAL_TYPE_IDR_SLICE;
-                    let (slice, payload) = headers::slice(&data, idr, reference)?;
-                    // The emitted subset keeps one SPS and one PPS, re-sent
-                    // (with a new id after a resolution change) before IDRs.
-                    if slice.pps_id != pps.id || pps.sps_id != sps.id {
-                        return Err(DecodeError::Unsupported("H264 inactive parameter set"));
-                    }
-                    if idr {
-                        self.dpb
-                            .start_idr(sps.max_num_ref_frames, sps.frame_num_gaps);
-                    } else {
-                        self.dpb.fill_gap(slice.frame_num)?;
-                    }
-                    frame = Some(self.picture(&slice, payload, sps)?);
-                    reference_marking = reference.then_some((slice.frame_num, slice.marking));
-                }
-                _ => return Err(DecodeError::Unsupported("NAL type outside emitted subset")),
+                frame = Some(decoded);
             }
         }
-        let mut recon = frame.ok_or(DecodeError::Malformed("no H264 picture"))?;
-        let sps = self.sps.ok_or(DecodeError::Malformed("missing SPS"))?;
-        let mut visible = Picture::new(sps.width, sps.height, 0)?;
-        for plane in PlaneIndex::ALL {
-            let source = recon.plane(plane).view();
-            let mut dest = visible.plane_mut(plane).view_mut();
-            for y in 0..dest.height() {
-                let width = dest.width();
-                dest.row_mut(y).copy_from_slice(&source.row(y)[..width]);
-            }
-        }
-        if let Some((frame_num, marking)) = reference_marking {
-            recon.extend_borders();
-            self.dpb.mark(frame_num, recon, &marking)?;
-        }
-        Ok(visible)
+        frame
+            .map(|f| f.picture)
+            .ok_or(DecodeError::Malformed("packet does not complete a picture"))
     }
-    fn picture(&self, slice: &SliceHeader, payload: &[u8], sps: Sps) -> Result<Picture> {
-        let (kind, qp) = (slice.kind, slice.qp);
-        let chroma_offset = self
-            .pps
-            .ok_or(DecodeError::Malformed("slice before PPS"))?
-            .chroma_qp_offset;
-        let reference = match kind {
-            SliceKind::P => Some(self.dpb.reference(slice.frame_num, &slice.modifications)?),
-            SliceKind::I => None,
-        };
-        if reference.is_some_and(|r| r.width() != sps.cols * 16 || r.height() != sps.rows * 16) {
-            return Err(DecodeError::Malformed("missing compatible reference"));
+
+    /// Decode one NAL unit (header and payload, without start code).
+    /// Returns the picture its last slice completes.
+    ///
+    /// # Errors
+    ///
+    /// Malformed or unsupported syntax. A picture that fails is dropped.
+    pub fn decode_nal(&mut self, nal: &[u8]) -> Result<Option<DecodedFrame>> {
+        let (&header, payload) = nal.split_first().ok_or(DecodeError::Truncated)?;
+        if header & FORBIDDEN_ZERO_BIT != 0 {
+            return Err(DecodeError::Malformed("forbidden_zero_bit"));
         }
-        let mut c = cabac::Cabac::new(payload, kind, slice.cabac_init_idc, qp)?;
-        let mut recon = Picture::new(sps.cols * 16, sps.rows * 16, 64)?;
-        let mut mbs = vec![None; sps.cols * sps.rows];
-        // Dequantisation only: the elimination and rounding settings do not matter.
-        let mut quantizers: Vec<Option<MbQuantizers>> = vec![None; QP_COUNT];
-        let mut tracker = QpTracker::new(qp);
-        let mut residual = Residual::empty(ResidualKind::Inter);
-        for index in 0..mbs.len() {
-            let (col, row) = (index % sps.cols, index / sps.cols);
-            let nb = Neighbours::of(&mbs, sps.cols, col, row);
-            let mb = syntax::macroblock(&mut c, kind, &nb, &mut tracker, &mut residual)?;
-            let (x, y) = (col * 16, row * 16);
-            let mb_qp = mb.info.qp;
-            let quant = quantizers[usize::from(mb_qp)].get_or_insert_with(|| {
-                MbQuantizers::new(
-                    mb_qp,
-                    Elimination::NONE,
-                    DEQUANT_ROUNDING_DIVISOR,
-                    1.0,
-                    1.0,
-                    chroma_offset,
-                )
-            });
-            self.reconstruct(&mut recon, reference, (&mb, &residual), x, y, mb_qp, quant)?;
-            mbs[index] = Some(mb.info);
-            let end = c.terminate()?;
-            if end != (index + 1 == mbs.len()) {
-                return Err(DecodeError::Malformed("slice macroblock count"));
-            }
-        }
-        crate::deblock::deblock_picture(
-            &self.dsp,
-            &mut recon,
-            &mbs,
-            sps.cols,
-            chroma_offset,
-            slice.deblock,
-        );
-        Ok(recon)
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn reconstruct(
-        &self,
-        recon: &mut Picture,
-        reference: Option<&Picture>,
-        (mb, residual): (&syntax::Macroblock, &Residual),
-        x: usize,
-        y: usize,
-        qp: u8,
-        q: &MbQuantizers,
-    ) -> Result<()> {
-        let mut pred = Prediction::ZERO;
-        if mb.info.is_intra() {
-            let avail = Availability::at(x, y);
-            if !predict::ChromaMode::usable(avail).any(|m| m == mb.info.chroma_pred_mode) {
-                return Err(DecodeError::Malformed("unavailable chroma intra samples"));
-            }
-            for (comp, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-                pred.chroma[comp] = predict::chroma_8x8(
-                    &recon.plane(plane).view(),
-                    x / 2,
-                    y / 2,
-                    mb.info.chroma_pred_mode,
-                );
-            }
-            if mb.info.kind == MbKind::Intra4x4 {
-                self.intra4(recon, mb, residual, x, y, qp)?;
-            } else {
-                if !predict::Intra16x16Mode::usable(avail).any(|m| m == mb.luma_mode) {
-                    return Err(DecodeError::Malformed("unavailable luma intra samples"));
+        let nal_ref_idc = u32::from((header >> NAL_REF_IDC_SHIFT) & NAL_REF_IDC_MASK);
+        match header & NAL_TYPE_MASK {
+            NAL_SLICE | NAL_IDR_SLICE => {
+                let idr = header & NAL_TYPE_MASK == NAL_IDR_SLICE;
+                let rbsp = unescape_rbsp(payload)?;
+                let result = self.slice(&rbsp, idr, nal_ref_idc);
+                if result.is_err() {
+                    self.current = None;
                 }
-                pred.luma =
-                    predict::luma_16x16(&recon.plane(PlaneIndex::Y).view(), x, y, mb.luma_mode);
+                result
             }
+            NAL_SPS => {
+                let sps = sps::parse(&unescape_rbsp(payload)?)?;
+                let id = sps.id as usize;
+                self.sps[id] = Some(Arc::new(sps));
+                Ok(None)
+            }
+            NAL_PPS => {
+                let pps = pps::parse(&unescape_rbsp(payload)?)?;
+                let id = pps.id as usize;
+                self.pps[id] = Some(Arc::new(pps));
+                Ok(None)
+            }
+            NAL_PARTITION_A..=NAL_PARTITION_C => {
+                Err(DecodeError::Unsupported("H264 data partitioning"))
+            }
+            // SEI, delimiters, end of sequence/stream, filler, SPS
+            // extensions, auxiliary pictures and the SVC/MVC extension NAL
+            // units do not affect the primary pictures of this profile.
+            _ => Ok(None),
+        }
+    }
+
+    /// One slice NAL unit's RBSP.
+    fn slice(&mut self, rbsp: &[u8], idr: bool, nal_ref_idc: u32) -> Result<Option<DecodedFrame>> {
+        if idr && nal_ref_idc == 0 {
+            return Err(DecodeError::Malformed("IDR picture with nal_ref_idc 0"));
+        }
+        let pps_id = slice::parse_pps_id(rbsp)? as usize;
+        let pps = self.pps[pps_id]
+            .clone()
+            .ok_or(DecodeError::Malformed("slice refers to a missing PPS"))?;
+        let sps = self.sps[pps.sps_id as usize]
+            .clone()
+            .ok_or(DecodeError::Malformed("PPS refers to a missing SPS"))?;
+        let mut reader = Reader::new(rbsp);
+        let header = slice::parse(&mut reader, &sps, &pps, idr, nal_ref_idc)?;
+        if header.first_mb == 0 {
+            if self.current.take().is_some() {
+                return Err(DecodeError::Malformed("picture with missing slices"));
+            }
+            self.start_picture(&sps, &header)?;
+        }
+        let current = self.current.as_mut().ok_or(DecodeError::Malformed(
+            "slice of a picture without its first slice",
+        ))?;
+        if !Arc::ptr_eq(&current.sps, &sps)
+            || current.header.frame_num != header.frame_num
+            || current.header.idr != header.idr
+        {
+            return Err(DecodeError::Malformed("slice of another picture"));
+        }
+        self.decode_slice_data(&pps, &header, reader)?;
+        let current = self.current.as_ref().expect("picture in progress");
+        if current.decoded < current.sps.mbs() {
+            return Ok(None);
+        }
+        self.finish_picture().map(Some)
+    }
+
+    /// Activate parameter sets and references for a new picture (§8.2.1,
+    /// §8.2.5.2) and allocate it.
+    fn start_picture(&mut self, sps: &Arc<Sps>, header: &SliceHeader) -> Result<()> {
+        if header.idr {
+            self.dpb
+                .start_idr(sps.max_num_ref_frames, sps.max_frame_num());
+            self.active_sps = Some(sps.clone());
         } else {
-            macroblock::predict_inter(
-                &self.mc,
-                reference.ok_or(DecodeError::Malformed("missing reference"))?,
-                x,
-                y,
-                &mb.info.mvs,
-                &mut pred,
-            );
+            let active = self.active_sps.as_ref().ok_or(DecodeError::Malformed(
+                "stream does not start with an IDR picture",
+            ))?;
+            if **active != **sps {
+                return Err(DecodeError::Malformed("SPS changed outside an IDR picture"));
+            }
+            for frame_num in self
+                .dpb
+                .gap(header.frame_num, sps.gaps_in_frame_num_allowed)?
+            {
+                self.poc.gap_frame(sps, frame_num);
+                self.dpb.insert_gap_frame(frame_num)?;
+            }
         }
-        macroblock::reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, q);
+        let poc = self.poc.derive(sps, header);
+        let mut picture = Picture::new(sps.width_mbs * 16, sps.height_mbs * 16, REFERENCE_BORDER)?;
+        if sps.monochrome {
+            for plane in [PlaneIndex::U, PlaneIndex::V] {
+                picture.plane_mut(plane).view_mut().fill(MONOCHROME_CHROMA);
+            }
+        }
+        self.mbs.clear();
+        self.mbs.resize(sps.mbs(), MbState::EMPTY);
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.current = Some(CurrentPicture {
+            sps: sps.clone(),
+            header: header.clone(),
+            poc,
+            id,
+            picture,
+            slices: Vec::new(),
+            decoded: 0,
+        });
         Ok(())
     }
-    fn intra4(
-        &self,
-        recon: &mut Picture,
-        mb: &syntax::Macroblock,
-        residual: &Residual,
-        x: usize,
-        y: usize,
-        qp: u8,
+
+    /// Decode the macroblocks of one slice into the current picture.
+    fn decode_slice_data(
+        &mut self,
+        pps: &Pps,
+        header: &SliceHeader,
+        reader: Reader<'_>,
     ) -> Result<()> {
-        let quant = H264Quantizer::new(qp, true);
-        let size = BlockSize::new(4, 4).ok_or(DecodeError::Malformed("4x4 kernel"))?;
-        for index in 0..16 {
-            let (bx, by) = crate::intra4x4::block_position(index);
-            let (px, py) = (x + bx * 4, y + by * 4);
-            let nb = crate::intra4x4::Neighbours::gather(
-                &recon.plane(PlaneIndex::Y).view(),
-                px,
-                py,
-                bx,
-                by,
-                x + 16 < recon.width(),
-            );
-            let mode = mb.info.intra_4x4_modes[by * 4 + bx];
-            if !nb.allows(mode) {
-                return Err(DecodeError::Malformed("unavailable Intra4x4 samples"));
-            }
-            let pred = nb.predict(mode);
-            let mut scaled = [[0i32; 16]; 1];
-            let mut block = [[0i32; 16]; 1];
-            self.dsp.h264_dequantize_4x4(
-                &residual.luma[by * 4 + bx..=by * 4 + bx],
-                &quant,
-                &mut scaled,
-            );
-            self.dsp.h264_inverse_4x4(&scaled, &mut block);
-            let residual = block[0].map(|v| v as i16);
-            let mut dst = recon
-                .plane_mut(PlaneIndex::Y)
-                .region_mut(px as isize, py as isize, 4, 4)
-                .ok_or(DecodeError::Malformed("intra destination"))?;
-            for row in 0..4 {
-                dst.row_mut(row)
-                    .copy_from_slice(&pred[row * 4..row * 4 + 4]);
-            }
-            self.dsp.add_residual(size, &mut dst, &residual, 4);
+        let current = self.current.as_mut().expect("picture in progress");
+        let sps = current.sps.clone();
+        current.slices.push(SliceFilter {
+            control: header.deblock,
+            chroma_qp_offset: pps.chroma_qp_offset,
+        });
+        let slice_no = current.slices.len() as u32;
+        let refs = match header.slice_type {
+            SliceType::P => self.dpb.ref_list(
+                header.frame_num,
+                header.num_ref_idx_active,
+                &header.modifications,
+            )?,
+            SliceType::I => Vec::new(),
+        };
+        let coded_size = (current.picture.width(), current.picture.height());
+        if refs
+            .iter()
+            .flatten()
+            .any(|r| (r.picture.width(), r.picture.height()) != coded_size)
+        {
+            return Err(DecodeError::Malformed("reference of another size"));
         }
+        let ref_ids: Vec<Option<u32>> = refs.iter().map(|r| r.as_ref().map(|r| r.id)).collect();
+        let scaling = match &pps.scaling {
+            Some(parsed) => scaling::resolve(parsed, sps.scaling_present.then_some(&sps.scaling)),
+            None => sps.scaling,
+        };
+        let dequantiser = Dequantiser::new(LevelScale::new(&scaling), pps.chroma_qp_offset);
+        let params = SliceParams {
+            slice_type: header.slice_type,
+            num_ref_idx_active: header.num_ref_idx_active,
+            ref_ids: &ref_ids,
+            transform_8x8_mode: pps.transform_8x8_mode,
+            constrained_intra_pred: pps.constrained_intra_pred,
+            monochrome: sps.monochrome,
+            dequantiser: &dequantiser,
+        };
+        let recon = ReconContext {
+            dsp: &self.dsp,
+            inter: InterContext {
+                kernels: &self.kernels,
+                refs: &refs,
+                weights: header.weights.as_ref(),
+                monochrome: sps.monochrome,
+            },
+            constrained_intra_pred: pps.constrained_intra_pred,
+            monochrome: sps.monochrome,
+        };
+        let mut decoder = SliceDecoder {
+            params,
+            recon,
+            picture: &mut current.picture,
+            mbs: &mut self.mbs,
+            width_mbs: sps.width_mbs,
+            slice_no,
+            residual: &mut self.residual,
+            qp: header.qp,
+            decoded: 0,
+        };
+        if pps.cabac {
+            let engine = Cabac::new(
+                reader.remaining_bytes(),
+                header.slice_type,
+                header.cabac_init_idc,
+                header.qp,
+            )?;
+            decoder.cabac(&mut CabacSyntax::new(engine), header.first_mb)?;
+        } else {
+            decoder.cavlc(&mut CavlcSyntax::new(reader, &self.cavlc), header.first_mb)?;
+        }
+        current.decoded += decoder.decoded;
         Ok(())
     }
+
+    /// Deblock, mark and output the completed current picture.
+    fn finish_picture(&mut self) -> Result<DecodedFrame> {
+        let CurrentPicture {
+            sps,
+            header,
+            poc,
+            id,
+            mut picture,
+            slices,
+            ..
+        } = self.current.take().expect("picture in progress");
+        deblock::deblock_picture(
+            &self.dsp,
+            &mut picture,
+            &self.mbs,
+            sps.width_mbs,
+            &slices,
+            sps.monochrome,
+        );
+        let visible = crop(&picture, &sps)?;
+        let reset = header.marking.resets();
+        if header.reference {
+            picture.extend_borders();
+            let reference = RefPicture {
+                id,
+                picture: Arc::new(picture),
+            };
+            self.dpb
+                .mark(header.frame_num, reference, &header.marking)?;
+        }
+        self.poc.picture_done(&sps, &header, poc, reset);
+        Ok(DecodedFrame {
+            picture: visible,
+            poc: if reset { 0 } else { poc.value() },
+            new_sequence: header.idr || reset,
+            reorder_depth: sps
+                .max_num_reorder_frames
+                .map_or_else(|| sps.dpb_frames(), |frames| frames as usize),
+        })
+    }
+}
+
+/// The visible part of a decoded picture (frame cropping, §7.4.2.1.1).
+fn crop(picture: &Picture, sps: &Sps) -> Result<Picture> {
+    let (width, height) = sps.visible_size();
+    let mut visible = Picture::new(width, height, 0)?;
+    for plane in PlaneIndex::ALL {
+        let (dx, dy) = if plane == PlaneIndex::Y {
+            (sps.crop.left, sps.crop.top)
+        } else {
+            (sps.crop.left / 2, sps.crop.top / 2)
+        };
+        let source = picture.plane(plane).view();
+        let mut dest = visible.plane_mut(plane).view_mut();
+        for y in 0..dest.height() {
+            let w = dest.width();
+            dest.row_mut(y)
+                .copy_from_slice(&source.row(y + dy)[dx..dx + w]);
+        }
+    }
+    Ok(visible)
 }

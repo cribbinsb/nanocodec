@@ -1,32 +1,34 @@
-//! The decoded picture buffer for the emitted subset: short-term frames
-//! with sliding-window marking (§8.2.5.3) and `frame_num` gap filling
-//! (§8.2.5.2), long-term frames from IDR marking or memory management
-//! operations (§8.2.5.1, §8.2.5.4), and one-entry P reference lists with
-//! optional modification by picture number or long-term picture number
-//! (§8.2.4).
+//! Reference frame marking and reference picture lists of frames:
+//! sliding-window and adaptive marking with all memory management
+//! operations (§8.2.5), `frame_num` gap filling with "non-existing" frames
+//! (§8.2.5.2), P list initialisation (§8.2.4.2.1) and modification
+//! (§8.2.4.3).
 //!
-//! Memory management operation 5 (which resets `frame_num`) is never
-//! emitted and is rejected while parsing.
+//! Output order is not handled here: decoded pictures are shared with the
+//! output queue (`output.rs`) through `Arc`s.
+
+use std::sync::Arc;
 
 use nc_common::Picture;
 
 use super::{DecodeError, Result};
-use crate::params::MAX_FRAME_NUM;
 
-/// One short-term reference frame. Frames inferred for a `frame_num` gap
-/// ("non-existing" frames) have no picture and may not be referenced.
-#[derive(Debug)]
-struct ShortTermFrame {
-    frame_num: u32,
-    picture: Option<Picture>,
+/// A decoded picture with the identity the deblocking filter compares
+/// ("different reference pictures", §8.7.2.1) and its frame size.
+#[derive(Debug, Clone)]
+pub(super) struct RefPicture {
+    pub id: u32,
+    pub picture: Arc<Picture>,
 }
 
-/// One long-term reference frame (`LongTermPicNum` = `LongTermFrameIdx`
-/// for frames, eq. 8-29).
-#[derive(Debug)]
-struct LongTermFrame {
-    long_term_frame_idx: u32,
-    picture: Picture,
+/// One reference frame. Frames inferred for a `frame_num` gap
+/// ("non-existing" frames) have no picture and must not be referenced.
+#[derive(Debug, Clone)]
+struct RefFrame {
+    picture: Option<RefPicture>,
+    frame_num: u32,
+    /// `LongTermFrameIdx` of a long-term frame; `None`: short-term.
+    long_term_idx: Option<u32>,
 }
 
 /// A `ref_pic_list_modification()` command (§7.3.3.1).
@@ -36,316 +38,375 @@ pub(super) enum Modification {
     Subtract(u32),
     /// `modification_of_pic_nums_idc` 1: add `abs_diff_pic_num_minus1 + 1`.
     Add(u32),
-    /// `modification_of_pic_nums_idc` 2: the long-term picture with this
-    /// `long_term_pic_num`.
+    /// `modification_of_pic_nums_idc` 2: this `long_term_pic_num`.
     LongTerm(u32),
 }
 
 /// A memory management control operation (§7.3.3.3, Table 7-9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mmco {
-    /// 1: the short-term picture `difference_of_pic_nums_minus1 + 1` below
-    /// the current picture number becomes unused.
+    /// 1: release the short-term frame `difference_of_pic_nums_minus1 + 1`
+    /// below the current picture number.
     ReleaseShortTerm(u32),
-    /// 2: the long-term picture with this `long_term_pic_num` becomes unused.
+    /// 2: release the long-term frame with this `long_term_pic_num`.
     ReleaseLongTerm(u32),
-    /// 3: a short-term picture (by `difference_of_pic_nums_minus1`) becomes
-    /// long-term frame `long_term_frame_idx`.
+    /// 3: make a short-term frame long-term frame `long_term_frame_idx`.
     ShortTermToLongTerm {
         difference_of_pic_nums_minus1: u32,
         long_term_frame_idx: u32,
     },
-    /// 4: `MaxLongTermFrameIdx` from `max_long_term_frame_idx_plus1`.
+    /// 4: `max_long_term_frame_idx_plus1`.
     MaxLongTermFrameIdx(u32),
-    /// 6: the current picture becomes long-term frame `long_term_frame_idx`.
+    /// 5: release every reference frame (and reset `frame_num` and POC).
+    ReleaseAll,
+    /// 6: make the current frame long-term frame `long_term_frame_idx`.
     CurrentToLongTerm(u32),
 }
 
-/// How a decoded reference picture is marked (`dec_ref_pic_marking()`).
+/// The frame a list modification moves: by `PicNum` or `LongTermPicNum`.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    ShortTerm(i64),
+    LongTerm(u32),
+}
+
+/// How a decoded picture is marked (`dec_ref_pic_marking()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Marking {
+    /// `nal_ref_idc` 0.
+    NonReference,
     /// An IDR picture, long-term when `long_term_reference_flag` is set.
     Idr { long_term: bool },
-    /// The sliding window (`adaptive_ref_pic_marking_mode_flag` 0).
+    /// `adaptive_ref_pic_marking_mode_flag` 0.
     SlidingWindow,
     /// Memory management operations, in order.
     Adaptive(Vec<Mmco>),
 }
 
-/// Short-term reference frames (oldest first) and long-term frames.
+impl Marking {
+    /// Whether the marking contains memory management operation 5.
+    pub fn resets(&self) -> bool {
+        matches!(self, Self::Adaptive(ops) if ops.contains(&Mmco::ReleaseAll))
+    }
+}
+
+/// The reference frames of the coded video sequence.
 #[derive(Debug, Default)]
 pub(super) struct Dpb {
-    frames: Vec<ShortTermFrame>,
-    long_term: Vec<LongTermFrame>,
+    frames: Vec<RefFrame>,
     /// `MaxLongTermFrameIdx` (`None`: "no long-term frame indices").
     max_long_term_frame_idx: Option<u32>,
     /// `PrevRefFrameNum` (§7.4.3).
     prev_ref_frame_num: u32,
-    /// `max_num_ref_frames` of the active SPS.
+    /// `max_num_ref_frames` of the active SPS (at least 1).
     max_frames: usize,
-    /// `gaps_in_frame_num_value_allowed_flag` of the active SPS.
-    gaps_allowed: bool,
+    /// `MaxFrameNum` of the active SPS.
+    max_frame_num: u32,
 }
 
 impl Dpb {
     /// Test hook: overwrite every reference picture with `value`, as a
-    /// decoder that lost a frame would hold wrong references (intra-refresh
-    /// recovery tests).
+    /// decoder that lost a frame would hold wrong references.
     #[cfg(test)]
     pub(super) fn corrupt_pictures(&mut self, value: u8) {
-        let short_term = self.frames.iter_mut().filter_map(|f| f.picture.as_mut());
-        let long_term = self.long_term.iter_mut().map(|f| &mut f.picture);
-        for picture in short_term.chain(long_term) {
-            for plane in nc_common::PlaneIndex::ALL {
-                picture.plane_mut(plane).view_mut().fill(value);
+        for frame in &mut self.frames {
+            if let Some(reference) = &mut frame.picture {
+                let picture = Arc::make_mut(&mut reference.picture);
+                for plane in nc_common::PlaneIndex::ALL {
+                    picture.plane_mut(plane).view_mut().fill(value);
+                }
+                picture.extend_borders();
             }
-            picture.extend_borders();
         }
     }
+
     /// Start a coded video sequence at an IDR picture (§8.2.5.1: every
-    /// reference picture is marked unused).
-    pub fn start_idr(&mut self, max_frames: usize, gaps_allowed: bool) {
-        self.frames.clear();
-        self.long_term.clear();
-        self.max_long_term_frame_idx = None;
-        self.prev_ref_frame_num = 0;
+    /// reference frame becomes unused).
+    pub fn start_idr(&mut self, max_frames: usize, max_frame_num: u32) {
+        self.release_all();
         self.max_frames = max_frames.max(1);
-        self.gaps_allowed = gaps_allowed;
+        self.max_frame_num = max_frame_num;
     }
 
-    /// Before decoding a non-IDR picture with `frame_num`: infer the frames
-    /// of any `frame_num` gap (§8.2.5.2).
+    fn release_all(&mut self) {
+        self.frames.clear();
+        self.max_long_term_frame_idx = None;
+        self.prev_ref_frame_num = 0;
+    }
+
+    /// The `frame_num` values a picture with `frame_num` implies are missing
+    /// (§8.2.5.2), in order; empty without a gap.
     ///
     /// # Errors
     ///
     /// A gap the SPS does not allow.
-    pub fn fill_gap(&mut self, frame_num: u32) -> Result<()> {
-        let expected = (self.prev_ref_frame_num + 1) % MAX_FRAME_NUM;
+    pub fn gap(&self, frame_num: u32, gaps_allowed: bool) -> Result<Vec<u32>> {
+        let expected = (self.prev_ref_frame_num + 1) % self.max_frame_num;
         if frame_num == self.prev_ref_frame_num || frame_num == expected {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        if !self.gaps_allowed {
+        if !gaps_allowed {
             return Err(DecodeError::Malformed("frame_num gap"));
         }
+        let mut missing = Vec::new();
         let mut unused = expected;
         while unused != frame_num {
-            self.slide_and_store(unused, None)?;
-            unused = (unused + 1) % MAX_FRAME_NUM;
+            missing.push(unused);
+            unused = (unused + 1) % self.max_frame_num;
         }
+        Ok(missing)
+    }
+
+    /// Store a "non-existing" short-term frame for a gap `frame_num`
+    /// (sliding window marking, §8.2.5.2).
+    pub fn insert_gap_frame(&mut self, frame_num: u32) -> Result<()> {
+        self.sliding_window(frame_num)?;
+        self.frames.push(RefFrame {
+            picture: None,
+            frame_num,
+            long_term_idx: None,
+        });
+        self.prev_ref_frame_num = frame_num;
         Ok(())
     }
 
-    /// The reference picture at index 0 of the P list of a picture with
-    /// `frame_num`, after `modifications` (§8.2.4.2.1: short-term frames by
-    /// descending `PicNum`, then long-term frames by ascending
-    /// `LongTermPicNum`; §8.2.4.3).
+    /// `FrameNumWrap` / `PicNum` of a short-term frame seen from a picture
+    /// with `current` `frame_num` (eqs. 8-27, 8-28).
+    fn pic_num(&self, frame_num: u32, current: u32) -> i64 {
+        if frame_num > current {
+            i64::from(frame_num) - i64::from(self.max_frame_num)
+        } else {
+            i64::from(frame_num)
+        }
+    }
+
+    /// The P reference list (`RefPicList0`) of a slice of the picture with
+    /// `frame_num`: `count` entries after `modifications`. Entries are
+    /// `None` where no reference picture exists (they must not be used).
     ///
     /// # Errors
     ///
-    /// An empty list, or a modification naming no usable frame.
-    pub fn reference(&self, frame_num: u32, modifications: &[Modification]) -> Result<&Picture> {
-        let short_term = |wanted: i64| {
-            self.frames
-                .iter()
-                .find(|f| pic_num(f.frame_num, frame_num) == wanted)
-                .and_then(|f| f.picture.as_ref())
-        };
-        let long_term = |wanted: u32| {
-            self.long_term
-                .iter()
-                .find(|f| f.long_term_frame_idx == wanted)
-                .map(|f| &f.picture)
-        };
-        let picture = match modifications.first() {
-            // With one active entry, only the first command fills index 0.
-            Some(&Modification::LongTerm(long_term_pic_num)) => long_term(long_term_pic_num),
-            Some(&Modification::Subtract(minus1)) => {
-                short_term(modified_pic_num(frame_num, -(i64::from(minus1) + 1)))
+    /// A modification that names no reference frame.
+    pub fn ref_list(
+        &self,
+        frame_num: u32,
+        count: usize,
+        modifications: &[Modification],
+    ) -> Result<Vec<Option<RefPicture>>> {
+        // §8.2.4.2.1: short-term frames by descending PicNum, then
+        // long-term frames by ascending LongTermPicNum.
+        let mut short: Vec<&RefFrame> = self
+            .frames
+            .iter()
+            .filter(|f| f.long_term_idx.is_none())
+            .collect();
+        short.sort_by_key(|f| std::cmp::Reverse(self.pic_num(f.frame_num, frame_num)));
+        let mut long: Vec<&RefFrame> = self
+            .frames
+            .iter()
+            .filter(|f| f.long_term_idx.is_some())
+            .collect();
+        long.sort_by_key(|f| f.long_term_idx);
+        // One spare entry: the modification process works on count + 1.
+        let mut list: Vec<Option<&RefFrame>> = short.into_iter().chain(long).map(Some).collect();
+        list.resize(count + 1, None);
+        self.modify(&mut list, frame_num, count, modifications)?;
+        Ok(list[..count]
+            .iter()
+            .map(|entry| entry.and_then(|f| f.picture.clone()))
+            .collect())
+    }
+
+    /// §8.2.4.3.1 and §8.2.4.3.2 on a list of `count + 1` entries.
+    fn modify<'a>(
+        &'a self,
+        list: &mut [Option<&'a RefFrame>],
+        frame_num: u32,
+        count: usize,
+        modifications: &[Modification],
+    ) -> Result<()> {
+        let max_pic_num = i64::from(self.max_frame_num);
+        let current = i64::from(frame_num);
+        let mut pred = current;
+        for (ref_idx, &command) in modifications.iter().enumerate() {
+            if ref_idx >= count {
+                return Err(DecodeError::Malformed("too many list modifications"));
             }
-            Some(&Modification::Add(minus1)) => {
-                short_term(modified_pic_num(frame_num, i64::from(minus1) + 1))
-            }
-            None => match self
+            let target = match command {
+                Modification::Subtract(diff) | Modification::Add(diff) => {
+                    let diff = i64::from(diff) + 1;
+                    if diff > max_pic_num {
+                        return Err(DecodeError::Malformed("abs_diff_pic_num_minus1"));
+                    }
+                    // eqs. 8-34, 8-35: picNumLXNoWrap, then wrapped picNumLX.
+                    let mut no_wrap = if matches!(command, Modification::Subtract(_)) {
+                        pred - diff
+                    } else {
+                        pred + diff
+                    };
+                    if no_wrap < 0 {
+                        no_wrap += max_pic_num;
+                    } else if no_wrap >= max_pic_num {
+                        no_wrap -= max_pic_num;
+                    }
+                    pred = no_wrap;
+                    Target::ShortTerm(if no_wrap > current {
+                        no_wrap - max_pic_num
+                    } else {
+                        no_wrap
+                    })
+                }
+                Modification::LongTerm(long_term_pic_num) => Target::LongTerm(long_term_pic_num),
+            };
+            let is_target = |f: &RefFrame| match target {
+                Target::ShortTerm(pic_num) => {
+                    f.long_term_idx.is_none() && self.pic_num(f.frame_num, frame_num) == pic_num
+                }
+                Target::LongTerm(long_term_pic_num) => f.long_term_idx == Some(long_term_pic_num),
+            };
+            let frame = self
                 .frames
                 .iter()
-                .max_by_key(|f| pic_num(f.frame_num, frame_num))
-            {
-                Some(newest) => newest.picture.as_ref(),
-                None => self
-                    .long_term
-                    .iter()
-                    .min_by_key(|f| f.long_term_frame_idx)
-                    .map(|f| &f.picture),
-            },
-        };
-        picture.ok_or(DecodeError::Malformed("missing H264 reference"))
-    }
-
-    /// Mark the decoded reference picture with `frame_num` (§8.2.5.1).
-    ///
-    /// # Errors
-    ///
-    /// Operations naming absent pictures or out-of-range indices, or more
-    /// reference frames than `max_num_ref_frames`.
-    pub fn mark(&mut self, frame_num: u32, picture: Picture, marking: &Marking) -> Result<()> {
-        match marking {
-            Marking::Idr { long_term: true } => {
-                self.max_long_term_frame_idx = Some(0);
-                self.long_term.push(LongTermFrame {
-                    long_term_frame_idx: 0,
-                    picture,
-                });
-                self.prev_ref_frame_num = frame_num;
-            }
-            Marking::Idr { long_term: false } | Marking::SlidingWindow => {
-                self.slide_and_store(frame_num, Some(picture))?;
-            }
-            Marking::Adaptive(operations) => {
-                let mut current = Some(picture);
-                for &operation in operations {
-                    self.apply(operation, frame_num, &mut current)?;
+                .find(|f| is_target(f))
+                .ok_or(DecodeError::Malformed(
+                    "list modification names no reference frame",
+                ))?;
+            // Insert at ref_idx, then drop the later duplicate (eqs. 8-37, 8-38).
+            list.copy_within(ref_idx..count, ref_idx + 1);
+            list[ref_idx] = Some(frame);
+            let mut next = ref_idx + 1;
+            for c in ref_idx + 1..=count {
+                if list[c].is_none_or(|f| !is_target(f)) {
+                    list[next] = list[c];
+                    next += 1;
                 }
-                if let Some(picture) = current {
-                    self.frames.push(ShortTermFrame {
-                        frame_num,
-                        picture: Some(picture),
-                    });
-                }
-                if self.frames.len() + self.long_term.len() > self.max_frames {
-                    return Err(DecodeError::Malformed("too many H264 reference frames"));
-                }
-                self.prev_ref_frame_num = frame_num;
             }
         }
         Ok(())
     }
 
-    /// One memory management operation of the picture with `frame_num`
-    /// (§8.2.5.4); `current` is taken when it becomes long-term.
-    fn apply(
-        &mut self,
-        operation: Mmco,
-        frame_num: u32,
-        current: &mut Option<Picture>,
-    ) -> Result<()> {
+    /// Mark the decoded `picture` with `frame_num` (§8.2.5.1). Non-reference
+    /// pictures are not kept.
+    ///
+    /// # Errors
+    ///
+    /// Operations naming no frame, or long-term indices above the maximum.
+    pub fn mark(&mut self, frame_num: u32, picture: RefPicture, marking: &Marking) -> Result<()> {
+        let mut long_term_idx = None;
+        match marking {
+            Marking::NonReference => return Ok(()),
+            Marking::Idr { long_term } => {
+                // §8.2.5.1: a long-term IDR sets MaxLongTermFrameIdx to 0.
+                self.max_long_term_frame_idx = long_term.then_some(0);
+                long_term_idx = long_term.then_some(0);
+            }
+            Marking::SlidingWindow => self.sliding_window(frame_num)?,
+            Marking::Adaptive(operations) => {
+                for &operation in operations {
+                    if let Some(idx) = self.apply(frame_num, operation)? {
+                        long_term_idx = Some(idx);
+                    }
+                }
+            }
+        }
+        let frame_num = if marking.resets() { 0 } else { frame_num };
+        if long_term_idx.is_none() {
+            // A non-conforming stream can exceed max_num_ref_frames after
+            // adaptive marking; the oldest short-term frame goes first.
+            while self.frames.len() >= self.max_frames {
+                self.remove_oldest_short_term(frame_num)?;
+            }
+        }
+        self.frames.push(RefFrame {
+            picture: Some(picture),
+            frame_num,
+            long_term_idx,
+        });
+        self.prev_ref_frame_num = frame_num;
+        Ok(())
+    }
+
+    /// One memory management operation (§8.2.5.4); returns the current
+    /// frame's `LongTermFrameIdx` for operation 6.
+    fn apply(&mut self, frame_num: u32, operation: Mmco) -> Result<Option<u32>> {
+        let short_term = |dpb: &Self, difference: u32| -> Result<usize> {
+            // eq. 8-39: picNumX = CurrPicNum - (difference_of_pic_nums_minus1 + 1).
+            let pic_num = i64::from(frame_num) - i64::from(difference) - 1;
+            dpb.frames
+                .iter()
+                .position(|f| {
+                    f.long_term_idx.is_none() && dpb.pic_num(f.frame_num, frame_num) == pic_num
+                })
+                .ok_or(DecodeError::Malformed("MMCO names no short-term frame"))
+        };
         match operation {
-            Mmco::ReleaseShortTerm(difference_of_pic_nums_minus1) => {
-                // §8.2.5.4.1
-                let index = self.short_term_index(frame_num, difference_of_pic_nums_minus1)?;
+            Mmco::ReleaseShortTerm(difference) => {
+                let index = short_term(self, difference)?;
                 self.frames.remove(index);
             }
             Mmco::ReleaseLongTerm(long_term_pic_num) => {
-                // §8.2.5.4.2
-                let index = self
-                    .long_term
-                    .iter()
-                    .position(|f| f.long_term_frame_idx == long_term_pic_num)
-                    .ok_or(DecodeError::Malformed("MMCO 2 picture"))?;
-                self.long_term.remove(index);
+                self.frames
+                    .retain(|f| f.long_term_idx != Some(long_term_pic_num));
             }
             Mmco::ShortTermToLongTerm {
                 difference_of_pic_nums_minus1,
                 long_term_frame_idx,
             } => {
-                // §8.2.5.4.3
-                let index = self.short_term_index(frame_num, difference_of_pic_nums_minus1)?;
-                let picture = self.frames[index]
-                    .picture
-                    .take()
-                    .ok_or(DecodeError::Malformed("MMCO 3 on a non-existing frame"))?;
-                self.frames.remove(index);
-                self.store_long_term(long_term_frame_idx, picture)?;
+                self.check_long_term_idx(long_term_frame_idx)?;
+                short_term(self, difference_of_pic_nums_minus1)?;
+                self.frames
+                    .retain(|f| f.long_term_idx != Some(long_term_frame_idx));
+                let index = short_term(self, difference_of_pic_nums_minus1)?;
+                self.frames[index].long_term_idx = Some(long_term_frame_idx);
             }
             Mmco::MaxLongTermFrameIdx(plus1) => {
-                // §8.2.5.4.4
                 self.max_long_term_frame_idx = plus1.checked_sub(1);
                 let max = self.max_long_term_frame_idx;
-                self.long_term
-                    .retain(|f| max.is_some_and(|max| f.long_term_frame_idx <= max));
+                self.frames.retain(|f| {
+                    f.long_term_idx
+                        .is_none_or(|idx| max.is_some_and(|m| idx <= m))
+                });
             }
+            Mmco::ReleaseAll => self.release_all(),
             Mmco::CurrentToLongTerm(long_term_frame_idx) => {
-                // §8.2.5.4.6
-                let picture = current
-                    .take()
-                    .ok_or(DecodeError::Malformed("MMCO 6 repeated"))?;
-                self.store_long_term(long_term_frame_idx, picture)?;
+                self.check_long_term_idx(long_term_frame_idx)?;
+                self.frames
+                    .retain(|f| f.long_term_idx != Some(long_term_frame_idx));
+                return Ok(Some(long_term_frame_idx));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    /// Index of the short-term frame `difference_of_pic_nums_minus1 + 1`
-    /// picture numbers below the current one (eq. 8-39).
-    fn short_term_index(
-        &self,
-        frame_num: u32,
-        difference_of_pic_nums_minus1: u32,
-    ) -> Result<usize> {
-        let wanted = i64::from(frame_num) - (i64::from(difference_of_pic_nums_minus1) + 1);
-        self.frames
-            .iter()
-            .position(|f| pic_num(f.frame_num, frame_num) == wanted)
-            .ok_or(DecodeError::Malformed("MMCO short-term picture"))
-    }
-
-    /// Store `picture` as long-term frame `long_term_frame_idx`, replacing
-    /// the frame that had the index (§8.2.5.4.3, §8.2.5.4.6).
-    fn store_long_term(&mut self, long_term_frame_idx: u32, picture: Picture) -> Result<()> {
-        if self
-            .max_long_term_frame_idx
-            .is_none_or(|max| long_term_frame_idx > max)
-        {
+    fn check_long_term_idx(&self, idx: u32) -> Result<()> {
+        if self.max_long_term_frame_idx.is_none_or(|max| idx > max) {
             return Err(DecodeError::Malformed("LongTermFrameIdx above the maximum"));
         }
-        self.long_term
-            .retain(|f| f.long_term_frame_idx != long_term_frame_idx);
-        self.long_term.push(LongTermFrame {
-            long_term_frame_idx,
-            picture,
-        });
         Ok(())
     }
 
-    /// Sliding-window marking (§8.2.5.3) followed by storing a short-term
-    /// frame.
-    fn slide_and_store(&mut self, frame_num: u32, picture: Option<Picture>) -> Result<()> {
-        if self.frames.len() + self.long_term.len() >= self.max_frames {
-            // The smallest FrameNumWrap is the oldest frame; long-term frames
-            // are never removed by the window.
-            let oldest = (0..self.frames.len())
-                .min_by_key(|&i| pic_num(self.frames[i].frame_num, frame_num))
-                .ok_or(DecodeError::Malformed("H264 DPB full of long-term frames"))?;
-            self.frames.remove(oldest);
+    /// §8.2.5.3: when the frames fill `max_num_ref_frames`, the short-term
+    /// frame with the smallest `FrameNumWrap` becomes unused.
+    fn sliding_window(&mut self, current: u32) -> Result<()> {
+        if self.frames.len() >= self.max_frames {
+            self.remove_oldest_short_term(current)?;
         }
-        self.frames.push(ShortTermFrame { frame_num, picture });
-        self.prev_ref_frame_num = frame_num;
         Ok(())
     }
-}
 
-/// `PicNum` (= `FrameNumWrap`, eq. 8-27/8-28) of a frame seen from a
-/// picture with `current` `frame_num`.
-fn pic_num(frame_num: u32, current: u32) -> i64 {
-    let (frame_num, current) = (i64::from(frame_num), i64::from(current));
-    if frame_num > current {
-        frame_num - i64::from(MAX_FRAME_NUM)
-    } else {
-        frame_num
-    }
-}
-
-/// The picture number a short-term modification command names (eq.
-/// 8-34..8-36), with `picNumL0Pred` = `CurrPicNum` = `frame_num` for the
-/// first command; `difference` is `abs_diff_pic_num_minus1 + 1`, negative
-/// for `modification_of_pic_nums_idc` 0.
-fn modified_pic_num(frame_num: u32, difference: i64) -> i64 {
-    let max = i64::from(MAX_FRAME_NUM);
-    let pred = i64::from(frame_num);
-    let no_wrap = (pred + difference).rem_euclid(max);
-    if no_wrap > pred {
-        no_wrap - max
-    } else {
-        no_wrap
+    /// Release the short-term frame with the smallest `FrameNumWrap` seen
+    /// from `frame_num` `current`.
+    fn remove_oldest_short_term(&mut self, current: u32) -> Result<()> {
+        let oldest = self
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.long_term_idx.is_none())
+            .min_by_key(|(_, f)| self.pic_num(f.frame_num, current))
+            .map(|(index, _)| index)
+            .ok_or(DecodeError::Malformed("reference frames are all long-term"))?;
+        self.frames.remove(oldest);
+        Ok(())
     }
 }
 
@@ -353,111 +414,99 @@ fn modified_pic_num(frame_num: u32, difference: i64) -> i64 {
 mod tests {
     use super::*;
 
-    fn picture(value: u8) -> Picture {
-        let mut p = Picture::new(16, 16, 0).unwrap();
-        p.plane_mut(nc_common::PlaneIndex::Y).view_mut().fill(value);
-        p
-    }
-
-    fn value(p: &Picture) -> u8 {
-        p.plane(nc_common::PlaneIndex::Y).view().row(0)[0]
-    }
-
-    #[test]
-    fn gap_frame_does_not_evict_the_referenced_t0() {
-        // L1T3 with T1 dropped: T0 at frame_num 0, next T0 at 2.
-        let mut dpb = Dpb::default();
-        dpb.start_idr(2, true);
-        dpb.mark(0, picture(10), &Marking::Idr { long_term: false })
-            .unwrap();
-        dpb.fill_gap(2).unwrap();
-        let reference = dpb.reference(2, &[Modification::Subtract(1)]).unwrap();
-        assert_eq!(value(reference), 10);
-        dpb.mark(2, picture(20), &Marking::SlidingWindow).unwrap();
-        dpb.fill_gap(4).unwrap();
-        assert_eq!(
-            value(dpb.reference(4, &[Modification::Subtract(1)]).unwrap()),
-            20
-        );
-    }
-
-    #[test]
-    fn default_list_is_the_most_recent_across_a_wrap() {
-        let mut dpb = Dpb::default();
-        dpb.start_idr(2, false);
-        dpb.mark(15, picture(1), &Marking::SlidingWindow).unwrap();
-        dpb.mark(0, picture(2), &Marking::SlidingWindow).unwrap();
-        assert_eq!(value(dpb.reference(1, &[]).unwrap()), 2);
-        assert_eq!(
-            value(dpb.reference(1, &[Modification::Subtract(1)]).unwrap()),
-            1
-        );
-        assert!(dpb.fill_gap(3).is_err());
-    }
-
-    #[test]
-    fn non_existing_frames_cannot_be_referenced() {
-        let mut dpb = Dpb::default();
-        dpb.start_idr(2, true);
-        dpb.mark(0, picture(1), &Marking::Idr { long_term: false })
-            .unwrap();
-        dpb.fill_gap(2).unwrap();
-        assert!(dpb.reference(2, &[Modification::Subtract(0)]).is_err());
-    }
-
-    #[test]
-    fn long_term_frame_survives_the_window_and_is_selected_by_number() {
-        let mut dpb = Dpb::default();
-        dpb.start_idr(2, true);
-        dpb.mark(0, picture(1), &Marking::Idr { long_term: true })
-            .unwrap();
-        assert_eq!(value(dpb.reference(1, &[]).unwrap()), 1);
-        for frame_num in 1..5 {
-            dpb.mark(
-                frame_num,
-                picture(10 + frame_num as u8),
-                &Marking::SlidingWindow,
-            )
-            .unwrap();
+    fn picture(id: u32) -> RefPicture {
+        RefPicture {
+            id,
+            picture: Arc::new(Picture::new(16, 16, 0).unwrap()),
         }
-        assert_eq!(value(dpb.reference(5, &[]).unwrap()), 14);
-        let long_term = [Modification::LongTerm(0)];
-        assert_eq!(value(dpb.reference(5, &long_term).unwrap()), 1);
-        // A lost frame 5: the gap frame replaces 4; the long-term one stays.
-        dpb.fill_gap(6).unwrap();
-        assert_eq!(value(dpb.reference(6, &long_term).unwrap()), 1);
-        // Frame 6 releases the gap frame and replaces the long-term frame.
-        let marking =
-            Marking::Adaptive(vec![Mmco::ReleaseShortTerm(0), Mmco::CurrentToLongTerm(0)]);
-        dpb.mark(6, picture(60), &marking).unwrap();
-        assert_eq!(value(dpb.reference(7, &[]).unwrap()), 60);
-        assert!(dpb.reference(7, &[Modification::Subtract(1)]).is_err());
+    }
+
+    fn ids(list: &[Option<RefPicture>]) -> Vec<Option<u32>> {
+        list.iter().map(|r| r.as_ref().map(|r| r.id)).collect()
+    }
+
+    fn dpb(max_frames: usize) -> Dpb {
+        let mut dpb = Dpb::default();
+        dpb.start_idr(max_frames, 16);
+        dpb
     }
 
     #[test]
-    fn long_term_index_above_the_maximum_is_rejected() {
-        let mut dpb = Dpb::default();
-        dpb.start_idr(2, false);
-        dpb.mark(0, picture(1), &Marking::Idr { long_term: false })
+    fn sliding_window_keeps_the_latest_frames_in_pic_num_order() {
+        let mut dpb = dpb(3);
+        dpb.mark(0, picture(0), &Marking::Idr { long_term: false })
             .unwrap();
-        let marking = Marking::Adaptive(vec![Mmco::CurrentToLongTerm(0)]);
-        assert!(dpb.mark(1, picture(2), &marking).is_err());
-        let mut dpb = Dpb::default();
-        dpb.start_idr(2, false);
-        dpb.mark(0, picture(1), &Marking::Idr { long_term: false })
+        for n in 1..20u32 {
+            dpb.mark(n % 16, picture(n), &Marking::SlidingWindow)
+                .unwrap();
+        }
+        // frame_num 3 is current: 19 (3), 18 (2), 17 (1).
+        let list = dpb.ref_list(4, 3, &[]).unwrap();
+        assert_eq!(ids(&list), [Some(19), Some(18), Some(17)]);
+    }
+
+    #[test]
+    fn modification_moves_a_frame_to_the_front_without_duplicates() {
+        let mut dpb = dpb(4);
+        dpb.mark(0, picture(0), &Marking::Idr { long_term: false })
             .unwrap();
-        let marking = Marking::Adaptive(vec![
-            Mmco::MaxLongTermFrameIdx(1),
+        for n in 1..4u32 {
+            dpb.mark(n, picture(n), &Marking::SlidingWindow).unwrap();
+        }
+        // Current frame_num 4: default order 3, 2, 1, 0. Move PicNum 1 first.
+        let list = dpb.ref_list(4, 4, &[Modification::Subtract(2)]).unwrap();
+        assert_eq!(ids(&list), [Some(1), Some(3), Some(2), Some(0)]);
+    }
+
+    #[test]
+    fn long_term_frames_follow_short_term_and_are_selected_by_number() {
+        let mut dpb = dpb(3);
+        dpb.mark(0, picture(0), &Marking::Idr { long_term: true })
+            .unwrap();
+        for n in 1..6u32 {
+            dpb.mark(n, picture(n), &Marking::SlidingWindow).unwrap();
+        }
+        let list = dpb.ref_list(6, 3, &[]).unwrap();
+        assert_eq!(ids(&list), [Some(5), Some(4), Some(0)]);
+        let list = dpb.ref_list(6, 2, &[Modification::LongTerm(0)]).unwrap();
+        assert_eq!(ids(&list), [Some(0), Some(5)]);
+    }
+
+    #[test]
+    fn mmco_operations() {
+        let mut dpb = dpb(4);
+        dpb.mark(0, picture(0), &Marking::Idr { long_term: false })
+            .unwrap();
+        dpb.mark(1, picture(1), &Marking::SlidingWindow).unwrap();
+        dpb.mark(2, picture(2), &Marking::SlidingWindow).unwrap();
+        let ops = vec![
+            Mmco::MaxLongTermFrameIdx(2),
             Mmco::ShortTermToLongTerm {
-                difference_of_pic_nums_minus1: 0,
-                long_term_frame_idx: 0,
+                difference_of_pic_nums_minus1: 2,
+                long_term_frame_idx: 1,
             },
-        ]);
-        dpb.mark(1, picture(2), &marking).unwrap();
-        assert_eq!(value(dpb.reference(2, &[]).unwrap()), 2);
-        assert_eq!(
-            value(dpb.reference(2, &[Modification::LongTerm(0)]).unwrap()),
-            1
-        );
+            Mmco::ReleaseShortTerm(0),
+            Mmco::CurrentToLongTerm(0),
+        ];
+        dpb.mark(3, picture(3), &Marking::Adaptive(ops)).unwrap();
+        // Short-term 1; long-term 0 (picture 3) and 1 (picture 0).
+        let list = dpb.ref_list(4, 3, &[]).unwrap();
+        assert_eq!(ids(&list), [Some(1), Some(3), Some(0)]);
+        dpb.mark(4, picture(4), &Marking::Adaptive(vec![Mmco::ReleaseAll]))
+            .unwrap();
+        assert_eq!(ids(&dpb.ref_list(1, 1, &[]).unwrap()), [Some(4)]);
+    }
+
+    #[test]
+    fn gaps_insert_non_existing_frames() {
+        let mut dpb = dpb(2);
+        dpb.mark(0, picture(0), &Marking::Idr { long_term: false })
+            .unwrap();
+        assert_eq!(dpb.gap(3, true).unwrap(), [1, 2]);
+        assert!(dpb.gap(3, false).is_err());
+        for n in [1, 2] {
+            dpb.insert_gap_frame(n).unwrap();
+        }
+        assert_eq!(ids(&dpb.ref_list(3, 2, &[]).unwrap()), [None, None]);
     }
 }

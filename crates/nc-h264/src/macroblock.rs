@@ -933,14 +933,6 @@ pub struct Elimination {
     pub chroma_ac: u32,
 }
 
-impl Elimination {
-    /// Never drop a coefficient.
-    pub const NONE: Self = Self {
-        luma_8x8: 0,
-        luma_mb: 0,
-        chroma_ac: 0,
-    };
-}
 /// Cost of a lone ±1 level by the number of zeros before it in scan order
 /// (JM `COEFF_COST4x4`); any level beyond ±1 makes the block "expensive".
 const COEFF_COST_BY_RUN: [u32; 16] = [3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

@@ -1,6 +1,7 @@
 //! Native streaming decode of IVF (AV1, VP9, AV2) and Annex-B output (any
-//! HEVC Main-profile stream, pictures in output order), to raw I420 (`--output`) and/or one MD5 line per shown
-//! frame (`--frame-md5`, the form of the libvpx test vectors' `.md5`).
+//! HEVC Main-profile or H.264 Constrained High stream, pictures in output
+//! order), to raw I420 (`--output`) and/or one MD5 line per shown frame
+//! (`--frame-md5`, the form of the libvpx test vectors' `.md5`).
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
@@ -217,7 +218,28 @@ fn decode_stream<R: BufRead>(
             write(hevc)?;
             0
         }
-        Codec::H264 | Codec::Vvc => read_annex_b(codec, input, |packet| {
+        Codec::H264 => {
+            let Decoder::H264(h264) = &mut decoder else {
+                unreachable!("H.264 decoder for H.264 input");
+            };
+            let mut queue = nc_h264::OutputQueue::default();
+            let mut write = |pictures: Vec<Picture>| -> Result<(), String> {
+                for picture in pictures {
+                    shown += 1;
+                    output(&Shown::whole(picture))?;
+                }
+                Ok(())
+            };
+            read_nal_units(input, |nal| {
+                match h264.decode_nal(nal).map_err(|error| error.to_string())? {
+                    Some(frame) => write(queue.push(frame)),
+                    None => Ok(()),
+                }
+            })?;
+            write(queue.flush())?;
+            0
+        }
+        Codec::Vvc => read_annex_b(codec, input, |packet| {
             if let Some(frame) = decoder.decode(packet)? {
                 shown += 1;
                 output(&frame)?;

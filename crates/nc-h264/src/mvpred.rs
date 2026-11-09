@@ -115,6 +115,7 @@ pub fn predict_mv(
 /// The `P_Skip` vector (§8.4.1.1): zero at the picture's top or left edge or
 /// next to a stationary inter neighbour (A: left of the top-left block, B:
 /// above it), otherwise the 16x16 predicted vector.
+#[cfg(test)]
 pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
     skip_mv_from(nb, || predict_mv(nb, &[None; 4], MbPartition::P16x16, 0))
 }

@@ -76,7 +76,7 @@ impl QpTracker {
 }
 
 /// Whether `delta` is a legal `mb_qp_delta` (§7.4.5).
-#[must_use]
+#[cfg(test)]
 pub fn delta_in_range(delta: i32) -> bool {
     (DELTA_MIN..=DELTA_MAX).contains(&delta)
 }
@@ -93,7 +93,7 @@ pub fn mapped_delta(delta: i32) -> u32 {
 }
 
 /// Inverse of [`mapped_delta`].
-#[must_use]
+#[cfg(test)]
 pub fn unmapped_delta(mapped: u32) -> i32 {
     let half = mapped.div_ceil(2) as i32;
     if mapped % 2 == 1 { half } else { -half }
