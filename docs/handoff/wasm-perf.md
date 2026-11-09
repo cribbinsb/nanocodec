@@ -180,6 +180,45 @@ SIMD128 55-60 -> 65-77 ns per 8-line edge), so the decisions are not the cost; t
 16-line packed-byte rewrite (byte loads and transposes of 16 lines, i16 filter arithmetic
 in two halves, decoder handing over 16-line runs) remains to be done.
 
+## Open tasks (planned, not started)
+
+1. **Borrowed HEVC/H.264/VP9 output frames** (~6 % of HEVC WASM decode: `Frame::output`
+   plus `copy_from` copy every shown frame into a recycled buffer). Design: in
+   decoding-order use the decoder keeps the shown frame alive until the next `decode`
+   (a non-reference frame is recycled then, not at `finish_picture`), and exposes it as
+   cropped views: `decode_shown(&mut self, packet) -> Result<()>` plus
+   `shown(&self) -> Option<ShownPicture<'_>>` (three `PlaneView`s of the conformance
+   window, width, height). nc-web keeps no `Picture` for these codecs: `rgba_frame`
+   feeds the views to `Dsp::i420_to_rgba`, `decoded_i420` writes them,
+   `pixels::psnr` takes views. AV2 already has the borrowed form (`decode_ref`). The CLI
+   keeps the owned `decode`. Check H.264 (`decoder/mod.rs` output copy) and VP9
+   (`dec/mod.rs::visible`) for the same copy before porting.
+2. **Jetson timing of 9662b153** (branchless HEVC CABAC bin): not yet done. Native x86
+   wall time was neutral, WASM -1.5 to -3.5 %. Time HEVC decode of the 12 bench streams
+   before/after under `~/nanocodec-data/jetson-timed.sh`; revert if slower there (Jetson
+   counts 2:1 natively).
+3. **HEVC luma deblocking on a 16-line packed design** (native ~10 % of HEVC decode in
+   `hevc_luma`, WASM ~5 %). Plan:
+   - Kernel `hevc_luma16` in nc-dsp on `lpf_bytes`-style lanes: horizontal edges load
+     each position p3..q3 as one 16-byte row (16 lines); vertical edges load 16 rows of
+     8 bytes and transpose 16x8 bytes into 8 position vectors (two 8x8 byte transposes,
+     the SIMD128 one from b0044dfd). Widen each position to two i16x8 halves (AVX2: one
+     i16x16) for the arithmetic, which stays as today's generic `luma` (weak/strong
+     filters, `blend` by masks), narrow and store back.
+   - Decisions per 4-line segment stay scalar (four segments: lines 0 and 3 of each),
+     from stored `dp`/`dq`/`ends`/`step` lanes: the vectorised form was slower
+     (see above).
+   - Dsp API `hevc_deblock_luma_edge16(dst, (x, y), vertical, tc: [u8; 4], beta)`;
+     the scalar reference is two calls of the 8-line kernel; checkasm `check_hevc_deblock`
+     gains the 16-line case on every ISA (AVX2, NEON, SIMD128, relaxed).
+   - Decoder (`nc-hevc/src/dec/deblock.rs::filter_luma`): the row scan over the bS array
+     already finds edges per 8 lines; pair vertically adjacent 8-line pieces of the same
+     edge column (same `beta`; `tC` per segment) into one 16-line call, falling back to
+     8 lines at picture edges, exempt (PCM/bypass) sides and odd remainders.
+   - Measure: checkasm bench per 16 lines vs two 8-line calls (AVX2, SIMD128, NEON on
+     the Jetson), HEVC decode instructions (callgrind), interleaved WASM A/B (`ab.py`),
+     Jetson time; conformance 136/136.
+
 ## Next (by value)
 
 - Display path at 720p (~2.3 ms/frame, 20-35 % of the demo's decode cost): render I420
