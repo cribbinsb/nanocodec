@@ -71,6 +71,12 @@ browser bench clips and settings, streams in `~/nanocodec-data/work/wasm-perf3/v
   17.6M; `code_picture` self 9.9M is the inlined `sao::decide`/`apply`:
   the 8-value offset search per category and class, and the whole-picture
   clone in `sao::apply`), deblocking 13.1M, engine decision 29M.
+- Later the same evening: SAO offset search stops at the quadratic
+  minimum (ba6d5d6d, exact, P -2.4%); `vvc.fast_forward` (e5bef014,
+  HEVC Default's staged 16/32 forward, param default 0): P -2.2%, proxy-6
+  J full +0.5%, J_real +0.2%, AMBIGUOUS, stopped before TRAIN (a Fast
+  lever). An exact intra-RD rate bound (skip the inverse transform when
+  lambda x bits already exceeds the best) saved only 0.04%: dropped.
 - Next (CPU): fused 4-class SAO statistics in the quality agent's
   `sao::ctu_statistics` seam (once landed); a closed-form offset search
   and no picture clone in SAO; P-frame intra RD cost (exact: skip the
