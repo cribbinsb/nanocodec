@@ -17,21 +17,33 @@ board, compliance check), `eval/nceval/cbr.py` (anchor families, CBR bench,
 - TRAIN has a `texture` class (pristine AOM CTC / Xiph, `clips/pristine/*.y4m`,
   registered in the inventory); three texture clips are in `tune.PROXY_CLIPS`.
   The adversarial 12 are the held-out robustness set (`board --clipset adv12`).
-- Baseline page (frozen build 938eb78 with its own presets):
-  `~/nanocodec-data/reports/realboard-2026-11-09-0134.md`; rows in
-  `~/nanocodec-data/work/realuse/board/*.json`.
+- Rate validity: a point is invalid if it breaks the 1 s leaky bucket (peak > 1.5x)
+  or overshoots by > 10 % + buffer/window (key loan excluded); ours-vs-ours
+  comparisons (screens, VP9/AV2 rows) drop such rungs from both arms and count
+  compliance wins/losses.
+- Long rows: `board --part I/N` caches one class-balanced part per invocation
+  (each under 30 min); a final run without `--part` writes the row.
 
-## Baseline headline (J_real vs the bar; class-balanced)
+## Official baseline (build 58b3314, 2026-11-09; class-balanced, vs the bar)
 
-| Row | Bar | J_real | NEG BD | VMAF v1 BD | non-compliant pts (ours / bar) |
+Page `~/nanocodec-data/reports/realboard-2026-11-09-0509.md`, rows in
+`~/nanocodec-data/work/realuse/board/`; the earlier 938eb78 rows are kept in
+`work/realuse/board-938eb78/`.
+
+| Row | Bar | J_real | VMAF NEG BD | non-compliant pts (ours / bar) | guards |
 |---|---|---|---|---|---|
-| H.264 Default | openh264 RC | -21.0 % | -26.7 % | -30.3 % | 10 / 15 |
-| HEVC Default | SVT M12 CBR | -10.3 % | +1.4 % | -23.4 % | 5 / 1 |
-| HEVC Fast | SVT M12 CBR | -9.4 % | +1.3 % | -21.3 % | 6 / 1 |
-| AV1 Default | SVT M12 CBR | -10.0 % | -2.4 % | -21.9 % | 5 / 1 |
-| AV1 Fast | SVT M12 CBR | -10.2 % | -6.2 % | -21.1 % | 6 / 1 |
-| VP9 Default | our HEVC | +4.9 % | -3.8 % | +11.8 % | 4 / 5 |
-| AV2 Default | our AV1 | -2.2 % | -3.5 % | +25.5 % | 5 / 5 |
+| H.264 Default | openh264 RC | -21.2 % | -27.1 % | 0 / 15 | static low (anchor non-compliant), flicker |
+| HEVC Default | SVT M12 CBR | -11.7 % | -0.3 % | 0 / 1 | none |
+| HEVC Fast | SVT M12 CBR | -9.1 % | +1.2 % | 0 / 1 | none |
+| AV1 Default | SVT M12 CBR | -12.0 % | -4.9 % | 0 / 1 | none |
+| AV1 Fast | SVT M12 CBR | -9.9 % | -6.4 % | 0 / 1 | none |
+| VP9 Default | our HEVC | +1.6 % | -2.8 % | 0 / 0 | pan/crowd/lowlight, periodic key |
+| AV2 Default | our AV1 | -7.9 % | -6.9 % | 0 / 0 | flicker |
+
+Open weaknesses: VMAF NEG ~0 vs SVT for HEVC (the VMAF v1 lead is enhancement
+gain); HEVC vs x265 on pan (+3.4 / +8.3 % Fast) with NEG +12..15 % on pan and
+lowlight; H.264 flicker (+0.2 dB, 10/11 clips) and bodycam vs x264; pan key
+pulse +3..4 dB vs SVT; lowlight flicker vs SVT; VP9 motion classes.
 
 ## Gotchas
 
