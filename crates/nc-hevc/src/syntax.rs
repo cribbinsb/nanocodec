@@ -200,6 +200,14 @@ impl TransformUnits {
             TuStorage::Overflow(units) => &units[..self.len],
         }
     }
+
+    /// The units, writable (chroma coded after a luma-decided tree).
+    pub fn as_mut_slice(&mut self) -> &mut [TransformUnit] {
+        match &mut self.storage {
+            TuStorage::Inline(units) => &mut units[..self.len],
+            TuStorage::Overflow(units) => &mut units[..self.len],
+        }
+    }
 }
 
 /// One recorded CU.

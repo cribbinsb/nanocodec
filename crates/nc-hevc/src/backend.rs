@@ -1297,24 +1297,8 @@ impl HevcBackend {
         source: &Picture,
         recon: &mut Picture,
     ) -> TransformUnit {
-        let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
-            let (px, py, size) = plane_rect(plane, x, y, log2);
-            // The transform unit's part of the CU prediction.
-            let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
-            let start = (py - cu_y) * cu_n + px - cu_x;
-            let pred = &self.inter_pred[plane as usize][start..];
-            self.code_residual(
-                plane,
-                px,
-                py,
-                size,
-                (pred, cu_n),
-                source,
-                recon,
-                false,
-                ScanKind::Diagonal,
-            )
-        });
+        let [luma, cb, cr] = PlaneIndex::ALL
+            .map(|plane| self.code_inter_plane(block, plane, (x, y, log2), source, recon));
         TransformUnit {
             x,
             y,
@@ -1323,6 +1307,35 @@ impl HevcBackend {
             cb,
             cr,
         }
+    }
+
+    /// Code `plane` of the inter transform unit `(x, y, log2)` (luma
+    /// position and size) of `block` from the CU's prediction.
+    #[inline]
+    fn code_inter_plane(
+        &self,
+        block: &Block,
+        plane: PlaneIndex,
+        (x, y, log2): (usize, usize, u8),
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> PlaneResidual {
+        let (px, py, size) = plane_rect(plane, x, y, log2);
+        // The transform unit's part of the CU prediction.
+        let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+        let start = (py - cu_y) * cu_n + px - cu_x;
+        let pred = &self.inter_pred[plane as usize][start..];
+        self.code_residual(
+            plane,
+            px,
+            py,
+            size,
+            (pred, cu_n),
+            source,
+            recon,
+            false,
+            ScanKind::Diagonal,
+        )
     }
 
     /// Preserve large chroma transforms for coherent residuals, while
