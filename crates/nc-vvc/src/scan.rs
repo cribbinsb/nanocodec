@@ -3,6 +3,10 @@
 //! Like HEVC's cached scans, these tables keep syntax traversal out of the
 //! per-candidate allocation path. All emitted square transforms use 4x4 groups.
 
+/// Coefficients of one 4x4 coefficient group: [`positions`] visits the
+/// groups in [`groups`] order, this many positions each.
+pub(crate) const GROUP_SIZE: usize = 16;
+
 const fn diagonal<const N: usize>(side: usize) -> [usize; N] {
     assert!(N == side * side);
     let mut order = [0; N];

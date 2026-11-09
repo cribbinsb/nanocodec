@@ -211,7 +211,7 @@ pub(crate) fn hide_signs(
     coded: CodedGroups,
     quantizer: &VvcQuantizer,
 ) {
-    use crate::coeff::{GROUP_SIZE, SIGN_HIDING_THRESHOLD};
+    use crate::{coeff::SIGN_HIDING_THRESHOLD, scan::GROUP_SIZE};
     let spans = crate::scan::positions(side).as_chunks::<GROUP_SIZE>().0;
     for (index, span) in spans.iter().enumerate() {
         // Most groups of a coded block are empty.
@@ -342,7 +342,7 @@ impl CodedGroups {
 /// The highest scan index below `end` whose level is nonzero; groups not in
 /// `coded` are skipped whole.
 fn previous_nonzero(levels: &[i32], side: usize, coded: CodedGroups, end: usize) -> Option<usize> {
-    use crate::coeff::GROUP_SIZE;
+    use crate::scan::GROUP_SIZE;
     let positions = crate::scan::positions(side);
     let mut end = end;
     while let Some(index) = coded.last_below(end.div_ceil(GROUP_SIZE)) {

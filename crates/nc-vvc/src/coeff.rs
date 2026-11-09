@@ -32,10 +32,7 @@ impl Bins for Reader<'_> {
 }
 
 /// Coefficients of one 4x4 coefficient group (§7.3.11.11).
-pub(crate) const GROUP_SIZE: usize = 16;
-/// A group hides its first level's sign when its last and first nonzero
-/// scan positions are more than this apart (§7.3.11.11 `signHidden`).
-pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
+const GROUP_SIZE: usize = 16;
 /// Coefficient groups of the largest (32x32) transform block.
 const MAX_GROUPS: usize = 64;
 
@@ -63,6 +60,10 @@ const GROUP_START: [usize; 10] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 24];
 fn position_group(pos: usize) -> usize {
     GROUP_START.iter().rposition(|&p| p <= pos).unwrap()
 }
+
+/// A group hides its first level's sign when its last and first nonzero
+/// scan positions are more than this apart (§7.3.11.11 `signHidden`).
+pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
 fn last_prefix(
     io: &mut impl Bins,
     c: &mut [Context],
