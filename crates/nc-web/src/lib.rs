@@ -104,7 +104,8 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
         Codec::H264 => include_str!("../../../presets/candidates/h264-joint-fast.toml"),
         Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
         Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
-        Codec::Vp9 | Codec::Av2 => "",
+        Codec::Vp9 => include_str!("../../../presets/vp9-fast.toml"),
+        Codec::Av2 => "",
         Codec::Vvc => {
             return Err("experimental VVC is available through the native CLI only".into());
         }

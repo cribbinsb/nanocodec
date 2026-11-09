@@ -83,6 +83,8 @@ const MAX_BLOCK_SAMPLES: usize = 64 * 64 * 3 / 2;
 const MAX_BLOCK_AREA: usize = 64 * 64;
 /// The inter rounding divisor of `Rounding::Inter`.
 const INTER_ROUNDING_DIVISOR: u8 = 6;
+/// Quadrants of a block, for the residual-spread test.
+const QUADRANTS: f32 = 4.0;
 /// Vector units (1/8 sample) per luma sample.
 const MV_UNITS_PER_SAMPLE: i32 = 8;
 /// Largest transform block area.
@@ -137,6 +139,12 @@ nc_encoder::param_group! {
             "intra blocks try this many smaller transforms below the largest",
         inter_tx_depth: 2.0, [0.0, 3.0],
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
+        /// A speed lever for Fast (default off): crowd 720p at q230, 2:
+        /// Jetson -14.4%, x86 -8.0%; 1.5: -7.2% / -3.9%. J_real TRAIN quality
+        /// at 1.5 (proxy-6) +1.6% full / +1.2% low; at 2 (proxy-4) +3.5% /
+        /// +2.0% with class guards tripped.
+        inter_tx_split_spread: 1.0, [1.0, 4.0],
+            "smaller inter transforms are tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy (1 always): higher is faster, keeps evenly spread residual in one transform",
         /// See `inter_rounding_divisor`.
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
@@ -1483,6 +1491,32 @@ impl Vp9Backend {
             <= limit
     }
 
+    /// Speed heuristic (`vp9.inter_tx_split_spread`, HEVC's
+    /// `inter_tu_split_spread`): the luma prediction error is spread evenly
+    /// over the block's quadrants, so smaller transforms, which pay off
+    /// where the residual is local, are not tried.
+    fn evenly_spread_residual(&self, block: &Block, source: &Picture) -> bool {
+        let spread = self.params.inter_tx_split_spread;
+        if spread <= 1.0 {
+            return false;
+        }
+        let (n, half) = (block.size(), block.size() / 2);
+        let size = nc_dsp::BlockSize::new(half, half).expect("square VP9 quadrant");
+        let quadrants = [(0, 0), (half, 0), (0, half), (half, half)].map(|(dx, dy)| {
+            let packed = &self.scratch.prediction[dy * n + dx..];
+            let pred = PlaneView::new(packed, n, half, half).expect("packed prediction");
+            let (x, y) = ((block.x + dx) as isize, (block.y + dy) as isize);
+            let src = source
+                .plane(PlaneIndex::Y)
+                .region(x, y, half, half)
+                .expect("block inside the source");
+            u64::from(self.dsp.variance(size, &src, &pred).sse)
+        });
+        let total: u64 = quadrants.iter().sum();
+        let largest = quadrants.into_iter().max().unwrap_or(0);
+        (largest as f32) * QUADRANTS < spread * total as f32
+    }
+
     /// This frame's segmentation. With `vp9.skip_filter_off`, inter
     /// frames put skipped inter blocks in segment 1, whose loop-filter
     /// level is 0: the samples they copy were filtered in the frame they
@@ -1558,7 +1592,12 @@ impl Vp9Backend {
         // keeps it (smaller transforms rarely pay for a residual the larger
         // one rounds away). Measured with the search: see the commit.
         let coded = self.scratch.coded.iter().any(|c| c.eob_nonzero);
-        if self.lossless || depth == 0 || !coded || self.sparse_residual(block) {
+        if self.lossless
+            || depth == 0
+            || !coded
+            || self.sparse_residual(block)
+            || self.evenly_spread_residual(block, source)
+        {
             return (max, None);
         }
         let lambda = self.lambda();
