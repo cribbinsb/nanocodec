@@ -643,7 +643,8 @@ historical results; the overnight log records the current continuation.
   -1.3% low, so VP9 meets "about equal to our HEVC" on average, but it fails the
   crowd (+5.7 / +4.0%) and lowlight (+8.2 / +5.0%) class guards. That gap is the
   format (HEVC's within-frame CABAC adaptation, SAO, RD inter transform trees),
-  plus the trellis (re-screen pending); VP9's first key is on its budget (HEVC's
+  less the VP9 trellis (69ef77a, quality -1.3%, crowd -2.1%, lowlight -2.0%,
+  which narrows but does not close it); VP9's first key is on its budget (HEVC's
   undershoots it). No VP9 decision tuning closes it (docs/handoff/vp9.md).
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
