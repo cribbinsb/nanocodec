@@ -916,6 +916,50 @@ the layout, `Quantizer::code` zero-fill 15.2M, `code_picture` memcpy
 by table (AV1's `CoeffCdfs::cost` pattern), which is approximate and needs
 a J_real screen.
 
+**Ratio and levers at 962cb1d9 (2026-11-09, evening).** Rate-matched vs
+AV1 Default, crowd_mot17_09 720p: Jetson (150 f, 3 rotated rounds, core 3,
+`~/nanocodec-scratch/jratio2.sh`) 1.52 / 1.56 / 1.55 at CBR 300 / 600 /
+1200; x86 callgrind (60 f, `cg2.sh`) 1.43 / 1.47 / 1.48: **~1.52x
+weighted** (from ~1.60x at 1ef2e867; AV1 got slower too). Per-frame
+stage comparison (callgrind 31 f CBR 600, self cost, AV2 − AV1 in M
+instructions/frame; AV2 204 vs AV1 146): coefficient walks +16, quantizer
+and reconstruction +10.5, deblock +10.5 (wasm-perf3), copies/fills +14
+(many small ones, no frame-sized one left), variance/SSE +6.4, CDEF +4.8.
+AV1 prices trials the same way (`CoeffCdfs::cost` is its writer over a
+bit counter, not a table), so "pricing by table" is not what separates
+them; the AV2 walk is just longer per coefficient.
+
+The profile is flat: no exact lever above ~1% is left. Single knobs at
+CBR 600 (x86 callgrind, 60 f): `quant.trellis=0` −11.3% (rate-matched:
+part of it is the finer quantizer the trellis's saved bits buy),
+`av2.cdef=1` −5.9%, `skip_estimate` 8 −2.7% (6: −1.1%),
+`zero_test_texture_scale` 8 −2.5% (6: −1.2%), `inter_split_min_nonzero`
+8 −1.7% (6: −1.25%), `cdef_max_sets` 2 −0.6%, `quant.trellis_chroma=0`
+−0.5%, `p_intra_delta_search` 0 0.0%, `estimate_adaptation` 1 +1.8%.
+**Speed bundle rejected:** skip 8 + zero test 8 + split 8 (−6.2% x86)
+J_real TRAIN proxy-6 +3.3% quality (full +3.3 / low +3.6; bodycam +6.3%,
+pan +3.0%, crowd +2.7%, every clip worse), WORSE at k 0.1 and guards
+tripped (bodycam/pan class, worst-1% Y): about 0.5% quality per 1% CPU.
+1.2x is therefore not reachable by exact work or by these knobs at
+k 0.1; it needs either a coordinator decision to trade quality at a
+higher k, or a structurally cheaper coefficient walk (fewer walks per
+block: the trials, the final trellis and the write each walk the levels).
+
+Exact cuts (branch `av2-next3`, byte-identical on 8 settings including
+random decisions, `inter_tx_types` 2 and trellis off): the final
+(trellis) coding of the winning inter block requantizes the forward
+transform its trial kept (`Forward`/`ForwardSlot` in `block_coder.rs`)
+instead of forming the residual and transforming again, and skips the
+plane SSE only the trials use; the CDEF search refreshes only the rows
+it measures instead of copying the whole plane per candidate. Callgrind
+−0.33 / −0.41 / −0.60% at CBR 300 / 600 / 1200.
+
+**Rate cadence 0.5 rejected (pan worst-1% NEG):** `rate.cadence_scale`
+0.5 J_real TRAIN proxy-6 +1.5% WORSE (every clip worse, MS-SSIM +2.7%);
+pan worst-1% NEG did not improve (+0.2%). The pan worst-1% guard stays
+open: its leaf frames' bit share (0.28x vs AV1's 0.47x) is a cadence
+shape question, not the scale.
+
 Since cdd7bfba AV1 Default runs a P-frame trellis (+10..20% CPU), which
 lowers the ratio without AV2 getting faster. The engineering figure is
 the one against AV1 with `quant.trellis=0` (same tools on both sides);

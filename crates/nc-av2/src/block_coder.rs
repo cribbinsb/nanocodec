@@ -1919,8 +1919,8 @@ impl BlockCoder {
         source: &Picture,
         chroma: &Coded,
     ) -> Result<()> {
-        let luma =
-            self.code_inter_plane(coded, layout, LUMA, (x, y), (source, Quantisation::Plain))?;
+        self.code_inter_plane(coded, layout, LUMA, (x, y), (source, Quantisation::Plain))?;
+        let luma = self.inter_plane_sse(coded, layout, LUMA, (x, y), source);
         copy_chroma(coded, chroma);
         coded.distortion = luma + chroma.distortion;
         Ok(())
@@ -1937,13 +1937,14 @@ impl BlockCoder {
         let mut chroma = self.take_coded(layout);
         let mut distortion = 0;
         for plane in CHROMA {
-            distortion += self.code_inter_plane(
+            self.code_inter_plane(
                 &mut chroma,
                 layout,
                 plane,
                 (x, y),
                 (source, Quantisation::Plain),
             )?;
+            distortion += self.inter_plane_sse(&chroma, layout, plane, (x, y), source);
         }
         chroma.distortion = self.weighted_chroma(distortion);
         Ok(chroma)
@@ -2162,7 +2163,7 @@ impl BlockCoder {
     }
 
     /// Quantize and reconstruct one plane of the current inter prediction
-    /// into `coded`, returning that plane's squared error.
+    /// into `coded`.
     fn code_inter_plane(
         &mut self,
         coded: &mut Coded,
@@ -2170,7 +2171,7 @@ impl BlockCoder {
         plane: usize,
         (x, y): (usize, usize),
         (source, quantisation): (&Picture, Quantisation),
-    ) -> Result<u64> {
+    ) -> Result<()> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
         let side = 1 << layout.plane_log2(plane);
@@ -2226,14 +2227,28 @@ impl BlockCoder {
             );
         }
         self.end_trellis_contexts(saved);
-        Ok(sse(
+        Ok(())
+    }
+
+    /// The squared error of `plane` of the inter coding `coded` (with
+    /// `layout`) of the block at (`x`, `y`). Only the trials need it: the
+    /// final coding comes after the mode decision.
+    fn inter_plane_sse(
+        &self,
+        coded: &Coded,
+        layout: Layout,
+        plane: usize,
+        (x, y): (usize, usize),
+        source: &Picture,
+    ) -> u64 {
+        sse(
             &self.quantizer.dsp,
             source,
-            index,
-            origin,
-            side,
+            PlaneIndex::ALL[plane],
+            plane_origin(plane, (x, y)),
+            1 << layout.plane_log2(plane),
             &coded.pixels[plane],
-        ))
+        )
     }
 
     /// Estimated bits of what `write` would code for the block at (`x`,
