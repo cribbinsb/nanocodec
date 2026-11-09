@@ -624,7 +624,12 @@ historical results; the overnight log records the current continuation.
   (which runs a P-frame trellis since cdd7bfba). AV2 Default now runs a
   winner-only P-frame trellis too (+14.9% x86 P instructions at CBR 600,
   +10.8% Jetson; J_real TRAIN quality −3.3% / −3.0%;
-  docs/handoff/trellis.md). Progress:
+  docs/handoff/trellis.md). At 1ef2e867 (rate-matched, Jetson 150 f /
+  x86 callgrind 60 f, CBR 300/600/1200): vs AV1 Default Jetson 1.59 /
+  1.61 / 1.59, x86 1.60 / 1.62 / 1.60 (~1.60x weighted); vs AV1
+  quant.trellis=0 Jetson 1.72 / 1.82 / 1.87, x86 1.70 / 1.79 / 1.82
+  (~1.79x). Quality vs our AV1 (J_real board, VAL): +2.4% at 1ef2e867
+  (chroma RD by step, key DC delta), from +3.9% at f5bad49d. Progress:
   docs/handoff/av2.md "CPU target".
 - VP9 presets (coordinator, 2026-11-09): Default is the quality point (J_real
   vs our HEVC Default, k 0.1), at ~1.6x HEVC Default CPU for now (Jetson

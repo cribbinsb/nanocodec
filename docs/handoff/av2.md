@@ -620,6 +620,7 @@ NC_WORK, 4 parts plus a final pass; script pattern in
 | d0e3304 (cadence 0.7) | -6.9% | every guard passed |
 | 8c3c2cc1 | +6.9% | AV1 +0.2..0.9 dB per point; AV2 unchanged (per-point check) |
 | f5bad49d | +3.9% (full +3.9 / low +3.8) | page reports/realboard-2026-11-09-1507.md |
+| 1ef2e867 (chroma RD by step, key DC −16) | +2.4% (full +2.6 / low +2.2) | page reports/realboard-2026-11-09-1634.md; PSNR-YUV +6.1% (was +12.3), NEG +0.4, MS-SSIM +1.4; bodycam +5.3/+6.4 (NEG +11%, MS-SSIM +14%: chroma over-weighted there), static −5.3; periodic pulse +0.32 dB |
 
 Landed for quality since 8c3c2cc1: chroma_delta_q -16 (99852568), first-
 key lookahead 0.5 (b00557f8, RC agent), frozen estimates (6eabb4af), P-
@@ -687,6 +688,12 @@ the luma decision; AV1's partitions are smaller on crowd.
   −0.6% BETTER (full −0.5 / low −0.7; PSNR-YUV −0.8%, NEG −0.5%, MS-SSIM
   −0.2%, worst-1% NEG −1.1%; every class better), periodic-key pulse
   +0.05 dB, first key +0.04 dB; key frame instructions −0.2%.
+- **Board at 1ef2e867:** J_real +2.4% vs our AV1 (from +3.9%); the step
+  weight fixed most of the PSNR-YUV gap (+12.3% → +6.1%) but costs
+  bodycam (bodycam_airport's chroma is already near luma's error). Guards
+  still tripped: bodycam class (+6.4% low), static worst-1% (Y +8.4%, NEG
+  +9.6%), periodic-key pulse (lowlight +0.91, crowd +0.62, bodycam +0.49
+  dB). The adaptive weight below targets bodycam directly.
 - **`av2.chroma_weight_adapt` (off, unscreened):** the content-adaptive
   weight below, implemented in `chroma_weight.rs` (previous frame's
   MSE_Y / MSE_C on a row subsample, × gain, clamped 0.25..16, replacing
@@ -728,6 +735,28 @@ How to measure:
 | 1227521a (narrow records cd3cbdd1, skip estimate) | 1.65 / 1.68 / 1.66 | 1.73 / 1.75 / 1.69 | ~1.69x |
 | 8c3c2cc1 (luma cache 1022490f, MV memo d015894c, cheap P intra) vs AV1 without trellis | 1.56 / 1.58 / 1.58 | 1.57 / 1.61 / 1.57 | ~1.57x |
 | 8c3c2cc1 vs AV1 Default (P-frame trellis since cdd7bfba) | 1.41 / 1.37 / 1.31 | 1.46 / 1.43 / 1.34 | ~1.38x |
+| 1ef2e867 (AV2 trellis f5bad49d, chroma RD, key DC) vs AV1 Default | 1.59 / 1.61 / 1.59 | 1.60 / 1.62 / 1.60 | ~1.60x |
+| 1ef2e867 vs AV1 `quant.trellis=0` | 1.72 / 1.82 / 1.87 | 1.70 / 1.79 / 1.82 | ~1.79x |
+
+At 1ef2e867 (Jetson 150 f, 3 rotated rounds, `~/nanocodec-scratch/jratio2.sh`;
+x86 callgrind 60 f, `cg2.sh` pattern in the session scratchpad `cg/`) the
+ratio is far above the 1.2x target. Against AV1 without its trellis, AV2
+runs its own P-frame trellis (f5bad49d, +11% Jetson / +15% x86 P
+instructions), so ~1.57x like for like at 8c3c2cc1 became ~1.79x; the
+chroma RD weight (−0.5%) and key DC delta (−0.2% key) are CPU-neutral.
+Stage profile at 1ef2e867 (callgrind self cost, crowd_mot17_09 720p CBR
+600, 31 frames with one key, CLI encode incl. its verify decode): AV2
+6.43G vs AV1 4.00G instructions. The biggest differences: coefficient
+coding (AV2 `coeff::code` 431M + `write_coefficients` 173M + `write_typed`
+165M + `base_context` 115M ≈ 0.88G vs AV1 `CoeffCdfs::cost` 289M + write
+131M ≈ 0.42G: AV2 prices trials by walking the adaptive coder, AV1 by a
+cost table); deblocking (AV2 `av2_chunk_ramps` 151M + `filter_picture`
+149M + `av2_decide` 129M + `av2_deblock_line` 100M ≈ 0.53G vs AV1
+`av1_edge` 162M: `filter_picture`'s traversal alone is AV1's whole
+deblock); memset 162M + memcpy 181M vs AV1 65M; CDEF 286M vs 232M;
+`Quantizer::code` 314M; intra edge prediction 129M vs 67M. Order of
+attack: deblock traversal/bookkeeping, then trial coefficient pricing by
+table (as AV1), then the copies.
 
 Since cdd7bfba AV1 Default runs a P-frame trellis (+10..20% CPU), which
 lowers the ratio without AV2 getting faster. The engineering figure is
