@@ -1,8 +1,15 @@
 //! H.266 §8.8 deblocking control through the shared engine's frame-filter hook.
 //! Threshold tables/strength rules checked against `VVenC` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Pixel arithmetic lives in `nc-dsp`.
+use crate::headers::CTU_SIZE;
 use crate::motion::MotionGrid;
 use nc_common::{Picture, PlaneIndex};
+
+/// §8.8.3 (maxFilterLengthP/Q): a side of at least 32 luma samples uses the long (7-sample) filter,
+/// except the P side at a horizontal CTU boundary (line-buffer limit).
+const LARGE_BLOCK: usize = 32;
+const LONG_REACH: usize = 7;
+const SHORT_REACH: usize = 3;
 const TC: [i32; 66] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 4, 4, 4, 5, 5, 5, 5, 7, 7, 8, 9,
     10, 10, 11, 13, 14, 15, 17, 19, 21, 24, 25, 29, 33, 36, 41, 45, 51, 57, 64, 71, 80, 89, 100,
@@ -21,7 +28,7 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                 let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
                     continue;
                 };
-                let boundary = horizontal && y.is_multiple_of(32);
+                let boundary = horizontal && y.is_multiple_of(CTU_SIZE);
                 for plane in PlaneIndex::ALL {
                     let bs = strength[plane as usize];
                     if bs == 0 {
@@ -31,8 +38,16 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                     let beta = BETA[qp as usize];
                     if plane == PlaneIndex::Y {
                         let lengths = [
-                            if sizes[0] >= 32 && !boundary { 7 } else { 3 },
-                            if sizes[1] >= 32 { 7 } else { 3 },
+                            if sizes[0] >= LARGE_BLOCK && !boundary {
+                                LONG_REACH
+                            } else {
+                                SHORT_REACH
+                            },
+                            if sizes[1] >= LARGE_BLOCK {
+                                LONG_REACH
+                            } else {
+                                SHORT_REACH
+                            },
                         ];
                         let mut samples = gather::<4, 16>(picture, plane, x, y, horizontal);
                         dsp.vvc_deblock_luma(&mut samples, beta, tc, lengths);

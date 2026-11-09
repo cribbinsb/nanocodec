@@ -18,6 +18,10 @@ nc_encoder::param_group! {
     }
 }
 
+/// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
+/// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
+const LAMBDA_AT_QP12: f32 = 0.57;
+
 /// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 CTUs.
 ///
 /// The shared engine owns traversal, frame planning, rate control and padding.
@@ -181,8 +185,7 @@ impl CodecBackend for VvcBackend {
         self.sao.clear();
         self.inter = plan.frame_type == FrameType::Inter;
         self.poc = if self.inter { self.next_poc } else { 0 };
-        // Conventional QP-domain Lagrangian model, also used by the HEVC backend.
-        self.lambda = 0.57 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
+        self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts = Contexts::new(self.qp, self.inter);
         self.motion.reset();
     }
@@ -324,7 +327,8 @@ impl CodecBackend for VvcBackend {
         for item in &self.items {
             match item {
                 syntax::Item::Ctu { x, y } => {
-                    let index = y / 32 * self.width.div_ceil(32) + x / 32;
+                    let index = y / headers::CTU_SIZE * self.width.div_ceil(headers::CTU_SIZE)
+                        + x / headers::CTU_SIZE;
                     crate::sao::code(
                         &mut cabac,
                         &mut contexts,

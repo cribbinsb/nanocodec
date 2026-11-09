@@ -1,6 +1,7 @@
 //! H.266 §8.8 edge-offset SAO using the existing shared DSP statistics/kernels.
 //! Syntax follows `VVenC` (BSD-3-Clause-Clear; `THIRD_PARTY.md`). Four EO classes,
 //! independent luma/chroma choices; band offsets and CTU merges are not emitted.
+use crate::headers::CTU_SIZE;
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{
     Picture, PlaneIndex,
@@ -27,8 +28,8 @@ fn bounds(
     (
         (x >> shift).max(horizontal),
         (y >> shift).max(vertical),
-        ((x + 32) >> shift).min(width - horizontal),
-        ((y + 32) >> shift).min(height - vertical),
+        ((x + CTU_SIZE) >> shift).min(width - horizontal),
+        ((y + CTU_SIZE) >> shift).min(height - vertical),
     )
 }
 fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
@@ -52,8 +53,8 @@ fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
 }
 pub(crate) fn decide(dsp: &Dsp, source: &Picture, recon: &Picture, lambda: f32) -> Vec<CtuSao> {
     let mut all = Vec::new();
-    for y in (0..recon.height()).step_by(32) {
-        for x in (0..recon.width()).step_by(32) {
+    for y in (0..recon.height()).step_by(CTU_SIZE) {
+        for x in (0..recon.width()).step_by(CTU_SIZE) {
             let mut ctu = CtuSao::default();
             for channel in 0..2 {
                 let planes: &[PlaneIndex] = if channel == 0 {
@@ -92,9 +93,9 @@ pub(crate) fn decide(dsp: &Dsp, source: &Picture, recon: &Picture, lambda: f32) 
 }
 pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtuSao]) {
     let input = picture.clone();
-    let cols = picture.width() / 32;
+    let cols = picture.width() / CTU_SIZE;
     for (index, ctu) in params.iter().enumerate() {
-        let (x, y) = (index % cols * 32, index / cols * 32);
+        let (x, y) = (index % cols * CTU_SIZE, index / cols * CTU_SIZE);
         for plane in PlaneIndex::ALL {
             if let Some(class) = ctu.classes[usize::from(plane != PlaneIndex::Y)] {
                 let rect = bounds(&input, plane, x, y, class);

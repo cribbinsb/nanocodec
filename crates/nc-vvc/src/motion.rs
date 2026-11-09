@@ -2,8 +2,10 @@
 //!
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! No temporal MVP, affine, subblock prediction or multiple reference indices.
+use crate::headers::CTU_SIZE;
 use nc_encoder::Block;
 const GRID_SIZE: usize = 8;
+const CELLS_PER_CTU: usize = CTU_SIZE / GRID_SIZE;
 use nc_encoder::{Mv, PredictionMode};
 
 /// With one merge candidate, spatial derivation stops at the first inter CU;
@@ -34,10 +36,10 @@ pub(crate) struct MotionGrid {
 }
 impl MotionGrid {
     pub(crate) fn new(width: usize, height: usize) -> Self {
-        let cols = width.div_ceil(32) * 4;
+        let cols = width.div_ceil(CTU_SIZE) * CELLS_PER_CTU;
         Self {
             cols,
-            cells: vec![None; cols * height.div_ceil(32) * 4],
+            cells: vec![None; cols * height.div_ceil(CTU_SIZE) * CELLS_PER_CTU],
             history: Vec::with_capacity(5),
         }
     }
@@ -74,7 +76,7 @@ impl MotionGrid {
                 .map_or(crate::intra::PLANAR, |c| c.intra_mode)
         };
         let left = mode(self.get(x - 1, y + n - 1));
-        let above = if block.y.is_multiple_of(32) {
+        let above = if block.y.is_multiple_of(CTU_SIZE) {
             crate::intra::PLANAR
         } else {
             mode(self.get(x + n - 1, y - 1))
