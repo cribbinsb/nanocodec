@@ -25,6 +25,14 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | 217647c | AV2 deblock edge steps from the decide kernel | all | 150.0M → 147.2M Ir per 720p P frame (−1.8%) |
 | 1a38054 | AV2 deblock ramps applied per decided chunk | all | 147.5M → 147.0M Ir per P frame (−0.4%) |
 | 5fde251 | AVX2/SIMD128 forward DCT 8/16/32 storing raster order | AVX2, SIMD128 | VP9 2273.4M → 2236.1M Ir (−1.6%) |
+| e515963 | H.264 deblock decisions as lane masks; strong filter only on bS 4 edges | all | Jetson H.264 −0.6%; PC −1.2% |
+| 14d913e | HEVC luma deblock: lane masks, strong filter only when chosen | all | Jetson HEVC Fast −0.2%; PC −0.23% |
+| 68c26a3 | HEVC/H.264 quantizers count zero levels per lane, reduce once | all | Jetson H.264 −1.2%, HEVC −0.1%; PC −0.6% / −0.35% |
+| 27ceaae | H.264 8x8 forward: row pass in 16-bit lanes | NEON | Jetson H.264 −1.4%; x86 unchanged |
+| 7c0c80b | HEVC SAO from a per-CTB-row band, no plane copy (nc-hevc) | — | Jetson HEVC Fast −0.8%; PC −0.17% |
+| 700642e | `hevc_intra` planar + angular kernels (nc-hevc calls them) | all | Jetson HEVC Fast −2.8%; PC −0.67% |
+| cc5edee | H.264 V/H intra row copies, vectorisable plane (nc-h264) | — | Jetson H.264 −0.2%; PC −1.46% |
+| 999658a | HEVC 8/16/32 inverses skip trailing zero coefficients | all | Jetson HEVC Fast −1.1%; PC −0.26% |
 
 The AVX2 deblock, inverse and CDEF kernels are Astra's archived drafts, reviewed and
 registered (inverse: single-weight products moved from `vpmulld` to `pmaddwd`).
@@ -89,6 +97,13 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
   `extend_borders`). No dispatched copy kernel; `nc_common::copy_row` stays
   the one helper for 4–64-byte rows (8497d16 timed +0.7% on the Jetson, i.e.
   no gain, streams identical).
+- Fast-preset push (2026-11-09, profiles in `docs/handoff/engine-cpu.md`):
+  rejected a NEON 16-bit HEVC inverse (16x16 −5%, 32x32 +3.6% in the
+  bench; `smlal` pairs did not beat the generic `mla` code) and per-MB H.264
+  deblock table kernels over 171fe1a (no gain: +0.13% PC instructions, the
+  H.264 agent's per-MB tables already removed the dispatch overhead; parked
+  in `work/simd2/mbdb-v2.patch`). The half-pel batching idea for
+  `Measurer` went to the low-level agent.
 - Rejected: an in-place coefficient transpose to drop the 0.6% scratch memset
   of `av1_forward_dct_raster` (the tile swaps cost as much; net −0.17%). The
   real fix is a raster-storing forward kernel (generic and NEON drivers).
