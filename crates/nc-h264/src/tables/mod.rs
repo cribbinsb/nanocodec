@@ -1,8 +1,10 @@
 //! Constant tables of the H.264 decoding process used by the encoder.
 //!
 //! Small normative tables are written out here with their spec references;
-//! the large CABAC tables are generated from openh264 (`generated`).
+//! the large CABAC tables are generated from openh264 (`generated`), as are
+//! the decoder's CAVLC code tables (`cavlc`).
 
+pub mod cavlc;
 mod generated;
 
 pub use generated::{

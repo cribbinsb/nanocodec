@@ -126,6 +126,11 @@ Used in `crates/nc-h264`:
 - `src/tables/generated.rs`: CABAC context initialisation values, the LPS
   range table and the state transition table (H.264 Tables 9-12..9-33,
   9-44, 9-45). Extracted mechanically by `tools/codegen/gen_h264_tables.py`.
+- `src/tables/cavlc.rs`: the decoder's CAVLC code tables (H.264 Tables 9-5,
+  9-7, 9-8, 9-9a, 9-10) as (code, length) pairs from openh264's encoder
+  tables, and the `coded_block_pattern` mapping (Table 9-4) from its decoder
+  tables. Extracted mechanically by `tools/codegen/gen_h264_cavlc_tables.py`
+  from an openh264 v2.4.1 tree (normative tables, unchanged since).
 
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
