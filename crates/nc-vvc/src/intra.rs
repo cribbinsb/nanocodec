@@ -138,16 +138,34 @@ impl References {
                         || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
                 })
         };
+        // Availability is decided per grid cell: coded blocks, transform
+        // units and the coded picture size are multiples of a cell, so it
+        // is the same for every sample of one. A run of `unit` samples on
+        // either edge lies in one cell (the block is cell aligned).
+        let unit = crate::motion::GRID_SIZE >> shift;
+        debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
         // Substitution proceeds bottom-left through the corner to top-right.
         let mut refs = [None; 2 * MAX_EDGE + 1];
         let refs = &mut refs[..=4 * n];
+        let mut cell_available = false;
         for (i, v) in refs.iter_mut().enumerate() {
-            let (px, py) = if i < 2 * n {
-                (x as isize - 1, y as isize + (2 * n - 1 - i) as isize)
+            let (px, py, cell_start) = if i < 2 * n {
+                let py = y + 2 * n - 1 - i;
+                (x as isize - 1, py as isize, i.is_multiple_of(unit))
             } else {
-                (x as isize + (i - 2 * n) as isize - 1, y as isize - 1)
+                // The corner (i = 2n) and the top row from it.
+                let along = i - 2 * n;
+                let px = x as isize + along as isize - 1;
+                (
+                    px,
+                    y as isize - 1,
+                    along == 0 || (along - 1).is_multiple_of(unit),
+                )
             };
-            if available(px, py) {
+            if cell_start {
+                cell_available = available(px, py);
+            }
+            if cell_available {
                 *v = Some(i32::from(view.row(py as usize)[px as usize]));
             }
         }

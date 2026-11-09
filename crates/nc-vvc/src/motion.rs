@@ -3,7 +3,7 @@
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! No temporal MVP, affine, subblock prediction or multiple reference indices.
 use nc_encoder::Block;
-const GRID_SIZE: usize = 8;
+pub(crate) const GRID_SIZE: usize = 8;
 use nc_encoder::{Mv, PredictionMode};
 
 /// `MaxNumMergeCand`, signalled in the SPS (`sps_six_minus_max_num_merge_cand`).
