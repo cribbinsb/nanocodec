@@ -74,6 +74,16 @@ pub struct PreAnalysis {
     pub mean_luma: f32,
 }
 
+impl PreAnalysis {
+    /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`).
+    #[must_use]
+    pub fn mean_variance(&self) -> f32 {
+        let cells = self.blocks.cells();
+        let total: u64 = cells.iter().map(|b| u64::from(b.sum_sq_dev)).sum();
+        (total as f64 / (cells.len() * BLOCK * BLOCK) as f64) as f32
+    }
+}
+
 /// Thresholds for one frame, as SAD totals.
 #[derive(Debug, Clone, Copy)]
 struct StaticLimits {

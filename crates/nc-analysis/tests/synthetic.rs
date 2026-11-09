@@ -112,8 +112,8 @@ fn lighter_search_still_finds_small_translations_with_fewer_positions() {
     analyzer.set_search_config(SearchConfig {
         window_half_width: 2,
         window_half_height: 1,
-        hme_level1: true,
         mixed_motion: false,
+        ..SearchConfig::default()
     });
     analyzer.analyze(&first);
     let light = analyzer.analyze(&second).clone();

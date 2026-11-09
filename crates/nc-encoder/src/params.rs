@@ -304,6 +304,22 @@ param_group! {
             "1 refines the quarter-resolution HME vector at half resolution before the full-pel window; 0 is faster",
         mixed_motion: 1.0, [0.0, 1.0],
             "1 adds full-pel positions for superblocks with mixed motion (crowds); 0 is faster",
+        // Speed levers for the Fast preset search (engine-cpu, 2026-11-09);
+        // defaults are the unchanged search. Measured effect: docs/handoff/engine-cpu.md.
+        window_exit_sad_per_pixel: 0.0, [0.0, 8.0],
+            "full-pel window stops after its centre when the 64x64 SAD per pixel there is below this (0 = never): higher is faster, worse vectors",
+        hme_range_x: 16.0, [1.0, 16.0],
+            "HME window half-width in quarter-resolution samples (x4 luma): lower is faster, misses fast motion until it is seeded",
+        hme_range_y: 4.0, [0.0, 4.0],
+            "HME window half-height in quarter-resolution samples (x4 luma): lower is faster, misses vertical motion until it is seeded",
+        hme_level1_max_variance: 0.0, [0.0, 10000.0],
+            "HME level 1 only on frames whose mean 8x8 luma variance is below this (0 = every frame; SVT M12 uses 1000): lower is faster",
+        static_sad_per_pixel: nc_analysis::motion::STATIC_SAD_PER_PIXEL, [0.0, 4.0],
+            "superblocks whose zero-vector SAD per pixel is below this are static (no search): higher is faster",
+        one_position_sad_per_pixel: nc_analysis::motion::ONE_POSITION_SAD_PER_PIXEL, [0.0, 6.0],
+            "below this zero-vector SAD per pixel the full-pel search is the zero vector alone: higher is faster",
+        skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_PIXEL, [0.0, 8.0],
+            "below this zero-vector SAD per pixel HME is skipped and the window centres on zero: higher is faster",
     }
 }
 
@@ -386,8 +402,21 @@ impl AnalysisParams {
         nc_analysis::motion::SearchConfig {
             window_half_width: self.window_half_width.round() as i16,
             window_half_height: self.window_half_height.round() as i16,
+            window_exit_sad_per_pixel: self.window_exit_sad_per_pixel,
+            hme_range_x: self.hme_range_x.round() as i16,
+            hme_range_y: self.hme_range_y.round() as i16,
             hme_level1: self.hme_level1 >= 0.5,
+            hme_level1_max_variance: if self.hme_level1_max_variance > 0.0 {
+                self.hme_level1_max_variance
+            } else {
+                f32::INFINITY
+            },
             mixed_motion: self.mixed_motion >= 0.5,
+            gates: nc_analysis::motion::ZeroVectorGates {
+                static_per_pixel: self.static_sad_per_pixel,
+                one_position_per_pixel: self.one_position_sad_per_pixel,
+                skip_hme_per_pixel: self.skip_hme_sad_per_pixel,
+            },
         }
         .clamped()
     }

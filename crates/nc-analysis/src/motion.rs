@@ -17,10 +17,11 @@
 //!    the noise-aware map still recognises still blocks.
 //! 2. **Hierarchical search (HME)**: at quarter resolution the SB (16x16
 //!    there) is searched exhaustively over [`HME_RANGE_X`] x [`HME_RANGE_Y`]
-//!    around the centre, on every other row, one SAD-scan call per row of
-//!    positions; the centre is the best of zero, last frame's vector for
-//!    this SB and the camera motion (see [`SEED_CANDIDATES`]). An 8x3
-//!    refinement at half resolution follows (HME level 1).
+//!    (by default; [`SearchConfig`] can narrow it) around the centre, on
+//!    every other row, one SAD-scan call per row of positions; the centre
+//!    is the best of zero, last frame's vector for this SB and the camera
+//!    motion (see [`SEED_CANDIDATES`]). An 8x3 refinement at half
+//!    resolution follows (HME level 1).
 //! 3. **Full-pel refinement** at full resolution over a tiny 8x3 window
 //!    around the HME result, plus a few predictor vectors (neighbouring SBs,
 //!    last frame; more for SBs with mixed motion). One kernel call per
@@ -55,16 +56,17 @@ pub const HME_SCALE: i16 = 4;
 /// SB edge at the HME level.
 const HME_BLOCK: usize = SB / HME_SCALE as usize;
 
-/// HME window half-width, in quarter-resolution samples (±64 luma).
+/// Largest HME window half-width, in quarter-resolution samples (±64
+/// luma); the default.
 pub const HME_RANGE_X: i16 = 16;
-/// HME window half-height, in quarter-resolution samples (±16 luma): the
-/// window is 33x9 positions, as SVT's distance-1 window at M12 (32x8).
-/// Larger vertical motion is reached through the window centre (last
-/// frame's vector or the camera motion) once it has been seen.
+/// Largest HME window half-height, in quarter-resolution samples (±16
+/// luma); the default: the window is 33x9 positions, as SVT's distance-1
+/// window at M12 (32x8). Larger vertical motion is reached through the
+/// window centre (last frame's vector or the camera motion) once it has
+/// been seen.
 pub const HME_RANGE_Y: i16 = 4;
-/// Positions per HME window row, and rows.
+/// Positions per row of the largest HME window.
 const HME_ROW_POSITIONS: usize = 2 * HME_RANGE_X as usize + 1;
-const HME_ROWS: usize = 2 * HME_RANGE_Y as usize + 1;
 /// Half-resolution refinement window: x in -4..=3, y in -1..=1 half-res
 /// samples (8x3, as SVT's level 1).
 const L1_RANGE_X: i16 = 4;
@@ -94,17 +96,29 @@ pub const FINE_LIMIT: i16 = HME_LIMIT * HME_SCALE + MAX_WINDOW_HALF_WIDTH;
 /// How much the search does per SB. The default is SVT M12's search;
 /// lighter settings trade vector quality for speed, for codecs that need
 /// less (registered as `analysis.*` params in the encoder).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SearchConfig {
     /// Full-pel window half-width: x in `-w..=w-1` around the HME result
     /// (1..=[`MAX_WINDOW_HALF_WIDTH`]).
     pub window_half_width: i16,
     /// Full-pel window half-height: y in `-h..=h` (0..=[`MAX_WINDOW_HALF_HEIGHT`]).
     pub window_half_height: i16,
+    /// The full-pel window stops after its centre when the SB's 64x64 SAD
+    /// per visible pixel there is below this (0: never stops early).
+    pub window_exit_sad_per_pixel: f32,
+    /// HME window half-width, quarter-resolution samples (1..=[`HME_RANGE_X`]).
+    pub hme_range_x: i16,
+    /// HME window half-height, quarter-resolution samples (0..=[`HME_RANGE_Y`]).
+    pub hme_range_y: i16,
     /// Half-resolution refinement of the HME vector (SVT's level 1).
     pub hme_level1: bool,
+    /// Level 1 runs only on frames whose mean 8x8 luma variance is below
+    /// this (SVT M12 flat IPP: 1000); infinite: on every frame.
+    pub hme_level1_max_variance: f32,
     /// Extra full-pel positions for SBs with mixed motion.
     pub mixed_motion: bool,
+    /// zz SAD gates choosing each SB's search path.
+    pub gates: ZeroVectorGates,
 }
 
 impl Default for SearchConfig {
@@ -112,19 +126,26 @@ impl Default for SearchConfig {
         Self {
             window_half_width: MAX_WINDOW_HALF_WIDTH,
             window_half_height: MAX_WINDOW_HALF_HEIGHT,
+            window_exit_sad_per_pixel: 0.0,
+            hme_range_x: HME_RANGE_X,
+            hme_range_y: HME_RANGE_Y,
             hme_level1: true,
+            hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
+            gates: ZeroVectorGates::default(),
         }
     }
 }
 
 impl SearchConfig {
-    /// This config with the window clamped to the supported range.
+    /// This config with the windows clamped to the supported range.
     #[must_use]
     pub fn clamped(self) -> Self {
         Self {
             window_half_width: self.window_half_width.clamp(1, MAX_WINDOW_HALF_WIDTH),
             window_half_height: self.window_half_height.clamp(0, MAX_WINDOW_HALF_HEIGHT),
+            hme_range_x: self.hme_range_x.clamp(1, HME_RANGE_X),
+            hme_range_y: self.hme_range_y.clamp(0, HME_RANGE_Y),
             ..self
         }
     }
@@ -142,14 +163,37 @@ impl SearchConfig {
     }
 }
 
-/// zz SAD per pixel below which an SB is static: no search (SVT's
-/// `me_static_b64_th`, 4096 for 64x64).
-const STATIC_SAD_PER_PIXEL: f32 = 1.0;
-/// zz SAD per pixel below which HME is skipped (SVT: 8192 for 64x64).
-const SKIP_HME_SAD_PER_PIXEL: f32 = 2.0;
-/// zz SAD per pixel below which the full-pel window is one position (SVT:
-/// 5461 for 64x64).
-const ONE_POSITION_SAD_PER_PIXEL: f32 = 4.0 / 3.0;
+/// zz SAD per pixel thresholds choosing an SB's search path (step 1 of the
+/// module notes). Raising them sends more SBs down the cheaper paths.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZeroVectorGates {
+    /// Below this the SB is static: no search.
+    pub static_per_pixel: f32,
+    /// Below this the full-pel window is one position at zero.
+    pub one_position_per_pixel: f32,
+    /// Below this HME is skipped and the window centres on zero.
+    pub skip_hme_per_pixel: f32,
+}
+
+impl Default for ZeroVectorGates {
+    fn default() -> Self {
+        Self {
+            static_per_pixel: STATIC_SAD_PER_PIXEL,
+            one_position_per_pixel: ONE_POSITION_SAD_PER_PIXEL,
+            skip_hme_per_pixel: SKIP_HME_SAD_PER_PIXEL,
+        }
+    }
+}
+
+/// zz SAD per pixel below which an SB is static by default: no search
+/// (SVT's `me_static_b64_th`, 4096 for 64x64).
+pub const STATIC_SAD_PER_PIXEL: f32 = 1.0;
+/// zz SAD per pixel below which HME is skipped by default (SVT: 8192 for
+/// 64x64).
+pub const SKIP_HME_SAD_PER_PIXEL: f32 = 2.0;
+/// zz SAD per pixel below which the full-pel window is one position by
+/// default (SVT: 5461 for 64x64).
+pub const ONE_POSITION_SAD_PER_PIXEL: f32 = 4.0 / 3.0;
 
 /// Which extra HME centres are tried (one quarter-resolution SAD each); the
 /// window centres on the best of zero and these. Measured (60 frames, final
@@ -285,10 +329,12 @@ pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -
     let full = Level::new(inputs.cur, inputs.prev);
     let quarter = Level::new(inputs.cur_quarter, inputs.prev_quarter);
     let half = Level::new(inputs.cur_half, inputs.prev_half);
+    let level1 = level1_enabled(inputs);
     for (sb_col, sb_row) in sb_stats.positions() {
         let sb = SbSearchContext {
             dsp,
             inputs,
+            level1,
             full: &full,
             half: &half,
             quarter: &quarter,
@@ -316,6 +362,16 @@ pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -
         field_8x8,
         aggregated,
     }
+}
+
+/// Whether this frame runs HME level 1: always when configured without a
+/// variance limit; otherwise only on frames whose mean 8x8 luma variance is
+/// below it (SVT M12 runs level 1 on low-variance frames only).
+fn level1_enabled(inputs: &MotionInputs<'_>) -> bool {
+    let config = inputs.config;
+    config.hme_level1
+        && (config.hme_level1_max_variance.is_infinite()
+            || inputs.pre.mean_variance() < config.hme_level1_max_variance)
 }
 
 /// A source plane, the reference plane it is matched against, and the
@@ -411,6 +467,8 @@ fn unpack(packed: u32) -> Mv {
 struct SbSearchContext<'a, 'b> {
     dsp: &'a Dsp,
     inputs: &'a MotionInputs<'b>,
+    /// Whether HME results are refined at half resolution this frame.
+    level1: bool,
     full: &'a Level<'b>,
     half: &'a Level<'b>,
     quarter: &'a Level<'b>,
@@ -438,11 +496,12 @@ impl SbSearchContext<'_, '_> {
             .sad_even_rows_at(size, &src, &self.full.reference, zero);
         let per_pixel = zz_sad as f32 / (SB * SB) as f32;
 
-        let (search, centre) = if per_pixel < STATIC_SAD_PER_PIXEL || self.all_static() {
+        let gates = self.inputs.config.gates;
+        let (search, centre) = if per_pixel < gates.static_per_pixel || self.all_static() {
             (SbSearch::Static, Mv::ZERO)
-        } else if per_pixel < ONE_POSITION_SAD_PER_PIXEL {
+        } else if per_pixel < gates.one_position_per_pixel {
             (SbSearch::OnePosition, Mv::ZERO)
-        } else if per_pixel < SKIP_HME_SAD_PER_PIXEL {
+        } else if per_pixel < gates.skip_hme_per_pixel {
             (SbSearch::WindowAtZero, Mv::ZERO)
         } else {
             (SbSearch::Hierarchical, self.hme(effort))
@@ -525,17 +584,17 @@ impl SbSearchContext<'_, '_> {
         );
         let src = q.source(x, y, HME_BLOCK);
         let centre = self.hme_centre(&src, x, y, effort);
-        let mut row = [0u32; HME_ROW_POSITIONS];
+        let config = self.inputs.config;
+        let (range_x, range_y) = (config.hme_range_x, config.hme_range_y);
+        let mut positions = [0u32; HME_ROW_POSITIONS];
+        let row = &mut positions[..=2 * range_x as usize];
+        let rows = 2 * range_y as usize + 1;
         let mut best = (u32::MAX, 0, 0);
-        for iy in 0..HME_ROWS {
+        for iy in 0..rows {
             // `hme_centre` keeps the centre far enough inside the border.
-            let left = Mv::new(centre.x - HME_RANGE_X, centre.y - HME_RANGE_Y + iy as i16);
-            self.dsp.sad_scan_16x16_even_rows_at(
-                &src,
-                &q.reference,
-                q.position(x, y, left),
-                &mut row,
-            );
+            let left = Mv::new(centre.x - range_x, centre.y - range_y + iy as i16);
+            self.dsp
+                .sad_scan_16x16_even_rows_at(&src, &q.reference, q.position(x, y, left), row);
             // The row minimum is a vectorisable reduction; the position of
             // it is looked up only when it beats the best so far.
             let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
@@ -544,13 +603,13 @@ impl SbSearchContext<'_, '_> {
                 best = (row_min, ix, iy);
             }
         }
-        effort.hme.add_block((HME_ROW_POSITIONS * HME_ROWS) as u32);
+        effort.hme.add_block((row.len() * rows) as u32);
         let (_, ix, iy) = best;
         let quarter = Mv::new(
-            centre.x - HME_RANGE_X + ix as i16,
-            centre.y - HME_RANGE_Y + iy as i16,
+            centre.x - range_x + ix as i16,
+            centre.y - range_y + iy as i16,
         );
-        if self.inputs.config.hme_level1 {
+        if self.level1 {
             self.hme_level1(quarter, effort)
         } else {
             Mv::new(quarter.x * HME_SCALE, quarter.y * HME_SCALE)
@@ -653,11 +712,28 @@ impl SbSearchContext<'_, '_> {
         let visible = self.visible();
         let config = self.inputs.config;
         let mut positions = 0;
-        for dy in config.window_y() {
-            for dx in config.window_x() {
-                let mv = Mv::new(centre.x + dx, centre.y + dy).clamped(FINE_LIMIT);
-                self.evaluate(src, mv, &visible, &mut best);
-                positions += 1;
+        // Early exit (off by default): the centre first, and the rest of
+        // the window only when the centre leaves a large residual. What it
+        // skips: up to 23 grid positions per SB whose motion the HME result
+        // already matches; measured effect in `AnalysisParams`.
+        let centre_only = config.window_exit_sad_per_pixel > 0.0 && {
+            let start = centre.clamped(FINE_LIMIT);
+            self.evaluate(src, start, &visible, &mut best);
+            positions += 1;
+            let pixels = visible.iter().filter(|&&v| v != 0).count() * BLOCK * BLOCK;
+            (best.0.sad[AT_64] as f32) < config.window_exit_sad_per_pixel * pixels as f32
+        };
+        if !centre_only {
+            let skip_centre = positions > 0;
+            for dy in config.window_y() {
+                for dx in config.window_x() {
+                    if skip_centre && (dx, dy) == (0, 0) {
+                        continue;
+                    }
+                    let mv = Mv::new(centre.x + dx, centre.y + dy).clamped(FINE_LIMIT);
+                    self.evaluate(src, mv, &visible, &mut best);
+                    positions += 1;
+                }
             }
         }
         // Extra positions where the window misses them: the 64x64 vectors of
