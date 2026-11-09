@@ -41,6 +41,11 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | f8aba61 | AV1 directional zone 2: above part one interpolation run per row | scalar | Jetson 16x16 729 → 475 ns, 32x32 2733 → 1391, 64x64 10681 → 4650; exact |
 | 27af47d | AV1 filter intra patch kernel, `Dsp::av1_intra_predict_filter` | all | NEON 1.4× (4x4) to 2.1× (16x16) over scalar |
 | 92614e1 | nc-av1 filter intra through the Dsp entry (encoder and decoder) | — | identical streams with the key-intra tools on |
+| c871d18 | AV2 directional runs as NEON byte kernels (u16 2-tap; 4-tap as split-sign u16 sums) | NEON | old generic NEON runs were 0.3–0.9x scalar; now luma 1.3–2.3x; Jetson AV2 −1.1% |
+| 3a44e9c | HEVC forward skips proven-zero 8-column groups (`hevc.forward_zero_columns`, default on since fccf21f) | all | Jetson HEVC Fast −0.9 to −1.8%; byte-identical in 48/48 checks |
+| 2ff9a2c | AV1 trellis reuses trial coefficients (no second forward transform) | — | Jetson AV1 Default −0.4/−0.7% (q180/q120); x86 −0.5% |
+| 0ba91c5 | H.264 trellis nearest level in integers (no libm `round`) | — | x86 H.264 Default −1.9%; Jetson −0.4% |
+| f20282f | branch-free `Candidates::around` (shared trellis) | — | Jetson Default H.264 −1.0%, AV1 −0.7%; x86 +0.27/+0.09% Ir (fewer mispredicts) |
 
 The AVX2 deblock, inverse and CDEF kernels are Astra's archived drafts, reviewed and
 registered (inverse: single-weight products moved from `vpmulld` to `pmaddwd`).
@@ -126,6 +131,16 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
   - AV1 directional through AV2's 2-tap run kernels (`av2_intra` run2):
     0.3–0.9× the auto-vectorised scalar runs on NEON, no consistent AVX2
     gain. AV1 directional stays scalar (`nc_dsp::av1_intra` docs).
+- Trellis profile (2026-11-09, Jetson Default crowd 720p, trellis on): the
+  trellis's own code is ~11.5% (AV1) / ~12.8% (H.264) of P time; the rest of
+  its overhead is downstream coding of the new levels. Kernel-shaped is only
+  candidate building (~2% / ~4.4%: scan gathers, nearest level, distortions);
+  the DP and `level_rates` (context-dependent CDF pricing) are not. Both
+  codecs already run it on the coded block only. A SIMD candidate kernel was
+  skipped: exact f32 needs f64 squares (2 NEON lanes) and blocks are 16–64
+  coefficients, so ≤ ~0.5% left after the three scalar landings above.
+  Profiling scripts: Jetson `work/simd2/trelprof.sh`; source-line
+  attribution via `perf annotate` + one batched `addr2line -a -i` call.
 - Gotchas: `land_guard` flags insertions adjacent to a recent upstream hunk
   (move them, or name `Reverts:` when deliberate); identity bases must be
   rebuilt after every rebase (`work/simd2/mkbase.sh`).
