@@ -946,7 +946,7 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes>(
     let scale = V::splat(q.scale);
     let offset = V::splat(q.offset);
     let maximum = V::splat(super::HEVC_MAX_LEVEL);
-    let mut nonzero = 0;
+    let mut zeros = V::splat(0);
     let done = coeffs.len() / V::LANES * V::LANES;
     for (input, output) in coeffs[..done]
         .chunks_exact(V::LANES)
@@ -961,8 +961,9 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes>(
             .min(maximum)
             .with_sign_of(raw);
         level.store(output);
-        nonzero += level.count_nonzero();
+        zeros = count_zero_lanes(zeros, level);
     }
+    let mut nonzero = vector_nonzero(done, zeros);
     for i in done..coeffs.len() {
         let raw = coeffs[i];
         let magnitude = I32Lanes::shr_logical(
@@ -976,6 +977,28 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes>(
         nonzero += u32::from(level != 0);
     }
     nonzero
+}
+
+/// Lanes of the widest [`I32Lanes`] type (AVX2 `I32x8`).
+const MAX_I32_LANES: usize = 8;
+
+/// `zeros` plus one in each lane where `level` is zero. The quantisers count
+/// zero levels per lane and reduce once per call: a horizontal count per
+/// vector (NEON `addv` and a transfer to a general register) serialised the
+/// loop on its running total.
+#[inline(always)]
+fn count_zero_lanes<V: I32Lanes>(zeros: V, level: V) -> V {
+    zeros.sub(level.eq(V::splat(0)))
+}
+
+/// Nonzero levels among the first `done` (a whole number of vectors), from
+/// the per-lane zero counts of [`count_zero_lanes`].
+#[inline(always)]
+fn vector_nonzero<V: I32Lanes>(done: usize, zeros: V) -> u32 {
+    let mut lanes = [0i32; MAX_I32_LANES];
+    zeros.store(&mut lanes);
+    let zero_total: i32 = lanes[..V::LANES].iter().sum();
+    done as u32 - zero_total as u32
 }
 
 /// Dead-zone quantisation shared by HEVC and H.264 (`ScaleQuantizeFn`).
@@ -1000,7 +1023,7 @@ pub(crate) unsafe fn quantize<V: I32Lanes>(
     };
     let offset_v = V::splat(offset);
     let max_v = V::splat(max_level);
-    let mut nonzero = 0;
+    let mut zeros = V::splat(0);
     // One period of coefficients at a time, zipped with the factors in
     // whole vectors: no per-vector index arithmetic or bounds checks (the
     // indexed form cost ~37 instructions per 8 coefficients).
@@ -1015,9 +1038,10 @@ pub(crate) unsafe fn quantize<V: I32Lanes>(
                 .min(max_v);
             let level = magnitude.with_sign_of(v);
             level.store(c);
-            nonzero += level.count_nonzero();
+            zeros = count_zero_lanes(zeros, level);
         }
     }
+    let mut nonzero = vector_nonzero(done, zeros);
     for i in done..coeffs.len() {
         let c = coeffs[i];
         let magnitude = I32Lanes::shr_logical(
