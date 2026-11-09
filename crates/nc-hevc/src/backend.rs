@@ -69,6 +69,8 @@ const QP_MAX: u32 = 51;
 /// Lagrange multiplier at QP 12 in squared-error units per bit; it doubles
 /// every 3 QP (the HM model, λ = 0.57 · 2^((QP − 12) / 3)).
 const LAMBDA_AT_QP12: f32 = 0.57;
+/// Quantiser rounding offsets are in 512ths of a step.
+const ROUNDING_UNITS_PER_STEP: f32 = 512.0;
 /// How many QP finer than the configured (P-frame) QP key frames are coded,
 /// for an intra period of `period` frames. A key frame is referenced
 /// (directly or through the chain) by every frame up to the next one, so
@@ -127,9 +129,33 @@ struct TransformQuantization {
     zero_limit: u64,
     pre_transform_zero_limit: u64,
     column_zero_limit: u32,
+    /// Smallest level kept: 1 normally; past QP 51 the smallest level a
+    /// quantiser at the planned step (`headroom_step` times the coded one,
+    /// `FramePlan::lambda_scale`) would keep, `ceil((1 − rounding) ·
+    /// headroom_step)`.
+    planned_min_level: i32,
 }
 
 impl FrameQuantization {
+    /// The quantisation of `params` at `qp` for a frame planned at its
+    /// coded quantizer (no λ headroom).
+    fn without_headroom(
+        qp: i32,
+        chroma_offset: i32,
+        rounding: [(i32, i32); 2],
+        params: &HevcParams,
+    ) -> Self {
+        Self::new(
+            qp,
+            chroma_offset,
+            rounding,
+            params.lambda_scale,
+            params.column_zero_scale,
+            params.pre_transform_zero_scale,
+            1.0,
+        )
+    }
+
     fn new(
         qp: i32,
         chroma_offset: i32,
@@ -137,6 +163,7 @@ impl FrameQuantization {
         lambda_scale: f32,
         column_zero_scale: f32,
         pre_transform_zero_scale: f32,
+        headroom_step: f32,
     ) -> Self {
         let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
         Self {
@@ -153,7 +180,9 @@ impl FrameQuantization {
                     std::array::from_fn(|index| {
                         let log2 = index as u8 + 2;
                         let zero_limit = largest_zero_coefficient(qp, log2, rounding);
+                        let keep = 1.0 - rounding as f32 / ROUNDING_UNITS_PER_STEP;
                         TransformQuantization {
+                            planned_min_level: (keep * headroom_step).ceil().max(1.0) as i32,
                             column_zero_limit: (zero_limit as f32 * column_zero_scale) as u32,
                             quantizer: HevcQuantizer::with_rounding(qp as u8, log2, rounding),
                             zero_limit,
@@ -460,14 +489,8 @@ impl CodecBackend for HevcBackend {
                 params.chroma_inter_rounding.round() as i32,
             ),
         ];
-        let frame_quantization = FrameQuantization::new(
-            qp,
-            info.chroma_qp_offset,
-            rounding,
-            params.lambda_scale,
-            params.column_zero_scale,
-            params.pre_transform_zero_scale,
-        );
+        let frame_quantization =
+            FrameQuantization::without_headroom(qp, info.chroma_qp_offset, rounding, &params);
         Ok(Self {
             info,
             slice: SliceKind::Intra,
@@ -724,6 +747,7 @@ impl CodecBackend for HevcBackend {
             self.lambda_scale * plan.lambda_scale,
             self.column_zero_scale * headroom_step,
             self.pre_transform_zero_scale * headroom_step,
+            headroom_step,
         );
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
@@ -1427,6 +1451,9 @@ impl HevcBackend {
                 nonzero = self
                     .dsp
                     .hevc_quantize_from(&coeffs[..n * n], quantizer, levels);
+                if quantization.planned_min_level > 1 {
+                    nonzero = apply_planned_dead_zone(levels, quantization.planned_min_level);
+                }
                 nonzero > 0
                     && (self.shave_gap == 0
                         || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap))
@@ -1688,6 +1715,20 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
     }
 }
 
+/// Zero the levels below `min_level` in magnitude (the planned step's dead
+/// zone past QP 51, `TransformQuantization::planned_min_level`); returns how
+/// many remain non-zero.
+fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) -> u32 {
+    let mut nonzero = 0;
+    for level in levels.iter_mut() {
+        if level.abs() < min_level {
+            *level = 0;
+        }
+        nonzero += u32::from(*level != 0);
+    }
+    nonzero
+}
+
 #[cfg(test)]
 mod frame_quantization_tests {
     use super::{
@@ -1697,9 +1738,9 @@ mod frame_quantization_tests {
     #[test]
     fn scaled_pre_transform_bound_changes_only_inter_threshold() {
         for qp in [0, 12, 28, 40, 51] {
-            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0);
+            let exact = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, 1.0, 1.0);
             for scale in [1.5, 2.0, 3.0, 4.0] {
-                let scaled = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale);
+                let scaled = FrameQuantization::new(qp, -3, [(171, 128); 2], 1.0, 1.0, scale, 1.0);
                 for (a, b) in exact.planes.iter().zip(&scaled.planes) {
                     for intra in 0..2 {
                         for (x, y) in a.transforms[intra].iter().zip(&b.transforms[intra]) {
@@ -1729,7 +1770,7 @@ mod frame_quantization_tests {
                 for rounding in [(0, 0), (171, 128), (256, 256)] {
                     for scale in [0.25, 1.0, 4.0] {
                         let frame =
-                            FrameQuantization::new(qp, offset, [rounding; 2], scale, 1.0, 1.0);
+                            FrameQuantization::new(qp, offset, [rounding; 2], scale, 1.0, 1.0, 1.0);
                         let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());

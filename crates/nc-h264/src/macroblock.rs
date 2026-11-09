@@ -390,6 +390,9 @@ impl Residual {
     }
 }
 
+/// Intra quantisation rounds at 1/3 of a step (`H264Quantizer::new`).
+const INTRA_ROUNDING_DIVISOR: u8 = 3;
+
 /// The quantisers of one QP: luma and chroma (`QPc`), each with the intra
 /// (1/3) and configurable inter (default 1/6) rounding offsets.
 #[derive(Debug, Clone, Copy)]
@@ -398,6 +401,9 @@ pub struct MbQuantizers {
     chroma: [H264Quantizer; 2],
     elimination: Elimination,
     inter_zero_limits: [u32; 3],
+    /// Smallest level kept, intra and inter: 1 normally, more past QP 51
+    /// ([`MbQuantizers::with_planned_step`]).
+    planned_min_level: [i32; 2],
 }
 
 impl MbQuantizers {
@@ -433,7 +439,28 @@ impl MbQuantizers {
             chroma: [H264Quantizer::new(qpc, true), chroma_inter],
             elimination,
             inter_zero_limits,
+            planned_min_level: [1; 2],
         }
+    }
+
+    /// These quantisers when the frame was planned past QP 51 at a step
+    /// `step_ratio` times the coded one (`FramePlan::lambda_scale`): levels
+    /// a quantiser at the planned step would zero are dropped, i.e. those
+    /// whose coefficient is below `(1 − rounding) · step_ratio` coded steps
+    /// (rounding 1/3 intra, 1/`inter_rounding_divisor` inter).
+    #[must_use]
+    pub fn with_planned_step(mut self, step_ratio: f32, inter_rounding_divisor: u8) -> Self {
+        let min_level = |divisor: u8| ((1.0 - 1.0 / f32::from(divisor)) * step_ratio).ceil() as i32;
+        self.planned_min_level = [
+            min_level(INTRA_ROUNDING_DIVISOR),
+            min_level(inter_rounding_divisor),
+        ]
+        .map(|level| level.max(1));
+        self
+    }
+
+    fn planned_min_level(&self, kind: ResidualKind) -> i32 {
+        self.planned_min_level[usize::from(kind.is_inter())]
     }
 
     /// The luma quantiser with intra rounding.
@@ -464,13 +491,14 @@ pub fn transform_macroblock(
     debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
     out.reset(kind);
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
+    let min_level = quantizers.planned_min_level(kind);
     out.cbp_chroma = transform_chroma(
         dsp,
         source,
         pred,
         (x, y),
         kind,
-        (chroma_q, &quantizers.elimination),
+        (chroma_q, &quantizers.elimination, min_level),
         zero.chroma,
         out,
     );
@@ -489,13 +517,21 @@ pub fn transform_macroblock(
     let nonzero_8x8 = if kind == ResidualKind::Inter8x8 {
         // Keep the omitted quadrants while dispatching the remaining
         // transforms and quantisation together, once per macroblock.
-        dsp.h264_forward_quantize_mb(
+        let mut nonzero = dsp.h264_forward_quantize_mb(
             luma_residual,
             MB,
             zero.luma_quadrants,
             luma_q,
             &mut out.luma_8x8,
-        )
+        );
+        if min_level > 1 {
+            for (block, count) in out.luma_8x8.iter_mut().zip(&mut nonzero) {
+                if *count > 0 {
+                    *count = apply_planned_dead_zone(block, min_level);
+                }
+            }
+        }
+        nonzero
     } else {
         dsp.h264_forward_4x4(luma_residual, MB, MB / 4, &mut out.luma);
         [0; 4]
@@ -509,16 +545,19 @@ pub fn transform_macroblock(
             let dc_in: [i32; 16] = core::array::from_fn(|blk| luma[blk][0]);
             let mut dc = dsp.h264_hadamard_4x4(&dc_in).map(|v| v >> 1);
             dsp.h264_quantize_dc(&mut dc, luma_q);
+            apply_planned_dead_zone(&mut dc, min_level);
             out.luma_dc = dc;
             dsp.h264_quantize_4x4(luma, luma_q);
             for block in luma.iter_mut() {
                 block[0] = 0; // the DC is coded in Intra16x16DCLevel
             }
+            apply_planned_dead_zone(luma.as_flattened_mut(), min_level);
             let any_ac = !all_zero(luma.as_flattened());
             if any_ac { CBP_LUMA_ALL } else { 0 }
         }
         ResidualKind::Inter => {
             dsp.h264_quantize_4x4(&mut out.luma, luma_q);
+            apply_planned_dead_zone(out.luma.as_flattened_mut(), min_level);
             eliminate_sparse_luma(&mut out.luma, &quantizers.elimination)
         }
         ResidualKind::Inter8x8 => {
@@ -550,7 +589,11 @@ pub fn intra_4x4_residual(
         pred,
         (x, y),
         ResidualKind::Intra4x4,
-        (chroma_q, &quantizers.elimination),
+        (
+            chroma_q,
+            &quantizers.elimination,
+            quantizers.planned_min_level(ResidualKind::Intra4x4),
+        ),
         [false; 2],
         out,
     );
@@ -572,7 +615,7 @@ fn transform_chroma(
     pred: &Prediction,
     (x, y): (usize, usize),
     kind: ResidualKind,
-    (chroma_q, elimination): (&H264Quantizer, &Elimination),
+    (chroma_q, elimination, min_level): (&H264Quantizer, &Elimination, i32),
     skip_chroma: [bool; 2],
     out: &mut Residual,
 ) -> u8 {
@@ -599,11 +642,13 @@ fn transform_chroma(
         );
         let mut dc = hadamard_2x2(&core::array::from_fn(|blk| ac[blk][0]));
         dsp.h264_quantize_dc(&mut dc, chroma_q);
+        apply_planned_dead_zone(&mut dc, min_level);
         out.chroma_dc[c] = dc;
         dsp.h264_quantize_4x4(ac, chroma_q);
         for block in ac.iter_mut() {
             block[0] = 0; // coded in ChromaDCLevel
         }
+        apply_planned_dead_zone(ac.as_flattened_mut(), min_level);
     }
     if kind.is_inter() {
         eliminate_sparse_chroma_ac(&mut out.chroma_ac, elimination);
@@ -980,6 +1025,20 @@ fn coefficient_cost_8x8(levels: &[i32; 64], nonzero: u32) -> u32 {
 /// [`eliminate_sparse_luma`] for 8x8 transform blocks, with the same
 /// per-8x8 and per-macroblock thresholds. `nonzero` holds each block's
 /// count of non-zero levels (from the quantiser).
+/// Zero the levels below `min_level` in magnitude (the planned step's dead
+/// zone, [`MbQuantizers::with_planned_step`]; nothing when it is 1);
+/// returns how many remain non-zero.
+fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) -> u32 {
+    let mut nonzero = 0;
+    for level in levels.iter_mut() {
+        if level.abs() < min_level {
+            *level = 0;
+        }
+        nonzero += u32::from(*level != 0);
+    }
+    nonzero
+}
+
 fn eliminate_sparse_luma_8x8(
     levels: &mut [[i32; 64]; 4],
     mut nonzero: [u32; 4],

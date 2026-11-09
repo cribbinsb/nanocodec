@@ -708,9 +708,11 @@ impl H264Backend {
         };
         if self.lambda_scale > 1.0 {
             // Planned past QP 51 (`FramePlan::lambda_scale`): residual is
-            // proven zero against the planned step, √(λ scale) times the
-            // coded one, as if quantised there. Not cached: rare.
-            return new(self.lambda_scale.sqrt());
+            // proven zero, and quantised, against the planned step, √(λ
+            // scale) times the coded one. Not cached: rare.
+            let step_ratio = self.lambda_scale.sqrt();
+            return new(step_ratio)
+                .with_planned_step(step_ratio, tuning.inter_rounding_divisor.round() as u8);
         }
         *self.quantizer_cache[usize::from(qp)].get_or_insert_with(|| new(1.0))
     }
