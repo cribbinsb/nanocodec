@@ -1355,25 +1355,28 @@ impl Vp9Backend {
     /// Keep the block's inter prediction (all planes) for
     /// [`Vp9Backend::drop_unprofitable_residual`].
     fn save_prediction(&mut self, block: &Block, recon: &Picture) {
-        copy_block_out(block, recon, &mut self.scratch.prediction);
+        copy_block_out(block, recon, &mut self.scratch.prediction, TrialPlanes::All);
     }
 
     /// Keep the coded state of the current transform-size trial (its
     /// reconstruction, levels and transform blocks) as the best so far.
-    fn save_best_trial(&mut self, block: &Block, recon: &Picture) {
+    /// Only the `planes` the next trial recodes are kept: the others stay
+    /// as they are in `recon` and the level buffer.
+    fn save_best_trial(&mut self, block: &Block, recon: &Picture, planes: TrialPlanes) {
         let scratch = &mut self.scratch;
-        copy_block_out(block, recon, &mut scratch.best_recon);
-        let used = block.size() * block.size() * 3 / 2;
+        copy_block_out(block, recon, &mut scratch.best_recon, planes);
+        let used = trial_levels(block, planes);
         scratch.best_levels[..used].copy_from_slice(&scratch.levels[..used]);
         scratch.best_coded.clone_from(&scratch.coded);
     }
 
     /// Return to the trial kept by [`Self::save_best_trial`] without coding
     /// it again.
-    fn restore_best_trial(&mut self, block: &Block, recon: &mut Picture) {
+    /// `planes` are the ones the save kept (the failed trial's).
+    fn restore_best_trial(&mut self, block: &Block, recon: &mut Picture, planes: TrialPlanes) {
         let scratch = &mut self.scratch;
-        copy_block_in(block, &scratch.best_recon, recon, TrialPlanes::All);
-        let used = block.size() * block.size() * 3 / 2;
+        copy_block_in(block, &scratch.best_recon, recon, planes);
+        let used = trial_levels(block, planes);
         scratch.levels[..used].copy_from_slice(&scratch.best_levels[..used]);
         scratch.coded.clone_from(&scratch.best_coded);
     }
@@ -1621,14 +1624,14 @@ impl Vp9Backend {
             )
         };
         let ((mut best_cost, mut best_bits), mut best) = (cost(self, recon), max);
-        let mut last = max;
+        let (mut last, mut planes) = (max, TrialPlanes::All);
         let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
         for log2 in (smallest..max.log2()).rev() {
             let candidate = TxSize::from_log2(log2);
+            planes = self.trial_planes(block, last, candidate);
             if last == best {
-                self.save_best_trial(block, recon);
+                self.save_best_trial(block, recon, planes);
             }
-            let planes = self.trial_planes(block, last, candidate);
             self.restore_prediction(block, recon, planes);
             self.code_residuals(block, (candidate, planes), None, false, source, recon);
             last = candidate;
@@ -1639,7 +1642,7 @@ impl Vp9Backend {
             (best, best_cost, best_bits) = (candidate, candidate_cost, candidate_bits);
         }
         if last != best {
-            self.restore_best_trial(block, recon);
+            self.restore_best_trial(block, recon, planes);
         }
         (best, Some(best_bits))
     }
@@ -1674,13 +1677,14 @@ impl Vp9Backend {
                 + lambda * backend.token_bits(false)
         };
         let (mut best, mut best_cost, mut last) = (max, cost(self, recon), max);
+        let mut planes = TrialPlanes::All;
         let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
         for log2 in (smallest..max.log2()).rev() {
             let candidate = TxSize::from_log2(log2);
+            planes = self.trial_planes(block, last, candidate);
             if last == best {
-                self.save_best_trial(block, recon);
+                self.save_best_trial(block, recon, planes);
             }
-            let planes = self.trial_planes(block, last, candidate);
             self.code_residuals(
                 block,
                 (candidate, planes),
@@ -1697,7 +1701,7 @@ impl Vp9Backend {
             (best, best_cost) = (candidate, candidate_cost);
         }
         if last != best {
-            self.restore_best_trial(block, recon);
+            self.restore_best_trial(block, recon, planes);
         }
         best
     }
@@ -1964,9 +1968,9 @@ fn to_engine_mv(mv: Mv) -> EngineMv {
 
 /// Copy the block's samples of every plane out of `picture`, packed plane
 /// after plane.
-fn copy_block_out(block: &Block, picture: &Picture, packed: &mut [u8]) {
+fn copy_block_out(block: &Block, picture: &Picture, packed: &mut [u8], planes: TrialPlanes) {
     let mut offset = 0;
-    for plane in PlaneIndex::ALL {
+    for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
         let ss = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
         let view = picture.plane(plane).view();
@@ -1974,6 +1978,16 @@ fn copy_block_out(block: &Block, picture: &Picture, packed: &mut [u8]) {
             packed[offset..offset + n].copy_from_slice(&view.row(y + dy)[x..x + n]);
             offset += n;
         }
+    }
+}
+
+/// Levels a trial of `planes` codes: luma first, then chroma.
+fn trial_levels(block: &Block, planes: TrialPlanes) -> usize {
+    let luma = block.size() * block.size();
+    if planes == TrialPlanes::All {
+        luma * 3 / 2
+    } else {
+        luma
     }
 }
 
