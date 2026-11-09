@@ -14,6 +14,7 @@ use crate::cdf_models::TileCdfs;
 use crate::coeff_trim::{Trim, TrimOptions};
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
+use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Direction, LumaList, Mode, ModeContext};
 use crate::mv_refs::{self, Candidates, InterMode};
@@ -55,6 +56,13 @@ const MAX_PLANE_AREA: usize = 64 * 64;
 const EMPTY_CONTEXT: [u8; 16] = [0; 16];
 /// Chance (of 256) that a random-decision block drops its residual.
 const RANDOM_SKIP_CHANCE: u64 = 64;
+/// Eighth-sample vector components that are whole luma samples.
+const LUMA_WHOLE_SAMPLE: i32 = 8;
+/// Eighth-sample vector components that are whole samples in 4:2:0 chroma
+/// (and so in luma).
+const CHROMA_WHOLE_SAMPLE: i32 = 16;
+/// The chroma planes.
+const CHROMA_PLANES: [PlaneIndex; 2] = [PlaneIndex::U, PlaneIndex::V];
 /// Chance (of 256) that a random-decision block splits its luma transform.
 const RANDOM_SPLIT_CHANCE: u64 = 128;
 
@@ -99,8 +107,10 @@ pub(crate) struct CoderOptions {
     pub rounding: [transform::Rounding; TxSize::ALL.len()],
     /// The frame's chroma qindex offset (header `chroma_delta_q`).
     pub chroma_delta_q: i8,
-    /// The frame's interpolation filter (inter pictures).
-    pub filter: InterpFilter,
+    /// The frame's interpolation filter mode (inter pictures).
+    pub filter: FrameFilter,
+    /// How a switchable frame's blocks choose their filter.
+    pub filter_search: FilterSearch,
     /// How intra modes and layouts are searched.
     pub intra: IntraSearch,
     /// Key-frame planning costs chroma as well as luma.
@@ -118,6 +128,22 @@ pub(crate) struct CoderOptions {
     pub trim: Option<TrimOptions>,
     /// Inter luma pre-transform skip, or `None` for none.
     pub pre_tx_skip: Option<PreTxSkip>,
+}
+
+/// The per-block filter choice of a switchable frame: each inter block's
+/// luma is predicted with `EIGHTTAP_REGULAR` and then with each candidate,
+/// and the filter with the least prediction error plus λ·symbol bits wins;
+/// the residual trials run once, on the winner.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FilterSearch {
+    /// The filters tried besides `EIGHTTAP_REGULAR`, in order.
+    pub candidates: &'static [InterpFilter],
+    /// The largest fraction of the regular prediction's luma error a
+    /// candidate is assumed to remove. A candidate whose extra symbol cost
+    /// (λ·bits) exceeds that gain is not predicted. At 1 this only skips
+    /// candidates that cannot win; lower values skip blocks whose
+    /// prediction error is small next to the rate difference.
+    pub max_gain: f64,
 }
 
 /// The luma transform types an inter block's winning layout retries per
@@ -333,6 +359,10 @@ pub(crate) struct BlockCoder {
     quantizer: Quantizer,
     /// Inter prediction of the current block, per plane.
     prediction: [Vec<u8>; 3],
+    /// One filter candidate's luma prediction ([`Self::choose_filter`]).
+    filter_trial: Vec<u8>,
+    /// Fixed probabilities of the per-block filter symbol.
+    filter_symbols: FilterSymbols,
     /// Prediction and reconstruction of the current transform.
     tx_prediction: Vec<u8>,
     /// One intra mode candidate's prediction, reused across candidates.
@@ -398,6 +428,8 @@ impl BlockCoder {
                 !key,
             ),
             prediction: Default::default(),
+            filter_trial: vec![0; MAX_PLANE_AREA],
+            filter_symbols: FilterSymbols::new(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
             mode_trial: vec![0; MAX_PLANE_AREA],
             type_trial_levels: vec![0; TxSize::Tx64.coded_len()],
@@ -580,6 +612,7 @@ impl BlockCoder {
                 is_inter: false,
                 skip: false,
                 luma_mode: luma,
+                filter: None,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -1234,6 +1267,11 @@ impl BlockCoder {
         self.state.check_order(x, y)?;
         let candidates = self.state.motion.candidates(x, y, size)?;
         let (mode, index) = choose_signalling(candidates, mv);
+        let filter_context = (self.options.filter == FrameFilter::Switchable
+            && interp_filter::is_coded(mode))
+        .then(|| self.state.filter_context(x, y, size));
+        let (filter, plane_sse) =
+            self.predict_inter(reference, source, (x, y), size, mv, filter_context)?;
         let block = InterBlock {
             x,
             y,
@@ -1242,11 +1280,10 @@ impl BlockCoder {
             mode,
             index,
             candidates,
+            filter,
+            filter_context,
         };
-        self.predict(reference, (x, y), size, mv)?;
         let block_log2 = size.ilog2();
-        let plane_sse =
-            prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
         let skipped = plane_sse.iter().sum::<u64>();
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
         let luma_skipped = (random_skip.is_none()
@@ -1291,6 +1328,7 @@ impl BlockCoder {
                 is_inter: true,
                 skip,
                 luma_mode: Mode::Dc,
+                filter: Some(filter),
             },
         );
         match chosen {
@@ -1711,6 +1749,8 @@ impl BlockCoder {
             mode,
             index,
             candidates,
+            filter,
+            filter_context,
         } = *block;
         let context = self.state.intra_inter_context(x, y, size);
         self.writer
@@ -1728,6 +1768,10 @@ impl BlockCoder {
         if mode == InterMode::New {
             let base = candidates.vectors[index];
             motion::write_mv(&mut self.writer, mv.0 - base.0, mv.1 - base.1)?;
+        }
+        if let Some(context) = filter_context {
+            self.filter_symbols
+                .write(&mut self.writer, context, filter)?;
         }
         let Some((coded, layout)) = residual else {
             // A skipped block leaves all-zero entropy contexts (AVM
@@ -1747,15 +1791,141 @@ impl BlockCoder {
         self.write_coefficients(coded, layout, (x, y), true)
     }
 
-    /// Prediction of every plane of the block into `self.prediction`.
-    fn predict(
+    /// Predict every plane of an inter block into `self.prediction` with
+    /// the filter it will code, returning that filter and each plane's
+    /// prediction error: the frame's filter, or in a switchable frame the
+    /// searched one ([`Self::choose_filter`]; random-decision blocks code a
+    /// random one) when the block codes its filter in `filter_context`.
+    fn predict_inter(
         &mut self,
         reference: &Picture,
+        source: &Picture,
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
+        filter_context: Option<usize>,
+    ) -> Result<(InterpFilter, [u64; 3])> {
+        let filter = match (self.options.filter, filter_context, self.random.as_mut()) {
+            (FrameFilter::Fixed(filter), ..) => filter,
+            (FrameFilter::Switchable, None, _) => interp_filter::UNCODED,
+            (FrameFilter::Switchable, Some(_), Some(random)) => {
+                let filters = &InterpFilter::SWITCHABLE;
+                filters[random.below(filters.len() as u64) as usize]
+            }
+            (FrameFilter::Switchable, Some(context), None) => {
+                return self.choose_filter(reference, source, (x, y), size, mv, context);
+            }
+        };
+        self.predict(reference, filter, (x, y), size, mv, &PlaneIndex::ALL)?;
+        let plane_sse =
+            prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
+        Ok((filter, plane_sse))
+    }
+
+    /// The switchable filter of an inter block coding its filter in
+    /// `context` ([`FilterSearch`]), with every plane predicted by it into
+    /// `self.prediction` and their errors. A vector that is whole-sample in
+    /// every plane predicts alike with every filter, so it takes the
+    /// cheapest symbol; one that is whole-sample in luma only keeps regular
+    /// (only its chroma could differ: not worth a search).
+    fn choose_filter(
+        &mut self,
+        reference: &Picture,
+        source: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+        context: usize,
+    ) -> Result<(InterpFilter, [u64; 3])> {
+        self.predict(
+            reference,
+            InterpFilter::Regular,
+            (x, y),
+            size,
+            mv,
+            &PlaneIndex::ALL,
+        )?;
+        let mut plane_sse =
+            prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
+        let bits = self.filter_symbols.bits(&self.writer, context);
+        let symbol_cost = |filter: InterpFilter| {
+            let symbol = InterpFilter::SWITCHABLE
+                .iter()
+                .position(|&f| f == filter)
+                .expect("switchable candidates");
+            f64::from(bits[symbol])
+        };
+        if mv.0 % CHROMA_WHOLE_SAMPLE == 0 && mv.1 % CHROMA_WHOLE_SAMPLE == 0 {
+            let cheapest = InterpFilter::SWITCHABLE
+                .into_iter()
+                .min_by(|&a, &b| symbol_cost(a).total_cmp(&symbol_cost(b)))
+                .expect("switchable filters");
+            return Ok((cheapest, plane_sse));
+        }
+        if mv.0 % LUMA_WHOLE_SAMPLE == 0 && mv.1 % LUMA_WHOLE_SAMPLE == 0 {
+            return Ok((InterpFilter::Regular, plane_sse));
+        }
+        let lambda = self.lambda();
+        let regular_sse = plane_sse[LUMA];
+        let mut best = (
+            InterpFilter::Regular,
+            regular_sse,
+            regular_sse as f64 + lambda * symbol_cost(InterpFilter::Regular),
+        );
+        let search = self.options.filter_search;
+        for &candidate in search.candidates {
+            let extra_rate = lambda * (symbol_cost(candidate) - symbol_cost(InterpFilter::Regular));
+            if regular_sse as f64 * search.max_gain <= extra_rate {
+                continue;
+            }
+            let trial = &mut self.filter_trial[..size * size];
+            prediction::predict(
+                &self.quantizer.dsp,
+                candidate,
+                reference.plane(PlaneIndex::Y),
+                x,
+                y,
+                mv,
+                0,
+                trial,
+            )?;
+            let sse = sse(
+                &self.quantizer.dsp,
+                source,
+                PlaneIndex::Y,
+                (x, y),
+                size,
+                trial,
+            );
+            let cost = sse as f64 + lambda * symbol_cost(candidate);
+            if cost < best.2 {
+                best = (candidate, sse, cost);
+                self.prediction[LUMA].copy_from_slice(trial);
+            }
+        }
+        let (filter, luma_sse, _) = best;
+        if filter != InterpFilter::Regular {
+            self.predict(reference, filter, (x, y), size, mv, &CHROMA_PLANES)?;
+            plane_sse =
+                prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
+            debug_assert_eq!(plane_sse[LUMA], luma_sse);
+        }
+        Ok((filter, plane_sse))
+    }
+
+    /// Prediction of the block's `planes` into `self.prediction` with
+    /// `filter`.
+    fn predict(
+        &mut self,
+        reference: &Picture,
+        filter: InterpFilter,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+        planes: &[PlaneIndex],
     ) -> Result<()> {
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+        for &index in planes {
+            let plane = index as usize;
             let subsample = u8::from(plane != 0);
             let side = size >> subsample;
             let (px, py) = plane_origin(plane, (x, y));
@@ -1763,7 +1933,7 @@ impl BlockCoder {
             samples.resize(side * side, 0);
             prediction::predict(
                 &self.quantizer.dsp,
-                self.options.filter,
+                filter,
                 reference.plane(index),
                 px,
                 py,
@@ -1870,6 +2040,11 @@ struct InterBlock {
     mode: InterMode,
     index: usize,
     candidates: Candidates,
+    /// The block's interpolation filter.
+    filter: InterpFilter,
+    /// The context its filter symbol is coded in; `None` when it codes none
+    /// (a fixed-filter frame, or a mode that codes no filter).
+    filter_context: Option<usize>,
 }
 
 /// The transforms a skipped inter block implies: the largest of the block

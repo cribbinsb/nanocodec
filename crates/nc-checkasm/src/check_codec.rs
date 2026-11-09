@@ -13,8 +13,10 @@ use crate::check::{CheckReport, MAX_EXTRA_STRIDE, PATTERNS, TestBlock, fill};
 use crate::rng::Rng;
 
 /// Every prediction filter.
-const FILTERS: [Filter; 5] = [
+const FILTERS: [Filter; 7] = [
     Filter::Av1,
+    Filter::Av1Smooth,
+    Filter::Av1Sharp,
     Filter::HevcLuma,
     Filter::HevcChroma,
     Filter::H264Luma,

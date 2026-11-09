@@ -9294,6 +9294,24 @@ pub(super) const CDEF_INDEX0: [Initial<2>; 4] = [
         rates: [1, 2, 3],
     },
 ];
+pub(super) const SWITCHABLE_INTERP: [Initial<3>; 4] = [
+    Initial {
+        inverse: [2793, 20, 0],
+        rates: [1, 3, 4],
+    },
+    Initial {
+        inverse: [30692, 65, 0],
+        rates: [3, 3, 4],
+    },
+    Initial {
+        inverse: [32749, 31000, 0],
+        rates: [2, 4, 4],
+    },
+    Initial {
+        inverse: [15454, 5353, 0],
+        rates: [1, 2, 3],
+    },
+];
 pub(super) const CDEF_INDEX3: Initial<2> = Initial {
     inverse: [15060, 0],
     rates: [1, 2, 2],
@@ -9320,8 +9338,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    12_024_814_417_337_292_826,
-    14_394_363_972_522_323_490,
-    5_105_773_789_153_086_572,
-    1_746_852_612_573_797_290,
+    5_997_903_177_607_597_199,
+    2_808_355_223_833_381_415,
+    16_798_338_760_162_908_473,
+    2_288_427_523_403_999_583,
 ];

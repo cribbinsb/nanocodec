@@ -14,16 +14,17 @@
 
 #![allow(clippy::inline_always)]
 
-use super::{TAP_CENTRE, av1_filter};
+use super::{Av1Family, TAP_CENTRE, TAPS};
 use crate::simd::I16Lanes;
 
-/// AV1 prediction of a `w`x`h` block from its window (module contract).
+/// AV1 prediction of a `w`x`h` block from its window (module contract)
+/// with filter family `F`.
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available.
 #[inline(always)]
-pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
+pub(crate) unsafe fn av1_convolve<V: I16Lanes, F: Av1Family>(
     src: &[u8],
     src_stride: usize,
     dst: &mut [u8],
@@ -33,10 +34,37 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
     frac_x: usize,
     frac_y: usize,
 ) {
-    // Regular AV1 tables have identically zero outer taps. Preserve the
-    // original window origin, but never load/multiply those zero samples.
-    let fx: [i16; 6] = core::array::from_fn(|i| av1_filter(w, frac_x)[i + 1] / 2);
-    let fy: [i16; 6] = core::array::from_fn(|i| av1_filter(h, frac_y)[i + 1] / 2);
+    // Families whose outer taps are identically zero (regular, smooth) keep
+    // the original window origin but never load or multiply those samples.
+    if F::OUTER_ZERO {
+        av1_taps::<V, F, 6>(src, src_stride, dst, dst_stride, (w, h), (frac_x, frac_y));
+    } else {
+        av1_taps::<V, F, TAPS>(src, src_stride, dst, dst_stride, (w, h), (frac_x, frac_y));
+    }
+}
+
+/// [`av1_convolve`] over the central `N` taps of each filter (`N` is 6 or
+/// 8): the window's first `(8 - N) / 2` rows and columns are skipped.
+#[inline(always)]
+fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    (w, h): (usize, usize),
+    (frac_x, frac_y): (usize, usize),
+) {
+    let lead = (TAPS - N) / 2;
+    let (taps_x, taps_y) = (F::taps(w, frac_x), F::taps(h, frac_y));
+    let mut fx = [0_i16; N];
+    let mut fy = [0_i16; N];
+    for ((x, y), (&tx, &ty)) in fx
+        .iter_mut()
+        .zip(&mut fy)
+        .zip(taps_x[lead..].iter().zip(&taps_y[lead..]))
+    {
+        (*x, *y) = (tx / 2, ty / 2);
+    }
     match (frac_x, frac_y) {
         (0, 0) => {
             for r in 0..h {
@@ -46,7 +74,7 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
         }
         (_, 0) => {
             for r in 0..h {
-                let row = &src[(r + TAP_CENTRE) * src_stride + 1..];
+                let row = &src[(r + TAP_CENTRE) * src_stride + lead..];
                 for c0 in (0..w).step_by(V::LANES) {
                     let sum = filter_row::<V>(row, c0, &fx);
                     let first = sum.add(V::splat(2)).sra(2);
@@ -62,7 +90,7 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
                 for c0 in (0..w).step_by(V::LANES) {
                     let mut sum = V::splat(0);
                     for (t, &tap) in fy.iter().enumerate() {
-                        let s = V::load_u8(&src[(r + t + 1) * src_stride + c0 + TAP_CENTRE..]);
+                        let s = V::load_u8(&src[(r + t + lead) * src_stride + c0 + TAP_CENTRE..]);
                         sum = sum.add(s.mul(V::splat(tap)));
                     }
                     sum.add(V::splat(32))
@@ -71,8 +99,8 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes>(
                 }
             }
         }
-        _ => separable_2d::<V, 6>(
-            &src[src_stride + 1..],
+        _ => separable_2d::<V, N>(
+            &src[lead * src_stride + lead..],
             src_stride,
             dst,
             dst_stride,

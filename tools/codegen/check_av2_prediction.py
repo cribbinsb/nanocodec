@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify shared bilinear predictions against pinned original AVM convolution.
+"""Verify the shared predictions of every subset filter against pinned original
+AVM convolution (BILINEAR, EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH, MULTITAP_SHARP).
 
 Compiles only original convolve.c with configured AVM headers, in a temporary
 directory. Twelve hashes cover 4/8 blocks, luma/chroma, extreme/random content,
@@ -28,7 +29,7 @@ int main(void) {
    ref[y*24+x]=pattern==0?(x*37+y*53+x*y*7+13)%256:pattern==1?((x+y)&1)*255:state&255;
   }
   unsigned long long hash=14695981039346656037ULL;
-  const InterpFilterParams *filter=av2_get_interp_filter_params_with_block_size(BILINEAR,side);
+  const InterpFilterParams *filter=av2_get_interp_filter_params_with_block_size(FILTER,side);
   for(int pos=0;pos<3;pos++)for(int row=-18;row<=18;row+=2)for(int col=-18;col<=18;col+=2) {
    int x=pos==0?0:pos==1?8:24-side,y=x;
    int den=8<<sub,iy=row/den,ix=col/den,fy=row%den,fx=col%den;
@@ -50,6 +51,10 @@ int main(void) {
 }
 '''
 
+# AVM filter name and the Rust fixture holding its hashes.
+FILTERS=[('BILINEAR','BILINEAR_HASHES'),('EIGHTTAP_REGULAR','REGULAR_HASHES'),
+         ('EIGHTTAP_SMOOTH','SMOOTH_HASHES'),('MULTITAP_SHARP','SHARP_HASHES')]
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source',type=Path,required=True)
@@ -58,20 +63,21 @@ def main():
     args=parser.parse_args()
     revision=subprocess.check_output(['git','-C',str(args.source),'rev-parse','HEAD'],text=True).strip()
     if revision!=PIN:raise SystemExit('AVM revision must be '+PIN)
-    with tempfile.TemporaryDirectory(prefix='nc-av2-prediction-') as tmp:
-        path=Path(tmp);(path/'oracle.c').write_text(C)
-        (path/'convolve.c').write_text(subprocess.check_output(['git','-C',str(args.source),'show',PIN+':av2/common/convolve.c'],text=True))
-        subprocess.run(['cc','-O2','-std=c11','-ffunction-sections','-fdata-sections',
-            '-I'+str(args.source),'-I'+str(args.build),str(path/'oracle.c'),str(path/'convolve.c'),
-            '-Wl,--gc-sections','-o',str(path/'oracle')],check=True)
-        output=subprocess.check_output([str(path/'oracle')],text=True)
-    values=[int(v) for v in re.findall(r'\d+',output)]
-    if args.emit:print(values);return
     rust=(ROOT/'crates/nc-av2/src/prediction.rs').read_text()
-    match=re.search(r'const REFERENCE_HASHES:.*?=\s*\[(.*?)\];',rust,re.S)
-    if not match:raise SystemExit('Missing REFERENCE_HASHES Rust fixtures')
-    expected=[int(v.replace('_','')) for v in re.findall(r'\d[\d_]*',match.group(1))]
-    if values!=expected:raise SystemExit(f'Prediction differs: {values} != {expected}')
-    print('AV2 original bilinear convolution matches all 12 phase/content traces.')
+    for avm_filter,fixture in FILTERS:
+        with tempfile.TemporaryDirectory(prefix='nc-av2-prediction-') as tmp:
+            path=Path(tmp);(path/'oracle.c').write_text(C)
+            (path/'convolve.c').write_text(subprocess.check_output(['git','-C',str(args.source),'show',PIN+':av2/common/convolve.c'],text=True))
+            subprocess.run(['cc','-O2','-std=c11','-ffunction-sections','-fdata-sections','-DFILTER='+avm_filter,
+                '-I'+str(args.source),'-I'+str(args.build),str(path/'oracle.c'),str(path/'convolve.c'),
+                '-Wl,--gc-sections','-o',str(path/'oracle')],check=True)
+            output=subprocess.check_output([str(path/'oracle')],text=True)
+        values=[int(v) for v in re.findall(r'\d+',output)]
+        if args.emit:print(fixture,values);continue
+        match=re.search(r'const '+fixture+r':.*?=\s*\[(.*?)\];',rust,re.S)
+        if not match:raise SystemExit(f'Missing {fixture} Rust fixtures')
+        expected=[int(v.replace('_','')) for v in re.findall(r"\d[\d_]*",match.group(1))]
+        if values!=expected:raise SystemExit(f'{avm_filter} prediction differs: {values} != {expected}')
+        print(f'AV2 original {avm_filter} convolution matches all 12 phase/content traces.')
 
 if __name__=='__main__':main()

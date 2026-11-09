@@ -59,6 +59,9 @@ def specs():
         ('mv_col_greater', [2], 2, 'default_nmv_context.col_mv_greater_flags_cdf[a]'),
         ('mv_col_index', [4], 2, 'default_nmv_context.col_mv_index_cdf[a]'),
         ('cdef_index0', [4], 2, 'default_cdef_strength_index0_cdf[a]'),
+        # Single-reference, direction-0 contexts only (offsets 0..3 of
+        # av2_get_pred_context_switchable_interp).
+        ('switchable_interp', [4], 3, 'default_switchable_interp_cdf[a]'),
     ]
     # cdef_cdf is ragged: row k codes the index of a frame with k + 3
     # strength sets, an alphabet of k + 2 symbols.

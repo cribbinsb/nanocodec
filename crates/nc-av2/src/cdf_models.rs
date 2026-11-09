@@ -126,6 +126,8 @@ pub struct TileCdfs {
     pub mv_col_index: [Cdf<2>; 4],
     /// AVM `default_cdef_strength_index0_cdf[a]` (q selected at construction; a/b are array axes).
     pub cdef_index0: [Cdf<2>; 4],
+    /// AVM `default_switchable_interp_cdf[a]` (q selected at construction; a/b are array axes).
+    pub switchable_interp: [Cdf<3>; 4],
     /// AVM `default_cdef_cdf[0]` (q selected at construction; a/b are array axes).
     pub cdef_index3: Cdf<2>,
     /// AVM `default_cdef_cdf[1]` (q selected at construction; a/b are array axes).
@@ -205,6 +207,7 @@ impl TileCdfs {
             mv_col_greater: defaults::MV_COL_GREATER.map(Initial::build),
             mv_col_index: defaults::MV_COL_INDEX.map(Initial::build),
             cdef_index0: defaults::CDEF_INDEX0.map(Initial::build),
+            switchable_interp: defaults::SWITCHABLE_INTERP.map(Initial::build),
             cdef_index3: defaults::CDEF_INDEX3.build(),
             cdef_index4: defaults::CDEF_INDEX4.build(),
             cdef_index5: defaults::CDEF_INDEX5.build(),
@@ -395,6 +398,9 @@ mod tests {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.cdef_index0 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.switchable_interp {
                 trace(v0, &mut hash);
             }
             trace(&mut models.cdef_index3, &mut hash);

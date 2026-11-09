@@ -1,4 +1,6 @@
-//! Optional AV1 and HEVC luma horizontal filtering with signed NEON dot products.
+//! Optional AV1 (regular family) and HEVC luma horizontal filtering with
+//! signed NEON dot products. The smooth and sharp families keep the generic
+//! NEON kernels.
 //!
 //! AV1 regular taps are halved; HEVC taps are used directly. Both fit
 //! signed bytes and sum to 64.
@@ -21,7 +23,7 @@ use core::arch::aarch64::{
     vrshrn_n_s32, vshrq_n_s16, vst1_u8,
 };
 
-use super::{ConvolveFn, HEVC_LUMA, TAP_CENTRE, av1_filter, generic, halved};
+use super::{Av1Family, ConvolveFn, HEVC_LUMA, Regular, TAP_CENTRE, generic, halved};
 use crate::simd::neon::{I16x4, I16x8};
 
 /// Rust's signed-dot intrinsic postdates our Rust1.90 minimum. Keep the
@@ -175,9 +177,9 @@ unsafe fn predict<const W: usize, const AV1: bool>(
         unsafe {
             if AV1 {
                 if W == 4 {
-                    generic::av1_convolve::<I16x4>(src, ss, dst, ds, W, h, fx, fy);
+                    generic::av1_convolve::<I16x4, Regular>(src, ss, dst, ds, W, h, fx, fy);
                 } else {
-                    generic::av1_convolve::<I16x8>(src, ss, dst, ds, W, h, fx, fy);
+                    generic::av1_convolve::<I16x8, Regular>(src, ss, dst, ds, W, h, fx, fy);
                 }
             } else if W == 4 {
                 generic::hevc::<I16x4, 8>(
@@ -208,7 +210,7 @@ unsafe fn predict<const W: usize, const AV1: bool>(
         return;
     }
     let taps = if AV1 {
-        halved(av1_filter(W, fx))
+        halved(Regular::taps(W, fx))
     } else {
         HEVC_LUMA[fx]
     };
@@ -232,7 +234,7 @@ unsafe fn predict<const W: usize, const AV1: bool>(
         return;
     }
     if AV1 {
-        let original = halved(av1_filter(h, fy));
+        let original = halved(Regular::taps(h, fy));
         let vertical: [i16; 6] = core::array::from_fn(|i| original[i + 1]);
         // SAFETY: AV1 outer vertical taps are zero; row1 is the first used
         // row. Horizontal dot products retain their original 8-byte grouping.

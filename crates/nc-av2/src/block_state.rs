@@ -6,18 +6,24 @@
 //! read through `xd->neighbors_line_buffer`), the motion-vector grid, and the
 //! per-plane coefficient entropy contexts in 4×4 units (AVM
 //! `ENTROPY_CONTEXT`). Contexts follow AVM v1.0.0 `av2_get_intra_inter_context`,
-//! `av2_get_skip_txfm_context` and `get_y_mode_idx_ctx`; coefficient
+//! `av2_get_skip_txfm_context`, `get_y_mode_idx_ctx` and
+//! `av2_get_pred_context_switchable_interp`; coefficient
 //! contexts come from [`coeff::Context::derive`] (AVM `get_txb_ctx`).
 //! It also collects the deblocking edge grid ([`EdgeGrid`]) of the tile and
 //! answers CDEF's per-8×8 skip question.
 use crate::coeff::{self, TxSize};
 use crate::deblock::EdgeGrid;
+use crate::interp_filter;
 use crate::intra_modes::Mode;
 use crate::mv_refs::ReferenceGrid;
+use crate::prediction::InterpFilter;
 use nc_common::decode::{DecodeError, Result};
 
 /// Mode-information granularity: every coded block is a multiple of 8×8.
 pub(crate) const INFO_UNIT: usize = 8;
+/// Superblock side: above neighbours of a superblock's top row are not
+/// spatial neighbours (AVM `is_at_sb_top_boundary`).
+const SUPERBLOCK: usize = crate::partition::SUPERBLOCK;
 /// Coefficient entropy contexts are kept per 4×4 samples of each plane.
 const CONTEXT_UNIT: usize = 4;
 /// Most 4×4 context units one transform spans (TX64).
@@ -32,6 +38,9 @@ pub(crate) struct BlockInfo {
     pub skip: bool,
     /// Intra luma mode; inter blocks read as DC (AVM `av2_get_joint_mode`).
     pub luma_mode: Mode,
+    /// An inter block's interpolation filter (AVM `interp_fltr`); `None`
+    /// for intra blocks, whose reference never matches.
+    pub filter: Option<InterpFilter>,
 }
 
 /// Neighbour state of one tile.
@@ -89,11 +98,35 @@ impl BlockState {
     /// (AVM `fetch_spatial_neighbors_with_line_buffer`); a neighbour may
     /// appear twice.
     fn line_neighbours(&self, x: usize, y: usize, size: usize) -> [Option<BlockInfo>; 2] {
+        self.first_neighbours(x, y, size, true)
+    }
+
+    /// As [`Self::line_neighbours`], but above-right and above are not
+    /// available at a superblock's top row (AVM `fetch_spatial_neighbors`).
+    fn spatial_neighbours(&self, x: usize, y: usize, size: usize) -> [Option<BlockInfo>; 2] {
+        self.first_neighbours(x, y, size, !y.is_multiple_of(SUPERBLOCK))
+    }
+
+    /// The first two available of bottom-left, above-right (if
+    /// `above_allowed`), left and above (if `above_allowed`).
+    fn first_neighbours(
+        &self,
+        x: usize,
+        y: usize,
+        size: usize,
+        above_allowed: bool,
+    ) -> [Option<BlockInfo>; 2] {
         let (x, y, last) = (x as isize, y as isize, size as isize - 1);
         let mut found = [None; 2];
         let mut count = 0;
-        for (nx, ny) in [(x - 1, y + last), (x + last, y - 1), (x - 1, y), (x, y - 1)] {
-            if let Some(info) = self.info_at(nx, ny) {
+        let candidates = [
+            (x - 1, y + last, true),
+            (x + last, y - 1, above_allowed),
+            (x - 1, y, true),
+            (x, y - 1, above_allowed),
+        ];
+        for (nx, ny, allowed) in candidates {
+            if let Some(info) = self.info_at(nx, ny).filter(|_| allowed) {
                 found[count] = Some(info);
                 count += 1;
                 if count == found.len() {
@@ -115,6 +148,15 @@ impl BlockState {
             [Some(a), None] => 2 * usize::from(!a.is_inter),
             _ => 0,
         }
+    }
+
+    /// `switchable_interp` symbol context, in 0..4
+    /// ([`interp_filter::context`]).
+    pub fn filter_context(&self, x: usize, y: usize, size: usize) -> usize {
+        interp_filter::context(
+            self.spatial_neighbours(x, y, size)
+                .map(|info| info.and_then(|i| i.filter)),
+        )
     }
 
     /// `skip_txfm` symbol context, in 0..3.

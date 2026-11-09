@@ -25,6 +25,7 @@ pub mod dc_tile;
 pub mod coeff;
 mod coeff_tables;
 mod coeff_trim;
+pub mod interp_filter;
 pub mod intra;
 pub mod partition;
 

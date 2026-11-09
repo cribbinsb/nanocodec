@@ -1,9 +1,10 @@
 //! Decoder for the tile subset written by [`crate::block_coder`]: square
 //! leaves from 8×8 to 64×64 reached through binary partitions, intra blocks
 //! (DC/V/H/Paeth) in key and inter pictures, and inter blocks coded as
-//! NEARMV, GLOBALMV or NEWMV with optional residual. Luma uses one transform
-//! per block or the 4-way split ([`crate::tx_partition`]). Mirrors the
-//! encoder's syntax order exactly.
+//! NEARMV, GLOBALMV or NEWMV with the frame's or a per-block switchable
+//! interpolation filter ([`crate::interp_filter`]) and optional residual.
+//! Luma uses one transform per block or the 4-way split
+//! ([`crate::tx_partition`]). Mirrors the encoder's syntax order exactly.
 use crate::block_coder::{
     IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, add_residual, block_edges,
     copy_from_block, lossless_size_group, plane_origin, skipped_layout, store,
@@ -13,6 +14,7 @@ use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
 use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
+use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, InterMode};
@@ -54,11 +56,11 @@ enum Source {
     Inter,
 }
 
-/// An inter picture's reference and the frame's interpolation filter.
+/// An inter picture's reference and the frame's interpolation filter mode.
 #[derive(Clone, Copy)]
 pub(crate) struct InterReference<'r> {
     pub picture: &'r Picture,
-    pub filter: prediction::InterpFilter,
+    pub filter: FrameFilter,
 }
 
 struct TileDecoder<'r> {
@@ -68,6 +70,8 @@ struct TileDecoder<'r> {
     plane_qindex: PlaneQindex,
     tx_set: TxSetMode,
     reference: Option<InterReference<'r>>,
+    /// Fixed probabilities of the per-block filter symbol.
+    filter_symbols: FilterSymbols,
     state: BlockState,
     recon: Picture,
     dsp: Dsp,
@@ -108,6 +112,7 @@ pub(crate) fn decode(
         plane_qindex: PlaneQindex::new(params.qindex, params.chroma_delta_q),
         tx_set: params.tx_set,
         reference,
+        filter_symbols: FilterSymbols::new(),
         state: BlockState::new(width, height)?,
         recon: Picture::new(width, height, 0)
             .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
@@ -240,6 +245,7 @@ impl TileDecoder<'_> {
                 is_inter: false,
                 skip: false,
                 luma_mode: luma,
+                filter: None,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -257,7 +263,15 @@ impl TileDecoder<'_> {
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
         self.read_cdef_index(reader, (x, y), skip)?;
         let (mode, mv) = self.read_vector(reader, (x, y), size)?;
-        self.predict(reference, (x, y), size, mv)?;
+        let filter = match reference.filter {
+            FrameFilter::Fixed(filter) => filter,
+            FrameFilter::Switchable if interp_filter::is_coded(mode) => {
+                let context = self.state.filter_context(x, y, size);
+                self.filter_symbols.read(reader, context)?
+            }
+            FrameFilter::Switchable => interp_filter::UNCODED,
+        };
+        self.predict(reference.picture, filter, (x, y), size, mv)?;
         if skip {
             for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
                 let side = size >> usize::from(plane != 0);
@@ -302,6 +316,7 @@ impl TileDecoder<'_> {
                 is_inter: true,
                 skip,
                 luma_mode: Mode::Dc,
+                filter: Some(filter),
             },
         );
         self.state
@@ -418,7 +433,8 @@ impl TileDecoder<'_> {
     /// Prediction of every plane of the block into `self.prediction`.
     fn predict(
         &mut self,
-        reference: InterReference<'_>,
+        reference: &Picture,
+        filter: prediction::InterpFilter,
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
@@ -431,8 +447,8 @@ impl TileDecoder<'_> {
             samples.resize(side * side, 0);
             prediction::predict(
                 &self.dsp,
-                reference.filter,
-                reference.picture.plane(index),
+                filter,
+                reference.plane(index),
                 px,
                 py,
                 mv,

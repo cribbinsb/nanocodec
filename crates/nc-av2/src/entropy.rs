@@ -291,6 +291,19 @@ impl Writer {
         result
     }
 
+    /// The inverse CDF the next [`Self::model`] call with `fixed` and
+    /// `select` would code with outside an estimate: the live adaptive model,
+    /// or `fixed` when the tile does not adapt.
+    pub(crate) fn current<const N: usize>(
+        &self,
+        fixed: &[u16; N],
+        select: impl Fn(&TileCdfs) -> &Cdf<N>,
+    ) -> [u16; N] {
+        self.models
+            .as_deref()
+            .map_or(*fixed, |models| *select(models).inverse())
+    }
+
     /// Write a symbol without updating the CDF (`disable_cdf_update = 1`).
     /// # Errors
     /// Rejects an invalid CDF or a symbol outside its alphabet.

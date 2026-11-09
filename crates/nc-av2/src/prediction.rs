@@ -1,6 +1,7 @@
 //! AV2 single-reference translational prediction of square blocks from 4×4
-//! to 64×64 with the frame-level interpolation filter, on nc-dsp's shared
-//! dispatched kernels (no AVM filter loop is copied).
+//! to 64×64 with the block's interpolation filter (the frame's, or the
+//! block's own in a switchable frame), on nc-dsp's shared dispatched kernels
+//! (no AVM filter loop is copied).
 //!
 //! - `EIGHTTAP_REGULAR`: AVM v1.0.0's `av2_sub_pel_filters_8` /
 //!   `av2_sub_pel_filters_4` (`av2/common/filter.h`) equal AV1's regular
@@ -9,6 +10,11 @@
 //!   four samples, exactly AV1's rule. Non-compound 8-bit rounding
 //!   (`ROUND0_BITS` 3, then 11) matches too, since AVM's high-bit-depth
 //!   offsets cancel exactly: this is `nc_dsp::Filter::Av1`.
+//! - `EIGHTTAP_SMOOTH` and `MULTITAP_SHARP`: `av2_sub_pel_filters_8smooth`,
+//!   `av2_sub_pel_filters_4smooth` and `av2_sub_pel_filters_8sharp` equal
+//!   AV1's smooth and sharp filters, and `av2_interp_4tap` selects the 4-tap
+//!   smooth filter for smooth and the 4-tap regular one for sharp on short
+//!   edges, again AV1's rule: `nc_dsp::Filter::Av1Smooth` / `Av1Sharp`.
 //! - `BILINEAR`: AVM's Q7 bilinear taps at the even 1/16 positions that
 //!   quarter-pel luma and eighth-pel 4:2:0 chroma reach are multiples of
 //!   sixteen, so the first shift of three loses nothing and the result is
@@ -18,35 +24,52 @@ use nc_common::decode::{DecodeError, Result};
 use nc_common::{Plane, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter};
 
-/// The frame-level interpolation filters of the subset (AVM `InterpFilter`).
+/// The interpolation filters of AV2 (AVM `InterpFilter`, without the
+/// encoder-only `MULTITAP_SHARP2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterpFilter {
     /// `EIGHTTAP_REGULAR`.
     Regular,
-    /// `BILINEAR`.
+    /// `EIGHTTAP_SMOOTH`.
+    Smooth,
+    /// `MULTITAP_SHARP`.
+    Sharp,
+    /// `BILINEAR` (frame level only: not switchable).
     Bilinear,
 }
 
 impl InterpFilter {
     /// AVM `InterpFilter` value of `EIGHTTAP_REGULAR`.
     const REGULAR_CODE: u32 = 0;
+    /// AVM `InterpFilter` value of `EIGHTTAP_SMOOTH`.
+    const SMOOTH_CODE: u32 = 1;
+    /// AVM `InterpFilter` value of `MULTITAP_SHARP`.
+    const SHARP_CODE: u32 = 2;
     /// AVM `InterpFilter` value of `BILINEAR`.
     const BILINEAR_CODE: u32 = 3;
+    /// The filters a block of a switchable frame may code, in symbol order
+    /// (AVM `SWITCHABLE_FILTERS`).
+    pub const SWITCHABLE: [Self; 3] = [Self::Regular, Self::Smooth, Self::Sharp];
 
-    /// The value coded in the frame header.
+    /// The value coded in the frame header, and the per-block symbol of a
+    /// switchable filter.
     #[must_use]
     pub const fn code(self) -> u32 {
         match self {
             Self::Regular => Self::REGULAR_CODE,
+            Self::Smooth => Self::SMOOTH_CODE,
+            Self::Sharp => Self::SHARP_CODE,
             Self::Bilinear => Self::BILINEAR_CODE,
         }
     }
 
-    /// The filter a frame header codes, if the subset supports it.
+    /// The filter a frame header codes.
     #[must_use]
     pub const fn from_code(code: u32) -> Option<Self> {
         match code {
             Self::REGULAR_CODE => Some(Self::Regular),
+            Self::SMOOTH_CODE => Some(Self::Smooth),
+            Self::SHARP_CODE => Some(Self::Sharp),
             Self::BILINEAR_CODE => Some(Self::Bilinear),
             _ => None,
         }
@@ -57,6 +80,8 @@ impl InterpFilter {
     pub const fn kernel(self) -> Filter {
         match self {
             Self::Regular => Filter::Av1,
+            Self::Smooth => Filter::Av1Smooth,
+            Self::Sharp => Filter::Av1Sharp,
             Self::Bilinear => Filter::H264Chroma,
         }
     }
@@ -177,8 +202,9 @@ mod tests {
         6_686_517_549_857_571_365,
         16_412_718_813_187_182_358,
     ];
-    /// `EIGHTTAP_REGULAR` hashes, pinned from streams that avmdec and dav2d
-    /// decode to our reconstruction.
+    /// `EIGHTTAP_REGULAR` hashes, from independent AVM convolution goldens
+    /// (they also match streams that avmdec and dav2d decode to our
+    /// reconstruction).
     const REGULAR_HASHES: [u64; 12] = [
         1_663_890_888_722_167_476,
         5_747_071_902_698_203_367,
@@ -192,6 +218,37 @@ mod tests {
         12_959_694_213_367_711_569,
         15_335_693_718_688_082_483,
         11_386_102_679_276_639_507,
+    ];
+    /// `EIGHTTAP_SMOOTH` hashes, from independent AVM convolution goldens.
+    const SMOOTH_HASHES: [u64; 12] = [
+        659_676_160_920_543_359,
+        15_735_492_215_073_687_805,
+        3_703_524_398_115_780_474,
+        9_179_106_803_257_786_524,
+        15_389_056_202_793_011_527,
+        3_855_307_684_117_314_007,
+        12_596_304_377_224_911_566,
+        817_940_948_200_789_001,
+        7_724_545_168_332_840_517,
+        51_256_704_370_011_519,
+        14_986_208_960_143_317_789,
+        9_552_234_988_831_259_436,
+    ];
+    /// `MULTITAP_SHARP` hashes, from independent AVM convolution goldens
+    /// (4×4 blocks take the 4-tap regular filter, so they equal regular's).
+    const SHARP_HASHES: [u64; 12] = [
+        1_663_890_888_722_167_476,
+        5_747_071_902_698_203_367,
+        16_007_576_252_521_259_448,
+        3_208_752_414_308_641_919,
+        11_670_299_181_878_042_093,
+        9_827_726_518_834_135_675,
+        16_490_791_385_235_925_282,
+        15_359_677_189_094_153_091,
+        3_039_017_019_891_085_517,
+        6_194_614_667_191_081_200,
+        788_602_930_147_314_233,
+        17_188_125_265_953_426_573,
     ];
 
     fn phase_trace<const N: usize>(
@@ -240,12 +297,15 @@ mod tests {
         hash
     }
 
-    /// Scalar and SIMD kernels reproduce the pinned hashes of both filters.
+    /// Scalar and SIMD kernels reproduce the AVM hashes of every filter
+    /// (`tools/codegen/check_av2_prediction.py`).
     #[test]
     fn scalar_and_simd_match_pinned_hashes_all_phases() {
         for (filter, hashes) in [
             (InterpFilter::Bilinear, BILINEAR_HASHES),
             (InterpFilter::Regular, REGULAR_HASHES),
+            (InterpFilter::Smooth, SMOOTH_HASHES),
+            (InterpFilter::Sharp, SHARP_HASHES),
         ] {
             for dsp in [Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()] {
                 let mut index = 0;
@@ -271,10 +331,15 @@ mod tests {
 
     #[test]
     fn header_codes_round_trip() {
-        for filter in [InterpFilter::Regular, InterpFilter::Bilinear] {
+        for filter in [
+            InterpFilter::Regular,
+            InterpFilter::Smooth,
+            InterpFilter::Sharp,
+            InterpFilter::Bilinear,
+        ] {
             assert_eq!(InterpFilter::from_code(filter.code()), Some(filter));
         }
-        assert_eq!(InterpFilter::from_code(1), None);
+        assert_eq!(InterpFilter::from_code(4), None);
     }
 
     /// The coded prediction equals what the shared engine ranks for the same

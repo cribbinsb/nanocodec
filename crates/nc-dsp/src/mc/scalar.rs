@@ -2,17 +2,13 @@
 //! it: AV1 always runs both passes (an identity filter folds away exactly);
 //! HEVC and H.264 follow their equations case by case.
 
-use super::{H264_TAPS, HEVC_CHROMA, HEVC_LUMA, McFns, TAPS, av1_filter};
+use super::{Av1Family, H264_TAPS, HEVC_CHROMA, HEVC_LUMA, McFns, Regular, Sharp, Smooth, TAPS};
 
 pub(crate) fn mc_fns() -> McFns {
     McFns {
-        av1: [
-            av1_convolve::<4>,
-            av1_convolve::<8>,
-            av1_convolve::<16>,
-            av1_convolve::<32>,
-            av1_convolve::<64>,
-        ],
+        av1: av1_family::<Regular>(),
+        av1_smooth: av1_family::<Smooth>(),
+        av1_sharp: av1_family::<Sharp>(),
         hevc_luma: [
             hevc_luma::<4>,
             hevc_luma::<8>,
@@ -52,7 +48,18 @@ fn round2(value: i32, bits: u32) -> i32 {
     (value + (1 << (bits - 1))) >> bits
 }
 
-fn av1_convolve<const W: usize>(
+/// The AV1 kernels of filter family `F` by width class.
+fn av1_family<F: Av1Family>() -> [super::ConvolveFn; 5] {
+    [
+        av1_convolve::<4, F>,
+        av1_convolve::<8, F>,
+        av1_convolve::<16, F>,
+        av1_convolve::<32, F>,
+        av1_convolve::<64, F>,
+    ]
+}
+
+fn av1_convolve<const W: usize, F: Av1Family>(
     src: &[u8],
     src_stride: usize,
     dst: &mut [u8],
@@ -61,8 +68,8 @@ fn av1_convolve<const W: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
-    let fx = av1_filter(W, frac_x);
-    let fy = av1_filter(h, frac_y);
+    let fx = F::taps(W, frac_x);
+    let fy = F::taps(h, frac_y);
     let rows = h + TAPS - 1;
     let mut intermediate = vec![0i32; rows * W];
     for r in 0..rows {
@@ -259,6 +266,8 @@ mod tests {
         let window = vec![77u8; stride * (16 + 8)];
         for filter in [
             Filter::Av1,
+            Filter::Av1Smooth,
+            Filter::Av1Sharp,
             Filter::HevcLuma,
             Filter::HevcChroma,
             Filter::H264Luma,
@@ -288,6 +297,8 @@ mod tests {
         let window: Vec<u8> = (0..stride * (8 + 8)).map(|i| (i * 7 % 251) as u8).collect();
         for filter in [
             Filter::Av1,
+            Filter::Av1Smooth,
+            Filter::Av1Sharp,
             Filter::HevcLuma,
             Filter::HevcChroma,
             Filter::H264Luma,

@@ -2,13 +2,14 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, InterTxSearch, IntraSearch,
-    LumaCandidates, SplitPolicy,
+    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, FilterSearch, InterTxSearch,
+    IntraSearch, LumaCandidates, SplitPolicy,
 };
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader, REFRESH_ALL};
+use crate::interp_filter::FrameFilter;
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
 use crate::pre_tx_skip::PreTxSkip;
@@ -39,7 +40,9 @@ nc_encoder::param_group! {
         coeff_trim_rate_scale: 1.0, [0.25, 4.0], "scale of the static rate estimate that luma coefficient trimming weighs against distortion (higher trims more)",
         coeff_trim_chroma_rate_scale: 1.0, [0.0, 4.0], "as coeff_trim_rate_scale for chroma transforms (0 never trims chroma)",
         large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
-        interp_filter: 1.0, [0.0, 1.0], "inter prediction filter: BILINEAR (0) or EIGHTTAP_REGULAR (1, default); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB)",
+        interp_filter: 1.0, [0.0, 3.0], "frame inter prediction filter when av2.interp_switchable is 0: BILINEAR (0), EIGHTTAP_REGULAR (1, default), EIGHTTAP_SMOOTH (2) or MULTITAP_SHARP (3); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB); rounded",
+        interp_switchable: 0.0, [0.0, 3.0], "per-block switchable interpolation filters in P frames: off (0, the frame filter av2.interp_filter), each block picks regular or smooth (1), regular, smooth or sharp (2), or regular or sharp (3) by luma prediction error plus filter bits; rounded. J_real proxy-4 vs off (max_gain 0.05): 1 +0.8% (PSNR -2.8% but VMAF NEG +3.6%, worst-NEG guard +5.9: smooth blurs), 2 +0.9% (guard), 3 +0.4% (quality -0.1%, P-frame CPU +0.9%)",
+        interp_search_max_gain: 0.25, [0.0, 1.0], "switchable filter search: a candidate filter is predicted only if this fraction of the regular prediction's luma error exceeds its extra symbol cost (lambda * bits); 1 skips only candidates that cannot win, lower skips more; P-frame CPU with switchable 1 (crowd 720p q180): 0.25 +2.4%, 0.10 +1.6%, 0.05 +1.4%, with most of the PSNR gain kept at 0.05",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
         intra_chroma_candidates: 7.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices); key-frame guard (key/P <= 10x), with av2.key_plan_chroma=0 and av2.intra_layouts_per_candidate=0: crowd_mot17_09 720p q180 key 2310M -> 1917M, P 202.8M -> 198.0M (key/P 11.4x -> 9.7x); J_real proxy-4 vs the old defaults -2.1% (quality full -0.0%, low -0.1%, dCPU -3.4%, no guard)",
         intra_layouts_per_candidate: 0.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
@@ -90,6 +93,15 @@ const ORDER_HINT_MASK: u16 = 255;
 /// Approximate bits of a vector difference component of magnitude `m`
 /// (quarter samples): class prefix plus offset bits.
 const MV_COMPONENT_BASE_BITS: f32 = 2.0;
+
+/// The filters a switchable search tries besides regular
+/// (`av2.interp_switchable` 1, 2 and 3).
+const SMOOTH_CANDIDATE: [InterpFilter; 1] = [InterpFilter::Smooth];
+const SMOOTH_SHARP_CANDIDATES: [InterpFilter; 2] = [InterpFilter::Smooth, InterpFilter::Sharp];
+const SHARP_CANDIDATE: [InterpFilter; 1] = [InterpFilter::Sharp];
+/// Chance (in 1/256) that a random-decision frame codes switchable filters
+/// (otherwise a random fixed filter).
+const RANDOM_SWITCHABLE_CHANCE: u64 = 128;
 
 /// Parts per thousand.
 const PERMILLE: f64 = 1000.0;
@@ -189,6 +201,8 @@ pub struct Av2Backend {
     cdef: CdefParams,
     /// The current frame's reduced transform set.
     tx_set: TxSetMode,
+    /// The current frame's interpolation filter mode.
+    frame_filter: FrameFilter,
     /// CDEF's padded copy of the unfiltered plane, reused across frames.
     cdef_source: nc_dsp::CdefSource,
     /// Test-only random syntax source, lent to each frame's coder.
@@ -237,12 +251,45 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 };
 
 impl Av2Backend {
-    /// The registered frame-level interpolation filter.
-    fn filter(&self) -> InterpFilter {
-        if self.params.interp_filter >= 0.5 {
-            InterpFilter::Regular
-        } else {
-            InterpFilter::Bilinear
+    /// The registered fixed interpolation filter (`av2.interp_filter`).
+    fn fixed_filter(&self) -> InterpFilter {
+        match self.params.interp_filter.round() as u8 {
+            0 => InterpFilter::Bilinear,
+            1 => InterpFilter::Regular,
+            2 => InterpFilter::Smooth,
+            _ => InterpFilter::Sharp,
+        }
+    }
+
+    /// The filters a switchable frame's block search tries besides regular;
+    /// `None` when frames use the fixed filter (`av2.interp_switchable`).
+    fn switchable_candidates(&self) -> Option<&'static [InterpFilter]> {
+        match self.params.interp_switchable.round() as u8 {
+            0 => None,
+            1 => Some(&SMOOTH_CANDIDATE),
+            2 => Some(&SMOOTH_SHARP_CANDIDATES),
+            _ => Some(&SHARP_CANDIDATE),
+        }
+    }
+
+    /// The current frame's filter mode: the fixed filter, or per-block
+    /// filters. Random-decision frames pick either at random.
+    fn choose_frame_filter(&mut self) -> FrameFilter {
+        if let Some(random) = self.random.as_mut() {
+            if random.chance(RANDOM_SWITCHABLE_CHANCE) {
+                return FrameFilter::Switchable;
+            }
+            let filters = [
+                InterpFilter::Regular,
+                InterpFilter::Smooth,
+                InterpFilter::Sharp,
+                InterpFilter::Bilinear,
+            ];
+            return FrameFilter::Fixed(filters[random.below(filters.len() as u64) as usize]);
+        }
+        match self.switchable_candidates() {
+            Some(_) => FrameFilter::Switchable,
+            None => FrameFilter::Fixed(self.fixed_filter()),
         }
     }
 
@@ -435,6 +482,7 @@ impl CodecBackend for Av2Backend {
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
             tx_set: TxSetMode::IntraDct,
+            frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
             cdef_source: nc_dsp::CdefSource::new(),
             random: None,
             sequence: packet::sequence_header(config.width, config.height, layering(config)),
@@ -474,9 +522,15 @@ impl CodecBackend for Av2Backend {
         self.random = Some(rng);
     }
 
-    /// The shared kernel that computes the frame's filter exactly.
+    /// The shared kernel that computes the frame's filter exactly; motion
+    /// search in switchable frames ranks with regular, the filter every
+    /// block starts its filter search from.
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
-        Some(self.filter().kernel())
+        let filter = match self.frame_filter {
+            FrameFilter::Fixed(filter) => filter,
+            FrameFilter::Switchable => InterpFilter::Regular,
+        };
+        Some(filter.kernel())
     }
 
     fn lambda(&self) -> f32 {
@@ -575,6 +629,7 @@ impl CodecBackend for Av2Backend {
             planned
         };
         self.chroma_delta_q = self.frame_chroma_delta_q();
+        self.frame_filter = self.choose_frame_filter();
         let inter_tx = InterTxTypes::from_param(self.params.inter_tx_types);
         // Lossless intra blocks infer DCT (WHT) whatever the set.
         self.tx_set = if self.qindex == 0 {
@@ -597,7 +652,11 @@ impl CodecBackend for Av2Backend {
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
             chroma_delta_q: self.chroma_delta_q,
-            filter: self.filter(),
+            filter: self.frame_filter,
+            filter_search: FilterSearch {
+                candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
+                max_gain: f64::from(self.params.interp_search_max_gain),
+            },
             intra: self.intra_search(),
             plan_chroma: self.params.key_plan_chroma >= 0.5,
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
@@ -717,7 +776,7 @@ impl CodecBackend for Av2Backend {
                 adaptive_cdf,
                 deblock: self.deblock,
                 cdef: self.cdef,
-                filter: self.filter(),
+                filter: self.frame_filter,
             };
             packet::inter(
                 &self.sequence,
@@ -1082,6 +1141,35 @@ mod tests {
         let mut decoder = crate::Decoder::default();
         for (packet, recon) in packets.iter().zip(&recons) {
             assert_eq!(&bytes(decoder.decode_ref(packet).unwrap()), recon);
+        }
+    }
+
+    /// Switchable frames (searched filters, and random per-block filters in
+    /// random-decision frames, which also pick random fixed filters) decode
+    /// to the reconstruction, and the search changes the stream.
+    #[test]
+    fn switchable_filters_decode_to_the_reconstruction() {
+        let fixed = coded_sequence(&[], None).0;
+        for params in [
+            &[("av2.interp_switchable", 1.0)][..],
+            &[
+                ("av2.interp_switchable", 2.0),
+                ("av2.interp_search_max_gain", 1.0),
+            ],
+            &[("debug.random_decisions", 5.0)],
+            &[("av2.interp_filter", 2.0)],
+            &[("av2.interp_filter", 3.0)],
+        ] {
+            let (packets, recons, _) = coded_sequence(params, None);
+            assert_ne!(packets, fixed, "{params:?}");
+            let mut decoder = crate::Decoder::default();
+            for (packet, recon) in packets.iter().zip(&recons) {
+                assert_eq!(
+                    &bytes(decoder.decode_ref(packet).unwrap()),
+                    recon,
+                    "{params:?}"
+                );
+            }
         }
     }
 

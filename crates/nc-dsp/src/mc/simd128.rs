@@ -4,13 +4,15 @@
 //! Kernel contract: see the `mc` module docs.
 
 use super::generic;
-use super::{HEVC_CHROMA, HEVC_LUMA, McFns};
+use super::{Av1Family, ConvolveFn, HEVC_CHROMA, HEVC_LUMA, McFns, Regular, Sharp, Smooth};
 use crate::simd::simd128::{I16x4, I16x8};
 
 /// The SIMD128 prediction table.
 pub(crate) fn mc_fns() -> McFns {
     McFns {
-        av1: [av1_w4, av1_w8, av1_w16, av1_w32, av1_w64],
+        av1: av1_family::<Regular>(),
+        av1_smooth: av1_family::<Smooth>(),
+        av1_sharp: av1_family::<Sharp>(),
         hevc_luma: [
             hevc_luma_w4,
             hevc_luma_w8,
@@ -42,11 +44,22 @@ pub(crate) fn mc_fns() -> McFns {
     }
 }
 
+/// The AV1 kernels of filter family `F` by width class.
+fn av1_family<F: Av1Family>() -> [ConvolveFn; 5] {
+    [
+        av1_w4::<F>,
+        av1_w8::<F>,
+        av1_w16::<F>,
+        av1_w32::<F>,
+        av1_w64::<F>,
+    ]
+}
+
 /// Defines the five prediction kernels of one width on one lane type.
 macro_rules! width_kernels {
     ($lanes:ty, $width:literal, $av1:ident, $hevc_luma:ident, $hevc_chroma:ident,
      $h264_luma:ident, $h264_chroma:ident) => {
-        unsafe fn $av1(
+        unsafe fn $av1<F: Av1Family>(
             src: &[u8],
             ss: usize,
             dst: &mut [u8],
@@ -56,7 +69,7 @@ macro_rules! width_kernels {
             fy: usize,
         ) {
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::av1_convolve::<$lanes>(src, ss, dst, ds, $width, h, fx, fy) }
+            unsafe { generic::av1_convolve::<$lanes, F>(src, ss, dst, ds, $width, h, fx, fy) }
         }
 
         unsafe fn $hevc_luma(

@@ -1,19 +1,21 @@
 //! Motion-compensated prediction kernels for the three codecs, all 8-bit,
 //! single-reference ("uni-prediction", default weights).
 //!
-//! **AV1** (AV1 §7.11.3.4; libaom (AV1 §7.11.3.4; libaom
-//! `av1_convolve_2d_sr_c` for 8-bit, non-compound): the regular `EIGHTTAP`
-//! filter, or its 4-tap variant in a direction whose block edge is at most 4
-//! samples (the spec's `filterIdx` 4 rule, applied to width and height
-//! separately). The horizontal pass rounds by `InterRound0 = 3`, the
+//! **AV1** (AV1 §7.11.3.4; libaom `av1_convolve_2d_sr_c` for 8-bit,
+//! non-compound): the regular `EIGHTTAP`, `EIGHTTAP_SMOOTH` or
+//! `EIGHTTAP_SHARP` filter ([`Av1Family`]), or a 4-tap variant in a
+//! direction whose block edge is at most 4 samples (the spec's `filterIdx`
+//! 4 and 5 rule, applied to width and height separately: regular and sharp
+//! take the 4-tap regular filter, smooth its own 4-tap smooth filter). The horizontal pass rounds by `InterRound0 = 3`, the
 //! vertical pass by `InterRound1 = 11`, and the result is clipped to 8 bits.
 //! When a sub-sample offset is zero its filter is the identity and the two
 //! rounding stages fold into the other pass (libaom's `x_sr` / `y_sr`
 //! paths), with identical results; both offsets zero is a copy.
 //!
-//! Every regular-filter tap is even, so SIMD versions run with halved taps
-//! in 16 bits (as libaom's SIMD does) and adjust the rounding shifts by one;
-//! the results are identical.
+//! Every AV1 tap is even, so SIMD versions run with halved taps in 16 bits
+//! (as libaom's SIMD does) and adjust the rounding shifts by one; the
+//! results are identical. The halved sharp sums stay below `2^15` (at most
+//! `120 * 255`).
 //!
 //! **HEVC** (HEVC §8.5.3.3.3): 8-tap luma at quarter-sample and 4-tap chroma
 //! at eighth-sample positions (`fL`, `fC`). At 8-bit depth the horizontal
@@ -120,13 +122,126 @@ pub(crate) const REGULAR_4: [[i16; TAPS]; AV1_POSITIONS] = [
     [0, 0, -2, 8, 126, -4, 0, 0],
 ];
 
-/// The filter for a block edge of `length` samples at sub-sample position
-/// `frac` (AV1 `filterIdx` 4 for edges of at most 4).
-pub(crate) fn av1_filter(length: usize, frac: usize) -> &'static [i16; TAPS] {
-    if length <= 4 {
-        &REGULAR_4[frac]
-    } else {
-        &REGULAR_8[frac]
+/// `EIGHTTAP_SMOOTH` filter by 1/16-sample position (libaom
+/// `sub_pel_filters_8smooth`; AVM `av2_sub_pel_filters_8smooth` is equal).
+pub(crate) const SMOOTH_8: [[i16; TAPS]; AV1_POSITIONS] = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [0, 2, 28, 62, 34, 2, 0, 0],
+    [0, 0, 26, 62, 36, 4, 0, 0],
+    [0, 0, 22, 62, 40, 4, 0, 0],
+    [0, 0, 20, 60, 42, 6, 0, 0],
+    [0, 0, 18, 58, 44, 8, 0, 0],
+    [0, 0, 16, 56, 46, 10, 0, 0],
+    [0, -2, 16, 54, 48, 12, 0, 0],
+    [0, -2, 14, 52, 52, 14, -2, 0],
+    [0, 0, 12, 48, 54, 16, -2, 0],
+    [0, 0, 10, 46, 56, 16, 0, 0],
+    [0, 0, 8, 44, 58, 18, 0, 0],
+    [0, 0, 6, 42, 60, 20, 0, 0],
+    [0, 0, 4, 40, 62, 22, 0, 0],
+    [0, 0, 4, 36, 62, 26, 0, 0],
+    [0, 0, 2, 34, 62, 28, 2, 0],
+];
+
+/// The 4-tap smooth filter for block edges of at most 4 samples (libaom
+/// `sub_pel_filters_4smooth`; AVM `av2_sub_pel_filters_4smooth` is equal).
+pub(crate) const SMOOTH_4: [[i16; TAPS]; AV1_POSITIONS] = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [0, 0, 30, 62, 34, 2, 0, 0],
+    [0, 0, 26, 62, 36, 4, 0, 0],
+    [0, 0, 22, 62, 40, 4, 0, 0],
+    [0, 0, 20, 60, 42, 6, 0, 0],
+    [0, 0, 18, 58, 44, 8, 0, 0],
+    [0, 0, 16, 56, 46, 10, 0, 0],
+    [0, 0, 14, 54, 48, 12, 0, 0],
+    [0, 0, 12, 52, 52, 12, 0, 0],
+    [0, 0, 12, 48, 54, 14, 0, 0],
+    [0, 0, 10, 46, 56, 16, 0, 0],
+    [0, 0, 8, 44, 58, 18, 0, 0],
+    [0, 0, 6, 42, 60, 20, 0, 0],
+    [0, 0, 4, 40, 62, 22, 0, 0],
+    [0, 0, 4, 36, 62, 26, 0, 0],
+    [0, 0, 2, 34, 62, 30, 0, 0],
+];
+
+/// `EIGHTTAP_SHARP` filter by 1/16-sample position (libaom
+/// `sub_pel_filters_8sharp`; AVM `av2_sub_pel_filters_8sharp`, its
+/// `MULTITAP_SHARP`, is equal). Its outer taps are not zero.
+pub(crate) const SHARP_8: [[i16; TAPS]; AV1_POSITIONS] = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [-2, 2, -6, 126, 8, -2, 2, 0],
+    [-2, 6, -12, 124, 16, -6, 4, -2],
+    [-2, 8, -18, 120, 26, -10, 6, -2],
+    [-4, 10, -22, 116, 38, -14, 6, -2],
+    [-4, 10, -22, 108, 48, -18, 8, -2],
+    [-4, 10, -24, 100, 60, -20, 8, -2],
+    [-4, 10, -24, 90, 70, -22, 10, -2],
+    [-4, 12, -24, 80, 80, -24, 12, -4],
+    [-2, 10, -22, 70, 90, -24, 10, -4],
+    [-2, 8, -20, 60, 100, -24, 10, -4],
+    [-2, 8, -18, 48, 108, -22, 10, -4],
+    [-2, 6, -14, 38, 116, -22, 10, -4],
+    [-2, 6, -10, 26, 120, -18, 8, -2],
+    [-2, 4, -6, 16, 124, -12, 6, -2],
+    [0, 2, -2, 8, 126, -6, 2, -2],
+];
+
+/// One AV1 interpolation filter family: its taps for a block edge of
+/// `length` samples at sub-sample position `frac` (the 4-tap variant for
+/// edges of at most 4, AV1 `filterIdx` 4/5). Kernels are generic over the
+/// family, so each family's table lookups are resolved at compile time.
+pub(crate) trait Av1Family {
+    /// The first and last taps are zero at every position and edge length:
+    /// kernels then filter six taps and never load those samples.
+    const OUTER_ZERO: bool;
+    /// The taps for an edge of `length` samples at position `frac`.
+    fn taps(length: usize, frac: usize) -> &'static [i16; TAPS];
+}
+
+/// Edges of at most this many samples take a family's 4-tap variant.
+const SHORT_EDGE: usize = 4;
+
+/// The regular `EIGHTTAP` family.
+pub(crate) struct Regular;
+/// The `EIGHTTAP_SMOOTH` family.
+pub(crate) struct Smooth;
+/// The `EIGHTTAP_SHARP` family.
+pub(crate) struct Sharp;
+
+impl Av1Family for Regular {
+    const OUTER_ZERO: bool = true;
+    #[inline]
+    fn taps(length: usize, frac: usize) -> &'static [i16; TAPS] {
+        if length <= SHORT_EDGE {
+            &REGULAR_4[frac]
+        } else {
+            &REGULAR_8[frac]
+        }
+    }
+}
+
+impl Av1Family for Smooth {
+    const OUTER_ZERO: bool = true;
+    #[inline]
+    fn taps(length: usize, frac: usize) -> &'static [i16; TAPS] {
+        if length <= SHORT_EDGE {
+            &SMOOTH_4[frac]
+        } else {
+            &SMOOTH_8[frac]
+        }
+    }
+}
+
+impl Av1Family for Sharp {
+    const OUTER_ZERO: bool = false;
+    /// Short edges take the 4-tap regular filter (AV1 `filterIdx` 4).
+    #[inline]
+    fn taps(length: usize, frac: usize) -> &'static [i16; TAPS] {
+        if length <= SHORT_EDGE {
+            &REGULAR_4[frac]
+        } else {
+            &SHARP_8[frac]
+        }
     }
 }
 
@@ -175,6 +290,10 @@ pub(crate) const H264_TAPS: [i16; 6] = [1, -5, 20, 20, -5, 1];
 pub enum Filter {
     /// AV1 regular `EIGHTTAP`, 1/16-sample positions.
     Av1,
+    /// AV1 `EIGHTTAP_SMOOTH`, 1/16-sample positions.
+    Av1Smooth,
+    /// AV1 `EIGHTTAP_SHARP`, 1/16-sample positions.
+    Av1Sharp,
     /// HEVC 8-tap luma, quarter-sample positions.
     HevcLuma,
     /// HEVC 4-tap chroma, eighth-sample positions.
@@ -190,7 +309,7 @@ impl Filter {
     #[must_use]
     pub const fn taps(self) -> usize {
         match self {
-            Filter::Av1 | Filter::HevcLuma => 8,
+            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp | Filter::HevcLuma => 8,
             Filter::HevcChroma => 4,
             Filter::H264Luma => 6,
             Filter::H264Chroma => 2,
@@ -201,7 +320,7 @@ impl Filter {
     #[must_use]
     pub const fn before(self) -> usize {
         match self {
-            Filter::Av1 | Filter::HevcLuma => 3,
+            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp | Filter::HevcLuma => 3,
             Filter::HevcChroma => 1,
             Filter::H264Luma => 2,
             Filter::H264Chroma => 0,
@@ -212,7 +331,7 @@ impl Filter {
     #[must_use]
     pub const fn positions(self) -> usize {
         match self {
-            Filter::Av1 => 16,
+            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp => 16,
             Filter::HevcLuma | Filter::H264Luma => 4,
             Filter::HevcChroma | Filter::H264Chroma => 8,
         }
@@ -224,6 +343,8 @@ impl Filter {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct McFns {
     pub av1: [ConvolveFn; 5],
+    pub av1_smooth: [ConvolveFn; 5],
+    pub av1_sharp: [ConvolveFn; 5],
     pub hevc_luma: [ConvolveFn; 5],
     pub hevc_chroma: [ConvolveFn; 5],
     pub h264_luma: [ConvolveFn; 5],
@@ -234,6 +355,8 @@ impl McFns {
     pub(crate) fn table(&self, filter: Filter) -> &[ConvolveFn; 5] {
         match filter {
             Filter::Av1 => &self.av1,
+            Filter::Av1Smooth => &self.av1_smooth,
+            Filter::Av1Sharp => &self.av1_sharp,
             Filter::HevcLuma => &self.hevc_luma,
             Filter::HevcChroma => &self.hevc_chroma,
             Filter::H264Luma => &self.h264_luma,
@@ -245,12 +368,24 @@ impl McFns {
 #[cfg(test)]
 mod support_tests {
     use super::*;
+    /// The six-tap kernel paths rely on `OUTER_ZERO`; the halved SIMD taps
+    /// on every tap being even and each filter summing to 128.
     #[test]
-    fn av1_regular_outer_taps_are_zero_for_every_phase() {
-        for table in [&REGULAR_8, &REGULAR_4] {
-            for taps in table {
-                assert_eq!((taps[0], taps[TAPS - 1]), (0, 0));
+    fn av1_family_properties_hold_for_every_phase() {
+        fn check<F: Av1Family>() {
+            for length in [SHORT_EDGE, SHORT_EDGE * 2] {
+                for frac in 0..AV1_POSITIONS {
+                    let taps = F::taps(length, frac);
+                    if F::OUTER_ZERO {
+                        assert_eq!((taps[0], taps[TAPS - 1]), (0, 0));
+                    }
+                    assert!(taps.iter().all(|t| t % 2 == 0));
+                    assert_eq!(taps.iter().map(|&t| i32::from(t)).sum::<i32>(), 128);
+                }
             }
         }
+        check::<Regular>();
+        check::<Smooth>();
+        check::<Sharp>();
     }
 }

@@ -774,11 +774,77 @@ basis-aligned and random residuals). Byte-identical; P 168.33M → 159.79M
 almost none of luma TX32/TX64, whose zeros come from spread energy the
 norm bound cannot rule out.
 
+## Interpolation filters (branch `av2-interp2`, 2026-11-09)
+
+Per-block switchable filters, landed off (`av2.interp_switchable` 0).
+
+- **Syntax (`interp_filter.rs`).** Frame filter mode as AVM
+  `read_frame_interp_filter` (switchable bit, else the two-bit filter);
+  fixed SMOOTH and SHARP frames now decode and encode too
+  (`av2.interp_filter` 0 bilinear, 1 regular, 2 smooth, 3 sharp). In a
+  switchable frame each inter block codes `switchable_interp` right after its
+  vector (`read_mb_interp_filter`), with the `xd->neighbors` context of
+  `av2_get_pred_context_switchable_interp`: the first two of bottom-left,
+  above-right, left, above, where above-right and above are unavailable on a
+  superblock's top row (`fetch_spatial_neighbors`, not the line-buffer
+  variant); intra neighbours count as "no filter". Contexts 0..3 only
+  (single reference). CDFs from `check_av2_cdf_models.py`
+  (`switchable_interp`). **Gotcha:** GLOBALMV blocks code no filter and take
+  REGULAR (identity global motion counts as non-translational in
+  `is_nontrans_global_motion`; dav2d: `inter_mode != GLOBALMV`).
+- **Kernels.** nc-dsp `Filter::Av1Smooth` / `Av1Sharp` (AVM 8smooth,
+  4smooth, 8sharp = libaom's; sharp's short edges take 4-tap regular), one
+  generic kernel per `Av1Family` (sharp runs 8 taps, regular/smooth 6),
+  scalar reference, AVX2/NEON/SIMD128 (NEON dot-product stays regular-only);
+  checkasm avx2, simd128 (node) and neon (Jetson) pass.
+  `check_av2_prediction.py` now builds AVM convolution goldens for all four
+  filters (regular's pinned hashes confirmed independently).
+- **Encoder (`BlockCoder::choose_filter`).** Regular prediction first; a
+  vector whole-sample in chroma takes the cheapest symbol, whole-sample in
+  luma only keeps regular; otherwise each candidate's luma is predicted only
+  if `av2.interp_search_max_gain` × regular luma SSE exceeds its extra
+  λ·bits, and the least SSE + λ·bits wins. Candidates by
+  `av2.interp_switchable`: 1 smooth, 2 smooth+sharp, 3 sharp. Random-decision
+  frames pick a random fixed filter or switchable with random per-block
+  filters.
+- **Gates.** recon/ours/avmdec/dav2d md5-identical on 640×360 and 642×362:
+  q60/120/200 (switchable 2, and 1 at max_gain 1), q160 switchable 3, CBR
+  (also without CDF adaptation), random seeds 3/7/11/13 and 5 without CDF
+  adaptation, fixed smooth and sharp, q0 switchable (recon == source):
+  34/34. Defaults byte-identical to b34173d. 300-frame single-key crowd
+  q180 (switchable 1): no drift, +0.02 dB, −0.06% bytes.
+- **CPU** (callgrind crowd_mot17_09 720p q180, P = (11 f − 1 f)/10): base
+  149.99M; off 150.47M (+0.3%, code-layout/inlining cost of the new path);
+  switchable 1 at max_gain 0.05 152.38M (+1.6%); 3 151.30M (+0.9%); 2 at
+  0.05 +1.8%; 1 at 0.25 +2.0% (6-frame runs: max_gain 0.25/0.10/0.05 =
+  +2.4/+1.6/+1.4%).
+- **J_real** (proxy-4 clips, 60 f, vs b34173d; static_cam22 gave no values
+  in this mode):
+  - switchable 1 (max_gain 0.05): PSNR −2.8%, MS-SSIM −1.8%, but NEG +3.6%
+    (pan +6.2%), J full −0.4% / low +0.2%, J_real +0.8% with dCPU 1.4;
+    guard `bd_worst_vmaf_neg` +5.85. Smooth lowers prediction SSE but blurs:
+    VMAF NEG punishes it.
+  - switchable 2: same shape, J_real +0.9%, NEG guard +4.15: WORSE.
+  - switchable 3 (sharp only): quality −0.1% (every metric within ±0.4%),
+    J_real +0.4% with dCPU 0.8, no guard. Not worth its CPU.
+  - Frame-level adaptive filter (next P frame takes the least-SSE filter of
+    the previous P frame's samples, every 4th superblock row, +0.9% CPU):
+    J_real +2.9%, pan class and NEG guards trip (+12.4%): WORSE; code removed.
+  - Quick 360p fixed-QP (30 f): switchable gains −1..−2% bytes on pan/crowd
+    at q120, ~0 at q170; fixed smooth loses 7..18% on pan/crowd.
+- **Next:** an SSE criterion that does not reward blur (e.g. compare
+  candidates on high-pass error, or penalise smooth by a factor tuned on
+  NEG), or decide on the coded result for blocks with residual; only then is
+  the +1.6% CPU worth paying.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.
-- `luma_filter` is `H264Chroma`: AV2 bilinear quarter-pel luma equals H.264
-  chroma bilinear at eighth positions (`prediction.rs`).
+- `luma_filter` is the frame filter's kernel (regular `Filter::Av1` by
+  default; switchable frames rank with regular). AV2 bilinear quarter-pel
+  luma equals H.264 chroma bilinear at eighth positions (`prediction.rs`).
+- GLOBALMV blocks code no interpolation filter in switchable frames
+  (`interp_filter::is_coded`).
 - `relative_quantizer` is qindex/255 on AV2's coarser scale, so engine
   thresholds tuned on AV1 see a finer quantizer than intended. Tune or map it.
 - The audit (2026-11-08) recommends rejecting engine params that do nothing.
