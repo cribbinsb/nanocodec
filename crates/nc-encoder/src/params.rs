@@ -292,6 +292,16 @@ param_group! {
             "exact-filter codecs: 1 also refines the best cheap (NEAREST/NEAR) vector to sub-sample precision and ranks it as a NEW candidate; 0 refines only the search seed",
         refine_cheap_min_lambdas: 0.05, [0.0, 64.0],
             "with the cheap-vector refinement on, refine the cheap vector only when its residual variance/sample is at least this lambda multiple: higher is faster",
+        // Speed levers for the Fast preset search (engine-cpu, 2026-11-09;
+        // defaults unchanged). P-frame instructions, crowd_mot17_09 720p,
+        // AV1 q180 / HEVC QP 36: max_cheap_vectors 2 -5.0% / -1.7%, 1
+        // -10.5% / -7.6%; exact_rank_margin 1.3 -4.8% / -2.8%, 1.1 -6.5% /
+        // -3.8% (AV2 -2.0%), 1.0 -8.3% / -5.2%. Quality:
+        // docs/handoff/engine-cpu.md.
+        max_cheap_vectors: 16.0, [1.0, 16.0],
+            "most codec-predicted (NEAREST/NEAR, merge) vectors ranked per block, in the codec's order (16 = all): lower is faster, misses cheap predictors",
+        exact_rank_margin: 0.0, [0.0, 4.0],
+            "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
     }

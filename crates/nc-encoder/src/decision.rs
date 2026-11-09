@@ -89,6 +89,9 @@ pub(crate) struct Choice {
 pub(crate) struct DecisionScratch {
     candidates: Vec<Mv>,
     prediction: RefCell<Vec<u8>>,
+    /// Bilinear distortions already known for ranking candidates (NEW, the
+    /// refined cheap vector, the cheap vectors), for `ExactPrune`.
+    bilinear: Vec<(Mv, f32)>,
 }
 
 impl DecisionScratch {
@@ -123,10 +126,17 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     let DecisionScratch {
         candidates,
         prediction,
+        bilinear,
     } = scratch;
     candidates.clear();
+    bilinear.clear();
     candidates.push(Mv::ZERO);
     backend.mv_candidates(block, candidates);
+    // `decision.max_cheap_vectors` (default: all) keeps the codec's first
+    // few predicted vectors: each costs a measurement, a rate estimate and,
+    // at a sub-sample position, an exact prediction. A vector left out can
+    // still be coded, as NEW. Measured effect at the parameter.
+    candidates.truncate(1 + params.max_cheap_vectors as usize);
     // Zero and the codec's cheap (predicted) vectors; the rest are NEW.
     let cheap = candidates.len();
     candidates.push(search_mv);
@@ -189,14 +199,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         let integer = integer_probe_worth_trying(start.0, lambda, area, params)
             .then(|| best_integer_neighbor(search_mv, start.0, block, stats_of))
             .flatten();
-        let new = refine_codec_seed(
+        let (_, new_distortion, new) = refine_codec_seed(
             (start.0, start.1, search_mv),
             lambda,
             (block.size() * block.size()) as f32,
             params,
             &mut distortion_of,
-        )
-        .2;
+        );
+        bilinear.push((new, new_distortion));
         candidates.push(new);
         if let Some((mv, _)) = integer {
             candidates.push(mv);
@@ -209,11 +219,19 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             // Work: one bilinear distortion per cheap vector plus one
             // sub-sample refinement (at most 8 more evaluations) per block,
             // and one more exact ranking candidate when it moves.
-            let best_cheap = candidates[1..cheap]
+            // Each distinct vector once: merge lists repeat vectors (HEVC
+            // crowd_mot17_09 QP 36: 3.7% of all bilinear measurements were
+            // such repeats); the first of equal minima wins either way.
+            let cheap_vectors = &candidates[1..cheap];
+            let best_cheap = cheap_vectors
                 .iter()
-                .copied()
-                .filter(|mv| *mv != search_mv)
-                .map(|mv| (distortion_of(mv).0, mv))
+                .enumerate()
+                .filter(|&(i, mv)| *mv != search_mv && !cheap_vectors[..i].contains(mv))
+                .map(|(_, &mv)| {
+                    let distortion = distortion_of(mv).0;
+                    bilinear.push((mv, distortion));
+                    (distortion, mv)
+                })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             // Skipped (as for the NEW seed) when the cheap vector already
             // predicts within `refine_cheap_min_lambdas` λ per sample: a
@@ -221,14 +239,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             let worth =
                 |distortion: f32| distortion >= params.refine_cheap_min_lambdas * lambda * area;
             if let Some((distortion, mv)) = best_cheap.filter(|&(d, _)| worth(d)) {
-                let refined = refine_codec_seed(
+                let (_, refined_distortion, refined) = refine_codec_seed(
                     (distortion, distortion, mv),
                     lambda,
                     area,
                     params,
                     &mut distortion_of,
-                )
-                .2;
+                );
+                bilinear.push((refined, refined_distortion));
                 if !candidates.contains(&refined) {
                     candidates.push(refined);
                 }
@@ -240,6 +258,10 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             _ => stats_of(mv),
         };
         let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
+        let prune = ExactPrune {
+            margin: params.exact_rank_margin,
+            known: bilinear,
+        };
         let ((inter_cost, inter_distortion, inter_mv), inter_stats) = if B::CACHE_EXACT_LUMA {
             rank_cached_exact(
                 backend,
@@ -250,10 +272,19 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 filter,
                 lambda,
                 new_rate_scale,
+                &prune,
                 stats_of,
             )
         } else {
+            let mut best_cost: Option<f32> = None;
             rank_with_stats(candidates, |mv| {
+                let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+                let scale = if cheap.contains(&mv) {
+                    1.0
+                } else {
+                    new_rate_scale
+                };
+                let rate = lambda * scale * bits;
                 // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
                 // (zero BD-rate change).
                 // Integer prediction is identical under every codec filter. Reuse
@@ -261,17 +292,17 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 // same samples again during exact candidate ranking.
                 let stats = if mv.is_full_pel() {
                     stats_of(mv)
+                } else if prune.skips(mv, rate, best_cost) {
+                    return PRUNED;
                 } else {
                     measurer.measure_exact(mv, filter)
                 };
                 let distortion = n_variance(stats, block) as f32;
-                let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-                let scale = if cheap.contains(&mv) {
-                    1.0
-                } else {
-                    new_rate_scale
-                };
-                (distortion + lambda * scale * bits, distortion, stats)
+                let cost = distortion + rate;
+                if best_cost.is_none_or(|best| cost < best) {
+                    best_cost = Some(cost);
+                }
+                (cost, distortion, stats)
             })
         };
         let inter = InterChoice {
@@ -513,6 +544,34 @@ fn rank_with_stats(
     best.expect("the zero vector is always a candidate")
 }
 
+/// Skips a sub-sample candidate's exact (codec-filter) prediction, about
+/// 3K instructions for a 16x16 AV1 block, when its bilinear cost is already
+/// above `margin` times the best exact cost so far. Off at margin 0 (the
+/// default; `decision.exact_rank_margin`). The bilinear distortion
+/// estimates the exact one closely, so a candidate far behind on it rarely
+/// wins; measured effect at the parameter.
+struct ExactPrune<'a> {
+    margin: f32,
+    /// Candidates' bilinear distortions, where already measured.
+    known: &'a [(Mv, f32)],
+}
+
+impl ExactPrune<'_> {
+    fn skips(&self, mv: Mv, rate: f32, best_cost: Option<f32>) -> bool {
+        self.margin > 0.0
+            && best_cost.is_some_and(|best| {
+                self.known
+                    .iter()
+                    .find(|(known, _)| *known == mv)
+                    .is_some_and(|&(_, distortion)| distortion + rate > self.margin * best)
+            })
+    }
+}
+
+/// The ranking entry of a pruned candidate: never the winner (the zero
+/// vector, ranked first, is always finite).
+const PRUNED: (f32, f32, Variance) = (f32::INFINITY, f32::INFINITY, FORBIDDEN_STATS);
+
 /// Cache improving exact pixels with the same rate-weighted ordering as rank.
 #[allow(clippy::too_many_arguments)]
 fn rank_cached_exact<B: CodecBackend>(
@@ -524,19 +583,25 @@ fn rank_cached_exact<B: CodecBackend>(
     filter: Filter,
     lambda: f32,
     new_rate_scale: f32,
+    prune: &ExactPrune<'_>,
     mut stats_of: impl FnMut(Mv) -> Variance,
 ) -> ((f32, f32, Mv), Variance) {
     let mut cached_best_cost = None;
     rank_with_stats(candidates, |mv| {
+        let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+        let scale = if cheap.contains(&mv) {
+            1.0
+        } else {
+            new_rate_scale
+        };
+        let rate = lambda * scale * bits;
+        let exact = !mv.is_full_pel() && measurer.allows(mv);
+        if exact && prune.skips(mv, rate, cached_best_cost) {
+            return PRUNED;
+        }
         let mut consider = |stats: Variance, pixels: Option<&[u8]>| {
             let distortion = n_variance(stats, block) as f32;
-            let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-            let scale = if cheap.contains(&mv) {
-                1.0
-            } else {
-                new_rate_scale
-            };
-            let cost = distortion + lambda * scale * bits;
+            let cost = distortion + rate;
             // Mirror rank's strict comparison, including first-candidate
             // and tie behavior; integer winners need no filtered cache.
             if cached_best_cost.is_none_or(|best| cost < best) {
@@ -547,11 +612,11 @@ fn rank_cached_exact<B: CodecBackend>(
             }
             (cost, distortion, stats)
         };
-        if mv.is_full_pel() || !measurer.allows(mv) {
-            consider(stats_of(mv), None)
-        } else {
+        if exact {
             measurer
                 .with_exact_prediction(mv, filter, |stats, pixels| consider(stats, Some(pixels)))
+        } else {
+            consider(stats_of(mv), None)
         }
     })
 }
