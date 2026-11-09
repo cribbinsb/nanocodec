@@ -50,6 +50,12 @@ static_otw_homes390 P frames 4.45x for +0.6 dB at q146 (+155% PSNR BD vs
 SVT on that clip; static class -14% -> +38%); the split's RD costing is
 being fixed before it returns.
 
+**Presets (2026-11-09, presets3 agent):** H.264 Fast exists
+(`h264-fast` = Default without trellis; Jetson crowd09 1.11-1.19x faster).
+AV1 Default adopted the key-frame intra bundle (directions, angle deltas,
+filter intra; J_real TRAIN −0.3 at k 0.1). AV1 Default/Fast now 1.54x
+(q180) / 1.43x (q220), Jetson:x86 2:1 (docs/handoff/presets.md).
+
 **Preset ratio (2026-11-09 09:00):** Default (quality point, k 0.1) /
 Fast host P instructions: AV1 1.49x (q180) / 1.35x (q220), HEVC 1.48x
 (QP 36) / 1.44x (QP 42) (HEVC Fast e523a2cc: DC-only P intra, exact-rank

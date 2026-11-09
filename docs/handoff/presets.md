@@ -223,6 +223,15 @@ bc1 but 20.8x on bodycam_airport (Default 12.0x there); Jetson 9.8x /
 13.3x. TRAIN-18 J_real −0.3 at k 0.1 (quality −0.6% / −0.4%), no guard;
 long GOP better (PSNR-YUV −0.67%). Details in av1.md.
 
+AV1 Default/Fast after it (HEAD 1e6c232d): x86 callgrind P instructions
+(crowd09 + bc1, geomean) 1.61x (q180) / 1.43x (q220); Jetson CPU (core 3,
+150 f incl. the key, 3 rounds, median, crowd09 + bodycam_airport geomean;
+`~/nanocodec-data/work/presets3/ratio_time.sh` on the Jetson) 1.51x /
+1.43x; combined 2:1 **1.54x / 1.43x** (was 1.57x / 1.45x at 7e0fe830; the
+x86 P ratio fell from 1.67 / 1.47 with the commits in between, the key
+intra adds only ~1% to a 150-frame Default run on the Jetson). q220 is
+still under 1.5x.
+
 ## H.264 Fast (2026-11-09, presets3 agent)
 
 `presets/h264-fast.toml` = today's H.264 Default with `quant.trellis` 0 (the
