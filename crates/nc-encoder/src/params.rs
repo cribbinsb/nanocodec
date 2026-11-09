@@ -485,7 +485,11 @@ param_group! {
         // 20 kbps, VMAF 92 -> 71).
         min_refinement_gain: 0.0, [0.0, 1.0],
             "rate control quality ceiling: luma PSNR (dB) per finer QP below which inter frames stop getting finer, measured online over the cadence (0 = off): higher underspends sooner on content whose quality has stopped improving",
-        level_step_scale: 1.0, [0.05, 2.0],
+        // CBR flicker set (3 lowlight, bodycam, crowd, pan; 150 f), J_real
+        // vs 1: AV1 -0.1%, H.264 -0.0%, HEVC -0.3%, no guard tripped; mean
+        // |dPSNR| -0.03..-0.05 dB (bodycam -0.10..-0.16), bodycam worst-1%
+        // -26..-31%. 0.25 reacts too slowly (AV1 J_real +1.1%).
+        level_step_scale: 0.5, [0.05, 2.0],
             "rate control: the per-frame limit on inter-level changes is the codec's step limit times this: lower smooths frame-to-frame quality, higher reacts faster",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",

@@ -1573,7 +1573,13 @@ mod tests {
 
     #[test]
     fn exhausted_refinement_stops_the_level_getting_finer() {
-        let mut r = controller_with(300_000, &[("rate.min_refinement_gain", 0.1)]);
+        let mut r = controller_with(
+            300_000,
+            &[
+                ("rate.min_refinement_gain", 0.1),
+                ("rate.level_step_scale", 1.),
+            ],
+        );
         r.select(true, 0, HINT, LayerPosition::FLAT);
         r.feedback(20_000);
         let mut previous = None;
