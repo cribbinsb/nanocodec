@@ -736,14 +736,16 @@ How to measure:
 | 8c3c2cc1 (luma cache 1022490f, MV memo d015894c, cheap P intra) vs AV1 without trellis | 1.56 / 1.58 / 1.58 | 1.57 / 1.61 / 1.57 | ~1.57x |
 | 8c3c2cc1 vs AV1 Default (P-frame trellis since cdd7bfba) | 1.41 / 1.37 / 1.31 | 1.46 / 1.43 / 1.34 | ~1.38x |
 | 1ef2e867 (AV2 trellis f5bad49d, chroma RD, key DC) vs AV1 Default | 1.59 / 1.61 / 1.59 | 1.60 / 1.62 / 1.60 | ~1.60x |
-| 1ef2e867 vs AV1 `quant.trellis=0` | 1.72 / 1.82 / 1.87 | 1.70 / 1.79 / 1.82 | ~1.79x |
+| 1ef2e867, both `quant.trellis=0` (engineering pair) | 1.55 / 1.57 / 1.55 | 1.57 / 1.60 / 1.55 | ~1.56x |
 
 At 1ef2e867 (Jetson 150 f, 3 rotated rounds, `~/nanocodec-scratch/jratio2.sh`;
 x86 callgrind 60 f, `cg2.sh` pattern in the session scratchpad `cg/`) the
-ratio is far above the 1.2x target. Against AV1 without its trellis, AV2
-runs its own P-frame trellis (f5bad49d, +11% Jetson / +15% x86 P
-instructions), so ~1.57x like for like at 8c3c2cc1 became ~1.79x; the
-chroma RD weight (−0.5%) and key DC delta (−0.2% key) are CPU-neutral.
+ratio is far above the 1.2x target. Both codecs now run a P-frame trellis
+in Default, so the like-for-like ratio is AV2 Default vs AV1 Default
+(~1.60x; coordinator, 2026-11-09). "vs AV1 trellis=0" alone is no longer
+fair; the engineering pair runs both with `quant.trellis=0` (~1.56x, flat
+since 8c3c2cc1's ~1.57x). The chroma RD weight (−0.5%) and key DC delta
+(−0.2% key) are CPU-neutral.
 Stage profile at 1ef2e867 (callgrind self cost, crowd_mot17_09 720p CBR
 600, 31 frames with one key, CLI encode incl. its verify decode): AV2
 6.43G vs AV1 4.00G instructions. The biggest differences: coefficient
