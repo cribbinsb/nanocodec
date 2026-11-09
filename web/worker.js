@@ -1,7 +1,11 @@
 // One independent codec state per comparison view. No frames queue behind encoding.
 // Pixel buffers circulate instead of being allocated per frame: the page sends
 // each source frame in a buffer this worker returns with the result, and gives
-// back each displayed RGBA buffer once a newer frame replaces it.
+// back each displayed pixel buffer once the view no longer needs it.
+//
+// Decoded frames go out in the format the page's renderer asks for with each
+// frame (renderer.js): packed I420 for a WebGL view, which converts on the GPU,
+// or RGBA converted here in WASM for the CPU path.
 //
 // The module is the relaxed-SIMD build where the engine supports relaxed SIMD
 // (bit-identical output, faster lane selects), else the plain SIMD128 build.
@@ -12,21 +16,22 @@ const RELAXED_SIMD = WebAssembly.validate(RELAXED_SIMD_PROBE);
 // Started at once, awaited by 'init' (the message handler must exist synchronously).
 const codecModule = import(RELAXED_SIMD ? './pkg/relaxed/nc_web.js' : './pkg/nc_web.js');
 let BrowserEncoder, BrowserDecoder, encoder, decoder, wasm;
-const spareRgba = [];
+const sparePixels = [];
 // Frame 0, held back one frame while the encoder looks ahead to frame 1
 // (encoder.wants_look_ahead: rate control sizes the first key from start-up
 // camera motion).
 let held = null;
-/** Copy the decoder's RGBA frame out of WASM memory into a reused buffer. */
-function decodedRgba() {
-  const length = decoder.width * decoder.height * 4;
+/** Copy the decoder's latest frame, in `format`, out of WASM memory into a reused buffer. */
+function decodedPixels(format) {
+  const { width, height } = decoder;
+  const length = format === 'i420' ? width * height + 2 * Math.ceil(width / 2) * Math.ceil(height / 2) : width * height * 4;
   // Convert first: it may grow WASM memory, which detaches older buffers.
-  const offset = decoder.rgba_frame();
+  const offset = format === 'i420' ? decoder.i420_frame() : decoder.rgba_frame();
   const view = new Uint8Array(wasm.memory.buffer, offset, length);
-  let rgba = spareRgba.pop();
-  if (!rgba || rgba.length !== length) rgba = new Uint8Array(length);
-  rgba.set(view);
-  return rgba;
+  let pixels = sparePixels.pop();
+  if (!pixels || pixels.length !== length) pixels = new Uint8Array(length);
+  pixels.set(view);
+  return pixels;
 }
 /** Encode and decode one RGBA frame; the result fields a panel records. */
 function codeFrame(rgba, timestamp) {
@@ -58,7 +63,7 @@ self.onmessage = async ({ data: message }) => {
     } else if (message.type === 'rate') {
       configureRate(message.config);
     } else if (message.type === 'recycle') {
-      if (spareRgba.length < 2) spareRgba.push(new Uint8Array(message.buffer));
+      if (sparePixels.length < 2) sparePixels.push(new Uint8Array(message.buffer));
     } else if (message.type === 'frame') {
       const source = new Uint8Array(message.rgba);
       if (!held && encoder.wants_look_ahead) {
@@ -74,10 +79,11 @@ self.onmessage = async ({ data: message }) => {
         held = null;
       }
       const result = codeFrame(source, message.timestamp);
-      const rgba = decodedRgba();
-      const transfer = [result.packet.buffer, rgba.buffer, message.rgba];
+      const format = message.display === 'i420' ? 'i420' : 'rgba';
+      const pixels = decodedPixels(format);
+      const transfer = [result.packet.buffer, pixels.buffer, message.rgba];
       if (previous) transfer.push(previous.packet.buffer);
-      self.postMessage({ type: 'frame', id: message.id, ...result, previous, rgba, source: message.rgba,
+      self.postMessage({ type: 'frame', id: message.id, ...result, previous, format, pixels, source: message.rgba,
         width: decoder.width, height: decoder.height, bufferFullness: encoder.buffer_fullness,
         bufferOverflows: encoder.buffer_overflows }, transfer);
     }

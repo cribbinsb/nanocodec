@@ -26,11 +26,13 @@ try:
           const Original=Worker;window.Worker=class extends Original {
             constructor(...args){super(...args);this.addEventListener('message', e=>{
               const d=e.data;if(d.held)window.heldFrames=(window.heldFrames||0)+1;
-              if(d.rgba)window.workerFrames.push({key:d.key,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous});
+              if(d.pixels)window.workerFrames.push({key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous});
             });}
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);super.postMessage(d,...rest);}
           };''')
-        page.goto(f'http://127.0.0.1:{server.server_port}/')
+        # Headless Chromium has only software GL (SwiftShader), which the automatic
+        # choice refuses: ask for WebGL2 explicitly to exercise the GL display.
+        page.goto(f'http://127.0.0.1:{server.server_port}/?display=webgl2')
         # The page opens already comparing the default sample clip, without a user gesture.
         page.wait_for_function('window.workerFrames.length >= 4', timeout=60000)
         assert page.locator('#clip-credit').is_visible()
@@ -41,6 +43,8 @@ try:
         assert page.evaluate('window.workerFrames.filter(f => f.previous).length') == 2
         autostart_configs = page.evaluate('window.workerConfigs')
         assert all(c['targetKbps'] == 300 and c['keyInterval'] == 30 * c['fps'] for c in autostart_configs)
+        # Headless Chromium on SwiftShader loses new GL contexts once and restores them ~1 s later.
+        page.wait_for_function("[...document.querySelectorAll('.viewport canvas')].every(c => !c.getContext('webgl2').isContextLost())", timeout=10000)
         # Magnifier: a tap on version B pins one region; every pane (A, B, original) gets pixels.
         page.locator('.loupe-toggle').click()
         page.locator('.viewport canvas').nth(1).click(position={'x': 100, 'y': 60})
@@ -48,6 +52,9 @@ try:
         page.wait_for_timeout(300)
         assert page.evaluate("""[...document.querySelectorAll('.loupe-panes canvas')].every(c =>
           c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v))""")
+        # Both views draw I420 with WebGL2 (renderer.js).
+        assert page.evaluate("[...document.querySelectorAll('.viewport')].map(v => v.dataset.display)") == ['webgl2', 'webgl2']
+        assert page.evaluate("window.workerFrames.every(f => f.format === 'i420')")
         page.locator('.loupe-toggle').click()
         page.locator('#start').click()  # stop the clip before configuring the webcam run
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
@@ -99,13 +106,34 @@ try:
         page.locator('#resolution').select_option('640x360')
         page.wait_for_function('window.workerFrames.some(x=>x.width===640 && x.height===360)', timeout=60000)
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
+        summary = {'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
+                   'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
+                   'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
+                   'resolution_recreation':True,'webgl2_display':True}
+        # A GL context that stays lost falls back to the CPU path on a fresh canvas; the magnifier follows it.
+        page.evaluate("document.querySelector('.viewport canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
+        page.wait_for_function("document.querySelector('.viewport').dataset.display === 'cpu'")
+        before = page.evaluate('window.workerFrames.length')
+        page.wait_for_function(f"window.workerFrames.slice({before}).filter(f => f.format === 'rgba').length >= 2", timeout=60000)
+        page.locator('.loupe-toggle').click()
+        page.locator('.viewport').nth(0).click(position={'x': 100, 'y': 60})
+        page.wait_for_timeout(300)
+        assert page.evaluate("""[...document.querySelectorAll('.loupe-panes canvas')].every(c =>
+          c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v))""")
         assert not errors, errors
-        print(json.dumps({'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
-                          'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
-                          'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
-                          'resolution_recreation':True}))
         context.close()
         browser.close()
+        # Automatic choice: software GL (SwiftShader, the default here) and no WebGL both give the CPU path.
+        for flags in ([], ['--disable-webgl']):
+            browser = p.chromium.launch(headless=True, args=flags)
+            page = browser.new_page()
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/')
+            page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => b.textContent.includes('#3'))", timeout=60000)
+            assert page.evaluate("[...document.querySelectorAll('.viewport')].map(v => v.dataset.display)") == ['cpu', 'cpu']
+            assert not errors, errors
+            browser.close()
+        print(json.dumps(summary | {'context_loss_fallback':True,'software_gl_fallback':True,'no_webgl_fallback':True}))
 finally:
     server.shutdown()
     server.server_close()

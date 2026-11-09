@@ -15,7 +15,9 @@ let pendingRateChange = false;
 let paused = false, pausedAt = 0, inFlight = false;
 let settings, nextDeadline = 0, firstDeliveredAt = 0;
 const workerTimeouts = new Set();
-const panels = [new Panel('A', 'h264', $('#versions'), settingsChanged), new Panel('B', 'av1', $('#versions'), settingsChanged)];
+// `?display=cpu|webgl|webgl2` overrides the frame renderer's automatic choice (renderer.js), e.g. to compare the paths.
+const display = new URLSearchParams(location.search).get('display') || 'auto';
+const panels = [new Panel('A', 'h264', $('#versions'), settingsChanged, display), new Panel('B', 'av1', $('#versions'), settingsChanged, display)];
 const loupe = new Loupe($('#loupe'), panels);
 
 function message(text = '') { notice.textContent = text; notice.hidden = !text; }
@@ -203,7 +205,8 @@ function captureFrame(token) {
     sourceBuffers[i] = null;
     if (!rgba || rgba.byteLength !== original.data.length) rgba = new ArrayBuffer(original.data.length);
     new Uint8ClampedArray(rgba).set(original.data);
-    worker.postMessage({ type: 'frame', id: frameId, timestamp, rgba }, [rgba]);
+    // Each frame names the format the view's renderer draws, which changes if a GL context is lost.
+    worker.postMessage({ type: 'frame', id: frameId, timestamp, rgba, display: panels[i].renderer.format }, [rgba]);
   });
 }
 function finishFrame(token) {
@@ -249,7 +252,10 @@ const originalButton = $('#original');
 function toggleOriginal(value) {
   showOriginal = value; originalButton.setAttribute('aria-pressed', String(value));
   if (!original) return;
-  for (const panel of panels) if (panel.latest) { panel.context.putImageData(value ? original : panel.latest, 0, 0); panel.badge.textContent = value ? 'ORIGINAL SOURCE' : 'WASM DECODED'; }
+  for (const panel of panels) if (panel.shown) {
+    if (value) panel.renderer.showOriginal(original); else panel.renderer.showLatest();
+    panel.badge.textContent = value ? 'ORIGINAL SOURCE' : 'WASM DECODED';
+  }
   loupe.frameShown(original);
 }
 originalButton.addEventListener('pointerdown', e => { originalButton.setPointerCapture(e.pointerId); toggleOriginal(true); });

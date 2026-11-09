@@ -21,6 +21,15 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## WebGL display (2026-11-09)
+
+Views draw decoded I420 with WebGL2/WebGL1 on a hardware GPU (`web/renderer.js`,
+bit-identical to the CPU conversion), else with the WASM RGBA path. Fallbacks, override
+(`?display=`) and timings: [wasm-perf.md](wasm-perf.md#webgl-display-2026-11-09-webgl).
+The product smoke test runs the GL path with `?display=webgl2` (headless Chromium only
+has SwiftShader, which the automatic choice refuses) and checks context-loss, software-GL
+and no-WebGL fallbacks.
+
 ## Current AV1 default (2026-11-07)
 
 Browser source `ebf73d9` includes validated noise-aware chroma−24/scale2

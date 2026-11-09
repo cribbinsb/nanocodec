@@ -328,9 +328,10 @@ pub struct BrowserDecoder {
     inner: DecoderKind,
     /// Display kernels for the RGBA conversion.
     dsp: nc_dsp::Dsp,
-    /// The latest frame as RGBA, reused across frames so the display path
-    /// allocates nothing per frame.
-    rgba: Vec<u8>,
+    /// The latest frame as RGBA or packed I420 (whichever the display asked
+    /// for last), reused across frames so the display path allocates nothing
+    /// per frame.
+    display: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -351,7 +352,7 @@ impl BrowserDecoder {
         Ok(Self {
             inner,
             dsp: nc_dsp::Dsp::new(),
-            rgba: Vec::new(),
+            display: Vec::new(),
         })
     }
 
@@ -388,16 +389,32 @@ impl BrowserDecoder {
     /// WASM memory. JS reads it through a view of `memory.buffer`, which is
     /// valid until the next call into the module (memory may grow); copying
     /// from it into a reused canvas buffer avoids a per-frame allocation.
+    /// This is the CPU display path; `i420_frame` feeds a GPU conversion.
     /// # Errors
     /// Rejects calls made before a frame has been decoded.
     pub fn rgba_frame(&mut self) -> Result<usize, JsValue> {
         // Taken out so the frame can be borrowed while it is filled.
-        let mut rgba = std::mem::take(&mut self.rgba);
+        let mut rgba = std::mem::take(&mut self.display);
         let picture = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
         rgba.resize(picture.width() * picture.height() * 4, 0);
         pixels::to_rgba(&self.dsp, picture, &mut rgba);
-        self.rgba = rgba;
-        Ok(self.rgba.as_ptr() as usize)
+        self.display = rgba;
+        Ok(self.display.as_ptr() as usize)
+    }
+
+    /// Pack the latest frame's visible samples as I420 (Y, then Cb, then Cr,
+    /// rows without padding: `packed_frame_len` bytes) into the reused display
+    /// buffer and return its byte offset in WASM memory, read as for
+    /// `rgba_frame`. A WebGL display uploads the three planes and converts
+    /// them in a shader, moving 1.5 instead of 4 bytes per pixel.
+    /// # Errors
+    /// Rejects calls made before a frame has been decoded.
+    pub fn i420_frame(&mut self) -> Result<usize, JsValue> {
+        let mut packed = std::mem::take(&mut self.display);
+        let picture = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
+        pixels::pack_i420(picture, &mut packed);
+        self.display = packed;
+        Ok(self.display.as_ptr() as usize)
     }
 
     /// Visible width of the latest decoded frame, or zero before the first frame.
@@ -419,13 +436,8 @@ impl BrowserDecoder {
     /// Rejects calls made before a frame has been decoded.
     pub fn decoded_i420(&self) -> Result<Vec<u8>, JsValue> {
         let picture = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
-        let mut bytes = Vec::with_capacity(picture.packed_frame_len());
-        for plane in nc_common::PlaneIndex::ALL {
-            picture
-                .plane(plane)
-                .rows()
-                .for_each(|row| bytes.extend_from_slice(row));
-        }
+        let mut bytes = Vec::new();
+        pixels::pack_i420(picture, &mut bytes);
         Ok(bytes)
     }
 }

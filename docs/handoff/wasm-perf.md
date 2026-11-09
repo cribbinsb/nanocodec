@@ -266,13 +266,46 @@ Next:
   allocations in `tile_decoder::decode` (AV2 agent's code).
 - CDEF on SIMD128 (both codecs ~10-15 %): primary-only 8x8 is 4.6x AVX2.
 
+## WebGL display (2026-11-09, webgl)
+
+`web/renderer.js`: with a hardware GPU each view uploads the decoder's packed I420
+(`BrowserDecoder.i420_frame`, rows without padding, 1.4 MB per 720p frame instead of 3.7 MB
+RGBA) as three one-channel textures (R8 on WebGL2, LUMINANCE on WebGL1) and converts in a
+fragment shader with nc-dsp's BT.601 integer arithmetic in highp floats: **bit-identical**
+to the CPU path (every frame of 24 streams read back, WebGL2 and WebGL1: max difference 0).
+Fallbacks: WebGL2 -> WebGL1 -> CPU (`rgba_frame` + `putImageData`). The automatic choice
+uses `failIfMajorPerformanceCaveat`, so software GL (SwiftShader, llvmpipe) takes the CPU
+path: SwiftShader GL was ~1.4x slower than the CPU path per 720p frame. A context lost for
+more than 3 s (a restore normally follows within ~1 s) or a failed GL set-up moves that view
+to the CPU path on a fresh canvas; the worker follows because each frame request names the
+format. `?display=webgl2|webgl|cpu` overrides. The magnifier reads the canvas
+(`preserveDrawingBuffer`) and now listens on the viewport, which outlives a replaced canvas;
+"hold original" uploads the original as an RGBA texture.
+
+Benchmark: `tools/web/display-bench.py` (headless Chromium 148, page + worker as the demo,
+renderers interleaved per stream and round, best of 3, ANGLE/Vulkan on the RTX 5090 via
+`--gpu vulkan`; load 12-16, so absolute numbers are noisy). Median over 3 clips of
+end-to-end ms per frame (decode + hand-off + transfer + draw):
+
+| Codec | Res | CPU path | WebGL2 (async) | change | WebGL2 (synced) | WebGL1 (synced) |
+|---|---|---:|---:|---:|---:|---:|
+| H.264 | 720p | 5.16 | 3.47 | -33 % | 4.06 (cpu 5.51) | 3.41 |
+| HEVC | 720p | 6.74 | 4.55 | -32 % | 6.25 (cpu 6.91) | 5.50 |
+| AV1 | 720p | 7.89 | 5.89 | -25 % | 7.06 (cpu 8.41) | 7.48 |
+| VP9 | 720p | 6.17 | 4.54 | -26 % | 6.44 (cpu 7.24) | 6.24 |
+| H.264 | 360p | 1.01 | 0.71 | -30 % | 0.98 (cpu 0.98) | 1.14 |
+| HEVC | 360p | 1.40 | 1.07 | -24 % | 1.32 (cpu 1.25) | 1.33 |
+| AV1 | 360p | 1.85 | 1.63 | -12 % | 1.82 (cpu 1.81) | 1.78 |
+| VP9 | 360p | 1.51 | 1.16 | -23 % | 1.50 (cpu 1.42) | 1.54 |
+
+"Async" is what the page pays (the GPU's work overlaps the next decode); "synced" adds a
+one-pixel read-back per frame that waits for the draw, a ~0.3 ms round trip that hides the
+gain at 360p. The hand-off in the worker drops from 1.1-1.5 to 0.15-0.3 ms at 720p and from
+0.25-0.3 to 0.03 ms at 360p; the page's draw call from 0.3-0.7 to 0.15-0.25 ms at 720p.
+Evidence: `work/webgl/vulkan-{synced,async}.{txt,json}`.
+
 ## Next (by value)
 
-- Display path at 720p (~2.3 ms/frame, 20-35 % of the demo's decode cost): render I420
-  with WebGL (three textures, shader conversion) or convert into an OffscreenCanvas in the
-  worker; either removes the RGBA conversion and cuts the copy out of WASM memory from
-  3.7 MB to 1.4 MB per frame. Needs the magnifier and "hold original" to read the GL canvas
-  (`preserveDrawingBuffer`).
 - Decoder picture recycling: reuse evicted reference pictures as the next reconstruction and
   let the caller return the previous output (`Decoder::recycle`), avoiding ~2-3 zeroed
   frame allocations per frame in every decoder (~6-8 % of WASM decode).

@@ -1,4 +1,6 @@
-//! Explicit limited-range BT.601 conversion between browser RGBA and I420.
+//! Explicit limited-range BT.601 conversion between browser RGBA and I420,
+//! and the packed I420 layout handed to a WebGL display (which applies the
+//! same BT.601 matrix in its shader, `web/renderer.js`).
 
 use nc_common::{Picture, PlaneIndex, ShownPicture};
 use nc_dsp::Dsp;
@@ -26,6 +28,19 @@ pub(crate) fn to_rgba(dsp: &Dsp, picture: ShownPicture<'_>, rgba: &mut [u8]) {
         &picture.plane(PlaneIndex::V),
         rgba,
     );
+}
+
+/// Replace `bytes` with the visible planes of `picture`, Y then Cb then Cr,
+/// each row without padding.
+pub(crate) fn pack_i420(picture: ShownPicture<'_>, bytes: &mut Vec<u8>) {
+    bytes.clear();
+    bytes.reserve(picture.packed_frame_len());
+    for plane in PlaneIndex::ALL {
+        picture
+            .plane(plane)
+            .rows()
+            .for_each(|row| bytes.extend_from_slice(row));
+    }
 }
 
 /// Match the harness's average of per-plane PSNR, weighted 6:1:1, capped at100dB.
@@ -70,5 +85,17 @@ mod tests {
         to_rgba(&Dsp::new(), ShownPicture::whole(&p), &mut rgba);
         assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [255; 4]));
         assert_eq!(psnr(&p, ShownPicture::whole(&p)), 100.0);
+    }
+
+    #[test]
+    fn packed_i420_has_no_row_padding() {
+        // A border makes every plane's stride wider than its row.
+        let mut p = Picture::new(6, 4, 8).unwrap();
+        from_rgba(&Dsp::new(), &[255; 96], &mut p);
+        let mut bytes = vec![1; 7];
+        pack_i420(ShownPicture::whole(&p), &mut bytes);
+        assert_eq!(bytes.len(), 6 * 4 + 2 * 3 * 2);
+        assert!(bytes[..24].iter().all(|&y| y == 235));
+        assert!(bytes[24..].iter().all(|&c| c == 128));
     }
 }
