@@ -530,12 +530,22 @@ impl CodecBackend for Av2Backend {
     /// P-frame instructions (CBR 600) and +10.8% Jetson time: J −1.9 at
     /// k 0.1. λ×0.6 (AV1's) spent the bits trimming saved and lost PSNR on
     /// pans (proxy-4 J −0.1, worst-1% Y guard).
+    ///
+    /// Key floor `rate.key_level_offset` 3 (engine 6): AV2's periodic keys
+    /// took ~15–50% more bits relative to its P frames than AV1's and stood
+    /// +0.36 dB further above them (periodic-key pulse guard 0.25 dB). At 3
+    /// the pulse is −0.29 dB (TRAIN periodic-key pass, `J_real` main pass
+    /// unchanged: no later key in 150 frames), about +0.07 dB vs AV1. It
+    /// costs ~0.1–0.2 dB at equal rate on 2 s key periods only; real use
+    /// keys every ~10 s, where the visible pulse matters more (coordinator
+    /// decision, 2026-11-09; `docs/handoff/av2.md`).
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.exact_rank_margin", 0.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),
         ("quant.trellis_states", 1.0),
         ("quant.trellis_lambda_scale", 1.0),
+        ("rate.key_level_offset", 3.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see
