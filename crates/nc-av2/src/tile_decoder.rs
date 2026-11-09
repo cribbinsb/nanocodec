@@ -25,7 +25,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PictureRecycler, PlaneIndex};
 use nc_dsp::Dsp;
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 
@@ -92,6 +92,38 @@ struct TileDecoder<'r> {
     cdef_defaults: Option<Box<TileCdfs>>,
 }
 
+/// What the decoder keeps between pictures instead of allocating them per
+/// picture: released reconstructions (a fresh zeroed 720p picture per frame
+/// was ~4% of decoding), the kernel table and CDEF's source copy.
+/// Decoding writes every sample of the reconstruction before reading it
+/// (blocks tile the picture; prediction reads only decoded neighbours), so
+/// a reused picture's stale samples never reach the output.
+#[derive(Debug)]
+pub(crate) struct Workspace {
+    dsp: Dsp,
+    pictures: PictureRecycler,
+    cdef_source: nc_dsp::CdefSource,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            dsp: Dsp::new(),
+            pictures: PictureRecycler::default(),
+            cdef_source: nc_dsp::CdefSource::new(),
+        }
+    }
+}
+
+impl Workspace {
+    /// Keep a picture nothing else holds for a later reconstruction.
+    pub(crate) fn release(&mut self, picture: std::rc::Rc<Picture>) {
+        if let Ok(picture) = std::rc::Rc::try_unwrap(picture) {
+            self.pictures.give(picture);
+        }
+    }
+}
+
 /// Decode one tile of a key (`reference` is `None`) or inter picture and
 /// apply its in-loop filters (deblocking, then CDEF).
 /// # Errors
@@ -102,6 +134,7 @@ pub(crate) fn decode(
     height: usize,
     params: TileParams,
     reference: Option<InterReference<'_>>,
+    work: &mut Workspace,
 ) -> Result<Picture> {
     let mut reader = Reader::new(data)?;
     if params.adaptive_cdf {
@@ -114,9 +147,11 @@ pub(crate) fn decode(
         reference,
         filter_symbols: FilterSymbols::new(),
         state: BlockState::new(width, height)?,
-        recon: Picture::new(width, height, 0)
+        recon: work
+            .pictures
+            .take(width, height, 0)
             .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
-        dsp: Dsp::new(),
+        dsp: work.dsp,
         prediction: Default::default(),
         levels: vec![0; TxSize::Tx64.coded_len()],
         residual: vec![0; MAX_PLANE_AREA],
@@ -157,7 +192,7 @@ pub(crate) fn decode(
         &decoder.cdef_indices,
         params.cdef,
         &decoder.dsp,
-        &mut nc_dsp::CdefSource::new(),
+        &mut work.cdef_source,
     );
     Ok(decoder.recon)
 }
@@ -380,8 +415,9 @@ impl TileDecoder<'_> {
                 )?;
                 let tx_type =
                     coeff::read_typed(reader, levels, tx, context, self.qindex, self.tx_set)?;
-                let residual = &mut self.residual[..area];
-                if levels.iter().any(|&c| c != 0) {
+                let coded = levels.iter().any(|&c| c != 0);
+                if coded {
+                    let residual = &mut self.residual[..area];
                     transform::reconstruct(
                         &self.dsp,
                         (tx, tx_type),
@@ -389,15 +425,17 @@ impl TileDecoder<'_> {
                         self.plane_qindex.of(index),
                         residual,
                     )?;
+                    let reconstructed = &mut self.tx_reconstruction[..area];
+                    add_residual(predicted, residual, reconstructed);
+                    store(&mut self.recon, index, position, tx.width(), reconstructed);
                 } else {
-                    residual.fill(0);
+                    // No coefficients: the reconstruction is the prediction
+                    // (a zero residual added and clipped changes nothing).
+                    store(&mut self.recon, index, position, tx.width(), predicted);
                 }
-                let reconstructed = &mut self.tx_reconstruction[..area];
-                add_residual(predicted, residual, reconstructed);
-                store(&mut self.recon, index, position, tx.width(), reconstructed);
                 self.state.update_coeff_context(plane, position, tx, levels);
                 if plane == 1 {
-                    u_coded = levels.iter().any(|&c| c != 0);
+                    u_coded = coded;
                 }
             }
         }

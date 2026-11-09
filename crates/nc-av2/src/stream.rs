@@ -100,6 +100,8 @@ pub struct Decoder {
     /// [`Decoder::decode_ref`]'s copy of the last picture's conformance
     /// window when it crops anything.
     cropped: Option<Picture>,
+    /// Buffers reused from picture to picture.
+    workspace: tile_decoder::Workspace,
 }
 impl Decoder {
     /// Decode a packet, returning the borrowed visible picture (the
@@ -157,12 +159,19 @@ impl Decoder {
                     }
                     let sequence =
                         next_sequence.ok_or(DecodeError::Malformed("AV2 frame before sequence"))?;
-                    let (decoded, refreshed) =
-                        if unit.header.obu_type == frame_header::CLOSED_LOOP_KEY {
-                            (Self::decode_key(&sequence, unit.payload)?, REFRESH_ALL)
-                        } else {
-                            self.decode_inter(&sequence, unit.payload)?
-                        };
+                    let (decoded, refreshed) = if unit.header.obu_type
+                        == frame_header::CLOSED_LOOP_KEY
+                    {
+                        let key = Self::decode_key(&sequence, unit.payload, &mut self.workspace)?;
+                        (key, REFRESH_ALL)
+                    } else {
+                        Self::decode_inter(
+                            &self.slots,
+                            &sequence,
+                            unit.payload,
+                            &mut self.workspace,
+                        )?
+                    };
                     picture = Some(decoded);
                     refresh = refreshed;
                 }
@@ -173,11 +182,15 @@ impl Decoder {
         self.sequence = next_sequence;
         let picture = Rc::new(picture);
         for (i, slot) in self.slots.iter_mut().enumerate() {
-            if refresh & (1 << i) != 0 {
-                *slot = Some(Rc::clone(&picture));
+            if refresh & (1 << i) != 0
+                && let Some(replaced) = slot.replace(Rc::clone(&picture))
+            {
+                self.workspace.release(replaced);
             }
         }
-        self.current = Some(picture);
+        if let Some(previous) = self.current.replace(picture) {
+            self.workspace.release(previous);
+        }
         Ok(())
     }
 
@@ -191,7 +204,11 @@ impl Decoder {
     }
 
     /// Decode the closed-loop key picture of `payload`.
-    fn decode_key(sequence: &SequenceHeader, payload: &[u8]) -> Result<Picture> {
+    fn decode_key(
+        sequence: &SequenceHeader,
+        payload: &[u8],
+        work: &mut tile_decoder::Workspace,
+    ) -> Result<Picture> {
         let (header, offset) = frame_header::parse_keyframe(sequence, payload)?;
         if header.transform_select != (header.quantizer != 0) {
             return Err(DecodeError::Unsupported("AV2 key transform configuration"));
@@ -205,16 +222,21 @@ impl Decoder {
             tx_set: header.tx_set,
         };
         let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
-        tile_decoder::decode(&payload[offset..], width, height, params, None)
+        tile_decoder::decode(&payload[offset..], width, height, params, None, work)
     }
 
     /// Decode the inter picture of `payload` from its reference slot,
     /// returning it with the slots it refreshes.
-    fn decode_inter(&self, sequence: &SequenceHeader, payload: &[u8]) -> Result<(Picture, u8)> {
+    fn decode_inter(
+        slots: &[Option<Rc<Picture>>],
+        sequence: &SequenceHeader,
+        payload: &[u8],
+        work: &mut tile_decoder::Workspace,
+    ) -> Result<(Picture, u8)> {
         let (header, offset) = frame_header::parse_inter(sequence, payload)?;
         // Implicit references refresh every slot: any slot holds the reference.
         let slot = header.reference.unwrap_or(0);
-        let reference = self.slots[usize::from(slot)]
+        let reference = slots[usize::from(slot)]
             .as_deref()
             .ok_or(DecodeError::Malformed("AV2 forward frame before keyframe"))?;
         let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
@@ -245,6 +267,7 @@ impl Decoder {
                 picture: reference,
                 filter: header.filter,
             }),
+            work,
         )?;
         Ok((picture, header.refresh_flags))
     }
