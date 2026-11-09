@@ -42,9 +42,14 @@ impl TrellisQuantizer {
     /// forward coefficients `coeffs` (libaom layout): distortion plus
     /// `lambda` (sample SSE per bit) times `model`'s rate, with at most
     /// `max_states` survivors per scan position. On entry `levels` holds
-    /// the coefficients rounded to the nearest level (`quantizer` with
-    /// round-to-nearest rounding) and `eob` their end of block; on return
-    /// the chosen levels. Returns the number of nonzero levels.
+    /// the plain quantiser's levels (`quantizer`, whose rounding is at most
+    /// half a step) and `eob` their end of block; on return the chosen
+    /// levels. Each coefficient's candidates sit around its level rounded
+    /// to the nearest. The search spans the plain end of block only: a
+    /// coefficient past it is under the plain rounding threshold, and coding
+    /// it as the new last level rarely pays for the longer end of block,
+    /// while scanning to the round-to-nearest end of block cost as much
+    /// again on large transforms.
     #[allow(clippy::too_many_arguments)]
     pub fn quantize(
         &mut self,
@@ -69,7 +74,14 @@ impl TrellisQuantizer {
                 quantizer.ac_step
             });
             let magnitude = i64::from(coeffs[pos].unsigned_abs());
-            Candidates::around(levels[pos].unsigned_abs(), |level| {
+            let plain = levels[pos].unsigned_abs();
+            let past_half = 2 * (magnitude << log_scale) >= (2 * i64::from(plain) + 1) * step;
+            let nearest = if past_half && (plain as i32) < quantizer.max_level {
+                plain + 1
+            } else {
+                plain
+            };
+            Candidates::around(nearest, |level| {
                 let error = (magnitude - ((i64::from(level) * step) >> log_scale)) as f64;
                 (error * error * to_sse) as f32
             })
@@ -313,9 +325,10 @@ impl CoeffRateModel for RateModel<'_> {
             *slot = 0;
             state.diagonal = diagonal as u16;
         }
-        let shift = row * MAGNITUDE_BITS;
+        // Each row of a diagonal is coded once, after the slot was cleared,
+        // so its magnitude is still zero: a zero level changes nothing.
         let magnitude = u128::from(level.min(MAX_BASE_BR_RANGE as u32));
-        *slot = (*slot & !(MAGNITUDE_MASK << shift)) | (magnitude << shift);
+        *slot |= magnitude << (row * MAGNITUDE_BITS);
     }
 
     fn empty_rate(&mut self) -> f32 {

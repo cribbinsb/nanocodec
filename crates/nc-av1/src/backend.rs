@@ -75,8 +75,6 @@ const MAX_NEAR_INDEX: usize = 3;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// One whole quantiser step in the 1/128-step rounding offsets.
 const ROUNDING_Q7_ONE: f32 = 128.0;
-/// Rounding offset (1/128 step) that rounds to the nearest level.
-const ROUND_TO_NEAREST_Q7: i32 = 64;
 /// Per-mille representation keeps the default key-step scale exactly equal
 /// to the original f64 0.24 when converting the registered f32 parameter.
 const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
@@ -3000,13 +2998,8 @@ fn trellis_quantize(
     coeffs: &[i32],
     levels: &mut [i32],
 ) -> u32 {
-    // The trellis' candidates sit around the nearest level.
     levels.copy_from_slice(coeffs);
-    let nearest = Av1Quantizer {
-        rounding_q7: ROUND_TO_NEAREST_Q7,
-        ..*quantizer
-    };
-    let nonzero = dsp.av1_quantize(levels, &nearest);
+    let nonzero = dsp.av1_quantize(levels, quantizer);
     let eob = quantized_eob(tx, levels, nonzero);
     if eob == 0 {
         return 0;
