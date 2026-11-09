@@ -139,7 +139,6 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
     };
 }
 
-/// As `rows_then_columns`, optionally proving all coefficients quantize to
 /// Whether every coefficient of the exact column pass over the row-pass
 /// output `m` provably has magnitude <= `limit` (the column dot products'
 /// bound, directly or around each column's mean). Staged columns take the
@@ -196,6 +195,7 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
     false
 }
 
+/// As `rows_then_columns`, optionally proving all coefficients quantize to
 /// zero after the first pass. False leaves out untouched.
 #[inline(always)]
 unsafe fn rows_then_columns_bounded<V, E, R, C, const N: usize>(
