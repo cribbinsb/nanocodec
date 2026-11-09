@@ -31,7 +31,7 @@ use crate::macroblock::{
     ALL_QUADRANTS, IntraModes, Prediction, ResidualKind, ResidualSkip, predict_inter,
 };
 use crate::mbinfo::{MbPartition, Neighbours};
-use crate::predict::{Availability, ChromaMode, Intra16x16Mode, chroma_8x8, luma_16x16};
+use crate::predict::{Availability, ChromaMode, Edges, Intra16x16Mode, chroma_8x8, luma_16x16};
 
 /// Chance (in 1/256) of each slice-level option leaving its default, so
 /// default and non-default values both stay common.
@@ -179,9 +179,12 @@ impl H264Backend {
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(block));
         let intra_4x4 = !refresh_edge && random.rng.chance(INTRA_4X4_CHANCE);
-        pred.luma = luma_16x16(&recon.plane(PlaneIndex::Y).view(), x, y, luma);
+        pred.luma = luma_16x16(
+            &Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y),
+            luma,
+        );
         pred.chroma = [PlaneIndex::U, PlaneIndex::V]
-            .map(|p| chroma_8x8(&recon.plane(p).view(), x / 2, y / 2, chroma));
+            .map(|p| chroma_8x8(&Edges::gather(&recon.plane(p).view(), x / 2, y / 2), chroma));
         let modes = IntraModes {
             luma,
             chroma,

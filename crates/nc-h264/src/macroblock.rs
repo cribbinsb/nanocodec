@@ -15,7 +15,7 @@ use nc_encoder::Mv;
 
 use crate::cabac::BitCounter;
 use crate::mc::McKernels;
-use crate::predict::{Availability, ChromaMode, Intra16x16Mode, chroma_8x8, luma_16x16};
+use crate::predict::{Availability, ChromaMode, Edges, Intra16x16Mode, chroma_8x8, luma_16x16};
 use crate::residual::BlockCat;
 use crate::residual::trellis::{BlockScale, RateModel, TrellisBlock, TrellisQuantizer};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
@@ -69,7 +69,7 @@ pub fn predict_intra(
     y: usize,
 ) -> (Prediction, IntraModes) {
     let avail = Availability::at(x, y);
-    let recon_y = recon.plane(PlaneIndex::Y).view();
+    let luma_edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
     let src_y = source
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, MB, MB)
@@ -77,7 +77,7 @@ pub fn predict_intra(
     let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
     let (luma_mode, luma, luma_satd) = Intra16x16Mode::usable(avail)
         .map(|mode| {
-            let pred = luma_16x16(&recon_y, x, y, mode);
+            let pred = luma_16x16(&luma_edges, mode);
             let view = PlaneView::new(&pred, MB, MB, MB).expect("prediction covers the macroblock");
             (mode, pred, dsp.satd(size_16, &src_y, &view))
         })
@@ -87,13 +87,9 @@ pub fn predict_intra(
     let size_8 = BlockSize::new(MB_CHROMA, MB_CHROMA).expect("8x8 is a kernel size");
     let (cx, cy) = (x / 2, y / 2);
     let planes = [PlaneIndex::U, PlaneIndex::V];
+    let chroma_edges = planes.map(|p| Edges::gather(&recon.plane(p).view(), cx, cy));
     let (chroma_mode, chroma) = ChromaMode::usable(avail)
-        .map(|mode| {
-            (
-                mode,
-                planes.map(|p| chroma_8x8(&recon.plane(p).view(), cx, cy, mode)),
-            )
-        })
+        .map(|mode| (mode, chroma_edges.map(|edges| chroma_8x8(&edges, mode))))
         .min_by_key(|(_, preds)| {
             planes
                 .iter()

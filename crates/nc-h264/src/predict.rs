@@ -10,42 +10,93 @@ use nc_common::PlaneView;
 /// Value used when no neighbour is available: `1 << (BitDepth - 1)`.
 const NO_NEIGHBOUR_DC: u8 = 128;
 
-/// Sum of the `len` samples above `(x, y)`, if that row exists.
-fn sum_above(recon: &PlaneView<'_>, x: usize, y: usize, len: usize) -> Option<u32> {
-    (y > 0).then(|| {
-        recon.row(y - 1)[x..x + len]
-            .iter()
-            .map(|&s| u32::from(s))
-            .sum()
-    })
+/// The reconstructed neighbours of the `N` x `N` block at `(x, y)`: the row
+/// above, the column to the left and the above-left corner, each where the
+/// picture has it. Gathered once per block and plane, so trying every mode
+/// reads the column (one row access per sample) only once.
+#[derive(Debug, Clone, Copy)]
+pub struct Edges<const N: usize> {
+    /// `p[i, -1]`, i = 0..N (zero where unavailable).
+    above: [u8; N],
+    /// `p[-1, j]`, j = 0..N (zero where unavailable).
+    left: [u8; N],
+    /// `p[-1, -1]` (zero where unavailable).
+    corner: u8,
+    avail: Availability,
 }
 
-/// Sum of the `len` samples left of `(x, y)`, if that column exists.
-fn sum_left(recon: &PlaneView<'_>, x: usize, y: usize, len: usize) -> Option<u32> {
-    (x > 0).then(|| (y..y + len).map(|r| u32::from(recon.row(r)[x - 1])).sum())
+impl<const N: usize> Edges<N> {
+    /// The neighbours of the block at `(x, y)` of `recon`.
+    pub fn gather(recon: &PlaneView<'_>, x: usize, y: usize) -> Self {
+        let avail = Availability::at(x, y);
+        let above = if avail.above {
+            recon.row(y - 1)[x..x + N]
+                .try_into()
+                .expect("N samples above")
+        } else {
+            [0; N]
+        };
+        let left = if avail.left {
+            core::array::from_fn(|j| recon.row(y + j)[x - 1])
+        } else {
+            [0; N]
+        };
+        let corner = if avail.above_left {
+            recon.row(y - 1)[x - 1]
+        } else {
+            0
+        };
+        Self {
+            above,
+            left,
+            corner,
+            avail,
+        }
+    }
+
+    /// Sum of the `len` samples above from `start`, if that row exists.
+    fn sum_above(&self, start: usize, len: usize) -> Option<u32> {
+        self.avail.above.then(|| {
+            self.above[start..start + len]
+                .iter()
+                .map(|&s| u32::from(s))
+                .sum()
+        })
+    }
+
+    /// Sum of the `len` samples left from `start`, if that column exists.
+    fn sum_left(&self, start: usize, len: usize) -> Option<u32> {
+        self.avail.left.then(|| {
+            self.left[start..start + len]
+                .iter()
+                .map(|&s| u32::from(s))
+                .sum()
+        })
+    }
 }
 
-/// `Intra_16x16` DC predictor of the macroblock at `(x, y)` (§8.3.3.3).
-pub fn luma_dc_16x16(recon: &PlaneView<'_>, x: usize, y: usize) -> u8 {
-    match (sum_above(recon, x, y, 16), sum_left(recon, x, y, 16)) {
+/// `Intra_16x16` DC predictor of the macroblock with neighbours `edges`
+/// (§8.3.3.3).
+fn luma_dc_16x16(edges: &Edges<16>) -> u8 {
+    match (edges.sum_above(0, 16), edges.sum_left(0, 16)) {
         (Some(top), Some(left)) => ((top + left + 16) >> 5) as u8,
         (Some(one), None) | (None, Some(one)) => ((one + 8) >> 4) as u8,
         (None, None) => NO_NEIGHBOUR_DC,
     }
 }
 
-/// Chroma DC predictors of the four 4x4 blocks of the 8x8 chroma block at
-/// `(x, y)`, in raster order (§8.3.4.1–8.3.4.3). The rule depends on the
-/// block's position: the top-right block prefers the samples above, the
-/// bottom-left block the samples to the left, the other two average both.
-pub fn chroma_dc_8x8(recon: &PlaneView<'_>, x: usize, y: usize) -> [u8; 4] {
+/// Chroma DC predictors of the four 4x4 blocks of the 8x8 chroma block with
+/// neighbours `edges`, in raster order (§8.3.4.1–8.3.4.3). The rule depends
+/// on the block's position: the top-right block prefers the samples above,
+/// the bottom-left block the samples to the left, the other two average
+/// both.
+fn chroma_dc_8x8(edges: &Edges<8>) -> [u8; 4] {
     let mut out = [NO_NEIGHBOUR_DC; 4];
     for (blk, dc) in out.iter_mut().enumerate() {
-        let (xo, yo) = (x + 4 * (blk % 2), y + 4 * (blk / 2));
         // Neighbours of a 4x4 chroma block are only those of the whole 8x8
         // block: the samples above row y and left of column x.
-        let top = sum_above(recon, xo, y, 4);
-        let left = sum_left(recon, x, yo, 4);
+        let top = edges.sum_above(4 * (blk % 2), 4);
+        let left = edges.sum_left(4 * (blk / 2), 4);
         let avg4 = |s: u32| ((s + 2) >> 2) as u8;
         *dc = match (blk, top, left) {
             (0 | 3, Some(t), Some(l)) => ((t + l + 4) >> 3) as u8,
@@ -125,89 +176,90 @@ impl ChromaMode {
     }
 }
 
-/// Plane prediction of an `n` x `n` block (`n` = 16 luma, 8 chroma) from its
+/// Plane prediction of an `N` x `N` block (`N` = 16 luma, 8 chroma) from its
 /// neighbours: §8.3.3.4 (luma) and §8.3.4.4 (chroma, 4:2:0 `xCF = yCF = 0`).
-/// The gradients use the `n / 2` samples either side of the centre of the
+/// The gradients use the `N / 2` samples either side of the centre of the
 /// top row and left column; `scale` is 5 for luma and 34 for 8-wide chroma.
-fn plane(recon: &PlaneView<'_>, x: usize, y: usize, size: usize, out: &mut [u8]) {
-    let half = size / 2;
-    // p[i, -1] for i in -1..size and p[-1, j] for j in -1..size.
-    let top = |i: isize| i32::from(recon.row(y - 1)[(x as isize + i) as usize]);
-    let left = |j: isize| i32::from(recon.row((y as isize + j) as usize)[x - 1]);
-    // H' and V' of eqs. 8-117/8-118 (luma) and 8-140/8-141 (chroma).
+fn plane<const N: usize, const AREA: usize>(edges: &Edges<N>) -> [u8; AREA] {
+    const { assert!(AREA == N * N) };
+    let half = N / 2;
+    // p[i, -1] and p[-1, j] for i, j in -1..N: the corner, then the edge.
+    let top = |i: usize| {
+        i32::from(if i == 0 {
+            edges.corner
+        } else {
+            edges.above[i - 1]
+        })
+    };
+    let left = |j: usize| {
+        i32::from(if j == 0 {
+            edges.corner
+        } else {
+            edges.left[j - 1]
+        })
+    };
+    // H' and V' of eqs. 8-117/8-118 (luma) and 8-140/8-141 (chroma), with
+    // indices shifted by one so that -1 is 0.
     let (mut grad_h, mut grad_v) = (0i32, 0i32);
-    for k in 0..half as isize {
-        let (far, near) = (half as isize + k, half as isize - 2 - k);
+    for k in 0..half {
+        let (far, near) = (half + k + 1, half - 1 - k);
         grad_h += (k as i32 + 1) * (top(far) - top(near));
         grad_v += (k as i32 + 1) * (left(far) - left(near));
     }
-    let scale = if size == 16 { 5 } else { 34 };
-    let last = size as isize - 1;
-    let base = 16 * (left(last) + top(last)); // a
+    let scale = if N == 16 { 5 } else { 34 };
+    let base = 16 * (left(N) + top(N)); // a
     let slope_x = (scale * grad_h + 32) >> 6; // b
     let slope_y = (scale * grad_v + 32) >> 6; // c
     let centre = half as i32 - 1;
     // The formula per sample (eq. 8-119 / 8-142) with the row's terms
-    // hoisted: independent samples, so the row loop vectorises (the
-    // previous running sum was one serial add chain per row).
-    for (row, line) in out.chunks_exact_mut(size).take(size).enumerate() {
+    // hoisted and the column term a fixed ramp: independent samples, so the
+    // row loop vectorises.
+    let ramp: [i32; N] = core::array::from_fn(|i| slope_x * i as i32);
+    let mut out = [0u8; AREA];
+    for (row, line) in out.as_chunks_mut::<N>().0.iter_mut().enumerate() {
         let start = base + slope_y * (row as i32 - centre) - slope_x * centre + 16;
-        for (i, sample) in line.iter_mut().enumerate() {
-            *sample = ((start + slope_x * i as i32) >> 5).clamp(0, 255) as u8;
+        for (sample, step) in line.iter_mut().zip(&ramp) {
+            *sample = ((start + step) >> 5).clamp(0, 255) as u8;
         }
     }
+    out
 }
 
 /// The row above (vertical) or the column left (horizontal) of an `N` x
 /// `N` block repeated over it (`AREA` = `N · N`). Built as an array
 /// directly: filling a zeroed buffer row by row cost one small memset per
 /// row (crowd QP 36: 1.8M of 689M instructions).
-fn directional<const N: usize, const AREA: usize>(
-    recon: &PlaneView<'_>,
-    x: usize,
-    y: usize,
-    vertical: bool,
-) -> [u8; AREA] {
+fn directional<const N: usize, const AREA: usize>(edges: &Edges<N>, vertical: bool) -> [u8; AREA] {
     const { assert!(AREA == N * N) };
     if vertical {
-        let above = &recon.row(y - 1)[x..x + N];
-        core::array::from_fn(|i| above[i % N])
+        core::array::from_fn(|i| edges.above[i % N])
     } else {
-        let left: [u8; N] = core::array::from_fn(|j| recon.row(y + j)[x - 1]);
-        core::array::from_fn(|i| left[i / N])
+        core::array::from_fn(|i| edges.left[i / N])
     }
 }
 
-/// `Intra_16x16` prediction of the macroblock at `(x, y)` in `mode`, which
-/// must be usable there.
-pub fn luma_16x16(recon: &PlaneView<'_>, x: usize, y: usize, mode: Intra16x16Mode) -> [u8; 256] {
-    match mode {
-        Intra16x16Mode::Dc => [luma_dc_16x16(recon, x, y); 256],
-        Intra16x16Mode::Vertical => directional::<16, 256>(recon, x, y, true),
-        Intra16x16Mode::Horizontal => directional::<16, 256>(recon, x, y, false),
-        Intra16x16Mode::Plane => {
-            let mut out = [0u8; 256];
-            plane(recon, x, y, 16, &mut out);
-            out
-        }
-    }
-}
-
-/// Chroma prediction of the 8x8 block at `(x, y)` (chroma samples) in
+/// `Intra_16x16` prediction of the macroblock with neighbours `edges` in
 /// `mode`, which must be usable there.
-pub fn chroma_8x8(recon: &PlaneView<'_>, x: usize, y: usize, mode: ChromaMode) -> [u8; 64] {
+pub fn luma_16x16(edges: &Edges<16>, mode: Intra16x16Mode) -> [u8; 256] {
+    match mode {
+        Intra16x16Mode::Dc => [luma_dc_16x16(edges); 256],
+        Intra16x16Mode::Vertical => directional::<16, 256>(edges, true),
+        Intra16x16Mode::Horizontal => directional::<16, 256>(edges, false),
+        Intra16x16Mode::Plane => plane::<16, 256>(edges),
+    }
+}
+
+/// Chroma prediction of the 8x8 block with neighbours `edges` in `mode`,
+/// which must be usable there.
+pub fn chroma_8x8(edges: &Edges<8>, mode: ChromaMode) -> [u8; 64] {
     match mode {
         ChromaMode::Dc => {
-            let dc = chroma_dc_8x8(recon, x, y);
+            let dc = chroma_dc_8x8(edges);
             core::array::from_fn(|i| dc[(i / 8 / 4) * 2 + (i % 8) / 4])
         }
-        ChromaMode::Vertical => directional::<8, 64>(recon, x, y, true),
-        ChromaMode::Horizontal => directional::<8, 64>(recon, x, y, false),
-        ChromaMode::Plane => {
-            let mut out = [0u8; 64];
-            plane(recon, x, y, 8, &mut out);
-            out
-        }
+        ChromaMode::Vertical => directional::<8, 64>(edges, true),
+        ChromaMode::Horizontal => directional::<8, 64>(edges, false),
+        ChromaMode::Plane => plane::<8, 64>(edges),
     }
 }
 
@@ -234,11 +286,12 @@ mod tests {
             }
         });
         let view = PlaneView::new(&data, 32, 32, 32).unwrap();
-        assert_eq!(luma_dc_16x16(&view, 0, 0), 128);
+        let dc = |x, y| luma_dc_16x16(&Edges::gather(&view, x, y));
+        assert_eq!(dc(0, 0), 128);
         // Bottom-right MB: above = 100s, left = 50s.
-        assert_eq!(luma_dc_16x16(&view, 16, 16), 75);
+        assert_eq!(dc(16, 16), 75);
         // Top-right MB: only the left (100s) is available.
-        assert_eq!(luma_dc_16x16(&view, 16, 0), 100);
+        assert_eq!(dc(16, 0), 100);
     }
 
     #[test]
@@ -254,9 +307,10 @@ mod tests {
             }
         });
         let view = PlaneView::new(&data, 16, 16, 16).unwrap();
-        assert_eq!(chroma_dc_8x8(&view, 8, 8), [60, 40, 80, 60]);
-        // Top-left of the picture: only the left neighbour of the block below.
-        assert_eq!(chroma_dc_8x8(&view, 0, 0), [128; 4]);
+        let dc = |x, y| chroma_dc_8x8(&Edges::gather(&view, x, y));
+        assert_eq!(dc(8, 8), [60, 40, 80, 60]);
+        // Top-left of the picture: no neighbours at all.
+        assert_eq!(dc(0, 0), [128; 4]);
     }
 
     #[test]
@@ -266,7 +320,7 @@ mod tests {
         let ramp = |x: usize, y: usize| (20 + 2 * x + y) as u8;
         let data = plane(48, 48, ramp);
         let view = PlaneView::new(&data, 48, 48, 48).unwrap();
-        let pred = luma_16x16(&view, 16, 16, Intra16x16Mode::Plane);
+        let pred = luma_16x16(&Edges::gather(&view, 16, 16), Intra16x16Mode::Plane);
         for j in 0..16 {
             for i in 0..16 {
                 let want = i32::from(ramp(16 + i, 16 + j));
@@ -279,8 +333,9 @@ mod tests {
     fn directional_modes_copy_neighbours() {
         let data = plane(32, 32, |x, y| (x * 3 + y * 7) as u8);
         let view = PlaneView::new(&data, 32, 32, 32).unwrap();
-        let v = chroma_8x8(&view, 8, 8, ChromaMode::Vertical);
-        let h = chroma_8x8(&view, 8, 8, ChromaMode::Horizontal);
+        let edges = Edges::gather(&view, 8, 8);
+        let v = chroma_8x8(&edges, ChromaMode::Vertical);
+        let h = chroma_8x8(&edges, ChromaMode::Horizontal);
         for j in 0..8 {
             for i in 0..8 {
                 assert_eq!(v[j * 8 + i], data[7 * 32 + 8 + i]);
