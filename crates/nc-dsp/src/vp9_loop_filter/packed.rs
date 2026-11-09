@@ -1,5 +1,9 @@
-//! Eight-line packed-byte filter schedule shared by the enabled SIMD kernels.
+//! Eight-line VP9 edge-filter schedule over the shared packed-byte lanes
+//! (`crate::lpf_bytes`): masks, flat decisions and the 8/16 smoothing.
 #![allow(clippy::inline_always)]
+use crate::lpf_bytes::{
+    Bytes, INNER, LANES, Words, difference, load, narrow, select, store, within,
+};
 use crate::{Vp9FilterLimits, Vp9FilterWidth};
 #[cfg(target_arch = "x86_64")]
 pub(super) mod avx2;
@@ -7,122 +11,6 @@ pub(super) mod avx2;
 pub(super) mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(super) mod simd128;
-
-const LANES: usize = 8;
-const INNER: usize = 4;
-const SIGN: u8 = 128;
-
-trait Words: Copy {
-    fn splat(v: i16) -> Self;
-    fn add(self, b: Self) -> Self;
-    fn sub(self, b: Self) -> Self;
-    fn shr<const N: i32>(self) -> Self;
-}
-
-trait Bytes: Copy {
-    type W: Words;
-    fn splat(v: u8) -> Self;
-    unsafe fn load(p: *const u8) -> Self;
-    unsafe fn store(self, p: *mut u8);
-    fn max(self, b: Self) -> Self;
-    fn sub_sat(self, b: Self) -> Self;
-    fn add_sat(self, b: Self) -> Self;
-    fn signed_add(self, b: Self) -> Self;
-    fn signed_sub(self, b: Self) -> Self;
-    fn and(self, b: Self) -> Self;
-    fn xor(self, b: Self) -> Self;
-    fn eq(self, b: Self) -> Self;
-    fn shr<const N: i32>(self) -> Self;
-    fn signed_shr<const N: i32>(self) -> Self;
-    fn zip_lo(self, b: Self) -> Self;
-    fn zip_hi(self, b: Self) -> Self;
-    fn any(self) -> bool;
-    fn widen(self) -> Self::W;
-    fn narrow(v: Self::W) -> Self;
-}
-
-#[inline(always)]
-fn difference<B: Bytes>(a: B, b: B) -> B {
-    a.sub_sat(b).max(b.sub_sat(a))
-}
-#[inline(always)]
-fn select<B: Bytes>(old: B, new: B, mask: B) -> B {
-    old.xor(old.xor(new).and(mask))
-}
-#[inline(always)]
-fn within<B: Bytes>(v: B, limit: u8) -> B {
-    v.sub_sat(B::splat(limit)).eq(B::splat(0))
-}
-
-#[inline(always)]
-fn transpose<B: Bytes>(mut rows: [B; LANES]) -> [B; LANES] {
-    for _ in 0..3 {
-        let mut next = rows;
-        for i in 0..LANES / 2 {
-            next[2 * i] = rows[i].zip_lo(rows[i + LANES / 2]);
-            next[2 * i + 1] = rows[i].zip_hi(rows[i + LANES / 2]);
-        }
-        rows = next;
-    }
-    rows
-}
-
-/// Load a tile as positions (each vector holds the independent edge lines).
-#[inline(always)]
-unsafe fn load<B: Bytes>(
-    data: *const u8,
-    edge: usize,
-    step: usize,
-    along: usize,
-    before: usize,
-) -> [B; LANES] {
-    // SAFETY: dispatch validated the complete edge footprint and eight lines.
-    unsafe {
-        let values = core::array::from_fn(|i| {
-            if along == 1 {
-                B::load(data.add(edge - before * step + i * step))
-            } else {
-                B::load(data.add(edge - before + i * along))
-            }
-        });
-        if along == 1 {
-            values
-        } else {
-            transpose(values)
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn store<B: Bytes>(
-    data: *mut u8,
-    edge: usize,
-    step: usize,
-    along: usize,
-    before: usize,
-    values: [B; LANES],
-    changed: core::ops::Range<usize>,
-) {
-    let rows = if along == 1 {
-        values
-    } else {
-        transpose(values)
-    };
-    // SAFETY: dispatch validated every byte in this eight-line tile.
-    unsafe {
-        for (i, value) in rows.into_iter().enumerate() {
-            if along == 1 && !changed.contains(&i) {
-                continue;
-            }
-            let at = if along == 1 {
-                edge - before * step + i * step
-            } else {
-                edge - before + i * along
-            };
-            value.store(data.add(at));
-        }
-    }
-}
 
 #[inline(always)]
 fn masks<B: Bytes>(p: &[B; LANES], q: &[B; LANES], limits: Vp9FilterLimits) -> (B, B, B) {
@@ -142,36 +30,6 @@ fn masks<B: Bytes>(p: &[B; LANES], q: &[B; LANES], limits: Vp9FilterLimits) -> (
     // Saturating the weighted boundary difference is exact for thresholds <255.
     let mask = within(adjacent, limits.inside as u8).and(within(boundary, limits.boundary as u8));
     (mask, smooth.xor(B::splat(255)), within(flat, 1).and(mask))
-}
-
-#[inline(always)]
-fn narrow<B: Bytes>(p: &mut [B; LANES], q: &mut [B; LANES], mask: B, hev: B) {
-    let sign = B::splat(SIGN);
-    let (p1, p0, q0, q1) = (
-        p[1].xor(sign),
-        p[0].xor(sign),
-        q[0].xor(sign),
-        q[1].xor(sign),
-    );
-    let delta = q0.signed_sub(p0);
-    // Three equal-sign saturated additions equal one clamp after 3*delta.
-    let f = p1
-        .signed_sub(q1)
-        .and(hev)
-        .signed_add(delta)
-        .signed_add(delta)
-        .signed_add(delta)
-        .and(mask);
-    let f1 = f.signed_add(B::splat(4)).signed_shr::<3>();
-    let f2 = f.signed_add(B::splat(3)).signed_shr::<3>();
-    q[0] = q0.signed_sub(f1).xor(sign);
-    p[0] = p0.signed_add(f2).xor(sign);
-    let outer = f1
-        .signed_add(B::splat(1))
-        .signed_shr::<1>()
-        .and(hev.xor(B::splat(255)));
-    q[1] = q1.signed_sub(outer).xor(sign);
-    p[1] = p1.signed_add(outer).xor(sign);
 }
 
 /// Sliding box sum plus one extra centre sample; positive weights sum to

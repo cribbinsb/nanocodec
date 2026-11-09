@@ -25,6 +25,13 @@ mod cpu;
 mod deblock;
 mod diff;
 mod dispatch;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+mod lpf_bytes;
 mod mc;
 mod pixel;
 pub mod reversible_wht4;
