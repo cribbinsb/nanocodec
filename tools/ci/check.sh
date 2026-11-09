@@ -57,6 +57,12 @@ if ! $quick; then
     step "checkasm (SIMD128 under node)"
     node --no-warnings tools/ci/wasi-run.mjs "$target_dir"/wasm32-wasip1/release/nc-checkasm.wasm
 
+    # The browser's second module: relaxed SIMD must match scalar exactly too.
+    step "checkasm (SIMD128 + relaxed SIMD under node)"
+    RUSTFLAGS="-C target-feature=+simd128,+relaxed-simd" CARGO_TARGET_DIR="$target_dir/relaxed-simd" \
+        cargo build --release --quiet -p nc-checkasm --target wasm32-wasip1
+    node --no-warnings tools/ci/wasi-run.mjs "$target_dir"/relaxed-simd/wasm32-wasip1/release/nc-checkasm.wasm
+
     step "clippy (aarch64 cross-check)"
     cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
 fi

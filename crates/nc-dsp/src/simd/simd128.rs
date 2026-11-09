@@ -4,25 +4,78 @@
 //! are only ever called from kernels compiled with SIMD128 enabled (the
 //! module only exists in such builds). Loads and stores index their slices
 //! first; each pointer access is one `unsafe` block.
+//!
+//! Builds with relaxed SIMD (`+relaxed-simd`, the browser's second module)
+//! route lane selects and Q15 multiplies through [`relaxed`], whose relaxed
+//! instructions are fully specified for the inputs these methods accept, so
+//! both builds give identical results on every engine and CPU.
 
 #![allow(clippy::inline_always)]
 
 use core::arch::wasm32::{
     i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_eq, i16x8_gt, i16x8_lt, i16x8_max, i16x8_min,
-    i16x8_mul, i16x8_narrow_i32x4, i16x8_neg, i16x8_q15mulr_sat, i16x8_shr, i16x8_shuffle,
-    i16x8_splat, i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq,
-    i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
-    i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_gt, i32x4_max, i32x4_min, i32x4_mul,
-    i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
-    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_min, u16x8_sub_sat,
-    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_andnot, v128_bitselect, v128_load,
-    v128_load32_zero, v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane,
-    v128_xor,
+    i16x8_mul, i16x8_narrow_i32x4, i16x8_neg, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub,
+    i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq, i32x4_extadd_pairwise_i16x8,
+    i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane,
+    i32x4_gt, i32x4_max, i32x4_min, i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat,
+    i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8,
+    u16x8_min, u16x8_sub_sat, u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_andnot,
+    v128_load, v128_load32_zero, v128_load64_zero, v128_or, v128_store, v128_store32_lane,
+    v128_store64_lane, v128_xor,
 };
 
 use core::mem::MaybeUninit;
 
 use super::{I16FilterLanes, I16Lanes, I16x8Shuffles, I32Lanes};
+use relaxed::{q15_mul_round, select_i16, select_i32};
+
+/// Lane selects and the rounding Q15 multiply, as relaxed-SIMD instructions
+/// when the build enables them and plain SIMD128 otherwise. Each relaxed
+/// form is used only where its result is fully specified:
+///
+/// - `relaxed_laneselect` may decide a lane by its top bit alone, or by
+///   every bit; the two agree when each mask lane is all ones or all zeros,
+///   which every caller guarantees (masks come from lane compares of the
+///   same width: [`I32Lanes::select`], [`I16FilterLanes::blend`], and the
+///   sign test in `with_sign_of`).
+/// - `relaxed_q15mulr` may differ from the saturating form only for
+///   `i16::MIN * i16::MIN`, which [`I16Lanes::mul_q15_round`] excludes.
+mod relaxed {
+    use core::arch::wasm32::v128;
+    #[cfg(not(target_feature = "relaxed-simd"))]
+    use core::arch::wasm32::{i16x8_q15mulr_sat, v128_bitselect};
+    #[cfg(target_feature = "relaxed-simd")]
+    use core::arch::wasm32::{
+        i16x8_relaxed_laneselect, i16x8_relaxed_q15mulr, i32x4_relaxed_laneselect,
+    };
+
+    /// `if_set` where the 16-bit mask lane is all ones, `if_clear` where zero.
+    #[inline(always)]
+    pub(super) fn select_i16(mask: v128, if_set: v128, if_clear: v128) -> v128 {
+        #[cfg(target_feature = "relaxed-simd")]
+        return i16x8_relaxed_laneselect(if_set, if_clear, mask);
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        return v128_bitselect(if_set, if_clear, mask);
+    }
+
+    /// `if_set` where the 32-bit mask lane is all ones, `if_clear` where zero.
+    #[inline(always)]
+    pub(super) fn select_i32(mask: v128, if_set: v128, if_clear: v128) -> v128 {
+        #[cfg(target_feature = "relaxed-simd")]
+        return i32x4_relaxed_laneselect(if_set, if_clear, mask);
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        return v128_bitselect(if_set, if_clear, mask);
+    }
+
+    /// `(a * b + 2^14) >> 15` per 16-bit lane; not both lanes `i16::MIN`.
+    #[inline(always)]
+    pub(super) fn q15_mul_round(a: v128, b: v128) -> v128 {
+        #[cfg(target_feature = "relaxed-simd")]
+        return i16x8_relaxed_q15mulr(a, b);
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        return i16x8_q15mulr_sat(a, b);
+    }
+}
 
 /// Four `i32` lanes.
 #[derive(Debug, Clone, Copy)]
@@ -246,7 +299,7 @@ impl I32Lanes for I32x4 {
 
     #[inline(always)]
     fn select(self, if_set: Self, if_clear: Self) -> Self {
-        Self(v128_bitselect(if_set.0, if_clear.0, self.0))
+        Self(select_i32(self.0, if_set.0, if_clear.0))
     }
 
     #[inline(always)]
@@ -280,10 +333,10 @@ impl I16Lanes for I16x8 {
 
     #[inline(always)]
     fn with_sign_of(self, like: Self) -> Self {
-        Self(v128_bitselect(
+        Self(select_i16(
+            i16x8_lt(like.0, i16x8_splat(0)),
             i16x8_neg(self.0),
             self.0,
-            i16x8_lt(like.0, i16x8_splat(0)),
         ))
     }
 
@@ -330,7 +383,7 @@ impl I16Lanes for I16x8 {
 
     #[inline(always)]
     fn mul_q15_round(self, other: Self) -> Self {
-        Self(i16x8_q15mulr_sat(self.0, other.0))
+        Self(q15_mul_round(self.0, other.0))
     }
 
     #[inline(always)]
@@ -421,10 +474,10 @@ impl I16Lanes for I16x4 {
 
     #[inline(always)]
     fn with_sign_of(self, like: Self) -> Self {
-        Self(v128_bitselect(
+        Self(select_i16(
+            i16x8_lt(like.0, i16x8_splat(0)),
             i16x8_neg(self.0),
             self.0,
-            i16x8_lt(like.0, i16x8_splat(0)),
         ))
     }
 
@@ -474,7 +527,7 @@ impl I16Lanes for I16x4 {
 
     #[inline(always)]
     fn mul_q15_round(self, other: Self) -> Self {
-        Self(i16x8_q15mulr_sat(self.0, other.0))
+        Self(q15_mul_round(self.0, other.0))
     }
 
     #[inline(always)]
@@ -585,7 +638,7 @@ impl I16FilterLanes for I16x8 {
 
     #[inline(always)]
     fn blend(self, if_set: Self, if_clear: Self) -> Self {
-        Self(v128_bitselect(if_set.0, if_clear.0, self.0))
+        Self(select_i16(self.0, if_set.0, if_clear.0))
     }
 }
 

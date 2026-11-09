@@ -16,6 +16,12 @@ The build requires Rust's `wasm32-unknown-unknown` target and wasm-bindgen CLI
 existing executable; `CARGO_TARGET_DIR` selects the build cache, and `BUILD_JOBS`
 defaults to2. The build reserves8MiB of WASM stack for codec transform kernels.
 Generated assets are placed in `web/pkg/` and can be hosted by any static server.
+The build makes two modules: `web/pkg/` (SIMD128) and `web/pkg/relaxed/` (SIMD128
+plus relaxed SIMD). Each worker loads the relaxed one when
+`WebAssembly.validate` accepts a relaxed-SIMD probe; both decode bit-identically,
+because nc-dsp only uses relaxed operations whose results are fully specified for
+its inputs. Speed numbers and the benchmark (`tools/web/bench.py`) are in
+`docs/handoff/wasm-perf.md`.
 Use HTTPS for a remotely hosted camera demo. No cross-origin isolation headers
 are needed: each worker has its own ordinary WASM memory.
 
