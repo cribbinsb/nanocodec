@@ -633,8 +633,11 @@ decoders.
     at matched rate". Trial points are cached by parameters and a trial a
     slice cut short is retried with the same parameters by the next slice
     (Optuna heartbeat, `tune.TRIAL_RETRIES`), so slices always progress.
-    `--ladder` takes real-use rungs (e.g. `30x2,60x4`) once their errors
-    are in `tune_realuse.REAL_RUNG_SIGMAS`. Cost per trial: see
+    `--ladder` takes real-use rungs measured against 150 frames on all four
+    targets (`tune_realuse.REAL_RUNG_SIGMAS`: 30x2, 30x3, 30x4), e.g.
+    `--frames 150 --real-targets 0,1,2,3 --ladder 30x2,150x4`. 30 frames
+    ranks like 150 but compresses BD (pairwise error about 3 %): confirm a
+    30-frame front at 150 frames. Cost per trial: see
     docs/handoff/search.md.
   - `--warm-start STUDY,...` seeds the sampler with earlier studies'
     finished trials (marked `warm_start`, never on a front).

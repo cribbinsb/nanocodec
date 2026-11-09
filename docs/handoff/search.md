@@ -135,6 +135,24 @@ The proxy is fine for exploration; presets are confirmed by J_real, which
 about 2.25x (3 rungs) to 3x (4 rungs) a cqp trial per trial; measured 17-21
 min per trial for HEVC, 6 clips, 30 frames, 3 rungs, at load about 30.
 
+**Real-use (CBR) rung errors** (AV1, seed0/seed4/rand9/rand11 and the
+default, 6 clips; J_real terms vs 150 frames on all four targets; pairwise
+error of Q_full / Q_low; `work/search-infra/fidelity/real/rungs_analysis.txt`):
+
+| rung | cost vs 150 f x 4 | Spearman | pairwise error Q_full / Q_low | dFlicker error |
+|---|---|---|---|---|
+| 150 f x 3 targets (0,1,3) | 0.75 | 1.0 | 0.23 / 0.07 % | 0.00 dB |
+| 150 f x 2 targets (0,3) | 0.50 | 1.0 | 0.37 / 0.37 % | 0.00 dB |
+| 30 f x 4 targets | 0.20 | 1.0 | 2.82 / 2.31 % | 0.01 dB |
+| 30 f x 2 targets (0,3), the default | 0.10 | 1.0 | 3.34 / 2.78 % | 0.02 dB |
+
+The number of targets matters little; the length dominates. 30 frames keeps
+the order but compresses the BD (seed0 -5.6 % vs -8.4 %, rand11 +5.9 % vs
++7.7 %), so a +3 % class guard at 30 frames is lenient: confirm the front
+at 150 frames (`--frames 150`, or a `--ladder 30x2,150x4` study with
+`--real-targets 0,1,2,3`). Four configurations only: the Spearman values
+are indicative.
+
 Recommended search hierarchy (per codec):
 
 1. Explore: `nceval.tune search` on the preset 6 clips at 60 frames (4 QPs;
@@ -167,8 +185,7 @@ Recommended search hierarchy (per codec):
 
 - HEVC replication of the fidelity study: configs and chain ready
   (`work/search-infra/fidelity/hevc_configs.json`, `chain_hevc.sh`); not run.
-- CBR rung errors for `--objective realuse --ladder` (measure with
-  realuse points at 60 vs 150 frames as nceval.fidelity does for cqp).
+- More configurations for the real-use rung errors (four so far).
 - Surrogate hit rate on a live study: `tune stats` reports surrogate vs
   sampler front members once 20+ trials exist.
 

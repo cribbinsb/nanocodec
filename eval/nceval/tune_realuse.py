@@ -60,10 +60,16 @@ DEFAULT_FRAMES = 30
 DEFAULT_TARGETS = (0, 3)
 #: Ladder target subsets by count (indices into realuse.LADDER_KBPS).
 TARGET_SUBSETS = {"2": DEFAULT_TARGETS, "3": (0, 1, 3), "4": (0, 1, 2, 3)}
-#: Error of each real-use rung's objective differences against the default
-#: real-use fidelity (label -> (quality sigma %, CPU sigma)); see
-#: docs/handoff/search.md. Empty: no rung below the default is measured.
-REAL_RUNG_SIGMAS: dict[str, tuple[float, float]] = {}
+#: Error of each real-use rung's objective differences against 150 frames
+#: on all four targets (label -> (quality sigma %, CPU sigma)): the larger of
+#: the Q_full and Q_low pairwise errors, AV1, 4 configurations of the preset
+#: space and the default on the preset study's 6 clips (2026-11-09;
+#: docs/handoff/search.md). The CPU probe does not depend on the rung (0).
+#: With --flicker-objective the same margin applies to dFlicker (dB), whose
+#: measured error is 0.01-0.02 dB: the rung then never stops a trial on
+#: flicker alone, which is conservative.
+REAL_RUNG_SIGMAS: dict[str, tuple[float, float]] = {
+    "30fx2": (3.34, 0.0), "30fx3": (2.57, 0.0), "30fx4": (2.82, 0.0)}
 
 
 @dataclass(frozen=True)
