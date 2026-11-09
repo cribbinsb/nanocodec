@@ -84,6 +84,12 @@ pub struct VvcBackend {
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
     /// CTU starts): the engine prices many modes of one block on one grid.
     current: Option<(Block, crate::motion::Predictors)>,
+    /// The engine's exact luma prediction of its best candidate
+    /// (`cache_exact_luma`), with its block and vector; reused by
+    /// `encode_block` when the decision keeps that vector.
+    cached_luma: Option<(Block, Mv)>,
+    /// Samples of `cached_luma`, block-width rows (kept allocated).
+    cached_luma_samples: Vec<u8>,
     contexts: Contexts,
     chroma_search: bool,
     sao_stats_row_step: usize,
@@ -135,6 +141,8 @@ impl CodecBackend for VvcBackend {
             items: Vec::new(),
             sao: Vec::new(),
             current: None,
+            cached_luma: None,
+            cached_luma_samples: Vec::new(),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             poc: 0,
@@ -162,6 +170,27 @@ impl CodecBackend for VvcBackend {
     fn luma_filter(&self) -> Option<Filter> {
         Some(Filter::HevcLuma)
     }
+    // Exact: VVC's quarter-sample luma filter is HEVC's (`inter.rs`), the
+    // filter the engine ranks with, and the reference does not change during
+    // the picture walk, so the cached samples equal a fresh prediction.
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        if filter != Filter::HevcLuma {
+            return;
+        }
+        self.cached_luma_samples.clear();
+        self.cached_luma_samples.extend_from_slice(prediction);
+        self.cached_luma = Some((*block, mv));
+    }
+
     fn lambda(&self) -> f32 {
         self.lambda
     }
@@ -242,6 +271,7 @@ impl CodecBackend for VvcBackend {
         self.contexts = Contexts::new(self.qp, self.inter);
         self.motion.reset();
         self.current = None;
+        self.cached_luma = None;
     }
     fn begin_superblock(&mut self, x: usize, y: usize) {
         self.items.push(syntax::Item::Ctu { x, y });
@@ -297,7 +327,9 @@ impl CodecBackend for VvcBackend {
                     let side = block.size() >> shift;
                     let mut prediction = vec![0; side * side];
                     let ref_plane = reference.expect("inter frame reference").plane(plane);
-                    if plane == PlaneIndex::Y {
+                    if plane == PlaneIndex::Y && self.take_cached_luma(block, mv, &mut prediction) {
+                        // The engine's exact ranking already interpolated it.
+                    } else if plane == PlaneIndex::Y {
                         inter::predict_luma(
                             &self.dsp,
                             ref_plane,
@@ -455,6 +487,16 @@ struct Rounding {
 }
 
 impl VvcBackend {
+    /// Copy the engine's cached luma prediction of `block` at `mv` into
+    /// `out` if there is one; the cache is consumed either way.
+    fn take_cached_luma(&mut self, block: &Block, mv: Mv, out: &mut [u8]) -> bool {
+        let hit = self.cached_luma.take() == Some((*block, mv));
+        if hit {
+            out.copy_from_slice(&self.cached_luma_samples);
+        }
+        hit
+    }
+
     /// `block`'s predictors, kept for the engine's following `mode_bits`.
     fn cache_predictors(&mut self, block: &Block) -> crate::motion::Predictors {
         let p = self.motion.predictors(block);
