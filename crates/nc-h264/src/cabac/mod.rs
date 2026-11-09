@@ -102,28 +102,93 @@ pub(crate) const QUARTER: u32 = 256;
 #[cfg(test)]
 pub(crate) const HALF: u32 = 512;
 
-/// One context variable: probability state and most probable symbol.
+/// One context variable: probability state and most probable symbol,
+/// packed as `pStateIdx · 2 + valMPS` so the coder's tables are indexed by
+/// one byte (no bounds checks in the per-bin path).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Context {
-    p_state_idx: u8,
-    val_mps: bool,
+    state: u8,
 }
 
+/// `rangeTabLPS` by packed state (`pStateIdx · 2 + valMPS`), padded to 256
+/// rows so that any `u8` index is in bounds.
+const RANGE_LPS_BY_STATE: [[u8; 4]; 256] = {
+    let mut table = [[0u8; 4]; 256];
+    let mut packed = 0;
+    while packed < 2 * RANGE_TAB_LPS.len() {
+        table[packed] = RANGE_TAB_LPS[packed / 2];
+        packed += 1;
+    }
+    table
+};
+
+/// The packed state after coding a bin: indexed by `state · 2 + bin` (as a
+/// byte: packed states are below 128), the transitions of §9.3.4.2 (MPS:
+/// `transIdxMPS`; LPS: `transIdxLPS`, swapping `valMPS` at `pStateIdx` 0).
+const NEXT_STATE: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut packed = 0;
+    while packed < 2 * TRANS_IDX.len() {
+        let (p_state, mps) = (packed / 2, packed % 2);
+        let (trans_lps, trans_mps) = TRANS_IDX[p_state];
+        // bin == mps
+        table[packed * 2 + mps] = trans_mps * 2 + mps as u8;
+        // bin != mps
+        let next_mps = if p_state == 0 { 1 - mps } else { mps };
+        table[packed * 2 + (1 - mps)] = trans_lps * 2 + next_mps as u8;
+        packed += 1;
+    }
+    table
+};
+
 impl Context {
+    /// A context in probability state `p_state_idx` with MPS `val_mps`.
+    const fn new(p_state_idx: u8, val_mps: bool) -> Self {
+        Self {
+            state: p_state_idx * 2 + val_mps as u8,
+        }
+    }
+
+    /// `pStateIdx`.
+    pub(crate) const fn p_state_idx(self) -> u8 {
+        self.state / 2
+    }
+
+    /// `valMPS`.
+    pub(crate) const fn val_mps(self) -> bool {
+        self.state % 2 == 1
+    }
+
+    /// `rangeTabLPS` of this state at quarter `q_range_idx` (0..=3).
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
+    pub(crate) fn range_lps(self, q_range_idx: usize) -> u32 {
+        u32::from(RANGE_LPS_BY_STATE[usize::from(self.state)][q_range_idx & 3])
+    }
+
+    /// This context after coding `bin` (§9.3.4.2).
+    #[allow(
+        clippy::inline_always,
+        reason = "once per bin: the hot path of the entropy coder"
+    )]
+    #[inline(always)]
+    pub(crate) fn next(self, bin: bool) -> Self {
+        Self {
+            state: NEXT_STATE[usize::from(self.state.wrapping_shl(1) | u8::from(bin))],
+        }
+    }
+
     /// Initialisation from `(m, n)` at `SliceQPY` (H.264 §9.3.1.1, eq. 9-5).
     pub(crate) fn init(m: i8, n: i8, slice_qp: u8) -> Self {
         let qp = i32::from(slice_qp.min(51));
         let pre_ctx_state = (((i32::from(m) * qp) >> 4) + i32::from(n)).clamp(1, 126);
         if pre_ctx_state <= 63 {
-            Self {
-                p_state_idx: (63 - pre_ctx_state) as u8,
-                val_mps: false,
-            }
+            Self::new((63 - pre_ctx_state) as u8, false)
         } else {
-            Self {
-                p_state_idx: (pre_ctx_state - 64) as u8,
-                val_mps: true,
-            }
+            Self::new((pre_ctx_state - 64) as u8, true)
         }
     }
 }
@@ -213,21 +278,13 @@ impl CabacEncoder {
     #[inline(always)]
     pub fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
         let ctx = &mut self.contexts[ctx_idx];
-        let state = usize::from(ctx.p_state_idx);
-        let q_range_idx = ((self.range >> 6) & 3) as usize;
-        let range_lps = u32::from(RANGE_TAB_LPS[state][q_range_idx]);
+        let range_lps = ctx.range_lps((self.range >> 6) as usize);
         self.range -= range_lps;
-        let (trans_lps, trans_mps) = TRANS_IDX[state];
-        if bin == ctx.val_mps {
-            ctx.p_state_idx = trans_mps;
-        } else {
+        if bin != ctx.val_mps() {
             self.low += self.range;
             self.range = range_lps;
-            if state == 0 {
-                ctx.val_mps = !ctx.val_mps;
-            }
-            ctx.p_state_idx = trans_lps;
         }
+        *ctx = ctx.next(bin);
         // Most MPS bins leave the range at 256 or above: no renormalisation.
         if self.range < RENORM_THRESHOLD {
             self.renormalize();
@@ -259,7 +316,9 @@ impl CabacEncoder {
         if bin {
             self.low += self.range;
             self.flush();
-        } else {
+        } else if self.range < RENORM_THRESHOLD {
+            // As for decisions: a range of 256 or more needs no
+            // renormalisation (one end_of_slice_flag per macroblock).
             self.renormalize();
         }
     }

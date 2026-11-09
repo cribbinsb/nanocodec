@@ -93,8 +93,8 @@ impl BinSink for BitCounter<'_> {
     #[inline]
     fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
         let ctx = self.contexts[ctx_idx];
-        let lps = usize::from(bin != ctx.val_mps);
-        self.units[self.part] += u32::from(self.costs.costs[usize::from(ctx.p_state_idx)][lps]);
+        let lps = usize::from(bin != ctx.val_mps());
+        self.units[self.part] += u32::from(self.costs.costs[usize::from(ctx.p_state_idx())][lps]);
     }
 
     #[inline]

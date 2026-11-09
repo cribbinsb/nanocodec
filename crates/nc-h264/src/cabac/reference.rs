@@ -46,20 +46,18 @@ impl SpecEncoder {
     /// `EncodeDecision` (§9.3.4.2) of `bin` with context `ctx_idx`.
     pub fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
         let ctx = &mut self.contexts[ctx_idx];
+        let (p_state_idx, val_mps) = (ctx.p_state_idx(), ctx.val_mps());
         let q_range_idx = ((self.range >> 6) & 3) as usize;
-        let range_lps = u32::from(RANGE_TAB_LPS[usize::from(ctx.p_state_idx)][q_range_idx]);
+        let range_lps = u32::from(RANGE_TAB_LPS[usize::from(p_state_idx)][q_range_idx]);
         self.range -= range_lps;
-        let (trans_lps, trans_mps) = TRANS_IDX[usize::from(ctx.p_state_idx)];
-        if bin == ctx.val_mps {
-            ctx.p_state_idx = trans_mps;
+        let (trans_lps, trans_mps) = TRANS_IDX[usize::from(p_state_idx)];
+        *ctx = if bin == val_mps {
+            Context::new(trans_mps, val_mps)
         } else {
             self.low += self.range;
             self.range = range_lps;
-            if ctx.p_state_idx == 0 {
-                ctx.val_mps = !ctx.val_mps;
-            }
-            ctx.p_state_idx = trans_lps;
-        }
+            Context::new(trans_lps, if p_state_idx == 0 { !val_mps } else { val_mps })
+        };
         self.renormalize();
     }
 

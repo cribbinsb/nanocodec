@@ -80,10 +80,10 @@ fn context_init_matches_spec_examples() {
     // ctxIdx 276 has no (m, n); mb_qp_delta ctxIdx 60 is (0, 41): at any
     // QP preCtxState = 41, i.e. pStateIdx 22 with MPS 0.
     let ctx = Context::init(0, 41, 30);
-    assert_eq!((ctx.p_state_idx, ctx.val_mps), (22, false));
+    assert_eq!((ctx.p_state_idx(), ctx.val_mps()), (22, false));
     // (20, -15) at QP 26: (20*26 >> 4) - 15 = 17 → pStateIdx 46, MPS 0.
     let ctx = Context::init(20, -15, 26);
-    assert_eq!((ctx.p_state_idx, ctx.val_mps), (46, false));
+    assert_eq!((ctx.p_state_idx(), ctx.val_mps()), (46, false));
 }
 
 #[test]
