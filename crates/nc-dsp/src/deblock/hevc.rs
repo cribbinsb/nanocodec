@@ -55,7 +55,7 @@ fn index(e: &HevcEdge, line: usize, pos: isize) -> usize {
 /// row `k + 4`).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(super) fn transpose<V: I16x8Shuffles>(rows: [V; LANES]) -> [V; LANES] {
+pub(crate) fn transpose<V: I16x8Shuffles>(rows: [V; LANES]) -> [V; LANES] {
     let mut m = rows;
     for _ in 0..3 {
         let mut next = m;

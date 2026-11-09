@@ -36,8 +36,9 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
         // walk jumps from one coded block to the next: a vertical edge is a
         // block's left side, a horizontal one its top side, so the positions
         // inside a block are never visited.
-        let row_step = if horizontal { MIN_CU } else { SEGMENT };
-        for y in (0..picture.height()).step_by(row_step) {
+        // Lines go in pairs of segments: both halves of an 8-line run lie
+        // between the same two coded blocks.
+        for y in (0..picture.height()).step_by(MIN_CU) {
             let mut x = 0;
             while x < picture.width() {
                 let Some(side) = grid.block_side(x, y) else {
@@ -52,7 +53,7 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                 } else {
                     x..x
                 };
-                for x in segments.step_by(SEGMENT) {
+                for x in segments.step_by(MIN_CU) {
                     edge(dsp, picture, grid, qp, (x, y), horizontal);
                 }
                 x = block_end;
@@ -61,9 +62,9 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
     }
 }
 
-/// Filter the planes across the 4-sample luma segment at `(x, y)` (and its
-/// chroma counterpart), when a coded block edge with non-zero strength lies
-/// there.
+/// Filter the planes across the 8 luma lines (two segments) from `(x, y)`
+/// and their chroma counterparts, when a coded block edge with non-zero
+/// strength lies there.
 fn edge(
     dsp: &nc_dsp::Dsp,
     picture: &mut Picture,
@@ -97,18 +98,24 @@ fn edge(
                     SHORT_REACH
                 },
             ];
-            let mut samples = gather::<4, 16>(picture, plane, x, y, horizontal);
-            dsp.vvc_deblock_luma(&mut samples, beta, tc, lengths);
-            store(picture, plane, x, y, horizontal, &samples);
+            let mut view = picture.plane_mut(plane).view_mut();
+            dsp.vvc_deblock_luma_edge(&mut view, (x, y), !horizontal, beta, tc, lengths);
         } else {
             let perp = if horizontal { y } else { x };
             let large = sizes.iter().all(|&s| s >= 16);
             if !perp.is_multiple_of(16) || (bs == 1 && !large) {
                 continue;
             }
-            let mut samples = gather::<2, 8>(picture, plane, x / 2, y / 2, horizontal);
-            dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
-            store(picture, plane, x / 2, y / 2, horizontal, &samples);
+            for segment in [0, SEGMENT] {
+                let (x, y) = if horizontal {
+                    (x / 2 + segment / 2, y / 2)
+                } else {
+                    (x / 2, y / 2 + segment / 2)
+                };
+                let mut samples = gather::<2, 8>(picture, plane, x, y, horizontal);
+                dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
+                store(picture, plane, x, y, horizontal, &samples);
+            }
         }
     }
 }

@@ -3529,6 +3529,47 @@ impl Dsp {
             (self.vvc_deblock.luma)(edge, beta, tc, lengths);
         }
     }
+    /// Deblock 8 VVC luma lines in place (§8.8.3.6): the two 4-line
+    /// segments of the edge whose first q0 sample is (`x`, `y`) of `dst`,
+    /// both between the same two coded blocks (one `β`, `tC` and pair of
+    /// reaches, 3 or 7). `vertical` edges separate horizontally adjacent
+    /// samples. Each segment decides its own filter.
+    /// # Panics
+    /// If a sample the lines read (p7..q7) lies outside the plane, or
+    /// `beta`, `tc` or a reach is out of range.
+    pub fn vvc_deblock_luma_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        beta: i32,
+        tc: i32,
+        lengths: [usize; 2],
+    ) {
+        use crate::vvc_deblock::{EDGE_LINES, LUMA_REACH};
+        assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
+        assert!(lengths.iter().all(|&n| n == 3 || n == 7));
+        let (w, h) = (dst.width(), dst.height());
+        let inside = if vertical {
+            x >= LUMA_REACH && x + LUMA_REACH <= w && y + EDGE_LINES <= h
+        } else {
+            y >= LUMA_REACH && y + LUMA_REACH <= h && x + EDGE_LINES <= w
+        };
+        assert!(inside, "deblocking edge reads outside the plane");
+        let stride = dst.stride();
+        let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+        let edge = crate::vvc_deblock::VvcLumaEdge {
+            base: y * stride + x,
+            across,
+            along,
+            beta,
+            tc,
+            lengths,
+        };
+        // SAFETY: the table matches this CPU; every sample the lines read
+        // lies inside `dst` (checked above), and the kernels index slices.
+        unsafe { (self.vvc_deblock.luma_edge)(dst.data_mut(), &edge) }
+    }
     /// VVC chroma deblocking across two lines, each p3..p0,q0..q3.
     /// # Panics
     /// If beta/tc are outside 8-bit ranges.

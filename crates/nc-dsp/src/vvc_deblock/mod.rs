@@ -1,4 +1,5 @@
-//! Scalar H.266 deblocking kernels for 8-bit square DCT-II blocks.
+//! Scalar H.266 deblocking kernels for 8-bit square DCT-II blocks, and the
+//! in-place luma edge (8 lines) in `inplace`.
 //! Equations checked against `VVenC` `LoopFilter` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Codec control derives strengths and gathers edge samples.
 
@@ -239,18 +240,60 @@ mod tests {
 }
 
 mod generic;
+mod inplace;
 
+/// Eight luma lines across one edge, in the plane (two 4-line segments
+/// between the same two coded blocks).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VvcLumaEdge {
+    /// Index of q0 of the first line.
+    pub base: usize,
+    /// Index step across the edge (p0 to q0).
+    pub across: usize,
+    /// Index step from one line to the next.
+    pub along: usize,
+    pub beta: i32,
+    pub tc: i32,
+    /// Largest P and Q reach (3 or 7 samples).
+    pub lengths: [usize; 2],
+}
+/// Lines of a [`VvcLumaEdge`].
+pub(crate) const EDGE_LINES: usize = 8;
+/// Samples read on each side of a luma edge (p7..p0).
+pub(crate) const LUMA_REACH: usize = 8;
+
+/// Scalar reference of the in-place edge: each segment gathered, filtered
+/// by [`vvc_deblock_luma`] and written back.
+fn luma_edge(plane: &mut [u8], e: &VvcLumaEdge) {
+    for segment in 0..EDGE_LINES / 4 {
+        let at = |line: usize, pos: usize| {
+            (e.base + (4 * segment + line) * e.along + pos * e.across) - LUMA_REACH * e.across
+        };
+        let mut rows: [[u8; 16]; 4] =
+            std::array::from_fn(|line| std::array::from_fn(|pos| plane[at(line, pos)]));
+        vvc_deblock_luma(&mut rows, e.beta, e.tc, e.lengths);
+        for (line, row) in rows.iter().enumerate() {
+            for (pos, &value) in row.iter().enumerate() {
+                plane[at(line, pos)] = value;
+            }
+        }
+    }
+}
+
+pub(crate) type LumaEdgeFn = unsafe fn(&mut [u8], &VvcLumaEdge);
 pub(crate) type LumaFn = unsafe fn(&mut [[u8; 16]; 4], i32, i32, [usize; 2]);
 pub(crate) type ChromaFn = unsafe fn(&mut [[u8; 8]; 2], i32, i32, bool, bool);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Kernels {
     pub luma: LumaFn,
+    pub luma_edge: LumaEdgeFn,
     pub chroma: ChromaFn,
 }
 pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
     match isa {
         crate::Isa::Scalar => Kernels {
             luma: vvc_deblock_luma,
+            luma_edge,
             chroma: vvc_deblock_chroma,
         },
         #[cfg(target_arch = "x86_64")]
@@ -266,20 +309,20 @@ pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod avx2 {
-    use crate::simd::avx2::I32x4;
-    super::generic::kernels!(#[target_feature(enable = "avx2")]; I32x4);
+    use crate::simd::avx2::{I16x8, I32x4};
+    super::generic::kernels!(#[target_feature(enable = "avx2")]; I32x4, I16x8);
 }
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon {
-    use crate::simd::neon::I32x4;
-    super::generic::kernels!(#[target_feature(enable = "neon")]; I32x4);
+    use crate::simd::neon::{I16x8, I32x4};
+    super::generic::kernels!(#[target_feature(enable = "neon")]; I32x4, I16x8);
 }
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 mod simd128 {
-    use crate::simd::simd128::I32x4;
-    super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4);
+    use crate::simd::simd128::{I16x8, I32x4};
+    super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4, I16x8);
 }
 
 fn chroma_strong(edge: &[[u8; 8]; 2], beta: i32, tc: i32, boundary: bool) -> bool {

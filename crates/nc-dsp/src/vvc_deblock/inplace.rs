@@ -1,0 +1,294 @@
+//! H.266 luma deblocking of 8 lines in place, written once over
+//! [`I16x8Shuffles`]: one lane per line across the edge, two 4-line
+//! segments per call. Both segments lie between the same two coded blocks
+//! (CUs are at least 8x8), so they share `β`, `tC` and the filter lengths;
+//! each still decides its own filter from its lines 0 and 3 (§8.8.3.6.2,
+//! the scalar [`super::decision`]). Every value fits 16 bits: the largest
+//! intermediate is a long-filter blend, `64 * 255`.
+//!
+//! A horizontal edge's lines are contiguous columns: one 8-sample load per
+//! position across the edge. A vertical edge's lines are rows: each row's
+//! p7..p0 and q0..q7 are loaded as two vectors and transposed (twice 8x8).
+#![allow(unsafe_code, clippy::inline_always)]
+
+use super::{LumaFilter, VvcLumaEdge};
+use crate::deblock::hevc::transpose;
+use crate::simd::{I16FilterLanes, I16x8Shuffles};
+
+/// Lines per call, one per lane.
+const LANES: usize = 8;
+/// Positions across the edge: p7..p0, q0..q7.
+const POSITIONS: usize = 16;
+/// Lines per segment (each decides its own filter).
+const SEGMENT: usize = 4;
+
+/// Index of position `pos` (p7 = −8 … q7 = 7) of line `line`.
+#[inline(always)]
+fn index(e: &VvcLumaEdge, line: usize, pos: isize) -> usize {
+    (e.base + line * e.along)
+        .checked_add_signed(pos * e.across as isize)
+        .expect("deblocking sample inside the plane")
+}
+
+/// Positions p7..q7 of the 8 lines, one vector per position.
+#[inline(always)]
+fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge) -> [V; POSITIONS] {
+    let mut out = [V::splat(0); POSITIONS];
+    if e.along == 1 {
+        for (k, v) in out.iter_mut().enumerate() {
+            *v = V::load_u8(&plane[index(e, 0, k as isize - 8)..]);
+        }
+    } else {
+        let half = |from: isize| {
+            transpose(std::array::from_fn(|line| {
+                V::load_u8(&plane[index(e, line, from)..])
+            }))
+        };
+        let (p, q) = (half(-8), half(0));
+        out[..LANES].copy_from_slice(&p);
+        out[LANES..].copy_from_slice(&q);
+    }
+    out
+}
+
+/// Store positions p7..q7 (clamped to 8 bits) of the 8 lines.
+#[inline(always)]
+fn store<V: I16x8Shuffles>(plane: &mut [u8], e: &VvcLumaEdge, values: &[V; POSITIONS]) {
+    if e.along == 1 {
+        for (k, v) in values.iter().enumerate() {
+            v.store_u8_sat(&mut plane[index(e, 0, k as isize - 8)..]);
+        }
+    } else {
+        for (from, half) in [(-8, &values[..LANES]), (0, &values[LANES..])] {
+            let rows = transpose::<V>(half.try_into().expect("8 positions"));
+            for (line, row) in rows.iter().enumerate() {
+                let at = index(e, line, from);
+                let mut bytes = [0u8; LANES];
+                row.store_u8_sat(&mut bytes);
+                plane[at..at + LANES].copy_from_slice(&bytes);
+            }
+        }
+    }
+}
+
+/// Each segment's filter, from the samples of its lines 0 and 3.
+fn decide<V: I16x8Shuffles>(values: &[V; POSITIONS], e: &VvcLumaEdge) -> [LumaFilter; 2] {
+    let mut lanes = [[0i16; LANES]; POSITIONS];
+    for (out, v) in lanes.iter_mut().zip(values) {
+        v.store(out);
+    }
+    std::array::from_fn(|segment| {
+        let line = |offset: usize| -> [u8; POSITIONS] {
+            std::array::from_fn(|k| lanes[k][segment * SEGMENT + offset] as u8)
+        };
+        // `decision` reads lines 0 and 3 only.
+        let rows = [line(0), [0; POSITIONS], [0; POSITIONS], line(SEGMENT - 1)];
+        super::decision(&rows, e.beta, e.tc, e.lengths)
+    })
+}
+
+/// −1 in the lanes of the segments where `taken`, else 0.
+#[inline(always)]
+fn mask<V: I16x8Shuffles>(filters: &[LumaFilter; 2], taken: impl Fn(LumaFilter) -> bool) -> V {
+    let mut lanes = [0i16; LANES];
+    for (segment, &filter) in filters.iter().enumerate() {
+        lanes[segment * SEGMENT..(segment + 1) * SEGMENT].fill(-i16::from(taken(filter)));
+    }
+    V::load(&lanes)
+}
+
+/// `round_shift(value, bits)`.
+#[inline(always)]
+fn round<V: I16FilterLanes>(value: V, bits: u32) -> V {
+    value.add(V::splat(1 << (bits - 1))).sra(bits)
+}
+
+/// `value` within `original ± limit`.
+#[inline(always)]
+fn clip<V: I16FilterLanes>(value: V, original: V, limit: i32) -> V {
+    let limit = V::splat(limit as i16);
+    value.max(original.sub(limit)).min(original.add(limit))
+}
+
+#[inline(always)]
+fn sum<V: I16FilterLanes>(values: &[V]) -> V {
+    values.iter().fold(V::splat(0), |s, &v| s.add(v))
+}
+
+#[inline(always)]
+fn times<V: I16FilterLanes>(v: V, k: i16) -> V {
+    v.mul(V::splat(k))
+}
+
+/// # Safety
+/// V's ISA is enabled (dispatch contract); every index is bounds checked.
+#[inline(always)]
+pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &VvcLumaEdge) {
+    let values = load::<V>(plane, e);
+    let filters = decide(&values, e);
+    if filters.iter().all(|f| matches!(f, LumaFilter::None)) {
+        return;
+    }
+    let p: [V; 8] = std::array::from_fn(|i| values[7 - i]);
+    let q: [V; 8] = std::array::from_fn(|i| values[8 + i]);
+    let mut out = values;
+    let mut apply = |filtered: [V; POSITIONS], taken: V| {
+        for (o, f) in out.iter_mut().zip(filtered) {
+            *o = taken.blend(f, *o);
+        }
+    };
+    if filters.iter().any(|f| matches!(f, LumaFilter::Long)) {
+        apply(
+            long(&p, &q, &values, e.tc, e.lengths),
+            mask(&filters, |f| matches!(f, LumaFilter::Long)),
+        );
+    }
+    if filters
+        .iter()
+        .any(|f| matches!(f, LumaFilter::Short { strong: true, .. }))
+    {
+        apply(
+            strong(&p, &q, &values, e.tc),
+            mask(&filters, |f| {
+                matches!(f, LumaFilter::Short { strong: true, .. })
+            }),
+        );
+    }
+    if filters
+        .iter()
+        .any(|f| matches!(f, LumaFilter::Short { strong: false, .. }))
+    {
+        let side = |which: usize| {
+            mask::<V>(
+                &filters,
+                |f| matches!(f, LumaFilter::Short { strong: false, second } if second[which]),
+            )
+        };
+        apply(
+            weak(&p, &q, &values, e.tc, [side(0), side(1)]),
+            mask(&filters, |f| {
+                matches!(f, LumaFilter::Short { strong: false, .. })
+            }),
+        );
+    }
+    store(plane, e, &out);
+}
+
+/// §8.8.3.6.7: the long filter of `lengths` (3 or 7 per side).
+#[inline(always)]
+fn long<V: I16FilterLanes>(
+    p: &[V; 8],
+    q: &[V; 8],
+    values: &[V; POSITIONS],
+    tc: i32,
+    lengths: [usize; 2],
+) -> [V; POSITIONS] {
+    let middle = if lengths == [7, 7] {
+        round(
+            times(p[0].add(q[0]), 2)
+                .add(sum(&p[1..7]))
+                .add(sum(&q[1..7])),
+            4,
+        )
+    } else {
+        let (large, small) = if lengths[0] == 7 { (p, q) } else { (q, p) };
+        round(
+            times(large[0].add(small[0]), 2)
+                .add(small[0])
+                .add(times(small[1].add(small[2]), 2))
+                .add(large[1])
+                .add(small[1])
+                .add(sum(&large[2..7])),
+            4,
+        )
+    };
+    let mut out = *values;
+    for (which, side) in [p, q].into_iter().enumerate() {
+        let length = lengths[which];
+        let far = round(side[length - 1].add(side[length]), 1);
+        let (weights, limits): (&[i16], &[i32]) = if length == 7 {
+            (&[59, 50, 41, 32, 23, 14, 5], &[6, 5, 4, 3, 2, 1, 1])
+        } else {
+            (&[53, 32, 11], &[6, 4, 2])
+        };
+        for i in 0..length {
+            let value = round(
+                times(middle, weights[i]).add(times(far, 64 - weights[i])),
+                6,
+            );
+            out[if which == 0 { 7 - i } else { 8 + i }] =
+                clip(value, side[i], (tc * limits[i]) >> 1);
+        }
+    }
+    out
+}
+
+/// §8.8.3.6.6, strong: three samples per side.
+#[inline(always)]
+fn strong<V: I16FilterLanes>(
+    p: &[V; 8],
+    q: &[V; 8],
+    values: &[V; POSITIONS],
+    tc: i32,
+) -> [V; POSITIONS] {
+    let mut out = *values;
+    for (which, (near, far)) in [(p, q), (q, p)].into_iter().enumerate() {
+        let filtered = [
+            round(
+                near[2]
+                    .add(times(near[1].add(near[0]).add(far[0]), 2))
+                    .add(far[1]),
+                3,
+            ),
+            round(near[2].add(near[1]).add(near[0]).add(far[0]), 2),
+            round(
+                times(near[3], 2)
+                    .add(times(near[2], 3))
+                    .add(near[1])
+                    .add(near[0])
+                    .add(far[0]),
+                3,
+            ),
+        ];
+        for i in 0..3 {
+            out[if which == 0 { 7 - i } else { 8 + i }] =
+                clip(filtered[i], near[i], (3 - i as i32) * tc);
+        }
+    }
+    out
+}
+
+/// §8.8.3.6.6, normal: p0/q0 per line where `|Δ| < 10 tC`, and p1 / q1
+/// in the lanes of `second` (per-segment masks).
+#[inline(always)]
+fn weak<V: I16FilterLanes>(
+    p: &[V; 8],
+    q: &[V; 8],
+    values: &[V; POSITIONS],
+    tc: i32,
+    second: [V; 2],
+) -> [V; POSITIONS] {
+    let mut out = *values;
+    let delta = round(times(q[0].sub(p[0]), 9).sub(times(q[1].sub(p[1]), 3)), 4);
+    let enabled = V::splat((10 * tc) as i16).gt_mask(delta.abs());
+    let delta = delta.max(V::splat(-tc as i16)).min(V::splat(tc as i16));
+    out[7] = enabled.blend(clip(p[0].add(delta), p[0], tc), p[0]);
+    out[8] = enabled.blend(clip(q[0].sub(delta), q[0], tc), q[0]);
+    let half = (tc >> 1) as i16;
+    for (which, side) in [p, q].into_iter().enumerate() {
+        let signed = if which == 0 {
+            delta
+        } else {
+            V::splat(0).sub(delta)
+        };
+        let correction = round(side[2].add(side[0]), 1)
+            .sub(side[1])
+            .add(signed)
+            .sra(1)
+            .max(V::splat(-half))
+            .min(V::splat(half));
+        let filtered = clip(side[1].add(correction), side[1], tc >> 1);
+        out[if which == 0 { 6 } else { 9 }] = enabled.and(second[which]).blend(filtered, side[1]);
+    }
+    out
+}
