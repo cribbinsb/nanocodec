@@ -114,13 +114,17 @@ impl HevcBackend {
     /// SATD + √λ·(mode bits): planar, DC, every fourth angle and the
     /// candidate list, then ±2 and ±1 around the best angle (a coarse-to-fine
     /// search in the manner of kvazaar's rough intra search). Larger blocks
-    /// are searched on their first transform block.
+    /// are searched on their first transform block. With a `seed` (the
+    /// enclosing CU's mode, for `PART_NxN` units) the angle sweep is
+    /// replaced by the seed: a 4x4 unit's best mode is mostly near its CU's,
+    /// and the refinement still moves ±2/±1 from the best.
     pub(super) fn choose_intra_mode(
         &self,
         (x, y, log2): (usize, usize, u8),
         source: &Picture,
         recon: &Picture,
         mpm: [u8; 3],
+        seed: Option<u8>,
     ) -> u8 {
         let log2 = log2.min(self.info.max_transform_log2);
         let n = 1usize << log2;
@@ -171,9 +175,13 @@ impl HevcBackend {
             }
             return best.1;
         }
+        let sweep = (2..predict::MODES)
+            .step_by(4)
+            .filter(|_| seed.is_none())
+            .chain(seed);
         for mode in [predict::PLANAR, predict::DC]
             .into_iter()
-            .chain((2..predict::MODES).step_by(4))
+            .chain(sweep)
             .chain(mpm)
         {
             cost(mode, &mut best);
@@ -292,7 +300,13 @@ impl HevcBackend {
         let mode = if dirty_edge {
             predict::DC
         } else {
-            self.choose_intra_mode((block.x, block.y, block.log2_size), source, recon, mpm)
+            self.choose_intra_mode(
+                (block.x, block.y, block.log2_size),
+                source,
+                recon,
+                mpm,
+                None,
+            )
         };
         let code = ModeCode::of(mode, mpm);
         let tree = LumaTree {
@@ -331,7 +345,7 @@ impl HevcBackend {
             return whole;
         }
         let saved = SavedSquare::save(recon, PlaneIndex::Y, (block.x, block.y, block.size()));
-        let quarters = self.code_quarters(block, source, recon);
+        let quarters = self.code_quarters(block, mode, source, recon);
         if quarters.cost < whole.cost {
             quarters
         } else {
@@ -346,6 +360,7 @@ impl HevcBackend {
     fn code_quarters(
         &mut self,
         block: &Block,
+        seed: u8,
         source: &Picture,
         recon: &mut Picture,
     ) -> LumaChoice {
@@ -361,7 +376,8 @@ impl HevcBackend {
             let (x, y) = (block.x + (index & 1) * unit, block.y + (index >> 1) * unit);
             let (left, above) = self.grid.neighbour_intra_modes(x, y);
             let mpm = predict::most_probable(left, above);
-            let mode = self.choose_intra_mode((x, y, LOG2_MIN_TB as u8), source, recon, mpm);
+            let mode =
+                self.choose_intra_mode((x, y, LOG2_MIN_TB as u8), source, recon, mpm, Some(seed));
             modes[index] = mode;
             codes[index] = ModeCode::of(mode, mpm);
             self.grid.set_intra_cell(block.x, block.y, modes);
@@ -455,7 +471,12 @@ impl HevcBackend {
         } else {
             0.0
         };
-        if !(try_split && residual.coded) {
+        // Detail gate: a leaf already cheap per sample (below
+        // `intra_tu_split_min_cost` λ) gains little from four smaller
+        // predictions.
+        let detailed =
+            leaf_cost >= self.tools.intra_tu_split_min_cost * self.rd_lambda() * (n * n) as f32;
+        if !(try_split && residual.coded && detailed) {
             leaves.push(leaf);
             return leaf_cost;
         }

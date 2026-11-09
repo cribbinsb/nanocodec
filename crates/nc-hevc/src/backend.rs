@@ -337,8 +337,10 @@ struct CodingTools {
     /// `hevc.intra_nxn` and its cost gate (λ per sample).
     intra_nxn: bool,
     intra_nxn_min_cost: f32,
-    /// `hevc.intra_tu_split_spread` (the depth is in the SPS).
+    /// `hevc.intra_tu_split_spread` and `_min_cost` (the depth is in the
+    /// SPS).
     intra_tu_split_spread: f32,
+    intra_tu_split_min_cost: f32,
     /// `hevc.inter_tu_split` and its spread gate.
     inter_tu_split: bool,
     inter_tu_split_spread: f32,
@@ -351,6 +353,7 @@ impl CodingTools {
             intra_nxn: params.intra_nxn >= 0.5,
             intra_nxn_min_cost: params.intra_nxn_min_cost,
             intra_tu_split_spread: params.intra_tu_split_spread,
+            intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
             inter_tu_split_spread: params.inter_tu_split_spread,
         }
@@ -488,6 +491,10 @@ nc_encoder::param_group! {
         // instructions; 2 saves -15%.
         intra_tu_split_spread: 1.0, [1.0, 4.0],
             "an intra transform split is tried only when the residual's largest quadrant holds at least this fraction x 1/4 of its energy (1 always, 4 never): higher is faster",
+        // 1 (planned keys, NxN, depth 2): key BD-YUV -6.94% vs -7.54% ungated
+        // for key instructions 750M vs 915M (crowd09 QP 42; 2: -5.82%, 681M).
+        intra_tu_split_min_cost: 1.0, [0.0, 64.0],
+            "an intra transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster, splits less detail",
         inter_tu_split: 0.0, [0.0, 1.0],
             "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
         inter_tu_split_spread: 1.0, [1.0, 4.0],

@@ -14,6 +14,7 @@
 //! 8x8 grid does not keep.
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::BlockSize;
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
@@ -96,10 +97,18 @@ impl HevcBackend {
         } else {
             0.0
         };
-        if !try_split {
+        // A node the unsplit path leaves without residual (the zero bounds
+        // and quantiser dropped it) is never split: four smaller transforms
+        // would code what the whole one judged noise.
+        if !(try_split && tu.coded()) {
             tus.push(tu);
             return leaf_cost;
         }
+        // The split must also beat leaving the node uncoded (prediction
+        // only), so it never pays to code noise the whole node's cost
+        // would rather drop.
+        let uncoded_cost =
+            self.inter_uncoded_cost(cu, &node, depth, source) + self.rd_lambda() * flag_bits(false);
         let saved = PlaneIndex::ALL.map(|plane| {
             SavedSquare::save(
                 recon,
@@ -114,7 +123,7 @@ impl HevcBackend {
                 .into_iter()
                 .map(|child| self.code_inter_node(tree, child, true, source, recon, tus))
                 .sum::<f32>();
-        if split_cost < leaf_cost {
+        if split_cost < leaf_cost.min(uncoded_cost) {
             return split_cost;
         }
         for square in &saved {
@@ -123,6 +132,28 @@ impl HevcBackend {
         tus.truncate(start);
         tus.push(tu);
         leaf_cost
+    }
+
+    /// `SSE + λ · bits` of `node` coded without residual: the prediction's
+    /// error and three zero coded-block flags.
+    fn inter_uncoded_cost(&self, cu: &Block, node: &Block, depth: usize, source: &Picture) -> f32 {
+        let distortion: u64 = PlaneIndex::ALL
+            .into_iter()
+            .map(|plane| {
+                let (x, y, n) = plane_rect(plane, node.x, node.y, node.log2_size);
+                let (cu_x, cu_y, stride) = plane_rect(plane, cu.x, cu.y, cu.log2_size);
+                let start = (y - cu_y) * stride + x - cu_x;
+                let pred = PlaneView::new(&self.inter_pred[plane as usize][start..], stride, n, n)
+                    .expect("prediction covers the node");
+                let src = source.plane(plane).view();
+                let src = src.sub_view(x, y, n, n).expect("node inside the picture");
+                let size = BlockSize::new(n, n).expect("transform sizes 4..32");
+                u64::from(self.dsp.variance(size, &src, &pred).sse)
+            })
+            .sum();
+        let bits = 2.0 * self.bin_bits(self.contexts.cbf_chroma[depth], false)
+            + self.bin_bits(self.contexts.cbf_luma[usize::from(depth == 0)], false);
+        distortion as f32 + self.rd_lambda() * bits
     }
 
     /// `SSE + λ · bits` of a coded inter transform unit at `depth`.
