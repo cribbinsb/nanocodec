@@ -894,6 +894,42 @@ mod tests {
         assert_ne!(plain[1], cheap[1]);
     }
     #[test]
+    fn disposable_only_overlay_leaves_referenced_frames_unchanged() {
+        const FRAMES: usize = 6;
+        let layered = |settings: &[(&str, f32)]| {
+            let mut cfg = config(256, 128, 160, 4);
+            cfg.intra_period = 300;
+            cfg.temporal_layers = 2;
+            cfg.params.set("layers.adaptive", 0.0);
+            for &(name, value) in settings {
+                cfg.params.set(name, value);
+            }
+            let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+            let mut decoder = Decoder::new();
+            (0..FRAMES)
+                .map(|frame| {
+                    let packet = encoder.encode(&source(256, 128, frame));
+                    assert_picture(
+                        &decoder.decode(&packet.data).unwrap(),
+                        encoder.reconstruction(),
+                    );
+                    packet
+                })
+                .collect::<Vec<_>>()
+        };
+        let plain = layered(&[]);
+        let cheap = layered(&[
+            ("decision.nonbase_disposable_only", 1.0),
+            ("nonbase.av1.loop_filter", 0.0),
+            ("nonbase.decision.max_cheap_vectors", 1.0),
+        ]);
+        // T0 frames reference only T0 frames, and only the disposable T1
+        // frames run the cheap settings.
+        for (a, b) in plain.iter().zip(&cheap) {
+            assert_eq!(a.data == b.data, a.metadata.temporal_layer == 0);
+        }
+    }
+    #[test]
     fn frames_without_cdf_adaptation_decode() {
         const FRAMES: usize = 6;
         let adapted = overlay_packets(&[], FRAMES);

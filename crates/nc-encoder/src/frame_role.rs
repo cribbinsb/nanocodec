@@ -21,6 +21,9 @@
 //! Base frames are the engine's existing cadence: the T0 frames with
 //! temporal layers, else every `decision.base_period`th frame (the frame
 //! `decision.base_lambda_scale` applies to). Key frames are always base.
+//! With `decision.nonbase_disposable_only`, only frames no later frame
+//! references (the top temporal layer) are non-base: cheap settings there
+//! cannot propagate into other frames.
 //! Without `nonbase.` settings nothing here runs, so streams are unchanged.
 
 use nc_analysis::motion::SearchConfig;
@@ -43,7 +46,11 @@ pub const FRAME_PARAM_SPECS: &[&[ParamSpec]] = &[
 
 /// Parameters that decide which frames are base: overlaying them per frame
 /// would be circular.
-const CADENCE_PARAMS: &[&str] = &["decision.base_period", "decision.base_lambda_scale"];
+const CADENCE_PARAMS: &[&str] = &[
+    "decision.base_period",
+    "decision.base_lambda_scale",
+    "decision.nonbase_disposable_only",
+];
 
 /// A frame's place in the effort cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

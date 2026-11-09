@@ -48,7 +48,7 @@ use crate::refresh::{
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
-use nc_analysis::link::MAX_REFERENCE_SLOTS;
+use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 
 /// Border kept around reconstructions. Prediction clamps reference
 /// coordinates itself, so this only needs to cover the codecs' own
@@ -602,9 +602,12 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The effort role of frame `index` (`frame_role.rs`): key frames and
-    /// cadence base frames are base.
-    fn frame_role(&self, index: u64, position: LayerPosition, key: bool) -> FrameRole {
-        if key || self.is_cadence_base(index, position) {
+    /// cadence base frames are base, and with
+    /// `decision.nonbase_disposable_only` so is every referenced frame.
+    fn frame_role(&self, index: u64, references: &FrameReferences, key: bool) -> FrameRole {
+        let disposable = references.refresh == SlotMask::NONE;
+        let referenced_nonbase = self.decision_params.nonbase_disposable_only >= 0.5 && !disposable;
+        if key || referenced_nonbase || self.is_cadence_base(index, references.position) {
             FrameRole::Base
         } else {
             FrameRole::NonBase
@@ -623,7 +626,7 @@ impl<B: CodecBackend> Encoder<B> {
         key: bool,
     ) {
         if let Some(overlay) = &self.effort_overlay {
-            let role = self.frame_role(index, planned.position, key);
+            let role = self.frame_role(index, planned, key);
             analyzer.set_search_config(overlay.params(role).search);
         }
     }
@@ -867,7 +870,7 @@ impl<B: CodecBackend> Encoder<B> {
             None => source,
         };
         let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
-        let role = self.frame_role(index, references.position, key);
+        let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
             self.frame_params(index, &references, role, analysis);
         self.frame_decision_params = decision_params;

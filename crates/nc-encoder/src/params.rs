@@ -331,6 +331,10 @@ param_group! {
             "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
+        // Disposable frames (temporal layers): their errors reach no later
+        // frame, so cheap settings there cost no propagated quality.
+        nonbase_disposable_only: 0.0, [0.0, 1.0],
+            "frames the nonbase.* settings apply to: 0 every non-base frame of the cadence, 1 only frames no later frame references (the top temporal layer)",
         refine_cheap_vector: 1.0, [0.0, 1.0],
             "exact-filter codecs: 1 also refines the best cheap (NEAREST/NEAR) vector to sub-sample precision and ranks it as a NEW candidate; 0 refines only the search seed",
         refine_cheap_min_lambdas: 0.05, [0.0, 64.0],
