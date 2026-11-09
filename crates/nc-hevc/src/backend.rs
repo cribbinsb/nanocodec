@@ -337,14 +337,17 @@ enum InterIntraSearch {
     Full,
     /// Planar, DC, pure horizontal/vertical and the MPMs; no trials.
     Coarse,
-    /// DC (the mode the engine's intra test priced), no search or trials.
-    DcOnly,
+    /// DC (the mode the engine's intra test priced), no search or trials,
+    /// for CUs up to `2^max_log2`; larger CUs search as [`Self::Coarse`].
+    DcOnly { max_log2: u8 },
 }
 
 impl InterIntraSearch {
     fn new(params: &HevcParams) -> Self {
         if params.inter_intra_dc_only >= 0.5 {
-            Self::DcOnly
+            Self::DcOnly {
+                max_log2: params.inter_intra_dc_only_max_log2.round() as u8,
+            }
         } else if params.coarse_inter_intra >= 0.5 {
             Self::Coarse
         } else {
@@ -492,9 +495,16 @@ nc_encoder::param_group! {
         // A Fast lever (default off, streams unchanged): it skips the
         // coarse P-frame mode search. Fast QP 47 P instructions -5.4%
         // crowd09 / -4.6% bodycam_bc1 for +0.9% / +0.3% bytes at the same
-        // QP (callgrind, 13 frames); J_real not yet measured.
+        // QP (callgrind, 13 frames). J_real (preset agent, CBR TRAIN-6 60f vs
+        // SVT M12): every class -9..-35%, but bodycam worst-1% Y +29.9% vs
+        // shipped Fast's +24.7% (allowance +5).
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes P-frame intra CUs with DC, the mode the engine's intra test priced, without a mode search: faster, coarser intra",
+        // 6 (every CU size) keeps `inter_intra_dc_only` as measured; lower
+        // values leave the larger intra CUs, where bodycam's worst frames
+        // come from, with the coarse search.
+        inter_intra_dc_only_max_log2: 6.0, [3.0, 6.0],
+            "with hevc.inter_intra_dc_only, the largest P-frame intra CU (log2 side) coded DC-only; larger ones keep the coarse search: higher is faster",
         early_merge_lambdas: 0.0, [0.0, 1.0],
             "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN

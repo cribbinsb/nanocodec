@@ -297,8 +297,8 @@ impl HevcBackend {
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
-        let dc_only =
-            self.inter_intra == InterIntraSearch::DcOnly && self.slice == SliceKind::Predicted;
+        let dc_only = self.slice == SliceKind::Predicted
+            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2 } if block.log2_size <= max_log2);
         let mode = if dirty_edge || dc_only {
             predict::DC
         } else {
