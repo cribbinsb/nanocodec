@@ -325,6 +325,23 @@ impl Writer {
             .map_or(*fixed, |models| *select(models).inverse())
     }
 
+    /// Rate in 1/512 bit of coding `symbol` with the model the next
+    /// [`Self::model`] call with `fixed` and `select` would use outside an
+    /// estimate (the live adaptive model, or `fixed`), without coding or
+    /// adapting anything: the trellis prices many candidate levels against
+    /// the tile's probabilities as they stand.
+    pub(crate) fn price_q9<const N: usize>(
+        &mut self,
+        symbol: usize,
+        fixed: &[u16],
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
+    ) -> u32 {
+        match self.models.as_deref_mut() {
+            Some(models) => coded_cost_q9(&select(models).inverse, symbol),
+            None => coded_cost_q9(fixed, symbol),
+        }
+    }
+
     /// Write a symbol without updating the CDF (`disable_cdf_update = 1`).
     /// # Errors
     /// Rejects an invalid CDF or a symbol outside its alphabet.

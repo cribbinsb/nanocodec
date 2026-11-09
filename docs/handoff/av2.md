@@ -913,6 +913,14 @@ Per-block switchable filters, landed off (`av2.interp_switchable` 0).
   residual after the regular coding, or SIMD the per-candidate SSE + energy
   in one pass; sw2 needs about −1% P-frame CPU to break even.
 
+## P-frame trellis (branch `av2-trellis`, 2026-11-09)
+
+AV2 Default trellis-quantises the coded block of P frames (shared
+nc-encoder trellis, `coeff/trellis.rs`; trials stay plain plus trim):
+J_real TRAIN quality −3.3% / −3.0%, J −1.9 at k 0.1, for +14.9% host /
++10.8% Jetson P-frame CPU. Details, λ sweep and long-GOP numbers:
+`docs/handoff/trellis.md` "AV2 Default".
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.

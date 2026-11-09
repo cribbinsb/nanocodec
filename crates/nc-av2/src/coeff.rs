@@ -21,6 +21,7 @@ mod context;
 mod levels;
 mod models;
 mod symbols;
+pub(crate) mod trellis;
 
 pub use crate::tx_size::TxSize;
 pub use crate::tx_type::{TxSetMode, TxType};
@@ -29,7 +30,7 @@ use crate::tx_type::{INTER_TX_TYPE_INDEX_COUNT, InterSet, Signalling};
 pub use context::{Context, entropy_context};
 
 use crate::entropy::{Reader, Writer};
-use levels::{LevelMap, Region, ScanPosition};
+use levels::{LevelMap, Neighbours, Region, ScanPosition};
 use nc_common::decode::{DecodeError, Result};
 use symbols::SymbolCoder;
 
@@ -266,10 +267,13 @@ fn code<C: SymbolCoder>(
     for (index, &at) in positions.iter().enumerate().rev() {
         let region = at.region(ctx.plane);
         let last = index + 1 == eob;
+        // The last coefficient's neighbours are all zero (nothing is coded
+        // yet), which gives AVM's fixed low-range contexts for it.
+        let neighbours = map.neighbours(at);
         let base_context = if last {
             levels::last_base_context(index, tx)
         } else {
-            map.base_context(at, region, ctx.plane)
+            levels::base_context(neighbours, at, region, ctx.plane)
         };
         let coefficient = Coefficient {
             at,
@@ -277,7 +281,7 @@ fn code<C: SymbolCoder>(
             target: source[at.pos()].unsigned_abs(),
             last,
         };
-        let level = code_level(coder, &map, block, coefficient, base_context)?;
+        let level = code_level(coder, neighbours, block, coefficient, base_context)?;
         map.set(at, level);
     }
     let mut average = 0;
@@ -322,11 +326,12 @@ struct Coefficient {
     last: bool,
 }
 
-/// Code the base symbol and low-range increment of one coefficient,
-/// returning its level saturated at the region's high-range start.
+/// Code the base symbol and low-range increment of one coefficient whose
+/// template neighbours are `neighbours`, returning its level saturated at
+/// the region's high-range start.
 fn code_level<C: SymbolCoder>(
     coder: &mut C,
-    map: &LevelMap,
+    neighbours: Neighbours,
     block: Block,
     coefficient: Coefficient,
     base_context: usize,
@@ -344,7 +349,7 @@ fn code_level<C: SymbolCoder>(
     let mut level = models::base(coder, symbol, block, region, last, base_context)? as u32 + offset;
     if region.has_low_range() && level > region.base_levels() {
         let increment = target.saturating_sub(base_limit).min(levels::MAX_LOW_RANGE);
-        let context = map.low_range_context(at, region);
+        let context = levels::low_range_context(neighbours, at, region);
         level += models::low_range(coder, increment as usize, block.q, region, context)? as u32;
     }
     Ok(level)

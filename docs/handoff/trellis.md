@@ -83,6 +83,34 @@ Each codec plugs in a rate model.
   - **Hook.** In `code_residual` after shaving, before `hide_signs`. It runs
     on every call, including the RD trials (the HEVC agent's note:
     `code_residual` has no notion of a winner).
+- **AV2** (`nc-av2/src/coeff/trellis.rs`).
+  - **Contexts.** AVM v1.0.0's: the base and low-range contexts read the
+    same five-neighbour template as AV1 (`levels::NEIGHBOURS`), on the next
+    two anti-diagonals, and AV2's default scans visit diagonals in order.
+    The state is the levels of the last three diagonals, saturated at 5
+    (the largest neighbour clip), so it is exact. `levels.rs` now derives
+    contexts from a `Neighbours` array, which the coder and the trellis
+    share.
+  - **Rates.** Every symbol is priced through the coder's own model
+    selection (`symbols::Pricer`, a `SymbolCoder` that prices at
+    `Writer::price_q9`, the tile's live CDFs, no adaptation). Base and
+    low-range models are priced once per block and context for their whole
+    alphabet (`CostCache`). The end of block prices `all_zero`, the EOB
+    class/extra bits and the luma transform type (which depends on it); a
+    type the end of block cannot signal costs infinity.
+  - **Approximation.** High-range remainders are coded in a forward pass
+    with an adaptive Rice parameter; they are priced at the starting
+    average (exact for the first one in a block).
+  - **Tested against the coder.** Summed rates equal the writer's estimate
+    of `write_typed` exactly without adaptation, within the block's own
+    adaptation with it (every size, plane, prediction kind, 4 qindices).
+  - **Hook: winner only** (`block_coder::Quantisation`, as HEVC). RD trials
+    quantise plainly (dead zone plus `coeff_trim`); the chosen block's
+    planes that have levels are coded again with the trellis
+    (`choose_inter_coding`, `finish_intra_coding`) before it is written,
+    with each transform's contexts updated in coding order. An inter block
+    the trellis empties is coded as skipped. Trellising every trial cost
+    +17.8% host P instructions and screened J_real +0.2 (proxy-6, λ×0.6).
 - **H.264 (CABAC): not started.** It fits the trait directly.
   - **Significance.** The significance map is coded forward:
     - zero = sig(0);
@@ -111,6 +139,10 @@ Each codec plugs in a rate model.
   `vp9-fast` pins it off, so its streams are byte-identical.
 - **H.264 Default** is adopted: inter macroblocks' luma, one survivor.
   H.264 has no Fast preset; `h264-balanced` is an alias of Default.
+- **AV2 Default** is adopted: the trellis runs on the coded (winning)
+  block of P frames only, one survivor, λ×1, chroma 0.25 (see "AV2
+  Default" below). AV2 has no Fast preset; `quant.trellis=0` gives the old
+  streams byte for byte.
 - **The search is cheaper, byte-identical (38a2b8f4).**
   - A dedicated one-survivor path in both searches.
   - Cheaper model state (bytes; VP9 neighbour scan positions in const
@@ -189,6 +221,66 @@ Host is callgrind on tune.COST_CLIPS. Jetson is `ab.py`, crowd 720p,
   target is a ceiling.
 - **Conformance:** `nanocodec_conformance.sh` (JM, ffmpeg) passes with the
   new default.
+
+### AV2 Default (2026-11-09)
+
+The setting is `quant.trellis` 1, key frames 0, states 1, λ×1, chroma 0.25
+(engine default). Anchor: the same binary with `quant.trellis=0`.
+
+| check | result |
+|---|---|
+| J_real TRAIN, 18 clips, staged, k 0.1 | BETTER: quality −3.3% full / −3.0% low, J −1.9 |
+| metrics | PSNR-YUV −2.7%, NEG −4.7%, MS-SSIM −2.4%, VMAF v1 −5.9% |
+| clips | 0/18 worse; every class better (bodycam −2.2%, lowlight −4.4%, pan −4.1%) |
+| worst-1% | PSNR-Y −1.5%, NEG −3.6% |
+| flicker / periodic-key pulse | +0.00 dB / +0.06 dB (guard +0.25) |
+| guards tripped | none |
+| rebased on 3a44e9ca, staged (proxy-6) | BETTER: quality −3.1% full / −2.5% low, 0/6 worse, J −1.6, pulse +0.01 dB |
+
+- **CPU** (crowd_mot17_09 720p):
+
+  | where | setting | P frames |
+  |---|---|---|
+  | host callgrind, CBR 600, (20f − 1f)/19 | off → on | 158.3 → 182.0 M (+14.9%) |
+  | host callgrind, fixed qindex 165 | off → on | 152.6 → 174.2 M (+14.1%) |
+  | Jetson, qindex 181, 150 f (one key), `jetson-timed.sh` | off → on | 30.22 → 33.47 ms/frame (+10.8%) |
+
+  Weighted 2:1 Jetson:host: +12.2% (the screen's dCPU). Rebased on
+  3a44e9ca (live-CDF trial estimates, chroma delta-q −16): host +15.6%
+  (156.1 → 180.4 M), Jetson +11.4% (30.07 → 33.51 ms/frame), weighted
+  +12.8%. Key frames are
+  unchanged. The chroma trellis is about 0.5% of it (λ×0.6 host CBR:
+  +8.1% with chroma, +7.6% without), so it stays on. Under CBR λ×1 also
+  lets rate control pick a qindex about one step finer, which adds work
+  everywhere; λ×0.6 picked about two steps coarser.
+- **λ.** AV1's λ×0.6 did not pay here: with trimming in the anchor, the
+  trellis at λ×0.6 kept levels trimming dropped, rate control went
+  coarser and pans lost PSNR (proxy-4 quality −0.9%, worst-1% PSNR-Y +2.9%
+  guard; pan_jaad_0117 CBR 300 Y −0.09 dB, λ×0.3 −0.28 dB, λ×1 +0.06 dB,
+  λ×1.5 +0.07 dB, λ×2 −0.02 dB, crowd best at λ×1).
+- **Every trial vs winner only.** Trellising every RD trial (λ×0.6) cost
+  +17.8% host P instructions (+16.3% without chroma) and screened proxy-6
+  quality −1.45%, J +0.2 (AMBIGUOUS). Winner only cut the host cost to
+  +8.1% at λ×0.6.
+- **Long GOP** (one key frame, CBR, equal rate; YUV PSNR vs off per third):
+
+  | clip | 1st third | 2nd third | last third |
+  |---|---|---|---|
+  | long_bodycam_airport_seg2, 600 kbps, 811 f | +0.08 dB | +0.08 dB | +0.04 dB |
+  | static_otw_homes390, 300 kbps, 300 f | −0.01 dB | +0.03 dB | 0.00 dB |
+  | long_static_chirla_s024c2, 150 kbps, 1800 f (rate −0.8%) | −0.06 dB | −0.05 dB | −0.12 dB |
+
+  Chirla loses about 0.1 dB at its very low rate (as HEVC's winner-only
+  trellis did, −0.16 dB): a static scene's slow refinement drops small
+  P-frame levels. A static-content λ (or λ per quantiser) is the obvious
+  follow-up.
+- **Conformance.** Recon, our decoder, avmdec and dav2d match on 96
+  streams with the trellis on every frame (key frames too, 2 survivors,
+  chroma 0.25): `debug.random_decisions` 0..7 × 136x104 / 200x120 /
+  640x360 × qindex 60/140/200 and CBR 300, 12 frames. (dav2d's yuv muxer
+  writes the padded size for 642x362, with the trellis off too.)
+- **Byte-identical with the trellis off:** AV2 crowd CBR 600 20 f against
+  the base 249eb3ac.
 
 ### HEVC Default (2026-11-09)
 
@@ -405,8 +497,8 @@ J_real screen against the same binary with the trellis off.
    A per-block table of zero costs by `coeff_base` context, or a cheaper
    state layout, would help. Every speed change must stay byte-identical,
    checked with `cmp` on streams.
-3. All four Default trellises are adopted, and HEVC and H.264 are marginal
-   at k 0.1. More gain more likely comes from:
+3. All five Default trellises are adopted (AV1, HEVC, VP9, H.264, AV2),
+   and HEVC and H.264 are marginal at k 0.1. More gain more likely comes from:
    - λ/state tuning per codec (a joint search);
    - H.264 chroma and Intra_4x4 (not trellised yet).
 
@@ -431,8 +523,6 @@ J_real screen against the same binary with the trellis off.
      bins on the live contexts.
    - **Distortion.** It needs the integer transform's per-position norms
      (scale from nc-dsp `H264Quantizer`).
-5. Offer the trait to the VP9 and AV2 agents.
-   - VP9 must use its real token contexts: its greedy level RDO with static
-     costs was rejected.
-   - AV2 has a static-model trim (`coeff_trim.rs`), which this would
-     replace.
+5. AV2: the long static chirla run loses ~0.1 dB; try λ by content or
+   quantiser. Its trials still trim (`coeff_trim`) for their RD decisions;
+   trimming the trials less might let the final trellis keep more.

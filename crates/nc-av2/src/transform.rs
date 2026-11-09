@@ -331,8 +331,15 @@ pub fn dct_quantizes_to_zero(size: TxSize, qindex: u8, rounding: Rounding, sse: 
 /// coefficient units.
 #[must_use]
 pub fn level_one_magnitude(size: TxSize, qindex: u8) -> i32 {
-    let product = quantizer_step_q3(qindex).unsigned_abs() & DEQUANT_MASK;
-    (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32
+    dequantized_magnitude(size, qindex, 1)
+}
+
+/// The dequantized magnitude of a level of magnitude `level` (as
+/// [`dequantize`]), in coefficient units.
+#[must_use]
+pub fn dequantized_magnitude(size: TxSize, qindex: u8, level: u32) -> i32 {
+    let product = level.wrapping_mul(quantizer_step_q3(qindex).unsigned_abs()) & DEQUANT_MASK;
+    ((((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32).min(COEFF_MAX)
 }
 
 /// Squared pixel error per squared coefficient error: AVM's transforms are

@@ -7,9 +7,15 @@
 //! truncated Rice code (`av2/common/hr_coding.c` `get_adaptive_param`,
 //! `av2/encoder/encodetxb.c` `write_adaptive_hr`,
 //! `av2/decoder/decodetxb.c` `read_adaptive_hr`).
+//!
+//! A third implementation, [`Pricer`], codes nothing: it adds up the rate
+//! of every symbol under the writer's current probabilities, so that the
+//! trellis prices candidate levels with the very model selection the coder
+//! uses.
 use crate::cdf_models::TileCdfs;
 use crate::entropy::{Cdf, Reader, Writer};
 use nc_common::decode::{DecodeError, Result};
+use nc_encoder::symbol_cost::COST_UNITS_PER_BIT;
 
 /// Running-average thresholds that raise the Rice parameter above one.
 const RICE_THRESHOLDS: [u32; 5] = [4, 8, 16, 32, 64];
@@ -47,6 +53,63 @@ fn rice(average: u32) -> (u32, u32) {
         parameter,
         (parameter + RICE_PREFIX_EXTENSION).min(MAX_RICE_PREFIX),
     )
+}
+
+/// Bits of a high-range remainder `value` after a running average
+/// `average`: the unary prefix, its terminating one and the Rice suffix, or
+/// past the prefix limit the Exp-Golomb escape (as [`Writer`] codes it).
+pub(super) fn high_range_bits(value: u32, average: u32) -> u32 {
+    let (m, prefix_limit) = rice(average);
+    let unary = value >> m;
+    if unary < prefix_limit {
+        return unary + 1 + m;
+    }
+    let k = m + 1;
+    let x = value - (prefix_limit << m) + (1 << k);
+    let bits = u32::BITS - x.leading_zeros();
+    prefix_limit + 2 * bits - 1 - k
+}
+
+/// Prices symbols instead of coding them: each model symbol at the
+/// writer's current probabilities ([`Writer::price_q9`], no adaptation),
+/// bypass bits at one bit each.
+pub(super) struct Pricer<'a> {
+    writer: &'a mut Writer,
+    /// Rate priced since the last [`Self::take_q9`], in 1/512 bit.
+    q9: u32,
+}
+
+impl<'a> Pricer<'a> {
+    pub(super) fn new(writer: &'a mut Writer) -> Self {
+        Self { writer, q9: 0 }
+    }
+
+    /// The rate priced since the last call, in 1/512 bit; starts again at 0.
+    pub(super) fn take_q9(&mut self) -> u32 {
+        std::mem::take(&mut self.q9)
+    }
+}
+
+impl SymbolCoder for Pricer<'_> {
+    fn code_model<const N: usize>(
+        &mut self,
+        symbol: usize,
+        fixed: &[u16],
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
+    ) -> Result<usize> {
+        self.q9 += self.writer.price_q9(symbol, fixed, select);
+        Ok(symbol)
+    }
+
+    fn code_literal(&mut self, value: u32, bits: u32) -> Result<u32> {
+        self.q9 += bits * COST_UNITS_PER_BIT;
+        Ok(value)
+    }
+
+    fn code_high_range(&mut self, value: u32, average: u32) -> Result<u32> {
+        self.q9 += high_range_bits(value, average) * COST_UNITS_PER_BIT;
+        Ok(value)
+    }
 }
 
 impl SymbolCoder for Writer {

@@ -3,7 +3,7 @@
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
     self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, EstimateModels, FilterSearch,
-    InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy,
+    InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy, TrellisOptions,
 };
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
@@ -21,7 +21,7 @@ use crate::tx_type::{TxSetMode, TxType};
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
-    FrameReferences, FrameType, IntraModeSet, LtrParams, Mv, PredictionMode,
+    FrameReferences, FrameType, IntraModeSet, LtrParams, Mv, PredictionMode, QuantParams,
 };
 
 nc_encoder::param_group! {
@@ -126,6 +126,28 @@ fn key_qindex(qindex: u8, scale: f64) -> u8 {
         .unwrap_or(qindex)
 }
 
+/// The registered trellis controls (`nc_encoder::QuantParams`,
+/// `docs/handoff/trellis.md`).
+#[derive(Debug, Clone, Copy)]
+struct TrellisSettings {
+    options: TrellisOptions,
+    /// Whether key frames are trellised too.
+    key_frames: bool,
+}
+
+impl TrellisSettings {
+    fn from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.trellis >= 0.5).then(|| Self {
+            options: TrellisOptions {
+                lambda_scale: quant.trellis_lambda_scale,
+                chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
+                max_states: quant.trellis_states.round() as usize,
+            },
+            key_frames: quant.trellis_key >= 0.5,
+        })
+    }
+}
+
 /// Which frames and planes coefficient trimming touches (`av2.coeff_trim`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrimScope {
@@ -191,6 +213,8 @@ pub struct Av2Backend {
     coded_width: usize,
     coded_height: usize,
     params: ToolParams,
+    /// `quant.trellis`: trellis quantisation of the coded transforms.
+    trellis: Option<TrellisSettings>,
     order_hint: u16,
     qindex: u8,
     /// The current frame's chroma qindex offset.
@@ -448,7 +472,23 @@ impl CodecBackend for Av2Backend {
     /// J-low +0.3% (the static clip gave no curve) for -2.0% P
     /// instructions; outside the near-free bar the engine default met on
     /// AV1. `work/engine-cpu/screens/av2-prune11.log`.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.exact_rank_margin", 0.0)];
+    ///
+    /// Trellis quantisation of P frames' coded blocks (`quant.*`,
+    /// `docs/handoff/trellis.md`): λ×1, one survivor, chroma at 0.25, key
+    /// frames at the plain quantiser; it replaces trimming on the coded
+    /// block (trials still trim). `J_real` staged TRAIN (18 clips) BETTER:
+    /// quality −3.3% full / −3.0% low, every clip better (PSNR-YUV −2.7%,
+    /// NEG −4.7%, MS-SSIM −2.4%, VMAF v1 −5.9%), no guard, for +14.9% host
+    /// P-frame instructions (CBR 600) and +10.8% Jetson time: J −1.9 at
+    /// k 0.1. λ×0.6 (AV1's) spent the bits trimming saved and lost PSNR on
+    /// pans (proxy-4 J −0.1, worst-1% Y guard).
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.exact_rank_margin", 0.0),
+        ("quant.trellis", 1.0),
+        ("quant.trellis_key", 0.0),
+        ("quant.trellis_states", 1.0),
+        ("quant.trellis_lambda_scale", 1.0),
+    ];
 
     // AV1's motion-decision quality point is the engine default (see
     // `nc_av1`'s `DEFAULT_PARAMS` for each value's AV1 measurement); AV2
@@ -502,6 +542,7 @@ impl CodecBackend for Av2Backend {
             coded_width,
             coded_height,
             params: ToolParams::from_overrides(&config.params),
+            trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             order_hint: 0,
             qindex: 0,
             chroma_delta_q: 0,
@@ -745,6 +786,10 @@ impl CodecBackend for Av2Backend {
                 min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
             },
             trim: self.trim_options(),
+            trellis: self
+                .trellis
+                .filter(|t| t.key_frames || !self.key)
+                .map(|t| t.options),
             pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
                 energy: self.params.pre_tx_skip_energy,
                 score: self.params.pre_tx_skip_score,

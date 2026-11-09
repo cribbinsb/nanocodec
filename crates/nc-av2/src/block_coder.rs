@@ -8,9 +8,10 @@
 //! and dropping an inter residual by rate and distortion, and writes the
 //! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
 //! exactly this subset.
-use crate::block_state::{BlockInfo, BlockState};
+use crate::block_state::{BlockInfo, BlockState, SavedContexts};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
+use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
 use crate::coeff_trim::{Trim, TrimOptions};
 use crate::deblock::{BlockEdges, DeblockParams};
 use crate::entropy::Writer;
@@ -162,13 +163,72 @@ pub(crate) struct CoderOptions {
     pub tx_set: TxSetMode,
     /// The inter luma transform-type search.
     pub inter_tx: InterTxSearch,
-    /// Trailing-level trimming ([`Trim`]), or `None` for none.
+    /// Trailing-level trimming ([`Trim`]), or `None` for none. Transforms
+    /// the trellis quantises are not trimmed.
     pub trim: Option<TrimOptions>,
+    /// Trellis quantisation of the coded transforms (`quant.trellis`), or
+    /// `None` for none.
+    pub trellis: Option<TrellisOptions>,
     /// Inter luma pre-transform skip, or `None` for none.
     pub pre_tx_skip: Option<PreTxSkip>,
     /// P-frame texture-aware zero test of large `DCT_DCT` transforms, at
     /// this AC energy allowance, or `None` for none.
     pub zero_test_texture_scale: Option<f32>,
+}
+
+/// The frame's trellis quantisation (`quant.*` engine params,
+/// `docs/handoff/trellis.md`): the coded transforms' levels are chosen
+/// together by distortion plus λ times their bits under the tile's current
+/// probabilities ([`TrellisQuantizer`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TrellisOptions {
+    /// Multiple of the mode-decision λ.
+    pub lambda_scale: f32,
+    /// Further multiple for chroma, or `None` to leave chroma to the plain
+    /// quantiser (and trimming).
+    pub chroma_scale: Option<f32>,
+    /// Survivors per scan position.
+    pub max_states: usize,
+}
+
+/// The trellis of one frame: λ (sample SSE per bit) per plane kind.
+#[derive(Debug, Clone, Copy)]
+struct TrellisLambdas {
+    luma: f32,
+    /// `None` leaves chroma to the plain quantiser.
+    chroma: Option<f32>,
+    max_states: usize,
+}
+
+impl TrellisLambdas {
+    /// The λ of `plane`, or `None` when it is not trellised.
+    fn of(self, plane: PlaneIndex) -> Option<f32> {
+        match plane {
+            PlaneIndex::Y => Some(self.luma),
+            PlaneIndex::U | PlaneIndex::V => self.chroma,
+        }
+    }
+}
+
+/// How a plane coding quantises its transforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quantisation {
+    /// The dead-zone quantiser and trimming: the rate-distortion trials.
+    Plain,
+    /// The trellis where the frame has one: the block mode decision chose,
+    /// coded again before it is written (as HEVC's winner-only trellis).
+    /// Trials stay cheap; most P blocks end up skipped and never pay for a
+    /// trellis.
+    Final,
+}
+
+/// What the trellis prices one transform's levels with: the tile's writer
+/// (its current probabilities) and the contexts and transform set the
+/// transform will be coded with.
+struct RateSource<'a> {
+    writer: &'a mut Writer,
+    context: coeff::Context,
+    set: TxSetMode,
 }
 
 /// The per-block filter choice of a switchable frame: each inter block's
@@ -299,6 +359,9 @@ struct Quantizer {
     qindex: PlaneQindex,
     rounding: [transform::Rounding; TxSize::ALL.len()],
     trim: Option<Trim>,
+    trellis: Option<TrellisLambdas>,
+    /// The trellis's search buffers.
+    search: TrellisQuantizer,
     /// Settle provably all-zero `DCT_DCT` transforms from the residual's
     /// SSE before transforming ([`transform::dct_quantizes_to_zero`]). On
     /// for P frames, where most transforms quantize to zero: `crowd_mot17_09`
@@ -321,7 +384,7 @@ impl Quantizer {
     fn new(
         qindex: PlaneQindex,
         rounding: [transform::Rounding; TxSize::ALL.len()],
-        trim: Option<Trim>,
+        (trim, trellis): (Option<Trim>, Option<TrellisLambdas>),
         zero_test: bool,
         texture_zero_scale: Option<f32>,
     ) -> Self {
@@ -330,6 +393,8 @@ impl Quantizer {
             qindex,
             rounding,
             trim: trim.filter(|_| qindex.luma != 0),
+            trellis: trellis.filter(|_| qindex.luma != 0),
+            search: TrellisQuantizer::default(),
             zero_test,
             texture_zero_scale,
             residual: vec![0; MAX_PLANE_AREA],
@@ -340,14 +405,16 @@ impl Quantizer {
 
     /// Quantize the difference between `source` (`plane` at `position`) and
     /// `predicted` for one transform of type `tx_type` into `levels`, and
-    /// reconstruct it into `reconstructed`.
+    /// reconstruct it into `reconstructed`. With a `rate` source the
+    /// frame's trellis chooses the levels of a trellised plane; otherwise
+    /// the plain quantiser does, followed by trimming where it is on.
     fn code(
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
         (tx, tx_type): (TxSize, TxType),
         predicted: &[u8],
-        levels: &mut [i32],
-        reconstructed: &mut [u8],
+        (levels, reconstructed): (&mut [i32], &mut [u8]),
+        rate: Option<RateSource<'_>>,
     ) -> Result<()> {
         let (picture, plane, (x, y)) = source;
         let qindex = self.qindex.of(plane);
@@ -393,7 +460,23 @@ impl Quantizer {
         let coefficients = &mut self.coefficients[..tx.coded_len()];
         transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex, coefficients)?;
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
-        if let Some(trim) = self.trim {
+        let trellis = self
+            .trellis
+            .and_then(|t| Some((t.of(plane)?, t.max_states)))
+            .zip(rate);
+        if let Some((lambda_states, rate)) = trellis {
+            let block = CodedBlock {
+                tx,
+                context: rate.context,
+                qindex,
+                kind: coeff::Kind {
+                    set: rate.set,
+                    tx_type,
+                },
+            };
+            self.search
+                .quantize(rate.writer, block, lambda_states, coefficients, levels);
+        } else if let Some(trim) = self.trim {
             trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels);
         }
         if levels.iter().fold(0, |bits, &c| bits | c) == 0 {
@@ -483,6 +566,8 @@ impl BlockCoder {
         if matches!(options.cdef, CdefMode::Search(_)) && qindex != 0 {
             writer.record();
         }
+        let plane_qindex = PlaneQindex::new(qindex, options.chroma_delta_q);
+        let lambda = options.lambda_per_step_squared * pixel_step(qindex) * pixel_step(qindex);
         Ok(Self {
             qindex,
             key,
@@ -491,14 +576,17 @@ impl BlockCoder {
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
             quantizer: Quantizer::new(
-                PlaneQindex::new(qindex, options.chroma_delta_q),
+                plane_qindex,
                 options.rounding,
-                options.trim.map(|trim| Trim {
-                    lambda: options.lambda_per_step_squared
-                        * pixel_step(qindex)
-                        * pixel_step(qindex),
-                    options: trim,
-                }),
+                (
+                    options.trim.map(|trim| Trim {
+                        lambda,
+                        options: trim,
+                    }),
+                    options
+                        .trellis
+                        .map(|trellis| trellis_lambdas(trellis, lambda, plane_qindex)),
+                ),
                 !key,
                 options.zero_test_texture_scale.filter(|_| !key),
             ),
@@ -684,6 +772,8 @@ impl BlockCoder {
         for (_, coding) in chroma_codings {
             self.recycle(coding);
         }
+        let coded =
+            self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
         store_block(recon, (x, y), size, &coded);
         self.recycle(coded);
@@ -772,8 +862,8 @@ impl BlockCoder {
                         (source, index, position),
                         (tx, TxType::DctDct),
                         predicted,
-                        levels,
-                        reconstructed,
+                        (levels, reconstructed),
+                        None,
                     )
                     .and_then(|()| {
                         let context = coeff::Context::derive(
@@ -995,8 +1085,8 @@ impl BlockCoder {
             (source, PlaneIndex::Y, (x, y)),
             (tx, TxType::DctDct),
             predicted,
-            &mut self.rank_levels,
-            reconstructed,
+            (&mut self.rank_levels, reconstructed),
+            None,
         );
         let context = self
             .state
@@ -1158,6 +1248,7 @@ impl BlockCoder {
             (luma, luma_type),
             (x, y),
             (source, recon),
+            Quantisation::Plain,
         )?;
         for plane in CHROMA {
             coded.levels[plane].clone_from(&chroma.levels[plane]);
@@ -1185,6 +1276,7 @@ impl BlockCoder {
                 (mode, TxType::DctDct),
                 (x, y),
                 (source, recon),
+                Quantisation::Plain,
             )?;
         }
         Ok(chroma)
@@ -1195,6 +1287,7 @@ impl BlockCoder {
     /// error. Luma transforms take [`Self::intra_luma_type`] of `luma_type`,
     /// except that a DC-only result is recoded as `DCT_DCT`, which such
     /// blocks infer; chroma is DCT-only.
+    #[allow(clippy::too_many_arguments)]
     fn code_intra_plane(
         &mut self,
         coded: &mut Coded,
@@ -1203,6 +1296,7 @@ impl BlockCoder {
         (mode, luma_type): (Mode, TxType),
         (x, y): (usize, usize),
         (source, recon): (&Picture, &mut Picture),
+        quantisation: Quantisation,
     ) -> Result<u64> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
@@ -1210,12 +1304,17 @@ impl BlockCoder {
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
         let area = tx.width() * tx.width();
+        let set = self.options.tx_set;
+        let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
-            let mut tx_type = if plane == LUMA {
-                self.intra_luma_type(tx, luma_type)
-            } else {
-                TxType::DctDct
+            let mut tx_type = match (plane, quantisation) {
+                (LUMA, Quantisation::Plain) => self.intra_luma_type(tx, luma_type),
+                // The final coding keeps the type each transform won with.
+                (LUMA, Quantisation::Final) => coded.luma_types[i],
+                _ => TxType::DctDct,
             };
+            let context =
+                self.trellis_context(coded, layout, plane, position, (false, quantisation))?;
             let predicted = &mut self.tx_prediction[..area];
             let target = IntraTarget {
                 plane,
@@ -1239,8 +1338,12 @@ impl BlockCoder {
                 (source, index, position),
                 (tx, tx_type),
                 predicted,
-                levels,
-                reconstructed,
+                (levels, reconstructed),
+                context.map(|context| RateSource {
+                    writer: &mut self.writer,
+                    context,
+                    set,
+                }),
             )?;
             if tx_type != TxType::DctDct && levels[1..].iter().all(|&c| c == 0) {
                 tx_type = TxType::DctDct;
@@ -1248,9 +1351,16 @@ impl BlockCoder {
                     (source, index, position),
                     (tx, tx_type),
                     predicted,
-                    levels,
-                    reconstructed,
+                    (levels, reconstructed),
+                    context.map(|context| RateSource {
+                        writer: &mut self.writer,
+                        context,
+                        set,
+                    }),
                 )?;
+            }
+            if saved.is_some() {
+                self.state.update_coeff_context(plane, position, tx, levels);
             }
             if plane == LUMA {
                 coded.luma_types[i] = tx_type;
@@ -1264,6 +1374,7 @@ impl BlockCoder {
                 reconstructed,
             );
         }
+        self.end_trellis_contexts(saved);
         Ok(sse(
             &self.quantizer.dsp,
             source,
@@ -1405,14 +1516,8 @@ impl BlockCoder {
         } else {
             self.best_inter_coding(&block, source, random_skip.is_some(), luma_skipped)?
         };
-        let chosen = match best {
-            Some((cost, coded, layout)) if cost <= skip_cost => Some((coded, layout)),
-            Some((_, coded, _)) => {
-                self.recycle(coded);
-                None
-            }
-            None => None,
-        };
+        let keep_zero = random_skip.is_some();
+        let chosen = self.choose_inter_coding(best, skip_cost, (x, y), source, keep_zero)?;
         self.write_inter(
             &block,
             chosen.as_ref().map(|(coded, layout)| (coded, *layout)),
@@ -1521,6 +1626,95 @@ impl BlockCoder {
         Ok(best)
     }
 
+    /// The residual coding of an inter block at `(x, y)`: the `best` one
+    /// (with its rate-distortion cost) unless skipping costs `skip_cost` or
+    /// less, then each trellised plane that has levels coded again with
+    /// [`Quantisation::Final`]. `None` codes the block as skipped, also
+    /// when the trellis leaves no level and `keep_zero` is false (skipping
+    /// reconstructs the same prediction with less syntax). Mode decision is
+    /// over, so `coded.distortion` is left as it was.
+    fn choose_inter_coding(
+        &mut self,
+        best: Option<(f64, Coded, Layout)>,
+        skip_cost: f64,
+        (x, y): (usize, usize),
+        source: &Picture,
+        keep_zero: bool,
+    ) -> Result<Option<(Coded, Layout)>> {
+        let (mut coded, layout) = match best {
+            Some((cost, coded, layout)) if cost <= skip_cost => (coded, layout),
+            Some((_, coded, _)) => {
+                self.recycle(coded);
+                return Ok(None);
+            }
+            None => return Ok(None),
+        };
+        if self.quantizer.trellis.is_none() {
+            return Ok(Some((coded, layout)));
+        }
+        for plane in 0..coded.levels.len() {
+            if self.final_coding_skips(&coded, plane) {
+                continue;
+            }
+            self.code_inter_plane(
+                &mut coded,
+                layout,
+                plane,
+                (x, y),
+                (source, Quantisation::Final),
+            )?;
+        }
+        if coded.is_zero() && !keep_zero {
+            self.recycle(coded);
+            return Ok(None);
+        }
+        Ok(Some((coded, layout)))
+    }
+
+    /// The chosen intra coding `coded` with `layout` and the `modes` (luma,
+    /// chroma), each trellised plane that has levels predicted and coded
+    /// again with [`Quantisation::Final`] into `recon` (unchanged without a
+    /// trellis). Mode decision is over, so `coded.distortion` is left as it
+    /// was.
+    fn finish_intra_coding(
+        &mut self,
+        mut coded: Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        (luma, chroma): (Mode, Mode),
+        (source, recon): (&Picture, &mut Picture),
+    ) -> Result<Coded> {
+        if self.quantizer.trellis.is_none() {
+            return Ok(coded);
+        }
+        for plane in 0..coded.levels.len() {
+            if self.final_coding_skips(&coded, plane) {
+                continue;
+            }
+            let mode = if plane == LUMA { luma } else { chroma };
+            self.code_intra_plane(
+                &mut coded,
+                layout,
+                plane,
+                (mode, TxType::DctDct),
+                (x, y),
+                (source, recon),
+                Quantisation::Final,
+            )?;
+        }
+        Ok(coded)
+    }
+
+    /// Whether the final coding leaves `plane` of `coded` as the trials
+    /// coded it: the trellis does not run on it, or it has no level. The
+    /// trellis searches only the plain quantiser's span, so an empty plane
+    /// stays empty (and a luma skipped before its transform stays skipped).
+    fn final_coding_skips(&self, coded: &Coded, plane: usize) -> bool {
+        // An OR fold rather than `all`: no early exit, so it vectorizes.
+        !self.trellises(plane, Quantisation::Final)
+            || coded.levels[plane].iter().fold(0, |bits, &c| bits | c) == 0
+    }
+
     /// Whether the split luma layout is not worth a trial after the unsplit
     /// one: its luma residual was (nearly) empty, so smaller transforms would
     /// mostly add syntax. Skips a quantization, reconstruction and trial
@@ -1587,7 +1781,8 @@ impl BlockCoder {
         source: &Picture,
         chroma: &Coded,
     ) -> Result<()> {
-        let luma = self.code_inter_plane(coded, layout, LUMA, (x, y), source)?;
+        let luma =
+            self.code_inter_plane(coded, layout, LUMA, (x, y), (source, Quantisation::Plain))?;
         copy_chroma(coded, chroma);
         coded.distortion = luma + chroma.distortion;
         Ok(())
@@ -1603,8 +1798,13 @@ impl BlockCoder {
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         for plane in CHROMA {
-            chroma.distortion +=
-                self.code_inter_plane(&mut chroma, layout, plane, (x, y), source)?;
+            chroma.distortion += self.code_inter_plane(
+                &mut chroma,
+                layout,
+                plane,
+                (x, y),
+                (source, Quantisation::Plain),
+            )?;
         }
         Ok(chroma)
     }
@@ -1695,8 +1895,8 @@ impl BlockCoder {
                     (source, PlaneIndex::Y, position),
                     (tx, candidate),
                     predicted,
-                    trial_levels,
-                    reconstructed,
+                    (trial_levels, reconstructed),
+                    None,
                 )?;
                 if trial_levels.iter().all(|&l| l == 0) {
                     continue;
@@ -1751,6 +1951,75 @@ impl BlockCoder {
         written.map(|()| bits * self.lambda() + distortion as f64)
     }
 
+    /// A snapshot of the coefficient contexts of the block at `(x, y)` with
+    /// `layout` when the trellis codes `plane` in several transforms: the
+    /// plane's coding then updates them transform by transform, so that
+    /// each transform is priced with the contexts its coding will see, and
+    /// [`Self::end_trellis_contexts`] restores them (the block is only
+    /// written once mode decision has chosen it). A single transform reads
+    /// only its neighbours' contexts, which need no update.
+    fn begin_trellis_contexts(
+        &self,
+        (x, y): (usize, usize),
+        layout: Layout,
+        plane: usize,
+        quantisation: Quantisation,
+    ) -> Option<SavedContexts> {
+        let several = layout.plane_log2(plane) > layout.tx(plane).log2();
+        let trellised = self.trellises(plane, quantisation);
+        (several && trellised).then(|| self.state.save_coeff_contexts(x, y, 1 << layout.block_log2))
+    }
+
+    /// Whether a `quantisation` coding of `plane` runs the trellis.
+    fn trellises(&self, plane: usize, quantisation: Quantisation) -> bool {
+        quantisation == Quantisation::Final
+            && self
+                .quantizer
+                .trellis
+                .is_some_and(|t| t.of(PlaneIndex::ALL[plane]).is_some())
+    }
+
+    /// Restore the contexts [`Self::begin_trellis_contexts`] saved.
+    fn end_trellis_contexts(&mut self, saved: Option<SavedContexts>) {
+        if let Some(saved) = saved {
+            self.state.restore_coeff_contexts(&saved);
+        }
+    }
+
+    /// The coefficient contexts the trellis prices `plane`'s transform at
+    /// `position` with, or `None` when that plane is not trellised. A V
+    /// transform's contexts depend on whether the block's last U transform
+    /// in `coded` has levels, as in [`Self::write_coefficients`].
+    fn trellis_context(
+        &self,
+        coded: &Coded,
+        layout: Layout,
+        plane: usize,
+        position: (usize, usize),
+        (is_inter, quantisation): (bool, Quantisation),
+    ) -> Result<Option<coeff::Context>> {
+        if !self.trellises(plane, quantisation) {
+            return Ok(None);
+        }
+        let u_len = layout.tx(1).coded_len();
+        let u_levels = &coded.levels[1];
+        let u_coded = u_levels.len() >= u_len
+            && u_levels[u_levels.len() - u_len..]
+                .iter()
+                .fold(0, |bits, &c| bits | c)
+                != 0;
+        self.state
+            .coeff_context(
+                plane,
+                position,
+                layout.tx(plane),
+                layout.plane_log2(plane),
+                is_inter,
+                u_coded,
+            )
+            .map(Some)
+    }
+
     /// Quantize and reconstruct one plane of the current inter prediction
     /// into `coded`, returning that plane's squared error.
     fn code_inter_plane(
@@ -1759,7 +2028,7 @@ impl BlockCoder {
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        source: &Picture,
+        (source, quantisation): (&Picture, Quantisation),
     ) -> Result<u64> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
@@ -1767,12 +2036,17 @@ impl BlockCoder {
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
         let area = tx.width() * tx.width();
+        let set = self.options.tx_set;
+        let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
-            let tx_type = if plane == LUMA {
-                self.random_inter_luma_type(tx)
-            } else {
-                TxType::DctDct
+            let tx_type = match (plane, quantisation) {
+                (LUMA, Quantisation::Plain) => self.random_inter_luma_type(tx),
+                // The final coding keeps the type each transform won with.
+                (LUMA, Quantisation::Final) => coded.luma_types[i],
+                _ => TxType::DctDct,
             };
+            let context =
+                self.trellis_context(coded, layout, plane, position, (true, quantisation))?;
             let offset = (position.0 - origin.0, position.1 - origin.1);
             let predicted = &mut self.tx_prediction[..area];
             copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
@@ -1782,9 +2056,16 @@ impl BlockCoder {
                 (source, index, position),
                 (tx, tx_type),
                 predicted,
-                levels,
-                reconstructed,
+                (levels, reconstructed),
+                context.map(|context| RateSource {
+                    writer: &mut self.writer,
+                    context,
+                    set,
+                }),
             )?;
+            if saved.is_some() {
+                self.state.update_coeff_context(plane, position, tx, levels);
+            }
             if plane == LUMA {
                 // All-zero transforms code no type and infer `DCT_DCT`.
                 let zero = levels.iter().fold(0, |bits, &c| bits | c) == 0;
@@ -1798,6 +2079,7 @@ impl BlockCoder {
                 reconstructed,
             );
         }
+        self.end_trellis_contexts(saved);
         Ok(sse(
             &self.quantizer.dsp,
             source,
@@ -2283,6 +2565,24 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
             .unwrap_or(0);
         (InterMode::New, index)
     })
+}
+
+/// The trellis λ per plane kind of a frame whose mode-decision λ is
+/// `lambda`. Chroma is quantised at its own (delta-q) step and keeps the
+/// quality that step buys only if its λ scales with the step squared, as
+/// x264 and HM scale chroma λ by the chroma QP offset (nc-av1's trellis,
+/// where the luma λ crushed chroma: −2.9 dB U on crowd).
+fn trellis_lambdas(options: TrellisOptions, lambda: f64, qindex: PlaneQindex) -> TrellisLambdas {
+    let luma = lambda as f32 * options.lambda_scale;
+    let step_ratio =
+        (pixel_step(qindex.of(PlaneIndex::U)) / pixel_step(qindex.of(PlaneIndex::Y))) as f32;
+    TrellisLambdas {
+        luma,
+        chroma: options
+            .chroma_scale
+            .map(|scale| luma * scale * step_ratio * step_ratio),
+        max_states: options.max_states,
+    }
 }
 
 /// Quantizer step in reconstructed-sample units (AV2 transforms carry an

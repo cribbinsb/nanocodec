@@ -25,8 +25,15 @@ const CHROMA_LOW_FREQUENCY_DIAGONALS: usize = 1;
 const LOW_FREQUENCY_CLIP: u32 = 5;
 const DEFAULT_CLIP: u32 = 3;
 const LOW_RANGE_CLIP: u32 = 5;
+/// The largest of the clips: no context tells levels above it apart, so a
+/// context state may saturate neighbour levels here.
+pub(super) const CONTEXT_LEVEL_CAP: u32 =
+    max(max(LOW_FREQUENCY_CLIP, DEFAULT_CLIP), LOW_RANGE_CLIP);
 /// Right, below, below-right, two right, two below, as (row, column) steps.
-const NEIGHBOURS: [(usize, usize); 5] = [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0)];
+pub(super) const NEIGHBOURS: [(usize, usize); 5] = [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0)];
+/// The saturated levels of a coefficient's template neighbours, in the
+/// order of [`NEIGHBOURS`] (zero outside the block or not yet coded).
+pub(super) type Neighbours = [u8; NEIGHBOURS.len()];
 /// Template sizes: luma base contexts use all five neighbours, chroma base
 /// and every low-range context the first three.
 const LUMA_TEMPLATE: usize = 5;
@@ -52,12 +59,25 @@ const CHROMA_V_OFFSET: usize = 4;
 const LOW_RANGE_MAX: usize = 6;
 const CHROMA_LOW_RANGE_MAX: usize = 3;
 const LOW_FREQUENCY_AC_LOW_RANGE_OFFSET: usize = 7;
+/// Base contexts this derivation produces: the luma low-frequency family's
+/// (the largest) run to its far group's last context.
+pub(super) const BASE_CONTEXTS: usize = LF_FAR_OFFSET + LF_FAR_MAX + 1;
+/// Low-range contexts this derivation produces (luma low-frequency AC's
+/// group is the last).
+pub(super) const LOW_RANGE_CONTEXTS: usize = LOW_FREQUENCY_AC_LOW_RANGE_OFFSET + LOW_RANGE_MAX + 1;
+/// The largest base alphabet: zero to one past the low-frequency base
+/// levels.
+pub(super) const MAX_BASE_SYMBOLS: usize = LOW_FREQUENCY_BASE_LEVELS as usize + 2;
 /// Transform-type EOB contexts: default, end near DC, end near the far corner
 /// (AVM `get_lp2tx_ctx` with `lim = 2`).
 const TX_TYPE_EOB_DEFAULT: usize = 0;
 const TX_TYPE_EOB_NEAR_DC: usize = 1;
 const TX_TYPE_EOB_FAR: usize = 2;
 const TX_TYPE_EOB_LIMIT: usize = 2;
+
+const fn max(a: u32, b: u32) -> u32 {
+    if a > b { a } else { b }
+}
 
 const SCAN4: [u16; 16] = diagonal_scan(TxSize::Tx4);
 const SCAN8: [u16; 64] = diagonal_scan(TxSize::Tx8);
@@ -167,6 +187,16 @@ impl ScanPosition {
     pub(super) fn region(self, plane: u8) -> Region {
         Region::of_diagonal(usize::from(self.diagonal), plane)
     }
+
+    /// Anti-diagonal (row + column).
+    pub(super) fn diagonal(self) -> usize {
+        usize::from(self.diagonal)
+    }
+
+    /// Row in the coded region.
+    pub(super) fn row(self) -> usize {
+        usize::from(self.map) / MAP_STRIDE
+    }
 }
 
 /// [`ScanPosition`]s of `scan` (the scan of `tx`).
@@ -220,6 +250,20 @@ pub(super) enum Region {
 }
 
 impl Region {
+    /// Number of regions ([`Self::index`] is below it).
+    pub(super) const COUNT: usize = 4;
+
+    /// The region's index in per-region tables.
+    pub(super) fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Symbols of the base alphabet: zero to the first low-range level, or
+    /// for the last coefficient (nonzero by definition) one fewer.
+    pub(super) fn base_symbols(self, last: bool) -> usize {
+        self.base_levels() as usize + 2 - usize::from(last)
+    }
+
     /// Region of raster position `pos` (AVM `get_lf_limits`, 2D class).
     #[cfg(test)]
     fn of(pos: usize, tx: TxSize, plane: u8) -> Self {
@@ -299,7 +343,7 @@ pub(super) fn tx_type_eob_context(eob: usize, tx: TxSize) -> usize {
 /// the context templates reach two positions right and down.
 const MAP_PADDING: usize = 2;
 /// Row stride of [`LevelMap`]: the widest coded region plus the padding.
-const MAP_STRIDE: usize = TxSize::Tx64.coded_width() + MAP_PADDING;
+pub(super) const MAP_STRIDE: usize = TxSize::Tx64.coded_width() + MAP_PADDING;
 /// The template neighbours as index offsets in [`LevelMap`], in the order
 /// of [`NEIGHBOURS`].
 const NEIGHBOUR_OFFSETS: [usize; 5] = {
@@ -338,64 +382,73 @@ impl LevelMap {
         u32::from(self.levels[usize::from(at.map)])
     }
 
-    /// Half the clipped neighbour sum, rounded up.
-    fn magnitude(&self, at: ScanPosition, template: usize, clip: u32) -> usize {
+    /// The template neighbours of `at`.
+    pub(super) fn neighbours(&self, at: ScanPosition) -> Neighbours {
         let index = usize::from(at.map);
-        let sum: u32 = NEIGHBOUR_OFFSETS[..template]
-            .iter()
-            .map(|&offset| u32::from(self.levels[index + offset]).min(clip))
-            .sum();
-        sum.div_ceil(2) as usize
+        NEIGHBOUR_OFFSETS.map(|offset| self.levels[index + offset])
     }
+}
 
-    /// Base-symbol context of a coefficient other than the last one, in
-    /// its `region` of `plane`.
-    pub(super) fn base_context(&self, at: ScanPosition, region: Region, plane: u8) -> usize {
-        let diagonal = usize::from(at.diagonal);
-        match region {
-            Region::ChromaLow | Region::ChromaDefault => {
-                let clip = if region == Region::ChromaLow {
-                    LOW_FREQUENCY_CLIP
-                } else {
-                    DEFAULT_CLIP
-                };
-                self.magnitude(at, SMALL_TEMPLATE, clip).min(CHROMA_MAX)
-                    + usize::from(plane == PLANE_V) * CHROMA_V_OFFSET
-            }
-            Region::LumaLow => {
-                let magnitude = self.magnitude(at, LUMA_TEMPLATE, LOW_FREQUENCY_CLIP);
-                if at.pos == 0 {
-                    magnitude.min(LF_DC_MAX)
-                } else if diagonal < LF_NEAR_DIAGONALS {
-                    magnitude.min(LF_NEAR_MAX) + LF_NEAR_OFFSET
-                } else {
-                    magnitude.min(LF_FAR_MAX) + LF_FAR_OFFSET
-                }
-            }
-            Region::LumaDefault => {
-                let magnitude = self
-                    .magnitude(at, LUMA_TEMPLATE, DEFAULT_CLIP)
-                    .min(DEFAULT_MAX);
-                magnitude
-                    + DEFAULT_BANDS
-                        .iter()
-                        .find(|&&(limit, _)| diagonal < limit)
-                        .map_or(DEFAULT_LAST_BAND_OFFSET, |&(_, offset)| offset)
+/// Half the sum of the first `template` neighbours clipped at `clip`,
+/// rounded up.
+fn magnitude(neighbours: Neighbours, template: usize, clip: u32) -> usize {
+    let sum: u32 = neighbours[..template]
+        .iter()
+        .map(|&level| u32::from(level).min(clip))
+        .sum();
+    sum.div_ceil(2) as usize
+}
+
+/// Base-symbol context of a coefficient other than the last one at `at`, in
+/// its `region` of `plane`, from its template `neighbours`.
+pub(super) fn base_context(
+    neighbours: Neighbours,
+    at: ScanPosition,
+    region: Region,
+    plane: u8,
+) -> usize {
+    let diagonal = usize::from(at.diagonal);
+    match region {
+        Region::ChromaLow | Region::ChromaDefault => {
+            let clip = if region == Region::ChromaLow {
+                LOW_FREQUENCY_CLIP
+            } else {
+                DEFAULT_CLIP
+            };
+            magnitude(neighbours, SMALL_TEMPLATE, clip).min(CHROMA_MAX)
+                + usize::from(plane == PLANE_V) * CHROMA_V_OFFSET
+        }
+        Region::LumaLow => {
+            let magnitude = magnitude(neighbours, LUMA_TEMPLATE, LOW_FREQUENCY_CLIP);
+            if at.pos == 0 {
+                magnitude.min(LF_DC_MAX)
+            } else if diagonal < LF_NEAR_DIAGONALS {
+                magnitude.min(LF_NEAR_MAX) + LF_NEAR_OFFSET
+            } else {
+                magnitude.min(LF_FAR_MAX) + LF_FAR_OFFSET
             }
         }
-    }
-
-    /// Low-range context. For the last coefficient every neighbour is still
-    /// zero, which reproduces AVM's fixed `get_br_ctx_lf_eob` / zero contexts.
-    pub(super) fn low_range_context(&self, at: ScanPosition, region: Region) -> usize {
-        let magnitude = self.magnitude(at, SMALL_TEMPLATE, LOW_RANGE_CLIP);
-        match region {
-            Region::LumaLow if at.pos != 0 => {
-                magnitude.min(LOW_RANGE_MAX) + LOW_FREQUENCY_AC_LOW_RANGE_OFFSET
-            }
-            Region::LumaLow | Region::LumaDefault => magnitude.min(LOW_RANGE_MAX),
-            Region::ChromaLow | Region::ChromaDefault => magnitude.min(CHROMA_LOW_RANGE_MAX),
+        Region::LumaDefault => {
+            let magnitude = magnitude(neighbours, LUMA_TEMPLATE, DEFAULT_CLIP).min(DEFAULT_MAX);
+            magnitude
+                + DEFAULT_BANDS
+                    .iter()
+                    .find(|&&(limit, _)| diagonal < limit)
+                    .map_or(DEFAULT_LAST_BAND_OFFSET, |&(_, offset)| offset)
         }
+    }
+}
+
+/// Low-range context of the coefficient at `at` in its `region`, from its
+/// template `neighbours`.
+pub(super) fn low_range_context(neighbours: Neighbours, at: ScanPosition, region: Region) -> usize {
+    let magnitude = magnitude(neighbours, SMALL_TEMPLATE, LOW_RANGE_CLIP);
+    match region {
+        Region::LumaLow if at.pos != 0 => {
+            magnitude.min(LOW_RANGE_MAX) + LOW_FREQUENCY_AC_LOW_RANGE_OFFSET
+        }
+        Region::LumaLow | Region::LumaDefault => magnitude.min(LOW_RANGE_MAX),
+        Region::ChromaLow | Region::ChromaDefault => magnitude.min(CHROMA_LOW_RANGE_MAX),
     }
 }
 
