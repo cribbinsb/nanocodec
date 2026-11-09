@@ -66,6 +66,7 @@ nc_encoder::param_group! {
         pre_tx_skip_score: 70.0, [0.0, 250.0], "pre-transform skip score threshold (low energy 50, both neighbours skipped +20, residual quantizes to zero +150, minus the low-quantizer protection); lower skips more",
         pre_tx_texture_scale: 8.0, [1.0, 16.0], "pre-transform zero-residual test: AC energy allowance in squared zero limits; higher skips more texture",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0], "pre-transform low-quantizer protection: 1 treats every input as luma-dominant (stronger), 0 uses SVT's nondominant penalties",
+        skip_estimate: 4.0, [0.0, 80.0], "inter blocks whose prediction error (all planes) is below this many lambda per 256 luma samples are coded as skipped without any residual trial or rate estimate; 0 off. Jetson (crowd q181 60 f) -2.3% at 4; J_real vs 0 (proxy-6, dCPU = x86 P instructions): 4 (default) -2.4% (-1.3% with the 2:1 Jetson:x86 dCPU of -3.3%) (quality full +0.5% / low +0.8%, bodycam +1.7% / +2.5%; P instructions -5.2%), no guards, periodic-key pulse +0.07 dB; 10 -2.6% but WORSE (bodycam quality +9.7% / +11.9% trips the class guards; P instructions -10.6%); 2: P instructions -2.4%",
         zero_test_texture_scale: 4.0, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (default): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
@@ -694,6 +695,7 @@ impl CodecBackend for Av2Backend {
                 texture_scale: self.params.pre_tx_texture_scale,
                 luma_dominant: self.params.pre_tx_luma_dominant >= 0.5,
             }),
+            skip_estimate: (self.params.skip_estimate > 0.0).then_some(self.params.skip_estimate),
             zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
                 .then_some(self.params.zero_test_texture_scale),
         };

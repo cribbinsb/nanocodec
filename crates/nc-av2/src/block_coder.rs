@@ -52,6 +52,8 @@ const CHROMA: [usize; 2] = [1, 2];
 const MI_LOG2: u32 = 2;
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
+/// Luma samples per unit of the skip estimate threshold (a 16×16 block).
+const SKIP_ESTIMATE_AREA: f64 = 256.0;
 /// Smallest transform side the texture-aware zero test runs on: below it
 /// the exact SSE test settles most zero transforms and a forward transform
 /// costs little more than the test (counted per P frame, `crowd_mot17_09`
@@ -124,6 +126,11 @@ pub(crate) struct CoderOptions {
     /// An inter block tries the split luma layout only when its unsplit
     /// luma coding has at least this many nonzero levels (0: always).
     pub inter_split_min_nonzero: usize,
+    /// Inter blocks whose prediction error (all planes) is below this many
+    /// λ per [`SKIP_ESTIMATE_AREA`] luma samples are coded as skipped
+    /// without residual trials, or `None` to always run them
+    /// (`av2.skip_estimate`).
+    pub skip_estimate: Option<f32>,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
@@ -1325,13 +1332,29 @@ impl BlockCoder {
         let luma_skipped = (random_skip.is_none()
             && self.skips_luma_before_transform((x, y), size, source, plane_sse[LUMA]))
         .then_some(plane_sse[LUMA]);
+        // Speed heuristic (`av2.skip_estimate`): a prediction error this
+        // small decides skip without residual trials or rate estimates. Most
+        // P blocks end up skipped (69% / 72% / 85% of 16 / 32 / 64 blocks
+        // over four clips) after paying for full coding; this settles the
+        // clearest of them. Not exact: a few blocks that would have coded a
+        // residual are skipped. At the default 4: P instructions -5.2%,
+        // J_real proxy-6 -2.4% (quality +0.5% full / +0.8% low).
+        let estimated_skip = random_skip.is_none()
+            && !self.lossless()
+            && self.options.skip_estimate.is_some_and(|per_unit| {
+                (skipped as f64)
+                    < f64::from(per_unit) * self.lambda() * (size * size) as f64
+                        / SKIP_ESTIMATE_AREA
+            });
         let skip_cost = if self.lossless() || random_skip == Some(false) {
             f64::INFINITY
+        } else if estimated_skip {
+            0.0
         } else {
             self.trial_bits(x, y, size, |coder| coder.write_inter(&block, None))? * self.lambda()
                 + skipped as f64
         };
-        let best = if random_skip == Some(true) {
+        let best = if random_skip == Some(true) || estimated_skip {
             None
         } else {
             self.best_inter_coding(&block, source, random_skip.is_some(), luma_skipped)?
