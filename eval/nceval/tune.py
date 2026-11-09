@@ -1546,14 +1546,15 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
     label = "MS-SSIM (screen only)" if metric == "ms_ssim" else vmaf_label(metric)
     first = "PSNR"
     if study.user_attrs.get("flicker_objective"):
-        first, label = "J_real Q", "dFlicker (dB)"
+        first, label = "J_real Q", "dFlicker"
     elif study.user_attrs.get("objective") == REALUSE_OBJECTIVE:
         first, label = "J_real Q_full", "Q_low"
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
         ip300 = t.user_attrs.get("instruction_cost", {}).get("ip300_ratio")
         whole_gop = f"  GOP300 x{ip300:.3f}" if ip300 is not None and cost_gop != 300 else ""
-        print(f"  #{t.number:3d}  {first} {t.values[0]:+6.2f}%  {label} {t.values[1]:+6.2f}%  "
+        second_unit = " dB" if study.user_attrs.get("flicker_objective") else "%"
+        print(f"  #{t.number:3d}  {first} {t.values[0]:+6.2f}%  {label} {t.values[1]:+6.2f}{second_unit}  "
               f"{cpu_objective_label(cost_gop)} x{t.values[2]:.3f}{whole_gop}  {params}")
         if "noise_no_loss_passed" in t.user_attrs:
             status = "PASS" if t.user_attrs["noise_no_loss_passed"] else "FAIL"
