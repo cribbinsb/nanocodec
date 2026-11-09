@@ -101,6 +101,15 @@ impl SplitPolicy {
     }
 }
 
+/// The key of a cached luma prediction ([`BlockCoder::cache_luma`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CachedLuma {
+    position: (usize, usize),
+    size: usize,
+    mv: (i32, i32),
+    filter: InterpFilter,
+}
+
 /// Frame-level choices of the block coder.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoderOptions {
@@ -401,6 +410,10 @@ pub(crate) struct BlockCoder {
     quantizer: Quantizer,
     /// Inter prediction of the current block, per plane.
     prediction: [Vec<u8>; 3],
+    /// The engine's exact luma prediction of the block it is about to code
+    /// ([`Self::cache_luma`]), reused instead of predicting it again.
+    cached_luma: Option<CachedLuma>,
+    cached_luma_samples: Vec<u8>,
     /// One filter candidate's luma prediction ([`Self::choose_filter`]).
     filter_trial: Vec<u8>,
     /// Fixed probabilities of the per-block filter symbol.
@@ -471,6 +484,8 @@ impl BlockCoder {
                 options.zero_test_texture_scale.filter(|_| !key),
             ),
             prediction: Default::default(),
+            cached_luma: None,
+            cached_luma_samples: vec![0; MAX_PLANE_AREA],
             filter_trial: vec![0; MAX_PLANE_AREA],
             filter_symbols: FilterSymbols::new(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
@@ -1878,10 +1893,53 @@ impl BlockCoder {
                 return self.choose_filter(reference, source, (x, y), size, mv, context);
             }
         };
-        self.predict(reference, filter, (x, y), size, mv, &PlaneIndex::ALL)?;
+        let key = CachedLuma {
+            position: (x, y),
+            size,
+            mv,
+            filter,
+        };
+        if self.cached_luma.take() == Some(key) {
+            let area = size * size;
+            self.prediction[LUMA].resize(area, 0);
+            self.prediction[LUMA].copy_from_slice(&self.cached_luma_samples[..area]);
+            self.predict(
+                reference,
+                filter,
+                (x, y),
+                size,
+                mv,
+                &[PlaneIndex::U, PlaneIndex::V],
+            )?;
+        } else {
+            self.predict(reference, filter, (x, y), size, mv, &PlaneIndex::ALL)?;
+        }
         let plane_sse =
             prediction_distortion(&self.quantizer.dsp, source, (x, y), size, &self.prediction);
         Ok((filter, plane_sse))
+    }
+
+    /// Keep the engine's exact luma prediction of the block at `(x, y)` with
+    /// vector `mv` and `filter` (tightly packed at block width) for the
+    /// block's coding. Exact: the engine predicts with the same kernel
+    /// ([`InterpFilter::kernel`]) from the same reference, and a key
+    /// mismatch predicts afresh. The coder is rebuilt every frame, so the
+    /// cache never outlives its reference.
+    pub fn cache_luma(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+        filter: InterpFilter,
+        samples: &[u8],
+    ) {
+        self.cached_luma_samples[..samples.len()].copy_from_slice(samples);
+        self.cached_luma = Some(CachedLuma {
+            position: (x, y),
+            size,
+            mv,
+            filter,
+        });
     }
 
     /// The switchable filter of an inter block coding its filter in

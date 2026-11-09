@@ -555,6 +555,35 @@ impl CodecBackend for Av2Backend {
         Some(filter.kernel())
     }
 
+    // The engine's exact luma candidates are reused by the block encode
+    // (`BlockCoder::cache_luma`) instead of predicted again.
+    const CACHE_EXACT_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        // Only a fixed frame filter predicts every block with this kernel;
+        // switchable blocks choose theirs while coding.
+        let FrameFilter::Fixed(frame_filter) = self.frame_filter else {
+            return;
+        };
+        if frame_filter.kernel() != filter {
+            return;
+        }
+        self.coder().cache_luma(
+            (block.x, block.y),
+            block.size(),
+            to_av2(mv),
+            frame_filter,
+            prediction,
+        );
+    }
+
     fn lambda(&self) -> f32 {
         let step = block_coder::pixel_step(self.qindex);
         (f64::from(self.params.lambda_per_step_squared) * step * step) as f32
