@@ -38,6 +38,7 @@ pub(crate) mod av2_decide;
 pub(crate) mod av2_ramp;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+pub(crate) mod h264_mb;
 #[allow(unsafe_code)]
 pub(crate) mod hevc;
 pub(crate) mod scalar;
@@ -58,6 +59,34 @@ pub(crate) mod simd128;
 pub(crate) const LUMA_LINES: usize = 16;
 /// Lines across one chroma edge of a 4:2:0 macroblock.
 pub(crate) const CHROMA_LINES: usize = 8;
+
+/// One H.264 edge of a macroblock: bS and `tC0` per 4-sample segment
+/// (luma; chroma line `k` takes entry `k / 2`), α and β (§8.7.2.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct H264EdgeParams {
+    /// bS of each segment (0..=4).
+    pub bs: [u8; 4],
+    /// `tC0` of each segment (unused where bS is 0 or 4).
+    pub tc0: [u8; 4],
+    /// α of the edge.
+    pub alpha: u8,
+    /// β of the edge.
+    pub beta: u8,
+}
+
+/// Every edge of one H.264 macroblock in one plane type, filtered in the
+/// standard's order: the vertical edges left to right, then the
+/// horizontal edges top to bottom (§8.7). Edge `e` lies `4 · e` luma
+/// samples into the macroblock; chroma (4:2:0) has edges 0 and 2 only, 4
+/// chroma samples apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct H264MbEdges {
+    /// Bit `4 · d + e` set: edge `e` of direction `d` (0 vertical, 1
+    /// horizontal) is filtered (its bS is not all zero).
+    pub mask: u8,
+    /// The edges, by direction then edge index.
+    pub edges: [[H264EdgeParams; 4]; 2],
+}
 
 /// One edge to filter.
 #[derive(Debug, Clone, Copy)]

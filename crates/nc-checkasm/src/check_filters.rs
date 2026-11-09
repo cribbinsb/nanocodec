@@ -11,7 +11,10 @@
 //! and random classes and offsets.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, CDEF_PADDING, CdefSource, Dsp, SAO_EO_NEIGHBOURS};
+use nc_dsp::{
+    AV2_EDGE_LINES, Av2EdgeFilter, CDEF_PADDING, CdefSource, Dsp, H264EdgeParams, H264MbEdges,
+    SAO_EO_NEIGHBOURS,
+};
 
 use crate::check::CheckReport;
 use crate::check_codec::record;
@@ -33,6 +36,7 @@ pub(crate) fn check_filters(
         check_cdef_direction(candidate, reference, rng, report);
         check_sao(candidate, reference, rng, report);
         check_h264_deblock(candidate, reference, rng, report);
+        check_h264_deblock_mb(candidate, reference, rng, report);
         check_hevc_deblock(candidate, reference, rng, report);
         check_av2_deblock(candidate, reference, rng, report);
         check_av2_deblock_line(candidate, reference, rng, report);
@@ -245,6 +249,97 @@ fn check_h264_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
     record(report, candidate.isa(), outputs[0] == outputs[1], || {
         format!(
             "h264 deblock luma {luma} vertical {vertical} bs {bs:?} tc0 {tc0:?} alpha {alpha} beta {beta}"
+        )
+    });
+}
+
+/// H.264 whole-macroblock deblocking planes: a 16x16 luma macroblock (8x8
+/// chroma) at (8, 8) with room for its edge-0 reach on the left and top.
+const MB_DB_SIDE: usize = 32;
+const MB_DB_POS: usize = 8;
+
+/// The candidate's whole-macroblock entries against the reference's
+/// per-edge kernels in the standard's order (vertical edges, then
+/// horizontal), on random edge masks and parameters.
+fn check_h264_deblock_mb(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let level = rng.byte();
+    let spread = 1 + rng.below(40) as u8;
+    let mut planes: [Vec<u8>; 2] = core::array::from_fn(|_| {
+        (0..MB_DB_SIDE * MB_DB_SIDE)
+            .map(|_| level.saturating_add(rng.byte() % spread))
+            .collect()
+    });
+    let chroma = rng.below(2) == 0;
+    let mut edges = H264MbEdges {
+        mask: rng.byte(),
+        ..H264MbEdges::default()
+    };
+    if chroma {
+        // 4:2:0 chroma has edges 0 and 2 only.
+        edges.mask &= 0b0101_0101;
+    }
+    for row in &mut edges.edges {
+        for edge in row {
+            *edge = H264EdgeParams {
+                bs: core::array::from_fn(|_| rng.below(5) as u8),
+                tc0: core::array::from_fn(|_| rng.below(26) as u8),
+                alpha: rng.below(256) as u8,
+                beta: rng.below(19) as u8,
+            };
+        }
+    }
+    let pos = (MB_DB_POS, MB_DB_POS);
+    let mut want = planes.clone();
+    {
+        let [u, v] = &mut want;
+        let mut views = [u, v]
+            .map(|p| PlaneViewMut::new(p, MB_DB_SIDE, MB_DB_SIDE, MB_DB_SIDE).expect("plane"));
+        let spacing = if chroma { 2 } else { 4 };
+        let planes_used = if chroma { 2 } else { 1 };
+        for view in views.iter_mut().take(planes_used) {
+            for (d, row) in edges.edges.iter().enumerate() {
+                for (e, edge) in row.iter().enumerate() {
+                    if edges.mask & (1 << (4 * d + e)) == 0 {
+                        continue;
+                    }
+                    let vertical = d == 0;
+                    let at = if vertical {
+                        (pos.0 + e * spacing, pos.1)
+                    } else {
+                        (pos.0, pos.1 + e * spacing)
+                    };
+                    let params = (edge.alpha, edge.beta);
+                    if chroma {
+                        reference.h264_deblock_chroma_edge(
+                            view, at, vertical, edge.bs, edge.tc0, params,
+                        );
+                    } else {
+                        reference
+                            .h264_deblock_luma_edge(view, at, vertical, edge.bs, edge.tc0, params);
+                    }
+                }
+            }
+        }
+    }
+    {
+        let [u, v] = &mut planes;
+        let mut u = PlaneViewMut::new(u, MB_DB_SIDE, MB_DB_SIDE, MB_DB_SIDE).expect("plane");
+        let mut v = PlaneViewMut::new(v, MB_DB_SIDE, MB_DB_SIDE, MB_DB_SIDE).expect("plane");
+        if chroma {
+            candidate.h264_deblock_mb_chroma(&mut u, &mut v, pos, &edges);
+        } else {
+            candidate.h264_deblock_mb_luma(&mut u, pos, &edges);
+        }
+    }
+    record(report, candidate.isa(), planes == want, || {
+        format!(
+            "h264 deblock macroblock chroma {chroma} mask {:#010b}",
+            edges.mask
         )
     });
 }

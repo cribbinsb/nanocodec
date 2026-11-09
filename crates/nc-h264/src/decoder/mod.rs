@@ -190,7 +190,14 @@ impl Decoder {
                 return Err(DecodeError::Malformed("slice macroblock count"));
             }
         }
-        crate::deblock::deblock_picture(&mut recon, &mbs, sps.cols, chroma_offset, slice.deblock);
+        crate::deblock::deblock_picture(
+            &self.dsp,
+            &mut recon,
+            &mbs,
+            sps.cols,
+            chroma_offset,
+            slice.deblock,
+        );
         Ok(recon)
     }
     #[allow(clippy::too_many_arguments)]

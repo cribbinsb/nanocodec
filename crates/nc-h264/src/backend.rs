@@ -1200,6 +1200,7 @@ impl CodecBackend for H264Backend {
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
         deblock_picture(
+            &self.dsp,
             recon,
             &self.mbs,
             self.params.mb_cols,

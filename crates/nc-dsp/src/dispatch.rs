@@ -27,7 +27,9 @@ use crate::deblock::av1::{AV1_EDGE_LINES, Av1EdgeFilter};
 use crate::deblock::av2::{
     AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, Av2EdgeFilter, Av2Segments,
 };
-use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
+use crate::deblock::{
+    self, DeblockFns, Edge, H264MbEdges, HEVC_LINES, HEVC_REACH, HevcEdge, h264_mb,
+};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
 use crate::mc::{self, ConvolveFn, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
@@ -1454,6 +1456,57 @@ impl Dsp {
         // SAFETY: the table matches this CPU; `deblock_edge` checked that
         // every sample the edge reads lies inside `dst`.
         unsafe { (self.deblock.luma)(dst.data_mut(), &edge) }
+    }
+
+    /// Filter every edge of one H.264 luma macroblock (16x16 at (`x`,
+    /// `y`)) that `edges` marks, in the standard's order (§8.7): one call
+    /// per macroblock instead of per edge.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::h264_deblock_luma_edge`] for each marked edge.
+    pub fn h264_deblock_mb_luma(
+        &self,
+        plane: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        edges: &H264MbEdges,
+    ) {
+        h264_mb::for_each_edge(edges, false, |vertical, offset, e| {
+            let pos = if vertical {
+                (x + offset, y)
+            } else {
+                (x, y + offset)
+            };
+            self.h264_deblock_luma_edge(plane, pos, vertical, e.bs, e.tc0, (e.alpha, e.beta));
+        });
+    }
+
+    /// Filter every edge of one H.264 4:2:0 chroma macroblock (8x8 at
+    /// (`x`, `y`) of both chroma planes, which share bS and thresholds)
+    /// that `edges` marks, in the standard's order (§8.7).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::h264_deblock_chroma_edge`] for each marked edge.
+    pub fn h264_deblock_mb_chroma(
+        &self,
+        u: &mut PlaneViewMut<'_>,
+        v: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        edges: &H264MbEdges,
+    ) {
+        let filter_plane = |plane: &mut PlaneViewMut<'_>| {
+            h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
+                let pos = if vertical {
+                    (x + offset, y)
+                } else {
+                    (x, y + offset)
+                };
+                self.h264_deblock_chroma_edge(plane, pos, vertical, e.bs, e.tc0, (e.alpha, e.beta));
+            });
+        };
+        filter_plane(u);
+        filter_plane(v);
     }
 
     /// Filter one H.264 4:2:0 chroma edge (§8.7.2.3, §8.7.2.4): the 8 lines

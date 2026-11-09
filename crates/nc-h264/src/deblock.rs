@@ -10,12 +10,13 @@
 //! off or move its thresholds (`FilterOffsetA`/`FilterOffsetB`, §8.7.2.2);
 //! normal encodes use [`DeblockControl::DEFAULT`] (on, zero offsets).
 //!
-//! The boundary strengths are derived here; the sample filtering of each
-//! edge (§8.7.2.3, §8.7.2.4) is `nc_dsp::Dsp::h264_deblock_luma_edge` /
-//! `h264_deblock_chroma_edge` (SIMD across the lines of an edge).
+//! The boundary strengths and thresholds are derived here into one
+//! [`H264MbEdges`] per macroblock and plane type; the sample filtering
+//! (§8.7.2.3, §8.7.2.4) is `nc_dsp::Dsp::h264_deblock_mb_luma` /
+//! `h264_deblock_mb_chroma`, one call per macroblock.
 
-use nc_common::{Picture, PlaneIndex, PlaneViewMut};
-use nc_dsp::Dsp;
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::{Dsp, H264EdgeParams, H264MbEdges};
 use nc_encoder::Mv;
 
 use crate::mbinfo::MbInfo;
@@ -81,6 +82,7 @@ enum Direction {
 /// `chroma_offset` is the PPS `chroma_qp_index_offset` (§8.7.2.2: `QPc` of
 /// each side); `control` the slice header's deblocking control.
 pub fn deblock_picture(
+    dsp: &Dsp,
     recon: &mut Picture,
     mbs: &[Option<MbInfo>],
     mb_cols: usize,
@@ -90,71 +92,119 @@ pub fn deblock_picture(
     if !control.filters() {
         return;
     }
-    let dsp = Dsp::new();
     // Boundary strengths of every macroblock first (`None`: all zero), then
-    // each plane filtered in one pass with one view. Planes do not interact,
-    // and within a plane the order (macroblocks in raster order, vertical
-    // edges before horizontal ones) is the standard's.
+    // each plane type filtered in one pass, one call per macroblock. Planes
+    // do not interact, and within a plane the order (macroblocks in raster
+    // order, vertical edges before horizontal ones) is the standard's.
     let strengths: Vec<Option<MbStrengths>> = (0..mbs.len())
         .map(|index| mb_strengths(mbs, mb_cols, index))
         .collect();
-    let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
+    let mut luma = recon.plane_mut(PlaneIndex::Y).view_mut();
     for (index, (bs, mb)) in strengths.iter().zip(mbs).enumerate() {
         let (Some(bs), Some(mb)) = (bs, mb) else {
             continue;
         };
-        let (col, row) = (index % mb_cols, index / mb_cols);
-        for (d, dir) in [Direction::Vertical, Direction::Horizontal]
-            .into_iter()
-            .enumerate()
-        {
-            for (edge, &edge_bs) in bs[d].iter().enumerate() {
-                // With the 8x8 transform the internal luma edges 1 and 3 are
-                // not transform block edges and are not filtered (§8.7).
-                if mb.transform_8x8 && edge % 2 == 1 {
-                    continue;
-                }
-                let qp = edge_qps(mbs, mb_cols, index, dir, edge);
-                let luma = Thresholds::at(average_qp(qp), control);
-                filter_luma_edge(&dsp, &mut view, (col, row), dir, edge, edge_bs, luma);
-            }
-        }
-    }
-    for plane in [PlaneIndex::U, PlaneIndex::V] {
-        let mut view = recon.plane_mut(plane).view_mut();
-        for (index, bs) in strengths.iter().enumerate() {
-            let Some(bs) = bs else {
-                continue;
-            };
+        let edges = luma_edges(
+            bs,
+            mb.qp,
+            |dir| edge_qps(mbs, mb_cols, index, dir, 0),
+            control,
+        );
+        if edges.mask != 0 {
             let (col, row) = (index % mb_cols, index / mb_cols);
-            for (d, dir) in [Direction::Vertical, Direction::Horizontal]
-                .into_iter()
-                .enumerate()
-            {
-                // Chroma edges 0 and 1 (4 chroma samples apart) sit on luma
-                // edges 0 and 2; chroma sample k of an edge takes the bS of
-                // luma segment k / 2.
-                for chroma_edge in 0..2 {
-                    let edge_bs = bs[d][2 * chroma_edge];
-                    // Each side's QPc, then averaged (§8.7.2.2, chromaEdgeFlag 1).
-                    let (p, q) = edge_qps(mbs, mb_cols, index, dir, 2 * chroma_edge);
-                    let chroma = Thresholds::at(
-                        average_qp((chroma_qp(p, chroma_offset), chroma_qp(q, chroma_offset))),
-                        control,
-                    );
-                    filter_chroma_edge(
-                        &dsp,
-                        &mut view,
-                        (col, row),
-                        dir,
-                        chroma_edge,
-                        edge_bs,
-                        chroma,
-                    );
-                }
-            }
+            dsp.h264_deblock_mb_luma(&mut luma, (col * MB_SIZE, row * MB_SIZE), &edges);
         }
     }
+    let [_, u, v] = recon.planes_mut();
+    let (mut u, mut v) = (u.view_mut(), v.view_mut());
+    for (index, (bs, mb)) in strengths.iter().zip(mbs).enumerate() {
+        let (Some(bs), Some(mb)) = (bs, mb) else {
+            continue;
+        };
+        let neighbour_qps = |dir| edge_qps(mbs, mb_cols, index, dir, 0);
+        let edges = chroma_edges(bs, mb.qp, neighbour_qps, chroma_offset, control);
+        if edges.mask != 0 {
+            let (col, row) = (index % mb_cols, index / mb_cols);
+            let pos = (col * MB_CHROMA_SIZE, row * MB_CHROMA_SIZE);
+            dsp.h264_deblock_mb_chroma(&mut u, &mut v, pos, &edges);
+        }
+    }
+}
+
+/// Luma macroblock size, and 4:2:0 chroma.
+const MB_SIZE: usize = 16;
+const MB_CHROMA_SIZE: usize = 8;
+
+/// The luma edges of a macroblock with boundary strengths `bs` and `QP_Y`
+/// `qp`: internal edges share the macroblock's thresholds, looked up once;
+/// edge 0 averages with the neighbour's QP (`edge0_qps(dir)` gives the p and
+/// q `QP_Y` across it). Edges whose bS is all zero (the picture's own edges,
+/// and with the 8x8 transform internal edges 1 and 3, which are not
+/// transform block edges: §8.7) are left out of the mask.
+fn luma_edges(
+    bs: &MbStrengths,
+    qp: u8,
+    edge0_qps: impl Fn(Direction) -> (u8, u8),
+    control: DeblockControl,
+) -> H264MbEdges {
+    let internal = Thresholds::at(qp, control);
+    let mut edges = H264MbEdges::default();
+    for (d, dir) in [Direction::Vertical, Direction::Horizontal]
+        .into_iter()
+        .enumerate()
+    {
+        for (e, &edge_bs) in bs[d].iter().enumerate() {
+            if edge_bs == [0; 4] {
+                continue;
+            }
+            let t = if e == 0 {
+                Thresholds::at(average_qp(edge0_qps(dir)), control)
+            } else {
+                internal
+            };
+            edges.mask |= 1 << (4 * d + e);
+            edges.edges[d][e] = t.edge(edge_bs);
+        }
+    }
+    edges
+}
+
+/// The 4:2:0 chroma edges of a macroblock (both planes): edges 0 and 2 of
+/// the luma grid, with the luma bS (chroma line k takes segment k / 2) and
+/// thresholds at the average of each side's `QPc` (§8.7.2.2, chromaEdgeFlag
+/// 1); `chroma_offset` is the PPS `chroma_qp_index_offset`.
+fn chroma_edges(
+    bs: &MbStrengths,
+    qp: u8,
+    edge0_qps: impl Fn(Direction) -> (u8, u8),
+    chroma_offset: i8,
+    control: DeblockControl,
+) -> H264MbEdges {
+    let internal = Thresholds::at(chroma_qp(qp, chroma_offset), control);
+    let mut edges = H264MbEdges::default();
+    for (d, dir) in [Direction::Vertical, Direction::Horizontal]
+        .into_iter()
+        .enumerate()
+    {
+        for e in [0, 2] {
+            let edge_bs = bs[d][e];
+            if edge_bs == [0; 4] {
+                continue;
+            }
+            let t = if e == 0 {
+                let (p, q) = edge0_qps(dir);
+                Thresholds::at(
+                    average_qp((chroma_qp(p, chroma_offset), chroma_qp(q, chroma_offset))),
+                    control,
+                )
+            } else {
+                internal
+            };
+            edges.mask |= 1 << (4 * d + e);
+            edges.edges[d][e] = t.edge(edge_bs);
+        }
+    }
+    edges
 }
 
 /// `QP_Y` of the p and q sides of luma edge `edge` of macroblock `index`:
@@ -329,69 +379,19 @@ impl Thresholds {
         }
     }
 
-    /// `tC0` of each bS (0 where bS is 0 or 4, where it is unused).
-    fn tc0s(self, bs: [u8; 4]) -> [u8; 4] {
-        bs.map(|b| match b {
-            1..=3 => DEBLOCK_TC0[self.index_a][usize::from(b) - 1],
-            _ => 0,
-        })
+    /// The edge parameters of bS `bs` at these thresholds; `tC0` is 0
+    /// where bS is 0 or 4 (unused there).
+    fn edge(self, bs: [u8; 4]) -> H264EdgeParams {
+        H264EdgeParams {
+            bs,
+            tc0: bs.map(|b| match b {
+                1..=3 => DEBLOCK_TC0[self.index_a][usize::from(b) - 1],
+                _ => 0,
+            }),
+            alpha: self.alpha,
+            beta: self.beta,
+        }
     }
-}
-
-/// Filter luma edge `edge` (0..=3) of the macroblock at (`col`, `row`).
-fn filter_luma_edge(
-    dsp: &Dsp,
-    plane: &mut PlaneViewMut<'_>,
-    (col, row): (usize, usize),
-    dir: Direction,
-    edge: usize,
-    bs: [u8; 4],
-    t: Thresholds,
-) {
-    if bs == [0; 4] {
-        return; // includes the picture's own edges, which are never filtered
-    }
-    let (x, y) = match dir {
-        Direction::Vertical => (col * 16 + edge * 4, row * 16),
-        Direction::Horizontal => (col * 16, row * 16 + edge * 4),
-    };
-    dsp.h264_deblock_luma_edge(
-        plane,
-        (x, y),
-        dir == Direction::Vertical,
-        bs,
-        t.tc0s(bs),
-        (t.alpha, t.beta),
-    );
-}
-
-/// Filter chroma edge `chroma_edge` (0..=1) of the chroma `plane` of the
-/// macroblock at (`col`, `row`); chroma line `k` takes the bS of luma
-/// segment `k / 2`.
-fn filter_chroma_edge(
-    dsp: &Dsp,
-    plane: &mut PlaneViewMut<'_>,
-    (col, row): (usize, usize),
-    dir: Direction,
-    chroma_edge: usize,
-    bs: [u8; 4],
-    t: Thresholds,
-) {
-    if bs == [0; 4] {
-        return;
-    }
-    let (x, y) = match dir {
-        Direction::Vertical => (col * 8 + chroma_edge * 4, row * 8),
-        Direction::Horizontal => (col * 8, row * 8 + chroma_edge * 4),
-    };
-    dsp.h264_deblock_chroma_edge(
-        plane,
-        (x, y),
-        dir == Direction::Vertical,
-        bs,
-        t.tc0s(bs),
-        (t.alpha, t.beta),
-    );
 }
 
 #[cfg(test)]
