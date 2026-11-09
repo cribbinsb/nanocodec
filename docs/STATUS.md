@@ -569,6 +569,15 @@ historical results; the overnight log records the current continuation.
 - VP9 should be similar to our own HEVC: BD ~ 0 vs nanocodec-hevc.
 - CPU (assumption until Mark decides): the counterpart's bar, i.e. AV2 <= SVT M12
   --rtc like AV1, VP9 like HEVC.
+- AV2 CPU target (Mark, 2026-11-09): AV2 <= ~1.2x our AV1 Default's CPU,
+  rate-matched (same CBR target), Jetson and x86 weighted 2:1. The format's
+  inherent extra cost (entropy contexts, longer deblock) is about 10-20%;
+  anything beyond that is implementation debt (trial coding of blocks that
+  end up skipped, large-transform work, copies, rate-estimate writes).
+  Baseline at 6c8529bf (crowd_mot17_09 720p CBR, 150 f Jetson core 3 / 60 f
+  x86 callgrind): Jetson 1.71x / 1.70x / 1.67x and x86 1.80x / 1.78x / 1.68x
+  at 300 / 600 / 1200 kbps, weighted ~1.72x. Progress: docs/handoff/av2.md
+  "CPU target".
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
 

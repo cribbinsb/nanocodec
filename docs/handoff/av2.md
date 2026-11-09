@@ -605,6 +605,38 @@ has measured: H.264 keeps 1.1 margins if its screen says so, and HEVC its
 pinning them explicitly. Each codec's change needs a byte-identity check,
 or a J_real screen where its effective value changes (H.264, VP9).
 
+## CPU target (2026-11-09)
+
+Target (Mark, via the coordinator): AV2 <= ~1.2x our AV1 Default's CPU,
+rate-matched, with Jetson and x86 weighted 2:1. Rank CPU work by about 2:1
+Jetson:x86, use that weighted dCPU in J_real screens, and do not land a
+change that costs x86 more than ~1% unless the Jetson gain clearly
+outweighs it. Rate-matched means the same CBR target, not the same QP: at
+equal rate AV2 runs a finer quantizer than AV1, so its ratio is higher than
+the fixed-QP one (P frames at q181: 1.43x x86).
+
+How to measure:
+- Jetson: `jratio.sh` style rotated rounds on core 3 under the exclusive
+  lock (`~/nanocodec-data/jetson-timed.sh`), crowd_mot17_09 720p 150 f,
+  `--bitrate 300|600|1200 --intra-period 300`, user+sys CPU per frame.
+  Builds go through `jetson-build.sh` (shared lock); perf report and
+  annotate run unlocked under `nice -n 19`.
+- x86: callgrind, same clip and targets, 60 f.
+
+| Build | Jetson 300 / 600 / 1200 | x86 300 / 600 / 1200 | Weighted |
+|---|---|---|---|
+| 6c8529bf | 1.71 / 1.70 / 1.67 | 1.80 / 1.78 / 1.68 | ~1.72x |
+
+Today's cuts before the baseline (crowd 720p q181, 60 f, Jetson core 3):
+de9ec951 edge grid indices -4.2%; f5a63a7e quantizer through the SIMD
+kernel -0.9%; 9062c88f texture zero test before large transforms -1.2%;
+6c8529bf zero test allowance 4 -4.8% (x86 -2.7%). Where the rest is, by
+the AV2-vs-AV1 Jetson stage comparison at de9ec951 (Mcycles per 60 f):
+transforms +397 (2.5x the samples: 32x32 and 64x64 forwards on blocks
+that end up skipped), memcpy/memset +171 (many small copies, no
+frame-sized ones), deblock about +150, coefficient coding +125, intra +88,
+MV candidates about +60.
+
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
 Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key
