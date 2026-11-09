@@ -552,7 +552,7 @@ impl CodecBackend for Vp9Backend {
                     self.lossless,
                     coefficients,
                     steps,
-                    Rounding::Intra,
+                    (Rounding::Intra, 1),
                     levels,
                 );
                 bits += coeff::cost(levels, model, probs, 0);
@@ -1695,7 +1695,7 @@ impl Vp9Backend {
                         self.lossless,
                         coefficients,
                         steps,
-                        rounding,
+                        (rounding, min_level),
                         levels,
                     );
                 // Past qindex 255 the residual is quantised as if at the

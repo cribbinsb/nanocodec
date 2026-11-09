@@ -193,8 +193,6 @@ pub(crate) fn planned_min_level(rounding: Rounding, lambda_scale: f32) -> i32 {
     ((keep * lambda_scale.sqrt()).ceil() as i32).max(1)
 }
 
-/// Quantize raster coefficients into `levels`; returns whether any is
-/// nonzero. Lossless coefficients are copied (already quantized).
 /// Zero the levels below `min_level` ([`planned_min_level`]), the ones a
 /// quantiser at the planned step past qindex 255 would zero. Returns
 /// whether any level is left.
@@ -209,13 +207,17 @@ pub(crate) fn apply_planned_dead_zone(tx: TxSize, min_level: i32, levels: &mut [
     any
 }
 
+/// Quantize raster `coefficients` into `levels`; returns whether any level
+/// of at least `min_level` ([`planned_min_level`]; 1 counts every nonzero
+/// level) may be left. Lossless coefficients are copied (already
+/// quantized).
 pub(crate) fn quantize(
     dsp: &nc_dsp::Dsp,
     tx: TxSize,
     lossless: bool,
     coefficients: &[i32],
     steps: Steps,
-    rounding: Rounding,
+    (rounding, min_level): (Rounding, i32),
     levels: &mut [i32],
 ) -> bool {
     let area = tx.area();
@@ -224,13 +226,14 @@ pub(crate) fn quantize(
         return levels[..area].iter().any(|&l| l != 0);
     }
     let shift = tx.dequant_shift();
-    // Exact shortcut: below the smallest magnitude that rounds to one
-    // with the smaller step, every level is zero. On the Jetson this scan
+    // Exact shortcut: below the smallest magnitude that rounds to
+    // `min_level` with the smaller step, every level is zero or below the
+    // dead zone that zeroes it next. On the Jetson this scan
     // is cheaper than the vector quantizer for the many all-zero blocks
     // (without it: +2.3% encode CPU, crowd 720p q230), although x86
     // callgrind counts it, with the zero fill, as a loss.
     let step = steps.dc.min(steps.ac);
-    let threshold = step - step / rounding.divisor();
+    let threshold = min_level * step - step / rounding.divisor();
     let largest = coefficients[..area]
         .iter()
         .map(|c| c.unsigned_abs())
@@ -384,7 +387,7 @@ mod tests {
                 false,
                 &coefficients,
                 steps,
-                Rounding::Intra,
+                (Rounding::Intra, 1),
                 &mut levels
             ));
             let dequantized: Vec<i32> = levels
@@ -429,7 +432,7 @@ mod tests {
                 false,
                 &coefficients,
                 steps,
-                Rounding::Intra,
+                (Rounding::Intra, 1),
                 &mut levels,
             );
             assert!(dequantize_level(tx, 0, levels[0], steps) <= i32::from(i16::MAX));
@@ -455,7 +458,7 @@ mod tests {
             true,
             &coefficients,
             Steps::new(0, 0, 0),
-            Rounding::Intra,
+            (Rounding::Intra, 1),
             &mut levels,
         );
         let dequantized: Vec<i32> = levels.iter().map(|&l| l * 4).collect();
