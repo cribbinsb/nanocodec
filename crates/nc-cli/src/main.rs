@@ -6,7 +6,8 @@
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
 //!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
 //!                  [--param name=value]...
-//! nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv
+//! nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream [--output decoded.yuv]
+//!                  [--frame-md5 frames.md5]
 //! nanocodec params      # list tunable parameters, defaults, ranges
 //! ```
 //!
@@ -29,6 +30,7 @@ mod decode;
 mod extract;
 mod framing;
 mod input;
+mod md5;
 mod params;
 mod rate_control;
 mod timestamps;
@@ -108,7 +110,8 @@ const USAGE: &str = concat!(
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
     "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]... [--resize FRAME:WxH]...\n",
-    "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
+    "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream [--output decoded.yuv]\n",
+    "                 [--frame-md5 frames.md5]\n",
     "       nanocodec extract --codec av1|av2|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
     "       nanocodec params [--codec av1|h264|hevc|vp9|av2]"

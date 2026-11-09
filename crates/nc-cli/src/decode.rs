@@ -1,5 +1,6 @@
-//! Native streaming decode of our IVF and Annex-B output, and of any HEVC
-//! Main-profile Annex-B stream (pictures written in output order).
+//! Native streaming decode of IVF (AV1, VP9, AV2) and Annex-B output (any
+//! HEVC Main-profile stream, pictures in output order), to raw I420 (`--output`) and/or one MD5 line per shown
+//! frame (`--frame-md5`, the form of the libvpx test vectors' `.md5`).
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
@@ -7,22 +8,25 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 
-use nc_common::{Picture, decode::DecodeError, yuv};
+use nc_common::{Picture, PlaneIndex, decode::DecodeError};
 use nc_encoder::Codec;
 
 use crate::framing::{ivf_fourcc, read_annex_b, read_ivf, read_nal_units};
+use crate::md5::{self, Md5};
 
 #[derive(Debug)]
 struct DecodeArgs {
     codec: Codec,
     input: PathBuf,
-    output: PathBuf,
+    output: Option<PathBuf>,
+    frame_md5: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     let mut codec = None;
     let mut input = None;
     let mut output = None;
+    let mut frame_md5 = None;
     let (pairs, remainder) = args.as_chunks::<2>();
     for pair in pairs {
         let value = pair[1].clone();
@@ -39,6 +43,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
             }
             "--input" if input.is_none() => input = Some(PathBuf::from(value)),
             "--output" if output.is_none() => output = Some(PathBuf::from(value)),
+            "--frame-md5" if frame_md5.is_none() => frame_md5 = Some(PathBuf::from(value)),
             flag => return Err(format!("unknown or repeated decode option '{flag}'")),
         }
     }
@@ -48,7 +53,12 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     Ok(DecodeArgs {
         codec: codec.ok_or("missing --codec")?,
         input: input.ok_or("missing --input")?,
-        output: output.ok_or("missing --output")?,
+        output: if output.is_none() && frame_md5.is_none() {
+            return Err("missing --output or --frame-md5".into());
+        } else {
+            output
+        },
+        frame_md5,
     })
 }
 
@@ -56,17 +66,74 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
     let input =
         File::open(&args.input).map_err(|error| format!("{}: {error}", args.input.display()))?;
-    if let (Ok(input), Ok(output)) = (args.input.canonicalize(), args.output.canonicalize())
-        && input == output
-    {
-        return Err("decode input and output must be different files".into());
-    }
-    let output = File::create(&args.output)
-        .map_err(|error| format!("{}: {error}", args.output.display()))?;
+    let create = |path: &PathBuf| -> Result<BufWriter<File>, String> {
+        if let (Ok(input), Ok(output)) = (args.input.canonicalize(), path.canonicalize())
+            && input == output
+        {
+            return Err("decode input and output must be different files".into());
+        }
+        let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(BufWriter::new(file))
+    };
+    let mut yuv_output = args.output.as_ref().map(create).transpose()?;
+    let mut md5_output = args.frame_md5.as_ref().map(create).transpose()?;
     let mut input = BufReader::new(input);
-    let mut output = BufWriter::new(output);
-    decode_stream(args.codec, &mut input, &mut output)?;
-    output.flush().map_err(|error| error.to_string())
+    decode_stream(args.codec, &mut input, &mut |frame: &Shown| {
+        if let Some(output) = yuv_output.as_mut() {
+            frame
+                .visit_rows(|row| output.write_all(row))
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(output) = md5_output.as_mut() {
+            writeln!(output, "{}", frame.md5()).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })?;
+    for output in yuv_output.iter_mut().chain(md5_output.iter_mut()) {
+        output.flush().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// A decoded picture and its visible size (odd sizes crop the even
+/// picture; 4:2:0 chroma covers `(size + 1) / 2`).
+struct Shown {
+    picture: Picture,
+    width: usize,
+    height: usize,
+}
+
+impl Shown {
+    fn whole(picture: Picture) -> Self {
+        Self {
+            width: picture.width(),
+            height: picture.height(),
+            picture,
+        }
+    }
+
+    /// Every visible row, planes in order (raw I420).
+    fn visit_rows<E>(&self, mut visit: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+        for plane in PlaneIndex::ALL {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
+            let view = self.picture.plane(plane).view();
+            for y in 0..h {
+                visit(&view.row(y)[..w])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn md5(&self) -> String {
+        let mut hasher = Md5::new();
+        self.visit_rows::<()>(|row| {
+            hasher.update(row);
+            Ok(())
+        })
+        .expect("hashing cannot fail");
+        md5::hex(&hasher.finish())
+    }
 }
 
 enum Decoder {
@@ -86,25 +153,34 @@ impl Decoder {
             Codec::Hevc => Self::Hevc(Box::default()),
         }
     }
-    fn decode(&mut self, packet: &[u8]) -> Result<Picture, String> {
+    /// The picture a packet shows, if any (VP9 packets may hold only
+    /// hidden frames).
+    fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown>, String> {
         let result = match self {
-            Self::Av1(decoder) => decoder.decode(packet),
-            Self::Vp9(decoder) => decoder.decode(packet),
-            Self::Av2(decoder) => decoder.decode(packet),
-            Self::H264(decoder) => decoder.decode(packet),
-            Self::Hevc(decoder) => decoder.decode(packet),
+            Self::Av1(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+            Self::Vp9(decoder) => decoder.decode_packet(packet).map(|frame| {
+                frame.map(|f| Shown {
+                    picture: f.picture,
+                    width: f.width,
+                    height: f.height,
+                })
+            }),
+            Self::Av2(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+            Self::H264(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+            Self::Hevc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
         };
         result.map_err(|error: DecodeError| error.to_string())
     }
 }
 
-fn decode_stream<R: BufRead, W: Write>(
+fn decode_stream<R: BufRead>(
     codec: Codec,
     input: &mut R,
-    output: &mut W,
+    output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
-    let count = match codec {
+    let mut shown = 0;
+    match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => read_ivf(input, |header, frame| {
             if ivf_fourcc(codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
                 return Err("IVF codec identifier disagrees with --codec".into());
@@ -112,18 +188,20 @@ fn decode_stream<R: BufRead, W: Write>(
             // The IVF header carries the first picture size only: a stream
             // may change size at a key frame (`--resize`), each picture is
             // written at its own size.
-            let picture = decoder.decode(frame.packet)?;
-            yuv::write_frame(output, &picture).map_err(|error| error.to_string())
+            if let Some(frame) = decoder.decode(frame.packet)? {
+                shown += 1;
+                output(&frame)?;
+            }
+            Ok(())
         })?,
         Codec::Hevc => {
             let Decoder::Hevc(hevc) = &mut decoder else {
                 unreachable!("HEVC decoder for HEVC input");
             };
-            let mut pictures = 0u64;
             let mut write = |hevc: &mut nc_hevc::Decoder| -> Result<(), String> {
                 while let Some(picture) = hevc.next_output() {
-                    yuv::write_frame(output, &picture).map_err(|error| error.to_string())?;
-                    pictures += 1;
+                    shown += 1;
+                    output(&Shown::whole(picture))?;
                 }
                 Ok(())
             };
@@ -133,24 +211,37 @@ fn decode_stream<R: BufRead, W: Write>(
             })?;
             hevc.flush().map_err(|error| error.to_string())?;
             write(hevc)?;
-            pictures
+            0
         }
         Codec::H264 => read_annex_b(codec, input, |packet| {
-            let picture = decoder.decode(packet)?;
-            yuv::write_frame(output, &picture).map_err(|error| error.to_string())
+            if let Some(frame) = decoder.decode(packet)? {
+                shown += 1;
+                output(&frame)?;
+            }
+            Ok(())
         })?,
     };
-    if count == 0 {
+    if shown == 0 {
         return Err("input contains no decoded pictures".into());
     }
-    Ok(count)
+    Ok(shown)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::framing::MAX_PACKET_BYTES;
+    use nc_common::yuv;
     use std::io::Cursor;
+    /// Collect the raw I420 output.
+    fn yuv_sink(out: &mut Vec<u8>) -> impl FnMut(&Shown) -> Result<(), String> + '_ {
+        move |frame| {
+            frame.visit_rows::<String>(|row| {
+                out.extend_from_slice(row);
+                Ok(())
+            })
+        }
+    }
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| (*s).into()).collect()
     }
@@ -179,32 +270,49 @@ mod tests {
         let header = ivf_header();
         for n in 0..=header.len() {
             assert!(
-                decode_stream(Codec::Av1, &mut Cursor::new(&header[..n]), &mut Vec::new()).is_err()
+                decode_stream(
+                    Codec::Av1,
+                    &mut Cursor::new(&header[..n]),
+                    &mut yuv_sink(&mut Vec::new())
+                )
+                .is_err()
             );
         }
         let mut oversized = header.clone();
         oversized.extend_from_slice(&((MAX_PACKET_BYTES + 1) as u32).to_le_bytes());
         oversized.extend_from_slice(&[0; 8]);
         assert!(
-            decode_stream(Codec::Av1, &mut Cursor::new(oversized), &mut Vec::new())
-                .unwrap_err()
-                .contains("64 MiB")
+            decode_stream(
+                Codec::Av1,
+                &mut Cursor::new(oversized),
+                &mut yuv_sink(&mut Vec::new())
+            )
+            .unwrap_err()
+            .contains("64 MiB")
         );
         let mut partial = header.clone();
         partial.push(1);
         assert!(
-            decode_stream(Codec::Av1, &mut Cursor::new(partial), &mut Vec::new())
-                .unwrap_err()
-                .contains("frame header")
+            decode_stream(
+                Codec::Av1,
+                &mut Cursor::new(partial),
+                &mut yuv_sink(&mut Vec::new())
+            )
+            .unwrap_err()
+            .contains("frame header")
         );
         let mut payload = header;
         payload.extend_from_slice(&100u32.to_le_bytes());
         payload.extend_from_slice(&[0; 8]);
         payload.push(0);
         assert!(
-            decode_stream(Codec::Av1, &mut Cursor::new(payload), &mut Vec::new())
-                .unwrap_err()
-                .contains("payload")
+            decode_stream(
+                Codec::Av1,
+                &mut Cursor::new(payload),
+                &mut yuv_sink(&mut Vec::new())
+            )
+            .unwrap_err()
+            .contains("payload")
         );
         for codec in [Codec::H264, Codec::Hevc] {
             for input in [
@@ -213,7 +321,14 @@ mod tests {
                 vec![0, 0, 1, 0x02],
                 vec![0, 0, 1, 0x67, 0x80],
             ] {
-                assert!(decode_stream(codec, &mut Cursor::new(input), &mut Vec::new()).is_err());
+                assert!(
+                    decode_stream(
+                        codec,
+                        &mut Cursor::new(input),
+                        &mut yuv_sink(&mut Vec::new())
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -245,14 +360,23 @@ mod tests {
         let stream = ivf.finish().unwrap();
         let mut output = Vec::new();
         assert_eq!(
-            decode_stream(Codec::Vp9, &mut Cursor::new(&stream), &mut output).unwrap(),
+            decode_stream(
+                Codec::Vp9,
+                &mut Cursor::new(&stream),
+                &mut yuv_sink(&mut output)
+            )
+            .unwrap(),
             3
         );
         assert_eq!(output, expected);
         assert!(
-            decode_stream(Codec::Av1, &mut Cursor::new(&stream), &mut Vec::new())
-                .unwrap_err()
-                .contains("identifier")
+            decode_stream(
+                Codec::Av1,
+                &mut Cursor::new(&stream),
+                &mut yuv_sink(&mut Vec::new())
+            )
+            .unwrap_err()
+            .contains("identifier")
         );
     }
 }

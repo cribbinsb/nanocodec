@@ -73,10 +73,10 @@ pub(crate) fn read_ivf<R: BufRead>(
     {
         return Err("unsupported IVF header (expected version 0 AV01, AV02 or VP90)".into());
     }
-    let width = usize::from(u16::from_le_bytes([header[12], header[13]]));
-    let height = usize::from(u16::from_le_bytes([header[14], header[15]]));
-    if width == 0 || height == 0 || header[16..20] == [0; 4] || header[20..24] == [0; 4] {
-        return Err("invalid IVF dimensions or time base".into());
+    // The header's picture size is informational: frames carry their own,
+    // and libvpx writes 0 for spatial-layer streams (vp90-2-22-svc_*.ivf).
+    if header[16..20] == [0; 4] || header[20..24] == [0; 4] {
+        return Err("invalid IVF time base".into());
     }
     let header = IvfHeader { bytes: header };
     let mut count = 0;
