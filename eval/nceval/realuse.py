@@ -424,7 +424,8 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
         return None
     curves = runner.measure(f"board {label} ours", [ours, bar, *context], clips, args.frames)
     record = {"codec": row.codec.value, "preset": row.preset, "encoder": row.encoder,
-              "binary": str(args.binary), "frames": args.frames, "ladder_kbps": LADDER_KBPS,
+              "binary": str(args.binary),
+              "binary_commit": getattr(args, "binary_commit", None), "frames": args.frames, "ladder_kbps": LADDER_KBPS,
               "date": datetime.datetime.now().isoformat(timespec="minutes"), "anchors": {},
               "unreachable": {f.name: sorted(runner.unreachable.get(f.name, ()))
                               for f in (ours, bar, *context)},
@@ -500,6 +501,8 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
              "(non-compliant), ours / anchor; BD is computed without regard to them, and a "
              "weakness against a non-compliant anchor is marked. Definitions: "
              "docs/PROCEDURES.md.", "",
+             "Binaries: " + "; ".join(f"{r['encoder']} {r.get('binary_commit') or 'commit unrecorded'}"
+                                      f" ({r['date']})" for r in records) + ".", "",
              "| Codec | Preset | Anchor | J_real | " + " | ".join(h for _, h, _ in BOARD_COLUMNS)
              + " | worse clips (J full) | guards | overshot targets >10% (ours / anchor) "
              "| buffer overrun frames (ours / anchor) | non-compliant points (ours / anchor) |",
@@ -630,6 +633,7 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--over-budget", action="store_true")
     b.add_argument("--presets-dir", default=str(PRESETS_DIR),
                    help="preset files for the rows (a frozen build: its own commit's presets/)")
+    b.add_argument("--binary-commit", help="the commit --binary was built from (shown on the page)")
     b.add_argument("--clipset", help="a clip set by name (adv12: the held-out pristine "
                                      "robustness set) or JSON path, instead of VAL natural")
     r = sub.add_parser("render", help="rewrite the page from the stored rows")
