@@ -360,3 +360,22 @@ implementation a410a6a, adopted 7c06321). Default is unchanged (scale 0).
 - Evidence: `work/av1-post-demo-speed/cdef-model-cap3-seed010-{train21,val12}/`
   (`summary.json`, `coordinator-audit.json`, `root-verification.json`,
   `integration-byte-checks.json`), browser `work/overnight/av1-cap3-browser/`.
+
+## Structural CDEF / loop-filter speed levers for Fast — 2026-11-09 (rejected)
+
+Goal: about -10% Fast CPU beyond the parameter floor (~0.70x Default).
+Fast already runs `av1.loop_filter = 0`, so there is no loop-filter lever.
+x86 callgrind, `--preset av1-fast`, QP 180, 720p (crowd_mot20_02,
+lowlight_pp22_004); no Jetson timing (the J_real result ruled the strongest
+lever out first). Patch: `work/ratecontrol/av1-cdef-fast-levers-wip.patch`.
+
+| Lever | x86 instructions | Cost |
+|---|---|---|
+| `cdef_flat_sb_contrast` (no luma trial filter on 64x64 blocks whose 8x8 directional contrast is all low; chroma still filtered, both sets share it) | -0.05..-0.5% | +0.6% bytes at 65536 |
+| `cdef_nonbase_off` (CDEF off on non-base P frames) | -2.4% / -1.7% | J_real (Fast, proxy-4) +6.1%, class and worst-1% guards fail |
+| existing `av1.cdef_local_search_period` 2 / 4 (20 f) | -0.5% / -0.5..-0.9% | +0.0..+0.4% bytes |
+
+The CDEF search (one luma trial pass plus `Units::of`) is a small part of
+CDEF; the apply filter passes dominate and cannot be skipped without
+quality loss. Fast's remaining CDEF cost is a kernel (SIMD) problem, not a
+parameter one.
