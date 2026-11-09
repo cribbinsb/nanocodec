@@ -146,6 +146,8 @@ pub(crate) fn read_annex_b<R: BufRead>(
                 if nal.len() < 2 {
                     return Err("truncated VVC NAL header".into());
                 }
+                // H.266 Table 5 NAL unit types: TRAIL_NUT 0 and IDR_N_LP 8
+                // carry a picture; SPS_NUT 15 and PPS_NUT 16 precede it.
                 match nal[1] >> 3 {
                     0 | 8 => true,
                     15 | 16 => false,
