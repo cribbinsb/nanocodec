@@ -110,11 +110,13 @@ impl IntraEdges {
                 let weight = (position >> 1) & WEIGHT_MASK;
                 *sample = interpolate(i32::from(left[at]), i32::from(left[at + 1]), weight);
             }
-            for (j, sample) in row.iter_mut().enumerate().skip(split) {
-                let position = ((j as i32) << POSITION_BITS) - (i as i32 + 1) * dx;
+            // Along the row the above projections step one whole sample per
+            // column at one weight, so the above part is a single run.
+            if split < n {
+                let position = ((split as i32) << POSITION_BITS) - (i as i32 + 1) * dx;
                 let at = ((position >> POSITION_BITS) + 1) as usize;
                 let weight = (position >> 1) & WEIGHT_MASK;
-                *sample = interpolate(i32::from(above[at]), i32::from(above[at + 1]), weight);
+                interpolate_run(&above[at..], weight, &mut row[split..]);
             }
         }
     }
