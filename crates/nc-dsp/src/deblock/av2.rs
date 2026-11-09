@@ -31,24 +31,62 @@ const RAMP_WEIGHT: [i32; MAX_WIDTH] = [85, 51, 37, 28, 23, 20, 17, 15];
 /// every offset exactly.
 pub(crate) const AV2_Q15_RAMP_SCALE: i32 = 1 << (15 - RAMP_SHIFT);
 
-/// The Q15 factor of a ramp of width `width` (1..=8) at `distance` samples
-/// from the edge (0 at p0/q0): `weight(width) · (width − distance) ·`
-/// [`AV2_Q15_RAMP_SCALE`], 0 beyond the ramp.
-pub(crate) fn q15_ramp_factor(width: usize, distance: usize) -> i16 {
+/// The Q15 factor of a ramp of width `width` (0..=8, 0: no ramp) at
+/// `distance` samples from the edge (0 at p0/q0): `weight(width) · (width
+/// − distance) ·` [`AV2_Q15_RAMP_SCALE`], 0 beyond the ramp.
+const fn q15_ramp_factor(width: usize, distance: usize) -> i16 {
     if distance >= width {
         return 0;
     }
     (RAMP_WEIGHT[width - 1] * (width - distance) as i32 * AV2_Q15_RAMP_SCALE) as i16
 }
 
-/// [`q15_ramp_factor`] of one width per lane is `weight · max(width − i, 0)`
-/// scaled: the per-width multiplier `weight(width) · AV2_Q15_RAMP_SCALE`.
-pub(crate) fn q15_ramp_weight(width: usize) -> i16 {
-    if width == 0 {
-        return 0;
+/// [`q15_ramp_factor`] by width (0..=8) and distance from the edge: a
+/// segment's factors for one side are one table row (one 8-lane vector),
+/// looked up rather than computed position by position.
+pub(crate) const Q15_RAMP_FACTORS: [[i16; MAX_WIDTH]; MAX_WIDTH + 1] = {
+    let mut table = [[0; MAX_WIDTH]; MAX_WIDTH + 1];
+    let mut width = 0;
+    while width <= MAX_WIDTH {
+        let mut distance = 0;
+        while distance < MAX_WIDTH {
+            table[width][distance] = q15_ramp_factor(width, distance);
+            distance += 1;
+        }
+        width += 1;
     }
-    (RAMP_WEIGHT[width - 1] * AV2_Q15_RAMP_SCALE) as i16
-}
+    table
+};
+
+/// [`Q15_RAMP_FACTORS`] with each row reversed: position `k` holds the
+/// factor at distance `7 − k`, for a p-side window that ends at p0.
+pub(crate) const Q15_RAMP_FACTORS_REVERSED: [[i16; MAX_WIDTH]; MAX_WIDTH + 1] = {
+    let mut table = [[0; MAX_WIDTH]; MAX_WIDTH + 1];
+    let mut width = 0;
+    while width <= MAX_WIDTH {
+        let mut k = 0;
+        while k < MAX_WIDTH {
+            table[width][k] = Q15_RAMP_FACTORS[width][MAX_WIDTH - 1 - k];
+            k += 1;
+        }
+        width += 1;
+    }
+    table
+};
+
+/// [`q15_ramp_factor`] of one width per lane is `weight · max(width − i, 0)`
+/// scaled: the per-width multiplier `weight(width) · AV2_Q15_RAMP_SCALE`
+/// by width (0..=8; 0 for no ramp). Equal to the factor at distance
+/// `width − 1`.
+pub(crate) const Q15_RAMP_WEIGHTS: [i16; MAX_WIDTH + 1] = {
+    let mut table = [0; MAX_WIDTH + 1];
+    let mut width = 1;
+    while width <= MAX_WIDTH {
+        table[width] = q15_ramp_factor(width, width - 1);
+        width += 1;
+    }
+    table
+};
 /// `q_thresh_mults`: clamp of the edge step per width, in units of the
 /// quantizer threshold.
 const STEP_CLAMP: [i32; MAX_WIDTH] = [32, 25, 19, 19, 18, 18, 17, 17];

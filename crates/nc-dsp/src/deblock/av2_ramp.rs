@@ -24,8 +24,8 @@
 #![allow(clippy::inline_always)]
 
 use super::av2::{
-    AV2_DECIDE_SEGMENTS, AV2_MAX_RAMP, AV2_RAMP_SHIFT, Av2ChunkRamps, Av2Ramps, q15_ramp_factor,
-    q15_ramp_weight, ramp_line,
+    AV2_DECIDE_SEGMENTS, AV2_MAX_RAMP, AV2_RAMP_SHIFT, Av2ChunkRamps, Av2Ramps, Q15_RAMP_FACTORS,
+    Q15_RAMP_FACTORS_REVERSED, Q15_RAMP_WEIGHTS, ramp_line,
 };
 use crate::deblock::av2::AV2_EDGE_LINES;
 #[cfg(doc)]
@@ -123,9 +123,9 @@ pub(crate) unsafe fn chunk_horizontal<V: I16Lanes>(plane: &mut [u8], ramps: &Av2
     let widths_pos: [i16; CHUNK_LINES] =
         core::array::from_fn(|l| ramps.widths[segment(l)].1 as i16);
     let weights_neg: [i16; CHUNK_LINES] =
-        core::array::from_fn(|l| q15_ramp_weight(ramps.widths[segment(l)].0));
+        core::array::from_fn(|l| Q15_RAMP_WEIGHTS[ramps.widths[segment(l)].0]);
     let weights_pos: [i16; CHUNK_LINES] =
-        core::array::from_fn(|l| q15_ramp_weight(ramps.widths[segment(l)].1));
+        core::array::from_fn(|l| Q15_RAMP_WEIGHTS[ramps.widths[segment(l)].1]);
     let steps: [i16; CHUNK_LINES] =
         core::array::from_fn(|l| ramps.steps[segment(l)][l % AV2_EDGE_LINES]);
     let max_neg = ramps.widths.iter().map(|w| w.0).max().unwrap_or(0);
@@ -178,11 +178,8 @@ pub(crate) unsafe fn chunk_vertical<V: I16Lanes>(plane: &mut [u8], ramps: &Av2Ch
         }
         // Window position k on the p side is sample p(AV2_MAX_RAMP − 1 − k);
         // on the q side, sample q(k).
-        let factors_neg: [i16; AV2_MAX_RAMP] =
-            core::array::from_fn(|k| q15_ramp_factor(width_neg, AV2_MAX_RAMP - 1 - k));
-        let factors_pos: [i16; AV2_MAX_RAMP] =
-            core::array::from_fn(|k| q15_ramp_factor(width_pos, k));
-        let (factors_neg, factors_pos) = (V::load(&factors_neg), V::load(&factors_pos));
+        let factors_neg = V::load(&Q15_RAMP_FACTORS_REVERSED[width_neg]);
+        let factors_pos = V::load(&Q15_RAMP_FACTORS[width_pos]);
         for (line, &step) in steps.iter().enumerate() {
             let q0 = ramps.q0 + (s * AV2_EDGE_LINES + line) * ramps.along;
             let step = V::splat(step);
