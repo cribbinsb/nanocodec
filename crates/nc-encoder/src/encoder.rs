@@ -903,17 +903,17 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The plan to code the current frame at once more, after `codings`
-    /// codings, if any: a coarser one when rate control finds that its
-    /// `bits` would overflow the buffer (`RateController::recode_quantizer`
-    /// bounds how often), or the real `plan` after `identity_trial`.
+    /// codings, if any: the real `plan` after an `identity_trial`, or a
+    /// coarser one when rate control finds that its `bits` would overflow
+    /// the buffer (`RateController::recode_quantizer` bounds how often).
     /// Only backends that honour the recode contract are re-coded, and
     /// never under random decisions (whose generator has moved on).
     fn recode_plan(&mut self, plan: FramePlan, bits: u64, codings: u32) -> Option<FramePlan> {
         if !B::RECODE || self.random.is_some() {
             return None;
         }
-        if self.recode_identity {
-            return (codings == 1).then_some(plan);
+        if self.recode_identity && codings == 1 {
+            return Some(plan);
         }
         let planned = self.rate_control.as_mut()?.recode_quantizer(bits)?;
         let (quantizer, lambda_scale) = self.coded_quantizer(planned);

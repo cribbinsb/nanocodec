@@ -425,7 +425,12 @@ param_group! {
             "rate control may plan this many octaves of step past the codec's largest quantizer: frames stay coded at the largest, the decision lambda grows with the squared step (0 = off): higher reaches lower targets",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
-        recode_overflow: 0.0, [0.0, 2.0],
+        // J_real VAL (H.264, 11 clips, CBR ladder, 150 f) 1.4 vs 0: J_real
+        // +0.2% (full +0.1%, low +0.2%), no guard; non-compliant points
+        // 2 -> 0, overrun frames 184 -> 99; only static_london_bus changes
+        // (J +1.7/+3.2%, worst-1% -1.1/-1.6%), the other 10 clips are
+        // byte-identical (no re-code). At 1, static_cam22 cost +3.5%.
+        recode_overflow: 1.4, [0.0, 2.0],
             "rate control: codes a frame again, coarser, when it would fill a buffer drained at the target rate (a strict-CBR receiver, 1 s by default) past this multiple of its capacity, for backends that support re-coding (0 = never): 1 keeps the buffer, higher tolerates short overflows and re-codes less",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",

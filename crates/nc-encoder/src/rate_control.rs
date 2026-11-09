@@ -1087,7 +1087,9 @@ impl RateController {
 mod tests {
     use super::*;
     /// A controller whose first key gets the normal key budget, so the
-    /// key-loan tests see one boost (`rate.first_key_boost_scale` 1).
+    /// key-loan tests see one boost (`rate.first_key_boost_scale` 1), and
+    /// whose budgets are not bounded by the strict-buffer ceiling
+    /// (`rate.recode_overflow` 0), so they test the loan and debt alone.
     fn controller(target: u64) -> RateController {
         controller_with(target, &[])
     }
@@ -1095,6 +1097,7 @@ mod tests {
     fn controller_with(target: u64, overrides: &[(&str, f32)]) -> RateController {
         let mut params = crate::ParamOverrides::default();
         params.set("rate.first_key_boost_scale", 1.);
+        params.set("rate.recode_overflow", 0.);
         for &(name, value) in overrides {
             params.set(name, value);
         }
