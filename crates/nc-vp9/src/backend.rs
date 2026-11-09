@@ -148,6 +148,11 @@ nc_encoder::param_group! {
         /// See `inter_rounding_divisor`.
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
+        /// A speed lever for Fast: crowd 720p q230 Jetson -3.9%, x86 +1.6%
+        /// (full forward then zeroed there); J_real TRAIN quality +0.2% /
+        /// +0.3% (proxy-6, no guards): about 0 at Default's k 0.1.
+        partial_forward: 0.0, [0.0, 1.0],
+            "32x32 transforms code only their low 16x16 frequencies (an encoder-side forward approximation, SVT's TX shortcut): faster, drops fine detail in large blocks",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
@@ -1737,6 +1742,7 @@ impl Vp9Backend {
         } else {
             self.params.shave_gap.round() as usize
         };
+        let partial_forward = self.params.partial_forward >= 0.5 && !self.lossless;
         let min_levels = (
             transform::planned_min_level(rounding, self.lambda_scale),
             transform::planned_min_level(chroma_rounding, self.lambda_scale),
@@ -1780,7 +1786,13 @@ impl Vp9Backend {
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
                     && transform::dct_levels_are_zero(plane_tx, sad, steps, (rounding, min_level));
-                if !drop_residual && !certainly_zero {
+                if drop_residual || certainly_zero {
+                    // Nothing is transformed: the block codes no level.
+                } else if partial_forward && plane_tx == TxSize::Tx32 {
+                    // 32x32 is DCT only; its low 16x16 frequencies alone.
+                    self.dsp
+                        .av1_forward_dct_raster_low(side, residual, side, coefficients);
+                } else {
                     transform::forward(
                         &self.dsp,
                         plane_tx,

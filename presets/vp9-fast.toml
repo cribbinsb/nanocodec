@@ -15,3 +15,9 @@ decision.subpel_move_bias = 1.1
 decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1
 decision.subpel_quarter_needs_half_move = 1
+# 32x32 transforms code only their low 16x16 frequencies (encoder-side
+# forward approximation; NEON computes only those): crowd 720p q230 Jetson
+# -3.9%, x86 +1.6% (full forward then zeroed there), weighted -2.1%; J_real
+# TRAIN quality vs Default +0.2% full / +0.3% low (proxy-6, no guards),
+# J at Fast's k 0.6 about -1.0%.
+vp9.partial_forward = 1
