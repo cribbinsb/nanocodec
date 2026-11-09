@@ -25,11 +25,61 @@ const _: () = assert!(MAX_MERGE_CANDIDATES == 2);
 pub(crate) struct Predictors {
     /// The regular merge list (§8.5.2.2), `merge_idx` order.
     pub merge: [Mv; MAX_MERGE_CANDIDATES],
-    pub amvp: [Mv; 2],
+    /// The AMVP predictors at each [`Amvr`] precision.
+    pub amvp: [[Mv; 2]; Amvr::ALL.len()],
     pub skip_ctx: usize,
     pub intra_ctx: usize,
     pub mpm: [u8; 6],
 }
+/// The adaptive motion vector resolution of an AMVP CU's predictors and
+/// difference (§7.4.11.5 `AmvrShift`; the half-sample precision, which
+/// switches the interpolation filter, is not used).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Amvr {
+    /// Quarter samples: `amvr_flag` 0 (or not coded with a zero MVD).
+    #[default]
+    Quarter,
+    /// Whole samples: `amvr_precision_idx` 1.
+    Integer,
+    /// Four samples: `amvr_precision_idx` 2.
+    FourSamples,
+}
+
+impl Amvr {
+    pub(crate) const ALL: [Self; 3] = [Self::Quarter, Self::Integer, Self::FourSamples];
+
+    /// log2 of the precision in quarter samples.
+    pub(crate) fn shift(self) -> u32 {
+        match self {
+            Self::Quarter => 0,
+            Self::Integer => 2,
+            Self::FourSamples => 4,
+        }
+    }
+
+    /// `v` rounded to the precision (§8.5.2.14, ties towards zero).
+    fn round(self, v: Mv) -> Mv {
+        let shift = self.shift();
+        if shift == 0 {
+            return v;
+        }
+        let round = |c: i16| {
+            let c = i32::from(c);
+            (((c + (1 << (shift - 1)) - i32::from(c >= 0)) >> shift) << shift) as i16
+        };
+        Mv {
+            x: round(v.x),
+            y: round(v.y),
+        }
+    }
+
+    /// Whether `v` lies on the precision's grid.
+    pub(crate) fn holds(self, v: Mv) -> bool {
+        let mask = (1 << self.shift()) - 1;
+        v.x & mask == 0 && v.y & mask == 0
+    }
+}
+
 /// A two-entry candidate list (merge and AMVP both hold two), filled in
 /// order and padded with zero vectors, without allocating.
 #[derive(Debug, Default, Clone, Copy)]
@@ -44,9 +94,6 @@ impl Candidates {
     }
     fn full(&self) -> bool {
         self.len == self.mvs.len()
-    }
-    fn first(&self) -> Option<Mv> {
-        (self.len > 0).then_some(self.mvs[0])
     }
     /// The list, its unfilled entries the zero vector.
     fn padded(self) -> [Mv; 2] {
@@ -175,30 +222,17 @@ impl MotionGrid {
         let corner = self.get(x - 1, y - 1);
         let mv = |cell: Option<Cell>| cell.and_then(|c| c.mv);
         let merge = self.merge_list([mv(above), mv(left), mv(right), mv(below), mv(corner)]);
-        let mut candidates = Candidates::default();
-        if let Some(v) = mv(below).or(mv(left)) {
-            candidates.push(v);
-        }
-        if let Some(v) = mv(right).or(mv(above)).or(mv(corner))
-            && candidates.first() != Some(v)
-        {
-            candidates.push(v);
-        }
-        // Normative HMVP-to-AMVP insertion does NOT deduplicate against spatial
-        // predictors. Only already coded spatial cells are available.
-        for &v in self.history.iter().take(4) {
-            if candidates.full() {
-                break;
-            }
-            candidates.push(v);
-        }
-        let candidates = candidates.padded();
+        let spatial = [
+            mv(below).or(mv(left)),
+            mv(right).or(mv(above)).or(mv(corner)),
+        ];
+        let amvp = Amvr::ALL.map(|amvr| self.amvp_list(spatial, amvr));
         let left = self.get(x - 1, y);
         let above = self.get(x, y - 1);
         Predictors {
             mpm: self.intra_mpm(block),
             merge,
-            amvp: candidates,
+            amvp,
             skip_ctx: usize::from(left.is_some_and(|c| c.skip))
                 + usize::from(above.is_some_and(|c| c.skip)),
             intra_ctx: usize::from(
@@ -206,6 +240,30 @@ impl MotionGrid {
             ),
         }
     }
+    /// §8.5.2.8-8.5.2.9: the AMVP list from the left (A) and above (B)
+    /// spatial predictors at precision `amvr`: both rounded to it, B dropped
+    /// when equal to A, then history (rounded, not deduplicated), then zero.
+    fn amvp_list(&self, [a, b]: [Option<Mv>; 2], amvr: Amvr) -> [Mv; 2] {
+        let mut candidates = Candidates::default();
+        let (a, b) = (a.map(|v| amvr.round(v)), b.map(|v| amvr.round(v)));
+        if let Some(v) = a {
+            candidates.push(v);
+        }
+        if let Some(v) = b
+            && a != Some(v)
+        {
+            candidates.push(v);
+        }
+        // Only already coded spatial cells are available.
+        for &v in self.history.iter().take(4) {
+            if candidates.full() {
+                break;
+            }
+            candidates.push(amvr.round(v));
+        }
+        candidates.padded()
+    }
+
     /// §8.5.2.2-8.5.2.6: the regular merge list from the spatial neighbours'
     /// vectors `[B1, A1, B0, A0, B2]` (None: unavailable or intra), then
     /// history, then zero vectors. One reference picture: equal vectors are
@@ -270,5 +328,21 @@ impl MotionGrid {
             }
             self.history.push(mv);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amvr_rounding_ties_towards_zero() {
+        let mv = |x, y| Mv { x, y };
+        assert_eq!(Amvr::Integer.round(mv(2, -2)), mv(0, 0));
+        assert_eq!(Amvr::Integer.round(mv(3, -3)), mv(4, -4));
+        assert_eq!(Amvr::Integer.round(mv(6, -6)), mv(4, -4));
+        assert_eq!(Amvr::FourSamples.round(mv(8, -9)), mv(0, -16));
+        assert_eq!(Amvr::Quarter.round(mv(5, -7)), mv(5, -7));
+        assert!(Amvr::Integer.holds(mv(-8, 12)) && !Amvr::Integer.holds(mv(-8, 13)));
     }
 }

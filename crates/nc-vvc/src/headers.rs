@@ -153,7 +153,7 @@ pub(crate) fn sps_tools(w: &mut BitWriter) {
     w.put_ue(0); // no SPS RPLs
     w.put_bit(false); // wraparound
     w.put_bit(false); // temporal MVP
-    w.put_bit(false); // AMVR
+    w.put_bit(true); // AMVR (sps_amvr_enabled_flag)
     w.put_bit(false); // BDOF
     w.put_bit(false); // SMVD
     w.put_bit(false); // DMVR

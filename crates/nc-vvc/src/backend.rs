@@ -327,7 +327,7 @@ impl CodecBackend for VvcBackend {
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let p = self.cache_predictors(block);
         out.extend(p.merge);
-        out.extend(p.amvp);
+        out.extend(p.amvp[crate::motion::Amvr::Quarter as usize]);
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         Some(self.cache_predictors(block).merge[0])
@@ -355,11 +355,7 @@ impl CodecBackend for VvcBackend {
                 c.skip[p.skip_ctx].bits(false)
                     + c.intra[p.intra_ctx].bits(false)
                     + c.merge.bits(false)
-                    + p.amvp
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &pred)| syntax::mvd_bits(c, mv, pred) + c.mvp.bits(i != 0))
-                        .fold(f32::INFINITY, f32::min)
+                    + syntax::amvp_coding(c, &p, mv).2
             }
         }
     }
@@ -480,15 +476,11 @@ impl CodecBackend for VvcBackend {
             }
         }
         let p = self.motion.predictors(block);
-        let (merge, mvp) = match decision.mode {
-            PredictionMode::IntraDc => (None, 0),
+        let (merge, (amvr, mvp, _)) = match decision.mode {
+            PredictionMode::IntraDc => (None, Default::default()),
             PredictionMode::Inter(mv) => (
                 merge_position(&p, mv),
-                usize::from(
-                    syntax::mvd_bits(&self.contexts, mv, p.amvp[1]) + self.contexts.mvp.bits(true)
-                        < syntax::mvd_bits(&self.contexts, mv, p.amvp[0])
-                            + self.contexts.mvp.bits(false),
-                ),
+                syntax::amvp_coding(&self.contexts, &p, mv),
             ),
         };
         let coded = transform_tree::coded_units(block, &levels);
@@ -502,6 +494,7 @@ impl CodecBackend for VvcBackend {
                 merge,
                 skip,
                 mvp,
+                amvr,
                 intra_mode,
                 chroma_mode,
             },

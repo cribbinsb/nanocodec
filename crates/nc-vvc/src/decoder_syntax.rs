@@ -2,7 +2,7 @@
 use crate::{
     contexts::Contexts,
     decoder_cabac::Reader,
-    motion::Predictors,
+    motion::{Amvr, Predictors},
     syntax::{Coding, merge_index},
     transform_tree,
 };
@@ -32,6 +32,7 @@ pub(crate) fn block(
             merge: Some(index),
             skip: true,
             mvp: 0,
+            amvr: Amvr::Quarter,
             intra_mode: crate::intra::DC,
             chroma_mode: crate::intra::DC,
         });
@@ -44,6 +45,7 @@ pub(crate) fn block(
         merge: None,
         skip: false,
         mvp: 0,
+        amvr: Amvr::Quarter,
         intra_mode: crate::intra::DC,
         chroma_mode: crate::intra::DC,
     };
@@ -60,9 +62,13 @@ pub(crate) fn block(
         } else {
             let delta = read_mvd(r, c)?;
             coding.mvp = usize::from(r.bin(&mut c.mvp)?);
-            let pred = p.amvp[coding.mvp];
+            if delta != [0; 2] {
+                coding.amvr = crate::syntax::amvr_precision(r, c, Amvr::Quarter)?;
+            }
+            let pred = p.amvp[coding.amvr as usize][coding.mvp];
+            let shift = coding.amvr.shift();
             let component = |p: i16, d: i32| {
-                i16::try_from(i32::from(p) + d)
+                i16::try_from(i32::from(p) + (d << shift))
                     .map_err(|_| DecodeError::Unsupported("VVC motion vector range"))
             };
             Mv {

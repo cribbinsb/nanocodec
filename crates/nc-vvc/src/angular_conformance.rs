@@ -138,6 +138,7 @@ impl ForcedFrame {
                 merge: None,
                 skip: false,
                 mvp: 0,
+                amvr: crate::motion::Amvr::Quarter,
                 intra_mode: selected,
                 chroma_mode,
             },
