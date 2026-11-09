@@ -26,6 +26,17 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   single key, 300 kbps, Y by thirds): pan_bdd 32.61/27.57/30.84 vs
   32.46/27.46/30.73, chirla 36.16/37.90/37.39 vs 36.15/37.91/37.34: no drift.
   VVdeC + FFmpeg + ours: conformance suite and full-gate probes bit-exact.
+- **Chroma QP offset 0** (adopted; was +3): staged TRAIN BETTER, J_real
+  -0.9% (PSNR-YUV -5.6%, NEG +1.6%, MS-SSIM +1.5%, **worst-1% Y +1.3%**,
+  worst-1% NEG +1.5%, guard 2), no guard, pulse -0.05 dB; long GOP no drift.
+  -3 (HEVC Default's) failed proxy-6 on the worst-1% guards (Y +4.1%, NEG
+  +4.3%; bodycam/crowd), as for the previous agent. A bodycam_bc1 300 kbps
+  probe with CTU 64: offset -3 gives U/V 41.2/43.2 dB (HEVC 41.3/43.0) at
+  luma 28.08 dB (HEVC 27.90): VVC's chroma gap is the QP split, not tools.
+- **Merge list of six** (branch `vvc-merge6`, not landed): spatial,
+  history, pairwise average (eighth-sample averages keep their slot but
+  are never coded), zero; proxy-4 J_real +0.1% (quality -0.2%) at dCPU
+  +3.2%.
 - **`Context::bits` from a 256-entry table** (exact): log2f was 2.6% of a
   QP-36 encode (P -2%, key -4.6% instructions).
 - **Trellis** (`trellis.rs`, `quant.trellis`, off): exact rate model of
