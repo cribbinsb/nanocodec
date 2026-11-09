@@ -1360,35 +1360,32 @@ impl Vp9Backend {
     }
 
     /// SSE of the block's reconstruction and of its saved prediction
-    /// against the source, all planes.
+    /// against the source, all planes (shared DSP kernels).
     /// Chroma is weighted by `vp9.chroma_sse_weight`.
     fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (f32, f32) {
         let (mut coded_total, mut predicted_total) = (0f32, 0f32);
         let mut offset = 0;
         for plane in PlaneIndex::ALL {
-            let (mut coded_sse, mut predicted_sse) = (0u64, 0u64);
             let ss = usize::from(plane != PlaneIndex::Y);
             let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-            let (src, rec) = (source.plane(plane).view(), recon.plane(plane).view());
-            for dy in 0..n {
-                let source_row = &src.row(y + dy)[x..x + n];
-                let coded_row = &rec.row(y + dy)[x..x + n];
-                let predicted_row = &self.scratch.prediction[offset..offset + n];
-                for ((&original, &coded), &predicted) in
-                    source_row.iter().zip(coded_row).zip(predicted_row)
-                {
-                    coded_sse += u64::from(original.abs_diff(coded)).pow(2);
-                    predicted_sse += u64::from(original.abs_diff(predicted)).pow(2);
-                }
-                offset += n;
-            }
+            let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
+            let (xi, yi) = (x as isize, y as isize);
+            let src = source.plane(plane).region(xi, yi, n, n);
+            let rec = recon.plane(plane).region(xi, yi, n, n);
+            let (src, rec) = (
+                src.expect("block inside the source"),
+                rec.expect("block inside the picture"),
+            );
+            let packed = &self.scratch.prediction[offset..offset + n * n];
+            let predicted = PlaneView::new(packed, n, n, n).expect("packed prediction");
+            offset += n * n;
             let weight = if plane == PlaneIndex::Y {
                 1.0
             } else {
                 self.params.chroma_sse_weight
             };
-            coded_total += weight * coded_sse as f32;
-            predicted_total += weight * predicted_sse as f32;
+            coded_total += weight * self.dsp.variance(size, &src, &rec).sse as f32;
+            predicted_total += weight * self.dsp.variance(size, &src, &predicted).sse as f32;
         }
         (coded_total, predicted_total)
     }
