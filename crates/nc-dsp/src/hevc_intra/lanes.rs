@@ -22,7 +22,17 @@ pub(super) unsafe fn angular<V: I16Lanes>(refs: &[u8], n: usize, angle: i32, out
         let (idx, fact) = (pos >> ANGLE_FRACTION_BITS, pos & (one - 1));
         let start = (n as i32 + idx + 1) as usize;
         if fact == 0 {
-            line.copy_from_slice(&refs[start..start + n]);
+            // A whole-sample line is a copy, done in vectors: a call to the
+            // generic memcpy per line was 0.6% of an HEVC Fast encode on
+            // the Jetson. Bytes are within 0..=255, so the saturating
+            // store is exact.
+            let source = &refs[start..start + n];
+            for k in (0..n).step_by(V::LANES) {
+                // SAFETY: k + LANES <= n, inside `source` and `line`.
+                unsafe {
+                    V::load_u8_at(source.as_ptr().add(k)).store_u8_sat_at(line.as_mut_ptr().add(k));
+                }
+            }
             continue;
         }
         // A fractional position has idx < n, so ref[idx + n + 1] exists.
