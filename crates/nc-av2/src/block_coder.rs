@@ -655,7 +655,7 @@ pub(crate) struct BlockCoder {
     rank_levels: Vec<i32>,
     /// Nonzero luma levels of the most recent inter coding (split gate).
     last_luma_nonzero: usize,
-    /// Reusable codings, so trials do not allocate.
+    /// Reusable codings, so trials do not allocate ([`Self::take_coded`]).
     pool: Vec<Coded>,
     /// Test-only random syntax choices (`debug.random_decisions`).
     random: Option<DebugRng>,
@@ -803,14 +803,16 @@ impl BlockCoder {
         splits.map(|split| split.map(|split| Layout::lossy(block_log2, split)))
     }
 
-    /// A recycled coding sized for `layout`, preferring one already sized
-    /// for it: resizing a buffer up zero-fills it, which was about 0.6% of
-    /// the encoder's instructions when any recycled coding was taken.
+    /// A recycled coding already sized for `layout`, or a new one. Taking a
+    /// coding of another layout instead meant resizing (zero-filling) its
+    /// buffers, and the next block of that layout then missed in turn
+    /// (~1% of x86 instructions in `memset`); the pool instead keeps a few
+    /// codings of each layout, a bounded set.
     fn take_coded(&mut self, layout: Layout) -> Coded {
         let same = self.pool.iter().rposition(|c| c.layout == Some(layout));
         let mut coded = match same {
             Some(index) => self.pool.swap_remove(index),
-            None => self.pool.pop().unwrap_or_default(),
+            None => Coded::default(),
         };
         coded.reset(layout);
         coded
