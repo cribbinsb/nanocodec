@@ -882,3 +882,49 @@ fn hevc_staged_rows_handle_maximum_row_dc_and_high_contrast() {
         }
     }
 }
+
+/// With exact passes, `zero_columns` gives the exact forward except zeros
+/// for coefficients the bound proves quantise to zero, the same proven-zero
+/// decision, and the same output on every ISA.
+#[test]
+fn hevc_exact_zero_columns_match_the_exact_forward() {
+    let [scalar, best] = dsps();
+    let mode = HevcForwardMode {
+        zero_columns: true,
+        ..HevcForwardMode::EXACT
+    };
+    let mut rng = Rng(0x0e8a_c7c0_2026_1109);
+    for log2 in [4, 5] {
+        let n = 1usize << log2;
+        let transform = HevcTransform::dct(log2).unwrap();
+        for amplitude in [2, 8, 40, 255] {
+            // Noisy left half, nearly flat right half: high column groups
+            // are often proven zero.
+            let input: Vec<i16> = (0..n * n)
+                .map(|i| rng.next(if i % n < n / 2 { amplitude } else { 2 }) as i16)
+                .collect();
+            for limit in [0, 7, 31, 127, 511] {
+                let mut exact = vec![0; n * n];
+                let survives =
+                    scalar.hevc_forward_unless_zero(transform, &input, n, limit, &mut exact);
+                let mut outputs = Vec::new();
+                for dsp in [&scalar, &best] {
+                    let mut got = vec![0; n * n];
+                    assert_eq!(
+                        dsp.hevc_forward_staged_unless_zero(
+                            transform, &input, n, limit, mode, &mut got
+                        ),
+                        survives
+                    );
+                    if survives {
+                        for (&g, &e) in got.iter().zip(&exact) {
+                            assert!(g == e || (g == 0 && e.unsigned_abs() <= limit));
+                        }
+                    }
+                    outputs.push(got);
+                }
+                assert_eq!(outputs[0], outputs[1]);
+            }
+        }
+    }
+}

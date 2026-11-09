@@ -176,6 +176,10 @@ impl CodecBackend for VvcBackend {
             return Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"));
         }
         let geometry = headers::Geometry::new(config.width, config.height, ctu_log2);
+        let trellis = crate::trellis::TrellisQuant::from_params(
+            &nc_encoder::QuantParams::from_overrides(&config.params),
+            params.trellis_round_up >= 0.5,
+        );
         Ok(Self {
             geometry,
             qp: config.quantizer,
@@ -183,8 +187,10 @@ impl CodecBackend for VvcBackend {
             shave_gap: params.shave_gap.round() as usize,
             forward: if params.fast_forward >= 0.5 {
                 recon::FAST_FORWARD
-            } else {
+            } else if trellis.is_some() {
                 nc_dsp::HevcForwardMode::EXACT
+            } else {
+                recon::EXACT_FORWARD
             },
             rounding: Rounding {
                 intra: params.intra_rounding.round() as i32,
@@ -213,10 +219,7 @@ impl CodecBackend for VvcBackend {
                     rd_candidates: params.inter_rd_candidates.round() as usize,
                 }
             },
-            trellis: crate::trellis::TrellisQuant::from_params(
-                &nc_encoder::QuantParams::from_overrides(&config.params),
-                params.trellis_round_up >= 0.5,
-            ),
+            trellis,
             quant_scratch: Box::default(),
             items: Vec::new(),
             sao: Vec::new(),

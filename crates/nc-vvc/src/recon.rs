@@ -29,10 +29,25 @@ pub(crate) struct Quant {
     pub(crate) zero_bound_percent: u32,
     /// [`shave_isolated_ones`]' minimum scan gap (0: never shave).
     pub(crate) shave_gap: usize,
-    /// The 16- and 32-point forward DCT ([`HevcForwardMode::EXACT`], or
-    /// HEVC's staged rows: `vvc.fast_forward`).
+    /// The 16- and 32-point forward DCT ([`EXACT_FORWARD`] or, with the
+    /// trellis, [`HevcForwardMode::EXACT`]; or HEVC's staged rows:
+    /// `vvc.fast_forward`).
     pub(crate) forward: HevcForwardMode,
 }
+
+/// The default forward without the trellis: HEVC's exact passes, the
+/// column pass skipping groups of eight horizontal frequencies whose
+/// coefficients the bound proves quantise to zero (it writes zeros there).
+/// The levels are those of the exact transform, and so is every
+/// coefficient [`hide_signs`] reads: it only visits 4x4 groups holding a
+/// nonzero level, which never lie in a skipped group. The trellis may raise
+/// a zero level, so it keeps [`HevcForwardMode::EXACT`]. Crowd P frame
+/// (x86 callgrind): 32-point forward 10.7M -> 9.1M, 16-point 5.2M -> 4.8M,
+/// P -1.4%, key -1.6%; streams byte-identical.
+pub(crate) const EXACT_FORWARD: HevcForwardMode = HevcForwardMode {
+    staging: HevcForwardStaging::Exact,
+    zero_columns: true,
+};
 
 /// The staged forward of `vvc.fast_forward` 1: HEVC Default's
 /// (`hevc.fast_forward16` / `hevc.fast_forward32` 1, exact columns that skip
@@ -109,12 +124,12 @@ impl Quantizers {
             inter_rounding: [INTER_ROUNDING_512THS as i32; 2],
             inter_zero_bound_percent: EXACT_ZERO_BOUND_PERCENT,
             shave_gap: 0,
-            forward: HevcForwardMode::EXACT,
+            forward: EXACT_FORWARD,
         }
     }
 }
 
-/// The staged forward exists for the 16- and 32-point DCTs only.
+/// The encoder forward modes exist for the 16- and 32-point DCTs only.
 const STAGED_MIN_SIDE: usize = 16;
 
 /// Largest DCT-II basis magnitude (the 8-bit `transMatrix` entries are <= 90).
@@ -226,7 +241,7 @@ fn quantize_into(
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
     let limit = quantizer.largest_zero_coefficient();
-    let coded = if side >= STAGED_MIN_SIDE && quant.forward.staging != HevcForwardStaging::Exact {
+    let coded = if side >= STAGED_MIN_SIDE && quant.forward != HevcForwardMode::EXACT {
         dsp.hevc_forward_staged_unless_zero(tx, residual, side, limit, quant.forward, coefficients)
     } else {
         dsp.hevc_forward_unless_zero(tx, residual, side, limit, coefficients)

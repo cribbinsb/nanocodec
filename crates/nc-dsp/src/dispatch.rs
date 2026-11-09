@@ -19,9 +19,8 @@ use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
-    self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcForwardStaging,
-    HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS,
-    QUANT_MF_8X8_POS,
+    self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcQuantizer,
+    HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
 };
 use crate::convert::{self, ConvertFns};
 use crate::cpu::Isa;
@@ -2589,15 +2588,16 @@ impl Dsp {
         }
     }
 
-    /// Encoder-only staged forward ([`HevcForwardMode`]: rows, or rows and
-    /// columns, optionally skipping proven-zero column groups) with the
-    /// usual proven-zero certificate between the passes.
-    /// True writes approximate raw coefficients with an exact DC row and
-    /// column; false leaves output untouched.
+    /// Encoder-only forward in a non-exact [`HevcForwardMode`] (staged rows,
+    /// or rows and columns, and/or skipping proven-zero column groups of the
+    /// exact column pass) with the usual proven-zero certificate between the
+    /// passes. True writes the mode's raw coefficients (staging keeps an
+    /// exact DC row and column; skipped groups are zero); false leaves output
+    /// untouched.
     ///
     /// # Panics
-    /// If the transform is not DCT16/32, `mode.staging` is
-    /// [`HevcForwardStaging::Exact`], or slices do not cover the block.
+    /// If the transform is not DCT16/32, `mode` is
+    /// [`HevcForwardMode::EXACT`], or slices do not cover the block.
     pub fn hevc_forward_staged_unless_zero(
         &self,
         transform: HevcTransform,
@@ -2610,8 +2610,8 @@ impl Dsp {
         let n = transform.side();
         assert!(matches!(n, 16 | 32), "staged passes require DCT16/32");
         assert!(
-            mode.staging != HevcForwardStaging::Exact,
-            "staged forward requires staging"
+            mode != HevcForwardMode::EXACT,
+            "the exact forward is hevc_forward_unless_zero"
         );
         check_square_i16(n, residual.len(), stride);
         check_coeffs(n, out.len());
