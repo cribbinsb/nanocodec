@@ -227,39 +227,62 @@ pub(super) fn tx_type_eob_context(eob: usize, tx: TxSize) -> usize {
     }
 }
 
+/// Zero columns right of and rows below the coded region in [`LevelMap`]:
+/// the context templates reach two positions right and down.
+const MAP_PADDING: usize = 2;
+/// Row stride of [`LevelMap`]: the widest coded region plus the padding.
+const MAP_STRIDE: usize = TxSize::Tx64.coded_width() + MAP_PADDING;
+/// The template neighbours as index offsets in [`LevelMap`], in the order
+/// of [`NEIGHBOURS`].
+const NEIGHBOUR_OFFSETS: [usize; 5] = {
+    let mut offsets = [0; 5];
+    let mut i = 0;
+    while i < offsets.len() {
+        offsets[i] = NEIGHBOURS[i].0 * MAP_STRIDE + NEIGHBOURS[i].1;
+        i += 1;
+    }
+    offsets
+};
+
 /// Base plus low-range levels of the coefficients coded so far (later in scan
-/// order), saturated as in the decoder; zero elsewhere.
+/// order), saturated as in the decoder; zero elsewhere. Stored with zero
+/// padding right and below (AVM's padded level buffer), so the context
+/// templates read neighbours without bounds tests.
 pub(super) struct LevelMap {
     tx: TxSize,
-    levels: [u8; TxSize::Tx64.coded_len()],
+    levels: [u8; MAP_STRIDE * MAP_STRIDE],
 }
 
 impl LevelMap {
     pub(super) fn new(tx: TxSize) -> Self {
         Self {
             tx,
-            levels: [0; TxSize::Tx64.coded_len()],
+            levels: [0; MAP_STRIDE * MAP_STRIDE],
         }
+    }
+
+    /// Index of raster position `pos` (of the coded region) in the map.
+    fn index(&self, pos: usize) -> usize {
+        let log2 = self.tx.coded_log2();
+        (pos >> log2) * MAP_STRIDE + (pos & ((1 << log2) - 1))
     }
 
     /// Record a coded level (at most [`Region::saturation`], so it fits a byte).
     pub(super) fn set(&mut self, pos: usize, level: u32) {
-        self.levels[pos] = level.min(u32::from(u8::MAX)) as u8;
+        let index = self.index(pos);
+        self.levels[index] = level.min(u32::from(u8::MAX)) as u8;
     }
 
     pub(super) fn get(&self, pos: usize) -> u32 {
-        u32::from(self.levels[pos])
+        u32::from(self.levels[self.index(pos)])
     }
 
     /// Half the clipped neighbour sum, rounded up.
     fn magnitude(&self, pos: usize, template: usize, clip: u32) -> usize {
-        let log2 = self.tx.coded_log2();
-        let width = 1 << log2;
-        let (row, col) = (pos >> log2, pos & (width - 1));
-        let sum: u32 = NEIGHBOURS[..template]
+        let index = self.index(pos);
+        let sum: u32 = NEIGHBOUR_OFFSETS[..template]
             .iter()
-            .filter(|&&(dy, dx)| row + dy < width && col + dx < width)
-            .map(|&(dy, dx)| self.get(((row + dy) << log2) + col + dx).min(clip))
+            .map(|&offset| u32::from(self.levels[index + offset]).min(clip))
             .sum();
         sum.div_ceil(2) as usize
     }
