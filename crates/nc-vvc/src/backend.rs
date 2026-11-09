@@ -26,7 +26,11 @@ nc_encoder::param_group! {
         // at every row (pan_jaad_0101 300 kbps, callgrind).
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
-        coarse_inter_intra: 1.0, [0.0, 1.0],
+        // Default off (a Fast lever): on, bodycam_bc1 20 f -12.6%
+        // instructions, but staged TRAIN proxy-6 tripped the worst-1% guards
+        // (bodycam_antare_0815 worst-1% NEG +22.7%); off, the same clips are
+        // neutral (J full +0.1%, no guard).
+        coarse_inter_intra: 0.0, [0.0, 1.0],
             "1 gives P-frame intra CUs full RD over planar, DC, pure horizontal/vertical and the MPMs only (no angular sweep): faster, coarser intra",
         pre_transform_zero_scale: recon::PRE_TRANSFORM_ZERO_SCALE, [1.0, 4.0],
             "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",

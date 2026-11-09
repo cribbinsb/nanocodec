@@ -100,7 +100,11 @@ PSNR-YUV is the largest term: chroma. At 150 kbps luma is within about
 - Coarse-to-fine key-frame direction sweep (every second angular mode, then
   neighbours of the kept ones): key frame 4.11G -> 3.38G.
 - `vvc.coarse_inter_intra` (HEVC Default's): P-frame intra CUs try core
-  modes and MPMs only: bodycam_bc1 20 f 7.28G -> 6.36G.
+  modes and MPMs only: bodycam_bc1 20 f 7.28G -> 6.36G, but proxy-6 tripped
+  the worst-1% guards (bodycam_antare_0815 worst-1% NEG +22.7%), so it is
+  **off by default** (a Fast lever). Without it, vs 0c19d3be on
+  bodycam_antare_0815 / crowd_mot20_02 / static_cam22 (150 f): J full +0.1%,
+  no guard, BETTER at k 0.1 with dCPU -12%.
 - Together vs 0c19d3be: pan_jaad_0101 20 f 6.72G -> 5.71G, bodycam_bc1
   8.42G -> 6.36G instructions.
 
