@@ -208,6 +208,17 @@ pub(crate) fn supported(mode: u8) -> Result<u8> {
     }
 }
 
+/// Which luma directions get full RD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirectionSearch {
+    /// The four core modes and the cheapest `angular_candidates` others by
+    /// the SATD proxy ([`shortlist_directions`]).
+    Ranked { angular_candidates: usize },
+    /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
+    /// `hevc.coarse_inter_intra` for intra CUs in P frames.
+    CoreAndMpm,
+}
+
 /// First angular direction (2) and the number of intra modes (67).
 const FIRST_ANGULAR: u8 = 2;
 const MODES: u8 = 67;
@@ -326,7 +337,7 @@ pub(crate) fn choose(
     contexts: &Contexts,
     quantizers: &recon::Quantizers,
     lambda: f32,
-    angular_candidates: usize,
+    search: DirectionSearch,
 ) -> (u8, f32) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
     let references = References::new(recon, grid, PlaneIndex::Y, block);
@@ -336,16 +347,25 @@ pub(crate) fn choose(
         .region(block.x as isize, block.y as isize, n, n)
         .unwrap();
     let mut proxy = [0u8; 1024];
-    let selected = shortlist_directions(angular_candidates, |m| {
-        references.predict(dsp, m, &mut proxy[..n * n]);
-        let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
-        dsp.satd(
-            nc_dsp::BlockSize::new(n, n).unwrap(),
-            &source_luma,
-            &predicted,
-        ) as f32
-            + lambda.sqrt() * mode_bits(contexts, candidates, m)
-    });
+    let selected = match search {
+        DirectionSearch::CoreAndMpm => {
+            let mut modes = CORE_MODES.to_vec();
+            modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
+            modes
+        }
+        DirectionSearch::Ranked { angular_candidates } => {
+            shortlist_directions(angular_candidates, |m| {
+                references.predict(dsp, m, &mut proxy[..n * n]);
+                let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
+                dsp.satd(
+                    nc_dsp::BlockSize::new(n, n).unwrap(),
+                    &source_luma,
+                    &predicted,
+                ) as f32
+                    + lambda.sqrt() * mode_bits(contexts, candidates, m)
+            })
+        }
+    };
     selected
         .into_iter()
         .map(|selected| {
@@ -404,7 +424,9 @@ mod tests {
                 &contexts,
                 &recon::Quantizers::defaults(22),
                 5.7,
-                budget,
+                DirectionSearch::Ranked {
+                    angular_candidates: budget,
+                },
             )
         };
         let core = evaluate(0);

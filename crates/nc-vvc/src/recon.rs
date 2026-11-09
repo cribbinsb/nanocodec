@@ -33,7 +33,7 @@ pub(crate) struct Quant {
 pub(crate) const EXACT_ZERO_BOUND_PERCENT: u32 = 100;
 /// Default `vvc.pre_transform_zero_scale`: exact. HEVC Default uses 2, but
 /// here the exact bound already removes most inter transforms: 2 saved only
-/// 1.1% more instructions (pan_jaad_0101 300 kbps 20 f, 5.78G -> 5.72G), too
+/// 1.1% more instructions (`pan_jaad_0101` 300 kbps 20 f, 5.78G -> 5.72G), too
 /// little to spend quality on in Default; it remains a Fast lever.
 pub(crate) const PRE_TRANSFORM_ZERO_SCALE: f32 = 1.;
 

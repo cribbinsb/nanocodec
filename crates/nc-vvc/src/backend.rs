@@ -26,6 +26,8 @@ nc_encoder::param_group! {
         // at every row (pan_jaad_0101 300 kbps, callgrind).
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
+        coarse_inter_intra: 1.0, [0.0, 1.0],
+            "1 gives P-frame intra CUs full RD over planar, DC, pure horizontal/vertical and the MPMs only (no angular sweep): faster, coarser intra",
         pre_transform_zero_scale: recon::PRE_TRANSFORM_ZERO_SCALE, [1.0, 4.0],
             "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
@@ -97,7 +99,9 @@ pub struct VvcBackend {
     contexts: Contexts,
     chroma_search: bool,
     sao_stats_row_step: usize,
-    angular_candidates: usize,
+    /// Luma direction search of intra CUs in key frames and in P frames.
+    key_intra_search: crate::intra::DirectionSearch,
+    inter_intra_search: crate::intra::DirectionSearch,
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
@@ -142,7 +146,16 @@ impl CodecBackend for VvcBackend {
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
             sao_stats_row_step: params.sao_stats_row_step.round() as usize,
-            angular_candidates: params.angular_candidates.round() as usize,
+            key_intra_search: crate::intra::DirectionSearch::Ranked {
+                angular_candidates: params.angular_candidates.round() as usize,
+            },
+            inter_intra_search: if params.coarse_inter_intra >= 0.5 {
+                crate::intra::DirectionSearch::CoreAndMpm
+            } else {
+                crate::intra::DirectionSearch::Ranked {
+                    angular_candidates: params.angular_candidates.round() as usize,
+                }
+            },
             items: Vec::new(),
             sao: Vec::new(),
             current: None,
@@ -537,7 +550,11 @@ impl VvcBackend {
                 &self.contexts,
                 &self.quantizers(),
                 self.lambda,
-                self.angular_candidates,
+                if self.inter {
+                    self.inter_intra_search
+                } else {
+                    self.key_intra_search
+                },
             )
             .0
         } else {
