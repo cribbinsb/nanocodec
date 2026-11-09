@@ -30,39 +30,58 @@ fn index(e: &VvcLumaEdge, line: usize, pos: isize) -> usize {
         .expect("deblocking sample inside the plane")
 }
 
-/// Positions p7..q7 of the 8 lines, one vector per position.
+/// Positions each side of the edge that a call reads and may write: p7..q7
+/// when either side takes the long filter, else p3..q3 (the short filters'
+/// decisions read p3..q3 and they write at most p2..q2), which halves the
+/// loads, stores and transposes of an edge between two small blocks.
+#[inline(always)]
+fn reach(e: &VvcLumaEdge) -> usize {
+    if e.lengths.iter().any(|&n| n > 3) {
+        POSITIONS / 2
+    } else {
+        SEGMENT
+    }
+}
+
+/// Positions p7..q7 of the 8 lines, one vector per position (index `k` is
+/// position `k − 8`); positions beyond [`reach`] stay zero.
 #[inline(always)]
 fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge) -> [V; POSITIONS] {
     let mut out = [V::splat(0); POSITIONS];
+    let reach = reach(e);
+    let centre = POSITIONS / 2;
     if e.along == 1 {
-        for (k, v) in out.iter_mut().enumerate() {
-            *v = V::load_u8(&plane[index(e, 0, k as isize - 8)..]);
+        for k in centre - reach..centre + reach {
+            out[k] = V::load_u8(&plane[index(e, 0, k as isize - 8)..]);
         }
     } else {
-        let half = |from: isize| {
-            transpose(std::array::from_fn(|line| {
-                V::load_u8(&plane[index(e, line, from)..])
-            }))
-        };
-        let (p, q) = (half(-8), half(0));
-        out[..LANES].copy_from_slice(&p);
-        out[LANES..].copy_from_slice(&q);
+        // Transposed blocks of 8 positions, from the first position read.
+        for start in (centre - reach..centre + reach).step_by(LANES) {
+            let block = transpose(std::array::from_fn(|line| {
+                V::load_u8(&plane[index(e, line, start as isize - 8)..])
+            }));
+            out[start..start + LANES].copy_from_slice(&block);
+        }
     }
     out
 }
 
-/// Store positions p7..q7 (clamped to 8 bits) of the 8 lines.
+/// Store positions p7..q7 (clamped to 8 bits) of the 8 lines, within
+/// [`reach`].
 #[inline(always)]
 fn store<V: I16x8Shuffles>(plane: &mut [u8], e: &VvcLumaEdge, values: &[V; POSITIONS]) {
+    let reach = reach(e);
+    let centre = POSITIONS / 2;
     if e.along == 1 {
-        for (k, v) in values.iter().enumerate() {
-            v.store_u8_sat(&mut plane[index(e, 0, k as isize - 8)..]);
+        for k in centre - reach..centre + reach {
+            values[k].store_u8_sat(&mut plane[index(e, 0, k as isize - 8)..]);
         }
     } else {
-        for (from, half) in [(-8, &values[..LANES]), (0, &values[LANES..])] {
-            let rows = transpose::<V>(half.try_into().expect("8 positions"));
+        for start in (centre - reach..centre + reach).step_by(LANES) {
+            let block = &values[start..start + LANES];
+            let rows = transpose::<V>(block.try_into().expect("8 positions"));
             for (line, row) in rows.iter().enumerate() {
-                let at = index(e, line, from);
+                let at = index(e, line, start as isize - 8);
                 let mut bytes = [0u8; LANES];
                 row.store_u8_sat(&mut bytes);
                 plane[at..at + LANES].copy_from_slice(&bytes);
