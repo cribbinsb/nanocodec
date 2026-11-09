@@ -324,6 +324,8 @@ struct Coded {
     luma_types: Vec<TxType>,
     pixels: [Vec<u8>; 3],
     distortion: u64,
+    /// The layout the buffers are sized for.
+    layout: Option<Layout>,
 }
 
 impl Coded {
@@ -340,6 +342,7 @@ impl Coded {
         self.luma_types.clear();
         self.luma_types.resize(luma_count, TxType::DctDct);
         self.distortion = 0;
+        self.layout = Some(layout);
     }
 
     fn is_zero(&self) -> bool {
@@ -686,8 +689,15 @@ impl BlockCoder {
         splits.map(|split| split.map(|split| Layout::lossy(block_log2, split)))
     }
 
+    /// A recycled coding sized for `layout`, preferring one already sized
+    /// for it: resizing a buffer up zero-fills it, which was about 0.6% of
+    /// the encoder's instructions when any recycled coding was taken.
     fn take_coded(&mut self, layout: Layout) -> Coded {
-        let mut coded = self.pool.pop().unwrap_or_default();
+        let same = self.pool.iter().rposition(|c| c.layout == Some(layout));
+        let mut coded = match same {
+            Some(index) => self.pool.swap_remove(index),
+            None => self.pool.pop().unwrap_or_default(),
+        };
         coded.reset(layout);
         coded
     }
