@@ -3,6 +3,52 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Intra NxN, transform trees and planned key CUs (2026-11-09, worktree `hevc-tools`)
+
+Diagnosis (HEVC pan agent): our intra was 11–14% worse than x265
+superfast's at matched key bits. Key frames were coded as fixed 16x16 CUs
+(`--block`, `planner.intra_plan` 2 applied only to AV1), with no NxN and no
+intra transform splits. Four registered tools, all default off, streams
+byte-identical when off. Each is in the encoder and our subset decoder:
+- `hevc.intra_leaf_cost` (`backend/key_cost.rs`): HEVC's
+  `CodecBackend::intra_leaf_cost`. It lets the engine's key planner choose
+  key CU sizes from 64x64 down to 8x8. The cost is luma only: DC from the
+  source neighbours, DCT, quantiser, CABAC estimate, with the distortion
+  measured on the coefficients (gain `2^(7−log2 n)`, unit-tested).
+- `hevc.intra_nxn` (+ `_min_cost` 2 λ/sample): `PART_NxN` on 8x8 intra CUs
+  (§7.3.8.5), with four modes, per-unit MPM through the grid's per-quadrant
+  modes, 4x4 DST, and chroma after the fourth block. The unit mode search
+  is seeded by the 2Nx2N mode instead of the angle sweep.
+- `hevc.intra_tu_depth` 0..2 (+ `_split_spread`, `_min_cost` 1 λ/sample):
+  intra transform splits by RD (SSE + λ·CABAC bits), luma decided first and
+  chroma along the tree. Not tried on P-frame intra CUs while
+  `coarse_inter_intra` is on (crowd09 P instructions +10.9% → +2.0%).
+- `hevc.inter_tu_split` (+ `_spread`, `_min_cost`): RD inter transform
+  trees for every CU size down to 8x8 (4x4 inter TUs would need 4-sample
+  deblocking strengths). A node is never split when the unsplit TU coded no
+  residual, and a split must beat min(coded whole, uncoded).
+- Rate estimates: `rate.rs` (`BinSink`; residual writer generic). Estimate
+  vs coder within 3% (unit test).
+- Conformance: `nanocodec_conformance.sh` HEVC rows `intra`/`inter`/`all`;
+  decoder test `intra_and_inter_coding_tools_decode_exactly`; stress hooks
+  (NxN, 4x4 intra TUs) in `backend/stress.rs`. Spot streams bit-exact with
+  HM, ffmpeg and our decoder.
+
+Key-frame BD-YUV (frame 0 only, QP 22–37, 6 clips: 3 texture, pan, crowd,
+bodycam; `keybd.py` in session scratch) and key instructions (crowd09 QP 42,
+base 341M):
+
+| Tools | Key BD-YUV | Key instr |
+|---|---|---|
+| plan | −4.55% | 597M |
+| plan + NxN | −5.38% | 625M |
+| plan + NxN + TU depth 1 | −6.48% | 773M |
+| plan + NxN + TU depth 2, split gate 1 | −6.94% | 750M |
+| plan + NxN + TU depth 2, no gate | −7.54% | 915M |
+
+Per clip (depth 2 ungated, before the speedups): texture −3.1/−5.6/−8.1%,
+pan −4.4%, crowd −9.1%, bodycam −9.6%.
+
 ## Defaults chosen on VMAF, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
 
 Metric: J_real (`nceval.screen` real-use CBR ladder; PSNR-YUV, VMAF NEG
