@@ -146,7 +146,7 @@ range and pixels are unsigned), `relaxed_madd` (floating point only).
 | 9307dcc3 | nc-web hands every replaced frame back (`recycle`) to H.264, HEVC, AV1 and VP9 | with 51afb6e3: HEVC WASM -4 % (720p A/B) |
 | d7459df8 | I420 to RGBA channels from `dot_i16x8_s` pairs | 720p frame 0.67 -> 0.57-0.62 ms |
 | b0044dfd | SIMD128 8x8 byte transpose from standard unpacks (VP9/AV1 vertical loop-filter edges) | av1_deblock*_v 91-97 -> 38-43 ns; WASM decode AV1 -11.5 %, VP9 -16 % |
-| (driver) | nc-av1 loop filter lists transforms once per subsampling | `loopfilter::apply` 376M -> 269M Ir (native AV1 decode -1.6 %) |
+| a79a299d | nc-av1 loop filter lists transforms once per subsampling | `loopfilter::apply` 376M -> 269M Ir (native AV1 decode -1.6 %) |
 
 Tried and dropped (slower under V8, kept out): fully unrolled bucketed HEVC inverse
 (0.7x scalar at 32x32: 256 live terms spill), and CDEF `find_dir` lane shifts as constant
@@ -159,6 +159,26 @@ Largest remaining: display (RGBA conversion plus the JS copy, ~2 ms per frame, t
 WebGL question), HEVC `SegmentDecoder::block` (CABAC residual parsing, decoder code)
 and HEVC luma deblocking (native 10 % of HEVC decode in the kernel: one 8-line edge per
 call on 16-bit lanes; a packed-byte 16-line version like `lpf_bytes` is the candidate).
+
+## HEVC residual parsing (2026-11-09 evening)
+
+| Commit | Change | Effect |
+|---|---|---|
+| 65026668 | `sig_coeff_flag` contexts from a compile-time table (`SIG_TABLE`, built from the now-const `sig_ctx_inc`); last position via the inverse scan (`Scan::index_of`) instead of a linear search | native 4.410G -> 4.337G Ir (-1.6 %); WASM within noise |
+| 9662b153 | branchless CABAC `DecodeDecision` (outcome selects by mask, renorm shift from leading zeros, one two-row state table) | WASM decode-only -1.5 % (720p), -3.5 % (360p); native +1.7 % Ir, wall neutral within noise; Jetson not measured |
+
+Both exact: HEVC conformance 136/136 against HM, identical output on the bench streams,
+identical HEVC encoder output. A split WASM profile of the old `SegmentDecoder::block`
+(14 %): `residual::read` 3.5 %, intra prediction 2.7 %, CABAC `bin` 2.1 %,
+`sub_block_levels` 1.9 %, the residual add loop 1.5 %, last position 1.3 %. HEVC output
+also copies every frame into a recycled buffer (`Frame::output` + `copy_from` ~6 %): a
+`decode_ref`-style borrowed output (as AV2) would remove it.
+
+HEVC luma deblocking: replacing the scalar per-segment decisions with lane masks
+(segment-broadcast shuffles) was slower on both ISAs (checkasm bench: AVX2 44-49 -> 66-75 ns,
+SIMD128 55-60 -> 65-77 ns per 8-line edge), so the decisions are not the cost; the
+16-line packed-byte rewrite (byte loads and transposes of 16 lines, i16 filter arithmetic
+in two halves, decoder handing over 16-line runs) remains to be done.
 
 ## Next (by value)
 
