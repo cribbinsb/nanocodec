@@ -646,9 +646,18 @@ quant.trellis=0) after these; it was ~1.57x like for like at 8c3c2cc1.
 
 ## Chroma and DC quantizers (branch `av2-next`, 2026-11-09)
 
+Tools (the session scratchpad was wiped; kept in
+`~/nanocodec-data/work/av2-next/tools/`): `planes.py` (Y vs chroma split
+of cached board points), `qp.py` (quick encode with per-plane PSNR through
+a FIFO, `DUMP`/`SEG` for per-frame and long-GOP trends), `gate.sh` +
+`crop.py` (recon / ours / avmdec / dav2d md5 gate), `cg2.sh` (x86 callgrind
+rate-matched CPU). Screen logs and the board work dir sit beside them;
+the Jetson ratio scripts are `~/nanocodec-scratch/jratio2.sh` and
+`~/nanocodec-scratch/av2-next/jratio-nt.sh` on the Jetson.
+
 **Per-plane split of the f5bad49d board** (cached points; chroma
 C = (8·PSNR-YUV − 6·Y)/2 from the sequence means; script pattern in the
-session scratchpad `planes.py`). At equal rate vs our AV1, AV2's luma is
+`~/nanocodec-data/work/av2-next/tools/planes.py`). At equal rate vs our AV1, AV2's luma is
 level or better on 9/11 VAL clips (BD-Y static −11%, pan/crowd −3%;
 bodycam +10%, lowlight +3%), but chroma is 0.6..3.8 dB lower on 10/11
 (bodycam_airport is the exception: +3.4 dB, where AV2 over-spends chroma).
@@ -742,7 +751,7 @@ How to measure:
 | 1ef2e867, both `quant.trellis=0` (engineering pair) | 1.55 / 1.57 / 1.55 | 1.57 / 1.60 / 1.55 | ~1.56x |
 
 At 1ef2e867 (Jetson 150 f, 3 rotated rounds, `~/nanocodec-scratch/jratio2.sh`;
-x86 callgrind 60 f, `cg2.sh` pattern in the session scratchpad `cg/`) the
+x86 callgrind 60 f, `~/nanocodec-data/work/av2-next/tools/cg2.sh`) the
 ratio is far above the 1.2x target. Both codecs now run a P-frame trellis
 in Default, so the like-for-like ratio is AV2 Default vs AV1 Default
 (~1.60x; coordinator, 2026-11-09). "vs AV1 trellis=0" alone is no longer
