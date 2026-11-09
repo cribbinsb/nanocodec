@@ -80,6 +80,7 @@ from .fingerprint import measurement_fingerprint
 from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes,
                      point_cpu_seconds)
 from .gatepolicy import GatePolicy, file_sha256
+from .jreal import K_CPU
 from .stages import (ALL_FOUR, MARGIN_SIGMAS, METRICS, PART_FILL, STAGES, VAL_STAGES, Stage,
                      balanced_parts, cache_root, calibrated_plan, decide, history_path)
 from .sweep import payload_bytes
@@ -398,7 +399,11 @@ def main() -> None:
                    help="real: CBR ladder judged by J_real (default); cqp: the fixed-QP proxy")
     p.add_argument("--dcpu", type=float,
                    help="real mode: the candidate's CPU change in %% (callgrind), folded "
-                        "into J_real as K_CPU * dCPU")
+                        "into J_real as k * dCPU")
+    p.add_argument("--k", type=float, default=K_CPU,
+                   help=f"real mode: the CPU weight k of J_real (default {K_CPU}, Fast and "
+                        "engine changes; 0.1 for Default quality arms, PROCEDURES "
+                        "\"Preset roles\")")
     args = p.parse_args()
     write = lambda result: (Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
                             if args.json else None)

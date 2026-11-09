@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import cbr, realuse, screen, stages, tune  # noqa: E402
+from nceval import cbr, jreal, realuse, screen, stages, tune  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import Paths  # noqa: E402
 
@@ -67,7 +67,7 @@ def run(tmp_path, measure, **changes):
     binary.write_bytes(b"encoder")
     args = dict(codec="h264", binary=str(binary), param=["decision.lambda_scale=1.2"],
                 anchor_binary=None, anchor_param=[], clips="train", staged=True, frames="150",
-                gate="sample", workers=2, over_budget=False, all_stages=False, dcpu=None)
+                gate="sample", workers=2, over_budget=False, all_stages=False, dcpu=None, k=jreal.K_CPU)
     args.update(changes)
     with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure):
         return realuse.screen(argparse.Namespace(**args))

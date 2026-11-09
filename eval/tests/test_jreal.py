@@ -95,6 +95,16 @@ def test_cpu_term_can_turn_a_gain_into_a_loss():
     assert verdict["decision"] == "worse"
 
 
+def test_default_cpu_weight_keeps_a_quality_arm():
+    # A Default quality arm is judged at k 0.1 (PROCEDURES "Preset roles"):
+    # the same 3% gain for 10% CPU that k 0.6 rejects passes.
+    summary = summary_for(curve(scale=0.97))
+    verdict = jreal.objective(summary, dcpu_pct=10.0, k_cpu=0.1)
+    assert verdict["decision"] == "better" and verdict["k_cpu"] == 0.1
+    assert verdict["j_real"] == pytest.approx(
+        jreal.objective(summary, dcpu_pct=10.0)["j_real"] - 5.0, abs=1e-9)
+
+
 def test_mean_gain_with_worse_flicker_is_rejected():
     verdict = jreal.objective(summary_for(curve(scale=0.9, flicker=0.6)))
     assert verdict["decision"] == "worse"

@@ -336,7 +336,7 @@ def screen(args: argparse.Namespace) -> dict:
                                 indices)
         per_clip = compare(curves, anchor.name, test.name, chosen, paired=True)
         summary = jreal.summarise(per_clip)
-        verdict = jreal.objective(summary, args.dcpu, stage.sigma)
+        verdict = jreal.objective(summary, args.dcpu, stage.sigma, args.k)
         stages.append({"stage": stage.name, "sigma": stage.sigma, "frames": frames,
                        "decision": verdict["decision"], "verdict": verdict,
                        "per_clip": per_clip, "summary": summary})
@@ -345,7 +345,7 @@ def screen(args: argparse.Namespace) -> dict:
             break
     if stages[-1]["decision"] in ("better", "neutral"):
         recheck_with_periodic_keys(runner, anchor, test, clips, int(args.frames), stages[-1],
-                                   args.dcpu)
+                                   (args.dcpu, args.k))
     if plan:
         record_history(args.clips, codec, stages)
     return {"mode": "real", "codec": codec.value, "binary": str(binary), "params": args.param,
@@ -357,7 +357,7 @@ def screen(args: argparse.Namespace) -> dict:
 
 def recheck_with_periodic_keys(runner: Runner, anchor: Family, test: Family,
                                clips: list[Clip], frames: int, stage: dict,
-                               dcpu: float | None) -> None:
+                               cpu: tuple[float | None, float]) -> None:
     """Before a candidate passes, measure its periodic-key pulse and re-decide.
 
     One clip per class of the stage's clips.
@@ -366,7 +366,8 @@ def recheck_with_periodic_keys(runner: Runner, anchor: Family, test: Family,
     subset = one_per_class([c for c in clips if c.name in rows])
     add_periodic_pulse(runner, anchor, test, subset, frames, rows, "real-use")
     stage["summary"] = jreal.summarise(rows)
-    stage["verdict"] = jreal.objective(stage["summary"], dcpu, stage["sigma"])
+    dcpu, k_cpu = cpu
+    stage["verdict"] = jreal.objective(stage["summary"], dcpu, stage["sigma"], k_cpu)
     stage["decision"] = stage["verdict"]["decision"]
     print(f"periodic-key pulse: {pct(stage['summary']['d_periodic_pulse_psnr_y']['balanced'], 'dB')}"
           f" -> decision {stage['decision'].upper()}", flush=True)
@@ -413,7 +414,8 @@ def format_stage(stage: dict) -> str:
                  f"(anchor {buffer['anchor_noncompliant']})")
     lines.append(f"J_real {pct(verdict['j_real'])} (full {pct(verdict['quality_full'])}, "
                  f"low {pct(verdict['quality_low'])}, dCPU "
-                 f"{'not given' if verdict['dcpu_pct'] is None else pct(verdict['dcpu_pct'])})"
+                 f"{'not given' if verdict['dcpu_pct'] is None else pct(verdict['dcpu_pct'])}"
+                 f" at k {verdict['k_cpu']:g})"
                  f"; guards: {'; '.join(verdict['guards']) or 'none'}")
     lines.append(f"decision: {verdict['decision'].upper()}")
     return "\n".join(lines)

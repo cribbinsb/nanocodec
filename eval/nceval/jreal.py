@@ -290,8 +290,11 @@ def summarise(per_clip: dict[str, dict]) -> dict[str, dict]:
 
 
 def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
-              sigma: float = 0.0) -> dict:
+              sigma: float = 0.0, k_cpu: float = K_CPU) -> dict:
     """J_real, its guards and the staged decision (better/worse/ambiguous/neutral).
+
+    `k_cpu` weighs the CPU change: `K_CPU` (0.6) for Fast-preset and engine
+    changes, 0.1 for Default quality arms (PROCEDURES "Preset roles").
 
     `sigma` is the stage's estimation error (percent; 0 for the whole set).
     A BD-like guard decides "worse" at a proxy stage only when it exceeds its
@@ -300,7 +303,7 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
     """
     full, low = summary["quality"]["balanced"], summary["quality_low"]["balanced"]
     quality = None if full is None or low is None else (full + low) / 2
-    j = None if quality is None else quality + K_CPU * (dcpu_pct or 0.0)
+    j = None if quality is None else quality + k_cpu * (dcpu_pct or 0.0)
     margin = MARGIN_SIGMAS * sigma
     guards, hard = [], []
 
@@ -340,7 +343,7 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
     else:
         decision = "ambiguous" if sigma > 0 else "neutral"
     return {"j_real": j, "quality": quality, "quality_full": full, "quality_low": low,
-            "dcpu_pct": dcpu_pct, "guards": guards, "decision": decision}
+            "dcpu_pct": dcpu_pct, "k_cpu": k_cpu, "guards": guards, "decision": decision}
 
 
 def weaknesses(summary: dict[str, dict], per_clip: dict[str, dict],
