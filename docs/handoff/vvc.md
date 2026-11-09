@@ -26,6 +26,37 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   single key, 300 kbps, Y by thirds): pan_bdd 32.61/27.57/30.84 vs
   32.46/27.46/30.73, chirla 36.16/37.90/37.39 vs 36.15/37.91/37.34: no drift.
   VVdeC + FFmpeg + ours: conformance suite and full-gate probes bit-exact.
+- **AMVR** (adopted, 1e1f6648): integer and four-sample MVDs
+  (`amvr_flag`, `amvr_precision_idx`; half-sample, which switches the
+  interpolation filter, is not used). AMVP predictors rounded per
+  precision before pruning (`motion::Amvr`, `Predictors::amvp[precision]`);
+  `syntax::amvp_coding` picks the cheapest (precision, predictor) for
+  encode_block and the engine's `mode_bits`, so whole-sample vectors cost
+  fewer bins and the engine's refinement settles on them where that pays.
+  Staged J_real, k 0.1, dCPU +0.3%: **BETTER at proxy-6, J_real -2.5%**
+  (full -2.3 / low -2.8; PSNR-YUV -1.7, NEG -2.2, MS-SSIM -3.0, worst-1% Y
+  -1.3, NEG -1.9), 0/6 clips worse (bodycam_antare -5.9/-7.3%), periodic
+  pulse 0.00 dB. Long GOP (900 f, one key, 300 kbps, Y by thirds): pan_bdd
+  32.93/28.09/31.28 vs 32.88/27.87/31.19, chirla 36.58/38.26/37.62 vs
+  36.60/38.11/37.63: no drift. VVdeC + FFmpeg + ours bit-exact
+  (conformance suite, full-gate CBR probes).
+- **VVenC tool oracle** (`work/vvc-quality/oracle/`, VVenC built for
+  analysis only, never linked): low-delay P, one reference, QT-only 64 CTUs
+  with SAO + SDH + RDOQ as the base, crowd09 / bodycam_bc1 / static_cam22,
+  QP 37/42, 60 f, two-point BD on PSNR-YUV vs the base: MTT depth 1 -8.9%,
+  depth 2 -13.0% (now the engine-partition agent's), ALF (with CC-ALF)
+  -5.7%, affine -3.9% (bodycam -8.5), ISP -3.7%, AMVR -3.6%, DepQuant
+  -2.1%, SBT -1.7%, MMVD -1.3%, MTS -1.0%, dual tree -0.6%, MRL -0.5%,
+  LFNST -0.4%, TMVP -0.3%, joint CbCr -0.1%, CCLM 0.0%, six merge
+  candidates 0.0%, implicit MTS +0.3%.
+- **ALF, fixed filter sets** (`alf.rs`, `vvc.alf`, off by default; VVdeC +
+  FFmpeg bit-exact): luma classification, 7x7 diamond, virtual boundary,
+  per-CTB fixed set chosen from tap-sum statistics. Probes (CBR 300, 60 f):
+  Y +0.04..+0.12 dB. Scalar it costs +121% host P instructions at QP 36
+  (filtering ~125M per 720p frame, statistics and classification the rest):
+  it needs nc-dsp SIMD kernels (filter rows, Laplacian grid, statistics)
+  before it can pay; signalled (APS) filters would add the rest of VVenC's
+  -5.7%.
 - **Chroma QP offset 0** (adopted; was +3): staged TRAIN BETTER, J_real
   -0.9% (PSNR-YUV -5.6%, NEG +1.6%, MS-SSIM +1.5%, **worst-1% Y +1.3%**,
   worst-1% NEG +1.5%, guard 2), no guard, pulse -0.05 dB; long GOP no drift.
