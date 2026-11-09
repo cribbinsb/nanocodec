@@ -48,6 +48,11 @@ Fast host P instructions: AV1 1.49x (q180) / 1.35x (q220), HEVC 1.48x
 1.1). The parameter front is exhausted; structural Fast levers are next
 (docs/handoff/presets.md).
 
+**Open item: AV1 Fast crowd vs SVT at 150 frames (2026-11-09).** Shipped
+AV1 Fast's crowd class J_real is +1.0% vs SVT M12 at 150f (it passed at
+60f): it misses the Fast bar on crowd. To be bought back by the quality-side
+work in flight (trellis, gated top-k RD, adaptive disposable frames).
+
 **Engine weakness: bodycam worst frames under CBR (2026-11-09).** On
 bodycam_bc1 our worst-1% P-frame PSNR-Y is +20–24% vs SVT M12 (BD on the
 worst-1% curve; CBR ladder, 60f) in AV1 and HEVC, Default and Fast alike,

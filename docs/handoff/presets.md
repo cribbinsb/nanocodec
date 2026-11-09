@@ -149,6 +149,20 @@ spaces `{av1,hevc}_space4.json` plus the new params), then pick Fast with
 `fastcheck.py` (decide the bodycam class at 150f on all three bodycam
 clips: the 60f single-clip worst-1% swings by about 2 points).
 
+## Structural Fast levers screened (2026-11-09)
+
+- `nonbase.av1.cdef_local_search_period` 4 on AV1 Fast: P instructions
+  -2.2% (q180) / -1.6% (q220), Default/Fast 1.52x / 1.37x; 150f J_real vs
+  SVT unchanged (fast-levers agent), but long GOP (300f, one key, vs Fast)
+  +1.47% / +0.51%, bodycam_bc1 +3.16% / +1.62%: CDEF strength reuse drifts
+  over long P chains. Not landed (coordinator); a good lever once a periodic
+  CDEF refresh (full search every N frames on non-base too) exists.
+- HEVC Fast: DC-only P intra + exact-rank 1.1 landed (e523a2cc); chroma SAO
+  off fails the bodycam bar. SAO skip on all-skip CTBs and coarse key intra
+  (4ec13a89, 3acdc703) are under the 150f fastcheck.
+- Fast-bar checks run at 150 frames: shipped AV1 Fast fails crowd at 150f
+  (J-full +1.0% vs SVT; STATUS open item) although it passed at 60f.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
