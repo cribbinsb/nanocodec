@@ -722,3 +722,34 @@ inlined callees, via `addr2line -i`; shows what an inlined call costs).
 Remaining per-block costs seen on crowd: motion store fill ~38M
 (`MotionGrid::fill`, already below the old `fill_mv_candidates`), global
 vectors ~12M, `Scan` initialisation ~8M.
+
+Slice 2a (172/176): multiple tiles and tile groups. `FrameDecoder::tiles`
+decodes each tile (`TileInfo::bounds`) from the frame's start CDFs (a
+copy only when there are several tiles) and keeps
+`context_update_tile_id`'s; `tile()` resets above coefficient and
+transform contexts, LR references (`LrUnitReader::start_tile`) and
+`CurrentQIndex` per tile. Availability is tile-bounded everywhere through
+`TileBounds` (`availability.rs`): `BlockPos::available` (luma/chroma
+`AvailU/L`), `BlockContexts::neighbours`, `DecodedUnits` (tile ends),
+MV stack row/column reach, corners and temporal `is_inside`, OBMC, warp
+samples, filter contexts. `PendingFrame` collects tile groups (in
+order) and the frame decodes when its last tile arrives
+(`TileGroup::tiles` splits `tile_size_minus_1`). svc-L1T2 passes;
+aomenc streams with 2-4 column/row tiles, 3 tile groups, 128x128
+superblocks, delta q, LR, warp/OBMC/global motion, `--cdf-update-mode=2`
+all match aomdec. `FrameDecoder::deblock` is `#[inline(never)]`
+(inlined into the frame decode it un-inlined its kernel dispatch, +10M).
+Our streams (MD5s identical): Jetson instructions vs f2f7ed68 crowd
+-0.42%, pan -0.81%, static -1.09% (the tile availability costs
++0.12-0.17% over slice 1); callgrind vs be1353b0 +0.06/+0.12/+0.16%.
+Note: `tools/dev/land_guard.py` refuses any edit inside the
+`ChromaSmooth`/`TxContexts` block of `block_info.rs` until ~2026-11-30
+(41db64cf added it as one hunk whose context also ends the file), so the
+per-tile transform-context reset re-creates `TxContexts` instead.
+
+Remaining 4: svc-L2T1-2 and L2T2-2 need scaled references (a 640x360
+base layer predicts the 1280x720 one; the nc-dsp MC kernel already takes
+`Av1McAxis` steps, so the decoder needs §7.11.3.3 `xScale`/`startX`/
+`xStep`, reference-sized clamping in `PlaneReference`/`gather`, no warp
+for scaled references, and motion-field projection skipping references
+of another size); palette (monochrome) and palette + intrabc.

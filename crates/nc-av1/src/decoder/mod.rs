@@ -25,7 +25,6 @@
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
 use super::{Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
-use crate::decoder_range::SymbolReader;
 use block_size::BlockSize;
 use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
@@ -104,9 +103,29 @@ impl Default for Decoder {
     }
 }
 
-/// A frame header waiting for its tile groups (`OBU_FRAME_HEADER`).
-struct PendingFrame {
+/// A frame whose tile groups are still arriving: its header and the
+/// coded tiles so far.
+struct PendingFrame<'a> {
     header: FrameHeader,
+    tiles: Vec<&'a [u8]>,
+}
+
+impl<'a> PendingFrame<'a> {
+    /// Add the tiles of the tile group in `data`, which must continue
+    /// from the last tile added (§7.5: tile groups in order).
+    fn add_group(&mut self, data: &'a [u8]) -> Result<(), DecodeError> {
+        let info = &self.header.tiles;
+        let group = obu::tile_group(data, info)?;
+        if group.start != self.tiles.len() {
+            return Err(DecodeError::Malformed("AV1 tile group out of order"));
+        }
+        self.tiles.extend(group.tiles(info.tile_size_bytes)?);
+        Ok(())
+    }
+    /// Every tile of the frame has arrived.
+    fn complete(&self) -> bool {
+        self.tiles.len() == self.header.tiles.count()
+    }
 }
 
 impl Decoder {
@@ -234,23 +253,33 @@ impl Decoder {
                         frame_header::parse(&mut r, &seq, &self.slot_headers(), unit.layer)?;
                     if let Some(index) = header.show_existing {
                         shown = Some(self.show_existing(index, &header)?);
-                    } else if unit.kind == obu::OBU_FRAME {
-                        r.align_zero()?;
-                        shown = self.decode_frame(&header, r.remaining_bytes()?)?.or(shown);
-                    } else {
-                        pending = Some(PendingFrame { header });
+                        continue;
                     }
+                    let mut frame = PendingFrame {
+                        header,
+                        tiles: Vec::new(),
+                    };
+                    if unit.kind == obu::OBU_FRAME {
+                        r.align_zero()?;
+                        frame.add_group(r.remaining_bytes()?)?;
+                    }
+                    pending = Some(frame);
                 }
                 obu::OBU_TILE_GROUP => {
-                    let frame = pending.take().ok_or(DecodeError::Malformed(
-                        "AV1 tile group without frame header",
-                    ))?;
-                    shown = self.decode_frame(&frame.header, unit.payload)?.or(shown);
+                    pending
+                        .as_mut()
+                        .ok_or(DecodeError::Malformed(
+                            "AV1 tile group without frame header",
+                        ))?
+                        .add_group(unit.payload)?;
                 }
                 obu::OBU_TILE_LIST => return Err(DecodeError::Unsupported("AV1 tile list OBUs")),
                 // Temporal delimiters, metadata, padding and reserved types
                 // (ignored, §6.2.2) carry nothing to decode.
                 _ => {}
+            }
+            if let Some(frame) = pending.take_if(|frame| frame.complete()) {
+                shown = self.decode_frame(&frame.header, &frame.tiles)?.or(shown);
             }
         }
         shown.ok_or(DecodeError::Malformed("AV1 temporal unit shows no frame"))
@@ -353,11 +382,11 @@ impl Decoder {
         Ok(saved)
     }
 
-    /// Decode one frame from its tile data; returns it if shown.
+    /// Decode one frame from its coded tiles; returns it if shown.
     fn decode_frame(
         &mut self,
         header: &FrameHeader,
-        tiles: &[u8],
+        tiles: &[&[u8]],
     ) -> Result<Option<Rc<SavedFrame>>, DecodeError> {
         let params = subset::frame_parameters(header)?;
         let seq = self
@@ -379,13 +408,6 @@ impl Decoder {
         // Without the frame-end update (§7.4 `disable_frame_end_update_cdf`)
         // the slots keep the CDFs the frame started from.
         let start_cdfs = header.disable_frame_end_update_cdf.then(|| cdfs.clone());
-        let group = obu::tile_group(tiles, &header.tiles)?;
-        if group.start != 0 || group.end + 1 != header.tiles.count() {
-            return Err(DecodeError::Unsupported(
-                "AV1 frames split into tile groups",
-            ));
-        }
-        let tile_data = group.data;
         // Blocks cover whole 8x8 units beyond the frame size (§7.21).
         let (coded_width, coded_height) = super::coded_picture_size(params.width, params.height);
         let coded = subset::FrameParameters {
@@ -413,8 +435,7 @@ impl Decoder {
             inter_tools,
             &self.field,
         );
-        let mut reader = SymbolReader::new(tile_data)?.adapting(!header.disable_cdf_update);
-        state.tiles(&mut reader)?;
+        state.tiles(&header.tiles, tiles, !header.disable_cdf_update)?;
         // The post-decode filters (§7.14–7.17): deblocking, CDEF,
         // superres, loop restoration, which also reads deblocked rows.
         state.deblock((params.width, params.height));

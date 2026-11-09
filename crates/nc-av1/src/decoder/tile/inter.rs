@@ -16,7 +16,7 @@ use super::super::frame_header::{INTERP_SWITCHABLE, TOTAL_REFS, WarpType};
 use super::super::motion::{INTRA_FRAME, InterMode, MotionCell, NONE_FRAME};
 use super::super::mv_stack::{MvBlock, MvStack, find_mv_stack};
 use super::{BlockPos, FrameDecoder, MI_SIZE};
-use crate::backend::Av1Mv;
+use crate::backend::{Av1Mv, PlaneIndex};
 use crate::decoder_range::SymbolReader;
 use crate::mvcoding::MvPrecision;
 use nc_common::decode::DecodeError;
@@ -268,6 +268,7 @@ impl FrameDecoder<'_> {
                 size: block.size,
                 refs,
                 top_right_decoded: self.decoded.luma_decoded(top_right.0, top_right.1),
+                tile: self.tile,
             },
         )
     }
@@ -694,7 +695,7 @@ impl FrameDecoder<'_> {
         limit: usize,
         mut visit: impl FnMut(usize, usize, &MotionCell),
     ) {
-        if block.mi_row == 0 {
+        if !block.available(PlaneIndex::Y).0 {
             return;
         }
         let grid = &self.maps.motion;
@@ -724,7 +725,7 @@ impl FrameDecoder<'_> {
         limit: usize,
         mut visit: impl FnMut(usize, usize, &MotionCell),
     ) {
-        if block.mi_col == 0 {
+        if !block.available(PlaneIndex::Y).1 {
             return;
         }
         let grid = &self.maps.motion;
@@ -761,8 +762,9 @@ impl FrameDecoder<'_> {
                 samples.push(sample(cell, (row, col), (sign_r, sign_c)));
             }
         };
+        let (above, left) = block.available(PlaneIndex::Y);
         let (mut do_top_left, mut do_top_right) = (true, true);
-        if block.mi_row > 0 {
+        if above {
             let first = grid.at(block.mi_row - 1, block.mi_col);
             let width = first.width_mi();
             if w4 <= width {
@@ -779,7 +781,7 @@ impl FrameDecoder<'_> {
                 }
             }
         }
-        if block.mi_col > 0 {
+        if left {
             let first = grid.at(block.mi_row, block.mi_col - 1);
             let height = first.height_mi();
             if h4 <= height {
@@ -795,7 +797,7 @@ impl FrameDecoder<'_> {
                 }
             }
         }
-        if do_top_left && block.mi_row > 0 && block.mi_col > 0 {
+        if do_top_left && above && left {
             let cell = grid.at(block.mi_row - 1, block.mi_col - 1);
             push(cell, (0, 0), (-1, -1));
         }
@@ -806,8 +808,8 @@ impl FrameDecoder<'_> {
         if do_top_right
             && w4.max(h4) <= OBMC_MAX_STEP
             && top_right_decoded
-            && right < mi_cols
-            && block.mi_row > 0
+            && right < self.tile.col_end
+            && above
         {
             let cell = grid.at(block.mi_row - 1, right);
             push(cell, (0, w4 as isize), (-1, 1));
@@ -885,12 +887,13 @@ impl FrameDecoder<'_> {
                 SWITCHABLE_FILTERS
             }
         };
-        let left = if block.mi_col > 0 {
+        let (above, left) = block.available(PlaneIndex::Y);
+        let left = if left {
             kind(grid.at(block.mi_row, block.mi_col - 1))
         } else {
             SWITCHABLE_FILTERS
         };
-        let above = if block.mi_row > 0 {
+        let above = if above {
             kind(grid.at(block.mi_row - 1, block.mi_col))
         } else {
             SWITCHABLE_FILTERS

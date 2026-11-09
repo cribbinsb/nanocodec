@@ -49,8 +49,7 @@ pub(crate) struct LrUnitReader {
 
 impl LrUnitReader {
     /// The reader of a frame of `size` with `lr` (one with at least one
-    /// restored plane), its references as a tile starts them (§5.11.1
-    /// `decode_tile`; the subset has one tile per frame).
+    /// restored plane), its references as a tile starts them.
     pub(crate) fn new(lr: Restoration, size: FrameSize) -> Self {
         Self {
             units: RestorationUnits::new(&lr, &size),
@@ -59,6 +58,13 @@ impl LrUnitReader {
             wiener: [[WIENER_TAPS_MID; 2]; 3],
             xqd: [SGRPROJ_XQD_MID; 3],
         }
+    }
+
+    /// Start a tile: the references return to their initial values
+    /// (§5.11.2 `decode_tile`).
+    pub(crate) fn start_tile(&mut self) {
+        self.wiener = [[WIENER_TAPS_MID; 2]; 3];
+        self.xqd = [SGRPROJ_XQD_MID; 3];
     }
 
     /// The filters read so far.

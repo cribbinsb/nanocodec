@@ -108,9 +108,6 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     if h.allow_screen_content_tools {
         unsupported("AV1 screen content tools (palette, intrabc)")?;
     }
-    if h.tiles.count() > 1 {
-        unsupported("AV1 multiple tiles")?;
-    }
     if h.segmentation.enabled {
         unsupported("AV1 segmentation")?;
     }

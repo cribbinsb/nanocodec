@@ -150,8 +150,8 @@ impl Cdfs {
     }
 
     /// The set as a reference slot keeps it after the frame-end update
-    /// (§7.20 `save_cdfs`; one tile, so `context_update_tile_id` is 0):
-    /// the final CDFs with every counter cleared.
+    /// (§7.20 `save_cdfs`): the final CDFs (of `context_update_tile_id`)
+    /// with every counter cleared.
     pub(super) fn saved(&self) -> Self {
         let mut saved = self.clone();
         saved.reset_counters();

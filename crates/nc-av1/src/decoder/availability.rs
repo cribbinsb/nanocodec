@@ -1,5 +1,7 @@
-//! Which neighbouring samples an intra transform block may read (AV1
-//! §7.11.2 `haveAboveRt`, `haveBelowLft`, from §5.11.5 `BlockDecoded`).
+//! Which neighbours a block may read: the tile that bounds them (AV1
+//! §5.11.1 `MiRowStart`..`MiColEnd`, `is_inside`), and the neighbouring
+//! samples an intra transform block may read (§7.11.2 `haveAboveRt`,
+//! `haveBelowLft`, from §5.11.5 `BlockDecoded`).
 //!
 //! The spec keeps a decoded flag per 4x4 unit of each plane, set by every
 //! transform block. Equivalently, and with one store per block row instead
@@ -9,7 +11,7 @@
 //! in raster order within each) decides. A chroma unit is decoded with the
 //! block covering the bottom-right luma unit of its 8x8 area, the block that
 //! carries the chroma of sub-8x8 blocks. Outside the superblock, the row
-//! above is decoded inside the frame, the superblock to the left down to its
+//! above is decoded inside the tile, the superblock to the left down to its
 //! bottom edge, and nothing to the right or below (`clear_block_decoded_flags`).
 //! libaom's `has_top_right` / `has_bottom_left` tables encode the same
 //! order (`av1/common/reconintra.c`).
@@ -20,6 +22,41 @@ const MAX_SUPERBLOCK_MI: usize = 32;
 /// 4x4 units per 64x64 chunk of a large block, log2.
 const CHUNK_MI_LOG2: usize = 4;
 
+/// The tile being decoded, in 4x4 units: neighbours outside it are not
+/// available (§5.11.1, `is_inside`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TileBounds {
+    /// `MiColStart`, `MiColEnd`.
+    pub col_start: usize,
+    pub col_end: usize,
+    /// `MiRowStart`, `MiRowEnd`.
+    pub row_start: usize,
+    pub row_end: usize,
+}
+
+impl TileBounds {
+    /// The whole frame of `mi_cols` x `mi_rows` units as one tile.
+    pub(crate) fn frame(mi_cols: usize, mi_rows: usize) -> Self {
+        Self {
+            col_start: 0,
+            col_end: mi_cols,
+            row_start: 0,
+            row_end: mi_rows,
+        }
+    }
+    /// `is_inside(row, col)`.
+    pub(crate) fn is_inside(&self, row: isize, col: isize) -> bool {
+        let inside =
+            |at: isize, start: usize, end: usize| (start as isize..end as isize).contains(&at);
+        inside(row, self.row_start, self.row_end) && inside(col, self.col_start, self.col_end)
+    }
+    /// (`AvailU`, `AvailL`) of the unit (`mi_col`, `mi_row`) inside the
+    /// tile.
+    pub(crate) fn available(&self, mi_col: usize, mi_row: usize) -> (bool, bool) {
+        (mi_row > self.row_start, mi_col > self.col_start)
+    }
+}
+
 /// Decoded blocks of the current superblock.
 #[derive(Debug)]
 pub(super) struct DecodedUnits {
@@ -28,9 +65,9 @@ pub(super) struct DecodedUnits {
     /// The superblock's top-left unit and side in units.
     origin: (usize, usize),
     side: usize,
-    /// The frame in 4x4 units.
-    mi_cols: usize,
-    mi_rows: usize,
+    /// The tile's right and bottom edges (`MiColEnd`, `MiRowEnd`).
+    col_end: usize,
+    row_end: usize,
 }
 
 /// A transform block of one plane of a block, in that plane's 4x4 units:
@@ -51,9 +88,14 @@ impl DecodedUnits {
             rows: [0; MAX_SUPERBLOCK_MI],
             origin: (0, 0),
             side: superblock.width_mi(),
-            mi_cols,
-            mi_rows,
+            col_end: mi_cols,
+            row_end: mi_rows,
         }
+    }
+    /// Start the tile `tile`.
+    pub(super) fn start_tile(&mut self, tile: &TileBounds) {
+        self.col_end = tile.col_end;
+        self.row_end = tile.row_end;
     }
     /// Start the superblock at unit (`mi_col`, `mi_row`): nothing in it is
     /// decoded.
@@ -79,9 +121,9 @@ impl DecodedUnits {
             return false;
         }
         if row < sb_row {
-            return col < self.mi_cols as isize;
+            return col < self.col_end as isize;
         }
-        if row >= sb_row + side || row >= self.mi_rows as isize {
+        if row >= sb_row + side || row >= self.row_end as isize {
             return false;
         }
         if col < sb_col {

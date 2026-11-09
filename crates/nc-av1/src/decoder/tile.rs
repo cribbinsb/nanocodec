@@ -1,17 +1,17 @@
-//! Tile decoding: the partition walk, block syntax, prediction and
-//! residuals of one tile (AV1 §5.11, §7.11–7.13), and the loop filters
-//! run on the result. Intra blocks (`intra`, `residual`) and inter
+//! Tile decoding: the tiles of a frame, the partition walk, block syntax,
+//! prediction and residuals of each (AV1 §5.11, §7.11–7.13), and the loop
+//! filters run on the result. Intra blocks (`intra`, `residual`) and inter
 //! blocks (`inter`, `inter_pred`, `inter_residual`) of every size are
 //! decoded. Frame headers outside the
 //! subset are rejected earlier by `subset`.
-use super::availability::DecodedUnits;
+use super::availability::{DecodedUnits, TileBounds};
 use super::block_info::{BlockContexts, BlockInfo, ChromaSmooth, Neighbours, TxContexts};
 use super::block_size::{BlockSize, MI_SIZE_LOG2};
 use super::cdef::{self, CdefMap};
 use super::cdf::Cdfs;
 use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
-use super::frame_header::{INTRA_FRAME, TOTAL_REFS};
+use super::frame_header::{INTRA_FRAME, TOTAL_REFS, TileInfo};
 use super::motion::{MotionCell, MotionGrid};
 use super::motion_field::{MotionField, SavedMotion};
 use super::mv_stack::MvFrame;
@@ -103,6 +103,8 @@ pub(super) struct FrameDecoder<'a> {
     dsp: &'a Dsp,
     /// Transform-size contexts.
     txfm: TxContexts,
+    /// The tile being decoded.
+    tile: TileBounds,
     /// Which 4x4 units of the current superblock are decoded.
     decoded: DecodedUnits,
     /// The chroma modes intra edge filtering reads.
@@ -178,12 +180,21 @@ struct BlockPos {
     size: BlockSize,
     /// `HasChroma`, derived once.
     chroma: bool,
+    /// 4x4 rows of the tile above the block and columns left of it.
+    tile_rows_above: usize,
+    tile_cols_left: usize,
 }
 
 impl BlockPos {
-    /// The `size` block at 4x4 unit (`mi_col`, `mi_row`) of a frame with
-    /// chroma unless `mono_chrome`.
-    fn new(mi_col: usize, mi_row: usize, size: BlockSize, mono_chrome: bool) -> Self {
+    /// The `size` block at 4x4 unit (`mi_col`, `mi_row`) of `tile`, in a
+    /// frame with chroma unless `mono_chrome`.
+    fn new(
+        mi_col: usize,
+        mi_row: usize,
+        size: BlockSize,
+        mono_chrome: bool,
+        tile: &TileBounds,
+    ) -> Self {
         // `HasChroma` (§5.11.5, 4:2:0): a block 4 wide (high) at an even
         // column (row) leaves its chroma to the block after it.
         let thin = |mi4: usize, at: usize| mi4 == 1 && at.is_multiple_of(2);
@@ -194,22 +205,25 @@ impl BlockPos {
             mi_row,
             size,
             chroma,
+            tile_rows_above: mi_row - tile.row_start,
+            tile_cols_left: mi_col - tile.col_start,
         }
     }
     /// `HasChroma`: the block carries the chroma of its 8x8 area.
     fn has_chroma(self) -> bool {
         self.chroma
     }
-    /// (`AvailU`, `AvailL`) of `plane`: one tile, so the frame edges; the
-    /// chroma of a 4-wide (high) block starts a unit further left (up).
+    /// (`AvailU`, `AvailL`) of `plane`, inside the tile; the chroma of a
+    /// 4-wide (high) block starts a unit further left (up) (§5.11.5
+    /// `AvailUChroma`, `AvailLChroma`).
     fn available(self, plane: PlaneIndex) -> (bool, bool) {
         if plane == PlaneIndex::Y {
-            return (self.mi_row > 0, self.mi_col > 0);
+            return (self.tile_rows_above > 0, self.tile_cols_left > 0);
         }
         let reach = |mi4: usize| if mi4 == 1 { 2 } else { 1 };
         (
-            self.mi_row >= reach(self.size.height_mi()),
-            self.mi_col >= reach(self.size.width_mi()),
+            self.tile_rows_above >= reach(self.size.height_mi()),
+            self.tile_cols_left >= reach(self.size.width_mi()),
         )
     }
     /// The block's 4x4 units (width, height).
@@ -293,6 +307,7 @@ impl<'a> FrameDecoder<'a> {
             saved_motion,
             dsp,
             txfm: TxContexts::new(mi_cols),
+            tile: TileBounds::frame(mi_cols, mi_rows),
             decoded: DecodedUnits::new(mi_cols, mi_rows, sequence_tools.superblock),
             uv_smooth: ChromaSmooth::new(mi_cols),
             filter_intra: sequence_tools.filter_intra,
@@ -306,6 +321,9 @@ impl<'a> FrameDecoder<'a> {
         }
     }
     /// Deblocking (§7.14) of the `width` x `height` frame.
+    // Out of line: inlined into the frame decode, its edge kernel dispatch
+    // stopped inlining (+10M instructions on static 720p).
+    #[inline(never)]
     pub(super) fn deblock(&mut self, (width, height): (usize, usize)) {
         deblock::apply(
             self.dsp,
@@ -325,19 +343,59 @@ impl<'a> FrameDecoder<'a> {
             &mut self.maps.cdef_source,
         );
     }
-    pub(super) fn tiles(&mut self, r: &mut SymbolReader<'_>) -> Result<(), DecodeError> {
-        let side = self.superblock.width();
-        for y in (0..self.header.height).step_by(side) {
+    /// The tiles of the frame (§5.11.1 `tile_group_obu`), one coded tile
+    /// in `data` per tile of `tiles` in raster order, symbols adapting
+    /// unless `disable_cdf_update`. Each tile starts from the frame's
+    /// CDFs; the frame keeps those `context_update_tile_id` ends with.
+    pub(super) fn tiles(
+        &mut self,
+        tiles: &TileInfo,
+        data: &[&[u8]],
+        adapting: bool,
+    ) -> Result<(), DecodeError> {
+        // One tile (our own streams) adapts the frame's set in place.
+        let start = (data.len() > 1).then(|| self.cdfs.clone());
+        let mut kept = None;
+        for (index, bytes) in data.iter().enumerate() {
+            if let Some(start) = start.as_ref().filter(|_| index > 0) {
+                self.cdfs.clone_from(start);
+            }
+            let mut reader = SymbolReader::new(bytes)?.adapting(adapting);
+            self.tile(&mut reader, tiles.bounds(index))?;
+            if start.is_some() && index == tiles.context_update_tile_id {
+                kept = Some(self.cdfs.clone());
+            }
+        }
+        if let Some(kept) = kept {
+            self.cdfs = kept;
+        }
+        Ok(())
+    }
+    /// `decode_tile()` (§5.11.2) of the tile `tile`, after the state it
+    /// starts from: cleared above contexts, the frame's quantizer index
+    /// (§5.11.1 `CurrentQIndex = base_q_idx`) and restoration references.
+    fn tile(&mut self, r: &mut SymbolReader<'_>, tile: TileBounds) -> Result<(), DecodeError> {
+        self.tile = tile;
+        self.decoded.start_tile(&tile);
+        for above in &mut self.above {
+            above.fill(0);
+        }
+        self.txfm = TxContexts::new(self.header.width / MI_SIZE);
+        if let Some(lr) = &mut self.restoration {
+            lr.start_tile();
+        }
+        self.set_q_index(self.header.base_q_idx);
+        let side = self.superblock.width_mi();
+        for mi_row in (tile.row_start..tile.row_end).step_by(side) {
             for left in &mut self.left {
                 left.fill(0);
             }
             self.txfm.start_row();
-            for x in (0..self.header.width).step_by(side) {
-                let (mi_col, mi_row) = (x / MI_SIZE, y / MI_SIZE);
+            for mi_col in (tile.col_start..tile.col_end).step_by(side) {
                 self.decoded.start_superblock(mi_col, mi_row);
                 self.read_deltas = self.header.delta_q_res.is_some();
                 if let Some(lr) = &mut self.restoration {
-                    lr.read_superblock(r, &mut self.cdfs, (mi_col, mi_row), side / MI_SIZE)?;
+                    lr.read_superblock(r, &mut self.cdfs, (mi_col, mi_row), side)?;
                 }
                 self.partition(r, mi_col, mi_row, self.superblock)?;
             }
@@ -427,7 +485,7 @@ impl<'a> FrameDecoder<'a> {
             + self
                 .maps
                 .blocks
-                .neighbours(mi_col, mi_row)
+                .neighbours(mi_col, mi_row, self.tile.available(mi_col, mi_row))
                 .partition_context(size);
         let cdf = &mut self.cdfs.partition[ctx];
         if has_rows && has_cols {
@@ -467,9 +525,12 @@ impl<'a> FrameDecoder<'a> {
         mi_row: usize,
         size: BlockSize,
     ) -> Result<(), DecodeError> {
-        let block = BlockPos::new(mi_col, mi_row, size, self.mono_chrome);
+        let block = BlockPos::new(mi_col, mi_row, size, self.mono_chrome, &self.tile);
         let inter_frame = self.header.kind == FrameKind::Inter;
-        let near = self.maps.blocks.neighbours(mi_col, mi_row);
+        let near = self
+            .maps
+            .blocks
+            .neighbours(mi_col, mi_row, block.available(PlaneIndex::Y));
         let skip_mode = self.header.skip_mode_frames.is_some()
             && inter_frame
             && self.read_skip_mode(r, size, near)?;
@@ -534,14 +595,17 @@ impl<'a> FrameDecoder<'a> {
                 abs as i32
             };
             let q = self.current_q as i32 + (delta << res);
-            self.current_q = q.clamp(MIN_DELTA_QINDEX, MAX_QINDEX) as u32;
-            let current_q = self.current_q;
-            self.steps = self
-                .header
-                .quant_deltas
-                .map(|deltas| steps(current_q, deltas));
+            self.set_q_index(q.clamp(MIN_DELTA_QINDEX, MAX_QINDEX) as u32);
         }
         Ok(())
+    }
+    /// Set `CurrentQIndex` and the dequantiser steps that follow it.
+    fn set_q_index(&mut self, q_index: u32) {
+        self.current_q = q_index;
+        self.steps = self
+            .header
+            .quant_deltas
+            .map(|deltas| steps(q_index, deltas));
     }
     /// An intra block (§5.11.7, §5.11.22): its modes, transform size and
     /// residual, then the state later blocks and the loop filters read.

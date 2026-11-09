@@ -196,7 +196,10 @@ impl FrameDecoder<'_> {
         }
         let (above, left) = block.available(plane);
         let (smooth_above, smooth_left) = if plane == PlaneIndex::Y {
-            let near = self.maps.blocks.neighbours(block.mi_col, block.mi_row);
+            let near = self
+                .maps
+                .blocks
+                .neighbours(block.mi_col, block.mi_row, (above, left));
             (
                 above && near.above.is_some_and(BlockInfo::smooth),
                 left && near.left.is_some_and(BlockInfo::smooth),

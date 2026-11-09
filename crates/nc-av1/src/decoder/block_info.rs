@@ -248,12 +248,16 @@ impl BlockContexts {
         splat(&mut self.left[first..], info.size.height_mi_log2(), info);
     }
     /// The above and left neighbours of the block at (`mi_col`, `mi_row`)
-    /// (`AvailU`, `AvailL`: one tile per frame, so the frame edges bound
-    /// them).
-    pub(crate) fn neighbours(&self, mi_col: usize, mi_row: usize) -> Neighbours {
+    /// where `available` (`AvailU`, `AvailL`).
+    pub(crate) fn neighbours(
+        &self,
+        mi_col: usize,
+        mi_row: usize,
+        (above, left): (bool, bool),
+    ) -> Neighbours {
         Neighbours {
-            above: (mi_row > 0).then(|| self.above[mi_col]),
-            left: (mi_col > 0).then(|| self.left[mi_row % MAX_SUPERBLOCK_MI]),
+            above: above.then(|| self.above[mi_col]),
+            left: left.then(|| self.left[mi_row % MAX_SUPERBLOCK_MI]),
         }
     }
 }
@@ -696,7 +700,7 @@ mod tests {
             4,
             BlockInfo::intra(BlockSize::new(3, 5).unwrap(), false, 0),
         );
-        let n = grid.neighbours(4, 4);
+        let n = grid.neighbours(4, 4, (true, true));
         // 16x16: above is not narrower (32 wide), left is not shorter.
         assert_eq!(n.partition_context(BlockSize::square(4)), 0);
         // 64x64: both are smaller.

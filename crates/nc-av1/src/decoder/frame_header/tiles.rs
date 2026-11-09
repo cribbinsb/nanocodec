@@ -1,5 +1,6 @@
 //! `tile_info()` (AV1 §5.9.15): the tile grid in 4x4 (mode-info) units.
 use super::FrameSize;
+use crate::backend::decoder::availability::TileBounds;
 use crate::backend::decoder::sequence::Sequence;
 use nc_common::decode::{BitReader, DecodeError};
 
@@ -44,6 +45,16 @@ impl TileInfo {
     }
     pub(crate) fn count(&self) -> usize {
         self.cols() * self.rows()
+    }
+    /// The bounds of tile `index` (`TileNum`, raster order).
+    pub(crate) fn bounds(&self, index: usize) -> TileBounds {
+        let (row, col) = (index / self.cols(), index % self.cols());
+        TileBounds {
+            col_start: self.col_starts[col],
+            col_end: self.col_starts[col + 1],
+            row_start: self.row_starts[row],
+            row_end: self.row_starts[row + 1],
+        }
     }
 }
 

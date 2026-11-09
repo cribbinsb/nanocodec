@@ -1,5 +1,5 @@
 //! OBU framing (AV1 §5.3): split a temporal unit into its OBUs with their
-//! layer ids, and the tile group header (§5.11.1).
+//! layer ids, and tile groups into their tiles (§5.11.1).
 use super::frame_header::{LayerIds, TileInfo};
 use nc_common::decode::{BitReader, DecodeError};
 
@@ -111,4 +111,56 @@ pub(crate) fn tile_group<'a>(
         end,
         data: r.remaining_bytes()?,
     })
+}
+
+impl<'a> TileGroup<'a> {
+    /// The coded tiles of the group, in order (§5.11.1): each but the last
+    /// follows its `tile_size_minus_1`, `tile_size_bytes` little-endian
+    /// bytes; the last takes the rest.
+    ///
+    /// # Errors
+    /// A tile size beyond the data.
+    pub(crate) fn tiles(&self, tile_size_bytes: usize) -> Result<Vec<&'a [u8]>, DecodeError> {
+        const TRUNCATED: DecodeError = DecodeError::Malformed("AV1 tile size");
+        let mut rest = self.data;
+        let mut tiles = Vec::with_capacity(self.end - self.start + 1);
+        for _ in self.start..self.end {
+            let (size, after) = rest.split_at_checked(tile_size_bytes).ok_or(TRUNCATED)?;
+            let size = size
+                .iter()
+                .rev()
+                .fold(0, |value, &byte| (value << 8) | usize::from(byte))
+                + 1;
+            let (tile, after) = after.split_at_checked(size).ok_or(TRUNCATED)?;
+            tiles.push(tile);
+            rest = after;
+        }
+        tiles.push(rest);
+        Ok(tiles)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tiles 1..=3 of a group: two led by 2-byte little-endian
+    /// `tile_size_minus_1`, the last taking the rest; a size past the end
+    /// is malformed.
+    #[test]
+    fn tile_group_splits_into_sized_tiles() {
+        let data = [0x01, 0x00, 0xa, 0xb, 0x00, 0x00, 0xc, 0xd, 0xe];
+        let group = TileGroup {
+            start: 1,
+            end: 3,
+            data: &data,
+        };
+        let tiles = group.tiles(2).unwrap();
+        assert_eq!(tiles, [&[0xa, 0xb][..], &[0xc], &[0xd, 0xe]]);
+        let truncated = TileGroup {
+            data: &data[..3],
+            ..group
+        };
+        assert!(truncated.tiles(2).is_err());
+    }
 }

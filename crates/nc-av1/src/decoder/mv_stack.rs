@@ -7,6 +7,7 @@
 //! The scan follows libaom `setup_ref_mv_list` (`av1/common/mvref_common.c`,
 //! BSD-2-Clause, see `THIRD_PARTY.md`), whose merged row/column weights
 //! (`processed_rows`) give the same stack as the spec's per-row scans.
+use super::availability::TileBounds;
 use super::block_size::BlockSize;
 use super::frame_header::{GlobalMotion, TOTAL_REFS, WARPEDMODEL_PREC_BITS, WarpType};
 use super::motion::{INTRA_FRAME, MotionCell, MotionGrid};
@@ -80,6 +81,8 @@ pub(crate) struct MvBlock {
     /// The unit above-right of the block is decoded (the spec's "has been
     /// written for this frame" test of `scan_point(-1, bw4)`).
     pub top_right_decoded: bool,
+    /// The tile holding the block: candidates outside it are not read.
+    pub tile: TileBounds,
 }
 
 /// The reference MV stack of one block.
@@ -331,6 +334,7 @@ impl<'a> Scan<'a, '_> {
     fn run(&mut self) {
         let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
         let (mi_rows, mi_cols) = (self.frame.mi_rows as i32, self.frame.mi_cols as i32);
+        let tile = self.block.tile;
         // Blocks 4 units high (wide) at odd rows (columns) look one unit
         // closer, and only as far as -4 (§7.10.2.2 `deltaRow` adjustment).
         let row_adj = i32::from(self.h4 < MI_8X8 && mi_row & 1 == 1);
@@ -342,13 +346,17 @@ impl<'a> Scan<'a, '_> {
                 -(MVREF_ROW_COLS << 1) + adj
             }
         };
-        let max_row_offset = if mi_row > 0 {
-            reach(self.h4, row_adj).clamp(-mi_row, mi_rows - mi_row - 1)
+        // Rows and columns stay inside the tile (libaom
+        // `find_valid_row_offset` / `find_valid_col_offset`).
+        let (row_start, row_end) = (tile.row_start as i32, tile.row_end as i32);
+        let (col_start, col_end) = (tile.col_start as i32, tile.col_end as i32);
+        let max_row_offset = if mi_row > row_start {
+            reach(self.h4, row_adj).clamp(row_start - mi_row, row_end - mi_row - 1)
         } else {
             0
         };
-        let max_col_offset = if mi_col > 0 {
-            reach(self.w4, col_adj).clamp(-mi_col, mi_cols - mi_col - 1)
+        let max_col_offset = if mi_col > col_start {
+            reach(self.w4, col_adj).clamp(col_start - mi_col, col_end - mi_col - 1)
         } else {
             0
         };
@@ -483,9 +491,7 @@ impl<'a> Scan<'a, '_> {
         // The odd 4x4 unit of each 8x8 unit.
         let at_row = mi_row + if mi_row & 1 == 1 { row } else { row + 1 };
         let at_col = mi_col + if mi_col & 1 == 1 { col } else { col + 1 };
-        let inside = (0..self.frame.mi_rows as i32).contains(&at_row)
-            && (0..self.frame.mi_cols as i32).contains(&at_col);
-        if !inside {
+        if !self.block.tile.is_inside(at_row as isize, at_col as isize) {
             return false;
         }
         let Some(projected) = self.field.at(at_col as usize, at_row as usize) else {
@@ -630,7 +636,7 @@ impl<'a> Scan<'a, '_> {
     }
 
     /// The single candidate at (`row_offset`, `col_offset`), if inside
-    /// the frame (libaom `scan_blk_mbmi`).
+    /// the tile (libaom `scan_blk_mbmi`).
     #[expect(
         clippy::inline_always,
         reason = "a scan line holds ~1 candidate; out of line its set-up cost ~30M instructions on crowd 720p"
@@ -639,9 +645,7 @@ impl<'a> Scan<'a, '_> {
     fn corner(&mut self, row_offset: i32, col_offset: i32, count_new: bool) -> u32 {
         let row = self.block.mi_row as i32 + row_offset;
         let col = self.block.mi_col as i32 + col_offset;
-        let inside = (0..self.frame.mi_rows as i32).contains(&row)
-            && (0..self.frame.mi_cols as i32).contains(&col);
-        if !inside {
+        if !self.block.tile.is_inside(row as isize, col as isize) {
             return 0;
         }
         let cand = self.cell(row_offset, col_offset);
