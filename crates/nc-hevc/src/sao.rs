@@ -433,11 +433,13 @@ fn decide_component(
 
 /// Apply `sao` to `recon` (deblocked on entry, SAO output on return).
 ///
-/// Classification reads deblocked samples (§8.7.3.1), so each CTB row is
-/// filtered in place from a band holding its deblocked rows plus one row
-/// above and below: the row below is not filtered yet, and the row above is
-/// kept from the previous band before that row is filtered. A band (a CTB
-/// row) stays in cache, where a copy of the whole plane did not.
+/// Classification reads deblocked samples (§8.7.3.1), so a CTB row with an
+/// edge-offset CTB is filtered in place from a band holding its deblocked
+/// rows plus one row above and below: the row below is not filtered yet,
+/// and the row above was kept before that row was filtered (only when this
+/// row needs it). A band (a CTB row) stays in cache, where a copy of the
+/// whole plane did not. Rows with only band offsets (or none) read only the
+/// sample itself and run in place without a copy.
 pub fn apply(recon: &mut Picture, sao: &PictureSao) {
     let dsp = Dsp::new();
     let mut band = Vec::new();
@@ -447,8 +449,27 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
         let side = (1usize << LOG2_CTB) >> shift;
         let mut view = recon.plane_mut(plane).view_mut();
         let (width, height, stride) = (view.width(), view.height(), view.stride());
-        for (row, ctbs) in sao.ctbs.chunks(sao.cols).enumerate() {
+        let rows: Vec<&[(CtbSao, Signal)]> = sao.ctbs.chunks(sao.cols).collect();
+        for (row, ctbs) in rows.iter().enumerate() {
             let (y0, y1) = (row * side, ((row + 1) * side).min(height));
+            // The next row's edge classification reads this row's last
+            // deblocked row: keep it before this row is filtered.
+            let next_has_edge = rows.get(row + 1).is_some_and(|next| has_edge(next, plane));
+            if !has_edge(ctbs, plane) {
+                above.clear();
+                if next_has_edge {
+                    above.extend_from_slice(&view.as_view().row(y1 - 1)[..width]);
+                }
+                let rows_view = &mut view.data_mut()[y0 * stride..];
+                let mut out = PlaneViewMut::new(rows_view, stride, width, y1 - y0)
+                    .expect("the CTB row of the plane");
+                for (col, (params, _)) in ctbs.iter().enumerate() {
+                    if let Some((positions, offsets)) = band_params(params, plane) {
+                        apply_band(positions, offsets, &mut out, (col * side, 0, side));
+                    }
+                }
+                continue;
+            }
             // Band rows `top..bottom`: one deblocked row each side, where the
             // plane has one.
             let (top, bottom) = (y0.saturating_sub(1), (y1 + 1).min(height));
@@ -458,19 +479,18 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
                 band.extend_from_slice(&view.as_view().row(y)[..width]);
             }
             above.clear();
-            above.extend_from_slice(&band[(y1 - 1 - top) * width..][..width]);
+            if next_has_edge {
+                above.extend_from_slice(&band[(y1 - 1 - top) * width..][..width]);
+            }
             let input = PlaneView::new(&band, width, width, bottom - top)
                 .expect("a band of the plane's width");
-            let rows = &mut view.data_mut()[top * stride..];
-            let mut out = PlaneViewMut::new(rows, stride, width, bottom - top)
+            let rows_view = &mut view.data_mut()[top * stride..];
+            let mut out = PlaneViewMut::new(rows_view, stride, width, bottom - top)
                 .expect("the band's rows of the plane");
             for (col, (params, _)) in ctbs.iter().enumerate() {
-                let component = if plane == PlaneIndex::Y {
-                    params.luma
-                } else {
-                    params.chroma
+                let Some(e) = component(params, plane) else {
+                    continue;
                 };
-                let Some(e) = component else { continue };
                 let cr = usize::from(plane == PlaneIndex::V);
                 let offsets = e.offsets[cr];
                 let origin = (col * side, y0 - top, side);
@@ -487,6 +507,32 @@ pub fn apply(recon: &mut Picture, sao: &PictureSao) {
             }
         }
         above.clear();
+    }
+}
+
+/// The SAO parameters of `plane`'s component of one CTB.
+fn component(params: &CtbSao, plane: PlaneIndex) -> Option<&ComponentSao> {
+    if plane == PlaneIndex::Y {
+        params.luma.as_ref()
+    } else {
+        params.chroma.as_ref()
+    }
+}
+
+/// Whether any CTB of a row uses edge offset in `plane`.
+fn has_edge(ctbs: &[(CtbSao, Signal)], plane: PlaneIndex) -> bool {
+    ctbs.iter().any(|(params, _)| {
+        component(params, plane).is_some_and(|e| matches!(e.kind, SaoKind::Edge(_)))
+    })
+}
+
+/// `plane`'s band position and offsets of one CTB, if it uses band offset.
+fn band_params(params: &CtbSao, plane: PlaneIndex) -> Option<(u8, [i8; CATEGORIES])> {
+    let e = component(params, plane)?;
+    let cr = usize::from(plane == PlaneIndex::V);
+    match e.kind {
+        SaoKind::Band(positions) => Some((positions[cr], e.offsets[cr])),
+        SaoKind::Edge(_) => None,
     }
 }
 
