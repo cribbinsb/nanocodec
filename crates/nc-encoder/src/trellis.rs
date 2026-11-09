@@ -191,8 +191,22 @@ impl<S: Clone + PartialEq> Trellis<S> {
         max_states: usize,
         levels: &mut [u32],
     ) -> usize {
+        if max_states <= 1 {
+            return Self::quantize_single(model, candidates, f64::from(lambda), levels);
+        }
+        self.quantize_beam(model, candidates, lambda, max_states, levels)
+    }
+
+    /// [`Self::quantize`] with a beam of `max_states` survivors.
+    fn quantize_beam<M: CoeffRateModel<State = S>>(
+        &mut self,
+        model: &mut M,
+        candidates: &[Candidates],
+        lambda: f32,
+        max_states: usize,
+        levels: &mut [u32],
+    ) -> usize {
         let lambda = f64::from(lambda);
-        let max_states = max_states.max(1);
         self.nodes.clear();
         self.steps.clear();
         // Cost of the all-zero tail so far (None once a position must code).
@@ -269,6 +283,103 @@ impl<S: Clone + PartialEq> Trellis<S> {
 }
 
 impl<S: Clone + PartialEq> Trellis<S> {
+    /// [`Self::quantize`] with one survivor: the same decisions (the
+    /// cheapest extension, the first of equal ones in the order the beam
+    /// ranks them) without the beam's ranking, state copies or decision
+    /// arena. The survivor's path is kept as one level per position, from
+    /// its start (the last coded position) down.
+    fn quantize_single<M: CoeffRateModel<State = S>>(
+        model: &mut M,
+        candidates: &[Candidates],
+        lambda: f64,
+        levels: &mut [u32],
+    ) -> usize {
+        let n = candidates.len();
+        levels[..n].fill(0);
+        // The survivor: its state, cost and first (highest) coded position.
+        let mut survivor: Option<(S, f64, usize)> = None;
+        let mut tail = Some(0.0_f64);
+        let mut rates = [0.0; MAX_CANDIDATES];
+        for (pos, cands) in candidates.iter().enumerate().rev() {
+            if cands.count == 1 && cands.levels[0] == 0 {
+                let distortion = f64::from(cands.distortion[0]);
+                if let Some((state, cost, _)) = survivor.as_mut() {
+                    model.level_rates(state, pos, &[0], &mut rates[..1]);
+                    *cost += distortion + lambda * f64::from(rates[0]);
+                    model.advance(state, pos, 0);
+                }
+                tail = tail.map(|t| t + distortion);
+                levels[pos] = 0;
+                continue;
+            }
+            // The tail's extensions are priced first and the survivor's
+            // last, so a model's per-position cache holds the survivor's
+            // (`advance` mostly follows it); they are compared in the
+            // beam's order (survivor first), which breaks ties alike.
+            let nonzero = cands.levels[..cands.count].partition_point(|&l| l > 0);
+            let mut tail_rates = [0.0; MAX_CANDIDATES];
+            let initial = (tail.is_some() && nonzero > 0).then(|| {
+                let state = model.initial_state();
+                let eob = model.eob_rate(pos);
+                model.level_rates(&state, pos, &cands.levels[..nonzero], &mut tail_rates);
+                tail_rates[..nonzero].iter_mut().for_each(|r| *r += eob);
+                state
+            });
+            // (cost, level, from the tail)
+            let mut best: Option<(f64, u32, bool)> = None;
+            let mut consider = |cost: f64, level: u32, from_tail: bool| {
+                if best.is_none_or(|(c, _, _)| cost < c) {
+                    best = Some((cost, level, from_tail));
+                }
+            };
+            if let Some((state, cost, _)) = survivor.as_ref() {
+                model.level_rates(state, pos, &cands.levels[..cands.count], &mut rates);
+                for ((level, distortion), &rate) in cands.iter().zip(&rates) {
+                    consider(
+                        cost + f64::from(distortion) + lambda * f64::from(rate),
+                        level,
+                        false,
+                    );
+                }
+            }
+            if let (Some(tail_cost), Some(_)) = (tail, initial.as_ref()) {
+                for ((level, distortion), &rate) in cands.iter().zip(&tail_rates).take(nonzero) {
+                    consider(
+                        tail_cost + f64::from(distortion) + lambda * f64::from(rate),
+                        level,
+                        true,
+                    );
+                }
+            }
+            tail = tail.zip(cands.zero()).map(|(t, d)| t + f64::from(d));
+            let (cost, level, from_tail) = best.expect("a position with a choice extends a path");
+            if from_tail {
+                let mut state = initial.expect("tail extensions start from the initial state");
+                model.advance(&mut state, pos, level);
+                survivor = Some((state, cost, pos));
+            } else if let Some((state, survivor_cost, _)) = survivor.as_mut() {
+                model.advance(state, pos, level);
+                *survivor_cost = cost;
+            }
+            levels[pos] = level;
+        }
+
+        let empty = tail.map(|t| t + lambda * f64::from(model.empty_rate()));
+        let Some((state, cost, start)) = survivor else {
+            levels[..n].fill(0);
+            return 0;
+        };
+        let cost = cost + lambda * f64::from(model.final_rate(&state));
+        if empty.is_some_and(|e| e <= cost) {
+            levels[..n].fill(0);
+            return 0;
+        }
+        // Positions above the path's start were decided by paths it
+        // replaced: they are zero.
+        levels[start + 1..n].fill(0);
+        start + 1
+    }
+
     /// A position whose only candidate is zero (most of a large block's high
     /// frequencies): every survivor codes a zero, in place. Survivors are
     /// not merged here even if their states become equal; the next position
@@ -402,10 +513,18 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
         levels: &mut [u32],
     ) -> usize {
         let lambda = f64::from(lambda);
-        let max_states = max_states.max(1);
+        self.prepare_zero_suffix(candidates);
+        if max_states <= 1 {
+            return self.quantize_single(model, candidates, lambda, levels);
+        }
+        self.quantize_beam(model, candidates, lambda, max_states, levels)
+    }
+
+    /// The zero-level distortion of the positions from each one to the end:
+    /// ending at position i leaves i.. at zero, which every one of them must
+    /// allow (`None` where one does not).
+    fn prepare_zero_suffix(&mut self, candidates: &[Candidates]) {
         let n = candidates.len();
-        // Ending at position i leaves i.. at zero, which every one of them
-        // must allow.
         self.zero_suffix.clear();
         self.zero_suffix.resize(n + 1, Some(0.0));
         for (i, cands) in candidates.iter().enumerate().rev() {
@@ -413,6 +532,19 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
                 .zip(cands.zero())
                 .map(|(rest, d)| rest + f64::from(d));
         }
+    }
+
+    /// [`Self::quantize`] with a beam of `max_states` survivors, after
+    /// `zero_suffix` is set.
+    fn quantize_beam<M: ForwardCoeffRateModel<State = S>>(
+        &mut self,
+        model: &mut M,
+        candidates: &[Candidates],
+        lambda: f64,
+        max_states: usize,
+        levels: &mut [u32],
+    ) -> usize {
+        let n = candidates.len();
         let search = &mut self.search;
         search.nodes.clear();
         search.steps.clear();
@@ -462,6 +594,68 @@ impl<S: Clone + PartialEq> ForwardTrellis<S> {
             step = s.parent;
         }
         levels[..n]
+            .iter()
+            .rposition(|&l| l != 0)
+            .map_or(0, |p| p + 1)
+    }
+
+    /// [`Self::quantize`] with one survivor, after `zero_suffix` is set:
+    /// the same decisions without the beam's ranking, state copies or
+    /// decision arena. A single forward path never branches back, so its
+    /// levels are written as they are decided and an ending remembers only
+    /// its position.
+    fn quantize_single<M: ForwardCoeffRateModel<State = S>>(
+        &mut self,
+        model: &mut M,
+        candidates: &[Candidates],
+        lambda: f64,
+        levels: &mut [u32],
+    ) -> usize {
+        let n = candidates.len();
+        let mut state = model.initial_state();
+        let mut cost = 0.0;
+        // The cheapest ended block: (cost, end position).
+        let mut best: Option<(f64, usize)> = None;
+        let mut end_here = |model: &mut M, state: &S, cost: f64, pos: usize, rest: Option<f64>| {
+            if let Some(rest) = rest
+                && let Some(rate) = model.end_rate(state, pos)
+            {
+                let total = cost + rest + lambda * f64::from(rate);
+                if best.is_none_or(|(c, _)| total < c) {
+                    best = Some((total, pos));
+                }
+            }
+        };
+        let mut rates = [0.0; MAX_CANDIDATES];
+        for (pos, cands) in candidates.iter().enumerate() {
+            end_here(model, &state, cost, pos, self.zero_suffix[pos]);
+            model.level_rates(&state, pos, &cands.levels[..cands.count], &mut rates);
+            // The first of the cheapest, as the beam's stable ranking.
+            let mut chosen: Option<(f64, u32)> = None;
+            for ((level, distortion), &rate) in cands.iter().zip(&rates) {
+                let extended = cost + f64::from(distortion) + lambda * f64::from(rate);
+                if chosen.is_none_or(|(c, _)| extended < c) {
+                    chosen = Some((extended, level));
+                }
+            }
+            let (extended, level) = chosen.expect("every position has a candidate");
+            model.advance(&mut state, pos, level);
+            cost = extended;
+            levels[pos] = level;
+        }
+        end_here(model, &state, cost, n, Some(0.0));
+        let Some((_, end)) = best else {
+            // No legal ending: keep the nearest levels.
+            for (level, cands) in levels.iter_mut().zip(candidates) {
+                *level = cands.levels[0];
+            }
+            return levels[..n]
+                .iter()
+                .rposition(|&l| l != 0)
+                .map_or(0, |p| p + 1);
+        };
+        levels[end..n].fill(0);
+        levels[..end]
             .iter()
             .rposition(|&l| l != 0)
             .map_or(0, |p| p + 1)
@@ -667,6 +861,31 @@ mod tests {
     }
 
     #[test]
+    fn single_survivor_matches_a_beam_of_one() {
+        let mut seed = 4242_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as f32 / 65536.0
+        };
+        for _ in 0..500 {
+            let lambda = next() * 4.0;
+            let originals: Vec<f32> = (0..9).map(|_| next() * 3.5).collect();
+            let cands: Vec<_> = originals
+                .iter()
+                .map(|&o| Candidates::around(o.round() as u32, squared(o)))
+                .collect();
+            let mut model = Toy {
+                eob_bits: 1.0 + next() * 4.0,
+            };
+            let (mut single, mut beam) = ([0; 9], [0; 9]);
+            let mut trellis = Trellis::default();
+            let eob_single = trellis.quantize(&mut model, &cands, lambda, 1, &mut single);
+            let eob_beam = trellis.quantize_beam(&mut model, &cands, lambda, 1, &mut beam);
+            assert_eq!((eob_single, single), (eob_beam, beam));
+        }
+    }
+
+    #[test]
     fn expensive_end_of_block_empties_a_weak_block() {
         let cands = [Candidates::around(1, squared(0.6))];
         let mut levels = [7];
@@ -743,6 +962,35 @@ mod tests {
             rate += model.end_rate(&state, end).expect("ends after a nonzero");
         }
         dist + f64::from(lambda) * f64::from(rate)
+    }
+
+    #[test]
+    fn forward_single_survivor_matches_a_beam_of_one() {
+        let mut seed = 99_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as f32 / 65536.0
+        };
+        for _ in 0..500 {
+            let lambda = next() * 4.0;
+            let originals: Vec<f32> = (0..9).map(|_| next() * 3.5).collect();
+            let cands: Vec<_> = originals
+                .iter()
+                .map(|&o| Candidates::around(o.round() as u32, squared(o)))
+                .collect();
+            let mut model = ForwardToy {
+                eob_bits: 1.0 + next() * 4.0,
+                length: 9,
+            };
+            let (mut single, mut beam) = ([0; 9], [0; 9]);
+            let mut trellis = ForwardTrellis::default();
+            let eob_single = trellis.quantize(&mut model, &cands, lambda, 1, &mut single);
+            // The beam path, forced (a beam of one through the general code).
+            trellis.prepare_zero_suffix(&cands);
+            let eob_beam =
+                trellis.quantize_beam(&mut model, &cands, f64::from(lambda), 1, &mut beam);
+            assert_eq!((eob_single, single), (eob_beam, beam));
+        }
     }
 
     #[test]

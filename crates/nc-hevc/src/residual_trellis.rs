@@ -41,7 +41,7 @@ const GREATER1_INITIAL: u8 = 1;
 const GREATER1_RISING: std::ops::Range<u8> = 1..3;
 
 /// What the contexts of the levels still to be decided depend on.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct ContextState {
     /// Coded sub-blocks so far, one bit per sub-block in raster order.
     coded: u64,
@@ -70,6 +70,13 @@ pub struct ContextState {
     zero_bits: f32,
 }
 
+impl ContextState {
+    /// Equality including `zero_bits` (which `==` leaves out).
+    fn same_as(&self, other: &Self) -> bool {
+        self == other && self.zero_bits.to_bits() == other.zero_bits.to_bits()
+    }
+}
+
 impl PartialEq for ContextState {
     fn eq(&self, other: &Self) -> bool {
         self.coded == other.coded
@@ -87,10 +94,23 @@ impl PartialEq for ContextState {
 /// A position `state` has entered: the bits of closing the previous
 /// sub-block, and the `sig_coeff_flag` context (`None` where the flag is
 /// implied or inferred).
+#[derive(Debug, Clone, Copy)]
 struct Position {
     bits: f32,
     significance: Option<Context>,
     sub_block: usize,
+}
+
+/// The last position [`RateModel::level_rates`] entered: the trellis
+/// advances a state it has just priced, so `advance` reuses the entry
+/// instead of deriving it again.
+#[derive(Debug, Clone, Copy)]
+struct Entered {
+    scan_pos: usize,
+    /// The state before entering (compared exactly, `zero_bits` included).
+    from: ContextState,
+    to: ContextState,
+    position: Position,
 }
 
 /// Prices one transform block's levels.
@@ -99,6 +119,7 @@ pub struct RateModel<'a> {
     costs: &'a BinCosts,
     scan: &'a Scan,
     luma: bool,
+    entered: Option<Entered>,
 }
 
 impl<'a> RateModel<'a> {
@@ -111,6 +132,7 @@ impl<'a> RateModel<'a> {
             costs,
             scan,
             luma,
+            entered: None,
         }
     }
 
@@ -350,15 +372,29 @@ impl CoeffRateModel for RateModel<'_> {
         levels: &[u32],
         bits: &mut [f32],
     ) {
-        let mut entered = state.clone();
+        let mut entered = *state;
         let position = self.enter(&mut entered, scan_pos);
-        for (&level, bits) in levels.iter().zip(bits) {
-            *bits = position.bits + self.code_level(&mut entered.clone(), &position, level);
+        for (i, &level) in levels.iter().enumerate() {
+            bits[i] = position.bits + self.code_level(&mut { entered }, &position, level);
         }
+        self.entered = Some(Entered {
+            scan_pos,
+            from: *state,
+            to: entered,
+            position,
+        });
     }
 
     fn advance(&self, state: &mut ContextState, scan_pos: usize, level: u32) {
-        self.step(state, scan_pos, level);
+        match &self.entered {
+            Some(e) if e.scan_pos == scan_pos && e.from.same_as(state) => {
+                *state = e.to;
+                self.code_level(state, &e.position, level);
+            }
+            _ => {
+                self.step(state, scan_pos, level);
+            }
+        }
     }
 
     fn final_rate(&mut self, state: &ContextState) -> f32 {
@@ -409,10 +445,11 @@ impl TrellisQuantizer {
         let Some(last) = positions.iter().rposition(|&p| levels[p] != 0) else {
             return 0;
         };
-        let unit = (1_i64 << quantizer.qbits) as f64;
+        // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
+        let unit = 1.0 / (1_i64 << quantizer.qbits) as f64;
         self.candidates.clear();
         self.candidates.extend(positions[..=last].iter().map(|&p| {
-            let value = (i64::from(coeffs[p].unsigned_abs()) * quantizer.scale) as f64 / unit;
+            let value = (i64::from(coeffs[p].unsigned_abs()) * quantizer.scale) as f64 * unit;
             let plain = levels[p].unsigned_abs();
             let nearest = (value.round() as u32).max(plain);
             Candidates::around(nearest, |level| {

@@ -15,42 +15,89 @@
 
 use nc_encoder::{Candidates, ForwardCoeffRateModel, ForwardTrellis};
 
-use super::{Model, ScanOrder, band, energy, scan_order, write_magnitude};
-use crate::tables::BandProbs;
-use crate::transform::{Steps, TxSize};
+use super::{
+    COL_SCAN_4X4_INVERSE, COL_SCAN_8X8_INVERSE, COL_SCAN_16X16_INVERSE, DEFAULT_SCAN_4X4_INVERSE,
+    DEFAULT_SCAN_8X8_INVERSE, DEFAULT_SCAN_16X16_INVERSE, DEFAULT_SCAN_32X32_INVERSE, Model,
+    ROW_SCAN_4X4_INVERSE, ROW_SCAN_8X8_INVERSE, ROW_SCAN_16X16_INVERSE, ScanOrder, band, energy,
+    scan_order, write_magnitude,
+};
+use crate::tables::{self, BandProbs};
+use crate::transform::{Steps, TxSize, TxType};
 use crate::tree::bit_cost;
 
 /// Scan positions whose energy classes the state keeps: context
 /// neighbours reach back at most 87 positions (32x32 default scan; 29 at
 /// 16x16, 12 at 8x8, 6 at 4x4).
 const WINDOW: usize = 128;
-/// Bits per energy class (classes 0..=5).
-const ENERGY_BITS: usize = 4;
-/// Energy classes per state word.
-const PER_WORD: usize = u64::BITS as usize / ENERGY_BITS;
-const ENERGY_MASK: u64 = (1 << ENERGY_BITS) - 1;
 /// Probability of the equiprobable sign bit.
 const SIGN_PROBABILITY: u8 = 128;
 
 /// The energy classes of the last [`WINDOW`] scan positions (position `c`
 /// in slot `c % WINDOW`), and whether `more_coefs` is coded next.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TokenState {
-    energies: [u64; WINDOW / PER_WORD],
+    energies: [u8; WINDOW],
     more_coefs: bool,
 }
 
-impl TokenState {
-    fn energy(&self, scan_pos: usize) -> u8 {
-        let slot = scan_pos % WINDOW;
-        ((self.energies[slot / PER_WORD] >> ((slot % PER_WORD) * ENERGY_BITS)) & ENERGY_MASK) as u8
+/// The scan positions of each position's two context neighbours (the
+/// scan's neighbour list through its inverse), so a context needs no
+/// inverse lookups.
+const fn neighbour_scans<const M: usize, const N: usize>(
+    neighbors: &[u16; M],
+    inverse: &[u16; N],
+) -> [u16; M] {
+    let mut out = [0; M];
+    let mut i = 0;
+    while i < M {
+        out[i] = inverse[neighbors[i] as usize];
+        i += 1;
     }
+    out
+}
 
-    fn set_energy(&mut self, scan_pos: usize, class: u8) {
-        let slot = scan_pos % WINDOW;
-        let shift = (slot % PER_WORD) * ENERGY_BITS;
-        let word = &mut self.energies[slot / PER_WORD];
-        *word = (*word & !(ENERGY_MASK << shift)) | (u64::from(class) << shift);
+const DEFAULT_4X4_NEIGHBOURS: [u16; 34] = neighbour_scans(
+    &tables::DEFAULT_SCAN_4X4_NEIGHBORS,
+    &DEFAULT_SCAN_4X4_INVERSE,
+);
+const ROW_4X4_NEIGHBOURS: [u16; 34] =
+    neighbour_scans(&tables::ROW_SCAN_4X4_NEIGHBORS, &ROW_SCAN_4X4_INVERSE);
+const COL_4X4_NEIGHBOURS: [u16; 34] =
+    neighbour_scans(&tables::COL_SCAN_4X4_NEIGHBORS, &COL_SCAN_4X4_INVERSE);
+const DEFAULT_8X8_NEIGHBOURS: [u16; 130] = neighbour_scans(
+    &tables::DEFAULT_SCAN_8X8_NEIGHBORS,
+    &DEFAULT_SCAN_8X8_INVERSE,
+);
+const ROW_8X8_NEIGHBOURS: [u16; 130] =
+    neighbour_scans(&tables::ROW_SCAN_8X8_NEIGHBORS, &ROW_SCAN_8X8_INVERSE);
+const COL_8X8_NEIGHBOURS: [u16; 130] =
+    neighbour_scans(&tables::COL_SCAN_8X8_NEIGHBORS, &COL_SCAN_8X8_INVERSE);
+const DEFAULT_16X16_NEIGHBOURS: [u16; 514] = neighbour_scans(
+    &tables::DEFAULT_SCAN_16X16_NEIGHBORS,
+    &DEFAULT_SCAN_16X16_INVERSE,
+);
+const ROW_16X16_NEIGHBOURS: [u16; 514] =
+    neighbour_scans(&tables::ROW_SCAN_16X16_NEIGHBORS, &ROW_SCAN_16X16_INVERSE);
+const COL_16X16_NEIGHBOURS: [u16; 514] =
+    neighbour_scans(&tables::COL_SCAN_16X16_NEIGHBORS, &COL_SCAN_16X16_INVERSE);
+const DEFAULT_32X32_NEIGHBOURS: [u16; 2050] = neighbour_scans(
+    &tables::DEFAULT_SCAN_32X32_NEIGHBORS,
+    &DEFAULT_SCAN_32X32_INVERSE,
+);
+
+/// [`neighbour_scans`] of the scan `scan_order` picks for `tx` and `ty`.
+fn neighbour_scan(tx: TxSize, ty: TxType) -> &'static [u16] {
+    match (tx, ty) {
+        (TxSize::Tx4, TxType::AdstDct) => &ROW_4X4_NEIGHBOURS,
+        (TxSize::Tx4, TxType::DctAdst) => &COL_4X4_NEIGHBOURS,
+        (TxSize::Tx4, _) => &DEFAULT_4X4_NEIGHBOURS,
+        (TxSize::Tx8, TxType::AdstDct) => &ROW_8X8_NEIGHBOURS,
+        (TxSize::Tx8, TxType::DctAdst) => &COL_8X8_NEIGHBOURS,
+        (TxSize::Tx8, _) => &DEFAULT_8X8_NEIGHBOURS,
+        (TxSize::Tx16, TxType::AdstDct) => &ROW_16X16_NEIGHBOURS,
+        (TxSize::Tx16, TxType::DctAdst) => &COL_16X16_NEIGHBOURS,
+        (TxSize::Tx16, _) => &DEFAULT_16X16_NEIGHBOURS,
+        (TxSize::Tx32, _) => &DEFAULT_32X32_NEIGHBOURS,
     }
 }
 
@@ -59,6 +106,8 @@ pub(crate) struct RateModel<'a> {
     probs: &'a BandProbs,
     tx: TxSize,
     order: ScanOrder,
+    /// Scan positions of each position's context neighbours.
+    neighbours: &'static [u16],
     /// Context of the first token, from the above and left blocks.
     initial: usize,
 }
@@ -69,6 +118,7 @@ impl<'a> RateModel<'a> {
             probs,
             tx: model.tx,
             order: scan_order(model.tx, model.ty),
+            neighbours: neighbour_scan(model.tx, model.ty),
             initial,
         }
     }
@@ -79,9 +129,8 @@ impl<'a> RateModel<'a> {
         let ctx = if c == 0 {
             self.initial
         } else {
-            let scan_of = |raster: u16| usize::from(self.order.inverse[usize::from(raster)]);
-            let a = state.energy(scan_of(self.order.neighbors[2 * c]));
-            let b = state.energy(scan_of(self.order.neighbors[2 * c + 1]));
+            let energy = |k: usize| state.energies[usize::from(self.neighbours[k]) % WINDOW];
+            let (a, b) = (energy(2 * c), energy(2 * c + 1));
             usize::from((1 + a + b) >> 1)
         };
         &self.probs[band(self.tx, c)][ctx]
@@ -105,7 +154,7 @@ impl ForwardCoeffRateModel for RateModel<'_> {
 
     fn initial_state(&self) -> TokenState {
         TokenState {
-            energies: [0; WINDOW / PER_WORD],
+            energies: [0; WINDOW],
             more_coefs: true,
         }
     }
@@ -153,7 +202,7 @@ impl ForwardCoeffRateModel for RateModel<'_> {
     }
 
     fn advance(&self, state: &mut TokenState, scan_pos: usize, level: u32) {
-        state.set_energy(scan_pos, energy(level as i32));
+        state.energies[scan_pos % WINDOW] = energy(level as i32);
         state.more_coefs = level != 0;
     }
 }
@@ -231,7 +280,6 @@ mod tests {
     use super::*;
     use crate::coeff::PlaneType;
     use crate::probs::FrameContext;
-    use crate::transform::TxType;
 
     /// The state window holds every context neighbour.
     #[test]

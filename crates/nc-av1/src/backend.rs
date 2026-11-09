@@ -309,7 +309,10 @@ struct TrellisBlock {
     plane: PlaneType,
     is_inter: bool,
     intra_mode: usize,
-    ctx: TxbContext,
+    /// Where the block's `TxbContext` comes from: plane, its 4x4 position
+    /// and side in the context arrays, and whether it fills its block.
+    /// Derived only for blocks the plain quantiser leaves coded.
+    context: (usize, usize, usize, usize, bool),
 }
 
 nc_encoder::param_group! {
@@ -1998,7 +2001,7 @@ impl Av1Backend {
                     forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, original);
                     trellis_quantize(
                         &self.dsp,
-                        &mut self.cdfs.coeff,
+                        (&mut self.cdfs.coeff, &self.contexts),
                         &mut scratch.trellis,
                         leaf_trellis,
                         tx,
@@ -2667,7 +2670,7 @@ impl Av1Backend {
                 match trellis {
                     Some(t) => trellis_quantize(
                         &self.dsp,
-                        &mut self.cdfs.coeff,
+                        (&mut self.cdfs.coeff, &self.contexts),
                         &mut scratch.trellis,
                         t,
                         tx,
@@ -2869,7 +2872,6 @@ impl Av1Backend {
             PlaneType::Chroma
         };
         let (x4, y4, units) = Self::plane_units(block, p);
-        let (above, left) = self.context_slices(p, x4, y4, units);
         // λ is per squared luma step; chroma is quantised at its own
         // (delta-q) step, and keeps the quality that step buys only if its
         // λ scales with it (as x264 and HM scale chroma λ by the chroma QP
@@ -2891,7 +2893,7 @@ impl Av1Backend {
                 Prediction::Intra(luma) => luma.intra_dir(),
                 _ => DC_PRED,
             },
-            ctx: TxbContext::derive(plane_type, fills_block, above, left),
+            context: (p, x4, y4, units, fills_block),
         })
     }
 
@@ -3269,7 +3271,7 @@ fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 fn trellis_quantize(
     dsp: &Dsp,
-    cdfs: &mut CoeffCdfs,
+    (cdfs, contexts): (&mut CoeffCdfs, &CoeffContexts),
     trellis: &mut TrellisQuantizer,
     block: TrellisBlock,
     tx: TxSize,
@@ -3277,19 +3279,25 @@ fn trellis_quantize(
     coeffs: &[i32],
     levels: &mut [i32],
 ) -> u32 {
-    levels.copy_from_slice(coeffs);
-    let nonzero = dsp.av1_quantize(levels, quantizer);
+    let nonzero = dsp.av1_quantize_from(coeffs, quantizer, levels);
     let eob = quantized_eob(tx, levels, nonzero);
     if eob == 0 {
         return 0;
     }
+    let (p, x4, y4, units, fills_block) = block.context;
+    let ctx = TxbContext::derive(
+        block.plane,
+        fills_block,
+        &contexts.above[p][x4..x4 + units],
+        &contexts.left[p][y4..y4 + units],
+    );
     let mut model = RateModel::new(
         cdfs,
         tx,
         block.plane,
         block.is_inter,
         block.intra_mode,
-        block.ctx,
+        ctx,
         coeffs[0] < 0,
     );
     let (lambda, states) = (block.lambda, block.max_states);

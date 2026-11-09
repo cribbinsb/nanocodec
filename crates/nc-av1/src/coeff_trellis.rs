@@ -19,8 +19,9 @@ use nc_encoder::symbol_cost::{BitCounter, COST_UNITS_PER_BIT};
 use nc_encoder::{Candidates, CoeffRateModel, Trellis};
 
 use super::{
-    BASE_EOB_SYMBOLS, BR_CDF_SIZE, COEFF_BASE_RANGE, CoeffCdfs, LevelMap, MAX_BASE_BR_RANGE,
-    NUM_BASE_LEVELS, PlaneType, TxbContext, base_eob_context, nz_map_ctx_offset, scan,
+    BASE_EOB_SYMBOLS, BR_CDF_SIZE, COEFF_BASE_RANGE, CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS,
+    LevelMap, MAP_STRIDE, MAX_BASE_BR_RANGE, NUM_BASE_LEVELS, PlaneType, TxbContext,
+    base_eob_context, nz_map_ctx_offset, scan,
 };
 use crate::transform::TxSize;
 
@@ -110,58 +111,30 @@ impl TrellisQuantizer {
 const STATE_DIAGONALS: usize = 3;
 /// `diagonal` of a state in which no level is coded yet.
 const NO_DIAGONAL: u16 = u16::MAX;
-/// Bits per magnitude in [`ContextState`]: magnitudes saturate at
-/// `MAX_BASE_BR_RANGE` (15), as in `LevelMap`.
-const MAGNITUDE_BITS: usize = 4;
-const MAGNITUDE_MASK: u128 = (1 << MAGNITUDE_BITS) - 1;
-/// Rows a diagonal holds: the largest coded transform's side. Context
-/// neighbours on rows past it are outside the block, so zero.
-const STATE_ROWS: usize = 32;
 
-/// Saturated magnitudes of the last [`STATE_DIAGONALS`] anti-diagonals, by
-/// row, packed [`MAGNITUDE_BITS`] per row (one `u128` per diagonal, so
-/// states compare and copy cheaply). Diagonals after the last coded level
-/// are zero.
-#[derive(Debug, Clone)]
+/// Saturated magnitudes (at `MAX_BASE_BR_RANGE`, as in `LevelMap`) of the
+/// last [`STATE_DIAGONALS`] anti-diagonals, by row. Rows run to
+/// `MAP_STRIDE` (the largest coded side plus the context reach), so
+/// neighbours past the block read zeros without a test. Diagonals after the
+/// last coded level are zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextState {
     /// Anti-diagonal (`row + col`) of the last coded level.
     diagonal: u16,
     /// Diagonal `d` lives in slot `d % STATE_DIAGONALS`.
-    magnitudes: [u128; STATE_DIAGONALS],
-}
-
-impl PartialEq for ContextState {
-    // Field by field: the derived array comparison calls `memcmp`, which
-    // profiles showed in the trellis' state merging.
-    fn eq(&self, other: &Self) -> bool {
-        self.diagonal == other.diagonal
-            && self.magnitudes[0] == other.magnitudes[0]
-            && self.magnitudes[1] == other.magnitudes[1]
-            && self.magnitudes[2] == other.magnitudes[2]
-    }
+    magnitudes: [[u8; MAP_STRIDE]; STATE_DIAGONALS],
 }
 
 impl ContextState {
-    fn magnitude(&self, row: usize, diagonal: usize) -> u32 {
-        if row >= STATE_ROWS {
-            return 0;
-        }
-        let packed = self.magnitudes[diagonal % STATE_DIAGONALS];
-        ((packed >> (row * MAGNITUDE_BITS)) & MAGNITUDE_MASK) as u32
-    }
-
     /// `(coeff_base sum, coeff_br sum)` of the coefficient at `row` on
     /// `diagonal`, as `LevelMap::neighbour_sums`.
     fn neighbour_sums(&self, row: usize, diagonal: usize) -> (u32, u32) {
-        let near = [
-            self.magnitude(row, diagonal + 1),     // (r, c+1)
-            self.magnitude(row + 1, diagonal + 1), // (r+1, c)
-            self.magnitude(row + 1, diagonal + 2), // (r+1, c+1)
-        ];
-        let far = [
-            self.magnitude(row, diagonal + 2),     // (r, c+2)
-            self.magnitude(row + 2, diagonal + 2), // (r+2, c)
-        ];
+        let next = &self.magnitudes[(diagonal + 1) % STATE_DIAGONALS];
+        let after = &self.magnitudes[(diagonal + 2) % STATE_DIAGONALS];
+        // (r, c+1), (r+1, c) on the next diagonal; (r+1, c+1) on the one
+        // after; and the farther (r, c+2), (r+2, c) read by `coeff_base`.
+        let near = [next[row], next[row + 1], after[row + 1]].map(u32::from);
+        let far = [after[row], after[row + 2]].map(u32::from);
         let cap = |m: u32| m.min(u32::from(super::BASE_CONTEXT_LEVEL_MAX));
         let base = near.iter().chain(&far).map(|&m| cap(m)).sum();
         let br = near.iter().sum();
@@ -179,6 +152,9 @@ pub struct RateModel<'a> {
     coded_block_bits: f32,
     /// Whether the DC coefficient is negative (its sign is context coded).
     dc_negative: bool,
+    /// The transform's scan and `nz_map_ctx_offset`, looked up once.
+    scan: &'static [u16],
+    nz_offsets: &'static [u8],
 }
 
 impl<'a> RateModel<'a> {
@@ -211,12 +187,14 @@ impl<'a> RateModel<'a> {
             ctx,
             coded_block_bits: counter.bits(),
             dc_negative,
+            scan: scan(tx),
+            nz_offsets: nz_map_ctx_offset(tx),
         }
     }
 
     /// Coefficient index, row and column of scan position `scan_pos`.
     fn coordinates(&self, scan_pos: usize) -> (usize, usize, usize) {
-        let pos = usize::from(scan(self.tx)[scan_pos]);
+        let pos = usize::from(self.scan[scan_pos]);
         let row = pos & (self.tx.coded_size() - 1);
         let col = pos >> self.tx.coded_log2();
         (pos, row, col)
@@ -259,17 +237,35 @@ impl CoeffRateModel for RateModel<'_> {
     fn initial_state(&self) -> ContextState {
         ContextState {
             diagonal: NO_DIAGONAL,
-            magnitudes: [0; STATE_DIAGONALS],
+            magnitudes: [[0; MAP_STRIDE]; STATE_DIAGONALS],
         }
     }
 
     /// `all_zero` = 0, the luma transform type and the end of block
-    /// (`eob_pt_*`, `eob_extra` and its literal bits).
+    /// (`eob_pt_*`, `eob_extra` and its literal bits, priced as
+    /// `CoeffCdfs::write_eob` codes them).
     fn eob_rate(&mut self, scan_pos: usize) -> f32 {
-        let mut counter = BitCounter::default();
-        self.cdfs
-            .write_eob(&mut counter, self.tx, self.plane as usize, scan_pos + 1);
-        self.coded_block_bits + counter.bits()
+        let eob = scan_pos + 1;
+        let eob_pt = EOB_GROUP_START
+            .iter()
+            .rposition(|&s| s <= eob)
+            .expect("eob >= 1");
+        let pt = self.plane as usize;
+        let symbol = eob_pt - 1;
+        // `eob_multi_ctx` is 0 for transform class 2D.
+        let mut cost = match self.tx {
+            TxSize::Tx4x4 => self.cdfs.eob_pt_16[pt][0].cost_q9(symbol),
+            TxSize::Tx8x8 => self.cdfs.eob_pt_64[pt][0].cost_q9(symbol),
+            TxSize::Tx16x16 => self.cdfs.eob_pt_256[pt][0].cost_q9(symbol),
+            TxSize::Tx32x32 | TxSize::Tx64x64 => self.cdfs.eob_pt_1024[pt][0].cost_q9(symbol),
+        };
+        let bits = EOB_OFFSET_BITS[eob_pt];
+        if bits > 0 {
+            let top = ((eob - EOB_GROUP_START[eob_pt]) >> (bits - 1)) & 1;
+            cost += self.cdfs.eob_extra[self.tx.index()][pt][eob_pt - 3].cost_q9(top);
+            cost += (bits - 1) * COST_UNITS_PER_BIT;
+        }
+        self.coded_block_bits + q9_to_bits(cost)
     }
 
     fn level_rates(
@@ -288,10 +284,10 @@ impl CoeffRateModel for RateModel<'_> {
             (base_eob_context(scan_pos, self.tx.coded_size()), 0)
         } else {
             let (base_sum, br_sum) = state.neighbour_sums(row, row + col);
-            let offset = nz_map_ctx_offset(self.tx)[pos];
+            let offset = self.nz_offsets[pos];
             (LevelMap::base_context(pos, base_sum, offset), br_sum)
         };
-        for (&level, bits) in levels.iter().zip(bits) {
+        for (i, &level) in levels.iter().enumerate() {
             let base_symbol = level.min(3) as usize;
             let mut cost = if last {
                 debug_assert!((1..=BASE_EOB_SYMBOLS).contains(&base_symbol));
@@ -300,7 +296,7 @@ impl CoeffRateModel for RateModel<'_> {
                 self.cdfs.base[txs][pt][base_ctx].cost_q9(base_symbol)
             };
             if level == 0 {
-                *bits = q9_to_bits(cost);
+                bits[i] = q9_to_bits(cost);
                 continue;
             }
             if level as i32 > NUM_BASE_LEVELS {
@@ -311,7 +307,7 @@ impl CoeffRateModel for RateModel<'_> {
             } else {
                 COST_UNITS_PER_BIT
             };
-            *bits = q9_to_bits(cost) + golomb_bits(level) as f32;
+            bits[i] = q9_to_bits(cost) + golomb_bits(level) as f32;
         }
     }
 
@@ -322,13 +318,10 @@ impl CoeffRateModel for RateModel<'_> {
         if usize::from(state.diagonal) != diagonal {
             // Entering a new diagonal: its slot held the one three further
             // on, which no remaining context reads.
-            *slot = 0;
+            slot.fill(0);
             state.diagonal = diagonal as u16;
         }
-        // Each row of a diagonal is coded once, after the slot was cleared,
-        // so its magnitude is still zero: a zero level changes nothing.
-        let magnitude = u128::from(level.min(MAX_BASE_BR_RANGE as u32));
-        *slot |= magnitude << (row * MAGNITUDE_BITS);
+        slot[row] = level.min(MAX_BASE_BR_RANGE as u32) as u8;
     }
 
     fn empty_rate(&mut self) -> f32 {

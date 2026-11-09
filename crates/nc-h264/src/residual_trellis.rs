@@ -250,10 +250,11 @@ impl TrellisQuantizer {
         let Some(last) = scan.iter().rposition(|&p| levels[p] != 0) else {
             return false;
         };
-        let unit = f64::from(1_u32 << scale.qbits);
+        // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
+        let unit = 1.0 / f64::from(1_u32 << scale.qbits);
         self.candidates.clear();
         self.candidates.extend(scan[..=last].iter().map(|&p| {
-            let value = f64::from(coeffs[p].unsigned_abs()) * f64::from(scale.mf[p]) / unit;
+            let value = f64::from(coeffs[p].unsigned_abs()) * f64::from(scale.mf[p]) * unit;
             let nearest = (value.round() as u32).max(levels[p].unsigned_abs());
             Candidates::around(nearest, |level| {
                 let error = value - f64::from(level);
