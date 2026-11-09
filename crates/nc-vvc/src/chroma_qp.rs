@@ -22,6 +22,10 @@ const HEVC_TABLE_FIRST: i32 = 30;
 const HEVC_TABLE: [i32; 14] = [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37];
 /// HEVC's offset of `QPc` below `qPi` above its table.
 const HEVC_HIGH_OFFSET: i32 = 6;
+/// The smallest offset at which [`ChromaQpTable::hevc`] is the identity:
+/// HEVC's map never lowers a QP by more than [`HEVC_HIGH_OFFSET`].
+#[cfg(test)]
+const IDENTITY_OFFSET: i32 = HEVC_HIGH_OFFSET;
 
 /// `ChromaQpTable[0]`: the chroma QP of each luma QP (before chroma offsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,17 +40,14 @@ impl ChromaQpTable {
 
     /// HEVC's 4:2:0 map of `qp + offset` (HEVC §8.6.1, with
     /// `pps_cb_qp_offset` = `offset`), continued with slope one above HEVC's
-    /// range and clipped to VVC's 0..=63.
+    /// range, never above `qp` itself and clipped to VVC's 0..=63.
     ///
     /// The SPS table passes through its start point unchanged (§7.4.3.4:
-    /// `qpOutVal[0] = qpInVal[0]`) and steps down by one below it, so it can
-    /// never map a QP above itself everywhere below a point: `offset` must
-    /// not be positive (a coarser chroma would need `pps_cb_qp_offset`).
+    /// `qpOutVal[0] = qpInVal[0]`) and steps down by one below it, so it
+    /// cannot map a QP above itself (coarser chroma would need
+    /// `pps_cb_qp_offset`). Positive offsets therefore only soften HEVC's
+    /// finer chroma at high QP; `IDENTITY_OFFSET` and above give the identity.
     pub(crate) fn hevc(offset: i32) -> Self {
-        assert!(
-            offset <= 0,
-            "chroma QP offset {offset} is not representable"
-        );
         Self(std::array::from_fn(|qp| {
             let qpi = qp as i32 + offset;
             let mapped = if qpi < HEVC_TABLE_FIRST {
@@ -56,7 +57,7 @@ impl ChromaQpTable {
             } else {
                 qpi - HEVC_HIGH_OFFSET
             };
-            mapped.clamp(0, MAX_QP as i32) as u8
+            mapped.clamp(0, qp as i32) as u8
         }))
     }
 
@@ -177,13 +178,18 @@ mod tests {
         }
         let offset = ChromaQpTable::hevc(-3);
         assert_eq!((offset.map(2), offset.map(33), offset.map(63)), (0, 29, 54));
+        let softened = ChromaQpTable::hevc(3);
+        assert_eq!((softened.map(20), softened.map(63)), (20, 60));
+        for offset in IDENTITY_OFFSET..=12 {
+            assert_eq!(ChromaQpTable::hevc(offset), ChromaQpTable::identity());
+        }
     }
 
     #[test]
     fn written_tables_derive_back_exactly() {
         for table in [ChromaQpTable::identity()]
             .into_iter()
-            .chain((-12..=0).map(ChromaQpTable::hevc))
+            .chain((-12..=12).map(ChromaQpTable::hevc))
         {
             assert_eq!(round_trip(table), table);
         }

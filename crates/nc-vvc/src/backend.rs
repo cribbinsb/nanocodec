@@ -22,8 +22,8 @@ nc_encoder::param_group! {
             "inter luma quantiser rounding offset (1/512 step; HEVC's 128, HM 85): lower widens the dead zone",
         chroma_inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
             "inter chroma quantiser rounding offset (1/512 step): higher keeps more colour detail",
-        chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 0.0],
-            "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset; the table cannot map above the identity): higher spends fewer bits on chroma",
+        chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
+            "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
     }
 }
 
