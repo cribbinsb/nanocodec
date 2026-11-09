@@ -35,6 +35,19 @@ use crate::types::{
 };
 use crate::{loopfilter, motion};
 
+/// The non-directional modes and V/H a pruned intra search starts with.
+const BASE_INTRA_MODES: [IntraMode; 4] = [IntraMode::Dc, IntraMode::V, IntraMode::H, IntraMode::Tm];
+
+/// The two directional modes nearest `mode`'s direction (diagonals for DC
+/// and TM).
+fn directions_beside(mode: IntraMode) -> [IntraMode; 2] {
+    match mode {
+        IntraMode::V => [IntraMode::D63, IntraMode::D117],
+        IntraMode::H => [IntraMode::D153, IntraMode::D207],
+        _ => [IntraMode::D45, IntraMode::D135],
+    }
+}
+
 /// Intra modes the encoder chooses from: all ten.
 const CODED_INTRA_MODES: [IntraMode; 10] = [
     IntraMode::Dc,
@@ -100,6 +113,8 @@ nc_encoder::param_group! {
             "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
         high_precision_qindex: 0.0, [0.0, 256.0],
             "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
+        intra_mode_search: 0.0, [0.0, 1.0],
+            "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -1104,27 +1119,42 @@ impl Vp9Backend {
     ) -> (IntraMode, IntraMode) {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let lambda = self.lambda();
+        let pruned = self.params.intra_mode_search >= 0.5;
         let pick = |plane: PlaneIndex, plane_tx: TxSize, costs: &[f32; INTRA_MODES]| {
             let first = recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx)
                 .next()
                 .expect("a block has transform blocks");
-            CODED_INTRA_MODES
-                .into_iter()
-                .map(|mode| {
-                    let sse = recon::intra_prediction_sse(
-                        &self.dsp,
-                        recon,
-                        source,
-                        &first,
-                        mode,
-                        row > 0,
-                        col > 0,
-                    );
-                    let bits = costs[mode as usize];
-                    (sse as f32 + lambda * bits, mode)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map_or(IntraMode::Dc, |(_, mode)| mode)
+            let cost = |mode: IntraMode| {
+                let sse = recon::intra_prediction_sse(
+                    &self.dsp,
+                    recon,
+                    source,
+                    &first,
+                    mode,
+                    row > 0,
+                    col > 0,
+                );
+                (sse as f32 + lambda * costs[mode as usize], mode)
+            };
+            let best = |modes: &mut dyn Iterator<Item = IntraMode>| {
+                modes
+                    .map(cost)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .expect("at least one mode")
+            };
+            if !pruned {
+                return best(&mut CODED_INTRA_MODES.into_iter()).1;
+            }
+            // Speed heuristic (`vp9.intra_mode_search`): the four
+            // non-directional modes, then the two directions beside the
+            // winner's. Measured in the commit message.
+            let base = best(&mut BASE_INTRA_MODES.into_iter());
+            let refined = best(&mut directions_beside(base.1).into_iter());
+            if refined.0 < base.0 {
+                refined.1
+            } else {
+                base.1
+            }
         };
         let costs = &self.mode_costs;
         let (y_costs, uv_costs) = if self.header.key {

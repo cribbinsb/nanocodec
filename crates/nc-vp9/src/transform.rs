@@ -147,12 +147,7 @@ pub(crate) fn forward(
             nc_dsp::DctSize::N16,
             nc_dsp::DctSize::N32,
         ][tx as usize - 1];
-        dsp.av1_forward_dct(size, &residual[..area], side, &mut out[..area]);
-        for y in 0..side {
-            for x in y + 1..side {
-                out.swap(y * side + x, x * side + y);
-            }
-        }
+        dsp.av1_forward_dct_raster(size, &residual[..area], side, &mut out[..area]);
         return;
     }
     let (columns, rows) = passes(ty);
