@@ -1,6 +1,6 @@
 # Shared engine (`crates/nc-encoder`) — handoff
 
-Last updated 2026-11-06 evening (lever round, tip `4528531`).
+Last updated 2026-11-09 night (rectangular partitions; earlier: lever round, tip `4528531`).
 
 Several agents edit the engine: the AV1 agent (this note's original author), the H.264 agent, and the speed agents. Announce any edit to `decision.rs`, `encoder.rs` or `partition_plan.rs` to the others first, and rebase rather than overwrite.
 
@@ -22,6 +22,44 @@ Several agents edit the engine: the AV1 agent (this note's original author), the
   - DC intra when the inter variance is above 64 per sample.
   - `Measurer` measures one block's residual statistics at many vectors (the planner shares one per leaf).
 - `backend.rs`: the `CodecBackend` trait. Distortions are in sample-domain squared error, `lambda()` is per bit.
+
+## Rectangular partitions (engine-rect agent, 2026-11-09 night)
+
+Design (slices 1-2 landed with the capability off: byte-identical):
+
+- **Blocks.** `Block` is `{x, y, log2_width, log2_height}`; quadtree nodes
+  stay square (`Block::square`, `log2_size()`/`size()` debug-assert a
+  square), leaves may be rectangles (`width()`, `height()`, `area()`).
+  Backends that declare no shapes only ever see squares.
+- **Capability.** `CodecBackend::partition_shapes(node) -> ShapeSet`
+  (`shape.rs`: `Horizontal`/`Vertical` binary halves,
+  `HorizontalTriple`/`VerticalTriple` quarter-half-quarter; AV1's 4-way and
+  T-shapes can be added as further variants), `shape_bits(node, shape)` for
+  planning, `write_shape(node, shape)` instead of `write_partition` for a
+  shaped node, then `mv_candidates`/`mode_bits`/`encode_block` per
+  rectangular leaf in `PartitionShape::parts` order. The backend says what
+  is legal at a node (VVC: §6.4.2/§6.4.3 allowed splits given its SPS);
+  the engine never decides syntax. Leaves of shapes are depth 1 (no
+  further split), matching VVC MTT depth 1 and AV1's rectangular leaves.
+- **Planner (cheap, SVT rtc style).** At a node the planner may code as a
+  leaf (`partition_plan.rs` "Rectangular shapes"): skip static nodes,
+  shapes with leaves below `planner.rect_min_log2`, and (gate
+  `planner.rect_motion_gate`) shapes whose leaves have the same
+  motion-search vectors (tiling squares of the leaf's short side,
+  `encoder::search_vectors`). A measured shape costs Σ leaf capped
+  prediction variance (best tiling vector or zero) + λ·(shape bits + leaf
+  bits per leaf), stops early once it exceeds the competitor, and wins
+  against a leaf with the parent bias, or against the quad split by cost.
+  No measurement at all for backends without shapes.
+- **Decision.** `Measurer` works on width x height; the planned
+  `LeafStats::search_mv` carries a rectangle's chosen vector into
+  `choose_inter_mode`. Rectangular leaves are inter only (the engine never
+  offers intra for them; refresh windows disable shapes). `sub_block_motion`
+  (H.264) is square only. Pre-analysis energy (square) falls back to a
+  variance pass for rectangles.
+- **Stress test.** `debug.random_decisions` draws a random declared shape for
+  half the inter leaves of shape-capable backends (no extra draws for
+  others, so their stress streams are unchanged).
 
 ## Findings
 
