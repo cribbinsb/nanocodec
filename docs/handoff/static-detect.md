@@ -73,9 +73,49 @@ margin.
   flat. This changes every `--temporal-layers 2|3` stream with
   `layers.adaptive` 1 (the default); flat streams are unchanged.
 
-## Lever screens (staged TRAIN J_real, 150 frames)
+## Lever screens (staged TRAIN J_real, 150 frames, vs the same preset flat)
 
-| lever | preset (k) | result |
-|---|---|---|
-| `decision.static_zero_vector` 1 (detector-gated) | AV1 Fast (0.6) | proxy-4: J +0.6 / +0.6, crowd +1.9 / +2.1 (pp22_027 +3.3), static +0.2: AMBIGUOUS, stopped. The crowd loss is not only selection: with ~0 CPU saving outside static clips it cannot pass at k 0.6. |
-| L1T2 adaptive + `layers.adaptive_min_still` 0.5, before the structure fix | HEVC Fast (0.6) | WORSE (flat-in-L1T2 defect above) |
+CPU: host = callgrind P instructions (`cg.sh`), Jetson = core 3, 150 f,
+3 rotated rounds (`jt.py`, on the Jetson in `~/nanocodec-data/work/static-detect`).
+The J_real dCPU is measured on crowd09 + bc1, where these levers change
+nothing, so screens below carry no CPU credit; static-clip CPU is reported
+separately.
+
+| lever | preset (k) | J_real TRAIN (full / low) | per class | CPU (static_cam22, 300 kbps) | verdict |
+|---|---|---|---|---|---|
+| `decision.static_zero_vector` 1 (detector-gated) | AV1 Fast (0.6) | proxy-4 +0.6 / +0.6 | crowd +1.9 / +2.1 (pp22_027 +3.3), static +0.2 | (fast-levers: -8.2% host cam22, ~0 on crowd/bodycam) | stopped (AMBIGUOUS, no CPU credit can make it pass) |
+| L1T2 adaptive + `layers.adaptive_min_still` 0.5, before the structure fix | HEVC Fast (0.6) | proxy-4 +3.8 / +3.9 | crowd +6.2, pan +3.1, static +2.1 | | WORSE: the flat-in-L1T2 defect |
+| same, after the fix | HEVC Fast (0.6) | +0.1 / +0.2 | every non-static clip within ±0.1 (the gate keeps them flat); static +0.8 / +1.0: cam22 +1.9 / +2.1 (MS-SSIM +4.0, flicker +0.06 dB), hospital +0.4, homes432 0 (never layered) | host -9.0% (frames 31-91), Jetson 0.962 (150 f incl. ~26 flat start-up frames) | WORSE (no guard; no CPU credit) |
+| same | AV1 Fast (0.6) | -0.2 / +0.1, BETTER, no guard | static -0.3 / -0.2 (cam22 -1.2 / -1.0 but worst-1% Y +8.0, flicker +0.09 dB); bodycam -0.6 / +0.4, crowd -0.1 / +0.2 (unlayered clips move ±0.6 from header bytes shifting rate control) | (fast-levers: AV1 L1T2 host +1.9% cam22 / -2.6% homes390) | within noise; not adopted |
+
+The gate does what it should: on every crowd, pan, bodycam, lowlight and
+texture clip the HEVC streams are identical to flat. What remains is that
+L1T2 itself barely pays on the static clips that do layer.
+
+More HEVC Fast L1T2 on the five static TRAIN clips (150 f, vs flat), with
+`adaptive_min_still` 0.4 so homes432 and both CHIRLA clips layer too:
+cbr_base_step_ratio 0.35 J +2.8 / +2.5, flicker +0.09 dB (guard); 0.6
++4.4 / +4.1 (class guard). Every static clip that layers loses 0.4-8%. So
+on these (already compressed) static sources L1T2 is not a quality win in
+HEVC or AV1 under J_real; it is a CPU lever on static scenes only (HEVC
+host -9%, Jetson -3.8% on cam22), which the J_real dCPU (crowd09 + bc1) does
+not credit. Nothing was adopted into the presets.
+
+**Structure fix screened on its own** (HEVC Default, TL2 adaptive, ungated,
+before vs after the fix, staged TRAIN 150 f, k 0.1): J_real -0.8 / -0.6,
+BETTER, no guard (crowd -1.9, pan -2.0, lowlight -1.1, bodycam -0.7, static
++0.8 / +1.0; flicker +0.03 dB, periodic pulse -0.21 dB). Flat (TL1) streams
+are byte-identical to before in all five codecs (CQP and CBR, Fast presets).
+
+## Next steps
+
+1. Static-scene CPU needs a static-weighted dCPU (or a per-class CPU term)
+   before any static-only lever can pass J_real; ask the coordinator.
+2. The cost on static P frames is residual coding (fast-levers): a
+   per-backend `try_static_skip` for AV1/HEVC (zero-vector skip only when the
+   residual quantises to zero, as H.264 does), restricted to still blocks,
+   is the lever with real headroom. The plain zero-vector shortcut loses on
+   crowd even when gated (+3.3 on crowd_pp22_027).
+3. The frame-level still fraction separates static from crowd/lowlight/pan
+   with little margin (0.5 vs up to 0.49); MEVA hospital (noisy source)
+   reads 0.05-0.11 because the noise estimate is low there.

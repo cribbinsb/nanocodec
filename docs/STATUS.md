@@ -137,6 +137,11 @@ H.264 nal_ref_idc/sliding window, HEVC TemporalId sub-layers + RPS, AV1
 temporal-layer OBUs + operating points. `nanocodec extract --max-layer M`
 gives trick-play sub-streams; every operating point is bit-exact in our
 decoder and JM/HM/ffmpeg/aomdec/dav1d (`tools/ci/temporal_layers_conformance.sh`).
+Since 2026-11-09 a flat mini-GOP of an adaptive layered stream codes exactly
+as a flat stream (HEVC Default TL2 TRAIN J_real -0.7; static-detect.md), and
+`layers.adaptive_min_still` (off) can restrict layering to scenes the
+stillness detector (`still.*`) finds static; neither L1T2 nor the gated
+zero-vector shortcut passed J_real as a Fast lever.
 Rate control is layer-aware. Content-dependent: on 4 static TRAIN clips
 (nceval.screen, native VMAF) L1T3 saves 10.5–11.0% PSNR / 7.2–9.7% VMAF in
 all three codecs (L1T2 7–8% / 5–7%); on moving H.264 clips layered costs
