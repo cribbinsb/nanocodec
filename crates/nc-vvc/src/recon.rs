@@ -5,6 +5,9 @@
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, VvcQuantizer};
 
+/// Samples of the largest transform block (32x32).
+const MAX_SAMPLES: usize = 32 * 32;
+
 /// HM's intra rounding offset, in 1/512 of a step (the default of
 /// `vvc.intra_rounding`, as HEVC's `hevc.intra_rounding`).
 pub(crate) const INTRA_ROUNDING_512THS: f32 = 171.;
@@ -71,36 +74,45 @@ pub(crate) fn quantize(
     quant: Quant,
 ) -> Vec<i32> {
     let side = pred.len().isqrt();
-    let mut residual = vec![0i16; pred.len()];
+    let mut residual = [0i16; MAX_SAMPLES];
+    let residual = &mut residual[..pred.len()];
     let size = BlockSize::new(side, side).unwrap();
     let source = source
         .plane(plane)
         .region(x as isize, y as isize, side, side)
         .unwrap();
     let prediction = PlaneView::new(pred, side, side, side).unwrap();
-    dsp.residual(size, &source, &prediction, &mut residual, side);
+    dsp.residual(size, &source, &prediction, residual, side);
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
+    let quantizer =
+        VvcQuantizer::with_rounding(quant.qp as u8, side.ilog2() as u8, quant.rounding_512ths);
     let mut coeff = vec![0; pred.len()];
-    dsp.hevc_forward(tx, &residual, side, &mut coeff);
-    dsp.vvc_quantize(
+    // Exact: when every coefficient provably quantises to zero the forward
+    // transform stops after its first pass and the levels stay zero.
+    if dsp.hevc_forward_unless_zero(
+        tx,
+        residual,
+        side,
+        quantizer.largest_zero_coefficient(),
         &mut coeff,
-        &VvcQuantizer::with_rounding(quant.qp as u8, side.ilog2() as u8, quant.rounding_512ths),
-    );
+    ) {
+        dsp.vvc_quantize(&mut coeff, &quantizer);
+    }
     coeff
 }
 
-pub(crate) fn inverse(dsp: &nc_dsp::Dsp, levels: &[i32], qp: u32) -> Vec<i32> {
+/// Inverse scaling and transform of `levels` into `residual` (same length).
+fn inverse(dsp: &nc_dsp::Dsp, levels: &[i32], qp: u32, residual: &mut [i32]) {
     let side = levels.len().isqrt();
-    let mut scaled = vec![0; levels.len()];
+    let mut scaled = [0; MAX_SAMPLES];
+    let scaled = &mut scaled[..levels.len()];
     dsp.vvc_dequantize(
         levels,
         &VvcQuantizer::new(qp as u8, side.ilog2() as u8),
-        &mut scaled,
+        scaled,
     );
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
-    let mut residual = vec![0; levels.len()];
-    dsp.hevc_inverse(tx, &scaled, &mut residual);
-    residual
+    dsp.hevc_inverse(tx, scaled, residual);
 }
 
 pub(crate) fn store(
@@ -127,16 +139,25 @@ pub(crate) fn store(
 
 /// Reconstruct a predicted block through the existing shared residual-add kernel.
 pub(crate) fn add(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
+    if levels.iter().all(|&level| level == 0) {
+        return; // no residual: the reconstruction is the prediction
+    }
     let side = levels.len().isqrt();
-    let residual = inverse(dsp, levels, qp);
+    let mut wide = [0; MAX_SAMPLES];
+    let wide = &mut wide[..levels.len()];
+    inverse(dsp, levels, qp, wide);
     // The inverse 8-bit DCT-II stays within ±23040 even at 32x32: the
     // first pass clamps to 16 bits, then at most 32 taps of magnitude 90
     // accumulate before a 12-bit shift. This fits the shared add contract.
-    let residual: Vec<i16> = residual.into_iter().map(|v| v as i16).collect();
+    let mut residual = [0i16; MAX_SAMPLES];
+    let residual = &mut residual[..levels.len()];
+    for (narrow, &value) in residual.iter_mut().zip(wide.iter()) {
+        *narrow = value as i16;
+    }
     dsp.add_residual(
         BlockSize::new(side, side).unwrap(),
         prediction,
-        &residual,
+        residual,
         side,
     );
 }

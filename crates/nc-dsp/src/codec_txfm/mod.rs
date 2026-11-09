@@ -234,6 +234,16 @@ impl VvcQuantizer {
         quantizer.0.offset = rounding_512ths << (quantizer.0.qbits - 9);
         quantizer
     }
+
+    /// The largest coefficient magnitude this quantiser maps to level 0
+    /// (`|c| · scale + offset < 2^qbits`), the `zero_limit` of
+    /// [`crate::Dsp::hevc_forward_unless_zero`].
+    #[must_use]
+    pub fn largest_zero_coefficient(&self) -> u32 {
+        let q = &self.0;
+        let limit = ((1i64 << q.qbits) - i64::from(q.offset) - 1) / i64::from(q.scale);
+        u32::try_from(limit.max(0)).unwrap_or(u32::MAX)
+    }
 }
 
 /// H.264 quantiser and scaling parameters for one QP and prediction type
