@@ -397,10 +397,16 @@ Where AV2 decode time goes on the Jetson (timing probes that skip work, wrong ou
 deblocking was 27.4 % of decode at 05da8cfd, of which the old edge walk 6.6 %. After both
 commits the ramps are ~4 % and the decisions plus the `Dsp::av2_deblock_line` glue
 (`LaneFilters` set-up, `Av2Segments` / `Av2ChunkRamps` builds, `clamped_steps` per segment,
-the steps transpose at the end of `av2_decide::decide`) ~14 %: the next target. Plan: let
-the decision kernel emit the clamped i16 steps and both widths itself (`min(width, max_neg)`,
-the clamp `q · STEP_CLAMP[width − 1]` as lane min/max), keeping the steps in line-major
-order so neither the decision nor the ramps transpose; Jetson first.
+the steps transpose at the end of `av2_decide::decide`) ~14 %.
+
+Fused decision, tried and not landed: the decision kernel returned `Av2ChunkRamps` itself
+(both widths by lane `min` / `select`, steps clamped by lane `max` / `min` against
+`q · STEP_CLAMP[width − 1]`), which removed `Av2Decisions`, `clamped_steps` per segment and
+the glue loop. Exact (checkasm AVX2, NEON), but Jetson AV2 decode +0.05 % (neutral, 12
+streams x 5 rounds) and x86 line bench unchanged, so the glue is not where the 14 % goes:
+it is the decision cascade itself (sample gathering, as the 16-bit attempt also found).
+Patch kept at `work/wasm-perf3/av2-fused-decide.patch` (cleaner interface if the decision
+kernel is reworked later).
 
 16-bit CDEF border kernel (SIMD128 `block8` / `block4`, `generic::filter_any_dir` on I16x8):
 not done, low value. It already runs at the vector-width ratio to AVX2 (8x8 100-109 vs 53 ns,
@@ -409,8 +415,16 @@ not done, low value. It already runs at the vector-width ratio to AVX2 (8x8 100-
 
 ## Next (by value)
 
-- AV2 deblocking decisions plus glue: ~14 % of Jetson AV2 decode after de32406b /
-  d7ebb495; fuse the clamp into the decision kernel (plan in "AV2 deblocking walk and ramps").
+- AV2 deblocking decisions: ~14 % of Jetson AV2 decode after de32406b / d7ebb495; the
+  glue is not the cost (fused decision neutral). Next idea: gather each chunk's first/last
+  lines once as bytes (one load per row on horizontal edges, a byte transpose on vertical
+  ones) and run the cascade on those, instead of per-quad `load_u8_quads` / scalar quad
+  copies; measure on the Jetson.
+- VVC decode (native only, not in the browser build): see `vvc.md` "Decode profile of our
+  streams". wasm-perf3 owns the nc-dsp `vvc_deblock` kernels' speed after the VVC CPU
+  agent lands its in-place 8-line luma kernel (`vvc_deblock/inplace.rs`); the gather
+  kernels (`generic.rs`, i32 lanes, scalar 4x16 gather/scatter) were 982M Ir luma + 203M
+  chroma of 12.0G on crowd 720p 1200k.
 - Decoder picture recycling: reuse evicted reference pictures as the next reconstruction and
   let the caller return the previous output (`Decoder::recycle`), avoiding ~2-3 zeroed
   frame allocations per frame in every decoder (~6-8 % of WASM decode).
