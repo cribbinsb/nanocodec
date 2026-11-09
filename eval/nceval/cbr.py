@@ -78,6 +78,7 @@ DEFAULT_CLIPS = ("crowd_mot17_09", "pan_jaad_0117", "static_meva_hospital",
                  "lowlight_city_night", "handheld_mot17_11")
 #: Coarse fixed-QP grids used to price the rate of each quantizer.
 COARSE_GRIDS = {Codec.H264: range(18, 52, 3), Codec.HEVC: range(18, 52, 3),
+                Codec.VVC: range(18, 64, 3),
                 Codec.AV1: range(30, 256, 15), Codec.VP9: range(30, 256, 15),
                 Codec.AV2: range(30, 256, 15)}
 SVT_QP_GRID = range(20, 64, 3)

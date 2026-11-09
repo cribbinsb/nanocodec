@@ -53,7 +53,7 @@ CBR_LOW, CBR_HIGH = 0.04, 0.4
 RATES = ("cqp", "cbr-low", "cbr-high", "cbr-step")
 RATE_STEP_FRAME = FRAMES // 2
 LOOP_FILTER = {Codec.AV1: (0, 1)}
-QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
+QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.VVC: (18, 58), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
 # VP9 codes no intra refresh yet (layers and LTR recovery use
 # error-resilient frames).
 CODEC_STRUCTURES = {Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh"))}

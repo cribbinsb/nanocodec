@@ -68,7 +68,7 @@ VAL_FRAMES = 150
 CONTEXT_ANCHORS = ("x264-ultrafast", "x264-veryfast", "x265-ultrafast", "x265-superfast")
 CANONICAL_CLIPS = ("static_cam29", "pan_jaad_0101")  # one static, one motion (VAL)
 CANONICAL_FRAMES = 30
-CANONICAL_QPS = {Codec.H264: (30, 42), Codec.HEVC: (30, 42), Codec.AV1: (100, 200),
+CANONICAL_QPS = {Codec.H264: (30, 42), Codec.HEVC: (30, 42), Codec.VVC: (30, 42), Codec.AV1: (100, 200),
                  Codec.VP9: (100, 200), Codec.AV2: (100, 200)}
 METRICS = (("psnr_yuv", "PSNR"), ("vmaf_v1", "VMAF"))
 STATUS_BEGIN = "<!-- scoreboard:begin -->"

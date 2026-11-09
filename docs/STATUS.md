@@ -3,10 +3,12 @@
 **Experimental H.266/VVC (2026-11-09, isolated branch):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine
 block path, native CLI encode/decode, and a bounded subset decoder. Initial
-scope is 8-bit 4:2:0, fixed 32x32 DC intra/forward-inter prediction, skip,
-merge/AMVP, shared-engine motion/mode selection, DC-only residuals,
-QP 0–63 and conformance cropping. This is a conformance foundation with coarse
-image quality and no performance result. It is not landed.
+scope is 8-bit 4:2:0, 8–32 quadtree blocks, planar/DC/axis intra, forward inter,
+skip/merge/AMVP, full DCT-II residuals, deblocking and edge-offset SAO. Shared
+engine motion/mode/partition planning and CBR remain in use; transforms,
+interpolation and SAO reuse shared DSP. Colour VUI and key QP offsets work.
+The streamed eval harness has VVC adapters and FFmpeg/VVdeC gates, but there is
+no performance result or tuned preset. It is not landed.
 See [VVC handoff](handoff/vvc.md) for limitations, decoder gates and next steps.
 
 **Preset separation (2026-11-08, presets2 agent):** Default and Fast are now

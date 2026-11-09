@@ -6,10 +6,10 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv, PredictionMode, StreamSignal,
+    Mv, PredictionMode, TimingSignal,
 };
 
-/// Experimental VVC backend: one intra or forward-inter CU per 32x32 CTU.
+/// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 CTUs.
 ///
 /// The shared engine owns traversal, frame planning, rate control and padding.
 /// Residuals currently retain only DCT-II DC; expect visibly coarse pictures.
@@ -18,13 +18,17 @@ pub struct VvcBackend {
     width: usize,
     height: usize,
     qp: u32,
+    colour: nc_common::ColourInfo,
+    key_qp_offset: i32,
+    rate_control: bool,
     inter: bool,
     poc: u8,
     next_poc: u8,
     lambda: f32,
     dsp: Dsp,
     motion: MotionGrid,
-    cabac: CabacWriter,
+    items: Vec<syntax::Item>,
+    sao: Vec<crate::sao::CtuSao>,
     contexts: Contexts,
 }
 impl CodecBackend for VvcBackend {
@@ -45,21 +49,20 @@ impl CodecBackend for VvcBackend {
                 max: headers::MAX_QP,
             });
         }
-        if config.signal != StreamSignal::default() {
+        if config.signal.timing != TimingSignal::Nominal {
             return Err(ConfigError::Unsupported(
-                "experimental VVC has no colour/timing VUI yet",
-            ));
-        }
-        if config.key_qp_offset.is_some() {
-            return Err(ConfigError::Unsupported(
-                "experimental VVC has no key QP offset",
+                "experimental VVC has no HRD timing yet",
             ));
         }
         Ok(Self {
             width: config.width,
             height: config.height,
             qp: config.quantizer,
-            cabac: CabacWriter::new(),
+            colour: config.signal.colour,
+            key_qp_offset: config.key_qp_offset.unwrap_or(0),
+            rate_control: false,
+            items: Vec::new(),
+            sao: Vec::new(),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             poc: 0,
@@ -73,13 +76,13 @@ impl CodecBackend for VvcBackend {
         headers::CTU_LOG2
     }
     fn min_block_log2(&self) -> u8 {
-        headers::CTU_LOG2
+        3
     }
     fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
         headers::coded_size(width, height)
     }
     fn loop_filter_reach(&self) -> usize {
-        0
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
     }
     fn supports_inter(&self) -> bool {
         true
@@ -90,24 +93,48 @@ impl CodecBackend for VvcBackend {
     fn lambda(&self) -> f32 {
         self.lambda
     }
+    fn supports_intra_leaf_cost(&self) -> bool {
+        true
+    }
+    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        Some(
+            crate::intra::choose(
+                &self.dsp,
+                source,
+                source,
+                None,
+                block,
+                &self.contexts,
+                self.qp,
+                self.lambda,
+            )
+            .1,
+        )
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        let p = self.motion.predictors(block.x, block.y);
+        let p = self.motion.predictors(block);
         out.push(p.merge);
         out.extend(p.amvp);
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        Some(self.motion.predictors(block.x, block.y).merge)
+        Some(self.motion.predictors(block).merge)
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let p = self.motion.predictors(block.x, block.y);
+        let p = self.motion.predictors(block);
         let c = &self.contexts;
         match *mode {
             PredictionMode::IntraDc => {
+                // Price the shared engine's DC candidate with the actual MPM list.
+                // Direction refinement happens after the engine selects intra.
+                let index = p.mpm.iter().position(|&m| m == crate::intra::DC);
+                let direction = c.mpm.bits(index.is_some())
+                    + index.map_or(5., |i| {
+                        c.planar.bits(i != 0) + if i == 0 { 0. } else { i.min(4) as f32 }
+                    });
                 c.skip[p.skip_ctx].bits(false)
                     + c.intra[p.intra_ctx].bits(true)
-                    + c.mpm.bits(true)
-                    + c.planar.bits(true)
-                    + 1.
+                    + direction
                     + c.chroma_mode.bits(false)
             }
             PredictionMode::Inter(mv) if mv == p.merge => c.skip[p.skip_ctx].bits(true),
@@ -126,9 +153,18 @@ impl CodecBackend for VvcBackend {
     fn relative_quantizer(&self) -> f32 {
         self.qp as f32 / headers::MAX_QP as f32
     }
+    fn set_rate_control_enabled(&mut self, enabled: bool) {
+        self.rate_control = enabled;
+    }
     fn begin_frame(&mut self, plan: &FramePlan) {
-        self.qp = plan.quantizer;
-        self.cabac = CabacWriter::new();
+        self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
+            (i64::from(plan.quantizer) - i64::from(self.key_qp_offset))
+                .clamp(0, i64::from(headers::MAX_QP)) as u32
+        } else {
+            plan.quantizer
+        };
+        self.items.clear();
+        self.sao.clear();
         self.inter = plan.frame_type == FrameType::Inter;
         self.poc = if self.inter { self.next_poc } else { 0 };
         // Conventional QP-domain Lagrangian model, also used by the HEVC backend.
@@ -136,11 +172,26 @@ impl CodecBackend for VvcBackend {
         self.contexts = Contexts::new(self.qp, self.inter);
         self.motion.reset();
     }
-    fn begin_superblock(&mut self, x: usize, _y: usize) {
+    fn begin_superblock(&mut self, x: usize, y: usize) {
+        self.items.push(syntax::Item::Ctu { x, y });
         self.motion.begin_ctu(x);
     }
-    fn write_partition(&mut self, _node: &Block, split: bool) {
-        assert!(!split, "VVC minimum QT is one CTU");
+    fn write_partition(&mut self, node: &Block, split: bool) {
+        if node.log2_size > 3 {
+            self.items.push(syntax::Item::Split {
+                context: self.motion.split_ctx(node),
+                split,
+            });
+        } else {
+            assert!(!split, "minimum VVC QT is 8x8");
+        }
+    }
+    fn partition_bits(&self, node: &Block, split: bool) -> f32 {
+        if node.log2_size > 3 {
+            self.contexts.split[self.motion.split_ctx(node)].bits(split)
+        } else {
+            0.
+        }
     }
     fn encode_block(
         &mut self,
@@ -150,14 +201,35 @@ impl CodecBackend for VvcBackend {
         reference: Option<&Picture>,
         reconstruction: &mut Picture,
     ) {
-        let mut levels = [0; 3];
+        let intra_mode = if decision.mode == PredictionMode::IntraDc {
+            crate::intra::choose(
+                &self.dsp,
+                source,
+                reconstruction,
+                Some(&self.motion),
+                block,
+                &self.contexts,
+                self.qp,
+                self.lambda,
+            )
+            .0
+        } else {
+            crate::intra::DC
+        };
+        let mut levels: [Vec<i32>; 3] = std::array::from_fn(|_| Vec::new());
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
             let (x, y) = (block.x >> shift, block.y >> shift);
             let prediction = match decision.mode {
-                PredictionMode::IntraDc => recon::prediction(reconstruction, plane, x, y),
+                PredictionMode::IntraDc => crate::intra::prediction(
+                    reconstruction,
+                    Some(&self.motion),
+                    plane,
+                    block,
+                    intra_mode,
+                ),
                 PredictionMode::Inter(mv) => {
-                    let side = headers::CTU_SIZE >> shift;
+                    let side = block.size() >> shift;
                     let mut prediction = vec![0; side * side];
                     let ref_plane = reference.expect("inter frame reference").plane(plane);
                     if plane == PlaneIndex::Y {
@@ -186,11 +258,20 @@ impl CodecBackend for VvcBackend {
                     prediction
                 }
             };
-            let level = recon::choose_level(source, plane, x, y, &prediction, self.qp);
-            recon::store(reconstruction, plane, x, y, &prediction, level, self.qp);
+            let level = recon::quantize(&self.dsp, source, plane, x, y, &prediction, self.qp);
+            recon::store(
+                &self.dsp,
+                reconstruction,
+                plane,
+                x,
+                y,
+                &prediction,
+                &level,
+                self.qp,
+            );
             levels[plane as usize] = level;
         }
-        let p = self.motion.predictors(block.x, block.y);
+        let p = self.motion.predictors(block);
         let (merge, mvp) = match decision.mode {
             PredictionMode::IntraDc => (false, 0),
             PredictionMode::Inter(mv) => (
@@ -202,29 +283,64 @@ impl CodecBackend for VvcBackend {
                 ),
             ),
         };
-        let skip = merge && levels == [0; 3];
-        syntax::block(
-            &mut self.cabac,
-            &mut self.contexts,
-            self.inter,
-            &p,
-            syntax::Coding {
+        let skip = merge && levels.iter().flatten().all(|&v| v == 0);
+        let nonzero = levels.each_ref().map(|c| c.iter().any(|&v| v != 0));
+        self.items.push(syntax::Item::Leaf {
+            predictors: p,
+            coding: syntax::Coding {
                 mode: decision.mode,
                 levels,
                 merge,
                 skip,
                 mvp,
+                intra_mode,
             },
-        );
-        self.motion.record(block.x, block.y, decision.mode, skip);
+        });
+        self.motion
+            .record(block, decision.mode, skip, intra_mode, nonzero);
+    }
+    fn loop_filter_frame(&mut self, recon: &mut Picture) {
+        crate::filter::apply(recon, &self.motion, self.qp);
+    }
+    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+        self.loop_filter_frame(recon);
+        self.sao = crate::sao::decide(&self.dsp, source, recon, self.lambda);
+        crate::sao::apply(&self.dsp, recon, &self.sao);
     }
     fn commit_frame(&mut self) {
         // Recode attempts and dropped frames must not advance the reference POC.
         self.next_poc = self.poc.wrapping_add(1);
     }
     fn end_frame(&mut self) -> Vec<u8> {
-        self.cabac.encode_terminate(true);
-        let mut coded = std::mem::take(&mut self.cabac).finish();
+        let mut cabac = CabacWriter::new();
+        let mut contexts = Contexts::new(self.qp, self.inter);
+        for item in &self.items {
+            match item {
+                syntax::Item::Ctu { x, y } => {
+                    let index = y / 32 * self.width.div_ceil(32) + x / 32;
+                    crate::sao::code(
+                        &mut cabac,
+                        &mut contexts,
+                        self.sao.get(index).copied().unwrap_or_default(),
+                        *x,
+                        *y,
+                    )
+                    .expect("valid SAO");
+                }
+                syntax::Item::Split { context, split } => {
+                    cabac.encode_bin(&mut contexts.split[*context], *split);
+                }
+                syntax::Item::Leaf { predictors, coding } => syntax::block(
+                    &mut cabac,
+                    &mut contexts,
+                    self.inter,
+                    predictors,
+                    coding.clone(),
+                ),
+            }
+        }
+        cabac.encode_terminate(true);
+        let mut coded = cabac.finish();
         coded.trailing_bits();
         let mut slice = headers::slice(self.qp, self.inter, self.poc);
         slice.extend(coded.into_bytes());
@@ -232,7 +348,7 @@ impl CodecBackend for VvcBackend {
         if !self.inter {
             headers::nal(
                 headers::SPS_NUT,
-                &headers::sps(self.width, self.height),
+                &headers::sps(self.width, self.height, self.colour),
                 &mut out,
             );
             headers::nal(

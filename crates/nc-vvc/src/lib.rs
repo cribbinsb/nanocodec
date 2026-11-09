@@ -1,7 +1,7 @@
 //! Experimental H.266/VVC backend using the shared encoder engine.
 //!
-//! Native 8-bit 4:2:0, one slice per picture, DC intra/forward inter prediction and
-//! DC-only DCT-II residuals. This is a conformance bring-up, not a quality preset.
+//! Native 8-bit 4:2:0, quadtree intra/forward inter prediction, full DCT-II
+//! residuals, deblocking and SAO. Experimental, without a tuned quality preset.
 #![forbid(unsafe_code)]
 mod backend;
 mod cabac;
@@ -16,3 +16,12 @@ pub use decoder::Decoder;
 mod decoder_syntax;
 mod inter;
 mod motion;
+
+mod coeff;
+mod coeff_contexts;
+
+mod intra;
+
+mod filter;
+
+mod sao;

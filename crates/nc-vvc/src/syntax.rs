@@ -1,17 +1,36 @@
-//! H.266 §7.3.10 coding-unit and DC-only residual syntax.
+//! H.266 §7.3.10 coding-unit and transform residual syntax.
 //!
 //! Binarization checked against `VVenC` `CABACWriter` (BSD-3-Clause-Clear;
 //! see `THIRD_PARTY.md`). One CU/TU per CTU; no partition bins are present.
 use crate::{cabac::CabacWriter, contexts::Contexts};
 
 /// Backend syntax choice for an engine-selected prediction mode.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Coding {
     pub mode: nc_encoder::PredictionMode,
-    pub levels: [i32; 3],
+    pub levels: [Vec<i32>; 3],
     pub merge: bool,
     pub skip: bool,
     pub mvp: usize,
+    pub intra_mode: u8,
+}
+
+/// Decisions recorded during the shared walk. Like HEVC, entropy coding waits
+/// until frame filtering has chosen SAO parameters, which precede each CTU.
+#[derive(Debug)]
+pub(crate) enum Item {
+    Ctu {
+        x: usize,
+        y: usize,
+    },
+    Split {
+        context: usize,
+        split: bool,
+    },
+    Leaf {
+        predictors: crate::motion::Predictors,
+        coding: Coding,
+    },
 }
 
 pub(crate) fn block(
@@ -28,7 +47,9 @@ pub(crate) fn block(
         merge,
         skip,
         mvp,
+        intra_mode,
     } = coding;
+    let present = levels.each_ref().map(|v| v.iter().any(|&c| c != 0));
     let intra = mode == PredictionMode::IntraDc;
     if inter {
         w.encode_bin(&mut c.skip[p.skip_ctx], skip);
@@ -42,26 +63,32 @@ pub(crate) fn block(
         if !merge {
             write_mvd(w, c, mv, p.amvp[mvp]);
             w.encode_bin(&mut c.mvp, mvp != 0);
-            let present = levels.iter().any(|&v| v != 0);
+            let present = levels.iter().flatten().any(|&v| v != 0);
             w.encode_bin(&mut c.root_cbf, present);
             if !present {
                 return;
             }
         }
     } else {
-        w.encode_bin(&mut c.mpm, true);
-        w.encode_bin(&mut c.planar, true);
-        w.encode_bypass(0, 1); // DC is MPM index 1 with DC/intra or inter neighbours.
+        crate::intra::mode(w, c, p.mpm, intra_mode).expect("valid intra mode");
         w.encode_bin(&mut c.chroma_mode, false);
     }
-    w.encode_bin(&mut c.cbf_cb, levels[1] != 0);
-    w.encode_bin(&mut c.cbf_cr[usize::from(levels[1] != 0)], levels[2] != 0);
-    if intra || levels[1] != 0 || levels[2] != 0 {
-        w.encode_bin(&mut c.cbf_y, levels[0] != 0);
+    w.encode_bin(&mut c.cbf_cb, present[1]);
+    w.encode_bin(&mut c.cbf_cr[usize::from(present[1])], present[2]);
+    if intra || present[1] || present[2] {
+        w.encode_bin(&mut c.cbf_y, present[0]);
     } // Inter TU luma CBF is inferred when both chroma CBFs are zero.
     for (plane, level) in levels.into_iter().enumerate() {
-        if level != 0 {
-            residual(w, c, usize::from(plane != 0), level);
+        if present[plane] {
+            let coded = crate::coeff::code(
+                w,
+                &mut c.coeff,
+                &level,
+                level.len().isqrt(),
+                usize::from(plane != 0),
+            )
+            .expect("valid encoder coefficients");
+            debug_assert_eq!(coded, level, "coefficient walk");
         }
     }
 }
@@ -115,32 +142,4 @@ pub(crate) fn mvd_bits(c: &Contexts, mv: nc_encoder::Mv, pred: nc_encoder::Mv) -
             }
     })
     .sum()
-}
-
-fn residual(w: &mut CabacWriter, c: &mut Contexts, channel: usize, level: i32) {
-    w.encode_bin(&mut c.last_x[channel], false);
-    w.encode_bin(&mut c.last_y[channel], false);
-    let magnitude = level.unsigned_abs();
-    w.encode_bin(&mut c.greater1[channel], magnitude > 1);
-    if magnitude > 1 {
-        w.encode_bin(&mut c.parity[channel], magnitude & 1 != 0);
-        w.encode_bin(&mut c.greater2[channel], magnitude > 3);
-        if magnitude > 3 {
-            remainder(w, (magnitude - 4) >> 1);
-        }
-    }
-    w.encode_bypass(u32::from(level < 0), 1);
-}
-
-/// §9.3.3.11: Rice parameter zero, cutoff five; the DC template is empty.
-fn remainder(w: &mut CabacWriter, value: u32) {
-    const CUTOFF: u32 = 5;
-    if value < CUTOFF {
-        w.encode_bypass((1 << (value + 1)) - 2, value + 1);
-    } else {
-        let code = value - CUTOFF;
-        let prefix = (code + 1).ilog2();
-        w.encode_bypass((1 << (prefix + CUTOFF)) - 1, prefix + CUTOFF);
-        w.encode_bypass(code - ((1 << prefix) - 1), prefix + 1);
-    }
 }

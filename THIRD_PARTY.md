@@ -367,9 +367,12 @@ Source: https://github.com/fraunhoferhhi/vvenc, commit `a455d51e335c97b40eeea7bb
 
 Used as an algorithm/syntax reference in `crates/nc-vvc`: `headers.rs`
 (VLCWriter), `contexts.rs` (I/P-slice initialization tables and the dual-window
-probability estimator), `syntax.rs` (intra/inter and DC residual binarization),
-`motion.rs` (UnitTools spatial/history merge and AMVP derivation), `recon.rs`
-(DC prediction, PDPC and inverse quantization). Reimplemented as a restricted
+probability estimator), `syntax.rs`, `coeff.rs` and `coeff_contexts.rs` (CU and
+full residual binarization/context tables), `motion.rs` (UnitTools spatial/history
+merge and AMVP derivation), `intra.rs` (reference substitution, planar/DC/axis
+prediction and PDPC), `recon.rs` (quantization), `filter.rs` and
+`nc-dsp/src/vvc_deblock.rs` (LoopFilter thresholds and short/long deblocking),
+and `sao.rs` (edge-offset signalling). Reimplemented as a restricted
 native Rust codec; VVenC is not linked or called by the encoder. The arithmetic
 byte-output machinery in `cabac.rs` is adapted from our kvazaar-derived HEVC
 coder under the BSD-3-Clause notice above. VVdeC is used only for external tests.

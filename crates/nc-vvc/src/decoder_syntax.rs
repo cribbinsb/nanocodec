@@ -8,31 +8,36 @@ pub(crate) fn block(
     c: &mut Contexts,
     inter: bool,
     p: &Predictors,
+    side: usize,
 ) -> Result<Coding> {
     if inter && r.bin(&mut c.skip[p.skip_ctx])? {
         return Ok(Coding {
             mode: PredictionMode::Inter(p.merge),
-            levels: [0; 3],
+            levels: std::array::from_fn(|p| {
+                vec![0; if p == 0 { side * side } else { side * side / 4 }]
+            }),
             merge: true,
             skip: true,
             mvp: 0,
+            intra_mode: crate::intra::DC,
         });
     }
     let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
     let mut coding = Coding {
         mode: PredictionMode::IntraDc,
-        levels: [0; 3],
+        levels: std::array::from_fn(|p| {
+            vec![0; if p == 0 { side * side } else { side * side / 4 }]
+        }),
         merge: false,
         skip: false,
         mvp: 0,
+        intra_mode: crate::intra::DC,
     };
     if intra {
-        if !r.bin(&mut c.mpm)?
-            || !r.bin(&mut c.planar)?
-            || r.bypass()?
-            || r.bin(&mut c.chroma_mode)?
-        {
-            return Err(DecodeError::Unsupported("VVC intra mode"));
+        coding.intra_mode =
+            crate::intra::supported(crate::intra::mode(r, c, p.mpm, crate::intra::DC)?)?;
+        if r.bin(&mut c.chroma_mode)? {
+            return Err(DecodeError::Unsupported("VVC chroma mode"));
         }
     } else {
         coding.merge = r.bin(&mut c.merge)?;
@@ -61,7 +66,14 @@ pub(crate) fn block(
     let y = (!intra && !cb && !cr) || r.bin(&mut c.cbf_y)?;
     for (plane, present) in [y, cb, cr].into_iter().enumerate() {
         if present {
-            coding.levels[plane] = read_residual(r, c, usize::from(plane != 0))?;
+            let side = side >> usize::from(plane != 0);
+            coding.levels[plane] = crate::coeff::code(
+                r,
+                &mut c.coeff,
+                &coding.levels[plane],
+                side,
+                usize::from(plane != 0),
+            )?;
         }
     }
     Ok(coding)
@@ -97,42 +109,4 @@ fn read_mvd(r: &mut Reader<'_>, c: &mut Contexts) -> Result<[i32; 2]> {
         };
     }
     Ok(delta)
-}
-
-fn read_residual(r: &mut Reader<'_>, c: &mut Contexts, ch: usize) -> Result<i32> {
-    if r.bin(&mut c.last_x[ch])? || r.bin(&mut c.last_y[ch])? {
-        return Err(DecodeError::Unsupported("VVC AC coefficients"));
-    }
-    let mut magnitude = 1;
-    if r.bin(&mut c.greater1[ch])? {
-        let parity = u32::from(r.bin(&mut c.parity[ch])?);
-        magnitude = 2 + parity;
-        if r.bin(&mut c.greater2[ch])? {
-            magnitude = 4 + parity + 2 * read_remainder(r)?;
-        }
-    }
-    if magnitude > 32767 {
-        return Err(DecodeError::Malformed("VVC coefficient range"));
-    }
-    Ok(if r.bypass()? {
-        -(magnitude as i32)
-    } else {
-        magnitude as i32
-    })
-}
-
-fn read_remainder(r: &mut Reader<'_>) -> Result<u32> {
-    let mut prefix = 0;
-    while r.bypass()? {
-        prefix += 1;
-        if prefix > 19 {
-            return Err(DecodeError::Malformed("VVC residual prefix"));
-        }
-    }
-    if prefix < 5 {
-        Ok(prefix)
-    } else {
-        let bits = prefix - 5;
-        Ok(5 + ((1 << bits) - 1) + r.bypass_bits(bits)?)
-    }
 }

@@ -54,7 +54,11 @@ fn standard_decoders_match_reconstruction() {
                 let mut recon_bytes = Vec::new();
                 yuv::write_frame(&mut own_bytes, &own).unwrap();
                 yuv::write_frame(&mut recon_bytes, encoder.reconstruction()).unwrap();
-                assert_eq!(own_bytes, recon_bytes);
+                assert!(
+                    own_bytes == recon_bytes,
+                    "own mismatch {width}x{height} qp{qp} frame{frame}: {:?}",
+                    own_bytes.iter().zip(&recon_bytes).position(|(a, b)| a != b)
+                );
                 stream.extend(packet);
                 yuv::write_frame(&mut expected, encoder.reconstruction()).unwrap();
             }
@@ -71,8 +75,10 @@ fn check_external(
     height: usize,
     qp: u32,
 ) {
+    static NEXT_STREAM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let unique = NEXT_STREAM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "nc-vvc-{}-{width}-{height}-{qp}.vvc",
+        "nc-vvc-{}-{unique}-{width}-{height}-{qp}.vvc",
         std::process::id()
     ));
     std::fs::write(&path, stream).unwrap();
@@ -89,7 +95,7 @@ fn check_external(
         .output()
         .unwrap();
     std::fs::remove_file(path).unwrap();
-    for (name, result) in [("ffmpeg", ffmpeg), ("vvdec", vvc)] {
+    for (name, result) in [("vvdec", vvc), ("ffmpeg", ffmpeg)] {
         assert!(
             result.status.success(),
             "{name} {width}x{height} qp{qp}: {}",
@@ -162,6 +168,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                             y: ((i * 23) % 51) as i16 - 25,
                         })
                     };
+                    backend.write_partition(&block, false);
                     backend.encode_block(
                         &block,
                         &BlockDecision::new(mode),
@@ -171,6 +178,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                     );
                 }
             }
+            backend.filter_frame(&source, &mut recon);
             let packet = backend.end_frame();
             backend.commit_frame();
             let own = decoder.decode(&packet).unwrap();
@@ -181,6 +189,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
             assert_eq!(own_bytes, recon_bytes);
             expected.extend(recon_bytes);
             stream.extend(packet);
+            recon.extend_borders();
             reference = recon;
         }
         check_external(&vvdec, &stream, &expected, 128, 96, qp);
@@ -205,4 +214,95 @@ fn skip_chain_poc_wrap_and_key_recovery_match_standard_decoders() {
         yuv::write_frame(&mut expected, encoder.reconstruction()).unwrap();
     }
     check_external(&vvdec, &stream, &expected, 64, 64, 22);
+}
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn small_partitions_and_texture_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    for log2 in [3, 4, 5] {
+        for qp in [0, 22, 37, 63] {
+            let mut c = config(66, 34, qp);
+            c.block_log2 = log2;
+            c.intra_period = 3;
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = nc_vvc::Decoder::new();
+            let mut stream = Vec::new();
+            let mut expected = Vec::new();
+            for frame in 0..7 {
+                let mut source = Picture::new(66, 34, 0).unwrap();
+                for plane in PlaneIndex::ALL {
+                    let mut v = source.plane_mut(plane).view_mut();
+                    for y in 0..v.height() {
+                        for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                            *p = match frame {
+                                0 => ((x * 7 + plane as usize * 47) % 256) as u8,
+                                1 => ((y * 11 + plane as usize * 47) % 256) as u8,
+                                2 => ((x + y + plane as usize * 47) % 256) as u8,
+                                _ => {
+                                    ((x * 23 + y * 17 + frame * 13 + plane as usize * 47) ^ (x * y))
+                                        as u8
+                                }
+                            };
+                        }
+                    }
+                }
+                let packet = encoder.encode(&source).data;
+                let own = decoder.decode(&packet).unwrap();
+                let mut a = Vec::new();
+                let mut b = Vec::new();
+                yuv::write_frame(&mut a, &own).unwrap();
+                yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                assert!(a == b, "log2{log2} qp{qp} frame{frame}");
+                stream.extend(packet);
+                expected.extend(b);
+            }
+            check_external(&vvdec, &stream, &expected, 66, 34, qp);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn colour_and_key_offset_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    for description in [
+        None,
+        Some(nc_common::ColourDescription::BT709),
+        Some(nc_common::ColourDescription::BT601_625),
+    ] {
+        for full_range in [false, true] {
+            let mut cfg = config(66, 34, 37);
+            cfg.signal.colour = nc_common::ColourInfo {
+                description,
+                full_range,
+            };
+            cfg.key_qp_offset = Some(9);
+            let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
+            let mut decoder = nc_vvc::Decoder::new();
+            let mut stream = Vec::new();
+            let mut expected = Vec::new();
+            for frame in 0..3 {
+                let mut source = Picture::new(66, 34, 0).unwrap();
+                let mut view = source.plane_mut(PlaneIndex::Y).view_mut();
+                for y in 0..view.height() {
+                    view.row_mut(y).fill(40 + frame * 30);
+                }
+                let packet = encoder.encode(&source);
+                let own = decoder.decode(&packet.data).unwrap();
+                assert_eq!(decoder.colour().full_range, full_range);
+                if description.is_some() {
+                    assert_eq!(decoder.colour().description, description);
+                }
+                let mut own_bytes = Vec::new();
+                yuv::write_frame(&mut own_bytes, &own).unwrap();
+                let mut recon = Vec::new();
+                yuv::write_frame(&mut recon, encoder.reconstruction()).unwrap();
+                assert_eq!(own_bytes, recon);
+                expected.extend(recon);
+                stream.extend(packet.data);
+            }
+            check_external(&vvdec, &stream, &expected, 66, 34, 37);
+        }
+    }
 }

@@ -4,6 +4,7 @@ For each codec two independent decoders are run (CLAUDE.md "Testing"):
 
     H.264  ffmpeg (libavcodec)  +  JM ldecod (reference)
     HEVC   ffmpeg (libavcodec)  +  HM TAppDecoder (reference)
+    VVC    ffmpeg (native vvc)  +  VVdeC vvdecapp
     AV1    ffmpeg (libdav1d)    +  libaom aomdec (reference)
     VP9    ffmpeg (native vp9)  +  libvpx vpxdec (reference)
 
@@ -72,8 +73,9 @@ class _Ffmpeg(_Decoder):
     tool = "ffmpeg"
 
     def command(self, bitstream, out_yuv, codec, paths):
-        demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
+        demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.VVC: "vvc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
         decoder = ({Codec.AV1: ["-c:v", "libdav1d"],
+                    Codec.VVC: ["-c:v", "vvc"],
                     Codec.VP9: ["-c:v", "vp9"]}.get(codec, []))
         return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
                 "-err_detect", "explode", "-filter_threads", "1",
@@ -101,6 +103,14 @@ class _Hm(_Decoder):
     def command(self, bitstream, out_yuv, codec, paths):
         return [str(self.binary(paths)), "-b", str(bitstream),
                 "-o", str(out_yuv), "-d", "8"]
+
+
+class _Vvdec(_Decoder):
+    tool = "vvdecapp"
+
+    def command(self, bitstream, out_yuv, codec, paths):
+        return [str(self.binary(paths)), "-v", "0", "-t", "1",
+                "-b", str(bitstream), "-o", str(out_yuv)]
 
 
 class _Aomdec(_Decoder):
@@ -142,6 +152,7 @@ class _Dav2d(_Decoder):
 DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {
     Codec.H264: (_Ffmpeg("ffmpeg"), _Jm("jm")),
     Codec.HEVC: (_Ffmpeg("ffmpeg"), _Hm("hm")),
+    Codec.VVC: (_Ffmpeg("ffmpeg-native-vvc"), _Vvdec("vvdec")),
     Codec.AV1: (_Ffmpeg("ffmpeg-dav1d"), _Aomdec("aomdec")),
     Codec.VP9: (_Ffmpeg("ffmpeg-native-vp9"), _Vpxdec("vpxdec")),
     Codec.AV2: (_Avmdec("avmdec"), _Dav2d("dav2d")),

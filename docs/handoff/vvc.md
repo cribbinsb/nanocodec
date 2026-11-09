@@ -7,138 +7,133 @@ The main checkout is untouched; this branch is not landed.
 
 ## Implemented subset
 
-`nc-vvc` is a native Rust `CodecBackend` and subset decoder, with no external
-encoder dependency and `#![forbid(unsafe_code)]`. It uses the ordinary shared
-engine block callbacks (`OWN_PICTURE_PIPELINE` remains false). The engine owns
-frame planning, traversal, padding/cropping, rate-control feedback and recoding.
-The engine also owns motion search and intra/inter mode selection. The backend
-provides `supports_inter`, `mv_candidates`, `skip_vector`, `mode_bits`,
-`luma_filter` and `lambda`; it does not introduce a separate decision engine.
+`nc-vvc` is a native Rust `CodecBackend` and matching subset decoder, with no
+external encoder dependency and `#![forbid(unsafe_code)]`.
+`OWN_PICTURE_PIPELINE` remains false. The shared engine owns frame planning,
+partition traversal, motion search, intra/inter selection, padding/cropping,
+rate control and recoding. VVC supplies syntax and codec-specific costs through
+normal backend callbacks, including transform-based `intra_leaf_cost`.
 
-- Main 10 profile carrying 8-bit 4:2:0; one layer, one tile/slice per picture.
+- Main 10 profile carrying 8-bit 4:2:0; one layer, tile and slice per picture.
 - Repeated SPS/PPS on IDRs, embedded picture headers, IDR_N_LP and TRAIL P slices
   in Annex B. One previous-picture reference; periodic/requested keys reset POC.
 - Skip, one spatial merge candidate, explicit AMVP/MVD with two predictors,
   intra fallback in P slices, quarter-luma/eighth-chroma motion. Spatial and
-  row-reset history predictors; existing `nc-dsp` interpolation kernels.
-- CABAC probability estimates supply basic mode/vector signalling costs to the
-  shared decision framework. These are estimates, not transform-based RDO.
-- Any even visible dimensions from 2 through 4096 on each axis. The engine
-  edge-pads to 32; SPS conformance cropping restores the visible geometry.
-- Fixed 32x32 coding/transform units (16x16 chroma), DC intra/derived chroma,
-  normative PDPC, DC-only DCT-II residuals, native QP 0–63, identity chroma QP.
-- VVC's dual-window CABAC estimator, I/P-slice initialization, DC last-position,
-  CBF, magnitude/parity/remainder/sign syntax, bounded arithmetic decoder.
-- Shared CBR API and resolution changes work; IDRs are independently decodable.
-- Native CLI `encode` / `decode --codec vvc` (alias `h266`); default block is 32.
-  `params --codec vvc` lists shared-engine controls. There are no VVC presets.
+  row-reset history predictors; existing shared DSP interpolation kernels.
+- 32x32 CTUs with 8/16/32 quadtree coding and transform blocks; shared planner
+  uses reconstructed distortion and estimated coefficient/mode bits.
+- Planar, DC, horizontal and vertical intra with reference substitution, PDPC,
+  MPM syntax and derived chroma. After the engine chooses intra, the backend
+  refines its direction using reconstructed SSE and estimated syntax costs.
+- Full AC/DC DCT-II residuals, grouped diagonal coefficient scans, adaptive
+  Rice escape coding, native QP 0–63 and identity chroma QP. DCT-II uses the
+  existing shared HEVC transform kernels: integer matrices and scaling match
+  for this square 8-bit subset. QP 0 is not generally lossless.
+- Normative short/long deblocking with safe scalar kernels in `nc-dsp`, followed
+  by four-class edge-offset SAO using shared DSP statistics/application kernels.
+- CABAC dual-window probability estimates and I/P context initialization.
+  Like HEVC, decisions are recorded, filtering chooses SAO, and final syntax is
+  replayed after the picture walk. Planning uses private context snapshots;
+  it is an estimate, not full picture-level entropy RDO.
+- Even visible dimensions 2–4096 per axis, edge-padded to 32 by the engine and
+  restored by SPS conformance cropping. Shared CBR and resolution changes work.
+- Colour description/range VUI via shared CICP helpers; fixed-QP key offsets
+  follow the HEVC convention (positive means finer keys, disabled under CBR).
+- CLI `encode` / `decode --codec vvc` (alias `h266`), default maximum block 32.
+  The streamed eval harness registers `nanocodec-vvc` and FFmpeg/VVdeC gates.
 
-This is a syntax/conformance foundation, **not a useful compression competitor**.
-DC-only residuals discard texture and edges; QP 0 is not generally lossless.
-There are no AC coefficients, B frames, variable partitions, alternate intra
-modes, temporal layers, LTR, intra refresh, loop filters or VUI. Colour/timing VUI
-and key-QP-offset requests fail explicitly. The C API and browser do not expose
-VVC. No eval/scoreboard row is registered and no speed or BD-rate claim is made.
-CBR uses actual encoded size feedback but this restricted representation cannot
-spend arbitrary target bitrates or satisfy arbitrarily small frame budgets.
+This remains experimental: no performance parity, BD-rate result or tuned
+preset is claimed. There are no other angular modes, MTT/rectangular blocks,
+transform skip, dependent quantization, ALF, SAO band/merge, B pictures, temporal
+layers, LTR, intra refresh or HRD timing. Unsupported timing requests fail.
+The C API/browser do not expose VVC. The decoder accepts our emitted subset,
+not arbitrary VVC. Shared CBR feedback works, but arbitrary rate/frame budgets
+are not guaranteed.
 
-## Layout
+## Layout and integration
 
 | File | Responsibility |
 | --- | --- |
-| `backend.rs` | Shared-engine callbacks, capability/config checks |
-| `headers.rs` | SPS/PPS, embedded PH/SH, NAL header and framing |
-| `contexts.rs`, `cabac.rs`, `decoder_cabac.rs` | Normative context model and arithmetic coding |
-| `syntax.rs`, `decoder_syntax.rs` | Intra/inter CU and DC residual binarization |
-| `motion.rs`, `inter.rs` | Merge/AMVP derivation and shared DSP prediction |
-| `recon.rs` | DC prediction, PDPC, scalar inverse DC and encoder quantization |
-| `decoder.rs` | Bounded subset parser, entropy decode and reconstruction |
+| `backend.rs` | Shared-engine callbacks and deferred syntax replay |
+| `headers.rs` | SPS/PPS, VUI, embedded PH/SH, Annex B framing |
+| `contexts.rs`, `cabac.rs`, `decoder_cabac.rs` | Context model and arithmetic coding |
+| `syntax.rs`, `decoder_syntax.rs` | CU and transform syntax |
+| `coeff.rs`, `coeff_contexts.rs` | Shared encode/decode/cost coefficient walk and tables |
+| `motion.rs`, `inter.rs` | Motion/neighbor grid, merge/AMVP, shared DSP interpolation |
+| `intra.rs`, `recon.rs` | Intra prediction/refinement and shared DSP transforms |
+| `filter.rs`, `nc-dsp/src/vvc_deblock.rs` | Boundary strengths and deblocking kernels |
+| `sao.rs` | Edge-offset choice/syntax, shared DSP SAO calls |
+| `decoder.rs` | Bounded parser, reconstruction and reference lifecycle |
 
-The decoder intentionally accepts only the emitted header/tool configuration.
-It parses dimensions/QP before allocation and verifies the complete header
-against that configuration. Extending the encoder's headers requires extending
-this validation too. It rejects AC syntax instead of silently interpreting it
-as DC. Neither codec crate nor shared engine depends on another codec crate.
+The decoder bounds dimensions/QP before allocation and compares headers against
+its supported configuration. Extending headers requires extending validation.
+Neither the shared engine nor VVC depends on another codec crate. Shared DSP
+additions are safe scalar Rust; existing SIMD kernels remain unchanged.
+
+Two important conformance details: VVC history is oldest-first with five stored
+entries (AMVP examines up to four), and reconstructed reference stride padding
+must be extended before later motion compensation. The partition/texture gate
+caught both and now exercises them over multiple rows and changing content.
 
 ## Validation
 
-`cargo test -p nc-vvc` covers arithmetic adaptation, source-sensitive residuals,
-all-intra shared-engine traversal, black/white/textured input, quantizers,
-small/cropped pictures, fresh-decoder IDRs, truncation, rejected settings,
-shared CBR and resolution changes. The independent conformance test compares
-full in-memory output bytes with encoder reconstruction and our own decoder;
-no decoded/reconstructed YUV files are written.
+`cargo test -p nc-vvc` covers coefficient escape extremes, sparse/dense blocks,
+source-sensitive texture, all supported block sizes, shared engine traversal,
+QP extremes, crops, independently decodable IDRs, truncation, unsupported
+settings, key-QP clamps, shared CBR and resolution changes.
 
-Initial intra-only baseline checks (before the inter extension):
-- `tools/ci/check.sh --quick`: workspace format/clippy/tests, host checkasm,
-  layering, WASM build and VP9/AV2 browser smoke tests pass. After the final
-  quantizer tie-breaking change, VVC tests/external conformance, the native CLI
-  roundtrip and workspace clippy were rerun successfully.
-- VVC clippy with `-D warnings` passes on aarch64 and wasm32-wasip1 with
-  `RUSTFLAGS="-C target-feature=+simd128"` (the project's required WASM mode).
-- Independent conformance: 50 streams / 250 pictures, dimensions 2x2, 32x32,
-  64x64, 66x34 and 128x96; QPs 0,1,2,3,4,5,22,37,51,63. Each stream includes
-  gray, black, white and varying coloured pictures. Both external decoders and
-  our own decoder match the encoder reconstruction byte-for-byte.
-- CLI `h266` encode / `vvc` decode agrees with FFmpeg for three 64x64 seeds.
-- Seeded `cargo +nightly fuzz run decode_vvc`: 653,009 executions in 31 seconds,
-  no crash/sanitizer/timeout finding, peak reported RSS 361 MiB. Seeds are real
-  CLI packets at QP 0/37/63; corpus/log remain under `work/h266/{corpus,fuzz.log}`.
-  This is a smoke run, not an exhaustive security audit. The fuzz target is
-  registered in the independent `fuzz/` workspace.
-- No native ARM execution, performance benchmark or general-VVC decoding claim.
+External conformance compares in-memory bytes with encoder reconstruction:
 
-Inter extension validation (2026-11-09):
-- `tools/ci/check.sh --quick` passes; log: `work/h266/check-inter.log`.
-- VVC clippy passes for aarch64 and wasm32-wasip1 (+simd128).
-- Native CLI `h266` encode / `vvc` decode matches FFmpeg for three eight-picture
-  inter streams at QP 0/37/63; all raw pixels stay in memory.
-- Stateful decoder fuzz smoke: 50,948 executions in 31 seconds, no finding,
-  peak RSS 428 MiB. Target now also splits Annex-B sequences and retains the
-  previous picture; seeds/log: `work/h266/{inter-corpus,fuzz-inter.log}`.
-- Engine matrix: 50 streams / 250 pictures across the same dimensions and QPs,
-  now with P slices and intra fallback.
-- Explicit callback syntax coverage: 4 streams / 48 pictures at QP 0/22/37/63,
-  fractional/negative vectors, merge and mixed intra/inter CUs over multiple rows.
-- Skip chain: 262 pictures including 8-bit POC wrap, requested IDR and recovery.
-- All 55 streams / 560 pictures match FFmpeg, VVdeC and reconstruction exactly;
-  engine/explicit motion streams also check the subset decoder. Unit integration
-  tests cover its long POC chain, missing reference rejection, key recovery,
-  inter CBR and resolution changes.
+- Engine matrix: 50 streams / 250 pictures, sizes 2x2, 32x32, 64x64, 66x34,
+  128x96 and QPs 0,1,2,3,4,5,22,37,51,63.
+- Explicit callback coverage: 4 streams / 48 pictures at QP 0/22/37/63,
+  fractional/negative vectors, merge and mixed intra/inter over multiple rows.
+- Skip chain: 262 pictures, including POC wrap, requested IDR and recovery.
+- Texture/partition matrix: 12 streams / 84 pictures, 8/16/32 maximum blocks,
+  low/high QPs, changing texture/ramps, cropped geometry and periodic IDRs.
+- Colour/key-offset matrix: 6 streams / 18 pictures, default/BT.709/BT.601,
+  limited/full range and key offset 9.
+- Total: **73 streams / 662 pictures**, matching both FFmpeg 7.1.1 native VVC
+  and VVdeC. Engine/motion/texture/colour cases also check the subset decoder;
+  a separate integration test covers its long POC chain.
 
-External decoders used:
-- FFmpeg 7.1.1 native VVC decoder.
-- VVdeC `d2614690cf13ceee1631dd6d30141755b8a689de`, built under
-  `~/nanocodec-data/work/h266/vvdec`, one decoding thread.
+Latest full VVC test log: `~/nanocodec-data/work/h266/all-tools.log`.
+`tools/ci/check.sh --quick` passes (workspace format/clippy/tests, host
+checkasm, layering and browser WASM smoke); log `work/h266/check-tools.log`.
+The complete eval suite passes: 318 tests and 22 subtests; log
+`work/h266/eval-tools.log`. Additional VVC cross-platform/CLI/fuzz checks
+are pending for this milestone.
+No native ARM execution or performance claim.
 
-Run the explicit external gate:
+Run the external gate:
 
 ```sh
 export CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/h266-experimental"
 export NC_VVDEC="$HOME/nanocodec-data/work/h266/vvdec/bin/release-static/vvdecapp"
-cargo test -p nc-vvc --test conformance -- --ignored
+cargo test -p nc-vvc --test conformance -- --ignored --test-threads=1
 ```
 
-The gate retains only a temporary compressed stream, deleting it after decoder
-processes finish. It is a bounded synthetic conformance test, not a private
-quality/measurement loop. Future clip measurements must use `nceval.point` and
-machine-wide slots after VVC decoder gates have been added to the eval harness.
+Only temporary compressed streams are written and deleted after decoding.
+For measurements use `nceval.point` with the isolated binary and full gates;
+put `vvdecapp` on PATH or in the configured anchor directory. No scoreboard
+performance row has been added. The adapter rejects temporal layers above one.
 
-Reference syntax/algorithms: VVenC (pinned revision and full BSD-3-Clause-Clear
-notice in `THIRD_PARTY.md`). No GPL/LGPL implementation was copied. VVenC and
-VVdeC source/build directories are outside the worktree and are test/reference
-tools only.
+References: VVenC `a455d51e335c97b40eeea7bb90e3ad52b84c6e83` (BSD-3-Clause-Clear;
+full attribution in `THIRD_PARTY.md`) and test decoder VVdeC
+`d2614690cf13ceee1631dd6d30141755b8a689de`. Both are under
+`~/nanocodec-data/work/h266/`; neither is linked by the encoder. No GPL/LGPL
+implementation was copied.
 
 ## Next steps
 
-1. Add AC coefficient syntax, full DCT-II/quantization and normative inverse
-   kernels, with scalar references/checkasm before SIMD. Extend both decoders'
-   conformance matrix before claiming quality.
-2. Allow quadtree partitions down to 8x8, adding VVC split contexts and
-   transform-based `intra_leaf_cost` so the engine can plan key frames.
-3. Improve transform-based mode costs after AC residuals are available. Keep
-   all motion search and mode selection in the shared engine.
-4. Add deblocking, then useful VVC tools independently. Maintain both standard
-   decoder gates and the matching subset decoder for every new syntax path.
-5. Register the codec with the streamed eval harness only after its supported
-   subset is useful enough to measure. Keep its experimental status visible.
+1. Measure this baseline through streamed full-gated points; profile allocations
+   and coefficient/intra costs before tuning shared engine parameters. No speed
+   claim should be inferred from small synthetic conformance cases.
+2. Extend angular intra and inter candidate/refinement quality; use the normal
+   shared engine decision hooks. Evaluate rate/distortion before adding tools.
+3. Add temporal layers and reference signalling through the shared GOP/reference
+   manager, then LTR feedback and intra refresh. Each needs full decoder gates,
+   including loss/recovery and operating-point extraction.
+4. Add HRD/timing and C/browser API exposure following existing codec APIs.
+5. Consider rectangular/MTT partitions, richer transforms and additional loop
+   tools after measuring their benefit and shared-framework fit.

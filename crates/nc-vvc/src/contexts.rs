@@ -52,8 +52,11 @@ impl Context {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Contexts {
+    pub sao_merge: Context,
+    pub sao_type: Context,
+    pub split: [Context; 3],
     pub skip: [Context; 3],
     pub intra: [Context; 2],
     pub merge: Context,
@@ -66,17 +69,16 @@ pub(crate) struct Contexts {
     pub cbf_y: Context,
     pub cbf_cb: Context,
     pub cbf_cr: [Context; 2],
-    pub last_x: [Context; 2],
-    pub last_y: [Context; 2],
-    pub greater1: [Context; 2],
-    pub parity: [Context; 2],
-    pub greater2: [Context; 2],
+    pub coeff: crate::coeff_contexts::CoeffContexts,
 }
 impl Contexts {
     pub(crate) fn new(qp: u32, inter: bool) -> Self {
         let c = |init, window| Context::new(init, window, qp);
         let select = |intra, predicted, window| c(if inter { predicted } else { intra }, window);
         Self {
+            sao_merge: select(60, 60, 0),
+            sao_type: select(13, 5, 4),
+            split: [select(19, 11, 12), select(28, 35, 13), select(38, 53, 8)],
             skip: [c(57, 5), c(59, 4), c(45, 8)],
             intra: [c(40, 5), c(35, 1)],
             merge: c(21, 4),
@@ -89,12 +91,7 @@ impl Contexts {
             cbf_y: select(15, 23, 5),
             cbf_cb: select(12, 25, 5),
             cbf_cr: [select(33, 25, 2), select(28, 29, 1)],
-            // 32x32 luma uses prefix_ctx[5]=10; chroma starts at zero.
-            last_x: [select(14, 29, 4), select(12, 12, 5)],
-            last_y: [select(14, 14, 5), select(12, 11, 6)],
-            greater1: [select(25, 0, 9), select(40, 0, 8)],
-            parity: [select(33, 18, 8), select(33, 25, 8)],
-            greater2: [select(25, 17, 1), select(40, 17, 1)],
+            coeff: crate::coeff_contexts::CoeffContexts::new(qp, inter),
         }
     }
 }

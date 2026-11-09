@@ -22,7 +22,7 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
     nal::write_nal_unit(&[0, (kind << 3) | 1], rbsp, out);
 }
 
-pub(crate) fn sps(width: usize, height: usize) -> Vec<u8> {
+pub(crate) fn sps_prefix(width: usize, height: usize) -> BitWriter {
     let (coded_w, coded_h) = coded_size(width, height);
     let mut w = BitWriter::new();
     w.put_bits(0, 4); // sps_seq_parameter_set_id
@@ -63,10 +63,10 @@ pub(crate) fn sps(width: usize, height: usize) -> Vec<u8> {
     w.put_ue(0); // max_latency_increase_plus1
     w.put_ue(0); // min CB 4x4
     w.put_bit(false); // partition override
-    w.put_ue(u32::from(CTU_LOG2 - 2)); // min QT equals CTU
+    w.put_ue(1); // min QT 8x8
     w.put_ue(0); // intra MTT depth
     w.put_bit(false); // dual tree
-    w.put_ue(u32::from(CTU_LOG2 - 2)); // inter min QT
+    w.put_ue(1); // inter min QT 8x8
     w.put_ue(0); // inter MTT depth
     w.put_bit(false); // transform skip
     w.put_bit(false); // MTS
@@ -77,7 +77,7 @@ pub(crate) fn sps(width: usize, height: usize) -> Vec<u8> {
     w.put_ue(0); // one mapping interval
     w.put_ue(0); // input delta minus one
     w.put_ue(1); // output delta 1 XOR input-minus-one 0: identity map
-    w.put_bit(false); // SAO
+    w.put_bit(true); // SAO
     w.put_bit(false); // ALF
     w.put_bit(false); // LMCS
     w.put_bit(false); // weighted prediction
@@ -114,7 +114,39 @@ pub(crate) fn sps(width: usize, height: usize) -> Vec<u8> {
     w.put_bit(false); // virtual boundaries
     w.put_bit(false); // HRD
     w.put_bit(false); // field sequence
-    w.put_bit(false); // VUI
+    w
+}
+
+pub(crate) fn sps(width: usize, height: usize, colour: nc_common::ColourInfo) -> Vec<u8> {
+    let mut w = sps_prefix(width, height);
+    w.put_bit(colour.is_signalled());
+    if colour.is_signalled() {
+        let mut vui = BitWriter::new();
+        vui.put_bit(true); // progressive source
+        vui.put_bit(false); // interlaced source
+        vui.put_bit(false); // no packing constraint
+        vui.put_bit(false); // no projection constraint
+        vui.put_bit(false); // aspect ratio absent
+        vui.put_bit(false); // overscan absent
+        vui.put_bit(true); // colour description, also needed to signal full range
+        nc_common::colour::write_code_points(
+            &mut vui,
+            colour.description.unwrap_or(nc_common::ColourDescription {
+                primaries: 2,
+                transfer: 2,
+                matrix: 2,
+            }),
+        );
+        vui.put_bit(colour.full_range);
+        vui.put_bit(false); // chroma location absent
+        if !vui.is_byte_aligned() {
+            vui.trailing_bits();
+        }
+        let bytes = vui.into_bytes();
+        w.put_ue(bytes.len() as u32 - 1);
+        w.byte_align_zero();
+        w.put_bytes(&bytes);
+    }
     w.put_bit(false); // extensions
     w.trailing_bits();
     w.into_bytes()
@@ -152,7 +184,9 @@ pub(crate) fn pps(width: usize, height: usize) -> Vec<u8> {
     w.put_bit(false); // chroma tool offsets
     w.put_bit(true); // deblocking control present
     w.put_bit(false); // deblocking override
-    w.put_bit(true); // deblocking disabled
+    w.put_bit(false); // deblocking enabled
+    w.put_se(0); // beta offset
+    w.put_se(0); // tc offset
     w.put_bit(false); // PH extension
     w.put_bit(false); // SH extension
     w.put_bit(false); // PPS extension
@@ -185,6 +219,8 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8) -> Vec<u8> {
         w.put_bit(false); // no_output_of_prior_pics_flag
     }
     w.put_se(qp as i32 - 26);
+    w.put_bit(true); // luma SAO enabled
+    w.put_bit(true); // chroma SAO enabled
     w.trailing_bits(); // byte_alignment before CABAC
     w.into_bytes()
 }

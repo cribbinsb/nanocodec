@@ -1,0 +1,91 @@
+//! H.266 §8.8 deblocking control through the shared engine's frame-filter hook.
+//! Threshold tables/strength rules checked against `VVenC` (BSD-3-Clause-Clear;
+//! `THIRD_PARTY.md`). Pixel arithmetic lives in `nc-dsp`.
+use crate::motion::MotionGrid;
+use nc_common::{Picture, PlaneIndex};
+const TC: [i32; 66] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 4, 4, 4, 5, 5, 5, 5, 7, 7, 8, 9,
+    10, 10, 11, 13, 14, 15, 17, 19, 21, 24, 25, 29, 33, 36, 41, 45, 51, 57, 64, 71, 80, 89, 100,
+    112, 125, 141, 157, 177, 198, 222, 250, 280, 314, 352, 395,
+];
+const BETA: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66,
+    68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88,
+];
+
+pub(crate) fn apply(picture: &mut Picture, grid: &MotionGrid, qp: u32) {
+    for horizontal in [false, true] {
+        for y in (0..picture.height()).step_by(4) {
+            for x in (0..picture.width()).step_by(4) {
+                let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
+                    continue;
+                };
+                let boundary = horizontal && y.is_multiple_of(32);
+                for plane in PlaneIndex::ALL {
+                    let bs = strength[plane as usize];
+                    if bs == 0 {
+                        continue;
+                    }
+                    let tc = (TC[qp as usize + 2 * (usize::from(bs) - 1)] + 2) >> 2;
+                    let beta = BETA[qp as usize];
+                    if plane == PlaneIndex::Y {
+                        let lengths = [
+                            if sizes[0] >= 32 && !boundary { 7 } else { 3 },
+                            if sizes[1] >= 32 { 7 } else { 3 },
+                        ];
+                        let mut samples = gather::<4, 16>(picture, plane, x, y, horizontal);
+                        nc_dsp::vvc_deblock_luma(&mut samples, beta, tc, lengths);
+                        store(picture, plane, x, y, horizontal, &samples);
+                    } else {
+                        let perp = if horizontal { y } else { x };
+                        let large = sizes.iter().all(|&s| s >= 16);
+                        if !perp.is_multiple_of(16) || (bs == 1 && !large) {
+                            continue;
+                        }
+                        let mut samples = gather::<2, 8>(picture, plane, x / 2, y / 2, horizontal);
+                        nc_dsp::vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
+                        store(picture, plane, x / 2, y / 2, horizontal, &samples);
+                    }
+                }
+            }
+        }
+    }
+}
+fn gather<const L: usize, const W: usize>(
+    picture: &Picture,
+    plane: PlaneIndex,
+    x: usize,
+    y: usize,
+    horizontal: bool,
+) -> [[u8; W]; L] {
+    let view = picture.plane(plane).view();
+    std::array::from_fn(|line| {
+        std::array::from_fn(|i| {
+            if horizontal {
+                view.row(y + i - W / 2)[x + line]
+            } else {
+                view.row(y + line)[x + i - W / 2]
+            }
+        })
+    })
+}
+fn store<const L: usize, const W: usize>(
+    picture: &mut Picture,
+    plane: PlaneIndex,
+    x: usize,
+    y: usize,
+    horizontal: bool,
+    samples: &[[u8; W]; L],
+) {
+    let mut view = picture.plane_mut(plane).view_mut();
+    for (line, row) in samples.iter().enumerate() {
+        for (i, &value) in row.iter().enumerate() {
+            if horizontal {
+                view.row_mut(y + i - W / 2)[x + line] = value;
+            } else {
+                view.row_mut(y + line)[x + i - W / 2] = value;
+            }
+        }
+    }
+}

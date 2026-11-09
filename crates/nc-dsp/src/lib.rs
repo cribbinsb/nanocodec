@@ -82,3 +82,6 @@ pub use txfm::{Av1Quantizer, DctSize};
 
 /// Shared basic intra prediction kernels and reconstructed edges.
 pub mod intra_prediction;
+
+mod vvc_deblock;
+pub use vvc_deblock::{vvc_deblock_chroma, vvc_deblock_luma};

@@ -19,7 +19,7 @@ pub enum Codec {
     Vp9,
     /// AV2 final v1.0.0 (experimental native subset).
     Av2,
-    /// H.266 / VVC (experimental intra subset).
+    /// H.266 / VVC (experimental real-time subset).
     Vvc,
 }
 

@@ -91,7 +91,7 @@ fn unsupported_configurations_fail_before_encoding() {
     c.temporal_layers = 2;
     assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
     c.temporal_layers = 1;
-    c.block_log2 = 4;
+    c.block_log2 = 2;
     assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
     c.block_log2 = 5;
     c.width = 63;
@@ -176,4 +176,42 @@ fn shared_inter_selection_poc_wrap_and_key_recovery() {
         bytes(&decoder.decode(&key.data).unwrap()),
         bytes(encoder.reconstruction())
     );
+}
+
+#[test]
+fn ac_residuals_preserve_texture_at_low_qp() {
+    for log2 in [3, 4, 5] {
+        let mut c = config(64, 64, 0);
+        c.block_log2 = log2;
+        let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+        let input = source(64, 64, 2);
+        let packet = encoder.encode(&input);
+        let decoded = Decoder::new().decode(&packet.data).unwrap();
+        let a = bytes(&input);
+        let b = bytes(&decoded);
+        let sse: u64 = a
+            .iter()
+            .zip(&b)
+            .map(|(&a, &b)| {
+                let e = i32::from(a) - i32::from(b);
+                (e * e) as u64
+            })
+            .sum();
+        assert!(
+            sse < 10 * a.len() as u64,
+            "texture distortion log2{log2}: {sse}"
+        );
+    }
+}
+
+#[test]
+fn key_offset_matches_direct_quantizer_and_clamps() {
+    for (qp, offset, effective) in [(37, 9, 28), (0, i32::MAX, 0), (63, i32::MIN, 63)] {
+        let mut cfg = config(32, 32, qp);
+        cfg.key_qp_offset = Some(offset);
+        let mut adjusted = Encoder::<VvcBackend>::new(cfg).unwrap();
+        let mut direct = Encoder::<VvcBackend>::new(config(32, 32, effective)).unwrap();
+        let picture = source(32, 32, 2);
+        assert_eq!(adjusted.encode(&picture).data, direct.encode(&picture).data);
+    }
 }

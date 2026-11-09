@@ -18,6 +18,7 @@ use nc_encoder::PredictionMode;
 pub struct Decoder {
     dimensions: Option<(usize, usize)>,
     pps_ready: bool,
+    colour: nc_common::ColourInfo,
     reference: Option<Picture>,
     next_poc: Option<u8>,
     dsp: Dsp,
@@ -27,6 +28,12 @@ impl Decoder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Colour description carried by the most recently accepted SPS.
+    #[must_use]
+    pub fn colour(&self) -> nc_common::ColourInfo {
+        self.colour
     }
 
     /// Decode one Annex-B access unit containing exactly one IDR or P picture.
@@ -44,7 +51,8 @@ impl Decoder {
             let rbsp = unescape_rbsp(&unit[2..])?;
             match unit[1] >> 3 {
                 headers::SPS_NUT if picture.is_none() => {
-                    let dimensions = parse_sps(&rbsp)?;
+                    let (dimensions, colour) = parse_sps(&rbsp)?;
+                    self.colour = colour;
                     if self.dimensions != Some(dimensions) {
                         self.reference = None;
                         self.next_poc = None;
@@ -86,18 +94,19 @@ impl Decoder {
                 }
             }
         }
-        let (coded, poc) = picture.ok_or(DecodeError::Malformed("missing VVC picture"))?;
+        let (mut coded, poc) = picture.ok_or(DecodeError::Malformed("missing VVC picture"))?;
         let (width, height) = self
             .dimensions
             .ok_or(DecodeError::Malformed("missing VVC SPS"))?;
         let visible = crop(&coded, width, height)?;
+        coded.extend_borders();
         self.reference = Some(coded);
         self.next_poc = Some(poc.wrapping_add(1));
         Ok(visible)
     }
 }
 
-fn parse_sps(bytes: &[u8]) -> Result<(usize, usize)> {
+fn parse_sps(bytes: &[u8]) -> Result<((usize, usize), nc_common::ColourInfo)> {
     let mut r = BitReader::new(bytes);
     // The subset has a fixed 48-bit prefix (IDs, PTL without GCI/subprofiles).
     r.skip_bits(48)?;
@@ -125,10 +134,23 @@ fn parse_sps(bytes: &[u8]) -> Result<(usize, usize)> {
         width -= 2 * right;
         height -= 2 * bottom;
     }
-    if bytes != headers::sps(width, height) {
+    let mut r = BitReader::new(bytes);
+    r.skip_bits(headers::sps_prefix(width, height).bit_len())?;
+    let mut colour = nc_common::ColourInfo::default();
+    if r.read_bit()? {
+        // The emitted colour-only VUI is exactly five bytes. Bound before reads.
+        if r.read_ue()? != 4 {
+            return Err(DecodeError::Unsupported("VVC VUI payload"));
+        }
+        r.align_zero()?;
+        r.skip_bits(7)?; // fixed progressive/aspect/overscan/description flags
+        colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
+        colour.full_range = r.read_bit()?;
+    }
+    if bytes != headers::sps(width, height, colour) {
         return Err(DecodeError::Unsupported("VVC SPS tools"));
     }
-    Ok((width, height))
+    Ok(((width, height), colour))
 }
 
 fn decode_slice(
@@ -161,6 +183,7 @@ fn decode_slice(
         return Err(DecodeError::Malformed("VVC QP"));
     }
     let qp = qp as u32;
+    r.skip_bits(2)?; // luma/chroma SAO flags validated by canonical header
     r.trailing_bits()?;
     let prefix = headers::slice(qp, inter_frame, poc);
     if !bytes.starts_with(&prefix) {
@@ -171,49 +194,39 @@ fn decode_slice(
     let (cw, ch) = headers::coded_size(width, height);
     let mut picture = Picture::new(cw, ch, 0)?;
     let mut motion = MotionGrid::new(cw, ch);
+    let mut sao = Vec::new();
+    let mut slice = SliceDecoder {
+        reader: &mut reader,
+        contexts: &mut contexts,
+        motion: &mut motion,
+        picture: &mut picture,
+        inter_frame,
+        reference,
+        dsp,
+        qp,
+    };
     for y in (0..ch).step_by(headers::CTU_SIZE) {
         for x in (0..cw).step_by(headers::CTU_SIZE) {
-            motion.begin_ctu(x);
-            let p = motion.predictors(x, y);
-            let coding = decoder_syntax::block(&mut reader, &mut contexts, inter_frame, &p)?;
-            let levels = coding.levels;
-            for plane in PlaneIndex::ALL {
-                let shift = usize::from(plane != PlaneIndex::Y);
-                let (px, py) = (x >> shift, y >> shift);
-                let pred = match coding.mode {
-                    PredictionMode::IntraDc => recon::prediction(&picture, plane, px, py),
-                    PredictionMode::Inter(mv) => {
-                        let side = headers::CTU_SIZE >> shift;
-                        let mut pred = vec![0; side * side];
-                        let reference = reference
-                            .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?
-                            .plane(plane);
-                        if plane == PlaneIndex::Y {
-                            inter::predict_luma(dsp, reference, px, py, side, side, mv, &mut pred);
-                        } else {
-                            inter::predict_chroma(
-                                dsp, reference, px, py, side, side, mv, &mut pred,
-                            );
-                        }
-                        pred
-                    }
-                };
-                recon::store(
-                    &mut picture,
-                    plane,
-                    px,
-                    py,
-                    &pred,
-                    levels[plane as usize],
-                    qp,
-                );
-            }
-            motion.record(x, y, coding.mode, coding.skip);
+            sao.push(crate::sao::code(
+                slice.reader,
+                slice.contexts,
+                crate::sao::CtuSao::default(),
+                x,
+                y,
+            )?);
+            slice.motion.begin_ctu(x);
+            slice.block(nc_encoder::Block {
+                x,
+                y,
+                log2_size: headers::CTU_LOG2,
+            })?;
         }
     }
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("missing VVC end of slice"));
     }
+    crate::filter::apply(&mut picture, &motion, qp);
+    crate::sao::apply(dsp, &mut picture, &sao);
     Ok((picture, poc))
 }
 
@@ -228,4 +241,88 @@ fn crop(picture: &Picture, width: usize, height: usize) -> Result<Picture> {
         }
     }
     Ok(visible)
+}
+
+struct SliceDecoder<'a, 'b> {
+    reader: &'a mut Reader<'b>,
+    contexts: &'a mut Contexts,
+    motion: &'a mut MotionGrid,
+    picture: &'a mut Picture,
+    inter_frame: bool,
+    reference: Option<&'a Picture>,
+    dsp: &'a Dsp,
+    qp: u32,
+}
+impl SliceDecoder<'_, '_> {
+    fn block(&mut self, block: nc_encoder::Block) -> Result<()> {
+        if block.log2_size > 3
+            && self
+                .reader
+                .bin(&mut self.contexts.split[self.motion.split_ctx(&block)])?
+        {
+            for child in block.quadrants() {
+                self.block(child)?;
+            }
+            return Ok(());
+        }
+        let Self {
+            reader,
+            contexts,
+            motion,
+            picture,
+            inter_frame,
+            reference,
+            dsp,
+            qp,
+        } = self;
+        let (inter_frame, reference, qp) = (*inter_frame, *reference, *qp);
+        let (x, y) = (block.x, block.y);
+        let p = motion.predictors(&block);
+        let coding = decoder_syntax::block(reader, contexts, inter_frame, &p, block.size())?;
+        let levels = coding.levels;
+        for plane in PlaneIndex::ALL {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let (px, py) = (x >> shift, y >> shift);
+            let pred = match coding.mode {
+                PredictionMode::IntraDc => crate::intra::prediction(
+                    picture,
+                    Some(motion),
+                    plane,
+                    &block,
+                    coding.intra_mode,
+                ),
+                PredictionMode::Inter(mv) => {
+                    let side = block.size() >> shift;
+                    let mut pred = vec![0; side * side];
+                    let reference = reference
+                        .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?
+                        .plane(plane);
+                    if plane == PlaneIndex::Y {
+                        inter::predict_luma(dsp, reference, px, py, side, side, mv, &mut pred);
+                    } else {
+                        inter::predict_chroma(dsp, reference, px, py, side, side, mv, &mut pred);
+                    }
+                    pred
+                }
+            };
+            recon::store(
+                dsp,
+                picture,
+                plane,
+                px,
+                py,
+                &pred,
+                &levels[plane as usize],
+                qp,
+            );
+        }
+        motion.record(
+            &block,
+            coding.mode,
+            coding.skip,
+            coding.intra_mode,
+            levels.each_ref().map(|c| c.iter().any(|&v| v != 0)),
+        );
+        Ok(())
+    }
 }

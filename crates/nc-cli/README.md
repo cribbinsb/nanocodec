@@ -80,11 +80,12 @@ nanocodec encode --codec vvc --input input.yuv --width 640 --height 480 \
 nanocodec decode --codec vvc --input output.vvc --output /dev/null
 ```
 
-This initial subset uses IDR/P pictures, fixed 32x32 blocks, DC intra and
-forward inter prediction (skip/merge/AMVP), and DC-only residuals. Shared-engine
-motion search and mode selection choose intra/inter. Expect coarse images: it
-does not yet preserve texture and is not competitive with the other codecs.
-It accepts even sizes up to 4096 per axis and QP 0–63; the default block is
-32. There are no AC residuals, temporal layers, loop filters, colour/timing
-VUI or key-QP offsets. Output is Annex B. See
-[the VVC handoff](../../docs/handoff/vvc.md) for validation and next steps.
+This experimental subset uses IDR/P pictures, 8–32 quadtree blocks, planar/DC/
+horizontal/vertical intra, forward inter (skip/merge/AMVP), full DCT-II residuals,
+deblocking and edge-offset SAO. The shared engine owns motion search, partition
+planning, intra/inter selection and rate control. It accepts even sizes up to
+4096 per axis and QP 0–63; the default maximum block is 32. Colour VUI and fixed
+QP keyframe offsets are supported. Temporal layers, LTR, intra refresh and HRD
+timing are not yet supported. Output is Annex B. No performance parity or tuned
+preset is claimed. See [the VVC handoff](../../docs/handoff/vvc.md) for validation
+and next steps.

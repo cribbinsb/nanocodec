@@ -31,7 +31,7 @@ class Nanocodec(EncoderAdapter):
 
     def supports_temporal_layers(self, layers: int) -> bool:
         # Hierarchical-P structures (docs/handoff/hierarchical-p.md).
-        return layers == 1 if self.codec == Codec.VP9 else 1 <= layers <= MAX_TEMPORAL_LAYERS
+        return layers == 1 if self.codec in (Codec.VP9, Codec.VVC) else 1 <= layers <= MAX_TEMPORAL_LAYERS
 
     def supports_recon(self) -> bool:
         return True
@@ -90,6 +90,7 @@ def nanocodec_encoders() -> list[Nanocodec]:
         Nanocodec(Codec.AV1, (40, 255)),
         Nanocodec(Codec.H264, (10, 51)),
         Nanocodec(Codec.HEVC, (10, 51)),
+        Nanocodec(Codec.VVC, (10, 63)),
         Nanocodec(Codec.VP9, (1, 255)),
         Nanocodec(Codec.AV2, (1, 255)),
     ]
