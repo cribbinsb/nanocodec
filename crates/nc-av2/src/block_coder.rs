@@ -226,6 +226,12 @@ struct Quantizer {
     qindex: PlaneQindex,
     rounding: [transform::Rounding; TxSize::ALL.len()],
     trim: Option<Trim>,
+    /// Settle provably all-zero `DCT_DCT` transforms from the residual's
+    /// SSE before transforming ([`transform::dct_quantizes_to_zero`]). On
+    /// for P frames, where most transforms quantize to zero: `crowd_mot17_09`
+    /// 720p q180 P −5.1% instructions; on key frames the extra SSE pass
+    /// costs more than it saves (+0.4%).
+    zero_test: bool,
     residual: Vec<i16>,
     /// Unquantized coefficients of the current transform, then its
     /// dequantized ones for the reconstruction.
@@ -238,12 +244,14 @@ impl Quantizer {
         qindex: PlaneQindex,
         rounding: [transform::Rounding; TxSize::ALL.len()],
         trim: Option<Trim>,
+        zero_test: bool,
     ) -> Self {
         Self {
             dsp: Dsp::new(),
             qindex,
             rounding,
             trim: trim.filter(|_| qindex.luma != 0),
+            zero_test,
             residual: vec![0; MAX_PLANE_AREA],
             coefficients: vec![0; TxSize::Tx64.coded_len()],
             inverse: vec![0; MAX_PLANE_AREA],
@@ -272,17 +280,23 @@ impl Quantizer {
             .sub_view(x, y, side, side)
             .expect("transforms lie inside the picture");
         let prediction = PlaneView::new(predicted, side, side, side).expect("square prediction");
+        let rounding = self.rounding[tx.index()];
+        if self.zero_test && tx_type == TxType::DctDct && qindex != 0 {
+            // One SSE pass settles transforms that provably quantize to
+            // zero, skipping the residual, forward transform and quantizer.
+            let sse = self.dsp.variance(block, &source, &prediction).sse;
+            if transform::dct_quantizes_to_zero(tx, qindex, rounding, u64::from(sse)) {
+                levels.fill(0);
+                reconstructed.copy_from_slice(predicted);
+                return Ok(());
+            }
+        }
         let residual = &mut self.residual[..area];
         self.dsp
             .residual(block, &source, &prediction, residual, side);
         let coefficients = &mut self.coefficients[..tx.coded_len()];
         transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex, coefficients)?;
-        transform::quantize(
-            tx,
-            coefficients,
-            (qindex, self.rounding[tx.index()]),
-            levels,
-        );
+        transform::quantize(tx, coefficients, (qindex, rounding), levels);
         if let Some(trim) = self.trim {
             trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels);
         }
@@ -376,6 +390,7 @@ impl BlockCoder {
                         * pixel_step(qindex),
                     options: trim,
                 }),
+                !key,
             ),
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],

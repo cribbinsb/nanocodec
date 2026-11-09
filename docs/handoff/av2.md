@@ -635,6 +635,21 @@ exactly the symbols and contexts that `coeff::write` codes.
   CPU credit): −0.1% class-balanced (bodycam −0.3%, crowd +0.3%, pan
   −0.1%, static −0.4%; every clip within ±0.4%). Landed.
 
+### Provably zero transforms (branch `av2-rate`)
+
+P-frame `DCT_DCT` transforms are settled from one SSE pass when they
+provably quantize to zero (`transform::dct_quantizes_to_zero`): each
+coefficient is at most its basis row's norm times the residual's norm
+(Cauchy–Schwarz) plus the kernels' rounding, so an SSE below
+`(zero_below − slack)² / ‖row‖²` skips the residual, forward transform and
+quantizer. Row norms and slack are constants checked against the integer
+kernels by `dct_zero_test_bounds_every_coefficient` (impulse responses,
+basis-aligned and random residuals). Byte-identical; P 168.33M → 159.79M
+(−5.1%), key frames off (the SSE pass cost them +0.4%). Coverage
+(crowd q180): about 80% of chroma transforms and 8–40% of luma TX4–TX16,
+almost none of luma TX32/TX64, whose zeros come from spread energy the
+norm bound cannot rule out.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.

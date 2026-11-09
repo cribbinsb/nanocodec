@@ -301,6 +301,34 @@ pub fn quantize(
     }
 }
 
+/// Largest squared Euclidean norm of a `DCT_DCT` basis row (one coded
+/// coefficient's weights over the residual samples) of each size, in
+/// 1/256, as the integer kernels compute it, rounded up with a small margin
+/// (measured by `dct_zero_test_bounds_every_coefficient`: 64, 64, 64.25,
+/// 16.11 and 4.08).
+const DCT_ROW_NORM_SQUARED_Q8: [u64; 5] = [16_512, 16_512, 16_576, 4_160, 1_056];
+/// Coefficient units by which the kernels' rounding can lift a coefficient
+/// above its exact linear value (measured at most 0.1).
+const DCT_ROUNDING_SLACK: u64 = 2;
+
+/// Whether every level of a `DCT_DCT` transform of `size` is zero for any
+/// residual whose squared sum is `sse`, without transforming it. By
+/// Cauchy–Schwarz each coefficient is at most its basis row's norm times
+/// the residual's norm, plus the kernels' rounding, so when that bound is
+/// below the quantizer's zero bound (the smaller of DC's and AC's) every
+/// level is zero. Exact: it only skips work whose output is known.
+#[must_use]
+pub fn dct_quantizes_to_zero(size: TxSize, qindex: u8, rounding: Rounding, sse: u64) -> bool {
+    let zero_below = LevelQuantizer::new(size, qindex, rounding.dc_q7)
+        .zero_below
+        .min(LevelQuantizer::new(size, qindex, rounding.ac_q7).zero_below);
+    let Some(room) = u64::from(zero_below).checked_sub(DCT_ROUNDING_SLACK) else {
+        return false;
+    };
+    // ‖row‖·‖residual‖ < room, squared and in 1/256.
+    sse * DCT_ROW_NORM_SQUARED_Q8[size.index()] < (room * room) << 8
+}
+
 /// The dequantized magnitude of a level of one (as [`dequantize`]), in
 /// coefficient units.
 #[must_use]
@@ -488,6 +516,115 @@ mod tests {
     use nc_dsp::Isa;
     /// Coded coefficients of the largest transform (64×64 codes 32×32).
     const MAX_CODED_AREA: usize = 32 * 32;
+
+    /// The `DCT_DCT` basis matrix of `size` as the kernels compute it, row
+    /// per coded coefficient, from scaled impulse responses.
+    fn dct_rows(dsp: &Dsp, size: TxSize) -> Vec<Vec<f64>> {
+        const IMPULSE: i16 = 256;
+        let area = size.width() * size.width();
+        let mut rows = vec![vec![0.0; area]; size.coded_len()];
+        let (mut impulse, mut out) = (vec![0; area], vec![0; size.coded_len()]);
+        for i in 0..area {
+            impulse.fill(0);
+            impulse[i] = IMPULSE;
+            forward_samples(dsp, (size, TxType::DctDct), &impulse, 1, &mut out).unwrap();
+            for (row, &value) in rows.iter_mut().zip(&out) {
+                row[i] = f64::from(value) / f64::from(IMPULSE);
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn dct_zero_test_bounds_every_coefficient() {
+        let dsp = Dsp::new();
+        for size in TxSize::ALL {
+            let area = size.width() * size.width();
+            let rows = dct_rows(&dsp, size);
+            let norm_squared = rows
+                .iter()
+                .map(|row| row.iter().map(|t| t * t).sum::<f64>())
+                .fold(0.0, f64::max);
+            let bound_squared = DCT_ROW_NORM_SQUARED_Q8[size.index()] as f64 / 256.0;
+            assert!(norm_squared <= bound_squared, "{size:?}: {norm_squared}");
+            // Residuals aligned with each basis row reach the norm bound;
+            // random ones probe the kernels' rounding.
+            let mut residuals: Vec<Vec<i16>> = Vec::new();
+            for row in &rows {
+                let peak = row.iter().map(|t| t.abs()).fold(0.0, f64::max);
+                for amplitude in [255.0, 17.0, 3.0] {
+                    residuals.push(
+                        row.iter()
+                            .map(|t| (amplitude * t / peak).round() as i16)
+                            .collect(),
+                    );
+                }
+            }
+            let mut seed = 12_345_u32;
+            for trial in 0..400 {
+                let amplitude = [255, 8, 3, 1][trial % 4];
+                residuals.push(
+                    (0..area)
+                        .map(|_| {
+                            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            ((seed >> 8) % (2 * amplitude + 1)) as i16 - amplitude as i16
+                        })
+                        .collect(),
+                );
+            }
+            let mut out = vec![0; size.coded_len()];
+            for residual in &residuals {
+                forward_samples(&dsp, (size, TxType::DctDct), residual, 1, &mut out).unwrap();
+                let sse: f64 = residual.iter().map(|&r| f64::from(r) * f64::from(r)).sum();
+                let limit = (sse * bound_squared).sqrt() + DCT_ROUNDING_SLACK as f64;
+                assert!(
+                    out.iter().all(|c| f64::from(c.unsigned_abs()) <= limit),
+                    "{size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dct_zero_test_implies_zero_levels() {
+        let dsp = Dsp::new();
+        let rounding = Rounding {
+            dc_q7: 48,
+            ac_q7: 32,
+        };
+        let mut seed = 7_u32;
+        for size in TxSize::ALL {
+            let area = size.width() * size.width();
+            let (mut coefficients, mut levels) =
+                (vec![0; size.coded_len()], vec![0; size.coded_len()]);
+            for qindex in [40, 120, 200, 255] {
+                for amplitude in [1, 2, 4, 8, 16] {
+                    let residual: Vec<i16> = (0..area)
+                        .map(|_| {
+                            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            ((seed >> 8) % (2 * amplitude + 1)) as i16 - amplitude as i16
+                        })
+                        .collect();
+                    let sse = residual
+                        .iter()
+                        .map(|&r| u64::from(r.unsigned_abs()).pow(2))
+                        .sum();
+                    if dct_quantizes_to_zero(size, qindex, rounding, sse) {
+                        forward_samples(
+                            &dsp,
+                            (size, TxType::DctDct),
+                            &residual,
+                            qindex,
+                            &mut coefficients,
+                        )
+                        .unwrap();
+                        quantize(size, &coefficients, (qindex, rounding), &mut levels);
+                        assert!(levels.iter().all(|&l| l == 0), "{size:?} q{qindex}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn chroma_qindex_follows_av2_q_clamped() {
