@@ -443,6 +443,8 @@ frame. Measured with callgrind on crowd_mot17_09 at 720p, `--qp 180
 | batch 1 landed (25eaa54, after av2-intra raised the key cost) | 1936 | 322 |
 | 4ff3343 (batches 2–4 plus helpers' work) | 1229 | 216 |
 | e01a785 (sparse chunks; base rose with transform types) | 1334 | 223 |
+| 6165bed (rate estimator by the av2-rate helper) | 2310 | 203 |
+| 7860746 (coefficient walk, CDF, cost-table and deblock-line cuts; typed-transform SIMD) | 1762 | 181 |
 
 The base moves with other agents' work (av2-intra raised the key frame;
 transform types and recode raised P from 216M to 238M at b487f95), so
@@ -476,7 +478,18 @@ has no 32-bit or unsigned 16-bit min/max, so "vectorizable" folds must use
 OR, signed 16-bit max, or compares. Chunked zero tests beat whole-block
 ones, which a single nonzero level defeats.
 
-Where the cost is (e01a785, per P frame):
+Later exact cuts (2026-11-09): padded level map (99c5c64), adaptive CDF
+symbols skip revalidation (d68e422), symbol cost by compile-time table
+(ffce61e) and inlined (97f264f), coefficient walk over precomputed scan
+positions (66dce17), deblock decision lines cache p2..q2 (d650e92),
+`reconstruct_into` with the coder's scratch (7d34a91), signed zero-chunk
+test (7860746). Each loop cut is now worth 0.3–0.5% of P; the 1.5× AV1
+target (~129M/P) needs structural cuts (fewer RD trials/estimates per
+block, a copy-on-write estimate scratch instead of an 8 KB `TileCdfs` copy
+per estimate, fewer intra trials on P frames). Largest remaining exact
+item: a batched AV2 deblock decision kernel (~21M/P in `filter_picture`).
+
+Where the cost was (e01a785, per P frame):
 - deblock decision and traversal ~20M (`choose_width` per segment and
   `edges.rs` grid walk); the ramps are ~5M after SIMD. A batched
   decision kernel (one lane per segment) is the next kernel.
