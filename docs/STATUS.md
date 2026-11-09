@@ -53,6 +53,10 @@ being fixed before it returns.
 
 **Presets (2026-11-09, presets3 agent):** H.264 Fast exists
 (`h264-fast` = Default without trellis; Jetson crowd09 1.11-1.19x faster).
+`h264-faster` (2026-11-09) adds `h264.inter_zero_luma_scale` 1.25 and
+`decision.subpel_quarter_needs_half_move` 1: Jetson -6.1% / -3.4% vs
+h264-fast at openh264-rate-matched QPs (1.12x / 1.17x openh264), J_real
+-1.5% at k 0.6. CAVLC rejected (J ~ +9). docs/handoff/h264-faster.md.
 AV1 Default adopted the key-frame intra bundle (directions, angle deltas,
 filter intra; J_real TRAIN −0.3 at k 0.1). AV1 Default/Fast now 1.54x
 (q180) / 1.43x (q220), Jetson:x86 2:1, on crowd09 + bodycam; 1.75x / 1.50x

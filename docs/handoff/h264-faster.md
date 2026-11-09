@@ -1,0 +1,104 @@
+# H.264 Faster: speed point toward openh264 (h264-faster agent, 2026-11-09)
+
+Goal (Mark via coordinator): an H.264 preset as close as practical to
+openh264's speed on one Jetson core while still clearly beating openh264 on
+J_real; Mark asked whether CAVLC would help. Worktree
+`~/nanocodec-data/worktrees/h264-faster`, data
+`~/nanocodec-data/work/h264-faster/` (`cost.py` host callgrind per config,
+`screens/` J_real screens and `queue.sh`, `trend/trend.py` single-key
+long-GOP trend, `prof/` Jetson stage profile, `cavlc/` CAVLC cost); Jetson
+`~/nanocodec-data/work/h264-faster/{jt.py,jt*.log,prof.sh}`.
+
+## Rate-matched speed gap
+
+Jetson core 3, 150 f 720p, median of 3 rotated rounds (`jt.py`, under
+`jetson-timed.sh`), at QPs that match openh264's file size (crowd09 QP 39
+vs openh264 QP 38, bodycam_bc1 45 vs 48; sizes within 3%):
+
+| | crowd09 | bodycam_bc1 |
+|---|---|---|
+| openh264 (medium, CAVLC) | 10.3 ms (97 fps) | 12.1 ms (83 fps) |
+| h264-fast | 12.3 ms (81 fps), 1.19x | 14.6 ms (69 fps), 1.21x |
+| h264-faster | 11.6 ms (86 fps), 1.12x | 14.1 ms (71 fps), 1.17x |
+
+The gap at matched rate is ~1.2x, not the 1.5-1.9x that fixed-QP fps
+comparisons suggest (openh264 at a given QP spends fewer bits).
+
+## Stage profile of h264-fast (Jetson perf, self time)
+
+| stage | crowd QP 39 | bodycam QP 45 |
+|---|---|---|
+| mode decision: inter ranking + sub-pel | 22.8% | 19.3% |
+| analysis / ME (pre-analysis, HME, full-pel) | 15.9% | 21.7% |
+| transform + quant | 14.1% | 12.5% |
+| MC for coding + recon + copies | 11.2% | 10.4% |
+| entropy (CABAC bins, contexts, syntax) | 11.1% | 6.5% |
+| frame / MB control | 9.5% | 10.3% |
+| partition + skip/zero tests | 7.1% | 6.5% |
+| deblocking | 4.9% | 6.2% |
+| intra | 2.5% | 5.4% |
+| RD rate estimation | ~0.5% (`mode_bits`) | |
+
+RD rate estimation is negligible in h264-fast: trellis and `residual_rd`
+are off, so the CABAC bit-cost tables are unused; ranking uses fixed bit
+guesses and the JM-scale `coefficient_cost`.
+
+## CAVLC: rejected (desk estimate, measured inputs)
+
+- Speed: only entropy coding gets cheaper (no RD rate model to simplify).
+  openh264's CAVLC costs ~30% of our CABAC instructions per frame
+  (h264-vs-openh264.md), so ~-7.5% crowd, ~-4.5% bodycam, ~-6% overall.
+- Bits: CAVLC vs CABAC inside the same encoder (`cavlc_cost.py`, fixed QP
+  30-42, 4 clips, PSNR-Y BD): openh264 +9..+21% (mean +14%), x264
+  +9..+18% (mean +12.5%); +10..+33% at QP 42 (the low rates we target).
+- J at k 0.6 ~ +13 - 0.6 x 6 = **+9**: fails, and would spend most of the
+  -21% margin over openh264. Not implemented.
+
+## Lever screens (J_real vs h264-fast, k 0.6, dCPU = Jetson:host 2:1)
+
+| lever | host P instr. | Jetson crowd / bodycam | J_real (stage) | verdict |
+|---|---|---|---|---|
+| `h264.inter_zero_luma_scale` 2 | -9.0% | -10.7 / -6.3% | -3.4 (proxy-4), crowd +6.3, worst-1% +3.9 | WORSE (guards) |
+| `h264.exact_ranking` 0 | -9.0% | -7.8 / -8.3% | -1.4, crowd +4.9, pan +6.2 | WORSE |
+| `decision.codec_subpel_seed_lambdas` 1 / 0.3 | -7.1 / -4.7% | -7.0 / -4.5% (1) | +9.2 / +2.5, crowd +30 / +10 | WORSE |
+| `decision.psy_strength` 0 | -4.0% | -3.5 / -1.2% | +0.4, pan +6.2 | WORSE |
+| `decision.intra_gate_variance` 150 / 80 | -3.6 / -1.3% | -0.9 / -3.2% (150) | +1.7 (proxy-6) / +0.2 | WORSE / no gain |
+| `analysis.window_half_width` 2 + `_height` 0 | -1.6% | -2.4 / -4.5% | +2.3, crowd +5.9 | WORSE |
+| `h264.inter_zero_luma_scale` 1.5 | -5.2% | -6.9 / -4.4% | -1.6 (TRAIN), crowd/lowlight +3.3 | WORSE (guards) |
+| `h264.inter_zero_luma_scale` 1.25 | -2.8% | -4.5 / -2.4% | -1.1 (proxy-6), no guard | ambiguous |
+| `decision.subpel_quarter_needs_half_move` 1 | -2.5% | -2.0 / -0.8% | -1.0 (proxy-6), no guard | ambiguous |
+| `h264.inter_zero_chroma_scale` 2 | -1.9% | -3.2 / -1.0% | -1.6 (proxy-6) BETTER | **long-GOP FAIL** |
+| zl 1.25 + zc 2 | | -7.7 / -2.6% | -2.9 TRAIN BETTER, no guard | **long-GOP FAIL** |
+| zl 1.5 + zc 2 + qhm | | -11.9 / -5.5% | -3.6 (proxy-6), crowd/pan/static +4..5 | WORSE |
+| zl 1.25 + zc 2 + qhm | | -9.0 / -3.7% | -3.2 TRAIN, static +4.4 | WORSE |
+| **zl 1.25 + qhm (h264-faster)** | ~-4.3% | **-6.1 / -3.4%** | **-1.5 TRAIN BETTER** (quality +1.4 / +0.7, no guard, periodic pulse -0.01 dB) | landed |
+
+Under 1% host: split gate 48/64, split refine 1, intra4x4 gate 48, HME
+level-1 gate, static zero vector, exact-rank margin, cheap-vector cap,
+distortion row step 2 (+0.25%), sub-pel skip variance.
+
+**Chroma zero bound fails long GOPs.** Single-key 300-frame CBR 600 kbps
+(`trend/trend.py`, PSNR-YUV 6:1:1 per third, vs h264-fast): zc 2 decays
+pan_jaad_0223 -0.34 / -0.52 / -0.70 dB and static_meva_hospital -0.21 /
+-0.52 / -0.64 dB (zc 1.5: -0.17..-0.34; 1.25: -0.08..-0.16): skipped chroma
+residual accumulates over P chains. The 150-frame screens do not see it.
+The luma bound at 1.25 and the bundle zl 1.25 + qhm stay flat (pan -0.17 /
+-0.15 / -0.19, static -0.15 / -0.20 / -0.20, crowd and bodycam ~0).
+
+## Conclusion and next steps
+
+Registered parameters do not close the gap: everything that saves more than
+~3% trips a class guard (crowd, pan or static +3..+10%) or a long-GOP
+trend. h264-faster takes the two quality-safe levers (~-5% Jetson); the
+rest must come from exact structural speed-ups (no screen needed), ranked by
+stage share:
+
+1. Mode decision / sub-pel (19-23%): sub-pel candidates are pre-ranked with
+   bilinear `sub_pixel_variance` in `Measurer::measure_four` (~2.7 calls/MB,
+   ~300 instr each) before the exact 6-tap ranking. The parked lazy
+   half-sample planes (h264.md) were slower; any rework must beat that.
+2. Transform/quant (13-14%): fused per-MB residual -> fdct -> quant and
+   dequant -> idct -> add kernels (h264.md next step 4).
+3. Analysis / ME (16-22%): pre-analysis 4x4 sub-SADs per 8x8 every frame
+   (h264-vs-openh264.md item 5), shared by all codecs.
+4. Entropy (6-11%): bit-serial CABAC renormalisation (h264.md "CABAC").
