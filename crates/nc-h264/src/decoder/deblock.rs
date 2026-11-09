@@ -46,8 +46,9 @@ pub(super) fn deblock_picture(
     if slices.iter().all(|s| !s.control.filters()) {
         return;
     }
+    let uniform: Vec<bool> = mbs.iter().map(is_uniform_inter).collect();
     let strengths: Vec<Option<Strengths>> = (0..mbs.len())
-        .map(|addr| strengths(mbs, width_mbs, slices, addr))
+        .map(|addr| strengths(mbs, &uniform, width_mbs, slices, addr))
         .collect();
     let planes: &[PlaneIndex] = if monochrome {
         &[PlaneIndex::Y]
@@ -154,6 +155,7 @@ fn filter_edges(
 /// filtered or every strength is 0.
 fn strengths(
     mbs: &[MbState],
+    uniform: &[bool],
     width_mbs: usize,
     slices: &[SliceFilter],
     addr: usize,
@@ -171,60 +173,86 @@ fn strengths(
         (control.disable_idc != DEBLOCK_IDC_NO_SLICE_EDGES || neighbour.slice == mb.slice)
             .then_some(neighbour)
     };
-    let left = edge_neighbour(mx > 0, addr.wrapping_sub(1));
-    let above = edge_neighbour(my > 0, addr.wrapping_sub(width_mbs));
+    let (left_addr, above_addr) = (addr.wrapping_sub(1), addr.wrapping_sub(width_mbs));
+    let left = edge_neighbour(mx > 0, left_addr).map(|n| (n, uniform[left_addr]));
+    let above = edge_neighbour(my > 0, above_addr).map(|n| (n, uniform[above_addr]));
     let mut out = [[[0u8; 4]; 4]; 2];
-    let mut any = false;
+    let q_uniform = uniform[addr];
     for (dir, (neighbour, out_dir)) in [left, above].into_iter().zip(&mut out).enumerate() {
         for (edge, out_edge) in out_dir.iter_mut().enumerate() {
             // With the 8x8 transform the luma edges 1 and 3 are not
-            // transform block edges and are not filtered (§8.7).
-            if mb.transform_8x8 && edge % 2 == 1 {
+            // transform block edges and are not filtered (§8.7). The
+            // internal edges of a uniform inter macroblock are all bS 0.
+            if (mb.transform_8x8 && edge % 2 == 1) || (edge > 0 && q_uniform) {
                 continue;
             }
-            let p_mb = if edge == 0 {
+            let (p_mb, p_uniform) = if edge == 0 {
                 match neighbour {
                     Some(n) => n,
                     None => continue,
                 }
             } else {
-                mb
+                (mb, q_uniform)
             };
-            for (seg, out_seg) in out_edge.iter_mut().enumerate() {
-                let (q, p) = if dir == 0 {
-                    ((edge, seg), ((edge + 3) % 4, seg))
-                } else {
-                    ((seg, edge), (seg, (edge + 3) % 4))
-                };
-                let bs = strength(p_mb, p, mb, q, edge == 0);
-                *out_seg = bs;
-                any |= bs != 0;
-            }
+            *out_edge = edge_strengths(p_mb, mb, dir, edge, q_uniform && p_uniform);
         }
     }
-    any.then_some(out)
+    (out != [[[0; 4]; 4]; 2]).then_some(out)
 }
 
-/// `bS` between 4x4 block `p` (`x4`, `y4`) of `p_mb` and `q` of `q_mb`.
-fn strength(
+/// An inter macroblock without luma coefficients whose 4x4 blocks share one
+/// vector and reference: its internal edges are bS 0, and an edge to
+/// another such macroblock has one bS (most of a P picture).
+fn is_uniform_inter(mb: &MbState) -> bool {
+    !mb.is_intra()
+        && mb.nonzero == 0
+        && mb.mvs.iter().all(|&mv| mv == mb.mvs[0])
+        && mb.ref_pic.iter().all(|&r| r == mb.ref_pic[0])
+}
+
+/// The four segment strengths of luma edge `edge` of direction `dir` of
+/// `mb` (`p_mb` across it: the neighbour for edge 0, else `mb`);
+/// `both_uniform` when both are uniform inter macroblocks.
+fn edge_strengths(
     p_mb: &MbState,
-    p: (usize, usize),
-    q_mb: &MbState,
-    q: (usize, usize),
-    mb_edge: bool,
-) -> u8 {
-    if p_mb.is_intra() || q_mb.is_intra() {
-        return if mb_edge { BS_INTRA_MB_EDGE } else { BS_INTRA };
+    mb: &MbState,
+    dir: usize,
+    edge: usize,
+    both_uniform: bool,
+) -> [u8; 4] {
+    if p_mb.is_intra() || mb.is_intra() {
+        return [if edge == 0 {
+            BS_INTRA_MB_EDGE
+        } else {
+            BS_INTRA
+        }; 4];
     }
-    let coded = |m: &MbState, (x, y): (usize, usize)| (m.nonzero >> (y * 4 + x)) & 1 != 0;
-    if coded(p_mb, p) || coded(q_mb, q) {
-        return BS_COEFFICIENTS;
+    if both_uniform {
+        return [u8::from(motion_differs(p_mb, (0, 0), mb, (0, 0))); 4];
     }
+    core::array::from_fn(|seg| {
+        let (q, p) = if dir == 0 {
+            ((edge, seg), ((edge + 3) % 4, seg))
+        } else {
+            ((seg, edge), (seg, (edge + 3) % 4))
+        };
+        let coded = |m: &MbState, (x, y): (usize, usize)| (m.nonzero >> (y * 4 + x)) & 1 != 0;
+        if coded(p_mb, p) || coded(mb, q) {
+            BS_COEFFICIENTS
+        } else {
+            u8::from(motion_differs(p_mb, p, mb, q))
+        }
+    })
+}
+
+/// bS 1 rule of inter blocks without coefficients (§8.7.2.1): different
+/// reference pictures, or vectors a sample or more apart.
+fn motion_differs(p_mb: &MbState, p: (usize, usize), q_mb: &MbState, q: (usize, usize)) -> bool {
     let (p_mv, q_mv) = (p_mb.mvs[p.1 * 4 + p.0], q_mb.mvs[q.1 * 4 + q.0]);
     let ref_of = |m: &MbState, (x, y): (usize, usize)| m.ref_pic[(y / 2) * 2 + x / 2];
     let far = |a: Mv, b: Mv| {
         (i32::from(a.x) - i32::from(b.x)).abs() >= MV_THRESHOLD
             || (i32::from(a.y) - i32::from(b.y)).abs() >= MV_THRESHOLD
     };
-    u8::from(ref_of(p_mb, p) != ref_of(q_mb, q) || far(p_mv, q_mv))
+    ref_of(p_mb, p) != ref_of(q_mb, q) || far(p_mv, q_mv)
 }

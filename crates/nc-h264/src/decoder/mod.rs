@@ -34,6 +34,7 @@ mod mbstate;
 mod mvpred;
 mod output;
 mod poc;
+mod pool;
 mod pps;
 mod reader;
 mod recon;
@@ -60,10 +61,11 @@ use cavlc::{CavlcSyntax, CavlcTables};
 use deblock::SliceFilter;
 use dpb::{Dpb, RefPicture};
 use inter::{InterContext, InterKernels};
-use mb::SliceParams;
+use mb::{MbExtra, SliceParams};
 use mbstate::MbState;
 pub use output::{DecodedFrame, OutputQueue};
 use poc::{FramePoc, PocState};
+use pool::PicturePool;
 use pps::Pps;
 use reader::Reader;
 use recon::ReconContext;
@@ -120,11 +122,13 @@ pub struct Decoder {
     /// The SPS activated by the latest IDR picture.
     active_sps: Option<Arc<Sps>>,
     dpb: Dpb,
+    pool: PicturePool,
     poc: PocState,
     current: Option<CurrentPicture>,
     /// Per-macroblock state of the current picture (reused).
     mbs: Vec<MbState>,
     residual: Box<Residual>,
+    extra: Box<MbExtra>,
     dsp: Dsp,
     kernels: InterKernels,
     cavlc: CavlcTables,
@@ -150,10 +154,14 @@ impl Decoder {
             pps: vec![None; PPS_IDS],
             active_sps: None,
             dpb: Dpb::default(),
+            pool: PicturePool::default(),
             poc: PocState::default(),
             current: None,
             mbs: Vec::new(),
             residual: Box::new(Residual::new()),
+            extra: Box::new(MbExtra {
+                pcm: [0; mb::PCM_LUMA_SAMPLES + mb::PCM_CHROMA_SAMPLES],
+            }),
             dsp,
             kernels,
             cavlc: CavlcTables::new(),
@@ -303,7 +311,9 @@ impl Decoder {
             }
         }
         let poc = self.poc.derive(sps, header);
-        let mut picture = Picture::new(sps.width_mbs * 16, sps.height_mbs * 16, REFERENCE_BORDER)?;
+        let mut picture =
+            self.pool
+                .take(sps.width_mbs * 16, sps.height_mbs * 16, REFERENCE_BORDER)?;
         if sps.monochrome {
             for plane in [PlaneIndex::U, PlaneIndex::V] {
                 picture.plane_mut(plane).view_mut().fill(MONOCHROME_CHROMA);
@@ -389,6 +399,7 @@ impl Decoder {
             width_mbs: sps.width_mbs,
             slice_no,
             residual: &mut self.residual,
+            extra: &mut self.extra,
             qp: header.qp,
             decoded: 0,
         };
@@ -432,10 +443,12 @@ impl Decoder {
             picture.extend_borders();
             let reference = RefPicture {
                 id,
-                picture: Arc::new(picture),
+                picture: self.pool.share(picture),
             };
             self.dpb
                 .mark(header.frame_num, reference, &header.marking)?;
+        } else {
+            self.pool.give_back(picture);
         }
         self.poc.picture_done(&sps, &header, poc, reset);
         Ok(DecodedFrame {

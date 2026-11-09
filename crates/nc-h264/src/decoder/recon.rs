@@ -122,6 +122,9 @@ pub(super) fn reconstruct(
             intra::predict_chroma(plane, cx, cy, mb.chroma_pred_mode, intra.block(0, 0, 4))?;
         }
         for b in 0..4 {
+            if !residual.has_chroma(comp, b) {
+                continue;
+            }
             let mut dst = plane
                 .region_mut(
                     (cx + (b % 2) * 4) as isize,

@@ -46,6 +46,7 @@ pub(super) struct SliceParams<'a> {
 }
 
 /// The decoded macroblock beyond its [`MbState`]: `I_PCM` samples.
+#[derive(Debug)]
 pub(super) struct MbExtra {
     pub pcm: [u8; PCM_LUMA_SAMPLES + PCM_CHROMA_SAMPLES],
 }

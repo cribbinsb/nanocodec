@@ -4,7 +4,7 @@
 
 use super::cabac_syntax::CabacSyntax;
 use super::cavlc::CavlcSyntax;
-use super::mb::{self, MbExtra, PCM_CHROMA_SAMPLES, PCM_LUMA_SAMPLES, SliceParams};
+use super::mb::{self, MbExtra, SliceParams};
 use super::mbstate::{MbState, Neighbours};
 use super::recon::{self, ReconContext};
 use super::slice::SliceType;
@@ -23,6 +23,8 @@ pub(super) struct SliceDecoder<'a> {
     /// `MbState::slice` of this slice's macroblocks.
     pub slice_no: u32,
     pub residual: &'a mut Residual,
+    /// `I_PCM` sample scratch (reused: only `I_PCM` macroblocks write it).
+    pub extra: &'a mut MbExtra,
     /// `QP_Y,PRED`: the slice QP, then the previous macroblock's.
     pub qp: i32,
     /// Macroblocks decoded so far.
@@ -30,12 +32,13 @@ pub(super) struct SliceDecoder<'a> {
 }
 
 impl SliceDecoder<'_> {
-    /// Decode (or skip) macroblock `addr` and reconstruct it.
+    /// Decode (or skip) macroblock `addr` and reconstruct it; `skipped`
+    /// decides from its neighbours whether it is skipped.
     fn macroblock<S: MbSyntax>(
         &mut self,
         syntax: &mut S,
         addr: usize,
-        skipped: bool,
+        skipped: impl FnOnce(&mut S, &Neighbours<'_>) -> bool,
     ) -> Result<()> {
         if addr >= self.mbs.len() {
             return Err(DecodeError::Malformed("slice runs past the picture"));
@@ -46,10 +49,7 @@ impl SliceDecoder<'_> {
         let nb = Neighbours::of(self.mbs, self.width_mbs, addr, self.slice_no);
         let mut cur = MbState::EMPTY;
         cur.slice = self.slice_no;
-        let mut extra = MbExtra {
-            pcm: [0; PCM_LUMA_SAMPLES + PCM_CHROMA_SAMPLES],
-        };
-        if skipped {
+        if skipped(syntax, &nb) {
             mb::skip(&self.params, &nb, &mut cur, self.qp)?;
             syntax.no_qp_delta();
         } else {
@@ -60,7 +60,7 @@ impl SliceDecoder<'_> {
                 &mut self.qp,
                 &mut cur,
                 self.residual,
-                &mut extra,
+                self.extra,
             )?;
         }
         let position = (addr % self.width_mbs, addr / self.width_mbs);
@@ -71,7 +71,7 @@ impl SliceDecoder<'_> {
             &cur,
             &nb,
             self.residual,
-            &extra,
+            self.extra,
         )?;
         self.mbs[addr] = cur;
         self.decoded += 1;
@@ -82,16 +82,10 @@ impl SliceDecoder<'_> {
     pub fn cabac(&mut self, syntax: &mut CabacSyntax<'_>, first_mb: usize) -> Result<()> {
         let mut addr = first_mb;
         loop {
-            let skipped = self.params.slice_type == SliceType::P && {
-                let nb = Neighbours::of(
-                    self.mbs,
-                    self.width_mbs,
-                    addr.min(self.mbs.len() - 1),
-                    self.slice_no,
-                );
-                syntax.mb_skip_flag(&nb)
-            };
-            self.macroblock(syntax, addr, skipped)?;
+            let p_slice = self.params.slice_type == SliceType::P;
+            self.macroblock(syntax, addr, |syntax, nb| {
+                p_slice && syntax.mb_skip_flag(nb)
+            })?;
             addr += 1;
             if syntax.end_of_slice() {
                 return Ok(());
@@ -109,14 +103,14 @@ impl SliceDecoder<'_> {
                     return Err(DecodeError::Malformed("mb_skip_run"));
                 }
                 for _ in 0..run {
-                    self.macroblock(syntax, addr, true)?;
+                    self.macroblock(syntax, addr, |_, _| true)?;
                     addr += 1;
                 }
                 if run > 0 && !syntax.reader.more_rbsp_data() {
                     return Ok(());
                 }
             }
-            self.macroblock(syntax, addr, false)?;
+            self.macroblock(syntax, addr, |_, _| false)?;
             addr += 1;
             if !syntax.reader.more_rbsp_data() {
                 return Ok(());

@@ -240,12 +240,42 @@ fn predict(
     let left = x as isize + (mvx >> frac_bits) as isize - filter.before() as isize;
     let top = y as isize + (mvy >> frac_bits) as isize - filter.before() as isize;
     let (fx, fy) = ((mvx & mask) as usize, (mvy & mask) as usize);
+    // A whole-sample vector predicts the reference block itself (phase 0
+    // of every filter is the identity, eqs. 8-241, 8-266): copied directly
+    // when it lies inside the padded reference.
+    if (fx, fy) == (0, 0)
+        && let Some(block) = source.region(
+            left + filter.before() as isize,
+            top + filter.before() as isize,
+            side,
+            side,
+        )
+    {
+        match side {
+            16 => copy_block::<16>(&block, out, out_stride),
+            8 => copy_block::<8>(&block, out, out_stride),
+            _ => copy_block::<4>(&block, out, out_stride),
+        }
+        return;
+    }
     if let Some(view) = source.region(left, top, window, window) {
         kernel.predict(view.data(), view.stride(), fx, fy, out, out_stride);
     } else {
         let mut buf = [0u8; MAX_WINDOW * MAX_WINDOW];
         let view = clamped_window(source, left, top, window, &mut buf);
         kernel.predict(view.data(), view.stride(), fx, fy, out, out_stride);
+    }
+}
+
+/// Copy the `N` x `N` `block` into `out` (fixed-size row moves, no
+/// per-row length arithmetic).
+fn copy_block<const N: usize>(block: &PlaneView<'_>, out: &mut [u8], out_stride: usize) {
+    for row in 0..N {
+        let src: &[u8; N] = block.row(row)[..N].try_into().expect("row of N samples");
+        let dst: &mut [u8; N] = (&mut out[row * out_stride..row * out_stride + N])
+            .try_into()
+            .expect("row of N samples");
+        *dst = *src;
     }
 }
 

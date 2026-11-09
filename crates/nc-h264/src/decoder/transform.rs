@@ -282,6 +282,11 @@ impl Residual {
         self.luma_8x8_coded &= !(1 << b8);
     }
 
+    /// Whether chroma block `b` of `comp` has coefficients.
+    pub fn has_chroma(&self, comp: usize, b: usize) -> bool {
+        (self.chroma_coded[comp] >> b) & 1 != 0
+    }
+
     /// Add chroma block `b` of `comp` to `dst` and clear it.
     pub fn add_chroma_4x4(&mut self, dsp: &Dsp, comp: usize, b: usize, dst: &mut PlaneViewMut<'_>) {
         if (self.chroma_coded[comp] >> b) & 1 == 0 {
