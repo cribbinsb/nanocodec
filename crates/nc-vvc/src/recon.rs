@@ -27,6 +27,8 @@ pub(crate) struct Quant {
     /// coefficient, in percent: 100 is exact (only blocks proven to quantise
     /// to zero skip the transform); more also drops near-zero residuals.
     pub(crate) zero_bound_percent: u32,
+    /// [`shave_isolated_ones`]' minimum scan gap (0: never shave).
+    pub(crate) shave_gap: usize,
 }
 
 /// [`Quant::zero_bound_percent`] of an exact bound.
@@ -48,9 +50,22 @@ pub(crate) struct Quantizers {
     pub(crate) inter_rounding: [i32; 2],
     /// Inter blocks' [`Quant::zero_bound_percent`] (intra stays exact).
     pub(crate) inter_zero_bound_percent: u32,
+    /// [`Quant::shave_gap`] of every block.
+    pub(crate) shave_gap: usize,
 }
 
 impl Quantizers {
+    /// λ for decisions that weigh chroma error against bits alone (chroma
+    /// intra directions, chroma SAO): the luma `lambda` scaled by the chroma
+    /// step's share, (`step_C` / `step_Y`)², as HM's chroma weight and the AV2
+    /// backend's `chroma_rd_by_step`. λ follows the squared step, which
+    /// doubles every 3 QP (§8.7.3); at the luma λ a finer chroma QP would buy
+    /// detail that chroma's own decisions then trade away for bits.
+    pub(crate) fn chroma_lambda(&self, lambda: f32) -> f32 {
+        let [luma, chroma] = self.qp;
+        lambda * 2f32.powf((chroma as f32 - luma as f32) / 3.)
+    }
+
     pub(crate) fn plane(&self, plane: PlaneIndex, intra: bool) -> Quant {
         let chroma = usize::from(plane != PlaneIndex::Y);
         Quant {
@@ -65,6 +80,7 @@ impl Quantizers {
             } else {
                 self.inter_zero_bound_percent
             },
+            shave_gap: self.shave_gap,
         }
     }
 }
@@ -78,6 +94,7 @@ impl Quantizers {
             intra_rounding: INTRA_ROUNDING_512THS as i32,
             inter_rounding: [INTER_ROUNDING_512THS as i32; 2],
             inter_zero_bound_percent: EXACT_ZERO_BOUND_PERCENT,
+            shave_gap: 0,
         }
     }
 }
@@ -146,21 +163,135 @@ fn quantize_sized<const N: usize>(
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
-    let mut levels = [0; N];
+    let mut coefficients = [0; N];
     if !dsp.hevc_forward_unless_zero(
         tx,
         &residual,
         side,
         quantizer.largest_zero_coefficient(),
-        &mut levels,
+        &mut coefficients,
     ) {
         return Vec::new();
     }
+    let mut levels = coefficients;
     dsp.vvc_quantize(&mut levels, &quantizer);
-    if levels.iter().all(|&level| level == 0) {
+    if levels.iter().all(|&level| level == 0)
+        || (quant.shave_gap > 0 && !shave_isolated_ones(&mut levels, side, quant.shave_gap))
+    {
         return Vec::new();
     }
+    hide_signs(&coefficients, &mut levels, side, &quantizer);
     levels.to_vec()
+}
+
+/// λ in squared quantiser steps: the HM λ, 0.57 · 2^((QP − 12) / 3), over
+/// the squared step 2^((QP − 4) / 3) (§8.7.3), the same at every QP.
+const LAMBDA_PER_SQUARED_STEP: f64 = 0.57 / 6.349_604_207_872_798; // 2^(8/3)
+/// Approximate bins a one-step level change adds: a new ±1 pays its
+/// significance, greater-than-one and sign bins; a larger level about one
+/// more greater-than / remainder bin.
+const NEW_LEVEL_BITS: f64 = 4.0;
+const LARGER_LEVEL_BITS: f64 = 1.0;
+
+/// Give every coefficient group that hides a sign (§7.3.11.11, more than
+/// `SIGN_HIDING_THRESHOLD` scan positions between its first and last
+/// nonzero level) the parity the decoder infers the sign from: the group's
+/// level sum is odd exactly when its first (lowest scan position) level is
+/// negative. Where it is not, the one-step change of a level inside the
+/// span that adds the least squared error plus λ times its approximate
+/// bins is made (HM's sign bit hiding adjustment, which also prices the
+/// change's rate), never zeroing the
+/// span's first or last level (that would move the span). `coefficients`
+/// are the transform coefficients before quantisation, raster order.
+pub(crate) fn hide_signs(
+    coefficients: &[i32],
+    levels: &mut [i32],
+    side: usize,
+    quantizer: &VvcQuantizer,
+) {
+    use crate::coeff::{GROUP_SIZE, SIGN_HIDING_THRESHOLD};
+    for span in crate::scan::positions(side).as_chunks::<GROUP_SIZE>().0 {
+        let nonzero = |n: &usize| levels[span[*n]] != 0;
+        let (Some(first), Some(last)) = (
+            (0..GROUP_SIZE).find(nonzero),
+            (0..GROUP_SIZE).rfind(nonzero),
+        ) else {
+            continue;
+        };
+        if last - first <= SIGN_HIDING_THRESHOLD {
+            continue;
+        }
+        let sum: u32 = span.iter().map(|&p| levels[p].unsigned_abs()).sum();
+        if (sum % 2 == 1) == (levels[span[first]] < 0) {
+            continue;
+        }
+        // (added squared error in steps², position, change of magnitude)
+        let mut best: Option<(f64, usize, i32)> = None;
+        for (n, &p) in span.iter().enumerate().take(last + 1).skip(first) {
+            let magnitude = levels[p].unsigned_abs();
+            let level = f64::from(magnitude);
+            let value = quantizer.magnitude_in_steps(coefficients[p]);
+            let mut consider = |cost: f64, delta: i32| {
+                if best.is_none_or(|(c, _, _)| cost < c) {
+                    best = Some((cost, p, delta));
+                }
+            };
+            let bits = if magnitude == 0 {
+                NEW_LEVEL_BITS
+            } else {
+                LARGER_LEVEL_BITS
+            };
+            consider(
+                2.0 * (level - value) + 1.0 + LAMBDA_PER_SQUARED_STEP * bits,
+                1,
+            );
+            if magnitude > 1 || (magnitude == 1 && n != first && n != last) {
+                let bits = if magnitude == 1 {
+                    NEW_LEVEL_BITS
+                } else {
+                    LARGER_LEVEL_BITS
+                };
+                consider(
+                    2.0 * (value - level) + 1.0 - LAMBDA_PER_SQUARED_STEP * bits,
+                    -1,
+                );
+            }
+        }
+        let (_, p, delta) = best.expect("the span has at least one level");
+        let magnitude = levels[p].unsigned_abs() as i32 + delta;
+        // A new level takes its coefficient's sign (positive for zero).
+        let negative = if levels[p] != 0 {
+            levels[p] < 0
+        } else {
+            coefficients[p] < 0
+        };
+        levels[p] = if negative { -magnitude } else { magnitude };
+    }
+}
+
+/// Drop trailing ±1 levels that stand at least `min_gap` scan positions
+/// after the previous nonzero level, from the end of the block backwards
+/// (SVT-AV1's `shave_coeff`, as HEVC's `hevc.shave_gap`: an isolated
+/// high-frequency ±1 pays its last-position and significance bins for
+/// almost no distortion; it is mostly noise). The block's first nonzero
+/// level is always kept. `levels` are raster order, scanned in the §9.3
+/// grouped diagonal order the syntax codes. Returns whether any level
+/// remains.
+pub(crate) fn shave_isolated_ones(levels: &mut [i32], side: usize, min_gap: usize) -> bool {
+    let positions = crate::scan::positions(side);
+    let previous_nonzero =
+        |levels: &[i32], end: usize| (0..end).rev().find(|&i| levels[positions[i]] != 0);
+    let Some(mut last) = previous_nonzero(levels, positions.len()) else {
+        return false;
+    };
+    while let Some(previous) = previous_nonzero(levels, last) {
+        if levels[positions[last]].abs() != 1 || last - previous < min_gap {
+            break;
+        }
+        levels[positions[last]] = 0;
+        last = previous;
+    }
+    true
 }
 
 pub(crate) fn store(
@@ -226,4 +357,35 @@ fn add_sized<const N: usize>(
         &residual,
         side,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shave_isolated_ones;
+
+    #[test]
+    fn isolated_trailing_ones_are_dropped_and_the_first_level_kept() {
+        let positions = crate::scan::positions(8);
+        let mut levels = [0i32; 64];
+        levels[positions[0]] = 3;
+        levels[positions[20]] = -1;
+        levels[positions[40]] = 1;
+        assert!(shave_isolated_ones(&mut levels, 8, 8));
+        assert_eq!(levels.iter().filter(|&&v| v != 0).count(), 1);
+        assert_eq!(levels[positions[0]], 3);
+
+        // A ±1 close to its predecessor, or a larger level, stops the shave.
+        let mut levels = [0i32; 64];
+        levels[positions[0]] = 1;
+        levels[positions[5]] = 2;
+        levels[positions[30]] = 1;
+        levels[positions[33]] = -1;
+        assert!(shave_isolated_ones(&mut levels, 8, 8));
+        assert_eq!(levels.iter().filter(|&&v| v != 0).count(), 4);
+
+        let mut lone = [0i32; 64];
+        lone[positions[63]] = 1;
+        assert!(shave_isolated_ones(&mut lone, 8, 8));
+        assert_eq!(lone[positions[63]], 1);
+    }
 }

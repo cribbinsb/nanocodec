@@ -54,18 +54,19 @@ fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
 /// Choose each CTU's edge-offset classes and offsets. Statistics read every
 /// `row_step`-th row (1..=4, weighted back to the full count: HEVC's
 /// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
+/// `lambdas` are the luma and chroma channels' (`Quantizers::chroma_lambda`).
 pub(crate) fn decide(
     dsp: &Dsp,
     source: &Picture,
     recon: &Picture,
-    lambda: f32,
+    lambdas: [f32; 2],
     row_step: usize,
 ) -> Vec<CtuSao> {
     let mut all = Vec::new();
     for y in (0..recon.height()).step_by(CTU_SIZE) {
         for x in (0..recon.width()).step_by(CTU_SIZE) {
             let mut ctu = CtuSao::default();
-            for channel in 0..2 {
+            for (channel, lambda) in lambdas.into_iter().enumerate() {
                 let planes: &[PlaneIndex] = if channel == 0 {
                     &[PlaneIndex::Y]
                 } else {

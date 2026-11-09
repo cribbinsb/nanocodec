@@ -1,4 +1,5 @@
-//! H.266 §9.3 grouped diagonal AC/DC coefficient coding without dependent quantization.
+//! H.266 §9.3 grouped diagonal AC/DC coefficient coding without dependent
+//! quantization, with sign data hiding (§7.3.11.11).
 //!
 //! Context derivation and binarization follow `VVenC` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Encoder and bounded decoder share the syntax walk.
@@ -31,7 +32,10 @@ impl Bins for Reader<'_> {
 }
 
 /// Coefficients of one 4x4 coefficient group (§7.3.11.11).
-const GROUP_SIZE: usize = 16;
+pub(crate) const GROUP_SIZE: usize = 16;
+/// A group hides its first level's sign when its last and first nonzero
+/// scan positions are more than this apart (§7.3.11.11 `signHidden`).
+pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
 /// Coefficient groups of the largest (32x32) transform block.
 const MAX_GROUPS: usize = 64;
 
@@ -189,6 +193,51 @@ fn last_position(
     Ok(last)
 }
 
+/// The scan index of `position` within the group starting at scan index
+/// `first` (`position` is one of that group's positions).
+fn scan_index(scan: &[usize], first: usize, position: Option<&usize>) -> usize {
+    position.map_or(first, |&p| {
+        first
+            + scan[first..first + GROUP_SIZE]
+                .iter()
+                .position(|&q| q == p)
+                .expect("position in its group")
+    })
+}
+
+/// The group's sign bins, in reverse scan order (`nonzero`, which starts at
+/// the group's last significant position). The group's first significant
+/// position hides its sign in the parity of the group's level sum when the
+/// group spans more than [`SIGN_HIDING_THRESHOLD`] positions (§7.3.11.11).
+fn signs(
+    io: &mut impl Bins,
+    source: &[i32],
+    values: &mut [i32],
+    scan: &[usize],
+    first: usize,
+    nonzero: &[usize],
+) -> Result<()> {
+    let first_sig = scan_index(scan, first, nonzero.last());
+    let last_sig = scan_index(scan, first, nonzero.first());
+    let sign_hidden = last_sig - first_sig > SIGN_HIDING_THRESHOLD;
+    let mut sum = 0u32;
+    for (i, &p) in nonzero.iter().enumerate() {
+        if values[p] > 32767 {
+            return Err(DecodeError::Malformed("VVC coefficient range"));
+        }
+        sum += values[p].unsigned_abs();
+        let negative = if sign_hidden && i + 1 == nonzero.len() {
+            sum % 2 == 1
+        } else {
+            io.bypass(u32::from(source[p] < 0), 1)? != 0
+        };
+        if negative {
+            values[p] = -values[p];
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn code(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -284,14 +333,7 @@ pub(crate) fn code(
                 nonzero.push(p);
             }
         }
-        for &p in nonzero.as_slice() {
-            if values[p] > 32767 {
-                return Err(DecodeError::Malformed("VVC coefficient range"));
-            }
-            if io.bypass(u32::from(source[p] < 0), 1)? != 0 {
-                values[p] = -values[p];
-            }
-        }
+        signs(io, source, &mut values, scan, first, nonzero.as_slice())?;
     }
     Ok(values)
 }
@@ -316,6 +358,56 @@ impl Bins for BitCost {
 mod tests {
     use super::*;
 
+    /// Give each sign-hiding group the parity its first level's sign needs
+    /// by flipping that sign (any parity-consistent levels test the walk).
+    fn hide_signs_by_flipping(levels: &mut [i32], side: usize) {
+        for span in crate::scan::positions(side).as_chunks::<GROUP_SIZE>().0 {
+            let nonzero: Vec<usize> = (0..GROUP_SIZE).filter(|&n| levels[span[n]] != 0).collect();
+            let (Some(&first), Some(&last)) = (nonzero.first(), nonzero.last()) else {
+                continue;
+            };
+            let sum: u32 = span.iter().map(|&p| levels[p].unsigned_abs()).sum();
+            if last - first > SIGN_HIDING_THRESHOLD && (sum % 2 == 1) != (levels[span[first]] < 0) {
+                levels[span[first]] = -levels[span[first]];
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_signs_follow_the_group_parity() {
+        let positions = crate::scan::positions(4);
+        for (levels_in_scan, expect_hidden) in [
+            ([-1, 0, 0, 0, 2], true),  // sum 3 odd: first is negative
+            ([1, 0, 0, 0, 1], true),   // sum 2 even: first is positive
+            ([-1, 0, 0, 1, 0], false), // span 3: the sign is coded
+        ] {
+            let mut source = vec![0; 16];
+            for (n, &level) in levels_in_scan.iter().enumerate() {
+                source[positions[n]] = level;
+            }
+            let mut coded = BitCost::default();
+            let mut contexts = CoeffContexts::new(37, true);
+            assert_eq!(
+                code(&mut coded, &mut contexts, &source, 4, 0).unwrap(),
+                source
+            );
+            let mut writer = CabacWriter::new();
+            let mut contexts = CoeffContexts::new(37, true);
+            code(&mut writer, &mut contexts, &source, 4, 0).unwrap();
+            writer.encode_terminate(true);
+            let mut bits = writer.finish();
+            bits.trailing_bits();
+            let bytes = bits.into_bytes();
+            let mut reader = Reader::new(&bytes).unwrap();
+            let mut contexts = CoeffContexts::new(37, true);
+            assert_eq!(
+                code(&mut reader, &mut contexts, &[0; 16], 4, 0).unwrap(),
+                source,
+                "hidden {expect_hidden}"
+            );
+        }
+    }
+
     #[test]
     fn sparse_dense_and_escape_levels_roundtrip() {
         for side in [4, 8, 16, 32] {
@@ -338,6 +430,7 @@ mod tests {
                                 _ => 0,
                             };
                         }
+                        hide_signs_by_flipping(&mut source, side);
                         let mut writer = CabacWriter::new();
                         let mut contexts = CoeffContexts::new(37, inter);
                         assert_eq!(

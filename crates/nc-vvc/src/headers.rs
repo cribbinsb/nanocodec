@@ -126,7 +126,7 @@ pub(crate) fn sps_tools(w: &mut BitWriter) {
     w.put_bit(false); // LADF
     w.put_bit(false); // scaling lists
     w.put_bit(false); // dependent quantization
-    w.put_bit(false); // sign hiding
+    w.put_bit(true); // sign hiding (sps_sign_data_hiding_enabled_flag)
     w.put_bit(false); // virtual boundaries
     w.put_bit(false); // HRD
     w.put_bit(false); // field sequence
@@ -241,6 +241,7 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8) -> Vec<u8> {
     w.put_se(qp as i32 - 26);
     w.put_bit(true); // luma SAO enabled
     w.put_bit(true); // chroma SAO enabled
+    w.put_bit(true); // sh_sign_data_hiding_used_flag (no dependent quantization)
     w.trailing_bits(); // byte_alignment before CABAC
     w.into_bytes()
 }

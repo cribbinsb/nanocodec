@@ -244,6 +244,15 @@ impl VvcQuantizer {
         let limit = ((1i64 << q.qbits) - i64::from(q.offset) - 1) / i64::from(q.scale);
         u32::try_from(limit.max(0)).unwrap_or(u32::MAX)
     }
+
+    /// `coefficient`'s magnitude in quantiser steps before rounding
+    /// (`|c| · scale / 2^qbits`): what an encoder's level adjustments (sign
+    /// hiding parity, trellis) weigh their squared error in.
+    #[must_use]
+    pub fn magnitude_in_steps(&self, coefficient: i32) -> f64 {
+        let q = &self.0;
+        (f64::from(coefficient.unsigned_abs()) * f64::from(q.scale)) / f64::from(1u32 << q.qbits)
+    }
 }
 
 /// H.264 quantiser and scaling parameters for one QP and prediction type

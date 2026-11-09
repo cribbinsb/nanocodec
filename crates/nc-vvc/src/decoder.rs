@@ -210,7 +210,7 @@ fn decode_slice(
         return Err(DecodeError::Malformed("VVC QP"));
     }
     let qp = qp as u32;
-    r.skip_bits(2)?; // luma/chroma SAO flags validated by canonical header
+    r.skip_bits(3)?; // SAO luma/chroma and sign hiding flags, validated by canonical header
     r.trailing_bits()?;
     let prefix = headers::slice(qp, inter_frame, poc);
     if !bytes.starts_with(&prefix) {
