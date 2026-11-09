@@ -26,8 +26,23 @@ SAO, CTU 32 / min CU 8, TU depth 1 intra and inter.
   TreesAndGrass -8.9% Y / -6.1% NEG at fixed QP, but J_real TRAIN
   (18 clips incl. texture) WORSE: quality -1.3% full / +0.4% low (texture
   low +2.8%), +3.1% instructions (AV1 +4.4 / +10.2%, not screened). It
-  helps at high rates and hurts low ones; a QP-dependent removal could keep
-  the high-rate half.
+  helps at high rates and hurts low ones. **Landed instead:**
+  `planner.depth_removal_min_quantizer` (relative quantizer below which
+  removal is skipped; default 0), HEVC Default 0.86 (no removal at QP <= 43),
+  Fast 0. Fixed-QP proxy (8 clips incl. texture, 60f): off -3.23%, 0.86
+  -2.52%, 0.78 -0.78%, 0.70 -0.06% PSNR-YUV. J_real TRAIN at 0.86: BETTER,
+  quality -1.7% full / -0.0% low (texture -2.1 / +1.4%), no guards.
+- **Block QP (cu_qp_delta) not implemented** (AQ failed J_real on H.264, so
+  no proven payoff yet). Where it plugs in: `FrameQuantization` (λ, dead
+  zones, quantizers for one QP per frame) needs a per-QP cache and
+  `BlockDecision::qp_offset` routed into the CU records; PPS
+  `cu_qp_delta_enabled_flag` (headers.rs, now false) and
+  `diff_cu_qp_delta_depth`; `cu_qp_delta_abs`/sign in the first coded TU of
+  each quantization group (§7.3.8.12, §7.3.8.14) with qPY_PRED from
+  left/above in the CTB, else the previous QP in decoding order (§8.6.1);
+  deblocking per-edge QP average of QpP/QpQ (§8.7.2.5.3; deblock.rs uses one
+  `strength.qp` now); our decoder's cu()/tu() and grid must track QpY; the
+  random-decision stress already sends `qp_offset` once `SUPPORTS_BLOCK_QP`.
 
 ## Pan vs x265 superfast: diagnosis and Default cheap-vector refinement (2026-11-09)
 
