@@ -292,6 +292,10 @@ impl Decoder {
             cdfs: cdfs.saved(),
             header: slot_header(header),
         });
+        // Our hold on the reference ends here, so a slot the refresh
+        // replaces can hand its picture back for reuse instead of freeing
+        // it (with the hold, every frame allocated and zeroed a new one).
+        drop(reference);
         self.refresh(&saved, header.refresh_frame_flags);
         if let Ok(unused) = Rc::try_unwrap(saved) {
             self.pictures.give(unused.picture);
