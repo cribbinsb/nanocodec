@@ -22,6 +22,9 @@ fi
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128 -C link-arg=-zstack-size=8388608"
 cargo build --locked --release -p nc-web --target wasm32-unknown-unknown -j "${BUILD_JOBS:-2}"
 target_root=${CARGO_TARGET_DIR:-$repo_root/target}
-mkdir -p web/pkg
-"$bindgen" "$target_root/wasm32-unknown-unknown/release/nc_web.wasm" --target web --out-dir web/pkg --out-name nc_web
-printf 'Built web/pkg. Serve with: python3 -m http.server 8765 --bind 127.0.0.1 --directory web\n'
+# PKG_DIR builds elsewhere (e.g. a benchmark A/B) without replacing web/pkg.
+pkg_dir=${PKG_DIR:-web/pkg}
+mkdir -p "$pkg_dir"
+"$bindgen" "$target_root/wasm32-unknown-unknown/release/nc_web.wasm" --target web --out-dir "$pkg_dir" --out-name nc_web
+printf 'Built %s.' "$pkg_dir"
+printf ' Serve with: python3 -m http.server 8765 --bind 127.0.0.1 --directory web\n'
