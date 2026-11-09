@@ -121,6 +121,10 @@ impl MotionGrid {
         };
         crate::intra::mpm(left, above)
     }
+    /// Side of the coded block covering luma sample `(x, y)`, if any.
+    pub(crate) fn block_side(&self, x: usize, y: usize) -> Option<usize> {
+        self.get(x as isize, y as isize).map(|c| c.side)
+    }
     pub(crate) fn deblocking_edge(
         &self,
         x: usize,

@@ -32,57 +32,87 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
     for horizontal in [false, true] {
         // Edges lie on CU (= TU) boundaries, and CUs are at least 8x8, so
         // only every second 4-sample column (vertical edges) or row
-        // (horizontal edges) can hold one; the others are skipped unvisited.
-        let (step_x, step_y) = if horizontal {
-            (SEGMENT, MIN_CU)
-        } else {
-            (MIN_CU, SEGMENT)
-        };
-        for y in (0..picture.height()).step_by(step_y) {
-            for x in (0..picture.width()).step_by(step_x) {
-                let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
+        // (horizontal edges) can hold one. Along each line of positions the
+        // walk jumps from one coded block to the next: a vertical edge is a
+        // block's left side, a horizontal one its top side, so the positions
+        // inside a block are never visited.
+        let row_step = if horizontal { MIN_CU } else { SEGMENT };
+        for y in (0..picture.height()).step_by(row_step) {
+            let mut x = 0;
+            while x < picture.width() {
+                let Some(side) = grid.block_side(x, y) else {
+                    x += MIN_CU;
                     continue;
                 };
-                let boundary = horizontal && y.is_multiple_of(CTU_SIZE);
-                for plane in PlaneIndex::ALL {
-                    let bs = strength[plane as usize];
-                    if bs == 0 {
-                        continue;
-                    }
-                    let qp = qp[usize::from(plane != PlaneIndex::Y)] as usize;
-                    let tc = (TC[qp + 2 * (usize::from(bs) - 1)] + 2) >> 2;
-                    let beta = BETA[qp];
-                    if plane == PlaneIndex::Y {
-                        let lengths = [
-                            if sizes[0] >= LARGE_BLOCK && !boundary {
-                                LONG_REACH
-                            } else {
-                                SHORT_REACH
-                            },
-                            if sizes[1] >= LARGE_BLOCK {
-                                LONG_REACH
-                            } else {
-                                SHORT_REACH
-                            },
-                        ];
-                        let mut samples = gather::<4, 16>(picture, plane, x, y, horizontal);
-                        dsp.vvc_deblock_luma(&mut samples, beta, tc, lengths);
-                        store(picture, plane, x, y, horizontal, &samples);
-                    } else {
-                        let perp = if horizontal { y } else { x };
-                        let large = sizes.iter().all(|&s| s >= 16);
-                        if !perp.is_multiple_of(16) || (bs == 1 && !large) {
-                            continue;
-                        }
-                        let mut samples = gather::<2, 8>(picture, plane, x / 2, y / 2, horizontal);
-                        dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
-                        store(picture, plane, x / 2, y / 2, horizontal, &samples);
-                    }
+                let block_end = x - x % side + side;
+                let segments = if !horizontal {
+                    x..x + 1
+                } else if y.is_multiple_of(side) {
+                    x..block_end.min(picture.width())
+                } else {
+                    x..x
+                };
+                for x in segments.step_by(SEGMENT) {
+                    edge(dsp, picture, grid, qp, (x, y), horizontal);
                 }
+                x = block_end;
             }
         }
     }
 }
+
+/// Filter the planes across the 4-sample luma segment at `(x, y)` (and its
+/// chroma counterpart), when a coded block edge with non-zero strength lies
+/// there.
+fn edge(
+    dsp: &nc_dsp::Dsp,
+    picture: &mut Picture,
+    grid: &MotionGrid,
+    qp: [u32; 2],
+    (x, y): (usize, usize),
+    horizontal: bool,
+) {
+    let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
+        return;
+    };
+    let boundary = horizontal && y.is_multiple_of(CTU_SIZE);
+    for plane in PlaneIndex::ALL {
+        let bs = strength[plane as usize];
+        if bs == 0 {
+            continue;
+        }
+        let qp = qp[usize::from(plane != PlaneIndex::Y)] as usize;
+        let tc = (TC[qp + 2 * (usize::from(bs) - 1)] + 2) >> 2;
+        let beta = BETA[qp];
+        if plane == PlaneIndex::Y {
+            let lengths = [
+                if sizes[0] >= LARGE_BLOCK && !boundary {
+                    LONG_REACH
+                } else {
+                    SHORT_REACH
+                },
+                if sizes[1] >= LARGE_BLOCK {
+                    LONG_REACH
+                } else {
+                    SHORT_REACH
+                },
+            ];
+            let mut samples = gather::<4, 16>(picture, plane, x, y, horizontal);
+            dsp.vvc_deblock_luma(&mut samples, beta, tc, lengths);
+            store(picture, plane, x, y, horizontal, &samples);
+        } else {
+            let perp = if horizontal { y } else { x };
+            let large = sizes.iter().all(|&s| s >= 16);
+            if !perp.is_multiple_of(16) || (bs == 1 && !large) {
+                continue;
+            }
+            let mut samples = gather::<2, 8>(picture, plane, x / 2, y / 2, horizontal);
+            dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
+            store(picture, plane, x / 2, y / 2, horizontal, &samples);
+        }
+    }
+}
+
 /// The `L` lines of `W` samples across the edge at `(x, y)`, line by line.
 /// Each picture row is fetched once (a horizontal edge's lines are columns).
 fn gather<const L: usize, const W: usize>(
