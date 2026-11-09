@@ -188,6 +188,20 @@ harness that produces golden vectors checked into the tests.
    inter-intra blending (§7.11.3.13); OBMC blending (§7.11.3.10); the warp
    filter plus the pure `warp_estimation` and `setup_shear` (§7.11.3.5–8).
    Today's regular 8-tap SIMD stays the special case.
+   **Done (2026-11-09, 7614241e + warp slice):** `nc_dsp::av1_mc::{filter,
+   convolve, scale, blend, mask, warp}`. Entry points:
+   `Dsp::av1_predict` / `av1_predict_compound` (window 3 up/left of the
+   integer position, `Av1McAxis::span`), `av1_scale_position`,
+   `av1_blend_{average,distance,mask,interintra}`, `av1_distance_weights`,
+   `av1_obmc_blend`, `Av1WedgeMasks`, `av1_difference_weight_mask`,
+   `av1_interintra_smooth_mask`, `av1_setup_shear` (warpValid),
+   `av1_warp_estimation` (LocalValid), `av1_warp[_compound]`. All scalar
+   except the unscaled single-family 4..64 case, which reaches today's
+   SIMD kernels; all bit-exact against libaom's C code
+   (`nc-checkasm/tests/av1_mc_golden.rs`; the C harness is not kept).
+   Not done: libaom also clamps scaled start positions to the extended
+   border (`dec_calc_subpel_params`), a caller-side step; no SIMD for
+   compound/dual/scaled paths, which our own streams never use.
 3. **Loop restoration and superres (§7.16, §7.17)** — nc-dsp kernels plus
    `decoder/restoration.rs`: `apply(frame: &mut Picture, boundaries:
    &StripeBoundaries /* deblocked rows saved before CDEF, §7.17 */,
