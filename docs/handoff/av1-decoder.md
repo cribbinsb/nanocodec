@@ -306,6 +306,13 @@ on/off, filter type) and `cfl.c` (14 sizes x 200 cases):
 `crates/nc-checkasm/tests/av1_block_intra_golden.rs`. Filter intra stays
 square (`IntraEdges::predict_filter`); palette is not done.
 
+Filter intra of every shape up to 32x32 (2026-11-09):
+`Dsp::av1_intra_predict_filter_block(&BlockEdges, FilterIntraMode, dst)`
+(the ISA's patch kernel; scalar reference `BlockEdges::predict_filter`).
+The patch kernels and grid now take `(width, height)`; square callers are
+unchanged. Golden-tested against libaom's filter-intra builder (14 shapes
+x 200 cases, every ISA); nc-checkasm compares the rectangles too.
+
 ## Next steps (critical path, 2026-11-09)
 
 1. Rectangular and 4x4 blocks through the block layer: decoder-owned

@@ -223,7 +223,30 @@ impl Dsp {
         edges.predict_filter_with(
             // SAFETY: the table was built for a supported ISA; the kernel
             // indexes the grid, whose side `predict_filter_with` checked.
-            |grid, n, mode| unsafe { kernel(grid, n, mode) },
+            |grid, width, height, mode| unsafe { kernel(grid, width, height, mode) },
+            mode,
+            dst,
+        );
+    }
+
+    /// AV1 filter intra of any block shape up to 32x32, as
+    /// [`BlockEdges::predict_filter`](crate::intra_prediction::av1_block::BlockEdges::predict_filter)
+    /// but with this ISA's patch kernel.
+    ///
+    /// # Panics
+    ///
+    /// As `BlockEdges::predict_filter`.
+    pub fn av1_intra_predict_filter_block(
+        &self,
+        edges: &crate::intra_prediction::av1_block::BlockEdges,
+        mode: crate::intra_prediction::filter::FilterIntraMode,
+        dst: &mut nc_common::PlaneViewMut<'_>,
+    ) {
+        let kernel = self.av1_filter_intra;
+        edges.predict_filter_with(
+            // SAFETY: the table was built for a supported ISA; the kernel
+            // indexes the grid, whose sides `predict_filter_with` checked.
+            |grid, width, height, mode| unsafe { kernel(grid, width, height, mode) },
             mode,
             dst,
         );

@@ -27,14 +27,15 @@ const PATCH_H: usize = 2;
 #[inline(always)]
 pub(crate) unsafe fn filter_patches<V: I16Lanes>(
     grid: &mut FilterGrid,
-    n: usize,
+    width: usize,
+    height: usize,
     mode: FilterIntraMode,
 ) {
     assert_eq!(V::LANES, PATCH_SAMPLES);
     let weights: [V; TAPS] = FILTER_TAP_COLUMNS[mode.symbol()].map(|column| V::load(&column));
     let round = V::splat(1 << (SCALE_BITS - 1));
-    for r in (1..=n).step_by(PATCH_H) {
-        for c in (1..=n).step_by(PATCH_W) {
+    for r in (1..=height).step_by(PATCH_H) {
+        for c in (1..=width).step_by(PATCH_W) {
             let inputs = patch_inputs(grid, r, c);
             let mut sum = round;
             for (&input, &weight) in inputs.iter().zip(&weights) {
@@ -55,9 +56,14 @@ macro_rules! av1_intra_kernels {
         use $crate::intra_prediction::filter::{FilterGrid, FilterIntraMode};
 
         $(#[$attr])*
-        pub(crate) unsafe fn filter_patches(grid: &mut FilterGrid, n: usize, mode: FilterIntraMode) {
+        pub(crate) unsafe fn filter_patches(
+            grid: &mut FilterGrid,
+            width: usize,
+            height: usize,
+            mode: FilterIntraMode,
+        ) {
             // SAFETY: see the module docs.
-            unsafe { super::generic::filter_patches::<$v8>(grid, n, mode) }
+            unsafe { super::generic::filter_patches::<$v8>(grid, width, height, mode) }
         }
     };
 }

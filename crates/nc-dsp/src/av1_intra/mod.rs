@@ -31,13 +31,20 @@ pub(crate) mod neon;
 #[allow(unsafe_code)]
 pub(crate) mod simd128;
 
-/// The patches of an `n`-sided filter intra block (`filter::predict_patches`).
-pub(crate) type FilterPatchesFn = unsafe fn(grid: &mut FilterGrid, n: usize, mode: FilterIntraMode);
+/// The patches of a `width`x`height` filter intra block
+/// (`filter::predict_patches`).
+pub(crate) type FilterPatchesFn =
+    unsafe fn(grid: &mut FilterGrid, width: usize, height: usize, mode: FilterIntraMode);
 
 /// The safe scalar reference as a table entry.
 #[allow(unsafe_code)]
-unsafe fn scalar_patches(grid: &mut FilterGrid, n: usize, mode: FilterIntraMode) {
-    filter::predict_patches(grid, n, mode);
+unsafe fn scalar_patches(
+    grid: &mut FilterGrid,
+    width: usize,
+    height: usize,
+    mode: FilterIntraMode,
+) {
+    filter::predict_patches(grid, width, height, mode);
 }
 
 /// The kernel of `isa`. Calling it needs `isa`'s support, which

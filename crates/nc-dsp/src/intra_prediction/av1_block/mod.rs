@@ -1,7 +1,9 @@
 //! AV1 intra prediction of any transform-block shape (AV1 §7.11.2), for the
 //! decoder: rectangular DC, smooth and Paeth, directional prediction with
 //! the intra edge filter and edge upsampling (§7.11.2.4, .9–.12), and
-//! chroma from luma at every size ([`cfl`], §7.11.5).
+//! chroma from luma at every size ([`cfl`], §7.11.5), and filter intra of
+//! every shape up to 32x32 (§7.11.2.3; [`BlockEdges::predict_filter`],
+//! with SIMD patches through `Dsp::av1_intra_predict_filter_block`).
 //!
 //! [`BlockEdges::read`] forms `AboveRow` and `LeftCol` from the picture and
 //! the availability the block layer derives (§7.11.2); [`BlockEdges::predict`]
@@ -21,6 +23,7 @@ mod edge;
 
 use nc_common::{Plane, PlaneViewMut};
 
+use super::filter::{FILTER_INTRA_MAX_SIZE, FilterGrid, FilterIntraMode, predict_patches};
 use super::{
     DC_NO_NEIGHBOURS, EDGE_LEN, IntraEdges, IntraMode, MAX_INTRA_SIZE, SMOOTH_SCALE, SMOOTH_SHIFT,
     SMOOTH_WEIGHTS, paeth,
@@ -238,6 +241,28 @@ impl BlockEdges {
                 directional::predict(self, angle, edge_filter, dst);
             }
         }
+    }
+
+    /// Fill the block with filter intra `mode` (§7.11.2.3); the scalar
+    /// reference.
+    ///
+    /// # Panics
+    ///
+    /// If a side exceeds 32 or `dst` is not the block's size.
+    pub fn predict_filter(&self, mode: FilterIntraMode, dst: &mut PlaneViewMut<'_>) {
+        self.predict_filter_with(predict_patches, mode, dst);
+    }
+
+    /// [`Self::predict_filter`] with `patches` computing the patches.
+    pub(crate) fn predict_filter_with(
+        &self,
+        patches: impl FnOnce(&mut FilterGrid, usize, usize, FilterIntraMode),
+        mode: FilterIntraMode,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(self.width <= FILTER_INTRA_MAX_SIZE && self.height <= FILTER_INTRA_MAX_SIZE);
+        self.square
+            .predict_filter_block(self.width, self.height, patches, mode, dst);
     }
 
     /// The DC value (§7.11.2.5): the rounded mean of the available edges.

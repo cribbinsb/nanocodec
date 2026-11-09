@@ -172,11 +172,16 @@ pub(crate) fn store_patch(grid: &mut FilterGrid, r: usize, c: usize, values: [u8
     grid[r + 1][c..c + PATCH_W].copy_from_slice(&values[PATCH_W..]);
 }
 
-/// The scalar patches of an `n`-sided block (see [`FilterGrid`]).
-pub(crate) fn predict_patches(grid: &mut FilterGrid, n: usize, mode: FilterIntraMode) {
+/// The scalar patches of a `width`x`height` block (see [`FilterGrid`]).
+pub(crate) fn predict_patches(
+    grid: &mut FilterGrid,
+    width: usize,
+    height: usize,
+    mode: FilterIntraMode,
+) {
     let taps = &FILTER_TAPS[mode.symbol()];
-    for r in (1..=n).step_by(PATCH_H) {
-        for c in (1..=n).step_by(PATCH_W) {
+    for r in (1..=height).step_by(PATCH_H) {
+        for c in (1..=width).step_by(PATCH_W) {
             let inputs = patch_inputs(grid, r, c);
             let values = taps.map(|tap| {
                 let sum: i32 = tap.iter().zip(inputs).map(|(&t, p)| t * i32::from(p)).sum();
@@ -203,21 +208,40 @@ impl IntraEdges {
     /// [`Self::predict_filter`] with `patches` computing the patches.
     pub(crate) fn predict_filter_with(
         &self,
-        patches: impl FnOnce(&mut FilterGrid, usize, FilterIntraMode),
+        patches: impl FnOnce(&mut FilterGrid, usize, usize, FilterIntraMode),
         mode: FilterIntraMode,
         dst: &mut PlaneViewMut<'_>,
     ) {
-        let n = self.size;
-        assert!(n <= FILTER_INTRA_MAX_SIZE && dst.width() == n && dst.height() == n);
+        self.predict_filter_block(self.size, self.size, patches, mode, dst);
+    }
+
+    /// Filter intra of a `width`x`height` block from these edges
+    /// (`AboveRow[0..width]`, `LeftCol[0..height]` and the corner):
+    /// §7.11.2.3 for any shape up to 32x32.
+    ///
+    /// # Panics
+    ///
+    /// If a side exceeds [`FILTER_INTRA_MAX_SIZE`] or `dst` is not
+    /// `width`x`height`.
+    pub(crate) fn predict_filter_block(
+        &self,
+        width: usize,
+        height: usize,
+        patches: impl FnOnce(&mut FilterGrid, usize, usize, FilterIntraMode),
+        mode: FilterIntraMode,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(width <= FILTER_INTRA_MAX_SIZE && height <= FILTER_INTRA_MAX_SIZE);
+        assert!(dst.width() == width && dst.height() == height);
         let mut grid: FilterGrid = [[0; FILTER_INTRA_MAX_SIZE + 1]; FILTER_INTRA_MAX_SIZE + 1];
         grid[0][0] = self.corner;
-        grid[0][1..=n].copy_from_slice(&self.above[..n]);
-        for (r, &sample) in self.left[..n].iter().enumerate() {
+        grid[0][1..=width].copy_from_slice(&self.above[..width]);
+        for (r, &sample) in self.left[..height].iter().enumerate() {
             grid[r + 1][0] = sample;
         }
-        patches(&mut grid, n, mode);
-        for (r, row) in grid[1..=n].iter().enumerate() {
-            dst.row_mut(r)[..n].copy_from_slice(&row[1..=n]);
+        patches(&mut grid, width, height, mode);
+        for (r, row) in grid[1..=height].iter().enumerate() {
+            dst.row_mut(r)[..width].copy_from_slice(&row[1..=width]);
         }
     }
 }

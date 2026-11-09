@@ -12,6 +12,8 @@
 //! produced once by a throwaway C harness linked against libaom that runs
 //! this same generator (not kept in the repository).
 //!
+//! Filter intra of every shape up to 32x32 (`Dsp::av1_intra_predict_filter_block`
+//! on every ISA) is checked against the same builder with a filter mode.
 //! Chroma from luma (4:2:0) is checked the same way against libaom's
 //! `cfl.c` subsampling, padding, averaging and prediction, with luma
 //! extents that may stop short of the chroma block.
@@ -20,6 +22,8 @@ use nc_checkasm::rng::Rng;
 use nc_common::{Plane, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av1_block::cfl::CflAc;
 use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
+use nc_dsp::intra_prediction::filter::FilterIntraMode;
+use nc_dsp::{Dsp, Isa};
 
 /// Cases per size.
 const CASES: u64 = 400;
@@ -217,4 +221,85 @@ const CFL_GOLDEN: [u64; 14] = [
     0x4110_37d8_6034_547e,
     0x5031_532e_5c94_f1c2,
     0xac3c_0e51_435f_7879,
+];
+
+/// The top-left `width`x`height` of the random `frame` as a picture plane.
+fn picture(frame: &[u8], width: usize, height: usize) -> Plane {
+    let mut plane = Plane::new(width, height, 0).expect("plane");
+    let mut view = plane.view_mut();
+    for r in 0..height {
+        view.row_mut(r)[..width].copy_from_slice(&frame[r * BUFFER..r * BUFFER + width]);
+    }
+    plane
+}
+
+/// Shapes filter intra allows, in the order of [`FILTER_GOLDEN`].
+const FILTER_SIZES: [(usize, usize); 14] = [
+    (4, 4),
+    (8, 8),
+    (16, 16),
+    (32, 32),
+    (4, 8),
+    (8, 4),
+    (8, 16),
+    (16, 8),
+    (16, 32),
+    (32, 16),
+    (4, 16),
+    (16, 4),
+    (8, 32),
+    (32, 8),
+];
+const FILTER_CASES: u64 = 200;
+const FILTER_SEED_BASE: u64 = 0xF17A_0000;
+
+#[test]
+fn filter_intra_of_every_shape_matches_libaom() {
+    for isa in Isa::ALL {
+        let Some(dsp) = Dsp::with_isa(isa) else {
+            continue;
+        };
+        for (index, (&(w, h), expected)) in FILTER_SIZES.iter().zip(FILTER_GOLDEN).enumerate() {
+            let mut hash = FNV_OFFSET;
+            for k in 0..FILTER_CASES {
+                let mut rng = Rng::new(FILTER_SEED_BASE + 4096 * index as u64 + k);
+                let frame: Vec<u8> = (0..BUFFER * BUFFER).map(|_| rng.next_u64() as u8).collect();
+                let picture_w = ORIGIN + 4 + 4 * draw(&mut rng, 2 * w / 4 + 1);
+                let picture_h = ORIGIN + 4 + 4 * draw(&mut rng, 2 * h / 4 + 1);
+                let avail = EdgeAvail {
+                    have_above: draw(&mut rng, 4) != 0,
+                    have_left: draw(&mut rng, 4) != 0,
+                    ..EdgeAvail::default()
+                };
+                let mode = FilterIntraMode::ALL[draw(&mut rng, FilterIntraMode::ALL.len())];
+                let plane = picture(&frame, picture_w, picture_h);
+                let edges = BlockEdges::read(&plane, ORIGIN, ORIGIN, w, h, avail);
+                let mut prediction = vec![0u8; w * h];
+                let mut dst = PlaneViewMut::new(&mut prediction, w, w, h).expect("block");
+                dsp.av1_intra_predict_filter_block(&edges, mode, &mut dst);
+                for p in prediction {
+                    hash = (hash ^ u64::from(p)).wrapping_mul(FNV_PRIME);
+                }
+            }
+            assert_eq!(hash, expected, "{isa:?} {w}x{h}");
+        }
+    }
+}
+
+/// Per shape, in [`FILTER_SIZES`] order: libaom's hash.
+const FILTER_GOLDEN: [u64; 14] = [
+    0x8aca_39b9_1c34_25ce,
+    0xc8c6_9aa0_ff68_17d3,
+    0xdcc7_5cba_6709_1e87,
+    0xbb82_1adb_4396_b507,
+    0xd487_a4c6_a346_ac62,
+    0x66db_3c2a_a134_4053,
+    0x3654_dd0b_92e2_96ad,
+    0xf8ee_36ca_83ec_9b64,
+    0x353b_58f2_f18c_8f47,
+    0xc597_ae56_00dc_de89,
+    0x46e3_29d3_3ef1_ecf6,
+    0xc211_78df_4055_e485,
+    0xa1a3_eb9e_f69e_dc2d,
+    0xdbfe_6b7e_47f5_deba,
 ];
