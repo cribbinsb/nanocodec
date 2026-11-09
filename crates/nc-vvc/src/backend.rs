@@ -17,9 +17,14 @@ nc_encoder::param_group! {
         angular_candidates: 8.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
         angular_step: 2.0, [1.0, 8.0],
             "the SATD shortlist's first pass visits every Nth angular direction (a power of two), then refines around the kept ones at half the distance down to one: higher is faster",
-        inter_angular_candidates: 8.0, [0.0, 63.0],
+        // P-frame intra CUs mostly repair occlusions and brightness changes,
+        // where few directions matter: 3 candidates from a step-4 sweep vs
+        // 8 from step 2, staged TRAIN (k 0.1): P frames -7.6% instructions,
+        // quality +0.1% (proxy-6 J full +0.1%, low +0.2%), J_real -0.6%, no
+        // guard, periodic-key pulse 0.00 dB.
+        inter_angular_candidates: 3.0, [0.0, 63.0],
             "vvc.angular_candidates for intra CUs in P frames",
-        inter_angular_step: 2.0, [1.0, 8.0],
+        inter_angular_step: 4.0, [1.0, 8.0],
             "vvc.angular_step for intra CUs in P frames",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
