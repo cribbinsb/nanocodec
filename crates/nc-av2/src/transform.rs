@@ -236,9 +236,13 @@ pub fn quantize(
     let (chunks, tail) = ac.as_chunks::<LEVEL_CHUNK>();
     let (level_chunks, level_tail) = ac_levels.as_chunks_mut::<LEVEL_CHUNK>();
     for (levels, values) in level_chunks.iter_mut().zip(chunks) {
-        let nonzero = values.iter().fold(false, |any, c| {
-            any | (c.unsigned_abs() >= quantizer.zero_below)
-        });
+        // `|c| >= bound` as two signed comparisons (exact for every `c`,
+        // `i32::MIN` included, as the bound is far below 2^31), which
+        // baseline x86-64 SIMD has, unlike an unsigned one.
+        let bound = quantizer.zero_below as i32;
+        let nonzero = values.iter().fold(0u8, |any, &c| {
+            any | u8::from(c >= bound) | u8::from(c <= -bound)
+        }) != 0;
         if nonzero {
             for (level, &value) in levels.iter_mut().zip(values) {
                 *level = quantizer.level(value);
