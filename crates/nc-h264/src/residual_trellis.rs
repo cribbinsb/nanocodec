@@ -252,10 +252,14 @@ impl TrellisQuantizer {
         };
         // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
         let unit = 1.0 / f64::from(1_u32 << scale.qbits);
+        let half = 1_i64 << (scale.qbits - 1);
         self.candidates.clear();
         self.candidates.extend(scan[..=last].iter().map(|&p| {
-            let value = f64::from(coeffs[p].unsigned_abs()) * f64::from(scale.mf[p]) * unit;
-            let nearest = (value.round() as u32).max(levels[p].unsigned_abs());
+            // |c| · mf < 2^53, so `value` is exact and rounding it to the
+            // nearest (half away from zero) is this integer rounding.
+            let scaled = i64::from(coeffs[p].unsigned_abs()) * i64::from(scale.mf[p]);
+            let value = scaled as f64 * unit;
+            let nearest = (((scaled + half) >> scale.qbits) as u32).max(levels[p].unsigned_abs());
             Candidates::around(nearest, |level| {
                 let error = value - f64::from(level);
                 (error * error) as f32 * scale.step_sse
