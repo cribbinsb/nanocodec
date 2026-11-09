@@ -75,6 +75,10 @@ pub struct VvcBackend {
     motion: MotionGrid,
     items: Vec<syntax::Item>,
     sao: Vec<crate::sao::CtuSao>,
+    /// The predictors of the block the engine is deciding (set by
+    /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
+    /// CTU starts): the engine prices many modes of one block on one grid.
+    current: Option<(Block, crate::motion::Predictors)>,
     /// The CTUs' SAO choice on the last frame that searched every class.
     sao_searched: Vec<crate::sao::CtuSao>,
     /// Whether this frame searches every SAO class (`sao::SEARCH_INTERVAL`).
@@ -129,6 +133,7 @@ impl CodecBackend for VvcBackend {
             angular_candidates: params.angular_candidates.round() as usize,
             items: Vec::new(),
             sao: Vec::new(),
+            current: None,
             sao_searched: Vec::new(),
             sao_search: true,
             contexts: Contexts::new(config.quantizer, false),
@@ -176,15 +181,18 @@ impl CodecBackend for VvcBackend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        let p = self.motion.predictors(block);
+        let p = self.cache_predictors(block);
         out.extend(p.merge);
         out.extend(p.amvp);
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        Some(self.motion.predictors(block).merge[0])
+        Some(self.cache_predictors(block).merge[0])
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let p = self.motion.predictors(block);
+        let p = self
+            .current
+            .filter(|(cached, _)| cached == block)
+            .map_or_else(|| self.motion.predictors(block), |(_, p)| p);
         let c = &self.contexts;
         match *mode {
             PredictionMode::IntraDc => {
@@ -235,10 +243,12 @@ impl CodecBackend for VvcBackend {
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts = Contexts::new(self.qp, self.inter);
         self.motion.reset();
+        self.current = None;
     }
     fn begin_superblock(&mut self, x: usize, y: usize) {
         self.items.push(syntax::Item::Ctu { x, y });
         self.motion.begin_ctu(x);
+        self.current = None;
     }
     fn write_partition(&mut self, node: &Block, split: bool) {
         if node.log2_size > 3 {
@@ -357,6 +367,7 @@ impl CodecBackend for VvcBackend {
         });
         self.motion
             .record(block, decision.mode, skip, intra_mode, nonzero);
+        self.current = None;
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
         crate::filter::apply(&self.dsp, recon, &self.motion, self.quantizers().qp);
@@ -454,6 +465,13 @@ struct Rounding {
 }
 
 impl VvcBackend {
+    /// `block`'s predictors, kept for the engine's following `mode_bits`.
+    fn cache_predictors(&mut self, block: &Block) -> crate::motion::Predictors {
+        let p = self.motion.predictors(block);
+        self.current = Some((*block, p));
+        p
+    }
+
     /// The current picture's forward quantisers.
     fn quantizers(&self) -> recon::Quantizers {
         recon::Quantizers {
