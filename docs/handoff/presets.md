@@ -61,13 +61,21 @@ levers except HEVC deblocking, now `hevc.deblock_inter` (236eeab; in
 
 Fast's quality bar is the external anchor, not Default: every class's J_real
 quality and quality_low <= 0 vs SVT M12 rtc (H.264: openh264), at <= SVT's
-CPU, with the worst-1% / flicker / pulse guards vs that anchor. Pick the
+CPU, with the worst-1% / flicker / pulse guards vs that anchor, and worst-1%
+BD at most +10% in every class (not only class-balanced). Pick the
 cheapest front point meeting it, targeting <= 0.65x Default.
 `work/presets2/fastcheck.py CODEC PRESET.toml [train6|clips] [frames]` runs
 that check (CBR ladder, J_real terms; appends to fastchecks.jsonl). Current
-AV1 Fast passes with headroom (train6, 60f): class J-full bodycam -14.4,
-crowd -10.8, lowlight -24.9, pan -26.5, static -46.2%; J-low worst crowd
--16.8%; flicker +0.04 dB (guard 0.05). Studies `presets2-{av1,hevc}-g`
+AV1 Fast (train6, 60f): class J-full bodycam -14.4, crowd -10.8, lowlight
+-24.9, pan -26.5, static -46.2%; J-low worst crowd -16.8%; flicker +0.04 dB
+(guard 0.05). It FAILS the per-class worst-1% limit: bodycam worst-1%
+PSNR-Y +24.7% vs SVT (crowd +2.3%).
+
+**Weakness to route (in today's AV1 Fast):** under CBR the bodycam worst-1%
+luma frames are +24.7% vs SVT M12 (bodycam_bc1) while bodycam J-full is
+-14.4%: a few P frames collapse (suspect motion bursts or rate-control
+starvation; not yet diagnosed). Every Fast candidate must pass it.
+ Studies `presets2-{av1,hevc}-g`
 (class guard 25, so the sampler is no longer held near Default; HEVC space
 adds hevc.deblock_inter; warm start from -e/-f) start when the -f slices exit
 (`chain_g.sh`).
