@@ -903,14 +903,16 @@ impl CodecBackend for Vp9Backend {
                 };
                 let (filter, luma_ready) = self.choose_filter(source, reference, &position, mv);
                 let side = block.size();
+                let scratch = &mut self.scratch;
                 recon::predict_inter(
                     &self.dsp,
                     &mut self.inter,
-                    recon,
+                    &mut scratch.prediction,
                     (reference, &position),
                     (mv, filter),
-                    luma_ready.then_some(&self.scratch.filter_best[..side * side]),
+                    luma_ready.then_some(&scratch.filter_best[..side * side]),
                 );
+                copy_block_in(block, &scratch.prediction, recon, TrialPlanes::All);
                 Some((mode, mv, refs, filter))
             }
         };
@@ -922,8 +924,9 @@ impl CodecBackend for Vp9Backend {
             .random
             .as_mut()
             .is_some_and(RandomSyntax::drop_residual);
+        // An inter block's prediction is already saved in
+        // `scratch.prediction` (predicted there, then copied into `recon`).
         let (tx, known_bits) = if inter.is_some() && !drop_residual {
-            self.save_prediction(block, recon);
             self.code_inter_residuals(block, tx, source, recon)
         } else if let (Some(modes), false) = (intra_modes, drop_residual) {
             (
@@ -931,9 +934,6 @@ impl CodecBackend for Vp9Backend {
                 None,
             )
         } else {
-            if inter.is_some() {
-                self.save_prediction(block, recon);
-            }
             self.code_residuals(
                 block,
                 (tx, TrialPlanes::All),
@@ -1409,12 +1409,6 @@ impl Vp9Backend {
         let y = pick(PlaneIndex::Y, tx, y_costs);
         let uv = pick(PlaneIndex::U, uv_tx, &uv_costs[y as usize]);
         (y, uv)
-    }
-
-    /// Keep the block's inter prediction (all planes) for
-    /// [`Vp9Backend::drop_unprofitable_residual`].
-    fn save_prediction(&mut self, block: &Block, recon: &Picture) {
-        copy_block_out(block, recon, &mut self.scratch.prediction, TrialPlanes::All);
     }
 
     /// Keep the coded state of the current transform-size trial (its

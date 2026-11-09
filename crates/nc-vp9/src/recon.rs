@@ -13,9 +13,6 @@ use crate::intra_pred::{self, Edges};
 use crate::transform::{self, Steps, TxSize, TxType};
 use crate::types::{IntraMode, MI_SIZE, Mv};
 
-/// Largest prediction block: one 64x64 luma plane.
-const MAX_BLOCK_AREA: usize = 64 * 64;
-
 /// One transform block of a plane.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TxBlock {
@@ -141,37 +138,37 @@ pub(crate) fn intra_prediction_sse(
 #[derive(Debug)]
 pub(crate) struct InterScratch {
     pub window: Vec<u8>,
-    pub prediction: Vec<u8>,
 }
 
 impl InterScratch {
     pub(crate) fn new() -> Self {
         Self {
             window: vec![0; inter_pred::WINDOW_SAMPLES],
-            prediction: vec![0; MAX_BLOCK_AREA],
         }
     }
 }
 
-/// Inter prediction of every plane of a block into `recon`.
+/// Inter prediction of every plane of a block into `packed`, plane after
+/// plane at the block's size (the layout of the encoder's saved
+/// prediction, which it then copies into the reconstruction once).
 /// `luma`, when given, is the block's luma prediction already made with
 /// `filter` (the encoder's filter choice keeps it).
 pub(crate) fn predict_inter(
     dsp: &nc_dsp::Dsp,
     scratch: &mut InterScratch,
-    recon: &mut Picture,
+    packed: &mut [u8],
     (reference, position): (&Picture, &BlockPosition),
     (mv, filter): (Mv, nc_dsp::Vp9Filter),
     luma: Option<&[u8]>,
 ) {
-    let InterScratch { window, prediction } = scratch;
+    let mut offset = 0;
     for plane in PlaneIndex::ALL {
         let ss = usize::from(plane != PlaneIndex::Y);
         let side = (position.size * MI_SIZE) >> ss;
-        let x = (position.col * MI_SIZE) >> ss;
-        let y = (position.row * MI_SIZE) >> ss;
+        let out = &mut packed[offset..offset + side * side];
+        offset += side * side;
         if let (PlaneIndex::Y, Some(luma)) = (plane, luma) {
-            write_block(recon, plane, x, y, side, &luma[..side * side]);
+            out.copy_from_slice(&luma[..side * side]);
             continue;
         }
         inter_pred::predict(
@@ -181,10 +178,9 @@ pub(crate) fn predict_inter(
             position,
             mv,
             filter,
-            window,
-            &mut prediction[..side * side],
+            &mut scratch.window,
+            out,
         );
-        write_block(recon, plane, x, y, side, &prediction[..side * side]);
     }
 }
 
