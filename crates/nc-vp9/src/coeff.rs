@@ -59,10 +59,66 @@ pub(crate) enum PlaneType {
     Uv = 1,
 }
 
-/// One transform block's scan and neighbour lists.
+/// One transform block's scan and neighbour lists, and the scan index of
+/// every raster position.
 struct ScanOrder {
     scan: &'static [u16],
     neighbors: &'static [u16],
+    inverse: &'static [u16],
+}
+
+/// The scan index of every raster position of `scan`.
+const fn inverted<const N: usize>(scan: &[u16; N]) -> [u16; N] {
+    let mut inverse = [0; N];
+    let mut c = 0;
+    while c < N {
+        inverse[scan[c] as usize] = c as u16;
+        c += 1;
+    }
+    inverse
+}
+
+const DEFAULT_SCAN_4X4_INVERSE: [u16; 16] = inverted(&tables::DEFAULT_SCAN_4X4);
+const ROW_SCAN_4X4_INVERSE: [u16; 16] = inverted(&tables::ROW_SCAN_4X4);
+const COL_SCAN_4X4_INVERSE: [u16; 16] = inverted(&tables::COL_SCAN_4X4);
+const DEFAULT_SCAN_8X8_INVERSE: [u16; 64] = inverted(&tables::DEFAULT_SCAN_8X8);
+const ROW_SCAN_8X8_INVERSE: [u16; 64] = inverted(&tables::ROW_SCAN_8X8);
+const COL_SCAN_8X8_INVERSE: [u16; 64] = inverted(&tables::COL_SCAN_8X8);
+const DEFAULT_SCAN_16X16_INVERSE: [u16; 256] = inverted(&tables::DEFAULT_SCAN_16X16);
+const ROW_SCAN_16X16_INVERSE: [u16; 256] = inverted(&tables::ROW_SCAN_16X16);
+const COL_SCAN_16X16_INVERSE: [u16; 256] = inverted(&tables::COL_SCAN_16X16);
+const DEFAULT_SCAN_32X32_INVERSE: [u16; 1024] = inverted(&tables::DEFAULT_SCAN_32X32);
+
+/// Raster levels tested together for being all zero: most of a block's
+/// levels are, and a run of them costs one comparison instead of one scan
+/// lookup each.
+const ZERO_TEST_RUN: usize = 8;
+
+impl ScanOrder {
+    /// The scan indices of the last and second-to-last nonzero levels of
+    /// raster-order `levels`.
+    fn last_two_nonzero(&self, levels: &[i32]) -> (Option<usize>, Option<usize>) {
+        let (mut last, mut second) = (None, None);
+        for (run, chunk) in levels[..self.scan.len()].chunks(ZERO_TEST_RUN).enumerate() {
+            if chunk.iter().all(|&level| level == 0) {
+                continue;
+            }
+            for (i, _) in chunk.iter().enumerate().filter(|&(_, &level)| level != 0) {
+                let c = Some(usize::from(self.inverse[run * ZERO_TEST_RUN + i]));
+                if c > last {
+                    (last, second) = (c, last);
+                } else if c > second {
+                    second = c;
+                }
+            }
+        }
+        (last, second)
+    }
+
+    /// The end of block: one past the scan index of the last nonzero level.
+    fn end_of_block(&self, levels: &[i32]) -> usize {
+        self.last_two_nonzero(levels).0.map_or(0, |c| c + 1)
+    }
 }
 
 /// `vp9_scan_orders[tx][tx_type]`: row scan for vertical ADST, column scan
@@ -75,19 +131,64 @@ fn scan_order(tx: TxSize, ty: TxType) -> ScanOrder {
         DEFAULT_SCAN_32X32, DEFAULT_SCAN_32X32_NEIGHBORS, ROW_SCAN_4X4, ROW_SCAN_4X4_NEIGHBORS,
         ROW_SCAN_8X8, ROW_SCAN_8X8_NEIGHBORS, ROW_SCAN_16X16, ROW_SCAN_16X16_NEIGHBORS,
     };
-    let (scan, neighbors): (&'static [u16], &'static [u16]) = match (tx, ty) {
-        (TxSize::Tx4, TxType::AdstDct) => (&ROW_SCAN_4X4, &ROW_SCAN_4X4_NEIGHBORS),
-        (TxSize::Tx4, TxType::DctAdst) => (&COL_SCAN_4X4, &COL_SCAN_4X4_NEIGHBORS),
-        (TxSize::Tx4, _) => (&DEFAULT_SCAN_4X4, &DEFAULT_SCAN_4X4_NEIGHBORS),
-        (TxSize::Tx8, TxType::AdstDct) => (&ROW_SCAN_8X8, &ROW_SCAN_8X8_NEIGHBORS),
-        (TxSize::Tx8, TxType::DctAdst) => (&COL_SCAN_8X8, &COL_SCAN_8X8_NEIGHBORS),
-        (TxSize::Tx8, _) => (&DEFAULT_SCAN_8X8, &DEFAULT_SCAN_8X8_NEIGHBORS),
-        (TxSize::Tx16, TxType::AdstDct) => (&ROW_SCAN_16X16, &ROW_SCAN_16X16_NEIGHBORS),
-        (TxSize::Tx16, TxType::DctAdst) => (&COL_SCAN_16X16, &COL_SCAN_16X16_NEIGHBORS),
-        (TxSize::Tx16, _) => (&DEFAULT_SCAN_16X16, &DEFAULT_SCAN_16X16_NEIGHBORS),
-        (TxSize::Tx32, _) => (&DEFAULT_SCAN_32X32, &DEFAULT_SCAN_32X32_NEIGHBORS),
-    };
-    ScanOrder { scan, neighbors }
+    let (scan, neighbors, inverse): (&'static [u16], &'static [u16], &'static [u16]) =
+        match (tx, ty) {
+            (TxSize::Tx4, TxType::AdstDct) => (
+                &ROW_SCAN_4X4,
+                &ROW_SCAN_4X4_NEIGHBORS,
+                &ROW_SCAN_4X4_INVERSE,
+            ),
+            (TxSize::Tx4, TxType::DctAdst) => (
+                &COL_SCAN_4X4,
+                &COL_SCAN_4X4_NEIGHBORS,
+                &COL_SCAN_4X4_INVERSE,
+            ),
+            (TxSize::Tx4, _) => (
+                &DEFAULT_SCAN_4X4,
+                &DEFAULT_SCAN_4X4_NEIGHBORS,
+                &DEFAULT_SCAN_4X4_INVERSE,
+            ),
+            (TxSize::Tx8, TxType::AdstDct) => (
+                &ROW_SCAN_8X8,
+                &ROW_SCAN_8X8_NEIGHBORS,
+                &ROW_SCAN_8X8_INVERSE,
+            ),
+            (TxSize::Tx8, TxType::DctAdst) => (
+                &COL_SCAN_8X8,
+                &COL_SCAN_8X8_NEIGHBORS,
+                &COL_SCAN_8X8_INVERSE,
+            ),
+            (TxSize::Tx8, _) => (
+                &DEFAULT_SCAN_8X8,
+                &DEFAULT_SCAN_8X8_NEIGHBORS,
+                &DEFAULT_SCAN_8X8_INVERSE,
+            ),
+            (TxSize::Tx16, TxType::AdstDct) => (
+                &ROW_SCAN_16X16,
+                &ROW_SCAN_16X16_NEIGHBORS,
+                &ROW_SCAN_16X16_INVERSE,
+            ),
+            (TxSize::Tx16, TxType::DctAdst) => (
+                &COL_SCAN_16X16,
+                &COL_SCAN_16X16_NEIGHBORS,
+                &COL_SCAN_16X16_INVERSE,
+            ),
+            (TxSize::Tx16, _) => (
+                &DEFAULT_SCAN_16X16,
+                &DEFAULT_SCAN_16X16_NEIGHBORS,
+                &DEFAULT_SCAN_16X16_INVERSE,
+            ),
+            (TxSize::Tx32, _) => (
+                &DEFAULT_SCAN_32X32,
+                &DEFAULT_SCAN_32X32_NEIGHBORS,
+                &DEFAULT_SCAN_32X32_INVERSE,
+            ),
+        };
+    ScanOrder {
+        scan,
+        neighbors,
+        inverse,
+    }
 }
 
 fn band(tx: TxSize, c: usize) -> usize {
@@ -204,11 +305,7 @@ fn emit_tokens(
     emit: &mut impl FnMut(bool, u8, Option<Node>),
 ) -> usize {
     let order = scan_order(model.tx, model.ty);
-    let eob = order
-        .scan
-        .iter()
-        .rposition(|&i| levels[usize::from(i)] != 0)
-        .map_or(0, |c| c + 1);
+    let eob = order.end_of_block(levels);
     let mut cache = [0u8; 1024];
     let mut needs_eob = true;
     for (c, &position) in order.scan.iter().enumerate() {
@@ -302,6 +399,32 @@ pub(crate) fn write(
     )
 }
 
+/// Drop trailing ±1 levels of raster-order `levels` that stand at least
+/// `min_gap` scan positions after the previous nonzero level, from the end
+/// backwards (SVT-AV1 `shave_coeff`, as HEVC's `shave_isolated_ones`: an
+/// isolated high-frequency ±1 pays its end-of-block placement and zero
+/// tokens for almost no distortion; it is mostly noise). The first nonzero
+/// level is always kept. Returns whether any level remains.
+pub(crate) fn shave_isolated_ones(
+    levels: &mut [i32],
+    tx: TxSize,
+    ty: TxType,
+    min_gap: usize,
+) -> bool {
+    let order = scan_order(tx, ty);
+    loop {
+        let (Some(last), Some(previous)) = order.last_two_nonzero(levels) else {
+            // No level, or only the first one, which is always kept.
+            return levels[..order.scan.len()].iter().any(|&level| level != 0);
+        };
+        let position = usize::from(order.scan[last]);
+        if levels[position].abs() != 1 || last - previous < min_gap {
+            return true;
+        }
+        levels[position] = 0;
+    }
+}
+
 /// Estimated bits of coding `levels` (as [`write`], without counting).
 pub(crate) fn cost(levels: &[i32], model: Model, probs: &BandProbs, initial: usize) -> f32 {
     let mut bits = 0.0;
@@ -373,6 +496,34 @@ pub(crate) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shaving_drops_only_isolated_trailing_ones() {
+        let scan = scan_order(TxSize::Tx8, TxType::DctDct).scan;
+        let at = |c: usize| usize::from(scan[c]);
+        let mut levels = [0; 64];
+        levels[at(0)] = 3;
+        levels[at(2)] = 1;
+        levels[at(20)] = -1;
+        levels[at(40)] = 1;
+        assert!(shave_isolated_ones(
+            &mut levels,
+            TxSize::Tx8,
+            TxType::DctDct,
+            8
+        ));
+        // Both far ±1 levels go; the one 2 positions after the DC stays.
+        assert_eq!((levels[at(40)], levels[at(20)], levels[at(2)]), (0, 0, 1));
+        let mut lone = [0; 64];
+        lone[at(30)] = 1;
+        assert!(shave_isolated_ones(
+            &mut lone,
+            TxSize::Tx8,
+            TxType::DctDct,
+            8
+        ));
+        assert_eq!(lone[at(30)], 1, "the first level is always kept");
+    }
 
     #[test]
     fn every_size_round_trips_sparse_and_extreme_levels() {

@@ -117,6 +117,12 @@ nc_encoder::param_group! {
             "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
         intra_mode_search: 0.0, [0.0, 1.0],
             "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best",
+        /// 4 with `shave_gap` 8 (HEVC's pair): J_real TRAIN proxy-6 -1.2%
+        /// (full -1.5%, low -1.0%; NEG -3.3%, MS-SSIM -1.4%, VMAF -1.3%;
+        /// every class better), no guards, but +8.2% Jetson / +5.3% x86
+        /// CPU (more coded levels, more transform trials), so it stays a
+        /// quality lever. Shaving alone measured +0.1%; rounding 4 alone
+        /// -1.0% on crowd and low-light, -0.1% on TRAIN.
         inter_rounding_divisor: 6.0, [2.0, 6.0],
             "inter luma quantizer rounding offset 1/n of the step (HM 6; HEVC's encoder uses 4)",
         filter_sharpness: 0.0, [0.0, 7.0],
@@ -129,6 +135,9 @@ nc_encoder::param_group! {
             "intra blocks try this many smaller transforms below the largest",
         inter_tx_depth: 2.0, [0.0, 3.0],
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
+        /// See `inter_rounding_divisor`.
+        shave_gap: 0.0, [0.0, 16.0],
+            "drop trailing ±1 levels at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
@@ -150,12 +159,59 @@ enum QuantizerMode {
 }
 
 /// One coded transform block's levels, kept until its tokens are written.
+/// Compact (12 bytes): trial saves and restores copy every block's.
 #[derive(Clone, Copy)]
 struct CodedTx {
-    block: TxBlock,
+    plane: PlaneIndex,
+    tx: TxSize,
     ty: transform::TxType,
     eob_nonzero: bool,
-    levels_offset: usize,
+    /// Top-left in 4x4 units of the plane (the coefficient-context grid).
+    unit: (u16, u16),
+    levels_offset: u32,
+}
+
+impl CodedTx {
+    fn new(
+        block: &TxBlock,
+        ty: transform::TxType,
+        eob_nonzero: bool,
+        levels_offset: usize,
+    ) -> Self {
+        let unit = |sample: usize| u16::try_from(sample >> 2).expect("VP9 frames fit 16-bit units");
+        Self {
+            plane: block.plane,
+            tx: block.tx,
+            ty,
+            eob_nonzero,
+            unit: (unit(block.x), unit(block.y)),
+            levels_offset: u32::try_from(levels_offset).expect("per-block levels fit 32 bits"),
+        }
+    }
+
+    /// The coefficient probability model of the block.
+    fn model(&self, inter: bool) -> Model {
+        Model {
+            tx: self.tx,
+            ty: self.ty,
+            plane: if self.plane == PlaneIndex::Y {
+                PlaneType::Y
+            } else {
+                PlaneType::Uv
+            },
+            inter,
+        }
+    }
+
+    /// The block's levels in the scratch buffer.
+    fn levels(&self) -> std::ops::Range<usize> {
+        let start = self.levels_offset as usize;
+        start..start + self.tx.area()
+    }
+
+    fn units(&self) -> (usize, usize) {
+        (usize::from(self.unit.0), usize::from(self.unit.1))
+    }
 }
 
 /// Reusable per-block buffers.
@@ -187,9 +243,7 @@ impl Scratch {
     fn start_trial(&mut self, planes: TrialPlanes) {
         self.kept_chroma.clear();
         if planes == TrialPlanes::LumaOnly {
-            let first_chroma = self
-                .coded
-                .partition_point(|c| c.block.plane == PlaneIndex::Y);
+            let first_chroma = self.coded.partition_point(|c| c.plane == PlaneIndex::Y);
             self.kept_chroma.extend(self.coded.drain(first_chroma..));
         }
         self.coded.clear();
@@ -1347,23 +1401,12 @@ impl Vp9Backend {
             .iter()
             .filter(|c| c.eob_nonzero)
             .map(|coded| {
-                let b = coded.block;
-                let model = Model {
-                    tx: b.tx,
-                    ty: coded.ty,
-                    plane: if b.plane == PlaneIndex::Y {
-                        PlaneType::Y
-                    } else {
-                        PlaneType::Uv
-                    },
-                    inter,
-                };
+                let model = coded.model(inter);
                 let probs =
-                    &self.context.coef[b.tx as usize][model.plane as usize][usize::from(inter)];
-                let ctx = self.contexts.coefficient(b.plane, b.x >> 2, b.y >> 2, b.tx);
-                let levels =
-                    &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
-                coeff::cost(levels, model, probs, ctx)
+                    &self.context.coef[coded.tx as usize][model.plane as usize][usize::from(inter)];
+                let (ux, uy) = coded.units();
+                let ctx = self.contexts.coefficient(coded.plane, ux, uy, coded.tx);
+                coeff::cost(&self.scratch.levels[coded.levels()], model, probs, ctx)
             })
             .sum()
     }
@@ -1632,6 +1675,11 @@ impl Vp9Backend {
             }
         };
         let chroma_rounding = self.chroma_rounding(rounding);
+        let shave_gap = if self.lossless {
+            0
+        } else {
+            self.params.shave_gap.round() as usize
+        };
         let min_levels = (
             transform::planned_min_level(rounding, self.lambda_scale),
             transform::planned_min_level(chroma_rounding, self.lambda_scale),
@@ -1698,23 +1746,14 @@ impl Vp9Backend {
                         (rounding, min_level),
                         levels,
                     );
-                // Past qindex 255 the residual is quantised as if at the
-                // planned step (`FramePlan::lambda_scale`): λ alone left
-                // blocks drifting into dense residual (pan_bdd_00cef86b
-                // at 150 kbps: 283 kbps with 2 octaves, 403 with 3).
-                let nonzero = nonzero
-                    && (self.lambda_scale <= 1.0
-                        || transform::apply_planned_dead_zone(plane_tx, min_level, levels));
+                let nonzero = nonzero && trim_levels(plane_tx, ty, (min_level, shave_gap), levels);
                 if nonzero {
                     self.buffers
                         .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
                 }
-                self.scratch.coded.push(CodedTx {
-                    block: tx_block,
-                    ty,
-                    eob_nonzero: nonzero,
-                    levels_offset: offset,
-                });
+                self.scratch
+                    .coded
+                    .push(CodedTx::new(&tx_block, ty, nonzero, offset));
                 offset += area;
             }
         }
@@ -1737,25 +1776,14 @@ impl Vp9Backend {
     /// above/left nonzero contexts.
     fn write_tokens(&mut self, inter: bool) {
         for coded in &self.scratch.coded {
-            let b = coded.block;
-            let (ux, uy) = (b.x >> 2, b.y >> 2);
-            let ctx = self.contexts.coefficient(b.plane, ux, uy, b.tx);
-            let model = Model {
-                tx: b.tx,
-                ty: coded.ty,
-                plane: if b.plane == PlaneIndex::Y {
-                    PlaneType::Y
-                } else {
-                    PlaneType::Uv
-                },
-                inter,
-            };
-            let levels =
-                &self.scratch.levels[coded.levels_offset..coded.levels_offset + b.tx.area()];
+            let (ux, uy) = coded.units();
+            let ctx = self.contexts.coefficient(coded.plane, ux, uy, coded.tx);
+            let model = coded.model(inter);
+            let levels = &self.scratch.levels[coded.levels()];
             let mut coder = coeff::Coder::new(model, &self.context, &mut self.counts);
             let eob = coeff::write(&mut self.writer, levels, model, &mut coder, ctx);
             self.contexts
-                .set_coefficient(b.plane, ux, uy, b.tx, eob > 0);
+                .set_coefficient(coded.plane, ux, uy, coded.tx, eob > 0);
         }
     }
 }
@@ -1789,6 +1817,22 @@ fn write_tx_size(
         }
     }
     counts.count_tx(max, ctx, info.tx_size);
+}
+
+/// Drop the quantized levels the encoder chooses not to code; returns
+/// whether any is left. Past qindex 255 the residual is quantised as if at
+/// the planned step (`FramePlan::lambda_scale`, levels below `min_level`):
+/// λ alone left blocks drifting into dense residual (`pan_bdd_00cef86b` at
+/// 150 kbps: 283 kbps with 2 octaves, 403 with 3). `shave_gap`
+/// (`vp9.shave_gap`) drops isolated trailing ±1 levels.
+fn trim_levels(
+    tx: TxSize,
+    ty: transform::TxType,
+    (min_level, shave_gap): (i32, usize),
+    levels: &mut [i32],
+) -> bool {
+    (min_level <= 1 || transform::apply_planned_dead_zone(tx, min_level, levels))
+        && (shave_gap == 0 || coeff::shave_isolated_ones(levels, tx, ty, shave_gap))
 }
 
 /// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
