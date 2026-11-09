@@ -69,3 +69,12 @@ hevc.chroma_qp_offset = -3
 hevc.intra_leaf_cost = 0
 hevc.intra_nxn = 0
 hevc.intra_tu_depth = 0
+# SAO off without statistics in all-skipped P-frame CTBs. Jetson Fast CPU
+# -2.4% lowlight_city_night / -1.9% crowd09 / 0.0% bodycam_bc1 (x86 P
+# instructions -8.4% / -2.8% / -2.5%). Fast bar vs SVT M12 (CBR train6,
+# 150f): passes, quality-neutral vs the previous Fast (balanced J-full -9.4
+# vs -9.1). Long GOP (300f, one key; lowlight, crowd09, homes390): Q -0.1% /
+# +0.1%, no guard. hevc.key_intra_coarse (key-frame coarse intra) also passes
+# the SVT bar but fails the long-GOP check (lowlight Q_low +3.8%), so it stays
+# off. Evidence: work/hevc-cpu/screens/{saoskip,saoskip-long,fastlevers-long}.log.
+hevc.sao_skip_unchanged = 1
