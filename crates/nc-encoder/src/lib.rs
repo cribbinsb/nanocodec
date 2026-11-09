@@ -57,6 +57,7 @@ mod references;
 mod refinement_gain;
 mod refresh;
 mod scene;
+mod startup_lookahead;
 mod structure;
 pub mod symbol_cost;
 mod timeline;

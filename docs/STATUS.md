@@ -65,7 +65,10 @@ work in flight (trellis, gated top-k RD, adaptive disposable frames).
 bodycam_bc1 our worst-1% P-frame PSNR-Y is +20–24% vs SVT M12 (BD on the
 worst-1% curve; CBR ladder, 60f) in AV1 and HEVC, Default and Fast alike,
 while bodycam J_real is −16 to −18%. 413ab20 closed only 2–4 points of it.
-Tied to first-key sizing; the H.264 and rate-control agents own it. Until it
+Tied to first-key sizing; the H.264 and rate-control agents own it. The
+start-up lookahead (first key capped under camera motion, H.264/AV1 0.3,
+HEVC 0.5; handoff/rate-control.md) does not fire on bodycam_bc1, whose
+frame 1 repeats frame 0. Until it
 is fixed, Fast's per-class worst-1% vs SVT may be at most +5 points over
 today's shipped Fast's value in any class; every other Fast-bar term stays
 absolute vs SVT (PROCEDURES "Preset roles").

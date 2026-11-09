@@ -73,6 +73,15 @@ const MAX_BLOCK_LOG2: u8 = 6;
 /// Range of `base_q_idx`; 0 would make frames lossless (a different tool set).
 const QINDEX_MIN: u32 = 1;
 const QINDEX_MAX: u32 = 255;
+/// AV1's rate model: the shared qindex calibration, plus the start-up
+/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.3 buffers
+/// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.5% (pan -1.9%,
+/// bodycam -0.9%, lowlight -0.8%, texture +0.5%, worst-1% Y -1.2%; crowd
+/// and static byte-identical, no guard tripped).
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    first_key_lookahead: 0.3,
+    ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
+};
 /// Engine vectors are in quarter samples, AV1's in eighths.
 const AV1_MV_PER_ENGINE_MV: i32 = 2;
 /// Highest list position NEARMV can name (`RefMvIdx` 1 + two `drl_mode` bits).
@@ -840,7 +849,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
-        nc_encoder::RateModel::AC_LOOKUP_QINDEX
+        RATE_MODEL
     }
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {

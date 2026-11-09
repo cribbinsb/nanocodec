@@ -150,6 +150,46 @@ measurement fingerprint. Variance AQ (strength 1) loses on both metrics
 - Intra refresh under CBR: the refresh column costs about 17% of each
   frame's bits. That is a structural gap, not a budgeting bug.
 
+### Start-up lookahead sizes the first key (2026-11-09, landed)
+
+The first key's 2.5x boost pays where the picture persists (crowd, static)
+and loses where the camera moves (a blanket cap of 0.2-0.3 buffers: pan
+-12..-15%, crowd +2..+11%). Frame 0 alone cannot tell these apart, so the
+caller may hand frame 1 over first (`Encoder::look_ahead`; the CLI reads it
+through a second file handle when `Encoder::wants_look_ahead`). A throwaway
+analyzer measures the global-motion model's peak displacement at the
+picture corners (`GlobalMotion::peak_displacement`); at >= 1 sample/frame
+(`STARTUP_CAMERA_MOTION`; frame 1 of TRAIN+VAL: still cameras <= 0.5,
+moving 1.3-12) the first GOP's key is capped at `rate.first_key_lookahead`
+buffers via `key_bits_cap`. Backend defaults (`RateModel::first_key_lookahead`,
+0 = backend's, `rate.first_key_lookahead_off=1` forces off): H.264 0.3,
+AV1 0.3, HEVC 0.5, VP9/AV2 off (not yet screened).
+
+J_real TRAIN (18 clips, 150 f) vs off; crowd and static byte-identical,
+no guard tripped anywhere:
+
+| Codec, cap | J_real | pan | bodycam | lowlight | texture | worst-1% Y |
+|---|---:|---:|---:|---:|---:|---:|
+| H.264 0.3 | -0.7% | -2.2% | -1.1% | -0.8% | -0.1% | -2.1% |
+| AV1 0.3 | -0.5% | -1.9% | -0.9% | -0.8% | +0.5% | -1.2% |
+| HEVC 0.3 | -0.1% | -0.4% | -0.2% | -0.7% | +0.2% | -1.3% (5/18 worse at low rate) |
+| HEVC 0.5 | -0.1% | -0.6% | -0.1% | -0.2% | 0.0% | -0.5% (0/18 worse) |
+
+The first-key pulse drops ~3.7 dB on every clip it fires on (H.264/AV1).
+H.264 vs x264-veryfast on VAL bodycam+pan (airport, handheld_mot17_10,
+pan_bdd_00cef86b, pan_jaad_0101), J full: off +0.8% (bodycam +3.2%, pan
+-1.6%) -> on -3.2% (bodycam -1.0%, pan -5.3%); bodycam worst-1% Y +7.4% ->
++5.4%; first-key pulse vs x264 on pan +5.25 -> +1.57 dB. Long GOP
+(long_pan_bdd_00c12bd0, 1206 f, one key, 300/600 kbps, all three codecs):
+per-third VMAF within 0.3 of off, per-third rate identical.
+
+Cost: one extra source analysis once per stream (callgrind, H.264 720p
+2-frame encode: +6.4 M instructions, ~10% of one P frame) and one frame of
+start-up latency in the caller. Limits: clips whose frame 1 repeats frame 0
+(bodycam_bc1, bodycam_antare_0815: frame-rate-converted sources) read as
+still and keep the boost; the C API and WASM callers do not call
+`look_ahead` yet, so they keep the boost too.
+
 ### Quality ceiling: targets are ceilings (2026-11-08)
 
 Policy (Mark): the CBR target is a ceiling; bits that stop buying quality are

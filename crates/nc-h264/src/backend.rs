@@ -156,6 +156,16 @@ const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
 /// Position of `nal_ref_idc` in the NAL unit header byte.
 const NAL_REF_IDC_SHIFT: u8 = 5;
 
+/// H.264's rate model: the shared QP calibration, plus the start-up
+/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.3 buffers
+/// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.7% (pan -2.2%,
+/// bodycam -1.1%, lowlight -0.8%, worst-1% Y -2.1%; crowd and static
+/// byte-identical, no guard tripped).
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    first_key_lookahead: 0.3,
+    ..nc_encoder::RateModel::QP
+};
+
 /// The reference encoder's mode-decision multiplier for squared error,
 /// `λ = 0.85 · 2^((QP − 12) / 3)`.
 const LAMBDA_SCALE: f32 = 0.85;
@@ -962,6 +972,10 @@ impl CodecBackend for H264Backend {
             width.next_multiple_of(MB_SIZE),
             height.next_multiple_of(MB_SIZE),
         )
+    }
+
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        RATE_MODEL
     }
 
     fn supports_inter(&self) -> bool {

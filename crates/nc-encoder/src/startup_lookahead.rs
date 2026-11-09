@@ -1,0 +1,32 @@
+//! One-frame start-up lookahead: the camera motion between the first two
+//! source frames, measured before the first is coded, so rate control can
+//! size the stream's first key for the scene (`rate.first_key_lookahead`).
+//!
+//! The caller hands the second frame over early ([`crate::Encoder::look_ahead`])
+//! and still encodes it in turn; the cost is one frame of start-up latency
+//! in the caller and one extra source analysis, once per stream.
+
+use nc_analysis::Analyzer;
+use nc_common::Picture;
+use nc_dsp::Dsp;
+
+use crate::config::EncoderConfig;
+use crate::params::AnalysisParams;
+
+/// Peak camera displacement (luma samples, `GlobalMotion::peak_displacement`)
+/// from `first` to `next`, measured by a throwaway analyzer so the
+/// encoder's own analysis state is untouched. `None` when the picture is too
+/// small for the analysis pyramid.
+pub(crate) fn startup_camera_motion(
+    config: &EncoderConfig,
+    first: &Picture,
+    next: &Picture,
+) -> Option<f64> {
+    let mut analyzer = Analyzer::new(config.width, config.height, Dsp::new()).ok()?;
+    analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
+    analyzer.analyze(first);
+    let motion = analyzer.analyze(next).motion.as_ref()?;
+    Some(f64::from(
+        motion.global.peak_displacement(config.width, config.height),
+    ))
+}

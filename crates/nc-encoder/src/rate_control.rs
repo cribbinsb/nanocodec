@@ -95,6 +95,9 @@ pub struct RateModel {
     /// strongly to a step change between consecutive frames need a gentler
     /// cadence for the same frame-to-frame stability.
     pub cadence_scale: f64,
+    /// Default `rate.first_key_lookahead`: the buffers of bits the first key
+    /// may take when the start-up lookahead sees camera motion (0 = off).
+    pub first_key_lookahead: f64,
 }
 impl RateModel {
     /// H.264/HEVC QP scale (step doubles every 6 QP).
@@ -104,6 +107,7 @@ impl RateModel {
         max_step: 4,
         bootstrap_bits_per_pixel: 0.08,
         cadence_scale: 1.,
+        first_key_lookahead: 0.,
     };
     /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
     pub const AC_LOOKUP_QINDEX: Self = Self {
@@ -112,7 +116,22 @@ impl RateModel {
         max_step: 20,
         bootstrap_bits_per_pixel: 0.03,
         cadence_scale: 1.,
+        first_key_lookahead: 0.,
     };
+}
+/// The first-key cap of the start-up lookahead in force (0 = off):
+/// `rate.first_key_lookahead` when set, else the backend's
+/// (`RateModel::first_key_lookahead`); `rate.first_key_lookahead_off`
+/// turns it off.
+pub(crate) fn first_key_lookahead(params: &RateParams, model: &RateModel) -> f64 {
+    let explicit = f64::from(params.first_key_lookahead);
+    if params.first_key_lookahead_off >= 0.5 {
+        0.
+    } else if explicit > 0. {
+        explicit
+    } else {
+        model.first_key_lookahead
+    }
 }
 /// The cadence scale in force: `rate.cadence_scale` when set, else the
 /// backend's (`RateModel::cadence_scale`).
@@ -286,6 +305,12 @@ const CAP_STEP_FRAMES: u32 = 8;
 /// analyzer smooths its sensor-noise estimate): keys, which have no motion
 /// analysis of their own, keep the estimate of the frames before them.
 const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
+/// Peak camera displacement per frame, in luma samples, from which the
+/// start-up lookahead treats the scene as moving
+/// ([`RateController::observe_startup_motion`]). At frame 1 of the TRAIN and
+/// VAL clips, still cameras (static, crowd) read at most 0.5 samples and
+/// panning, driving or handheld cameras 1.3-12; a stopped car reads 0.
+const STARTUP_CAMERA_MOTION: f64 = 1.0;
 /// Re-codes `rate.recode_overflow` may spend on one frame.
 const MAX_RECODES: u32 = 2;
 /// Bits-versus-step slope the first re-code of a frame assumes. Static
@@ -382,6 +407,11 @@ pub(crate) struct RateController {
     /// `rate.key_cap_buffer` and `rate.key_cap_gop` (`key_bits_cap`).
     key_cap_buffer: f64,
     key_cap_gop: f64,
+    /// `rate.first_key_lookahead`, and the buffer share it caps the first
+    /// GOP's key at once the start-up lookahead saw camera motion (0 = no
+    /// cap; [`RateController::observe_startup_motion`]).
+    first_key_lookahead: f64,
+    first_key_cap_buffer: f64,
     /// `rate.recode_overflow`: the buffer fullness re-codes keep frames
     /// under, as a multiple of the capacity; 0 is off.
     recode_ceiling: f64,
@@ -469,6 +499,8 @@ impl RateController {
             key_repay_seconds: f64::from(params.key_repay_seconds),
             key_cap_buffer: f64::from(params.key_cap_buffer),
             key_cap_gop: f64::from(params.key_cap_gop),
+            first_key_lookahead: first_key_lookahead(params, &calibration),
+            first_key_cap_buffer: 0.,
             recode_ceiling: f64::from(params.recode_overflow),
             recodes_this_frame: 0,
             recode_trial: None,
@@ -594,6 +626,7 @@ impl RateController {
         let phase = f64::from(self.repay_frames()) * self.uniform_budget();
         [
             (self.key_cap_buffer, self.settings.capacity),
+            (self.first_key_cap_buffer, self.settings.capacity),
             (self.key_cap_gop, phase),
         ]
         .into_iter()
@@ -815,6 +848,26 @@ impl RateController {
     /// hint, which sums over the picture's cells, so they carry over as a
     /// start, but each is replaced by its first observation at the new
     /// size (`relearn`); the first-frame guess reads the size.
+    /// Whether the start-up lookahead is wanted (`rate.first_key_lookahead`).
+    pub fn wants_startup_motion(&self) -> bool {
+        self.first_key_lookahead > 0.
+    }
+
+    /// Before the first frame: the peak camera displacement (luma samples)
+    /// from the first to the second source frame. Camera motion caps the
+    /// first GOP's key at `rate.first_key_lookahead` buffers, through
+    /// `key_bits_cap`, so the loan and its repayment follow the capped key.
+    /// The first key's 2.5x boost (`rate.first_key_boost_scale`) pays where
+    /// the picture persists: static and crowd scenes (a still camera) keep
+    /// it. Under camera motion the picture is replaced within seconds and a
+    /// smaller key (cap 0.2-0.3) won pan by 12-15% in a blanket screen,
+    /// which lost crowd by 2-11% (`rate.key_cap_buffer`).
+    pub fn observe_startup_motion(&mut self, peak_displacement: f64) {
+        if self.stats.frames == 0 && peak_displacement >= STARTUP_CAMERA_MOTION {
+            self.first_key_cap_buffer = self.first_key_lookahead;
+        }
+    }
+
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
         self.relearn = [true; MODEL_CLASSES];
@@ -854,6 +907,7 @@ impl RateController {
             };
             if self.stats.frames > 0 && self.gop_key == GopKey::Current {
                 self.gop_key_boost = self.settings.config.keyframe_boost;
+                self.first_key_cap_buffer = 0.;
             }
             self.last_key_index = index;
         }
@@ -1512,6 +1566,24 @@ mod tests {
         )
         .unwrap();
         assert!((r.gop_key_boost / r.settings.config.keyframe_boost - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn startup_camera_motion_caps_only_the_first_key() {
+        // A binary fraction, exact as the f32 param.
+        let cap = 0.25;
+        let mut still = controller_with(500_000, &[("rate.first_key_lookahead", cap as f32)]);
+        let mut moving = controller_with(500_000, &[("rate.first_key_lookahead", cap as f32)]);
+        assert!(still.wants_startup_motion());
+        still.observe_startup_motion(STARTUP_CAMERA_MOTION / 2.);
+        moving.observe_startup_motion(STARTUP_CAMERA_MOTION * 2.);
+        assert!(still.key_bits_cap().is_infinite());
+        assert!((moving.key_bits_cap() - cap * moving.settings.capacity).abs() < 1e-6);
+        // A later scheduled key starts a GOP of its own, uncapped.
+        moving.select(true, 0, HINT, LayerPosition::FLAT);
+        moving.feedback(10_000);
+        moving.select(true, 30, HINT, LayerPosition::FLAT);
+        assert!(moving.key_bits_cap().is_infinite());
     }
 
     #[test]

@@ -46,6 +46,7 @@ use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
 use crate::scene::{FrameCosts, SceneDetector};
+use crate::startup_lookahead::startup_camera_motion;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
@@ -140,6 +141,9 @@ pub struct Encoder<B: CodecBackend> {
     /// `rate.cadence_fixed_qp`: the cadence also applies without rate control.
     cadence_fixed_qp: bool,
     rate_control: Option<RateController>,
+    /// The second source frame, handed over before the first is coded
+    /// ([`Encoder::look_ahead`]); consumed by the first frame.
+    lookahead: Option<Picture>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
     aq: Option<VarianceAq>,
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
@@ -273,6 +277,7 @@ impl<B: CodecBackend> Encoder<B> {
             cadence,
             cadence_fixed_qp,
             rate_control: None,
+            lookahead: None,
             aq,
             block_offsets: Vec::new(),
             frame_quantizer: 0,
@@ -753,6 +758,40 @@ impl<B: CodecBackend> Encoder<B> {
         Ok(self.encode_frame(None, timestamp_us))
     }
 
+    /// Before the first frame: hand over the second source frame, which the
+    /// caller still encodes in turn. Rate control then sizes the stream's
+    /// first key for the camera motion between the two
+    /// (`rate.first_key_lookahead`; ignored when that is off, without rate
+    /// control, or after the first frame). The caller waits one frame
+    /// longer before the first; the encoder spends one extra source
+    /// analysis.
+    ///
+    /// # Errors
+    ///
+    /// [`nc_common::Error::InvalidDimensions`] if the frame's planes do not
+    /// have the configured size.
+    pub fn look_ahead(&mut self, next: &RawFrame<'_>) -> Result<(), nc_common::Error> {
+        next.check(self.config.width, self.config.height)?;
+        if self.wants_look_ahead() {
+            let mut picture = Picture::new(self.config.width, self.config.height, 0)?;
+            write_raw(&self.dsp, next, &mut picture);
+            self.lookahead = Some(picture);
+        }
+        Ok(())
+    }
+
+    /// Whether [`Encoder::look_ahead`] would be used: before the first
+    /// frame, with rate control and `rate.first_key_lookahead` on. A capture
+    /// loop holds the first frame back only then.
+    #[must_use]
+    pub fn wants_look_ahead(&self) -> bool {
+        self.next_index == 0
+            && self
+                .rate_control
+                .as_ref()
+                .is_some_and(RateController::wants_startup_motion)
+    }
+
     /// Encode the frame written into [`Encoder::source_mut`].
     pub fn encode_written(&mut self) -> EncodedFrame {
         self.encode_frame(None, None)
@@ -842,6 +881,11 @@ impl<B: CodecBackend> Encoder<B> {
                 .as_ref()
                 .expect("an input buffer without an analyzer"),
         };
+        if let (Some(next), Some(controller)) = (self.lookahead.take(), self.rate_control.as_mut())
+            && let Some(peak) = startup_camera_motion(&self.config, source, &next)
+        {
+            controller.observe_startup_motion(peak);
+        }
         let motion = analysis.and_then(|a| a.motion.as_ref());
         // Static detection compares with the reference's source frame, so it
         // means nothing on the first frame.

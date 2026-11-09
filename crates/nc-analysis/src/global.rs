@@ -72,6 +72,22 @@ impl GlobalMotion {
         }
     }
 
+    /// The model's largest displacement over a `width` x `height` picture,
+    /// in luma samples: its length at the farthest corner (translation and
+    /// zoom both grow towards the corners).
+    #[must_use]
+    pub fn peak_displacement(&self, width: usize, height: usize) -> f32 {
+        let (w, h) = (width as f32, height as f32);
+        [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+            .into_iter()
+            .map(|(x, y)| {
+                let mx = self.tx + self.zoom * (x - self.centre_x);
+                let my = self.ty + self.zoom * (y - self.centre_y);
+                mx.hypot(my)
+            })
+            .fold(0.0, f32::max)
+    }
+
     /// The model's vector at luma position (`x`, `y`), rounded to whole samples.
     #[must_use]
     pub fn mv_at(&self, x: f32, y: f32) -> Mv {
@@ -192,4 +208,27 @@ fn median(values: &mut [f64]) -> f64 {
     let mid = values.len() / 2;
     values.select_nth_unstable_by(mid, f64::total_cmp);
     values[mid]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GlobalMotion;
+
+    #[test]
+    fn peak_displacement_is_largest_at_a_corner() {
+        let pan = GlobalMotion {
+            tx: 3.0,
+            ty: -4.0,
+            ..GlobalMotion::NONE
+        };
+        assert!((pan.peak_displacement(64, 32) - 5.0).abs() < 1e-6);
+        // Zoom about the centre of a 200 x 100 picture: corners at 100, 50.
+        let zoom = GlobalMotion {
+            zoom: 0.01,
+            centre_x: 100.0,
+            centre_y: 50.0,
+            ..GlobalMotion::NONE
+        };
+        assert!((zoom.peak_displacement(200, 100) - 1.0_f32.hypot(0.5)).abs() < 1e-6);
+    }
 }

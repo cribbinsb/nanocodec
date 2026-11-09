@@ -78,6 +78,15 @@ const MAX_INTER_TRANSFORM_DEPTH: u8 = 2;
 const CTU_SAMPLES: usize = 1 << (2 * LOG2_CTB);
 /// Largest leaf CU: the CTU.
 const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
+/// HEVC's rate model: the shared QP calibration, plus the start-up
+/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.5 buffers
+/// under camera motion, looser than H.264's 0.3. `J_real` TRAIN, 150 f, vs
+/// off: 0.5 -0.1% (pan -0.6%, worst-1% Y -0.5%, no clip worse); 0.3 -0.1%
+/// with 5 of 18 clips worse at low rate (texture +0.2%).
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    first_key_lookahead: 0.5,
+    ..nc_encoder::RateModel::QP
+};
 /// QP range of 8-bit HEVC.
 const QP_MIN: u32 = 0;
 const QP_MAX: u32 = 51;
@@ -828,6 +837,10 @@ impl CodecBackend for HevcBackend {
 
     fn min_block_log2(&self) -> u8 {
         LOG2_MIN_CB as u8
+    }
+
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        RATE_MODEL
     }
 
     fn supports_inter(&self) -> bool {

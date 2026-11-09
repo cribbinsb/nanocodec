@@ -5,7 +5,9 @@
 //! layouts are read one packed frame at a time and handed to
 //! [`Encoder::encode_raw`], the same path a camera capture loop uses.
 
-use std::io::{ErrorKind, Read};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::path::Path;
 
 use nc_common::{RawFrame, chroma_len, yuv};
 use nc_encoder::{CodecBackend, EncodedFrame, Encoder};
@@ -92,6 +94,37 @@ impl<R: Read> FrameReader<R> {
             .map(Some)
             .map_err(|e| e.to_string())
     }
+}
+
+/// Hand the second frame of the input at `path` to `encoder` before the
+/// first is encoded ([`Encoder::look_ahead`]), if it wants one. The frame
+/// is read through a second handle, so the in-order reader is untouched;
+/// an input of one frame hands nothing over.
+pub fn look_ahead_second<B: CodecBackend>(
+    path: &Path,
+    format: InputFormat,
+    encoder: &mut Encoder<B>,
+) -> Result<(), String> {
+    if !encoder.wants_look_ahead() {
+        return Ok(());
+    }
+    let (width, height) = (encoder.config().width, encoder.config().height);
+    let mut packed = vec![0; width * height + 2 * chroma_len(width) * chroma_len(height)];
+    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.seek(SeekFrom::Start(packed.len() as u64))
+        .map_err(|e| e.to_string())?;
+    match file.read_exact(&mut packed) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let frame = match format {
+        InputFormat::I420 => RawFrame::packed_i420(&packed, width, height),
+        InputFormat::Nv12 => RawFrame::packed_nv12(&packed, width, height),
+        InputFormat::Yv12 => packed_yv12(&packed, width, height),
+    }
+    .map_err(|e| e.to_string())?;
+    encoder.look_ahead(&frame).map_err(|e| e.to_string())
 }
 
 /// A tightly packed YV12 frame (Y, then Cr, then Cb).
