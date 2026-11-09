@@ -328,7 +328,7 @@ impl Quantizer {
             .residual(block, &source, &prediction, residual, side);
         let coefficients = &mut self.coefficients[..tx.coded_len()];
         transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex, coefficients)?;
-        transform::quantize(tx, coefficients, (qindex, rounding), levels);
+        transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
         if let Some(trim) = self.trim {
             trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels);
         }

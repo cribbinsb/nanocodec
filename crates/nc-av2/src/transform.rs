@@ -19,7 +19,7 @@
 
 use nc_common::PlaneIndex;
 use nc_common::decode::{DecodeError, Result};
-use nc_dsp::{Av2TxSize, Dsp};
+use nc_dsp::{Av1Quantizer, Av2TxSize, Dsp};
 
 pub use crate::tx_size::TxSize;
 pub use crate::tx_type::TxType;
@@ -264,41 +264,39 @@ fn with_scratch<T: Copy + Default, R>(len: usize, body: impl FnOnce(&mut [T]) ->
 /// magnitudes are exact multiples of the step, so any offset keeps them
 /// exact.
 ///
+/// The AC levels come from nc-dsp's AV1 quantizer kernel, which computes
+/// this same formula (`(|c| · 2^shift · 128 + step · rounding) / (step ·
+/// 128)`, capped) with SIMD and an exact reciprocal; only the AV2 shift
+/// (`3 +` the dequantization shift) differs from AV1's. AV2 coefficients
+/// of 8-bit video stay below 2^16, far inside the kernel's numerator
+/// contract. The scalar per-coefficient division it replaces was
+/// `Quantizer::code`'s largest self cost on the Jetson.
+///
 /// # Panics
 /// If `coefficients` or `levels` holds fewer than `size.coded_len()` values.
 pub fn quantize(
+    dsp: &Dsp,
     size: TxSize,
     coefficients: &[i32],
     (qindex, rounding): (u8, Rounding),
     levels: &mut [i32],
 ) {
     let area = size.coded_len();
+    let levels = &mut levels[..area];
+    levels.copy_from_slice(&coefficients[..area]);
+    let step = quantizer_step_q3(qindex);
+    dsp.av1_quantize(
+        levels,
+        &Av1Quantizer {
+            dc_step: step,
+            ac_step: step,
+            rounding_q7: rounding.ac_q7,
+            max_level: MAX_LEVEL,
+            log_scale: QUANT_BITS + dequant_shift(size),
+        },
+    );
+    // The kernel has one rounding offset; DC has its own.
     levels[0] = LevelQuantizer::new(size, qindex, rounding.dc_q7).level(coefficients[0]);
-    let quantizer = LevelQuantizer::new(size, qindex, rounding.ac_q7);
-    let (ac, ac_levels) = (&coefficients[1..area], &mut levels[1..area]);
-    // AC chunks below the zero bound (most of a low-rate transform) are
-    // settled by one vectorized comparison each.
-    let (chunks, tail) = ac.as_chunks::<LEVEL_CHUNK>();
-    let (level_chunks, level_tail) = ac_levels.as_chunks_mut::<LEVEL_CHUNK>();
-    for (levels, values) in level_chunks.iter_mut().zip(chunks) {
-        // `|c| >= bound` as two signed comparisons (exact for every `c`,
-        // `i32::MIN` included, as the bound is far below 2^31), which
-        // baseline x86-64 SIMD has, unlike an unsigned one.
-        let bound = quantizer.zero_below as i32;
-        let nonzero = values.iter().fold(0u8, |any, &c| {
-            any | u8::from(c >= bound) | u8::from(c <= -bound)
-        }) != 0;
-        if nonzero {
-            for (level, &value) in levels.iter_mut().zip(values) {
-                *level = quantizer.level(value);
-            }
-        } else {
-            levels.fill(0);
-        }
-    }
-    for (level, &value) in level_tail.iter_mut().zip(tail) {
-        *level = quantizer.level(value);
-    }
 }
 
 /// Largest squared Euclidean norm of a `DCT_DCT` basis row (one coded
@@ -403,6 +401,7 @@ pub fn quantize_residual(
     with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
         forward(dsp, (size, TxType::DctDct), residual, qindex, coefficients)?;
         quantize(
+            dsp,
             size,
             coefficients,
             (qindex, Rounding::uniform(rounding_q7)),
@@ -535,6 +534,43 @@ mod tests {
         rows
     }
 
+    /// The kernel route equals the per-coefficient reference division
+    /// (`LevelQuantizer::level`) for every size, a spread of quantizers and
+    /// rounding offsets, and magnitudes up to the 8-bit coefficient range.
+    #[test]
+    fn quantize_matches_reference_division() {
+        let dsp = Dsp::new();
+        let mut seed = 0x9e37_79b9_u32;
+        for size in TxSize::ALL {
+            let area = size.coded_len();
+            for qindex in (0..=255u8).step_by(7) {
+                for (dc_q7, ac_q7) in [(64, 64), (48, 32), (0, 0), (127, 100)] {
+                    let rounding = Rounding { dc_q7, ac_q7 };
+                    let coefficients: Vec<i32> = (0..area)
+                        .map(|i| {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 17;
+                            seed ^= seed << 5;
+                            let limit = if i % 5 == 0 { 1 << 16 } else { 1 << 9 };
+                            (seed % (2 * limit + 1)) as i32 - limit as i32
+                        })
+                        .collect();
+                    let mut levels = vec![0; area];
+                    quantize(&dsp, size, &coefficients, (qindex, rounding), &mut levels);
+                    let dc = LevelQuantizer::new(size, qindex, dc_q7);
+                    let ac = LevelQuantizer::new(size, qindex, ac_q7);
+                    for (i, (&c, &level)) in coefficients.iter().zip(&levels).enumerate() {
+                        let reference = if i == 0 { dc.level(c) } else { ac.level(c) };
+                        assert_eq!(
+                            level, reference,
+                            "{size:?} q{qindex} {rounding:?} [{i}] {c}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn dct_zero_test_bounds_every_coefficient() {
         let dsp = Dsp::new();
@@ -618,7 +654,7 @@ mod tests {
                             &mut coefficients,
                         )
                         .unwrap();
-                        quantize(size, &coefficients, (qindex, rounding), &mut levels);
+                        quantize(&dsp, size, &coefficients, (qindex, rounding), &mut levels);
                         assert!(levels.iter().all(|&l| l == 0), "{size:?} q{qindex}");
                     }
                 }
@@ -1392,6 +1428,7 @@ mod tests {
                     forward(&dsp, (size, tx_type), &source, q, &mut coefficients).unwrap();
                     hash(&mut hashes[0], &coefficients);
                     quantize(
+                        &dsp,
                         size,
                         &coefficients,
                         (q, Rounding::uniform(NEAREST_ROUNDING_Q7)),
