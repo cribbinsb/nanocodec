@@ -12,6 +12,7 @@
 
 use nc_common::{PlaneView, PlaneViewMut};
 
+use crate::av1_inverse::{Av1TxSize, Av1TxType};
 use crate::av2_txfm::typed::Av2TxType;
 use crate::av2_txfm::typed_lanes::Av2TypedFns;
 use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
@@ -56,6 +57,7 @@ pub struct Dsp {
     convert: ConvertFns,
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
     vp9_inverse: crate::vp9_inverse::Kernel,
+    av1_inverse: crate::av1_inverse::Av1InverseFns,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
@@ -170,6 +172,7 @@ impl Dsp {
             vp9_filter: crate::vp9_loop_filter::kernel(isa),
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
+            av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
@@ -1999,6 +2002,66 @@ impl Dsp {
         let stride = dst.stride();
         // SAFETY: as for `av1_forward_dct`.
         unsafe { (self.txfm.inverse_dct_add[size as usize])(coeffs, dst.data_mut(), stride) }
+    }
+
+    /// AV1 inverse transform of any size and type (AV1 §7.13.3), added to
+    /// the prediction in the top-left `width`x`height` of `dst` with 8-bit
+    /// clipping; bit-exact with libaom `inv_txfm2d_add_c` (`av1_inverse`
+    /// module docs).
+    ///
+    /// `coeffs` holds the coded area column-major (coefficient (row `r`,
+    /// column `c`) at `c * tx.coded_height() + r`) and `eob` is the
+    /// end-of-block of the scan (0 adds nothing). Square `DCT_DCT` runs the
+    /// tuned DCT kernels, using `eob` to pick the EOB-sparse 32/64 graphs.
+    ///
+    /// # Panics
+    ///
+    /// If `kind` does not fit `tx` ([`Av1TxType::fits`]), `coeffs` is
+    /// shorter than `tx.coded_area()` or `dst` is smaller than the block.
+    pub fn av1_inverse_add(
+        &self,
+        tx: Av1TxSize,
+        kind: Av1TxType,
+        coeffs: &[i32],
+        eob: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
+        let (width, height) = (tx.width(), tx.height());
+        assert!(
+            coeffs.len() >= tx.coded_area(),
+            "{} coefficients for a {width}x{height} transform",
+            coeffs.len()
+        );
+        assert!(
+            dst.width() >= width && dst.height() >= height,
+            "destination {}x{} is smaller than {width}x{height}",
+            dst.width(),
+            dst.height()
+        );
+        if eob == 0 {
+            return;
+        }
+        if kind == Av1TxType::DctDct && width == height {
+            match DctSize::from_side(width) {
+                Some(size) if width <= 16 => self.av1_inverse_dct_add(size, coeffs, dst),
+                _ => self.av1_inverse_dct_add_sparse(
+                    width,
+                    coeffs,
+                    crate::av1_inverse::av1_dct_nonzero_side(eob),
+                    dst,
+                ),
+            }
+            return;
+        }
+        let index = tx.index().expect("valid size (checked by fits)");
+        let (vertical, horizontal) = kind.kernels();
+        let stride = dst.stride();
+        // SAFETY: the table was built for this CPU's ISA (`with_isa`); the
+        // lengths were checked above (the kernels also index with checks).
+        unsafe {
+            (self.av1_inverse.add[index])(vertical, horizontal, coeffs, dst.data_mut(), stride);
+        }
     }
 
     /// AV1 forward 64x64 `DCT_DCT` of `residual` (row-major at `stride`),

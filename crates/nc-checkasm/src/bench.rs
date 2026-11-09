@@ -120,6 +120,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         results.push(bench_deinterleave(&dsp, isa, &src));
         bench_codec(&dsp, isa, &src, &rf, &mut results);
         crate::check_vp9_inverse::bench(&dsp, &mut results);
+        crate::check_av1_inverse::bench(&dsp, &mut results);
         crate::bench_rows::bench_rows(&dsp, &mut results);
         crate::bench_vp9_mc::bench(&dsp, &mut results);
     }

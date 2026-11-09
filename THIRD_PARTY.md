@@ -33,6 +33,12 @@ Used in `crates/nc-dsp`:
   `av1_idct4..64`), translated mechanically by `tools/codegen/gen_dsp_dct.py`;
   `src/txfm/generic.rs`: the 2-D shift and cosine-bit configuration of
   `fwd_txfm2d` / `inv_txfm2d_add_c`.
+- `src/av1_inverse/`: the inverse ADST4/8/16 butterflies, identity scales,
+  sine constants (`av1/common/av1_inv_txfm1d.c`, `av1_txfm.c`) and the 2-D
+  rounding, clamping, flips and 64-point zero-out of `inv_txfm2d_add_c`
+  with its per-size row shifts (`av1/common/av1_inv_txfm2d.c`). Golden
+  hashes in `crates/nc-checkasm/tests/av1_inverse_golden.rs` come from
+  libaom's `av1_inv_txfm2d_add_*_c`.
 - `src/mc/mod.rs`: the regular `EIGHTTAP` interpolation filters
   (`av1/common/filter.h`); `src/diff/mod.rs`: the bilinear sub-pixel
   variance definition (`aom_dsp/variance.c`).

@@ -15,6 +15,7 @@
 //!   [`Dsp::with_isa`] (used by tests and benchmarks).
 //! - SIMD modules contain kernels only, never control logic.
 
+mod av1_inverse;
 pub mod av1_mc;
 mod av2_intra;
 mod av2_txfm;
@@ -66,6 +67,10 @@ pub use vp9_txfm::{
     Vp9Pass, vp9_forward_dct8, vp9_forward_transform, vp9_inverse_dct8, vp9_inverse_transform,
 };
 
+pub use av1_inverse::{
+    AV1_LOW8_MAX_EOB, AV1_LOW16_MAX_EOB, AV1_MAX_CODED_SIDE, Av1TxSize, Av1TxType,
+    av1_dct_nonzero_side,
+};
 pub use av2_txfm::Av2TxSize;
 pub use av2_txfm::typed::{Av2Kernel, Av2TxType};
 pub use block::BlockSize;

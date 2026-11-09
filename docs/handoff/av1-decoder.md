@@ -221,3 +221,23 @@ The critical path stays with this agent: decoder-owned mode-info cell and
 CDF set, then rectangular blocks through the block layer (contexts,
 transform walk, intra, loop filter, CDEF), then the inter syntax and MV
 stack that call piece 2.
+
+## Inverse transforms: landed (2026-11-09)
+
+`Dsp::av1_inverse_add(tx: Av1TxSize, kind: Av1TxType, coeffs, eob, dst)`
+(nc-dsp `av1_inverse/`) covers all 19 sizes × every type that fits them
+(193 pairs; `Av1TxType::fits`). Layout is libaom's **column-major** coded
+area: coefficient (row `r`, col `c`) at `c * tx.coded_height() + r`, each
+side capped at 32 (not row-major as item 1 above first said). `eob == 0`
+adds nothing. Square `DCT_DCT` goes to the existing tuned kernels (32/64 via
+`av1_dct_nonzero_side(eob)`), so our streams' path is unchanged; everything
+else runs one lane-generic 2-D driver on AVX2 (8 lanes; 4 where a side is
+4), NEON and SIMD128 (4 lanes), the scalar reference being the same driver
+on one `i32` lane. Bit-exact with libaom's `av1_inv_txfm2d_add_*_c`:
+`crates/nc-checkasm/tests/av1_inverse_golden.rs` (seeded generator +
+FNV hashes over 12 trials per pair: full-range, small, sparse, DC-only,
+low-triangle eob 36, ±32768 extremes), on every ISA; nc-checkasm compares
+every ISA with scalar. Not yet: the lossless WHT (`reversible_wht4.rs`).
+Our streams (callgrind, `decode --frame-md5`, identical MD5s): crowd720
+12.613347G → 12.613296G, static720 8.786402G → 8.786379G, pan360
+3.777242G → 3.777248G (all ±0.0004%).

@@ -162,14 +162,11 @@ pub fn inverse_dct_add(
     }
 }
 
-/// Longest default-scan prefixes confined to low8/16 coefficient squares.
-const LOW8_MAX_EOB: usize = 36;
-const LOW16_MAX_EOB: usize = 136;
-
-/// EOB-bounded inverse: the default32x32 scan first reaches coordinate8
-/// at position36, and coordinate16 at136. Thus the preceding EOB prefixes
-/// fit low8/16 squares (also for64x64's coded32x32). Pinned SVT similarly
-/// dispatches low1/8/16/32 kernels using its EOB-derived coordinate bounds.
+/// EOB-bounded inverse: the default 32x32 scan first reaches coordinate 8
+/// at position 36, and coordinate 16 at 136 (`nc_dsp::av1_dct_nonzero_side`).
+/// Thus the preceding EOB prefixes fit low8/16 squares (also for 64x64's
+/// coded 32x32). Pinned SVT similarly dispatches low1/8/16/32 kernels using
+/// its EOB-derived coordinate bounds.
 pub fn inverse_dct_add_eob(
     dsp: &Dsp,
     tx: TxSize,
@@ -178,13 +175,7 @@ pub fn inverse_dct_add_eob(
     dst: &mut nc_common::PlaneViewMut<'_>,
 ) {
     if matches!(tx, TxSize::Tx32x32 | TxSize::Tx64x64) {
-        let limit = if eob <= LOW8_MAX_EOB {
-            8
-        } else if eob <= LOW16_MAX_EOB {
-            16
-        } else {
-            32
-        };
+        let limit = nc_dsp::av1_dct_nonzero_side(eob);
         dsp.av1_inverse_dct_add_sparse(tx.size(), coeffs, limit, dst);
     } else {
         inverse_dct_add(dsp, tx, coeffs, dst);
@@ -252,6 +243,7 @@ fn round_shift(value: i32, shift: u32) -> i32 {
 mod tests {
     use super::*;
     use nc_common::Plane;
+    use nc_dsp::{AV1_LOW8_MAX_EOB as LOW8_MAX_EOB, AV1_LOW16_MAX_EOB as LOW16_MAX_EOB};
 
     /// The backend's zero-residual limits assume coefficients are 8 times
     /// orthonormal once `dqDenom` is applied: a constant residual `r` has
