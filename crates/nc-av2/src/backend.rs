@@ -245,8 +245,17 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 /// AV1 and VP9 land at 0.7-1.3x (CBR 150 and 800 kbps, 720p, four clips);
 /// 0.016 matches them (CBR staged proxy-4, single key 240 f: PSNR-YUV /
 /// VMAF BD -1.4% / -3.5%, worst-1% -6.0% / -9.5%).
+///
+/// AV2's bits and quality react far more to a step change between
+/// consecutive frames than AV1's (`pan_jaad_0101` at 600 kbps: a frame
+/// coarser than its finer reference collapses to near-skip, about -1 dB),
+/// so its QP cadence is gentler: cadence scale 0.7 (CBR flicker set, 3 pans
+/// plus lowlight, bodycam and crowd, 150 f, `J_real` vs 1: mean |dPSNR| -0.08
+/// dB, `J_real` +1.8%, no guard tripped), traded against AV2's 9% `J_real` lead
+/// over our AV1 to pass the flicker guard (it was +0.07 dB vs AV1).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     bootstrap_bits_per_pixel: 0.016,
+    cadence_scale: 0.7,
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
 
