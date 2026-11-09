@@ -650,11 +650,14 @@ historical results; the overnight log records the current continuation.
   bb2e8022 (adaptive chroma weight); −0.0% at 962cb1d9 (key floor
   offset 3 and first-key boost 3: periodic pulse and static worst-1%
   fixed; guards left: lowlight class +6.1%, pan worst-1% NEG +6.0%,
-  lowlight worst-1%). CPU at 962cb1d9: Jetson 1.52 / 1.56 / 1.55, x86
-  1.43 / 1.47 / 1.48 (~1.52x weighted); flat profile, no exact lever
-  above ~1% left, speed knobs cost ~0.5% quality per 1% CPU (bundle
-  rejected), so 1.2x needs a quality-for-CPU decision or a cheaper
-  coefficient walk. Progress: docs/handoff/av2.md "CPU target".
+  lowlight worst-1%). CPU (exact cuts only; coordinator: no quality
+  trade): Jetson 1.42 / 1.46 / 1.48, x86 1.39 / 1.42 / 1.42 (~1.44x
+  weighted, from ~1.52x at 962cb1d9) after the cheaper coefficient walk
+  (level statistics kept from quantization, frozen estimates priced from
+  the live models, shared chroma estimate, in-place transforms).
+  Remaining P-frame gap vs AV1 is spread (copies, quantizer/trellis,
+  deblock, SSE, walk, CDEF each 3-15M of 52M). Progress:
+  docs/handoff/av2.md "CPU target".
 - VP9 presets (coordinator, 2026-11-09): Default is the quality point (J_real
   vs our HEVC Default, k 0.1), at ~1.6x HEVC Default CPU for now (Jetson
   4.09 s vs 2.47 s at 20d0133, crowd 150 f). VP9 Fast (presets/vp9-fast.toml,

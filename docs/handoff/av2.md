@@ -954,6 +954,59 @@ plane SSE only the trials use; the CDEF search refreshes only the rows
 it measures instead of copying the whole plane per candidate. Callgrind
 −0.33 / −0.41 / −0.60% at CBR 300 / 600 / 1200.
 
+**Cheaper coefficient walk (coordinator brief: structural, exact;
+av2-next3, 2026-11-09 night).** What the walk costs now (counters, 60 f
+crowd 720p CBR 600): 317K `write_typed` calls, 69% of them rate
+estimates; 154K walk a nonzero block (2.95M positions, 0.99M nonzero).
+Instruction-level profile: the estimate walks are ~88% of the walk's
+cost, the real write ~12%; per P frame the walk is now only ~12% of
+AV2's instructions (18.6M of 155M; AV1 13.5M), so it is not where most
+of the 1.5x lives. Landed (exact, byte-identical on the 8-setting
+identity check, debug asserts for the kept statistics):
+
+- frozen estimates price coefficients straight from the live models
+  (`FrozenPricer`, `models::base_cost_q9`), not symbol by symbol through
+  the writer's mode dispatch: −0.3%;
+- an inter block's trials price their shared chroma once
+  (`BlockCoder::inter_chroma_q9`): −0.2%;
+- each transform keeps its `LevelStats` (end of block, 20-bit check)
+  from quantization; the trellis and trimming return the end of block
+  they find; estimates and the write skip their raster passes: −2.5%;
+- vectorizable `add_residual`, CDEF search buffer kept between planes,
+  inter transforms quantize from and reconstruct into the block rasters
+  in place (strided views, no per-transform copies): −0.8%.
+
+Callgrind CBR 600 60 f: −3.1% before the in-place views (11.176G →
+10.830G), −0.1% more after. Jetson (60 f CBR 600, 5 rounds, core 3):
+the first three −1.1%; the branch head vs 6fe2e9c5 −4.0% (that span also
+holds wasm-perf3's deblock walk, de32406b/d7ebb495).
+
+**Ratio at the branch head (2026-11-09, 22:00), rate-matched vs AV1
+Default:** Jetson (150 f, 3 rounds, core 3) 1.42 / 1.46 / 1.48 at CBR
+300 / 600 / 1200 (was 1.52 / 1.56 / 1.55 at 962cb1d9); x86 callgrind
+(60 f) 1.39 / 1.42 / 1.42 (was 1.43 / 1.47 / 1.48): **~1.44x weighted**
+(from ~1.52x).
+
+Tried and dropped (measured worse or flat in callgrind): a per-model
+symbol-cost cache for estimates (stamped per model version, whole
+alphabet or per symbol: +1.4% / +1.0%, the bookkeeping outweighs a
+direct `cost_q9`); table-driven contexts by position family
+(`BASE_CONTEXT[family][sum]`, exact, tested against the reference
+derivation: +0.35%); per-position precomputed regions (0.0%); one bounds
+check per neighbour window (+0.1%); two-pass level statistics (+0.04%).
+Exact lower-bound pruning of coded trials against skip cannot fire: at
+default settings only 26% of coded trials lose to skip, and signs alone
+never bound them out.
+
+Per P frame against AV1 (callgrind, 31 f minus the key frame, M
+instructions): AV2 155 vs AV1 103. Differences: copies and fills +15
+(memset is over-counted by callgrind), quantizer and reconstruction
++8.4 (trellis search and stats), deblock +7.3 (wasm-perf3), variance
+and SSE +5.3, coefficient walk +5.0, CDEF +4.1, interpolation +3.5,
+transforms +3.0, MV candidates +2.0; mode decision −2.5. The key frame
+costs the same as AV1's (1.38G vs 1.33G incl. start-up). No single
+remaining item is above ~5% of a P frame.
+
 **Rate cadence 0.5 rejected (pan worst-1% NEG):** `rate.cadence_scale`
 0.5 J_real TRAIN proxy-6 +1.5% WORSE (every clip worse, MS-SSIM +2.7%);
 pan worst-1% NEG did not improve (+0.2%). The pan worst-1% guard stays
