@@ -12,7 +12,8 @@ entry point. Negative/positive slopes, cubic or Gaussian luma interpolation,
 linear chroma interpolation, angular PDPC, integer-diagonal reference smoothing,
 MPM wrapping and non-MPM truncated binary are covered. This does not implement
 rectangular/wide-angle blocks, MIP, ISP, multiple reference lines, CCLM or
-independent chroma selection; chroma still derives its direction from luma.
+independent chroma selection at this milestone; the subsequent
+[chroma extension](vvc-chroma.md) adds all ordinary independent chroma modes.
 
 The DSP has independent scalar pixels and generic AVX2, NEON and SIMD128 lane
 kernels. Contract and derivation details are in [vvc-angular-simd.md](vvc-angular-simd.md).

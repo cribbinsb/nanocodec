@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 mod backend;
 mod cabac;
+mod chroma;
 mod contexts;
 mod headers;
 mod recon;

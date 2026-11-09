@@ -104,14 +104,19 @@ struct Edges {
     left: [i32; MAX_EDGE],
     corner: i32,
 }
-struct References {
+pub(crate) struct References {
     raw: Edges,
     smooth: Edges,
     side: usize,
     luma: bool,
 }
 impl References {
-    fn new(picture: &Picture, grid: Option<&MotionGrid>, plane: PlaneIndex, block: &Block) -> Self {
+    pub(crate) fn new(
+        picture: &Picture,
+        grid: Option<&MotionGrid>,
+        plane: PlaneIndex,
+        block: &Block,
+    ) -> Self {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
         let view = picture.plane(plane).view();
@@ -162,7 +167,7 @@ impl References {
         }
     }
 
-    fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
+    pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
         // Square-block integer diagonals exceed the normative filter threshold
         // from 8x8 upward. Fractional luma interpolation is handled by DSP.
         let filtered = self.luma && self.side >= 8 && matches!(selected, PLANAR | 2 | 34 | 66);

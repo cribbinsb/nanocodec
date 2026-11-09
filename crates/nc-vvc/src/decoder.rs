@@ -290,7 +290,11 @@ impl SliceDecoder<'_, '_> {
                     Some(motion),
                     plane,
                     &block,
-                    coding.intra_mode,
+                    if plane == PlaneIndex::Y {
+                        coding.intra_mode
+                    } else {
+                        coding.chroma_mode
+                    },
                 ),
                 PredictionMode::Inter(mv) => {
                     let side = block.size() >> shift;

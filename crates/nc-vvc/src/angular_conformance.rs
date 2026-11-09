@@ -18,6 +18,7 @@ struct ForcedFrame {
     qp: u32,
     direction: u8,
     leaf_log2: u8,
+    chroma_index: Option<usize>,
 }
 impl ForcedFrame {
     fn new(qp: u32, direction: u8, leaf_log2: u8) -> Self {
@@ -41,6 +42,7 @@ impl ForcedFrame {
             qp,
             direction,
             leaf_log2,
+            chroma_index: None,
         }
     }
     fn block(&mut self, block: Block) {
@@ -61,6 +63,9 @@ impl ForcedFrame {
             + block.x / block.size() * 7
             + block.y / block.size() * 13)
             % 67) as u8;
+        let chroma_mode = self
+            .chroma_index
+            .map_or(selected, |index| crate::chroma::candidates(selected)[index]);
         let mut levels: [Vec<i32>; 3] = std::array::from_fn(|_| Vec::new());
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
@@ -70,7 +75,11 @@ impl ForcedFrame {
                 Some(&self.grid),
                 plane,
                 &block,
-                selected,
+                if plane == PlaneIndex::Y {
+                    selected
+                } else {
+                    chroma_mode
+                },
             );
             let coeff = recon::quantize(
                 &self.dsp,
@@ -106,6 +115,7 @@ impl ForcedFrame {
                 skip: false,
                 mvp: 0,
                 intra_mode: selected,
+                chroma_mode,
             },
         );
         self.grid
@@ -155,8 +165,12 @@ fn all_directions_match_standard_decoders() {
             let mut stream = Vec::new();
             let mut expected = Vec::new();
             let mut decoder = crate::Decoder::new();
-            for direction in 0..67 {
-                let (packet, recon) = ForcedFrame::new(qp, direction, leaf_log2).encode();
+            for (direction, chroma_index) in (0..67).flat_map(|direction| {
+                [None, Some(0), Some(1), Some(2), Some(3)].map(|chroma| (direction, chroma))
+            }) {
+                let mut frame = ForcedFrame::new(qp, direction, leaf_log2);
+                frame.chroma_index = chroma_index;
+                let (packet, recon) = frame.encode();
                 let decoded = decoder.decode(&packet).unwrap();
                 let mut own = Vec::new();
                 yuv::write_frame(&mut own, &decoded).unwrap();

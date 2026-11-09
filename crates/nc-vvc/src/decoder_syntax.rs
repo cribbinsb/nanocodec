@@ -20,6 +20,7 @@ pub(crate) fn block(
             skip: true,
             mvp: 0,
             intra_mode: crate::intra::DC,
+            chroma_mode: crate::intra::DC,
         });
     }
     let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
@@ -32,13 +33,12 @@ pub(crate) fn block(
         skip: false,
         mvp: 0,
         intra_mode: crate::intra::DC,
+        chroma_mode: crate::intra::DC,
     };
     if intra {
         coding.intra_mode =
             crate::intra::supported(crate::intra::mode(r, c, p.mpm, crate::intra::DC)?)?;
-        if r.bin(&mut c.chroma_mode)? {
-            return Err(DecodeError::Unsupported("VVC chroma mode"));
-        }
+        coding.chroma_mode = crate::chroma::code(r, c, coding.intra_mode, coding.intra_mode)?;
     } else {
         coding.merge = r.bin(&mut c.merge)?;
         let mv = if coding.merge {

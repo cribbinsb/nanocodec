@@ -240,3 +240,26 @@ fn angular_search_budget_is_validated_and_roundtrips() {
         assert!(Encoder::<VvcBackend>::new(cfg).is_err());
     }
 }
+
+#[test]
+fn independent_chroma_search_roundtrips_and_validates() {
+    for enabled in [0., 1.] {
+        let mut cfg = config(34, 34, 37);
+        cfg.params.set("vvc.chroma_search", enabled);
+        cfg.intra_period = 3;
+        let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        for frame in 0..5 {
+            let packet = encoder.encode(&source(34, 34, frame));
+            assert_eq!(
+                bytes(&decoder.decode(&packet.data).unwrap()),
+                bytes(encoder.reconstruction())
+            );
+        }
+    }
+    for invalid in [-1., 2., f32::NAN] {
+        let mut cfg = config(32, 32, 37);
+        cfg.params.set("vvc.chroma_search", invalid);
+        assert!(Encoder::<VvcBackend>::new(cfg).is_err());
+    }
+}

@@ -81,7 +81,7 @@ nanocodec decode --codec vvc --input output.vvc --output /dev/null
 ```
 
 This experimental subset uses IDR/P pictures, 8–32 quadtree blocks, planar/DC and all 65
-square-block angular intra directions, forward inter (skip/merge/AMVP), full DCT-II residuals,
+square-block angular intra directions, independent chroma prediction, forward inter (skip/merge/AMVP), full DCT-II residuals,
 deblocking and edge-offset SAO. The shared engine owns motion search, partition
 planning, intra/inter selection and rate control. It accepts even sizes up to
 4096 per axis and QP 0–63; the default maximum block is 32. Colour VUI and fixed
@@ -101,3 +101,7 @@ no compression-efficiency gain is claimed without quality measurements.
 estimate (default `0`, preserving the four-mode planner). Final leaf direction
 selection uses `vvc.angular_candidates`; setting the planner budget higher
 adds angular-aware estimates at each tentative partition node.
+
+VVC chroma selection compares all five ordinary candidates using reconstructed
+distortion and estimated bits. `--param vvc.chroma_search=0` retains derived-only
+chroma for comparisons; the experimental default is `1`. CCLM is not implemented.

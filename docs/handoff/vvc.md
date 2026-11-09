@@ -24,7 +24,8 @@ normal backend callbacks, including transform-based `intra_leaf_cost`.
   uses reconstructed distortion and estimated coefficient/mode bits.
 - Planar, DC and all 65 square-block angular directions with reference
   substitution, cubic/Gaussian luma and linear chroma interpolation, PDPC and
-  MPM/non-MPM syntax. Chroma is currently derived from luma. Shared-engine
+  MPM/non-MPM syntax. Chroma selects among derived and four explicit directions
+  using shared prediction/transform/SSE kernels. Shared-engine
   candidate ranking considers every direction with SATD/signalling costs;
   transform RD refines the four core modes plus a configurable angular budget.
   References are prepared once per block/plane and prediction uses shared SIMD.
@@ -139,9 +140,10 @@ implementation was copied.
 1. Follow the [instruction profile](vvc-instructions.md): reduce repeated intra
    reference preparation for key latency and exact SAO/filter traversal work for
    P throughput. Quality benchmarking remains deferred at the user's request.
-2. Extend independent chroma prediction and inter candidate/refinement quality;
+2. Extend inter candidate/refinement quality and joint inter/intra RD;
    keep shared-engine decision hooks. Angular mode completeness is implemented;
-   quality tuning and joint inter/intra RD remain future work.
+   independent ordinary chroma modes are also implemented. Quality tuning remains
+   future work; see [chroma handoff](vvc-chroma.md).
 3. Add temporal layers and reference signalling through the shared GOP/reference
    manager, then LTR feedback and intra refresh. Each needs full decoder gates,
    including loss/recovery and operating-point extraction.

@@ -13,6 +13,7 @@ pub(crate) struct Coding {
     pub skip: bool,
     pub mvp: usize,
     pub intra_mode: u8,
+    pub chroma_mode: u8,
 }
 
 /// Decisions recorded during the shared walk. Like HEVC, entropy coding waits
@@ -48,6 +49,7 @@ pub(crate) fn block(
         skip,
         mvp,
         intra_mode,
+        chroma_mode,
     } = coding;
     let present = levels.each_ref().map(|v| v.iter().any(|&c| c != 0));
     let intra = mode == PredictionMode::IntraDc;
@@ -71,7 +73,7 @@ pub(crate) fn block(
         }
     } else {
         crate::intra::mode(w, c, p.mpm, intra_mode).expect("valid intra mode");
-        w.encode_bin(&mut c.chroma_mode, false);
+        crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
     }
     w.encode_bin(&mut c.cbf_cb, present[1]);
     w.encode_bin(&mut c.cbf_cr[usize::from(present[1])], present[2]);

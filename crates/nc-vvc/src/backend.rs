@@ -12,6 +12,7 @@ use nc_encoder::{
 nc_encoder::param_group! {
     /// Directional intra search budget for the experimental VVC backend.
     pub struct VvcParams("vvc") {
+        chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
         angular_candidates: 8.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
         planner_angular_candidates: 0.0, [0.0, 63.0], "Additional angular modes in source-based partition estimates; 0 preserves the core-mode planner, higher costs more analysis",
     }
@@ -38,6 +39,7 @@ pub struct VvcBackend {
     items: Vec<syntax::Item>,
     sao: Vec<crate::sao::CtuSao>,
     contexts: Contexts,
+    chroma_search: bool,
     angular_candidates: usize,
     planner_angular_candidates: usize,
 }
@@ -74,6 +76,7 @@ impl CodecBackend for VvcBackend {
             key_qp_offset: config.key_qp_offset.unwrap_or(0),
             rate_control: false,
             planner_angular_candidates: params.planner_angular_candidates.round() as usize,
+            chroma_search: params.chroma_search >= 0.5,
             angular_candidates: params.angular_candidates.round() as usize,
             items: Vec::new(),
             sao: Vec::new(),
@@ -212,22 +215,8 @@ impl CodecBackend for VvcBackend {
         reference: Option<&Picture>,
         reconstruction: &mut Picture,
     ) {
-        let intra_mode = if decision.mode == PredictionMode::IntraDc {
-            crate::intra::choose(
-                &self.dsp,
-                source,
-                reconstruction,
-                Some(&self.motion),
-                block,
-                &self.contexts,
-                self.qp,
-                self.lambda,
-                self.angular_candidates,
-            )
-            .0
-        } else {
-            crate::intra::DC
-        };
+        let (intra_mode, chroma_mode) =
+            self.intra_directions(block, decision.mode, source, reconstruction);
         let mut levels: [Vec<i32>; 3] = std::array::from_fn(|_| Vec::new());
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
@@ -239,7 +228,11 @@ impl CodecBackend for VvcBackend {
                     Some(&self.motion),
                     plane,
                     block,
-                    intra_mode,
+                    if plane == PlaneIndex::Y {
+                        intra_mode
+                    } else {
+                        chroma_mode
+                    },
                 ),
                 PredictionMode::Inter(mv) => {
                     let side = block.size() >> shift;
@@ -307,6 +300,7 @@ impl CodecBackend for VvcBackend {
                 skip,
                 mvp,
                 intra_mode,
+                chroma_mode,
             },
         });
         self.motion
@@ -380,5 +374,50 @@ impl CodecBackend for VvcBackend {
             &mut out,
         );
         out
+    }
+}
+
+impl VvcBackend {
+    /// Refine directions within an intra leaf selected by the shared engine.
+    fn intra_directions(
+        &self,
+        block: &Block,
+        mode: PredictionMode,
+        source: &Picture,
+        reconstruction: &Picture,
+    ) -> (u8, u8) {
+        let intra_mode = if mode == PredictionMode::IntraDc {
+            crate::intra::choose(
+                &self.dsp,
+                source,
+                reconstruction,
+                Some(&self.motion),
+                block,
+                &self.contexts,
+                self.qp,
+                self.lambda,
+                self.angular_candidates,
+            )
+            .0
+        } else {
+            crate::intra::DC
+        };
+        let chroma_mode = if mode == PredictionMode::IntraDc && self.chroma_search {
+            crate::chroma::choose(
+                &self.dsp,
+                source,
+                reconstruction,
+                Some(&self.motion),
+                block,
+                &self.contexts,
+                self.qp,
+                self.lambda,
+                intra_mode,
+            )
+            .0
+        } else {
+            intra_mode
+        };
+        (intra_mode, chroma_mode)
     }
 }
