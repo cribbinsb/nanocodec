@@ -177,6 +177,28 @@ struct Scratch {
     best_recon: Vec<u8>,
     best_levels: Vec<i32>,
     best_coded: Vec<CodedTx>,
+    /// Chroma transform blocks kept while a trial recodes only luma.
+    kept_chroma: Vec<CodedTx>,
+}
+
+impl Scratch {
+    /// Forget the last trial's transform blocks, keeping its chroma ones
+    /// aside when `planes` recodes luma only.
+    fn start_trial(&mut self, planes: TrialPlanes) {
+        self.kept_chroma.clear();
+        if planes == TrialPlanes::LumaOnly {
+            let first_chroma = self
+                .coded
+                .partition_point(|c| c.block.plane == PlaneIndex::Y);
+            self.kept_chroma.extend(self.coded.drain(first_chroma..));
+        }
+        self.coded.clear();
+    }
+
+    /// Put back the chroma blocks [`Self::start_trial`] kept, after luma.
+    fn finish_trial(&mut self) {
+        self.coded.append(&mut self.kept_chroma);
+    }
 }
 
 /// VP9 encoder backend.
@@ -357,6 +379,7 @@ impl CodecBackend for Vp9Backend {
                 filter_best: vec![0; MAX_BLOCK_AREA],
                 best_levels: vec![0; MAX_TX_BLOCKS * 16],
                 best_coded: Vec::with_capacity(MAX_TX_BLOCKS),
+                kept_chroma: Vec::with_capacity(MAX_TX_BLOCKS),
             },
             random: None,
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
@@ -764,7 +787,14 @@ impl CodecBackend for Vp9Backend {
             if inter.is_some() {
                 self.save_prediction(block, recon);
             }
-            self.code_residuals(block, tx, intra_modes, drop_residual, source, recon);
+            self.code_residuals(
+                block,
+                (tx, TrialPlanes::All),
+                intra_modes,
+                drop_residual,
+                source,
+                recon,
+            );
             tx
         };
         if inter.is_some() && self.params.residual_rd >= 0.5 {
@@ -1254,7 +1284,7 @@ impl Vp9Backend {
     /// it again.
     fn restore_best_trial(&mut self, block: &Block, recon: &mut Picture) {
         let scratch = &mut self.scratch;
-        copy_block_in(block, &scratch.best_recon, recon);
+        copy_block_in(block, &scratch.best_recon, recon, TrialPlanes::All);
         let used = block.size() * block.size() * 3 / 2;
         scratch.levels[..used].copy_from_slice(&scratch.best_levels[..used]);
         scratch.coded.clone_from(&scratch.best_coded);
@@ -1275,7 +1305,7 @@ impl Vp9Backend {
         let coded = coded_sse + lambda * (self.token_bits(true) + tree::bit_cost(false, skip_prob));
         let skipped = skipped_sse + lambda * tree::bit_cost(true, skip_prob);
         if skipped <= coded {
-            self.restore_prediction(block, recon);
+            self.restore_prediction(block, recon, TrialPlanes::All);
             for coded in &mut self.scratch.coded {
                 coded.eob_nonzero = false;
             }
@@ -1363,9 +1393,9 @@ impl Vp9Backend {
         (coded_total, predicted_total)
     }
 
-    /// Put the saved inter prediction back into `recon`.
-    fn restore_prediction(&self, block: &Block, recon: &mut Picture) {
-        copy_block_in(block, &self.scratch.prediction, recon);
+    /// Put the saved inter prediction of `planes` back into `recon`.
+    fn restore_prediction(&self, block: &Block, recon: &mut Picture, planes: TrialPlanes) {
+        copy_block_in(block, &self.scratch.prediction, recon, planes);
     }
 
     /// Speed heuristic (`vp9.tx_search_min_levels`): the coded block has
@@ -1452,7 +1482,7 @@ impl Vp9Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> TxSize {
-        self.code_residuals(block, max, None, false, source, recon);
+        self.code_residuals(block, (max, TrialPlanes::All), None, false, source, recon);
         let depth = self.params.inter_tx_depth.round() as u8;
         // Speed heuristic: a block whose largest transform codes nothing
         // keeps it (smaller transforms rarely pay for a residual the larger
@@ -1474,8 +1504,9 @@ impl Vp9Backend {
             if last == best {
                 self.save_best_trial(block, recon);
             }
-            self.restore_prediction(block, recon);
-            self.code_residuals(block, candidate, None, false, source, recon);
+            let planes = self.trial_planes(block, last, candidate);
+            self.restore_prediction(block, recon, planes);
+            self.code_residuals(block, (candidate, planes), None, false, source, recon);
             last = candidate;
             let candidate_cost = cost(self, recon);
             if candidate_cost >= best_cost {
@@ -1501,7 +1532,14 @@ impl Vp9Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> TxSize {
-        self.code_residuals(block, max, Some(modes), false, source, recon);
+        self.code_residuals(
+            block,
+            (max, TrialPlanes::All),
+            Some(modes),
+            false,
+            source,
+            recon,
+        );
         let depth = self.params.intra_tx_depth.round() as u8;
         if self.lossless || depth == 0 {
             return max;
@@ -1518,7 +1556,15 @@ impl Vp9Backend {
             if last == best {
                 self.save_best_trial(block, recon);
             }
-            self.code_residuals(block, candidate, Some(modes), false, source, recon);
+            let planes = self.trial_planes(block, last, candidate);
+            self.code_residuals(
+                block,
+                (candidate, planes),
+                Some(modes),
+                false,
+                source,
+                recon,
+            );
             last = candidate;
             let candidate_cost = cost(self, recon);
             if candidate_cost >= best_cost {
@@ -1536,10 +1582,12 @@ impl Vp9Backend {
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
     /// `drop_residual` (stress test) codes none: the block is skipped.
+    /// With [`TrialPlanes::LumaOnly`] the chroma blocks of the last call
+    /// (and their reconstruction) stay as they are.
     fn code_residuals(
         &mut self,
         block: &Block,
-        tx: TxSize,
+        (tx, planes): (TxSize, TrialPlanes),
         intra: Option<(IntraMode, IntraMode)>,
         drop_residual: bool,
         source: &Picture,
@@ -1556,9 +1604,9 @@ impl Vp9Backend {
             }
         };
         let chroma_rounding = self.chroma_rounding(rounding);
-        self.scratch.coded.clear();
+        self.scratch.start_trial(planes);
         let mut offset = 0;
-        for plane in PlaneIndex::ALL {
+        for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
             let plane_tx = if plane == PlaneIndex::Y || self.lossless {
                 tx
             } else {
@@ -1642,6 +1690,19 @@ impl Vp9Backend {
                 });
                 offset += area;
             }
+        }
+        self.scratch.finish_trial();
+    }
+
+    /// The planes a transform-size trial from `last` to `candidate` codes:
+    /// chroma whose transform size does not change would code exactly as
+    /// before (its prediction and quantization do not depend on luma).
+    fn trial_planes(&self, block: &Block, last: TxSize, candidate: TxSize) -> TrialPlanes {
+        let chroma = |tx| uv_tx_size(block.log2_size, tx);
+        if !self.lossless && chroma(last) == chroma(candidate) {
+            TrialPlanes::LumaOnly
+        } else {
+            TrialPlanes::All
         }
     }
 
@@ -1790,10 +1851,11 @@ fn copy_block_out(block: &Block, picture: &Picture, packed: &mut [u8]) {
     }
 }
 
-/// Write samples packed by [`copy_block_out`] back into `picture`.
-fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture) {
+/// Write the `planes` samples packed by [`copy_block_out`] back into
+/// `picture`.
+fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture, planes: TrialPlanes) {
     let mut offset = 0;
-    for plane in PlaneIndex::ALL {
+    for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
         let ss = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
         let mut view = picture.plane_mut(plane).view_mut();
@@ -1801,6 +1863,20 @@ fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture) {
             view.row_mut(y + dy)[x..x + n].copy_from_slice(&packed[offset..offset + n]);
             offset += n;
         }
+    }
+}
+
+/// The planes a transform-size trial codes afresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrialPlanes {
+    All,
+    /// Luma only: chroma keeps the last trial's coding.
+    LumaOnly,
+}
+
+impl TrialPlanes {
+    fn includes(self, plane: PlaneIndex) -> bool {
+        self == Self::All || plane == PlaneIndex::Y
     }
 }
 
