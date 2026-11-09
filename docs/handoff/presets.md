@@ -105,6 +105,14 @@ points there. Current studies: `presets2-av1-h` (running),
 levers since then (analysis.* in 50aa8fd, `hevc.deblock_inter` is in
 `hevc_space2.json`) need a new frozen build and study name.
 
+**Current studies (2026-11-09 04:47):** `presets2-av1-j` / `presets2-hevc-j`,
+binary `targets/presets2-l` (frozen worktree at aa98ae0: AV1 Default
+deblocks), spaces `work/presets2/{av1,hevc}_space4.json` (adds the exact-rank
+margin, cheap-vector cap, analysis HME range / window exit, `av1.loop_filter`,
+`hevc.deblock_inter`, `hevc.sao_chroma`), warm start from -e..-h. Fast's
+per-class worst-1% is judged relative to Default (`default_worst.json`; +5
+points), everything else absolute vs SVT (`fastcheck.py`).
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
