@@ -840,6 +840,100 @@ Diagnosis at matched rate (av2-next3; quick 150 f CBR encodes with
   0.55..0.65x AV1's bits. `rate.cadence_scale` 0.5 leaves the mean level
   (32.52 dB both); its worst-1% effect needs a J_real screen.
 
+## Quality session, night of 2026-11-09 (branch `av2-quality2`)
+
+Board at 2a44c10e (`reports/realboard-2026-11-09-2116.md`) is unchanged from
+962cb1d9: J_real −0.0% vs our AV1 (full +0.5 / low −0.5); lowlight
++6.1/+3.3, pan +3.9/+2.3, static −9.1/−10.0; PSNR-YUV +2.8%, NEG −0.6%,
+MS-SSIM −0.7%. Per clip, PSNR-YUV is +9..+13% on pan, crowd_mot20_06 and
+both lowlight clips (chroma), bodycam_airport the reverse (PSNR-YUV −27%,
+NEG +15%, MS-SSIM +30%), lowlight_pp22_049 worse on every metric (+8..9%).
+Scripts: `~/nanocodec-data/work/av2-quality2/` (`board.sh`, `screen.sh`,
+`tools/ccso_oracle.py`, `tools/wiener_oracle.py`).
+
+**Adopted: chroma offset from the luma/chroma error gap**
+(`av2.chroma_delta_gap_slope` 1, `av2.chroma_delta_gap_pivot` 10 dB,
+`chroma_weight::adaptive_offset`). Every uniform chroma lever trades
+PSNR-YUV against NEG/MS-SSIM one for one under J_real (below), but the
+per-class optimum differs: pans gain from finer chroma, bodycam_airport
+from coarser (its chroma is only 4 dB cleaner than luma). The previous
+frame's MSE_Y / MSE_C (already measured for `chroma_weight_adapt`) moves
+the chroma AC offset by −1 qindex per dB of gap above 10 dB (±16 at most).
+Probes, 150 f CBR: pan_jaad_0101 600 kbps chroma +0.45/+0.67 dB at equal
+luma (YUV +0.14 dB); bodycam_airport 300 kbps luma +0.13 dB, chroma −0.2.
+J_real TRAIN (k 0.1) vs 0: **−0.3% BETTER** (full −0.3 / low −0.3; PSNR-YUV
+−0.7%, NEG −0.1%, MS-SSIM −0.2%; pan −1.2%, static −0.6%, texture −0.4%,
+crowd +0.2%), worst-1% Y −0.3% / NEG −0.4%, no guard, periodic-key pulse
++0.05 dB; proxy-6 −0.3%. No extra work. Long GOP (one key, 600 f): long_pan_bdd_00c12bd0
+600 kbps YUV per 200 f −0.04/+0.06/+0.09 dB, long_crowd_mot20_02 300 kbps
+−0.03/−0.05/−0.04 dB, luma identical, no drift. Gate (recon, ours, avmdec,
+dav2d): pan/airport CBR, crowd q160, lowlight keys every 10, random
+decisions: 5/5. Slope 2 is the next screen (probes: pan YUV +0.20 dB at
+2% less rate, airport luma +0.30 dB).
+
+**AV2 loop-filter tools AV1 lacks: oracles say no.** Both oracles stream
+our CBR recon through a FIFO (nothing on disk) and fit the best case per
+frame against the source, 12..20 frames, lowlight_bdd_00ce95b0 300,
+lowlight_pp22_049 254, crowd_mot17_09 600, bodycam_airport / pan_jaad_0101
+300 kbps:
+
+- CCSO (cross-component sample offset, AVM `ccso.c`), every filter support,
+  threshold, band count and offset scale per frame and plane, offsets
+  quantized to AVM's set: +0.04..+0.06 dB Y, +0.00..+0.14 dB U/V, for
+  ~230 bits/frame of offset table (1% of a 600 kbps frame, more at lower
+  rates). Net about zero; not implemented.
+- Wiener restoration (frame-level least-squares symmetric 7×7 luma / 5×5
+  chroma, per-128 unit on/off for free): +0.07..+0.09 dB Y, +0.03..+0.14
+  dB chroma before coefficient bits, with a full-frame 7×7 filter's CPU.
+  Not worth AVM's restoration syntax.
+- CDEF on skipped transforms (AVM `enable_cdef_on_skip_txfm` adaptive,
+  `cdef_on_skip_txfm_frame_enable` on every frame; patch kept at
+  `work/av2-quality2/wip-cdef-on-skip.patch`): lowlight_pp22_049 600 kbps
+  Y −0.35 dB, crowd_mot17_09 −0.13 dB with the sampled search; with every
+  row searched (`cdef_search_row_period` 1) still −0.10 dB vs off. Rejected.
+
+**DC quantizer following AV1's DC/AC ratio** (P-frame `y_dc_delta_q` from
+AV1's `Dc_Qlookup/Ac_Qlookup` ratio at the same AC step: about −6 at AV2
+qindex 100, −15 at 160, −18 from 172): proxy-6 J_real +0.4%, PSNR-YUV
+−1.9% but NEG +1.6%, MS-SSIM +1.3%, worst-1% NEG guard (+2.35; bodycam_antare
++6.9%). A finer luma DC costs AV2 luma AC detail. Code removed.
+
+**Chroma rounding offset** (a chroma-only addition to the rounding offset,
++16 so P chroma rounds at 48/128 like AV1; key chroma at 64): J_real TRAIN
+−0.1% (full −0.0 / low −0.2), BETTER by the rule but neutral: PSNR-YUV
+−2.3%, NEG +1.2%, MS-SSIM +1.1%, worst-1% Y +1.3% (15/18 clips worse),
+VMAF v1 −6.6% (reported only). Like every chroma lever so far (chroma
+delta-q, DC deltas, chroma weights) it trades chroma bits for luma metrics
+one for one under J_real. Not landed (it needs a block_coder hook for
+−0.1%).
+
+**Chroma DC delta −16** (the av2-next3 `wip-chroma-dc.patch`, extra
+`u_dc_delta_q` on every frame; AV1's chroma DC sits ~30 qindex below AV2
+luma at P-frame steps): proxy-6 J_real −0.3% (PSNR-YUV −2.9%, NEG +1.2%,
+MS-SSIM +1.1%), worst-1% NEG guard +2.30: the same one-for-one trade.
+
+**Switchable filters 2 + psy 0.25** (k 0.1 makes the earlier +0.3% at
+k 0.6 worth a recheck): +6.0% instructions (crowd CBR 600, 30 f; psy
+alone +1.1%); proxy-4 J_real −0.0% (crowd +1.8%, pan −1.8%). Stopped.
+
+**Deeper QP cadence** (`rate.cadence_scale` 1.0 vs AV2's 0.7): +0.09 dB
+YUV on lowlight_pp22_049 and crowd at 600 kbps, proxy-4 J_real −0.6%, but
+worst-1% NEG +3.8 and flicker +0.07 dB trip their guards. AV1's deeper
+cadence passes them; AV2's leaf frames collapse further (pan section above).
+
+**CDEF search sampling** (`cdef_search_row_period`, crowd_mot17_09 CBR 600
+30 f callgrind): 4 +3.8%, 2 +10.5%, 1 +25.6% instructions; period 4 gives
+about +0.03 dB YUV on lowlight_pp22_049 and crowd (≈ −0.6% BD): J ≈ −0.2
+at k 0.1, not screened.
+
+**Lowlight_pp22_049 luma** (600 kbps, AV2 Y 41.41 vs AV1 41.87 dB at
+equal rate): none of trellis λ 0.6, inter rounding 48, skip estimate and
+zero test off, split always, planner λ 1, inter_tx_types 2, trellis off,
+psy 0.25, deblock off, λ×0.75/0.5, decision λ 0.7 moves Y by more than
+±0.09 dB. At fixed QP the gap is ~0.15 dB Y (6% bits); the rest is rate
+allocation: AV1's CBR cadence is much deeper (P qindex 99..143, base frames
+3.6x a leaf's bytes) than AV2's (108..129, 2.5x).
+
 ## CPU target (2026-11-09)
 
 Target (Mark, via the coordinator): AV2 <= ~1.2x our AV1 Default's CPU,

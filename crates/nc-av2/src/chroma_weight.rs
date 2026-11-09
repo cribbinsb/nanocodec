@@ -10,6 +10,12 @@
 //! chroma that is already much cleaner than luma (crowd, pan: 12..18 dB)
 //! is cheap to improve, while chroma close to luma's error (bodycam) is
 //! not. The adaptive weight follows the previous frame's plane errors.
+//!
+//! The same error ratio can move the chroma quantizer itself
+//! ([`adaptive_offset`]): a weight only reshuffles decisions at a fixed
+//! chroma step, while the step sets what chroma costs. Pan clips (chroma
+//! 17 dB cleaner than luma) gain from a finer chroma step, `bodycam_airport`
+//! (4 dB) from a coarser one.
 
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{BlockSize, Dsp};
@@ -54,6 +60,22 @@ impl ChromaWeight {
     }
 }
 
+/// Largest change [`adaptive_offset`] makes to the chroma qindex offset,
+/// either way: the ratio of a near-flat chroma plane must not drive it
+/// to the ends of the delta range.
+const OFFSET_LIMIT: f32 = 16.0;
+
+/// The chroma qindex change for a frame whose last measured luma/chroma
+/// error ratio is `error_ratio`: `slope` qindex per dB that chroma is
+/// cleaner than luma beyond `pivot_db`, negative (finer chroma) above the
+/// pivot, within [`OFFSET_LIMIT`]. Zero before a ratio is measured.
+pub(crate) fn adaptive_offset(error_ratio: Option<f64>, slope: f32, pivot_db: f32) -> f32 {
+    error_ratio.map_or(0.0, |ratio| {
+        let gap_db = 10.0 * ratio.log10() as f32;
+        (-slope * (gap_db - pivot_db)).clamp(-OFFSET_LIMIT, OFFSET_LIMIT)
+    })
+}
+
 /// The chroma AC step over the luma AC step.
 pub(crate) fn chroma_step_ratio(qindex: PlaneQindex) -> f64 {
     pixel_step(qindex.chroma.ac) / pixel_step(qindex.luma.ac)
@@ -91,5 +113,21 @@ fn plane_mse(dsp: &Dsp, source: &Picture, recon: &Picture, plane: PlaneIndex) ->
         0.0
     } else {
         sse as f64 / samples as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_offset_follows_the_gap_within_its_limit() {
+        // MSE_Y / MSE_C = 100 is a 20 dB gap: 10 dB past a 10 dB pivot.
+        assert_eq!(adaptive_offset(Some(100.0), 1.0, 10.0), -10.0);
+        // A 0 dB gap is 10 dB short of the pivot: coarser chroma.
+        assert_eq!(adaptive_offset(Some(1.0), 1.0, 10.0), 10.0);
+        assert_eq!(adaptive_offset(Some(1e6), 2.0, 10.0), -OFFSET_LIMIT);
+        assert_eq!(adaptive_offset(None, 2.0, 10.0), 0.0);
+        assert_eq!(adaptive_offset(Some(100.0), 0.0, 10.0), 0.0);
     }
 }

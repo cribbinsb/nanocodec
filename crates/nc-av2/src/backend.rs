@@ -63,6 +63,8 @@ nc_encoder::param_group! {
         keyframe_step_permille: 240.0, [100.0, 1000.0], "fixed-QP key-frame quantizer step relative to the inter step, in 1/1000 (as av1.keyframe_step_permille); rate control picks key quantizers itself",
         intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
         chroma_delta_q: -16.0, [-64.0, 63.0], "chroma qindex offset (u_ac_delta_q, shared by V and DC): negative codes chroma finer. AV2's step doubles every 24 qindex, so AV1's chroma_delta_q -32 is about -16 here at qindex 100 and -21 at 255. Default -16 (as AV1's -32), noise-attenuated by chroma_noise_scale: J_real TRAIN vs 0 -0.4% (PSNR-YUV -2.7%, NEG +1.0%, MS-SSIM +0.9%; full -0.2% / low -0.5%), no guards, periodic-key pulse -0.09 dB",
+        chroma_delta_gap_slope: 1.0, [0.0, 4.0], "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond av2.chroma_delta_gap_pivot (finer chroma above it, coarser below; at most 16 either way; 0 off). Default 1 vs 0: J_real TRAIN -0.3% BETTER (full -0.3% / low -0.3%; PSNR-YUV -0.7%, NEG -0.1%, MS-SSIM -0.2%; pan -1.2%, static -0.6%, crowd +0.2%; worst-1% Y -0.3%, NEG -0.4%), no guard, periodic-key pulse +0.05 dB; no extra work (the ratio is already measured for chroma_weight_adapt)",
+        chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
         dc_delta_q: 0.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this): negative codes the DC coefficient finer, as AV1's DC table does (its DC step is 0.83x the AC step at qindex 100 and 0.61x at 200, about -6 and -17 in AV2 units). Default 0: -16 on every frame is J_real proxy-6 +0.5% (pan -0.5%, static -0.6%, but bodycam +3.0% / +3.2%, a class guard)",
         key_dc_delta_q: -16.0, [-64.0, 63.0], "av2.dc_delta_q for key frames. Default -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
@@ -407,7 +409,8 @@ impl Av2Backend {
     }
 
     /// The frame's quantizer offsets. Chroma AC: the noise-attenuated
-    /// `av2.chroma_delta_q` on every frame type. Unlike AV1
+    /// `av2.chroma_delta_q` on every frame type, moved by the previous
+    /// frame's luma/chroma error gap ([`chroma_weight::adaptive_offset`]). Unlike AV1
     /// (`av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
     /// step doubles every 24 qindex, so the same offset keeps the inter
     /// chroma/luma step ratio at the finer key qindex. DC: `av2.dc_delta_q`
@@ -439,6 +442,10 @@ impl Av2Backend {
             self.params.chroma_delta_q,
             self.noise_sigma,
             self.params.chroma_noise_scale,
+        ) + chroma_weight::adaptive_offset(
+            self.chroma_error_ratio,
+            self.params.chroma_delta_gap_slope,
+            self.params.chroma_delta_gap_pivot,
         );
         let dc = if self.key {
             self.params.key_dc_delta_q
@@ -933,7 +940,9 @@ impl CodecBackend for Av2Backend {
         } else {
             CdefParams::OFF
         };
-        if self.params.chroma_weight_adapt > 0.0 && self.qindex != 0 {
+        let measures_ratio =
+            self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0;
+        if measures_ratio && self.qindex != 0 {
             self.frame_chroma_error_ratio = chroma_weight::error_ratio(&self.dsp, source, recon);
         }
     }
