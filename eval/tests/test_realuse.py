@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import cbr, realuse, screen, tune  # noqa: E402
+from nceval import cbr, realuse, screen, stages, tune  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import Paths  # noqa: E402
 
@@ -17,7 +17,7 @@ CLASSES = ("bodycam", "crowd", "lowlight", "pan", "static")
 
 
 def make_clips(tmp_path):
-    names = list(tune.PROXY_CLIPS) + list(screen.VAL_PROXY)
+    names = list(tune.PROXY_CLIPS) + list(stages.VAL_PROXY)
     clips = {}
     for index, name in enumerate(names):
         yuv = tmp_path / f"{name}.yuv"
@@ -25,7 +25,7 @@ def make_clips(tmp_path):
         clips[name] = Clip(name, yuv, 1280, 720, 30.0, 300, 10000.0,
                            name.split("_")[0] if name.split("_")[0] in CLASSES else
                            CLASSES[index % len(CLASSES)],
-                           "val" if name in screen.VAL_PROXY else "train")
+                           "val" if name in stages.VAL_PROXY else "train")
     return clips
 
 
@@ -54,6 +54,7 @@ def world(tmp_path):
     paths = Paths(tmp_path / "data", tmp_path / "anchors", tmp_path / "bin", tmp_path / "work")
     with patch.object(realuse, "load_paths", return_value=paths), \
          patch.object(screen, "load_paths", return_value=paths), \
+         patch.object(stages, "load_paths", return_value=paths), \
          patch.object(realuse, "main_clips", return_value=clips), \
          patch.object(cbr.Bench, "cached", return_value=False), \
          patch.object(realuse, "estimate_minutes", return_value=1.0), \
@@ -80,7 +81,7 @@ def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
     main = [c for c in fake.calls if c[4] == cbr.DEFAULT_INTRA_PERIOD]
     periodic = [c for c in fake.calls if c[4] != cbr.DEFAULT_INTRA_PERIOD]
     clips = {c for _, c, _, _, _ in main}
-    assert clips == set(screen.PROXY_4)
+    assert clips == set(stages.PROXY_4)
     assert {f for _, _, _, f, _ in main} == {60}
     assert len(main) == 4 * 3 * 2  # clips x outer three ladder targets x sides
     # before passing: the periodic-key pass (2 s keys), one clip per class, two lowest rungs

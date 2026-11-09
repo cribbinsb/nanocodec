@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import screen, tune
+from nceval import screen, stages, tune
 from nceval.conformance import GateResult
 from nceval.config import Paths
 from nceval.metrics import Measurement
@@ -43,6 +43,7 @@ def world(tmp_path):
     paths = Paths(tmp_path / "data", tmp_path / "anchors", tmp_path / "bin", tmp_path / "work")
     with patch.object(tune, "proxy_clips", return_value=clips), \
          patch.object(screen, "load_paths", return_value=paths), \
+         patch.object(stages, "load_paths", return_value=paths), \
          patch.object(screen, "measurement_fingerprint", return_value="m"), \
          patch.object(tune, "clip_fingerprint", side_effect=lambda c: c.name), \
          patch.object(tune, "calibrate_quantizers", return_value=GRID) as calibrate:
@@ -151,18 +152,18 @@ def test_val_150_is_staged_full_gated_outer_three(val_world):
 
 def test_sigmas_are_learned_from_complete_screens_only(world):
     tmp_path, _ = world
-    path = screen.history_path()
+    path = stages.history_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     complete = {"set": "val", "codec": "h264",
                 "stages": {"val-proxy-5": {"psnr": 1.5, "vmaf_v1": -0.5},
                            "val": {"psnr": 0.5, "vmaf_v1": 0.5}}}
     early = {"set": "val", "codec": "h264", "stages": {"val-proxy-5": {"psnr": 9.0, "vmaf_v1": 9.0}}}
     path.write_text("\n".join(json.dumps(e) for e in [early] + [complete] * 19) + "\n")
-    plan, note = screen.calibrated_plan("val", screen.VAL_STAGES)
+    plan, note = stages.calibrated_plan("val", stages.VAL_STAGES)
     assert plan[0].sigma == 2.3 and "19/20 complete screens" in note  # still the prior
     with path.open("a") as out:
         out.write(json.dumps(complete) + "\n")
-    plan, note = screen.calibrated_plan("val", screen.VAL_STAGES)
+    plan, note = stages.calibrated_plan("val", stages.VAL_STAGES)
     assert plan[0].sigma == 1.0 and "learned (n=20)" in note
     assert [s.name for s in plan] == ["val-proxy-5", "val"]
 
@@ -170,7 +171,7 @@ def test_sigmas_are_learned_from_complete_screens_only(world):
 def test_all_stages_runs_past_a_clear_decision_and_records_history(world):
     result, _ = run(world[0], 0.8, all_stages=True)
     assert [s["stage"] for s in result["stages"]] == ["proxy-4", "proxy-6", "train"]
-    entry = json.loads(screen.history_path().read_text().splitlines()[-1])
+    entry = json.loads(stages.history_path().read_text().splitlines()[-1])
     assert set(entry["stages"]) == {"proxy-4", "proxy-6", "train"}
 
 
@@ -189,7 +190,7 @@ def test_over_budget_whole_stage_runs_in_as_many_balanced_parts_as_needed(world)
     # down to single clips, which are then priced and run.
     assert all("(1 clips)" in c for c in calls if c.startswith("screen stage train"))
     assert len(result["stages"][-1]["per_clip"]) == len(tune.PROXY_CLIPS)
-    parts = screen.balanced_parts(tune.proxy_clips(), 3)
+    parts = stages.balanced_parts(tune.proxy_clips(), 3)
     assert sorted(len(p) for p in parts) == [6, 6, 6]
 
 

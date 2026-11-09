@@ -62,6 +62,7 @@ from .metrics import (REAL_METRICS_REVISION, MetricSession, PsnrMetric, StreamSp
                       VmafV1Metric, real_metrics)
 from .point import run_point
 from .slots import cpu_slots
+from .stages import STAGES, decide
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
 from .yuv import YuvFormat
 
@@ -592,7 +593,6 @@ def run_staged(args: argparse.Namespace, bench: Bench, fams: list[Family],
     """
     # screen -> tune -> tune_realuse -> realuse -> cbr: imported here, not at
     # module level, so that chain never meets a half-initialised cbr.
-    from .screen import STAGES, decide
     if not any(f.variant for f in fams):
         raise ValueError("--staged needs a candidate (--baseline-binary and --label)")
     report: dict = {}

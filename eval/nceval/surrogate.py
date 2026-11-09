@@ -26,13 +26,12 @@ depends on the model alone.
 from __future__ import annotations
 
 import argparse
-import math
 import os
 import warnings
 
 import numpy as np
 import optuna
-from optuna.distributions import CategoricalDistribution, FloatDistribution
+from optuna.distributions import CategoricalDistribution
 from optuna.samplers import BaseSampler, TPESampler
 from optuna.trial import FrozenTrial, TrialState
 

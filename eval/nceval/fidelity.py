@@ -40,7 +40,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -60,6 +59,7 @@ from .framestats import probe_frames
 from .gatepolicy import file_sha256
 from .metrics import weighted_yuv
 from .slots import cpu_slots, low_priority
+from .stages import PROXY_4, PROXY_6
 
 FULL_FRAMES = 150
 FRAME_PREFIXES = (30, 60, 150)
@@ -440,7 +440,6 @@ PRESET_6 = ("bodycam_bc1", "crowd_mot17_09", "crowd_pp22_027", "lowlight_city_ni
 
 def quality_fidelities(full_clips: tuple[str, ...], low_clips: tuple[str, ...]) -> list[Fidelity]:
     """The cheap fidelities compared with full fidelity (all from cached points)."""
-    from .screen import PROXY_4, PROXY_6
     sets = {"train": full_clips, "proxy-6": PROXY_6, "preset-6": PRESET_6, "proxy-4": PROXY_4}
     out = []
     for clips in sets.values():

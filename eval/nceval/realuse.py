@@ -42,7 +42,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import jreal, tune
+from . import jreal
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
@@ -56,9 +56,9 @@ from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .encoders.nanocodec import PRESETS_DIR, read_preset
 from .gatepolicy import GatePolicy
-from .scoreboard import ROWS, Row
-from .screen import (ALL_FOUR, PART_FILL, STAGES, VAL_PROXY, VAL_STAGES, Stage, balanced_parts,
-                     calibrated_plan, cache_root)
+from .rows import ROWS, Row
+from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_STAGES, Stage,
+                     balanced_parts, calibrated_plan, cache_root)
 
 #: Target ladder at 720p30 (kbps): the low-bitrate region we are built for.
 LADDER_KBPS = (150, 300, 600, 1200)
@@ -273,7 +273,7 @@ def clipset_clips(spec: str, paths: Paths) -> list[Clip]:
 def screen_clips(spec: str, paths: Paths) -> list[Clip]:
     by_name = main_clips(paths)
     if spec == "train":
-        return [by_name[n] for n in tune.PROXY_CLIPS]
+        return [by_name[n] for n in TRAIN_PROXY]
     if spec == "val":
         return natural_val(paths)
     names = spec.split(",")

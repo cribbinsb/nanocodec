@@ -103,25 +103,15 @@ from .metrics import StreamSpec
 from .point import PointResult, run_point
 from .rate_domain import bounded_quantizers, MIN_POINTS
 from .report import NOISE_REPORT_KBPS_720P30, _interpolate_log_rate
+from .stages import TRAIN_PROXY
 from .sweep import REFERENCE_TARGETS_KBPS, nominal_targets, payload_bytes
 from .yuv import YuvFormat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TUNING_DIR = load_paths().data_root / "tuning"
 
-# Class-balanced TRAIN proxy: three clips per class, distinct sources. Any
-# even size codes in every codec (padded and cropped inside the encoder).
-# The texture class (2026-11-09) is pristine fine-texture content (AOM CTC /
-# Xiph sources, 130 frames, <= 720p): the other classes are pre-compressed
-# camera footage, on which HEVC hid a large loss to x265 on fine texture.
-PROXY_CLIPS = (
-    "bodycam_bc1", "bodycam_antare_0815", "handheld_mot17_11",
-    "crowd_pp22_027", "crowd_mot17_09", "crowd_mot20_02",
-    "lowlight_pp22_004", "lowlight_bdd_00c497ae", "lowlight_city_night",
-    "pan_bdd_00c12bd0", "pan_jaad_0117", "pan_jaad_0223",
-    "static_meva_hospital", "static_otw_homes432", "static_cam22",
-    "texture_aerial3200_720p", "texture_tunnelflag_720p", "texture_stockholm_360p",
-)
+# Class-balanced TRAIN proxy (nceval.stages).
+PROXY_CLIPS = TRAIN_PROXY
 # 150 frames at a 10 s intra period: one key frame, 149 P frames.
 PROXY_FRAMES = 150
 INTRA_PERIOD_SECONDS = 10
@@ -974,7 +964,8 @@ def study_storage(study: str) -> optuna.storages.RDBStorage:
     return optuna.storages.RDBStorage(
         storage_of(study), engine_kwargs={"connect_args": {"timeout": 60}},
         heartbeat_interval=HEARTBEAT_SECONDS, grace_period=STALE_SECONDS,
-        failed_trial_callback=optuna.storages.RetryFailedTrialCallback(max_retry=TRIAL_RETRIES))
+        heartbeat_stale_trial_callback=optuna.storages.RetryFailedTrialCallback(
+            max_retry=TRIAL_RETRIES))
 
 
 def serialize_trial_acquisition(study: optuna.Study) -> optuna.Study:
