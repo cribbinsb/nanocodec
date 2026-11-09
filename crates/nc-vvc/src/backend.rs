@@ -97,11 +97,23 @@ const LAMBDA_AT_QP12: f32 = 0.57;
 /// which left the lowest CBR rungs a quarter of the step short (at QP 51
 /// every pan frame, 150 kbps: 2.8x the target). The start-up lookahead's
 /// first-key cap is HEVC's 0.5 buffers.
+///
+/// Keys after the first get 0.7 of the engine's key boost: at the full
+/// boost VVC's periodic keys stood further above their P frames than
+/// HEVC's (150 kbps, key every 60: `lowlight_bdd_00c497ae` +6.22 vs +5.24
+/// dB, `bodycam_bc1` +1.73 vs +1.36 dB; board pulse +0.28 dB vs HEVC).
+/// `J_real` (6 TRAIN clips, one per class, 150 f, k 0.1) vs 1: main pass
+/// identical (no later key in 150 frames at a 10 s period), periodic-key
+/// pulse -0.81 dB. It costs ~0.1-0.2 dB at equal rate on 2 s key periods
+/// only (AV2's `rate.key_level_offset` 3 precedent: real use keys every
+/// ~10 s, where the visible pulse matters more).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     max_quantizer: headers::MAX_QP,
     first_key_lookahead: 0.5,
+    periodic_key_boost_scale: PERIODIC_KEY_BOOST_SCALE,
     ..nc_encoder::RateModel::QP
 };
+const PERIODIC_KEY_BOOST_SCALE: f64 = 0.7;
 
 /// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 or
 /// 64x64 CTUs (`vvc.ctu_size`).

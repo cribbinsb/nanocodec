@@ -58,9 +58,12 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   (tune.COST_CLIPS): +29% (round up) / +26% (not) per P frame: too costly
   for what it buys so far; see the screen results below.
 - **`rate.periodic_key_boost_scale`** (engine param, `RateModel` default 1,
-  every codec unchanged): 150 kbps, key every 60: lowlight_bdd_00c497ae
-  pulse HEVC +5.24 / VVC +6.22 dB (0.7: +4.91), bodycam_bc1 +1.36 / +1.73
-  (0.7: +0.67).
+  every other codec unchanged); **VVC 0.7 adopted** (coordinator's pulse
+  item): 150 kbps, key every 60: lowlight_bdd_00c497ae pulse HEVC +5.24 /
+  VVC +6.22 dB (0.7: +4.91), bodycam_bc1 +1.36 / +1.73 (0.7: +0.67).
+  J_real, 6 TRAIN clips (one per class), 150 f, k 0.1: main pass identical,
+  periodic-key pulse -0.81 dB (NEUTRAL by the rule; adopted as AV2's
+  `rate.key_level_offset` 3: costs ~0.1-0.2 dB on 2 s key periods only).
 
 ## Ownership (two VVC encoder agents, from 2026-11-09 evening)
 
