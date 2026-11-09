@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{Analyzer, MotionAnalysis, NoTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_dsp::Dsp;
 
@@ -645,8 +645,9 @@ impl<B: CodecBackend> Encoder<B> {
         index: u64,
         references: &FrameReferences,
         role: FrameRole,
-        noise_sigma: Option<f32>,
+        analysis: Option<&FrameAnalysis>,
     ) -> (DecisionParams, PlannerParams) {
+        let noise_sigma = analysis.map(|a| a.noise_sigma);
         let (mut decision_params, mut planner_params) = match &self.effort_overlay {
             Some(overlay) => {
                 let params = overlay.params(role);
@@ -664,6 +665,15 @@ impl<B: CodecBackend> Encoder<B> {
         // frame, preserving the legacy search when the configured limit wins.
         if noise_sigma.is_some_and(|sigma| sigma > decision_params.subpel_walk_max_noise_sigma) {
             decision_params.subpel_walk = 0.0;
+        }
+        // A frame motion search predicts well needs no intra (SVT skip_intra).
+        let skip_limit = decision_params.intra_frame_skip_me_dist;
+        if skip_limit > 0.0
+            && analysis
+                .and_then(|a| a.motion.as_ref())
+                .is_some_and(|m| m.mean_me_dist() <= skip_limit)
+        {
+            decision_params.intra_gate_variance = f32::INFINITY;
         }
         (decision_params, planner_params)
     }
@@ -859,7 +869,7 @@ impl<B: CodecBackend> Encoder<B> {
         let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
         let role = self.frame_role(index, references.position, key);
         let (decision_params, planner_params) =
-            self.frame_params(index, &references, role, analysis.map(|a| a.noise_sigma));
+            self.frame_params(index, &references, role, analysis);
         self.frame_decision_params = decision_params;
         self.apply_backend_role(role);
 

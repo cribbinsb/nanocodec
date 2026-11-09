@@ -350,6 +350,11 @@ param_group! {
             "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
+        // SVT M9+ `skip_intra` (enc_mode_config.c: norm_me_dist <= 5000,
+        // the mean over 64x64 blocks of the summed best 8x8 SADs, about 1.2
+        // SAD per sample). A Fast lever; default off.
+        intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
+            "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
         psy_strength: 0.0, [0.0, 2.0],
             "psychovisual term: inter candidates pay this multiple of the AC energy their prediction loses (or adds) against the source, DC intra its whole energy (x264/x265 psy-rd; exact-filter codecs; 0 = off): higher keeps texture",
     }

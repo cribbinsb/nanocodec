@@ -111,6 +111,18 @@ impl MotionAnalysis {
     }
 }
 
+impl MotionAnalysis {
+    /// Mean over superblocks of the summed best 8x8 SADs (SVT's
+    /// `norm_me_dist`, `initial_rc_process.c`): how well motion search
+    /// predicts the frame.
+    #[must_use]
+    pub fn mean_me_dist(&self) -> f32 {
+        let cells = self.sb.cells();
+        let total: u64 = cells.iter().map(|stats| u64::from(stats.me_dist[0])).sum();
+        total as f32 / cells.len().max(1) as f32
+    }
+}
+
 /// Everything known about one source frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameAnalysis {
