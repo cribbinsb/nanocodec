@@ -14,6 +14,7 @@ mod syntax;
 pub use backend::{VvcBackend, VvcParams};
 mod decoder;
 mod decoder_cabac;
+mod decoder_headers;
 mod decoder_metadata;
 pub use decoder::Decoder;
 mod decoder_syntax;

@@ -1,7 +1,7 @@
 //! Bounded decoder for our H.266 intra/inter subset; rejects unsupported tools.
 //!
-//! Parameter sets are deliberately restricted to the emitted configuration.
-//! Headers are parsed before allocation, then checked against canonical syntax.
+//! Canonical parameter sets retain the own-stream fast path. General 8-bit Main
+//! headers use bounded syntax parsing; unsupported reconstruction fails explicitly.
 use crate::{
     chroma_qp::ChromaQpTable, contexts::Contexts, decoder_cabac::Reader, decoder_syntax, headers,
     inter, motion::MotionGrid, recon,
@@ -13,6 +13,10 @@ use nc_common::{
 use nc_dsp::Dsp;
 use nc_encoder::PredictionMode;
 
+// Four luma samples cover the 8-tap interpolation footprint (two for chroma).
+// Shared Plane border extension lets inter prediction borrow edge windows rather
+// than allocate and gather the same clamped samples for every boundary CU.
+const REFERENCE_BORDER: usize = 4;
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 
 /// Decoder for this crate's experimental VVC streams.
@@ -24,10 +28,15 @@ pub struct Decoder {
     /// The SPS's chroma QP map; `None` until an SPS arrives.
     chroma_qp: Option<ChromaQpTable>,
     reference: Option<Picture>,
+    reference_border_ready: bool,
     next_poc: Option<u8>,
     dsp: Dsp,
     /// Parameter NALs awaiting the next single-slice picture in the streaming API.
     pending: Vec<u8>,
+    adaptation: [[Option<Box<crate::decoder_headers::Adaptation>>; 8]; 3],
+    picture_header: Option<Box<crate::decoder_headers::PictureHeader>>,
+    general_sequence: Option<Box<crate::decoder_headers::Sequence>>,
+    general_picture: Option<Box<crate::decoder_headers::PictureParameters>>,
 }
 impl Decoder {
     /// An empty decoder, awaiting SPS and PPS.
@@ -46,7 +55,7 @@ impl Decoder {
         if nal.len() < 2 {
             return Err(DecodeError::Truncated);
         }
-        if nal[0] != 0 || nal[1] & 7 != 1 {
+        if nal[0] != 0 || nal[1].trailing_zeros() >= 3 {
             return Err(DecodeError::Unsupported("VVC layer/temporal id"));
         }
         let kind = nal[1] >> 3;
@@ -62,7 +71,7 @@ impl Decoder {
         }
         if !matches!(
             kind,
-            headers::SPS_NUT | headers::PPS_NUT | headers::IDR_N_LP | headers::TRAIL_NUT
+            14..=19 | 0..=3 | 7..=10
         ) {
             return Err(DecodeError::Unsupported("VVC NAL type"));
         }
@@ -74,7 +83,7 @@ impl Decoder {
         {
             return Err(DecodeError::Unsupported("VVC pending access unit size"));
         }
-        if matches!(kind, headers::SPS_NUT | headers::PPS_NUT) {
+        if matches!(kind, 14..=19) {
             self.pending.extend_from_slice(&[0, 0, 0, 1]);
             self.pending.extend_from_slice(nal);
             return Ok(None);
@@ -117,13 +126,54 @@ impl Decoder {
         self.decode_units(annex_b_units(packet)?)
     }
 
+    fn accept_sps(&mut self, rbsp: &[u8]) -> Result<()> {
+        self.pps_ready = false;
+        self.general_picture = None;
+        self.picture_header = None;
+        if let Ok(info) = parse_sps(rbsp) {
+            let changed_profile = self.general_sequence.take().is_some();
+            self.colour = info.colour;
+            self.chroma_qp = Some(info.chroma_qp);
+            if changed_profile || self.dimensions != Some(info.dimensions) {
+                self.reference = None;
+                self.next_poc = None;
+            }
+            self.dimensions = Some(info.dimensions);
+        } else {
+            let sequence = crate::decoder_headers::Sequence::parse(rbsp)?;
+            if self.general_sequence.as_deref() != Some(&sequence) {
+                self.reference = None;
+                self.next_poc = None;
+            }
+            self.colour = sequence.colour;
+            self.general_sequence = Some(Box::new(sequence));
+        }
+        Ok(())
+    }
+
+    fn accept_pps(&mut self, rbsp: &[u8]) -> Result<()> {
+        if let Some(sequence) = &self.general_sequence {
+            let parameters = crate::decoder_headers::PictureParameters::parse(rbsp, sequence)?;
+            self.general_picture = Some(Box::new(parameters));
+            return Ok(());
+        }
+        let (w, h) = self
+            .dimensions
+            .ok_or(DecodeError::Malformed("PPS before SPS"))?;
+        if rbsp != headers::pps(w, h) {
+            return Err(DecodeError::Unsupported("VVC PPS tools"));
+        }
+        self.pps_ready = true;
+        Ok(())
+    }
+
     fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<Picture> {
         let mut picture = None;
         for unit in units {
             if unit.len() < 2 {
                 return Err(DecodeError::Truncated);
             }
-            if unit[0] != 0 || unit[1] & 7 != 1 {
+            if unit[0] != 0 || unit[1].trailing_zeros() >= 3 {
                 return Err(DecodeError::Unsupported("VVC layer/temporal id"));
             }
             let rbsp = unescape_rbsp(&unit[2..])?;
@@ -135,36 +185,58 @@ impl Decoder {
                     super::decoder_metadata::validate(kind, &rbsp)?;
                 }
                 headers::SPS_NUT if picture.is_none() => {
-                    let SequenceInfo {
-                        dimensions,
-                        colour,
-                        chroma_qp,
-                    } = parse_sps(&rbsp)?;
-                    self.colour = colour;
-                    self.chroma_qp = Some(chroma_qp);
-                    if self.dimensions != Some(dimensions) {
-                        self.reference = None;
-                        self.next_poc = None;
-                    }
-                    self.dimensions = Some(dimensions);
-                    self.pps_ready = false;
+                    self.accept_sps(&rbsp)?;
                 }
                 headers::PPS_NUT if picture.is_none() => {
-                    let (w, h) = self
-                        .dimensions
-                        .ok_or(DecodeError::Malformed("PPS before SPS"))?;
-                    if rbsp != headers::pps(w, h) {
-                        return Err(DecodeError::Unsupported("VVC PPS tools"));
+                    self.accept_pps(&rbsp)?;
+                }
+                19 if self.general_picture.is_some() => {
+                    let mut reader = crate::decoder_headers::Reader::new(&rbsp);
+                    let header = crate::decoder_headers::PictureHeader::parse(
+                        &mut reader,
+                        self.general_sequence.as_ref().unwrap(),
+                        self.general_picture.as_ref().unwrap(),
+                    )?;
+                    reader.finish(false)?;
+                    self.picture_header = Some(Box::new(header));
+                }
+                17 | 18 if self.general_sequence.is_some() => {
+                    let parameters = crate::decoder_headers::Adaptation::parse(&rbsp)?;
+                    let kind = parameters.kind();
+                    let id = usize::from(parameters.id);
+                    self.adaptation[kind][id] = Some(Box::new(parameters));
+                }
+                kind @ (0..=3 | 7..=10) if self.general_picture.is_some() => {
+                    if usize::from((unit[1] & 7) - 1)
+                        >= self.general_sequence.as_ref().unwrap().dpb.len()
+                    {
+                        return Err(DecodeError::Malformed("VVC temporal layer exceeds SPS"));
                     }
-                    self.pps_ready = true;
+                    let _header = crate::decoder_headers::SliceHeader::parse(
+                        &rbsp,
+                        kind,
+                        self.general_sequence.as_ref().unwrap(),
+                        self.general_picture.as_ref().unwrap(),
+                        self.picture_header.as_deref(),
+                    )?;
+                    return Err(DecodeError::Unsupported("VVC general coding tree"));
                 }
                 kind @ (headers::IDR_N_LP | headers::TRAIL_NUT)
                     if picture.is_none() && self.pps_ready =>
                 {
+                    if unit[1] & 7 != 1 {
+                        return Err(DecodeError::Unsupported("VVC subset temporal layer"));
+                    }
                     let (w, h) = self
                         .dimensions
                         .ok_or(DecodeError::Malformed("slice before SPS"))?;
                     let predicted = kind == headers::TRAIL_NUT;
+                    if predicted && !self.reference_border_ready {
+                        if let Some(reference) = &mut self.reference {
+                            reference.extend_borders();
+                        }
+                        self.reference_border_ready = true;
+                    }
                     let chroma_qp = self
                         .chroma_qp
                         .ok_or(DecodeError::Malformed("slice before SPS"))?;
@@ -187,13 +259,15 @@ impl Decoder {
                 }
             }
         }
-        let (mut coded, poc) = picture.ok_or(DecodeError::Malformed("missing VVC picture"))?;
+        let (coded, poc) = picture.ok_or(DecodeError::Malformed("missing VVC picture"))?;
         let (width, height) = self
             .dimensions
             .ok_or(DecodeError::Malformed("missing VVC SPS"))?;
         let visible = crop(&coded, width, height)?;
-        coded.extend_borders();
+        // Extend only when a later inter picture actually uses this reference.
+        // All-intra streams and the final output need no border work.
         self.reference = Some(coded);
+        self.reference_border_ready = false;
         self.next_poc = Some(poc.wrapping_add(1));
         Ok(visible)
     }
@@ -301,7 +375,9 @@ fn decode_slice(
     let mut reader = Reader::new(r.remaining_bytes()?)?;
     let mut contexts = Contexts::new(qp, inter_frame);
     let (cw, ch) = headers::coded_size(width, height);
-    let mut picture = Picture::new(cw, ch, 0)?;
+    // Keep all-intra decoding on the original unpadded allocation path.
+    let border = if inter_frame { REFERENCE_BORDER } else { 0 };
+    let mut picture = Picture::new(cw, ch, border)?;
     let mut motion = MotionGrid::new(cw, ch);
     let mut sao = Vec::new();
     let mut slice = SliceDecoder {

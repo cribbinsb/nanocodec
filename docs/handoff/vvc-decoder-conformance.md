@@ -14,9 +14,11 @@ other agents and were not changed.
 
 **The objective is NOT complete: current official result is 0/9.** The existing
 VVC decoder was an encoder-subset decoder with canonical SPS/PPS/slice-header
-comparisons, not a general VVC implementation. This checkpoint establishes a
-reproducible corpus, runner, and metadata/streaming foundation. It does not
-claim general SPS, multi-slice, B-frame, monochrome or advanced-tool support.
+comparisons, not a general VVC implementation. The corpus, runner and metadata/streaming foundation are landed. The next
+checkpoint adds native bounded SPS/PTL/PPS/APS/PH/SH parsing, including the
+headers of all 313 official pictures. Pixel reconstruction is still the
+encoder subset; general coding trees, B pictures and monochrome output remain
+unimplemented. Header acceptance is not a conformance pass.
 
 ## Corpus and gate
 
@@ -35,18 +37,19 @@ Reference pixels were streamed directly into MD5, never stored as YUV.
 
 | Stream | Format | Pictures | Current first failure |
 | --- | --- | ---: | --- |
-| 8b400_A_2 | monochrome | 49 | unsupported NAL type |
-| 8b400_B_2 | monochrome | 49 | unsupported NAL type |
-| 8b420_A_2 | 4:2:0 | 49 | unsupported NAL type |
-| 8b420_B_2 | 4:2:0 | 49 | unsupported NAL type |
-| CodingToolsSets_A_2 | 4:2:0 | 2 | canonical SPS dimension parser |
-| CodingToolsSets_B_2 | 4:2:0 | 9 | canonical SPS dimension parser |
-| LOSSLESS_A_3 | 4:2:0 | 100 | canonical SPS dimension parser |
-| QUANT_C_2 | 4:2:0 | 3 | canonical SPS dimension parser |
-| QUANT_D_4 | 4:2:0 | 3 | canonical SPS dimension parser |
+| 8b400_A_2 | monochrome | 49 | general coding tree |
+| 8b400_B_2 | monochrome | 49 | general coding tree |
+| 8b420_A_2 | 4:2:0 | 49 | general coding tree |
+| 8b420_B_2 | 4:2:0 | 49 | general coding tree |
+| CodingToolsSets_A_2 | 4:2:0 | 2 | general coding tree |
+| CodingToolsSets_B_2 | 4:2:0 | 9 | general coding tree |
+| LOSSLESS_A_3 | 4:2:0 | 100 | general coding tree |
+| QUANT_C_2 | 4:2:0 | 3 | general coding tree |
+| QUANT_D_4 | 4:2:0 | 3 | general coding tree |
 
-“Dimension parser” means the fixed-prefix parser fails on general SPS syntax;
-it is not evidence that the official stream has invalid dimensions.
+The prior baseline failed before picture syntax, at canonical SPS checks or
+APS NAL rejection. The new parser validates headers before rejecting the
+unimplemented general coding tree.
 
 ```sh
 python3 -I tools/dev/vvc_conformance_fetch.py
@@ -79,11 +82,40 @@ agreement between whole-access-unit and NAL-stream APIs.
 `check.sh` now honours an explicit `BUILD_JOBS` for its web build; its previous
 hard-coded eight jobs violated this task's four-job limit.
 
+## General headers (in progress)
+
+`decoder_headers/` uses the shared bounded `BitReader`. SPS parsing covers
+variable PTL/GCI, temporal sublayers/DPB, dimensions/crop, partition constraints,
+reference lists, transforms/chroma QP mapping, coding tools, VUI/HRD and extensions.
+Sample bit depth must be exactly eight; 10-bit is rejected before allocation.
+PPS parsing covers tiles and one rectangular slice, QP/filter settings and
+PH/SH syntax placement. Multiple rectangular slices and SPS subpictures still
+return explicit unsupported errors.
+
+APS parsing stores bounded ALF/CCALF banks, LMCS deltas and reconstructed scaling
+matrices. PH/SH parsing includes local/SPS reference lists, long-term MSB cycles,
+active reference counts, weighted prediction, partition overrides, temporal
+motion controls, filter controls, residual flags and CABAC entry offsets.
+Headers are checked against the BSD-Clear VVdeC syntax reference, with its
+pinned source and full licence attributed in THIRD_PARTY.md. No reference
+library is linked or invoked by our decoder.
+
+The optional corpus test parses every SPS/PPS/APS and every PH/SH in all nine
+streams (313 slices). Tests also check exact own-stream CABAC boundaries,
+truncated headers, 10-bit rejection, PTL sublayer inheritance, ALF limits,
+LMCS bin bounds and invalid scaling coefficients. This establishes syntax
+coverage, not reconstructed-pixel correctness.
+
+The canonical SPS/PPS and I/P reconstruction path remains the fast path.
+General parameter state is boxed, and general slice headers deliberately stop
+at `VVC general coding tree` until the corresponding reconstruction exists.
+Do not route general headers into the old square/QT-only reconstruction.
+
 ## Remaining decoder implementation
 
-1. General bounded SPS/PTL/PPS parsing, explicit 8-bit enforcement, parameter-set
-   IDs, picture/slice headers and non-VCL parameter NALs. Preserve the own-stream
-   path and measure it at every stage.
+1. General parameter-set ID maps, multiple slices/subpictures, APS-use validation
+   and full entry-point/emulation-prevention mapping remain. The selected corpus
+   now parses through slice headers. Preserve and measure the own-stream path.
 2. Start with CodingToolsSets_A/B: their CTU32 configuration disables many
    advanced tools, but still needs general partitions/headers/residual controls.
 3. General partition trees and rectangular transforms/intra prediction,
@@ -98,9 +130,10 @@ decoder, or convert 10-bit streams to 8-bit to inflate coverage.
 
 Evidence is under `~/nanocodec-data/work/vvc-dec-conformance/`:
 `baseline.json`, `reference.json`, `metadata-baseline.json`, unit/clippy logs,
-and own-stream instruction profiles. Fifteen VVC unit tests pass (one external
-suite ignored by default), four runner regression tests pass, and nc-vvc/nc-cli
-all-target host clippy passes. Landing runs the complete required quick CI and
+and own-stream instruction profiles. Twenty-two VVC unit tests pass (two external
+suites ignored by default); the eight header tests also pass with the official
+corpus enabled. Four runner regression tests pass. Quick CI passes host clippy,
+workspace tests, 924,255 AVX2 checkasm cases, layering and browser smoke tests. Landing runs the complete required quick CI and
 eval tests on the rebased commit.
 
 ## Own-stream cost guard
@@ -125,3 +158,30 @@ reconstruction routine as `decode`. Detailed hashes: `own-guard.json`;
 commands: `own_guard.py` in the evidence directory. Re-run the guard after
 integration changes that touch decoder/shared kernels.
 
+
+## General-header cost guard
+
+The first header build increased instructions slightly on high-QP streams.
+The decoder now uses shared `Picture`/`Plane` interpolation borders on P
+pictures, extending a reference only when the following inter picture uses
+it. Key pictures retain the original unpadded allocation; all-intra streams
+do no border work. No encoder or shared filter kernel was changed.
+
+Six checks below match decoded MD5. The four I/P streams are full-gated through
+the shared point engine; the two key checks use their identical first-picture
+prefixes. These are instruction counts, not wall-clock timings.
+
+| Check | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| static / 22 | 223,178,685 | 219,858,989 | -1.487% |
+| static / 48 | 77,465,513 | 75,801,160 | -2.149% |
+| pan / 22 | 303,398,256 | 298,289,758 | -1.684% |
+| pan / 48 | 83,726,129 | 82,230,763 | -1.786% |
+| key-only / 22 | 159,131,895 | 157,454,196 | -1.054% |
+| key-only / 48 | 49,374,202 | 49,274,787 | -0.201% |
+
+Candidate SHA-256 `9488f1beace4b8304c14738d878020c9d836ec3cb46902acfcd0527ceec3088c`.
+Evidence: `headers-own-guard.log`, `own-guard.json`, `key-guard.log`,
+`key-guard.json`, `headers-conformance.json`, `headers-unit.log`,
+`headers-quick-ci.log`. The general-header corpus test is ignored by default
+and must be run with `--include-ignored` after downloading the corpus.
