@@ -212,8 +212,13 @@ impl<B: CodecBackend> Planner<'_, B> {
         };
 
         let floor = self.params.inter_min_log2.round() as u8;
+        // Depth removal pays at coarse quantizers, where small blocks rarely
+        // repay their bits. At fine quantizers it keeps fine texture in
+        // 32x32 blocks: off everywhere, TreesAndGrass 1080p gained 8.9%
+        // luma BD at fixed QP, yet J_real TRAIN lost 0.4% at low rates.
+        let removable = q >= self.params.depth_removal_min_quantizer;
         let min_log2 = match stats {
-            Some(s) if remove_below_32(s.me_dist, spread, qp, self.params) => {
+            Some(s) if removable && remove_below_32(s.me_dist, spread, qp, self.params) => {
                 CAPPED_MAX_LOG2.max(floor)
             }
             _ => floor,

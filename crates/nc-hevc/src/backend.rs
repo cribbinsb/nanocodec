@@ -455,6 +455,11 @@ impl CodecBackend for HevcBackend {
     ///   Q42): BETTER at k 0.2. Fast keeps both off.
     /// - sub-pel move margins 1.1: the legacy engine values, kept until a
     ///   screen measures HEVC at the engine's 1.0.
+    /// - `planner.depth_removal_min_quantizer` 0.86: no depth removal at
+    ///   QP <= 43, so fine texture can split below 32x32. `J_real` TRAIN
+    ///   (18 clips incl. texture): BETTER, quality -1.7% full / -0.0% low,
+    ///   texture -2.1% / +1.4%, no guards, +3.1% instructions (crowd09 /
+    ///   bc1 Q42). Removal off at every QP lost the low half (+0.4%).
     ///
     /// See docs/handoff/hevc.md.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
@@ -463,6 +468,7 @@ impl CodecBackend for HevcBackend {
         ("decision.subpel_move_bias", 1.1),
         ("decision.subpel_move_bias_nonzero", 1.1),
         ("decision.subpel_fractional_bias", 1.1),
+        ("planner.depth_removal_min_quantizer", 0.86),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
