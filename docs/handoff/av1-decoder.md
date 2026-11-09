@@ -29,6 +29,7 @@ profiles); whether it is freely available is still to be checked.
 | 2026-11-09 | 41db64cf (intra blocks) | 0 / 176 | loop restoration: 136, filter intra on rectangular transforms: 24, OBMC/warp: 7 |
 | 2026-11-09 | loop restoration wiring | 0 / 176 (first frame right: 9) | filter intra on rectangular transforms: 158, OBMC/warp: 9, multiple tiles: 3 |
 | 2026-11-09 | rectangular filter intra | 1 / 176 (first frame right: 163) | OBMC/warp: 166, multiple tiles: 3, no frame-end CDF update: 2 |
+| 2026-11-09 | single-reference inter, temporal MVs | 160 / 176 | multiple tiles: 3, compound: 2, no frame-end CDF update: 2, 5 mismatches (widths 196, 66x18) |
 
 ## Structure
 
@@ -433,3 +434,79 @@ Next, in order:
    92c51f0d→41db64cf).
 4. `restoration::apply` copies each restored plane per frame (a Vec);
    reuse a buffer when restoration matters for speed.
+
+## Session 2026-11-09 (night): inter blocks of every size, 160/176
+
+Landed (one land.sh run): the decoder MV stack, inter blocks of every
+size with the single-reference toolset, temporal MVs, and a binary
+symbol fast path.
+
+What is where now:
+- `decoder/motion.rs`: `MotionGrid` of `MotionCell` (refs, vectors,
+  packed size/mode/filters, 12 bytes), written only within 5 units of a
+  block's bottom/right edge (all the MV stack, filter contexts, OBMC and
+  warp samples read). `InterMode` has the four single modes; add the
+  compound ones with compound prediction (the stack already handles
+  compound refs: `add_compound`, `extra_compound`).
+- `decoder/mv_stack.rs`: §7.10.2 after libaom `setup_ref_mv_list`, incl.
+  global-motion candidates, temporal candidates, extra search, clamping.
+  The top-right test uses the decoded-unit bitmap
+  (`DecodedUnits::luma_decoded`), the spec's "has been written".
+- `decoder/motion_field.rs`: `SavedMotion` (§7.19, per 8x8, kept in
+  `SavedFrame.motion` when `enable_ref_frame_mvs`) and `MotionField`
+  (§7.9 projection, in `Decoder.field`).
+- `decoder/tile/inter.rs`: single-reference mode info: refs, modes/drl,
+  MV precision (`MvPrecision`, `decoder_mv.rs` now reads hp bits),
+  inter-intra, motion mode (OBMC / local warp with `av1_findSamples`
+  samples), interp filters (dual; none for warped blocks — that one cost
+  120 vectors: libaom `av1_is_interp_needed`).
+- `decoder/tile/inter_pred.rs`: translation (fast path for simple
+  blocks), warp (local, global), 4xN chroma per covered block, OBMC,
+  inter-intra. `decoder/tile/inter_residual.rs`: var-tx trees of every
+  size (leaves in `FrameMaps.tx_leaves`, no allocation), residual per
+  64x64 chunk, chroma tx type from the luma leaf.
+- Inter CDF defaults are generated (`tools/codegen/gen_av1_tables.py`
+  now also emits interp/inter-intra/wedge/motion-mode/compound/segment/
+  delta/restoration CDFs).
+
+Conformance 160/176. Remaining:
+- unsupported: multiple tiles 3, compound 2 (and skip mode), frame-end
+  CDF update off 2, palette/intrabc 1, monochrome 1, lossless 1, block
+  quantizer deltas 1 (film_grain-50).
+- mismatches: 01-size-66x18 and 196x198/196x200 (first frame: one pixel
+  at the bottom row, (33,17) in 66x18 — a key-frame edge case), and
+  196x224/196x226 (inter frame, last two columns x=194..195 of 4x8
+  blocks next to the frame edge; prediction there is an integer copy,
+  CDEF luma strength 0, so suspect deblocking or the 4xN pair at the
+  edge).
+
+Debugging recipe that found the warped-block filter bug in minutes:
+`aom-inspect <ivf> -a` (accounting) lists, per block, which syntax
+functions libaom called and how many symbols; compare with what our
+decoder reads. `aom-inspect -bs -m -mm -r -mv -ts -s` gives per-4x4 block
+sizes, modes, motion modes, refs, vectors ([col, row]?) and tx sizes.
+Diff frames by decoding with `aomdec --rawvideo` and ours into the
+scratchpad (tiny vectors; delete after).
+
+Speed (callgrind vs 47df10c1+filter intra): crowd720 +4.0%, static720
++5.1%, pan360 +3.9%; MD5s identical. The generality costs ~200
+instructions per inter block spread thin: prediction wrappers (+40M on
+static), general MV stack (+20M), syntax/residual/motion store (+35M).
+Tried and rejected (slower under callgrind): window-based and bulk
+renormalisation of the symbol reader (single-bit renormalisation is
+cheaper since most symbols shift 0-1 bits). Kept: direct two-symbol
+`boolean` (-9M), inlined SIMD prediction case and branch-free nc-dsp
+block edge classes. WASM and Jetson not re-measured yet.
+
+Next, in order:
+1. Recover our-stream speed (< 1%): the speed debts (EdgeMap::block,
+   65M static / 96M crowd; decoder-own Cdf without the encoder's cost
+   cache; the general `symbol::<N>` at ~100 instructions per call), and
+   per-block overhead in prediction and the MV stack. Judge on Jetson
+   time too.
+2. Compound prediction (2 vectors) + skip mode: refs syntax and
+   contexts, compound modes, masks (wedge, diff-weighted), distance
+   weights — nc_dsp::av1_mc has the blends.
+3. The 5 edge mismatches above; then multiple tiles, frame-end CDF
+   update off, delta q/lf, segmentation, lossless, monochrome, palette
+   and intrabc.

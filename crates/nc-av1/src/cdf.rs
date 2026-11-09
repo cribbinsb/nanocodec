@@ -75,6 +75,7 @@ impl<const N: usize> Cdf<N> {
 
     /// Move the CDF towards `symbol` of an `nsyms`-symbol alphabet (AV1
     /// §8.2.6, the update at the end of `read_symbol`).
+    #[inline]
     pub fn adapt(&mut self, symbol: usize, nsyms: usize) {
         let rate = RATE_BASE
             + u32::from(self.count > COUNT_SLOW)

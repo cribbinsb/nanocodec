@@ -2,6 +2,13 @@
 use crate::cdf::Cdf;
 use nc_common::decode::DecodeError;
 
+/// Bits dropped from a probability before the interval split
+/// (`EC_PROB_SHIFT`).
+const PROBABILITY_SHIFT: u32 = 6;
+/// The interval each symbol keeps at least (`EC_MIN_PROB`, per symbol
+/// above the coded one).
+const MIN_PROBABILITY: u32 = 4;
+
 pub(crate) struct SymbolReader<'a> {
     data: &'a [u8],
     position: usize,
@@ -61,8 +68,8 @@ impl<'a> SymbolReader<'a> {
         let mut low = 0;
         for (symbol, &probability) in cdf.iter().take(symbols).enumerate() {
             let high = self.range
-                - (((self.range >> 8) * (u32::from(probability) >> 6)) >> 1)
-                - 4 * (symbols - 1 - symbol) as u32;
+                - (((self.range >> 8) * (u32::from(probability) >> PROBABILITY_SHIFT)) >> 1)
+                - MIN_PROBABILITY * (symbols - 1 - symbol) as u32;
             if self.value < high {
                 self.value -= low;
                 self.range = high - low;
@@ -84,8 +91,25 @@ impl<'a> SymbolReader<'a> {
         }
         Ok(symbol)
     }
+    /// A binary symbol: [`Self::symbol`] with the two-symbol interval
+    /// split computed directly (the most frequent symbol kind).
     pub(crate) fn boolean(&mut self, cdf: &mut Cdf<2>) -> Result<bool, DecodeError> {
-        Ok(self.symbol(cdf, 2)? != 0)
+        // The upper end of symbol 0's interval; symbol 1 takes the rest.
+        let split = self.range
+            - (((self.range >> 8) * (u32::from(cdf.icdf[0]) >> PROBABILITY_SHIFT)) >> 1)
+            - MIN_PROBABILITY;
+        let one = self.value >= split;
+        if one {
+            self.value -= split;
+            self.range -= split;
+        } else {
+            self.range = split;
+        }
+        self.normalize()?;
+        if self.adapt {
+            cdf.adapt(usize::from(one), 2);
+        }
+        Ok(one)
     }
     pub(crate) fn literal(&mut self, bits: u32) -> Result<u32, DecodeError> {
         let mut value = 0;
