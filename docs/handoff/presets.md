@@ -113,6 +113,21 @@ margin, cheap-vector cap, analysis HME range / window exit, `av1.loop_filter`,
 per-class worst-1% is judged relative to Default (`default_worst.json`; +5
 points), everything else absolute vs SVT (`fastcheck.py`).
 
+## Default arms at k 0.1 and the ratio (2026-11-09 06:50)
+
+Default's CPU weight is k 0.1 (coordinator). Landed: HEVC inter TU split
+(94f12451; J_real full TRAIN -1.1/-0.8, long GOP -0.99/-0.56, +8-10% CPU)
+and the fixed AV1 inter transform split (b13beab8; J_real proxy-6 -1.2/-0.6,
+long GOP -1.39/-1.03, +7-10% CPU). Fast presets pin both off. Rejected: HEVC
+trial #59 (J_real -1.5/-0.7 for +13% CPU; its cqp gain is VMAF v1 only).
+
+Default/Fast host P instructions (crowd09 + bc1): AV1 1.49x (q180) / 1.35x
+(q220); HEVC 1.40x (QP 36) / 1.35x (QP 42). Parameter-level Fast levers
+bottom out near 0.70x Default at 14-46% BD (cheap-region seeds in the -j
+studies), so the rest must come from structural Fast-only levers on CDEF /
+loop-filter apply and the coefficient path (coordinator routes them to the
+SIMD and codec agents; add them to the next study space when registered).
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
