@@ -32,6 +32,7 @@ pub mod partition;
 mod backend;
 mod block_coder;
 mod block_state;
+mod chroma_weight;
 mod packet;
 mod pre_tx_skip;
 mod tile_decoder;

@@ -157,8 +157,9 @@ pub(crate) struct CoderOptions {
     /// without residual trials, or `None` to always run them
     /// (`av2.skip_estimate`).
     pub skip_estimate: Option<f32>,
-    /// How chroma squared error weighs against luma.
-    pub chroma_weight: ChromaWeight,
+    /// Chroma squared error in luma units in the inter block decisions,
+    /// chroma trimming and the chroma trellis ([`crate::chroma_weight`]).
+    pub chroma_weight: f64,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
@@ -351,31 +352,6 @@ impl Coded {
     fn tx_levels(&self, layout: Layout, plane: usize, index: usize) -> &[i32] {
         let len = layout.tx(plane).coded_len();
         &self.levels[plane][index * len..(index + 1) * len]
-    }
-}
-
-/// The weight of chroma squared error against luma in the inter block
-/// decisions, chroma trimming and the chroma trellis.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ChromaWeight {
-    /// Multiplier on the weight (`av2.chroma_distortion_weight`).
-    pub scale: f32,
-    /// The weight also grows as the chroma step shrinks below the luma step,
-    /// by their squared ratio, as x264's and HM's chroma λ and our trellis's
-    /// do (`av2.chroma_rd_by_step`): a finer chroma step then buys chroma
-    /// quality instead of being undone by luma-λ decisions.
-    pub by_step: bool,
-}
-
-impl ChromaWeight {
-    /// The weight in a frame quantized at `qindex`.
-    fn of(self, qindex: PlaneQindex) -> f64 {
-        let scale = f64::from(self.scale);
-        if self.by_step {
-            scale / chroma_step_ratio(qindex).powi(2)
-        } else {
-            scale
-        }
     }
 }
 
@@ -600,7 +576,7 @@ impl BlockCoder {
         }
         let plane_qindex = PlaneQindex::new(qindex, options.quant_deltas);
         let lambda = options.lambda_per_step_squared * pixel_step(qindex) * pixel_step(qindex);
-        let chroma_weight = options.chroma_weight.of(plane_qindex);
+        let chroma_weight = options.chroma_weight;
         Ok(Self {
             qindex,
             key,
@@ -618,9 +594,9 @@ impl BlockCoder {
                         chroma_weight,
                         options: trim,
                     }),
-                    options.trellis.map(|trellis| {
-                        trellis_lambdas(trellis, lambda, plane_qindex, options.chroma_weight.scale)
-                    }),
+                    options
+                        .trellis
+                        .map(|trellis| trellis_lambdas(trellis, lambda, chroma_weight)),
                 ),
                 !key,
                 options.zero_test_texture_scale.filter(|_| !key),
@@ -2631,32 +2607,20 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
 }
 
 /// The trellis λ per plane kind of a frame whose mode-decision λ is
-/// `lambda`. Chroma is quantised at its own (delta-q) step and keeps the
-/// quality that step buys only if its λ scales with the step squared, as
-/// x264 and HM scale chroma λ by the chroma QP offset (nc-av1's trellis,
-/// where the luma λ crushed chroma: −2.9 dB U on crowd).
-/// The chroma weight's scale `chroma_scale` divides the chroma λ (which
-/// already follows the chroma step).
-fn trellis_lambdas(
-    options: TrellisOptions,
-    lambda: f64,
-    qindex: PlaneQindex,
-    chroma_scale: f32,
-) -> TrellisLambdas {
+/// `lambda`, with chroma squared error weighted by `chroma_weight`
+/// ([`crate::chroma_weight`]). With the step-derived weight, the chroma λ
+/// scales with the chroma step squared, as x264 and HM scale chroma λ by
+/// the chroma QP offset (nc-av1's trellis, where the luma λ crushed chroma:
+/// −2.9 dB U on crowd).
+fn trellis_lambdas(options: TrellisOptions, lambda: f64, chroma_weight: f64) -> TrellisLambdas {
     let luma = lambda as f32 * options.lambda_scale;
-    let step_ratio = chroma_step_ratio(qindex) as f32;
     TrellisLambdas {
         luma,
         chroma: options
             .chroma_scale
-            .map(|scale| luma * scale * step_ratio * step_ratio / chroma_scale),
+            .map(|scale| luma * scale / chroma_weight as f32),
         max_states: options.max_states,
     }
-}
-
-/// The chroma AC step over the luma AC step.
-fn chroma_step_ratio(qindex: PlaneQindex) -> f64 {
-    pixel_step(qindex.chroma.ac) / pixel_step(qindex.luma.ac)
 }
 
 /// Quantizer step in reconstructed-sample units (AV2 transforms carry an
