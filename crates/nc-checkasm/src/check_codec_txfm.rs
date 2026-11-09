@@ -109,6 +109,24 @@ fn check_hevc_transform(
     record(report, isa, same, || {
         format!("hevc_inverse {transform:?} mode={mode}")
     });
+    // Encoder blocks are nonzero in a top-left corner only (inverses may
+    // skip the zero rest): every extent, including an all-zero block.
+    let (rows, columns) = (rng.below(n + 1), rng.below(n + 1));
+    let mut corner = coeffs;
+    for (i, c) in corner.iter_mut().enumerate() {
+        if i / n >= rows || i % n >= columns {
+            *c = 0;
+        }
+    }
+    let inverse = |dsp: &Dsp| {
+        let mut out = vec![0i32; n * n];
+        dsp.hevc_inverse(transform, &corner, &mut out);
+        out
+    };
+    let same = inverse(candidate) == inverse(reference);
+    record(report, isa, same, || {
+        format!("hevc_inverse {transform:?} mode={mode} corner {rows}x{columns}")
+    });
 }
 
 fn check_av2_transform(

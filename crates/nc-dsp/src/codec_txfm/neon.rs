@@ -18,10 +18,12 @@ use crate::txfm::neon_forward::transpose;
 mod wide {
     use crate::simd::neon::I32x4;
     super::super::generic::codec_txfm_kernels!(#[target_feature(enable = "neon")]; I32x4, I32x4, I32x4);
+    super::super::generic::hevc_bounded_inverse_kernels!(#[target_feature(enable = "neon")]; I32x4);
 }
 
 pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
+    wide::install_bounded_inverse(&mut table);
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.hevc_dequantize = hevc_dequantize;

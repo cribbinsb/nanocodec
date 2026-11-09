@@ -30,7 +30,9 @@ use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 
 /// The largest block: 32x32.
-const MAX_AREA: usize = 32 * 32;
+const MAX_AREA: usize = MAX_SIDE * MAX_SIDE;
+/// Largest transform side.
+const MAX_SIDE: usize = 32;
 
 /// A 1-D transform of `V::LANES` lines: `x[i]` holds element `i` of every
 /// line, `y[k]` receives output `k`.
@@ -459,6 +461,59 @@ hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_idct4;
             HevcFdct32, HevcIdct32, hevc_fdct32, hevc_idct32;
             HevcFdst4, HevcIdst4, hevc_fdst4, hevc_idst4);
 
+/// An inverse line transform that may skip trailing zero coefficients.
+pub(crate) trait BoundedLine {
+    /// As [`Line::apply`], where `c[k]` is zero for every `k >= active`
+    /// (their products are skipped; the result is the same).
+    fn apply_bounded<V: I32Lanes>(c: &[V], y: &mut [V], active: usize);
+}
+
+/// The 4-point inverse with a zero bound: too small to gain from it.
+#[inline(always)]
+fn hevc_idct4_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
+    hevc_idct4(c, y);
+}
+
+/// As `hevc_dct_level`'s inverses, with coefficients from `active` on known
+/// to be zero: the even half gets the bound `ceil(active / 2)`, the odd
+/// products stop at `floor(active / 2)`. Same integer sums without zero
+/// terms, so the result is unchanged.
+macro_rules! hevc_idct_bounded_level {
+    ($name:ident, $line:ident, $n:literal, $log2:literal, $half:ident) => {
+        #[inline(always)]
+        fn $name<V: I32Lanes>(c: &[V], y: &mut [V], active: usize) {
+            const H: usize = $n / 2;
+            let mut even_in = [V::splat(0); H];
+            for (j, e) in even_in.iter_mut().enumerate() {
+                *e = c[2 * j];
+            }
+            let mut even = [V::splat(0); H];
+            $half(&even_in, &mut even, active.div_ceil(2));
+            let odd_active = (active / 2).min(H);
+            for i in 0..H {
+                let mut odd = V::splat(0);
+                for k in 0..odd_active {
+                    let basis = i32::from(DCT32[(2 * k + 1) << (5 - $log2)][i]);
+                    odd = odd.add(c[2 * k + 1].mul_scalar(basis));
+                }
+                y[i] = even[i].add(odd);
+                y[$n - 1 - i] = even[i].sub(odd);
+            }
+        }
+
+        impl BoundedLine for $line {
+            #[inline(always)]
+            fn apply_bounded<V: I32Lanes>(c: &[V], y: &mut [V], active: usize) {
+                $name(c, y, active);
+            }
+        }
+    };
+}
+
+hevc_idct_bounded_level!(hevc_idct8_bounded, HevcIdct8, 8, 3, hevc_idct4_bounded);
+hevc_idct_bounded_level!(hevc_idct16_bounded, HevcIdct16, 16, 4, hevc_idct8_bounded);
+hevc_idct_bounded_level!(hevc_idct32_bounded, HevcIdct32, 32, 5, hevc_idct16_bounded);
+
 /// HEVC 4-point forward DST: `y[k] = Σ DST4[k][j] · x[j]`.
 #[inline(always)]
 fn hevc_fdst4<V: I32Lanes>(x: &[V], y: &mut [V]) {
@@ -586,6 +641,81 @@ pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line, const N: usize>(
     let (first, second) = HEVC_INVERSE_PASSES;
     // SAFETY: forwarded contract.
     unsafe { columns_then_rows::<V, T, N>(coeffs, first, second, out) }
+}
+
+/// The rows and columns of an `N`x`N` coefficient block up to its last
+/// nonzero one: (1 + last nonzero row, 1 + last nonzero column), (0, 0) for
+/// an all-zero block.
+#[inline(always)]
+fn nonzero_extent<const N: usize>(coeffs: &[i32]) -> (usize, usize) {
+    let mut column_any = [0i32; MAX_SIDE];
+    let mut rows = 0;
+    for (k, row) in coeffs[..N * N].as_chunks::<N>().0.iter().enumerate() {
+        let mut row_any = 0;
+        for (any, &c) in column_any.iter_mut().zip(row) {
+            *any |= c;
+            row_any |= c;
+        }
+        if row_any != 0 {
+            rows = k + 1;
+        }
+    }
+    let columns = column_any[..N]
+        .iter()
+        .rposition(|&c| c != 0)
+        .map_or(0, |x| x + 1);
+    (rows, columns)
+}
+
+/// [`hevc_inverse`] skipping what trailing zero coefficients cannot change:
+/// the column pass runs only over columns up to the last nonzero one
+/// (rounded up to whole vectors; the others are all zero), with products
+/// only up to the last nonzero row; the row pass then reads only those
+/// columns. Encoder blocks are mostly sparse (low frequencies only). Exact:
+/// it drops zero terms only.
+///
+/// # Safety
+///
+/// As [`hevc_inverse`].
+#[inline(always)]
+pub(crate) unsafe fn hevc_inverse_bounded<V, T, const N: usize>(coeffs: &[i32], out: &mut [i32])
+where
+    V: I32Lanes,
+    T: BoundedLine,
+{
+    let (rows, columns) = nonzero_extent::<N>(coeffs);
+    if rows == 0 {
+        out[..N * N].fill(0);
+        return;
+    }
+    let (first, second) = HEVC_INVERSE_PASSES;
+    let lanes = V::LANES;
+    let columns = columns.div_ceil(lanes) * lanes;
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
+    // `g[x * N + y]`: the column pass's output, column-major; columns from
+    // `columns` on are zero and never read.
+    let mut g = [MaybeUninit::<i32>::uninit(); MAX_AREA];
+    for x0 in (0..columns).step_by(lanes) {
+        for (k, lane) in x[..rows].iter_mut().enumerate() {
+            *lane = V::load(&coeffs[k * N + x0..]).clamp16();
+        }
+        T::apply_bounded(&x, &mut y, rows);
+        first.apply(&mut y);
+        store_pass::<V>(&y, x0, N, &mut g);
+    }
+    // SAFETY: columns 0..columns of `g` were written above.
+    let g = unsafe { written(&g, columns * N) };
+    let out = as_uninit(&mut out[..N * N]);
+    x.fill(V::splat(0));
+    for y0 in (0..N).step_by(lanes) {
+        for (column, lane) in x[..columns].iter_mut().enumerate() {
+            *lane = V::load(&g[column * N + y0..]);
+        }
+        T::apply_bounded(&x, &mut y, columns);
+        second.apply(&mut y);
+        store_pass::<V>(&y, y0, N, out);
+    }
 }
 
 /// Levels are clamped to `±2^16` before scaling: larger ones saturate the
@@ -1243,3 +1373,42 @@ macro_rules! codec_txfm_kernels {
 }
 
 pub(crate) use codec_txfm_kernels;
+
+/// Defines `install_bounded_inverse`, which puts this ISA's
+/// [`hevc_inverse_bounded`] kernels (8, 16 and 32 points on `$v` lanes) in
+/// a table. The scalar table keeps the plain [`hevc_inverse`]: it is the
+/// oracle the bounded kernels are checked against.
+macro_rules! hevc_bounded_inverse_kernels {
+    ($(#[$attr:meta])*; $v:ty) => {
+        $(#[$attr])*
+        unsafe fn hevc_idct8_bounded(coeffs: &[i32], out: &mut [i32]) {
+            use $crate::codec_txfm::generic as g;
+            // SAFETY: see the module docs.
+            unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct8, 8>(coeffs, out) }
+        }
+
+        $(#[$attr])*
+        unsafe fn hevc_idct16_bounded(coeffs: &[i32], out: &mut [i32]) {
+            use $crate::codec_txfm::generic as g;
+            // SAFETY: see the module docs.
+            unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct16, 16>(coeffs, out) }
+        }
+
+        $(#[$attr])*
+        unsafe fn hevc_idct32_bounded(coeffs: &[i32], out: &mut [i32]) {
+            use $crate::codec_txfm::generic as g;
+            // SAFETY: see the module docs.
+            unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct32, 32>(coeffs, out) }
+        }
+
+        /// Install the bounded HEVC inverses (table indices 2..=4: 8, 16
+        /// and 32 points).
+        pub(crate) fn install_bounded_inverse(table: &mut $crate::codec_txfm::CodecTxfmFns) {
+            table.hevc_inverse[2] = hevc_idct8_bounded;
+            table.hevc_inverse[3] = hevc_idct16_bounded;
+            table.hevc_inverse[4] = hevc_idct32_bounded;
+        }
+    };
+}
+
+pub(crate) use hevc_bounded_inverse_kernels;
