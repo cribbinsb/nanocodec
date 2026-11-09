@@ -5,3 +5,5 @@ Each agent updates its file before stopping: current state, measured numbers,
 next steps, gotchas, and where its worktree/build dir is.
 
 Latest continuation and experiment state: [overnight.md](overnight.md).
+
+Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).

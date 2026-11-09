@@ -1,5 +1,15 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Trellis (2026-11-09, trellis agent)
+
+`quant.trellis` = 1 runs the shared trellis (`nc-encoder` `trellis.rs`) on
+every coded transform block, with the exact AV1 coefficient contexts
+(`coeff_trellis.rs`). It is off in every preset. Details, numbers and next
+steps are in [trellis.md](trellis.md).
+- TRAIN J_real: with λ×1, 2 states and key frames off it was +0.3 at
+  k = 0.1 (quality −1.85%, dCPU +21.7%), so WORSE.
+- The loser is bodycam NEG; the gains are on lowlight, pan and crowd.
+
 ## Defaults chosen on VMAF v1, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
 
 Why: the realboard review (`reports/realboard-2026-11-08-2256.md`) found
