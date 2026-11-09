@@ -293,6 +293,8 @@ pub fn choose_superblocks(
 
 /// Reapply a cached local choice using the current reconstruction directions.
 /// Only selected luma units are filtered; chroma retains its current QP model.
+/// (Tests; the encoder reuses its storage through the `_with_source` form.)
+#[cfg(test)]
 pub fn apply_selected(
     recon: &mut Picture,
     skips: &ModeInfoGrid,
@@ -365,7 +367,9 @@ fn local_luma_choices(
 
 /// Apply CDEF to `recon` in place (AV1 §7.15). `search` is this frame's
 /// [`choose_luma`] result, if it ran: its units and filtered luma are
-/// reused where they match `params`.
+/// reused where they match `params`. (Tests; the encoder reuses its storage
+/// through [`apply_with_source`].)
+#[cfg(test)]
 pub fn apply(
     recon: &mut Picture,
     skips: &ModeInfoGrid,
@@ -594,7 +598,7 @@ fn plane_blocks(
 
 /// libaom `adjust_strength`: scale the luma primary strength by the block's
 /// directional contrast.
-fn adjust_strength(strength: i32, var: i32) -> i32 {
+pub(crate) fn adjust_strength(strength: i32, var: i32) -> i32 {
     if var == 0 {
         return 0;
     }

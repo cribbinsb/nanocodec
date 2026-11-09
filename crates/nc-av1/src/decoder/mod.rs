@@ -13,16 +13,16 @@
 //! - `cdf`: the decoder's CDF set;
 //! - `transform`, `coefficients`: transform sizes, types and the
 //!   coefficient syntax of every transform size;
-//! - `tile`: partitions, block syntax, reconstruction and loop filters;
+//! - `tile`: partitions, block syntax and reconstruction;
+//! - `deblock`, `cdef`: the loop filters from the decoder's block state;
 //! - `restoration`: superres upscaling and loop restoration (§7.16–17);
 //! - `film_grain`: film grain synthesis of shown frames (§7.18.3).
 //!
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
-use super::{Dsp, ModeInfoGrid, Picture, PlaneIndex, coeff_cdf_q_ctx};
+use super::{Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use crate::decoder_range::SymbolReader;
-use block_info::BlockContexts;
 use block_size::BlockSize;
 use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
@@ -33,8 +33,10 @@ use std::rc::Rc;
 
 mod block_info;
 mod block_size;
+mod cdef;
 mod cdf;
 mod coefficients;
+mod deblock;
 #[cfg_attr(
     not(test),
     expect(
@@ -86,11 +88,8 @@ pub struct Decoder {
     /// outputs. Decoding writes every sample of the coded area before
     /// reading it, so their stale samples never reach the output.
     pictures: PictureRecycler,
-    /// Per-4x4 block state, reused by every frame.
-    blocks: BlockContexts,
-    /// The encoder-layout mode info the shared loop filters, CDEF and MV
-    /// stack read, reused by every frame.
-    mode_info: ModeInfoGrid,
+    /// The block layer's per-frame state, reused by every frame.
+    maps: tile::FrameMaps,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -112,8 +111,7 @@ impl Decoder {
             slots: std::array::from_fn(|_| None),
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
-            blocks: BlockContexts::new(),
-            mode_info: ModeInfoGrid::new(0, 0),
+            maps: tile::FrameMaps::new(),
         }
     }
     /// Return a picture [`Decoder::decode`] produced once the caller is done
@@ -268,10 +266,10 @@ impl Decoder {
         let tile_data = group.data;
         // Blocks cover whole 8x8 units beyond the frame size (§7.21).
         let (coded_width, coded_height) = super::coded_picture_size(params.width, params.height);
-        let coded = crate::obu::FrameHeader {
+        let coded = subset::FrameParameters {
             width: coded_width,
             height: coded_height,
-            ..params
+            ..params.clone()
         };
         let recon = self
             .pictures
@@ -282,17 +280,17 @@ impl Decoder {
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
             recon,
-            &mut self.blocks,
-            &mut self.mode_info,
+            &mut self.maps,
             tile::SequenceTools {
                 superblock,
                 filter_intra: seq.enable_filter_intra,
                 intra_edge_filter: seq.enable_intra_edge_filter,
+                cdef: seq.enable_cdef,
             },
         );
         let mut reader = SymbolReader::new(tile_data)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;
-        state.loop_filters(&params);
+        state.loop_filters((params.width, params.height));
         // References clamp to the frame size (§7.11.3.3).
         if (coded_width, coded_height) != (params.width, params.height) {
             state.recon.replicate_beyond(params.width, params.height);
@@ -356,7 +354,7 @@ impl Decoder {
     /// Test hook: the block-layer parameters of the frame in `temporal_unit`,
     /// parsed against the current state (and its own sequence header).
     #[cfg(test)]
-    pub(crate) fn peek_header(&self, temporal_unit: &[u8]) -> crate::obu::FrameHeader {
+    fn peek_header(&self, temporal_unit: &[u8]) -> subset::FrameParameters {
         let mut seq = self.sequence;
         for unit in obu::split(temporal_unit).unwrap() {
             match unit.kind {

@@ -4,43 +4,71 @@
 //! `subset`.
 use super::block_info::{BlockContexts, BlockInfo, Neighbours};
 use super::block_size::{BlockSize, MI_SIZE_LOG2};
+use super::cdef::{self, CdefMap};
 use super::cdf::Cdfs;
 use super::coefficients::{self, Coded, CoefficientBuffer, Request, Steps, TxTypeSource};
-use super::frame_header::LAST_FRAME;
+use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
+use super::frame_header::{INTRA_FRAME, LAST_FRAME};
+use super::subset::FrameParameters;
 use super::transform::{TxSet, TxSize, intra_mode_tx_type};
 use crate::backend::{
-    ANGLE_DELTA_SYMBOLS, Av1Mv, Block, BlockMode, Dsp, FrameHeader, FrameKind, HORZ_ALIKE,
-    INTRA_MODES, IntraMode, ModeInfo, ModeInfoGrid, MvStack, Picture, PlaneIndex, PlaneType,
-    SINGLE_REF_SYMBOLS_FOR_LAST, TxbContext, UV_CFL_PRED, UV_DC_PRED, VERT_ALIKE, cdef, dc_value,
+    ANGLE_DELTA_SYMBOLS, Av1Mv, Block, BlockMode, Dsp, FrameKind, HORZ_ALIKE, INTRA_MODES,
+    IntraMode, ModeInfo, ModeInfoGrid, MvStack, Picture, PlaneIndex, PlaneType,
+    SINGLE_REF_SYMBOLS_FOR_LAST, TxbContext, UV_CFL_PRED, UV_DC_PRED, VERT_ALIKE, dc_value,
     find_mv_stack, gather, inter, size_group, uv_mode_alphabet,
 };
 use crate::decoder_range::SymbolReader;
 use crate::intra::{
     FILTER_INTRA_MODES, LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed, filter_intra_size_context,
 };
-use crate::loopfilter;
 use crate::predict::FilterIntraMode;
 use crate::tables::Partition;
 use crate::tables::{AC_QLOOKUP, DC_QLOOKUP};
 use crate::txsize::{self, TX_4X4_LOG2, TxSplit, TxfmContexts};
 use nc_common::decode::DecodeError;
-use nc_dsp::Av1TxType;
+use nc_dsp::{Av1TxType, CdefSource};
+
+/// The decoder's per-frame block state, reused by every frame.
+#[derive(Debug)]
+pub(super) struct FrameMaps {
+    /// Block state along the above row and left column, which every
+    /// context reads.
+    blocks: BlockContexts,
+    /// The encoder-layout mode info the shared MV stack reads (inter
+    /// frames only).
+    mode_info: ModeInfoGrid,
+    /// Transform and level state of every 4x4 unit, for deblocking.
+    edges: EdgeMap,
+    /// CDEF strength indices and coded 8x8 units.
+    cdef: CdefMap,
+    /// The unfiltered samples CDEF reads.
+    cdef_source: CdefSource,
+}
+
+impl FrameMaps {
+    pub(super) fn new() -> Self {
+        Self {
+            blocks: BlockContexts::new(),
+            mode_info: ModeInfoGrid::new(0, 0),
+            edges: EdgeMap::default(),
+            cdef: CdefMap::default(),
+            cdef_source: CdefSource::new(),
+        }
+    }
+}
 
 pub(super) struct FrameDecoder<'a> {
-    header: FrameHeader,
+    header: FrameParameters,
     /// Boxed so the frame state stays small to move (about 16 KiB).
     pub(super) cdfs: Box<Cdfs>,
-    /// The decoder's block state, which every context reads; `mode_info`
-    /// mirrors it for the encoder-shared loop filters, CDEF and MV stack.
-    blocks: &'a mut BlockContexts,
-    mode_info: &'a mut ModeInfoGrid,
+    maps: &'a mut FrameMaps,
+    /// The frame's deblocking level of each reference and mode type.
+    levels: LevelTable,
     above: [Vec<u8>; 3],
     left: [Vec<u8>; 3],
     pub(super) recon: Picture,
     reference: Option<&'a Picture>,
     dsp: &'a Dsp,
-    cdef_selection: Vec<bool>,
-    cdef_seen: Vec<bool>,
     /// Transform-size contexts (frames with `TX_MODE_SELECT`).
     txfm: TxfmContexts,
     /// The sequence enables filter intra (`use_filter_intra` is coded).
@@ -49,6 +77,8 @@ pub(super) struct FrameDecoder<'a> {
     superblock: BlockSize,
     /// `enable_intra_edge_filter`: directional prediction filters its edges.
     intra_edge_filter: bool,
+    /// `enable_cdef`: non-skipped blocks code `cdef_idx`.
+    cdef: bool,
     /// Coefficient scratch, kept zero between transform blocks: a block
     /// clears only the positions it coded (zeroing whole arrays per block
     /// was once the largest single cost of native AV1 decode).
@@ -61,6 +91,7 @@ pub(super) struct SequenceTools {
     pub superblock: BlockSize,
     pub filter_intra: bool,
     pub intra_edge_filter: bool,
+    pub cdef: bool,
 }
 
 /// Luma samples per mode-info unit (`MI_SIZE`).
@@ -98,6 +129,24 @@ struct IntraModes {
     alpha: Option<[i8; 2]>,
 }
 
+/// How far above and left of a block `find_mv_stack` reads candidates
+/// (AV1 §7.10.2: rows and columns -1, -3 and -5).
+const MV_CANDIDATE_REACH: usize = 5;
+
+/// Record an inter frame's block for the MV stacks of later blocks: they
+/// read only its bottom and right [`MV_CANDIDATE_REACH`] rows and
+/// columns, so a 64x64 block writes those, not all its cells.
+fn fill_mv_candidates(grid: &mut ModeInfoGrid, (mi_row, mi_col): (usize, usize), info: ModeInfo) {
+    let side = info.size_mi();
+    if side <= 2 * MV_CANDIDATE_REACH {
+        grid.fill(mi_row, mi_col, info);
+        return;
+    }
+    let inner = side - MV_CANDIDATE_REACH;
+    grid.fill_rect((mi_row + inner, mi_col), (MV_CANDIDATE_REACH, side), info);
+    grid.fill_rect((mi_row, mi_col + inner), (inner, MV_CANDIDATE_REACH), info);
+}
+
 /// Dequantiser steps of `qindex` (§7.12.2 `dc_q`, `ac_q`).
 fn steps(qindex: u32) -> Steps {
     let q = (qindex as usize).min(DC_QLOOKUP.len() - 1);
@@ -107,65 +156,65 @@ fn steps(qindex: u32) -> Steps {
     }
 }
 impl<'a> FrameDecoder<'a> {
+    /// The decoder of one frame of `header`'s coded size.
     pub(super) fn new(
-        header: FrameHeader,
+        header: FrameParameters,
         cdfs: Box<Cdfs>,
         dsp: &'a Dsp,
         reference: Option<&'a Picture>,
         recon: Picture,
-        blocks: &'a mut BlockContexts,
-        mode_info: &'a mut ModeInfoGrid,
+        maps: &'a mut FrameMaps,
         sequence_tools: SequenceTools,
     ) -> Self {
         let (w, h) = (header.width, header.height);
+        let (mi_cols, mi_rows) = (w / MI_SIZE, h / MI_SIZE);
         let units = w / 4;
-        blocks.start_frame(w / MI_SIZE);
+        maps.blocks.start_frame(mi_cols);
+        maps.edges.start_frame(mi_cols, mi_rows);
+        maps.cdef.start_frame(mi_cols, mi_rows);
         // Every cell inside the frame is written before it is read (the
-        // MV stack reads decoded neighbours only, the loop filters run on
-        // the whole decoded frame), so the grid is reused uncleared.
-        if (mode_info.mi_cols, mode_info.mi_rows) != (w / MI_SIZE, h / MI_SIZE) {
-            *mode_info = ModeInfoGrid::new(w / MI_SIZE, h / MI_SIZE);
+        // MV stack reads decoded neighbours only), so the grid is reused
+        // uncleared.
+        if header.kind == FrameKind::Inter
+            && (maps.mode_info.mi_cols, maps.mode_info.mi_rows) != (mi_cols, mi_rows)
+        {
+            maps.mode_info = ModeInfoGrid::new(mi_cols, mi_rows);
         }
         Self {
+            levels: LevelTable::new(&header.loop_filter),
             header,
             cdfs,
-            blocks,
-            mode_info,
+            maps,
             above: [vec![0; units], vec![0; units / 2], vec![0; units / 2]],
             left: [vec![0; 16], vec![0; 8], vec![0; 8]],
             recon,
             reference,
             dsp,
-            cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
-            cdef_seen: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             txfm: TxfmContexts::new(w / 4),
             filter_intra: sequence_tools.filter_intra,
             superblock: sequence_tools.superblock,
             intra_edge_filter: sequence_tools.intra_edge_filter,
+            cdef: sequence_tools.cdef,
             coefficients: CoefficientBuffer::new(),
         }
     }
-    /// Deblocking, then CDEF (§7.14, §7.15), as `header` (with the true
-    /// frame size) sets them.
-    pub(super) fn loop_filters(&mut self, header: &FrameHeader) {
-        loopfilter::apply(
+    /// Deblocking, then CDEF (§7.14, §7.15) of the `width` x `height`
+    /// frame.
+    pub(super) fn loop_filters(&mut self, (width, height): (usize, usize)) {
+        deblock::apply(
             self.dsp,
             &mut self.recon,
-            self.mode_info,
-            header.loop_filter,
-            header.width,
-            header.height,
+            &self.maps.edges,
+            &self.header.loop_filter,
+            (width, height),
         );
-        if let Some(alternate) = header.cdef_alternate {
-            cdef::apply_selected(
-                &mut self.recon,
-                self.mode_info,
-                alternate,
-                &self.cdef_selection,
-            );
-        } else {
-            cdef::apply(&mut self.recon, self.mode_info, header.cdef, None);
-        }
+        cdef::apply(
+            self.dsp,
+            &mut self.recon,
+            &self.maps.cdef,
+            &self.header.cdef,
+            &mut self.maps.cdef_source,
+        );
     }
     pub(super) fn tiles(&mut self, r: &mut SymbolReader<'_>) -> Result<(), DecodeError> {
         let side = self.superblock.width();
@@ -262,6 +311,7 @@ impl<'a> FrameDecoder<'a> {
         }
         let ctx = usize::from(size.width_mi_log2() - 1) * PARTITION_CONTEXTS
             + self
+                .maps
                 .blocks
                 .neighbours(mi_col, mi_row)
                 .partition_context(size);
@@ -324,12 +374,11 @@ impl<'a> FrameDecoder<'a> {
     }
     fn block(&mut self, reader: &mut SymbolReader<'_>, block: Block) -> Result<(), DecodeError> {
         let (mi_col, mi_row) = (block.x / MI_SIZE, block.y / MI_SIZE);
-        let near = self.blocks.neighbours(mi_col, mi_row);
+        let near = self.maps.blocks.neighbours(mi_col, mi_row);
         let skip = reader.boolean(&mut self.cdfs.skip[near.skip_context()])?;
-        let ci = block.y / 64 * self.header.width.div_ceil(64) + block.x / 64;
-        if !skip && self.header.cdef_alternate.is_some() && !self.cdef_seen[ci] {
-            self.cdef_selection[ci] = reader.literal(1)? != 0;
-            self.cdef_seen[ci] = true;
+        let side_mi = block.size() / MI_SIZE;
+        if !skip {
+            self.read_cdef(reader, (mi_col, mi_row), (side_mi, side_mi))?;
         }
         let inter = self.header.kind == FrameKind::Inter
             && reader.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
@@ -349,7 +398,7 @@ impl<'a> FrameDecoder<'a> {
                     return Err(DecodeError::Unsupported("AV1 reference other than LAST"));
                 }
             }
-            let stack = find_mv_stack(self.mode_info, block.x, block.y, block.log2_size);
+            let stack = find_mv_stack(&self.maps.mode_info, block.x, block.y, block.log2_size);
             let (mv, kind) = self.inter_mode(reader, &stack)?;
             info.mv = mv;
             info.mode = kind;
@@ -364,6 +413,30 @@ impl<'a> FrameDecoder<'a> {
             TxSplit::NONE
         };
         let leaves = split.leaves(block.log2_size);
+        let levels = if inter {
+            // `GLOBALMV` is mode type 0, the other inter modes 1.
+            self.levels
+                .get(LAST_FRAME, usize::from(info.mode != BlockMode::Global))
+        } else {
+            self.levels.get(INTRA_FRAME, 0)
+        };
+        let edge_block = EdgeBlock {
+            size: (block.log2_size, block.log2_size),
+            skipped_inter: skip && inter,
+            levels,
+        };
+        let luma_tx = if let [(_, _, tx)] = leaves[..] {
+            Some((tx, tx))
+        } else {
+            for &(dx, dy, tx) in &leaves {
+                let origin = ((block.x + dx) / MI_SIZE, (block.y + dy) / MI_SIZE);
+                self.maps.edges.leaf(origin, (tx, tx), edge_block);
+            }
+            None
+        };
+        self.maps
+            .edges
+            .block((mi_col, mi_row), edge_block, luma_tx, true);
         // Chroma of an intra block takes its type from `UVMode`; of an inter
         // block from the luma transform at its position (the block's first:
         // one chroma transform covers the block here).
@@ -389,9 +462,11 @@ impl<'a> FrameDecoder<'a> {
                 chroma_kind = first;
             }
         }
-        self.mode_info.fill(block.y / 4, block.x / 4, info);
+        if self.header.kind == FrameKind::Inter {
+            fill_mv_candidates(&mut self.maps.mode_info, (mi_row, mi_col), info);
+        }
         let size = BlockSize::square(block.log2_size);
-        self.blocks.fill(
+        self.maps.blocks.fill(
             mi_col,
             mi_row,
             if inter {
@@ -400,16 +475,23 @@ impl<'a> FrameDecoder<'a> {
                 BlockInfo::intra(size, skip, info.intra_mode)
             },
         );
-        for &(dx, dy, tx_log2) in &leaves {
-            if tx_log2 != block.log2_size {
-                let leaf = ModeInfo { tx_log2, ..info };
-                self.mode_info.fill_square(
-                    (block.y + dy) / 4,
-                    (block.x + dx) / 4,
-                    1 << (tx_log2 - 2),
-                    leaf,
-                );
-            }
+        Ok(())
+    }
+    /// `read_cdef()` (§5.11.56) of a non-skipped block of `w4` x `h4`
+    /// units: the first in its 64x64 filter block codes `cdef_idx`.
+    fn read_cdef(
+        &mut self,
+        reader: &mut SymbolReader<'_>,
+        (mi_col, mi_row): (usize, usize),
+        (w4, h4): (usize, usize),
+    ) -> Result<(), DecodeError> {
+        if !self.cdef {
+            return Ok(());
+        }
+        self.maps.cdef.coded_block((mi_col, mi_row), (w4, h4));
+        if self.maps.cdef.needs_index(mi_col, mi_row) {
+            let index = reader.literal(u32::from(self.header.cdef.bits))? as i8;
+            self.maps.cdef.set_index((mi_col, mi_row), (w4, h4), index);
         }
         Ok(())
     }

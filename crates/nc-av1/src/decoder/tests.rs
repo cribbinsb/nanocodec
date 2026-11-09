@@ -573,7 +573,7 @@ fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
     cdef::apply_selected(&mut expected, &encoder.mode_info, filter, &[false, true]);
     let packet = encoder.end_frame();
     encoder.commit_frame();
-    assert!(Decoder::new().peek_header(&packet).cdef_alternate.is_some());
+    assert_eq!(Decoder::new().peek_header(&packet).cdef.bits, 1);
     assert_picture(&Decoder::new().decode(&packet).unwrap(), &expected);
 }
 #[test]

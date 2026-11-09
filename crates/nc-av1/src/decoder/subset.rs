@@ -4,12 +4,11 @@
 //! `tools/ci/av1_conformance.sh` reports per vector, so they double as the
 //! conformance gap list.
 use super::frame_header::{
-    FrameHeader, FrameType, INTERP_SWITCHABLE, SUPERRES_NUM, TxMode, WarpType,
+    CdefParams, FrameHeader, FrameType, INTERP_SWITCHABLE, LoopFilter, SUPERRES_NUM, TxMode,
+    WarpType,
 };
 use super::sequence::Sequence;
-use crate::cdef::CdefParams;
-use crate::loopfilter::LoopFilterParams;
-use crate::obu::{self, FrameKind, SlotUse};
+use crate::obu::FrameKind;
 use nc_common::decode::DecodeError;
 
 /// Interpolation filter the block layer predicts with (`EIGHTTAP`).
@@ -30,12 +29,29 @@ pub(super) fn check_sequence(seq: &Sequence) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// What the block layer decodes a frame with.
+#[derive(Debug, Clone)]
+pub(super) struct FrameParameters {
+    pub kind: FrameKind,
+    /// Luma size: the frame's, or the coded (8-aligned) size the block
+    /// layer works in.
+    pub width: usize,
+    pub height: usize,
+    pub base_q_idx: u32,
+    /// `DeltaQUAc` (= `DeltaQUDc` = `DeltaQVAc` here), in qindex units.
+    pub chroma_delta_q: i32,
+    /// `TX_MODE_SELECT`: blocks code their transform sizes.
+    pub tx_mode_select: bool,
+    pub loop_filter: LoopFilter,
+    pub cdef: CdefParams,
+}
+
 /// The block layer's frame parameters for `h`.
 ///
 /// # Errors
 /// `Unsupported` naming the first frame-level tool outside the block
 /// layer's subset.
-pub(super) fn frame_parameters(h: &FrameHeader) -> Result<obu::FrameHeader, DecodeError> {
+pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, DecodeError> {
     let kind = match h.frame_type {
         FrameType::Key => FrameKind::Key,
         FrameType::Inter => FrameKind::Inter,
@@ -51,26 +67,15 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<obu::FrameHeader, Deco
     if q.qm.is_some() {
         unsupported("AV1 quantizer matrices")?;
     }
-    let (cdef, cdef_alternate) = cdef_sets(h)?;
-    let lf = &h.loop_filter;
-    Ok(obu::FrameHeader {
+    Ok(FrameParameters {
         kind,
         width: h.size.width,
         height: h.size.height,
         base_q_idx: q.base_q_idx,
         chroma_delta_q: q.delta_u_ac,
-        loop_filter: LoopFilterParams {
-            level: lf.level,
-            sharpness: lf.sharpness,
-        },
         tx_mode_select: h.tx_mode == TxMode::Select,
-        disable_cdf_update: h.disable_cdf_update,
-        cdef,
-        cdef_alternate,
-        references: SlotUse {
-            reference: h.ref_frame_idx[0],
-            refresh: h.refresh_frame_flags,
-        },
+        loop_filter: h.loop_filter,
+        cdef: h.cdef,
     })
 }
 
@@ -132,9 +137,6 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
 
 /// Loop filter, restoration and output filters.
 fn check_filters(h: &FrameHeader) -> Result<(), DecodeError> {
-    if h.loop_filter.delta_enabled {
-        unsupported("AV1 loop filter deltas")?;
-    }
     if h.restoration.any() {
         unsupported("AV1 loop restoration")?;
     }
@@ -142,33 +144,4 @@ fn check_filters(h: &FrameHeader) -> Result<(), DecodeError> {
         unsupported("AV1 film grain")?;
     }
     Ok(())
-}
-
-/// The CDEF layouts the block layer applies: one strength set, or two whose
-/// first leaves luma unfiltered and whose chroma strengths agree.
-fn cdef_sets(h: &FrameHeader) -> Result<(CdefParams, Option<CdefParams>), DecodeError> {
-    let c = &h.cdef;
-    let set = |i: usize| CdefParams {
-        damping_minus_3: c.damping - 3,
-        y_pri: c.y_pri[i],
-        y_sec: coded_secondary(c.y_sec[i]),
-        uv_pri: c.uv_pri[i],
-        uv_sec: coded_secondary(c.uv_sec[i]),
-    };
-    match c.bits {
-        0 => Ok((set(0), None)),
-        1 if c.y_pri[0] == 0
-            && c.y_sec[0] == 0
-            && c.uv_pri[0] == c.uv_pri[1]
-            && c.uv_sec[0] == c.uv_sec[1] =>
-        {
-            Ok((set(0), Some(set(1))))
-        }
-        _ => Err(DecodeError::Unsupported("AV1 CDEF strength sets")),
-    }
-}
-
-/// A secondary strength as coded (4 is coded as 3).
-fn coded_secondary(strength: u8) -> u8 {
-    strength.min(3)
 }

@@ -148,6 +148,20 @@ impl ModeInfoGrid {
         }
     }
 
+    /// Record `info` for the `rows` x `cols` cells from (`row`, `col`),
+    /// clipped to the frame.
+    pub fn fill_rect(
+        &mut self,
+        (row, col): (usize, usize),
+        (rows, cols): (usize, usize),
+        info: ModeInfo,
+    ) {
+        for r in row..(row + rows).min(self.mi_rows) {
+            let start = r * self.mi_cols;
+            self.cells[start + col..start + (col + cols).min(self.mi_cols)].fill(info);
+        }
+    }
+
     /// Record `info` for the square block of `1 << info.size_log2_mi` cells
     /// whose top-left cell is (`row`, `col`), clipped to the frame.
     pub fn fill(&mut self, row: usize, col: usize, info: ModeInfo) {
