@@ -51,6 +51,7 @@
 pub(crate) mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
+pub(crate) mod vvc_forward;
 pub(crate) mod vvc_inverse;
 
 #[cfg(target_arch = "x86_64")]
@@ -150,6 +151,12 @@ pub struct HevcQuantizer {
 const HEVC_QUANT_SCALE: [i32; 6] = [26214, 23302, 20560, 18396, 16384, 14564];
 /// `levelScale` of HEVC §8.6.3, indexed by `qp % 6`.
 const HEVC_LEVEL_SCALE: [i32; 6] = [40, 45, 51, 57, 64, 72];
+/// H.266 §8.7.3 `levelScale[1]`, for blocks whose area is not a power of
+/// four.
+const VVC_RECT_LEVEL_SCALE: [i32; 6] = [57, 64, 72, 80, 90, 102];
+/// The forward scales matching [`VVC_RECT_LEVEL_SCALE`] (`HEVC_QUANT_SCALE`
+/// over √2).
+const VVC_RECT_QUANT_SCALE: [i32; 6] = [18396, 16384, 14564, 13107, 11651, 10280];
 /// Largest HEVC level magnitude the quantiser emits.
 pub(crate) const HEVC_MAX_LEVEL: i32 = 32767;
 
@@ -193,7 +200,7 @@ impl HevcQuantizer {
     }
 }
 
-/// VVC independent quantization for square 8-bit DCT-II blocks.
+/// VVC independent quantization for 8-bit DCT-II blocks.
 /// Uses the shared HEVC scaling arithmetic, with QP extended to 63 and
 /// nearest rounding. Dependent quantization and scaling lists are excluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,16 +212,37 @@ impl VvcQuantizer {
     /// If either parameter is outside its range.
     #[must_use]
     pub fn new(qp: u8, log2: u8) -> Self {
-        assert!(qp <= 63 && (2..=5).contains(&log2));
+        Self::rect(qp, log2, log2)
+    }
+
+    /// Parameters for QP 0–63 and a `2^log2_width` x `2^log2_height`
+    /// block, each side 4–32. Where the area is not a power of four the
+    /// transform's gain is off by √2, which H.266 §8.7.3 compensates with
+    /// its second `levelScale` row and one more shift (`rectNonTsFlag`);
+    /// the forward side uses the matching scale row (`VVenC`
+    /// `g_quantScales`, BSD-3-Clause-Clear, `THIRD_PARTY.md`).
+    /// # Panics
+    /// If a parameter is outside its range.
+    #[must_use]
+    pub fn rect(qp: u8, log2_width: u8, log2_height: u8) -> Self {
+        assert!(qp <= 63 && (2..=5).contains(&log2_width) && (2..=5).contains(&log2_height));
         let (per, rem) = (u32::from(qp / 6), usize::from(qp % 6));
-        let qbits = 21 + per - u32::from(log2);
+        let log2_area = u32::from(log2_width + log2_height);
+        let odd = log2_area & 1;
+        let mean = log2_area / 2;
+        let (scale, level_scale) = if odd == 0 {
+            (HEVC_QUANT_SCALE[rem], HEVC_LEVEL_SCALE[rem])
+        } else {
+            (VVC_RECT_QUANT_SCALE[rem], VVC_RECT_LEVEL_SCALE[rem])
+        };
+        let qbits = 21 + per - mean - odd;
         Self(HevcQuantizer {
             qbits,
-            scale: HEVC_QUANT_SCALE[rem],
+            scale,
             offset: 1 << (qbits - 1),
-            level_scale: 16 * HEVC_LEVEL_SCALE[rem],
+            level_scale: 16 * level_scale,
             per,
-            bd_shift: 3 + u32::from(log2),
+            bd_shift: 3 + mean + odd,
         })
     }
 
@@ -227,11 +255,27 @@ impl VvcQuantizer {
     /// If `qp`, `log2` or `rounding_512ths` (0..=511) is out of range.
     #[must_use]
     pub fn with_rounding(qp: u8, log2: u8, rounding_512ths: i32) -> Self {
+        Self::rect_with_rounding(qp, log2, log2, rounding_512ths)
+    }
+
+    /// [`rect`](Self::rect) with the encoder's forward rounding offset, as
+    /// [`with_rounding`](Self::with_rounding).
+    ///
+    /// # Panics
+    ///
+    /// If a parameter is out of range.
+    #[must_use]
+    pub fn rect_with_rounding(
+        qp: u8,
+        log2_width: u8,
+        log2_height: u8,
+        rounding_512ths: i32,
+    ) -> Self {
         assert!(
             (0..512).contains(&rounding_512ths),
             "rounding {rounding_512ths}"
         );
-        let mut quantizer = Self::new(qp, log2);
+        let mut quantizer = Self::rect(qp, log2_width, log2_height);
         quantizer.0.offset = rounding_512ths << (quantizer.0.qbits - 9);
         quantizer
     }

@@ -2727,6 +2727,17 @@ impl Dsp {
         crate::codec_txfm::vvc_inverse::inverse(self, width, height, levels, qp, dependent, out);
     }
 
+    /// VVC 8-bit forward DCT-II of a `width` x `height` residual (row-major,
+    /// `width` per row) into row-major coefficients, scaled for
+    /// [`crate::VvcQuantizer::rect`]. A scalar matrix product for the
+    /// encoder's rectangular blocks; square blocks equal
+    /// [`Self::hevc_forward`] and should use it.
+    /// # Panics
+    /// If a side is not 4, 8, 16 or 32, or a slice is shorter than the block.
+    pub fn vvc_forward_dct(&self, width: usize, height: usize, residual: &[i16], out: &mut [i32]) {
+        crate::codec_txfm::vvc_forward::forward(width, height, residual, out);
+    }
+
     /// H.264 forward 4x4 core transform (`Cf · X · Cfᵀ`, unscaled) of every
     /// 4x4 block of a residual region (row-major at `stride`): `out` holds
     /// the blocks in raster order, `blocks_wide` per row of blocks, each in
