@@ -131,18 +131,22 @@ width, references beyond the visible (crop) size; forward-updated
 probabilities that a frame does not adapt are kept.
 
 Speed on our own streams (crowd_mot17_09 and pan_jaad_0117, 720p, 150
-frames, bit-identical output to the old decoder and vpxdec): callgrind
-5.15G -> 4.71G instructions (crowd, -8.5%), 5.48G -> 5.06G (pan, -7.7%).
-CPU time native 0.85 / 0.89 s -> 0.83 / 0.92 s, WASM SIMD128 under Node
-1.66 / 2.10 s -> 1.67 / 1.91 s (min of 5, loaded machine: parity).
+frames; output bit-identical to the old decoder and vpxdec), callgrind
+instructions against the subset decoder it replaced (with 8aaaaa76's
+shared references and token cache): crowd 4.56G -> 4.27G (-6.3%), pan
+4.88G -> 4.62G (-5.3%). The new decoder reuses a released reference
+picture for the next frame (no per-frame zeroed allocation) and records
+loop-filter units as blocks decode. CPU time on the loaded machine (min of
+5): native and WASM SIMD128 (Node) at parity with the old decoder.
 Node 22 segfaults in GC during WASI `fd_read` on 4K streams (both old and
 new modules); run with `--no-turbo-fast-api-calls`.
 
-Remaining profile (decoder, crowd): loop-filter mask building and edge
-dispatch 16%, frame-buffer zeroing (`Picture::new` per frame and per
-output copy) 11%, coefficient reading 10%. A frame-buffer pool and
-reading the reference picture without the output copy are the next
-exact speedups.
+Remaining profile (crowd): loop-filter mask building and edge dispatch
+~13%, coefficient reading ~10%, dequantize + inverse of every coefficient
+of a block ~9%, the zeroed output copy per shown frame. Fuzzing: 10 min
+seeded with the vectors (5006 runs, 4-packet inputs), no findings; inputs
+with 4K frames make it slow (8 exec/s), so seed smaller vectors for
+longer runs.
 
 ## Measurements
 
