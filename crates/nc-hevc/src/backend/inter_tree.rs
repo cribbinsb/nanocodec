@@ -22,7 +22,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, Quantisation, plane_rect};
+use super::{HevcBackend, Predicted, Quantisation, plane_rect};
 use crate::syntax::{
     TransformUnit, TransformUnits, min_transform_log2, split_transform_flag_present,
 };
@@ -63,7 +63,14 @@ impl HevcBackend {
         for tu in tus.as_mut_slice() {
             let area = (tu.x, tu.y, tu.log2);
             let mut final_plane = |plane| {
-                self.code_inter_plane(block, plane, area, source, recon, Quantisation::Final)
+                self.code_inter_plane(
+                    block,
+                    plane,
+                    area,
+                    (source, recon),
+                    Predicted::Inter,
+                    Quantisation::Final,
+                )
             };
             tu.cb = final_plane(PlaneIndex::U);
             tu.cr = final_plane(PlaneIndex::V);
@@ -110,8 +117,8 @@ impl HevcBackend {
                 cu,
                 PlaneIndex::Y,
                 area,
-                source,
-                recon,
+                (source, recon),
+                Predicted::Inter,
                 if costed {
                     Quantisation::Plain
                 } else {
@@ -191,8 +198,14 @@ impl HevcBackend {
         }
         for tu in tus {
             let area = (tu.x, tu.y, tu.log2);
-            tu.luma =
-                self.code_inter_plane(cu, PlaneIndex::Y, area, source, recon, Quantisation::Final);
+            tu.luma = self.code_inter_plane(
+                cu,
+                PlaneIndex::Y,
+                area,
+                (source, recon),
+                Predicted::Inter,
+                Quantisation::Final,
+            );
         }
     }
 

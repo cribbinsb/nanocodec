@@ -25,7 +25,9 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
-use super::{HevcBackend, Quantisation, TuPositions, copy_square, plane_rect, transform_units};
+use super::{
+    HevcBackend, Predicted, Quantisation, TuPositions, copy_square, plane_rect, transform_units,
+};
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SliceDeblocking};
 use crate::predict::{self, CHROMA_DM, ModeCode};
@@ -364,7 +366,7 @@ impl HevcBackend {
             (&pred, n),
             source,
             recon,
-            true,
+            Predicted::Intra,
             scan,
             Quantisation::Final,
         );
@@ -410,7 +412,7 @@ impl HevcBackend {
                     (&pred, cu_n),
                     source,
                     recon,
-                    false,
+                    Predicted::Inter,
                     ScanKind::Diagonal,
                     Quantisation::Final,
                 );

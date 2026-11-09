@@ -28,7 +28,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, InterIntraSearch, Quantisation, plane_rect};
+use super::{HevcBackend, InterIntraSearch, Predicted, Quantisation, plane_rect};
 use crate::contexts::SliceKind;
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_MIN_CB, LOG2_MIN_TB};
@@ -292,7 +292,7 @@ impl HevcBackend {
             (&pred, n),
             source,
             recon,
-            true,
+            Predicted::Intra,
             scan,
             quantisation,
         )
@@ -511,7 +511,7 @@ impl HevcBackend {
             (&pred, n),
             source,
             recon,
-            true,
+            Predicted::Intra,
             scan,
             if tree.costed {
                 Quantisation::Plain

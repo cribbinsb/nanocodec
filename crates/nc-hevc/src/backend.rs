@@ -412,6 +412,19 @@ impl TrellisQuant {
     }
 }
 
+/// Where a transform block's prediction comes from, and so what an
+/// uncoded block's reconstruction needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Predicted {
+    /// Intra prediction: an uncoded block copies its prediction.
+    Intra,
+    /// Inter prediction: an uncoded block copies its prediction.
+    Inter,
+    /// Inter prediction already placed in the reconstruction for the whole
+    /// CU: an uncoded block leaves it there.
+    InterInPlace,
+}
+
 /// The luma mode search of intra CUs (P frames; key frames use `Full` or
 /// `Coarse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1372,11 +1385,7 @@ impl HevcBackend {
             // Prediction remains normative. Chroma must independently pass:
             // quiet luma does not imply quiet colour residuals. A failed UV
             // check retains normal residual coding for the early-selected MV.
-            for plane in PlaneIndex::ALL {
-                let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
-                let mut out = recon.plane_mut(plane).view_mut();
-                copy_square(&mut out, (x, y), n, &self.inter_pred[plane as usize], n);
-            }
+            self.place_prediction(block, recon);
             self.record_cu(
                 block,
                 Cell {
@@ -1397,6 +1406,11 @@ impl HevcBackend {
         let tus = if self.tools.inter_tu_split {
             self.code_inter_tree(block, source, recon)
         } else {
+            // The whole CU's prediction is copied once (long rows); its
+            // uncoded transform blocks then need no copy of their own. Exact;
+            // HEVC Fast Jetson time -1.3% (4 clips), x86 P instructions
+            // 0.0% crowd09 / -1.3% lowlight_city_night.
+            self.place_prediction(block, recon);
             let mut tus = TransformUnits::default();
             for &position in self.inter_transform_units(block, source).as_slice() {
                 tus.push(self.code_inter_tu(block, position, source, recon));
@@ -1434,6 +1448,15 @@ impl HevcBackend {
         }));
     }
 
+    /// Copy the inter prediction of `block` (all planes) into `recon`.
+    fn place_prediction(&self, block: &Block, recon: &mut Picture) {
+        for plane in PlaneIndex::ALL {
+            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let mut out = recon.plane_mut(plane).view_mut();
+            copy_square(&mut out, (x, y), n, &self.inter_pred[plane as usize], n);
+        }
+    }
+
     /// Code the three planes of the inter transform unit `(x, y, log2)` of
     /// `block` from the CU's prediction.
     #[inline]
@@ -1449,8 +1472,8 @@ impl HevcBackend {
                 block,
                 plane,
                 (x, y, log2),
-                source,
-                recon,
+                (source, recon),
+                Predicted::InterInPlace,
                 Quantisation::Final,
             )
         });
@@ -1472,8 +1495,8 @@ impl HevcBackend {
         block: &Block,
         plane: PlaneIndex,
         (x, y, log2): (usize, usize, u8),
-        source: &Picture,
-        recon: &mut Picture,
+        (source, recon): (&Picture, &mut Picture),
+        predicted: Predicted,
         quantisation: Quantisation,
     ) -> PlaneResidual {
         let (px, py, size) = plane_rect(plane, x, y, log2);
@@ -1489,7 +1512,7 @@ impl HevcBackend {
             (pred, cu_n),
             source,
             recon,
-            false,
+            predicted,
             ScanKind::Diagonal,
             quantisation,
         )
@@ -1598,10 +1621,11 @@ impl HevcBackend {
         (pred, pred_stride): (&[u8], usize),
         source: &Picture,
         recon: &mut Picture,
-        intra: bool,
+        predicted: Predicted,
         scan: ScanKind,
         quantisation: Quantisation,
     ) -> PlaneResidual {
+        let intra = predicted == Predicted::Intra;
         let log2 = n.trailing_zeros() as u8;
         let plane_quantization =
             &self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)];
@@ -1697,7 +1721,7 @@ impl HevcBackend {
                     .hevc_inverse(transform, &scaled[..n * n], &mut decoded[..n * n]);
             }
             reconstruct_square(&mut out, (x, y), n, (pred, pred_stride), &decoded[..n * n]);
-        } else {
+        } else if predicted != Predicted::InterInPlace {
             copy_square(&mut out, (x, y), n, pred, pred_stride);
         }
         let start = if coded {
