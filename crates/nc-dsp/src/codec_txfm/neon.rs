@@ -1,13 +1,17 @@
 //! NEON transforms; staged HEVC rows reuse eight narrow AV1 butterfly lanes,
-//! HEVC dequantisation runs four independent vectors per step, and the
-//! H.264 8x8 forward runs its row pass in eight 16-bit lanes.
+//! HEVC dequantisation runs four independent vectors per step, the H.264
+//! 8x8 forward runs its row pass in eight 16-bit lanes, and the H.264 4x4
+//! forward runs entirely in 16-bit lanes, two blocks per vector.
 
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x8_t, int32x4_t, vaddq_s16, vdupq_n_s32, vget_high_s16, vget_low_s16, vld1q_s16,
-    vld1q_s32, vmaxq_s32, vminq_s32, vmlaq_n_s16, vmovl_s16, vmulq_n_s16, vmulq_s32, vqmovn_s32,
-    vqshlq_s32, vrshlq_s32, vshlq_n_s16, vst1q_s32, vsubq_s16,
+    int16x8_t, int32x4_t, vaddl_s16, vaddq_s16, vaddq_s32, vdupq_n_s32, vget_high_s16,
+    vget_low_s16, vld1q_s16, vld1q_s32, vmaxq_s32, vminq_s32, vmlal_n_s16, vmlaq_n_s16,
+    vmovl_high_s16, vmovl_s16, vmull_n_s16, vmulq_n_s16, vmulq_s32, vqmovn_s32, vqshlq_s32,
+    vreinterpretq_s16_s32, vreinterpretq_s32_s16, vrshlq_s32, vrshrq_n_s32, vshlq_n_s16,
+    vshlq_n_s32, vst1q_s32, vsubl_s16, vsubq_s16, vsubq_s32, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16,
+    vtrn2q_s32,
 };
 
 use super::generic::{H264Forward8x8, HEVC_DEQUANT_LEVEL_LIMIT};
@@ -28,6 +32,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.hevc_dequantize = hevc_dequantize;
     table.h264_forward_8x8 = h264_forward_8x8;
+    table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
     table
 }
@@ -36,7 +41,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
 /// (module docs) every row-pass output stays within ±16320 (DC: 64 · 255),
 /// so the row pass runs on eight 16-bit lanes between two in-register
 /// transposes; the column pass (outputs up to 64 times larger) widens to 32
-/// bits and is the generic one.
+/// bits after its first butterfly ([`h264_fdct8_columns`]).
 #[target_feature(enable = "neon")]
 unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i32; 64]) {
     let rows: [int16x8_t; 8] = core::array::from_fn(|r| {
@@ -50,22 +55,69 @@ unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i32; 64])
         // is row r's coefficient j.
         let columns = transpose(rows);
         let coefficients = transpose(h264_fdct8_rows(columns));
-        for half in 0..2 {
-            let widened: [I32x4; 8] = core::array::from_fn(|r| {
-                let lanes = if half == 0 {
-                    vget_low_s16(coefficients[r])
-                } else {
-                    vget_high_s16(coefficients[r])
-                };
-                I32x4::from_raw(vmovl_s16(lanes))
-            });
-            let y = super::generic::h264_forward_8x8_columns(&widened);
-            for (u, lanes) in y.iter().enumerate() {
-                let dst = &mut out[u * 8 + 4 * half..][..4];
-                vst1q_s32(dst.as_mut_ptr(), lanes.into_raw());
-            }
+        for (u, lanes) in h264_fdct8_columns(coefficients).iter().enumerate() {
+            let [low, high] = lanes;
+            vst1q_s32(out[u * 8..][..4].as_mut_ptr(), *low);
+            vst1q_s32(out[u * 8 + 4..][..4].as_mut_ptr(), *high);
         }
     }
+}
+
+/// The column pass of the H.264 forward 8x8 (`generic::H264Fdct8`, then
+/// the `(x + 32) >> 6` rounding): `x[r]` holds row `r`'s eight row-pass
+/// coefficients, output `u` coefficient row `u` as two halves. The first
+/// butterfly stays in 16 bits (`|x| <= 16320`, so `x[i] ± x[7 − i]` fits);
+/// everything after it widens: the even half with widening adds, the odd
+/// half with widening multiply-adds straight from the 16-bit differences.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct8_columns(x: [int16x8_t; 8]) -> [[int32x4_t; 2]; 8] {
+    let s = [
+        vaddq_s16(x[0], x[7]),
+        vaddq_s16(x[1], x[6]),
+        vaddq_s16(x[2], x[5]),
+        vaddq_s16(x[3], x[4]),
+    ];
+    let d = [
+        vsubq_s16(x[0], x[7]),
+        vsubq_s16(x[1], x[6]),
+        vsubq_s16(x[2], x[5]),
+        vsubq_s16(x[3], x[4]),
+    ];
+    let mut y = [[vdupq_n_s32(0); 2]; 8];
+    for half in 0..2 {
+        let pick = |v: int16x8_t| {
+            if half == 0 {
+                vget_low_s16(v)
+            } else {
+                vget_high_s16(v)
+            }
+        };
+        let (s, d) = (
+            [pick(s[0]), pick(s[1]), pick(s[2]), pick(s[3])],
+            [pick(d[0]), pick(d[1]), pick(d[2]), pick(d[3])],
+        );
+        let (e0, e1) = (vaddl_s16(s[0], s[3]), vaddl_s16(s[1], s[2]));
+        let (e2, e3) = (vsubl_s16(s[0], s[3]), vsubl_s16(s[1], s[2]));
+        let dot4 = |w: [i16; 4]| {
+            let sum = vmlal_n_s16(vmull_n_s16(d[0], w[0]), d[1], w[1]);
+            vmlal_n_s16(vmlal_n_s16(sum, d[2], w[2]), d[3], w[3])
+        };
+        let coefficients = [
+            vshlq_n_s32::<3>(vaddq_s32(e0, e1)),
+            dot4([12, 10, 6, 3]),
+            vaddq_s32(vshlq_n_s32::<3>(e2), vshlq_n_s32::<2>(e3)),
+            dot4([10, -3, -12, -6]),
+            vshlq_n_s32::<3>(vsubq_s32(e0, e1)),
+            dot4([6, -12, 3, 10]),
+            vsubq_s32(vshlq_n_s32::<2>(e2), vshlq_n_s32::<3>(e3)),
+            dot4([3, -6, 10, -12]),
+        ];
+        for (row, value) in y.iter_mut().zip(coefficients) {
+            row[half] = vrshrq_n_s32::<6>(value);
+        }
+    }
+    y
 }
 
 /// `generic::H264Fdct8` on eight 16-bit lanes: `x[c]` holds sample `c` of
@@ -93,6 +145,86 @@ fn h264_fdct8_rows(x: [int16x8_t; 8]) -> [int16x8_t; 8] {
         dot4([6, -12, 3, 10]),
         vsubq_s16(vshlq_n_s16::<2>(e2), vshlq_n_s16::<3>(e3)),
         dot4([3, -6, 10, -12]),
+    ]
+}
+
+/// Samples per block row of the H.264 4x4 transform.
+const BLOCK4: usize = 4;
+
+/// H.264 forward 4x4 of every block, as `generic::h264_forward_4x4`: two
+/// horizontally adjacent blocks per eight 16-bit lanes. With `|r| <= 255`
+/// (module docs) the first pass stays within ±1530 and the second within
+/// ±9180, so neither overflows; the transform has no rounding, so
+/// columns-then-rows equals the reference's rows-then-columns exactly.
+/// An odd number of blocks per row takes the generic kernel.
+#[target_feature(enable = "neon")]
+unsafe fn h264_forward_4x4(
+    residual: &[i16],
+    stride: usize,
+    blocks_wide: usize,
+    out: &mut [[i32; 16]],
+) {
+    if !blocks_wide.is_multiple_of(2) {
+        // SAFETY: NEON is enabled here; the caller's contract is forwarded.
+        unsafe { super::generic::h264_forward_4x4::<I32x4>(residual, stride, blocks_wide, out) };
+        return;
+    }
+    for (pair, blocks) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let b = 2 * pair;
+        let origin = (b / blocks_wide) * BLOCK4 * stride + (b % blocks_wide) * BLOCK4;
+        let rows: [int16x8_t; 4] = core::array::from_fn(|r| {
+            let row = &residual[origin + r * stride..][..2 * BLOCK4];
+            // SAFETY: NEON is enabled here; `row` holds 8 values.
+            unsafe { vld1q_s16(row.as_ptr()) }
+        });
+        // Lanes are (block, column): the vertical pass, then (block,
+        // vertical frequency) after the transpose: the horizontal pass;
+        // the second transpose puts each coefficient row in its lanes.
+        let coefficients = transpose4(h264_fdct4(transpose4(h264_fdct4(rows))));
+        let [left, right] = blocks;
+        for (u, &row) in coefficients.iter().enumerate() {
+            // SAFETY: NEON is enabled here; each destination holds 4 values.
+            unsafe {
+                vst1q_s32(
+                    left[BLOCK4 * u..][..BLOCK4].as_mut_ptr(),
+                    vmovl_s16(vget_low_s16(row)),
+                );
+                vst1q_s32(
+                    right[BLOCK4 * u..][..BLOCK4].as_mut_ptr(),
+                    vmovl_high_s16(row),
+                );
+            }
+        }
+    }
+}
+
+/// `generic::H264Fdct4` across four vectors.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct4(x: [int16x8_t; 4]) -> [int16x8_t; 4] {
+    let (s03, d03) = (vaddq_s16(x[0], x[3]), vsubq_s16(x[0], x[3]));
+    let (s12, d12) = (vaddq_s16(x[1], x[2]), vsubq_s16(x[1], x[2]));
+    [
+        vaddq_s16(s03, s12),
+        vaddq_s16(vshlq_n_s16::<1>(d03), d12),
+        vsubq_s16(s03, s12),
+        vsubq_s16(d03, vshlq_n_s16::<1>(d12)),
+    ]
+}
+
+/// Transpose the 4x4 block in each 64-bit half of four rows.
+#[inline]
+#[target_feature(enable = "neon")]
+fn transpose4(rows: [int16x8_t; 4]) -> [int16x8_t; 4] {
+    let even01 = vreinterpretq_s32_s16(vtrn1q_s16(rows[0], rows[1]));
+    let odd01 = vreinterpretq_s32_s16(vtrn2q_s16(rows[0], rows[1]));
+    let even23 = vreinterpretq_s32_s16(vtrn1q_s16(rows[2], rows[3]));
+    let odd23 = vreinterpretq_s32_s16(vtrn2q_s16(rows[2], rows[3]));
+    [
+        vreinterpretq_s16_s32(vtrn1q_s32(even01, even23)),
+        vreinterpretq_s16_s32(vtrn1q_s32(odd01, odd23)),
+        vreinterpretq_s16_s32(vtrn2q_s32(even01, even23)),
+        vreinterpretq_s16_s32(vtrn2q_s32(odd01, odd23)),
     ]
 }
 

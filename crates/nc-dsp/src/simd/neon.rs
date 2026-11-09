@@ -49,21 +49,6 @@ fn u8x4_bits(bytes: &[u8]) -> u64 {
 
 // ---------------------------------------------------------------- I32x4 ----
 
-impl I32x4 {
-    /// The lanes of a raw register, for kernels that mix intrinsics with
-    /// the lane abstraction.
-    #[inline(always)]
-    pub(crate) fn from_raw(lanes: int32x4_t) -> Self {
-        Self(lanes)
-    }
-
-    /// The raw register (see [`Self::from_raw`]).
-    #[inline(always)]
-    pub(crate) fn into_raw(self) -> int32x4_t {
-        self.0
-    }
-}
-
 impl I32Lanes for I32x4 {
     const LANES: usize = 4;
 

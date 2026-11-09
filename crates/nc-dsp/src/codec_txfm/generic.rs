@@ -1144,19 +1144,6 @@ pub(crate) unsafe fn h264_forward_8x8<V: I32Lanes>(
     }
 }
 
-/// The column pass of [`h264_forward_8x8`] on `V` lanes: lane `j` of
-/// `rows[r]` is row `r`'s row-pass coefficient `j` (for `LANES`
-/// consecutive `j`); lane `j` of output `u` is coefficient `(u, j)`,
-/// rounded as the full transform rounds it.
-#[cfg(target_arch = "aarch64")]
-#[inline(always)]
-pub(crate) fn h264_forward_8x8_columns<V: I32Lanes>(rows: &[V; 8]) -> [V; 8] {
-    let mut y = [V::splat(0); 8];
-    H264Fdct8::apply(rows, &mut y);
-    ROUND_6.apply(&mut y);
-    y
-}
-
 /// H.264 inverse 8x8 (§8.5.13.2).
 ///
 /// # Safety
