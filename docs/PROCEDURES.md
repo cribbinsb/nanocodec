@@ -320,7 +320,8 @@ this section together.
   - x264 veryfast (H.264 context) and x265 superfast (HEVC context):
     `--tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --bitrate K
     --vbv-maxrate K --vbv-bufsize K`, default AQ, one thread;
-  - VP9 and AV2 rows: our own HEVC / AV1 in CBR (their bars).
+  - VP9 and AV2 rows: our own HEVC / AV1 in CBR (their bars); VVC row: our own
+    HEVC Default in CBR.
 - **Metrics per point** (`metrics.real_metrics`, streamed, no YUV on disk):
   PSNR per plane per frame; VMAF v1 (native) and VMAF v0.6.1 NEG per frame in
   one libvmaf pass; float MS-SSIM on every 4th frame (sequence mean only).
@@ -489,6 +490,10 @@ changes used to minimise J = dBD + k * dCPU, with k = 0.6 (Mark, 2026-11-08):
   nanocodec-hevc). CPU, ASSUMED until Mark says otherwise: each takes its counterpart's
   bar (AV2 like AV1: <= SVT M12 --rtc; VP9 like HEVC). The scoreboard rows use exactly
   these anchors.
+- VVC bars (Mark, 2026-11-09): J_real <= 0 vs our own HEVC Default at first, aiming for
+  <= -10% as tools mature; CPU <= ~1.3x our HEVC Default, rate-matched, Jetson:x86
+  weighted 2:1; decoder bit-exact with FFmpeg native vvc and VVdeC on our streams (no
+  10-bit, so no full Main 10 conformance). The VVC scoreboard row uses nanocodec-hevc.
 - Every quality/CPU heuristic is a registered param, so a later joint Pareto search can pick
   presets at other trade-offs; k only decides today's default.
 

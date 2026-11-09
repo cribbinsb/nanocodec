@@ -603,6 +603,19 @@ historical results; the overnight log records the current continuation.
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
 
+## VVC objectives (Mark, 2026-11-09)
+
+- Quality: VVC vs our own HEVC Default on J_real <= 0 at first (no worse),
+  aiming for <= -10% as its tools mature.
+- CPU: <= ~1.3x our HEVC Default's CPU, rate-matched (same CBR target), Jetson
+  and x86 weighted 2:1.
+- Decoder: bit-exact with the external VVC decoders (FFmpeg native vvc and
+  VVdeC) on our own streams. Full Main 10 conformance is out of scope: no 10-bit.
+- Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
+  `eval/nceval/rows.py`; not yet measured). Experimental subset: one layer, no
+  temporal layers, no HRD timing, not in the C ABI. Review and landing:
+  docs/handoff/vvc-review.md.
+
 <!-- realboard:begin -->
 ## Primary scoreboard: J_real (2026-11-09 05:09; build 58b3314)
 
