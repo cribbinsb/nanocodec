@@ -39,6 +39,7 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | a4ec252 | AVX2/SIMD128 low-frequency forward drivers (16/32-point, both layouts) | AVX2, SIMD128 | x86 AV1 Fast `partial_forward=2` −0.37%, `=1` −0.12%; VP9 Fast −0.05% |
 | 5ae6b42 | exact proven-zero bounded AV1/VP9 raster forward `av1_forward_dct_raster_unless_zero` (16/32) | all | row output ≤ line L1 + rounding (3/7, `range_probe` test); for VP9 to wire with its deadzone |
 | f8aba61 | AV1 directional zone 2: above part one interpolation run per row | scalar | Jetson 16x16 729 → 475 ns, 32x32 2733 → 1391, 64x64 10681 → 4650; exact |
+| av1-angle-simd | AV1 directional `Dsp::av1_intra_predict_angle`, all zones: byte 2-tap runs, zone-2/3 column runs + 8x8 register transposes | all | Jetson NEON vs old scalar, ns, 8/16/32/64: z1 92/185/340/874 → 66/100/199/699, z2 189/477/1396/4654 → 170/299/707/2305, z3 185/526/1730/5930 → 61/118/357/1398 (4x4 ≈ unchanged); AV1 airport key −21.5% Ir |
 | 27af47d | AV1 filter intra patch kernel, `Dsp::av1_intra_predict_filter` | all | NEON 1.4× (4x4) to 2.1× (16x16) over scalar |
 | 92614e1 | nc-av1 filter intra through the Dsp entry (encoder and decoder) | — | identical streams with the key-intra tools on |
 | c871d18 | AV2 directional runs as NEON byte kernels (u16 2-tap; 4-tap as split-sign u16 sums) | NEON | old generic NEON runs were 0.3–0.9x scalar; now luma 1.3–2.3x; Jetson AV2 −1.1% |
@@ -155,3 +156,19 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
   generic `direction::find_dir::<I16x8>`.
 - Timing on a quiet host was never available; all x86 numbers are callgrind plus
   noisy `--bench`. NEON timings are Jetson core 3.
+
+## AV1 directional prediction (av1-angle-simd, 2026-11-09)
+
+The zones are written once in `intra_prediction/directional.rs`, generic over
+`DirectionalKernels` (`run`: one-weight 2-tap run; `store_transposed`: column
+tile to rows); each ISA in `av1_intra/{avx2,neon,simd128}.rs` instantiates
+`predict_angle_with` under its target feature, so the whole chain inlines.
+Per zone on the Jetson (core 3, ns, NEON vs the auto-vectorised scalar of the
+same code): zone 1 runs equal scalar except 32x32 (996 vs 199: scalar
+vectorises badly at that length), zone 3 1.5–2.3x (the register transpose),
+zone 2 1.0–1.9x. The hand runs take their tail as one overlapping 8-sample
+step rather than scalar samples; zone-2 column runs start at a multiple of 8
+rows (the edge line has a 7-sample lead) so they are whole steps. Zone 2 at
+8x8 takes the column path (NEON 210 → 170 ns at 129 degrees, 247 → 129 at
+157); 4x4 stays per sample (runs under a vector step). 4x4 is ~equal to the
+old scalar (zone 2 102 vs 94 ns, zones 1 and 3 faster).

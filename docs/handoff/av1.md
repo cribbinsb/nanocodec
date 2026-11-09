@@ -125,9 +125,29 @@ guard. J_real at the Default's k 0.1: **−0.4%**
   K 3 no longer saves anything, so the Default keeps all 8 directions.
   Airport stays over 15x on x86 (Default itself is 12x there): fewer RD
   candidates do not fix it (1: 18.7x, 2: 19.7x), because the scalar
-  `IntraEdges::predict_angle` is 26% of that key frame (146M); its SIMD
-  version is the lever. P frames are unchanged within noise (filter intra
+  `IntraEdges::predict_angle` was 26% of that key frame (146M); its SIMD
+  version is below. P frames are unchanged within noise (filter intra
   adds a flag on DC blocks: +0.2% crowd, +1.4% bc1, −0.4% airport).
+- **Key/P after the directional SIMD kernels** (2026-11-09,
+  av1-angle-simd; `Dsp::av1_intra_predict_angle`, exact, identical
+  streams; same protocol, base 44b62ea4; Jetson = core 3, 5 interleaved
+  rounds, median user+sys; scripts `~/nanocodec-data/work/av1-angle-simd/
+  {keyp.sh,jkeyp.sh}`):
+
+  | clip | x86 key before → after | x86 key/P | `predict_angle` Ir | Jetson key ms | Jetson key/P |
+  |---|---|---|---|---|---|
+  | crowd_mot17_09 | 1524M → 1404M (−7.9%) | 13.2x → 12.2x | 180M → 58M | 253 → 244 | 9.8x → 9.4x |
+  | bodycam_bc1 | 1165M → 1044M (−10.4%) | 12.8x → 11.4x | 167M → 45M | 196 → 187 | 9.1x → 8.7x |
+  | bodycam_airport | 560M → 439M (−21.5%) | 20.6x → 16.2x | 148M → 27M | 99 → 90 | 13.2x → 11.9x |
+
+  P frames unchanged (directional prediction is key-only in the Default).
+  Airport is still above the ~15x guard on x86 (16.2x; the Default
+  without the bundle is 12x there); the Jetson is under it everywhere. The
+  next airport key costs: `forward_64` 16%, the non-directional
+  `IntraEdges::predict` (smooth/Paeth, scalar) 10%, `quantize_levels` 7%,
+  `CoeffCdfs::cost` 7%; directional is now 6%.
+  The AV1 decoder takes the same kernels (`Dsp::av1_intra_predict_block`
+  in `decoder/tile/intra.rs`); its output matches dav1d and aomdec.
 - **J_real, staged TRAIN at head** (k 0.1, dCPU 2.5% host, full gate,
   `--all-stages`): proxy-4 −1.9 (ambiguous), proxy-6 −1.1 BETTER, TRAIN-18
   **J −0.3, BETTER**: quality −0.6% full / −0.4% low (PSNR-YUV −0.5%, NEG

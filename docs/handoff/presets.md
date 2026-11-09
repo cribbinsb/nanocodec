@@ -222,6 +222,10 @@ for the Default only (Fast keeps ~10x). Key/P x86 12.8-13.3x on crowd09 /
 bc1 but 20.8x on bodycam_airport (Default 12.0x there); Jetson 9.8x /
 13.3x. TRAIN-18 J_real −0.3 at k 0.1 (quality −0.6% / −0.4%), no guard;
 long GOP better (PSNR-YUV −0.67%). Details in av1.md.
+With the directional SIMD kernels (av1-angle-simd, identical streams) the
+Default key/P is x86 12.2x / 11.4x / 16.2x (crowd09 / bc1 / airport, was
+13.2 / 12.8 / 20.6) and Jetson 9.4x / 8.7x / 11.9x (was 9.8 / 9.1 / 13.2):
+airport on x86 is the only clip still over ~15x (av1.md).
 
 AV1 Default/Fast after it (HEAD 1e6c232d): x86 callgrind P instructions
 (crowd09 + bc1, geomean) 1.61x (q180) / 1.43x (q220); Jetson CPU (core 3,
