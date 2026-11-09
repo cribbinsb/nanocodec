@@ -438,7 +438,7 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
                 |edge: usize| !area.skipped_inter || edge.trailing_zeros() >= u32::from(block_side);
             // Edges at or beyond the frame's last sample are off screen
             // (§7.14.2 `onScreen`), though blocks there are decoded.
-            if first > 0 && first < across_limit && filtered(first) {
+            if (1..across_limit).contains(&first) && filtered(first) {
                 self.edge(dsp, view, (across, start, end), tx_side, level);
             }
             // The inner edges have this area's transforms on both sides.

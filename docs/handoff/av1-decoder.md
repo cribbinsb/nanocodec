@@ -685,4 +685,10 @@ At this head vs f2f7ed68 on the Jetson (min of 6): instructions crowd
 pan +0.9%. Callgrind (x86): crowd +0.5%, static -1.0%, pan -0.3%.
 The ARM crowd/pan instruction excess is the general inter-block path
 (MV stack scans, motion store, mode info); see the ideas above.
+Deblock edge test as one range check (`(1..across_limit).contains`):
+callgrind -0.08% on all three, ARM instructions unchanged. Not done
+(speed rule not yet met on ARM crowd/pan instructions): multiple tiles,
+palette, intrabc. Next: cut ~0.8% ARM instructions on crowd (the
+inter-block path: `Scan::row/col/corner`, `record_motion`, mode info),
+verified with jperf.py, then tiles.
 
