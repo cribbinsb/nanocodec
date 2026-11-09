@@ -86,12 +86,16 @@ class ClipBd:
 
 def compute(db: ResultsDb, clipset: ClipSet, anchor: str, metric: str, structure: str,
             platform: str, encoders: list[str] | None = None,
-            max_frames: int | None = None) -> list[ClipBd]:
+            max_frames: int | None = None, fingerprint_of=None) -> list[ClipBd]:
     """BD-rate of every encoder (default: all in the database) vs the anchor, per clip.
 
     `max_frames` selects the curves encoded at min(clip length, max_frames)
     frames; without it every stored length is used (one length per namespace).
+    `fingerprint_of(encoder, clip)` names the configuration whose curve to
+    use (default, or None from it: the most recently measured one).
     """
+    def fingerprint(encoder: str, clip) -> str | None:
+        return fingerprint_of(encoder, clip) if fingerprint_of else None
     structure = structure_for_metric(structure, metric)
     rows: list[ClipBd] = []
     for encoder in encoders or db.encoders(structure, platform):
@@ -102,9 +106,11 @@ def compute(db: ResultsDb, clipset: ClipSet, anchor: str, metric: str, structure
                 continue  # no BD-rate for these (see module docstring)
             frames = min(clip.frames, max_frames) if max_frames else None
             a = [(r, q) for r, q in db.rd_points(anchor, structure, clip.name, platform, metric,
-                                                 frames) if clip.allows_kbps(r)]
+                                                 frames, fingerprint(anchor, clip))
+                 if clip.allows_kbps(r)]
             t = [(r, q) for r, q in db.rd_points(encoder, structure, clip.name, platform, metric,
-                                                 frames) if clip.allows_kbps(r)]
+                                                 frames, fingerprint(encoder, clip))
+                 if clip.allows_kbps(r)]
             if len(a) < 4 or len(t) < 4:
                 rows.append(ClipBd(encoder, clip.name, clip.content_class, None,
                                    f"points: anchor {len(a)}, test {len(t)}"))

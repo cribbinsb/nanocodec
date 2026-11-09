@@ -282,7 +282,8 @@ class Sweep:
         if len(quantizers) < MIN_TARGETS_PER_CURVE:
             print(f"warning {encoder.name}/{clip.name}: only {len(quantizers)} distinct "
                   f"quantisers for {len(targets)} targets")
-        self.db.clear_curve(encoder.name, cfg.structure_tag, clip.name, frames, self.platform)
+        self.db.clear_curve(encoder.name, cfg.structure_tag, clip.name, frames, self.platform,
+                            fingerprint)
         try:
             combination = combination_key(fingerprint, {}, clip.name)
             passed = all([self._measure_point(

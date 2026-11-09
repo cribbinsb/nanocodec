@@ -208,15 +208,15 @@ def canonical_signature(row: Row, clips: ClipSet, cfg: SweepConfig, paths: Paths
     return digest.hexdigest()
 
 
-def row_state_path(row: Row, paths: Paths) -> Path:
-    return paths.data_root / "screen-cache" / "scoreboard-rows" / f"{row.encoder}.json"
+def row_state_path(encoder: str, paths: Paths) -> Path:
+    return paths.data_root / "screen-cache" / "scoreboard-rows" / f"{encoder}.json"
 
 
 def reuse_identical(row: Row, signature: str, clips: ClipSet, sweep: Sweep, cfg: SweepConfig,
                     paths: Paths) -> int:
     """Re-key the row's stored curves when the canonical probe is unchanged."""
     try:
-        state = json.loads(row_state_path(row, paths).read_text())
+        state = json.loads(row_state_path(row.encoder, paths).read_text())
     except (FileNotFoundError, ValueError):
         return 0
     if state.get("signature") != signature:
@@ -237,7 +237,7 @@ def reuse_identical(row: Row, signature: str, clips: ClipSet, sweep: Sweep, cfg:
 def save_row_state(row: Row, signature: str, clips: ClipSet, sweep: Sweep, cfg: SweepConfig,
                    paths: Paths) -> None:
     encoder = resolve_encoder(row.encoder)
-    path = row_state_path(row, paths)
+    path = row_state_path(row.encoder, paths)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"signature": signature, "fingerprints": {
         c.name: sweep.fingerprint(encoder, cfg, c) for c in clips.clips}}))
@@ -280,9 +280,12 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
                                    min(clip.frames, VAL_FRAMES), sweep.platform,
                                    sweep.fingerprint(encoder, cfg, clip)):
                 continue
-            stored = stored_points(source, encoder.name, clip.name)
-            frames = min(clip.frames, VAL_FRAMES)
-            (stale if stored and stored[1][0][1] == frames else new).append(clip)
+            # A stored VAL-150 curve of an older build is re-encoded on its
+            # grid; matching the length in the query (not on the first point
+            # found) keeps full-length curves of the same clip from sending
+            # it back to a rate-probe sweep.
+            stored = stored_points(source, encoder.name, clip.name, min(clip.frames, VAL_FRAMES))
+            (stale if stored else new).append(clip)
         if stale:
             runner = Remeasure(sweep, cfg, source)
             for line in runner.run([(encoder, c) for c in stale], over_budget):
@@ -292,14 +295,42 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
         save_row_state(row, signature, clips, sweep, cfg, paths)
 
 
-def bd_tables(db: ResultsDb, clips: ClipSet) -> dict:
+def curve_fingerprints(paths: Paths, db: ResultsDb, commit: str):
+    """`fingerprint_of(encoder, clip)`: the configuration each scoreboard curve was measured with.
+
+    A row's own curves: the fingerprints its state file recorded after the
+    last measurement; anchors: their current sweep fingerprint. Other agents'
+    sweeps of the same encoder name live beside them in the shared database
+    and are never read by the scoreboard.
+    """
+    cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=GatePolicy.FULL)
+    sweep = Sweep(paths, db, commit)
+    states, encoders = {}, {}
+
+    def fingerprint_of(encoder: str, clip) -> str | None:
+        if encoder not in states:
+            try:
+                states[encoder] = json.loads(
+                    row_state_path(encoder, paths).read_text())["fingerprints"]
+            except (FileNotFoundError, ValueError, KeyError):
+                states[encoder] = {}
+        if clip.name in states[encoder]:
+            return states[encoder][clip.name]
+        if encoder not in encoders:
+            encoders[encoder] = resolve_encoder(encoder)
+        return sweep.fingerprint(encoders[encoder], cfg, clip)
+    return fingerprint_of
+
+
+def bd_tables(db: ResultsDb, clips: ClipSet, fingerprint_of=None) -> dict:
     structure = SweepConfig(intra_period_seconds=10).structure_tag
     tables = {}
     for row in ROWS:
         entry = {"metrics": {}, "clips": {}}
         for metric, label in METRICS:
             rows = report.compute(db, clips, row.anchor, metric, structure, platform.machine(),
-                                  [row.encoder], max_frames=VAL_FRAMES)
+                                  [row.encoder], max_frames=VAL_FRAMES,
+                                  fingerprint_of=fingerprint_of)
             summary = report.summarise(rows).get(row.encoder)
             entry["metrics"][label] = summary
             for clip_row in rows:
@@ -310,7 +341,7 @@ def bd_tables(db: ResultsDb, clips: ClipSet) -> dict:
     return tables
 
 
-def context_tables(db: ResultsDb, clips: ClipSet) -> dict:
+def context_tables(db: ResultsDb, clips: ClipSet, fingerprint_of=None) -> dict:
     """{row: {context anchor: {"PSNR": overall, "VMAF": overall}}} (None if unusable)."""
     structure = SweepConfig(intra_period_seconds=10).structure_tag
     tables = {}
@@ -320,7 +351,8 @@ def context_tables(db: ResultsDb, clips: ClipSet) -> dict:
             cell = {}
             for metric, label in METRICS:
                 rows = report.compute(db, clips, anchor, metric, structure, platform.machine(),
-                                      [row.encoder], max_frames=VAL_FRAMES)
+                                      [row.encoder], max_frames=VAL_FRAMES,
+                                      fingerprint_of=fingerprint_of)
                 summary = report.summarise(rows).get(row.encoder)
                 cell[label] = summary.overall if summary else None
             tables[row][anchor] = cell
@@ -468,7 +500,8 @@ def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
                    and r.encoder not in (pending or {}))
     if measure_rows:
         measure(paths, db, clips, commit, over_budget, active)
-    tables = bd_tables(db, clips)
+    fingerprint_of = curve_fingerprints(paths, db, commit)
+    tables = bd_tables(db, clips, fingerprint_of)
     costs = {row: instruction_cost(row, paths, measure_rows) for row in ROWS
              if row.encoder not in (pending or {})}
     classes = sorted({c.content_class for c in clips.clips})
@@ -479,7 +512,8 @@ def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
                                   {x.encoder for x in ROWS}] + list(CONTEXT_ANCHORS)))
     anchor_costs = {name: cost for name in anchors
                     if (cost := anchor_instruction_cost(name, paths, measure_rows))}
-    page += "\n" + render_context(context_tables(db, clips), anchor_costs, jetson)
+    page += "\n" + render_context(context_tables(db, clips, fingerprint_of), anchor_costs,
+                                  jetson)
     out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page + "\n")

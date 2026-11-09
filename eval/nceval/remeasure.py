@@ -50,20 +50,39 @@ class Source:
     def work(self) -> Path:
         return self.database.parent.parent / "work"
 
-    def points(self, encoder: str, clip: str) -> list[tuple[int, int, str]]:
-        """(quantizer, frames, fingerprint) of the passed encodes of one curve."""
+    def points(self, encoder: str, clip: str,
+               frames: int | None = None) -> list[tuple[int, int, str]]:
+        """(quantizer, frames, fingerprint) of the passed encodes of one curve.
+
+        One curve: `frames` long if given, and its most recently measured
+        fingerprint (several builds' curves of one encoder name coexist).
+        """
         with sqlite3.connect(f"file:{self.database}?mode=ro", uri=True) as conn:
+            latest = conn.execute(
+                "SELECT fingerprint FROM encodes WHERE encoder=? AND clip=? AND structure=? "
+                "AND platform=? AND conformance='pass' AND (? IS NULL OR frames=?) "
+                "ORDER BY created DESC LIMIT 1",
+                (encoder, clip, self.structure, platform.machine(), frames, frames)).fetchone()
+            if latest is None:
+                return []
             return conn.execute(
                 "SELECT quantizer, frames, fingerprint FROM encodes WHERE encoder=? AND clip=? "
-                "AND structure=? AND platform=? AND conformance='pass' ORDER BY quantizer",
-                (encoder, clip, self.structure, platform.machine())).fetchall()
+                "AND structure=? AND platform=? AND conformance='pass' AND fingerprint=? "
+                "AND (? IS NULL OR frames=?) ORDER BY quantizer",
+                (encoder, clip, self.structure, platform.machine(), latest[0],
+                 frames, frames)).fetchall()
 
 
-def stored_points(sources: list[Source], encoder: str, clip: str) -> tuple[Source, list] | None:
-    """The first source holding this curve (a preset falls back to its base encoder)."""
+def stored_points(sources: list[Source], encoder: str, clip: str,
+                  frames: int | None = None) -> tuple[Source, list] | None:
+    """The first source holding this curve (a preset falls back to its base encoder).
+
+    `frames` asks for a curve of that length (a namespace may also hold
+    full-length curves of the same clip).
+    """
     for name in dict.fromkeys([encoder, encoder.split("@")[0]]):
         for source in sources:
-            points = source.points(name, clip)
+            points = source.points(name, clip, frames)
             if points:
                 return source, points
     return None
@@ -73,15 +92,20 @@ class Remeasure:
     def __init__(self, sweep: Sweep, cfg: SweepConfig, sources: list[Source]):
         self.sweep, self.cfg, self.sources = sweep, cfg, sources
 
+    def frames(self, clip: Clip) -> int | None:
+        """The curve length this run re-measures (None: whatever is stored)."""
+        return min(clip.frames, self.cfg.max_frames) if self.cfg.max_frames else None
+
     def curve(self, encoder: EncoderAdapter, clip: Clip) -> str:
-        found = stored_points(self.sources, encoder.name, clip.name)
+        found = stored_points(self.sources, encoder.name, clip.name, self.frames(clip))
         if found is None:
             return f"skip {encoder.name}/{clip.name}: no stored curve"
         source, points = found
         frames = points[0][1]
         fingerprint = self.sweep.fingerprint(encoder, self.cfg, clip)
         db = self.sweep.db
-        db.clear_curve(encoder.name, self.cfg.structure_tag, clip.name, frames, self.sweep.platform)
+        db.clear_curve(encoder.name, self.cfg.structure_tag, clip.name, frames, self.sweep.platform,
+                       fingerprint)
         if encoder.verify_recon():
             passed = self._reencode(encoder, clip, [q for q, _, _ in points], frames, fingerprint)
         else:
@@ -91,7 +115,7 @@ class Remeasure:
 
     def job_cpu(self, encoder: EncoderAdapter, clip: Clip) -> float:
         """CPU-seconds for one stored curve: rescoring for anchors, full points for ours."""
-        found = stored_points(self.sources, encoder.name, clip.name)
+        found = stored_points(self.sources, encoder.name, clip.name, self.frames(clip))
         return sum(point_cpu_seconds(clip.width, clip.height, frames,
                                      rescore=not encoder.verify_recon())
                    for _, frames, _ in found[1]) if found else 0.0

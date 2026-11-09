@@ -1,7 +1,12 @@
 """Results database (SQLite).
 
 One row per encode, keyed by everything that defines it, so a rerun of the
-same test point replaces its old result instead of duplicating it. Metrics
+same test point replaces its old result instead of duplicating it. The key
+includes the configuration fingerprint (2026-11-08): agents sweep the same
+encoder name with different builds into this shared file, and keyed by name
+alone each sweep evicted the others' rows (the scoreboard's curves stopped
+being current mid-run). A curve is now one fingerprint's rows; readers that
+do not name a fingerprint get the most recently measured one. Metrics
 and per-frame data are stored only for encodes that passed the conformance
 gate. Every encode and speed row carries the fingerprint of the encoder
 configuration and measurement chain it was produced with (nceval.fingerprint),
@@ -48,7 +53,7 @@ CREATE TABLE IF NOT EXISTS encodes (
     fingerprint TEXT NOT NULL,
     harness_commit TEXT NOT NULL,
     created REAL NOT NULL,
-    UNIQUE (encoder, structure, clip, quantizer, frames, platform)
+    UNIQUE (encoder, structure, clip, quantizer, frames, platform, fingerprint)
 );
 CREATE TABLE IF NOT EXISTS metrics (
     encode_id INTEGER NOT NULL REFERENCES encodes(id) ON DELETE CASCADE,
@@ -139,12 +144,44 @@ class ResultsDb:
                                     timeout=DB_LOCK_TIMEOUT_SECONDS)
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.lock = threading.Lock()
-        self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
         self._add_column("encodes", "gate_level", "TEXT NOT NULL DEFAULT ''")
+        self._key_encodes_by_fingerprint()
+        self.conn.execute("PRAGMA foreign_keys = ON")
         for column in ("vmaf_v1", "ms_ssim"):
             self._add_column("frames", column, "REAL")
         self.conn.commit()
+
+    def _key_encodes_by_fingerprint(self) -> None:
+        """Migrate an older database whose encodes were unique by encoder name alone.
+
+        SQLite cannot change a UNIQUE constraint in place: rebuild the table
+        (foreign keys off, so the metrics and frames rows survive the drop),
+        keeping every row and its id. A concurrent migration is tolerated.
+        """
+        def table_sql() -> str:
+            return self.conn.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                                     "AND name='encodes'").fetchone()[0]
+        if "platform, fingerprint)" in table_sql():
+            return
+        self.conn.commit()
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if "platform, fingerprint)" not in table_sql():
+                columns = ", ".join(row[1] for row in
+                                    self.conn.execute("PRAGMA table_info(encodes)"))
+                create = SCHEMA.split(";")[0].replace("CREATE TABLE IF NOT EXISTS encodes",
+                                                      "CREATE TABLE encodes_keyed")
+                self.conn.execute(create)
+                self.conn.execute(f"INSERT INTO encodes_keyed ({columns}) "
+                                  f"SELECT {columns} FROM encodes")
+                self.conn.execute("DROP TABLE encodes")
+                self.conn.execute("ALTER TABLE encodes_keyed RENAME TO encodes")
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     def _add_column(self, table: str, column: str, declaration: str) -> None:
         """Migrate an older database; tolerate a concurrent migration."""
@@ -167,9 +204,9 @@ class ResultsDb:
         with self.lock, self.conn:
             self.conn.execute(
                 "DELETE FROM encodes WHERE encoder=? AND structure=? AND clip=? AND quantizer=? "
-                "AND frames=? AND platform=?",
+                "AND frames=? AND platform=? AND fingerprint=?",
                 (record.encoder, record.structure, record.clip, record.quantizer,
-                 record.frames, record.platform))
+                 record.frames, record.platform, record.fingerprint))
             cur = self.conn.execute(
                 "INSERT INTO encodes (encoder, structure, clip, quantizer, frames, bytes, kbps, "
                 "conformance, conformance_reason, gate_level, platform, fingerprint, "
@@ -210,23 +247,29 @@ class ResultsDb:
         them (e.g. after an environment problem such as a full disk).
         """
         rows = self._query(
-            "SELECT e.fingerprint, e.conformance, "
+            "SELECT e.conformance, "
             "(SELECT COUNT(*) FROM frames f WHERE f.encode_id = e.id) "
             "FROM encodes e WHERE encoder=? AND structure=? AND clip=? AND frames=? "
-            "AND platform=?", (encoder, structure, clip, frames, platform))
-        if not rows or any(fp != fingerprint for fp, _, _ in rows):
+            "AND platform=? AND fingerprint=?", (encoder, structure, clip, frames, platform,
+                                                 fingerprint))
+        if not rows:
             return False
-        if any(status == "fail" for _, status, _ in rows):
+        if any(status == "fail" for status, _ in rows):
             return failures_count_as_current
         # Passed points above the source cap are stored without per-frame data
         # (they are gated, never scored); they neither count nor block.
-        scored = [n for _, _, n in rows if n]
+        scored = [n for _, n in rows if n]
         return len(rows) >= MIN_CURVE_POINTS and all(n == frames for n in scored)
 
     def relabel_curve(self, encoder: str, structure: str, clip: str, frames: int,
                       platform: str, old_fingerprint: str, new_fingerprint: str) -> int:
         """Re-key a curve to a new fingerprint (proven identical output); rows changed."""
         with self.lock, self.conn:
+            # A partial curve already under the new key is superseded.
+            self.conn.execute(
+                "DELETE FROM encodes WHERE encoder=? AND structure=? AND clip=? AND frames=? "
+                "AND platform=? AND fingerprint=?",
+                (encoder, structure, clip, frames, platform, new_fingerprint))
             return self.conn.execute(
                 "UPDATE encodes SET fingerprint=? WHERE encoder=? AND structure=? AND clip=? "
                 "AND frames=? AND platform=? AND fingerprint=?",
@@ -234,25 +277,43 @@ class ResultsDb:
                  old_fingerprint)).rowcount
 
     def clear_curve(self, encoder: str, structure: str, clip: str, frames: int,
-                    platform: str) -> None:
-        """Forget a curve before re-measuring it, so old quantiser points never mix in."""
+                    platform: str, fingerprint: str) -> None:
+        """Forget one fingerprint's curve before re-measuring it, so old points never mix in.
+
+        Other fingerprints' curves (other builds, other agents) are kept.
+        """
         with self.lock, self.conn:
             self.conn.execute(
                 "DELETE FROM encodes WHERE encoder=? AND structure=? AND clip=? AND frames=? "
-                "AND platform=?", (encoder, structure, clip, frames, platform))
+                "AND platform=? AND fingerprint=?",
+                (encoder, structure, clip, frames, platform, fingerprint))
+
+    def latest_fingerprint(self, encoder: str, structure: str, clip: str, platform: str,
+                           frames: int | None = None) -> str | None:
+        """The fingerprint of the most recently stored encode of one curve."""
+        rows = self._query(
+            "SELECT fingerprint FROM encodes WHERE encoder=? AND structure=? AND clip=? "
+            "AND platform=? AND (? IS NULL OR frames=?) ORDER BY created DESC LIMIT 1",
+            (encoder, structure, clip, platform, frames, frames))
+        return rows[0][0] if rows else None
 
     def rd_points(self, encoder: str, structure: str, clip: str, platform: str,
-                  metric: str, frames: int | None = None) -> list[tuple[float, float]]:
+                  metric: str, frames: int | None = None,
+                  fingerprint: str | None = None) -> list[tuple[float, float]]:
         """(kbps, metric) for every *passing* encode of one curve, by rate.
 
         `frames` selects one encode length when a namespace holds several
-        (e.g. VAL-150 and full-length curves of the same clip).
+        (e.g. VAL-150 and full-length curves of the same clip); `fingerprint`
+        one configuration (default: the most recently measured).
         """
+        fingerprint = fingerprint or self.latest_fingerprint(encoder, structure, clip,
+                                                             platform, frames)
         rows = self._query(
             "SELECT e.kbps, m.value FROM encodes e JOIN metrics m ON m.encode_id = e.id "
             "WHERE e.encoder=? AND e.structure=? AND e.clip=? AND e.platform=? "
-            "AND e.conformance='pass' AND m.name=? AND (? IS NULL OR e.frames=?) ORDER BY e.kbps",
-            (encoder, structure, clip, platform, metric, frames, frames))
+            "AND e.conformance='pass' AND m.name=? AND (? IS NULL OR e.frames=?) "
+            "AND e.fingerprint=? ORDER BY e.kbps",
+            (encoder, structure, clip, platform, metric, frames, frames, fingerprint))
         return [(float(r), float(q)) for r, q in rows]
 
     def encoders(self, structure: str, platform: str) -> list[str]:
@@ -311,18 +372,24 @@ class ResultsDb:
 
     def swept_points(self, encoder: str, structure: str, clip: str,
                      platform: str) -> list[tuple[int, float]]:
-        """(quantizer, kbps) of every passing encode of one curve."""
+        """(quantizer, kbps) of every passing encode of one curve (latest fingerprint)."""
+        fingerprint = self.latest_fingerprint(encoder, structure, clip, platform)
         return [(int(q), float(k)) for q, k in self._query(
             "SELECT quantizer, kbps FROM encodes WHERE encoder=? AND structure=? AND clip=? "
-            "AND platform=? AND conformance='pass'", (encoder, structure, clip, platform))]
+            "AND platform=? AND conformance='pass' AND fingerprint=?",
+            (encoder, structure, clip, platform, fingerprint))]
 
     def curve_encodes(self, encoder: str, structure: str, clip: str,
                       platform: str) -> list[tuple[int, int, int, float, str, str]]:
-        """(id, quantizer, frames, kbps, conformance, reason) of every encode of a curve."""
+        """(id, quantizer, frames, kbps, conformance, reason) of every encode of a curve.
+
+        The curve is its most recently measured fingerprint's.
+        """
+        fingerprint = self.latest_fingerprint(encoder, structure, clip, platform)
         return self._query(
             "SELECT id, quantizer, frames, kbps, conformance, conformance_reason FROM encodes "
-            "WHERE encoder=? AND structure=? AND clip=? AND platform=? ORDER BY kbps",
-            (encoder, structure, clip, platform))
+            "WHERE encoder=? AND structure=? AND clip=? AND platform=? AND fingerprint=? "
+            "ORDER BY kbps", (encoder, structure, clip, platform, fingerprint))
 
     def encode_metrics(self, encode_id: int) -> dict[str, float]:
         return {name: float(value) for name, value in self._query(
