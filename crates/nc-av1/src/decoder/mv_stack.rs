@@ -95,6 +95,41 @@ pub(crate) struct MvStack {
     global: [Av1Mv; 2],
     /// Packed `NewMvContext`, `ZeroMvContext`, `RefMvContext`.
     mode_context: u16,
+    /// The block's reach beyond the frame, applied as candidates are read.
+    bounds: MvBounds,
+}
+
+/// The range a stack candidate is clamped to (§7.10.2.14 `clamp_mv_row`
+/// / `clamp_mv_col`), in 1/8 samples.
+#[derive(Debug, Clone, Copy)]
+struct MvBounds {
+    rows: (i32, i32),
+    cols: (i32, i32),
+}
+
+impl MvBounds {
+    /// The bounds of `block`.
+    fn new(frame: &MvFrame, block: &MvBlock) -> Self {
+        let to_subpel = |units: i32| units * 4 * SUBPEL_PER_SAMPLE;
+        let (mi_row, mi_col) = (block.mi_row as i32, block.mi_col as i32);
+        let (w4, h4) = (block.size.width_mi() as i32, block.size.height_mi() as i32);
+        Self {
+            rows: (
+                -to_subpel(mi_row + h4) - MV_BORDER,
+                to_subpel(frame.mi_rows as i32 - mi_row) + MV_BORDER,
+            ),
+            cols: (
+                -to_subpel(mi_col + w4) - MV_BORDER,
+                to_subpel(frame.mi_cols as i32 - mi_col) + MV_BORDER,
+            ),
+        }
+    }
+    fn clamp(self, mv: Av1Mv) -> Av1Mv {
+        Av1Mv {
+            row: i32::from(mv.row).clamp(self.rows.0, self.rows.1) as i16,
+            col: i32::from(mv.col).clamp(self.cols.0, self.cols.1) as i16,
+        }
+    }
 }
 
 impl MvStack {
@@ -120,12 +155,14 @@ impl MvStack {
             _ => 0,
         }
     }
-    /// The vector of list `list` at stack position `index`; positions past
-    /// the candidates found hold the global vector (§7.10.2.14, libaom
-    /// `av1_get_ref_mv_from_stack`).
+    /// The vector of list `list` at stack position `index`, clamped to
+    /// the block's reach (§7.10.2.14); positions past the candidates found
+    /// hold the global vector (libaom `av1_get_ref_mv_from_stack`). The
+    /// spec clamps every candidate when the stack is built; a block reads
+    /// at most a few, so they are clamped here instead.
     pub(crate) fn vector(&self, index: usize, list: usize) -> Av1Mv {
         if index < self.count {
-            self.mvs[index][list]
+            self.bounds.clamp(self.mvs[index][list])
         } else {
             self.global[list]
         }
@@ -221,8 +258,8 @@ fn global_mv(frame: &MvFrame, block: &MvBlock, name: i8) -> Av1Mv {
     }
 }
 
-/// The running state of one stack's scan.
-struct Scan<'a> {
+/// The running state of one stack's scan, building the stack in place.
+struct Scan<'a, 's> {
     grid: &'a MotionGrid,
     field: &'a MotionField,
     frame: &'a MvFrame,
@@ -230,7 +267,11 @@ struct Scan<'a> {
     /// Block size in 4x4 units.
     w4: i32,
     h4: i32,
-    stack: MvStack,
+    /// Units of the rows above (columns left) the scans cover: the block's
+    /// side inside the frame, at most 64 samples.
+    row_span: i32,
+    col_span: i32,
+    stack: &'s mut MvStack,
     /// `RefFrame[1]` is a reference.
     compound: bool,
     /// The global model of `RefFrame[list]` is more than a translation:
@@ -252,32 +293,41 @@ pub(crate) fn find_mv_stack(
 ) -> MvStack {
     // One call site, so `global_mv` stays inlined.
     let global = block.refs.map(|name| global_mv(frame, &block, name));
-    let mut scan = Scan {
+    let (w4, h4) = (block.size.width_mi() as i32, block.size.height_mi() as i32);
+    let mut stack = MvStack {
+        mvs: [[Av1Mv::ZERO; 2]; MAX_REF_MV_STACK_SIZE],
+        weights: [0; MAX_REF_MV_STACK_SIZE],
+        count: 0,
+        global,
+        mode_context: 0,
+        bounds: MvBounds::new(frame, &block),
+    };
+    Scan {
         grid,
         field,
         frame,
         block,
-        w4: block.size.width_mi() as i32,
-        h4: block.size.height_mi() as i32,
-        stack: MvStack {
-            mvs: [[Av1Mv::ZERO; 2]; MAX_REF_MV_STACK_SIZE],
-            weights: [0; MAX_REF_MV_STACK_SIZE],
-            count: 0,
-            global,
-            mode_context: 0,
-        },
+        w4,
+        h4,
+        row_span: w4
+            .min(frame.mi_cols as i32 - block.mi_col as i32)
+            .min(MI_64X64),
+        col_span: h4
+            .min(frame.mi_rows as i32 - block.mi_row as i32)
+            .min(MI_64X64),
+        stack: &mut stack,
         compound: block.refs[1] > INTRA_FRAME,
         warped_global: block.refs.map(|name| {
             name > INTRA_FRAME && frame.global_motion[name as usize].kind > WarpType::Translation
         }),
         new_mv_count: 0,
         zero_mv: false,
-    };
-    scan.run();
-    scan.stack
+    }
+    .run();
+    stack
 }
 
-impl<'a> Scan<'a> {
+impl<'a> Scan<'a, '_> {
     fn run(&mut self) {
         let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
         let (mi_rows, mi_cols) = (self.frame.mi_rows as i32, self.frame.mi_cols as i32);
@@ -343,8 +393,8 @@ impl<'a> Scan<'a> {
             | (u16::from(self.zero_mv) << GLOBALMV_OFFSET);
 
         let count = self.stack.count;
-        sort_by_weight(&mut self.stack, 0, nearest_count);
-        sort_by_weight(&mut self.stack, nearest_count, count);
+        sort_by_weight(self.stack, 0, nearest_count);
+        sort_by_weight(self.stack, nearest_count, count);
         if self.stack.count < MAX_MV_REF_CANDIDATES {
             let span = |side: i32, frame: i32, at: i32| side.min(MI_64X64).min(frame - at);
             let mi_size = span(self.w4, mi_cols, mi_col).min(span(self.h4, mi_rows, mi_row));
@@ -355,7 +405,6 @@ impl<'a> Scan<'a> {
                 self.extra_single(mi_size, above, left);
             }
         }
-        self.clamp();
     }
 
     /// Visit the candidates along the row above and then the column left
@@ -481,6 +530,11 @@ impl<'a> Scan<'a> {
     /// Scan row `row_offset` above the block (libaom `scan_row_mbmi`);
     /// returns 1 when a candidate matched. `count_new` counts `NEWMV`
     /// candidates (nearest row only).
+    #[expect(
+        clippy::inline_always,
+        reason = "a scan line holds ~1 candidate; out of line its set-up cost ~30M instructions on crowd 720p"
+    )]
+    #[inline(always)]
     fn row(
         &mut self,
         row_offset: i32,
@@ -488,23 +542,24 @@ impl<'a> Scan<'a> {
         processed_rows: &mut i32,
         count_new: bool,
     ) -> u32 {
-        let mi_col = self.block.mi_col as i32;
-        let end = self
-            .w4
-            .min(self.frame.mi_cols as i32 - mi_col)
-            .min(MI_64X64);
+        let mi_col = self.block.mi_col;
         // Outer rows start one unit right, except for 4-wide blocks at
         // odd columns.
         let col_offset = if row_offset.abs() > 1 {
-            i32::from(!(self.w4 < MI_8X8 && mi_col & 1 == 1))
+            usize::from(!(self.w4 < MI_8X8 && mi_col & 1 == 1))
         } else {
             0
         };
+        let grid = self.grid;
+        let start = grid.index(
+            (self.block.mi_row as i32 + row_offset) as usize,
+            mi_col + col_offset,
+        );
         let use_step_16 = self.w4 >= MI_64X64;
         let mut matched = 0;
         let mut i = 0;
-        while i < end {
-            let cand = self.cell(row_offset, col_offset + i);
+        while i < self.row_span {
+            let cand = grid.cell(start + i as usize);
             let (cand_w4, cand_h4) = (cand.width_mi() as i32, cand.height_mi() as i32);
             let mut len = self.w4.min(cand_w4);
             if use_step_16 {
@@ -526,6 +581,11 @@ impl<'a> Scan<'a> {
 
     /// Scan column `col_offset` left of the block (libaom
     /// `scan_col_mbmi`).
+    #[expect(
+        clippy::inline_always,
+        reason = "a scan line holds ~1 candidate; out of line its set-up cost ~30M instructions on crowd 720p"
+    )]
+    #[inline(always)]
     fn col(
         &mut self,
         col_offset: i32,
@@ -533,21 +593,23 @@ impl<'a> Scan<'a> {
         processed_cols: &mut i32,
         count_new: bool,
     ) -> u32 {
-        let mi_row = self.block.mi_row as i32;
-        let end = self
-            .h4
-            .min(self.frame.mi_rows as i32 - mi_row)
-            .min(MI_64X64);
+        let mi_row = self.block.mi_row;
         let row_offset = if col_offset.abs() > 1 {
-            i32::from(!(self.h4 < MI_8X8 && mi_row & 1 == 1))
+            usize::from(!(self.h4 < MI_8X8 && mi_row & 1 == 1))
         } else {
             0
         };
+        let grid = self.grid;
+        let start = grid.index(
+            mi_row + row_offset,
+            (self.block.mi_col as i32 + col_offset) as usize,
+        );
+        let stride = grid.stride();
         let use_step_16 = self.h4 >= MI_64X64;
         let mut matched = 0;
         let mut i = 0;
-        while i < end {
-            let cand = self.cell(row_offset + i, col_offset);
+        while i < self.col_span {
+            let cand = grid.cell(start + i as usize * stride);
             let (cand_w4, cand_h4) = (cand.width_mi() as i32, cand.height_mi() as i32);
             let mut len = self.h4.min(cand_h4);
             if use_step_16 {
@@ -569,6 +631,11 @@ impl<'a> Scan<'a> {
 
     /// The single candidate at (`row_offset`, `col_offset`), if inside
     /// the frame (libaom `scan_blk_mbmi`).
+    #[expect(
+        clippy::inline_always,
+        reason = "a scan line holds ~1 candidate; out of line its set-up cost ~30M instructions on crowd 720p"
+    )]
+    #[inline(always)]
     fn corner(&mut self, row_offset: i32, col_offset: i32, count_new: bool) -> u32 {
         let row = self.block.mi_row as i32 + row_offset;
         let col = self.block.mi_col as i32 + col_offset;
@@ -603,9 +670,8 @@ impl<'a> Scan<'a> {
     )]
     #[inline(always)]
     fn add(&mut self, cand: &MotionCell, weight: u16, count_new: bool) -> u32 {
-        if !cand.is_inter() {
-            return 0;
-        }
+        // An intra candidate holds no reference in either list, so it
+        // matches none of the block's.
         if self.compound {
             return self.add_compound(cand, weight, count_new);
         }
@@ -640,7 +706,7 @@ impl<'a> Scan<'a> {
 
     /// Add `weight` to the entry holding `mvs`, or append it.
     fn push(&mut self, mvs: [Av1Mv; 2], weight: u16) {
-        let stack = &mut self.stack;
+        let stack = &mut *self.stack;
         if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == mvs) {
             stack.weights[i] += weight;
         } else if stack.count < MAX_REF_MV_STACK_SIZE {
@@ -668,7 +734,7 @@ impl<'a> Scan<'a> {
                 if scan.frame.sign_bias[cand_ref as usize] != scan.frame.sign_bias[name] {
                     mv = negate(mv);
                 }
-                let stack = &mut scan.stack;
+                let stack = &mut *scan.stack;
                 if !stack.mvs[..stack.count].iter().any(|m| m[0] == mv) {
                     stack.mvs[stack.count] = [mv, Av1Mv::ZERO];
                     stack.weights[stack.count] = EXTRA_WEIGHT;
@@ -720,7 +786,7 @@ impl<'a> Scan<'a> {
                 pair[target] = mv;
             }
         }
-        let stack = &mut self.stack;
+        let stack = &mut *self.stack;
         if stack.count == 1 {
             let next = if combined[0] == stack.mvs[0] {
                 combined[1]
@@ -735,29 +801,6 @@ impl<'a> Scan<'a> {
                 stack.mvs[stack.count] = pair;
                 stack.weights[stack.count] = EXTRA_WEIGHT;
                 stack.count += 1;
-            }
-        }
-    }
-
-    /// Clamp every candidate to the block's reach beyond the frame
-    /// (§7.10.2.14 `clamp_mv_row` / `clamp_mv_col`).
-    fn clamp(&mut self) {
-        let to_subpel = |units: i32| units * 4 * SUBPEL_PER_SAMPLE;
-        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
-        let (mi_rows, mi_cols) = (self.frame.mi_rows as i32, self.frame.mi_cols as i32);
-        let cols = (
-            -to_subpel(mi_col + self.w4) - MV_BORDER,
-            to_subpel(mi_cols - mi_col) + MV_BORDER,
-        );
-        let rows = (
-            -to_subpel(mi_row + self.h4) - MV_BORDER,
-            to_subpel(mi_rows - mi_row) + MV_BORDER,
-        );
-        let lists = if self.compound { 2 } else { 1 };
-        for pair in &mut self.stack.mvs[..self.stack.count] {
-            for mv in &mut pair[..lists] {
-                mv.row = i32::from(mv.row).clamp(rows.0, rows.1) as i16;
-                mv.col = i32::from(mv.col).clamp(cols.0, cols.1) as i16;
             }
         }
     }
@@ -789,19 +832,19 @@ fn mode_context(nearest_match: u32, ref_match: u32, new_mv_count: u32) -> u16 {
     new_ctx | (ref_ctx << REFMV_OFFSET)
 }
 
-/// Stable bubble sort of stack entries `start..end` by decreasing weight
-/// (§7.10.2.11 `sorting`; ties keep their order).
+/// Stable sort of stack entries `start..end` by decreasing weight
+/// (§7.10.2.11 `sorting`; ties keep their order). The spec's bubble sort
+/// and this insertion sort both give the one stable order; insertion
+/// sort does less work on the short, mostly ordered runs found here.
 fn sort_by_weight(stack: &mut MvStack, start: usize, end: usize) {
-    let mut len = end;
-    while len > start {
-        let mut last = start;
-        for idx in start + 1..len {
-            if stack.weights[idx - 1] < stack.weights[idx] {
-                stack.weights.swap(idx - 1, idx);
-                stack.mvs.swap(idx - 1, idx);
-                last = idx;
-            }
+    let weights = &mut stack.weights[start..end];
+    let mvs = &mut stack.mvs[start..end];
+    for i in 1..weights.len() {
+        let mut j = i;
+        while j > 0 && weights[j - 1] < weights[j] {
+            weights.swap(j - 1, j);
+            mvs.swap(j - 1, j);
+            j -= 1;
         }
-        len = last;
     }
 }

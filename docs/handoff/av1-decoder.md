@@ -693,3 +693,32 @@ palette, intrabc. Next: cut ~0.8% ARM instructions on crowd (the
 inter-block path: `Scan::row/col/corner`, `record_motion`, mode info),
 verified with jperf.py, then tiles.
 
+
+## Session 2026-11-09 (night 3): inter-block path below baseline on ARM
+
+Exact (frame MD5s identical on crowd720/static720/pan360), conformance
+171/176. MV stack (`mv_stack.rs`) changes, each measured alone on x86
+callgrind crowd: candidates are clamped when read (`MvStack::vector`
+with the block's `MvBounds`; the spec clamps all of them when building,
+a block reads at most a few): -22M; scan spans computed once per block
+and candidates stepped by index (`MotionGrid::index`/`stride`/`cell`),
+`add` without the redundant `is_inter` test: -5M; stable insertion sort
+instead of the bubble sort (same order): -5M; `Scan` builds the stack in
+place through `&mut MvStack` (no 100-byte copy out): -13M;
+`Scan::row/col/corner` `#[inline(always)]` (a scan line holds ~1
+candidate, so the call set-up dominated): -30M.
+
+Measured (instructions exact; cycles min of 3, ~0.5% noise), vs f2f7ed68:
+Jetson instructions crowd -0.54%, pan -0.95%, static -1.26% (head was
++0.75 / +0.34 / -0.02%); cycles crowd -0.4%, pan -0.9%, static +0.3%.
+Callgrind (x86): crowd -0.85%, static -2.3%, pan -1.7%. WASM (load 15,
+best of 9): crowd -6.3%, static -4.5%, pan -1.3%.
+
+Profiling helpers in `~/nanocodec-data/work/av1-dec`: `fnsum.py`
+(exclusive Ir per function over inlined files, two outputs diffed),
+`instrcount.py` (per-instruction Ir of one function from a
+`--dump-instr=yes` run), `instrincl.py` (Ir per source line inclusive of
+inlined callees, via `addr2line -i`; shows what an inlined call costs).
+Remaining per-block costs seen on crowd: motion store fill ~38M
+(`MotionGrid::fill`, already below the old `fill_mv_candidates`), global
+vectors ~12M, `Scan` initialisation ~8M.

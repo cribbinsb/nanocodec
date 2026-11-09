@@ -216,6 +216,19 @@ impl MotionGrid {
     pub(crate) fn at(&self, mi_row: usize, mi_col: usize) -> &MotionCell {
         &self.cells[mi_row * self.mi_cols + mi_col]
     }
+    /// The position of unit (`mi_row`, `mi_col`) for [`Self::cell`]:
+    /// a scan along a row (column) steps it by 1 ([`Self::stride`]).
+    pub(crate) fn index(&self, mi_row: usize, mi_col: usize) -> usize {
+        mi_row * self.mi_cols + mi_col
+    }
+    /// Positions between vertically adjacent units.
+    pub(crate) fn stride(&self) -> usize {
+        self.mi_cols
+    }
+    /// The unit at position `index` ([`Self::index`]), inside the frame.
+    pub(crate) fn cell(&self, index: usize) -> &MotionCell {
+        &self.cells[index]
+    }
     /// Record the block `cell` at (`mi_col`, `mi_row`): the units of it
     /// within [`CANDIDATE_REACH`] of its bottom or right edge, inside the
     /// frame.
