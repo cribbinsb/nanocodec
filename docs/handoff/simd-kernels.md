@@ -33,6 +33,14 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | 700642e | `hevc_intra` planar + angular kernels (nc-hevc calls them) | all | Jetson HEVC Fast −2.8%; PC −0.67% |
 | cc5edee | H.264 V/H intra row copies, vectorisable plane (nc-h264) | — | Jetson H.264 −0.2%; PC −1.46% |
 | 999658a | HEVC 8/16/32 inverses skip trailing zero coefficients | all | Jetson HEVC Fast −1.1%; PC −0.26% |
+| 83b22ef | AV1 low-frequency forward DCT (`av1_forward_dct_low`, NEON) behind `av1.partial_forward` (0 off, 1 RD trials, 2 also coding) | NEON | lever, default off; preset screen: value 2 fails the worst-1% guard |
+| c0cdd23 | out-of-place AV1 quantiser `av1_quantize_from` for RD paths | all | removes RD-path coefficient copies (identical streams) |
+| 900b78e | `Dsp::prediction_variance_x4` (reference entry: four checked calls) | scalar | slot only; a shared-load kernel caps near 0.5% |
+| a4ec252 | AVX2/SIMD128 low-frequency forward drivers (16/32-point, both layouts) | AVX2, SIMD128 | x86 AV1 Fast `partial_forward=2` −0.37%, `=1` −0.12%; VP9 Fast −0.05% |
+| 5ae6b42 | exact proven-zero bounded AV1/VP9 raster forward `av1_forward_dct_raster_unless_zero` (16/32) | all | row output ≤ line L1 + rounding (3/7, `range_probe` test); for VP9 to wire with its deadzone |
+| f8aba61 | AV1 directional zone 2: above part one interpolation run per row | scalar | Jetson 16x16 729 → 475 ns, 32x32 2733 → 1391, 64x64 10681 → 4650; exact |
+| 27af47d | AV1 filter intra patch kernel, `Dsp::av1_intra_predict_filter` | all | NEON 1.4× (4x4) to 2.1× (16x16) over scalar |
+| 92614e1 | nc-av1 filter intra through the Dsp entry (encoder and decoder) | — | identical streams with the key-intra tools on |
 
 The AVX2 deblock, inverse and CDEF kernels are Astra's archived drafts, reviewed and
 registered (inverse: single-weight products moved from `vpmulld` to `pmaddwd`).
@@ -107,6 +115,17 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
 - Rejected: an in-place coefficient transpose to drop the 0.6% scratch memset
   of `av1_forward_dct_raster` (the tile swaps cost as much; net −0.17%). The
   real fix is a raster-storing forward kernel (generic and NEON drivers).
+- Rejected 2026-11-09 (later batch):
+  - HEVC staged rows' ×181 scaling in 16 bits (`2x + sqrdmulh(x, 53/64 Q15)`):
+    exact (same output), but Jetson HEVC Fast +0.1% / +0.8% (QP 36 / 47).
+    Not a lever: there is no approximation to screen.
+  - Folding the HEVC staged16 zero-bound column sums into the row pass:
+    +0.7% Jetson HEVC Fast (extra accumulators cost more than the pass saved).
+  - Gradient gate in front of coding `partial_forward`: +5% instructions.
+  - AVX2/SIMD128 16-bit H.264 8x8 forward rows: slower than the 32-bit code.
+  - AV1 directional through AV2's 2-tap run kernels (`av2_intra` run2):
+    0.3–0.9× the auto-vectorised scalar runs on NEON, no consistent AVX2
+    gain. AV1 directional stays scalar (`nc_dsp::av1_intra` docs).
 - Gotchas: `land_guard` flags insertions adjacent to a recent upstream hunk
   (move them, or name `Reverts:` when deliberate); identity bases must be
   rebuilt after every rebase (`work/simd2/mkbase.sh`).
