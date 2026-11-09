@@ -259,6 +259,33 @@ Forward mode/vector probability updates: upper bound 0.01-0.64% of bytes
 (the best possible update of every mode and vector model, header cost
 ignored), so they were dropped.
 
+## Fast preset and the CPU gap (2026-11-09)
+
+Stage profile, VP9 Fast vs HEVC Fast at ce871c4 (x86 callgrind, crowd 720p,
+30 frames, q230 / QP 47, M instructions per P frame / per key frame): P
+69.5 vs 33.3 (2.09x), key 736 vs 255 (2.9x). Shared stages match (motion
+analysis 7.9 / 7.9, inter planning 2.5 / 2.7, mode decision 6.5 / 6.1); the
+gap is block coding (42.3 vs 11.2: residual coding and transform-size
+trials 24.8 vs 6.7, inter prediction with the switchable filter's three luma
+predictions 6.1 vs 1.7, rate estimation and copies), the loop filter (5.5 vs
+deblock + SAO 2.6) and key frames (transform-domain planner 311 vs 0,
+key residual coding 214 vs 43).
+
+Searches HEVC Fast skips but whose removal costs VP9 too much quality
+(J_real TRAIN proxy-4 vs vp9-fast, k 0.6): inter_tx_depth 0 (crowd/pan
++10%), intra_tx_depth 0 (static +11.7%), key planner by variance only (pan
++4.3/+7.1%), spread gate 2+ and the cheaper sub-pel gates in Default.
+Exact cuts landed since: dispatched largest-magnitude pre-scan, no zero
+fill for empty blocks, plane-aware trial save/restore, inter prediction
+written once, loop-filter unit lists on the stack, bounded 16/32 forward.
+
+vp9.partial_forward (on in vp9-fast only): Jetson -3.9%; x86 shows +1.5%
+in callgrind, almost all of it the low kernel zero-filling the other ~768
+coefficients of each 32x32 block (rep stores counted per byte; about +0.3%
+real). Low-priority follow-up: a low-kernel contract that writes only the
+kept 16x16 into a caller buffer whose high part stays zero; it matters for
+WASM encode, where memset is not free.
+
 ## Next steps
 
 1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth
