@@ -2837,11 +2837,18 @@ pub(crate) fn plane_origin(plane: usize, (x, y): (usize, usize)) -> (usize, usiz
 /// Clamped sum of a prediction and a reconstructed residual.
 pub(crate) fn add_residual(predicted: &[u8], residual: &[i32], out: &mut [u8]) {
     // Equal-length slices indexed together vectorize; a three-way zip did
-    // not (about 1% of the encoder's instructions).
+    // not (about 1% of the encoder's instructions). The sum runs in 16-bit
+    // lanes, because baseline x86-64 has no 32-bit minimum or maximum but
+    // has saturating 16-bit packs and adds: the residual saturates to
+    // `i16`, the sum saturates, and the clamp to a sample is then the same
+    // as clamping the exact 32-bit sum.
     let n = out.len();
     let (predicted, residual) = (&predicted[..n], &residual[..n]);
     for i in 0..n {
-        out[i] = (i32::from(predicted[i]) + residual[i]).clamp(0, i32::from(u8::MAX)) as u8;
+        let residual = residual[i].clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        out[i] = i16::from(predicted[i])
+            .saturating_add(residual)
+            .clamp(0, i16::from(u8::MAX)) as u8;
     }
 }
 
