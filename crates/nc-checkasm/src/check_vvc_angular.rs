@@ -33,48 +33,16 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                     record(
                         report, guard, candidate, side, direction, luma, pattern, "guard",
                     );
-                    // The oriented form is the same block, transposed exactly
-                    // for the horizontal directions, as the reference says.
-                    let mut oriented = vec![0; side * side];
-                    let mut oriented_reference = vec![0; side * side];
-                    let transposed = candidate.vvc_intra_predict_oriented(
-                        side,
-                        mode,
-                        top,
-                        left,
-                        corner,
-                        &mut oriented,
-                    );
-                    let reference_transposed = reference.vvc_intra_predict_oriented(
-                        side,
-                        mode,
-                        top,
-                        left,
-                        corner,
-                        &mut oriented_reference,
-                    );
-                    let natural = (0..side).all(|y| {
-                        (0..side).all(|x| {
-                            let at = if transposed {
-                                x * side + y
-                            } else {
-                                y * side + x
-                            };
-                            oriented[at] == actual[1 + y * side + x]
-                        })
-                    });
-                    record(
-                        report,
-                        natural
-                            && transposed == (direction < 34 && direction != 18)
-                            && transposed == reference_transposed
-                            && oriented == oriented_reference,
+                    let oriented = oriented_matches(
                         candidate,
+                        reference,
+                        Edges { top, left, corner },
                         side,
-                        direction,
-                        luma,
-                        pattern,
-                        "oriented",
+                        mode,
+                        &actual[1..=side * side],
+                    );
+                    record(
+                        report, oriented, candidate, side, direction, luma, pattern, "oriented",
                     );
                     if pattern < 3 {
                         record(
@@ -90,23 +58,14 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                             "constant",
                         );
                     }
-                    // Negative diagonal 34 is self-transposed. All other angles
-                    // exchange horizontal/vertical orientation at 68-direction.
-                    let mut transposed = vec![0; side * side];
-                    candidate.vvc_intra_predict(
+                    let symmetric = transpose_symmetric(
+                        candidate,
+                        Edges { top, left, corner },
                         side,
-                        VvcIntraMode::Angular {
-                            direction: 68 - direction,
-                            luma,
-                        },
-                        left,
-                        top,
-                        corner,
-                        &mut transposed,
+                        direction,
+                        luma,
+                        &actual[1..=side * side],
                     );
-                    let symmetric = (0..side).all(|y| {
-                        (0..side).all(|x| actual[1 + y * side + x] == transposed[x * side + y])
-                    });
                     record(
                         report,
                         symmetric,
@@ -141,6 +100,79 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         }
     }
 }
+/// One block's prepared references.
+#[derive(Clone, Copy)]
+struct Edges<'a> {
+    top: &'a [i32],
+    left: &'a [i32],
+    corner: i32,
+}
+
+/// Negative diagonal 34 is self-transposed. All other angles exchange
+/// horizontal/vertical orientation at 68-direction, with the edges swapped.
+fn transpose_symmetric(
+    candidate: &Dsp,
+    edges: Edges<'_>,
+    side: usize,
+    direction: u8,
+    luma: bool,
+    natural: &[u8],
+) -> bool {
+    let mut transposed = vec![0; side * side];
+    candidate.vvc_intra_predict(
+        side,
+        VvcIntraMode::Angular {
+            direction: 68 - direction,
+            luma,
+        },
+        edges.left,
+        edges.top,
+        edges.corner,
+        &mut transposed,
+    );
+    (0..side).all(|y| (0..side).all(|x| natural[y * side + x] == transposed[x * side + y]))
+}
+
+/// The oriented form is the natural block `natural`, transposed exactly for
+/// the horizontal angular directions, and the reference agrees.
+fn oriented_matches(
+    candidate: &Dsp,
+    reference: &Dsp,
+    edges: Edges<'_>,
+    side: usize,
+    mode: VvcIntraMode,
+    natural: &[u8],
+) -> bool {
+    let Edges { top, left, corner } = edges;
+    let mut oriented = vec![0; side * side];
+    let mut oriented_reference = vec![0; side * side];
+    let transposed =
+        candidate.vvc_intra_predict_oriented(side, mode, top, left, corner, &mut oriented);
+    let reference_transposed = reference.vvc_intra_predict_oriented(
+        side,
+        mode,
+        top,
+        left,
+        corner,
+        &mut oriented_reference,
+    );
+    let horizontal = matches!(mode, VvcIntraMode::Angular { direction, .. } if direction < 34 && direction != 18);
+    let same_block = (0..side).all(|y| {
+        (0..side).all(|x| {
+            let at = if transposed {
+                x * side + y
+            } else {
+                y * side + x
+            };
+            oriented[at] == natural[y * side + x]
+        })
+    });
+    same_block
+        && transposed == horizontal
+        && transposed == reference_transposed
+        && oriented == oriented_reference
+}
+
 fn record(
     report: &mut CheckReport,
     equal: bool,
