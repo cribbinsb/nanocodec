@@ -610,6 +610,15 @@ historical results; the overnight log records the current continuation.
   at 300 / 600 / 1200 kbps, weighted ~1.72x; at 1227521a Jetson 1.65x /
   1.68x / 1.66x, x86 1.73x / 1.75x / 1.69x, weighted ~1.69x. Progress:
   docs/handoff/av2.md "CPU target".
+- VP9 presets (coordinator, 2026-11-09): Default is the quality point (J_real
+  vs our HEVC Default, k 0.1), at ~1.6x HEVC Default CPU for now (Jetson
+  4.09 s vs 2.47 s at 20d0133, crowd 150 f). VP9 Fast (presets/vp9-fast.toml,
+  board row vs nanocodec-hevc@hevc-fast) is the speed point, judged at k 0.6:
+  CPU <= ~1.4x our HEVC Fast (Jetson:x86 weighted 2:1) and J_real vs HEVC
+  Fast with no class guard failing; Default >= 1.5x Fast. At 4b30e6d Fast is
+  1.87x HEVC Fast on the Jetson (3.54 s vs 1.89 s): the Fast bar is unmet.
+  Parameter levers reaching ~1.4x cost +13-15% J_real quality with every
+  class guard tripped; structural CPU work comes first (docs/handoff/vp9.md).
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
 
