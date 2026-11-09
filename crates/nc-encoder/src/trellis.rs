@@ -34,6 +34,9 @@
 /// zeroing them costs far more distortion than any rate it could save (x264
 /// and HM's RDOQ likewise only drop small levels to zero).
 pub const ZERO_CANDIDATE_MAX_LEVEL: u32 = 2;
+// `Candidates::around`'s branch-free slots assume zero is reached from
+// levels 1 (as the level below) and 2 (as a third slot) only.
+const _: () = assert!(ZERO_CANDIDATE_MAX_LEVEL == 2);
 
 /// At most this many candidate levels per coefficient: the nearest level,
 /// the one below and zero.
@@ -55,20 +58,25 @@ impl Candidates {
     /// level: `nearest`, `nearest − 1`, and zero while `nearest` is at most
     /// [`ZERO_CANDIDATE_MAX_LEVEL`]. `distortion(level)` prices each one.
     pub fn around(nearest: u32, mut distortion: impl FnMut(u32) -> f32) -> Self {
-        let mut out = Self::default();
-        let mut push = |level: u32| {
-            out.levels[out.count] = level;
-            out.distortion[out.count] = distortion(level);
-            out.count += 1;
+        // Branch-free: all three slots are always filled and `count` says
+        // which are candidates. With `nearest` 1 the level below is zero
+        // itself; with 2 zero follows it; above 2 zero is not one. Whether a
+        // coefficient rounds to 0, 1, 2 or more is data-dependent, so the
+        // branching form mispredicted on most positions.
+        let below = nearest.saturating_sub(1);
+        let levels = [nearest, below, 0];
+        // Zero as a third slot is rare; pricing it only then is cheaper
+        // than always (AV1's distortion is the costlier to evaluate).
+        let zero = if nearest == ZERO_CANDIDATE_MAX_LEVEL {
+            distortion(0)
+        } else {
+            0.0
         };
-        push(nearest);
-        if nearest >= 2 {
-            push(nearest - 1);
+        Self {
+            levels,
+            distortion: [distortion(nearest), distortion(below), zero],
+            count: 1 + usize::from(nearest >= 1) + usize::from(nearest == ZERO_CANDIDATE_MAX_LEVEL),
         }
-        if (1..=ZERO_CANDIDATE_MAX_LEVEL).contains(&nearest) {
-            push(0);
-        }
-        out
     }
 
     /// Whether zero is a candidate, and its distortion.
