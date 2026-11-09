@@ -51,8 +51,11 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         ] {
             for (step, along) in [(STRIDE, 1), (1, STRIDE), (1, 1), (2, 3)] {
                 for lines in [0, 1, 4, 7, 8, 9, 16, 24] {
-                    for level in [0, 1, 15, 16, 31, 32, 47, 63, 83, 84, 255] {
-                        let limits = Vp9FilterLimits::new(level);
+                    for (level, sharpness) in [0, 1, 15, 16, 31, 32, 47, 63, 83, 84, 255]
+                        .into_iter()
+                        .flat_map(|level| [0, 3, 7].map(move |sharpness| (level, sharpness)))
+                    {
+                        let limits = Vp9FilterLimits::with_sharpness(level, sharpness);
                         let mut expected = input.clone();
                         let mut actual = input.clone();
                         reference.vp9_filter_edge(
@@ -75,7 +78,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         );
                         record(report, candidate.isa(), expected == actual, || {
                             format!(
-                                "VP9 filter {width:?} pattern={pattern} step={step} along={along} lines={lines} level={level}"
+                                "VP9 filter {width:?} pattern={pattern} step={step} along={along} lines={lines} level={level} sharpness={sharpness}"
                             )
                         });
                     }

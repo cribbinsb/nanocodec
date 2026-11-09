@@ -109,14 +109,14 @@ pub(crate) fn apply(
     dsp: &nc_dsp::Dsp,
     recon: &mut Picture,
     grid: &ModeInfoGrid,
-    level: u8,
+    (level, sharpness): (u8, u8),
     segment_levels: Option<[u8; MAX_SEGMENTS]>,
 ) {
     if level == 0 {
         return;
     }
     let levels = segment_levels.unwrap_or([level; MAX_SEGMENTS]);
-    let limits = levels.map(Limits::new);
+    let limits = levels.map(|level| Limits::with_sharpness(level, sharpness));
     for sb_row in (0..grid.rows).step_by(MI_PER_SUPERBLOCK) {
         for sb_col in (0..grid.cols).step_by(MI_PER_SUPERBLOCK) {
             for plane in PlaneIndex::ALL {

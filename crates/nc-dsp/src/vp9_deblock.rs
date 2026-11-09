@@ -6,7 +6,7 @@
 //! Scalar reference; SIMD versions belong beside it with a bit-exactness
 //! test in nc-checkasm.
 
-/// Per-level thresholds (`loop_filter_thresh`, sharpness 0).
+/// Per-level thresholds (`loop_filter_thresh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vp9FilterLimits {
     /// `lim`: largest step inside either side.
@@ -18,10 +18,23 @@ pub struct Vp9FilterLimits {
 }
 
 impl Vp9FilterLimits {
-    /// The thresholds of filter `level` (1..=63).
+    /// The thresholds of filter `level` (1..=63) at sharpness 0.
     #[must_use]
     pub fn new(level: u8) -> Self {
-        let inside = i32::from(level).max(1);
+        Self::with_sharpness(level, 0)
+    }
+
+    /// The thresholds of filter `level` at `sharpness` (0..=7; libvpx
+    /// `update_sharpness`): sharper filters shrink the inside limit, so
+    /// textured edges are filtered less.
+    #[must_use]
+    pub fn with_sharpness(level: u8, sharpness: u8) -> Self {
+        let shift = u32::from(sharpness > 0) + u32::from(sharpness > 4);
+        let mut inside = i32::from(level >> shift);
+        if sharpness > 0 {
+            inside = inside.min(9 - i32::from(sharpness));
+        }
+        let inside = inside.max(1);
         Self {
             inside,
             boundary: 2 * (i32::from(level) + 2) + inside,

@@ -5,7 +5,7 @@
 //! vectors. This module randomises what the VP9 backend decides itself,
 //! always among legal options:
 //!
-//! - per frame: the loop-filter level (sometimes zero) and the
+//! - per frame: the loop-filter level (sometimes zero) and sharpness, the
 //!   interpolation filter (fixed, or switchable with a random filter per
 //!   inter block);
 //! - inter blocks: `NEARESTMV`, `NEARMV`, `ZEROMV` or `NEWMV` (including a
@@ -32,6 +32,8 @@ const ZERO_LEVEL_CHANCE: u64 = 64;
 /// Chance (in 1/256) of an inter frame enabling segmentation, of it
 /// sending new features, and of a segment having filter data.
 const SEGMENTATION_CHANCE: u64 = 128;
+/// Largest `sharpness_level`.
+const MAX_SHARPNESS: u8 = 7;
 /// Chance (in 1/256) of an inter frame allowing 1/8-sample vectors.
 const HIGH_PRECISION_CHANCE: u64 = 128;
 /// Chance (in 1/256) of a block's residual being dropped.
@@ -67,6 +69,11 @@ impl RandomSyntax {
             Some(nc_dsp::Vp9Filter::Bilinear),
             None,
         ][self.rng.below(5) as usize]
+    }
+
+    /// Any loop-filter sharpness.
+    pub(crate) fn sharpness(&mut self) -> u8 {
+        self.rng.below(u64::from(MAX_SHARPNESS) + 1) as u8
     }
 
     /// Whether the frame allows 1/8-sample vectors.

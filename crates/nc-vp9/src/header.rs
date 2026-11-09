@@ -70,6 +70,8 @@ pub(crate) struct FrameHeader {
     /// Slots this frame refreshes (all on key frames).
     pub refresh: u8,
     pub filter_level: u8,
+    /// `sharpness_level` of the loop filter (0..=7).
+    pub sharpness: u8,
     /// The interpolation filter of every inter block (inter frames),
     /// unless `switchable` lets each block code its own.
     pub interp_filter: Option<nc_dsp::Vp9Filter>,
@@ -140,7 +142,7 @@ impl FrameHeader {
         }
         bits.put_bits(0, 2); // frame_context_idx
         bits.put_bits(u32::from(self.filter_level), 6);
-        bits.put_bits(0, 3); // sharpness
+        bits.put_bits(u32::from(self.sharpness), 3);
         bits.put_bit(false); // mode_ref_delta_enabled
         bits.put_bits(u32::from(self.base_q_idx), 8);
         bits.put_bit(false); // delta_q_y_dc
@@ -203,7 +205,7 @@ impl FrameHeader {
         }
         expect(bits.read_bits(2)? == 0, "VP9 frame context")?;
         let filter_level = bits.read_bits(6)? as u8;
-        expect(bits.read_bits(3)? == 0, "VP9 sharpness")?;
+        let sharpness = bits.read_bits(3)? as u8;
         expect(!bits.read_bit()?, "VP9 loop-filter deltas")?;
         let base_q_idx = bits.read_bits(8)? as u8;
         expect(!bits.read_bit()?, "VP9 luma DC quantizer delta")?;
@@ -251,6 +253,7 @@ impl FrameHeader {
             reference_slot,
             refresh,
             filter_level,
+            sharpness,
             interp_filter,
             allow_hp,
             base_q_idx,
@@ -468,6 +471,7 @@ mod tests {
                     reference_slot: if key { 0 } else { 2 },
                     refresh: if key { ALL_SLOTS } else { 0b100 },
                     filter_level: 17,
+                    sharpness: if key { 0 } else { 5 },
                     interp_filter: Some(if key {
                         nc_dsp::Vp9Filter::Regular
                     } else {

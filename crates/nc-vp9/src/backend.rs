@@ -81,6 +81,8 @@ const KEY_FILTER_REDUCTION: i32 = 4;
 const MAX_BLOCK_SAMPLES: usize = 64 * 64 * 3 / 2;
 /// Luma samples of the largest block.
 const MAX_BLOCK_AREA: usize = 64 * 64;
+/// The inter rounding divisor of `Rounding::Inter`.
+const INTER_ROUNDING_DIVISOR: u8 = 6;
 /// Vector units (1/8 sample) per luma sample.
 const MV_UNITS_PER_SAMPLE: i32 = 8;
 /// Largest transform block area.
@@ -115,6 +117,10 @@ nc_encoder::param_group! {
             "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
         intra_mode_search: 0.0, [0.0, 1.0],
             "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best",
+        inter_rounding_divisor: 6.0, [2.0, 6.0],
+            "inter luma quantizer rounding offset 1/n of the step (HM 6; HEVC's encoder uses 4)",
+        filter_sharpness: 0.0, [0.0, 7.0],
+            "loop-filter sharpness (VP9 sharpness_level): higher filters textured edges less",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -307,6 +313,7 @@ impl CodecBackend for Vp9Backend {
                 reference_slot: 0,
                 refresh: ALL_SLOTS,
                 filter_level: 0,
+                sharpness: 0,
                 interp_filter: Some(nc_dsp::Vp9Filter::Regular),
                 allow_hp: false,
                 base_q_idx: qindex,
@@ -610,6 +617,10 @@ impl CodecBackend for Vp9Backend {
                     Some(random) => random.allow_hp(),
                     None => f64::from(qindex) < f64::from(self.params.high_precision_qindex),
                 },
+            sharpness: match &mut self.random {
+                Some(random) => random.sharpness(),
+                None => self.params.filter_sharpness.round() as u8,
+            },
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (Some(random), false) => random.filter_level(),
@@ -770,7 +781,7 @@ impl CodecBackend for Vp9Backend {
             &self.dsp,
             recon,
             &self.grid,
-            self.header.filter_level,
+            (self.header.filter_level, self.header.sharpness),
             self.header
                 .segmentation
                 .active_filter_levels(self.header.filter_level),
@@ -1506,7 +1517,10 @@ impl Vp9Backend {
         let rounding = if intra.is_some() {
             Rounding::Intra
         } else {
-            Rounding::Inter
+            match self.params.inter_rounding_divisor.round() as u8 {
+                INTER_ROUNDING_DIVISOR => Rounding::Inter,
+                n => Rounding::Fraction(n),
+            }
         };
         let chroma_rounding = self.chroma_rounding(rounding);
         self.scratch.coded.clear();

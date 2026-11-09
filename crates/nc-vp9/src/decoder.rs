@@ -127,7 +127,7 @@ impl Decoder {
             &self.dsp,
             &mut recon,
             &grid,
-            header.filter_level,
+            (header.filter_level, header.sharpness),
             header
                 .segmentation
                 .active_filter_levels(header.filter_level),
