@@ -23,6 +23,20 @@ robots) to a server or straight into a web page, with low delay and few bits. Th
 
 ## Results
 
+### Bitrate vs speed, all codecs on one scale
+
+![Bitrate vs encode speed](docs/results/bd-vs-speed.svg)
+
+Every encoder, ours and the references, runs its own real-time rate control on the same CBR ladder
+(150–1200 kbps at 720p30, 11 held-out natural clips, 150 frames) and is compared with one neutral anchor,
+x264 `medium --tune zerolatency` without B-frames. The vertical axis is class-balanced BD-rate on the achieved
+rates (the J composite of PSNR-YUV, VMAF NEG and MS-SSIM; lower is better, bars are the per-clip interquartile
+range); the horizontal axis is single-thread encode speed on one Jetson Orin Nano core at the 600 kbps rung.
+Our HEVC, AV1, VP9 and AV2 sit around −40% at 25–65 fps, on or near the Pareto front with SVT-AV1 (whose
+slower M8 preset is the best quality point, at 14 fps); our H.264 is level with x264 medium at 3× its speed and
+21% ahead of openh264; our just-merged VVC is not yet competitive. Table, selected head-to-head pairs and the
+method: [docs/results/bd-vs-speed.md](docs/results/bd-vs-speed.md).
+
 The headline comparison is **real-use CBR**: every encoder, ours and the anchors, runs its own rate control at
 150, 300, 600 and 1200 kbps (720p30, 150 frames, 11 held-out natural clips in five classes: bodycam, crowd, low
 light, pan, static). BD-rate is computed on the rates actually achieved, averaged over the classes. Quality is

@@ -45,6 +45,25 @@ gain); HEVC vs x265 on pan (+3.4 / +8.3 % Fast) with NEG +12..15 % on pan and
 lowlight; H.264 flicker (+0.2 dB, 10/11 clips) and bodycam vs x264; pan key
 pulse +3..4 dB vs SVT; lowlight flicker vs SVT; VP9 motion classes.
 
+## Bitrate-vs-speed chart (2026-11-09)
+
+`docs/results/bd-vs-speed.{svg,md,csv}` (README Results): every codec/preset and the
+reference encoders vs one neutral anchor, x264 medium zerolatency, on the real-use ladder
+(VAL natural, 150 f, full gate). Code: `eval/nceval/chart.py` (`measure` caches points per
+family and `--part`, `render` writes the outputs and a "selected pairs" table),
+`tools/dev/anchor_chart_timing.py` (PC QP scan to the 600 kbps rung, Jetson timing under
+`jetson-timed.sh`, one lock per point, merge). Anchor families by name in `cbr.preset_anchor`
+(`x264-<preset>`, `x265-<preset>`, `svtav1-m<N>`, `libvpx-vp9-cpu<N>`, `libaom-av1-cpu<N>`).
+Build b24f626 (VVC 772bc055); raw speed inputs in `docs/results/bd-vs-speed-{plan,timing}.json`.
+To refresh: rebuild ours, `chart measure --points <ours> --part 1/2` and `2/2` per family,
+re-scan and re-time only our points, `chart render --timing ... --meta ...`.
+
+Gotchas: two processes measuring the same point identity (another agent boarding the same
+build) race on the bitstream path ("No such file" / "decoded 32 frames"); re-run the part.
+Our AV1 has no reliable static-class overlap with x264 medium (x264 undershoots there), so
+its BD is over four classes (†). libvpx/libaom (and openh264) hit rate floors at the 150 kbps
+rung on fast pans (no frame dropping); those points stay on their curves.
+
 ## Gotchas
 
 - Rows need `--presets-dir` with the build's own commit's presets when the build
