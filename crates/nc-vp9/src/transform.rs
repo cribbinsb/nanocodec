@@ -163,32 +163,42 @@ pub(crate) fn forward(
 /// [`dct_levels_are_zero`] (each stage rounds; a few units at most).
 const ROUNDING_MARGIN: u32 = 16;
 
-/// Whether a DCT block with residual absolute sum `sad` certainly quantizes
-/// to all zeros, so the transform can be skipped. Every 2-D DCT basis
-/// function is at most 2/N in magnitude, and coefficients are 8x the
+/// Whether a DCT block with residual absolute sum `sad` certainly codes no
+/// level of at least `min_level` (1, or the planned step's dead zone,
+/// [`planned_min_level`]), so the transform can be skipped. Every 2-D DCT
+/// basis function is at most 2/N in magnitude, and coefficients are 8x the
 /// orthonormal transform (32x32: 4x, but quantized at twice the value), so
-/// no coefficient exceeds 16 * sad / N (plus rounding).
-pub(crate) fn dct_levels_are_zero(tx: TxSize, sad: u32, steps: Steps, rounding: Rounding) -> bool {
+/// no coefficient exceeds 16 * sad / N (plus rounding); a level reaches
+/// `min_level` only from `min_level` steps less the rounding offset.
+pub(crate) fn dct_levels_are_zero(
+    tx: TxSize,
+    sad: u32,
+    steps: Steps,
+    (rounding, min_level): (Rounding, i32),
+) -> bool {
     let step = steps.dc.min(steps.ac);
-    let threshold = (step - step / rounding.divisor()) as u32;
+    let threshold = (min_level * step - step / rounding.divisor()) as u32;
     16 * sad / tx.side() as u32 + ROUNDING_MARGIN < threshold
+}
+
+/// Smallest level magnitude a frame planned past qindex 255 keeps
+/// (`FramePlan::lambda_scale`: its planned step is √scale times the coded
+/// one): a level survives only if its coefficient reaches `(1 − 1/divisor)
+/// · √scale` coded steps. 1 (every level) at or below the planned step.
+pub(crate) fn planned_min_level(rounding: Rounding, lambda_scale: f32) -> i32 {
+    if lambda_scale <= 1.0 {
+        return 1;
+    }
+    let keep = 1.0 - 1.0 / rounding.divisor() as f32;
+    ((keep * lambda_scale.sqrt()).ceil() as i32).max(1)
 }
 
 /// Quantize raster coefficients into `levels`; returns whether any is
 /// nonzero. Lossless coefficients are copied (already quantized).
-/// Zero the levels a quantiser at the planned step past qindex 255 would
-/// zero (`FramePlan::lambda_scale`: that step is √scale times the coded
-/// one): a level survives at the planned step only if its coefficient
-/// reaches `(1 − 1/divisor) · √scale` coded steps. Returns whether any level
-/// is left.
-pub(crate) fn apply_planned_dead_zone(
-    tx: TxSize,
-    rounding: Rounding,
-    lambda_scale: f32,
-    levels: &mut [i32],
-) -> bool {
-    let keep = 1.0 - 1.0 / rounding.divisor() as f32;
-    let min_level = (keep * lambda_scale.sqrt()).ceil() as i32;
+/// Zero the levels below `min_level` ([`planned_min_level`]), the ones a
+/// quantiser at the planned step past qindex 255 would zero. Returns
+/// whether any level is left.
+pub(crate) fn apply_planned_dead_zone(tx: TxSize, min_level: i32, levels: &mut [i32]) -> bool {
     let mut any = false;
     for level in &mut levels[..tx.area()] {
         if level.abs() < min_level {

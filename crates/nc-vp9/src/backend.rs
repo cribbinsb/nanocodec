@@ -1632,6 +1632,10 @@ impl Vp9Backend {
             }
         };
         let chroma_rounding = self.chroma_rounding(rounding);
+        let min_levels = (
+            transform::planned_min_level(rounding, self.lambda_scale),
+            transform::planned_min_level(chroma_rounding, self.lambda_scale),
+        );
         self.scratch.start_trial(planes);
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
@@ -1662,15 +1666,15 @@ impl Vp9Backend {
                 let sad = self.dsp.residual_sad(size, &src, &rec, residual, side);
                 let coefficients = &mut self.scratch.coefficients[..area];
                 let steps = self.header.steps(plane);
-                let rounding = if plane == PlaneIndex::Y {
-                    rounding
+                let (rounding, min_level) = if plane == PlaneIndex::Y {
+                    (rounding, min_levels.0)
                 } else {
-                    chroma_rounding
+                    (chroma_rounding, min_levels.1)
                 };
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
-                    && transform::dct_levels_are_zero(plane_tx, sad, steps, rounding);
+                    && transform::dct_levels_are_zero(plane_tx, sad, steps, (rounding, min_level));
                 if drop_residual || certainly_zero {
                     levels.fill(0);
                 } else {
@@ -1700,12 +1704,7 @@ impl Vp9Backend {
                 // at 150 kbps: 283 kbps with 2 octaves, 403 with 3).
                 let nonzero = nonzero
                     && (self.lambda_scale <= 1.0
-                        || transform::apply_planned_dead_zone(
-                            plane_tx,
-                            rounding,
-                            self.lambda_scale,
-                            levels,
-                        ));
+                        || transform::apply_planned_dead_zone(plane_tx, min_level, levels));
                 if nonzero {
                     self.buffers
                         .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
