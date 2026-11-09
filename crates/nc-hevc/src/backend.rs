@@ -306,8 +306,9 @@ pub struct HevcBackend {
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
     early_merge_lambdas: f32,
-    /// P-frame intra CUs search only planar, DC, pure H/V and the MPMs.
-    coarse_inter_intra: bool,
+    /// How P-frame intra CUs choose their luma mode
+    /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).
+    inter_intra: InterIntraSearch,
     early_merge: Option<EarlyMergeHint>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
@@ -327,6 +328,29 @@ pub struct HevcBackend {
     bin_costs: BinCosts,
     /// The optional intra/inter coding tools.
     tools: CodingTools,
+}
+
+/// The luma mode search of intra CUs in P frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterIntraSearch {
+    /// The key frames' search (angular sweep and refinement).
+    Full,
+    /// Planar, DC, pure horizontal/vertical and the MPMs; no trials.
+    Coarse,
+    /// DC (the mode the engine's intra test priced), no search or trials.
+    DcOnly,
+}
+
+impl InterIntraSearch {
+    fn new(params: &HevcParams) -> Self {
+        if params.inter_intra_dc_only >= 0.5 {
+            Self::DcOnly
+        } else if params.coarse_inter_intra >= 0.5 {
+            Self::Coarse
+        } else {
+            Self::Full
+        }
+    }
 }
 
 /// The optional coding tools (`hevc.intra_*`, `hevc.inter_tu_*`).
@@ -465,6 +489,12 @@ nc_encoder::param_group! {
         // J = -0.86. Full TRAIN confirmation follows.
         coarse_inter_intra: 1.0, [0.0, 1.0],
             "1 limits P-frame intra CUs to planar, DC, pure horizontal/vertical and the MPMs (no angular sweep): faster, coarser intra",
+        // A Fast lever (default off, streams unchanged): it skips the
+        // coarse P-frame mode search. Fast QP 47 P instructions -5.4%
+        // crowd09 / -4.6% bodycam_bc1 for +0.9% / +0.3% bytes at the same
+        // QP (callgrind, 13 frames); J_real not yet measured.
+        inter_intra_dc_only: 0.0, [0.0, 1.0],
+            "1 codes P-frame intra CUs with DC, the mode the engine's intra test priced, without a mode search: faster, coarser intra",
         early_merge_lambdas: 0.0, [0.0, 1.0],
             "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN
@@ -652,7 +682,7 @@ impl CodecBackend for HevcBackend {
             ],
             cached_luma: None,
             early_merge_lambdas: params.early_merge_lambdas,
-            coarse_inter_intra: params.coarse_inter_intra >= 0.5,
+            inter_intra: InterIntraSearch::new(&params),
             early_merge: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),

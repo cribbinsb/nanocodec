@@ -28,7 +28,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, plane_rect};
+use super::{HevcBackend, InterIntraSearch, plane_rect};
 use crate::contexts::SliceKind;
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_MIN_CB, LOG2_MIN_TB};
@@ -158,7 +158,7 @@ impl HevcBackend {
             }
         };
         let mut best = (f32::MAX, predict::DC);
-        if self.coarse_inter_intra && self.slice == SliceKind::Predicted {
+        if self.inter_intra != InterIntraSearch::Full && self.slice == SliceKind::Predicted {
             // P-frame intra mostly repairs brightness changes and occlusions,
             // where a smooth prediction does most of the work; the angular
             // sweep (about 16 SATD evaluations) is kept for key frames.
@@ -291,13 +291,15 @@ impl HevcBackend {
         // prediction too: the trials there cost P frames more than the
         // detail they recover (crowd09 QP 42, intra depth 2: P frames
         // +10.9% instructions with trials, +2.0% without).
-        let trials =
-            !dirty_edge && (!self.coarse_inter_intra || self.slice != SliceKind::Predicted);
+        let trials = !dirty_edge
+            && (self.inter_intra == InterIntraSearch::Full || self.slice != SliceKind::Predicted);
         let try_quarters = trials && self.tools.intra_nxn && block.log2_size == LOG2_MIN_CB as u8;
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
-        let mode = if dirty_edge {
+        let dc_only =
+            self.inter_intra == InterIntraSearch::DcOnly && self.slice == SliceKind::Predicted;
+        let mode = if dirty_edge || dc_only {
             predict::DC
         } else {
             self.choose_intra_mode(
