@@ -6,6 +6,8 @@
 //! loop filter with the encoder backend, and rejects every syntax element
 //! outside the subset (see `header.rs`) with a clean error.
 
+use std::rc::Rc;
+
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PlaneIndex};
 
@@ -31,12 +33,18 @@ const SLOTS: usize = 8;
 /// Largest vector component (`MV_UPP`, exclusive), 1/8 samples.
 const MV_LIMIT: i32 = 1 << 14;
 
+/// A reference slot: the picture (shared between the slots a frame
+/// refreshes) and its visible size.
+type Slot = Option<(Rc<Picture>, (usize, usize))>;
+
 /// Stateful decoder: eight reference slots refreshed as each frame says,
 /// the adapted probability context and the previous frame's mode info.
 #[derive(Debug, Default)]
 pub struct Decoder {
     /// Each slot's reconstruction (whole 8x8 units) and visible size.
-    slots: [Option<(Picture, (usize, usize))>; SLOTS],
+    /// Shared, so a key frame refreshing all eight slots stores one picture
+    /// rather than eight copies.
+    slots: [Slot; SLOTS],
     context: FrameContext,
     /// The previous frame's mode info and whether it was a key frame.
     previous: Option<(ModeInfoGrid, bool)>,
@@ -72,7 +80,7 @@ impl Decoder {
             None
         } else {
             Some(
-                &self.slots[usize::from(header.reference_slot)]
+                &*self.slots[usize::from(header.reference_slot)]
                     .as_ref()
                     .ok_or(DecodeError::Malformed("VP9 missing reference"))?
                     .0,
@@ -148,12 +156,16 @@ impl Decoder {
         };
         self.previous = Some((grid, header.key));
         let visible = (header.width, header.height);
-        for (slot, entry) in self.slots.iter_mut().enumerate() {
-            if header.refresh & (1 << slot) != 0 {
-                *entry = Some((recon.clone(), visible));
+        let output = visible_part(&recon, visible)?;
+        if header.refresh != 0 {
+            let saved = Rc::new(recon);
+            for (slot, entry) in self.slots.iter_mut().enumerate() {
+                if header.refresh & (1 << slot) != 0 {
+                    *entry = Some((Rc::clone(&saved), visible));
+                }
             }
         }
-        visible_part(&recon, visible)
+        Ok(output)
     }
 }
 
@@ -191,6 +203,8 @@ struct FrameDecoder<'a> {
     grid: ModeInfoGrid,
     contexts: EntropyContexts,
     levels: [i32; 32 * 32],
+    /// Token energies of the block being read (`coeff::read` scratch).
+    token_cache: [u8; 32 * 32],
     buffers: Box<recon::ResidualBuffers>,
     inter: recon::InterScratch,
 }
@@ -225,6 +239,7 @@ impl<'a> FrameDecoder<'a> {
             grid: ModeInfoGrid::new(cols, rows),
             contexts: EntropyContexts::new(cols),
             levels: [0; 32 * 32],
+            token_cache: [0; 32 * 32],
             buffers: recon::ResidualBuffers::new(dsp),
             inter: recon::InterScratch::new(),
         })
@@ -516,7 +531,14 @@ impl<'a> FrameDecoder<'a> {
             inter,
         };
         let mut coder = coeff::Coder::new(model, self.context, &mut self.counts);
-        let eob = coeff::read(&mut self.reader, &mut self.levels, model, &mut coder, ctx)?;
+        let eob = coeff::read(
+            &mut self.reader,
+            &mut self.levels,
+            &mut self.token_cache,
+            model,
+            &mut coder,
+            ctx,
+        )?;
         self.contexts
             .set_coefficient(block.plane, ux, uy, block.tx, eob > 0);
         if eob > 0 {

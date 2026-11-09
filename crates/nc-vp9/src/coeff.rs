@@ -312,23 +312,28 @@ pub(crate) fn cost(levels: &[i32], model: Model, probs: &BandProbs, initial: usi
 }
 
 /// Read raster-order levels into `levels` (zeroed first); returns the end
-/// of block.
+/// of block. `cache` is token-energy scratch of at least the block's area,
+/// cleared here over that area only (a fresh 1 KiB array per block was a
+/// notable share of decode time).
 pub(crate) fn read(
     reader: &mut BoolReader<'_>,
     levels: &mut [i32],
+    cache: &mut [u8],
     model: Model,
     coder: &mut Coder<'_>,
     initial: usize,
 ) -> Result<usize> {
     let order = scan_order(model.tx, model.ty);
-    levels[..model.tx.area()].fill(0);
-    let mut cache = [0u8; 1024];
+    let area = model.tx.area();
+    levels[..area].fill(0);
+    let cache = &mut cache[..area];
+    cache.fill(0);
     let mut needs_eob = true;
     let mut eob = 0;
     for (c, &position) in order.scan.iter().enumerate() {
         let (b, ctx) = (
             band(model.tx, c),
-            context(&cache, c, initial, order.neighbors),
+            context(cache, c, initial, order.neighbors),
         );
         let probs = &coder.probs[b][ctx];
         let counts = &mut coder.counts[b][ctx];
@@ -404,8 +409,15 @@ mod tests {
                             let mut decoded = vec![0; area];
                             let mut coder = Coder::new(model, &context, &mut counts);
                             assert_eq!(
-                                read(&mut reader, &mut decoded, model, &mut coder, initial)
-                                    .unwrap(),
+                                read(
+                                    &mut reader,
+                                    &mut decoded,
+                                    &mut [0; 1024],
+                                    model,
+                                    &mut coder,
+                                    initial
+                                )
+                                .unwrap(),
                                 eob
                             );
                             assert_eq!(&decoded, levels);
