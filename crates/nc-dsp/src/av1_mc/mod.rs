@@ -13,19 +13,22 @@
 //!   OBMC blend (§7.11.3.10).
 //! - [`mask`]: wedge masks (§7.11.3.11), difference-weighted masks
 //!   (§7.11.3.12) and smooth inter-intra masks (§7.11.3.13).
+//! - [`warp`]: the warp filter (§7.11.3.5), shear setup (§7.11.3.6) and
+//!   warp estimation (§7.11.3.8).
 //!
 //! Everything is a pure function of its inputs. Reference samples come in
 //! as a *window* the caller gathers (with clamped coordinates where it
 //! leaves the picture, as §7.11.3.4 reads `ref[Clip3(..)][Clip3(..)]`), so
-//! the kernels need no picture geometry.
+//! the kernels need no picture geometry; only the warp, whose source
+//! positions vary per 8x8 block, reads the whole reference plane.
 //!
 //! The scalar code is the reference, written as the spec states it. The
 //! common case of our own streams (one reference, unscaled, one filter
 //! family, power-of-two blocks from 4 to 64) goes through the existing SIMD
 //! prediction kernels ([`crate::Dsp::predict`]), which are bit-identical.
 //!
-//! Filter and mask tables: libaom v3.15.3 `av1/common/filter.h`,
-//! `reconinter.c` and `tools/gen_wedge_masks_data.py`
+//! Filter, mask and warp tables: libaom v3.15.3 `av1/common/filter.h`,
+//! `reconinter.c`, `warped_motion.c` and `tools/gen_wedge_masks_data.py`
 //! (BSD-2-Clause, Alliance for Open Media; see `THIRD_PARTY.md`).
 
 pub mod blend;
@@ -33,6 +36,7 @@ pub mod convolve;
 pub mod filter;
 pub mod mask;
 pub mod scale;
+pub mod warp;
 
 /// `FILTER_BITS`: precision of every interpolation and warp filter tap.
 pub(crate) const FILTER_BITS: u32 = 7;

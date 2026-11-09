@@ -7,12 +7,13 @@
 //! `av1_convolve_2d_scale_c`, `av1_scaled_x/y`,
 //! `aom_lowbd_blend_a64_d16_mask_c`, `av1_build_compound_diffwtd_mask_d16_c`,
 //! `av1_get_contiguous_soft_mask`, `av1_combine_interintra`,
-//! and `aom_blend_a64_[hv]mask_c` — on inputs drawn from a
+//! `aom_blend_a64_[hv]mask_c`, `av1_get_shear_params`,
+//! `av1_find_projection` and `av1_warp_affine_c` — on inputs drawn from a
 //! seeded `SplitMix64` stream. Each test here draws the same inputs in the
 //! same order, runs our kernel and compares one line per case: FNV-1a
 //! hashes of the outputs (compound samples as little-endian `i16`, without
 //! libaom's internal offset of 6144), or the values themselves for the
-//! position cases.
+//! position, shear and estimation cases.
 
 use nc_checkasm::rng::Rng;
 use nc_common::{PlaneView, PlaneViewMut};
@@ -28,6 +29,9 @@ use nc_dsp::av1_mc::mask::{
     av1_interintra_smooth_mask,
 };
 use nc_dsp::av1_mc::scale::{Av1ScaleSizes, av1_scale_position};
+use nc_dsp::av1_mc::warp::{
+    Av1WarpSample, av1_setup_shear, av1_warp, av1_warp_compound, av1_warp_estimation,
+};
 
 /// AV1 block edges.
 const SIZES: [usize; 7] = [2, 4, 8, 16, 32, 64, 128];
@@ -35,7 +39,7 @@ const SIZES: [usize; 7] = [2, 4, 8, 16, 32, 64, 128];
 const TAPS_EXTRA: usize = 7;
 
 /// The harness's `SplitMix64` seed of each case group.
-const SEEDS: [(&str, u64); 9] = [
+const SEEDS: [(&str, u64); 12] = [
     ("convolve", 1),
     ("scaled", 2),
     ("scale_position", 3),
@@ -45,6 +49,9 @@ const SEEDS: [(&str, u64); 9] = [
     ("wedge", 7),
     ("interintra", 8),
     ("obmc", 9),
+    ("shear", 10),
+    ("warp_estimation", 11),
+    ("warp", 12),
 ];
 
 /// The golden lines of one case group.
@@ -441,5 +448,129 @@ fn obmc_blend_matches_libaom() {
             &mut PlaneViewMut::new(&mut own, w, w, h).unwrap(),
         );
         hex(fnv(own))
+    });
+}
+
+/// A random affine warp model with translation up to `translation`.
+fn draw_model(d: &mut Draw, translation: usize) -> [i32; 6] {
+    let dev = d.pick(&[256, 2048, 8192, 40000]);
+    let mut around = |centre: i32| centre + d.signed(2 * dev, dev as i32);
+    let (m2, m3, m4, m5) = (around(65536), around(0), around(0), around(65536));
+    let t = translation as i32;
+    [
+        d.signed(2 * translation, t),
+        d.signed(2 * translation, t),
+        m2,
+        m3,
+        m4,
+        m5,
+    ]
+}
+
+#[test]
+fn shear_setup_matches_libaom() {
+    check_group("shear", |d| {
+        match av1_setup_shear(&draw_model(d, 1 << 20)) {
+            Some(s) => format!("1 {} {} {} {}", s.alpha, s.beta, s.gamma, s.delta),
+            None => "0".to_owned(),
+        }
+    });
+}
+
+#[test]
+fn warp_estimation_matches_libaom() {
+    const BLOCKS: [(i32, i32); 17] = [
+        (8, 8),
+        (8, 16),
+        (16, 8),
+        (16, 16),
+        (16, 32),
+        (32, 16),
+        (32, 32),
+        (32, 64),
+        (64, 32),
+        (64, 64),
+        (64, 128),
+        (128, 64),
+        (128, 128),
+        (8, 32),
+        (32, 8),
+        (16, 64),
+        (64, 16),
+    ];
+    check_group("warp_estimation", |d| {
+        let (bw, bh) = d.pick(&BLOCKS);
+        let (mi_row, mi_col) = (d.below(256) as u32, d.below(256) as u32);
+        let mv = (d.signed(1024, 512), d.signed(1024, 512));
+        let count = 1 + d.below(8);
+        let samples: Vec<Av1WarpSample> = (0..count)
+            .map(|_| {
+                let sx = d.signed((2 * bw * 8 + 128) as usize, 64);
+                let sy = d.signed((2 * bh * 8 + 128) as usize, 64);
+                let jitter = if d.below(4) == 0 { 600 } else { 40 };
+                let dx = sx + mv.1 + d.signed(2 * jitter, jitter as i32);
+                let dy = sy + mv.0 + d.signed(2 * jitter, jitter as i32);
+                Av1WarpSample {
+                    source: (sx, sy),
+                    destination: (dx, dy),
+                }
+            })
+            .collect();
+        let estimate = av1_warp_estimation(
+            &samples,
+            mv,
+            (mi_col * 4, mi_row * 4),
+            (bw as u32, bh as u32),
+        );
+        let (invalid, m) = match estimate {
+            None => (1, [0; 6]),
+            Some(m) => (i32::from(av1_setup_shear(&m).is_none()), m),
+        };
+        format!(
+            "{invalid} {} {} {} {} {} {}",
+            m[0], m[1], m[2], m[3], m[4], m[5]
+        )
+    });
+}
+
+#[test]
+fn warp_filter_matches_libaom() {
+    check_group("warp", |d| {
+        let (width, height) = (16 + d.below(200), 16 + d.below(200));
+        let stride = width + d.below(8);
+        let pattern = d.below(4);
+        let samples = d.pixels(stride * height, pattern);
+        let sub = d.below(2) == 1;
+        let size @ (w, h) = (d.pick(&[4, 8, 16, 32, 64]), d.pick(&[4, 8, 16, 32, 64]));
+        let position = (d.below(width) & !3, d.below(height) & !3);
+        let (model, shear) = loop {
+            let model = draw_model(d, width * 65536);
+            if let Some(shear) = av1_setup_shear(&model) {
+                break (model, shear);
+            }
+        };
+        let reference = PlaneView::new(&samples, stride, width, height).unwrap();
+        let mut pixels = vec![0u8; w * h];
+        av1_warp(
+            &reference,
+            &model,
+            shear,
+            position,
+            size,
+            (sub, sub),
+            &mut PlaneViewMut::new(&mut pixels, w, w, h).unwrap(),
+        );
+        let mut compound = vec![0i16; w * h];
+        av1_warp_compound(
+            &reference,
+            &model,
+            shear,
+            position,
+            size,
+            (sub, sub),
+            &mut compound,
+            w,
+        );
+        format!("{} {}", hex(fnv(pixels)), hex(hash_i16(&compound)))
     });
 }

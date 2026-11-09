@@ -39,7 +39,9 @@ Used in `crates/nc-dsp`:
 - `src/av1_mc/`: AV1 inter prediction: the `BILINEAR` and 4-tap filter
   selection (`av1/common/filter.h`), the wedge master masks, codebooks,
   smooth inter-intra weights and OBMC masks (`av1/common/reconinter.c`,
-  `tools/gen_wedge_masks_data.py`), reimplemented from the AV1 spec
+  `tools/gen_wedge_masks_data.py`), and the warp filter taps, `div_lut`,
+  shear setup and least-squares warp estimation
+  (`av1/common/warped_motion.c`), reimplemented from the AV1 spec
   (§7.11.3) and checked bit-exact against libaom's C kernels.
 - `src/cdef/`: the CDEF block filter (`cdef_filter_block_internal`) and
   direction search (`cdef_find_dir_c`, and the partial-sum formulation of
