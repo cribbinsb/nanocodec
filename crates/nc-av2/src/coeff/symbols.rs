@@ -27,7 +27,7 @@ pub(super) trait SymbolCoder {
         &mut self,
         symbol: usize,
         fixed: &[u16],
-        select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
     ) -> Result<usize>;
 
     /// Code `bits` bypass bits, most significant first.
@@ -54,7 +54,7 @@ impl SymbolCoder for Writer {
         &mut self,
         symbol: usize,
         fixed: &[u16],
-        select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
     ) -> Result<usize> {
         self.model(symbol, fixed, select)?;
         Ok(symbol)
@@ -89,7 +89,7 @@ impl SymbolCoder for Reader<'_> {
         &mut self,
         _symbol: usize,
         fixed: &[u16],
-        select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
     ) -> Result<usize> {
         self.model(fixed, select)
     }

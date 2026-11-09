@@ -19,8 +19,8 @@
 //! Only the chosen candidate is then coded. Unlike AV1, whose CDFs carry
 //! over between frames, AV2 tiles start from the defaults and adapt fast,
 //! so a non-adapting estimate over-priced residual candidates by 2-4% in
-//! static P frames; the scratch copy (one ~8 KiB block copy per estimate)
-//! removes that bias.
+//! static P frames; the scratch copy removes that bias. Scratch models
+//! are copied on first use in each estimate, not as a whole set.
 
 use crate::cdf_models::TileCdfs;
 use nc_common::decode::{DecodeError, Result};
@@ -76,14 +76,27 @@ fn coded_cost_q9(cdf: &[u16], symbol: usize) -> u32 {
     probability_cost_q9(width << (15 - EDGE_BITS))
 }
 
-/// An inverse CDF and its three trained adaptation-rate offsets. `Copy`, so
-/// a rate estimate's scratch copy of [`TileCdfs`] is one block copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An inverse CDF and its three trained adaptation-rate offsets, plus the
+/// rate estimate a scratch copy of it belongs to. Equality ignores the
+/// estimate.
+#[derive(Debug, Clone, Copy)]
 pub struct Cdf<const N: usize> {
     inverse: [u16; N],
     count: u8,
     rate_offsets: [u8; 3],
+    /// In a [`Writer`]'s scratch models: the estimate that last copied this
+    /// model from the live one (copy on first use). Always 0 in live models.
+    estimate: u32,
 }
+
+impl<const N: usize> PartialEq for Cdf<N> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.inverse, self.count, self.rate_offsets)
+            == (other.inverse, other.count, other.rate_offsets)
+    }
+}
+
+impl<const N: usize> Eq for Cdf<N> {}
 
 impl<const N: usize> Cdf<N> {
     /// Construct a 2..16-symbol CDF with AVM's stored rate offsets (not raw PARA).
@@ -98,6 +111,7 @@ impl<const N: usize> Cdf<N> {
             inverse,
             count: 0,
             rate_offsets,
+            estimate: 0,
         })
     }
 
@@ -151,9 +165,14 @@ pub struct Writer {
     /// Rate of everything priced since [`Writer::start_estimate`], while
     /// estimating instead of coding.
     estimate: Option<BitCounter>,
-    /// The models an estimate prices and adapts: a copy of `models` taken
-    /// by [`Writer::start_estimate`], kept allocated between estimates.
+    /// The models an estimate prices and adapts. Each model is copied from
+    /// `models` when an estimate first uses it (its `Cdf::estimate` is not
+    /// `estimate_id`), so an estimate copies only the few models a block
+    /// touches rather than the whole set.
     scratch: Option<Box<TileCdfs>>,
+    /// Number of the current (or last) estimate; scratch models carrying
+    /// another number are stale.
+    estimate_id: u32,
 }
 
 impl Default for Writer {
@@ -175,6 +194,7 @@ impl Writer {
             log: None,
             estimate: None,
             scratch: None,
+            estimate_id: 0,
         }
     }
 
@@ -187,11 +207,14 @@ impl Writer {
     pub(crate) fn start_estimate(&mut self) {
         debug_assert!(self.estimate.is_none(), "rate estimates do not nest");
         self.estimate = Some(BitCounter::default());
-        if let Some(models) = self.models.as_deref() {
-            match self.scratch.as_deref_mut() {
-                Some(scratch) => *scratch = *models,
-                None => self.scratch = Some(Box::new(*models)),
-            }
+        // A tile prices far fewer than 2^32 candidates.
+        self.estimate_id = self
+            .estimate_id
+            .checked_add(1)
+            .expect("estimate numbers do not wrap");
+        if let (None, Some(models)) = (&self.scratch, self.models.as_deref()) {
+            // Live models carry estimate 0, so every copied model is stale.
+            self.scratch = Some(Box::new(*models));
         }
     }
 
@@ -237,17 +260,21 @@ impl Writer {
         &mut self,
         symbol: usize,
         fixed: &[u16],
-        select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
     ) -> Result<()> {
-        if self.models.is_none() {
+        let Some(models) = self.models.as_deref_mut() else {
             return self.fixed(symbol, fixed);
-        }
+        };
         if let Some(counter) = self.estimate.as_mut() {
             let scratch = self
                 .scratch
                 .as_deref_mut()
                 .expect("an adaptive estimate has its scratch models");
             let cdf = select(scratch);
+            if cdf.estimate != self.estimate_id {
+                *cdf = *select(models);
+                cdf.estimate = self.estimate_id;
+            }
             // Adaptive CDFs are valid by construction (`Cdf::new`).
             if symbol >= N {
                 return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
@@ -646,6 +673,30 @@ mod tests {
         }
         assert_eq!(trial.models, baseline.models);
         assert_eq!(trial.finish(), baseline.finish());
+    }
+
+    #[test]
+    fn estimates_copy_models_from_the_live_state() {
+        let fixed = [22_725, 21_668, 0];
+        let mut writer = Writer::new();
+        writer.enable_adaptation(120);
+        for index in 0..20 {
+            let live = *writer.models.as_deref().unwrap().inter_mode[0].inverse();
+            writer.start_estimate();
+            for _ in 0..3 {
+                writer
+                    .model(index % 3, &fixed, |m| &mut m.inter_mode[0])
+                    .unwrap();
+            }
+            let estimate = writer.finish_estimate();
+            // The first symbol is priced from the live model; the scratch
+            // copy then adapts, so repeats cost less than the first.
+            let first = f64::from(coded_cost_q9(&live, index % 3)) / f64::from(COST_UNITS_PER_BIT);
+            assert!(estimate > first && estimate < 3.0 * first);
+            writer
+                .model((index + 1) % 3, &fixed, |m| &mut m.inter_mode[0])
+                .unwrap();
+        }
     }
 
     #[test]

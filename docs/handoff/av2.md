@@ -556,8 +556,10 @@ Where the cost was (e01a785, per P frame):
 
 RD trials no longer code. Between `Writer::start_estimate` and
 `Writer::finish_estimate` every symbol adds its table cost and adaptive
-models adapt in a scratch copy of `TileCdfs` (one ~8 KiB copy per
-estimate), so nothing is coded, the tile's models and record are
+models adapt in a scratch copy of `TileCdfs` (each model copied from the
+live one on its first use in an estimate, tagged with the estimate's
+number; the earlier whole-set 8 KiB copy per estimate cost 1.5M per P
+and 7.5M per key frame), so nothing is coded, the tile's models and record are
 untouched, and deferred CDEF indices are skipped. `BlockCoder::trial_bits`
 (skip trial, layout trials, intra candidates), `intra_leaf_cost` (key
 planning) and the legacy 8×8 coder in `inter.rs` price this way; only the
