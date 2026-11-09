@@ -36,12 +36,40 @@ const MANTISSA_COST: [f32; 1 << MANTISSA_BITS] = mantissa_cost_table();
 /// where a floating-point `log2` showed up in profiles.
 #[must_use]
 pub fn probability_bits(p: u32) -> f32 {
+    let (shift, index) = bucket(p);
+    shift as f32 + MANTISSA_COST[index]
+}
+
+/// The whole bits and mantissa table index of a 15-bit probability (clamped
+/// to `1..PROB_TOP`): the normalising shift to [2^14, 2^15) and the top
+/// [`MANTISSA_BITS`] bits below the leading one.
+fn bucket(p: u32) -> (usize, usize) {
     let p = p.clamp(1, PROB_TOP - 1);
     let shift = p.leading_zeros() - (u32::BITS - (NORMALISED_BITS + 1));
     let normalised = p << shift;
     let index = (normalised >> (NORMALISED_BITS - MANTISSA_BITS)) as usize - MANTISSA_COST.len();
-    shift as f32 + MANTISSA_COST[index]
+    (shift as usize, index)
 }
+
+/// [`probability_cost_q9`] for every (shift, mantissa index) of [`bucket`],
+/// computed at compile time with the same `f32` arithmetic as
+/// [`probability_bits`], so the lookup equals the float formula exactly
+/// (rate estimates call it for every priced symbol, where the `f32`
+/// rounding was a large share of their cost).
+const COST_Q9: [[u16; 1 << MANTISSA_BITS]; NORMALISED_BITS as usize + 1] = {
+    let mut table = [[0; 1 << MANTISSA_BITS]; NORMALISED_BITS as usize + 1];
+    let mut shift = 0;
+    while shift < table.len() {
+        let mut index = 0;
+        while index < MANTISSA_COST.len() {
+            let bits = shift as f32 + MANTISSA_COST[index];
+            table[shift][index] = (bits * COST_UNITS_PER_BIT as f32).round() as u16;
+            index += 1;
+        }
+        shift += 1;
+    }
+    table
+};
 
 /// Cost in bits of symbol `s` under inverse CDF `icdf`.
 #[must_use]
@@ -57,7 +85,8 @@ pub fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
 /// [`probability_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded.
 #[must_use]
 pub fn probability_cost_q9(p: u32) -> u32 {
-    (probability_bits(p) * COST_UNITS_PER_BIT as f32).round() as u32
+    let (shift, index) = bucket(p);
+    u32::from(COST_Q9[shift][index])
 }
 
 /// [`symbol_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded.
@@ -171,6 +200,14 @@ const fn log2_unit(mut x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cost_table_equals_the_float_formula_for_every_probability() {
+        for p in 0..=PROB_TOP {
+            let float = (probability_bits(p) * COST_UNITS_PER_BIT as f32).round() as u32;
+            assert_eq!(probability_cost_q9(p), float, "p {p}");
+        }
+    }
 
     #[test]
     fn table_cost_tracks_log2() {
