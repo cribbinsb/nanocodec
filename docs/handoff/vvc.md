@@ -1,5 +1,99 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-next: rate control, quality and CPU (2026-11-09)
+
+Worktree `~/nanocodec-data/worktrees/vvc-next` (branch `vvc-next`), target
+`~/nanocodec-data/targets/vvc-next`; frozen binaries `targets/vvc-c<N>/`.
+Diagnostic tools (no YUV written): `~/nanocodec-data/work/vvc/tools/`
+(`probe.py` one streamed point via `nceval.point.run_point`; `cg.sh`
+callgrind of one CBR encode; `pdiff.py` per-P-frame profile from a 20-frame
+minus a 1-frame profile). Jetson: `~/nanocodec-data/work/vvc-timing.sh` on
+the Jetson (HEVC vs VVC, CBR 300 kbps, 150 f, crowd_mot17_09 + bodycam_bc1)
+under `jetson-timed.sh`.
+
+### Rate control and the n/a periodic-key term
+
+- **QP range** (`ab697094`): VVC used the shared `RateModel::QP` whose
+  largest quantizer is 51, so CBR could not go coarser (VVC 8-bit allows
+  63): pan_jaad_0101 at 150 kbps coded 2.8x its target at QP 51. VVC now has
+  its own `RATE_MODEL` (0..63, HEVC's first-key lookahead 0.5). The step
+  model (2^(q/6)) is HEVC's, so no other calibration was needed: at
+  300 kbps VVC and HEVC land within 1% of each other's rate. Screen
+  (proxy-4): BETTER, compliance wins 4 / losses 0, overrun frames 7 vs 28.
+- **Periodic-key term** (`13638f4b`, eval): FFmpeg 7.1's VVC decoder leaves
+  frames untyped (`key_frame` 0, `pict_type` ?), so J_real saw no VVC key
+  frames: periodic pulse n/a, first-key pulse 0 (the board's -4.59 dB), keys
+  counted in worst-1% and flicker. `framestats.probe_frames` now takes an
+  untyped frame's type from its packet's key flag.
+
+### Quality levers (each J_real staged TRAIN screen, vs the previous build)
+
+| Change | Commit | Result |
+|---|---|---|
+| HEVC dead zones (intra 171, inter 128 /512) instead of nearest rounding | `42dc0b44` | proxy-4 BETTER, J_real -17.0% |
+| SPS chroma QP table: HEVC 4:2:0 map of QP + offset (`chroma_qp.rs`) | `593a1bd9` | offset -3 WORSE (guards), 0 WORSE, **+3 BETTER** (full TRAIN J_real -1.2%, `67ec679c`) |
+| Two merge candidates (spatial + history + zero, `merge_idx`) | `e90d5889` | probes -1.3..-2.4% bits at equal PSNR (screened with the bundle below) |
+
+The chroma table cannot map a QP above itself (§7.4.3.4: the start point
+maps to itself), so `vvc.chroma_qp_offset` is folded into HEVC's map and
+clipped at the identity (6). Chroma finer than +3 trips the worst-1% luma
+guards: at our QPs chroma bits come straight from luma.
+
+### CPU (x86 callgrind, pan_jaad_0101 300 kbps; Jetson user time)
+
+Baseline (`772bc055`-equivalent, with the fixes above): key frame 6.57G
+instructions vs HEVC 0.50G; P frame 247M vs HEVC 80M. Jetson 150 f:
+VVC/HEVC 5.3x (crowd) / 5.8x (bodycam).
+
+Exact (byte-identical) cuts: fixed-size coefficient contexts, proven-zero
+transforms skipped (`hevc_forward_unless_zero` with
+`VvcQuantizer::largest_zero_coefficient`), stack scratch sized per block,
+deblocking on the 8-sample edge grid with row-wise gathers, predictors cached
+for `mode_bits`, no per-group allocations in the coefficient walk, empty
+level vectors for all-zero blocks. Non-exact: SAO statistics every 4th row
+(`vvc.sao_stats_row_step` 4, HEVC Default's), luma-only direction RD and a
+luma DC key-leaf planner cost (as HEVC's `key_leaf_cost`;
+`vvc.planner_angular_candidates` removed). SAO class reuse (HEVC's search
+interval 4) was tried and reverted: static_cam22 -3.1% J_real for it.
+
+Bundle screen (all non-exact CPU levers, c11 vs the chroma +3 build,
+`--dcpu -40 --k 0.1`): proxy-4 J_real -2.8% (quality J full +1.7%, low
++0.8%), no guard, periodic pulse -0.10 dB: BETTER. Long GOP (single key,
+900 f, 300 kbps, Y PSNR by thirds): long_pan_bdd_00c12bd0 VVC 32.49 / 27.43
+/ 30.71 vs HEVC 32.50 / 27.72 / 30.88; long_static_chirla_s024c2 36.16 /
+37.81 / 37.31 vs 36.81 / 38.36 / 37.82; rate 299.0-299.7 kbps on both: no
+drift, a steady offset.
+
+Now: key 4.1G, P ~120M (HEVC 80M); 20 f encodes -40% vs before the CPU work
+(pan 11.24G -> 6.72G, static_cam29 13.23G -> 7.76G). Jetson (before the
+last two exact cuts): 3.6x (crowd) / 4.2x (bodycam) HEVC.
+
+Where the rest goes (per P frame): encode_block 69M (32x32 forward
+transforms of inter leaves 14M, MC of all three planes again although the
+engine already predicted luma: HEVC's `CACHE_EXACT_LUMA` is not ported),
+engine decision 32M, end_frame CABAC replay 14M, deblocking 12M, SAO
+statistics ~15M. Key frames: the 67-direction SATD sweep is ~45% of a key
+(`vvc_intra::predict` costs ~6000 instructions per call; the angular kernel
+recomputes PDPC weights and side values per row and transposes horizontal
+modes with scalar stores), then 12 full RD candidates per leaf.
+
+### Next steps
+
+1. CPU to <= 1.3x HEVC: cache the engine's exact luma prediction; a
+   coarse-to-fine direction sweep (every other angular mode, then +-1) or a
+   faster angular kernel; inter-leaf transforms skipped by a residual bound
+   (HEVC's `pre_transform_zero_scale`, inexact); CTU 64 (fewer CTU/SAO/split
+   overheads, see below).
+2. Quality: chroma is now the main gap to HEVC at 150 kbps (luma within
+   +-0.35 dB, chroma 1.3-2.5 dB lower: HEVC gives chroma 6-9 QP more). Then
+   CTU 64 with implicit 32x32 TUs (coded size a multiple of 8 like HEVC,
+   boundary CTUs split implicitly; needs `sps_max_luma_transform_size_64_flag`
+   and per-TU cbf syntax), SAO merges (VVC syntax has merge left/up; we never
+   emit them), temporal MVP, sign data hiding, and a VVC trellis (contexts use
+   the same right/below template as AV1's, but VVC scans 4x4 groups, so the
+   state is the current group plus the two neighbouring columns/rows).
+
+
 Branch: `feature/h266-experimental`, based on `8497d16e`.
 Worktree: `~/nanocodec-data/worktrees/h266-experimental`.
 Target directory: `~/nanocodec-data/targets/h266-experimental`.
