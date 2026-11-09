@@ -100,7 +100,7 @@ fn all_codecs_default_fast_key_p_and_repeated_headers_match_encoder_recon() {
                         if codec == "hevc" {
                             "hevc-fast"
                         } else {
-                            "h264-balanced"
+                            "h264-fast"
                         }
                         .into(),
                     ]);

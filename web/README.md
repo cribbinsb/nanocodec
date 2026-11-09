@@ -60,9 +60,9 @@ are needed: each worker has its own ordinary WASM memory.
 - **Fixed quantizer:** native fixed QP (0–51 for H.264/HEVC,1–255 AV1
   qindex; 0–255 VP9 qindex, where 0 is lossless). Lower values usually preserve more detail at a larger bitrate.
   QP numbers are not comparable between codecs. Lower QP generally means more data.
-- **Fast:** uses the checked-in `candidates/h264-joint-fast`, `hevc-fast`, or
-  `av1-fast` preset. These are explicit speed/quality tradeoffs. VP9 currently
-  has one scalar preset, so its preset control is disabled.
+- **Fast:** uses the checked-in `h264-fast`, `hevc-fast`, `av1-fast` or
+  `vp9-fast` preset (the same files as the CLI's `--preset`). These are
+  explicit speed/quality tradeoffs. AV2 has no Fast preset yet.
 - **Other live changes:** codec, quantizer, preset, GOP, resolution and fps changes
   restart both pipelines on a keyframe and
   clears statistics/download buffers. Video files continue from their current
