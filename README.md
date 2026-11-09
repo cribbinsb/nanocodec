@@ -1,6 +1,6 @@
 # nanocodec
 
-**Fast, low-latency video encoders for live camera streams: H.264, HEVC and AV1 (with VP9 and AV2 in progress).
+**Fast, low-latency video encoders for live camera streams: H.264, HEVC, AV1, VP9 and AV2.
 One shared Rust engine, five standard-conformant codecs, single-core real time, and Rust decoders that run in the
 browser.**
 
@@ -31,10 +31,17 @@ and that this advantage disappears under NEG. Plain VMAF is in the last column f
 | H.264 | openh264 (realtime) | **−23.8%** | **−27.1%** | **−15.4%** | −30.2% |
 | HEVC | SVT-AV1 M12 `--rtc` | **−16.7%** | −0.3% | **−18.4%** | −24.4% |
 | AV1 | SVT-AV1 M12 `--rtc` | **−18.9%** | **−4.9%** | **−11.2%** | −24.1% |
+| VP9 | our HEVC | **−3.0%** | **−2.8%** | +7.5% | +11.7% |
+| AV2 | our AV1 | **−0.6%** | **−7.1%** | **−15.1%** | +26.1% |
 
 Our H.264 is clearly ahead of openh264 on every metric. Our HEVC and AV1 beat SVT-AV1's realtime mode by 17–19% on
 PSNR and 11–18% on MS-SSIM; on VMAF NEG, HEVC is level and AV1 is about 5% ahead. Our worst frames are much better
 than SVT's (worst-1% PSNR BD about −36%), and none of our points breaks the 1 s buffer.
+
+VP9 and AV2 are compared against our own HEVC and AV1, since matching those is their goal. **Our AV2 beats our AV1**
+by about 7% on the combined measure (every content class better, worst frames 14% better). **Our VP9 is about level
+with our HEVC** overall: ahead on PSNR and VMAF NEG, behind on MS-SSIM, and still weaker on fast motion at low rates.
+On the fixed-QP scoreboard, our AV2 beats SVT-AV1 M12 by about 16% on PSNR.
 
 ### Against x264 and x265 (CBR)
 
@@ -148,10 +155,9 @@ expose `Decoder::decode(packet)` returning `nc_common::Picture`.
 
 ## Status
 
-H.264, HEVC and AV1 are the production codecs. **VP9 and AV2** were recently moved onto the shared engine and are
-improving fast:
-- VP9 is within about 10% of our HEVC on PSNR.
-- AV2 is within 0.1–0.8 dB of our AV1 at 300 kbps and ahead on static and bodycam content.
+All five codecs run on the shared engine and are checked bit-exact against their standard decoders. H.264, HEVC and
+AV1 are the most mature. AV2 now beats our AV1 at a similar CPU cost on the PC (about 2x on ARM, being worked on);
+VP9 is about level with our HEVC on quality and costs about 1.5x its CPU.
 
 See [docs/STATUS.md](docs/STATUS.md) for current numbers, [DESIGN_NOTES.md](DESIGN_NOTES.md) for the architecture,
 and [docs/handoff/](docs/handoff/) for per-area notes.
