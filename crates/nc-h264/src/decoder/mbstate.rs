@@ -113,6 +113,9 @@ pub(super) struct MbState {
     /// CABAC: absolute motion vector differences of each 4x4 block,
     /// saturated (only sums up to 33 matter, §9.3.3.1.1.7).
     pub abs_mvd: [[u8; 2]; 16],
+    /// An inter macroblock whose 4x4 blocks all share one vector and
+    /// reference (one prediction block; set by the macroblock layer).
+    pub single_motion: bool,
 }
 
 impl MbState {
@@ -133,6 +136,7 @@ impl MbState {
         ref_idx: [-1; 4],
         ref_pic: [0; 4],
         abs_mvd: [[0; 2]; 16],
+        single_motion: false,
     };
 
     pub fn is_intra(&self) -> bool {

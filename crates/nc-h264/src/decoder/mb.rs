@@ -45,10 +45,21 @@ pub(super) struct SliceParams<'a> {
     pub dequantiser: &'a Dequantiser,
 }
 
-/// The decoded macroblock beyond its [`MbState`]: `I_PCM` samples.
+/// Per-macroblock scratch beyond its [`MbState`], reused: the `I_PCM`
+/// samples and the levels of the residual block being parsed.
 #[derive(Debug)]
 pub(super) struct MbExtra {
     pub pcm: [u8; PCM_LUMA_SAMPLES + PCM_CHROMA_SAMPLES],
+    pub levels: Coeffs,
+}
+
+impl MbExtra {
+    pub fn new() -> Self {
+        Self {
+            pcm: [0; PCM_LUMA_SAMPLES + PCM_CHROMA_SAMPLES],
+            levels: Coeffs::new(),
+        }
+    }
 }
 
 /// A `P_Skip` macroblock (§8.4.1.1).
@@ -65,6 +76,7 @@ pub(super) fn skip(
     let id = reference_id(params, 0)?;
     cur.ref_idx = [0; 4];
     cur.ref_pic = [id; 4];
+    cur.single_motion = true;
     Ok(())
 }
 
@@ -89,7 +101,16 @@ pub(super) fn decode<S: MbSyntax>(
     }
     if let Some(p_type) = inter {
         let p8x8 = inter_prediction(syntax, params, nb, cur, p_type)?;
-        return coded_residual(syntax, params, nb, qp, cur, residual, p8x8);
+        return coded_residual(
+            syntax,
+            params,
+            nb,
+            qp,
+            cur,
+            residual,
+            &mut extra.levels,
+            p8x8,
+        );
     }
     cur.ref_idx.fill(-1);
     match mb_type {
@@ -119,7 +140,16 @@ pub(super) fn decode<S: MbSyntax>(
             if !params.monochrome {
                 cur.chroma_pred_mode = syntax.intra_chroma_pred_mode(nb)?;
             }
-            coded_residual(syntax, params, nb, qp, cur, residual, false)
+            coded_residual(
+                syntax,
+                params,
+                nb,
+                qp,
+                cur,
+                residual,
+                &mut extra.levels,
+                false,
+            )
         }
         _ => {
             // Intra_16x16: prediction mode and coded block patterns in mb_type.
@@ -137,7 +167,7 @@ pub(super) fn decode<S: MbSyntax>(
             }
             *qp = next_qp(*qp, syntax.mb_qp_delta()?);
             cur.qp = *qp as u8;
-            residual_layer(syntax, params, nb, cur, residual)
+            residual_layer(syntax, params, nb, cur, residual, &mut extra.levels)
         }
     }
 }
@@ -152,6 +182,7 @@ fn coded_residual<S: MbSyntax>(
     qp: &mut i32,
     cur: &mut MbState,
     residual: &mut Residual,
+    levels: &mut Coeffs,
     p8x8_small: bool,
 ) -> Result<()> {
     cur.cbp = syntax.coded_block_pattern(nb, cur, params.monochrome)?;
@@ -165,7 +196,7 @@ fn coded_residual<S: MbSyntax>(
     }
     *qp = next_qp(*qp, syntax.mb_qp_delta()?);
     cur.qp = *qp as u8;
-    residual_layer(syntax, params, nb, cur, residual)
+    residual_layer(syntax, params, nb, cur, residual, levels)
 }
 
 /// `QP_Y` from `QP_Y`,PRED and `mb_qp_delta` (eq. 7-37).
@@ -180,23 +211,23 @@ fn residual_layer<S: MbSyntax>(
     nb: &Neighbours<'_>,
     cur: &mut MbState,
     residual: &mut Residual,
+    coeffs: &mut Coeffs,
 ) -> Result<()> {
     let dq = params.dequantiser;
     let intra = cur.is_intra();
     let qp = i32::from(cur.qp);
-    let mut coeffs = Coeffs::new();
     let i16x16 = matches!(cur.kind, MbKind::Intra16x16(_));
     if i16x16 {
-        syntax.luma_dc(nb, cur, &mut coeffs)?;
-        dq.luma_dc(&coeffs, qp, residual);
+        syntax.luma_dc(nb, cur, coeffs)?;
+        dq.luma_dc(coeffs, qp, residual);
     }
     for b8 in 0..4 {
         if (cur.cbp_luma() >> b8) & 1 == 0 {
             continue;
         }
         if cur.transform_8x8 {
-            syntax.luma_8x8(nb, cur, b8, &mut coeffs)?;
-            dq.luma_8x8(&coeffs, intra, qp, b8, residual);
+            syntax.luma_8x8(nb, cur, b8, coeffs)?;
+            dq.luma_8x8(coeffs, intra, qp, b8, residual);
             continue;
         }
         for i in 0..4 {
@@ -206,8 +237,8 @@ fn residual_layer<S: MbSyntax>(
             } else {
                 Block4x4::Luma(x, y)
             };
-            syntax.block_4x4(nb, cur, block, &mut coeffs)?;
-            dq.luma_4x4(&coeffs, i16x16, intra, qp, y * 4 + x, residual);
+            syntax.block_4x4(nb, cur, block, coeffs)?;
+            dq.luma_4x4(coeffs, i16x16, intra, qp, y * 4 + x, residual);
         }
     }
     cur.nonzero = residual.luma_nonzero();
@@ -215,14 +246,14 @@ fn residual_layer<S: MbSyntax>(
         return Ok(());
     }
     for comp in 0..2 {
-        syntax.chroma_dc(nb, cur, comp, &mut coeffs)?;
-        dq.chroma_dc(&coeffs, intra, qp, comp, residual);
+        syntax.chroma_dc(nb, cur, comp, coeffs)?;
+        dq.chroma_dc(coeffs, intra, qp, comp, residual);
     }
     if cur.cbp_chroma() == 2 {
         for comp in 0..2 {
             for b in 0..4 {
-                syntax.block_4x4(nb, cur, Block4x4::ChromaAc(comp, b), &mut coeffs)?;
-                dq.chroma_ac(&coeffs, intra, qp, comp, b, residual);
+                syntax.block_4x4(nb, cur, Block4x4::ChromaAc(comp, b), coeffs)?;
+                dq.chroma_ac(coeffs, intra, qp, comp, b, residual);
             }
         }
     }
@@ -333,6 +364,7 @@ fn inter_prediction<S: MbSyntax>(
             let pred = mvpred::predict(nb, cur, (x, y, w, h), partition, index);
             set_motion(cur, (x, y, w, h), pred, mvd);
         }
+        cur.single_motion = partition == Partition::P16x16 || has_single_motion(cur);
         return Ok(false);
     }
     debug_assert!(p_type == MB_TYPE_P_8X8 || p_type == MB_TYPE_P_8X8_REF0);
@@ -360,7 +392,14 @@ fn inter_prediction<S: MbSyntax>(
             set_motion(cur, (x, y, w, h), pred, mvd);
         }
     }
+    cur.single_motion = has_single_motion(cur);
     Ok(subs.iter().any(|&s| s != SubPartition::P8x8))
+}
+
+/// Whether every 4x4 block of `cur` has the same vector and reference
+/// index (the same index also means the same weights).
+fn has_single_motion(cur: &MbState) -> bool {
+    cur.mvs.iter().all(|&mv| mv == cur.mvs[0]) && cur.ref_idx.iter().all(|&r| r == cur.ref_idx[0])
 }
 
 /// Record `ref_idx` (and its picture) for the 8x8 blocks of a partition.

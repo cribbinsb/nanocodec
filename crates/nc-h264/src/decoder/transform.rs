@@ -282,6 +282,16 @@ impl Residual {
         self.luma_8x8_coded &= !(1 << b8);
     }
 
+    /// Whether any luma block has coefficients.
+    pub fn has_luma(&self) -> bool {
+        self.luma_coded != 0 || self.luma_8x8_coded != 0
+    }
+
+    /// Whether any chroma block of either component has coefficients.
+    pub fn has_chroma_any(&self) -> bool {
+        self.chroma_coded != [0; 2]
+    }
+
     /// Whether chroma block `b` of `comp` has coefficients.
     pub fn has_chroma(&self, comp: usize, b: usize) -> bool {
         (self.chroma_coded[comp] >> b) & 1 != 0

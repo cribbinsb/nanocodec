@@ -59,9 +59,7 @@ pub(super) struct InterContext<'a> {
 impl InterContext<'_> {
     /// Predict the P macroblock `mb` at macroblock position (`mx`, `my`).
     pub fn predict(&self, picture: &mut Picture, mb: &MbState, mx: usize, my: usize) -> Result<()> {
-        let uniform = mb.mvs.iter().all(|&mv| mv == mb.mvs[0])
-            && mb.ref_idx.iter().all(|&r| r == mb.ref_idx[0]);
-        if uniform {
+        if mb.single_motion {
             return self.block(picture, mb.mvs[0], mb.ref_idx[0], (mx * 16, my * 16), 0);
         }
         for b8 in 0..4 {
@@ -102,7 +100,7 @@ impl InterContext<'_> {
     ) -> Result<()> {
         let reference = usize::try_from(ref_idx)
             .ok()
-            .and_then(|r| self.refs.get(r).cloned().flatten())
+            .and_then(|r| self.refs.get(r).and_then(Option::as_ref))
             .ok_or(DecodeError::Malformed("inter prediction from no picture"))?;
         let reference = &reference.picture;
         let side = SIDES[size];

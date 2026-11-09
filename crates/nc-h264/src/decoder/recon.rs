@@ -112,7 +112,8 @@ pub(super) fn reconstruct(
             );
         }
     }
-    if ctx.monochrome {
+    // Inter chroma without coefficients is the prediction already.
+    if ctx.monochrome || (!mb.is_intra() && !residual.has_chroma_any()) {
         return Ok(());
     }
     for (comp, index) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
@@ -189,6 +190,9 @@ fn add_luma(
     mb: &MbState,
     residual: &mut Residual,
 ) {
+    if !residual.has_luma() {
+        return;
+    }
     if mb.transform_8x8 {
         for b8 in 0..4 {
             if !residual.has_luma_8x8(b8) {

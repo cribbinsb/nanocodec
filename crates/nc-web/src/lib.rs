@@ -326,7 +326,14 @@ impl BrowserDecoder {
             return Err(js_error("Packet exceeds the16MiB browser limit"));
         }
         let picture = match &mut self.inner {
-            DecoderKind::H264(d) => d.decode(packet),
+            DecoderKind::H264(d) => {
+                let picture = d.decode(packet).map_err(js_error)?;
+                // Hand the replaced frame back for the decoder to reuse.
+                if let Some(previous) = self.last.replace(picture) {
+                    d.recycle(previous);
+                }
+                return Ok(());
+            }
             DecoderKind::Hevc(d) => d.decode(packet),
             DecoderKind::Av1(d) => {
                 let picture = d.decode(packet).map_err(js_error)?;

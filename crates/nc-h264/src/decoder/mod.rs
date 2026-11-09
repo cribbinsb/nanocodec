@@ -159,9 +159,7 @@ impl Decoder {
             current: None,
             mbs: Vec::new(),
             residual: Box::new(Residual::new()),
-            extra: Box::new(MbExtra {
-                pcm: [0; mb::PCM_LUMA_SAMPLES + mb::PCM_CHROMA_SAMPLES],
-            }),
+            extra: Box::new(MbExtra::new()),
             dsp,
             kernels,
             cavlc: CavlcTables::new(),
@@ -174,6 +172,12 @@ impl Decoder {
     #[cfg(test)]
     pub(crate) fn corrupt_references(&mut self, value: u8) {
         self.dpb.corrupt_pictures(value);
+    }
+
+    /// Hand back a picture this decoder returned, once the caller is done
+    /// with it: a later picture reuses its buffer.
+    pub fn recycle(&mut self, picture: Picture) {
+        self.pool.give_back(picture);
     }
 
     /// Colour signalling of the active SPS (`None` before the first one).
@@ -437,7 +441,7 @@ impl Decoder {
             &slices,
             sps.monochrome,
         );
-        let visible = crop(&picture, &sps)?;
+        let visible = crop(&picture, &sps, self.pool.take_output(&sps)?);
         let reset = header.marking.resets();
         if header.reference {
             picture.extend_borders();
@@ -462,10 +466,9 @@ impl Decoder {
     }
 }
 
-/// The visible part of a decoded picture (frame cropping, §7.4.2.1.1).
-fn crop(picture: &Picture, sps: &Sps) -> Result<Picture> {
-    let (width, height) = sps.visible_size();
-    let mut visible = Picture::new(width, height, 0)?;
+/// The visible part of a decoded picture (frame cropping, §7.4.2.1.1),
+/// copied into `visible` (of the visible size, samples stale).
+fn crop(picture: &Picture, sps: &Sps, mut visible: Picture) -> Picture {
     for plane in PlaneIndex::ALL {
         let (dx, dy) = if plane == PlaneIndex::Y {
             (sps.crop.left, sps.crop.top)
@@ -480,5 +483,5 @@ fn crop(picture: &Picture, sps: &Sps) -> Result<Picture> {
                 .copy_from_slice(&source.row(y + dy)[dx..dx + w]);
         }
     }
-    Ok(visible)
+    visible
 }

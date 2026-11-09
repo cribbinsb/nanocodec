@@ -226,20 +226,23 @@ fn decode_stream<R: BufRead>(
                 unreachable!("H.264 decoder for H.264 input");
             };
             let mut queue = nc_h264::OutputQueue::default();
-            let mut write = |pictures: Vec<Picture>| -> Result<(), String> {
+            // Written pictures go back to the decoder for reuse.
+            let mut write = |h264: &mut nc_h264::Decoder, pictures: Vec<Picture>| {
                 for picture in pictures {
                     shown += 1;
-                    output(&Shown::whole(picture))?;
+                    let frame = Shown::whole(picture);
+                    output(&frame)?;
+                    h264.recycle(frame.picture);
                 }
-                Ok(())
+                Ok::<(), String>(())
             };
             read_nal_units(input, |nal| {
                 match h264.decode_nal(nal).map_err(|error| error.to_string())? {
-                    Some(frame) => write(queue.push(frame)),
+                    Some(frame) => write(h264, queue.push(frame)),
                     None => Ok(()),
                 }
             })?;
-            write(queue.flush())?;
+            write(h264, queue.flush())?;
             0
         }
         Codec::Vvc => read_annex_b(codec, input, |packet| {

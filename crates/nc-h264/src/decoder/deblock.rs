@@ -5,7 +5,7 @@
 //! Boundary strengths (§8.7.2.1) come from the macroblock states; the
 //! sample filters of each edge (§8.7.2.3, §8.7.2.4) are the nc-dsp kernels.
 
-use nc_common::{Picture, PlaneIndex, PlaneViewMut};
+use nc_common::Picture;
 use nc_dsp::Dsp;
 use nc_encoder::Mv;
 
@@ -33,8 +33,37 @@ pub(super) struct SliceFilter {
 /// horizontal edges), per luma edge, per 4-sample segment.
 type Strengths = [[[u8; 4]; 4]; 2];
 
-/// Deblock `picture` (`width_mbs` macroblocks per row); `slices[i]` is the
-/// filter of slice `i + 1` (`MbState::slice`).
+/// One edge's thresholds (§8.7.2.2): `alpha`, `beta` and `tC0` per bS.
+#[derive(Debug, Clone, Copy)]
+struct Thresholds {
+    alpha: u8,
+    beta: u8,
+    tc0: [u8; 3],
+}
+
+impl Thresholds {
+    /// The thresholds at the average of `qp_p` and `qp_q` (eqs. 8-460..8-462).
+    fn at(qp_p: u8, qp_q: u8, control: DeblockControl) -> Self {
+        let average = (i32::from(qp_p) + i32::from(qp_q) + 1) >> 1;
+        let index =
+            |offset_div2: i8| (average + 2 * i32::from(offset_div2)).clamp(0, MAX_INDEX) as usize;
+        let index_a = index(control.alpha_offset_div2);
+        Self {
+            alpha: DEBLOCK_ALPHA[index_a],
+            beta: DEBLOCK_BETA[index(control.beta_offset_div2)],
+            tc0: DEBLOCK_TC0[index_a],
+        }
+    }
+
+    /// `tC0` of each segment's bS (unused for 0 and 4).
+    fn tc0s(self, bs: [u8; 4]) -> [u8; 4] {
+        bs.map(|b| match b {
+            1..=3 => self.tc0[usize::from(b) - 1],
+            _ => 0,
+        })
+    }
+}
+
 pub(super) fn deblock_picture(
     dsp: &Dsp,
     picture: &mut Picture,
@@ -46,24 +75,82 @@ pub(super) fn deblock_picture(
     if slices.iter().all(|s| !s.control.filters()) {
         return;
     }
-    let uniform: Vec<bool> = mbs.iter().map(is_uniform_inter).collect();
-    let strengths: Vec<Option<Strengths>> = (0..mbs.len())
-        .map(|addr| strengths(mbs, &uniform, width_mbs, slices, addr))
-        .collect();
-    let planes: &[PlaneIndex] = if monochrome {
-        &[PlaneIndex::Y]
-    } else {
-        &PlaneIndex::ALL
-    };
-    for &plane in planes {
-        let mut view = picture.plane_mut(plane).view_mut();
-        for (addr, bs) in strengths.iter().enumerate() {
-            let Some(bs) = bs else { continue };
-            let filter = &slices[mbs[addr].slice as usize - 1];
-            for (dir, edges) in bs.iter().enumerate() {
-                filter_edges(
-                    dsp, &mut view, plane, mbs, width_mbs, addr, dir, edges, *filter,
+    let [luma, cb, cr] = picture.planes_mut();
+    let (mut luma, mut cb, mut cr) = (luma.view_mut(), cb.view_mut(), cr.view_mut());
+    for addr in 0..mbs.len() {
+        let Some(bs) = strengths(mbs, width_mbs, slices, addr) else {
+            continue;
+        };
+        let mb = &mbs[addr];
+        let filter = slices[mb.slice as usize - 1];
+        let (mx, my) = (addr % width_mbs, addr / width_mbs);
+        let neighbours = [addr.wrapping_sub(1), addr.wrapping_sub(width_mbs)];
+        for (dir, (edges, &neighbour)) in bs.iter().zip(&neighbours).enumerate() {
+            let vertical = dir == 0;
+            // Luma: edge 0 averages with the neighbour, the internal
+            // edges use the macroblock's own QP.
+            let internal = Thresholds::at(filter_qp(mb), filter_qp(mb), filter.control);
+            for (edge, &edge_bs) in edges.iter().enumerate() {
+                if edge_bs == [0; 4] {
+                    continue;
+                }
+                let t = if edge == 0 {
+                    Thresholds::at(filter_qp(&mbs[neighbour]), filter_qp(mb), filter.control)
+                } else {
+                    internal
+                };
+                let along = edge * 4;
+                let pos = if vertical {
+                    (mx * 16 + along, my * 16)
+                } else {
+                    (mx * 16, my * 16 + along)
+                };
+                dsp.h264_deblock_luma_edge(
+                    &mut luma,
+                    pos,
+                    vertical,
+                    edge_bs,
+                    t.tc0s(edge_bs),
+                    (t.alpha, t.beta),
                 );
+            }
+            if monochrome {
+                continue;
+            }
+            // Chroma edges 0 and 1 (4 samples apart) lie on luma edges
+            // 0 and 2 and take their bS.
+            for (comp, plane) in [&mut cb, &mut cr].into_iter().enumerate() {
+                let offset = filter.chroma_qp_offset[comp];
+                for chroma_edge in 0..2 {
+                    let edge_bs = edges[2 * chroma_edge];
+                    if edge_bs == [0; 4] {
+                        continue;
+                    }
+                    let p = if chroma_edge == 0 {
+                        &mbs[neighbour]
+                    } else {
+                        mb
+                    };
+                    let t = Thresholds::at(
+                        chroma_qp(filter_qp(p), offset),
+                        chroma_qp(filter_qp(mb), offset),
+                        filter.control,
+                    );
+                    let along = chroma_edge * 4;
+                    let pos = if vertical {
+                        (mx * 8 + along, my * 8)
+                    } else {
+                        (mx * 8, my * 8 + along)
+                    };
+                    dsp.h264_deblock_chroma_edge(
+                        plane,
+                        pos,
+                        vertical,
+                        edge_bs,
+                        t.tc0s(edge_bs),
+                        (t.alpha, t.beta),
+                    );
+                }
             }
         }
     }
@@ -74,88 +161,10 @@ fn filter_qp(mb: &MbState) -> u8 {
     if mb.kind == MbKind::IPcm { 0 } else { mb.qp }
 }
 
-/// Filter the edges of one direction (0 vertical, 1 horizontal) of
-/// macroblock `addr` in `plane`.
-#[allow(clippy::too_many_arguments)]
-fn filter_edges(
-    dsp: &Dsp,
-    view: &mut PlaneViewMut<'_>,
-    plane: PlaneIndex,
-    mbs: &[MbState],
-    width_mbs: usize,
-    addr: usize,
-    dir: usize,
-    bs: &[[u8; 4]; 4],
-    filter: SliceFilter,
-) {
-    let mb = &mbs[addr];
-    let (mx, my) = (addr % width_mbs, addr / width_mbs);
-    let neighbour = if dir == 0 {
-        addr.wrapping_sub(1)
-    } else {
-        addr.wrapping_sub(width_mbs)
-    };
-    let vertical = dir == 0;
-    let edges: &[usize] = if plane == PlaneIndex::Y {
-        &[0, 1, 2, 3]
-    } else {
-        &[0, 2]
-    };
-    for &edge in edges {
-        let edge_bs = bs[edge];
-        if edge_bs == [0; 4] {
-            continue;
-        }
-        let p = if edge == 0 { &mbs[neighbour] } else { mb };
-        let (qp_p, qp_q) = match plane {
-            PlaneIndex::Y => (filter_qp(p), filter_qp(mb)),
-            PlaneIndex::U | PlaneIndex::V => {
-                let offset = filter.chroma_qp_offset[plane as usize - 1];
-                (
-                    chroma_qp(filter_qp(p), offset),
-                    chroma_qp(filter_qp(mb), offset),
-                )
-            }
-        };
-        // qPav and the threshold indices (eqs. 8-460..8-462).
-        let average = (i32::from(qp_p) + i32::from(qp_q) + 1) >> 1;
-        let index =
-            |offset_div2: i8| (average + 2 * i32::from(offset_div2)).clamp(0, MAX_INDEX) as usize;
-        let index_a = index(filter.control.alpha_offset_div2);
-        let (alpha, beta) = (
-            DEBLOCK_ALPHA[index_a],
-            DEBLOCK_BETA[index(filter.control.beta_offset_div2)],
-        );
-        let tc0 = edge_bs.map(|b| match b {
-            1..=3 => DEBLOCK_TC0[index_a][usize::from(b) - 1],
-            _ => 0,
-        });
-        if plane == PlaneIndex::Y {
-            let along = edge * 4;
-            let (x, y) = if vertical {
-                (mx * 16 + along, my * 16)
-            } else {
-                (mx * 16, my * 16 + along)
-            };
-            dsp.h264_deblock_luma_edge(view, (x, y), vertical, edge_bs, tc0, (alpha, beta));
-        } else {
-            // Chroma edges 0 and 1 (4 samples apart) lie on luma edges 0 and 2.
-            let along = edge * 2;
-            let (x, y) = if vertical {
-                (mx * 8 + along, my * 8)
-            } else {
-                (mx * 8, my * 8 + along)
-            };
-            dsp.h264_deblock_chroma_edge(view, (x, y), vertical, edge_bs, tc0, (alpha, beta));
-        }
-    }
-}
-
 /// The boundary strengths of macroblock `addr`, or `None` when it is not
 /// filtered or every strength is 0.
 fn strengths(
     mbs: &[MbState],
-    uniform: &[bool],
     width_mbs: usize,
     slices: &[SliceFilter],
     addr: usize,
@@ -174,16 +183,24 @@ fn strengths(
             .then_some(neighbour)
     };
     let (left_addr, above_addr) = (addr.wrapping_sub(1), addr.wrapping_sub(width_mbs));
-    let left = edge_neighbour(mx > 0, left_addr).map(|n| (n, uniform[left_addr]));
-    let above = edge_neighbour(my > 0, above_addr).map(|n| (n, uniform[above_addr]));
+    let left = edge_neighbour(mx > 0, left_addr).map(|n| (n, is_uniform_inter(n)));
+    let above = edge_neighbour(my > 0, above_addr).map(|n| (n, is_uniform_inter(n)));
     let mut out = [[[0u8; 4]; 4]; 2];
-    let q_uniform = uniform[addr];
+    let q_uniform = is_uniform_inter(mb);
+    if q_uniform {
+        // Only the macroblock edges can be filtered.
+        for (dir, (neighbour, out_dir)) in [left, above].into_iter().zip(&mut out).enumerate() {
+            if let Some((p_mb, p_uniform)) = neighbour {
+                out_dir[0] = edge_strengths(p_mb, mb, dir, 0, p_uniform);
+            }
+        }
+        return (out != [[[0; 4]; 4]; 2]).then_some(out);
+    }
     for (dir, (neighbour, out_dir)) in [left, above].into_iter().zip(&mut out).enumerate() {
         for (edge, out_edge) in out_dir.iter_mut().enumerate() {
             // With the 8x8 transform the luma edges 1 and 3 are not
-            // transform block edges and are not filtered (§8.7). The
-            // internal edges of a uniform inter macroblock are all bS 0.
-            if (mb.transform_8x8 && edge % 2 == 1) || (edge > 0 && q_uniform) {
+            // transform block edges and are not filtered (§8.7).
+            if mb.transform_8x8 && edge % 2 == 1 {
                 continue;
             }
             let (p_mb, p_uniform) = if edge == 0 {
@@ -192,9 +209,9 @@ fn strengths(
                     None => continue,
                 }
             } else {
-                (mb, q_uniform)
+                (mb, false)
             };
-            *out_edge = edge_strengths(p_mb, mb, dir, edge, q_uniform && p_uniform);
+            *out_edge = edge_strengths(p_mb, mb, dir, edge, p_uniform && q_uniform);
         }
     }
     (out != [[[0; 4]; 4]; 2]).then_some(out)
@@ -204,10 +221,7 @@ fn strengths(
 /// vector and reference: its internal edges are bS 0, and an edge to
 /// another such macroblock has one bS (most of a P picture).
 fn is_uniform_inter(mb: &MbState) -> bool {
-    !mb.is_intra()
-        && mb.nonzero == 0
-        && mb.mvs.iter().all(|&mv| mv == mb.mvs[0])
-        && mb.ref_pic.iter().all(|&r| r == mb.ref_pic[0])
+    mb.single_motion && mb.nonzero == 0
 }
 
 /// The four segment strengths of luma edge `edge` of direction `dir` of

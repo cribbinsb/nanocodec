@@ -46,11 +46,14 @@ impl SliceDecoder<'_> {
         if self.mbs[addr].slice != 0 {
             return Err(DecodeError::Malformed("macroblock decoded twice"));
         }
-        let nb = Neighbours::of(self.mbs, self.width_mbs, addr, self.slice_no);
-        let mut cur = MbState::EMPTY;
+        // Decoded in place: every neighbour precedes `addr`.
+        let (before, rest) = self.mbs.split_at_mut(addr);
+        let cur = &mut rest[0];
+        *cur = MbState::EMPTY;
         cur.slice = self.slice_no;
+        let nb = Neighbours::of(before, self.width_mbs, addr, self.slice_no);
         if skipped(syntax, &nb) {
-            mb::skip(&self.params, &nb, &mut cur, self.qp)?;
+            mb::skip(&self.params, &nb, cur, self.qp)?;
             syntax.no_qp_delta();
         } else {
             mb::decode(
@@ -58,7 +61,7 @@ impl SliceDecoder<'_> {
                 &self.params,
                 &nb,
                 &mut self.qp,
-                &mut cur,
+                cur,
                 self.residual,
                 self.extra,
             )?;
@@ -68,12 +71,11 @@ impl SliceDecoder<'_> {
             &self.recon,
             self.picture,
             position,
-            &cur,
+            cur,
             &nb,
             self.residual,
             self.extra,
         )?;
-        self.mbs[addr] = cur;
         self.decoded += 1;
         Ok(())
     }

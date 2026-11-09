@@ -1,65 +1,59 @@
-//! Reuse of decoded picture buffers. Every picture the decoder allocates
-//! stays listed here; one is free again when the list holds its only
-//! reference (the DPB released it, or it was never a reference). Reusing
-//! it skips the allocation and zeroing of a padded frame per picture:
-//! reconstruction writes every sample of the coded area anyway.
+//! Picture buffers: reference pictures are shared with the DPB through
+//! `Arc`s that are also listed here; once the DPB releases one (the list
+//! holds its only reference) it goes to the shared [`PictureRecycler`],
+//! with non-reference reconstructions and the output pictures callers
+//! hand back. New reconstructions and output pictures come from the
+//! recycler, skipping the allocation and zeroing of a frame: both are
+//! written in full before they are read.
 
 use std::sync::Arc;
 
-use nc_common::Picture;
+use nc_common::{Picture, PictureRecycler};
 
 use super::Result;
-use super::sps::MAX_DPB_FRAMES;
-
-/// Buffers kept beyond the DPB's own: the current picture and one spare.
-const SPARE_PICTURES: usize = 2;
+use super::sps::Sps;
 
 /// The decoder's picture buffers.
 #[derive(Debug, Default)]
 pub(super) struct PicturePool {
-    pictures: Vec<Arc<Picture>>,
+    recycler: PictureRecycler,
+    /// Reference pictures handed to the DPB.
+    shared: Vec<Arc<Picture>>,
 }
 
 impl PicturePool {
-    /// A `width` x `height` picture with a `border`: a free buffer of that
-    /// size, or a new one. Its samples are stale.
+    /// A `width` x `height` picture with `border`; its samples are stale
+    /// when it is reused.
     pub fn take(&mut self, width: usize, height: usize, border: usize) -> Result<Picture> {
-        // Free buffers of another size (after a resolution change) go.
-        self.pictures
-            .retain(|p| Arc::strong_count(p) > 1 || (p.width(), p.height()) == (width, height));
-        let free = self.pictures.iter().position(|p| Arc::strong_count(p) == 1);
-        if let Some(index) = free {
-            let shared = self.pictures.swap_remove(index);
-            if let Ok(picture) = Arc::try_unwrap(shared) {
-                return Ok(picture);
+        let (released, kept): (Vec<_>, Vec<_>) = self
+            .shared
+            .drain(..)
+            .partition(|p| Arc::strong_count(p) == 1);
+        self.shared = kept;
+        for picture in released {
+            if let Ok(picture) = Arc::try_unwrap(picture) {
+                self.recycler.give(picture);
             }
         }
-        Ok(Picture::new(width, height, border)?)
+        Ok(self.recycler.take(width, height, border)?)
     }
 
-    /// Share `picture` (a reference picture) and keep track of it.
+    /// A picture of the visible size of `sps` for output.
+    pub fn take_output(&mut self, sps: &Sps) -> Result<Picture> {
+        let (width, height) = sps.visible_size();
+        self.take(width, height, 0)
+    }
+
+    /// Share the reference picture `picture` with the DPB.
     pub fn share(&mut self, picture: Picture) -> Arc<Picture> {
         let shared = Arc::new(picture);
-        self.keep(shared.clone());
+        self.shared.push(shared.clone());
         shared
     }
 
-    /// Return a picture nothing else uses.
+    /// Keep a picture nothing else uses.
     pub fn give_back(&mut self, picture: Picture) {
-        self.keep(Arc::new(picture));
-    }
-
-    fn keep(&mut self, shared: Arc<Picture>) {
-        self.pictures.push(shared);
-        // Bound memory: drop free buffers beyond what a full DPB needs.
-        while self.pictures.len() > MAX_DPB_FRAMES + SPARE_PICTURES {
-            match self.pictures.iter().position(|p| Arc::strong_count(p) == 1) {
-                Some(index) => {
-                    self.pictures.swap_remove(index);
-                }
-                None => break,
-            }
-        }
+        self.recycler.give(picture);
     }
 }
 
@@ -67,31 +61,23 @@ impl PicturePool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn released_pictures_are_reused() {
-        let mut pool = PicturePool::default();
-        let picture = pool.take(16, 16, 0).unwrap();
-        let shared = pool.share(picture);
-        let pointer = shared
+    fn address(picture: &Picture) -> *const u8 {
+        picture
             .plane(nc_common::PlaneIndex::Y)
             .view()
             .data()
-            .as_ptr();
+            .as_ptr()
+    }
+
+    #[test]
+    fn released_references_are_reused() {
+        let mut pool = PicturePool::default();
+        let picture = pool.take(16, 16, 0).unwrap();
+        let shared = pool.share(picture);
+        let pointer = address(&shared);
         // Still referenced: a new buffer.
-        let other = pool.take(16, 16, 0).unwrap();
-        assert_ne!(
-            other.plane(nc_common::PlaneIndex::Y).view().data().as_ptr(),
-            pointer
-        );
+        assert_ne!(address(&pool.take(16, 16, 0).unwrap()), pointer);
         drop(shared);
-        let reused = pool.take(16, 16, 0).unwrap();
-        assert_eq!(
-            reused
-                .plane(nc_common::PlaneIndex::Y)
-                .view()
-                .data()
-                .as_ptr(),
-            pointer
-        );
+        assert_eq!(address(&pool.take(16, 16, 0).unwrap()), pointer);
     }
 }
