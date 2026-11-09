@@ -21,6 +21,10 @@ const INITIAL_RANGE: u32 = 510;
 const SCALE_BITS: u32 = 7;
 /// Renormalisation is due once the range falls below this (§9.3.4.3.3).
 const RENORM_THRESHOLD: u32 = 256;
+/// Bits of `ivlCurrRange` (at least [`RENORM_THRESHOLD`] once renormalised).
+const RANGE_BITS: u32 = 9;
+/// The context state after an MPS (index 0) or an LPS (index 1).
+const NEXT_STATE: [[u8; 128]; 2] = [NEXT_STATE_MPS, NEXT_STATE_LPS];
 /// Zero bytes read past the end before the substream counts as malformed.
 const MAX_OVERRUN: usize = 4;
 /// Longest Exp-Golomb prefix a conforming bypass value can have.
@@ -81,34 +85,29 @@ impl<'a> Engine<'a> {
     #[inline]
     pub fn bin(&mut self, ctx: &mut Context) -> bool {
         let lps = u32::from(RANGE_TAB_LPS[ctx.state()][((self.range >> 6) & 3) as usize]);
-        self.range -= lps;
-        let scaled = self.range << SCALE_BITS;
-        let mps = ctx.mps();
-        if self.value < scaled {
-            ctx.0 = NEXT_STATE_MPS[usize::from(ctx.0)];
-            if scaled < RENORM_THRESHOLD << SCALE_BITS {
-                self.range = scaled >> (SCALE_BITS - 1);
-                self.value <<= 1;
-                self.bits_needed += 1;
-                if self.bits_needed == 0 {
-                    self.bits_needed = -8;
-                    self.value |= self.byte();
-                }
-            }
-            mps
-        } else {
-            // LPS: renormalise by as many bits as the LPS range needs.
-            let shift = lps.leading_zeros() - (u32::BITS - 9);
-            self.value = (self.value - scaled) << shift;
-            self.range = lps << shift;
-            ctx.0 = NEXT_STATE_LPS[usize::from(ctx.0)];
-            self.bits_needed += shift as i32;
-            if self.bits_needed >= 0 {
-                self.value |= self.byte() << self.bits_needed;
-                self.bits_needed -= 8;
-            }
-            !mps
+        let mps_range = self.range - lps;
+        let scaled = mps_range << SCALE_BITS;
+        // The MPS/LPS outcome is data-dependent and poorly predicted, so
+        // both paths share one code sequence: the outcome selects the
+        // offset subtraction and the new range by mask, and the
+        // renormalisation shift comes from the new range's leading zeros
+        // (one bit or none after an MPS, as the range was at least 256).
+        let lps_taken = self.value >= scaled;
+        let mask = u32::from(lps_taken).wrapping_neg();
+        self.value -= scaled & mask;
+        let range = (lps & mask) | (mps_range & !mask);
+        let shift = range.leading_zeros() - (u32::BITS - RANGE_BITS);
+        self.range = range << shift;
+        self.value <<= shift;
+        self.bits_needed += shift as i32;
+        if self.bits_needed >= 0 {
+            self.value |= self.byte() << self.bits_needed;
+            self.bits_needed -= 8;
         }
+        let state = usize::from(ctx.0);
+        let mps = ctx.mps();
+        ctx.0 = NEXT_STATE[usize::from(lps_taken)][state];
+        mps ^ lps_taken
     }
 
     /// `DecodeBypass` (§9.3.4.3.4).
