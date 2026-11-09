@@ -2492,7 +2492,7 @@ impl Av1Backend {
                         .plane_mut(plane)
                         .region_mut(x as isize, y as isize, n, n)
                         .expect("blocks lie inside the picture");
-                    luma.predict(&edges, &mut dst);
+                    luma.predict(&self.dsp, &edges, &mut dst);
                 }
             }
             Prediction::ChromaFromLuma(cfl) => {

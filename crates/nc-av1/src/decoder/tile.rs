@@ -602,7 +602,7 @@ impl<'a> FrameDecoder<'a> {
                 .plane_mut(plane)
                 .region_mut(x as isize, y as isize, side, side)
                 .ok_or(DecodeError::Malformed("AV1 intra rectangle"))?;
-            luma.predict(&edges, &mut dst);
+            luma.predict(self.dsp, &edges, &mut dst);
         }
         for &(dx, dy, tx_log2) in leaves {
             let tx = TxSize::from_log2(tx_log2 - shift as u8)

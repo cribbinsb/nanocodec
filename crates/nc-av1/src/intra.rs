@@ -3,6 +3,7 @@
 //! a directional prediction may read. Shared by the encoder and decoder.
 
 use nc_common::{Plane, PlaneViewMut};
+use nc_dsp::Dsp;
 
 use crate::predict::{EdgeExtension, FilterIntraMode, IntraEdges, IntraMode};
 
@@ -86,10 +87,10 @@ impl LumaIntra {
         IntraEdges::extended(plane, x, y, size, extension)
     }
 
-    /// Predict the block from its [`Self::edges`].
-    pub fn predict(self, edges: &IntraEdges, dst: &mut PlaneViewMut<'_>) {
+    /// Predict the block from its [`Self::edges`], with `dsp`'s kernels.
+    pub fn predict(self, dsp: &Dsp, edges: &IntraEdges, dst: &mut PlaneViewMut<'_>) {
         match (self.filter, self.angle()) {
-            (Some(filter), _) => edges.predict_filter(filter, dst),
+            (Some(filter), _) => dsp.av1_intra_predict_filter(edges, filter, dst),
             (None, Some(angle)) if self.angle_delta != 0 => edges.predict_angle(angle, dst),
             _ => edges.predict(self.mode, dst),
         }
