@@ -30,6 +30,20 @@ const Q3_PER_AV1_STEP: f32 = 8.0;
 /// `AC_Q_PER_SAMPLE_STEP`).
 const AV1_STEP_PER_SAMPLE: f32 = 8.0;
 
+/// The largest orthonormal-DCT coefficients (in residual sample units)
+/// that quantize to zero at `qindex` with `rounding`: a coefficient below
+/// (1 − rounding) of a step does.
+pub(crate) fn zero_limits(qindex: u8, rounding: transform::Rounding) -> ZeroLimits {
+    let step = transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP;
+    let keep = |q7: i32| {
+        (1.0 - q7 as f32 / transform::ROUNDING_Q7_ONE as f32) * step / AV1_STEP_PER_SAMPLE
+    };
+    ZeroLimits {
+        dc: keep(rounding.dc_q7),
+        ac: keep(rounding.ac_q7),
+    }
+}
+
 /// The registered controls (`av2.pre_tx_*`, as `av1.pre_tx_*`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PreTxSkip {
@@ -68,14 +82,7 @@ impl PreTxSkip {
         let area = (block.side * block.side) as f32;
         let low_energy = 100.0 * (block.sse as f32) < self.energy * area * f32::from(qindex);
         let step = transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP;
-        // A coefficient below (1 − rounding) of a step quantizes to zero.
-        let keep = |q7: i32| {
-            (1.0 - q7 as f32 / transform::ROUNDING_Q7_ONE as f32) * step / AV1_STEP_PER_SAMPLE
-        };
-        let limits = ZeroLimits {
-            dc: keep(rounding.dc_q7),
-            ac: keep(rounding.ac_q7),
-        };
+        let limits = zero_limits(qindex, rounding);
         let quantizes_to_zero = residual_quantises_to_zero(
             dsp,
             block.side,

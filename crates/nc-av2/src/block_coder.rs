@@ -31,7 +31,7 @@ use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
-use nc_encoder::{DebugRng, IntraModeSet, with_neighbours};
+use nc_encoder::{DebugRng, IntraModeSet, residual_quantises_to_zero, with_neighbours};
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
@@ -52,6 +52,12 @@ const CHROMA: [usize; 2] = [1, 2];
 const MI_LOG2: u32 = 2;
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
+/// Smallest transform side the texture-aware zero test runs on: below it
+/// the exact SSE test settles most zero transforms and a forward transform
+/// costs little more than the test (counted per P frame, `crowd_mot17_09`
+/// 720p q181: the test catches 161 of 354 all-zero 16x16, 84 of 211 32x32
+/// and 54 of 102 64x64 transforms at allowance 1, skipping no coded one).
+const TEXTURE_ZERO_MIN_SIDE: usize = 16;
 /// Coefficient contexts of a transform with no coded neighbours.
 const EMPTY_CONTEXT: [u8; 16] = [0; 16];
 /// Chance (of 256) that a random-decision block drops its residual.
@@ -128,6 +134,9 @@ pub(crate) struct CoderOptions {
     pub trim: Option<TrimOptions>,
     /// Inter luma pre-transform skip, or `None` for none.
     pub pre_tx_skip: Option<PreTxSkip>,
+    /// P-frame texture-aware zero test of large `DCT_DCT` transforms, at
+    /// this AC energy allowance, or `None` for none.
+    pub zero_test_texture_scale: Option<f32>,
 }
 
 /// The per-block filter choice of a switchable frame: each inter block's
@@ -264,6 +273,11 @@ struct Quantizer {
     /// 720p q180 P −5.1% instructions; on key frames the extra SSE pass
     /// costs more than it saves (+0.4%).
     zero_test: bool,
+    /// The texture-aware zero test ([`nc_encoder::residual_quantises_to_zero`]
+    /// at this AC energy allowance) on `DCT_DCT` transforms of at least
+    /// [`TEXTURE_ZERO_MIN_SIDE`] that the exact test could not settle, or
+    /// `None` for none (`av2.zero_test_texture_scale`).
+    texture_zero_scale: Option<f32>,
     residual: Vec<i16>,
     /// Unquantized coefficients of the current transform, then its
     /// dequantized ones for the reconstruction.
@@ -277,6 +291,7 @@ impl Quantizer {
         rounding: [transform::Rounding; TxSize::ALL.len()],
         trim: Option<Trim>,
         zero_test: bool,
+        texture_zero_scale: Option<f32>,
     ) -> Self {
         Self {
             dsp: Dsp::new(),
@@ -284,6 +299,7 @@ impl Quantizer {
             rounding,
             trim: trim.filter(|_| qindex.luma != 0),
             zero_test,
+            texture_zero_scale,
             residual: vec![0; MAX_PLANE_AREA],
             coefficients: vec![0; TxSize::Tx64.coded_len()],
             inverse: vec![0; MAX_PLANE_AREA],
@@ -318,6 +334,22 @@ impl Quantizer {
             // zero, skipping the residual, forward transform and quantizer.
             let sse = self.dsp.variance(block, &source, &prediction).sse;
             if transform::dct_quantizes_to_zero(tx, qindex, rounding, u64::from(sse)) {
+                levels.fill(0);
+                reconstructed.copy_from_slice(predicted);
+                return Ok(());
+            }
+            if let Some(scale) = self
+                .texture_zero_scale
+                .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
+                && residual_quantises_to_zero(
+                    &self.dsp,
+                    side,
+                    &source,
+                    &prediction,
+                    crate::pre_tx_skip::zero_limits(qindex, rounding),
+                    scale,
+                )
+            {
                 levels.fill(0);
                 reconstructed.copy_from_slice(predicted);
                 return Ok(());
@@ -429,6 +461,7 @@ impl BlockCoder {
                     options: trim,
                 }),
                 !key,
+                options.zero_test_texture_scale.filter(|_| !key),
             ),
             prediction: Default::default(),
             filter_trial: vec![0; MAX_PLANE_AREA],

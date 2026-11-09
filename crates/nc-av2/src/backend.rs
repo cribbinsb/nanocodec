@@ -66,6 +66,7 @@ nc_encoder::param_group! {
         pre_tx_skip_score: 70.0, [0.0, 250.0], "pre-transform skip score threshold (low energy 50, both neighbours skipped +20, residual quantizes to zero +150, minus the low-quantizer protection); lower skips more",
         pre_tx_texture_scale: 8.0, [1.0, 16.0], "pre-transform zero-residual test: AC energy allowance in squared zero limits; higher skips more texture",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0], "pre-transform low-quantizer protection: 1 treats every input as luma-dominant (stronger), 0 uses SVT's nondominant penalties",
+        zero_test_texture_scale: 1.0, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 it is a near-proof: on crowd_mot17_09 and bodycam_airport 720p q181 it skipped no transform that coded a level",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -693,6 +694,8 @@ impl CodecBackend for Av2Backend {
                 texture_scale: self.params.pre_tx_texture_scale,
                 luma_dominant: self.params.pre_tx_luma_dominant >= 0.5,
             }),
+            zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
+                .then_some(self.params.zero_test_texture_scale),
         };
         self.coder = Some(
             BlockCoder::new(
