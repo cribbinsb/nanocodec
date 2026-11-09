@@ -154,18 +154,26 @@ impl InterScratch {
 }
 
 /// Inter prediction of every plane of a block into `recon`.
+/// `luma`, when given, is the block's luma prediction already made with
+/// `filter` (the encoder's filter choice keeps it).
 pub(crate) fn predict_inter(
     dsp: &nc_dsp::Dsp,
     scratch: &mut InterScratch,
     recon: &mut Picture,
     (reference, position): (&Picture, &BlockPosition),
-    mv: Mv,
-    filter: nc_dsp::Vp9Filter,
+    (mv, filter): (Mv, nc_dsp::Vp9Filter),
+    luma: Option<&[u8]>,
 ) {
     let InterScratch { window, prediction } = scratch;
     for plane in PlaneIndex::ALL {
         let ss = usize::from(plane != PlaneIndex::Y);
         let side = (position.size * MI_SIZE) >> ss;
+        let x = (position.col * MI_SIZE) >> ss;
+        let y = (position.row * MI_SIZE) >> ss;
+        if let (PlaneIndex::Y, Some(luma)) = (plane, luma) {
+            write_block(recon, plane, x, y, side, &luma[..side * side]);
+            continue;
+        }
         inter_pred::predict(
             dsp,
             reference,
@@ -176,8 +184,6 @@ pub(crate) fn predict_inter(
             window,
             &mut prediction[..side * side],
         );
-        let x = (position.col * MI_SIZE) >> ss;
-        let y = (position.row * MI_SIZE) >> ss;
         write_block(recon, plane, x, y, side, &prediction[..side * side]);
     }
 }

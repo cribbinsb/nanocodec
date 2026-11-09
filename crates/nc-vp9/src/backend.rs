@@ -168,8 +168,10 @@ struct Scratch {
     coefficients: Vec<i32>,
     /// The current inter block's prediction, all planes packed.
     prediction: Vec<u8>,
-    /// One block's luma prediction while choosing its filter.
+    /// One block's luma prediction while choosing its filter, and the best
+    /// one so far.
     filter_trial: Vec<u8>,
+    filter_best: Vec<u8>,
     /// The best transform-size trial so far: its reconstruction (packed
     /// like `prediction`), levels and transform blocks.
     best_recon: Vec<u8>,
@@ -352,6 +354,7 @@ impl CodecBackend for Vp9Backend {
                 prediction: vec![0; MAX_BLOCK_SAMPLES],
                 best_recon: vec![0; MAX_BLOCK_SAMPLES],
                 filter_trial: vec![0; MAX_BLOCK_AREA],
+                filter_best: vec![0; MAX_BLOCK_AREA],
                 best_levels: vec![0; MAX_TX_BLOCKS * 16],
                 best_coded: Vec::with_capacity(MAX_TX_BLOCKS),
             },
@@ -731,14 +734,15 @@ impl CodecBackend for Vp9Backend {
                     Some(random) => random.inter_mode(&refs, mv),
                     None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
                 };
-                let filter = self.choose_filter(source, reference, &position, mv);
+                let (filter, luma_ready) = self.choose_filter(source, reference, &position, mv);
+                let side = block.size();
                 recon::predict_inter(
                     &self.dsp,
                     &mut self.inter,
                     recon,
                     (reference, &position),
-                    mv,
-                    filter,
+                    (mv, filter),
+                    luma_ready.then_some(&self.scratch.filter_best[..side * side]),
                 );
                 Some((mode, mv, refs, filter))
             }
@@ -1094,17 +1098,23 @@ impl Vp9Backend {
         reference: &Picture,
         position: &BlockPosition,
         mv: Mv,
-    ) -> nc_dsp::Vp9Filter {
+    ) -> (nc_dsp::Vp9Filter, bool) {
         if let Some(filter) = self.header.interp_filter {
-            return filter;
+            return (filter, false);
         }
         if let Some(random) = &mut self.random {
-            return random.block_filter();
+            return (random.block_filter(), false);
         }
         let ctx = contexts::switchable_interp(&self.grid, position.row, position.col);
         let bits = self.mode_costs.switchable[ctx];
         let lambda = self.lambda();
         let whole_sample = mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
+        if whole_sample {
+            let cheapest = (0..SWITCHABLE_FILTERS)
+                .min_by(|&a, &b| bits[a].total_cmp(&bits[b]))
+                .expect("three filters");
+            return (contexts::symbol_filter(cheapest), false);
+        }
         let side = position.size * MI_SIZE;
         let (x, y) = (
             (position.col * MI_SIZE) as isize,
@@ -1115,31 +1125,33 @@ impl Vp9Backend {
             .region(x, y, side, side)
             .expect("block inside the source");
         let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 block");
-        (0..SWITCHABLE_FILTERS)
-            .map(|symbol| {
-                let filter = contexts::symbol_filter(symbol);
-                let sse = if whole_sample {
-                    0
-                } else {
-                    let prediction = &mut self.scratch.filter_trial[..side * side];
-                    inter_pred::predict(
-                        &self.dsp,
-                        reference,
-                        PlaneIndex::Y,
-                        position,
-                        mv,
-                        filter,
-                        &mut self.inter.window,
-                        prediction,
-                    );
-                    let pred =
-                        PlaneView::new(prediction, side, side, side).expect("prediction block");
-                    self.dsp.variance(size, &src, &pred).sse
-                };
-                (sse as f32 + lambda * bits[symbol], filter)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(nc_dsp::Vp9Filter::Regular, |(_, filter)| filter)
+        // The best trial's luma prediction stays in `filter_best`, so the
+        // block's prediction does not filter it again.
+        let mut best = (f32::INFINITY, nc_dsp::Vp9Filter::Regular);
+        for (symbol, &symbol_bits) in bits.iter().enumerate() {
+            let filter = contexts::symbol_filter(symbol);
+            let prediction = &mut self.scratch.filter_trial[..side * side];
+            inter_pred::predict(
+                &self.dsp,
+                reference,
+                PlaneIndex::Y,
+                position,
+                mv,
+                filter,
+                &mut self.inter.window,
+                prediction,
+            );
+            let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
+            let cost = self.dsp.variance(size, &src, &pred).sse as f32 + lambda * symbol_bits;
+            if cost < best.0 {
+                best = (cost, filter);
+                std::mem::swap(
+                    &mut self.scratch.filter_trial,
+                    &mut self.scratch.filter_best,
+                );
+            }
+        }
+        (best.1, true)
     }
 
     /// Chroma rounding for a block quantized with `block`

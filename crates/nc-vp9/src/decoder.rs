@@ -464,8 +464,8 @@ impl<'a> FrameDecoder<'a> {
                 &mut self.inter,
                 &mut self.recon,
                 (reference, position),
-                mv,
-                info.filter,
+                (mv, info.filter),
+                None,
             );
         }
         let mut coded = false;
