@@ -128,20 +128,46 @@ fn forward_bound(log2: u32, abs_sum: u64) -> u64 {
     ((MAX_BASIS * MAX_BASIS * abs_sum) >> (2 * log2 + 5)) + 4
 }
 
+/// Working memory of [`quantize`] sized for the largest transform block,
+/// owned by its caller and reused: the residual, coefficients and levels are
+/// fully overwritten for each block, so no call zeroes or allocates them
+/// (zeroing them per call was 1.4% of a crowd P frame, x86 callgrind).
+pub(crate) struct QuantScratch {
+    residual: [i16; MAX_SAMPLES],
+    coefficients: [i32; MAX_SAMPLES],
+    levels: [i32; MAX_SAMPLES],
+}
+
+impl Default for QuantScratch {
+    fn default() -> Self {
+        Self {
+            residual: [0; MAX_SAMPLES],
+            coefficients: [0; MAX_SAMPLES],
+            levels: [0; MAX_SAMPLES],
+        }
+    }
+}
+
+/// Scratch contents carry no state between blocks.
+impl std::fmt::Debug for QuantScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuantScratch").finish_non_exhaustive()
+    }
+}
+
 /// DCT-II uses the existing shared DSP implementation (same integer matrix and
 /// pass scaling as HEVC for 8-bit square transforms). VVC QP extends to 63.
 ///
 /// `trellis`, for the coded (winning) block only, re-chooses the plain
 /// quantiser's levels by rate and distortion before sign hiding.
 ///
-/// Returns the levels in raster order, or an empty vector when every level
-/// is zero (most inter blocks at our rates: nothing is allocated or kept
-/// for them).
+/// Returns the levels in raster order (borrowed from `scratch`), or an empty
+/// slice when every level is zero (most inter blocks at our rates).
 #[allow(
     clippy::too_many_arguments,
     reason = "one block's complete quantiser inputs"
 )]
-pub(crate) fn quantize(
+pub(crate) fn quantize<'a>(
     dsp: &nc_dsp::Dsp,
     source: &Picture,
     plane: PlaneIndex,
@@ -150,19 +176,18 @@ pub(crate) fn quantize(
     pred: &[u8],
     quant: Quant,
     trellis: Option<Trellis<'_>>,
-) -> Vec<i32> {
+    scratch: &'a mut QuantScratch,
+) -> &'a [i32] {
     let side = pred.len().isqrt();
     let source = source
         .plane(plane)
         .region(x as isize, y as isize, side, side)
         .unwrap();
     let prediction = PlaneView::new(pred, side, side, side).unwrap();
-    match pred.len() {
-        16 => quantize_sized::<16>(dsp, &source, &prediction, quant, trellis),
-        64 => quantize_sized::<64>(dsp, &source, &prediction, quant, trellis),
-        256 => quantize_sized::<256>(dsp, &source, &prediction, quant, trellis),
-        MAX_SAMPLES => quantize_sized::<MAX_SAMPLES>(dsp, &source, &prediction, quant, trellis),
-        other => unreachable!("{other} samples: not a VVC transform block"),
+    if quantize_into(dsp, &source, &prediction, quant, trellis, scratch) {
+        &scratch.levels[..pred.len()]
+    } else {
+        &[]
     }
 }
 
@@ -172,15 +197,18 @@ pub(crate) struct Trellis<'a> {
     pub(crate) block: crate::trellis::BlockTrellis<'a>,
 }
 
-/// [`quantize`] for blocks of `N` samples, residual scratch on the stack.
-fn quantize_sized<const N: usize>(
+/// [`quantize`] of a `side`² block into `scratch.levels`; false when every
+/// level is zero.
+fn quantize_into(
     dsp: &nc_dsp::Dsp,
     source: &PlaneView<'_>,
     prediction: &PlaneView<'_>,
     quant: Quant,
     trellis: Option<Trellis<'_>>,
-) -> Vec<i32> {
-    let side = N.isqrt();
+    scratch: &mut QuantScratch,
+) -> bool {
+    let side = prediction.width();
+    let samples = side * side;
     let quantizer =
         VvcQuantizer::with_rounding(quant.qp as u8, side.ilog2() as u8, quant.rounding_512ths);
     let size = BlockSize::new(side, side).unwrap();
@@ -189,46 +217,40 @@ fn quantize_sized<const N: usize>(
     let zero_limit = u64::from(quantizer.largest_zero_coefficient());
     let sad = u64::from(dsp.sad(size, source, prediction));
     if forward_bound(side.ilog2(), sad) * 100 <= zero_limit * u64::from(quant.zero_bound_percent) {
-        return Vec::new();
+        return false;
     }
-    let mut residual = [0i16; N];
-    dsp.residual(size, source, prediction, &mut residual, side);
+    let residual = &mut scratch.residual[..samples];
+    dsp.residual(size, source, prediction, residual, side);
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
-    let mut coefficients = [0; N];
+    let coefficients = &mut scratch.coefficients[..samples];
     let limit = quantizer.largest_zero_coefficient();
     let coded = if side >= STAGED_MIN_SIDE && quant.forward.staging != HevcForwardStaging::Exact {
-        dsp.hevc_forward_staged_unless_zero(
-            tx,
-            &residual,
-            side,
-            limit,
-            quant.forward,
-            &mut coefficients,
-        )
+        dsp.hevc_forward_staged_unless_zero(tx, residual, side, limit, quant.forward, coefficients)
     } else {
-        dsp.hevc_forward_unless_zero(tx, &residual, side, limit, &mut coefficients)
+        dsp.hevc_forward_unless_zero(tx, residual, side, limit, coefficients)
     };
     if !coded {
-        return Vec::new();
+        return false;
     }
-    let mut levels = coefficients;
-    dsp.vvc_quantize(&mut levels, &quantizer);
-    let mut coded = CodedGroups::of(&levels, side);
+    let levels = &mut scratch.levels[..samples];
+    levels.copy_from_slice(coefficients);
+    dsp.vvc_quantize(levels, &quantizer);
+    let mut coded = CodedGroups::of(levels, side);
     if coded.0 == 0
-        || (quant.shave_gap > 0 && !shave_isolated_ones(&mut levels, side, coded, quant.shave_gap))
+        || (quant.shave_gap > 0 && !shave_isolated_ones(levels, side, coded, quant.shave_gap))
     {
-        return Vec::new();
+        return false;
     }
     if let Some(Trellis { search, block }) = trellis {
-        if !search.quantize(block, &coefficients, &quantizer, quant.qp, &mut levels) {
-            return Vec::new();
+        if !search.quantize(block, coefficients, &quantizer, quant.qp, levels) {
+            return false;
         }
-        coded = CodedGroups::of(&levels, side);
+        coded = CodedGroups::of(levels, side);
     }
-    hide_signs(&coefficients, &mut levels, side, coded, &quantizer);
-    levels.to_vec()
+    hide_signs(coefficients, levels, side, coded, &quantizer);
+    true
 }
 
 /// λ in squared quantiser steps: the HM λ, 0.57 · 2^((QP − 12) / 3), over

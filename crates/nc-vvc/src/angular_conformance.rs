@@ -94,6 +94,7 @@ impl ForcedFrame {
                     chroma_mode
                 },
             );
+            let mut scratch = recon::QuantScratch::default();
             let coeff = recon::quantize(
                 &self.dsp,
                 &self.source,
@@ -109,7 +110,9 @@ impl ForcedFrame {
                     forward: nc_dsp::HevcForwardMode::EXACT,
                 },
                 None,
-            );
+                &mut scratch,
+            )
+            .to_vec();
             recon::store(
                 &self.dsp,
                 &mut self.picture,

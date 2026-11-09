@@ -45,6 +45,7 @@ pub(crate) fn choose(
     quantizers: &recon::Quantizers,
     lambda: f32,
     luma: u8,
+    scratch: &mut [recon::QuantScratch; 2],
 ) -> (u8, f32) {
     // As `intra::choose`: a CU of several transform units is priced on its first.
     let cu = block;
@@ -61,15 +62,17 @@ pub(crate) fn choose(
             let mut bits = BitCost::default();
             code(&mut bits, &mut snapshot, luma, selected).expect("valid chroma mode");
             let mut distortion = 0u64;
-            let mut levels: [Vec<i32>; 2] = std::array::from_fn(|_| Vec::new());
-            for (index, plane) in planes.into_iter().enumerate() {
+            let mut levels: [&[i32]; 2] = [&[]; 2];
+            for ((index, plane), scratch) in planes.into_iter().enumerate().zip(scratch.iter_mut())
+            {
                 let mut buffer = [0u8; 256];
                 let pred = &mut buffer[..n * n];
                 references[index].predict(dsp, selected, pred);
                 let quant = quantizers.plane(plane, true);
-                let quantized = recon::quantize(dsp, source, plane, x, y, pred, quant, None);
+                let quantized =
+                    recon::quantize(dsp, source, plane, x, y, pred, quant, None, scratch);
                 let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-                recon::add(dsp, &mut predicted, &quantized, quant.qp);
+                recon::add(dsp, &mut predicted, quantized, quant.qp);
                 let original = source
                     .plane(plane)
                     .region(x as isize, y as isize, n, n)
@@ -129,6 +132,7 @@ mod tests {
             &recon::Quantizers::defaults(22),
             5.7,
             intra::VERTICAL,
+            &mut Default::default(),
         );
         assert_eq!(choice.0, intra::HORIZONTAL);
     }

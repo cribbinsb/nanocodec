@@ -337,6 +337,7 @@ pub(crate) fn leaf_cost(
     contexts: &Contexts,
     quant: recon::Quant,
     lambda: f32,
+    scratch: &mut recon::QuantScratch,
 ) -> f32 {
     let mut snapshot = contexts.clone();
     let mut bits = BitCost::default();
@@ -353,6 +354,7 @@ pub(crate) fn leaf_cost(
                 quant,
                 &mut bits,
                 &mut snapshot,
+                scratch,
             )
         })
         .sum();
@@ -371,20 +373,21 @@ fn luma_cost(
     quant: recon::Quant,
     bits: &mut BitCost,
     contexts: &mut Contexts,
+    scratch: &mut recon::QuantScratch,
 ) -> u64 {
     let (x, y, n) = (block.x, block.y, block.size());
     let mut buffer = [0u8; MAX_BLOCK_SAMPLES];
     let pred = &mut buffer[..n * n];
     references.predict(dsp, selected, pred);
-    let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant, None);
+    let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant, None, scratch);
     let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-    recon::add(dsp, &mut predicted, &levels, quant.qp);
+    recon::add(dsp, &mut predicted, levels, quant.qp);
     let source = source
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, n, n)
         .unwrap();
     if levels.iter().any(|&v| v != 0) {
-        crate::coeff::code(bits, &mut contexts.coeff, &levels, n, 0).expect("valid coefficients");
+        crate::coeff::code(bits, &mut contexts.coeff, levels, n, 0).expect("valid coefficients");
     }
     u64::from(
         dsp.variance(
@@ -415,6 +418,7 @@ pub(crate) fn choose(
     quantizers: &recon::Quantizers,
     lambda: f32,
     search: DirectionSearch,
+    scratch: &mut recon::QuantScratch,
 ) -> (u8, f32) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
     let cu = block;
@@ -478,6 +482,7 @@ pub(crate) fn choose(
                 quantizers.plane(PlaneIndex::Y, true),
                 &mut bits,
                 &mut snapshot,
+                scratch,
             );
             (selected, distortion as f32 + lambda * bits.0)
         })
@@ -526,6 +531,7 @@ mod tests {
                     coarse_step: 2,
                     rd_candidates: 0,
                 },
+                &mut recon::QuantScratch::default(),
             )
         };
         let core = evaluate(0);

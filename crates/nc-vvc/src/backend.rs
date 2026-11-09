@@ -141,6 +141,9 @@ pub struct VvcBackend {
     inter_intra_search: crate::intra::DirectionSearch,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
+    /// Quantiser working memory, one per plane of a chroma pair (luma
+    /// uses the first).
+    quant_scratch: Box<[recon::QuantScratch; 2]>,
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
@@ -214,6 +217,7 @@ impl CodecBackend for VvcBackend {
                 &nc_encoder::QuantParams::from_overrides(&config.params),
                 params.trellis_round_up >= 0.5,
             ),
+            quant_scratch: Box::default(),
             items: Vec::new(),
             sao: Vec::new(),
             current: None,
@@ -275,13 +279,15 @@ impl CodecBackend for VvcBackend {
         true
     }
     fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        let quant = self.quantizers().plane(PlaneIndex::Y, true);
         Some(crate::intra::leaf_cost(
             &self.dsp,
             source,
             block,
             &self.contexts,
-            self.quantizers().plane(PlaneIndex::Y, true),
+            quant,
             self.lambda,
+            &mut self.quant_scratch[0],
         ))
     }
 
@@ -429,22 +435,13 @@ impl CodecBackend for VvcBackend {
                         &unit_prediction
                     }
                 };
-                let (x, y) = (tu.x >> shift, tu.y >> shift);
-                let trellis = self
-                    .trellis
-                    .as_mut()
-                    .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas));
-                let level =
-                    recon::quantize(&self.dsp, source, plane, x, y, prediction, quant, trellis);
-                recon::store(
-                    &self.dsp,
+                let level = self.reconstruct_unit(
+                    source,
                     reconstruction,
                     plane,
-                    x,
-                    y,
+                    (tu.x >> shift, tu.y >> shift),
                     prediction,
-                    &level,
-                    quant.qp,
+                    (quant, lambdas),
                 );
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
@@ -567,6 +564,41 @@ struct Rounding {
 }
 
 impl VvcBackend {
+    /// Quantise one transform unit of `plane` at `(x, y)` against its
+    /// `prediction` (trellis at the plane's λ when on) and store its
+    /// reconstruction; returns its levels (empty, allocating nothing, when
+    /// all are zero).
+    fn reconstruct_unit(
+        &mut self,
+        source: &Picture,
+        reconstruction: &mut Picture,
+        plane: PlaneIndex,
+        (x, y): (usize, usize),
+        prediction: &[u8],
+        (quant, lambdas): (recon::Quant, [f32; 2]),
+    ) -> Vec<i32> {
+        let trellis = self
+            .trellis
+            .as_mut()
+            .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas));
+        let scratch = &mut self.quant_scratch[0];
+        let level = recon::quantize(
+            &self.dsp, source, plane, x, y, prediction, quant, trellis, scratch,
+        );
+        let qp = quant.qp;
+        recon::store(
+            &self.dsp,
+            reconstruction,
+            plane,
+            x,
+            y,
+            prediction,
+            level,
+            qp,
+        );
+        level.to_vec()
+    }
+
     /// Whether `node` codes a `split_cu_flag` (§7.3.11.4): not at the
     /// minimum quadtree size, nor across the picture's right or bottom edge
     /// (split implicitly).
@@ -629,7 +661,7 @@ impl VvcBackend {
 
     /// Refine directions within an intra leaf selected by the shared engine.
     fn intra_directions(
-        &self,
+        &mut self,
         block: &Block,
         mode: PredictionMode,
         source: &Picture,
@@ -650,6 +682,7 @@ impl VvcBackend {
                 } else {
                     self.key_intra_search
                 },
+                &mut self.quant_scratch[0],
             )
             .0
         } else {
@@ -666,6 +699,7 @@ impl VvcBackend {
                 &self.quantizers(),
                 self.quantizers().chroma_lambda(self.lambda),
                 intra_mode,
+                &mut self.quant_scratch,
             )
             .0
         } else {
