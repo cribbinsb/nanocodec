@@ -243,6 +243,27 @@ fn entropy_context_caps_level_and_records_dc_sign() {
     assert_eq!(entropy_context(&[i32::MIN, i32::MAX]), 7 | 1 << 3);
 }
 
+/// The context byte `write_typed` gathers while coding equals the one
+/// computed from the whole block, for sparse and dense random blocks.
+#[test]
+fn written_entropy_context_matches_the_block() {
+    let mut rng = Lcg(31);
+    let ctx = Context::derive(0, 4, TxSize::Tx8, false, &[0; 2], &[0; 2], false).unwrap();
+    for density in [1, 4, 16, 64] {
+        for _ in 0..50 {
+            let mut levels = [0i32; 64];
+            for level in &mut levels {
+                if rng.next() % 64 < density {
+                    *level = (rng.next() % 9) as i32 - 4;
+                }
+            }
+            let mut w = Writer::new();
+            let written = write_typed(&mut w, &levels, TxSize::Tx8, ctx, 120, Kind::DCT_ONLY);
+            assert_eq!(written.unwrap(), entropy_context(&levels), "{levels:?}");
+        }
+    }
+}
+
 /// Luma blocks of every set mode round-trip with each type our encoder may
 /// give them, through both the fixed and the adaptive models.
 #[test]

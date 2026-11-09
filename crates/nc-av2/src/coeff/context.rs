@@ -141,10 +141,40 @@ pub fn entropy_context(coefficients: &[i32]) -> u8 {
     // Clipping each magnitude first gives the same capped sum (any term at
     // the cap already caps it) without saturating adds, so the loop
     // vectorizes and cannot overflow.
-    let cap = u32::from(LEVEL_MASK);
-    let sum: u32 = coefficients.iter().map(|c| c.unsigned_abs().min(cap)).sum();
-    let level = sum.min(cap) as u8;
-    let sign = match coefficients.first().map_or(0, |dc| dc.signum()) {
+    let sum: u32 = coefficients.iter().map(|c| capped(*c)).sum();
+    context_byte(sum, coefficients.first().copied().unwrap_or(0))
+}
+
+/// [`entropy_context`] built from a block's nonzero levels as a coder
+/// visits them (in any order), without another pass over the block.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EntropyContext {
+    sum: u32,
+    dc: i32,
+}
+
+impl EntropyContext {
+    /// Count the level `value` at raster position `pos`.
+    pub(crate) fn add(&mut self, pos: usize, value: i32) {
+        self.sum += capped(value);
+        if pos == 0 {
+            self.dc = value;
+        }
+    }
+
+    /// The context byte of the levels added so far.
+    pub(crate) fn value(self) -> u8 {
+        context_byte(self.sum, self.dc)
+    }
+}
+
+fn capped(level: i32) -> u32 {
+    level.unsigned_abs().min(u32::from(LEVEL_MASK))
+}
+
+fn context_byte(sum: u32, dc: i32) -> u8 {
+    let level = sum.min(u32::from(LEVEL_MASK)) as u8;
+    let sign = match dc.signum() {
         -1 => DC_NEGATIVE,
         1 => DC_POSITIVE,
         _ => 0,

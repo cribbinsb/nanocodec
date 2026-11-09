@@ -901,6 +901,7 @@ impl BlockCoder {
                             tx_type: TxType::DctDct,
                         };
                         coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)
+                            .map(|_| ())
                     });
                 if result.is_err() {
                     break;
@@ -1460,11 +1461,12 @@ impl BlockCoder {
                         TxType::DctDct
                     },
                 };
-                coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)?;
-                self.state.update_coeff_context(plane, position, tx, levels);
+                let entropy =
+                    coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)?;
+                self.state.set_coeff_context(plane, position, tx, entropy);
                 if plane == 1 {
-                    // An OR over the block, not `any`: no early exit, so it vectorizes.
-                    u_coded = levels.iter().fold(0, |bits, &c| bits | c) != 0;
+                    // Only an all-zero block has the zero context byte.
+                    u_coded = entropy != 0;
                 }
             }
         }
@@ -1997,7 +1999,7 @@ impl BlockCoder {
         self.writer.start_estimate();
         let written = coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind);
         let bits = self.writer.finish_estimate();
-        written.map(|()| bits * self.lambda() + distortion as f64)
+        written.map(|_| bits * self.lambda() + distortion as f64)
     }
 
     /// A snapshot of the coefficient contexts of the block at `(x, y)` with

@@ -261,7 +261,18 @@ impl BlockState {
         tx: TxSize,
         coefficients: &[i32],
     ) {
-        let value = coeff::entropy_context(coefficients);
+        self.set_coeff_context(plane, (x, y), tx, coeff::entropy_context(coefficients));
+    }
+
+    /// Set the entropy contexts of the transform of `tx` at `(x, y)` in
+    /// `plane` to `value` ([`coeff::entropy_context`] of its levels).
+    pub fn set_coeff_context(
+        &mut self,
+        plane: usize,
+        (x, y): (usize, usize),
+        tx: TxSize,
+        value: u8,
+    ) {
         let units = tx.units();
         let contexts = &mut self.coefficients[plane];
         contexts.above[x / CONTEXT_UNIT..x / CONTEXT_UNIT + units].fill(value);

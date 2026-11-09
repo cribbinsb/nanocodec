@@ -27,6 +27,7 @@ pub use crate::tx_size::TxSize;
 pub use crate::tx_type::{TxSetMode, TxType};
 
 use crate::tx_type::{INTER_TX_TYPE_INDEX_COUNT, InterSet, Signalling};
+use context::EntropyContext;
 pub use context::{Context, entropy_context};
 
 use crate::entropy::{Reader, Writer};
@@ -84,7 +85,7 @@ pub fn write(
     ctx: Context,
     qindex: u8,
 ) -> Result<()> {
-    write_typed(w, coefficients, tx, ctx, qindex, Kind::DCT_ONLY)
+    write_typed(w, coefficients, tx, ctx, qindex, Kind::DCT_ONLY).map(|_| ())
 }
 
 /// Write one transform block, including its all-zero flag.
@@ -92,7 +93,8 @@ pub fn write(
 /// `coefficients` holds the quantized levels of the coded region in raster
 /// order with stride [`TxSize::coded_width`]: the whole block up to TX32,
 /// the top-left 32×32 for TX64 (as AVM stores them). Lossless (`qindex ==
-/// 0`) blocks use TX4 WHT and signal it for inter luma.
+/// 0`) blocks use TX4 WHT and signal it for inter luma. Returns the block's
+/// [`entropy_context`], gathered while coding.
 /// # Errors
 /// Rejects invalid contexts, unsupported plane/size/quantizer combinations,
 /// a wrongly sized slice, magnitudes above 20 bits and a transform type the
@@ -105,7 +107,7 @@ pub fn write_typed(
     ctx: Context,
     qindex: u8,
     kind: Kind,
-) -> Result<()> {
+) -> Result<u8> {
     validate(tx, ctx, qindex, coefficients.len())?;
     // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
     // one magnitude does; unlike `any` or a 32-bit maximum, it vectorizes
@@ -121,7 +123,16 @@ pub fn write_typed(
         eob: levels::end_of_block(coefficients, tx),
         tx_type: kind.tx_type,
     };
-    code(w, Block::new(tx, ctx, qindex, kind.set), source, |_, _| {}).map(|_| ())
+    let mut context = EntropyContext::default();
+    code(
+        w,
+        Block::new(tx, ctx, qindex, kind.set),
+        source,
+        |pos, value| {
+            context.add(pos, value);
+        },
+    )?;
+    Ok(context.value())
 }
 
 /// Read one transform block (layout as for [`write()`]) of a
