@@ -62,6 +62,7 @@ pub struct Dsp {
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
     hevc_intra: crate::hevc_intra::HevcIntraFns,
+    hevc_weight: crate::hevc_weight::WeightFn,
     vvc_intra: crate::vvc_intra::PredictFn,
     vvc_deblock: crate::vvc_deblock::Kernels,
 }
@@ -184,6 +185,7 @@ impl Dsp {
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
             hevc_intra: crate::hevc_intra::kernels(isa),
+            hevc_weight: crate::hevc_weight::kernel(isa),
             vvc_intra: crate::vvc_intra::kernel(isa),
             vvc_deblock: crate::vvc_deblock::kernels(isa),
         })
@@ -3047,6 +3049,40 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within the checked slices.
         unsafe { (self.hevc_intra.angular)(refs, n, angle, out) }
+    }
+
+    /// HEVC weighted sample prediction (§8.5.3.3.4, see the
+    /// `hevc_weight` module docs) of the `dst`-sized block from the 14-bit
+    /// predictions `a` and `b`, row-major at the block width:
+    /// `dst = clamp((a·w0 + b·w1 + round) >> shift, 0, 255)`. For
+    /// uni-prediction pass `b = a` with `w1 = 0`.
+    ///
+    /// # Panics
+    ///
+    /// If `a` or `b` is shorter than the block, or `shift` is outside
+    /// 1..=14.
+    pub fn hevc_weighted_prediction(
+        &self,
+        weights: crate::HevcWeights,
+        a: &[i16],
+        b: &[i16],
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let (w, h) = (dst.width(), dst.height());
+        assert!(
+            a.len() >= w * h && b.len() >= w * h,
+            "prediction shorter than the block"
+        );
+        assert!(
+            (1..=crate::hevc_weight::MAX_SHIFT).contains(&weights.shift),
+            "weighted prediction shift out of range"
+        );
+        let dst_stride = dst.stride();
+        // SAFETY: the kernel matches this CPU (table built for it); the
+        // slices cover the block (checked above, and by the view).
+        unsafe {
+            (self.hevc_weight)(&weights, a, b, w, h, dst.data_mut(), dst_stride);
+        }
     }
 
     /// HEVC planar intra prediction (§8.4.4.2.5) of an `n`x`n` block into

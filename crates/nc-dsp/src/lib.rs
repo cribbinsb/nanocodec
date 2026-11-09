@@ -26,6 +26,7 @@ mod deblock;
 mod diff;
 mod dispatch;
 mod hevc_intra;
+mod hevc_weight;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -53,6 +54,7 @@ mod vp9_mc_simd;
 mod vp9_quant;
 mod vp9_txfm;
 pub use hevc_intra::PlanarEdges as HevcPlanarEdges;
+pub use hevc_weight::HevcWeights;
 pub use vp9_deblock::{Vp9FilterLimits, Vp9FilterWidth, vp9_filter_edge};
 pub use vp9_intra::{Vp9IntraEdges, Vp9IntraMode};
 pub use vp9_mc::{
