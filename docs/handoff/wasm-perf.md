@@ -1,0 +1,159 @@
+# WASM decode/encode performance (wasm-perf, 2026-11-09)
+
+Worktree `~/nanocodec-data/worktrees/wasm-perf`, targets `~/nanocodec-data/targets/wasm-perf*`,
+evidence `~/nanocodec-data/work/wasm-perf/` (bench JSON/markdown, node CPU profiles under
+`prof/`, `identity.py` decoded-output check, `ab.py` interleaved A/B of two modules).
+
+## Benchmark tool
+
+```sh
+tools/web/build.sh                       # web/pkg (SIMD128) + web/pkg/relaxed (SIMD128 + relaxed SIMD)
+PKG_DIR=/some/dir tools/web/build.sh     # same, elsewhere (A/B without touching web/pkg)
+python3 tools/web/bench.py --bin <native release dir> --stream-bin <frozen encoder dir> \
+    --pkg <pkg dir> [--codecs h264,...] [--res 720p,360p] [--skip-encode] [--repeat 5] [--json out]
+node tools/web/bench-runner.mjs decode --pkg DIR --codec C --stream FILE [--repeat N] [--hash]
+```
+
+- Streams: our CBR encodes (peak 2x, 1 s buffer, default key interval) of crowd_mot17_09,
+  pan_jaad_0117, static_chirla_s000c3; 720p at 300/1200 kbps, 360p at 150/300 kbps (360p
+  stays within 50 % of its sources' bitrate), 150 frames. Cached under
+  `work/wasm-bench/<encoder sha>` (or `--work`). Use a frozen `--stream-bin`
+  (`work/wasm-perf/bin-base` = dd790b17) so A/B runs decode the same bytes.
+- WASM decode = the demo worker's cost per frame: `BrowserDecoder.decode` plus the display
+  hand-off (`rgba_frame` + copy into a reused buffer), split into decode and display columns.
+  Every stream's WASM I420 output is hashed against the native decoder (`bit_exact`).
+- Native = `nanocodec decode` wall time to /dev/null (includes process start; at 360p this
+  matters). WASM/native compares WASM decode-only time with native.
+- Encode: WASM `BrowserEncoder.encode` (RGBA to I420 + encode) at the demo's settings
+  (640x360, 15 fps, 300 kbps CBR, 600 peak, 1 s buffer, 30 s keys, Default) vs the CLI.
+- Timing is single-threaded wall time, best of `--repeat`. The host ran at load 20-40
+  throughout, so absolute fps are pessimistic and noisy; compare ratios and interleaved A/Bs.
+- Headless Chromium 148 (Playwright, as `web/tests/browser-product-smoke.py`) confirms the
+  node numbers: the page's own decode metric for the default sample clip at 360p (H.264 /
+  AV1 views, decode plus display) went from 6.3 / 8.8 ms per frame (dd790b17) to
+  3.1 / 5.8 ms (relaxed build). No separate browser timing harness was built.
+
+## Results
+
+Baseline (dd790b17) vs landed (04ac9c3e), WASM demo-path decode fps (decode + RGBA hand-off),
+best of 5, same streams, load ~40:
+
+| Codec | Res | kbps | before | after | speed-up | after, decode only | native before | native after |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| H.264 | 720p | 300 | 62 | 173 | 2.80x | 289 | 308 | 603 |
+| H.264 | 720p | 1200 | 54 | 132 | 2.43x | 192 | 187 | 291 |
+| H.264 | 360p | 150 | 325 | 869 | 2.67x | 1246 | 1503 | 1941 |
+| H.264 | 360p | 300 | 282 | 573 | 2.03x | 799 | 1265 | 1382 |
+| HEVC | 720p | 300 | 60 | 107 | 1.78x | 149 | 217 | 254 |
+| HEVC | 720p | 1200 | 48 | 81 | 1.70x | 99 | 133 | 157 |
+| HEVC | 360p | 150 | 214 | 519 | 2.43x | 646 | 935 | 1082 |
+| HEVC | 360p | 300 | 181 | 422 | 2.33x | 491 | 736 | 876 |
+| AV1 | 720p | 300 | 46 | 91 | 1.96x | 117 | 184 | 197 |
+| AV1 | 720p | 1200 | 36 | 66 | 1.84x | 78 | 111 | 141 |
+| AV1 | 360p | 150 | 183 | 413 | 2.26x | 496 | 795 | 921 |
+| AV1 | 360p | 300 | 158 | 328 | 2.07x | 390 | 639 | 889 |
+| VP9 | 720p | 300 | 46 | 105 | 2.28x | 135 | 210 | 232 |
+| VP9 | 720p | 1200 | 41 | 80 | 1.94x | 99 | 141 | 161 |
+| VP9 | 360p | 150 | 229 | 521 | 2.28x | 639 | 1106 | 1279 |
+| VP9 | 360p | 300 | 219 | 444 | 2.03x | 529 | 1073 | 1046 |
+| AV2 | 720p | 300 | 47 | 65 | 1.38x | 86 | 165 | 166 |
+| AV2 | 720p | 1200 | 38 | 50 | 1.29x | 63 | 110 | 99 |
+| AV2 | 360p | 150 | 182 | 304 | 1.67x | 373 | 645 | 633 |
+| AV2 | 360p | 300 | 157 | 230 | 1.47x | 274 | 550 | 515 |
+
+WASM decode alone now runs at 1.5-2.3x native time (was 3-5x for the demo path).
+The display hand-off still costs ~2.2-2.6 ms per 720p frame (0.35-0.5 ms at 360p);
+see "Next".
+
+WASM encode at the demo settings (640x360, 15 fps, 300 kbps CBR; best of 3, three clips,
+load 27-31; native fps of one binary varied by up to 35 % between runs, so treat as
+indicative). "After" is the relaxed module at c0e6b84a, which also includes upstream
+encoder changes (notably HEVC):
+
+| Codec | WASM fps before | WASM fps after | WASM/native time after |
+|---|---:|---:|---:|
+| H.264 | 119 | 135 | 2.4x |
+| HEVC | 75 | 98 | 1.7x |
+| AV1 | 53 | 65 | 1.8x |
+| VP9 | 64 | 73 | 2.2x |
+| AV2 | 47 | 51 | 2.1x |
+
+Encode-side changes of this work: SIMD128 RGBA->I420 input conversion (was ~14 % of WASM
+H.264 encode in a node profile) and the relaxed module; the encoders themselves are
+untouched.
+
+## What the profiles showed (node --cpu-prof, 720p, before)
+
+1. Frame hand-off: 40-58 % of demo decode time. Scalar I420->RGBA with bounds checks in
+   `BrowserDecoder::decode` (25-32 %) and wasm-bindgen's `.slice()` of the returned RGBA
+   `Vec` into a fresh ArrayBuffer (20-26 %: allocation + zeroing + GC of 3.7 MB/frame; a
+   `.set` into a reused buffer is ~50x cheaper).
+2. Per-block zeroing in the decoders (visible natively too, callgrind): AV1 zeroed two
+   4 KiB arrays per transform block (memset 45 % of native instructions), H.264 built a
+   zeroed 2.6 KB `Residual` per macroblock and returned it by value (memset+memcpy 53 %),
+   HEVC allocated four `Vec`s per transform block, VP9 zeroed a 1 KiB token cache per block
+   and cloned the reconstruction into every refreshed slot (8 on a key frame).
+3. Per-frame picture allocation (`Picture::new` zeroed, output clones): ~6-8 % in WASM.
+   Not fixed yet.
+4. Kernels: every NEON/AVX2 kernel table on the decode paths has a SIMD128 entry; no
+   decode kernel falls back to scalar on wasm32. The heaviest remaining WASM kernels are AV1
+   deblock (`av1_edge` 13 % after the fixes), VP9 loop filter, MC, CDEF, which run the
+   same generic lane code as AVX2/NEON.
+
+## Landed (variance-integration)
+
+| Commit | Change | Effect |
+|---|---|---|
+| 6eb13276 | nc-dsp `i420_to_rgba` (scalar + SIMD128, checkasm `check_display`) | display conversion ~10x faster |
+| 4799e707 | nc-web `rgba_frame` + recycled ArrayBuffers in worker/page | no per-frame frame-sized allocations |
+| 106c3869 | nc-av1 decoder coefficient scratch | native 10.78G -> 6.39G Ir (-41 %) |
+| 1fcde77f | nc-h264 decoder reuses one `Residual` | native 5.63G -> 3.08G Ir (-45 %) |
+| efc4a26d | nc-hevc decoder block scratch, uncoded inter early exit | native 6.38G -> 5.03G Ir (-21 %) |
+| 8aaaaa76 | nc-vp9 Rc reference slots, reused token cache | native 5.65G -> 5.02G Ir (-11 %) |
+| 04ac9c3e | tools/web bench.py + bench-runner.mjs, build.sh `PKG_DIR` | |
+| 23d0ae63 | relaxed-SIMD second module (web/pkg/relaxed), worker feature detection | decode -3 to -14 % |
+| c0e6b84a | nc-dsp `rgba_to_i420` (scalar + SIMD128), browser encoder input | exact; encode input ~10x faster |
+
+Native instruction counts: callgrind, crowd 720p 1200 kbps, 150 frames. All decoder
+changes are exact: identical decoded output on all 60 bench streams vs the baseline, crate
+tests, and `syntax_stress.py --quick` (256/256 streams match every decoder).
+
+## Relaxed SIMD (second module)
+
+`tools/web/build.sh` builds `web/pkg/` (SIMD128) and `web/pkg/relaxed/`
+(`+simd128,+relaxed-simd`); `web/worker.js` loads the relaxed one when
+`WebAssembly.validate` accepts a one-instruction relaxed-swizzle probe (Chromium
+148 and node 22 do). Only `crates/nc-dsp/src/simd/simd128.rs` differs between the
+builds (module `relaxed`): lane selects use `relaxed_laneselect` (exact: every mask is
+a whole-lane compare result of the same width, so top-bit and full-bit selection
+agree) and `mul_q15_round` uses `relaxed_q15mulr` (exact: the lane contract already
+excludes `i16::MIN * i16::MIN`). These reach the generic H.264/HEVC/AV2 deblocking,
+CDEF and transform lane code. checkasm runs for both builds under node (`check.sh`).
+
+Interleaved A/B at 720p (30 streams, best of 3 rounds, decode-only ms/frame, relaxed vs
+plain): H.264 -13.7 %, AV2 -5.5 %, AV1 -3.7 %, VP9 -2.5 %, HEVC +2.0 % (noise; load ~35).
+Relaxed decode equals native on all 60 streams.
+
+Candidates considered and not used: `relaxed_swizzle` (our swizzles rely on
+out-of-range indices giving zero), `relaxed_dot_i8x16_i7x16` (MC taps exceed the i7
+range and pixels are unsigned), `relaxed_madd` (floating point only).
+
+## Next (by value)
+
+- Display path at 720p (~2.3 ms/frame, 20-35 % of the demo's decode cost): render I420
+  with WebGL (three textures, shader conversion) or convert into an OffscreenCanvas in the
+  worker; either removes the RGBA conversion and cuts the copy out of WASM memory from
+  3.7 MB to 1.4 MB per frame. Needs the magnifier and "hold original" to read the GL canvas
+  (`preserveDrawingBuffer`).
+- Decoder picture recycling: reuse evicted reference pictures as the next reconstruction and
+  let the caller return the previous output (`Decoder::recycle`), avoiding ~2-3 zeroed
+  frame allocations per frame in every decoder (~6-8 % of WASM decode).
+- AV2 decode is the slowest (1.3-1.7x gain only): `residual_planes`, deblock
+  (`filter_picture`, `av2_chunk_ramps`, `av2_decide`) dominate; hand to the AV2 agent.
+- Encode: profile `bench-runner.mjs encode` with `node --cpu-prof` per codec. Seen so far
+  (H.264): `Plane::extend_borders` of the source per frame (~8 % of encode), the
+  wasm-bindgen copy of the RGBA frame into WASM memory (~6 %; a reused input buffer in
+  WASM memory written by JS would avoid the malloc). Per-block zeroing also exists in
+  encoder paths (e.g. VP9 `emit_tokens` zeroes a 1 KiB token cache per call).
+- Benchmark noise: the PC never got below load ~25 during this work. Re-run
+  `bench.py` (and `ab.py`) on a quiet machine for publishable absolute numbers.
