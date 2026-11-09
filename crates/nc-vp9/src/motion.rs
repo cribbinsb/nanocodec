@@ -76,8 +76,11 @@ impl<W: BitSink> Sink for W {
     }
 }
 
+/// The direct bit count (the oracle of [`MvCosts`]).
+#[cfg(test)]
 struct Cost(f32);
 
+#[cfg(test)]
 impl Sink for Cost {
     fn bit(&mut self, bit: bool, prob: u8) {
         self.0 += tree::bit_cost(bit, prob);
@@ -184,11 +187,104 @@ pub(crate) fn encode(
 }
 
 /// Estimated bits of a NEWMV difference (coded range; odd components only
-/// with `usehp`).
-pub(crate) fn cost(row: i32, col: i32, context: &FrameContext, usehp: bool) -> f32 {
+/// with `usehp`), summed symbol by symbol.
+#[cfg(test)]
+fn cost(row: i32, col: i32, context: &FrameContext, usehp: bool) -> f32 {
     let mut cost = Cost(0.0);
     emit(&mut cost, row, col, context, usehp);
     cost.0
+}
+
+/// Bits of every vector symbol under one frame's probabilities: mode
+/// decision prices vectors per candidate, and these only change between
+/// frames. [`MvCosts::cost`] adds them in the order the symbols are coded,
+/// so the sums equal a symbol-by-symbol count bit for bit.
+#[derive(Debug, Clone)]
+pub(crate) struct MvCosts {
+    joints: [f32; 4],
+    components: [ComponentCosts; 2],
+}
+
+#[derive(Debug, Clone)]
+struct ComponentCosts {
+    sign: [f32; 2],
+    classes: [f32; MV_CLASSES],
+    class0: [f32; 2],
+    bits: [[f32; 2]; crate::probs::MV_OFFSET_BITS],
+    class0_fp: [[f32; 4]; 2],
+    fp: [f32; 4],
+    class0_hp: [f32; 2],
+    hp: [f32; 2],
+}
+
+/// `MV_CLASSES`.
+const MV_CLASSES: usize = 11;
+
+/// The bits of each of a tree's `N` symbols.
+fn symbol_costs<const N: usize>(tree: &Tree, probs: &[u8]) -> [f32; N] {
+    std::array::from_fn(|value| tree::cost(tree, probs, value))
+}
+
+impl ComponentCosts {
+    fn new(probs: &MvComponentProbs) -> Self {
+        let bits = |prob: u8| [false, true].map(|bit| tree::bit_cost(bit, prob));
+        Self {
+            sign: bits(probs.sign),
+            classes: symbol_costs(MV_CLASS, &probs.classes),
+            class0: symbol_costs(MV_CLASS0, &probs.class0),
+            bits: probs.bits.map(bits),
+            class0_fp: probs.class0_fp.map(|p| symbol_costs(MV_FP, &p)),
+            fp: symbol_costs(MV_FP, &probs.fp),
+            class0_hp: bits(probs.class0_hp),
+            hp: bits(probs.hp),
+        }
+    }
+
+    /// [`emit_component`]'s bits, summed onto `total` in its order.
+    fn add(&self, total: &mut f32, value: i32, usehp: bool) {
+        let c = Component::of(value);
+        *total += self.sign[usize::from(c.negative)];
+        *total += self.classes[c.class];
+        if c.class == 0 {
+            *total += self.class0[c.integer];
+            *total += self.class0_fp[c.integer][c.fraction];
+        } else {
+            for i in 0..c.bits() {
+                *total += self.bits[i][(c.integer >> i) & 1];
+            }
+            *total += self.fp[c.fraction];
+        }
+        if usehp {
+            let costs = if c.class == 0 {
+                &self.class0_hp
+            } else {
+                &self.hp
+            };
+            *total += costs[c.high];
+        }
+    }
+}
+
+impl MvCosts {
+    pub(crate) fn new(context: &FrameContext) -> Self {
+        Self {
+            joints: symbol_costs(MV_JOINT, &context.mv_joints),
+            components: [0, 1].map(|axis| ComponentCosts::new(&context.mv[axis])),
+        }
+    }
+
+    /// Estimated bits of a NEWMV difference (coded range; odd components
+    /// only with `usehp`).
+    pub(crate) fn cost(&self, row: i32, col: i32, usehp: bool) -> f32 {
+        let mut total = 0.0;
+        total += self.joints[joint(row, col)];
+        for (axis, value) in [row, col].into_iter().enumerate() {
+            if value != 0 {
+                self.components[axis].add(&mut total, value, usehp);
+            }
+        }
+        total
+    }
 }
 
 fn read_component(
@@ -321,6 +417,26 @@ mod tests {
                 decode(&mut reader, &context, &mut counts, false).unwrap(),
                 (value, -value)
             );
+        }
+    }
+
+    #[test]
+    fn cached_costs_equal_the_direct_sums() {
+        let mut context = FrameContext::default();
+        context.mv[1].classes[3] = 17;
+        context.mv[0].hp = 3;
+        let cached = MvCosts::new(&context);
+        for value in (-MAX_DIFFERENCE..=MAX_DIFFERENCE).step_by(5) {
+            for usehp in [false, true] {
+                let value = if usehp { value } else { value & !1 };
+                let direct = cost(value, -value, &context, usehp);
+                assert_eq!(
+                    cached.cost(value, -value, usehp).to_bits(),
+                    direct.to_bits()
+                );
+                let direct = cost(0, value, &context, usehp);
+                assert_eq!(cached.cost(0, value, usehp).to_bits(), direct.to_bits());
+            }
         }
     }
 

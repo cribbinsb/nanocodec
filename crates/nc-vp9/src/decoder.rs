@@ -192,6 +192,7 @@ struct FrameDecoder<'a> {
     contexts: EntropyContexts,
     levels: [i32; 32 * 32],
     buffers: Box<recon::ResidualBuffers>,
+    inter: recon::InterScratch,
 }
 
 impl<'a> FrameDecoder<'a> {
@@ -225,6 +226,7 @@ impl<'a> FrameDecoder<'a> {
             contexts: EntropyContexts::new(cols),
             levels: [0; 32 * 32],
             buffers: recon::ResidualBuffers::new(dsp),
+            inter: recon::InterScratch::new(),
         })
     }
 
@@ -459,9 +461,9 @@ impl<'a> FrameDecoder<'a> {
                 .ok_or(DecodeError::Malformed("VP9 inter block in key frame"))?;
             recon::predict_inter(
                 self.dsp,
+                &mut self.inter,
                 &mut self.recon,
-                reference,
-                position,
+                (reference, position),
                 mv,
                 info.filter,
             );

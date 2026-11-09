@@ -213,6 +213,8 @@ pub struct Vp9Backend {
     refs: Option<((usize, usize, u8), MvRefs)>,
     scratch: Scratch,
     buffers: Box<recon::ResidualBuffers>,
+    /// Inter prediction scratch.
+    inter: recon::InterScratch,
     /// Kernel dispatch (forward transforms).
     dsp: nc_dsp::Dsp,
     /// Random syntax for the stress test (`debug.random_decisions`) only.
@@ -343,6 +345,7 @@ impl CodecBackend for Vp9Backend {
             },
             random: None,
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
+            inter: recon::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
         })
     }
@@ -557,7 +560,6 @@ impl CodecBackend for Vp9Backend {
                     + tree::bit_cost(false, reference)
                     + cheapest_inter_mode(
                         &self.mode_costs,
-                        fc,
                         &refs,
                         to_vp9_mv(mv),
                         self.header.allow_hp,
@@ -714,12 +716,17 @@ impl CodecBackend for Vp9Backend {
                 let allow_hp = self.header.allow_hp;
                 let mode = match &mut self.random {
                     Some(random) => random.inter_mode(&refs, mv),
-                    None => {
-                        cheapest_inter_mode(&self.mode_costs, &self.context, &refs, mv, allow_hp).0
-                    }
+                    None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
                 };
                 let filter = self.choose_filter(source, reference, &position, mv);
-                recon::predict_inter(&self.dsp, recon, reference, &position, mv, filter);
+                recon::predict_inter(
+                    &self.dsp,
+                    &mut self.inter,
+                    recon,
+                    (reference, &position),
+                    mv,
+                    filter,
+                );
                 Some((mode, mv, refs, filter))
             }
         };
@@ -1021,8 +1028,7 @@ impl Vp9Backend {
             return mv;
         }
         let cost_of = |backend: &mut Self, candidate: Mv| {
-            let bits =
-                cheapest_inter_mode(&backend.mode_costs, &backend.context, refs, candidate, true).1;
+            let bits = cheapest_inter_mode(&backend.mode_costs, refs, candidate, true).1;
             if !bits.is_finite() {
                 return f32::INFINITY;
             }
@@ -1034,6 +1040,7 @@ impl Vp9Backend {
                 position,
                 candidate,
                 nc_dsp::Vp9Filter::Regular,
+                &mut backend.inter.window,
                 prediction,
             );
             let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
@@ -1109,6 +1116,7 @@ impl Vp9Backend {
                         position,
                         mv,
                         filter,
+                        &mut self.inter.window,
                         prediction,
                     );
                     let pred =
@@ -1699,7 +1707,6 @@ fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
 /// vector difference for NEWMV).
 fn cheapest_inter_mode(
     costs: &ModeCosts,
-    context: &FrameContext,
     refs: &MvRefs,
     mv: Mv,
     allow_hp: bool,
@@ -1709,7 +1716,7 @@ fn cheapest_inter_mode(
     let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
     // Without 1/8 precision an odd difference cannot be coded as NEWMV.
     let new_cost = if usehp || (dr & 1 == 0 && dc & 1 == 0) {
-        mode_cost(InterMode::New) + motion::cost(dr, dc, context, usehp)
+        mode_cost(InterMode::New) + costs.mv.cost(dr, dc, usehp)
     } else {
         f32::INFINITY
     };
@@ -1805,6 +1812,7 @@ const SIZE_GROUPS: usize = 4;
 /// frame) while the probabilities only change between frames.
 struct ModeCosts {
     inter: [[f32; INTER_MODES]; INTER_MODE_CONTEXTS],
+    mv: motion::MvCosts,
     switchable: [[f32; SWITCHABLE_FILTERS]; SWITCHABLE_CONTEXTS],
     y: [[f32; INTRA_MODES]; SIZE_GROUPS],
     uv: [[f32; INTRA_MODES]; INTRA_MODES],
@@ -1819,6 +1827,7 @@ impl ModeCosts {
         }
         let intra = |probs: &[u8; 9]| symbols::<INTRA_MODES>(tree::INTRA_MODE, probs);
         Box::new(Self {
+            mv: motion::MvCosts::new(context),
             inter: context
                 .inter_mode
                 .map(|probs| symbols::<INTER_MODES>(tree::INTER_MODE, &probs)),

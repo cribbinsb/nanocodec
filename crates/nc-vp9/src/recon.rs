@@ -135,16 +135,33 @@ pub(crate) fn intra_prediction_sse(
     u64::from(dsp.variance(size, &src, &pred).sse)
 }
 
+/// Scratch of inter prediction, reused across blocks (zeroing a fresh
+/// buffer per block cost about 4% of an encode).
+#[derive(Debug)]
+pub(crate) struct InterScratch {
+    pub window: Vec<u8>,
+    pub prediction: Vec<u8>,
+}
+
+impl InterScratch {
+    pub(crate) fn new() -> Self {
+        Self {
+            window: vec![0; inter_pred::WINDOW_SAMPLES],
+            prediction: vec![0; MAX_BLOCK_AREA],
+        }
+    }
+}
+
 /// Inter prediction of every plane of a block into `recon`.
 pub(crate) fn predict_inter(
     dsp: &nc_dsp::Dsp,
+    scratch: &mut InterScratch,
     recon: &mut Picture,
-    reference: &Picture,
-    position: &BlockPosition,
+    (reference, position): (&Picture, &BlockPosition),
     mv: Mv,
     filter: nc_dsp::Vp9Filter,
 ) {
-    let mut prediction = [0u8; MAX_BLOCK_AREA];
+    let InterScratch { window, prediction } = scratch;
     for plane in PlaneIndex::ALL {
         let ss = usize::from(plane != PlaneIndex::Y);
         let side = (position.size * MI_SIZE) >> ss;
@@ -155,6 +172,7 @@ pub(crate) fn predict_inter(
             position,
             mv,
             filter,
+            window,
             &mut prediction[..side * side],
         );
         let x = (position.col * MI_SIZE) >> ss;

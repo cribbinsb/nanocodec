@@ -13,6 +13,9 @@ use crate::types::{MI_SIZE, Mv};
 
 /// Window side for the largest block: 64 plus the filter support.
 const MAX_WINDOW: usize = 64 + nc_dsp::VP9_TAPS - 1;
+/// Samples of one block's edge-replicated reference window (the
+/// `window` scratch of [`predict`]).
+pub(crate) const WINDOW_SAMPLES: usize = MAX_WINDOW * MAX_WINDOW;
 /// Samples of filter support kept around the block (`VP9_INTERP_EXTEND`).
 const INTERP_EXTEND: i32 = 4;
 /// Sub-sample bits of the 1/16-sample plane positions (`SUBPEL_BITS`).
@@ -62,7 +65,8 @@ fn clamped_plane_mv(mv: Mv, position: &BlockPosition, subsampling: u32, side: i3
 }
 
 /// Predict `plane` of the block at `position` from `reference` into `out`
-/// (row stride = plane block side).
+/// (row stride = plane block side); `window` (at least
+/// [`WINDOW_SAMPLES`]) is scratch for blocks near the frame edge.
 pub(crate) fn predict(
     dsp: &nc_dsp::Dsp,
     reference: &Picture,
@@ -70,6 +74,7 @@ pub(crate) fn predict(
     position: &BlockPosition,
     mv: Mv,
     filter: nc_dsp::Vp9Filter,
+    window: &mut [u8],
     out: &mut [u8],
 ) {
     let subsampling = u32::from(plane != PlaneIndex::Y);
@@ -103,13 +108,14 @@ pub(crate) fn predict(
         );
         return;
     }
-    // Otherwise build it with the reference's edge replication.
-    let mut window = [0u8; MAX_WINDOW * MAX_WINDOW];
-    for (wy, line) in window.chunks_exact_mut(span).take(span).enumerate() {
+    // Otherwise build it (in the caller's scratch, not zeroed per block)
+    // with the reference's edge replication.
+    let window = &mut window[..span * span];
+    for (wy, line) in window.chunks_exact_mut(span).enumerate() {
         let source = view.row((top + wy as i32).clamp(0, height - 1) as usize);
         for (wx, sample) in line.iter_mut().enumerate() {
             *sample = source[(left + wx as i32).clamp(0, width - 1) as usize];
         }
     }
-    dsp.vp9_convolve(filter, &window, span, frac, (side, side), out);
+    dsp.vp9_convolve(filter, window, span, frac, (side, side), out);
 }
