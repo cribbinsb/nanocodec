@@ -126,6 +126,12 @@ pub trait CodecBackend {
     /// [`CodecBackend::new`]). Validated by the engine together with its own.
     const PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
 
+    /// The groups of [`CodecBackend::PARAM_SPECS`] this backend re-reads per
+    /// frame in [`CodecBackend::set_frame_params`]: only these may take a
+    /// non-base frame value (`nonbase.<name>`, `frame_role.rs`). None by
+    /// default.
+    const FRAME_PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
+
     /// This codec's own defaults for shared engine parameters (`decision.*`,
     /// `planner.*`), applied beneath the caller's settings. A value measured
     /// for one codec must not silently change the others, so each backend
@@ -196,6 +202,15 @@ pub trait CodecBackend {
     /// Supply the existing analyzer's running sensor-noise estimate once per frame.
     /// Backends that do not use noise adaptation keep the default no-op.
     fn set_noise_sigma(&mut self, _sigma: f32) {}
+
+    /// Re-read the [`CodecBackend::FRAME_PARAM_SPECS`] groups from `params`
+    /// for the next frame, before [`CodecBackend::begin_frame`]. The engine
+    /// calls it on every frame, and only when a preset gives some parameter
+    /// a non-base frame value (`frame_role.rs`), so backends without such
+    /// groups keep the default no-op.
+    fn set_frame_params(&mut self, params: &crate::ParamOverrides) {
+        let _ = params;
+    }
 
     /// log2 of the top-level coding unit: AV1 superblock, HEVC CTU, H.264
     /// macroblock. The engine walks the frame in units of this size.

@@ -58,6 +58,10 @@ impl Eq for ParamOverrides {}
 pub enum ParamError {
     /// No parameter has this name.
     Unknown(String),
+    /// A non-base frame setting (`nonbase.<name>`, `frame_role.rs`) names a
+    /// parameter that is not re-read per frame, or one that defines the
+    /// base cadence itself.
+    NotPerFrame(String),
     /// The value is outside the parameter's range.
     OutOfRange {
         /// Parameter name.
@@ -75,6 +79,10 @@ impl fmt::Display for ParamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unknown(name) => write!(f, "unknown parameter '{name}' (see `nanocodec params`)"),
+            Self::NotPerFrame(name) => write!(
+                f,
+                "parameter '{name}' cannot take a non-base frame value: it is not re-read per frame"
+            ),
             Self::OutOfRange {
                 name,
                 value,
@@ -121,6 +129,36 @@ impl ParamOverrides {
             .collect();
         merged.extend(self.0.iter().map(|(name, &value)| (name.clone(), value)));
         Self(merged)
+    }
+
+    /// The overrides whose names start with `prefix`, with the prefix
+    /// removed, and the rest: how the non-base frame settings
+    /// (`nonbase.<name>`) are separated from the ordinary ones.
+    #[must_use]
+    pub fn split_prefix(&self, prefix: &str) -> (Self, Self) {
+        let (prefixed, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = self
+            .0
+            .iter()
+            .map(|(name, &value)| (name.clone(), value))
+            .partition(|(name, _)| name.starts_with(prefix));
+        let stripped = prefixed
+            .into_iter()
+            .map(|(name, value)| (name[prefix.len()..].to_owned(), value))
+            .collect();
+        (Self(stripped), Self(rest))
+    }
+
+    /// `self` with every override in `top` taking precedence.
+    #[must_use]
+    pub fn overlaid_with(&self, top: &Self) -> Self {
+        let mut merged = self.0.clone();
+        merged.extend(top.0.iter().map(|(name, &value)| (name.clone(), value)));
+        Self(merged)
+    }
+
+    /// The names of the overridden parameters, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
     }
 
     /// Whether no parameter is overridden.
@@ -635,5 +673,23 @@ mod tests {
             u.validate(&engine_specs()),
             Err(ParamError::Unknown(_))
         ));
+    }
+
+    #[test]
+    fn prefix_split_and_overlay() {
+        let mut o = ParamOverrides::default();
+        o.set("planner.lambda_scale", 3.0);
+        o.set("nonbase.planner.lambda_scale", 4.0);
+        o.set("nonbase.decision.lambda_scale", 1.5);
+        let (nonbase, rest) = o.split_prefix("nonbase.");
+        assert_eq!(rest.names().collect::<Vec<_>>(), ["planner.lambda_scale"]);
+        assert_eq!(
+            nonbase.names().collect::<Vec<_>>(),
+            ["decision.lambda_scale", "planner.lambda_scale"]
+        );
+        let overlay = rest.overlaid_with(&nonbase);
+        assert_eq!(PlannerParams::from_overrides(&overlay).lambda_scale, 4.0);
+        assert_eq!(DecisionParams::from_overrides(&overlay).lambda_scale, 1.5);
+        assert_eq!(PlannerParams::from_overrides(&rest).lambda_scale, 3.0);
     }
 }

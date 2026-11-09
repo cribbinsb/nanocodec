@@ -821,6 +821,57 @@ mod tests {
             assert_eq!(decoder.colour(), Some(colour));
         }
     }
+    /// Packets of `frames` frames coded with `settings`, each checked
+    /// against our decoder.
+    fn overlay_packets(settings: &[(&str, f32)], frames: usize) -> Vec<Vec<u8>> {
+        let mut cfg = config(256, 128, 160, 4);
+        cfg.intra_period = 300;
+        for &(name, value) in settings {
+            cfg.params.set(name, value);
+        }
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        (0..frames)
+            .map(|frame| {
+                let packet = encoder.encode(&source(256, 128, frame));
+                assert_picture(
+                    &decoder.decode(&packet.data).unwrap(),
+                    encoder.reconstruction(),
+                );
+                packet.data
+            })
+            .collect()
+    }
+    #[test]
+    fn nonbase_overlay_changes_only_nonbase_frames() {
+        const FRAMES: usize = 6;
+        let plain = overlay_packets(&[], FRAMES);
+        // Non-base values equal to the ordinary ones change nothing.
+        let same = overlay_packets(
+            &[
+                ("nonbase.av1.loop_filter", 1.0),
+                ("nonbase.decision.max_cheap_vectors", 16.0),
+            ],
+            FRAMES,
+        );
+        assert_eq!(plain, same);
+        let cheap = overlay_packets(
+            &[
+                ("nonbase.av1.loop_filter", 0.0),
+                ("nonbase.decision.max_cheap_vectors", 1.0),
+            ],
+            FRAMES,
+        );
+        // Frame 0 is key and base; frame 1 is the first non-base frame.
+        assert_eq!(plain[0], cheap[0]);
+        assert_ne!(plain[1], cheap[1]);
+    }
+    #[test]
+    fn nonbase_base_period_is_rejected() {
+        let mut cfg = config(64, 64, 120, 4);
+        cfg.params.set("nonbase.av1.base_period", 2.0);
+        assert!(Encoder::<Av1Backend>::new(cfg).is_err());
+    }
     #[test]
     fn intra_refresh_recovers_from_wrong_references() {
         const PERIOD: u32 = 3;

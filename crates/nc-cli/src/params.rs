@@ -91,6 +91,10 @@ pub fn listing(codec: Option<&str>) -> Result<String, String> {
             spec.name, default, spec.min, spec.max, spec.doc
         );
     }
+    let _ = writeln!(
+        out,
+        "# nonbase.<name> = value: <name> on non-base inter frames only (engine decision.*, planner.*, analysis.*, and per-frame codec groups such as av1.*)"
+    );
     let _ = writeln!(out, "# presets: {}", preset_names());
     Ok(out)
 }

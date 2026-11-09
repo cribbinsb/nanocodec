@@ -430,12 +430,18 @@ nc_encoder::param_group! {
     }
 }
 
+/// `av1.base_period`, the one `av1.*` parameter with no non-base value.
+const BASE_PERIOD_PARAM: &str = "av1.base_period";
+
 impl CodecBackend for Av1Backend {
     // λ, the zero-residual limits and the luma residual RD check follow the
     // planned step. CBR 150 f, crowd_mot20_06 at 150 kbps: 273 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
+    /// Every `av1.*` parameter is read per frame (`set_frame_params`) except
+    /// `av1.base_period`, which `new` rejects as a non-base setting.
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
     /// `begin_frame` starts from committed state (slot CDFs, CDEF memory,
     /// the previous frame's kind); `commit_frame` advances it.
     const RECODE: bool = true;
@@ -489,6 +495,14 @@ impl CodecBackend for Av1Backend {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
         let params = Av1Params::from_overrides(&config.params);
+        // The backend's base cadence decides which frames are base, so it
+        // cannot itself change on non-base frames.
+        let (nonbase, _) = config.params.split_prefix(nc_encoder::NONBASE_PREFIX);
+        if nonbase.names().any(|name| name == BASE_PERIOD_PARAM) {
+            return Err(ConfigError::Param(nc_encoder::ParamError::NotPerFrame(
+                format!("{}{BASE_PERIOD_PARAM}", nc_encoder::NONBASE_PREFIX),
+            )));
+        }
         let base_period = (params.base_period.round() as u64).max(1);
         // The mode-info grid covers whole 8x8 luma units
         // (MiCols = 2 * ((frame_width + 7) >> 3), §7.21).
@@ -706,6 +720,14 @@ impl CodecBackend for Av1Backend {
 
     fn set_noise_sigma(&mut self, sigma: f32) {
         self.noise_sigma = sigma;
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        let params = Av1Params::from_overrides(params);
+        // Everything `begin_frame` does not re-derive from `self.params`.
+        self.shave_min_zero_run = params.shave_min_zero_run.round() as usize;
+        self.chroma_skip_sad_num = params.chroma_skip_sad_num.round() as u32;
+        self.params = params;
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {

@@ -19,13 +19,15 @@ use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::decision::{DecisionScratch, choose_inter_mode, is_static};
+use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
+use crate::layer::LayerPosition;
 use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::mv::Mv;
 use crate::params::{
-    AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, PlannerParams, RateParams,
-    RefreshParams, SceneParams, engine_specs,
+    AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamOverrides,
+    PlannerParams, RateParams, RefreshParams, SceneParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
@@ -165,6 +167,9 @@ pub struct Encoder<B: CodecBackend> {
     decision_params: DecisionParams,
     /// `decision_params` as adjusted for the frame being coded (cadence).
     frame_decision_params: DecisionParams,
+    /// Cheaper settings for non-base frames (`nonbase.*`, `frame_role.rs`);
+    /// `None` without such settings.
+    effort_overlay: Option<EffortOverlay>,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
     /// `debug.random_decisions`: random legal decisions replace the normal
@@ -188,10 +193,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         config.params = config.params.layered_over(B::DEFAULT_PARAMS);
         validate_stream(&config)?;
-        config
-            .params
-            .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
-            .map_err(ConfigError::Param)?;
+        let effort_overlay = validated_params::<B>(&config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
         let backend = B::new(&config)?;
@@ -284,6 +286,7 @@ impl<B: CodecBackend> Encoder<B> {
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
+            effort_overlay,
             random,
         };
         encoder.with_parameter_refresh()
@@ -586,24 +589,73 @@ impl<B: CodecBackend> Encoder<B> {
         Ok(())
     }
 
+    /// Whether frame `index` at `position` is a base frame of SVT's
+    /// flat-IPP pseudo-layer cadence: every `base_period`th frame, or with
+    /// real temporal layers the T0 frames.
+    fn is_cadence_base(&self, index: u64, position: LayerPosition) -> bool {
+        let period = (self.decision_params.base_period.round() as u64).max(1);
+        if position.layers > 1 {
+            position.layer == 0
+        } else {
+            index.is_multiple_of(period)
+        }
+    }
+
+    /// The effort role of frame `index` (`frame_role.rs`): key frames and
+    /// cadence base frames are base.
+    fn frame_role(&self, index: u64, position: LayerPosition, key: bool) -> FrameRole {
+        if key || self.is_cadence_base(index, position) {
+            FrameRole::Base
+        } else {
+            FrameRole::NonBase
+        }
+    }
+
+    /// Before analysing frame `index`, the motion search settings of its
+    /// role, when the effort overlay is on. A scene cut found by this
+    /// analysis makes the frame a key frame after its search ran with the
+    /// non-base settings; only the cut decision sees that search.
+    fn apply_search_role(
+        &self,
+        analyzer: &mut Analyzer,
+        index: u64,
+        planned: &FrameReferences,
+        key: bool,
+    ) {
+        if let Some(overlay) = &self.effort_overlay {
+            let role = self.frame_role(index, planned.position, key);
+            analyzer.set_search_config(overlay.params(role).search);
+        }
+    }
+
+    /// Before coding frame `index`, the backend's settings of its `role`,
+    /// when the effort overlay is on.
+    fn apply_backend_role(&mut self, role: FrameRole) {
+        if let Some(overlay) = &self.effort_overlay {
+            match role {
+                FrameRole::Base => self.backend.set_frame_params(&self.config.params),
+                FrameRole::NonBase => self.backend.set_frame_params(&overlay.nonbase_overrides),
+            }
+        }
+    }
+
     /// The decision and planner parameters as adjusted for one frame.
     fn frame_params(
         &self,
         index: u64,
         references: &FrameReferences,
+        role: FrameRole,
         noise_sigma: Option<f32>,
     ) -> (DecisionParams, PlannerParams) {
-        // SVT's flat-IPP pseudo-layer cadence: every `base_period`th frame
-        // is a "base" frame, which may get a lower decision/planner λ. With
-        // real temporal layers, the base frames are the T0 frames.
-        let (mut decision_params, mut planner_params) = (self.decision_params, self.planner_params);
-        let period = (self.decision_params.base_period.round() as u64).max(1);
-        let is_base = if references.position.layers > 1 {
-            references.position.layer == 0
-        } else {
-            index.is_multiple_of(period)
+        let (mut decision_params, mut planner_params) = match &self.effort_overlay {
+            Some(overlay) => {
+                let params = overlay.params(role);
+                (params.decision, params.planner)
+            }
+            None => (self.decision_params, self.planner_params),
         };
-        if is_base {
+        // A cadence base frame may get a lower decision/planner λ.
+        if self.is_cadence_base(index, references.position) {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
         }
@@ -728,6 +780,7 @@ impl<B: CodecBackend> Encoder<B> {
         let mut analyzer = self.analyzer.take();
         let own_input = self.input.take();
         if let Some(a) = analyzer.as_mut() {
+            self.apply_search_role(a, index, &planned, scheduled == FrameType::Key);
             match input {
                 Some(source) => a.analyze_linked(source, planned.link()),
                 None => a.analyze_written_timed(planned.link(), &mut NoTimer),
@@ -804,9 +857,11 @@ impl<B: CodecBackend> Encoder<B> {
             None => source,
         };
         let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre });
+        let role = self.frame_role(index, references.position, key);
         let (decision_params, planner_params) =
-            self.frame_params(index, &references, analysis.map(|a| a.noise_sigma));
+            self.frame_params(index, &references, role, analysis.map(|a| a.noise_sigma));
         self.frame_decision_params = decision_params;
+        self.apply_backend_role(role);
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
@@ -1578,6 +1633,18 @@ fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
 
 /// The source analyzer for `config`, keeping `slots` reference sources;
 /// `None` when the picture is too small for the analysis pyramid.
+/// Check every setting in `params` against the engine's and `B`'s
+/// registries, and build the non-base effort overlay they ask for.
+fn validated_params<B: CodecBackend>(
+    params: &ParamOverrides,
+) -> Result<Option<EffortOverlay>, ConfigError> {
+    let (_, ordinary) = params.split_prefix(NONBASE_PREFIX);
+    ordinary
+        .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
+        .map_err(ConfigError::Param)?;
+    EffortOverlay::from_overrides(params, B::FRAME_PARAM_SPECS).map_err(ConfigError::Param)
+}
+
 /// The QP cadence of `config`, scaled for `backend` (`RateModel::cadence_scale`).
 fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> QpCadence {
     let params = RateParams::from_overrides(&config.params);

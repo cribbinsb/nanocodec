@@ -924,6 +924,10 @@ def cpu_objective_cost(cost: InstructionCost, gop_period: int) -> float:
 # ------------------------------------------------------------------ search
 
 
+#: Prefix of a parameter's non-base frame value (nc-encoder `NONBASE_PREFIX`).
+NONBASE_PREFIX = "nonbase."
+
+
 def specs_of(binary: Path, codec: Codec | None = None) -> dict[str, tuple[float, float, float]]:
     """name -> (default, min, max), from `nanocodec params`.
 
@@ -940,6 +944,10 @@ def specs_of(binary: Path, codec: Codec | None = None) -> dict[str, tuple[float,
         name, default, rng = line.split("  ")[:3]
         lo, hi = rng.strip("[]").split(", ")
         specs[name] = (float(default), float(lo), float(hi))
+    # Non-base frame values (`nonbase.<name>`, nc-encoder `frame_role.rs`)
+    # share their parameter's default and range; the encoder rejects the
+    # ones that are not re-read per frame.
+    specs.update({NONBASE_PREFIX + name: spec for name, spec in list(specs.items())})
     return specs
 
 
