@@ -30,6 +30,26 @@ edges (transform edges, bS by coefficients) and long filters for 64-wide
 sides; merge/HMVP/AMVP neighbour positions with 64x64 CUs; the motion and
 MPM grid sized per 64-CTU rows.
 
+## Decode profile of our streams: for the VVC decoder owner (wasm-perf3, 2026-11-09)
+
+x86 callgrind, our VVC CBR encode of crowd_mot17_09 720p at 1200 kbps (150 frames, the
+browser bench clips and settings, streams in `~/nanocodec-data/work/wasm-perf3/vvc/`):
+12.0G Ir, against 8.3G for AV2 on the same clip. VVC is not in the browser build
+(`nc-web` rejects it), so there is no WASM profile.
+
+- **Zeroed allocations, about 8.6 % of decode** (`calloc` 1.03G Ir, plus memset):
+  `decoder_syntax::block` allocates zeroed buffers per block (565k calls, 489M Ir), and so
+  does an unsymbolised caller (133k calls, 806M Ir inclusive). `recon::add` memsets (223k
+  calls, 186M). `Picture::with_borders` per picture (95M). A decoder-owned scratch
+  reused across blocks and pictures removes most of this (as 106c3869 / 1fcde77f did for
+  AV1 / H.264).
+- `coeff::contexts` 609M inclusive (5.1 %): the sig/gt1 context derivation per coefficient.
+- Deblocking `filter::apply` 2.94G inclusive (24.6 %): 520M self building the 4-row edge
+  copies (CPU agent's side), `vvc_deblock` luma kernel 982M (1.47M calls) plus decision 256M
+  and chroma 203M. The nc-dsp kernels are wasm-perf3's from 2026-11-09 night. The CPU agent
+  is landing an in-place 8-line luma kernel (`vvc_deblock/inplace.rs`).
+- `inter::predict` 1.29G (10.8 %), `sao::apply` 512M, `intra::prediction` 465M.
+
 ## vvc-next2 (2026-11-09, third session): intra CPU
 
 Same worktree/targets; frozen binaries `targets/vvc-n2-c9..c13`, logs
