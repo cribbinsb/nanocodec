@@ -21,12 +21,23 @@ CBR turns most of the fixed-QP key gain (−7%) into key quality (+0.22 dB
 first key) rather than bits, so the CBR win is much smaller. Syntax stress
 seeds 1–120 (480 streams) and the conformance matrix pass.
 
-Inter TU split (not adopted yet): homes390 fixed QP 32 P +3.4% bytes for
-+0.11 dB (no balloon; AV1's regression cause is guarded: a TU the unsplit
-path zeroed is never split, and a split must beat min(coded, uncoded)).
-cqp proxy-4 (before those guards, spread 2): PSNR −1.9%, VMAF v1 −2.3% for
-+12% P instructions (crowd09 Q42; spread 1 +26%, Q32 +49%). Next: a
-Default-only J_real arm at k 0.2.
+Inter TU split (`hevc.inter_tu_split` 1, spread 2): **not adopted**,
+default off (Pareto arm). On top of the adopted Default (`2e687d70`):
+J_real full TRAIN quality −1.1% full / −0.8% low (17/18 clips better;
+lowlight −1.8, static −2.2, crowd −1.1, pan −0.9, bodycam −0.7, texture
+−0.3%), no guard, but P instructions +10.2% crowd09 / +7.8% bc1 (Q42), so J
++0.8% at k 0.2: WORSE. homes390 (VAL) J_real −0.6% / −0.1%, no balloon
+(fixed QP 32: P +3.4% bytes for +0.11 dB). AV1's regression cause is
+guarded: a TU the unsplit path zeroed is never split, and a split must beat
+min(coded, uncoded). It would pay at about a third of its cost: the trials
+code every candidate node fully (three planes, CABAC estimates); a cheaper
+pre-decision (e.g. luma-only trials, chroma following) is the lever.
+
+Open: with the tools off, the restructured intra path costs about +0.8%
+instructions (crowd09 Q42, byte-identical streams; mostly inlining
+changes, `code_residual` +3M per 9 frames). P-frame intra keeps the coarse
+2Nx2N search (the trials there cost +10.9% P instructions); with
+`planner.inter_min_log2` 3, P-frame 8x8 intra could use NxN, untested.
 
 Diagnosis (HEVC pan agent): our intra was 11–14% worse than x265
 superfast's at matched key bits. Key frames were coded as fixed 16x16 CUs
