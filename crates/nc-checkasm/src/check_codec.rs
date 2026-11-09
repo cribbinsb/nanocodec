@@ -567,6 +567,17 @@ fn check_forward_low(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &m
             format!("av1_forward_dct_low {side} mode={mode} stride={stride}")
         });
     }
+    for side in [16, 32] {
+        let run_raster = |dsp: &Dsp| {
+            let mut out = vec![i32::MIN; side * side + 3];
+            dsp.av1_forward_dct_raster_low(side, &residual, stride, &mut out[..side * side]);
+            out
+        };
+        let same = run_raster(candidate) == run_raster(reference);
+        record(report, isa, same, || {
+            format!("av1_forward_dct_raster_low {side} mode={mode} stride={stride}")
+        });
+    }
 }
 
 /// The out-of-place AV1 quantiser against the reference's in-place one;

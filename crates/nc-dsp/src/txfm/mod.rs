@@ -190,6 +190,8 @@ pub(crate) struct TxfmFns {
     /// the [`low_keep`] lowest frequencies per dimension), where an ISA has
     /// them (otherwise the full forward with the rest zeroed).
     pub forward_dct_low: [Option<ForwardDctFn>; 3],
+    /// The same for 16x16 and 32x32 with raster coefficients.
+    pub forward_dct_raster_low: [Option<ForwardDctFn>; 2],
 }
 
 /// Frequencies per dimension a low-frequency forward of an `n`-point block

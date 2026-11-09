@@ -39,6 +39,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             Some(forward_32_raster),
         ],
         forward_dct_low: [None; 3],
+        forward_dct_raster_low: [None; 2],
     }
 }
 

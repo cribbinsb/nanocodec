@@ -1846,11 +1846,41 @@ impl Dsp {
             Some(size) => self.av1_forward_dct(size, residual, stride, out),
             None => self.av1_forward_dct_64(residual, stride, out),
         }
-        let keep = crate::av1_low_keep(side);
-        for (k, column) in out[..coded * coded].chunks_exact_mut(coded).enumerate() {
-            let start = if k < keep { keep } else { 0 };
-            column[start..].fill(0);
+        zero_high_frequencies(&mut out[..coded * coded], coded, crate::av1_low_keep(side));
+    }
+
+    /// [`Self::av1_forward_dct_low`] of a 16x16 or 32x32 block with raster
+    /// coefficients (as [`Self::av1_forward_dct_raster`]; VP9).
+    ///
+    /// # Panics
+    ///
+    /// If `side` is not 16 or 32, or the slices do not cover the block.
+    pub fn av1_forward_dct_raster_low(
+        &self,
+        side: usize,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i32],
+    ) {
+        let (index, size) = match side {
+            16 => (0, DctSize::N16),
+            32 => (1, DctSize::N32),
+            _ => panic!("raster low-frequency forward of a {side}x{side} block"),
+        };
+        assert!(
+            stride >= side
+                && residual.len() >= (side - 1) * stride + side
+                && out.len() >= side * side,
+            "AV1 forward DCT slices do not cover {side}x{side}"
+        );
+        if let Some(low) = self.txfm.forward_dct_raster_low[index] {
+            // SAFETY: the table matches a supported ISA; the slices cover
+            // the block (checked above).
+            unsafe { low(residual, stride, out) };
+            return;
         }
+        self.av1_forward_dct_raster(size, residual, stride, out);
+        zero_high_frequencies(&mut out[..side * side], side, crate::av1_low_keep(side));
     }
 
     /// Transpose the `n`x`n` coefficient block `src` into `dst`: converts
@@ -2665,6 +2695,15 @@ fn check_covers(size: BlockSize, view: &PlaneView<'_>, what: &str) {
 }
 
 /// Check and describe an H.264 deblocking edge: `reach` samples on each
+/// Zero every coefficient of the `side`x`side` block `coeffs` outside its
+/// top-left `keep`x`keep` square (the same in column-major and raster order).
+fn zero_high_frequencies(coeffs: &mut [i32], side: usize, keep: usize) {
+    for (line, values) in coeffs.chunks_exact_mut(side).enumerate() {
+        let start = if line < keep { keep } else { 0 };
+        values[start..].fill(0);
+    }
+}
+
 /// side of the edge, `lines` lines along it.
 #[allow(clippy::too_many_arguments)]
 fn deblock_edge(

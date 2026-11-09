@@ -478,7 +478,7 @@ pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]
 /// on those and keeps its `KEEP` lowest; the rest of the coded square is
 /// zero. Equal to the full forward with the other coefficients zeroed.
 #[target_feature(enable = "neon")]
-unsafe fn forward_low<const N: usize, const KEEP: usize>(
+unsafe fn forward_low<const N: usize, const KEEP: usize, const RASTER: bool>(
     residual: &[i16],
     stride: usize,
     out: &mut [i32],
@@ -487,7 +487,7 @@ unsafe fn forward_low<const N: usize, const KEEP: usize>(
     out[..coded * coded].fill(0);
     // SAFETY: dispatcher guarantees NEON and complete 8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<N, false, KEEP>(residual, stride, out);
+        forward_narrow_rows::<N, RASTER, KEEP>(residual, stride, out);
     }
 }
 
@@ -495,21 +495,35 @@ unsafe fn forward_low<const N: usize, const KEEP: usize>(
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn forward_16_low(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: forwarded contract.
-    unsafe { forward_low::<16, { super::low_keep(16) }>(residual, stride, out) }
+    unsafe { forward_low::<16, { super::low_keep(16) }, false>(residual, stride, out) }
 }
 
 /// [`forward_low`] of a 32x32 block.
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn forward_32_low(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: forwarded contract.
-    unsafe { forward_low::<32, { super::low_keep(32) }>(residual, stride, out) }
+    unsafe { forward_low::<32, { super::low_keep(32) }, false>(residual, stride, out) }
+}
+
+/// [`forward_low`] of a 16x16 block, raster coefficients.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_16_low_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_low::<16, { super::low_keep(16) }, true>(residual, stride, out) }
+}
+
+/// [`forward_low`] of a 32x32 block, raster coefficients.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_32_low_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_low::<32, { super::low_keep(32) }, true>(residual, stride, out) }
 }
 
 /// [`forward_low`] of a 64x64 block (in its coded 32x32 square).
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn forward_64_low(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: forwarded contract.
-    unsafe { forward_low::<64, { super::low_keep(64) }>(residual, stride, out) }
+    unsafe { forward_low::<64, { super::low_keep(64) }, false>(residual, stride, out) }
 }
 
 /// Most inputs of a forward graph.
