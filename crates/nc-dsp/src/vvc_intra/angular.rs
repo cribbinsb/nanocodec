@@ -121,7 +121,16 @@ impl Angular {
         }
     }
     pub fn side_value(&self, y: usize, x: usize) -> i32 {
-        self.side[y + ((256 + (x as i32 + 1) * self.inverse) >> 9) as usize + 1]
+        self.side_row(y)[self.side_offset(x)]
+    }
+    /// The side samples PDPC reads on row `y`, indexed by [`Self::side_offset`].
+    pub fn side_row(&self, y: usize) -> &[i32] {
+        &self.side[y + 1..]
+    }
+    /// Where column `x`'s PDPC sample lies along [`Self::side_row`]: the
+    /// same on every row, so kernels compute it once per block.
+    pub fn side_offset(&self, x: usize) -> usize {
+        ((256 + (x as i32 + 1) * self.inverse) >> 9) as usize
     }
 }
 
