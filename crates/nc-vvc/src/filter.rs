@@ -9,6 +9,10 @@ use nc_common::{Picture, PlaneIndex};
 /// except the P side at a horizontal CTU boundary (line-buffer limit).
 const LARGE_BLOCK: usize = 32;
 const LONG_REACH: usize = 7;
+/// Edge segment length: luma decisions are made per 4 lines (§8.8.3).
+const SEGMENT: usize = 4;
+/// Smallest CU side (the minimum quadtree node).
+const MIN_CU: usize = 8;
 const SHORT_REACH: usize = 3;
 const TC: [i32; 66] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 4, 4, 4, 5, 5, 5, 5, 7, 7, 8, 9,
@@ -26,8 +30,16 @@ const BETA: [i32; 64] = [
 /// QP, which therefore indexes the chroma thresholds).
 pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: [u32; 2]) {
     for horizontal in [false, true] {
-        for y in (0..picture.height()).step_by(4) {
-            for x in (0..picture.width()).step_by(4) {
+        // Edges lie on CU (= TU) boundaries, and CUs are at least 8x8, so
+        // only every second 4-sample column (vertical edges) or row
+        // (horizontal edges) can hold one; the others are skipped unvisited.
+        let (step_x, step_y) = if horizontal {
+            (SEGMENT, MIN_CU)
+        } else {
+            (MIN_CU, SEGMENT)
+        };
+        for y in (0..picture.height()).step_by(step_y) {
+            for x in (0..picture.width()).step_by(step_x) {
                 let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
                     continue;
                 };
