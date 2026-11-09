@@ -86,6 +86,28 @@ pub(crate) fn store_pass<V: I32Lanes>(
     }
 }
 
+/// [`store_pass`] of the first `lanes.len()` outputs only, into rows of
+/// `stride` values: `buf[(first + i) * stride + k] = lane i of lanes[k]`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+fn store_pass_prefix<V: I32Lanes>(
+    lanes: &[V],
+    first: usize,
+    stride: usize,
+    buf: &mut [MaybeUninit<i32>],
+) {
+    for k0 in (0..lanes.len()).step_by(V::LANES) {
+        V::store_transposed(
+            &lanes[k0..k0 + V::LANES],
+            &mut buf[first * stride + k0..],
+            stride,
+        );
+    }
+}
+
 /// Transpose the `N`x`N` block `src` into `dst` (`dst[c * N + r] = src[r *
 /// N + c]`), converting between the column-major coefficient layout and
 /// raster order. Each column strip is loaded once and stored as transposed
@@ -270,6 +292,75 @@ dct_2d!(
     FORWARD_32,
     2
 );
+
+/// Defines `$name<V, KEEP, RASTER>`, the low-frequency `$n`-point forward
+/// (`txfm::low_keep`): the column pass keeps its `KEEP` lowest outputs, the
+/// row pass runs only on those and keeps its `KEEP` lowest, column-major or
+/// (`RASTER`) raster; the rest of `out` is zero. Equal to the full forward
+/// with the other coefficients zeroed (each kept output is computed exactly
+/// as the full forward computes it).
+macro_rules! dct_low {
+    ($name:ident, $n:literal, $fdct:ident, $cfg:ident) => {
+        /// The low-frequency forward (see `dct_low!`).
+        ///
+        /// # Safety
+        ///
+        /// `V`'s ISA must be available (module docs); `V::LANES` divides
+        /// `KEEP`.
+        #[cfg(any(
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        #[inline(always)]
+        pub(crate) unsafe fn $name<V: I32Lanes, const KEEP: usize, const RASTER: bool>(
+            residual: &[i16],
+            stride: usize,
+            out: &mut [i32],
+        ) {
+            const N: usize = $n;
+            let cfg = &$cfg;
+            let out = &mut out[..N * N];
+            out.fill(0);
+            // Column `c`'s `KEEP` lowest outputs at `buf[c * KEEP..]`.
+            let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
+            let mut x = [V::splat(0); N];
+            let mut y = [V::splat(0); N];
+            for c0 in (0..N).step_by(V::LANES) {
+                for (r, lane) in x.iter_mut().enumerate() {
+                    *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
+                }
+                dct::$fdct(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
+                for lane in &mut y[..KEEP] {
+                    *lane = lane.round_shift(cfg.mid_shift);
+                }
+                store_pass::<V>(&y[..KEEP], c0, KEEP, &mut buf);
+            }
+            let transposed: &[i32] = {
+                let elements = buf.as_ptr().cast::<i32>();
+                // SAFETY: the loop above wrote buffer rows c0..c0 + LANES
+                // (all `KEEP` values each) for every c0: `N * KEEP` values.
+                unsafe { core::slice::from_raw_parts(elements, N * KEEP) }
+            };
+            for r0 in (0..KEEP).step_by(V::LANES) {
+                for (c, lane) in x.iter_mut().enumerate() {
+                    *lane = V::load(&transposed[c * KEEP + r0..]);
+                }
+                dct::$fdct(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
+                if RASTER {
+                    // Lane i of y[k] is coefficient (r0 + i, k).
+                    store_pass_prefix::<V>(&y[..KEEP], r0, N, as_uninit(out));
+                } else {
+                    for (k, lane) in y[..KEEP].iter().enumerate() {
+                        lane.store(&mut out[k * N + r0..]);
+                    }
+                }
+            }
+        }
+    };
+}
+
+dct_low!(forward_16_low, 16, fdct16, FORWARD_16);
+dct_low!(forward_32_low, 32, fdct32, FORWARD_32);
 
 /// 64x64 forward configuration (libaom `fwd_shift_64x64` = {0, -2, -2},
 /// `av1_fwd_cos_bit_col/row` = 13 / 10).

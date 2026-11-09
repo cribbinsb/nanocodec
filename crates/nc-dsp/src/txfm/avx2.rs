@@ -42,8 +42,8 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
             Some(forward_16_raster),
             Some(forward_32_raster),
         ],
-        forward_dct_low: [None; 3],
-        forward_dct_raster_low: [None; 2],
+        forward_dct_low: [Some(forward_16_low), Some(forward_32_low), None],
+        forward_dct_raster_low: [Some(forward_16_low_raster), Some(forward_32_low_raster)],
     }
 }
 
@@ -236,5 +236,41 @@ unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
         _mm256_storeu_si256(lanes.as_mut_ptr().cast(), _mm256_add_epi64(even, odd));
         lanes.iter().sum::<i64>()
             + super::scalar::coefficient_gain(&original[end..], &dequantized[end..])
+    }
+}
+
+/// The low-frequency 16-point forward (`generic::forward_16_low`).
+#[target_feature(enable = "avx2")]
+unsafe fn forward_16_low(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe {
+        generic::forward_16_low::<I32x8, { super::low_keep(16) }, false>(residual, stride, out);
+    }
+}
+
+/// The low-frequency 16-point forward (raster) (`generic::forward_16_low`).
+#[target_feature(enable = "avx2")]
+unsafe fn forward_16_low_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe {
+        generic::forward_16_low::<I32x8, { super::low_keep(16) }, true>(residual, stride, out);
+    }
+}
+
+/// The low-frequency 32-point forward (`generic::forward_32_low`).
+#[target_feature(enable = "avx2")]
+unsafe fn forward_32_low(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe {
+        generic::forward_32_low::<I32x8, { super::low_keep(32) }, false>(residual, stride, out);
+    }
+}
+
+/// The low-frequency 32-point forward (raster) (`generic::forward_32_low`).
+#[target_feature(enable = "avx2")]
+unsafe fn forward_32_low_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe {
+        generic::forward_32_low::<I32x8, { super::low_keep(32) }, true>(residual, stride, out);
     }
 }
