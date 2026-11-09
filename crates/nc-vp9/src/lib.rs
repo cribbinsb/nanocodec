@@ -1,5 +1,5 @@
 //! Native VP9 Profile 0 encoder backend for the shared engine, and a
-//! decoder for the subset it emits.
+//! VP9 Profile 0 decoder for any conforming stream (`decoder/`).
 //!
 //! The engine plans partitions (64x64 superblocks down to 8x8) and picks
 //! each block's prediction; this crate writes VP9 syntax: DC intra,

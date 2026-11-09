@@ -251,6 +251,16 @@ and missing-neighbor rules from `vpx_dsp/intrapred.c` and `vp9_reconintra.c`.
 `filter.rs` reimplements the scalar filter4/filter8 taps, thresholds and
 fixed-8x8/TX4 edge scheduling from `vpx_dsp/loopfilter.c` and
 `vp9/common/vp9_loopfilter.c`.
+The full Profile 0 decoder in `crates/nc-vp9/src/decoder/` reimplements the
+decoding processes of `vp9/decoder/vp9_decodeframe.c` (headers, tiles,
+partitions, prediction and reconstruction), `vp9_decodemv.c` (mode info and
+candidate vectors), `vp9_detokenize.c`, `vp9_decoder.c` / `vp9_dx_iface.c`
+(reference slots, superframes), `vp9/common/vp9_pred_common.[ch]`,
+`vp9_mvref_common.h`, `vp9_entropymode.c` (past independence, adaptation),
+`vp9_reconintra.c` (frame-edge rules), `vp9_scale.c` and
+`vp9_loopfilter.c` (`vp9_loop_filter_frame_init`,
+`vp9_filter_block_plane_non420`); `nc-dsp`'s `vp9_convolve_scaled`
+reimplements `vpx_dsp/vpx_convolve.c` `convolve`.
 `tools/codegen/check_vp9_kernels.py` verifies these modules' compact golden
 vectors/hashes against original C functions extracted from the pinned commit.
 It compiles temporary external oracles, reads expected values directly from

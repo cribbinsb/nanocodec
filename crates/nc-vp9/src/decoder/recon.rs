@@ -1,0 +1,611 @@
+//! Reconstruction of one block: intra prediction per transform block with
+//! VP9's frame-edge rules, inter prediction (sub-8x8, compound, scaled
+//! references), coefficient tokens and the inverse transform (VP9 §8.5,
+//! §8.6; libvpx `vp9_decodeframe.c` `dec_build_inter_predictors`,
+//! `predict_and_reconstruct_intra_block`, `reconstruct_inter_block`,
+//! `vp9_reconintra.c` `build_intra_predictors`, `vp9_detokenize.c`
+//! `vp9_decode_block_tokens`, `vp9_scale.c`; BSD-3-Clause, see
+//! `THIRD_PARTY.md`).
+
+use nc_common::decode::{DecodeError, Result};
+use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::{
+    VP9_MAX_SCALED_STEP, VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter, Vp9IntraEdges, Vp9IntraMode,
+};
+
+use super::block::BlockInfo;
+use super::frame::{BlockPosition, FrameDecoder, Tile};
+use super::header::valid_reference_size;
+use crate::bool_coder::BoolReader;
+use crate::coeff::{self, Coder, Model, PlaneType};
+use crate::recon::{TxBlock, tx_type};
+use crate::transform::{Steps, TxSize};
+use crate::types::{IntraMode, MI_SIZE, Mv};
+
+/// `REF_SCALE_SHIFT`: fixed-point bits of a reference scale factor.
+const REF_SCALE_SHIFT: u32 = 14;
+const REF_NO_SCALE: i64 = 1 << REF_SCALE_SHIFT;
+/// `SUBPEL_BITS`: 1/16-sample positions.
+const SUBPEL_BITS: u32 = 4;
+const SUBPEL_MASK: i32 = (1 << SUBPEL_BITS) - 1;
+/// `VP9_INTERP_EXTEND`: filter support kept beyond a clamped vector.
+const INTERP_EXTEND: i32 = 4;
+/// Largest block side.
+const MAX_SIDE: usize = 64;
+/// Largest reference window: a 64-sample block at the largest step.
+const MAX_WINDOW: usize = (((MAX_SIDE - 1) * VP9_MAX_SCALED_STEP + 15) >> 4) + VP9_TAPS;
+/// Unavailable above samples (127) and left samples (129).
+const BASE_ABOVE: u8 = 127;
+const BASE_LEFT: u8 = 129;
+/// Largest transform side.
+const MAX_TX_SIDE: usize = 32;
+
+/// libvpx `INTERP_FILTER` numbers to kernels.
+fn kernel(filter: u8) -> Vp9Filter {
+    [
+        Vp9Filter::Regular,
+        Vp9Filter::Smooth,
+        Vp9Filter::Sharp,
+        Vp9Filter::Bilinear,
+    ][usize::from(filter)]
+}
+
+/// Scale factors of a reference of another size (`struct scale_factors`).
+#[derive(Debug, Clone, Copy)]
+struct Scale {
+    x_fp: i64,
+    y_fp: i64,
+    x_step: i32,
+    y_step: i32,
+}
+
+impl Scale {
+    fn x(&self, value: i32) -> i32 {
+        ((i64::from(value) * self.x_fp) >> REF_SCALE_SHIFT) as i32
+    }
+
+    fn y(&self, value: i32) -> i32 {
+        ((i64::from(value) * self.y_fp) >> REF_SCALE_SHIFT) as i32
+    }
+}
+
+/// A reference picture as one frame sees it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reference<'a> {
+    picture: &'a Picture,
+    /// Visible size of the reference (`y_crop_width`, `y_crop_height`).
+    width: usize,
+    height: usize,
+    scale: Scaling,
+}
+
+impl<'a> Reference<'a> {
+    /// `vp9_setup_scale_factors_for_frame` for a frame of `frame` size.
+    pub(super) fn new(
+        picture: &'a Picture,
+        (width, height): (usize, usize),
+        frame: (usize, usize),
+    ) -> Self {
+        let scale = if valid_reference_size((width, height), frame) {
+            let mut scale = Scale {
+                x_fp: ((width as i64) << REF_SCALE_SHIFT) / frame.0 as i64,
+                y_fp: ((height as i64) << REF_SCALE_SHIFT) / frame.1 as i64,
+                x_step: 0,
+                y_step: 0,
+            };
+            scale.x_step = scale.x(16);
+            scale.y_step = scale.y(16);
+            if scale.x_fp == REF_NO_SCALE && scale.y_fp == REF_NO_SCALE {
+                Scaling::None
+            } else {
+                Scaling::Scaled(scale)
+            }
+        } else {
+            Scaling::Invalid
+        };
+        Self {
+            picture,
+            width,
+            height,
+            scale,
+        }
+    }
+}
+
+/// How a reference maps onto the frame.
+#[derive(Debug, Clone, Copy)]
+enum Scaling {
+    /// Same scale: read in place.
+    None,
+    Scaled(Scale),
+    /// Beyond 2x larger or 16x smaller (`REF_INVALID_SCALE`).
+    Invalid,
+}
+
+/// Scratch of inter prediction, reused across blocks.
+#[derive(Debug)]
+pub(super) struct InterScratch {
+    window: Vec<u8>,
+    predictions: [Vec<u8>; 2],
+}
+
+impl InterScratch {
+    pub(super) fn new() -> Self {
+        Self {
+            window: vec![0; MAX_WINDOW * MAX_WINDOW],
+            predictions: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
+        }
+    }
+}
+
+/// One prediction request inside a block.
+struct PredictionBlock {
+    plane: PlaneIndex,
+    /// The block's top-left in plane samples, the sub-block's offset and
+    /// size, and the whole block's plane size.
+    origin: (i32, i32),
+    offset: (i32, i32),
+    size: (usize, usize),
+    block_size: (i32, i32),
+    mv: Mv,
+}
+
+/// Fill `window` (`w`x`h` at `stride` = `w`) with the reference plane from
+/// `(left, top)`, coordinates clamped into the visible plane.
+fn fill_window(
+    view: &PlaneView<'_>,
+    (cw, ch): (i32, i32),
+    (left, top): (i32, i32),
+    (w, h): (usize, usize),
+    window: &mut [u8],
+) {
+    for (wy, line) in window[..w * h].chunks_exact_mut(w).enumerate() {
+        let source = &view.row((top + wy as i32).clamp(0, ch - 1) as usize)[..cw as usize];
+        let before = (-left).clamp(0, w as i32) as usize;
+        let first = left.clamp(0, cw) as usize;
+        let end = (left + w as i32).clamp(0, cw) as usize;
+        let inside = end - first;
+        let (head, rest) = line.split_at_mut(before);
+        head.fill(source[0]);
+        let (middle, tail) = rest.split_at_mut(inside);
+        middle.copy_from_slice(&source[first..end]);
+        tail.fill(source[cw as usize - 1]);
+    }
+}
+
+impl FrameDecoder<'_> {
+    /// `dec_build_inter_predictors_sb`: every plane of an inter block.
+    pub(super) fn predict_inter_block(
+        &mut self,
+        info: &BlockInfo,
+        position: &BlockPosition,
+    ) -> Result<()> {
+        let refs = 1 + usize::from(info.is_compound());
+        for plane in PlaneIndex::ALL {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (n4w, n4h) = position.plane_size_4x4(ss);
+            let origin = (
+                ((position.mi_col * MI_SIZE) >> ss) as i32,
+                ((position.mi_row * MI_SIZE) >> ss) as i32,
+            );
+            let block_size = ((n4w * 4) as i32, (n4h * 4) as i32);
+            // Sub-8x8 blocks predict each 4x4 block with its own vector
+            // (chroma: one 4x4 block with their mean).
+            let sub8x8 = info.size.is_sub8x8();
+            let (count, size) = if sub8x8 {
+                (n4w * n4h, (4, 4))
+            } else {
+                (1, (n4w * 4, n4h * 4))
+            };
+            for index in 0..count {
+                let offset = ((4 * (index % n4w)) as i32, (4 * (index / n4w)) as i32);
+                for reference in 0..refs {
+                    let mv = if !sub8x8 {
+                        info.mv[reference]
+                    } else if ss == 0 {
+                        info.sub_mvs[index][reference]
+                    } else {
+                        average_sub_mvs(info, reference)
+                    };
+                    let request = PredictionBlock {
+                        plane,
+                        origin,
+                        offset,
+                        size,
+                        block_size,
+                        mv,
+                    };
+                    let frame = self.inputs.references[(info.ref_frame[reference] - 1) as usize]
+                        .ok_or(DecodeError::Malformed("VP9 missing reference"))?;
+                    self.predict_from(&frame, info.filter, position, &request, reference)?;
+                }
+                let (w, h) = size;
+                let [first, second] = &mut self.inter.predictions;
+                if refs == 2 {
+                    for (a, &b) in first[..w * h].iter_mut().zip(&second[..w * h]) {
+                        *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
+                    }
+                }
+                let (x, y) = (
+                    (origin.0 + offset.0) as usize,
+                    (origin.1 + offset.1) as usize,
+                );
+                let mut view = self.recon.plane_mut(plane).view_mut();
+                for (dy, row) in first[..w * h].chunks_exact(w).enumerate() {
+                    view.row_mut(y + dy)[x..x + w].copy_from_slice(row);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `dec_build_inter_predictors` of one sub-block from one reference
+    /// into prediction buffer `r`.
+    fn predict_from(
+        &mut self,
+        reference: &Reference<'_>,
+        filter: u8,
+        position: &BlockPosition,
+        request: &PredictionBlock,
+        target: usize,
+    ) -> Result<()> {
+        let ss = u32::from(request.plane != PlaneIndex::Y);
+        let view = reference.picture.plane(request.plane).view();
+        let visible = |size: usize| ((size + ss as usize) >> ss) as i32;
+        let crop = (visible(reference.width), visible(reference.height));
+        let (w, h) = request.size;
+        let out = &mut self.inter.predictions[target][..w * h];
+        let window = &mut self.inter.window;
+        let kind = kernel(filter);
+        match reference.scale {
+            Scaling::None => {
+                // Unscaled: positions in 1/16 plane samples; the reference
+                // reads as its visible picture with replicated edges.
+                let x16 =
+                    (request.origin.0 + request.offset.0) * 16 + request.mv.col * (1 << (1 - ss));
+                let y16 =
+                    (request.origin.1 + request.offset.1) * 16 + request.mv.row * (1 << (1 - ss));
+                let span = (w + VP9_TAPS - 1, h + VP9_TAPS - 1);
+                let before = VP9_TAPS_BEFORE as i32;
+                let corner = ((x16 >> SUBPEL_BITS) - before, (y16 >> SUBPEL_BITS) - before);
+                let phase = ((x16 & SUBPEL_MASK) as usize, (y16 & SUBPEL_MASK) as usize);
+                let inside = corner.0 >= 0
+                    && corner.1 >= 0
+                    && corner.0 + span.0 as i32 <= crop.0
+                    && corner.1 + span.1 as i32 <= crop.1;
+                if inside {
+                    let start = corner.1 as usize * view.stride() + corner.0 as usize;
+                    self.inputs.dsp.vp9_convolve(
+                        kind,
+                        &view.data()[start..],
+                        view.stride(),
+                        phase,
+                        (w, h),
+                        out,
+                    );
+                } else {
+                    fill_window(&view, crop, corner, span, window);
+                    self.inputs
+                        .dsp
+                        .vp9_convolve(kind, window, span.0, phase, (w, h), out);
+                }
+            }
+            Scaling::Invalid => {
+                return Err(DecodeError::Malformed("VP9 reference of invalid size"));
+            }
+            Scaling::Scaled(scale) => {
+                let (x, y) = scaled_position(&scale, position, request, ss);
+                let (x_phase, y_phase) = ((x & SUBPEL_MASK) as usize, (y & SUBPEL_MASK) as usize);
+                let (xs, ys) = (scale.x_step as usize, scale.y_step as usize);
+                let span = (
+                    ((x_phase + (w - 1) * xs) >> SUBPEL_BITS) + VP9_TAPS,
+                    ((y_phase + (h - 1) * ys) >> SUBPEL_BITS) + VP9_TAPS,
+                );
+                let before = VP9_TAPS_BEFORE as i32;
+                let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - before);
+                fill_window(&view, crop, corner, span, window);
+                nc_dsp::vp9_convolve_scaled(
+                    kind,
+                    window,
+                    span.0,
+                    (x_phase, xs),
+                    (y_phase, ys),
+                    (w, h),
+                    out,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Plane geometry of `plane` for transform-block loops.
+    fn plane_tx(info: &BlockInfo, plane: usize) -> TxSize {
+        if plane == 0 {
+            info.tx_size
+        } else {
+            info.size.uv_tx(info.tx_size)
+        }
+    }
+
+    /// Quantizer steps of `plane` in the block's segment.
+    fn steps(&self, segment: u8, plane: usize) -> Steps {
+        let header = self.inputs.header;
+        let q = header.segmentation.qindex(segment, header.quantizer.base);
+        let quantizer = &header.quantizer;
+        if plane == 0 {
+            Steps::new(q, quantizer.y_dc_delta, 0)
+        } else {
+            Steps::new(q, quantizer.uv_dc_delta, quantizer.uv_ac_delta)
+        }
+    }
+
+    /// `predict_and_reconstruct_intra_block` over every transform block.
+    pub(super) fn reconstruct_intra(
+        &mut self,
+        reader: &mut BoolReader<'_>,
+        tile: &mut Tile,
+        info: &BlockInfo,
+        position: &BlockPosition,
+    ) -> Result<()> {
+        for (plane, &index) in PLANES.iter().enumerate() {
+            let ss = usize::from(plane > 0);
+            let tx = Self::plane_tx(info, plane);
+            let step = tx.units();
+            let (max_w, max_h) = position.plane_limits_4x4(ss);
+            let (n4w, _) = position.plane_size_4x4(ss);
+            for row in (0..max_h).step_by(step) {
+                for col in (0..max_w).step_by(step) {
+                    let mode = if plane > 0 {
+                        info.uv_mode
+                    } else {
+                        info.y_mode((row << 1) + col).intra()
+                    };
+                    let edges = IntraAvailability {
+                        top: row > 0 || position.above.is_some(),
+                        left: col > 0 || position.left.is_some(),
+                        right: col + step < n4w,
+                    };
+                    self.predict_intra(plane, position, (col, row), tx, mode, edges);
+                    if !info.skip {
+                        let ty = tx_type(
+                            index,
+                            Some(mode),
+                            tx,
+                            self.inputs.header.quantizer.lossless(),
+                        );
+                        self.residual(reader, tile, info, position, (plane, col, row), tx, ty)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Residuals of an inter block; returns whether any coefficient was coded.
+    pub(super) fn reconstruct_inter(
+        &mut self,
+        reader: &mut BoolReader<'_>,
+        tile: &mut Tile,
+        info: &BlockInfo,
+        position: &BlockPosition,
+    ) -> Result<bool> {
+        let mut coded = false;
+        for (plane, &index) in PLANES.iter().enumerate() {
+            let ss = usize::from(plane > 0);
+            let tx = Self::plane_tx(info, plane);
+            let step = tx.units();
+            let (max_w, max_h) = position.plane_limits_4x4(ss);
+            for row in (0..max_h).step_by(step) {
+                for col in (0..max_w).step_by(step) {
+                    let ty = tx_type(index, None, tx, self.inputs.header.quantizer.lossless());
+                    coded |=
+                        self.residual(reader, tile, info, position, (plane, col, row), tx, ty)?;
+                }
+            }
+        }
+        Ok(coded)
+    }
+
+    /// `vp9_decode_block_tokens` and the inverse transform of the
+    /// transform block at 4x4 offset `(col, row)` of the block in `plane`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one transform block's full context"
+    )]
+    fn residual(
+        &mut self,
+        reader: &mut BoolReader<'_>,
+        tile: &mut Tile,
+        info: &BlockInfo,
+        position: &BlockPosition,
+        (plane, col, row): (usize, usize, usize),
+        tx: TxSize,
+        ty: crate::transform::TxType,
+    ) -> Result<bool> {
+        let ss = usize::from(plane > 0);
+        let (bx, by) = position.plane_4x4(ss);
+        let (max_w, max_h) = position.plane_limits_4x4(ss);
+        let n = tx.units();
+        let (ax, ly) = (bx + col, (by + row) & ((16 >> ss) - 1));
+        let above = &mut self.above_nonzero[plane][ax..ax + n];
+        let left = &mut tile.left_nonzero[plane][ly..ly + n];
+        let ctx =
+            usize::from(above.iter().any(|&v| v != 0)) + usize::from(left.iter().any(|&v| v != 0));
+        let model = Model {
+            tx,
+            ty,
+            plane: if plane == 0 {
+                PlaneType::Y
+            } else {
+                PlaneType::Uv
+            },
+            inter: info.is_inter(),
+        };
+        let mut coder = Coder::new(model, self.inputs.context, &mut self.counts);
+        let eob = coeff::read(
+            reader,
+            &mut self.levels[..],
+            &mut self.token_cache,
+            model,
+            &mut coder,
+            ctx,
+        )?;
+        // `get_ctx_shift`: units beyond the frame edge stay zero.
+        let nonzero = u8::from(eob > 0);
+        for (i, v) in above.iter_mut().enumerate() {
+            *v = nonzero * u8::from(col + i < max_w);
+        }
+        for (i, v) in left.iter_mut().enumerate() {
+            *v = nonzero * u8::from(row + i < max_h);
+        }
+        if eob > 0 {
+            let block = TxBlock {
+                plane: PLANES[plane],
+                x: (bx + col) * 4,
+                y: (by + row) * 4,
+                tx,
+                offset_x: 0,
+                offset_y: 0,
+                block_side: 0,
+            };
+            let steps = self.steps(info.segment_id, plane);
+            let lossless = self.inputs.header.quantizer.lossless();
+            self.buffers.add_residual(
+                &mut self.recon,
+                &block,
+                ty,
+                lossless,
+                &self.levels[..],
+                steps,
+            );
+            coeff::clear(&mut self.levels[..], model, eob);
+        }
+        Ok(eob > 0)
+    }
+
+    /// `build_intra_predictors` of the transform block at 4x4 offset
+    /// `(col, row)`: edges beyond the 8-aligned frame repeat its last
+    /// sample (`frame_width` is the aligned width here).
+    fn predict_intra(
+        &mut self,
+        plane: usize,
+        position: &BlockPosition,
+        (col, row): (usize, usize),
+        tx: TxSize,
+        mode: IntraMode,
+        available: IntraAvailability,
+    ) {
+        let ss = usize::from(plane > 0);
+        let (bx, by) = position.plane_4x4(ss);
+        let (x, y) = ((bx + col) * 4, (by + row) * 4);
+        let side = tx.side();
+        let frame_w = (self.mi_cols * MI_SIZE) >> ss;
+        let frame_h = (self.mi_rows * MI_SIZE) >> ss;
+        let view = self.recon.plane(PLANES[plane]).view();
+        let mut edges = Vp9IntraEdges {
+            above: [BASE_ABOVE; 2 * MAX_TX_SIDE + 1],
+            left: [BASE_LEFT; MAX_TX_SIDE],
+            has_above: available.top,
+            has_left: available.left,
+        };
+        if available.top {
+            let above = view.row(y - 1);
+            let last = frame_w - 1;
+            for i in 0..side {
+                edges.above[1 + i] = above[(x + i).min(last)];
+            }
+            for i in side..2 * side {
+                edges.above[1 + i] = if side == 4 && available.right {
+                    above[(x + i).min(last)]
+                } else {
+                    edges.above[side]
+                };
+            }
+            edges.above[0] = if available.left {
+                above[x - 1]
+            } else {
+                BASE_LEFT
+            };
+        }
+        if available.left {
+            let last = frame_h - 1;
+            for i in 0..side {
+                edges.left[i] = view.row((y + i).min(last))[x - 1];
+            }
+        }
+        let mut prediction = [0u8; MAX_TX_SIDE * MAX_TX_SIDE];
+        self.inputs.dsp.vp9_intra_predict(
+            Vp9IntraMode::ALL[mode as usize],
+            side,
+            &edges,
+            &mut prediction[..side * side],
+        );
+        let mut view = self.recon.plane_mut(PLANES[plane]).view_mut();
+        for (dy, line) in prediction[..side * side].chunks_exact(side).enumerate() {
+            view.row_mut(y + dy)[x..x + side].copy_from_slice(line);
+        }
+    }
+}
+
+const PLANES: [PlaneIndex; 3] = PlaneIndex::ALL;
+
+/// Which neighbours of a transform block intra prediction may read.
+#[derive(Debug, Clone, Copy)]
+struct IntraAvailability {
+    top: bool,
+    left: bool,
+    /// The above-right samples lie inside the block (`have_right`).
+    right: bool,
+}
+
+/// `mi_mv_pred_q4`: the chroma vector of a sub-8x8 block, the rounded
+/// mean of its four 4x4 vectors.
+fn average_sub_mvs(info: &BlockInfo, r: usize) -> Mv {
+    let round = |sum: i32| (if sum < 0 { sum - 2 } else { sum + 2 }) / 4;
+    let sum = |f: fn(&Mv) -> i32| info.sub_mvs.iter().map(|m| f(&m[r])).sum::<i32>();
+    Mv {
+        row: round(sum(|m| m.row)),
+        col: round(sum(|m| m.col)),
+    }
+}
+
+/// The scaled start of a sub-block in 1/16 reference samples
+/// (`dec_build_inter_predictors` with `is_scaled`): the vector is clamped
+/// near the frame (`clamp_mv_to_umv_border_sb`), the block position and
+/// vector scale separately, and the vector takes the 1/16 phase of the
+/// scaled luma-based position (`vp9_scale_mv`).
+fn scaled_position(
+    scale: &Scale,
+    position: &BlockPosition,
+    request: &PredictionBlock,
+    ss: u32,
+) -> (i32, i32) {
+    let factor = 1 << (1 - ss);
+    let (bw, bh) = request.block_size;
+    let spel_left = (INTERP_EXTEND + bw) << SUBPEL_BITS;
+    let spel_right = spel_left - (1 << SUBPEL_BITS);
+    let spel_top = (INTERP_EXTEND + bh) << SUBPEL_BITS;
+    let spel_bottom = spel_top - (1 << SUBPEL_BITS);
+    let mv_row = (request.mv.row * factor).clamp(
+        position.to_top * factor - spel_top,
+        position.to_bottom * factor + spel_bottom,
+    );
+    let mv_col = (request.mv.col * factor).clamp(
+        position.to_left * factor - spel_left,
+        position.to_right * factor + spel_right,
+    );
+    let (x_start, y_start) = request.origin;
+    let (ox, oy) = request.offset;
+    let x0 = scale.x(x_start + ox);
+    let y0 = scale.y(y_start + oy);
+    let (mi_x, mi_y) = (
+        (position.mi_col * MI_SIZE) as i32,
+        (position.mi_row * MI_SIZE) as i32,
+    );
+    let col = scale.x(mv_col) + (scale.x((mi_x + ox) << SUBPEL_BITS) & SUBPEL_MASK);
+    let row = scale.y(mv_row) + (scale.y((mi_y + oy) << SUBPEL_BITS) & SUBPEL_MASK);
+    (
+        ((x0 + (col >> SUBPEL_BITS)) << SUBPEL_BITS) + (col & SUBPEL_MASK),
+        ((y0 + (row >> SUBPEL_BITS)) << SUBPEL_BITS) + (row & SUBPEL_MASK),
+    )
+}

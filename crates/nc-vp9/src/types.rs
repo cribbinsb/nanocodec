@@ -89,10 +89,6 @@ pub(crate) enum InterMode {
 }
 
 impl InterMode {
-    pub(crate) fn from_index(index: usize) -> Self {
-        [Self::Nearest, Self::Near, Self::Zero, Self::New][index]
-    }
-
     /// Weight of this mode in the neighbour mode counter (`mode_2_counter`).
     pub(crate) const fn counter(self) -> usize {
         match self {

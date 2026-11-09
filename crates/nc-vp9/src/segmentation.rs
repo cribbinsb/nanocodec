@@ -1,16 +1,16 @@
-//! VP9 segmentation in the subset: `segmentation_params` of the
+//! VP9 segmentation as the encoder writes it: `segmentation_params` of the
 //! uncompressed header (VP9 §6.2.11 / §7.2.10; libvpx
 //! `vp9_decodeframe.c` `setup_segmentation`, BSD-3-Clause, see
 //! `THIRD_PARTY.md`) and the per-block segment id.
 //!
-//! Supported: a segment map coded every enabled frame (`update_map` = 1),
+//! Written: a segment map coded every enabled frame (`update_map` = 1),
 //! each id either explicit or predicted from the last segmented frame's
 //! map (`temporal_update`), and the per-segment loop-filter level
 //! (`SEG_LVL_ALT_LF`, absolute or a delta from the frame level). Features
 //! and the last map persist across frames until a key frame resets them.
+//! The decoder parses every segmentation feature (`decoder/header.rs`).
 
 use nc_common::BitWriter;
-use nc_common::decode::{BitReader, DecodeError, Result};
 
 /// `MAX_SEGMENTS`.
 pub(crate) const MAX_SEGMENTS: usize = 8;
@@ -117,62 +117,6 @@ impl Segmentation {
             bits.put_bit(false); // SEG_LVL_SKIP
         }
     }
-
-    /// Parse against the features in force before the frame (`state`,
-    /// already reset on key frames).
-    pub(crate) fn parse(bits: &mut BitReader<'_>, state: SegmentFeatures) -> Result<Self> {
-        if !bits.read_bit()? {
-            return Ok(Self::disabled(state));
-        }
-        if !bits.read_bit()? {
-            return Err(DecodeError::Unsupported("VP9 segment map without update"));
-        }
-        let mut tree_probs = [MAX_PROB; TREE_PROBS];
-        for prob in &mut tree_probs {
-            *prob = read_prob(bits)?;
-        }
-        let temporal = if bits.read_bit()? {
-            let mut probs = [MAX_PROB; PREDICTION_PROBS];
-            for prob in &mut probs {
-                *prob = read_prob(bits)?;
-            }
-            Some(probs)
-        } else {
-            None
-        };
-        let update_data = bits.read_bit()?;
-        let mut features = state;
-        if update_data {
-            features = SegmentFeatures {
-                absolute: bits.read_bit()?,
-                filter: [None; MAX_SEGMENTS],
-            };
-            for filter in &mut features.filter {
-                if bits.read_bit()? {
-                    return Err(DecodeError::Unsupported("VP9 segment quantizer"));
-                }
-                if bits.read_bit()? {
-                    let magnitude =
-                        (bits.read_bits(ALT_LF_BITS)? as i32).min(MAX_FILTER_LEVEL) as i8;
-                    *filter = Some(if bits.read_bit()? {
-                        -magnitude
-                    } else {
-                        magnitude
-                    });
-                }
-                if bits.read_bit()? || bits.read_bit()? {
-                    return Err(DecodeError::Unsupported("VP9 segment reference or skip"));
-                }
-            }
-        }
-        Ok(Self {
-            enabled: true,
-            tree_probs,
-            temporal,
-            update_data,
-            features,
-        })
-    }
 }
 
 /// A header probability: a flag, then 8 bits unless it is `MAX_PROB`.
@@ -181,14 +125,6 @@ fn write_prob(bits: &mut BitWriter, prob: u8) {
     if prob != MAX_PROB {
         bits.put_bits(u32::from(prob), PROB_BITS);
     }
-}
-
-fn read_prob(bits: &mut BitReader<'_>) -> Result<u8> {
-    Ok(if bits.read_bit()? {
-        bits.read_bits(PROB_BITS)? as u8
-    } else {
-        MAX_PROB
-    })
 }
 
 /// The segment ids of the last segmented frame, one per 8x8 unit
@@ -248,42 +184,6 @@ pub(crate) fn prediction_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn params_round_trip() {
-        let features = SegmentFeatures {
-            absolute: false,
-            filter: [None, Some(-63), Some(5), None, None, None, None, Some(-1)],
-        };
-        for update_data in [false, true] {
-            let segmentation = Segmentation {
-                enabled: true,
-                tree_probs: [255, 3, 128, 255, 1, 255, 77],
-                temporal: update_data.then_some([9, 255, 200]),
-                update_data,
-                features,
-            };
-            let mut bits = BitWriter::new();
-            segmentation.write(&mut bits);
-            Segmentation::disabled(features).write(&mut bits);
-            bits.byte_align_zero();
-            let data = bits.into_bytes();
-            let mut reader = BitReader::new(&data);
-            let state = if update_data {
-                SegmentFeatures::default()
-            } else {
-                features
-            };
-            assert_eq!(
-                Segmentation::parse(&mut reader, state).unwrap(),
-                segmentation
-            );
-            assert_eq!(
-                Segmentation::parse(&mut reader, features).unwrap(),
-                Segmentation::disabled(features)
-            );
-        }
-    }
 
     #[test]
     fn filter_levels_clamp() {

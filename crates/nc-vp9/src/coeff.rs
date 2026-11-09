@@ -434,23 +434,30 @@ pub(crate) fn cost(levels: &[i32], model: Model, probs: &BandProbs, initial: usi
     bits
 }
 
-/// Read raster-order levels into `levels` (zeroed first); returns the end
-/// of block. `cache` is token-energy scratch of at least the block's area,
-/// cleared here over that area only (a fresh 1 KiB array per block was a
-/// notable share of decode time).
+/// Scratch of [`read`]: the energy class of each coded position
+/// (`token_cache`). Every position a context reads was coded earlier in
+/// the scan, so it is never cleared.
+pub(crate) struct TokenCache([u8; 32 * 32]);
+
+impl TokenCache {
+    pub(crate) fn new() -> Self {
+        Self([0; 32 * 32])
+    }
+}
+
+/// Read raster-order levels into `levels`, which must be zero on entry
+/// (the caller clears what it read with [`clear`]); returns the end of
+/// block.
 pub(crate) fn read(
     reader: &mut BoolReader<'_>,
     levels: &mut [i32],
-    cache: &mut [u8],
+    cache: &mut TokenCache,
     model: Model,
     coder: &mut Coder<'_>,
     initial: usize,
 ) -> Result<usize> {
     let order = scan_order(model.tx, model.ty);
-    let area = model.tx.area();
-    levels[..area].fill(0);
-    let cache = &mut cache[..area];
-    cache.fill(0);
+    let cache = &mut cache.0;
     let mut needs_eob = true;
     let mut eob = 0;
     for (c, &position) in order.scan.iter().enumerate() {
@@ -488,9 +495,17 @@ pub(crate) fn read(
             cache[usize::from(position)] = energy(magnitude);
         } else {
             counts.tokens[0] += 1;
+            cache[usize::from(position)] = 0;
         }
     }
     Ok(eob)
+}
+
+/// Zero the levels [`read`] may have set for an end of block `eob`.
+pub(crate) fn clear(levels: &mut [i32], model: Model, eob: usize) {
+    for &position in &scan_order(model.tx, model.ty).scan[..eob] {
+        levels[usize::from(position)] = 0;
+    }
 }
 
 #[cfg(test)]
@@ -556,14 +571,15 @@ mod tests {
                             .collect();
                         let packet = writer.finish(&crate::recorder::slot_probs(&context.coef));
                         let mut reader = BoolReader::new(&packet).unwrap();
+                        let mut decoded = vec![0; area];
+                        let mut cache = TokenCache::new();
                         for (levels, eob) in cases.iter().zip(eobs) {
-                            let mut decoded = vec![0; area];
                             let mut coder = Coder::new(model, &context, &mut counts);
                             assert_eq!(
                                 read(
                                     &mut reader,
                                     &mut decoded,
-                                    &mut [0; 1024],
+                                    &mut cache,
                                     model,
                                     &mut coder,
                                     initial
@@ -572,6 +588,8 @@ mod tests {
                                 eob
                             );
                             assert_eq!(&decoded, levels);
+                            clear(&mut decoded, model, eob);
+                            assert!(decoded.iter().all(|&l| l == 0));
                         }
                     }
                 }

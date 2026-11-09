@@ -62,6 +62,10 @@ pub(crate) struct FrameContext {
     pub skip: [u8; 3],
     pub intra_inter: [u8; 4],
     pub single_ref: [[u8; 2]; 5],
+    /// `comp_inter_prob`: compound or single prediction, by context.
+    pub comp_inter: [u8; 5],
+    /// `comp_ref_prob`: the variable reference of a compound block.
+    pub comp_ref: [u8; 5],
     pub inter_mode: [[u8; 3]; 7],
     pub y_mode: [[u8; 9]; 4],
     pub uv_mode: [[u8; 9]; 10],
@@ -75,6 +79,11 @@ pub(crate) struct FrameContext {
     /// `switchable_interp_prob` by filter context.
     pub switchable_interp: [[u8; 2]; SWITCHABLE_CONTEXTS],
 }
+
+/// `default_comp_inter_p` (`vp9_entropymode.c`).
+const DEFAULT_COMP_INTER: [u8; 5] = [239, 183, 119, 96, 41];
+/// `default_comp_ref_p`.
+const DEFAULT_COMP_REF: [u8; 5] = [50, 126, 123, 221, 226];
 
 /// `SWITCHABLE_FILTER_CONTEXTS`: the above/left filters agree on one of
 /// the three, or not.
@@ -100,6 +109,8 @@ impl Default for FrameContext {
             skip: tables::SKIP,
             intra_inter: tables::INTRA_INTER,
             single_ref: tables::SINGLE_REF,
+            comp_inter: DEFAULT_COMP_INTER,
+            comp_ref: DEFAULT_COMP_REF,
             inter_mode: tables::INTER_MODE,
             y_mode: tables::Y_MODE,
             uv_mode: tables::UV_MODE,
@@ -154,6 +165,8 @@ pub(crate) struct Counts {
     pub skip: [[u32; 2]; 3],
     pub intra_inter: [[u32; 2]; 4],
     pub single_ref: [[[u32; 2]; 2]; 5],
+    pub comp_inter: [[u32; 2]; 5],
+    pub comp_ref: [[u32; 2]; 5],
     pub inter_mode: [[u32; 4]; 7],
     pub y_mode: [[u32; 10]; 4],
     pub uv_mode: [[u32; 10]; 10],
@@ -196,6 +209,8 @@ impl Default for Counts {
             skip: [[0; 2]; 3],
             intra_inter: [[0; 2]; 4],
             single_ref: [[[0; 2]; 2]; 5],
+            comp_inter: [[0; 2]; 5],
+            comp_ref: [[0; 2]; 5],
             inter_mode: [[0; 4]; 7],
             y_mode: [[0; 10]; 4],
             uv_mode: [[0; 10]; 10],
@@ -288,17 +303,36 @@ impl FrameContext {
         tx_select: bool,
     ) -> Self {
         let mut next = self.clone();
-        let factor = if after_key {
+        next.adapt(
+            self,
+            counts,
+            Adaptation {
+                after_key,
+                modes: inter,
+                tx_select,
+                switchable: true,
+                allow_hp: counts.high_precision,
+            },
+        );
+        next
+    }
+
+    /// Backward adaptation of a frame's context (`self`: the frame's
+    /// probabilities, forward updates included) from `pre`, the context the
+    /// frame started from, and the frame's `counts`. Every adapted
+    /// probability is merged from `pre`; the others keep the frame's value,
+    /// as libvpx's `cm->fc` does.
+    pub(crate) fn adapt(&mut self, pre: &Self, counts: &Counts, adaptation: Adaptation) {
+        let factor = if adaptation.after_key {
             COEF_MAX_UPDATE_FACTOR_AFTER_KEY
         } else {
             COEF_MAX_UPDATE_FACTOR
         };
-        self.adapt_coefficients(&mut next, counts, factor);
-        if inter {
-            self.adapt_modes(&mut next, counts, tx_select);
-            self.adapt_vectors(&mut next, counts);
+        pre.adapt_coefficients(self, counts, factor);
+        if adaptation.modes {
+            pre.adapt_modes(self, counts, adaptation);
+            pre.adapt_vectors(self, counts, adaptation.allow_hp);
         }
-        next
     }
 
     /// `vp9_adapt_coef_probs`.
@@ -325,9 +359,13 @@ impl FrameContext {
     }
 
     /// `vp9_adapt_mode_probs`.
-    fn adapt_modes(&self, next: &mut Self, counts: &Counts, tx_select: bool) {
+    fn adapt_modes(&self, next: &mut Self, counts: &Counts, adaptation: Adaptation) {
         for i in 0..4 {
             next.intra_inter[i] = merge_mode(self.intra_inter[i], counts.intra_inter[i]);
+        }
+        for i in 0..5 {
+            next.comp_inter[i] = merge_mode(self.comp_inter[i], counts.comp_inter[i]);
+            next.comp_ref[i] = merge_mode(self.comp_ref[i], counts.comp_ref[i]);
         }
         for i in 0..5 {
             for j in 0..2 {
@@ -366,9 +404,8 @@ impl FrameContext {
                 &mut next.partition[i],
             );
         }
-        // Only switchable frames count filters (libvpx adapts these only
-        // then; with no counts the merge keeps every probability).
-        for ctx in 0..SWITCHABLE_CONTEXTS {
+        // Only switchable frames adapt the filter probabilities.
+        for ctx in (0..SWITCHABLE_CONTEXTS).filter(|_| adaptation.switchable) {
             merge_tree(
                 tree::SWITCHABLE_INTERP,
                 &self.switchable_interp[ctx],
@@ -376,7 +413,7 @@ impl FrameContext {
                 &mut next.switchable_interp[ctx],
             );
         }
-        if tx_select {
+        if adaptation.tx_select {
             // `tx_counts_to_branch_counts_*`: each node splits the sizes
             // at or below it from the larger ones.
             for ctx in 0..2 {
@@ -396,8 +433,9 @@ impl FrameContext {
         }
     }
 
-    /// `vp9_adapt_mv_probs` without high precision.
-    fn adapt_vectors(&self, next: &mut Self, counts: &Counts) {
+    /// `vp9_adapt_mv_probs`; the 1/8 bits adapt only when the frame
+    /// allowed them.
+    fn adapt_vectors(&self, next: &mut Self, counts: &Counts, allow_hp: bool) {
         merge_tree(
             MV_JOINT,
             &self.mv_joints,
@@ -421,12 +459,31 @@ impl FrameContext {
                 );
             }
             merge_tree(MV_FP, &pre.fp, &c.fp, &mut comp.fp);
-            if counts.high_precision {
+            if allow_hp {
                 comp.class0_hp = merge_mode(pre.class0_hp, c.class0_hp);
                 comp.hp = merge_mode(pre.hp, c.hp);
             }
         }
     }
+}
+
+/// Which parts of a context one frame adapts (`vp9_decode_frame`).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the reference"
+)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Adaptation {
+    /// The previous frame was a key frame: coefficients adapt faster.
+    pub after_key: bool,
+    /// Inter frame: modes and vectors adapt too.
+    pub modes: bool,
+    /// `TX_MODE_SELECT`: the transform-size probabilities adapt.
+    pub tx_select: bool,
+    /// Switchable interpolation filter: its probabilities adapt.
+    pub switchable: bool,
+    /// `allow_high_precision_mv`: the 1/8 bit probabilities adapt.
+    pub allow_hp: bool,
 }
 
 /// Coefficient probabilities chosen for one frame by forward updates.
