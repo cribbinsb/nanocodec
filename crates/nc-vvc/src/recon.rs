@@ -131,9 +131,16 @@ fn forward_bound(log2: u32, abs_sum: u64) -> u64 {
 /// DCT-II uses the existing shared DSP implementation (same integer matrix and
 /// pass scaling as HEVC for 8-bit square transforms). VVC QP extends to 63.
 ///
+/// `trellis`, for the coded (winning) block only, re-chooses the plain
+/// quantiser's levels by rate and distortion before sign hiding.
+///
 /// Returns the levels in raster order, or an empty vector when every level
 /// is zero (most inter blocks at our rates: nothing is allocated or kept
 /// for them).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one block's complete quantiser inputs"
+)]
 pub(crate) fn quantize(
     dsp: &nc_dsp::Dsp,
     source: &Picture,
@@ -142,6 +149,7 @@ pub(crate) fn quantize(
     y: usize,
     pred: &[u8],
     quant: Quant,
+    trellis: Option<Trellis<'_>>,
 ) -> Vec<i32> {
     let side = pred.len().isqrt();
     let source = source
@@ -150,12 +158,18 @@ pub(crate) fn quantize(
         .unwrap();
     let prediction = PlaneView::new(pred, side, side, side).unwrap();
     match pred.len() {
-        16 => quantize_sized::<16>(dsp, &source, &prediction, quant),
-        64 => quantize_sized::<64>(dsp, &source, &prediction, quant),
-        256 => quantize_sized::<256>(dsp, &source, &prediction, quant),
-        MAX_SAMPLES => quantize_sized::<MAX_SAMPLES>(dsp, &source, &prediction, quant),
+        16 => quantize_sized::<16>(dsp, &source, &prediction, quant, trellis),
+        64 => quantize_sized::<64>(dsp, &source, &prediction, quant, trellis),
+        256 => quantize_sized::<256>(dsp, &source, &prediction, quant, trellis),
+        MAX_SAMPLES => quantize_sized::<MAX_SAMPLES>(dsp, &source, &prediction, quant, trellis),
         other => unreachable!("{other} samples: not a VVC transform block"),
     }
+}
+
+/// Trellis quantisation of one block: the search's buffers and its inputs.
+pub(crate) struct Trellis<'a> {
+    pub(crate) search: &'a mut crate::trellis::TrellisQuantizer,
+    pub(crate) block: crate::trellis::BlockTrellis<'a>,
 }
 
 /// [`quantize`] for blocks of `N` samples, residual scratch on the stack.
@@ -164,6 +178,7 @@ fn quantize_sized<const N: usize>(
     source: &PlaneView<'_>,
     prediction: &PlaneView<'_>,
     quant: Quant,
+    trellis: Option<Trellis<'_>>,
 ) -> Vec<i32> {
     let side = N.isqrt();
     let quantizer =
@@ -200,11 +215,17 @@ fn quantize_sized<const N: usize>(
     }
     let mut levels = coefficients;
     dsp.vvc_quantize(&mut levels, &quantizer);
-    let coded = CodedGroups::of(&levels, side);
+    let mut coded = CodedGroups::of(&levels, side);
     if coded.0 == 0
         || (quant.shave_gap > 0 && !shave_isolated_ones(&mut levels, side, coded, quant.shave_gap))
     {
         return Vec::new();
+    }
+    if let Some(Trellis { search, block }) = trellis {
+        if !search.quantize(block, &coefficients, &quantizer, quant.qp, &mut levels) {
+            return Vec::new();
+        }
+        coded = CodedGroups::of(&levels, side);
     }
     hide_signs(&coefficients, &mut levels, side, coded, &quantizer);
     levels.to_vec()

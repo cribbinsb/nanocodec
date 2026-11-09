@@ -376,7 +376,7 @@ fn luma_cost(
     let mut buffer = [0u8; MAX_BLOCK_SAMPLES];
     let pred = &mut buffer[..n * n];
     references.predict(dsp, selected, pred);
-    let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant);
+    let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant, None);
     let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
     recon::add(dsp, &mut predicted, &levels, quant.qp);
     let source = source

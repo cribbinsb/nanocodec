@@ -135,6 +135,8 @@ pub struct VvcBackend {
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: crate::intra::DirectionSearch,
+    /// `quant.trellis`: trellis quantisation of every coded transform block.
+    trellis: Option<crate::trellis::TrellisQuant>,
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
@@ -204,6 +206,9 @@ impl CodecBackend for VvcBackend {
                     rd_candidates: params.inter_rd_candidates.round() as usize,
                 }
             },
+            trellis: crate::trellis::TrellisQuant::from_params(
+                &nc_encoder::QuantParams::from_overrides(&config.params),
+            ),
             items: Vec::new(),
             sao: Vec::new(),
             current: None,
@@ -377,6 +382,7 @@ impl CodecBackend for VvcBackend {
         let count = transform_tree::count(block.log2_size);
         let quantizers = self.quantizers();
         let mut unit_prediction = Vec::new();
+        let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
             let inter_prediction = match decision.mode {
@@ -419,7 +425,12 @@ impl CodecBackend for VvcBackend {
                     }
                 };
                 let (x, y) = (tu.x >> shift, tu.y >> shift);
-                let level = recon::quantize(&self.dsp, source, plane, x, y, prediction, quant);
+                let trellis = self
+                    .trellis
+                    .as_mut()
+                    .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas));
+                let level =
+                    recon::quantize(&self.dsp, source, plane, x, y, prediction, quant, trellis);
                 recon::store(
                     &self.dsp,
                     reconstruction,

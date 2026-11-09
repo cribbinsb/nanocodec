@@ -34,5 +34,7 @@ mod sao;
 
 mod scan;
 
+mod trellis;
+
 #[cfg(test)]
 mod angular_conformance;

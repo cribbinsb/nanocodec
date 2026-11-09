@@ -67,7 +67,7 @@ pub(crate) fn choose(
                 let pred = &mut buffer[..n * n];
                 references[index].predict(dsp, selected, pred);
                 let quant = quantizers.plane(plane, true);
-                let quantized = recon::quantize(dsp, source, plane, x, y, pred, quant);
+                let quantized = recon::quantize(dsp, source, plane, x, y, pred, quant, None);
                 let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
                 recon::add(dsp, &mut predicted, &quantized, quant.qp);
                 let original = source

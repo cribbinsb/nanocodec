@@ -61,9 +61,31 @@ fn position_group(pos: usize) -> usize {
     GROUP_START.iter().rposition(|&p| p <= pos).unwrap()
 }
 
+/// Context-coded bins one transform block may spend: H.266 caps them at
+/// 1.75 times its sample count (§7.3.11.11 `remBinsPass1`).
+pub(crate) const fn context_bin_budget(side: usize) -> usize {
+    side * side * 28 / 16
+}
+
+/// A position's flags are context coded only while at least this many bins
+/// of the budget remain (its significance, greater-than-one, parity and
+/// greater-than-three flags); later positions are coded in bypass.
+pub(crate) const MIN_REGULAR_BUDGET: usize = 4;
+
 /// A group hides its first level's sign when its last and first nonzero
 /// scan positions are more than this apart (§7.3.11.11 `signHidden`).
 pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
+/// The context (index into `last_x` / `last_y`) of bin `bin` of a
+/// last-position prefix (§9.3.4.2.4).
+fn last_prefix_context(bin: usize, side: usize, ch: usize) -> usize {
+    let log2 = side.ilog2() as usize;
+    let (offset, shift) = if ch == 0 {
+        ([0, 0, 0, 3, 6, 10][log2], (log2 + 1) >> 2)
+    } else {
+        (0, (side >> 3).min(2))
+    };
+    offset + (bin >> shift)
+}
 fn last_prefix(
     io: &mut impl Bins,
     c: &mut [Context],
@@ -71,25 +93,41 @@ fn last_prefix(
     side: usize,
     ch: usize,
 ) -> Result<usize> {
-    let log2 = side.ilog2() as usize;
-    let offset = if ch == 0 {
-        [0, 0, 0, 3, 6, 10][log2]
-    } else {
-        0
-    };
-    let shift = if ch == 0 {
-        (log2 + 1) >> 2
-    } else {
-        (side >> 3).min(2)
-    };
     let target = position_group(value);
     let mut group = 0;
     while group < position_group(side - 1)
-        && io.bin(&mut c[offset + (group >> shift)], target > group)?
+        && io.bin(&mut c[last_prefix_context(group, side, ch)], target > group)?
     {
         group += 1;
     }
     Ok(group)
+}
+
+/// Bits of coding (`x`, `y`) as a block's last significant position, from
+/// the context states as they stand (no adaptation between the bins).
+pub(crate) fn last_position_bits(
+    c: &CoeffContexts,
+    (x, y): (usize, usize),
+    side: usize,
+    ch: usize,
+) -> f32 {
+    let largest = position_group(side - 1);
+    [(x, &c.last_x[ch]), (y, &c.last_y[ch])]
+        .into_iter()
+        .map(|(value, contexts)| {
+            let target = position_group(value);
+            let prefix: f32 = (0..target.min(largest))
+                .map(|bin| contexts[last_prefix_context(bin, side, ch)].bits(true))
+                .sum();
+            let stop = if target < largest {
+                contexts[last_prefix_context(target, side, ch)].bits(false)
+            } else {
+                0.
+            };
+            let suffix = if target > 3 { (target - 2) >> 1 } else { 0 };
+            prefix + stop + suffix as f32
+        })
+        .sum()
 }
 fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> {
     Ok(GROUP_START[group]
@@ -102,20 +140,38 @@ fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> 
             0
         })
 }
+/// The context template of a position (§9.3.4.2.8): the two positions to
+/// its right, the two below and the one diagonally below-right, all later in
+/// scan order and so coded before it.
+pub(crate) const TEMPLATE: [(usize, usize); 5] = [(1, 0), (2, 0), (1, 1), (0, 1), (0, 2)];
+
 fn neighbours(values: &[i32], pos: usize, side: usize) -> impl Iterator<Item = u32> + '_ {
     let (x, y) = (pos % side, pos / side);
-    [(1, 0), (2, 0), (1, 1), (0, 1), (0, 2)]
+    TEMPLATE
         .into_iter()
         .filter(move |&(dx, dy)| x + dx < side && y + dy < side)
         .map(move |(dx, dy)| values[(y + dy) * side + x + dx].unsigned_abs())
 }
+
+/// A neighbour's magnitude as the first pass knows it: its flags imply at
+/// most 4 or 5 (`sumAbsPass1`, §9.3.4.2.8).
+pub(crate) fn pass_one_magnitude(magnitude: u32) -> u32 {
+    magnitude.min(4 + (magnitude & 1))
+}
+
 fn contexts(values: &[i32], pos: usize, side: usize, ch: usize) -> (usize, usize) {
     let (mut sum, mut count) = (0, 0);
     for a in neighbours(values, pos, side) {
-        sum += a.min(4 + (a & 1));
+        sum += pass_one_magnitude(a);
         count += u32::from(a != 0);
     }
-    let diag = pos % side + pos / side;
+    template_contexts(sum, count, pos % side + pos / side, ch)
+}
+
+/// The `sig_coeff_flag` and greater-than/parity context offsets of a
+/// position on anti-diagonal `diag` whose template holds `count` nonzero
+/// levels summing to `sum` in first-pass magnitudes (§9.3.4.2.8).
+pub(crate) fn template_contexts(sum: u32, count: u32, diag: usize, ch: usize) -> (usize, usize) {
     let sig = ((sum + 1) >> 1).min(3) as usize
         + if diag < 2 { 4 } else { 0 }
         + if ch == 0 && diag < 5 { 4 } else { 0 };
@@ -137,17 +193,27 @@ fn contexts(values: &[i32], pos: usize, side: usize, ch: usize) -> (usize, usize
     (sig, level)
 }
 fn rice(values: &[i32], pos: usize, side: usize, base: u32) -> u32 {
-    match neighbours(values, pos, side)
-        .sum::<u32>()
-        .saturating_sub(5 * base)
-        .min(31)
-    {
+    rice_parameter(neighbours(values, pos, side).sum(), base)
+}
+
+/// The Rice parameter of a remainder whose template magnitudes sum to
+/// `sum`, above a `base` the flags already implied (§9.3.3.2 `locSumAbs`).
+pub(crate) fn rice_parameter(sum: u32, base: u32) -> u32 {
+    match sum.saturating_sub(5 * base).min(31) {
         0..=6 => 0,
         7..=13 => 1,
         14..=27 => 2,
         _ => 3,
     }
 }
+/// Bits of [`remainder`] coding `value` with Rice parameter `rice` (all
+/// bypass bins).
+pub(crate) fn remainder_bits(value: u32, rice: u32) -> f32 {
+    let mut cost = BitCost::default();
+    remainder(&mut cost, value, rice).expect("pricing a remainder cannot fail");
+    cost.0
+}
+
 /// Limited Rice/escape code, cutoff five and 15-bit transform dynamic range.
 fn remainder(io: &mut impl Bins, value: u32, rice: u32) -> Result<u32> {
     const CUTOFF: u32 = 5;
@@ -251,8 +317,7 @@ pub(crate) fn code(
     let mut values = vec![0i32; side * side];
     let groups = crate::scan::groups(side);
     let mut significant = [false; MAX_GROUPS];
-    // H.266 caps context-coded bins per TU at 1.75 times its sample count.
-    let mut budget = side * side * 28 / 16;
+    let mut budget = context_bin_budget(side);
     for g in (0..=last / GROUP_SIZE).rev() {
         let first = g * GROUP_SIZE;
         let end = (first + GROUP_SIZE - 1).min(last);
@@ -271,7 +336,7 @@ pub(crate) fn code(
         let mut bypass = GroupPositions::default();
         for sp in (first..=end).rev() {
             let p = scan[sp];
-            if budget < 4 {
+            if budget < MIN_REGULAR_BUDGET {
                 bypass.push(p);
                 continue;
             }

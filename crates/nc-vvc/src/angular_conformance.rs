@@ -108,6 +108,7 @@ impl ForcedFrame {
                     shave_gap: 0,
                     forward: nc_dsp::HevcForwardMode::EXACT,
                 },
+                None,
             );
             recon::store(
                 &self.dsp,
