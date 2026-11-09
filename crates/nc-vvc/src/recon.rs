@@ -23,7 +23,18 @@ pub(crate) const INTER_ROUNDING_512THS: f32 = 128.;
 pub(crate) struct Quant {
     pub(crate) qp: u32,
     pub(crate) rounding_512ths: i32,
+    /// The residual-SAD zero bound's multiple of the largest zero
+    /// coefficient, in percent: 100 is exact (only blocks proven to quantise
+    /// to zero skip the transform); more also drops near-zero residuals.
+    pub(crate) zero_bound_percent: u32,
 }
+
+/// [`Quant::zero_bound_percent`] of an exact bound.
+pub(crate) const EXACT_ZERO_BOUND_PERCENT: u32 = 100;
+/// Default `vvc.pre_transform_zero_scale`, HEVC Default's
+/// `hevc.pre_transform_zero_scale` (there: native CPU -3.6% bodycam / -4.2%
+/// crowd for natural TRAIN PSNR / VMAF v1 BD -0.02% / +0.34%).
+pub(crate) const PRE_TRANSFORM_ZERO_SCALE: f32 = 2.;
 
 /// The picture's forward quantisers by plane and prediction type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +45,8 @@ pub(crate) struct Quantizers {
     pub(crate) intra_rounding: i32,
     /// Inter rounding: luma, chroma.
     pub(crate) inter_rounding: [i32; 2],
+    /// Inter blocks' [`Quant::zero_bound_percent`] (intra stays exact).
+    pub(crate) inter_zero_bound_percent: u32,
 }
 
 impl Quantizers {
@@ -45,6 +58,11 @@ impl Quantizers {
                 self.intra_rounding
             } else {
                 self.inter_rounding[chroma]
+            },
+            zero_bound_percent: if intra {
+                EXACT_ZERO_BOUND_PERCENT
+            } else {
+                self.inter_zero_bound_percent
             },
         }
     }
@@ -58,8 +76,20 @@ impl Quantizers {
             qp: [qp; 2],
             intra_rounding: INTRA_ROUNDING_512THS as i32,
             inter_rounding: [INTER_ROUNDING_512THS as i32; 2],
+            inter_zero_bound_percent: EXACT_ZERO_BOUND_PERCENT,
         }
     }
+}
+
+/// Largest DCT-II basis magnitude (the 8-bit `transMatrix` entries are <= 90).
+const MAX_BASIS: u64 = 90;
+
+/// An upper bound on every coefficient magnitude of the forward DCT of a
+/// `2^log2` residual whose absolute values sum to `abs_sum`: each pass sums
+/// at most `MAX_BASIS` times its input magnitudes and rounds, then shifts by
+/// `log2 - 1` and `log2 + 6` (8-bit); the rounding adds at most 4.
+fn forward_bound(log2: u32, abs_sum: u64) -> u64 {
+    ((MAX_BASIS * MAX_BASIS * abs_sum) >> (2 * log2 + 5)) + 4
 }
 
 /// DCT-II uses the existing shared DSP implementation (same integer matrix and
@@ -100,17 +130,19 @@ fn quantize_sized<const N: usize>(
     quant: Quant,
 ) -> Vec<i32> {
     let side = N.isqrt();
-    let mut residual = [0i16; N];
-    dsp.residual(
-        BlockSize::new(side, side).unwrap(),
-        source,
-        prediction,
-        &mut residual,
-        side,
-    );
-    let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     let quantizer =
         VvcQuantizer::with_rounding(quant.qp as u8, side.ilog2() as u8, quant.rounding_512ths);
+    let size = BlockSize::new(side, side).unwrap();
+    // Most inter blocks are proven zero from the residual's SAD alone, before
+    // any residual or transform work (HEVC's `pre_transform_zero_limit`).
+    let zero_limit = u64::from(quantizer.largest_zero_coefficient());
+    let sad = u64::from(dsp.sad(size, source, prediction));
+    if forward_bound(side.ilog2(), sad) * 100 <= zero_limit * u64::from(quant.zero_bound_percent) {
+        return Vec::new();
+    }
+    let mut residual = [0i16; N];
+    dsp.residual(size, source, prediction, &mut residual, side);
+    let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
     let mut levels = [0; N];

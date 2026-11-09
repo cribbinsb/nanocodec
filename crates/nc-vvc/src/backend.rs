@@ -26,6 +26,8 @@ nc_encoder::param_group! {
         // at every row (pan_jaad_0101 300 kbps, callgrind).
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
+        pre_transform_zero_scale: recon::PRE_TRANSFORM_ZERO_SCALE, [1.0, 4.0],
+            "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
     }
@@ -67,6 +69,8 @@ pub struct VvcBackend {
     qp: u32,
     /// Forward rounding offsets (dead zones) by prediction type and plane.
     rounding: Rounding,
+    /// `vvc.pre_transform_zero_scale` in percent (`recon::Quant`).
+    inter_zero_bound_percent: u32,
     /// The SPS's luma-to-chroma QP map.
     chroma_qp: ChromaQpTable,
     colour: nc_common::ColourInfo,
@@ -124,6 +128,7 @@ impl CodecBackend for VvcBackend {
             width: config.width,
             height: config.height,
             qp: config.quantizer,
+            inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
             rounding: Rounding {
                 intra: params.intra_rounding.round() as i32,
                 inter: [
@@ -510,6 +515,7 @@ impl VvcBackend {
             qp: [self.qp, self.chroma_qp.map(self.qp)],
             intra_rounding: self.rounding.intra,
             inter_rounding: self.rounding.inter,
+            inter_zero_bound_percent: self.inter_zero_bound_percent,
         }
     }
 

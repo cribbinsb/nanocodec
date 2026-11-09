@@ -96,6 +96,7 @@ impl ForcedFrame {
                 recon::Quant {
                     qp: self.qp,
                     rounding_512ths: NEAREST_ROUNDING_512THS,
+                    zero_bound_percent: recon::EXACT_ZERO_BOUND_PERCENT,
                 },
             );
             recon::store(
