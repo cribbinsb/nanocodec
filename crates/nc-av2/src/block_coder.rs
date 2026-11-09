@@ -599,6 +599,9 @@ pub(crate) struct BlockCoder {
     /// ([`CoderOptions::chroma_weight`]).
     chroma_weight: f64,
     writer: Writer,
+    /// The chroma coefficient rate of the current inter block's trials, in
+    /// 1/512 bit, once one trial has priced it ([`Self::write_coefficients`]).
+    inter_chroma_q9: Option<u32>,
     partitions: PartitionWriter,
     state: BlockState,
     quantizer: Quantizer,
@@ -671,6 +674,7 @@ impl BlockCoder {
             options,
             chroma_weight,
             writer,
+            inter_chroma_q9: None,
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
             quantizer: Quantizer::new(
@@ -1530,7 +1534,21 @@ impl BlockCoder {
         is_inter: bool,
     ) -> Result<()> {
         let mut u_coded = false;
+        // An inter block's trials share one chroma coding (see
+        // `code_inter_chroma`) and price under the same frozen
+        // probabilities, so its chroma rate is priced once per block. Chroma
+        // is written last: skipping it leaves out only coefficient contexts
+        // the trial restores anyway.
+        let reuse_chroma = is_inter && self.writer.estimates_frozen_now();
+        let mut chroma_start = None;
         for plane in 0..3 {
+            if plane == 1 && reuse_chroma {
+                if let Some(q9) = self.inter_chroma_q9 {
+                    self.writer.add_estimate_q9(q9);
+                    return Ok(());
+                }
+                chroma_start = Some(self.writer.estimate_q9());
+            }
             let tx = layout.tx(plane);
             for (i, position) in layout.positions(plane, (x, y)).enumerate() {
                 let levels = coded.tx_levels(layout, plane, i);
@@ -1559,6 +1577,9 @@ impl BlockCoder {
                 }
             }
         }
+        if let Some(start) = chroma_start {
+            self.inter_chroma_q9 = Some(self.writer.estimate_q9() - start);
+        }
         Ok(())
     }
 
@@ -1577,6 +1598,7 @@ impl BlockCoder {
         recon: &mut Picture,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
+        self.inter_chroma_q9 = None;
         let candidates = self.state.motion.candidates(x, y, size)?;
         let (mode, index) = choose_signalling(candidates, mv);
         let filter_context = (self.options.filter == FrameFilter::Switchable

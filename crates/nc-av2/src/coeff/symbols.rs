@@ -11,9 +11,12 @@
 //! A third implementation, [`Pricer`], codes nothing: it adds up the rate
 //! of every symbol under the writer's current probabilities, so that the
 //! trellis prices candidate levels with the very model selection the coder
-//! uses.
+//! uses. [`FrozenPricer`] prices a writer's frozen rate estimates the same
+//! way, straight from the live models, for the coefficient walk.
+use super::levels::Region;
+use super::{Block, models};
 use crate::cdf_models::TileCdfs;
-use crate::entropy::{Cdf, Reader, Writer};
+use crate::entropy::{Cdf, Reader, Writer, fixed_cost_q9};
 use nc_common::decode::{DecodeError, Result};
 use nc_encoder::symbol_cost::COST_UNITS_PER_BIT;
 
@@ -41,6 +44,36 @@ pub(super) trait SymbolCoder {
 
     /// Code a high-range remainder given the running average of earlier ones.
     fn code_high_range(&mut self, value: u32, average: u32) -> Result<u32>;
+
+    /// Code the base symbol of a position in `region` of `block` (the last
+    /// coefficient's family when `last`) in `context` ([`models::base`]).
+    fn code_base(
+        &mut self,
+        symbol: usize,
+        block: Block,
+        (region, last): (Region, bool),
+        context: usize,
+    ) -> Result<usize>
+    where
+        Self: Sized,
+    {
+        models::base(self, symbol, block, region, last, context)
+    }
+
+    /// Code the low-range increment of a position in `region` in `context`
+    /// under coefficient quantizer category `q` ([`models::low_range`]).
+    fn code_low_range(
+        &mut self,
+        symbol: usize,
+        q: usize,
+        region: Region,
+        context: usize,
+    ) -> Result<usize>
+    where
+        Self: Sized,
+    {
+        models::low_range(self, symbol, q, region, context)
+    }
 }
 
 /// Rice parameter and unary limit for a running average.
@@ -109,6 +142,93 @@ impl SymbolCoder for Pricer<'_> {
     fn code_high_range(&mut self, value: u32, average: u32) -> Result<u32> {
         self.q9 += high_range_bits(value, average) * COST_UNITS_PER_BIT;
         Ok(value)
+    }
+}
+
+/// Prices a writer's frozen rate estimate ([`Writer::estimates_frozen_now`])
+/// from the live models directly: the same rates the writer would add
+/// symbol by symbol, without its per-symbol mode dispatch, and with the
+/// base and low-range models (every coded position's) indexed without a
+/// coder round trip. The sums are integers, so the total is exact.
+pub(super) struct FrozenPricer<'a> {
+    /// The live models, or `None` when the tile does not adapt.
+    models: Option<&'a mut TileCdfs>,
+    /// Rate priced so far, in 1/512 bit.
+    q9: u32,
+}
+
+impl<'a> FrozenPricer<'a> {
+    pub(super) fn new(models: Option<&'a mut TileCdfs>) -> Self {
+        Self { models, q9: 0 }
+    }
+
+    /// The rate priced in total, in 1/512 bit.
+    pub(super) fn total_q9(&self) -> u32 {
+        self.q9
+    }
+}
+
+impl SymbolCoder for FrozenPricer<'_> {
+    fn code_model<const N: usize>(
+        &mut self,
+        symbol: usize,
+        fixed: &[u16],
+        select: impl Fn(&mut TileCdfs) -> &mut Cdf<N>,
+    ) -> Result<usize> {
+        let count = if self.models.is_some() {
+            N
+        } else {
+            fixed.len()
+        };
+        if symbol >= count {
+            return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
+        }
+        self.q9 += if let Some(models) = self.models.as_deref_mut() {
+            select(models).cost_q9(symbol)
+        } else {
+            fixed_cost_q9(fixed, symbol)
+        };
+        Ok(symbol)
+    }
+
+    fn code_literal(&mut self, value: u32, bits: u32) -> Result<u32> {
+        self.q9 += bits * COST_UNITS_PER_BIT;
+        Ok(value)
+    }
+
+    fn code_high_range(&mut self, value: u32, average: u32) -> Result<u32> {
+        self.q9 += high_range_bits(value, average) * COST_UNITS_PER_BIT;
+        Ok(value)
+    }
+
+    #[inline]
+    fn code_base(
+        &mut self,
+        symbol: usize,
+        block: Block,
+        family: (Region, bool),
+        context: usize,
+    ) -> Result<usize> {
+        let Some(models) = self.models.as_deref() else {
+            return models::base(self, symbol, block, family.0, family.1, context);
+        };
+        self.q9 += models::base_cost_q9(models, symbol, block.tx, family, context);
+        Ok(symbol)
+    }
+
+    #[inline]
+    fn code_low_range(
+        &mut self,
+        symbol: usize,
+        q: usize,
+        region: Region,
+        context: usize,
+    ) -> Result<usize> {
+        let Some(models) = self.models.as_deref() else {
+            return models::low_range(self, symbol, q, region, context);
+        };
+        self.q9 += models::low_range_cost_q9(models, symbol, region, context);
+        Ok(symbol)
     }
 }
 

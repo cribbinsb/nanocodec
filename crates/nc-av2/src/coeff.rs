@@ -33,7 +33,7 @@ pub use context::{Context, entropy_context};
 use crate::entropy::{Reader, Writer};
 use levels::{LevelMap, Neighbours, Region, ScanPosition};
 use nc_common::decode::{DecodeError, Result};
-use symbols::SymbolCoder;
+use symbols::{FrozenPricer, SymbolCoder};
 
 /// Largest coefficient magnitude: AVM rejects levels needing more than 20 bits.
 const MAX_LEVEL: u32 = (1 << 20) - 1;
@@ -102,6 +102,30 @@ pub fn write(
 /// inferred: chroma, TX64, DC-only intra blocks).
 pub fn write_typed(
     w: &mut Writer,
+    coefficients: &[i32],
+    tx: TxSize,
+    ctx: Context,
+    qindex: u8,
+    kind: Kind,
+) -> Result<u8> {
+    if !w.estimates_frozen_now() {
+        return write_with(w, coefficients, tx, ctx, qindex, kind);
+    }
+    // A frozen estimate prices the whole block from the live models in one
+    // pass and adds the total, instead of dispatching symbol by symbol
+    // through the writer: the same rate, about a third fewer instructions
+    // per coded position.
+    let mut pricer = FrozenPricer::new(w.live_models());
+    let context = write_with(&mut pricer, coefficients, tx, ctx, qindex, kind)?;
+    let q9 = pricer.total_q9();
+    w.add_estimate_q9(q9);
+    Ok(context)
+}
+
+/// [`write_typed`] through any coder that takes its symbols from the
+/// source.
+fn write_with<C: SymbolCoder>(
+    w: &mut C,
     coefficients: &[i32],
     tx: TxSize,
     ctx: Context,
@@ -357,11 +381,11 @@ fn code_level<C: SymbolCoder>(
     // The last coefficient is nonzero by definition, so its alphabet omits zero.
     let offset = u32::from(last);
     let symbol = target.min(base_limit).saturating_sub(offset) as usize;
-    let mut level = models::base(coder, symbol, block, region, last, base_context)? as u32 + offset;
+    let mut level = coder.code_base(symbol, block, (region, last), base_context)? as u32 + offset;
     if region.has_low_range() && level > region.base_levels() {
         let increment = target.saturating_sub(base_limit).min(levels::MAX_LOW_RANGE);
         let context = levels::low_range_context(neighbours, at, region);
-        level += models::low_range(coder, increment as usize, block.q, region, context)? as u32;
+        level += coder.code_low_range(increment as usize, block.q, region, context)? as u32;
     }
     Ok(level)
 }

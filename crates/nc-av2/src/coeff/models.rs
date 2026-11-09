@@ -10,6 +10,7 @@
 use super::levels::Region;
 use super::symbols::SymbolCoder;
 use super::{Block, PLANE_V, PLANE_Y, TxSize};
+use crate::cdf_models::TileCdfs;
 use crate::coeff_tables as t;
 use crate::tx_type::InterSet;
 use nc_common::decode::Result;
@@ -198,6 +199,46 @@ pub(super) fn base<C: SymbolCoder>(
         (Region::ChromaDefault, false) => {
             coder.code_model(symbol, &t::UV_BASE[q][ctx], |m| &mut m.uv_base[ctx])
         }
+    }
+}
+
+/// The rate of base `symbol` under the live adaptive model [`base`]
+/// selects, in 1/512 bit: a frozen estimate prices every coded position,
+/// so it indexes the model directly instead of going through a coder.
+#[inline]
+pub(super) fn base_cost_q9(
+    models: &TileCdfs,
+    symbol: usize,
+    tx: TxSize,
+    (region, last): (Region, bool),
+    ctx: usize,
+) -> u32 {
+    let tx = tx.index();
+    match (region, last) {
+        (Region::LumaLow, true) => models.base_lf_eob[tx][ctx].cost_q9(symbol),
+        (Region::LumaDefault, true) => models.base_eob[tx][ctx].cost_q9(symbol),
+        (Region::ChromaLow, true) => models.uv_base_lf_eob[ctx].cost_q9(symbol),
+        (Region::ChromaDefault, true) => models.uv_base_eob[ctx].cost_q9(symbol),
+        (Region::LumaLow, false) => models.base_lf[tx][ctx].cost_q9(symbol),
+        (Region::LumaDefault, false) => models.base[tx][ctx].cost_q9(symbol),
+        (Region::ChromaLow, false) => models.uv_base_lf[ctx].cost_q9(symbol),
+        (Region::ChromaDefault, false) => models.uv_base[ctx].cost_q9(symbol),
+    }
+}
+
+/// The rate of low-range `symbol` under the live adaptive model
+/// [`low_range`] selects, in 1/512 bit.
+#[inline]
+pub(super) fn low_range_cost_q9(
+    models: &TileCdfs,
+    symbol: usize,
+    region: Region,
+    ctx: usize,
+) -> u32 {
+    match region {
+        Region::LumaLow => models.br_lf[ctx].cost_q9(symbol),
+        Region::LumaDefault => models.br[ctx].cost_q9(symbol),
+        Region::ChromaLow | Region::ChromaDefault => models.uv_br[ctx].cost_q9(symbol),
     }
 }
 

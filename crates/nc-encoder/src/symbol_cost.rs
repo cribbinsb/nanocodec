@@ -163,6 +163,12 @@ impl BitCounter {
         self.cost_q9 += bits * COST_UNITS_PER_BIT;
     }
 
+    /// The cost so far in 1/512 bit.
+    #[must_use]
+    pub fn q9(&self) -> u32 {
+        self.cost_q9
+    }
+
     /// The cost so far in bits.
     #[must_use]
     pub fn bits(&self) -> f32 {

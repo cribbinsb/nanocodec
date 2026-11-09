@@ -76,6 +76,12 @@ fn coded_cost_q9(cdf: &[u16], symbol: usize) -> u32 {
     probability_cost_q9(width << (15 - EDGE_BITS))
 }
 
+/// Rate of `symbol` under the fixed (non-adapting) inverse CDF `cdf`, in
+/// 1/512 bit, as an estimate prices it.
+pub(crate) fn fixed_cost_q9(cdf: &[u16], symbol: usize) -> u32 {
+    coded_cost_q9(cdf, symbol)
+}
+
 /// An inverse CDF and its three trained adaptation-rate offsets, plus the
 /// rate estimate a scratch copy of it belongs to. Equality ignores the
 /// estimate.
@@ -113,6 +119,12 @@ impl<const N: usize> Cdf<N> {
             rate_offsets,
             estimate: 0,
         })
+    }
+
+    /// Rate of `symbol` under this model as it stands, in 1/512 bit.
+    #[inline]
+    pub(crate) fn cost_q9(&self, symbol: usize) -> u32 {
+        coded_cost_q9(&self.inverse, symbol)
     }
 
     /// Current inverse probabilities, including the final zero boundary.
@@ -228,6 +240,33 @@ impl Writer {
             // Live models carry estimate 0, so every copied model is stale.
             self.scratch = Some(Box::new(*models));
         }
+    }
+
+    /// Whether a frozen estimate runs ([`Self::freeze_estimates`]): a
+    /// caller may then price a whole syntax element from
+    /// [`Self::live_models`] directly and add the total with
+    /// [`Self::add_estimate_q9`].
+    pub(crate) fn estimates_frozen_now(&self) -> bool {
+        self.estimate.is_some() && self.frozen_estimates
+    }
+
+    /// The tile's live adaptive models, or `None` when it does not adapt.
+    pub(crate) fn live_models(&mut self) -> Option<&mut TileCdfs> {
+        self.models.as_deref_mut()
+    }
+
+    /// The running estimate so far, in 1/512 bit.
+    pub(crate) fn estimate_q9(&self) -> u32 {
+        self.estimate.as_ref().expect("an estimate is running").q9()
+    }
+
+    /// Add `q9` (1/512 bit) priced under the live probabilities to the
+    /// running estimate.
+    pub(crate) fn add_estimate_q9(&mut self, q9: u32) {
+        self.estimate
+            .as_mut()
+            .expect("an estimate is running")
+            .add_q9(q9);
     }
 
     /// Stop estimating and return the bits priced since
