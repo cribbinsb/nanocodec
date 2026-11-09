@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use nc_common::{Picture, PlaneIndex, decode::DecodeError};
 use nc_encoder::Codec;
 
-use crate::framing::{ivf_fourcc, read_annex_b, read_ivf, read_nal_units};
+use crate::framing::{ivf_fourcc, read_ivf, read_nal_units};
 use crate::md5::{self, Md5};
 
 #[derive(Debug)]
@@ -254,13 +254,20 @@ fn decode_stream<R: BufRead>(
             write(h264, queue.flush())?;
             0
         }
-        Codec::Vvc => read_annex_b(codec, input, |packet| {
-            if let Some(frame) = decoder.decode(packet)? {
-                shown += 1;
-                output(&frame)?;
-            }
-            Ok(())
-        })?,
+        Codec::Vvc => {
+            let Decoder::Vvc(vvc) = &mut decoder else {
+                unreachable!("VVC decoder for VVC input");
+            };
+            read_nal_units(input, |nal| {
+                if let Some(picture) = vvc.push_nal(nal).map_err(|error| error.to_string())? {
+                    shown += 1;
+                    output(&Shown::whole(picture))?;
+                }
+                Ok(())
+            })?;
+            vvc.flush().map_err(|error| error.to_string())?;
+            0
+        }
     };
     if shown == 0 {
         return Err("input contains no decoded pictures".into());

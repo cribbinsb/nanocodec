@@ -39,7 +39,7 @@ python3 tools/ci/check_layering.py
 
 # Runs in --quick too (land.sh), so browser API changes cannot land unchecked.
 step "browser module (VP9/AV2 WASM smoke tests under node)"
-BUILD_JOBS=8 tools/web/build.sh
+BUILD_JOBS=${BUILD_JOBS:-8} tools/web/build.sh
 node --no-warnings web/tests/vp9-wasm-smoke.mjs
 node --no-warnings web/tests/av2-wasm-smoke.mjs
 

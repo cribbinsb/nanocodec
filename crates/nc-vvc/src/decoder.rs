@@ -13,6 +13,8 @@ use nc_common::{
 use nc_dsp::Dsp;
 use nc_encoder::PredictionMode;
 
+const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+
 /// Decoder for this crate's experimental VVC streams.
 #[derive(Debug, Default)]
 pub struct Decoder {
@@ -24,12 +26,82 @@ pub struct Decoder {
     reference: Option<Picture>,
     next_poc: Option<u8>,
     dsp: Dsp,
+    /// Parameter NALs awaiting the next single-slice picture in the streaming API.
+    pending: Vec<u8>,
 }
 impl Decoder {
     /// An empty decoder, awaiting SPS and PPS.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Feed one NAL without its Annex-B start code. Metadata emits no picture.
+    ///
+    /// This currently accepts the same single-slice I/P subset as `decode`;
+    /// unsupported picture types and multi-slice syntax still fail explicitly.
+    /// # Errors
+    /// Rejects malformed metadata, oversized pending headers and unsupported NALs.
+    pub fn push_nal(&mut self, nal: &[u8]) -> Result<Option<Picture>> {
+        if nal.len() < 2 {
+            return Err(DecodeError::Truncated);
+        }
+        if nal[0] != 0 || nal[1] & 7 != 1 {
+            return Err(DecodeError::Unsupported("VVC layer/temporal id"));
+        }
+        let kind = nal[1] >> 3;
+        if matches!(
+            kind,
+            super::decoder_metadata::AUD
+                | super::decoder_metadata::PREFIX_SEI
+                | super::decoder_metadata::SUFFIX_SEI
+                | super::decoder_metadata::FILLER
+        ) {
+            return super::decoder_metadata::validate(kind, &unescape_rbsp(&nal[2..])?)
+                .map(|()| None);
+        }
+        if !matches!(
+            kind,
+            headers::SPS_NUT | headers::PPS_NUT | headers::IDR_N_LP | headers::TRAIL_NUT
+        ) {
+            return Err(DecodeError::Unsupported("VVC NAL type"));
+        }
+        // Bound accumulation independently of any outer transport/framer.
+        if nal.len()
+            > MAX_PENDING_BYTES
+                .saturating_sub(self.pending.len())
+                .saturating_sub(4)
+        {
+            return Err(DecodeError::Unsupported("VVC pending access unit size"));
+        }
+        if matches!(kind, headers::SPS_NUT | headers::PPS_NUT) {
+            self.pending.extend_from_slice(&[0, 0, 0, 1]);
+            self.pending.extend_from_slice(nal);
+            return Ok(None);
+        }
+        let mut parameters = std::mem::take(&mut self.pending);
+        // The transport already framed the slice: borrow it directly instead
+        // of copying and scanning its CABAC payload for Annex-B start codes.
+        let result = if parameters.is_empty() {
+            self.decode_units(std::iter::once(nal))
+        } else {
+            annex_b_units(&parameters)
+                .and_then(|units| self.decode_units(units.into_iter().chain(std::iter::once(nal))))
+        };
+        parameters.clear();
+        self.pending = parameters;
+        result.map(Some)
+    }
+
+    /// Complete a NAL stream. This subset has no reordered output to drain.
+    /// # Errors
+    /// Rejects parameter sets left without a following picture.
+    pub fn flush(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodeError::Malformed("VVC headers without a picture"))
+        }
     }
 
     /// Colour description carried by the most recently accepted SPS.
@@ -42,8 +114,12 @@ impl Decoder {
     /// # Errors
     /// Rejects truncated/malformed data and syntax outside the emitted subset.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
+        self.decode_units(annex_b_units(packet)?)
+    }
+
+    fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<Picture> {
         let mut picture = None;
-        for unit in annex_b_units(packet)? {
+        for unit in units {
             if unit.len() < 2 {
                 return Err(DecodeError::Truncated);
             }
@@ -52,6 +128,12 @@ impl Decoder {
             }
             let rbsp = unescape_rbsp(&unit[2..])?;
             match unit[1] >> 3 {
+                kind @ (super::decoder_metadata::AUD
+                | super::decoder_metadata::PREFIX_SEI
+                | super::decoder_metadata::SUFFIX_SEI
+                | super::decoder_metadata::FILLER) => {
+                    super::decoder_metadata::validate(kind, &rbsp)?;
+                }
                 headers::SPS_NUT if picture.is_none() => {
                     let SequenceInfo {
                         dimensions,
