@@ -1367,12 +1367,19 @@ impl Dsp {
                 // above keep AV2_DECIDE_REACH samples on each side of every
                 // line inside it.
                 let decisions = unsafe { (self.deblock.av2_decide)(plane, &segments) };
+                let mut ramps = deblock::av2::Av2ChunkRamps {
+                    q0: segments.q0,
+                    across,
+                    along,
+                    widths: [(0, 0); AV2_DECIDE_SEGMENTS],
+                    scaled: [[(0, 0); AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
+                };
                 for (s, (&filter, &width)) in chunk.iter().zip(&decisions.widths).enumerate() {
                     let Some(filter) = filter.filter(|_| width != 0) else {
                         continue;
                     };
                     let q0 = segments.q0 + s * AV2_EDGE_LINES * along;
-                    if let Some(ramps) = deblock::av2::ramps_from_steps(
+                    if let Some(segment) = deblock::av2::ramps_from_steps(
                         q0,
                         across,
                         along,
@@ -1380,10 +1387,14 @@ impl Dsp {
                         usize::from(width),
                         decisions.steps[s],
                     ) {
-                        // SAFETY: as in `av2_deblock_edge`; the ramps move
-                        // at most AV2_DECIDE_REACH samples on each side.
-                        unsafe { (self.deblock.av2_ramps)(plane, &ramps) };
+                        ramps.widths[s] = segment.widths;
+                        ramps.scaled[s] = segment.scaled;
                     }
+                }
+                if ramps.widths.iter().any(|&w| w != (0, 0)) {
+                    // SAFETY: as for the decisions; the ramps move at most
+                    // AV2_DECIDE_REACH samples on each side of every line.
+                    unsafe { (self.deblock.av2_chunk_ramps)(plane, &ramps) };
                 }
             } else {
                 self.av2_deblock_segments(dst, coordinate, vertical, first, chunk);

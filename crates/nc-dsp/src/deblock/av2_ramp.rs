@@ -10,12 +10,20 @@
 //!   offset rounds to zero, so those samples are rewritten unchanged).
 //!   Lines whose window would leave the plane use the scalar line.
 //!
+//! - A decided chunk ([`Av2ChunkRamps`]) of a horizontal edge has all its
+//!   segments' lines as consecutive bytes of each row: one pass per moved
+//!   row applies every line of every segment, with per-line factors
+//!   `max(width − i, 0)` (zero for segments without a ramp). Vertical edges
+//!   apply the segments one by one.
+//!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs).
 
 #![allow(clippy::inline_always)]
 
-use super::av2::{AV2_MAX_RAMP, AV2_RAMP_SHIFT, Av2Ramps, ramp_line};
+use super::av2::{
+    AV2_DECIDE_SEGMENTS, AV2_MAX_RAMP, AV2_RAMP_SHIFT, Av2ChunkRamps, Av2Ramps, ramp_line,
+};
 use crate::deblock::av2::AV2_EDGE_LINES;
 use crate::simd::I32Lanes;
 
@@ -85,6 +93,73 @@ pub(crate) unsafe fn vertical<V: I32Lanes>(plane: &mut [u8], ramps: &Av2Ramps) {
                 .mul(V::splat(scaled_pos))
                 .round_shift(AV2_RAMP_SHIFT);
             V::splat(0).sub(offset).add_to_u8(&mut pos[k..]);
+        }
+    }
+}
+
+/// Lines of a decided chunk.
+const CHUNK_LINES: usize = AV2_DECIDE_SEGMENTS * AV2_EDGE_LINES;
+
+/// Ramps of a decided chunk of a horizontal edge (`along == 1`), `V::LANES`
+/// lines per step.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available; every moved row holds the chunk's lines.
+#[inline(always)]
+pub(crate) unsafe fn chunk_horizontal<V: I32Lanes>(plane: &mut [u8], ramps: &Av2ChunkRamps) {
+    debug_assert!(ramps.along == 1 && CHUNK_LINES.is_multiple_of(V::LANES));
+    // Per line of the chunk: its segment's widths and its scaled steps.
+    let segment = |line: usize| line / AV2_EDGE_LINES;
+    let widths_neg: [i32; CHUNK_LINES] =
+        core::array::from_fn(|l| ramps.widths[segment(l)].0 as i32);
+    let widths_pos: [i32; CHUNK_LINES] =
+        core::array::from_fn(|l| ramps.widths[segment(l)].1 as i32);
+    let scaled_neg: [i32; CHUNK_LINES] =
+        core::array::from_fn(|l| ramps.scaled[segment(l)][l % AV2_EDGE_LINES].0);
+    let scaled_pos: [i32; CHUNK_LINES] =
+        core::array::from_fn(|l| ramps.scaled[segment(l)][l % AV2_EDGE_LINES].1);
+    let max_neg = ramps.widths.iter().map(|w| w.0).max().unwrap_or(0);
+    let max_pos = ramps.widths.iter().map(|w| w.1).max().unwrap_or(0);
+    let zero = V::splat(0);
+    for i in 0..max_neg {
+        let row = ramps.q0 - (i + 1) * ramps.across;
+        for first in (0..CHUNK_LINES).step_by(V::LANES) {
+            let factor = V::load(&widths_neg[first..])
+                .sub(V::splat(i as i32))
+                .max(zero);
+            let offset = V::load(&scaled_neg[first..])
+                .mul(factor)
+                .round_shift(AV2_RAMP_SHIFT);
+            offset.add_to_u8(&mut plane[row + first..]);
+        }
+    }
+    for i in 0..max_pos {
+        let row = ramps.q0 + i * ramps.across;
+        for first in (0..CHUNK_LINES).step_by(V::LANES) {
+            let factor = V::load(&widths_pos[first..])
+                .sub(V::splat(i as i32))
+                .max(zero);
+            let offset = V::load(&scaled_pos[first..])
+                .mul(factor)
+                .round_shift(AV2_RAMP_SHIFT);
+            zero.sub(offset).add_to_u8(&mut plane[row + first..]);
+        }
+    }
+}
+
+/// Ramps of a decided chunk of a vertical edge (`across == 1`): each
+/// segment through [`vertical`].
+///
+/// # Safety
+///
+/// As [`vertical`].
+#[inline(always)]
+pub(crate) unsafe fn chunk_vertical<V: I32Lanes>(plane: &mut [u8], ramps: &Av2ChunkRamps) {
+    for s in 0..AV2_DECIDE_SEGMENTS {
+        if let Some(segment) = ramps.segment(s) {
+            // SAFETY: forwarded contract.
+            unsafe { vertical::<V>(plane, &segment) };
         }
     }
 }

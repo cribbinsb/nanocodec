@@ -124,6 +124,8 @@ pub(crate) struct DeblockFns {
     pub hevc_chroma: HevcEdgeFn,
     /// AV2 ramps of a decided edge segment.
     pub av2_ramps: av2::Av2RampFn,
+    /// AV2 ramps of a decided chunk of segments.
+    pub av2_chunk_ramps: av2::Av2ChunkRampFn,
     /// AV1 edge segments (see [`Av1EdgeFn`]).
     pub av1_edge: Av1EdgeFn,
     /// AV2 widths of the segments of one edge line.

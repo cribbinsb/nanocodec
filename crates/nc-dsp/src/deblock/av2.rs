@@ -263,6 +263,48 @@ pub(crate) struct Av2Ramps {
 /// Applies [`Av2Ramps`] to a plane.
 pub(crate) type Av2RampFn = unsafe fn(plane: &mut [u8], ramps: &Av2Ramps);
 
+/// The ramps of the [`AV2_DECIDE_SEGMENTS`] segments of one decided chunk
+/// ([`Av2Segments`]); a segment with widths `(0, 0)` is left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Av2ChunkRamps {
+    /// Index of the first segment's first q0 sample.
+    pub q0: usize,
+    /// Index step from p0 to q0.
+    pub across: usize,
+    /// Index step from one line to the next.
+    pub along: usize,
+    /// Per segment, the samples moved on the p and q sides.
+    pub widths: [(usize, usize); AV2_DECIDE_SEGMENTS],
+    /// Per segment and line, the clamped step times each side's weight.
+    pub scaled: [[(i32, i32); AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
+}
+
+impl Av2ChunkRamps {
+    /// The ramps of segment `s`, if it has any.
+    pub(crate) fn segment(&self, s: usize) -> Option<Av2Ramps> {
+        (self.widths[s] != (0, 0)).then(|| Av2Ramps {
+            q0: self.q0 + s * AV2_EDGE_LINES * self.along,
+            across: self.across,
+            along: self.along,
+            widths: self.widths[s],
+            scaled: self.scaled[s],
+        })
+    }
+}
+
+/// Applies [`Av2ChunkRamps`] to a plane. The caller guarantees that
+/// [`AV2_DECIDE_REACH`] samples on each side of every line lie inside it.
+pub(crate) type Av2ChunkRampFn = unsafe fn(plane: &mut [u8], ramps: &Av2ChunkRamps);
+
+/// Scalar reference of [`Av2ChunkRampFn`]: [`apply_ramps`] per segment.
+pub(crate) fn apply_chunk_ramps(plane: &mut [u8], ramps: &Av2ChunkRamps) {
+    for s in 0..AV2_DECIDE_SEGMENTS {
+        if let Some(segment) = ramps.segment(s) {
+            apply_ramps(plane, &segment);
+        }
+    }
+}
+
 /// Fixed-point bits of a ramp offset (see [`Av2Ramps`]).
 pub(crate) const AV2_RAMP_SHIFT: u32 = RAMP_SHIFT;
 /// Most samples a ramp moves on one side.
