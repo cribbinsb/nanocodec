@@ -17,6 +17,8 @@ pub(super) fn block(
     inc: usize,
     out: &mut [i32],
 ) -> Result<bool> {
+    // `out` may hold an earlier macroblock's levels (reused `Residual`).
+    out.fill(0);
     if !c.decision(85 + 4 * cat as usize + inc)? {
         return Ok(false);
     }
@@ -50,6 +52,8 @@ pub(super) fn block(
     Ok(true)
 }
 pub(super) fn block8(c: &mut Cabac<'_>, scan: &[usize], out: &mut [i32]) -> Result<()> {
+    // `out` may hold an earlier macroblock's levels (reused `Residual`).
+    out.fill(0);
     levels(
         c,
         scan,

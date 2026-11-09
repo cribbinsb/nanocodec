@@ -3,16 +3,18 @@ use super::cabac::Cabac;
 use super::residual::{self, Cat};
 use super::{DecodeError, Result};
 use crate::cabac::SliceKind;
-use crate::macroblock::{Residual, ResidualKind, blocks_of_8x8};
+use crate::macroblock::{CBP_CHROMA_DC, Residual, ResidualKind, blocks_of_8x8};
 use crate::mbinfo::{MbInfo, MbKind, MbPartition, Neighbours};
 use crate::mbqp::{QpTracker, delta_bin_ctx, delta_in_range, unmapped_delta};
 use crate::mvpred::{predict_mv, skip_mv};
 use crate::predict::{ChromaMode, Intra16x16Mode};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
 use nc_encoder::Mv;
+/// A macroblock's syntax other than its levels, which go to a reused
+/// [`Residual`] (zeroing and moving a fresh 2.6 KB one per macroblock was
+/// the largest cost of the decoder).
 pub(super) struct Macroblock {
     pub info: MbInfo,
-    pub residual: Residual,
     pub luma_mode: Intra16x16Mode,
 }
 fn empty(kind: MbKind) -> MbInfo {
@@ -35,14 +37,16 @@ fn empty(kind: MbKind) -> MbInfo {
 /// Largest mapped `mb_qp_delta` (delta -26, §7.4.5).
 const MAX_MAPPED_QP_DELTA: u32 = 52;
 
-/// One macroblock; `qp` predicts and receives its `QP_Y`.
+/// One macroblock, its levels into `res`; `qp` predicts and receives its
+/// `QP_Y`.
 pub(super) fn macroblock(
     c: &mut Cabac<'_>,
     slice: SliceKind,
     nb: &Neighbours<'_>,
     qp: &mut QpTracker,
+    res: &mut Residual,
 ) -> Result<Macroblock> {
-    let (mut mb, qp_coded) = macroblock_layer(c, slice, nb, qp)?;
+    let (mut mb, qp_coded) = macroblock_layer(c, slice, nb, qp, res)?;
     if !qp_coded {
         mb.info.qp = qp.uncoded();
     }
@@ -72,6 +76,7 @@ fn macroblock_layer(
     slice: SliceKind,
     nb: &Neighbours<'_>,
     qp: &mut QpTracker,
+    res: &mut Residual,
 ) -> Result<(Macroblock, bool)> {
     if slice == SliceKind::P {
         let inc = usize::from(nb.left.is_some_and(|m| !m.is_skip()))
@@ -79,9 +84,9 @@ fn macroblock_layer(
         if c.decision(11 + inc)? {
             let mut info = empty(MbKind::Skip);
             info.mvs = [skip_mv(nb); 4];
+            res.reset(ResidualKind::Inter);
             let mb = Macroblock {
                 info,
-                residual: Residual::empty(ResidualKind::Inter),
                 luma_mode: Intra16x16Mode::Dc,
             };
             return Ok((mb, false));
@@ -108,7 +113,7 @@ fn macroblock_layer(
     if intra {
         info.chroma_pred_mode = chroma_mode(c, nb)?;
     }
-    let mut res = Residual::empty(kind);
+    res.reset(kind);
     if kind != ResidualKind::Intra16x16 {
         coded_pattern(c, nb, &mut info)?;
     }
@@ -118,17 +123,40 @@ fn macroblock_layer(
     }
     res.cbp_luma = info.cbp_luma;
     res.cbp_chroma = info.cbp_chroma;
+    clear_uncoded_levels(res);
     let qp_coded = kind == ResidualKind::Intra16x16 || info.cbp_luma != 0 || info.cbp_chroma != 0;
     if qp_coded {
         info.qp = mb_qp_delta(c, qp)?;
-        read_residual(c, nb, &mut info, &mut res)?;
+        read_residual(c, nb, &mut info, res)?;
     }
-    let mb = Macroblock {
-        info,
-        residual: res,
-        luma_mode,
-    };
+    let mb = Macroblock { info, luma_mode };
     Ok((mb, qp_coded))
+}
+/// Zero the levels reconstruction reads although the coded patterns leave
+/// them uncoded (`Residual::reset` leaves block levels stale; coded blocks
+/// are cleared as they are read): the 4x4 luma blocks of uncoded quadrants
+/// where all 16 blocks are read (intra macroblocks, and inter ones with 4x4
+/// transforms and some luma coded), and the chroma AC blocks when only
+/// chroma DC is coded.
+fn clear_uncoded_levels(res: &mut Residual) {
+    if res.cbp_chroma == CBP_CHROMA_DC {
+        res.chroma_ac = [[[0; 16]; 4]; 2];
+    }
+    let reads_all_blocks = match res.kind {
+        ResidualKind::Intra16x16 | ResidualKind::Intra4x4 => true,
+        ResidualKind::Inter => res.cbp_luma != 0,
+        ResidualKind::Inter8x8 => false,
+    };
+    if !reads_all_blocks {
+        return;
+    }
+    for quadrant in 0..4 {
+        if res.cbp_luma & (1 << quadrant) == 0 {
+            for block in blocks_of_8x8(quadrant) {
+                res.luma[block] = [0; 16];
+            }
+        }
+    }
 }
 fn transform_context(nb: &Neighbours<'_>) -> usize {
     399 + usize::from(nb.left.is_some_and(|m| m.transform_8x8))

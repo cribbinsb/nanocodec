@@ -11,7 +11,7 @@ mod syntax;
 #[cfg(test)]
 mod tests;
 use crate::cabac::SliceKind;
-use crate::macroblock::{self, Elimination, MbQuantizers, Prediction};
+use crate::macroblock::{self, Elimination, MbQuantizers, Prediction, Residual, ResidualKind};
 use crate::mbinfo::{MbKind, Neighbours};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
@@ -166,10 +166,11 @@ impl Decoder {
         // Dequantisation only: the elimination and rounding settings do not matter.
         let mut quantizers: Vec<Option<MbQuantizers>> = vec![None; QP_COUNT];
         let mut tracker = QpTracker::new(qp);
+        let mut residual = Residual::empty(ResidualKind::Inter);
         for index in 0..mbs.len() {
             let (col, row) = (index % sps.cols, index / sps.cols);
             let nb = Neighbours::of(&mbs, sps.cols, col, row);
-            let mb = syntax::macroblock(&mut c, kind, &nb, &mut tracker)?;
+            let mb = syntax::macroblock(&mut c, kind, &nb, &mut tracker, &mut residual)?;
             let (x, y) = (col * 16, row * 16);
             let mb_qp = mb.info.qp;
             let quant = quantizers[usize::from(mb_qp)].get_or_insert_with(|| {
@@ -182,7 +183,7 @@ impl Decoder {
                     chroma_offset,
                 )
             });
-            self.reconstruct(&mut recon, reference, &mb, x, y, mb_qp, quant)?;
+            self.reconstruct(&mut recon, reference, (&mb, &residual), x, y, mb_qp, quant)?;
             mbs[index] = Some(mb.info);
             let end = c.terminate()?;
             if end != (index + 1 == mbs.len()) {
@@ -197,7 +198,7 @@ impl Decoder {
         &self,
         recon: &mut Picture,
         reference: Option<&Picture>,
-        mb: &syntax::Macroblock,
+        (mb, residual): (&syntax::Macroblock, &Residual),
         x: usize,
         y: usize,
         qp: u8,
@@ -218,7 +219,7 @@ impl Decoder {
                 );
             }
             if mb.info.kind == MbKind::Intra4x4 {
-                self.intra4(recon, mb, x, y, qp)?;
+                self.intra4(recon, mb, residual, x, y, qp)?;
             } else {
                 if !predict::Intra16x16Mode::usable(avail).any(|m| m == mb.luma_mode) {
                     return Err(DecodeError::Malformed("unavailable luma intra samples"));
@@ -236,13 +237,14 @@ impl Decoder {
                 &mut pred,
             );
         }
-        macroblock::reconstruct_macroblock(&self.dsp, recon, &pred, x, y, &mb.residual, q);
+        macroblock::reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, q);
         Ok(())
     }
     fn intra4(
         &self,
         recon: &mut Picture,
         mb: &syntax::Macroblock,
+        residual: &Residual,
         x: usize,
         y: usize,
         qp: u8,
@@ -268,7 +270,7 @@ impl Decoder {
             let mut scaled = [[0i32; 16]; 1];
             let mut block = [[0i32; 16]; 1];
             self.dsp.h264_dequantize_4x4(
-                &mb.residual.luma[by * 4 + bx..=by * 4 + bx],
+                &residual.luma[by * 4 + bx..=by * 4 + bx],
                 &quant,
                 &mut scaled,
             );
