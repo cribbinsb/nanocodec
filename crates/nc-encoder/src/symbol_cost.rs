@@ -43,6 +43,7 @@ pub fn probability_bits(p: u32) -> f32 {
 /// The whole bits and mantissa table index of a 15-bit probability (clamped
 /// to `1..PROB_TOP`): the normalising shift to [2^14, 2^15) and the top
 /// [`MANTISSA_BITS`] bits below the leading one.
+#[inline]
 fn bucket(p: u32) -> (usize, usize) {
     let p = p.clamp(1, PROB_TOP - 1);
     let shift = p.leading_zeros() - (u32::BITS - (NORMALISED_BITS + 1));
@@ -83,6 +84,8 @@ pub fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
 }
 
 /// [`probability_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded.
+// Inlined: rate estimates call it for every priced symbol.
+#[inline]
 #[must_use]
 pub fn probability_cost_q9(p: u32) -> u32 {
     let (shift, index) = bucket(p);

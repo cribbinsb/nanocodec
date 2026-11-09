@@ -62,7 +62,9 @@ fn scaled(probability: u16, range: u32, symbol: usize, count: usize) -> u32 {
 /// the coder actually narrows to ([`coded_edge`]) rather than the raw CDF:
 /// the edge rounding and minimum increments make near-certain symbols cost
 /// several times the raw estimate (skip flags in static content) and cap
-/// rare ones at about 9 bits.
+/// rare ones at about 9 bits. Inlined, so that the alphabet size of a
+/// `Cdf<N>` is a constant in its divisions.
+#[inline]
 fn coded_cost_q9(cdf: &[u16], symbol: usize) -> u32 {
     let count = cdf.len();
     let upper = if symbol == 0 {
