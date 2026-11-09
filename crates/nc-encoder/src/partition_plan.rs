@@ -32,7 +32,7 @@ use nc_common::Picture;
 use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
-use crate::decision::{is_static, n_variance, residual_stats};
+use crate::decision::{Measurer, is_static, n_variance};
 use crate::encoder::search_vector;
 use crate::mv::Mv;
 use crate::params::PlannerParams;
@@ -175,14 +175,16 @@ impl<B: CodecBackend> Planner<'_, B> {
             * self.params.lambda_scale
             * self.params.distortion_cap_per_lambda
             * area;
-        let measure = |mv| residual_stats(self.dsp, self.source, self.reference, node, mv);
+        // One measurer for both vectors: its setup costs about as much as
+        // a small block's measurement.
+        let measurer = Measurer::new(self.dsp, self.source, self.reference, node);
         let search_mv = search_vector(self.motion, node);
-        let search = measure(search_mv);
+        let search = measurer.measure(search_mv);
         // A zero search vector (static content) is already measured.
         let zero = if search_mv == Mv::ZERO {
             search
         } else {
-            measure(Mv::ZERO)
+            measurer.measure(Mv::ZERO)
         };
         let stats = LeafStats { search, zero };
         let distortion = [stats.search, stats.zero]

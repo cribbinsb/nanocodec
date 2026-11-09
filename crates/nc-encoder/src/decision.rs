@@ -677,24 +677,14 @@ pub(crate) fn n_variance(stats: Variance, block: &Block) -> u64 {
     u64::from(stats.n_variance((block.size() * block.size()) as u32))
 }
 
-/// Sum and sum of squares of the luma residual of `block` predicted from
-/// `reference` at `mv`; [`n_variance`] of them is the mean-removed
-/// distortion mode decision ranks by. Sub-sample positions use libaom's
-/// bilinear sub-pixel variance (SVT's `svf`). Reference samples outside the
-/// picture repeat its edge: reconstructions carry extended borders, and
-/// vectors that reach past them use a clamped copy of the reference window.
-pub(crate) fn residual_stats(
-    dsp: &Dsp,
-    source: &Picture,
-    reference: &Picture,
-    block: &Block,
-    mv: Mv,
-) -> Variance {
-    Measurer::new(dsp, source, reference, block).measure(mv)
-}
-
-/// [`residual_stats`] of one block at many vectors, with the source view
-/// and kernel size set up once.
+/// Residual statistics of one block at many vectors, with the source view
+/// and kernel size set up once: the sum and sum of squares of the luma
+/// residual of the block predicted from the reference at a vector;
+/// [`n_variance`] of them is the mean-removed distortion mode decision
+/// ranks by. Sub-sample positions use libaom's bilinear sub-pixel variance
+/// (SVT's `svf`). Reference samples outside the picture repeat its edge:
+/// reconstructions carry extended borders, and vectors that reach past them
+/// use a clamped copy of the reference window.
 pub(crate) struct Measurer<'a> {
     dsp: &'a Dsp,
     src: PlaneView<'a>,
@@ -929,7 +919,7 @@ mod tests {
 
     fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
         n_variance(
-            residual_stats(&Dsp::new(), source, reference, block, mv),
+            Measurer::new(&Dsp::new(), source, reference, block).measure(mv),
             block,
         )
     }
