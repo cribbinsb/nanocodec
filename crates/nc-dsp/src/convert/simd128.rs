@@ -7,8 +7,8 @@
 //! I420 to RGBA: 16 pixels per iteration. Samples widen to 16-bit lanes with
 //! their offsets removed (|Y'| < 2^8, |Cb'|, |Cr'| <= 128), chroma is
 //! duplicated per pixel pair by one shuffle, and the products and sums are
-//! taken in 32-bit lanes (`extmul`), exactly as the scalar code does in
-//! `i32`. The arithmetic shift matches `>>` on `i32`; the two saturating
+//! taken in 32-bit lanes (`dot_i16x8_s` of Y' paired with Cb' or Cr'),
+//! exactly as the scalar code does in `i32`. The arithmetic shift matches `>>` on `i32`; the two saturating
 //! narrows (i32 to i16, then i16 to unsigned u8) are the scalar clamp to
 //! 0..=255. Three shuffle levels interleave R, G, B and opaque alpha.
 //!
@@ -24,12 +24,11 @@
 //! Kernel contract: see the `convert` module docs.
 
 use core::arch::wasm32::{
-    i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_narrow_i32x4, i16x8_shr, i16x8_splat, i16x8_sub,
-    i32x4_add, i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_shr, i32x4_splat, i32x4_sub,
-    u8x16_narrow_i16x8, u8x16_splat, u16x8_add, u16x8_extadd_pairwise_u8x16,
-    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_extmul_high_u8x16,
-    u16x8_extmul_low_u8x16, u16x8_shr, u16x8_splat, u64x2_extract_lane, v128, v128_load,
-    v128_load64_zero, v128_store,
+    i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_narrow_i32x4, i16x8_shr, i16x8_shuffle, i16x8_splat,
+    i16x8_sub, i32x4_add, i32x4_dot_i16x8, i32x4_shr, i32x4_splat, u8x16_narrow_i16x8, u8x16_splat,
+    u16x8_add, u16x8_extadd_pairwise_u8x16, u16x8_extend_high_u8x16, u16x8_extend_low_u8x16,
+    u16x8_extmul_high_u8x16, u16x8_extmul_low_u8x16, u16x8_shr, u16x8_splat, u64x2_extract_lane,
+    v128, v128_load, v128_load64_zero, v128_store,
 };
 
 use super::{ALPHA_OPAQUE, ConvertFns, bt601, bt601_forward, scalar};
@@ -194,22 +193,38 @@ fn rgb8(luma: v128, cb: v128, cr: v128) -> [v128; 3] {
     [0, 1, 2].map(|c| i16x8_narrow_i32x4(low[c], high[c]))
 }
 
-/// R, G and B in 32-bit lanes for the low or `upper` 4 of 8 pixels.
+/// R, G and B in 32-bit lanes for the low or `upper` 4 of 8 pixels. Each
+/// pixel's Y' sits in a 16-bit pair with its Cb' or Cr' (or with 1, to fold
+/// in the rounding), and one `dot_i16x8_s` forms two products and their sum.
+/// The weights fit `i16` (at most 516) and every product is below 2^17, so
+/// the dots are exact.
 #[inline]
 #[target_feature(enable = "simd128")]
 fn rgb4(luma: v128, cb: v128, cr: v128, upper: bool) -> [v128; 3] {
-    let mul = |a: v128, weight: i32| {
-        let weight = i16x8_splat(weight as i16);
+    let pairs = |a: v128, b: v128| {
         if upper {
-            i32x4_extmul_high_i16x8(a, weight)
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a, b)
         } else {
-            i32x4_extmul_low_i16x8(a, weight)
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a, b)
         }
     };
-    let base = i32x4_add(mul(luma, bt601::Y), i32x4_splat(bt601::ROUND));
-    let red = i32x4_add(base, mul(cr, bt601::R_CR));
-    let green = i32x4_sub(i32x4_sub(base, mul(cb, bt601::G_CB)), mul(cr, bt601::G_CR));
-    let blue = i32x4_add(base, mul(cb, bt601::B_CB));
+    let weights = |first: i32, second: i32| i32x4_splat((first & 0xFFFF) | (second << 16));
+    let luma_cr = pairs(luma, cr);
+    let luma_cb = pairs(luma, cb);
+    let cr_one = pairs(cr, i16x8_splat(1));
+    let round = i32x4_splat(bt601::ROUND);
+    let red = i32x4_add(
+        i32x4_dot_i16x8(luma_cr, weights(bt601::Y, bt601::R_CR)),
+        round,
+    );
+    let green = i32x4_add(
+        i32x4_dot_i16x8(luma_cb, weights(bt601::Y, -bt601::G_CB)),
+        i32x4_dot_i16x8(cr_one, weights(-bt601::G_CR, bt601::ROUND)),
+    );
+    let blue = i32x4_add(
+        i32x4_dot_i16x8(luma_cb, weights(bt601::Y, bt601::B_CB)),
+        round,
+    );
     [red, green, blue].map(|c| i32x4_shr(c, bt601::SHIFT))
 }
 
