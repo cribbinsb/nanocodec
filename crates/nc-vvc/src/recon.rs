@@ -64,6 +64,10 @@ impl Quantizers {
 
 /// DCT-II uses the existing shared DSP implementation (same integer matrix and
 /// pass scaling as HEVC for 8-bit square transforms). VVC QP extends to 63.
+///
+/// Returns the levels in raster order, or an empty vector when every level
+/// is zero (most inter blocks at our rates: nothing is allocated or kept
+/// for them).
 pub(crate) fn quantize(
     dsp: &nc_dsp::Dsp,
     source: &Picture,
@@ -79,15 +83,13 @@ pub(crate) fn quantize(
         .region(x as isize, y as isize, side, side)
         .unwrap();
     let prediction = PlaneView::new(pred, side, side, side).unwrap();
-    let mut levels = vec![0; pred.len()];
     match pred.len() {
-        16 => quantize_sized::<16>(dsp, &source, &prediction, quant, &mut levels),
-        64 => quantize_sized::<64>(dsp, &source, &prediction, quant, &mut levels),
-        256 => quantize_sized::<256>(dsp, &source, &prediction, quant, &mut levels),
-        MAX_SAMPLES => quantize_sized::<MAX_SAMPLES>(dsp, &source, &prediction, quant, &mut levels),
+        16 => quantize_sized::<16>(dsp, &source, &prediction, quant),
+        64 => quantize_sized::<64>(dsp, &source, &prediction, quant),
+        256 => quantize_sized::<256>(dsp, &source, &prediction, quant),
+        MAX_SAMPLES => quantize_sized::<MAX_SAMPLES>(dsp, &source, &prediction, quant),
         other => unreachable!("{other} samples: not a VVC transform block"),
     }
-    levels
 }
 
 /// [`quantize`] for blocks of `N` samples, residual scratch on the stack.
@@ -96,8 +98,7 @@ fn quantize_sized<const N: usize>(
     source: &PlaneView<'_>,
     prediction: &PlaneView<'_>,
     quant: Quant,
-    levels: &mut [i32],
-) {
+) -> Vec<i32> {
     let side = N.isqrt();
     let mut residual = [0i16; N];
     dsp.residual(
@@ -112,15 +113,21 @@ fn quantize_sized<const N: usize>(
         VvcQuantizer::with_rounding(quant.qp as u8, side.ilog2() as u8, quant.rounding_512ths);
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
-    if dsp.hevc_forward_unless_zero(
+    let mut levels = [0; N];
+    if !dsp.hevc_forward_unless_zero(
         tx,
         &residual,
         side,
         quantizer.largest_zero_coefficient(),
-        levels,
+        &mut levels,
     ) {
-        dsp.vvc_quantize(levels, &quantizer);
+        return Vec::new();
     }
+    dsp.vvc_quantize(&mut levels, &quantizer);
+    if levels.iter().all(|&level| level == 0) {
+        return Vec::new();
+    }
+    levels.to_vec()
 }
 
 pub(crate) fn store(
