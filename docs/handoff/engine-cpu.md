@@ -209,3 +209,41 @@ logs `work/engine-cpu/screens/<codec>-prune11.log`):
 
 HEVC and AV2 pass at k 0.6 (Fast's weight): the Fast presets can still
 turn it on there.
+
+## Jetson Fast-preset profile at 5f502e1 (SIMD agent, 2026-11-09)
+
+`perf record -e cycles:u` on the Jetson (core 3, under `jetson.lock`),
+150 f 720p, rate-matched QPs (`work/simd2/qps.json`), AV1 `--preset
+av1-fast` q230/229, HEVC `--preset hevc-fast` QP 47, H.264 Default QP 39/45;
+crowd_mot17_09 and bodycam_bc1. Inclusive shares come from a 40-frame
+`--call-graph dwarf` run on crowd. Data: `~/nanocodec-data/work/simd2/f-*.perf`,
+`i-*.perf` (cycles + instructions), `g-*.perf` (call graphs) on the Jetson.
+Targets: AV1 Fast 1.17x and HEVC Fast 1.10x SVT M12, H.264 1.26x openh264.
+
+Shared-engine items (percent of encode cycles, crowd / bodycam):
+
+| item | AV1 Fast | HEVC Fast | H.264 | note |
+|---|---|---|---|---|
+| analysis (`analyze_written_timed`, incl.) | 14.8 | 16.3 | 18.3 | motion search 10-12 of it |
+| full-pel grid (`sad_grid_best_64x64` + `keep_min`) | 3.7+0.9 / 6.1+1.3 | 3.5+2.0 / 5.8 | 3.4+1.1 / 5.5+1.5 | NEON is at the UADALP/UABD issue bound; fewer positions is the lever |
+| HME scan (`sad_scan_16x16_even_rows`) | 2.0 / 3.7 | 2.4 / 4.2 | 2.3 / 5.2 | same bound |
+| `sad_quads_8x8_row` | 1.7-2.0 | 2.1 | 2.2 | low IPC (0.5x of average): cache misses on the reference, not ALU |
+| `Measurer::measure` + `predict_into` + `refine_codec_seed` (incl.) | 10.1 | 11.1 | 20.6 | batched "measure N vectors" kernel is the exact lever (SIMD agent can take it) |
+| VLPD0 planner (`plan_node`, incl.) | 6.5 | 7.7 | - | |
+| `variance::<64>` | 4.3 / 3.6 | 2.1 | - | kernel is dotprod NEON; call count is the lever |
+| `code_picture` self | 1.5 (IPC 0.3x) | 0.5 | - | frame-level memory traffic |
+
+Codec-side items for the codec agents: AV1 `mode_bits` 3.1, `CoeffCdfs::cost`
+1.6-5.4 (incl.), `quantized_eob` 2.3, `find_mv_stack` 2.1, CDEF search
+(`cdef::filter_plane` 10.7 incl.; the kernels are byte NEON, the number of
+strengths filtered is the lever); HEVC `code_residual` 19 incl., 
+`write_transform_node` 5.0, `merge_candidates` 4.1 (of which
+`temporal_candidate` 2.6), `choose_intra_mode` 5.5, deblock control 2.0;
+H.264 `write_coded` 16 incl. (`write_residual_block` 5.1),
+`deblock_picture` control 1.2-3.6 self, `residual_skip_views` 1.4.
+
+Kernel-side items the SIMD agent is taking: H.264 NEON deblock (luma+chroma
+5.3-7.6%), H.264 8x8 forward+quantize in 16-bit lanes (3.8-6.7%), SAO and
+AV1 loop-filter whole-plane copies (`__memcpy_generic` 3-5%, low IPC),
+HEVC angular (`predict_oriented` 1.8-3.5%) and H.264 directional intra
+(1.3-3.5%) as NEON kernels.
