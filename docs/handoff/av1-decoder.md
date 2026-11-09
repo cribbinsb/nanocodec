@@ -496,7 +496,12 @@ Tried and rejected (slower under callgrind): window-based and bulk
 renormalisation of the symbol reader (single-bit renormalisation is
 cheaper since most symbols shift 0-1 bits). Kept: direct two-symbol
 `boolean` (-9M), inlined SIMD prediction case and branch-free nc-dsp
-block edge classes. WASM and Jetson not re-measured yet.
+block edge classes. WASM (wasm32-wasip1 + SIMD128, Node WASI, best of
+6-8 interleaved, load 13-20 so noisy; base f2f7ed68): crowd 833 → 906 /
+924 → 968 ms (+5-9%), static 394 → 445 / 406 → 452 ms (+11-13%), pan 287
+→ 297 / 294 → 301 ms (+2-4%): the per-block overhead weighs more in WASM
+than in native instruction counts, static (many small skip blocks) most.
+Jetson not measured yet.
 
 Next, in order:
 1. Recover our-stream speed (< 1%): the speed debts (EdgeMap::block,
