@@ -1,6 +1,7 @@
 //! H.266 intra coding trees, using the shared CABAC and intra-mode syntax.
 //! General-tree syntax follows BSD-Clear `VVdeC`; see `THIRD_PARTY.md`.
 mod coeff;
+mod transform;
 mod tree;
 use crate::{
     contexts::{Context, Contexts},
@@ -9,6 +10,7 @@ use crate::{
     intra,
 };
 use nc_common::decode::{DecodeError, Result};
+pub(super) use transform::inverse_residuals;
 use tree::{Node, Split};
 
 #[derive(Debug)]

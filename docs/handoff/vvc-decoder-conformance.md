@@ -238,3 +238,48 @@ VP9/AV2 browser smoke). The actual official runner remains 0/9:
 CodingToolsSets_A/B now reach `VVC general reconstruction`; the other seven
 stop at the explicit unsupported coding-tool guard. See
 `blocks-quick-ci.log` and `blocks-conformance.{json,log}`.
+
+## Rectangular inverse residuals
+
+The general decoder now derives chroma/joint QPs and inverse-transforms every
+coded residual through `Dsp::vvc_inverse_dct`. The shared DSP adapter supports
+2..32 power-of-two rectangular dimensions, QP0..63 and dependent quantization.
+It parameterizes the existing HEVC inverse scaling and embeds rectangular
+frequency grids into the existing square DCT-II kernels. Nested DCT bases and
+fixed inverse-pass rounding/clipping make this exact; no duplicate DCT kernel
+or encoder change is introduced. Existing own-stream square calls are unchanged.
+
+A direct i64 matrix/scaling oracle checks scalar and AVX2 across all 25 shapes,
+QP0/5/22/37/63, dependent quantization on/off and three coefficient patterns.
+Checkasm adds all 25 shapes x 64 QPs x two quantization modes with output guards.
+All 2,051 CodingToolsSets_A inverse residual blocks match VVdeC exactly, before
+joint-component mixing/prediction. The ignored corpus test pins their oracle
+fingerprint as well as the prior syntax fingerprints. The first comparison
+caught a duplicated PPS chroma offset in the new QP consumer; `SliceHeader`
+already stores the PPS+slice sum, so the consumer now adds it only once.
+
+Evidence: `reference-residuals.trace`, `native-residuals-fixed.trace`,
+`compare_residuals.py`, `residual-unit.log` in the existing work directory.
+VVdeC reconstructs some blocks in a different order; the comparison pairs
+picture/plane/position/geometry and then compares every residual sample.
+General pixel reconstruction remains explicitly unsupported, so coverage is
+still 0/9. Next: rectangular prediction/reference gathering, CCLM, joint chroma
+mixing, and the general intra deblocking control needed by CodingToolsSets_A.
+
+All six own-stream instruction checks retain the same MD5 and remain below
+the frozen baseline. This build includes intervening integration changes, so
+these reductions must not be attributed solely to rectangular inverse support.
+
+| Check | Baseline | Inverse-residual build | Change |
+| --- | ---: | ---: | ---: |
+| static / 22 | 223,178,685 | 213,736,724 | -4.231% |
+| static / 48 | 77,465,513 | 74,189,602 | -4.229% |
+| pan / 22 | 303,398,256 | 292,473,468 | -3.601% |
+| pan / 48 | 83,726,129 | 80,776,213 | -3.523% |
+| key-only / 22 | 159,131,895 | 151,440,119 | -4.834% |
+| key-only / 48 | 49,374,202 | 47,656,813 | -3.478% |
+
+Binary SHA-256 `8d28e36154d1dd21041673b8a06e7e99e034ebd0c11bb747c983c09b8e8f0680`.
+Evidence: `inverse-own-guard.log`, `inverse-key-guard.log`, `inverse-unit.log`.
+Quick CI passes with 933,695 host AVX2 checkasm cases, workspace clippy/tests,
+layering and VP9/AV2 browser smoke (`inverse-quick-ci.log`).

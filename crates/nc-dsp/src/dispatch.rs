@@ -2601,6 +2601,24 @@ impl Dsp {
         self.hevc_dequantize(levels, &q.0, out);
     }
 
+    /// VVC 8-bit inverse scaling and rectangular DCT-II, using the shared
+    /// HEVC scaling and inverse-transform kernels. Explicit scaling lists and
+    /// transform skip are excluded; dependent quantization is supported.
+    /// # Panics
+    /// If either dimension is not 2/4/8/16/32, QP exceeds 63, or a slice is
+    /// shorter than `width * height` samples.
+    pub fn vvc_inverse_dct(
+        &self,
+        width: usize,
+        height: usize,
+        levels: &[i32],
+        qp: u8,
+        dependent: bool,
+        out: &mut [i32],
+    ) {
+        crate::codec_txfm::vvc_inverse::inverse(self, width, height, levels, qp, dependent, out);
+    }
+
     /// H.264 forward 4x4 core transform (`Cf · X · Cfᵀ`, unscaled) of every
     /// 4x4 block of a residual region (row-major at `stride`): `out` holds
     /// the blocks in raster order, `blocks_wide` per row of blocks, each in

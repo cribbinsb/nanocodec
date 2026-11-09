@@ -41,6 +41,7 @@ mod check_vp9_mc;
 mod check_vp9_quant;
 mod check_vvc;
 mod check_vvc_angular;
+mod check_vvc_inverse;
 pub mod rng;
 
 pub use bench::{BenchResult, bench};

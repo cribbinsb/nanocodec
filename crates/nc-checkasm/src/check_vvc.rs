@@ -5,6 +5,7 @@ use nc_dsp::{Dsp, VvcIntraMode, VvcQuantizer};
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     quant(candidate, rng, report);
+    crate::check_vvc_inverse::check(candidate, reference, rng, report);
     intra(candidate, reference, rng, report);
     deblock(candidate, reference, rng, report);
 }

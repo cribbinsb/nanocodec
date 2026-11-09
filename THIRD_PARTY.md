@@ -502,3 +502,7 @@ independent conformance oracle.
 `crates/nc-vvc/src/decoder_blocks/` adds coding-tree partitioning, rectangular
 residual syntax and dependent quantization, with `CABACReader`, `UnitPartitioner`
 and `ContextModelling` as syntax references under the same license.
+
+`crates/nc-dsp/src/codec_txfm/vvc_inverse.rs` derives rectangular and dependent
+inverse-scaling parameters from the same BSD-Clear VVdeC `Quant` reference;
+it reuses the existing HEVC scaling and DCT-II kernels.

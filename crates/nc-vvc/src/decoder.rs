@@ -180,7 +180,8 @@ impl Decoder {
             parameters,
             self.picture_header.as_deref(),
         )?;
-        crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
+        let mut units = crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
+        crate::decoder_blocks::inverse_residuals(&mut units, sequence, &header, &self.dsp);
         Err(DecodeError::Unsupported("VVC general reconstruction"))
     }
 

@@ -14,6 +14,7 @@ fn official_intra_syntax() {
     let mut frames = 0;
     let (mut modes, mut coefficients) = (FNV_OFFSET, FNV_OFFSET);
     let mut blocks = 0;
+    let mut residuals = FNV_OFFSET;
     for unit in nc_common::decode::annex_b_units(&bytes).unwrap() {
         let rbsp = nc_common::decode::unescape_rbsp(&unit[2..]).unwrap();
         match unit[1] >> 3 {
@@ -26,7 +27,7 @@ fn official_intra_syntax() {
                 let s = sequence.as_ref().unwrap();
                 let p = picture.as_ref().unwrap();
                 let header = SliceHeader::parse(&rbsp, kind, s, p, None).unwrap();
-                let units = parse(&rbsp, s, p, &header).unwrap();
+                let mut units = parse(&rbsp, s, p, &header).unwrap();
                 eprintln!("picture {frames}: {} coding units", units.len());
                 for unit in &units {
                     if unit.channel == 0 {
@@ -60,24 +61,29 @@ fn official_intra_syntax() {
                         blocks += 1;
                     }
                 }
-                for end in (header.payload_offset..rbsp.len() - 2).step_by(97) {
-                    assert!(
-                        parse(&rbsp[..end], s, p, &header).is_err(),
-                        "accepted truncated slice at {end}"
-                    );
+                inverse_residuals(&mut units, s, &header, &nc_dsp::Dsp::new());
+                for unit in &units {
+                    for (plane, values) in unit
+                        .levels
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| !v.is_empty())
+                    {
+                        let shift = usize::from(plane != 0);
+                        fingerprint(
+                            &mut residuals,
+                            [
+                                plane as i32,
+                                (unit.node.x >> shift) as i32,
+                                (unit.node.y >> shift) as i32,
+                                (unit.node.width >> shift) as i32,
+                                (unit.node.height >> shift) as i32,
+                            ],
+                        );
+                        fingerprint(&mut residuals, values.iter().copied());
+                    }
                 }
-                // Exercise corrupt arithmetic payloads with deterministic mutations;
-                // a mutation may remain valid, but it must never panic or recurse
-                // past the bounded coding-tree depth.
-                let mut seed = 0x76c0_ffee_u32;
-                for _ in 0..64 {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    let mut corrupted = rbsp.clone();
-                    let index = header.payload_offset
-                        + seed as usize % (rbsp.len() - header.payload_offset);
-                    corrupted[index] ^= 1 << (seed >> 29);
-                    let _ = parse(&corrupted, s, p, &header);
-                }
+                corruptions(&rbsp, s, p, &header);
                 assert_eq!(units.len(), [1468, 1425][frames]);
                 frames += 1;
             }
@@ -89,6 +95,8 @@ fn official_intra_syntax() {
     // Fingerprints cover every nonzero TU's plane/geometry/signed levels and
     // every luma CU's location/direction, in bitstream order over both pictures.
     assert_eq!(blocks, 2051);
+    // Reference residual blocks reordered by plane/location to CABAC order.
+    assert_eq!(residuals, 0xb89b_6c0f_7277_be43);
     assert_eq!(coefficients, 0xe0af_9a8d_8806_93b5);
     assert_eq!(modes, 0x8e58_f1c6_5b14_7920);
 }
@@ -98,5 +106,25 @@ fn fingerprint(hash: &mut u64, values: impl IntoIterator<Item = i32>) {
         for byte in value.to_le_bytes() {
             *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
         }
+    }
+}
+
+fn corruptions(rbsp: &[u8], s: &Sequence, p: &PictureParameters, header: &SliceHeader) {
+    for end in (header.payload_offset..rbsp.len() - 2).step_by(97) {
+        assert!(
+            parse(&rbsp[..end], s, p, header).is_err(),
+            "accepted truncated slice at {end}"
+        );
+    }
+    // Exercise corrupt arithmetic payloads with deterministic mutations;
+    // a mutation may remain valid, but it must never panic or recurse
+    // past the bounded coding-tree depth.
+    let mut seed = 0x76c0_ffee_u32;
+    for _ in 0..64 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let mut corrupted = rbsp.to_vec();
+        let index = header.payload_offset + seed as usize % (rbsp.len() - header.payload_offset);
+        corrupted[index] ^= 1 << (seed >> 29);
+        let _ = parse(&corrupted, s, p, header);
     }
 }
