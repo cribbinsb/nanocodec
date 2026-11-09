@@ -29,6 +29,9 @@
 # This is a disclosed speed/quality tradeoff, not a no-loss or parity claim.
 # Evidence: work/overnight/hevc-packed-prezero-agent/control-val/summary.json
 # and native/three-pairs.json. Continuous TRAIN tuning continues; not an optimum.
+# The quality-point Default codes inter transform trees by RD; Fast keeps
+# one transform per CU.
+hevc.inter_tu_split = 0
 hevc.tu16_chroma_concentration = 0.5
 hevc.sao_stats_row_step = 4
 hevc.fast_forward16 = 1

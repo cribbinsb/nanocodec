@@ -502,13 +502,17 @@ nc_encoder::param_group! {
         // for key instructions 750M vs 915M (crowd09 QP 42; 2: -5.82%, 681M).
         intra_tu_split_min_cost: 1.0, [0.0, 64.0],
             "an intra transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster, splits less detail",
-        inter_tu_split: 0.0, [0.0, 1.0],
+        // Default 1 with spread 2 (quality point, PROCEDURES "Preset
+        // roles", k 0.1): J_real full TRAIN quality -1.1% full / -0.8% low,
+        // 17/18 clips better, no guard, for +10.2% / +7.8% P instructions
+        // (crowd09 / bc1, QP 42); homes390 -0.6% / -0.1%. HEVC Fast keeps 0.
+        inter_tu_split: 1.0, [0.0, 1.0],
             "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
         // A gate at 1 λ/sample removes most of the gain (crowd09 QP 37: P
         // +0.018 dB vs +0.150 dB ungated) for P instructions +4.5% vs +12%.
         inter_tu_split_min_cost: 0.0, [0.0, 64.0],
             "an inter transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster",
-        inter_tu_split_spread: 1.0, [1.0, 4.0],
+        inter_tu_split_spread: 2.0, [1.0, 4.0],
             "an inter transform split is tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy: higher is faster",
     }
 }
@@ -1929,6 +1933,10 @@ mod mixed_transform_tests {
     fn selective_transform_tiles_mix_sizes_in_morton_order() {
         let mut params = ParamOverrides::default();
         params.set("hevc.tu16_chroma_concentration", 0.5);
+        // The selective TU16 tiling is the one-transform-per-CU path; the RD
+        // inter transform tree (Default since the quality-point change)
+        // decides splits itself.
+        params.set("hevc.inter_tu_split", 0.0);
         let mut config = EncoderConfig {
             codec: Codec::Hevc,
             width: 64,

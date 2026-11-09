@@ -431,8 +431,8 @@ Mark: "fast → non-fast should be at least 1.5x slower"; speed vs quality is a
 matter of finding points on the Pareto front of the registered parameters.
 
 - **Default** is the quality point. Changes are judged with a low CPU weight
-  (k ≈ 0.2 in J_real / the cqp J), the class and worst-1%/flicker guards
-  unchanged. No CPU cap applies to Default.
+  (k = 0.1 in J_real / the cqp J since 2026-11-09; 0.2 before), the class and
+  worst-1%/flicker guards unchanged. No CPU cap applies to Default.
 - **Fast** is the speed point and carries the CPU bar: HEVC/AV1 Fast ≤ SVT
   M12 --rtc native CPU on the Jetson. It is judged with k ≈ 0.6–1.5 and may
   lose a few % BD overall. Its quality bar is the external anchor
