@@ -22,6 +22,18 @@ nc_encoder::param_group! {
 /// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
 const LAMBDA_AT_QP12: f32 = 0.57;
 
+/// VVC's rate model: the shared QP calibration (VVC keeps HEVC's step,
+/// doubling every 6 QP, H.266 §8.7.3) over the whole 8-bit range 0-63
+/// (§7.4.3.4: `SliceQpY` up to 63). The shared default stops at HEVC's 51,
+/// which left the lowest CBR rungs a quarter of the step short (at QP 51
+/// every pan frame, 150 kbps: 2.8x the target). The start-up lookahead's
+/// first-key cap is HEVC's 0.5 buffers.
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    max_quantizer: headers::MAX_QP,
+    first_key_lookahead: 0.5,
+    ..nc_encoder::RateModel::QP
+};
+
 /// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 CTUs.
 ///
 /// The shared engine owns traversal, frame planning, rate control and padding.
@@ -167,6 +179,9 @@ impl CodecBackend for VvcBackend {
                         .fold(f32::INFINITY, f32::min)
             }
         }
+    }
+    fn rate_model(&self) -> nc_encoder::RateModel {
+        RATE_MODEL
     }
     fn relative_quantizer(&self) -> f32 {
         self.qp as f32 / headers::MAX_QP as f32
